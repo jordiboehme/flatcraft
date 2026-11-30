@@ -527,6 +527,15 @@ type Rect4 = (f64, f64, f64, f64);
 /// Filled rectangles (x, y, w, h), each imported as its own object, so
 /// edges carry the f32 noise of the import as they do for a person.
 fn rect_case(rects: &[Rect4]) -> Sheet {
+    let shapes: Vec<String> = rects
+        .iter()
+        .map(|(x, y, w, h)| format!(r#"<rect x="{x}" y="{y}" width="{w}" height="{h}"/>"#))
+        .collect();
+    svg_case(&shapes)
+}
+
+/// Filled SVG shapes (one element each), each imported as its own object.
+fn svg_case(shapes: &[String]) -> Sheet {
     let mut s = sheet(HOST, 0.3);
     let ids: Vec<u64> = s
         .session
@@ -537,24 +546,43 @@ fn rect_case(rects: &[Rect4]) -> Sheet {
         .map(|o| o.id.0)
         .collect();
     run(&mut s.session, "object.delete", json!({ "ids": ids }));
-    for (k, &(x, y, w, h)) in rects.iter().enumerate() {
+    for (k, shape) in shapes.iter().enumerate() {
         let svg = format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="{x}" y="{y}" width="{w}" height="{h}"/></svg>"#
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200">{shape}</svg>"#
         );
         run(
             &mut s.session,
             "object.import_svg",
-            json!({ "svg": svg, "name": format!("r{k}") }),
+            json!({ "svg": svg, "name": format!("s{k}") }),
         );
     }
     s
+}
+
+/// A path of a 20 mm square at (40, 40) with a V-notch from its top edge,
+/// 10 mm deep and `deg` wide at the tip, each side made of 100 short
+/// segments.
+fn notch_path(deg: f64) -> String {
+    let half = 10.0 * (deg.to_radians() / 2.0).tan();
+    let mut d = String::from("M40,40 L60,40 L60,60");
+    for k in 0..=100 {
+        let f = f64::from(k) / 100.0;
+        d += &format!(" L{},{}", 50.0 + half * (1.0 - f), 60.0 - 10.0 * f);
+    }
+    for k in 1..=100 {
+        let f = f64::from(k) / 100.0;
+        d += &format!(" L{},{}", 50.0 - half * f, 50.0 + 10.0 * f);
+    }
+    format!(r#"<path d="{d} L40,60 Z"/>"#)
 }
 
 /// Task 20c: no merged or visible outline result has a zero-area spur, an
 /// edge with fill on both sides or a back-and-forth segment, over the
 /// test sheet and the touching cases: edges that touch exactly, edges
 /// 0.005 mm apart (within the join tolerance), a T-junction, a corner on
-/// a corner, and an object resting on another's edge.
+/// a corner, an object resting on another's edge, squares touching along
+/// slanted edges, curves that overlap, rest on an edge or touch, and the
+/// narrow notch and cusp of a single object.
 #[test]
 fn no_cross_object_result_has_zero_area_spurs() {
     let mut fails = Vec::new();
@@ -601,6 +629,52 @@ fn no_cross_object_result_has_zero_area_spurs() {
     for (name, rects) in cases {
         for mode in ["merged_outline", "visible_outline"] {
             let mut s = rect_case(rects);
+            for f in cross_object_flaws(&mut s.session, mode) {
+                fails.push(format!("{name}, {mode}: {f}"));
+            }
+        }
+    }
+    // Slanted and curved edges that meet, and the narrow shapes of a
+    // single object (a notch, a cusp) that stay as they are.
+    let rotated = |deg: f64| {
+        vec![
+            format!(
+                r#"<rect x="60" y="60" width="20" height="20" transform="rotate({deg} 80 80)"/>"#
+            ),
+            format!(
+                r#"<rect x="80" y="65" width="20" height="20" transform="rotate({deg} 80 80)"/>"#
+            ),
+        ]
+    };
+    let circle = |cx: f64, cy: f64| format!(r#"<circle cx="{cx}" cy="{cy}" r="10"/>"#);
+    let shapes: Vec<(&str, Vec<String>)> = vec![
+        ("touching, rotated 7 deg", rotated(7.0)),
+        ("touching, rotated 30 deg", rotated(30.0)),
+        (
+            "circles overlapping 0.01 mm",
+            vec![circle(60.0, 60.0), circle(79.99, 60.0)],
+        ),
+        (
+            "circle resting on an edge",
+            vec![
+                r#"<rect x="40" y="70" width="40" height="20"/>"#.into(),
+                circle(60.0, 60.0),
+            ],
+        ),
+        (
+            "tangent circles",
+            vec![circle(60.0, 60.0), circle(80.0, 60.0)],
+        ),
+        ("V-notch 2 deg", vec![notch_path(2.0)]),
+        ("V-notch 4 deg", vec![notch_path(4.0)]),
+        (
+            "cusp",
+            vec![r#"<path d="M50,30 A10,10 0 0,1 48,36 L52,36 A10,10 0 0,1 50,30 Z"/>"#.into()],
+        ),
+    ];
+    for (name, shapes) in &shapes {
+        for mode in ["merged_outline", "visible_outline"] {
+            let mut s = svg_case(shapes);
             for f in cross_object_flaws(&mut s.session, mode) {
                 fails.push(format!("{name}, {mode}: {f}"));
             }

@@ -269,25 +269,36 @@ pub fn outline_flaws(paths: &[BezPath]) -> Vec<String> {
             }
         }
     }
-    let segments: Vec<(Point, Point)> = lines
-        .iter()
-        .flat_map(|(points, _)| polyline_segments(points))
-        .filter(|(a, b)| a != b)
-        .collect();
+    // Every segment of every polyline (zero-length ones dropped), with the
+    // polyline it belongs to and its place there.
+    let mut segments: Vec<(Point, Point)> = Vec::new();
+    let mut place: Vec<(usize, usize)> = Vec::new();
+    let mut runs: Vec<(Vec<usize>, bool)> = Vec::new();
+    for (l, (points, closed)) in lines.iter().enumerate() {
+        let mut ids = Vec::new();
+        for (a, b) in polyline_segments(points) {
+            if a != b {
+                ids.push(segments.len());
+                place.push((l, ids.len() - 1));
+                segments.push((a, b));
+            }
+        }
+        runs.push((ids, *closed));
+    }
     let index = SegmentIndex::new(segments.clone());
-    let mut seen = std::collections::HashSet::new();
+    // The parts of each segment that run beside another segment (not its
+    // neighbour on the same polyline): within DOUBLE_EDGE_NEAR_MM and
+    // PARALLEL_DEG, as intervals along it, each with whether the other
+    // runs the same way.
+    let mut beside: Vec<Vec<(f64, f64, bool)>> = vec![Vec::new(); segments.len()];
     for (i, &(a, b)) in segments.iter().enumerate() {
         let d = b - a;
         let len = d.hypot();
-        if len < DOUBLE_EDGE_MIN_RUN_MM {
-            continue;
-        }
         let dir = d / len;
         let mut near = Vec::new();
-        // Every segment that comes within the cell size of this one.
-        let steps = (len / CELL_MM).ceil() as usize;
+        let steps = (len / CELL_MM).ceil().max(1.0) as usize;
         for s in 0..=steps {
-            let q = a.lerp(b, s as f64 / steps.max(1) as f64);
+            let q = a.lerp(b, s as f64 / steps as f64);
             let (cx, cy) = (cell(q.x), cell(q.y));
             for x in cx - 1..=cx + 1 {
                 for y in cy - 1..=cy + 1 {
@@ -298,44 +309,128 @@ pub fn outline_flaws(paths: &[BezPath]) -> Vec<String> {
         near.sort_unstable();
         near.dedup();
         for j in near {
-            if j == i || !seen.insert((i.min(j), i.max(j))) {
+            if j == i || neighbours(&runs, place[i], place[j]) {
                 continue;
             }
             let (c, e) = segments[j];
             let w = e - c;
             let wl = w.hypot();
-            if wl < DOUBLE_EDGE_MIN_RUN_MM || dir.cross(w).abs() > parallel * wl {
+            if dir.cross(w).abs() > parallel * wl {
                 continue;
             }
-            // The run of `c`-`e` along this segment, and how far it lies
-            // off it at the ends of that run.
+            // Where `c`-`e` runs along this segment, and its offset from
+            // it there (linear in the position).
             let (t0, t1) = ((c - a).dot(dir), (e - a).dot(dir));
-            let (lo, hi) = (t0.min(t1).max(0.0), t0.max(t1).min(len));
-            if hi - lo < DOUBLE_EDGE_MIN_RUN_MM {
+            if (t1 - t0).abs() <= 0.0 {
                 continue;
             }
-            let off = |t: f64| {
-                let s = ((t - t0) / (t1 - t0)).clamp(0.0, 1.0);
-                (c.lerp(e, s) - a).cross(dir).abs()
-            };
-            if off(lo).max(off(hi)) <= DOUBLE_EDGE_NEAR_MM {
-                let (p, q) = (a + dir * lo, a + dir * hi);
+            let (o0, o1) = (dir.cross(c - a), dir.cross(e - a));
+            let (mut lo, mut hi) = (t0.min(t1).max(0.0), t0.max(t1).min(len));
+            // Only where the offset stays within DOUBLE_EDGE_NEAR_MM.
+            let k = (o1 - o0) / (t1 - t0);
+            for bound in [DOUBLE_EDGE_NEAR_MM, -DOUBLE_EDGE_NEAR_MM] {
+                if k == 0.0 {
+                    continue;
+                }
+                let x = t0 + (bound - o0) / k;
+                if (k > 0.0) == (bound > 0.0) {
+                    hi = hi.min(x);
+                } else {
+                    lo = lo.max(x);
+                }
+            }
+            let off = |t: f64| o0 + k * (t - t0);
+            if hi > lo && off(lo).abs() <= DOUBLE_EDGE_NEAR_MM * (1.0 + 1e-9) {
+                beside[i].push((lo, hi, dir.dot(w) > 0.0));
+            }
+        }
+        let mut v = std::mem::take(&mut beside[i]);
+        v.sort_by(|p, q| p.0.total_cmp(&q.0));
+        let mut merged: Vec<(f64, f64, bool)> = Vec::new();
+        for (lo, hi, same) in v {
+            match merged.last_mut() {
+                Some(m) if lo <= m.1 + CHAIN_EPS_MM => m.1 = m.1.max(hi),
+                _ => merged.push((lo, hi, same)),
+            }
+        }
+        beside[i] = merged;
+    }
+    // Chain those parts along each polyline: a run goes on into the next
+    // segment when it reaches the end of one and the next is beside
+    // something from its start. Every run of DOUBLE_EDGE_MIN_RUN_MM or
+    // more is a double edge.
+    for (ids, closed) in &runs {
+        if ids.is_empty() {
+            continue;
+        }
+        let n = ids.len();
+        let covers_start = |k: usize| beside[ids[k]].first().is_some_and(|m| m.0 <= CHAIN_EPS_MM);
+        // A closed polyline is walked from a segment whose start is not
+        // beside anything, so no run is split where the walk begins.
+        let first = if *closed {
+            (0..n).find(|&k| !covers_start(k)).unwrap_or(0)
+        } else {
+            0
+        };
+        let mut run: Option<(Point, Point, f64, bool)> = None;
+        let mut flush = |run: &mut Option<(Point, Point, f64, bool)>| {
+            if let Some((p, q, length, same)) = run.take()
+                && length >= DOUBLE_EDGE_MIN_RUN_MM
+            {
                 flaws.push(format!(
                     "double edge from ({:.4}, {:.4}) to ({:.4}, {:.4}), {} way",
                     p.x,
                     p.y,
                     q.x,
                     q.y,
-                    if dir.dot(w) > 0.0 {
-                        "the same"
-                    } else {
-                        "the other"
-                    }
+                    if same { "the same" } else { "the other" }
                 ));
             }
+        };
+        for step in 0..n {
+            let id = ids[(first + step) % n];
+            let (a, b) = segments[id];
+            let len = a.distance(b);
+            let dir = (b - a) / len;
+            for &(lo, hi, same) in &beside[id] {
+                let (p, q) = (a + dir * lo, a + dir * hi);
+                match run.as_mut() {
+                    Some(r) if lo <= CHAIN_EPS_MM => {
+                        r.1 = q;
+                        r.2 += hi - lo;
+                    }
+                    _ => {
+                        flush(&mut run);
+                        run = Some((p, q, hi - lo, same));
+                    }
+                }
+                if hi < len - CHAIN_EPS_MM {
+                    flush(&mut run);
+                }
+            }
+            if beside[id].last().is_none_or(|m| m.1 < len - CHAIN_EPS_MM) {
+                flush(&mut run);
+            }
         }
+        flush(&mut run);
     }
     flaws
+}
+
+/// Parts of a run closer than this, in mm, along a polyline are one run.
+const CHAIN_EPS_MM: f64 = 1e-7;
+
+/// True if the segments at `p` and `q` (polyline, place on it) follow
+/// each other on the same polyline: they meet at a corner, which the
+/// turn test checks.
+fn neighbours(runs: &[(Vec<usize>, bool)], p: (usize, usize), q: (usize, usize)) -> bool {
+    if p.0 != q.0 {
+        return false;
+    }
+    let (ids, closed) = &runs[p.0];
+    let n = ids.len();
+    let (i, j) = (p.1.min(q.1), p.1.max(q.1));
+    j == i + 1 || (*closed && n > 2 && i == 0 && j == n - 1)
 }
 
 #[cfg(test)]
@@ -378,9 +473,12 @@ mod tests {
             true,
         );
         let flaws = outline_flaws(&[ring]);
-        assert_eq!(flaws.len(), 1, "{flaws:?}");
-        assert!(flaws[0].contains("double edge"), "{flaws:?}");
-        assert!(flaws[0].contains("the other way"), "{flaws:?}");
+        // Once from each side of the slit.
+        assert_eq!(flaws.len(), 2, "{flaws:?}");
+        for f in &flaws {
+            assert!(f.contains("double edge"), "{flaws:?}");
+            assert!(f.contains("the other way"), "{flaws:?}");
+        }
     }
 
     #[test]
@@ -410,7 +508,82 @@ mod tests {
         let a = Rect::new(0.0, 0.0, 10.0, 10.0).to_path(0.01);
         let b = Rect::new(10.0, 0.0, 20.0, 10.0).to_path(0.01);
         let flaws = outline_flaws(&[a, b]);
-        assert_eq!(flaws.len(), 1, "{flaws:?}");
+        // Once from each side.
+        assert_eq!(flaws.len(), 2, "{flaws:?}");
+    }
+
+    /// A polyline through `n + 1` points of `f` at 0..=1.
+    fn traced(f: impl Fn(f64) -> (f64, f64), n: usize) -> BezPath {
+        let points: Vec<(f64, f64)> = (0..=n).map(|k| f(k as f64 / n as f64)).collect();
+        poly(&points, false)
+    }
+
+    /// Double edges made of short segments are found over their whole
+    /// run: two arcs 0.005 mm apart, flattened finely, and a straight edge
+    /// cut twice in steps of 0.02 mm.
+    #[test]
+    fn a_double_edge_of_short_segments_is_a_flaw() {
+        let arc = |r: f64| {
+            move |f: f64| {
+                let a = f * 0.2;
+                (r * a.cos(), r * a.sin())
+            }
+        };
+        // 0.2 rad of radius 10: 2 mm in 400 steps of 0.005 mm.
+        let flaws = outline_flaws(&[traced(arc(10.0), 400), traced(arc(10.005), 400)]);
+        assert!(!flaws.is_empty(), "{flaws:?}");
+        assert!(flaws.iter().all(|f| f.contains("double edge")), "{flaws:?}");
+        let flaws = outline_flaws(&[traced(|f| (f, 0.0), 50), traced(|f| (1.0 - f, 0.003), 50)]);
+        assert!(!flaws.is_empty(), "{flaws:?}");
+        // A run of 0.04 mm is still a stub.
+        let flaws = outline_flaws(&[
+            traced(|f| (f * 0.04, 0.0), 4),
+            traced(|f| (0.04 - f * 0.04, 0.003), 4),
+        ]);
+        assert_eq!(flaws, Vec::<String>::new());
+    }
+
+    /// The shapes a single object may have are no flaws: a V-notch of
+    /// 2 deg made of short segments, and a cusp between two curves.
+    #[test]
+    fn notches_and_cusps_are_no_flaws() {
+        let half = 10.0 * 1_f64.to_radians().tan();
+        let mut pts = vec![(0.0, 0.0), (20.0, 0.0), (20.0, 20.0)];
+        pts.extend((0..=100).map(|k| {
+            let f = f64::from(k) / 100.0;
+            (10.0 + half * (1.0 - f), 20.0 - 10.0 * f)
+        }));
+        pts.extend((1..=100).map(|k| {
+            let f = f64::from(k) / 100.0;
+            (10.0 - half * f, 10.0 + 10.0 * f)
+        }));
+        pts.push((0.0, 20.0));
+        let notch = poly(&pts, true);
+        // A horn between two circles of radius 10 that touch at (50, 30),
+        // cut off at y = 36, flattened as the engine flattens its cuts
+        // (0.005 mm): its tip is a cusp.
+        let mut horn = BezPath::new();
+        horn.move_to((50.0, 30.0));
+        let top = 0.6_f64.asin();
+        let arc = |c: (f64, f64), a0: f64| kurbo::Arc {
+            center: c.into(),
+            radii: (10.0, 10.0).into(),
+            start_angle: a0,
+            sweep_angle: top,
+            x_rotation: 0.0,
+        };
+        horn.extend(arc((40.0, 30.0), 0.0).append_iter(1e-4));
+        horn.line_to((52.0, 36.0));
+        horn.extend(arc((60.0, 30.0), std::f64::consts::PI - top).append_iter(1e-4));
+        horn.close_path();
+        let mut pts = Vec::new();
+        kurbo::flatten(horn.iter(), 0.005, |el| {
+            if let PathEl::MoveTo(q) | PathEl::LineTo(q) = el {
+                pts.push((q.x, q.y));
+            }
+        });
+        let cusp = poly(&pts, true);
+        assert_eq!(outline_flaws(&[notch, cusp]), Vec::<String>::new());
     }
 
     #[test]
