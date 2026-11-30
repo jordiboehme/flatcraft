@@ -665,6 +665,34 @@ fn merged_slanted_touching_squares_weld() {
     }
 }
 
+#[test]
+fn touching_paths_of_one_merged_object_weld_without_a_slit() {
+    // One object, two filled paths whose edges touch: exactly, a hair
+    // apart (f32 noise) and within the join tolerance. The 20b seam: the
+    // shared edge runs only part of the way, so a slit would stay.
+    for gap in [0.0, 1e-6, 0.005] {
+        let mut doc = Document::new(job_settings());
+        let o = add(
+            &mut doc,
+            "pair",
+            vec![
+                filled(rect(20.0, 20.0, 70.0, 70.0)),
+                filled(rect(70.0 + gap, 45.0, 120.0, 95.0)),
+            ],
+            CutMode::MergedOutline,
+        );
+        let g = geometry(&doc);
+        let pieces = all_pieces(&g, &[o]);
+        assert_eq!(pieces.len(), 1, "gap {gap}: {pieces:?}");
+        assert_eq!(flaws(&g, &[o]), Vec::<String>::new(), "gap {gap}");
+        let want = 5000.0 + 25.0 * gap;
+        assert!(
+            (signed_area(&pieces[0]).abs() - want).abs() < 1e-3,
+            "gap {gap}"
+        );
+    }
+}
+
 /// A circle of radius 10 mm as a path, its flattening turned by `phase`
 /// degrees so its corners fall at different places.
 fn disc(cx: f64, cy: f64, phase: f64) -> BezPath {

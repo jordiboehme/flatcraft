@@ -256,9 +256,10 @@ pub(crate) fn weld(
             }
         }
     }
-    // The seams between members, filled in the same union. A lone object
-    // has none: it welds exactly as its plain union.
-    if members.len() > 1 {
+    // The seams between different painted paths, of one member or of
+    // several, filled in the same union. A lone path has none: it welds
+    // exactly as its plain union.
+    if makers.len() > 1 {
         contours.extend(seam_fills(members));
     }
     let union = boolean(&contours, &[], OverlayFill::NonZero, tol);
@@ -565,17 +566,17 @@ fn near_pairs(edges: &[Edge], mut f: impl FnMut(&Edge, &Edge)) {
 /// other edge instead (a long edge among many short ones).
 const MAX_EDGE_CELLS: i64 = 64;
 
-/// The fills of the seams between the painted areas of different
-/// `members` of a weld: every place where an edge of one faces an edge of
-/// another across no more than [`WELD_GAP_MM`] ([`facing`]). Never a
-/// notch, wedge or slot inside one member, so a lone object welds exactly
-/// as its plain union.
+/// The fills of the seams between the painted areas of different source
+/// paths of a weld, of one member or of several: every place where an
+/// edge of one faces an edge of another across no more than
+/// [`WELD_GAP_MM`] ([`facing`]). Two touching paths of one object weld
+/// without a slit, like two touching objects. Never a notch, wedge or
+/// slot inside one path, so a lone path welds exactly as its plain union.
 fn seam_fills(members: &[(&[CutPath], &[Painted])]) -> Vec<Contour> {
     let mut edges = Vec::new();
-    for (m, (_, painted)) in members.iter().enumerate() {
-        for p in painted.iter() {
-            edges_of(&p.area, m, &mut edges);
-        }
+    let paths = members.iter().flat_map(|(_, painted)| painted.iter());
+    for (set, p) in paths.enumerate() {
+        edges_of(&p.area, set, &mut edges);
     }
     let mut out = Vec::new();
     near_pairs(&edges, |s, t| {
