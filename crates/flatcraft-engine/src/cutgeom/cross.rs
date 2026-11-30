@@ -264,13 +264,30 @@ pub(crate) fn weld(
     }
     let union = boolean(&contours, &[], OverlayFill::NonZero, tol);
     let mut kept: Vec<Contour> = Vec::new();
+    let mut once: Vec<BezPath> = Vec::new();
     for shape in union {
         let w = mean_width(std::slice::from_ref(&shape));
         if w < tol {
             continue;
         }
         if w < min_width {
-            facts.slivers += 1;
+            // As in object outlines: a sliver of a stroked path shows
+            // through its stroke, so it is cut once, along its middle; a
+            // fill-only one is dropped and counted.
+            let near = contours_box(&shape);
+            let stroked = members.iter().any(|(geometry, painted)| {
+                geometry.iter().zip(painted.iter()).any(|(path, p)| {
+                    path.paint.stroke.is_some()
+                        && matches!((p.area_box, near), (Some(a), Some(b)) if boxes_meet(a, b))
+                })
+            });
+            match stroked
+                .then(|| super::sliver_once(&shape, &[], min_width))
+                .flatten()
+            {
+                Some(line) => once.push(line),
+                None => facts.slivers += 1,
+            }
             continue;
         }
         kept.extend(shape.into_iter().filter(|c| c.len() >= 3));
@@ -287,6 +304,11 @@ pub(crate) fn weld(
             path: ring(c),
         })
         .collect();
+    pieces.extend(once.into_iter().map(|path| CutPiece {
+        source,
+        label: label.clone(),
+        path,
+    }));
     let union_box = contours_box(&kept);
     for (m, (geometry, painted)) in members.iter().enumerate() {
         for (i, p) in painted.iter().enumerate() {

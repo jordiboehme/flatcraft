@@ -693,6 +693,35 @@ fn touching_paths_of_one_merged_object_weld_without_a_slit() {
     }
 }
 
+#[test]
+fn a_stroked_sliver_in_a_merged_outline_is_cut_once() {
+    // A square and a line whose 0.1 mm stroke is cut as an outline: its
+    // painted band is thinner than the knife's narrowest feature. Object
+    // outlines would cut it once along its middle; the weld does too,
+    // instead of dropping it.
+    let mut doc = Document::new(job_settings());
+    let mut thin = line(&[(40.0, 10.0), (70.0, 10.0)]);
+    thin.paint.stroke = Some(StrokeInfo {
+        width_mm: 0.1,
+        join: Join::Miter { limit: 4.0 },
+        cap: Cap::Butt,
+    });
+    let o = add(
+        &mut doc,
+        "o",
+        vec![filled(rect(0.0, 0.0, 20.0, 20.0)), thin],
+        CutMode::MergedOutline,
+    );
+    doc.get_mut(o).unwrap().cut.strokes = flatcraft_core::document::StrokeMode::Outline;
+    let g = geometry(&doc);
+    let pieces = all_pieces(&g, &[o]);
+    assert_eq!(pieces.len(), 2, "{pieces:?}");
+    let open: Vec<&BezPath> = pieces.iter().filter(|p| !closed(p)).collect();
+    assert_eq!(open.len(), 1, "{pieces:?}");
+    assert!((length(open[0]) - 30.0).abs() < 0.1, "{}", length(open[0]));
+    assert_eq!(g.facts(o).slivers, 0);
+}
+
 /// A circle of radius 10 mm as a path, its flattening turned by `phase`
 /// degrees so its corners fall at different places.
 fn disc(cx: f64, cy: f64, phase: f64) -> BezPath {
