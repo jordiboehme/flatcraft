@@ -375,13 +375,21 @@ fn read_tail(file: &Path) -> std::io::Result<Option<String>> {
 ///
 /// A log that cannot shrink to the target is only rewritten when that
 /// frees at least the room between the two limits, so a log of cuts that
-/// all must stay is not rewritten on every append. The caller holds the
-/// log lock ([`LOCK_FILE`]).
-fn compact(file: &Path) -> std::io::Result<()> {
+/// all must stay is not rewritten on every append. Such an attempt is
+/// noted in the lock file (`lock`, its log size), and the log is read in
+/// full again only once it has grown by that room, so it is not read on
+/// every append either. The caller holds the log lock ([`LOCK_FILE`]).
+fn compact(file: &Path, lock: &mut std::fs::File) -> std::io::Result<()> {
     let len = std::fs::metadata(file)?.len();
     if len <= COMPACT_ABOVE_BYTES {
         return Ok(());
     }
+    let step = COMPACT_ABOVE_BYTES - COMPACT_TO_BYTES;
+    if last_attempt(lock).is_some_and(|last| len < last.saturating_add(step)) {
+        return Ok(());
+    }
+    #[cfg(test)]
+    tests::FULL_READS.with(|n| n.set(n.get() + 1));
     let text = String::from_utf8_lossy(&std::fs::read(file)?).into_owned();
     let lines: Vec<(&str, Option<Line>)> = text
         .lines()
@@ -457,24 +465,76 @@ fn compact(file: &Path) -> std::io::Result<()> {
         }
     }
     let new_len = out.len() as u64;
-    if new_len > COMPACT_TO_BYTES && len - new_len < COMPACT_ABOVE_BYTES - COMPACT_TO_BYTES {
+    if new_len > COMPACT_TO_BYTES && len.saturating_sub(new_len) < step {
+        note_attempt(lock, Some(len));
         return Ok(());
     }
     #[cfg(test)]
     tests::during_compaction();
-    flatcraft_device::fsio::write_atomic(file, out.as_bytes())
+    flatcraft_device::fsio::write_atomic(file, out.as_bytes())?;
+    // Still above the limit after the rewrite: the cuts that are left must
+    // stay, so the next full read waits for the step as well.
+    note_attempt(lock, (new_len > COMPACT_ABOVE_BYTES).then_some(new_len));
+    Ok(())
 }
 
-/// Runs `f` while holding the exclusive log lock ([`LOCK_FILE`]).
-fn locked<T>(config_dir: &Path, f: impl FnOnce() -> std::io::Result<T>) -> std::io::Result<T> {
-    let lock = std::fs::OpenOptions::new()
+/// The log size of the last compaction that could not shrink the log, as
+/// noted in the lock file.
+fn last_attempt(lock: &mut std::fs::File) -> Option<u64> {
+    let mut text = String::new();
+    lock.seek(SeekFrom::Start(0)).ok()?;
+    lock.read_to_string(&mut text).ok()?;
+    text.trim().parse().ok()
+}
+
+/// Notes (or with `None` clears) the size of a compaction attempt that
+/// could not shrink the log. Best effort: without the note the next append
+/// only reads the log once more.
+fn note_attempt(lock: &mut std::fs::File, len: Option<u64>) {
+    let _ = lock.set_len(0).and_then(|()| {
+        lock.seek(SeekFrom::Start(0))?;
+        match len {
+            Some(len) => lock.write_all(len.to_string().as_bytes()),
+            None => Ok(()),
+        }
+    });
+}
+
+/// Takes the exclusive lock on `lock`.
+fn take_lock(lock: &std::fs::File) -> std::io::Result<()> {
+    #[cfg(test)]
+    if tests::LOCK_UNSUPPORTED.with(std::cell::Cell::get) {
+        return Err(std::io::ErrorKind::Unsupported.into());
+    }
+    lock.lock()
+}
+
+/// Runs `f` while holding the exclusive log lock ([`LOCK_FILE`]), with the
+/// lock file (it also notes the last compaction attempt).
+///
+/// A file system without file locks (`lock` is unsupported there, as on
+/// some network shares) runs `f` without the lock rather than losing the
+/// line: one FlatCraft process at a time is the common case, and only a
+/// second process appending during a compaction could lose a line then.
+fn locked<T>(
+    config_dir: &Path,
+    f: impl FnOnce(&mut std::fs::File) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let mut lock = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
+        .read(true)
         .write(true)
         .open(config_dir.join(LOCK_FILE))?;
-    lock.lock()?;
-    let result = f();
-    let _ = lock.unlock();
+    let held = match take_lock(&lock) {
+        Ok(()) => true,
+        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => false,
+        Err(e) => return Err(e),
+    };
+    let result = f(&mut lock);
+    if held {
+        let _ = lock.unlock();
+    }
     result
 }
 
@@ -484,9 +544,9 @@ fn locked<T>(config_dir: &Path, f: impl FnOnce() -> std::io::Result<T>) -> std::
 fn append_line(config_dir: &Path, line: &Line) -> std::io::Result<()> {
     std::fs::create_dir_all(config_dir)?;
     let file = path(config_dir);
-    locked(config_dir, || {
+    locked(config_dir, |lock| {
         // Best effort: a log that cannot be compacted still takes the line.
-        let _ = compact(&file);
+        let _ = compact(&file, lock);
         let mut f = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -548,6 +608,10 @@ mod tests {
         /// Runs once in the next compaction, after the log is read and
         /// before it is replaced.
         static DURING: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
+        /// How often a compaction read the whole log on this thread.
+        pub(super) static FULL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// Makes the log lock act as on a file system without file locks.
+        pub(super) static LOCK_UNSUPPORTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
     pub(super) fn during_compaction() {
@@ -648,12 +712,52 @@ mod tests {
         write_log(dir.path(), KEEP_PER_MATERIAL, "vinyl", 20_000);
         let inode = || std::fs::metadata(path(dir.path())).unwrap().ino();
         let first = inode();
+        let reads = || FULL_READS.with(std::cell::Cell::get);
+        let before = reads();
         for i in 0..3 {
             append(dir.path(), &entry(&format!("new{i}"), "vinyl", 20_000)).unwrap();
             assert_eq!(inode(), first, "append {i} rewrote the log");
         }
+        assert_eq!(
+            reads() - before,
+            1,
+            "only the first append read the whole log"
+        );
         let log = read(dir.path());
         assert_eq!(log.entries.len(), KEEP_PER_MATERIAL + 3);
+    }
+
+    /// On a file system without file locks the line is still appended,
+    /// without the lock.
+    #[test]
+    fn without_file_locks_the_line_is_still_appended() {
+        let dir = tempfile::tempdir().unwrap();
+        LOCK_UNSUPPORTED.with(|u| u.set(true));
+        let r = append(dir.path(), &entry("unlocked", "vinyl", 10));
+        LOCK_UNSUPPORTED.with(|u| u.set(false));
+        r.unwrap();
+        assert!(read(dir.path()).get("unlocked").is_some());
+    }
+
+    /// After a compaction that could not shrink the log, the log is read in
+    /// full again once it has grown by the 4 MB step, and then compacted.
+    #[test]
+    fn a_log_that_grew_by_the_step_is_read_again() {
+        let dir = tempfile::tempdir().unwrap();
+        // 10 MB of the newest cuts of one material: nothing can go.
+        write_log(dir.path(), KEEP_PER_MATERIAL, "vinyl", 20_000);
+        let reads = || FULL_READS.with(std::cell::Cell::get);
+        let before = reads();
+        append(dir.path(), &entry("a", "vinyl", 10)).unwrap();
+        assert_eq!(reads() - before, 1);
+        // 4.4 MB more: the log grew by more than the step, and the oldest
+        // cuts beyond the newest 500 can go now.
+        for i in 0..220 {
+            append(dir.path(), &entry(&format!("v{i}"), "vinyl", 20_000)).unwrap();
+        }
+        assert_eq!(reads() - before, 2, "read once more after the step");
+        let len = std::fs::metadata(path(dir.path())).unwrap().len();
+        assert!(len < 11 * 1024 * 1024, "{len}");
     }
 
     /// Unrated cuts go first; rated ones beyond the newest per material
