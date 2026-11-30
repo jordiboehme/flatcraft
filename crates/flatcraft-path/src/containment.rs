@@ -726,6 +726,30 @@ fn cell(v: f64) -> i64 {
     (v / CELL_MM).floor() as i64
 }
 
+/// Edges with an end farther out than this, in mm, are not put into the
+/// grid: their cells could be countless (an import with a vertex at
+/// 1e300). They are asked one by one instead, so a broken shape costs
+/// time per query, never an endless build. Far beyond any mat or roll.
+const INDEX_LIMIT_MM: f64 = 1e4;
+
+/// The rings that appear an odd number of times in `rings` (crossings of
+/// a ray), sorted.
+fn odd_rings(mut rings: Vec<usize>) -> Vec<usize> {
+    rings.sort_unstable();
+    rings
+        .chunk_by(|a, b| a == b)
+        .filter(|run| run.len() % 2 == 1)
+        .map(|run| run[0])
+        .collect()
+}
+
+/// True when both ends of `a`-`b` lie within [`INDEX_LIMIT_MM`].
+fn indexable(a: Point, b: Point) -> bool {
+    [a.x, a.y, b.x, b.y]
+        .iter()
+        .all(|v| v.abs() <= INDEX_LIMIT_MM)
+}
+
 /// What is kept material and what is waste, for the whole job (review C3).
 /// Classifying the whole job, not one path, means a waste move is never
 /// judged safe while it cuts a neighbour or crosses a hole into its parent.
@@ -758,6 +782,9 @@ pub struct KeptMaterial {
     row_end: HashMap<i64, i64>,
     /// The cells that hold edges: (col0, row0, col1, row1).
     extent: Option<(i64, i64, i64, i64)>,
+    /// The edges outside the grid (see [`INDEX_LIMIT_MM`]), asked by every
+    /// query.
+    far: Vec<usize>,
 }
 
 impl KeptMaterial {
@@ -851,6 +878,7 @@ impl KeptMaterial {
             cells: HashMap::new(),
             row_end: HashMap::new(),
             extent: None,
+            far: Vec::new(),
         };
         for (o, object) in objects.iter().enumerate() {
             for ring in &object.rings {
@@ -871,6 +899,10 @@ impl KeptMaterial {
     fn insert(&mut self, a: Point, b: Point, ring: usize) {
         let id = self.segs.len();
         self.segs.push((a, b, ring));
+        if !indexable(a, b) {
+            self.far.push(id);
+            return;
+        }
         let pieces = (a.distance(b) / PIECE_MM).ceil().max(1.0) as usize;
         for k in 0..pieces {
             let p0 = a.lerp(b, k as f64 / pieces as f64);
@@ -902,20 +934,31 @@ impl KeptMaterial {
     /// other rings.
     fn enclosing_rings(&self, p: Point) -> Vec<usize> {
         let (pc, pr) = (cell(p.x), cell(p.y));
-        let (Some(&end), Some((c0, ..))) = (self.row_end.get(&pr), self.extent) else {
-            return Vec::new();
+        let near = |&(a, b, _): &(Point, Point, usize)| {
+            kurbo::Line::new(a, b).nearest(p, 0.0).distance_sq <= EPS * EPS
         };
-        // An edge within EPS of p is indexed in p's own cell.
+        // An edge within EPS of p is indexed in p's own cell, or is far.
         let on: Vec<usize> = self
             .cells
             .get(&(pc, pr))
             .into_iter()
             .flatten()
+            .chain(&self.far)
             .map(|&id| self.segs[id])
-            .filter(|&(a, b, _)| kurbo::Line::new(a, b).nearest(p, 0.0).distance_sq <= EPS * EPS)
+            .filter(near)
             .map(|s| s.2)
             .collect();
-        let mut rings = Vec::new();
+        let mut rings: Vec<usize> = self
+            .far
+            .iter()
+            .map(|&id| self.segs[id])
+            .filter(|&(a, b, ring)| crosses_ray(a, b, p).is_some() && !on.contains(&ring))
+            .map(|s| s.2)
+            .collect();
+        let row = self.row_end.get(&pr).copied().zip(self.extent);
+        let Some((end, (c0, ..))) = row else {
+            return odd_rings(rings);
+        };
         // Walk p's row towards +x. Each crossing is counted in the one cell
         // that holds the crossing point.
         // Cells left of the extent hold nothing: start at the extent.
@@ -932,12 +975,7 @@ impl KeptMaterial {
                 }
             }
         }
-        rings.sort_unstable();
-        rings
-            .chunk_by(|a, b| a == b)
-            .filter(|run| run.len() % 2 == 1)
-            .map(|run| run[0])
-            .collect()
+        odd_rings(rings)
     }
 
     /// True when `p` lies strictly inside at least one ring, whatever its
@@ -1056,6 +1094,7 @@ impl KeptMaterial {
             cells: HashMap::new(),
             row_end: HashMap::new(),
             extent: None,
+            far: Vec::new(),
         };
         let mut objects: HashMap<usize, usize> = HashMap::new();
         let mut rings: HashMap<usize, usize> = HashMap::new();
@@ -1133,17 +1172,18 @@ impl KeptMaterial {
         // Every ring edge the row crosses, with its object, by the same
         // half-open rule as `crosses_ray`.
         let mut crossings: Vec<(f64, usize)> = Vec::new();
-        if let Some((c0, _, c1, _)) = self.extent {
-            let mut seen = std::collections::HashSet::new();
-            let row = cell(y);
-            for col in c0..=c1 {
-                for &id in self.cells.get(&(col, row)).into_iter().flatten() {
-                    let (a, b, ring) = self.segs[id];
-                    if seen.insert(id) && (a.y > y) != (b.y > y) {
-                        let x = a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x);
-                        crossings.push((x, ring));
-                    }
-                }
+        let mut seen = std::collections::HashSet::new();
+        let row = cell(y);
+        let in_row = self
+            .extent
+            .into_iter()
+            .flat_map(|(c0, _, c1, _)| c0..=c1)
+            .flat_map(|col| self.cells.get(&(col, row)).into_iter().flatten());
+        for &id in in_row.chain(&self.far) {
+            let (a, b, ring) = self.segs[id];
+            if seen.insert(id) && (a.y > y) != (b.y > y) {
+                let x = a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x);
+                crossings.push((x, ring));
             }
         }
         crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -1196,13 +1236,19 @@ impl KeptMaterial {
     /// accepts, `f64::INFINITY` when there is none. The search may stop
     /// early with any value above `limit` once no ring can be that near.
     fn nearest(&self, p: Point, take: impl Fn(usize) -> bool, limit: f64) -> f64 {
-        let Some((c0, r0, c1, r1)) = self.extent else {
-            return f64::INFINITY;
-        };
         let dist = |id: usize| {
             let (a, b, ring) = self.segs[id];
             take(self.ring_object[ring])
                 .then(|| kurbo::Line::new(a, b).nearest(p, 0.0).distance_sq.sqrt())
+        };
+        // The edges outside the grid, one by one.
+        let far = self
+            .far
+            .iter()
+            .filter_map(|&id| dist(id))
+            .fold(f64::INFINITY, f64::min);
+        let Some((c0, r0, c1, r1)) = self.extent else {
+            return far;
         };
         // The indexed area in millimetres, and how far p lies outside it.
         let (x0, y0) = (c0 as f64 * CELL_MM, r0 as f64 * CELL_MM);
@@ -1211,8 +1257,8 @@ impl KeptMaterial {
             .max(p.x - x1)
             .max(0.0)
             .hypot((y0 - p.y).max(p.y - y1).max(0.0));
-        if off > limit {
-            return off;
+        if off > limit || off >= far {
+            return far.min(off);
         }
         if off > (x1 - x0).max(y1 - y0) {
             // Far off the grid the rings of cells would be mostly empty:
@@ -1227,7 +1273,7 @@ impl KeptMaterial {
         // Cells nearer to p's cell than the extent hold no edges.
         let mut k = (c0 - pc).max(pc - c1).max(r0 - pr).max(pr - r1).max(0);
         let last = (pc - c0).max(c1 - pc).max(pr - r0).max(r1 - pr);
-        let mut best = f64::INFINITY;
+        let mut best = far;
         loop {
             for row in (pr - k).max(r0)..=(pr + k).min(r1) {
                 let edge_row = row == pr - k || row == pr + k;
@@ -2072,6 +2118,42 @@ mod tests {
         // Huge but finite coordinates neither overflow nor hang.
         assert!(!kept.is_kept(Point::new(-1e300, 5.0)));
         assert!(kept.distance_to_cut(Point::new(1e300, 5.0)) > 1e299);
+    }
+
+    #[test]
+    fn a_ring_with_a_huge_vertex_builds_at_once_and_answers_right() {
+        // One vertex at 1e300: its edges would fill about 1e300 cells. They
+        // are kept out of the grid and asked one by one instead.
+        let start = std::time::Instant::now();
+        let wild = tp(&[(0.0, 0.0), (1e300, 0.0), (0.0, 50.0), (0.0, 0.0)], true);
+        let kept = KeptMaterial::from_toolpaths(
+            &[sqo(2, 100.0, 100.0, 120.0, 120.0), {
+                let mut t = wild;
+                t.source.object = ObjectId(1);
+                t
+            }],
+            |_| KeepMode::Pieces,
+            Rect::new(-1000.0, -1000.0, 1000.0, 1000.0),
+        );
+        // The square of object 2 answers as before.
+        assert!(kept.is_kept(Point::new(110.0, 110.0)));
+        assert!(!kept.is_kept(Point::new(90.0, 110.0)));
+        assert!((kept.distance_to_cut(Point::new(110.0, 99.0)) - 1.0).abs() < 1e-9);
+        // The huge triangle still encloses a point near its corner, and its
+        // edges are still found.
+        assert!(kept.is_kept(Point::new(1.0, 1.0)));
+        assert!((kept.distance_to_cut(Point::new(-2.0, 10.0)) - 2.0).abs() < 1e-9);
+        // (An edge 1e300 long squares to infinity, so its nearest point is
+        // only as good as f64 allows: here its end at the origin.)
+        assert!(!kept.is_clear(Point::new(0.2, -0.5), 1.0));
+        let spans = kept.kept_spans(1.0, -10.0, 10.0);
+        assert_eq!(spans.len(), 1, "{spans:?}");
+        assert!((spans[0].0 - 0.0).abs() < 1e-9 && spans[0].1 == 10.0);
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(1),
+            "{:?}",
+            start.elapsed()
+        );
     }
 
     #[test]
