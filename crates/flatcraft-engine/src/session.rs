@@ -906,14 +906,40 @@ impl Session {
     /// The key of the cut geometry of `input`, taken from the open
     /// document `st`.
     fn cut_key(&self, st: &DocState, input: &crate::job::JobInput) -> CacheKey {
+        self.cut_key_for(st, &input.plotter, &input.material.id)
+    }
+
+    /// The key of the cut geometry of the open document `st` with
+    /// `plotter` and the material `material_id` (the tolerance and the
+    /// minimum width come from the plotter, as `JobInput` takes them).
+    fn cut_key_for(
+        &self,
+        st: &DocState,
+        plotter: &flatcraft_device::PlotterProfile,
+        material_id: &str,
+    ) -> CacheKey {
         CacheKey {
             doc_revision: st.revision(),
             profiles_revision: self.profiles.revision(),
-            plotter_id: input.plotter.id.clone(),
-            material_id: input.material.id.clone(),
-            tol: input.tolerance_mm(),
-            min_width_mm: input.min_width_mm(),
+            plotter_id: plotter.id.clone(),
+            material_id: material_id.to_string(),
+            tol: plotter.flatten_tolerance_mm,
+            min_width_mm: crate::report::min_width_mm(plotter.blade_offset_mm),
         }
+    }
+
+    /// The cached cut geometry of the active document, only while it was
+    /// built for the document and the profiles as they are now. It never
+    /// builds: the window draws it, and a frame must not wait for a build
+    /// (an input with `with_seed` builds it off the UI thread).
+    pub fn current_cut_geometry(&self) -> Option<Arc<CutGeometry>> {
+        let st = self.doc();
+        let (key, geometry) = st.cut_cache_entry()?;
+        let job = &st.document.job;
+        let plotter = self.profiles.plotter(&job.plotter_id).ok()?;
+        let material = self.profiles.material(&job.material_id).ok()?;
+        let now = self.cut_key_for(st, &plotter, &material.for_plotter(&plotter.id).id);
+        (key == now).then_some(geometry)
     }
 
     /// The cut geometry of `input`, an input of the active document, from

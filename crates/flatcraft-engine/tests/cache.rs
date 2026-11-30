@@ -739,3 +739,32 @@ fn a_save_fills_a_cold_cut_cache() {
         "its key was the reader's"
     );
 }
+
+/// The window reads the cached cut geometry only while it fits the
+/// document and the profiles as they are now, and the read never builds.
+#[test]
+fn current_cut_geometry_is_the_cache_only_while_it_fits() {
+    let d = dirs();
+    user_plotter(d.config.path(), "flatten_tolerance_mm = 0.01\n");
+    let mut s = session(&d);
+    run(&mut s, "job.set_plotter", json!({ "id": "custom" }));
+    let id = import(&mut s, &svg(SQUARE), "square");
+    assert!(s.current_cut_geometry().is_none(), "nothing built yet");
+    assert!(s.current_cut_geometry().is_none(), "the read never builds");
+    let built = s.cut_geometry().unwrap();
+    let now = s.current_cut_geometry().expect("the build fits");
+    assert!(Arc::ptr_eq(&built, &now));
+    run(&mut s, "object.move", json!({ "ids": [id], "dx_mm": 5.0 }));
+    assert!(s.current_cut_geometry().is_none(), "a move makes it stale");
+    let built = s.cut_geometry().unwrap();
+    assert!(Arc::ptr_eq(&built, &s.current_cut_geometry().unwrap()));
+    user_plotter(d.config.path(), "flatten_tolerance_mm = 0.05\n");
+    s.profiles.reload().unwrap();
+    assert!(
+        s.current_cut_geometry().is_none(),
+        "a profile edit makes it stale"
+    );
+    run(&mut s, "job.set_material", json!({ "id": "vinyl" }));
+    let _ = s.cut_geometry().unwrap();
+    assert!(s.current_cut_geometry().is_some());
+}
