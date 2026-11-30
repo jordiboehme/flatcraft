@@ -678,7 +678,7 @@ const PLAN_ROWS: [&str; 4] = ["Paths", "Weed paths", "Cut length", "Travel lengt
 /// The cards of the plan rows, in the order of [`PLAN_ROWS`].
 const PLAN_ROW_CARDS: [&str; 4] = [
     "How many paths the knife cuts, weed paths included.",
-    "The weed box and weed lines in the cut, counted in Paths too. They are dashed blue on the mat and cut after the design. Change them in the Cut bar's Order list, under Weeding.",
+    "The weed box and weed lines in the cut, counted in Paths too. They are dashed blue on the mat and cut after the design. Change them in the Cut bar's Weeding group.",
     "How far the knife cuts with the blade down.",
     "How far the head moves with the blade up, between cuts.",
 ];
@@ -1193,7 +1193,7 @@ pub const LEGEND_CUT: (&str, &str) = (
 );
 pub const LEGEND_WEED: (&str, &str) = (
     "Weed box and lines",
-    "Dashed blue lines are the weed box and weed lines: extra cuts through the waste only, so it peels off easily after the cut. Change them in the Cut bar's Order list, under Weeding.",
+    "Dashed blue lines are the weed box and weed lines: extra cuts through the waste only, so it peels off easily after the cut. Change them in the Cut bar's Weeding group.",
 );
 pub const LEGEND_TRAVEL: (&str, &str) = (
     "Travel",

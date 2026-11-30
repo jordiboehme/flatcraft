@@ -1831,6 +1831,11 @@ fn job_weeding_rows_show_the_change_dot_and_reset() {
     }
     assert!(!has(&h, "One box per object (modified)"));
     assert_eq!(change_dots(&h), 3);
+    // An unchanged row's card says it matches the default.
+    h.get_by_label("One box per object").hover();
+    h.run_plan();
+    let same = format!("Unchanged: {} says off too.", job::DEFAULT_SOURCE);
+    assert!(h.query_by_label_contains(&same).is_some(), "{same}");
     // The card names FlatCraft's default.
     let reset = h.get_by_role_and_label(Role::Button, "Reset box margin");
     reset.hover();

@@ -813,7 +813,7 @@ pub fn row_dimmed(
             "{card} Changed: {} says {}. The orange dot marks a changed value, and the arrow puts {} back.",
             s.label, s.value, s.value
         ),
-        Some(s) => format!("{card} This is the value of {}.", s.label),
+        Some(s) => format!("{card} Unchanged: {} says {} too.", s.label, s.value),
         None => card.to_string(),
     };
     let (row_rect, _) = ui.allocate_exact_size(vec2(w, metrics::ROW), Sense::hover());
