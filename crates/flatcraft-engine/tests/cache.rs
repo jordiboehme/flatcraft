@@ -768,3 +768,52 @@ fn current_cut_geometry_is_the_cache_only_while_it_fits() {
     let _ = s.cut_geometry().unwrap();
     assert!(s.current_cut_geometry().is_some());
 }
+
+/// A build that is told to stop gives nothing and keeps nothing; asked
+/// part way through the cross-object layer, it stops there too.
+#[test]
+fn a_stopped_cut_geometry_build_gives_nothing() {
+    let d = dirs();
+    let mut s = session(&d);
+    let ids: Vec<u64> = (0..3)
+        .map(|i| {
+            let id = import(&mut s, &svg(SQUARE), "square");
+            run(
+                &mut s,
+                "object.move",
+                json!({ "ids": [id], "dx_mm": 10.0 * f64::from(i) }),
+            );
+            id
+        })
+        .collect();
+    run(
+        &mut s,
+        "object.set_cut_options",
+        json!({ "ids": ids, "mode": "visible_outline" }),
+    );
+    let input = flatcraft_engine::job::JobInput::from_parts(
+        &s.doc().document,
+        s.profiles
+            .plotter(&s.doc().document.job.plotter_id)
+            .unwrap(),
+        &s.profiles
+            .material(&s.doc().document.job.material_id)
+            .unwrap(),
+    );
+    assert!(input.cut_geometry_until(&|| true).is_none());
+    assert!(input.built_cut_geometry().is_none(), "nothing kept");
+    // Stopped after the three objects' own cuts, in the visible outlines.
+    let asked = std::cell::Cell::new(0);
+    let late = || {
+        asked.set(asked.get() + 1);
+        asked.get() > 3
+    };
+    assert!(input.cut_geometry_until(&late).is_none());
+    assert!(asked.get() > 3, "it asked in the cross-object layer");
+    let whole = input.cut_geometry_until(&|| false).unwrap();
+    let cached = s.cut_geometry().unwrap();
+    for id in ids {
+        let id = flatcraft_core::document::ObjectId(id);
+        assert_eq!(whole.pieces(id), cached.pieces(id));
+    }
+}

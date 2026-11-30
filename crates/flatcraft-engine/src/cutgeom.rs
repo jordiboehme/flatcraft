@@ -310,10 +310,24 @@ pub fn objects_cut_geometry(
     min_width_mm: f64,
     previous: Option<&Arc<CutGeometry>>,
 ) -> Arc<CutGeometry> {
+    objects_cut_geometry_until(objects, tol, min_width_mm, previous, &|| false)
+        .expect("a build that is never stopped ends")
+}
+
+/// [`objects_cut_geometry`] that gives up when `stop` says so: it asks
+/// before each object's own cut, and before each weld and each visible
+/// outline of the cross-object modes. `None` if it stopped.
+pub fn objects_cut_geometry_until(
+    objects: &[JobObject],
+    tol: f64,
+    min_width_mm: f64,
+    previous: Option<&Arc<CutGeometry>>,
+    stop: &dyn Fn() -> bool,
+) -> Option<Arc<CutGeometry>> {
     if let Some(p) = previous
         && p.is_for(objects, tol, min_width_mm)
     {
-        return p.clone();
+        return Some(p.clone());
     }
     let reuse = previous
         .filter(|p| same_f64(p.tolerance_mm, tol) && same_f64(p.min_width_mm, min_width_mm));
@@ -323,9 +337,12 @@ pub fn objects_cut_geometry(
         ..CutGeometry::default()
     };
     for o in objects {
-        let solo = reuse
-            .and_then(|p| p.solo.get(&o.id).filter(|s| s.key.fits(o)).cloned())
-            .unwrap_or_else(|| Solo::cut(o, tol, min_width_mm));
+        let reused = reuse.and_then(|p| p.solo.get(&o.id).filter(|s| s.key.fits(o)).cloned());
+        let solo = match reused {
+            Some(solo) => solo,
+            None if stop() => return None,
+            None => Solo::cut(o, tol, min_width_mm),
+        };
         out.per_object.insert(o.id, solo.pieces.clone());
         out.facts.insert(o.id, solo.facts);
         out.bounds.insert(o.id, solo.bounds);
@@ -333,8 +350,8 @@ pub fn objects_cut_geometry(
         out.order.push((o.id, Flags::of(o)));
         out.cross |= o.cut.mode.is_cross_object();
     }
-    if out.cross {
-        cross::apply(objects, &mut out, tol, min_width_mm);
+    if out.cross && !cross::apply(objects, &mut out, tol, min_width_mm, stop) {
+        return None;
     }
     for o in objects {
         let slivers = out.facts(o.id).slivers;
@@ -343,7 +360,7 @@ pub fn objects_cut_geometry(
                 .push(sliver_warning(&o.name, slivers, min_width_mm));
         }
     }
-    Arc::new(out)
+    Some(Arc::new(out))
 }
 
 /// `primary` with what the objects of `extra` give on their own added for

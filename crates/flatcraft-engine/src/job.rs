@@ -650,6 +650,23 @@ impl JobInput {
             .clone()
     }
 
+    /// [`JobInput::cut_geometry`] that gives up when `stop` says so
+    /// (see [`cutgeom::objects_cut_geometry_until`]); `None` if it
+    /// stopped, and then nothing is kept.
+    pub fn cut_geometry_until(&self, stop: &dyn Fn() -> bool) -> Option<Arc<CutGeometry>> {
+        if let Some(g) = self.cut.resolved.get() {
+            return Some(g.clone());
+        }
+        let built = cutgeom::objects_cut_geometry_until(
+            &self.objects,
+            self.tolerance_mm(),
+            self.min_width_mm(),
+            self.cut.seed.as_ref(),
+            stop,
+        )?;
+        Some(self.cut.resolved.get_or_init(|| built).clone())
+    }
+
     /// The cut geometry if it was built (or taken from the seed) already.
     pub fn built_cut_geometry(&self) -> Option<Arc<CutGeometry>> {
         self.cut.resolved.get().cloned()

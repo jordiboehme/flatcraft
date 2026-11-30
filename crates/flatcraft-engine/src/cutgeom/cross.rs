@@ -581,7 +581,14 @@ fn areas_overlap(a: &[Contour], b: &[Contour], tol: f64) -> bool {
 /// Works out the cross-object modes of `objects` over the first layer
 /// already in `out` (its solo pieces), and writes the final pieces, facts
 /// and boxes of the objects in those modes.
-pub(super) fn apply(objects: &[JobObject], out: &mut CutGeometry, tol: f64, min_width: f64) {
+/// Returns false, with `out` left half done, if `stop` said so first.
+pub(super) fn apply(
+    objects: &[JobObject],
+    out: &mut CutGeometry,
+    tol: f64,
+    min_width: f64,
+    stop: &dyn Fn() -> bool,
+) -> bool {
     let tol = tolerance_of(tol);
     let painted = |k: usize| -> &[Painted] {
         let o = &objects[k];
@@ -655,6 +662,9 @@ pub(super) fn apply(objects: &[JobObject], out: &mut CutGeometry, tol: f64, min_
     }
     let mut welded = Vec::new();
     for (back, group) in &welds {
+        if stop() {
+            return false;
+        }
         let members: Vec<(&[CutPath], &[Painted])> = group
             .iter()
             .map(|&k| (objects[k].geometry.as_slice(), painted(k)))
@@ -697,6 +707,9 @@ pub(super) fn apply(objects: &[JobObject], out: &mut CutGeometry, tol: f64, min_
         for (k, o) in objects.iter().enumerate().skip(first) {
             if o.cut.mode != CutMode::VisibleOutline {
                 continue;
+            }
+            if stop() {
+                return false;
             }
             let base = out.solo[&o.id].pieces.clone();
             let mut pieces = Vec::new();
@@ -788,6 +801,7 @@ pub(super) fn apply(objects: &[JobObject], out: &mut CutGeometry, tol: f64, min_
             out.regions.insert(id, std::sync::Arc::new(region));
         }
     }
+    true
 }
 
 /// Takes the pieces of a visible outline that run along the seen strip

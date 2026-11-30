@@ -372,25 +372,40 @@ pub fn iron_on_reminder(input: &JobInput) -> Option<Item> {
 /// hidden and skipped ones: they may be cut later), except the test shape
 /// itself, which moves there.
 pub fn test_shape_spot(input: &JobInput) -> Option<kurbo::Point> {
-    let area = cutting_area(input)?;
     let taken: Vec<Rect> = input
         .objects
         .iter()
         .filter(|o| !is_test_shape(&o.name, &o.geometry))
         .filter_map(|o| report::object_bounds(input, o))
         .collect();
+    test_shape_spot_among(&input.plotter, &input.job, &taken)
+}
+
+/// [`test_shape_spot`] with the boxes of what is cut already worked out
+/// by the caller (test shapes left out), so it builds no cut geometry.
+/// The window passes the boxes it keeps per object, which are the same
+/// cut-aware boxes, and calls it in the frame.
+pub fn test_shape_spot_among(
+    plotter: &flatcraft_device::PlotterProfile,
+    job: &flatcraft_core::document::JobSettings,
+    taken: &[Rect],
+) -> Option<kurbo::Point> {
+    let area = cutting_area(plotter, job)?;
     crate::placement::free_spot(
         area,
-        &taken,
+        taken,
         Vec2::new(TEST_SQUARE_MM, TEST_SQUARE_MM),
         TEST_SHAPE_GAP_MM,
     )
 }
 
-fn cutting_area(input: &JobInput) -> Option<Rect> {
-    crate::commands::effective_media(&input.plotter, &input.job)
+fn cutting_area(
+    plotter: &flatcraft_device::PlotterProfile,
+    job: &flatcraft_core::document::JobSettings,
+) -> Option<Rect> {
+    crate::commands::effective_media(plotter, job)
         .ok()
-        .and_then(|(m, _)| input.plotter.cutting_area(&m.id))
+        .and_then(|(m, _)| plotter.cutting_area(&m.id))
 }
 
 /// "1 pass", "3 passes".
@@ -943,7 +958,7 @@ fn mirror(input: &JobInput) -> Item {
     let sheet = design_ids.len() + follow.len();
     // The group mirrors in place (its box stays), so the result is inside
     // the cutting area exactly when the objects are now.
-    let off_ids: Vec<u64> = cutting_area(input)
+    let off_ids: Vec<u64> = cutting_area(&input.plotter, &input.job)
         .map(|area| {
             design
                 .iter()
