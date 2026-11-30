@@ -547,3 +547,50 @@ fn the_description_is_read_without_the_sources() {
     std::fs::write(&path, b"not a zip").unwrap();
     assert!(project::read_description(&path).is_err());
 }
+
+/// Floats are read back exactly as they were written: a project round trip
+/// of awkward values (full 17-digit mantissas, tiny and large magnitudes)
+/// gives the same bits (serde_json's float_roundtrip).
+#[test]
+fn awkward_floats_round_trip_exactly() {
+    let mut doc = Document::new(job());
+    let mut values = Vec::new();
+    for i in 0..400u32 {
+        let id = doc.add(
+            format!("o{i}"),
+            Source::Svg {
+                name: "o.svg".into(),
+                bytes: b"<svg/>".to_vec().into(),
+            },
+            vec![square(10.0)],
+        );
+        let f = f64::from(i);
+        // Full mantissas over many magnitudes, all inside the sane ranges.
+        let x = (f * 0.731_058_578_630_004_9).sin() * 10f64.powi(i32::try_from(i % 6).unwrap() - 3);
+        let y = (f * 1.618_033_988_749_895).cos() * 123.456_789_012_345_67;
+        let t = &mut doc.get_mut(id).unwrap().transform;
+        t.center_mm = Point::new(x * 400.0, y);
+        t.rotation_deg = (f * 0.123_456_789_012_345_67).sin() * 179.999_999_999_999_97;
+        t.scale_x = 1.0 + (f * 2.718_281_828_459_045).sin() * 0.999_999_999_999;
+        t.scale_y = 1.0 / 3.0 + f * 1e-13;
+        values.push(*t);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("floats.flatcraft");
+    project::save(&doc, &path).unwrap();
+    let loaded = project::load(&path).unwrap();
+    for (o, want) in loaded.objects.iter().zip(&values) {
+        let got = &o.transform;
+        let bits = |t: &flatcraft_core::transform::Transform| {
+            [
+                t.center_mm.x,
+                t.center_mm.y,
+                t.rotation_deg,
+                t.scale_x,
+                t.scale_y,
+            ]
+            .map(f64::to_bits)
+        };
+        assert_eq!(bits(got), bits(want), "{}", o.name);
+    }
+}
