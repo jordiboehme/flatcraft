@@ -1509,6 +1509,13 @@ pub(crate) fn split_necks(shape: &[Contour], min_width: f64, tolerance: f64) -> 
     if !(half.is_finite() && half > tolerance) || shape.first().is_none_or(|c| c.len() < 3) {
         return None;
     }
+    // A convex shape has no neck: any thin part of it is a tip. Cheap to
+    // tell, and it spares the opening for dots, discs and plain blocks.
+    if let [outer] = shape
+        && is_convex(outer)
+    {
+        return None;
+    }
     // Round joins of segments no longer than a tenth of the radius.
     let style = |offset: f64| OutlineStyle::new(offset).line_join(LineJoin::Round(0.1));
     let source: Vec<Vec<Contour>> = vec![shape.to_vec()];
@@ -1553,6 +1560,24 @@ pub(crate) fn split_necks(shape: &[Contour], min_width: f64, tolerance: f64) -> 
         .filter(|s: &Vec<Contour>| !s.is_empty())
         .collect();
     Some(Necks { wide, necks })
+}
+
+/// True when the closed contour `c` turns the same way at every vertex
+/// (straight runs and repeated points allowed).
+fn is_convex(c: &[[f64; 2]]) -> bool {
+    let n = c.len();
+    let mut sign = 0.0f64;
+    for k in 0..n {
+        let (a, b, d) = (c[k], c[(k + 1) % n], c[(k + 2) % n]);
+        let cross = (b[0] - a[0]) * (d[1] - b[1]) - (b[1] - a[1]) * (d[0] - b[0]);
+        if cross != 0.0 {
+            if sign != 0.0 && cross.signum() != sign {
+                return false;
+            }
+            sign = cross.signum();
+        }
+    }
+    true
 }
 
 /// How far a point of a thin part may lie from the shape's own edge and
@@ -2498,6 +2523,29 @@ pub(crate) mod tests {
         let strip = vec![vec![[0.0, 0.0], [50.0, 0.0], [50.0, 0.1], [0.0, 0.1]]];
         assert!((mean_width(&[strip]) - 0.1).abs() < 1e-3);
         assert_eq!(mean_width(&[]), 0.0);
+    }
+
+    #[test]
+    fn convex_shapes_are_told_apart_from_others() {
+        let square = [
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0],
+            [5.0, 10.0],
+            [0.0, 10.0],
+        ];
+        assert!(is_convex(&square));
+        let ell = [
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 5.0],
+            [5.0, 5.0],
+            [5.0, 10.0],
+            [0.0, 10.0],
+        ];
+        assert!(!is_convex(&ell));
+        // A convex shape never has a neck: the opening is not even tried.
+        assert_eq!(split_necks(&[square.to_vec()], 0.125, 0.01), None);
     }
 
     #[test]
