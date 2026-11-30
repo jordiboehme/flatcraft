@@ -1,6 +1,7 @@
 //! The cut log: what was sent, with which settings, and how it went. One
-//! JSON object per line in `<config dir>/cut-log.jsonl`, only ever
-//! appended to, never sent anywhere.
+//! JSON object per line in `<config dir>/cut-log.jsonl`, appended to and
+//! never sent anywhere. Above 8 MB it is compacted before the next line
+//! (see `compact`): rated cuts and the newest cuts per material stay.
 //!
 //! Two kinds of line:
 //! - `{"kind":"cut", ...}`: a completed send ([`CutEntry`]), written by
@@ -282,7 +283,8 @@ pub fn new_id() -> String {
 
 /// Reads the log in `config_dir`. A missing file is an empty log; a file
 /// that cannot be read is an empty log with a diagnostic. Of a file larger
-/// than 16 MB only the newest part is read.
+/// than 16 MB only the newest part is read; compaction keeps the log well
+/// below that.
 pub fn read(config_dir: &Path) -> CutLog {
     let file = path(config_dir);
     let mut log = CutLog::default();

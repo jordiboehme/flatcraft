@@ -38,7 +38,7 @@ command!(
     mutates: false,
     params: NoParams,
     run: run_list,
-    description: "Lists the plotter and material presets, built-in (system) and user-made. After each real plotter (not File Output) comes its simulator entry, id simulator:<plotter id> and name \"Simulator (<plotter name>)\" (simulator true, system true): set it with job.set_plotter and job.send plans and simulates exactly what that plotter would get, without writing or cutting anything. It is not a preset and cannot be changed. Returns {plotters: [{id, name, system, inherits, simulator}], materials: [{id, name, system, inherits, group}]}. group is vinyl, iron_on, paper_and_card or other (null when the preset cannot be read): the groups of the window's material picker. Use profiles.get for the values and the tips.",
+    description: "Lists the plotter and material presets, built-in (system) and user-made. After each real plotter (not File Output) comes its simulator entry, id simulator:<plotter id> and name \"Simulator (<plotter name>)\" (simulator true, system as its plotter): set it with job.set_plotter and job.send plans and simulates exactly what that plotter would get, without writing or cutting anything. It is not a preset and cannot be changed. Returns {plotters: [{id, name, system, inherits, simulator}], materials: [{id, name, system, inherits, group}]}. group is vinyl, iron_on, paper_and_card or other (null when the preset cannot be read): the groups of the window's material picker. Use profiles.get for the values and the tips.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
