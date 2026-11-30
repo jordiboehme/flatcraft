@@ -75,6 +75,7 @@ Screenshots are coming. The app is still teasing its hair for the album cover.
 - **A simpler Cut workspace:** one screen with the most used settings on top, and the simulator as a device you can send a job to.
 - **Several machines at once:** queue jobs like on a printer, see what's cutting from anywhere in the app, pause, resume or stop.
 - **Your plotter, even if FlatCraft can't drive it:** export the prepared job as a file that your machine's own software can open, for example Cricut Design Space or Silhouette Studio.
+- **Wi-Fi for USB plotters:** a small ESP32 board with FlatCraft firmware plugs into your plotter's USB port and lets FlatCraft cut over Wi-Fi.
 - **Easy install:** a signed app, Homebrew and updates from inside the app.
 
 ## Build from source
