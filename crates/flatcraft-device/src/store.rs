@@ -383,11 +383,14 @@ pub struct ProfileStore {
 }
 
 /// Profiles resolved since the last save or delete. Only good ones: an
-/// error is resolved again (it is rare and its type is not `Clone`).
+/// error is resolved again (it is rare and its type is not `Clone`). The
+/// plotter list ([`ProfileStore::plotters`]) is kept whole, so a broken
+/// preset is not resolved again on every call for its simulator entry.
 #[derive(Debug, Clone, Default)]
 struct Resolved {
     plotters: HashMap<String, PlotterProfile>,
     materials: HashMap<String, MaterialProfile>,
+    plotter_list: Option<Vec<PresetInfo>>,
 }
 
 impl Clone for ProfileStore {
@@ -778,9 +781,13 @@ impl ProfileStore {
 
     /// The plotter presets, system ones first, each followed by its
     /// simulator entry when it is a real plotter (not File Output) that
-    /// resolves: id `simulator:<id>`, named "Simulator (<name>)", system
-    /// and `simulator` true.
+    /// resolves: id `simulator:<id>`, named "Simulator (<name>)",
+    /// `simulator` true and `system` as its plotter's. Cached until the
+    /// next save or delete.
     pub fn plotters(&self) -> Vec<PresetInfo> {
+        if let Some(list) = &self.resolved().plotter_list {
+            return list.clone();
+        }
         let mut out = Vec::new();
         for info in self.infos(Kind::Plotter) {
             let sim = self
@@ -789,13 +796,14 @@ impl ProfileStore {
                 .map(|p| PresetInfo {
                     id: p.id,
                     name: p.name,
-                    system: true,
+                    system: info.system,
                     inherits: None,
                     simulator: true,
                 });
             out.push(info);
             out.extend(sim);
         }
+        self.resolved().plotter_list = Some(out.clone());
         out
     }
 
@@ -888,6 +896,10 @@ impl ProfileStore {
         if imitated(id).is_some() {
             return self.simulator(id);
         }
+        self.checked_plotter(id)
+    }
+
+    fn checked_plotter(&self, id: &str) -> Result<PlotterProfile, ProfileError> {
         if let Some(p) = self.resolved().plotters.get(id) {
             return Ok(p.clone());
         }
@@ -901,12 +913,22 @@ impl ProfileStore {
 
     /// The synthetic simulator profile `id` (see [`ProfileStore::plotter`]).
     fn simulator(&self, id: &str) -> Result<PlotterProfile, ProfileError> {
+        self.simulator_of(id, |inner| self.checked_plotter(inner))
+    }
+
+    /// The simulator profile `id` built on the plotter `plotter` gives for
+    /// the imitated id: checked or unchecked.
+    fn simulator_of(
+        &self,
+        id: &str,
+        plotter: impl Fn(&str) -> Result<PlotterProfile, ProfileError>,
+    ) -> Result<PlotterProfile, ProfileError> {
         let unknown = || ProfileError::UnknownPreset { id: id.to_string() };
         let inner = imitated(id).ok_or_else(unknown)?;
         if imitated(inner).is_some() {
             return Err(unknown());
         }
-        let mut p = self.plotter(inner)?;
+        let mut p = plotter(inner)?;
         if !matches!(p.transport, TransportSpec::Usb { .. }) {
             return Err(unknown());
         }
@@ -922,7 +944,7 @@ impl ProfileStore {
     /// [`ProfileStore::plotter`].
     pub fn plotter_unchecked(&self, id: &str) -> Result<PlotterProfile, ProfileError> {
         if imitated(id).is_some() {
-            return self.simulator(id);
+            return self.simulator_of(id, |inner| self.resolve(Kind::Plotter, inner));
         }
         self.resolve(Kind::Plotter, id)
     }
@@ -1285,6 +1307,64 @@ mod tests {
             Err(ProfileError::Invalid { .. })
         ));
         assert!(parse_system("id = \"fine\"", "fine").is_ok());
+    }
+
+    /// A user plotter with a value the checks refuse, written by hand.
+    fn wild_store() -> (tempfile::TempDir, ProfileStore) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("plotters")).unwrap();
+        std::fs::write(
+            dir.path().join("plotters/wild.toml"),
+            "id = \"wild\"\nname = \"Wild\"\ninherits = \"silhouette-cameo-2\"\nflatten_tolerance_mm = 50.0\n",
+        )
+        .unwrap();
+        let store = ProfileStore::load(dir.path()).unwrap();
+        (dir, store)
+    }
+
+    #[test]
+    fn an_unchecked_simulator_does_not_go_through_the_checks() {
+        let (_d, store) = wild_store();
+        assert!(store.plotter("wild").is_err());
+        assert!(store.plotter("simulator:wild").is_err());
+        assert!(store.plotter_unchecked("wild").is_ok());
+        let sim = store.plotter_unchecked("simulator:wild").unwrap();
+        assert_eq!(sim.transport, TransportSpec::Simulator);
+        assert_eq!(sim.flatten_tolerance_mm, 50.0);
+    }
+
+    #[test]
+    fn the_plotter_list_is_cached_with_its_broken_presets() {
+        let (_d, mut store) = wild_store();
+        let first = store.plotters();
+        let before = resolves();
+        assert_eq!(store.plotters(), first);
+        assert_eq!(resolves(), before, "a broken preset is not resolved again");
+        // A save drops the list.
+        let mut mine = store.plotter("silhouette-cameo-2").unwrap();
+        mine.id = "mine".into();
+        mine.name = "Mine".into();
+        store
+            .save_user_plotter(&mine, "silhouette-cameo-2")
+            .unwrap();
+        assert!(store.plotters().iter().any(|p| p.id == "simulator:mine"));
+    }
+
+    #[test]
+    fn a_user_plotters_simulator_entry_is_not_a_system_preset() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = ProfileStore::load(dir.path()).unwrap();
+        let mut mine = store.plotter("silhouette-cameo-2").unwrap();
+        mine.id = "mine".into();
+        mine.name = "Mine".into();
+        store
+            .save_user_plotter(&mine, "silhouette-cameo-2")
+            .unwrap();
+        let list = store.plotters();
+        let sim = |id: &str| list.iter().find(|p| p.id == simulator_id(id)).unwrap();
+        assert!(!sim("mine").system);
+        assert!(sim("mine").simulator);
+        assert!(sim("silhouette-cameo-2").system);
     }
 
     #[test]
