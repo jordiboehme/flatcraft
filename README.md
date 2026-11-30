@@ -45,36 +45,37 @@ One Rust app. No account, no cloud, no subscription. Where we're going, we don't
 
 Early. Nothing to download yet, but you can build it.
 
-- Done: M1, the slicer app with File Output. It was built in the open, one reviewed task at a time ([PR #1](https://github.com/jordiboehme/flatcraft/pull/1)).
-- Next: M2, a knife simulator that measures cut quality, and the final path algorithms.
-- Then: M3, cutting over USB on a real plotter, with ruler tests and a calibration wizard.
-- Later: M4, a signed app, Homebrew and self-update.
+FlatCraft already prepares every job up to the blade: import, arrange, pick plotter and material, check the cut and see exactly what the knife will do. The jobs land in File Output for now, byte for byte what the plotter would get. Cutting over USB is the next big step.
 
-Star the repo if you want to see it cut. Don't stop believin'.
+It's built in the open, one reviewed task at a time. Star the repo if you want to see it cut. Don't stop believin'.
 
 ## What it does
 
-M1 is the slicer half: everything up to the blade. The jobs land in File Output for now, byte for byte what the plotter would get.
-
 - **Import in true size:** SVG in px, mm or inches comes in at the right size. PNG, JPEG, WebP and GIF are traced into cut outlines. The Trace dialog shows a live preview and counts the specks it cleans up, so dust on a scan doesn't turn into confetti.
-- **Cut what you mean:** cut all lines as drawn, or the outlines of the objects. Strokes are cut on auto, as a centre line or around their outline.
-- **Cut quality first:** holes before outlines, so a piece never moves before it's done. An overcut that closes every shape. Passes that finish one shape, lap by lap, before the blade moves on.
-- **Arrange like a slicer:** move, scale, rotate, mirror, align and auto-arrange on the mat. No vector editor, no node fiddling: bring it in, place it, cut it.
-- **Mats that know their grid:** every mat has a colour and a printed grid with an origin you can calibrate. FlatCraft's 0,0 is the 0,0 printed on your mat, so what you see on the canvas is where the blade goes.
+- **Cut what you mean:** cut all lines as drawn, the outline of each object, one merged outline for shapes that overlap, or only what you can see. Strokes are cut on auto, as a centre line or around their outline. The canvas shows every shape the way it will be cut.
+- **Keep what you need:** keep the pieces, the sheet as a stencil, or both. FlatCraft plans the weeding for you, with boxes and lines that make the waste easy to peel off.
+- **Cut quality first:** holes before outlines, so a piece never moves before it's done. An overcut that closes every shape. Passes that finish one shape, lap by lap, before the blade moves on. Pick the cut order: best quality, fastest, or the outlines last.
+- **A knife simulator:** FlatCraft simulates the blade and grades the cut, and it shows the worst spots before you waste any vinyl.
+- **Hints, not walls:** tiny shapes, objects that nearly touch, a design that has to be mirrored for iron-on, a material you never cut before. FlatCraft tells you and offers a fix, but your creative layout is never blocked.
+- **Arrange like a slicer:** move, scale, rotate, mirror, align, distribute, group, copy in rows or in a circle, and auto-arrange on the mat. No vector editor, no node fiddling: bring it in, place it, cut it.
+- **Mats that know their grid:** every mat has a printed grid with an origin you can calibrate, and a colour you can pick. FlatCraft's 0,0 is the 0,0 printed on your mat, so what you see on the canvas is where the blade goes.
 - **Linked source files:** FlatCraft remembers where a design came from. Changed it in another app? Reload. Moved it? Reconnect. Done with it? Unlink. The project keeps its own copy, so a missing file never breaks a project.
-- **Two workspaces:** Prepare (ribbon, objects, settings) and Cut (device and material, path preview with the cut order, and a timeline to scrub through the job).
+- **Two workspaces:** Prepare to place and size your design, Cut to see the cut order, play the job like a video and send it.
 - **File Output:** the exact bytes the plotter would get, plus a readable listing that names the object, path and pass of every command. Think G-code for your plotter. It's the default device, so nothing moves by accident. The files land in `<Documents>/FlatCraft Output`; pick another folder in Settings > App.
 - **One app, many plotters:** every machine gets a profile: the language it speaks, how it connects and what it can do. A new plotter is a new profile, not a new app.
-- **Profiles, PrusaSlicer style:** plotter and material presets with inheritance, edited in the Profiles window. Speed, force, passes and overcut per material, and a quick override per job.
+- **Profiles, PrusaSlicer style:** plotter, material and mat presets with inheritance, and common materials ready out of the box. Speed, force, passes and overcut per material, and a quick override per job.
 - **Agents welcome, blade stays yours:** an agent can prepare jobs and send them to File Output. A USB cut started by an agent waits for your click in the window, or for a setting you turned on yourself.
 - **Test patterns and a capture tool:** a test sheet with squares, circles, sharp tips, an asymmetric F and rulers, to check scale and mirroring. And `cargo xtask capture`, which turns a Wireshark recording of the vendor software into test fixtures, for the clean-room protocol work.
 
 Screenshots are coming. The app is still teasing its hair for the album cover.
 
-### What comes next
+### Coming up
 
-- **M2:** a knife simulator that scores every cut, start points on corners, passes chained without lifting the blade, and the final path order.
-- **M3:** cutting over USB on a real plotter, plus a calibration and mat assistant that measures your mat's grid for you.
+- **Cutting over USB** on a real plotter, the Silhouette Cameo 2 first, plus a calibration and mat assistant that measures your mat's grid for you.
+- **A simpler Cut workspace:** one screen with the most used settings on top, and the simulator as a device you can send a job to.
+- **Several machines at once:** queue jobs like on a printer, see what's cutting from anywhere in the app, pause, resume or stop.
+- **Your plotter, even if FlatCraft can't drive it:** export the prepared job as a file that your machine's own software can open, for example Cricut Design Space or Silhouette Studio.
+- **Easy install:** a signed app, Homebrew and updates from inside the app.
 
 ## Build from source
 
@@ -160,7 +161,7 @@ Super massive stability stuff, as Felix Schelhasse would say. Here's FlatCraft's
 
 - **Yours:** you bought the plotter, so you decide how it cuts. Your files, your machine, your settings. No account, no cloud, no subscription.
 - **Local only:** no cloud services, no telemetry. Your designs stay on your machine.
-- **Measured, not guessed:** cut quality gets tested with a knife simulator (M2) and with a ruler on real paper (M3).
+- **Measured, not guessed:** cut quality gets tested with a knife simulator, and with a ruler on real paper.
 - **Clean licenses:** FlatCraft uses only libraries with permissive or MPL licenses.
 - **Honest output:** when something can't be cut, FlatCraft says what and why.
 
