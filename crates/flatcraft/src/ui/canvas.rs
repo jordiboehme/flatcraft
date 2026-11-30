@@ -1040,9 +1040,15 @@ pub fn show(
             t.text_dim,
         );
     }
-    draw_objects(&painter, snap, &view, mat_rgb, 1.0, false, |id| {
-        drag_preview(st.drag.as_ref(), snap, id)
-    });
+    st.canvas_drawn = draw_objects(
+        &painter,
+        snap,
+        &view,
+        mat_rgb,
+        1.0,
+        ObjectLayer::Prepare(snap.cut.as_deref()),
+        |id| drag_preview(st.drag.as_ref(), snap, id),
+    );
     let mut did_not_fit = Vec::new();
     if let Some(p) = st.panel.as_ref() {
         // Packed once per change, for the ghosts, the fixed objects and
@@ -1173,36 +1179,101 @@ pub(crate) fn draw_mat(
     (mat_rgb, contrast)
 }
 
-/// Draws the visible objects in their colours (contrast rule), each placed
-/// by its centre and an optional extra affine (a drag preview). `alpha`
-/// fades them (the Cut workspace draws toolpaths on top). An object that is
-/// skipped (not cut) is drawn dimmed with a dashed outline, or not at all
-/// when `cut_preview` is set.
+/// Where [`draw_objects`] draws.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum ObjectLayer<'a> {
+    /// Prepare: the objects as they will be cut, in the cut colour, from
+    /// the cut geometry shown (see `cutview::Look`); their own shapes while
+    /// there is none.
+    Prepare(Option<&'a super::cutview::Shown>),
+    /// Cut: the objects as drawn, under the toolpaths; skipped ones are
+    /// left out.
+    UnderToolpaths,
+}
+
+/// Draws the visible objects, each placed by its centre and an optional
+/// extra affine (a drag preview). `alpha` fades them (the Cut workspace
+/// draws toolpaths on top). An object that is skipped (not cut) is drawn
+/// dimmed with a dashed outline in its own colour (contrast rule), or not
+/// at all under the toolpaths. Returns what was drawn.
 pub(crate) fn draw_objects(
     painter: &egui::Painter,
     snap: &Snapshot,
     view: &CanvasView,
     mat_rgb: [u8; 3],
     alpha: f32,
-    cut_preview: bool,
+    layer: ObjectLayer<'_>,
     extra: impl Fn(u64) -> Option<kurbo::Affine>,
-) {
+) -> super::cutview::Drawn {
+    use super::cutview::Look;
+    let (cut_preview, cut) = match layer {
+        ObjectLayer::Prepare(shown) => (false, Some(shown)),
+        ObjectLayer::UnderToolpaths => (true, None),
+    };
+    let as_cut = cut.is_some();
+    let cut = cut.flatten();
+    let cut_rgb = rgb(cut_colour(mat_rgb));
+    let mut drawn = super::cutview::Drawn {
+        cut_colour: cut_rgb,
+        ..Default::default()
+    };
+    let looks = cut.map(|c| c.looks(&snap.objects, |id| extra(id).is_some()));
     for o in snap.objects.iter().filter(|o| o.visible) {
         if cut_preview && !o.cut_enabled {
             continue;
         }
-        let alpha = if o.cut_enabled { alpha } else { alpha * 0.6 };
+        let look = looks.as_ref().and_then(|l| l.get(&o.id));
+        let drag = extra(o.id);
+        let faint = matches!(look, Some(Look::Faint));
+        match look {
+            Some(Look::Nothing) => continue,
+            Some(Look::Pieces(moved, lines, n)) => {
+                drawn.pieces += n;
+                let place =
+                    drag.unwrap_or(kurbo::Affine::IDENTITY) * kurbo::Affine::translate(*moved);
+                let stroke = Stroke::new(1.25, cut_rgb.gamma_multiply(alpha));
+                for line in lines.iter() {
+                    let pts: Vec<Pos2> = line
+                        .points
+                        .iter()
+                        .map(|p| view.mm_to_screen(place * *p))
+                        .collect();
+                    if line.closed {
+                        painter.add(egui::Shape::closed_line(pts, stroke));
+                    } else {
+                        painter.add(egui::Shape::line(pts, stroke));
+                    }
+                }
+                continue;
+            }
+            Some(Look::Faint) => drawn.faint += 1,
+            Some(Look::Plain) | None => drawn.plain += usize::from(o.cut_enabled),
+        }
+        let alpha = if faint {
+            alpha * 0.35
+        } else if o.cut_enabled {
+            alpha
+        } else {
+            alpha * 0.6
+        };
         let base = kurbo::Affine::translate(o.transform.center_mm.to_vec2());
-        let place = extra(o.id).map_or(base, |p| p * base);
+        let place = drag.map_or(base, |p| p * base);
         for line in &o.shape.lines {
-            let colour = rgb(object_colour(line.colour, mat_rgb)).gamma_multiply(alpha);
+            // As cut: what is cut is in the cut colour, the rest keeps
+            // its own.
+            let colour = if as_cut && o.cut_enabled && !faint {
+                cut_rgb
+            } else {
+                rgb(object_colour(line.colour, mat_rgb))
+            }
+            .gamma_multiply(alpha);
             let pts: Vec<Pos2> = line
                 .points
                 .iter()
                 .map(|p| view.mm_to_screen(place * *p))
                 .collect();
             let stroke = Stroke::new(1.25, colour);
-            if !o.cut_enabled {
+            if !o.cut_enabled || faint {
                 let mut pts = pts;
                 if line.closed
                     && let Some(first) = pts.first().copied()
@@ -1217,6 +1288,7 @@ pub(crate) fn draw_objects(
             }
         }
     }
+    drawn
 }
 
 /// The colour of the ghost preview's dashes.

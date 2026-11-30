@@ -9,6 +9,7 @@ pub mod canvas;
 pub mod collapse;
 pub mod context_menu;
 pub mod cut;
+pub mod cutview;
 pub mod debug;
 pub mod dialog;
 pub mod export_dialog;
@@ -2453,6 +2454,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         }
         app.ui.cut.sim.poll(&ctx, &app.session);
         app.ui.prepare.cache.collect();
+        // The canvas's cut geometry (Prepare's snapshot takes it there).
+        if let Some((doc, rev, input)) = app.ui.prepare.cut_view.poll(&ctx) {
+            lock(&app.session).offer_cut_geometry(doc, rev, &input);
+        }
     } else {
         app.ui.home.collect(&ctx);
     }

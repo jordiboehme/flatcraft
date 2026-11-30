@@ -1360,6 +1360,35 @@ fn ring_direction_saves_to_user_plotter() {
 }
 
 #[test]
+fn host_fields_save_to_user_plotter() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, &s);
+    save_as_my_cameo(&mut h);
+    click(&mut h, "Knife compensation");
+    click(&mut h, "Host");
+    type_into(&mut h, "Host offset (mm)", "0.3");
+    type_into(&mut h, "Pivot threshold (deg)", "10");
+    click(&mut h, "Save preset");
+    let st = store(&s);
+    assert_eq!(
+        st.modified_plotter_fields("user-my-cameo"),
+        ["knife_compensation"]
+    );
+    assert_eq!(
+        st.plotter("user-my-cameo").unwrap().knife_compensation,
+        flatcraft_device::KnifeCompensation::Host {
+            offset_mm: 0.3,
+            pivot_threshold_deg: 10.0
+        }
+    );
+    let t = plotter_toml(&dir, "user-my-cameo");
+    let host = &t["knife_compensation"]["Host"];
+    assert_eq!(host["offset_mm"].as_float(), Some(0.3), "{t}");
+    assert_eq!(host["pivot_threshold_deg"].as_float(), Some(10.0), "{t}");
+}
+
+#[test]
 fn corner_mode_and_min_radius_override_per_plotter() {
     use flatcraft::ui::profiles_window::{OVERRIDE_OFF, OVERSHOOT_OFF};
     let dir = tempfile::tempdir().unwrap();

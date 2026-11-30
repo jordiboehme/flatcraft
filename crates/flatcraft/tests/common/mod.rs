@@ -96,6 +96,11 @@ pub fn harness_sized(
             ui::prepare::build_shape(input)
         });
         let repaint = ctx.clone();
+        app.ui.prepare.cut_view.set_builder(move |input| {
+            slow_worker(&repaint);
+            input.cut_geometry()
+        });
+        let repaint = ctx.clone();
         app.ui.cut.set_builder(move |input| {
             slow_worker(&repaint);
             flatcraft_engine::job::build_classified(input)
@@ -145,8 +150,8 @@ pub fn settle(h: &mut AppHarness) {
 
 /// The workers that still run, by name: the source check, the shape
 /// worker, the Cut plan, the simulation, the kept mask, a long command,
-/// the object inspector's hints and Home's pictures. Each one asks for a
-/// frame when it ends, and the window takes its result on every frame,
+/// the object inspector's hints, the canvas's cut geometry and Home's
+/// pictures. Each one asks for a frame when it ends, and the window takes its result on every frame,
 /// whatever workspace shows.
 pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
     [
@@ -157,6 +162,7 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
         ("kept", app.ui.cut.kept.pending()),
         ("long command", app.long.busy()),
         ("hints", app.ui.prepare.object_hints.busy()),
+        ("cut geometry", app.ui.prepare.cut_view.busy()),
         ("home pictures", app.ui.home.busy()),
     ]
     .into_iter()
@@ -165,14 +171,15 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
 }
 
 /// The workers whose results land in the window (the plan, the
-/// simulation, the kept mask, a long command, the hints): a test waits
-/// for them before it reads what they change.
+/// simulation, the kept mask, a long command, the hints, the canvas's cut
+/// geometry): a test waits for them before it reads what they change.
 pub fn landing(app: &FlatCraftApp) -> bool {
     app.ui.cut.planning()
         || app.ui.cut.sim.busy()
         || app.ui.cut.kept.pending()
         || app.long.busy()
         || app.ui.prepare.object_hints.busy()
+        || app.ui.prepare.cut_view.busy()
 }
 
 /// Which workers run and why the last frame was painted, for a timeout.

@@ -1731,7 +1731,17 @@ fn cut_canvas(
         painter.galley(at, galley, t.text_dim);
     }
     let faded = if job.is_some() { 0.3 } else { 1.0 };
-    canvas::draw_objects(&painter, snap, &view, mat_rgb, faded, true, |_| None);
+    // The toolpaths on top are the cut; under them the objects show as
+    // drawn, so the two read apart.
+    canvas::draw_objects(
+        &painter,
+        snap,
+        &view,
+        mat_rgb,
+        faded,
+        canvas::ObjectLayer::UnderToolpaths,
+        |_| None,
+    );
     if sim_stage {
         sim_canvas(ui, &painter, rect, snap, st, t, (mat_rgb, contrast));
     } else if let Some(job) = &job {

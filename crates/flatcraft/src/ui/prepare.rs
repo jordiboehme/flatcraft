@@ -18,11 +18,13 @@ use flatcraft_core::nodes::Tree;
 use flatcraft_core::transform::Transform;
 use flatcraft_device::{MaterialProfile, Media, MediaKind, PlotterProfile, PresetInfo};
 use flatcraft_engine::commands::{placed_bounds, sources};
+use flatcraft_engine::cutgeom::CutGeometry;
 use flatcraft_engine::job::JobInput;
 use serde_json::json;
 
 use super::arrange::{self, ArrangePanel};
 use super::canvas::{self, CanvasView};
+use super::cutview;
 use super::rails::{self, Side, SidePanel};
 use super::theme::Tokens;
 use super::{Action, FlatCraftApp, lock, objects, settings};
@@ -395,6 +397,10 @@ pub struct PrepareState {
     pub inspector_fields: bool,
     /// The hints of the selected objects, for the object inspector.
     pub object_hints: super::inspector::object::Hints,
+    /// The cut geometry the canvas draws, and its worker.
+    pub cut_view: cutview::CutView,
+    /// What the canvas drew last frame (tests).
+    pub canvas_drawn: cutview::Drawn,
 }
 
 /// The Rename dialog: its object and the name typed so far.
@@ -488,6 +494,8 @@ impl Default for PrepareState {
             inspector_key: None,
             inspector_fields: false,
             object_hints: Default::default(),
+            cut_view: Default::default(),
+            canvas_drawn: Default::default(),
         }
     }
 }
@@ -933,6 +941,11 @@ pub struct ObjView {
     /// The source bytes, shared with the document. See [`ObjView::same_source`].
     pub source: Arc<[u8]>,
     pub shape: Arc<Shape>,
+    /// The object's geometry, shared with the document: the canvas tells
+    /// by it whether its cut geometry still fits (`cutview`).
+    pub geometry: Arc<Vec<CutPath>>,
+    /// Its geometry's box in local mm (`Object::local_bounds`).
+    pub local_bounds: kurbo::Rect,
 }
 
 impl ObjView {
@@ -1033,6 +1046,10 @@ pub struct Snapshot {
     /// The newest cut with the document's material rated good (see
     /// `CutLog::last_good`), for the "It didn't cut right..." helper.
     pub last_good: Option<flatcraft_engine::cutlog::CutEntry>,
+    /// The cut geometry the canvas draws (see [`cutview`]): `None` before
+    /// the first build of this document, or without a plotter and a
+    /// material.
+    pub cut: Option<Arc<cutview::Shown>>,
 }
 
 impl Snapshot {
@@ -1194,8 +1211,15 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     let cards_cache = &mut app.ui.prepare.cards_cache;
     cache.collect();
     let trace = &mut app.ui.trace;
+    // Only Prepare asks for the canvas's cut geometry; Cut's plan builds
+    // it anyway and fills the same cache.
+    let ask_cut = app.ui.workspace == super::Workspace::Prepare;
+    let cut_view = &mut app.ui.prepare.cut_view;
+    let landed = cut_view.poll(ctx);
     let mut misses: Vec<(usize, ShapeInput)> = Vec::new();
     let open: Vec<u64>;
+    let cut_key: cutview::GeomKey;
+    let cut_pending: Option<Result<Arc<CutGeometry>, JobInput>>;
     let mut snap = {
         let s = lock(&app.session);
         open = s.docs.iter().map(|d| d.id()).collect();
@@ -1277,8 +1301,29 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                     Source::Svg { bytes, .. } | Source::Raster { bytes, .. } => bytes.clone(),
                 },
                 shape,
+                geometry: o.geometry.clone(),
+                local_bounds: o.local_bounds,
             });
         }
+        // The cut geometry the canvas draws: the document's cache when it
+        // fits the document now, else an input for the worker. Nothing is
+        // built here.
+        if let Some(landed) = &landed {
+            s.offer_cut_geometry(landed.0, landed.1, &landed.2);
+        }
+        cut_key = (doc_id, st.revision(), s.profiles.revision());
+        let cut_now = match (&plotter, &material) {
+            (Some(_), Some(_)) => s.current_cut_geometry().map(Ok),
+            _ => None,
+        };
+        cut_pending = match (cut_now, &plotter, &material) {
+            (Some(g), _, _) => Some(g),
+            (None, Some(p), Some(m)) if ask_cut && !cut_view.asked(cut_key) => {
+                Some(Err(JobInput::from_parts(&st.document, p.clone(), m)
+                    .with_seed(st.cached_cut_geometry())))
+            }
+            _ => None,
+        };
         Snapshot {
             doc_id: st.id(),
             busy,
@@ -1348,6 +1393,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             last_time: cut_log.last_time(&st.document.job.material_id).cloned(),
             to_rate: cut_log.to_rate(&st.document.job.material_id).cloned(),
             last_good: cut_log.last_good(&st.document.job.material_id).cloned(),
+            cut: None,
         }
     };
     let doc_id = snap.doc_id;
@@ -1372,6 +1418,16 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     }
     let ids: BTreeSet<u64> = snap.objects.iter().map(|o| o.id).collect();
     cache.prune(&open, doc_id, &ids);
+    match cut_pending {
+        Some(Ok(geometry)) => cut_view.adopt(cut_key, geometry, &snap.objects),
+        Some(Err(input)) => cut_view.ask(ctx, cut_key, input),
+        None => {}
+    }
+    // Without a plotter and a material nothing can be cut: the plain
+    // shapes show.
+    snap.cut = (snap.plotter.is_some() && snap.material.is_some())
+        .then(|| cut_view.shown_for(doc_id))
+        .flatten();
 
     let p = &mut app.ui.prepare;
     let src = &mut p.sources;

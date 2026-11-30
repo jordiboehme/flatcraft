@@ -50,12 +50,30 @@ fn window(
     w: f32,
     setup: impl FnOnce(&SharedSession),
 ) -> (SharedSession, AppHarness) {
+    window_sized(dir, w, setup, |a| a)
+}
+
+/// [`window`] at 1400 pt with a hook to adjust the app first.
+fn window_with(
+    dir: &tempfile::TempDir,
+    setup: impl FnOnce(&SharedSession),
+    app: impl FnOnce(flatcraft::ui::FlatCraftApp) -> flatcraft::ui::FlatCraftApp,
+) -> (SharedSession, AppHarness) {
+    window_sized(dir, 1400.0, setup, app)
+}
+
+fn window_sized(
+    dir: &tempfile::TempDir,
+    w: f32,
+    setup: impl FnOnce(&SharedSession),
+    app: impl FnOnce(flatcraft::ui::FlatCraftApp) -> flatcraft::ui::FlatCraftApp,
+) -> (SharedSession, AppHarness) {
     let s = session(dir);
     s.lock().unwrap().prefs.panel_settings = PanelUser::Open;
     import_square(&s);
     run(&s, "object.select", json!({ "ids": [] }));
     setup(&s);
-    let mut h = harness_sized(dir, s.clone(), [w, 900.0], 8, |a| a);
+    let mut h = harness_sized(dir, s.clone(), [w, 900.0], 8, app);
     to_prepare(&mut h);
     wait_for_workers(&mut h);
     (s, h)
@@ -1585,15 +1603,29 @@ fn a_stopped_check_that_still_answers_is_never_shown_or_cached() {
     use std::sync::{Arc, Mutex};
     let dir = tempfile::tempdir().unwrap();
     let ids = std::cell::Cell::new((0, 0));
-    let (s, mut h) = window(&dir, 1400.0, |s| {
-        let (a, b) = two_squares(s);
-        run(
-            s,
-            "object.move",
-            json!({ "ids": [b], "x_mm": 70.3, "y_mm": 20.0 }),
-        );
-        ids.set((a, b));
-    });
+    // The canvas builds its cut geometry on a copy of its input, so it
+    // never fills the document's cache here: what the cache holds can only
+    // come from a check.
+    let (s, mut h) = window_with(
+        &dir,
+        |s| {
+            let (a, b) = two_squares(s);
+            run(
+                s,
+                "object.move",
+                json!({ "ids": [b], "x_mm": 70.3, "y_mm": 20.0 }),
+            );
+            ids.set((a, b));
+        },
+        |mut app| {
+            app.ui.prepare.cut_view.set_builder(|input| {
+                let mut own = input.clone();
+                own.cut = flatcraft_engine::job::CutSeed::default();
+                own.cut_geometry()
+            });
+            app
+        },
+    );
     let (a, b) = ids.get();
     let gate = Arc::new(AtomicBool::new(false));
     let built = Arc::new(Mutex::new(None));
