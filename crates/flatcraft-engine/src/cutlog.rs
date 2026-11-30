@@ -28,6 +28,15 @@ pub const FILE: &str = "cut-log.jsonl";
 /// The most of the log that is read: the newest part of a larger file.
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 
+/// A log larger than this is compacted before the next line is appended
+/// (see [`compact`]), so it stays well inside [`MAX_READ_BYTES`] and old
+/// rated cuts never fall out of what is read.
+const COMPACT_ABOVE_BYTES: u64 = 8 * 1024 * 1024;
+
+/// How many of the newest cuts per material a compaction keeps, rated or
+/// not: as many as `job.history` returns at most.
+const KEEP_PER_MATERIAL: usize = 500;
+
 /// How a cut went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -345,11 +354,65 @@ fn read_tail(file: &Path) -> std::io::Result<Option<String>> {
     Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
+/// Makes a log larger than [`COMPACT_ABOVE_BYTES`] small again. It keeps
+/// every cut that has an outcome (with its newest outcome line) and the
+/// newest [`KEEP_PER_MATERIAL`] cuts of each material; lines that cannot be
+/// read and outcomes of cuts that are gone are dropped. The kept lines stay
+/// in their order and as they were written. The file is replaced
+/// crash-safely, so a crash leaves the old log or the new one.
+fn compact(file: &Path) -> std::io::Result<()> {
+    if std::fs::metadata(file)?.len() <= COMPACT_ABOVE_BYTES {
+        return Ok(());
+    }
+    let text = String::from_utf8_lossy(&std::fs::read(file)?).into_owned();
+    let lines: Vec<(&str, Option<Line>)> = text
+        .lines()
+        .map(|l| (l, serde_json::from_str::<Line>(l).ok()))
+        .collect();
+    // The newest outcome line of each cut.
+    let mut last_outcome = std::collections::HashMap::new();
+    for (i, (_, line)) in lines.iter().enumerate() {
+        if let Some(Line::Outcome { entry, .. }) = line {
+            last_outcome.insert(entry.as_str(), i);
+        }
+    }
+    // The cuts to keep: rated ones, and the newest per material.
+    let mut keep = std::collections::HashSet::new();
+    let mut per_material: std::collections::HashMap<&str, usize> = Default::default();
+    for (_, line) in lines.iter().rev() {
+        if let Some(Line::Cut(e)) = line {
+            let seen = per_material.entry(e.material_id.as_str()).or_default();
+            *seen += 1;
+            if *seen <= KEEP_PER_MATERIAL || last_outcome.contains_key(e.id.as_str()) {
+                keep.insert(e.id.as_str());
+            }
+        }
+    }
+    let mut out = String::new();
+    for (i, (raw, line)) in lines.iter().enumerate() {
+        let kept = match line {
+            Some(Line::Cut(e)) => keep.contains(e.id.as_str()),
+            Some(Line::Outcome { entry, .. }) => {
+                keep.contains(entry.as_str()) && last_outcome.get(entry.as_str()) == Some(&i)
+            }
+            None => false,
+        };
+        if kept {
+            out.push_str(raw);
+            out.push('\n');
+        }
+    }
+    flatcraft_device::fsio::write_atomic(file, out.as_bytes())
+}
+
 /// Appends one line. A last line that a crash left without its line end
-/// gets one first, so the new line stays readable.
+/// gets one first, so the new line stays readable. A large log is
+/// compacted first ([`compact`]).
 fn append_line(config_dir: &Path, line: &Line) -> std::io::Result<()> {
     std::fs::create_dir_all(config_dir)?;
     let file = path(config_dir);
+    // Best effort: a log that cannot be compacted still takes the line.
+    let _ = compact(&file);
     let mut f = std::fs::OpenOptions::new()
         .create(true)
         .append(true)

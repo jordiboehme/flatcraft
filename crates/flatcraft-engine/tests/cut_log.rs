@@ -320,3 +320,66 @@ fn the_entry_records_the_keep_mode_of_the_cut_objects() {
     let modes: Vec<Option<&str>> = log.entries.iter().map(|e| e.keep_mode.as_deref()).collect();
     assert_eq!(modes, [Some("stencil"), Some("mixed"), Some("stencil")]);
 }
+
+/// A log past the compaction size is made small before the next line:
+/// rated cuts (also ones older than the newest 16 MB, which reading alone
+/// would lose) and the newest cuts of each material survive.
+#[test]
+fn a_large_log_is_compacted_and_keeps_rated_and_recent_cuts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = ready(&dir);
+    run(&mut s, "job.send", json!({}));
+    let first = log_text(&dir);
+    let template: Value = serde_json::from_str(first.lines().next().unwrap()).unwrap();
+    let cut = |id: &str, material: &str| {
+        let mut e = template.clone();
+        e["id"] = json!(id);
+        e["material_id"] = json!(material);
+        e["document"] = json!("x".repeat(2000));
+        format!("{e}\n")
+    };
+    let mut text = cut("old-rated", "vinyl");
+    text.push_str(
+        "{\"kind\":\"outcome\",\"entry\":\"old-rated\",\"verdict\":\"bad\",\"date\":\"2026-01-01T00:00:00Z\"}\n",
+    );
+    text.push_str(
+        "{\"kind\":\"outcome\",\"entry\":\"old-rated\",\"verdict\":\"good\",\"date\":\"2026-01-02T00:00:00Z\"}\n",
+    );
+    for i in 0..10_000 {
+        let material = if i % 2 == 0 { "vinyl" } else { "cardstock" };
+        text.push_str(&cut(&format!("c{i}"), material));
+    }
+    assert!(text.len() > 20 * 1024 * 1024, "{}", text.len());
+    std::fs::write(dir.path().join(cutlog::FILE), &text).unwrap();
+    assert!(
+        cutlog::read(dir.path()).get("old-rated").is_none(),
+        "past the newest 16 MB, reading alone loses it"
+    );
+
+    run(&mut s, "job.send", json!({}));
+
+    let size = std::fs::metadata(dir.path().join(cutlog::FILE))
+        .unwrap()
+        .len();
+    assert!(size < 4 * 1024 * 1024, "compacted to {size} bytes");
+    let log = cutlog::read(dir.path());
+    assert_eq!(log.diagnostics, Vec::<String>::new());
+    let old = log.get("old-rated").expect("a rated cut survives");
+    assert_eq!(old.outcome.as_ref().unwrap().verdict, Verdict::Good);
+    assert_eq!(log.last_good("vinyl").unwrap().id, "old-rated");
+    let count = |m: &str| log.entries.iter().filter(|e| e.material_id == m).count();
+    // The newest 500 per material, the rated one and the send just made.
+    assert_eq!(count("cardstock"), 500);
+    assert_eq!(count("vinyl"), 502);
+    assert!(log.get("c9998").is_some() && log.get("c9999").is_some());
+    assert!(log.get("c0").is_none(), "an old unrated cut is dropped");
+    let history = run(
+        &mut s,
+        "job.history",
+        json!({ "material_id": "vinyl", "limit": 500 }),
+    );
+    assert_eq!(
+        history["total"], 502,
+        "job.history counts the rated old cut"
+    );
+}
