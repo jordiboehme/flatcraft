@@ -148,6 +148,10 @@ pub struct CutState {
     pub sim_view: bool,
     /// The document the simulation view was opened for.
     sim_doc: Option<u64>,
+    /// Something had the keys at the end of the last frame: a text field,
+    /// a combo box, a footer list. Escape closes that first, never the
+    /// simulation view in the same press.
+    pub keys_taken: bool,
     pub view: CanvasView,
     pub fit_pending: bool,
     /// The document the view was fitted for.
@@ -187,6 +191,7 @@ impl Default for CutState {
             show: CutShow::default(),
             sim_view: false,
             sim_doc: None,
+            keys_taken: false,
             view: CanvasView::default(),
             fit_pending: true,
             view_doc: None,
@@ -233,6 +238,31 @@ impl CutState {
         if !self.sim_view {
             self.sim_doc = None;
         }
+    }
+
+    /// The keys of the Cut workspace, before it is drawn (and never under
+    /// a dialog): Escape leaves the simulation view, unless a text field,
+    /// a combo box or a footer list had the keys in the last frame (egui
+    /// and the list close themselves on that Escape).
+    pub fn keys(&mut self, ctx: &egui::Context) {
+        if !self.sim_view
+            || self.keys_taken
+            || ctx.egui_wants_keyboard_input()
+            || egui::Popup::is_any_open(ctx)
+        {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.sim_view = false;
+        }
+    }
+
+    /// Remembers at the end of a Cut frame whether something has the keys
+    /// (see [`Self::keys`]).
+    pub fn note_keys(&mut self, ctx: &egui::Context) {
+        self.keys_taken = ctx.egui_wants_keyboard_input()
+            || egui::Popup::is_any_open(ctx)
+            || super::cut_bar::list_open(ctx);
     }
 
     /// True while a plan is built or waits to be built.
@@ -719,8 +749,74 @@ pub const DETAILS_CARD: &str = "The numbers of the planned cut, what the lines o
 pub const PANEL_TITLE: &str = "Cut";
 pub const SIMULATION_TITLE: &str = "Simulation";
 
-/// The button that leaves the simulation view.
+/// The button that leaves the simulation view, and its card.
 pub const BACK_TO_JOB: &str = "Back to the job";
+pub const BACK_TO_JOB_CARD: &str =
+    "Leaves the simulation and shows the planned cut again. Esc does the same. Nothing changes.";
+
+/// The quiet quality check's card: its title and hover card, its text,
+/// its text while the latest change is checked, and its button.
+pub const QUALITY_TITLE: &str = "Quality check";
+pub const QUALITY_CARD: &str = "For every job, FlatCraft runs a model of the drag knife in the background and checks where the blade tip really goes. A drag knife's tip trails a little behind the head, so a corner can come out short or a start off the line. This card shows only when something looks off. It never stops you: you can still send.";
+pub const QUALITY_CHECKING: &str = "Checking your latest change...";
+pub const QUALITY_SOMETHING: &str = "The simulation found something worth a look";
+pub const SHOW_IN_SIMULATOR: &str = "Show in Simulator";
+pub const SHOW_IN_SIMULATOR_CARD: &str = "Opens the simulation of this job right here: the grade, the worst spots (click one to zoom in) and the cut orders side by side. Nothing changes and nothing is cut. Back to the job or Esc returns.";
+
+/// The quality card's text for `n` worst spots: "The simulation found 2
+/// spots worth a look".
+pub fn quality_text(n: usize) -> String {
+    match n {
+        0 => QUALITY_SOMETHING.to_string(),
+        1 => "The simulation found 1 spot worth a look".to_string(),
+        n => format!("The simulation found {n} spots worth a look"),
+    }
+}
+
+/// The quiet quality check's card, when it found something (or checks
+/// again after it did). Its text keeps the height of the longest one, so
+/// its button stays in place.
+fn quality_card(
+    ui: &mut Ui,
+    st: &CutState,
+    snap: &Snapshot,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) {
+    use super::simulate::Quality;
+    let text = match st.sim.quality(snap) {
+        Quality::Quiet => return,
+        Quality::Found(n) => quality_text(n),
+        Quality::Checking => QUALITY_CHECKING.to_string(),
+    };
+    let many = quality_text(99);
+    let slot = [
+        text.as_str(),
+        many.as_str(),
+        QUALITY_CHECKING,
+        QUALITY_SOMETHING,
+    ];
+    let button = blocks::HintButton {
+        label: SHOW_IN_SIMULATOR,
+        card: SHOW_IN_SIMULATOR_CARD,
+        why: None,
+    };
+    let clicked = blocks::hint_card_slot(
+        ui,
+        t,
+        None,
+        Some((QUALITY_TITLE, QUALITY_CARD)),
+        &text,
+        &slot,
+        None,
+        false,
+        &[button],
+    );
+    if clicked == Some(0) {
+        actions.push(Action::ShowSimulation);
+    }
+    ui.add_space(metrics::SPACE_8);
+}
 
 /// The card of the simulation view's heading.
 pub const SIMULATION_CARD: &str = "Plays the cut with a model of the real knife. A drag knife's tip trails a little behind the head, so it can cut a corner short or start off the line. Green is on your line, amber close, red off. Compare the cut orders here, so you spot a torn corner before your vinyl does.";
@@ -782,7 +878,7 @@ fn cut_body(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
         }
         Some(Ok(_)) | None => {}
     }
-    // The quiet quality check of the simulation adds its card here.
+    quality_card(ui, st, snap, &t, actions);
     super::materials::iron_on_reminder(ui, snap, &t, actions);
     super::materials::test_cut_hint(ui, snap, &t, actions);
     details_section(ui, st, snap, &t, actions);
@@ -899,13 +995,7 @@ fn sub_title(ui: &mut Ui, title: &str, card: &str, t: &Tokens) {
 fn sim_body(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut Vec<Action>) {
     let t = app.tokens;
     let b = ui.button(BACK_TO_JOB);
-    super::groups::card(
-        &b,
-        BACK_TO_JOB,
-        "Leaves the simulation and shows the planned cut and the Send button again. Nothing changes.",
-        None,
-        false,
-    );
+    super::groups::card(&b, BACK_TO_JOB, BACK_TO_JOB_CARD, None, false);
     if b.clicked() {
         app.ui.cut.sim_view = false;
     }

@@ -341,9 +341,10 @@ pub enum Action {
     /// Redo the last undone change of this document.
     Redo(u64),
     SetWorkspace(Workspace),
-    /// Show the Cut workspace's simulation view, where the strategies are
-    /// compared (the Compare strategies link).
-    CompareStrategies,
+    /// Show the Cut workspace's simulation view: the Compare strategies
+    /// link, the quality check's "Show in Simulator" and a send to the
+    /// simulator that landed.
+    ShowSimulation,
     /// Open this material in Settings, in the presets (the Cut bar's
     /// "Edit material...").
     EditMaterial(String),
@@ -1612,10 +1613,7 @@ impl FlatCraftApp {
                 self.execute("edit.redo", json!({ "doc_id": doc_id }));
             }
             Action::SetWorkspace(w) => self.ui.workspace = w,
-            Action::CompareStrategies => {
-                self.ui.workspace = Workspace::Cut;
-                self.ui.cut.sim_view = true;
-            }
+            Action::ShowSimulation => self.show_simulation(),
             Action::EditMaterial(id) => {
                 self.ui.settings.page = settings_window::Page::Materials;
                 self.ui.profiles.want_material = Some(id);
@@ -2169,12 +2167,20 @@ impl FlatCraftApp {
         );
     }
 
+    /// Shows the simulation view of the Cut workspace.
+    fn show_simulation(&mut self) {
+        self.ui.workspace = Workspace::Cut;
+        self.ui.cut.sim_view = true;
+    }
+
     /// The toast of a finished send: the written files and a link that
     /// shows them in the file manager.
     fn sent(&mut self, result: &Value) {
-        // A send to the simulator writes and cuts nothing.
+        // A send to the simulator writes and cuts nothing: it opens the
+        // simulation view, which plays the run the send stored.
         if result["simulated"].as_bool() == Some(true) {
             self.toast(Toast::info(SIMULATED));
+            self.show_simulation();
             return;
         }
         if let Some(e) = result["cut_log_error"].as_str() {
@@ -2584,12 +2590,15 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         if let Some((doc, rev, input)) = app.ui.cut.update_until(&ctx, snap, deadline) {
             lock(&app.session).offer_cut_geometry(doc, rev, &input);
         }
-        // The simulation view simulates on its own worker (see `simulate`).
-        let simulating = workspace == Workspace::Cut && app.ui.cut.sim_view;
+        // The simulation view simulates on its own worker (see `simulate`),
+        // and so does the quiet quality check of a host job in Cut.
+        let view = workspace == Workspace::Cut && app.ui.cut.sim_view;
+        let host = simulate::mode_of(snap) == Some(flatcraft_engine::simulate::SimMode::Host);
+        let active = view || (workspace == Workspace::Cut && host);
         app.ui
             .cut
             .sim
-            .update(&ctx, &app.session, snap, deadline, simulating);
+            .update(&ctx, &app.session, snap, deadline, active, view);
         app.ui.prepare.sheet_kept = cut::sheet_kept_now(&app.ui.cut, snap);
         // The object inspector's hints follow the document and the
         // selection, checked on a worker; not while a drag or a nudge
@@ -2668,7 +2677,14 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         app.ui.prepare.objects_filter_keys = false;
     }
     match (&snap, workspace) {
-        (Some(snap), Workspace::Cut) => cut::show(ui, app, snap, &mut actions),
+        (Some(snap), Workspace::Cut) => {
+            // A dialog owns Escape, also the "How did it go?" one.
+            if !modal && app.ui.outcome.is_none() {
+                app.ui.cut.keys(&ctx);
+            }
+            cut::show(ui, app, snap, &mut actions);
+            app.ui.cut.note_keys(&ctx);
+        }
         (Some(snap), _) => {
             // A dialog owns Escape, and Delete must not remove what is
             // behind it (for the Trace dialog, the image it traces).

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use common::{AppHarness, app, app_mut, harness, painted, session};
 use egui::accesskit::Role;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::Workspace;
 use flatcraft::ui::simulate::{self as sim, quality_color, tip_colour};
 use flatcraft::ui::theme::Tokens;
@@ -44,6 +44,10 @@ fn plotter_session(dir: &tempfile::TempDir, id: &str, knife: &str) -> SharedSess
 }
 
 const HOST: &str = "{ Host = { offset_mm = 0.3, pivot_threshold_deg = 0.0 } }";
+/// Host compensation that turns the blade only around corners sharper
+/// than 90 degrees, so never around a square's: its corners come out
+/// short, the simulation finds spots, and the plan has no warning.
+const BAD_HOST: &str = "{ Host = { offset_mm = 0.3, pivot_threshold_deg = 90.0 } }";
 const PEN: &str = "\"None\"";
 
 fn import(s: &SharedSession, svg: &str) {
@@ -57,7 +61,7 @@ fn import(s: &SharedSession, svg: &str) {
 /// Opens the simulation view, as the Compare strategies link does.
 fn open_simulation(h: &mut AppHarness) {
     let ctx = h.ctx.clone();
-    app_mut(h).apply(&ctx, vec![flatcraft::ui::Action::CompareStrategies]);
+    app_mut(h).apply(&ctx, vec![flatcraft::ui::Action::ShowSimulation]);
 }
 
 fn to_simulate(h: &mut AppHarness) {
@@ -134,7 +138,6 @@ fn firmware_mode_shows_commanded_path_note() {
     assert!(painted_texts(&h).contains(&sim::FIRMWARE_CANVAS.to_string()));
     assert_eq!(simulate_status(&mut h), "Not graded");
     // The sent path plays: the timeline is enabled.
-    use egui_kittest::kittest::NodeT as _;
     assert!(!h.get_by_label("Time").accesskit_node().is_disabled());
     assert!(!h.get_by_label("Play").accesskit_node().is_disabled());
 }
@@ -294,9 +297,10 @@ fn simulation_runs_off_the_ui_thread() {
     // slow, and after the gate it ends quickly on a loaded machine too.
     common::import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
-    h.run_plan();
+    // The gate first: in Cut a host job is simulated at once (the quiet
+    // quality check), so the run would be done before the view opens.
     let (release, entered) = gate_with_entry(&s);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
     open_simulation(&mut h);
     // Step until the worker holds the simulation at the gate. The event
     // ends the wait, not a time: a loaded machine only takes more frames.
@@ -326,12 +330,12 @@ fn a_change_while_simulating_never_shows_the_old_run() {
     let s = plotter_session(&dir, "host", HOST);
     let id = common::import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
+    // The gate first: in Cut a host job is simulated at once.
+    let (release, entered) = gate_with_entry(&s);
     app_mut(&mut h).ui.workspace = Workspace::Cut;
-    h.run_plan();
-    let release = gate(&s);
     open_simulation(&mut h);
-    // The view opens in the first frame, the run starts in the second.
     h.step();
+    entered.recv_timeout(Duration::from_secs(10)).unwrap();
     h.step();
     assert!(app(&h).ui.cut.sim.simulating());
     run(
@@ -427,7 +431,7 @@ fn compare_strategies_lists_all_three_and_uses_one() {
 }
 
 #[test]
-fn the_simulation_never_shows_an_old_grade_while_simulating() {
+fn the_simulation_view_never_shows_an_old_grade() {
     let dir = tempfile::tempdir().unwrap();
     let s = plotter_session(&dir, "host", HOST);
     let id = common::import_square(&s);
@@ -694,4 +698,400 @@ fn the_sections_stay_in_place_while_a_run_goes() {
     h.run_plan();
     assert!(!app(&h).ui.cut.sim.simulating());
     assert_eq!(section_rects(&h), landed, "landed");
+}
+
+// ------------------------------------------------ the simulator as a device
+
+/// A session whose job goes to the simulator of a USB plotter preset
+/// "usb-host" (it inherits the Cameo 2) with the knife compensation
+/// `knife`. Its Send button reads "Send to Simulator (usb-host)".
+fn simulator_session(dir: &tempfile::TempDir, knife: &str) -> SharedSession {
+    let plotters = dir.path().join("profiles").join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("usb-host.toml"),
+        format!(
+            "id = \"usb-host\"\nname = \"usb-host\"\ninherits = \"silhouette-cameo-2\"\nknife_compensation = {knife}\nblade_offset_mm = 0.3\n"
+        ),
+    )
+    .unwrap();
+    let s = session(dir);
+    run(&s, "job.set_plotter", json!({ "id": "simulator:usb-host" }));
+    s
+}
+
+const SEND_TO_SIM: &str = "Send to Simulator (usb-host)";
+
+/// Waits until the send that was clicked landed.
+fn wait_for_send(h: &mut AppHarness) {
+    common::wait_for_long(h);
+    h.run_plan();
+}
+
+#[test]
+fn sending_to_the_simulator_opens_the_simulation_view() {
+    for (knife, status) in [
+        (HOST, "Good · 100 % on target"),
+        ("{ Firmware = { fc = 18 } }", "Not graded"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = simulator_session(&dir, knife);
+        common::import_square(&s);
+        let mut h = harness(&dir, s.clone(), false);
+        app_mut(&mut h).ui.workspace = Workspace::Cut;
+        h.run_plan();
+        assert!(!app(&h).ui.cut.sim_view);
+        h.get_by_role_and_label(Role::Button, SEND_TO_SIM).click();
+        wait_for_send(&mut h);
+        assert!(app(&h).ui.cut.sim_view, "{knife}");
+        assert_eq!(simulate_status(&mut h), status, "{knife}");
+        assert!(h.query_by_label(flatcraft::ui::cut::BACK_TO_JOB).is_some());
+        // The canvas and the playback bar play the simulation.
+        assert!(app(&h).ui.cut.sim.clock.total_mm > 0.0);
+        assert!(!h.get_by_label("Play").accesskit_node().is_disabled());
+        // The Cut bar stays.
+        assert!(h.query_by_label("Strategy").is_some());
+        if knife == HOST {
+            assert!(h.query_by_label(sim::COMPARE).is_some());
+        } else {
+            assert!(h.query_by_label(sim::NOT_GRADED).is_some());
+        }
+        // A send from the File menu while Prepare shows goes to Cut and
+        // opens the view there.
+        h.get_by_label(flatcraft::ui::cut::BACK_TO_JOB).click();
+        h.run_plan();
+        assert!(!app(&h).ui.cut.sim_view);
+        app_mut(&mut h).ui.workspace = Workspace::Prepare;
+        h.run_plan();
+        let doc_id = s.lock().unwrap().doc().id();
+        let ctx = h.ctx.clone();
+        app_mut(&mut h).apply(
+            &ctx,
+            vec![flatcraft::ui::Action::Send {
+                doc_id,
+                plotter_id: "simulator:usb-host".into(),
+            }],
+        );
+        wait_for_send(&mut h);
+        assert_eq!(app(&h).ui.workspace, Workspace::Cut);
+        assert!(app(&h).ui.cut.sim_view, "{knife}: from the menu");
+    }
+}
+
+/// A send to the simulator only plays the job: no "How did it go?"
+/// question, nothing in the cut log, no last sent job, no file.
+#[test]
+fn a_simulator_send_asks_nothing_and_logs_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = simulator_session(&dir, HOST);
+    common::import_square(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, SEND_TO_SIM).click();
+    wait_for_send(&mut h);
+    assert!(app(&h).ui.cut.sim_view);
+    assert!(app(&h).ui.outcome.is_none(), "no outcome dialog");
+    assert!(
+        app(&h)
+            .ui
+            .toasts
+            .iter()
+            .any(|t| t.text == flatcraft::ui::SIMULATED)
+    );
+    let g = s.lock().unwrap();
+    assert!(g.cut_log().entries.is_empty());
+    assert!(g.doc().last_sent().is_none());
+    let out = dir.path().join("output");
+    let written: Vec<_> = std::fs::read_dir(&out)
+        .map(|r| r.flatten().collect())
+        .unwrap_or_default();
+    assert!(written.is_empty(), "{written:?}");
+}
+
+#[test]
+fn escape_returns_to_the_job() {
+    use egui::Key;
+    let dir = tempfile::tempdir().unwrap();
+    let s = plotter_session(&dir, "host", HOST);
+    common::import_square(&s);
+    let mut h = harness(&dir, s, false);
+    to_simulate(&mut h);
+    // A dialog keeps Escape: it closes the dialog, not the view.
+    app_mut(&mut h).ui.show_shortcuts = true;
+    h.run_plan();
+    h.key_press(Key::Escape);
+    h.run_plan();
+    assert!(app(&h).ui.cut.sim_view, "a dialog");
+    app_mut(&mut h).ui.show_shortcuts = false;
+    h.run_plan();
+    // An open footer list: Escape closes the list only.
+    h.get_by_label(&flatcraft::ui::cut_bar::footer_name(
+        flatcraft::ui::cut_bar::BarGroup::Material,
+    ))
+    .click();
+    h.run_plan();
+    assert!(h.query_by_label("Edit material...").is_some());
+    h.key_press(Key::Escape);
+    h.run_plan();
+    assert!(
+        h.query_by_label("Edit material...").is_none(),
+        "list closed"
+    );
+    assert!(app(&h).ui.cut.sim_view, "a footer list");
+    // An open combo box: Escape closes it only.
+    h.get_by_label("Strategy").click();
+    h.run_plan();
+    assert!(egui::Popup::is_any_open(&h.ctx));
+    h.key_press(Key::Escape);
+    h.run_plan();
+    assert!(!egui::Popup::is_any_open(&h.ctx));
+    assert!(app(&h).ui.cut.sim_view, "a combo box");
+    // A number field with the keys: Escape leaves the field only.
+    h.get_by_label("Speed").click();
+    h.run_plan();
+    assert!(h.ctx.egui_wants_keyboard_input());
+    h.key_press(Key::Escape);
+    h.run_plan();
+    assert!(app(&h).ui.cut.sim_view, "a text field");
+    // Now Escape goes back to the job.
+    assert!(!h.ctx.egui_wants_keyboard_input());
+    h.key_press(Key::Escape);
+    h.run_plan();
+    assert!(!app(&h).ui.cut.sim_view);
+    assert!(h.query_by_label(flatcraft::ui::cut::BACK_TO_JOB).is_none());
+    assert!(h.query_by_label("Details").is_some());
+}
+
+#[test]
+fn use_fast_sets_the_order_in_the_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = plotter_session(&dir, "host", HOST);
+    common::import_square(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    to_simulate(&mut h);
+    let strategy = |h: &AppHarness| {
+        h.get_by_label("Strategy")
+            .accesskit_node()
+            .value()
+            .map(|v| v.to_string())
+    };
+    assert_eq!(strategy(&h).as_deref(), Some("Quality"));
+    h.get_by_label(sim::COMPARE).click();
+    h.run_plan();
+    h.get_by_label("Use Fast").click();
+    // The next frame's bar shows the new order.
+    h.step();
+    h.step();
+    assert_eq!(strategy(&h).as_deref(), Some("Fast"));
+    assert!(app(&h).ui.cut.sim_view, "the view stays open");
+    h.run_plan();
+    assert_eq!(strategy(&h).as_deref(), Some("Fast"));
+}
+
+/// The colour of the state dot painted on Prepare's job line.
+fn job_line_dot(h: &AppHarness) -> egui::Color32 {
+    let line = h.get_by_label_contains("Job: ").rect();
+    let dots: Vec<egui::Color32> = painted(h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Circle(c) if line.contains(c.center) => Some(c.fill),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(dots.len(), 1, "{dots:?}");
+    dots[0]
+}
+
+#[test]
+fn background_check_warns_for_host_jobs() {
+    use flatcraft::ui::rails::Dot;
+    let dir = tempfile::tempdir().unwrap();
+    let s = plotter_session(&dir, "bad", BAD_HOST);
+    common::import_square(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    // The check ran quietly: no simulation view.
+    assert!(!app(&h).ui.cut.sim_view);
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    let cur = app(&h).ui.cut.sim.current(&snap).cloned().unwrap().unwrap();
+    let grade = cur.run.grade().unwrap();
+    assert_ne!(
+        grade,
+        flatcraft_sim::Grade::Good,
+        "the test profile must miss"
+    );
+    let n = cur.spots.len();
+    let text = flatcraft::ui::cut::quality_text(n);
+    assert!(h.query_by_label(&text).is_some(), "{text} not shown");
+    // It never blocks Send.
+    let send = h.get_by_role_and_label(Role::Button, "Send to File Output");
+    assert!(!send.accesskit_node().is_disabled());
+    // The dot on the Cut rail summary and on Prepare's job line.
+    assert_eq!(
+        flatcraft::ui::rails::job_dot(&snap, Some(&app(&h).ui.cut)),
+        Dot::Quality
+    );
+    // "Show in Simulator" opens the simulation view.
+    h.get_by_label(flatcraft::ui::cut::SHOW_IN_SIMULATOR)
+        .click();
+    h.run_plan();
+    assert!(app(&h).ui.cut.sim_view);
+    assert_eq!(
+        simulate_status(&mut h),
+        sim::grade_short(&cur.run.result.as_ref().unwrap().metrics)
+    );
+    // Prepare, nothing changed: the job line has the dot.
+    common::select_none(&s);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    assert_eq!(job_line_dot(&h), app(&h).tokens.warn);
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    assert_eq!(
+        flatcraft::ui::rails::job_dot(&snap, Some(&app(&h).ui.cut)),
+        Dot::Quality
+    );
+}
+
+#[test]
+fn background_check_stays_quiet_when_good() {
+    use flatcraft::ui::rails::Dot;
+    let dir = tempfile::tempdir().unwrap();
+    let s = plotter_session(&dir, "host", HOST);
+    common::import_square(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    // The check ran and found nothing to say.
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    let cur = app(&h).ui.cut.sim.current(&snap).cloned().unwrap().unwrap();
+    assert_eq!(cur.run.grade(), Some(flatcraft_sim::Grade::Good));
+    assert!(
+        h.query_by_label(flatcraft::ui::cut::SHOW_IN_SIMULATOR)
+            .is_none()
+    );
+    assert!(h.query_by_label_contains("worth a look").is_none());
+    assert_eq!(
+        flatcraft::ui::rails::job_dot(&snap, Some(&app(&h).ui.cut)),
+        Dot::Ready
+    );
+    common::select_none(&s);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    assert_eq!(job_line_dot(&h), app(&h).tokens.ok);
+}
+
+#[test]
+fn firmware_jobs_run_no_background_check() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    // File Output steers the blade in its firmware (FC18).
+    let s = session(&dir);
+    common::import_square(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    let started = Arc::new(AtomicUsize::new(0));
+    let count = started.clone();
+    app_mut(&mut h).ui.cut.sim.set_computer(move |input| {
+        count.fetch_add(1, Ordering::SeqCst);
+        flatcraft_engine::simulate::compute(input)
+    });
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    for _ in 0..4 {
+        h.step();
+    }
+    h.run_plan();
+    assert_eq!(started.load(Ordering::SeqCst), 0, "no simulation started");
+    assert!(!app(&h).ui.cut.sim.busy());
+    assert!(s.lock().unwrap().last_sim().is_none());
+    assert!(
+        h.query_by_label(flatcraft::ui::cut::SHOW_IN_SIMULATOR)
+            .is_none()
+    );
+    // The simulation view still plays the sent path when asked.
+    open_simulation(&mut h);
+    h.run_plan();
+    assert_eq!(started.load(Ordering::SeqCst), 1);
+    assert_eq!(simulate_status(&mut h), "Not graded");
+}
+
+/// Where the Cut panel, the canvas, the Send button and the Cut bar's
+/// footers are.
+fn screen_rects(h: &AppHarness) -> Vec<egui::Rect> {
+    let mut v: Vec<egui::Rect> = flatcraft::ui::cut_bar::GROUPS
+        .iter()
+        .map(|g| {
+            h.get_by_label(&flatcraft::ui::cut_bar::footer_name(*g))
+                .rect()
+        })
+        .collect();
+    v.push(h.get_by_label("Collapse the Cut panel").rect());
+    v.push(
+        h.get_by_role_and_label(Role::Button, "Send to File Output")
+            .rect(),
+    );
+    v.push(app(h).ui.cut.canvas_rect);
+    v
+}
+
+#[test]
+fn no_layout_jump_when_the_check_lands() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = plotter_session(&dir, "bad", BAD_HOST);
+    let id = common::import_square(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    // The check waits at the gate.
+    let (release, entered) = gate_with_entry(&s);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    let mut frames = 0;
+    while entered.try_recv().is_err() {
+        h.step();
+        frames += 1;
+        assert!(frames < 100_000, "the check never started");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    for _ in 0..4 {
+        h.step();
+    }
+    assert!(app(&h).ui.cut.sim.simulating());
+    assert!(h.query_by_label_contains("worth a look").is_none());
+    let before = screen_rects(&h);
+    release.send(()).unwrap();
+    h.run_plan();
+    assert!(h.query_by_label_contains("worth a look").is_some());
+    assert_eq!(screen_rects(&h), before);
+    // An edit runs the check again: the card stays in its place and
+    // says it is checking, never the count of the run before.
+    let card = h.get_by_label(flatcraft::ui::cut::SHOW_IN_SIMULATOR).rect();
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [id], "dx_mm": 5.0, "dy_mm": 0.0 }),
+    );
+    h.step();
+    entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    for _ in 0..4 {
+        h.step();
+        assert!(app(&h).ui.cut.sim.simulating());
+        assert!(h.query_by_label_contains("worth a look").is_none());
+        assert!(
+            h.query_by_label(flatcraft::ui::cut::QUALITY_CHECKING)
+                .is_some()
+        );
+        assert_eq!(
+            h.get_by_label(flatcraft::ui::cut::SHOW_IN_SIMULATOR)
+                .rect()
+                .top(),
+            card.top()
+        );
+        assert_eq!(screen_rects(&h), before);
+    }
+    release.send(()).unwrap();
+    h.run_plan();
+    assert!(h.query_by_label_contains("worth a look").is_some());
+    assert_eq!(screen_rects(&h), before);
 }

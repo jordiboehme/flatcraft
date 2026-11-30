@@ -136,6 +136,19 @@ pub fn problem_spots(run: &SimRun) -> Vec<SpotView> {
         .collect()
 }
 
+/// What the quiet quality check of a host job says (see
+/// [`SimState::quality`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Quality {
+    /// Nothing to say: not checked, a good grade, or no grade at all.
+    Quiet,
+    /// The run of the current state graded Fair or Poor, with this many
+    /// worst spots that are a problem.
+    Found(usize),
+    /// The run before found something; the current state is simulated.
+    Checking,
+}
+
 /// The strategy comparison.
 #[derive(Default)]
 struct Compare {
@@ -309,10 +322,33 @@ impl SimState {
         self.wanted = None;
     }
 
+    /// What the quiet quality check says of `snap`'s state: only a graded
+    /// run of this very state that came out Fair or Poor finds something,
+    /// never a run of a state before. While the state is simulated again
+    /// after a run that found something, it is checking.
+    pub fn quality(&self, snap: &Snapshot) -> Quality {
+        let off = |run: &SimRun| run.grade().is_some_and(|g| g != Grade::Good);
+        match self.current(snap) {
+            Some(Ok(c)) if off(&c.run) => Quality::Found(c.spots.len()),
+            Some(_) => Quality::Quiet,
+            None if self.simulating()
+                && self
+                    .previous
+                    .as_ref()
+                    .is_some_and(|r| r.key.doc_id == snap.doc_id && off(r)) =>
+            {
+                Quality::Checking
+            }
+            None => Quality::Quiet,
+        }
+    }
+
     /// Asks for the simulation of `snap` when `active` (the simulation view
-    /// shows) and it is not there yet, and takes what the workers
-    /// finished. Waits until `deadline` for a run it starts. Takes the
-    /// session lock only for a snapshot and a store.
+    /// shows, or the quiet quality check runs for a host job) and it is
+    /// not there yet, and takes what the workers finished. A strategy
+    /// comparison starts only while the view shows (`view`). Waits until
+    /// `deadline` for a run it starts. Takes the session lock only for a
+    /// snapshot and a store.
     pub fn update(
         &mut self,
         ctx: &egui::Context,
@@ -320,6 +356,7 @@ impl SimState {
         snap: &Snapshot,
         deadline: std::time::Instant,
         active: bool,
+        view: bool,
     ) {
         let key = key_of(snap);
         // A run of an older state is never the current one.
@@ -364,9 +401,9 @@ impl SimState {
             }
         }
         // A comparison waits for the run of the current state, so the own
-        // strategy is reused, never simulated twice. Closing Simulate
+        // strategy is reused, never simulated twice. Closing the view
         // drops a request.
-        if !active {
+        if !view {
             self.compare.requested = false;
         } else if self.compare.requested && !self.simulating() {
             self.compare.requested = false;

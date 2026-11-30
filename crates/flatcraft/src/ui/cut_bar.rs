@@ -308,6 +308,22 @@ fn list_popup(resp: &Response, add: impl FnOnce(&mut Ui)) {
         }
     }
     ctx.data_mut(|d| d.insert_temp(id, open));
+    if open {
+        let pass = ctx.cumulative_pass_nr();
+        ctx.data_mut(|d| d.insert_temp(list_open_id(), pass));
+    }
+}
+
+/// Where the pass a footer list was last open in is kept.
+fn list_open_id() -> egui::Id {
+    egui::Id::unique("flatcraft-cut-bar-list-open")
+}
+
+/// Whether a footer list (or a tile's list) is open in this pass. Their
+/// open state is their own, so egui's popups do not know of them.
+pub fn list_open(ctx: &egui::Context) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    ctx.data(|d| d.get_temp::<u64>(list_open_id())) == Some(pass)
 }
 
 /// The fields of a group in `mode`.

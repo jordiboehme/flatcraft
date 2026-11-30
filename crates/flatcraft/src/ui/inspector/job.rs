@@ -536,7 +536,7 @@ pub fn compare_link(ui: &mut Ui, actions: &mut Vec<Action>) {
     set_name(ui, &r, COMPARE);
     groups::card(&r, COMPARE, COMPARE_CARD, None, false);
     if r.clicked() {
-        actions.push(Action::CompareStrategies);
+        actions.push(Action::ShowSimulation);
     }
 }
 

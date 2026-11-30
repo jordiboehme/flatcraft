@@ -301,6 +301,7 @@ pub fn dot_colour(d: Dot, t: &Tokens) -> Color32 {
         Dot::Warning => t.warn,
         Dot::Nothing => t.text_dim,
         Dot::Notes => t.accent_prepare,
+        Dot::Quality => t.warn,
     }
 }
 
@@ -1171,6 +1172,24 @@ pub fn hint_card_with(
     blocking: bool,
     actions: &[HintButton<'_>],
 ) -> Option<usize> {
+    hint_card_slot(ui, t, dismiss, title, issue, &[], detail, blocking, actions)
+}
+
+/// [`hint_card_with`] whose text keeps the height of the tallest of
+/// `slot` (every text it can show) at this width, so its buttons and what
+/// is under the card never move when the text changes.
+#[allow(clippy::too_many_arguments)]
+pub fn hint_card_slot(
+    ui: &mut Ui,
+    t: &Tokens,
+    dismiss: Option<&str>,
+    title: Option<(&str, &str)>,
+    issue: &str,
+    slot: &[&str],
+    detail: Option<&str>,
+    blocking: bool,
+    actions: &[HintButton<'_>],
+) -> Option<usize> {
     let (accent, title_ink) = if blocking {
         (t.danger, t.danger)
     } else {
@@ -1221,7 +1240,25 @@ pub fn hint_card_with(
                     }
                 });
             }
-            ui.add(egui::Label::new(RichText::new(issue).color(t.text)).wrap());
+            if slot.is_empty() {
+                ui.add(egui::Label::new(RichText::new(issue).color(t.text)).wrap());
+            } else {
+                let w = ui.available_width();
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let tallest = slot
+                    .iter()
+                    .map(|s| {
+                        ui.painter()
+                            .layout(s.to_string(), font.clone(), t.text, w)
+                            .size()
+                            .y
+                    })
+                    .fold(0.0f32, f32::max);
+                ui.allocate_ui_with_layout(vec2(w, tallest), Layout::top_down(Align::Min), |ui| {
+                    ui.set_min_height(tallest);
+                    ui.add(egui::Label::new(RichText::new(issue).color(t.text)).wrap());
+                });
+            }
             if let Some(detail) = detail {
                 ui.add(egui::Label::new(RichText::new(detail).color(t.text_dim)).wrap());
             }

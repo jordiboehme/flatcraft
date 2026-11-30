@@ -688,7 +688,7 @@ fn the_simulation_view_closes_on_leaving_cut_or_the_document() {
     let (_d, s, mut h) = cut_with_square();
     let ctx = h.ctx.clone();
     let open = |h: &mut AppHarness| {
-        app_mut(h).apply(&ctx, vec![flatcraft::ui::Action::CompareStrategies]);
+        app_mut(h).apply(&ctx, vec![flatcraft::ui::Action::ShowSimulation]);
         h.run_plan();
         assert!(app(h).ui.cut.sim_view);
     };

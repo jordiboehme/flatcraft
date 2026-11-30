@@ -191,6 +191,9 @@ pub enum Dot {
     Nothing,
     /// The project has notes (the Objects rail).
     Notes,
+    /// The job is ready, but the quiet quality check found spots worth a
+    /// look (see `simulate::SimState::quality`).
+    Quality,
 }
 
 impl Dot {
@@ -201,6 +204,7 @@ impl Dot {
             Dot::Warning => "The job has warnings",
             Dot::Nothing => "Nothing to cut",
             Dot::Notes => "Has notes",
+            Dot::Quality => "The simulation found spots worth a look",
         }
     }
 
@@ -210,6 +214,7 @@ impl Dot {
             Dot::Warning => t.warn,
             Dot::Nothing => t.text_dim,
             Dot::Notes => t.accent_prepare,
+            Dot::Quality => t.warn,
         }
     }
 }
@@ -220,7 +225,9 @@ impl Dot {
 /// real problem of the job: no plotter or material, a plotter or mat
 /// problem, a cut object outside the cutting area, or a warning of the
 /// job builder that is not the person's own choice. A hidden or a skipped
-/// object is the person's choice and never turns it amber. Green:
+/// object is the person's choice and never turns it amber. Amber too
+/// ([`Dot::Quality`]), for a job that is otherwise ready, when the quiet
+/// quality check of the current state found spots worth a look. Green:
 /// otherwise.
 ///
 /// The job is not built for the dot. Prepare reads what its snapshot
@@ -229,6 +236,20 @@ impl Dot {
 /// `BuildFailure::nothing_to_cut`) and also sees problems the snapshot
 /// cannot, such as a filled path too thin to cut.
 pub fn job_dot(snap: &Snapshot, cut: Option<&CutState>) -> Dot {
+    let dot = plan_dot(snap, cut);
+    match cut {
+        Some(cut)
+            if dot == Dot::Ready
+                && matches!(cut.sim.quality(snap), super::simulate::Quality::Found(_)) =>
+        {
+            Dot::Quality
+        }
+        _ => dot,
+    }
+}
+
+/// [`job_dot`] without the quality check.
+fn plan_dot(snap: &Snapshot, cut: Option<&CutState>) -> Dot {
     if let Some(cut) = cut
         && let Some(plan) = &cut.plan
     {
