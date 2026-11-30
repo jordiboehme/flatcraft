@@ -817,3 +817,38 @@ fn a_stopped_cut_geometry_build_gives_nothing() {
         assert_eq!(whole.pieces(id), cached.pieces(id));
     }
 }
+
+/// The window reads an input's cut geometry only when its seed fits; it
+/// never builds it.
+#[test]
+fn cut_geometry_if_ready_never_builds() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import(&mut s, &svg(SQUARE), "square");
+    let parts = |s: &Session| {
+        let st = s.doc();
+        flatcraft_engine::job::JobInput::from_parts(
+            &st.document,
+            s.profiles.plotter(&st.document.job.plotter_id).unwrap(),
+            &s.profiles.material(&st.document.job.material_id).unwrap(),
+        )
+        .with_seed(st.cached_cut_geometry())
+    };
+    let built = s.cut_geometry().unwrap();
+    let input = parts(&s);
+    let ready = input.cut_geometry_if_ready().expect("the seed fits");
+    assert!(Arc::ptr_eq(&ready, &built));
+    assert!(Arc::ptr_eq(&input.built_cut_geometry().unwrap(), &built));
+    run(&mut s, "object.move", json!({ "ids": [id], "dx_mm": 5.0 }));
+    let input = parts(&s);
+    assert!(input.cut_geometry_if_ready().is_none(), "the seed is stale");
+    assert!(
+        input.built_cut_geometry().is_none(),
+        "and nothing was built"
+    );
+    let none = flatcraft_engine::job::JobInput {
+        cut: Default::default(),
+        ..parts(&s)
+    };
+    assert!(none.cut_geometry_if_ready().is_none(), "no seed");
+}

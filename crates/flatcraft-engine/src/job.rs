@@ -667,6 +667,21 @@ impl JobInput {
         Some(self.cut.resolved.get_or_init(|| built).clone())
     }
 
+    /// The cut geometry without building it: the one this input has
+    /// already, else its seed when the seed fits the input's objects (then
+    /// the seed becomes the input's geometry, so every later reader of the
+    /// input gets it for free). `None` means a build would be needed. The
+    /// window calls this in a frame and skips the work until a worker has
+    /// filled the document's cache.
+    pub fn cut_geometry_if_ready(&self) -> Option<Arc<CutGeometry>> {
+        if let Some(g) = self.cut.resolved.get() {
+            return Some(g.clone());
+        }
+        let seed = self.cut.seed.as_ref()?;
+        seed.is_for(&self.objects, self.tolerance_mm(), self.min_width_mm())
+            .then(|| self.cut.resolved.get_or_init(|| seed.clone()).clone())
+    }
+
     /// The cut geometry if it was built (or taken from the seed) already.
     pub fn built_cut_geometry(&self) -> Option<Arc<CutGeometry>> {
         self.cut.resolved.get().cloned()
