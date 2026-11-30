@@ -6,7 +6,7 @@ use flatcraft_sim::{
     DeviceGrid, Grade, JobMetrics, SimSettings, SimTrace, SpotKind, TimeModel, UNCUT_LIMIT_MM,
     estimate_seconds, measure, run, simulate,
 };
-use kurbo::{BezPath, Circle, Point, Rect, Shape};
+use kurbo::{BezPath, Circle, Point, Rect, Shape, Vec2};
 
 const W: u32 = WASTE_SEG;
 
@@ -675,6 +675,32 @@ fn closure_gap_with_overcut_is_the_tractrix_lag() {
     assert!((gap - lag(0.5)).abs() < 1e-6, "{gap} vs {}", lag(0.5));
     let gap = uncompensated_square_gap(2.0);
     assert!(gap < 0.001, "{gap}");
+}
+
+#[test]
+fn a_misaligned_start_leaves_a_start_mark() {
+    // The uncompensated d = 0.3 square with a 0.5 mm overcut, once with
+    // the blade along the first edge at the start and once across it.
+    let mut ring = square(10.0, 10.0, 50.0);
+    ring.push(Point::new(10.5, 10.0));
+    let run = |heading: Vec2| {
+        let mut s = SimSettings::float(0.3);
+        s.start_heading = heading;
+        sim(&[closed(ring.clone(), 1)], Point::new(10.0, 10.0), &s).1
+    };
+    let aligned = run(Vec2::new(1.0, 0.0));
+    let across = run(Vec2::new(0.0, 1.0));
+    let mark = |m: &JobMetrics| m.per_path[0].start_mark_mm.expect("a ring has a mark");
+    // Along the line: no mark, and the closure gap is the overcut's lag.
+    assert!(mark(&aligned) < 1e-3, "{}", mark(&aligned));
+    let lag = 0.3 * (2.0 * (-0.5f64 / 0.3).exp().atan()).sin();
+    let gap = |m: &JobMetrics| m.per_path[0].closure_gap_mm.unwrap();
+    assert!((gap(&aligned) - lag).abs() < 1e-3, "{}", gap(&aligned));
+    // Across: the start is cut off the line, and that is the mark. The
+    // closure gap (M2-P14: to the early trace) grows with it.
+    assert!(mark(&across) > 0.05, "{}", mark(&across));
+    assert!(gap(&across) > gap(&aligned) + 0.05, "{}", gap(&across));
+    assert!((across.max_start_mark_mm - mark(&across)).abs() < 1e-12);
 }
 
 #[test]

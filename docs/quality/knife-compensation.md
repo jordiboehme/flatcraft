@@ -427,7 +427,12 @@ The measured gap is about twice the tractrix value, and the whole extra
 comes from the start: the blade starts at the wrong heading and the first
 millimetre is cut off the line. With the blade already along the first
 segment the gap is exactly the tractrix value. So a longer overcut is not
-the fix for this; a known start heading is. Captures and test cuts in M3
+the fix for this; a known start heading is.
+
+The simulator reports this part on its own as the **start mark**: how far
+off the line the start was cut where the end of the ring comes back to it.
+With the blade along the first segment it is 0, and the closure gap is the
+tractrix value alone. Captures and test cuts in M3
 decide what `FC18` really does.
 
 ## The quality report and firmware mode

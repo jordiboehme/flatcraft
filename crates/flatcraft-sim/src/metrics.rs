@@ -60,8 +60,17 @@ pub struct PathMetrics {
     /// early trace (the first half lap) of the same ring. About 0 when
     /// the overcut closes the ring, and about `d` for an uncompensated
     /// ring that starts and ends at a corner without overcut. `None` when
-    /// the ring has no path move with tip travel.
+    /// the ring has no path move with tip travel. It holds the start mark
+    /// too: where the start was cut off the line, the end meets it there.
     pub closure_gap_mm: Option<f64>,
+    /// Closed `Cut` toolpaths: how far off the intended line the start of
+    /// the ring was cut where its end comes back to it (the distance from
+    /// the point of the first half lap nearest the last path tip to the
+    /// early trace). About 0 when the blade starts along the line; a blade
+    /// that starts at the wrong heading leaves a mark. The part of the
+    /// closure gap that comes from the start, not from the overcut. `None`
+    /// when the closure gap is `None`.
+    pub start_mark_mm: Option<f64>,
     /// Intended length with no path move within [`UNCUT_LIMIT_MM`]: the
     /// material is not severed there (Ruling M2-P14).
     pub uncut_mm: f64,
@@ -133,6 +142,8 @@ pub struct JobMetrics {
     pub max_twist_deg: f64,
     pub max_start_deviation_mm: f64,
     pub max_closure_gap_mm: f64,
+    /// The largest start mark of a ring (see [`PathMetrics::start_mark_mm`]).
+    pub max_start_mark_mm: f64,
     pub uncut_mm: f64,
     pub stray_mm: f64,
     pub waste_mm: f64,
@@ -396,6 +407,7 @@ pub fn measure_kept(
                 max_twist_deg: 0.0,
                 max_start_deviation_mm: 0.0,
                 closure_gap_mm: None,
+                start_mark_mm: None,
                 uncut_mm: 0.0,
                 stray_mm: 0.0,
                 waste_mm: 0.0,
@@ -660,6 +672,29 @@ pub fn measure_kept(
                 .fold(f64::INFINITY, f64::min);
             // No early trace (the tip never moved): there is no gap to measure.
             m.closure_gap_mm = gap.is_finite().then_some(gap);
+            // The start mark: from the point of the first half lap of the
+            // intended ring nearest the last tip, to the early trace.
+            let ring = t.lap();
+            let mut along = 0.0;
+            let mut on_line: Option<(f64, Point)> = None;
+            for w in ring.windows(2) {
+                if along >= 0.5 * lap {
+                    break;
+                }
+                let q = nearest_on(st.last_tip, w[0], w[1]);
+                let d = st.last_tip.distance(q);
+                if on_line.is_none_or(|(best, _)| d < best) {
+                    on_line = Some((d, q));
+                }
+                along += w[0].distance(w[1]);
+            }
+            m.start_mark_mm = m.closure_gap_mm.and(on_line).map(|(_, q)| {
+                st.early
+                    .iter()
+                    .filter(|e| e.0 < early)
+                    .map(|&(_, a, b)| segment_distance(q, a, b))
+                    .fold(f64::INFINITY, f64::min)
+            });
         }
     }
     for (c, &(_, i)) in corner_grid.corners.iter().enumerate() {
@@ -702,6 +737,7 @@ pub fn measure_kept(
         max_twist_deg: max(|m| m.max_twist_deg),
         max_start_deviation_mm: max(|m| m.max_start_deviation_mm),
         max_closure_gap_mm: max(|m| m.closure_gap_mm.unwrap_or(0.0)),
+        max_start_mark_mm: max(|m| m.start_mark_mm.unwrap_or(0.0)),
         uncut_mm,
         stray_mm,
         waste_mm: sum(|m| m.waste_mm),
@@ -717,6 +753,16 @@ pub fn measure_kept(
         per_path: per,
     };
     (metrics, dev)
+}
+
+/// The point of the segment `a`-`b` nearest to `p`.
+fn nearest_on(p: Point, a: Point, b: Point) -> Point {
+    let ab = b - a;
+    let len_sq = ab.hypot2();
+    if len_sq == 0.0 {
+        return a;
+    }
+    a + ((p - a).dot(ab) / len_sq).clamp(0.0, 1.0) * ab
 }
 
 /// The worst spot candidates, one per cell of half the spot separation
