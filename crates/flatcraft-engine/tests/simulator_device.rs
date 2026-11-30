@@ -332,7 +332,7 @@ fn the_simulator_only_send_refuses_a_real_plotter() {
         run(&mut s, "document.new", json!({}));
         let shared = std::sync::Mutex::new(s);
         for _ in 0..2 {
-            let e = send_to_simulator(&shared, doc, Origin::User).unwrap_err();
+            let e = send_to_simulator(&shared, doc, SIM, Origin::User).unwrap_err();
             assert_eq!(e, CommandError::Refused(PLOTTER_CHANGED.into()), "{real}");
             let mut s = shared.lock().unwrap();
             let i = s.doc_index(doc).unwrap();
@@ -352,7 +352,25 @@ fn the_simulator_only_send_refuses_a_real_plotter() {
     let doc = s.doc().id();
     run(&mut s, "document.new", json!({}));
     let shared = std::sync::Mutex::new(s);
-    let r = send_to_simulator(&shared, doc, Origin::User).unwrap();
+    let r = send_to_simulator(&shared, doc, SIM, Origin::User).unwrap();
     assert_eq!(r["simulated"], json!(true), "{r}");
     assert_eq!(r["doc_id"], json!(doc));
+}
+
+/// A simulator send for one plotter id is refused when the document's
+/// plotter is now another one, even another simulator: nothing is sent.
+#[test]
+fn the_simulator_only_send_refuses_another_plotter_than_clicked() {
+    use flatcraft_engine::unlocked::{PLOTTER_CHANGED, send_to_simulator};
+    let d = dirs();
+    let mut s = session_with(&d, false);
+    with_square(&mut s);
+    run(&mut s, "job.set_plotter", json!({ "id": SIM }));
+    let doc = s.doc().id();
+    let shared = std::sync::Mutex::new(s);
+    let e = send_to_simulator(&shared, doc, "simulator:other", Origin::User).unwrap_err();
+    assert_eq!(e, CommandError::Refused(PLOTTER_CHANGED.into()));
+    let s = shared.lock().unwrap();
+    assert!(s.last_sim().is_none());
+    assert!(s.cut_log().entries.is_empty());
 }

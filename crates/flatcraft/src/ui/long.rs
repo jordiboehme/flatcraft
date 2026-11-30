@@ -45,11 +45,11 @@ pub enum Work {
     Open(PathBuf),
     /// A sample project built into the window.
     Sample { bytes: Arc<[u8]>, title: String },
-    /// "Send to Simulator" for the document `doc_id`: it only ever
-    /// simulates; when the plotter is no longer a simulator by the time
-    /// it runs, nothing is sent
-    /// ([`flatcraft_engine::unlocked::send_to_simulator`]).
-    SimulatorSend { doc_id: u64 },
+    /// "Send to Simulator (...)" for the document `doc_id`, clicked for
+    /// the simulator `plotter_id`: it only ever simulates; when the
+    /// plotter is no longer that simulator by the time it runs, nothing is
+    /// sent ([`flatcraft_engine::unlocked::send_to_simulator`]).
+    SimulatorSend { doc_id: u64, plotter_id: String },
 }
 
 /// What the window does with the result.
@@ -257,8 +257,8 @@ pub fn run(session: &SharedSession, work: Work) -> Result<Value, CommandError> {
             Origin::User,
         ),
         Work::Sample { bytes, title } => unlocked::open_bytes(session, bytes, &title, Origin::User),
-        Work::SimulatorSend { doc_id } => {
-            unlocked::send_to_simulator(session, doc_id, Origin::User)
+        Work::SimulatorSend { doc_id, plotter_id } => {
+            unlocked::send_to_simulator(session, doc_id, &plotter_id, Origin::User)
         }
     }
 }

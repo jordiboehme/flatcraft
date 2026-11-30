@@ -157,7 +157,6 @@ impl AppMenu {
     /// the like act on `active`, the document active when the click is
     /// handled.
     pub fn actions(&mut self, active: u64) -> Vec<Action> {
-        let recent = &self.shown.recent;
         let clicks: Vec<MenuEvent> = self.events.try_iter().collect();
         if !clicks.is_empty() {
             // A check mark flips by itself on a click.
@@ -166,7 +165,7 @@ impl AppMenu {
         clicks
             .iter()
             .filter_map(|e| Cmd::parse(e.id().as_ref()))
-            .filter_map(|cmd| cmd.action(active, recent))
+            .filter_map(|cmd| self.shown.action(&cmd, active))
             .collect()
     }
 }

@@ -226,7 +226,7 @@ fn execute_on(
     origin: Origin,
 ) -> Result<Value, CommandError> {
     if id == "job.send" {
-        return send(session, doc, params, origin, false);
+        return send(session, doc, params, origin, None);
     }
     let Some(what) = stale_policy(id) else {
         return locked(session, doc, id, params, origin);
@@ -291,18 +291,20 @@ fn locked(
     }
 }
 
-/// The refusal of [`send_to_simulator`] when the document's plotter is no
-/// longer a simulator.
+/// The refusal of a send whose plotter is no longer the one the person
+/// clicked for (see [`send_to_simulator`]).
 pub const PLOTTER_CHANGED: &str = "The plotter changed, so nothing was sent.";
 
 /// `job.send` of the document `doc_id` that only ever simulates: the
-/// window's "Send to Simulator". When the document's plotter is no longer
-/// a simulator by the time it runs (it waited behind another long
-/// command), it is refused with [`PLOTTER_CHANGED`] and nothing is sent,
-/// so a click meant for the simulator never becomes a real cut.
+/// window's "Send to Simulator (...)". When the document's plotter is no
+/// longer `plotter_id`, or no longer a simulator, by the time it runs (it
+/// waited behind another long command), it is refused with
+/// [`PLOTTER_CHANGED`] and nothing is sent, so a click meant for the
+/// simulator never becomes a real cut.
 pub fn send_to_simulator(
     session: &Mutex<Session>,
     doc_id: u64,
+    plotter_id: &str,
     origin: Origin,
 ) -> Result<Value, CommandError> {
     send(
@@ -310,7 +312,7 @@ pub fn send_to_simulator(
         Some(doc_id),
         Value::Object(Default::default()),
         origin,
-        true,
+        Some(plotter_id),
     )
 }
 
@@ -319,26 +321,31 @@ pub fn send_to_simulator(
 /// `job::simulator_finish` under the lock again, while the document and
 /// the profiles are as they were); every other send runs under the lock
 /// ([`locked`]), since it writes files or waits for the person. With
-/// `simulator_only` that other send is refused instead.
+/// `simulator_only` (the plotter id the person sent to) that other send,
+/// or a send to another plotter, is refused instead.
 fn send(
     session: &Mutex<Session>,
     doc: Option<u64>,
     params: Value,
     origin: Origin,
-    simulator_only: bool,
+    simulator_only: Option<&str>,
 ) -> Result<Value, CommandError> {
     let id = "job.send";
     for _ in 0..TRIES {
         let (input, key, hook) = {
             let mut s = lock(session);
             let index = target(&s, doc, id)?;
+            let current = &s.docs[index].document.job.plotter_id;
+            if simulator_only.is_some_and(|want| want != current) {
+                return Err(CommandError::Refused(PLOTTER_CHANGED.into()));
+            }
             let plotter = s
                 .profiles
-                .plotter(&s.docs[index].document.job.plotter_id)
+                .plotter(current)
                 .ok()
                 .filter(|p| p.transport == flatcraft_device::TransportSpec::Simulator);
             let Some(plotter) = plotter else {
-                if simulator_only {
+                if simulator_only.is_some() {
                     return Err(CommandError::Refused(PLOTTER_CHANGED.into()));
                 }
                 drop(s);

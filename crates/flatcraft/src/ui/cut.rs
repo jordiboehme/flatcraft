@@ -1391,6 +1391,7 @@ fn send_body(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut
     if r.clicked() {
         actions.push(Action::Send {
             doc_id: snap.doc_id,
+            plotter_id: snap.job.plotter_id.clone(),
         });
     }
     // After a cut: what to check when it went wrong. It stays usable when

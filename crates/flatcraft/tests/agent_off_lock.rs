@@ -719,7 +719,13 @@ fn a_queued_simulator_send_never_becomes_a_real_send() {
             "object.import"
         );
         // The send queues behind the import.
-        common::app_mut(&mut h).apply(&ctx, vec![Action::Send { doc_id }]);
+        common::app_mut(&mut h).apply(
+            &ctx,
+            vec![Action::Send {
+                doc_id,
+                plotter_id: "simulator:silhouette-cameo-2".into(),
+            }],
+        );
         // An agent picks a real plotter meanwhile.
         s.lock()
             .unwrap()
@@ -778,7 +784,13 @@ fn a_simulator_send_that_lands_in_another_tab_names_it() {
     let name = common::app(&h).doc_name(doc_id);
     let g = gate(&s);
     let ctx = h.ctx.clone();
-    common::app_mut(&mut h).apply(&ctx, vec![Action::Send { doc_id }]);
+    common::app_mut(&mut h).apply(
+        &ctx,
+        vec![Action::Send {
+            doc_id,
+            plotter_id: "simulator:silhouette-cameo-2".into(),
+        }],
+    );
     assert_eq!(g.entered.recv_timeout(WORKER_TIMEOUT).unwrap(), "job.send");
     // Another tab becomes active while it simulates.
     s.lock()
@@ -799,4 +811,91 @@ fn a_simulator_send_that_lands_in_another_tab_names_it() {
             .any(|t| *t == flatcraft::ui::simulated_in(&name)),
         "{texts:?}"
     );
+}
+
+/// The Send button names the plotter of the frame it was drawn in. When
+/// an agent picks another plotter before the click is applied, nothing
+/// is sent: not to the new plotter, not to a simulator.
+#[test]
+fn send_refuses_when_the_plotter_changed_after_the_click() {
+    use flatcraft::ui::Action;
+    const FILE: &str = "file-output-gpgl-cameo2";
+    for other in ["file-two", "simulator:silhouette-cameo-2"] {
+        let dir = tempfile::tempdir().unwrap();
+        let plotters = dir.path().join("profiles").join("plotters");
+        std::fs::create_dir_all(&plotters).unwrap();
+        std::fs::write(
+            plotters.join("file-two.toml"),
+            "id = \"file-two\"\nname = \"File two\"\ninherits = \"file-output-gpgl-cameo2\"\n",
+        )
+        .unwrap();
+        let s = common::session(&dir);
+        let mut h = common::harness(&dir, s.clone(), true);
+        common::import_square(&s);
+        common::settle(&mut h);
+        let doc_id = s.lock().unwrap().doc().id();
+        assert_eq!(s.lock().unwrap().doc().document.job.plotter_id, FILE);
+        // What the button showed, then the agent's switch, then the click
+        // is applied.
+        let click = Action::Send {
+            doc_id,
+            plotter_id: FILE.into(),
+        };
+        s.lock()
+            .unwrap()
+            .execute("job.set_plotter", json!({ "id": other }), Origin::Agent)
+            .unwrap();
+        let ctx = h.ctx.clone();
+        common::app_mut(&mut h).apply(&ctx, vec![click]);
+        common::settle(&mut h);
+        let texts: Vec<String> = common::app(&h)
+            .ui
+            .toasts
+            .iter()
+            .map(|t| t.text.clone())
+            .collect();
+        assert!(
+            texts.iter().any(|t| t == unlocked::PLOTTER_CHANGED),
+            "{other}: {texts:?}"
+        );
+        assert!(
+            !texts
+                .iter()
+                .any(|t| t.starts_with("Sent") || t.starts_with("Simulated")),
+            "{other}: {texts:?}"
+        );
+        let out = dir.path().join("output");
+        let written: Vec<_> = std::fs::read_dir(&out)
+            .map(|r| r.flatten().collect())
+            .unwrap_or_default();
+        assert!(written.is_empty(), "{other}: {written:?}");
+        let st = s.lock().unwrap();
+        assert!(st.cut_log().entries.is_empty(), "{other}");
+        assert!(st.doc().last_sent().is_none(), "{other}");
+        assert!(st.last_sim().is_none(), "{other}");
+    }
+}
+
+/// The File menu's Send item sends to the plotter its title named.
+#[test]
+fn the_menu_send_carries_the_plotter_of_its_title() {
+    use flatcraft::ui::Action;
+    use flatcraft::ui::menu_model::{Cmd, MenuModel};
+    let model = MenuModel {
+        menus: Vec::new(),
+        recent: Vec::new(),
+        send_plotter: Some("silhouette-cameo-2".into()),
+    };
+    assert_eq!(
+        model.action(&Cmd::SendToFile, 7),
+        Some(Action::Send {
+            doc_id: 7,
+            plotter_id: "silhouette-cameo-2".into()
+        })
+    );
+    let home = MenuModel {
+        send_plotter: None,
+        ..model
+    };
+    assert_eq!(home.action(&Cmd::SendToFile, 7), None);
 }

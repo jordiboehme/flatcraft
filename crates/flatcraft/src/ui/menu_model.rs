@@ -224,7 +224,9 @@ impl Cmd {
             Cmd::SaveAs => Action::SaveAs { doc_id: active },
             Cmd::Export => Action::ExportDialog { doc_id: active },
             Cmd::Close => Action::Close(active),
-            Cmd::SendToFile => Action::Send { doc_id: active },
+            // It needs the plotter the item's title named: see
+            // [`MenuModel::action`].
+            Cmd::SendToFile => return None,
             Cmd::Workspace(w) => Action::SetWorkspace(*w),
             Cmd::Help(item) => item.action(),
             other => Action::Menu(other.clone()),
@@ -290,6 +292,9 @@ pub struct MenuModel {
     pub menus: Vec<Sub>,
     /// The projects of the Open Recent items, by item number.
     pub recent: Vec<PathBuf>,
+    /// The plotter the Send item's title names: a click sends to it, or
+    /// to nothing when the document's plotter changed meanwhile.
+    pub send_plotter: Option<String>,
 }
 
 /// What the model is built from.
@@ -369,6 +374,19 @@ pub fn object_item(cmd: &Cmd, snap: &Snapshot, st: &PrepareState, ids: &[u64]) -
 }
 
 impl MenuModel {
+    /// The action of a click on `cmd` in this menu, for the document
+    /// `active`: [`Cmd::action`], and the send to the plotter the Send
+    /// item named.
+    pub fn action(&self, cmd: &Cmd, active: u64) -> Option<Action> {
+        match cmd {
+            Cmd::SendToFile => Some(Action::Send {
+                doc_id: active,
+                plotter_id: self.send_plotter.clone()?,
+            }),
+            other => other.action(active, &self.recent),
+        }
+    }
+
     pub fn build(inp: &MenuInput) -> MenuModel {
         let mut model = Self::build_open(inp);
         if inp.modal {
@@ -394,6 +412,7 @@ impl MenuModel {
     fn build_open(inp: &MenuInput) -> MenuModel {
         MenuModel {
             recent: inp.recent.iter().take(MENU_RECENT).cloned().collect(),
+            send_plotter: inp.snap.map(|s| s.job.plotter_id.clone()),
             menus: vec![
                 app_menu(),
                 file_menu(inp),

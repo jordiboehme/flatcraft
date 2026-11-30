@@ -1706,7 +1706,7 @@ impl Setting {
                 "Which family of GPGL this plotter speaks. FlatCraft builds jobs for Cameo 1 and 2 today; a job for Cameo 3 and later cannot be built yet."
             }
             Setting::Transport => {
-                "How jobs reach the plotter. USB sends them down the cable to the plotter; USB cutting arrives in milestone 3. File writes each job into a folder as files, so you can look at it or send it yourself."
+                "How jobs reach the plotter. USB sends them down the cable to the plotter; cutting over USB is coming soon. File writes each job into a folder as files, so you can look at it or send it yourself."
             }
             Setting::UsbVendorId => {
                 "The number a USB device uses to say who made it (the vendor id), in hex. The Cameo 2 uses 0x0B4D. Change it only for another plotter model."

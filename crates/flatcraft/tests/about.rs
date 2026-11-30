@@ -42,6 +42,8 @@ fn with_fake_clock(dir: &tempfile::TempDir) -> (AppHarness, Arc<Mutex<Instant>>)
     (h, now)
 }
 
+/// The plotter new documents start on.
+const FILE_OUTPUT: &str = "file-output-gpgl-cameo2";
 #[test]
 fn about_shows_the_credits() {
     let dir = tempfile::tempdir().unwrap();
@@ -311,7 +313,13 @@ fn punch_it_follows_the_seeded_rolls() {
     let mut punched = 0;
     for _ in 0..20 {
         app_mut(&mut h).ui.toasts.clear();
-        act(&mut h, Action::Send { doc_id: doc });
+        act(
+            &mut h,
+            Action::Send {
+                doc_id: doc,
+                plotter_id: FILE_OUTPUT.into(),
+            },
+        );
         let texts = toasts(&h);
         assert_eq!(texts.len(), 1, "{texts:?}");
         if rolls.one_in(PUNCH_IT_ODDS) {
@@ -505,7 +513,13 @@ fn a_failed_send_never_says_punch_it() {
     let mut h = harness_with(&dir, s.clone(), move |a| a.with_seed(seed));
     let doc = s.lock().unwrap().doc().id();
     // Nothing to cut: the send fails.
-    act(&mut h, Action::Send { doc_id: doc });
+    act(
+        &mut h,
+        Action::Send {
+            doc_id: doc,
+            plotter_id: FILE_OUTPUT.into(),
+        },
+    );
     let texts = toasts(&h);
     assert_eq!(texts.len(), 1, "{texts:?}");
     assert_ne!(texts[0], PUNCH_IT);
@@ -513,7 +527,13 @@ fn a_failed_send_never_says_punch_it() {
     // The failed send did not use the roll: the first real send gets it.
     app_mut(&mut h).ui.toasts.clear();
     import_square(&s);
-    act(&mut h, Action::Send { doc_id: doc });
+    act(
+        &mut h,
+        Action::Send {
+            doc_id: doc,
+            plotter_id: FILE_OUTPUT.into(),
+        },
+    );
     assert_eq!(toasts(&h), vec![PUNCH_IT.to_string()]);
 }
 

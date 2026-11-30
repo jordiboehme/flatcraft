@@ -343,9 +343,13 @@ pub enum Action {
     /// Show the Cut workspace at its Simulate stage, where the strategies
     /// are compared (the Job panel's Compare link).
     CompareStrategies,
-    /// Send this document's job (`job.send`, as the person).
+    /// Send this document's job (`job.send`, as the person) to the
+    /// plotter `plotter_id`, the one the button or the menu item named.
+    /// When the document's plotter is another one by then (an agent
+    /// switched it), nothing is sent.
     Send {
         doc_id: u64,
+        plotter_id: String,
     },
     /// The person allowed the agent's pending send with this id.
     ConfirmPending(u64),
@@ -859,6 +863,50 @@ impl FlatCraftApp {
 
     /// Runs a command on the document `doc_id`, under one lock, only while
     /// it is still the active document. Errors become toasts.
+    /// `job.send` of `doc_id` for the plotter `plotter_id` the person
+    /// clicked for. The plotter is compared under the same lock the send
+    /// starts under: when it is another one now, nothing is sent
+    /// ([`flatcraft_engine::unlocked::PLOTTER_CHANGED`]). A send to the
+    /// simulator plans and simulates off the session lock on a worker,
+    /// like the other long commands, and it only ever simulates (it
+    /// checks the plotter again when it runs). Every other send runs
+    /// under the lock as before.
+    fn send(&mut self, doc_id: u64, plotter_id: &str) {
+        let result = {
+            let mut s = lock(&self.session);
+            let current = s
+                .doc_index(doc_id)
+                .ok()
+                .map(|i| s.docs[i].document.job.plotter_id.clone());
+            match current {
+                Some(p) if p != plotter_id => Err(CommandError::Refused(
+                    flatcraft_engine::unlocked::PLOTTER_CHANGED.into(),
+                )),
+                Some(_) if flatcraft_device::imitated(plotter_id).is_some() => Ok(None),
+                _ if s.doc().id() != doc_id => Ok(Some(None)),
+                _ => s
+                    .execute("job.send", json!({}), Origin::User)
+                    .map(|v| Some(Some(v))),
+            }
+        };
+        match result {
+            Err(e) => self.toast(Toast::error(person_text(&e))),
+            Ok(None) => self.run_long(long::LongJob {
+                work: long::Work::SimulatorSend {
+                    doc_id,
+                    plotter_id: plotter_id.to_string(),
+                },
+                then: long::Then::Command {
+                    doc_id: Some(doc_id),
+                },
+            }),
+            Ok(Some(None)) => self.toast(Toast::warning(
+                "Another document became active, so nothing was changed.",
+            )),
+            Ok(Some(Some(v))) => self.after_command("job.send", &v),
+        }
+    }
+
     fn run_on(&mut self, doc_id: u64, command: &'static str, params: Value) -> Option<Value> {
         if flatcraft_engine::unlocked::runs_unlocked(command) {
             // Off the session lock on a worker; its result is taken in
@@ -1563,29 +1611,7 @@ impl FlatCraftApp {
                 self.ui.workspace = Workspace::Cut;
                 self.ui.cut.stage = cut::Stage::Simulate;
             }
-            Action::Send { doc_id } => {
-                // A send to the simulator plans and simulates: off the
-                // session lock on a worker, like the other long commands,
-                // and it only ever simulates (a plotter changed meanwhile
-                // is refused, never cut). Every other send runs under the
-                // lock as before.
-                let to_simulator = {
-                    let s = lock(&self.session);
-                    s.doc_index(doc_id).is_ok_and(|i| {
-                        flatcraft_device::imitated(&s.docs[i].document.job.plotter_id).is_some()
-                    })
-                };
-                if to_simulator {
-                    self.run_long(long::LongJob {
-                        work: long::Work::SimulatorSend { doc_id },
-                        then: long::Then::Command {
-                            doc_id: Some(doc_id),
-                        },
-                    });
-                } else {
-                    self.run_on(doc_id, "job.send", json!({}));
-                }
-            }
+            Action::Send { doc_id, plotter_id } => self.send(doc_id, &plotter_id),
             Action::ConfirmPending(id) => {
                 let now = (self.clock)();
                 let result = lock(&self.session).confirm_pending(id, now);
@@ -2356,7 +2382,7 @@ impl FlatCraftApp {
 
 /// The text of a command error for a person. Missing things and refusals
 /// read without their "Not found: " or "Refused: " prefix, so a refusal
-/// shows as "USB cutting arrives in milestone 3."
+/// shows as "Cutting over USB is coming soon. ..."
 pub fn person_text(e: &CommandError) -> String {
     match e {
         CommandError::NotFound(m) | CommandError::Refused(m) => m.clone(),
