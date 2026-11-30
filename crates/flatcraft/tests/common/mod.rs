@@ -96,9 +96,14 @@ pub fn harness_sized(
             ui::prepare::build_shape(input)
         });
         let repaint = ctx.clone();
-        app.ui.prepare.cut_view.set_builder(move |input| {
+        app.ui.prepare.cut_view.set_builder(move |input, stop| {
             slow_worker(&repaint);
-            input.cut_geometry()
+            input.cut_geometry_until(stop)
+        });
+        let repaint = ctx.clone();
+        app.ui.prepare.stencil_check.set_checker(move |input| {
+            slow_worker(&repaint);
+            flatcraft_engine::report::check(input, None)
         });
         let repaint = ctx.clone();
         app.ui.cut.set_builder(move |input| {
@@ -150,9 +155,9 @@ pub fn settle(h: &mut AppHarness) {
 
 /// The workers that still run, by name: the source check, the shape
 /// worker, the Cut plan, the simulation, the kept mask, a long command,
-/// the object inspector's hints, the canvas's cut geometry and Home's
-/// pictures. Each one asks for a frame when it ends, and the window takes its result on every frame,
-/// whatever workspace shows.
+/// the object inspector's hints, the canvas's cut geometry, the stencil
+/// check and Home's pictures. Each one asks for a frame when it ends, and
+/// the window takes its result on every frame, whatever workspace shows.
 pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
     [
         ("source check", app.source_check_job.is_some()),
@@ -163,6 +168,7 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
         ("long command", app.long.busy()),
         ("hints", app.ui.prepare.object_hints.busy()),
         ("cut geometry", app.ui.prepare.cut_view.busy()),
+        ("stencil check", app.ui.prepare.stencil_check.busy()),
         ("home pictures", app.ui.home.busy()),
     ]
     .into_iter()
@@ -172,7 +178,8 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
 
 /// The workers whose results land in the window (the plan, the
 /// simulation, the kept mask, a long command, the hints, the canvas's cut
-/// geometry): a test waits for them before it reads what they change.
+/// geometry, the stencil check): a test waits for them before it reads
+/// what they change.
 pub fn landing(app: &FlatCraftApp) -> bool {
     app.ui.cut.planning()
         || app.ui.cut.sim.busy()
@@ -180,6 +187,7 @@ pub fn landing(app: &FlatCraftApp) -> bool {
         || app.long.busy()
         || app.ui.prepare.object_hints.busy()
         || app.ui.prepare.cut_view.busy()
+        || app.ui.prepare.stencil_check.busy()
 }
 
 /// Which workers run and why the last frame was painted, for a timeout.

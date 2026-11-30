@@ -40,6 +40,7 @@ pub mod rng;
 pub mod settings;
 pub mod settings_window;
 pub mod simulate;
+pub mod stencil_check;
 pub mod switcher;
 pub mod theme;
 pub mod timeline;
@@ -1075,31 +1076,51 @@ impl FlatCraftApp {
     /// once per object and material: after a keep mode or a material
     /// changed.
     fn stencil_hint(&mut self, doc_id: u64) {
-        // The input is taken under the lock, the check (it builds the cut
-        // geometry) runs without it, and the geometry is offered back.
-        let (input, material, at) = {
+        // The input is taken under the lock; the check (it builds the cut
+        // geometry) runs on the stencil worker, never in a frame, and
+        // `stencil_found` shows what it found.
+        let ask = {
             let s = lock(&self.session);
             let st = s.doc();
             let job = &st.document.job;
-            let input = match (
+            match (
                 s.profiles.plotter(&job.plotter_id),
                 s.profiles.material(&job.material_id),
             ) {
-                (Ok(p), Ok(m)) => Some(
-                    flatcraft_engine::job::JobInput::from_parts(&st.document, p, &m)
+                (Ok(p), Ok(m)) => Some(stencil_check::StencilAsk {
+                    doc_id,
+                    revision: st.revision(),
+                    material: job.material_id.clone(),
+                    input: flatcraft_engine::job::JobInput::from_parts(&st.document, p, &m)
                         .with_seed(st.cached_cut_geometry()),
-                ),
+                }),
                 _ => None,
-            };
-            (input, job.material_id.clone(), (st.id(), st.revision()))
+            }
         };
-        let found = input
-            .as_ref()
-            .map(|input| flatcraft_engine::report::check(input, None))
-            .unwrap_or_default();
-        if let Some(input) = &input {
-            lock(&self.session).offer_cut_geometry(at.0, at.1, input);
+        if let Some(ask) = ask {
+            self.ui.prepare.stencil_check.ask(ask);
         }
+    }
+
+    /// Shows the stencil hint card for the objects a finished stencil
+    /// check found, unless the document is closed or has another material
+    /// now, or the hint was given for them already.
+    fn stencil_found(
+        &mut self,
+        ask: &stencil_check::StencilAsk,
+        found: flatcraft_engine::report::Report,
+    ) {
+        let doc_id = ask.doc_id;
+        let current = {
+            let s = lock(&self.session);
+            s.offer_cut_geometry(doc_id, ask.revision, &ask.input);
+            s.doc_index(doc_id)
+                .is_ok_and(|i| s.docs[i].document.job.material_id == ask.material)
+        };
+        if !current {
+            return;
+        }
+        let material = ask.material.clone();
         let issues: Vec<_> = found
             .issues
             .into_iter()
@@ -2447,6 +2468,9 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // stays busy until its workspace shows again.
     if let Some((doc, rev, input)) = app.ui.prepare.object_hints.poll(&ctx) {
         lock(&app.session).offer_cut_geometry(doc, rev, &input);
+    }
+    if let Some((ask, found)) = app.ui.prepare.stencil_check.poll(&ctx) {
+        app.stencil_found(&ask, found);
     }
     if snap.is_none() {
         if let Some((doc, rev, input)) = app.ui.cut.poll(&ctx) {

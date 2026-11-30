@@ -13,6 +13,7 @@
 //! `canvas::hit_test`).
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use flatcraft_core::document::{CutOptions, KeepMode};
@@ -23,8 +24,10 @@ use flatcraft_engine::job::{JobInput, JobObject};
 
 use super::prepare::ObjView;
 
-/// Builds the cut geometry of an input on the worker; tests replace it.
-pub type GeomBuilder = Arc<dyn Fn(&JobInput) -> Arc<CutGeometry> + Send + Sync>;
+/// Builds the cut geometry of an input on the worker, or gives `None`
+/// when its stop flag (the second argument) says so; tests replace it.
+pub type GeomBuilder =
+    Arc<dyn Fn(&JobInput, &dyn Fn() -> bool) -> Option<Arc<CutGeometry>> + Send + Sync>;
 
 /// What a build is for: the document, its revision and the profiles'
 /// revision (the plotter and the material are part of the document).
@@ -243,6 +246,29 @@ impl Shown {
     }
 }
 
+/// The hover card of an object of which nothing is cut ([`Look::Faint`]).
+pub const FAINT_TITLE: &str = "Nothing of this is cut";
+/// What the card says about the faint drawing itself.
+pub const FAINT_CARD: &str = "A ghost in the machine: FlatCraft draws it faint and dashed so you can still find it, pick it and fix it, but the knife passes it by.";
+
+impl Shown {
+    /// Why nothing of object `id` is cut, and what to do, for its hover
+    /// card while it is drawn faint.
+    pub fn faint_reason(&self, id: u64) -> String {
+        let oid = flatcraft_core::document::ObjectId(id);
+        if self.geometry.covered.contains(&oid) {
+            return "Objects in front of it cover all of it, and its cut mode is Visible outline, so none of its lines are cut. Move it out from under them, bring it to the front, or pick another cut mode.".into();
+        }
+        if self.geometry.facts(oid).slivers > 0 {
+            return format!(
+                "All of its filled shapes are thinner than {} mm (half the blade offset), so the knife would only tear them and they are left out. Make them wider, or give the path a stroke cut as a centre line.",
+                self.geometry.min_width_mm
+            );
+        }
+        "It has nothing to cut around: no filled area and no stroke cut as an outline. Give it a fill or a wider stroke, or pick All lines in its cut options to cut the paths as drawn.".into()
+    }
+}
+
 /// The pieces as polylines.
 fn flatten(pieces: &[CutPiece]) -> Vec<PieceLine> {
     let mut out = Vec::new();
@@ -295,9 +321,20 @@ fn flatten(pieces: &[CutPiece]) -> Vec<PieceLine> {
     out
 }
 
-/// A build on the worker: its key, and where its input (with the built
-/// geometry) and the geometry arrive.
-type Running = (GeomKey, mpsc::Receiver<(JobInput, Arc<CutGeometry>)>);
+/// A build on the worker: its key, where its input and geometry arrive
+/// (`None` if it stopped), the flag that stops it, and the flag it sets
+/// when its thread ends.
+struct Running {
+    key: GeomKey,
+    rx: mpsc::Receiver<(JobInput, Option<Arc<CutGeometry>>)>,
+    stop: Arc<AtomicBool>,
+    ended: Arc<AtomicBool>,
+}
+
+/// How many stopped builds may still wind down before a newer one waits
+/// for them: a build stops between two objects, so a burst of edits never
+/// piles up threads.
+const MAX_STOPPING: usize = 2;
 
 /// The canvas's cut geometry and its worker.
 pub struct CutView {
@@ -305,12 +342,16 @@ pub struct CutView {
     running: Option<Running>,
     /// The newest build asked for while another one runs.
     queued: Option<(GeomKey, JobInput)>,
+    /// The ended-flags of stopped builds that may still run.
+    stopping: Vec<Arc<AtomicBool>>,
     /// A build that could not start (no thread) or whose worker died: not
     /// tried again for the same key.
     failed: Option<GeomKey>,
     builder: GeomBuilder,
     /// How many builds were started (tests).
     pub started: u64,
+    /// How many builds were stopped for a newer one (tests).
+    pub stopped: u64,
 }
 
 impl Default for CutView {
@@ -319,9 +360,11 @@ impl Default for CutView {
             shown: None,
             running: None,
             queued: None,
+            stopping: Vec::new(),
             failed: None,
-            builder: Arc::new(JobInput::cut_geometry),
+            builder: Arc::new(|input, stop| input.cut_geometry_until(stop)),
             started: 0,
+            stopped: 0,
         }
     }
 }
@@ -341,24 +384,34 @@ impl std::fmt::Debug for CutView {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CutView")
             .field("shown", &self.shown.as_ref().map(|s| s.key))
-            .field("running", &self.running.as_ref().map(|r| r.0))
+            .field("running", &self.running.as_ref().map(|r| r.key))
             .field("queued", &self.queued.as_ref().map(|q| q.0))
+            .field("stopping", &self.stopping.len())
             .finish_non_exhaustive()
     }
 }
 
 impl CutView {
-    /// Builds with `f` instead of `JobInput::cut_geometry` (tests).
+    /// Builds with `f` instead of `JobInput::cut_geometry_until` (tests).
+    /// `f` gets the stop flag of the build as its second argument and
+    /// gives `None` if it stopped.
     pub fn set_builder(
         &mut self,
-        f: impl Fn(&JobInput) -> Arc<CutGeometry> + Send + Sync + 'static,
+        f: impl Fn(&JobInput, &dyn Fn() -> bool) -> Option<Arc<CutGeometry>> + Send + Sync + 'static,
     ) {
         self.builder = Arc::new(f);
     }
 
-    /// A build runs or waits.
+    /// A build runs or waits. A stopped build that winds down does not
+    /// count: nothing of it lands.
     pub fn busy(&self) -> bool {
         self.running.is_some() || self.queued.is_some()
+    }
+
+    /// How many stopped builds may still run (tests).
+    pub fn stopping(&mut self) -> usize {
+        self.stopping.retain(|ended| !ended.load(Ordering::SeqCst));
+        self.stopping.len()
     }
 
     /// The geometry shown, whatever document it is of.
@@ -375,7 +428,7 @@ impl CutView {
     /// is nothing to ask.
     pub fn asked(&self, key: GeomKey) -> bool {
         self.shown.as_ref().is_some_and(|s| s.key == key)
-            || self.running.as_ref().is_some_and(|r| r.0 == key)
+            || self.running.as_ref().is_some_and(|r| r.key == key)
             || self.queued.as_ref().is_some_and(|q| q.0 == key)
             || self.failed == Some(key)
     }
@@ -404,7 +457,8 @@ impl CutView {
 
     /// Asks for the geometry of `key` from `input` (taken under the lock,
     /// seeded with the document's cache). A newer ask replaces one that
-    /// waits; a running build is not stopped.
+    /// waits, and stops a running build of an older state, so what is
+    /// drawn is never a whole build behind.
     pub fn ask(&mut self, ctx: &egui::Context, key: GeomKey, input: JobInput) {
         if self.asked(key) {
             return;
@@ -419,14 +473,16 @@ impl CutView {
     /// calls it on every frame, whatever shows.
     pub fn poll(&mut self, ctx: &egui::Context) -> Option<(u64, u64, JobInput)> {
         let mut landed = None;
-        if let Some((key, rx)) = &self.running {
-            let key = *key;
-            match rx.try_recv() {
-                Ok((input, geometry)) => {
+        if let Some(r) = &self.running {
+            let key = r.key;
+            match r.rx.try_recv() {
+                Ok((input, Some(geometry))) => {
                     self.running = None;
                     self.land(key, &input, geometry);
                     landed = Some((key.0, key.1, input));
                 }
+                // Stopped by itself (a test builder): nothing lands.
+                Ok((_, None)) => self.running = None,
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.running = None;
@@ -458,10 +514,23 @@ impl CutView {
         self.shown = Some(Arc::new(shown));
     }
 
-    /// Starts the waiting build when none runs.
+    /// Starts the waiting build: at once when none runs, else after
+    /// stopping the running one (of an older state), unless too many
+    /// stopped ones still wind down.
     fn pump(&mut self, ctx: &egui::Context) {
-        if self.running.is_some() {
+        self.stopping.retain(|ended| !ended.load(Ordering::SeqCst));
+        if self.queued.is_none() {
             return;
+        }
+        if let Some(r) = &self.running {
+            if self.stopping.len() >= MAX_STOPPING {
+                return;
+            }
+            r.stop.store(true, Ordering::SeqCst);
+            if let Some(r) = self.running.take() {
+                self.stopping.push(r.ended);
+                self.stopped += 1;
+            }
         }
         let Some((key, input)) = self.queued.take() else {
             return;
@@ -469,17 +538,27 @@ impl CutView {
         let (tx, rx) = mpsc::channel();
         let builder = self.builder.clone();
         let repaint = ctx.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let ended = Arc::new(AtomicBool::new(false));
+        let (stop_flag, ended_flag) = (stop.clone(), ended.clone());
         let spawned = std::thread::Builder::new()
             .name("flatcraft-cut-geometry".into())
             .spawn(move || {
-                let geometry = builder(&input);
+                let stopped = || stop_flag.load(Ordering::SeqCst);
+                let geometry = builder(&input, &stopped);
                 let _ = tx.send((input, geometry));
+                ended_flag.store(true, Ordering::SeqCst);
                 repaint.request_repaint();
             });
         match spawned {
             Ok(_) => {
                 self.started += 1;
-                self.running = Some((key, rx));
+                self.running = Some(Running {
+                    key,
+                    rx,
+                    stop,
+                    ended,
+                });
             }
             Err(_) => {
                 // No thread: the plain shapes stay, and this state is not

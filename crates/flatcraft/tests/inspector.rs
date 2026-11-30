@@ -1618,10 +1618,10 @@ fn a_stopped_check_that_still_answers_is_never_shown_or_cached() {
             ids.set((a, b));
         },
         |mut app| {
-            app.ui.prepare.cut_view.set_builder(|input| {
+            app.ui.prepare.cut_view.set_builder(|input, stop| {
                 let mut own = input.clone();
                 own.cut = flatcraft_engine::job::CutSeed::default();
-                own.cut_geometry()
+                own.cut_geometry_until(stop)
             });
             app
         },

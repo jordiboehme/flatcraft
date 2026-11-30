@@ -220,18 +220,26 @@ struct Gate {
 }
 
 impl Gate {
-    fn wait(&self) {
+    /// Waits until the gate opens or `stop` says so; true if stopped.
+    fn wait(&self, stop: &dyn Fn() -> bool) -> bool {
         self.threads
             .lock()
             .unwrap()
             .push(std::thread::current().id());
         let (lock, cv) = &*self.open;
-        let (open, timeout) = cv
-            .wait_timeout_while(lock.lock().unwrap(), Duration::from_secs(30), |o| !*o)
-            .unwrap();
-        if timeout.timed_out() && !*open {
-            *self.timed_out.lock().unwrap() = true;
+        let end = Instant::now() + Duration::from_secs(30);
+        let mut open = lock.lock().unwrap();
+        while !*open {
+            if stop() {
+                return true;
+            }
+            if Instant::now() > end {
+                *self.timed_out.lock().unwrap() = true;
+                return false;
+            }
+            open = cv.wait_timeout(open, Duration::from_millis(2)).unwrap().0;
         }
+        false
     }
 
     fn set(&self, open: bool) {
@@ -239,6 +247,11 @@ impl Gate {
         self.open.1.notify_all();
     }
 }
+
+/// The longest a frame may take, well under the 2.5 s freeze Task 63
+/// found: a frame that built the cut geometry of these documents would
+/// take longer.
+const FRAME_LIMIT: Duration = Duration::from_millis(250);
 
 #[test]
 fn no_frame_waits_on_the_cut_geometry_of_400_merged_objects() {
@@ -267,9 +280,11 @@ fn no_frame_waits_on_the_cut_geometry_of_400_merged_objects() {
     let gate = Gate::default();
     let g = gate.clone();
     let mut h = harness_with(&dir, s.clone(), move |mut a| {
-        a.ui.prepare.cut_view.set_builder(move |input| {
-            g.wait();
-            input.cut_geometry()
+        a.ui.prepare.cut_view.set_builder(move |input, stop| {
+            if g.wait(stop) {
+                return None;
+            }
+            input.cut_geometry_until(stop)
         });
         a
     });
@@ -284,7 +299,7 @@ fn no_frame_waits_on_the_cut_geometry_of_400_merged_objects() {
     }
     assert!(app(&h).ui.prepare.cut_view.busy(), "still building");
     assert!(!*gate.timed_out.lock().unwrap());
-    assert!(longest < Duration::from_secs(5), "{longest:?}");
+    assert!(longest < FRAME_LIMIT, "{longest:?}");
     // Meanwhile the plain shapes show, all of them.
     let drawn = app(&h).ui.prepare.canvas_drawn;
     assert_eq!((drawn.plain, drawn.pieces), (400, 0), "{drawn:?}");
@@ -313,7 +328,7 @@ fn no_frame_waits_on_the_cut_geometry_of_400_merged_objects() {
         assert!(drawn.pieces > 0);
     }
     assert!(app(&h).ui.prepare.cut_view.busy());
-    assert!(longest < Duration::from_secs(5), "{longest:?}");
+    assert!(longest < FRAME_LIMIT, "{longest:?}");
     gate.set(true);
     wait_for_workers(&mut h);
     // A scale and a turn too: the old pieces follow, no centre lines.
@@ -349,9 +364,11 @@ fn a_weld_whose_member_moved_alone_shows_its_shapes_until_built_again() {
     gate.set(true);
     let g = gate.clone();
     let mut h = harness_with(&dir, s.clone(), move |mut a| {
-        a.ui.prepare.cut_view.set_builder(move |input| {
-            g.wait();
-            input.cut_geometry()
+        a.ui.prepare.cut_view.set_builder(move |input, stop| {
+            if g.wait(stop) {
+                return None;
+            }
+            input.cut_geometry_until(stop)
         });
         a
     });
@@ -392,4 +409,165 @@ fn a_weld_whose_member_moved_alone_shows_its_shapes_until_built_again() {
     gate.set(true);
     wait_for_workers(&mut h);
     assert!(!*gate.timed_out.lock().unwrap());
+}
+
+/// 400 overlapping circles in visible outline: each is clipped by the
+/// ones in front, so a cold build of their cut geometry is slow. The
+/// material was never cut (an empty cut log), so the Job card's test cut
+/// looks for room on the mat too. No frame builds any of it.
+#[test]
+fn no_frame_builds_the_cut_geometry_of_400_visible_outlines() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let first = import(&s, r#"<circle cx="20" cy="20" r="6"/>"#, "disc");
+    exec(
+        &s,
+        "object.duplicate",
+        json!({ "ids": [first], "count": 399, "offset_mm": [4.0, 2.4] }),
+    );
+    exec(
+        &s,
+        "object.set_cut_options",
+        json!({ "ids": [], "mode": "visible_outline" }),
+    );
+    exec(&s, "object.select", json!({ "ids": [] }));
+    {
+        let g = s.lock().unwrap();
+        assert_eq!(g.doc().document.objects.len(), 400);
+        assert!(!g.cut_log().has_cut(&g.doc().document.job.material_id));
+        // How long one cold build takes here, for the report.
+        let input = flatcraft_engine::job::JobInput::of(&g).unwrap();
+        let input = flatcraft_engine::job::JobInput {
+            cut: Default::default(),
+            ..input
+        };
+        let t = Instant::now();
+        let _ = input.cut_geometry();
+        eprintln!("cold build of 400 visible outlines: {:?}", t.elapsed());
+    }
+    let gate = Gate::default();
+    let g = gate.clone();
+    let mut h = harness_with(&dir, s.clone(), move |mut a| {
+        a.ui.prepare.cut_view.set_builder(move |input, stop| {
+            if g.wait(stop) {
+                return None;
+            }
+            input.cut_geometry_until(stop)
+        });
+        a
+    });
+    // JobInput::of built it into the cache above: start cold.
+    exec(&s, "object.move", json!({ "ids": [first], "dx_mm": 0.5 }));
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    let mut longest = Duration::ZERO;
+    for _ in 0..10 {
+        let t = Instant::now();
+        h.step();
+        longest = longest.max(t.elapsed());
+    }
+    assert!(
+        s.lock().unwrap().current_cut_geometry().is_none(),
+        "not built in a frame"
+    );
+    assert!(app(&h).ui.prepare.cut_view.busy());
+    assert!(longest < FRAME_LIMIT, "{longest:?}");
+    // The Job card's test cut found its room from the shapes' boxes.
+    gate.set(true);
+    wait_for_workers(&mut h);
+    let drawn = app(&h).ui.prepare.canvas_drawn;
+    assert_eq!(drawn.plain, 0, "{drawn:?}");
+    assert!(!*gate.timed_out.lock().unwrap());
+}
+
+#[test]
+fn a_newer_change_stops_the_running_build() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let ids = overlapping(&s, "visible_outline");
+    let gate = Gate::default();
+    let g = gate.clone();
+    let mut h = harness_with(&dir, s.clone(), move |mut a| {
+        a.ui.prepare.cut_view.set_builder(move |input, stop| {
+            if g.wait(stop) {
+                return None;
+            }
+            input.cut_geometry_until(stop)
+        });
+        a
+    });
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    for _ in 0..3 {
+        h.step();
+    }
+    assert_eq!(app(&h).ui.prepare.cut_view.started, 1);
+    // A change while it runs: the old build is stopped, the new one runs.
+    exec(&s, "object.move", json!({ "ids": [ids[0]], "dx_mm": 2.0 }));
+    for _ in 0..3 {
+        h.step();
+    }
+    let view = &mut app_mut(&mut h).ui.prepare.cut_view;
+    assert_eq!((view.started, view.stopped), (2, 1));
+    // The stopped one ends without the gate.
+    let start = Instant::now();
+    while app_mut(&mut h).ui.prepare.cut_view.stopping() > 0 {
+        assert!(start.elapsed() < Duration::from_secs(10), "it did not stop");
+        h.step();
+    }
+    gate.set(true);
+    wait_for_workers(&mut h);
+    let rev = s.lock().unwrap().doc().revision();
+    let shown = app(&h).ui.prepare.cut_view.shown().unwrap().key;
+    assert_eq!(shown.1, rev, "the newest state is drawn");
+    assert_eq!(app(&h).ui.prepare.cut_view.started, 2, "no third build");
+}
+
+/// Steps frames until a label containing `text` shows.
+fn wait_for_text(h: &mut AppHarness, text: &str) {
+    use egui_kittest::kittest::Queryable as _;
+    let start = Instant::now();
+    while h.query_by_label_contains(text).is_none() {
+        assert!(start.elapsed() < Duration::from_secs(10), "no {text:?}");
+        h.step();
+    }
+}
+
+#[test]
+fn a_faint_object_says_why_nothing_of_it_is_cut() {
+    use flatcraft::ui::cutview::FAINT_TITLE;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import(
+        &s,
+        r#"<rect x="60" y="80" width="50" height="0.1"/>"#,
+        "sliver",
+    );
+    // A small square under a bigger one in visible outline: all covered.
+    let back = import(
+        &s,
+        r#"<rect x="130" y="130" width="10" height="10"/>"#,
+        "back",
+    );
+    let front = import(
+        &s,
+        r#"<rect x="120" y="120" width="30" height="30"/>"#,
+        "front",
+    );
+    exec(
+        &s,
+        "object.set_cut_options",
+        json!({ "ids": [back, front], "mode": "visible_outline" }),
+    );
+    exec(&s, "object.select", json!({ "ids": [] }));
+    let mut h = ready(&dir, s.clone());
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    assert_eq!(app(&h).ui.prepare.canvas_drawn.faint, 2);
+    let view = app(&h).ui.prepare.view;
+    h.hover_at(view.mm_to_screen(kurbo::Point::new(85.0, 80.05)));
+    wait_for_text(&mut h, FAINT_TITLE);
+    wait_for_text(&mut h, "thinner than 0.125 mm");
+    // The covered square lies under the front one, so the pointer over
+    // it hits the front: its reason is read from the shown geometry.
+    let shown = app(&h).ui.prepare.cut_view.shown().unwrap().clone();
+    assert!(shown.faint_reason(back).contains("cover all of it"));
 }

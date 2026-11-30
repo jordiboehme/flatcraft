@@ -399,6 +399,8 @@ pub struct PrepareState {
     pub object_hints: super::inspector::object::Hints,
     /// The cut geometry the canvas draws, and its worker.
     pub cut_view: cutview::CutView,
+    /// The stencil hint's check (see `FlatCraftApp::stencil_hint`).
+    pub stencil_check: super::stencil_check::StencilCheck,
     /// What the canvas drew last frame (tests).
     pub canvas_drawn: cutview::Drawn,
 }
@@ -495,6 +497,7 @@ impl Default for PrepareState {
             inspector_fields: false,
             object_hints: Default::default(),
             cut_view: Default::default(),
+            stencil_check: Default::default(),
             canvas_drawn: Default::default(),
         }
     }
@@ -741,6 +744,11 @@ impl ShapeCache {
     /// How many shapes the worker is building.
     pub fn building(&self) -> usize {
         self.pending.len()
+    }
+
+    /// The worker is building shapes of document `doc_id`.
+    pub fn building_for(&self, doc_id: u64) -> bool {
+        self.pending.keys().any(|(d, _)| *d == doc_id)
     }
 
     /// The shape for this key, or `None` when it must be built.
@@ -1219,6 +1227,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     let mut misses: Vec<(usize, ShapeInput)> = Vec::new();
     let open: Vec<u64>;
     let cut_key: cutview::GeomKey;
+    let wants_test_cut: bool;
     let cut_pending: Option<Result<Arc<CutGeometry>, JobInput>>;
     let mut snap = {
         let s = lock(&app.session);
@@ -1312,6 +1321,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             s.offer_cut_geometry(landed.0, landed.1, &landed.2);
         }
         cut_key = (doc_id, st.revision(), s.profiles.revision());
+        wants_test_cut = !cut_log.has_cut(&st.document.job.material_id);
         let cut_now = match (&plotter, &material) {
             (Some(_), Some(_)) => s.current_cut_geometry().map(Ok),
             _ => None,
@@ -1353,20 +1363,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                     reason: d.reason.clone(),
                     shadows_system: d.shadows_system,
                 }),
-            test_cut: (!cut_log.has_cut(&st.document.job.material_id))
-                .then(|| {
-                    test_cut_cache.room(st.id(), st.revision(), &plotter, &material, || {
-                        match (&plotter, &material) {
-                            (Some(p), Some(m)) => {
-                                let input = JobInput::from_parts(&st.document, p.clone(), m);
-                                flatcraft_engine::troubleshoot::test_shape_spot(&input).is_some()
-                            }
-                            // Without a job the button says why when it runs.
-                            _ => true,
-                        }
-                    })
-                })
-                .map(|room| super::materials::TestCut { room }),
+            // Filled in below, from the boxes of the objects' shapes.
+            test_cut: None,
             mat,
             mat_colour,
             area,
@@ -1418,6 +1416,31 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     }
     let ids: BTreeSet<u64> = snap.objects.iter().map(|o| o.id).collect();
     cache.prune(&open, doc_id, &ids);
+    // The test cut's room, from the cut-aware box each shape holds: no cut
+    // geometry is built in the frame. While shapes are still built on the
+    // worker, their boxes may be old, so the answer is not kept.
+    if wants_test_cut {
+        let measure = || match &snap.plotter {
+            Some(p) if snap.material.is_some() => {
+                let taken: Vec<kurbo::Rect> = snap
+                    .objects
+                    .iter()
+                    .filter(|o| !flatcraft_engine::patterns::is_test_shape(&o.name, &o.geometry))
+                    .filter_map(ObjView::bounds)
+                    .collect();
+                flatcraft_engine::troubleshoot::test_shape_spot_among(p, &snap.job, &taken)
+                    .is_some()
+            }
+            // Without a job the button says why when it runs.
+            _ => true,
+        };
+        let room = if cache.building_for(doc_id) {
+            measure()
+        } else {
+            test_cut_cache.room(doc_id, snap.doc_rev, &snap.plotter, &snap.material, measure)
+        };
+        snap.test_cut = Some(super::materials::TestCut { room });
+    }
     match cut_pending {
         Some(Ok(geometry)) => cut_view.adopt(cut_key, geometry, &snap.objects),
         Some(Err(input)) => cut_view.ask(ctx, cut_key, input),
