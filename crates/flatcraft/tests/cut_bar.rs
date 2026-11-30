@@ -1050,3 +1050,129 @@ fn cut_texts_have_no_em_dash() {
         assert!(!t.contains("milestone"), "{t}");
     }
 }
+
+#[test]
+fn weed_box_and_weed_paths_have_their_own_icons() {
+    // One changes the cut, the other only the view: from the first fold
+    // step both are icon-only, side by side, so they must not look alike.
+    assert_ne!(cut_bar::WEED_BOX_ICON, cut_bar::WEED_PATHS_ICON);
+    assert_eq!(BarGroup::Weeding.icon(), cut_bar::WEED_BOX_ICON);
+    assert_ne!(BarGroup::Weeding.icon(), cut_bar::WEED_PATHS_ICON);
+    // What is painted: the two switches show different textures.
+    let (_d, _s, h) = cut_with_square();
+    let textures_in = |r: egui::Rect| -> Vec<egui::TextureId> {
+        common::painted(&h)
+            .into_iter()
+            .filter(|s| r.contains_rect(s.visual_bounding_rect()))
+            .filter_map(|s| match s {
+                egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => {
+                    Some(m.texture_id)
+                }
+                egui::Shape::Rect(r) => r.brush.as_ref().map(|b| b.fill_texture_id),
+                _ => None,
+            })
+            .collect()
+    };
+    let weed_box = textures_in(h.get_by_role_and_label(Role::CheckBox, "Weed box").rect());
+    let weed_paths = textures_in(h.get_by_role_and_label(Role::CheckBox, "Weed paths").rect());
+    assert!(!weed_box.is_empty() && !weed_paths.is_empty());
+    assert!(weed_box.iter().all(|t| !weed_paths.contains(t)));
+}
+
+/// Hovers `field`, waits for its card's reset `button` and clicks it.
+fn reset_from_card(h: &mut AppHarness, field: &str, button: &str) {
+    let at = h.get_by_label(field).rect().center();
+    h.hover_at(at);
+    wait(h, "the card's reset", |h| {
+        h.query_by_label(button).is_some()
+    });
+    let b = h.get_by_label(button).rect().center();
+    h.hover_at(at + (b - at) / 2.0);
+    h.step();
+    h.hover_at(b);
+    h.step();
+    h.get_by_label(button).click();
+    h.run_plan();
+}
+
+#[test]
+fn the_weed_bar_values_reset_from_their_card() {
+    let (_d, s, mut h) = cut_with_square();
+    no_tooltip_delay(&mut h);
+    run(
+        &s,
+        "job.set_weeding",
+        json!({ "box": true, "lines": "both" }),
+    );
+    h.run_plan();
+    let undo = undo_len(&s);
+    reset_from_card(&mut h, "Weed box (modified)", "Reset weed box");
+    assert!(!s.lock().unwrap().doc().document.job.weed.weed_box);
+    assert_eq!(undo_len(&s), undo + 1, "one undo step");
+    assert!(h.query_by_label("Weed box (modified)").is_none());
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    reset_from_card(&mut h, "Weed lines (modified)", "Reset weed lines");
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.weed.lines,
+        flatcraft_core::document::WeedLines::Off
+    );
+    assert_eq!(undo_len(&s), undo + 2, "one undo step");
+}
+
+#[test]
+fn the_weed_lines_entries_have_cards() {
+    let (_d, _s, mut h) = cut_with_square();
+    no_tooltip_delay(&mut h);
+    h.get_by_label("Weed lines").click();
+    h.run_plan();
+    for (l, hint) in cut_bar::WEED_LINES_HINTS {
+        let name = flatcraft::ui::settings::weed_lines_name(l);
+        let at = h.get_by_label(name).rect().center();
+        h.hover_at(at);
+        wait(&mut h, name, |h| h.query_by_label_contains(hint).is_some());
+    }
+}
+
+#[test]
+fn the_weed_lines_text_is_never_cut_and_never_moves() {
+    use flatcraft_core::document::WeedLines;
+    for width in [1400.0f32, 640.0] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        import_square(&s);
+        let mut h = harness_sized(&dir, s.clone(), [width, 700.0], 8, |a| a);
+        to_cut(&mut h);
+        let mut rects = Vec::new();
+        for (l, key) in [
+            (WeedLines::Horizontal, "horizontal"),
+            (WeedLines::Vertical, "vertical"),
+            (WeedLines::Both, "both"),
+            (WeedLines::Off, "off"),
+        ] {
+            run(&s, "job.set_weeding", json!({ "lines": key }));
+            h.run_plan();
+            // Folded into its tile at 640 pt: open it to see the combo.
+            if h.query_by_label_contains("Weed lines").is_none() {
+                h.get_by_role_and_label(Role::Button, "Weeding").click();
+                h.run_plan();
+            }
+            let text = cut_bar::weed_lines_text(l);
+            let painted = texts_of(&common::painted(&h));
+            assert!(painted.contains(&text), "{width}: {text} in {painted:?}");
+            let r = h
+                .query_all_by_role(Role::ComboBox)
+                .find(|n| {
+                    n.accesskit_node()
+                        .label()
+                        .is_some_and(|x| x.starts_with("Weed lines"))
+                })
+                .unwrap()
+                .rect();
+            rects.push(r);
+            h.key_press(egui::Key::Escape);
+            h.run_plan();
+        }
+        assert!(rects.windows(2).all(|w| w[0] == w[1]), "{width}: {rects:?}");
+    }
+}

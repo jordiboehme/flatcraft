@@ -104,6 +104,7 @@ except the two files below.
 | Select tool | mouse-pointer-2 |
 | Lasso tool | lasso |
 | Export | share |
+| Weed box, Weeding (Cut bar) | square-bottom-dashed-scissors |
 | Simulate (Cut stage) | play |
 | Send (Cut stage) | send |
 | Bring to front | bring-to-front |

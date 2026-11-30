@@ -845,10 +845,12 @@ pub const TOOLS: [Tool; 46] = [
 /// the one accent part that tells what happens, in the accent colour.
 /// Every other child is ink. Every icon of an action, a group or a
 /// switch has an entry; the framed Align icons use their base icon's.
-pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 56] = [
+pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 57] = [
     (Icon::Import, &[2], &[0, 1]),
     // Like Import: the tray is paper, the arrow (out) the accent.
     (Icon::Export, &[2], &[0, 1]),
+    // The scissors are the accent: the box is cut.
+    (Icon::WeedBox, &[], &[1, 4, 5, 6, 7]),
     (Icon::Trace, &[], &[2]),
     (Icon::TestPatterns, &[0], &[1]),
     (Icon::Duplicate, &[0], &[1]),

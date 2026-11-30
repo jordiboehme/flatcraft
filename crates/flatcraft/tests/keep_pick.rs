@@ -750,8 +750,12 @@ fn weeding_says_why_it_cuts_nothing_while_another_object_keeps_the_sheet() {
     h.run_plan();
     assert!(drawn(&h, text), "the Weeding section says why");
     assert_eq!(why_now(&mut h), Some(text));
-    // The settings stay usable.
-    assert!(!h.get_by_label("Weed box").accesskit_node().is_disabled());
+    // The settings stay usable (the box is on: changed from the default).
+    assert!(
+        !h.get_by_label("Weed box (modified)")
+            .accesskit_node()
+            .is_disabled()
+    );
     // And the plan has no weed path.
     app_mut(&mut h).ui.workspace = Workspace::Cut;
     h.run_plan();

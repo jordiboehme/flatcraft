@@ -1210,8 +1210,7 @@ pub const LEGEND_WASTE: (&str, &str) = (
 );
 
 /// Why the weed row of the legend and the weed path count are dimmed.
-pub const WEEDING_OFF: &str =
-    "Weeding is off. Turn it on in the Cut bar's Order list, under Weeding.";
+pub const WEEDING_OFF: &str = "Weeding is off. Turn it on in the Cut bar's Weeding group.";
 
 /// True when the shared sheet is kept (an object set to Stencil or Both
 /// with a closed cut): the plan's own rule when the plan is current for

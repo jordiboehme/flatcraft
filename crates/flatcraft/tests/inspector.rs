@@ -1812,3 +1812,47 @@ fn an_idle_window_starts_the_waiting_check_when_a_stopped_one_ends() {
     h.run_plan();
     wait_stopped(&mut h);
 }
+
+#[test]
+fn job_weeding_rows_show_the_change_dot_and_reset() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = window(&dir, 1400.0, |_| {});
+    h.get_by_role_and_label(Role::Button, "Weeding").click();
+    h.run_plan();
+    assert_eq!(change_dots(&h), 0);
+    run(
+        &s,
+        "job.set_weeding",
+        json!({ "box": true, "margin_mm": 4.0, "lines": "both" }),
+    );
+    h.run_plan();
+    for name in ["Weed box", "Box margin", "Weed lines"] {
+        h.get_by_label(&format!("{name} (modified)"));
+    }
+    assert!(!has(&h, "One box per object (modified)"));
+    assert_eq!(change_dots(&h), 3);
+    // The card names FlatCraft's default.
+    let reset = h.get_by_role_and_label(Role::Button, "Reset box margin");
+    reset.hover();
+    h.run_plan();
+    assert!(
+        h.query_by_label_contains(&format!("from {}", job::DEFAULT_SOURCE))
+            .is_some()
+    );
+    let undo = undo_len(&s);
+    h.get_by_role_and_label(Role::Button, "Reset box margin")
+        .click();
+    h.run_plan();
+    assert_eq!(undo_len(&s), undo + 1, "one undo step");
+    let d = flatcraft_core::document::WeedSettings::default();
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.weed.margin_mm,
+        d.margin_mm
+    );
+    h.get_by_role_and_label(Role::Button, "Reset weed lines")
+        .click();
+    h.run_plan();
+    assert_eq!(s.lock().unwrap().doc().document.job.weed.lines, d.lines);
+    assert_eq!(undo_len(&s), undo + 2, "one undo step");
+    assert_eq!(change_dots(&h), 1);
+}

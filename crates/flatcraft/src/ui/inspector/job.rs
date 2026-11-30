@@ -657,11 +657,8 @@ pub fn weeding_rows(
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
-    use flatcraft_core::limits::{
-        MAX_WEED_MARGIN_MM, MAX_WEED_SPACING_MM, MIN_WEED_MARGIN_MM, MIN_WEED_SPACING_MM,
-    };
     let w = snap.job.weed;
-    let mut set = |params: Value| run(actions, snap, "job.set_weeding", params);
+    let mut out = WeedOut::default();
     blocks::labels(
         ui,
         &[
@@ -677,30 +674,17 @@ pub fn weeding_rows(
     if sheet_kept {
         blocks::note(ui, SHEET_KEPT_NO_WEEDING, t.text_dim);
     }
-    if let (Some(v), _) = weed_check(ui, "Weed box", w.weed_box, Setting::WeedBox, None, None) {
-        set(json!({ "box": v }));
-    }
-    if let (Some(v), _) = weed_mm(
+    let (v, reset) = weed_check(
         ui,
-        "Box margin",
-        w.margin_mm,
-        (MIN_WEED_MARGIN_MM, MAX_WEED_MARGIN_MM),
-        Setting::WeedMargin,
-        (!w.any()).then_some(WEEDING_OFF),
+        "Weed box",
+        w.weed_box,
+        Setting::WeedBox,
         None,
-    ) {
-        set(json!({ "margin_mm": v }));
-    }
-    if let (Some(v), _) = weed_check(
-        ui,
-        "One box per object",
-        w.per_object,
-        Setting::WeedPerObject,
-        (!w.weed_box).then_some(WEED_BOX_OFF),
-        None,
-    ) {
-        set(json!({ "per_object": v }));
-    }
+        Some(weed_source(snap, WeedKey::Box)),
+    );
+    out.add(v.map(|v| json!({ "box": v })), reset);
+    weed_margin_row(ui, snap, &mut out);
+    weed_per_object_row(ui, snap, &mut out);
     let all = [
         WeedLines::Off,
         WeedLines::Horizontal,
@@ -709,78 +693,117 @@ pub fn weeding_rows(
     ];
     let choices = all.map(|l| (l, weed_lines_name(l).to_string()));
     let mut picked = None;
-    blocks::row(ui, "Weed lines", Setting::WeedLines.card(), None, |ui| {
-        let (r, p) = combo(
-            ui,
-            "Weed lines",
-            weed_lines_name(w.lines),
-            &choices,
-            &[],
-            Some(&w.lines),
-            Some(&w.lines),
-            true,
-        );
-        picked = p;
-        r
-    });
-    if let Some(l) = picked {
-        set(json!({ "lines": weed_lines_key(l) }));
-    }
-    if let (Some(v), _) = weed_mm(
+    let row = blocks::row(
         ui,
-        "Line spacing",
-        w.spacing_mm,
-        (MIN_WEED_SPACING_MM, MAX_WEED_SPACING_MM),
-        Setting::WeedSpacing,
-        (w.lines == WeedLines::Off).then_some(WEED_LINES_OFF),
-        None,
-    ) {
-        set(json!({ "spacing_mm": v }));
-    }
+        "Weed lines",
+        Setting::WeedLines.card(),
+        Some(weed_source(snap, WeedKey::Lines)),
+        |ui| {
+            let (r, p) = combo(
+                ui,
+                "Weed lines",
+                weed_lines_name(w.lines),
+                &choices,
+                &[],
+                Some(&w.lines),
+                Some(&w.lines),
+                true,
+            );
+            picked = p;
+            r
+        },
+    );
+    out.add(
+        picked.map(|l| json!({ "lines": weed_lines_key(l) })),
+        row.reset,
+    );
+    weed_spacing_row(ui, snap, &mut out);
+    out.push(actions, snap);
 }
 
-/// A weeding value against its default, for the change dot and the
-/// reset arrow of [`weeding_values`].
-fn weed_source(
-    snap: &Snapshot,
-    changed: bool,
-    value: String,
-    key: &str,
-    reset: Value,
-) -> SourceValue {
-    SourceValue {
-        label: "the default".into(),
-        value,
-        changed,
-        reset: Action::run(snap.doc_id, "job.set_weeding", json!({ key: reset })),
-    }
+/// The name of the defaults weeding values are compared with, in a row's
+/// card ("FlatCraft's default says 2 mm").
+pub const DEFAULT_SOURCE: &str = "FlatCraft's default";
+
+/// A weeding value of `job.set_weeding`.
+#[derive(Clone, Copy)]
+enum WeedKey {
+    Box,
+    Margin,
+    PerObject,
+    Lines,
+    Spacing,
 }
 
-/// The weeding values the Cut bar's Weeding list holds: box margin, one
-/// box per object and line spacing, each dimmed with the reason while
-/// the box or the lines are off, with the change dot and the reset arrow
-/// against the defaults. Every change is one `job.set_weeding` step.
-pub fn weeding_values(
-    ui: &mut Ui,
-    snap: &Snapshot,
-    sheet_kept: bool,
-    t: &Tokens,
-    actions: &mut Vec<Action>,
-) {
+/// The weeding value `key` against FlatCraft's default, for the change
+/// dot and the reset arrow of its row.
+fn weed_source(snap: &Snapshot, key: WeedKey) -> SourceValue {
     use flatcraft_core::document::WeedSettings;
-    use flatcraft_core::limits::{
-        MAX_WEED_MARGIN_MM, MAX_WEED_SPACING_MM, MIN_WEED_MARGIN_MM, MIN_WEED_SPACING_MM,
-    };
     let w = snap.job.weed;
     let d = WeedSettings::default();
     let mm = |v: f64| format!("{} mm", super::super::tools::trim_number(v));
     let on_off = |v: bool| if v { "on" } else { "off" }.to_string();
-    let mut out: Vec<Value> = Vec::new();
-    let mut resets: Vec<Action> = Vec::new();
-    blocks::labels(ui, &["Box margin", "One box per object", "Line spacing"]);
-    if sheet_kept {
-        blocks::note(ui, SHEET_KEPT_NO_WEEDING, t.text_dim);
+    let (changed, value, params) = match key {
+        WeedKey::Box => (
+            w.weed_box != d.weed_box,
+            on_off(d.weed_box),
+            json!({ "box": d.weed_box }),
+        ),
+        WeedKey::Margin => (
+            w.margin_mm != d.margin_mm,
+            mm(d.margin_mm),
+            json!({ "margin_mm": d.margin_mm }),
+        ),
+        WeedKey::PerObject => (
+            w.per_object != d.per_object,
+            on_off(d.per_object),
+            json!({ "per_object": d.per_object }),
+        ),
+        WeedKey::Lines => (
+            w.lines != d.lines,
+            weed_lines_name(d.lines).to_lowercase(),
+            json!({ "lines": weed_lines_key(d.lines) }),
+        ),
+        WeedKey::Spacing => (
+            w.spacing_mm != d.spacing_mm,
+            mm(d.spacing_mm),
+            json!({ "spacing_mm": d.spacing_mm }),
+        ),
+    };
+    SourceValue {
+        label: DEFAULT_SOURCE.into(),
+        value,
+        changed,
+        reset: Action::run(snap.doc_id, "job.set_weeding", params),
     }
+}
+
+/// What the weeding rows did this frame: the values typed or picked, and
+/// the resets clicked. Each is one `job.set_weeding` step.
+#[derive(Default)]
+struct WeedOut {
+    set: Vec<Value>,
+    resets: Vec<Action>,
+}
+
+impl WeedOut {
+    fn add(&mut self, set: Option<Value>, reset: Option<Action>) {
+        self.set.extend(set);
+        self.resets.extend(reset);
+    }
+
+    fn push(self, actions: &mut Vec<Action>, snap: &Snapshot) {
+        for params in self.set {
+            run(actions, snap, "job.set_weeding", params);
+        }
+        actions.extend(self.resets);
+    }
+}
+
+/// The Box margin row: dimmed while the box and the lines are off.
+fn weed_margin_row(ui: &mut Ui, snap: &Snapshot, out: &mut WeedOut) {
+    use flatcraft_core::limits::{MAX_WEED_MARGIN_MM, MIN_WEED_MARGIN_MM};
+    let w = snap.job.weed;
     let (v, reset) = weed_mm(
         ui,
         "Box margin",
@@ -788,32 +811,29 @@ pub fn weeding_values(
         (MIN_WEED_MARGIN_MM, MAX_WEED_MARGIN_MM),
         Setting::WeedMargin,
         (!w.any()).then_some(WEEDING_OFF),
-        Some(weed_source(
-            snap,
-            w.margin_mm != d.margin_mm,
-            mm(d.margin_mm),
-            "margin_mm",
-            json!(d.margin_mm),
-        )),
+        Some(weed_source(snap, WeedKey::Margin)),
     );
-    out.extend(v.map(|v| json!({ "margin_mm": v })));
-    resets.extend(reset);
+    out.add(v.map(|v| json!({ "margin_mm": v })), reset);
+}
+
+/// The One box per object row: dimmed while the box is off.
+fn weed_per_object_row(ui: &mut Ui, snap: &Snapshot, out: &mut WeedOut) {
+    let w = snap.job.weed;
     let (v, reset) = weed_check(
         ui,
         "One box per object",
         w.per_object,
         Setting::WeedPerObject,
         (!w.weed_box).then_some(WEED_BOX_OFF),
-        Some(weed_source(
-            snap,
-            w.per_object != d.per_object,
-            on_off(d.per_object),
-            "per_object",
-            json!(d.per_object),
-        )),
+        Some(weed_source(snap, WeedKey::PerObject)),
     );
-    out.extend(v.map(|v| json!({ "per_object": v })));
-    resets.extend(reset);
+    out.add(v.map(|v| json!({ "per_object": v })), reset);
+}
+
+/// The Line spacing row: dimmed while the lines are off.
+fn weed_spacing_row(ui: &mut Ui, snap: &Snapshot, out: &mut WeedOut) {
+    use flatcraft_core::limits::{MAX_WEED_SPACING_MM, MIN_WEED_SPACING_MM};
+    let w = snap.job.weed;
     let (v, reset) = weed_mm(
         ui,
         "Line spacing",
@@ -821,20 +841,32 @@ pub fn weeding_values(
         (MIN_WEED_SPACING_MM, MAX_WEED_SPACING_MM),
         Setting::WeedSpacing,
         (w.lines == WeedLines::Off).then_some(WEED_LINES_OFF),
-        Some(weed_source(
-            snap,
-            w.spacing_mm != d.spacing_mm,
-            mm(d.spacing_mm),
-            "spacing_mm",
-            json!(d.spacing_mm),
-        )),
+        Some(weed_source(snap, WeedKey::Spacing)),
     );
-    out.extend(v.map(|v| json!({ "spacing_mm": v })));
-    resets.extend(reset);
-    for params in out {
-        run(actions, snap, "job.set_weeding", params);
+    out.add(v.map(|v| json!({ "spacing_mm": v })), reset);
+}
+
+/// The weeding values the Cut bar's Weeding list holds: box margin, one
+/// box per object and line spacing, each dimmed with the reason while
+/// the box or the lines are off, with the change dot and the reset arrow
+/// against FlatCraft's defaults, as in the Job panel. Every change is one
+/// `job.set_weeding` step.
+pub fn weeding_values(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    sheet_kept: bool,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) {
+    let mut out = WeedOut::default();
+    blocks::labels(ui, &["Box margin", "One box per object", "Line spacing"]);
+    if sheet_kept {
+        blocks::note(ui, SHEET_KEPT_NO_WEEDING, t.text_dim);
     }
-    actions.extend(resets);
+    weed_margin_row(ui, snap, &mut out);
+    weed_per_object_row(ui, snap, &mut out);
+    weed_spacing_row(ui, snap, &mut out);
+    out.push(actions, snap);
 }
 
 /// The trimmed text of an optional note, when it has one.

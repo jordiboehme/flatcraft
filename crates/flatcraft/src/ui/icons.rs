@@ -131,6 +131,9 @@ pub enum Icon {
     Lasso,
     /// Export: what will be cut, saved as a file for other apps.
     Export,
+    /// The weed box (and the Weeding group of the Cut bar): a box cut
+    /// around the design.
+    WeedBox,
     /// "Unlink file": forget the linked file.
     FileX,
     /// The buttons that fold a side panel into its rail.
@@ -145,7 +148,7 @@ macro_rules! svg {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 96] = [
+    pub const ALL: [Icon; 97] = [
         Icon::Import,
         Icon::Trace,
         Icon::Duplicate,
@@ -242,6 +245,7 @@ impl Icon {
         Icon::PanelRightClose,
         Icon::PanelLeftClose,
         Icon::Export,
+        Icon::WeedBox,
     ];
 
     /// The plain icon a framed "to the cutting area" icon is made from.
@@ -355,6 +359,7 @@ impl Icon {
             Icon::Pointer => svg!("mouse-pointer-2"),
             Icon::Lasso => svg!("lasso"),
             Icon::Export => svg!("share"),
+            Icon::WeedBox => svg!("square-bottom-dashed-scissors"),
             Icon::AlignLeftArea
             | Icon::AlignCentreArea
             | Icon::AlignRightArea

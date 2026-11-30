@@ -94,12 +94,12 @@ impl BarGroup {
         }
     }
 
-    fn icon(self) -> Icon {
+    pub fn icon(self) -> Icon {
         match self {
             BarGroup::Machine => Icon::Plotter,
             BarGroup::Material => Icon::Layers,
             BarGroup::CutOrder => Icon::RouteTravel,
-            BarGroup::Weeding => Icon::AsGroup,
+            BarGroup::Weeding => WEED_BOX_ICON,
             BarGroup::Show => Icon::Eye,
         }
     }
@@ -717,7 +717,6 @@ pub fn bar_number(
     (lo, hi): (f64, f64),
     note: Option<&str>,
 ) -> BarNumber {
-    let t = Tokens::of(ui.visuals());
     let shown = value.unwrap_or(preset);
     let changed = value.is_some_and(|v| v != preset);
     let card = format!(
@@ -761,37 +760,13 @@ pub fn bar_number(
         if typed && v.round() != shown.round() {
             out = Some(Some(v.round()));
         }
-        let (dot, _) =
-            ui.allocate_exact_size(egui::vec2(metrics::DOT_SLOT, metrics::DOT_SLOT), egui::Sense::hover());
-        if changed {
-            ui.painter().circle_filled(dot.center(), 3.5, t.changed);
-        }
-        // The card, with the reset while the value is changed. A card
-        // with a button stays open while the pointer moves onto it.
-        let reset_name = format!("Reset {}", label_text.to_lowercase());
-        for tip in [
-            egui::Tooltip::for_enabled(&r),
-            egui::Tooltip::for_disabled(&r),
-        ] {
-            tip.show(|ui| {
-                groups::card_ui(ui, label_text, &card, None);
-                if let Some(note) = note {
-                    ui.label(RichText::new(note).color(t.warn_text));
-                }
-                if changed {
-                    ui.label(
-                        RichText::new(format!(
-                            "Changed: the material says {preset}. The orange dot marks a changed value."
-                        ))
-                        .color(t.text_dim),
-                    );
-                    let b = ui.button(format!("Back to {preset}"));
-                    set_name(ui, &b, &reset_name);
-                    if b.clicked() {
-                        out = Some(None);
-                    }
-                }
-            });
+        change_dot(ui, changed);
+        let reset = changed.then(|| Reset {
+            says: format!("the material says {preset}"),
+            value: preset.to_string(),
+        });
+        if card_with_reset(&r, label_text, &card, note, reset) {
+            out = Some(None);
         }
     });
     BarNumber {
@@ -838,14 +813,8 @@ fn order(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     }
 }
 
-/// What the card of a weeding value adds while it differs from the
-/// default.
-fn weed_changed_note(default: &str) -> String {
-    format!("Changed: the default is {default}. The orange dot marks a changed value.")
-}
-
-/// The change dot's slot after a weeding control: always taken, so
-/// nothing moves when the dot comes or goes; painted while `changed`.
+/// The change dot's slot after a bar value: always taken, so nothing
+/// moves when the dot comes or goes; painted while `changed`.
 fn change_dot(ui: &mut Ui, changed: bool) {
     let (dot, _) = ui.allocate_exact_size(
         egui::vec2(metrics::DOT_SLOT, metrics::DOT_SLOT),
@@ -857,6 +826,104 @@ fn change_dot(ui: &mut Ui, changed: bool) {
     }
 }
 
+/// What a changed bar value's card says and puts back.
+struct Reset {
+    /// "the material says 5", "FlatCraft's default is off".
+    says: String,
+    /// The value the reset puts back, for its button ("Back to 5").
+    value: String,
+}
+
+/// The card of a bar value: its title and text, `note` in the warning
+/// colour, and while it is changed (`reset`) a line that says so and a
+/// button that puts the value back, named "Reset <title>". A card with a
+/// button stays open while the pointer moves onto it. Returns whether
+/// the reset was clicked.
+fn card_with_reset(
+    r: &Response,
+    title: &str,
+    card: &str,
+    note: Option<&str>,
+    reset: Option<Reset>,
+) -> bool {
+    let reset_name = format!("Reset {}", title.to_lowercase());
+    let mut clicked = false;
+    for tip in [
+        egui::Tooltip::for_enabled(r),
+        egui::Tooltip::for_disabled(r),
+    ] {
+        tip.show(|ui| {
+            let t = Tokens::of(ui.visuals());
+            groups::card_ui(ui, title, card, None);
+            if let Some(note) = note {
+                ui.label(RichText::new(note).color(t.warn_text));
+            }
+            if let Some(reset) = &reset {
+                ui.label(
+                    RichText::new(format!(
+                        "Changed: {}. The orange dot marks a changed value.",
+                        reset.says
+                    ))
+                    .color(t.text_dim),
+                );
+                let b = ui.button(format!("Back to {}", reset.value));
+                set_name(ui, &b, &reset_name);
+                if b.clicked() {
+                    clicked = true;
+                }
+            }
+        });
+    }
+    clicked
+}
+
+/// The cards of the Weed lines choices, in the order Off, Horizontal,
+/// Vertical, Both.
+pub const WEED_LINES_HINTS: [(WeedLines, &str); 4] = [
+    (
+        WeedLines::Off,
+        "No weed lines. Fine for small designs, or when the waste comes off in one piece.",
+    ),
+    (
+        WeedLines::Horizontal,
+        "Straight cuts across the mat, from side to side, so the waste comes off in strips.",
+    ),
+    (
+        WeedLines::Vertical,
+        "Straight cuts along the mat, the way it moves through the plotter, so the waste comes off in strips.",
+    ),
+    (
+        WeedLines::Both,
+        "Lines both ways, like a grid: the waste comes off in small squares. Best for big areas of waste.",
+    ),
+];
+
+/// The text of the Weed lines combo for `l`.
+pub fn weed_lines_text(l: WeedLines) -> String {
+    format!("Lines: {}", weed_lines_name(l))
+}
+
+/// The width of the Weed lines combo: its longest text whole, plus the
+/// arrow. The same for every choice, so nothing moves when it changes.
+fn weed_lines_width(ui: &Ui) -> f32 {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let text = WEED_LINES_HINTS
+        .iter()
+        .map(|(l, _)| {
+            ui.painter()
+                .layout_no_wrap(
+                    weed_lines_text(*l),
+                    font.clone(),
+                    egui::Color32::PLACEHOLDER,
+                )
+                .size()
+                .x
+        })
+        .fold(0.0, f32::max);
+    let s = ui.spacing();
+    (text + s.icon_spacing + s.icon_width + 2.0 * s.button_padding.x + 2.0).ceil()
+}
+
 /// Weeding: the Weed box switch above the Weed lines combo, each with
 /// the change dot against the defaults; no label column, so the group
 /// stays narrow (the switch names itself, the combo says "Lines: ...").
@@ -866,61 +933,47 @@ fn weeding(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     let default = WeedSettings::default();
     let labelled = matches!(mode, Mode::Full | Mode::List);
     let lines_w = if mode == Mode::List {
-        combo_w(ui, mode)
+        combo_w(ui, mode).max(weed_lines_width(ui))
     } else {
-        COMBO_NARROW
+        weed_lines_width(ui)
     };
     let mut set = None;
     block(ui, mode, 2, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = metrics::SPACE_2;
             let changed = w.weed_box != default.weed_box;
-            let base = Setting::WeedBox.card();
-            let card = if changed {
-                format!("{base} {}", weed_changed_note("off"))
-            } else {
-                base.to_string()
-            };
             // Its width never changes with its state: no jump on a click.
             let r =
-                groups::compact_switch(ui, Icon::AsGroup, "Weed box", labelled, true, w.weed_box);
+                groups::compact_switch(ui, WEED_BOX_ICON, "Weed box", labelled, true, w.weed_box);
             let name = if changed {
                 "Weed box (modified)"
             } else {
                 "Weed box"
             };
             set_name(ui, &r, name);
-            groups::card(&r, "Weed box", &card, None, false);
             change_dot(ui, changed);
-            if r.clicked() {
+            let reset = changed.then(|| Reset {
+                says: format!("{} is off", job::DEFAULT_SOURCE),
+                value: "off".into(),
+            });
+            if card_with_reset(&r, "Weed box", Setting::WeedBox.card(), None, reset) {
+                set = Some(json!({ "box": default.weed_box }));
+            } else if r.clicked() {
                 set = Some(json!({ "box": !w.weed_box }));
             }
         });
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = metrics::SPACE_2;
             let changed = w.lines != default.lines;
-            let base = Setting::WeedLines.card();
-            let card = if changed {
-                format!(
-                    "{base} {}",
-                    weed_changed_note(&weed_lines_name(default.lines).to_lowercase())
-                )
-            } else {
-                base.to_string()
-            };
             let r = sized(ui, lines_w, |ui| {
                 egui::ComboBox::from_id_salt("flatcraft-cut-bar-weed-lines")
-                    .selected_text(format!("Lines: {}", weed_lines_name(w.lines)))
+                    .selected_text(weed_lines_text(w.lines))
                     .width(lines_w)
                     .truncate()
                     .show_ui(ui, |ui| {
-                        for l in [
-                            WeedLines::Off,
-                            WeedLines::Horizontal,
-                            WeedLines::Vertical,
-                            WeedLines::Both,
-                        ] {
+                        for (l, hint) in WEED_LINES_HINTS {
                             let r = ui.selectable_label(l == w.lines, weed_lines_name(l));
+                            groups::card(&r, weed_lines_name(l), hint, None, true);
                             if r.clicked() && l != w.lines {
                                 set = Some(json!({ "lines": job::weed_lines_key(l) }));
                             }
@@ -934,14 +987,29 @@ fn weeding(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
                 "Weed lines"
             };
             set_name(ui, &r, name);
-            groups::card(&r, "Weed lines", &card, None, false);
             change_dot(ui, changed);
+            let off = weed_lines_name(default.lines);
+            let reset = changed.then(|| Reset {
+                says: format!("{} is {}", job::DEFAULT_SOURCE, off.to_lowercase()),
+                value: off.to_string(),
+            });
+            if card_with_reset(&r, "Weed lines", Setting::WeedLines.card(), None, reset) {
+                set = Some(json!({ "lines": job::weed_lines_key(default.lines) }));
+            }
         });
     });
     if let Some(params) = set {
         cx.run("job.set_weeding", params);
     }
 }
+
+/// The icon of the Weed box switch and the Weeding group: a box being
+/// cut. It differs from [`WEED_PATHS_ICON`], whose switch only shows the
+/// weed cuts and never changes them.
+pub const WEED_BOX_ICON: Icon = Icon::WeedBox;
+
+/// The icon of the Show group's "Weed paths" switch.
+pub const WEED_PATHS_ICON: Icon = Icon::AsGroup;
 
 /// One Show switch: its name, icon, card and why it is dimmed.
 struct Switch {
@@ -977,7 +1045,7 @@ const SWITCHES: [Switch; 5] = [
     },
     Switch {
         name: SHOW_NAMES[3],
-        icon: Icon::AsGroup,
+        icon: WEED_PATHS_ICON,
         card: "Shows the weed box and weed lines on the mat, dashed blue: extra cuts through the waste so it peels off easily. This switch only shows or hides them here and never changes the cut. Turn weeding on or off in the Weeding group.",
     },
     Switch {
@@ -994,6 +1062,14 @@ pub const NO_PLAN: &str = "There is no planned cut to show yet. Import or turn o
 pub const IN_SIMULATION: &str =
     "The simulation shows its own lines. Go back to the job to use these.";
 
+/// Whether an object keeps the shared sheet, so there is nothing to
+/// weed: the one value of this frame ([`super::cut::sheet_kept_now`], set
+/// before the bar is drawn). The Show switches and the Weeding list both
+/// read it here, so they never disagree while a plan is built.
+fn sheet_kept(cx: &BarCx) -> bool {
+    cx.prepare.sheet_kept
+}
+
 /// The value of the Show switch `i`.
 fn switch_value<'a>(cx: &'a mut BarCx, i: usize) -> &'a mut bool {
     match i {
@@ -1009,7 +1085,7 @@ fn switch_value<'a>(cx: &'a mut BarCx, i: usize) -> &'a mut bool {
 /// list, icon-only otherwise.
 fn show_switches(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     let labelled = matches!(mode, Mode::Full | Mode::List);
-    let weed_why = super::cut::weed_why(cx.snap, super::cut::sheet_kept_now(cx.cut, cx.snap));
+    let weed_why = super::cut::weed_why(cx.snap, sheet_kept(cx));
     // The plan shown (the one before while a new one is built, so the
     // switches do not blink).
     let planned = matches!(super::cut::shown_plan(cx.cut), Some(Ok(_)));
@@ -1081,7 +1157,7 @@ fn footer_list(ui: &mut Ui, g: BarGroup, cx: &mut BarCx) {
         BarGroup::Material => material_list(ui, cx, &t),
         BarGroup::CutOrder => job::compare_link(ui, cx.actions),
         BarGroup::Weeding => {
-            job::weeding_values(ui, cx.snap, cx.prepare.sheet_kept, &t, cx.actions);
+            job::weeding_values(ui, cx.snap, sheet_kept(cx), &t, cx.actions);
         }
         BarGroup::Show => show_switches(ui, Mode::List, cx),
     }
