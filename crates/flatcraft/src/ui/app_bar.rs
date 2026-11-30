@@ -5,7 +5,6 @@
 //! stay at the left, and dragging the bar's empty space moves the window.
 
 use crate::ui::metrics;
-use std::time::Instant;
 
 use egui::{RichText, Ui};
 

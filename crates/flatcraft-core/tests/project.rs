@@ -567,11 +567,11 @@ fn awkward_floats_round_trip_exactly() {
         let f = f64::from(i);
         // Full mantissas over many magnitudes, all inside the sane ranges.
         let x = (f * 0.731_058_578_630_004_9).sin() * 10f64.powi(i32::try_from(i % 6).unwrap() - 3);
-        let y = (f * 1.618_033_988_749_895).cos() * 123.456_789_012_345_67;
+        let y = (f * std::f64::consts::GOLDEN_RATIO).cos() * 123.456_789_012_345_67;
         let t = &mut doc.get_mut(id).unwrap().transform;
         t.center_mm = Point::new(x * 400.0, y);
         t.rotation_deg = (f * 0.123_456_789_012_345_67).sin() * 179.999_999_999_999_97;
-        t.scale_x = 1.0 + (f * 2.718_281_828_459_045).sin() * 0.999_999_999_999;
+        t.scale_x = 1.0 + (f * std::f64::consts::E).sin() * 0.999_999_999_999;
         t.scale_y = 1.0 / 3.0 + f * 1e-13;
         values.push(*t);
     }
