@@ -61,7 +61,9 @@ pub struct Toast {
     /// The line under the title, if any (a full path, say).
     pub detail: Option<String>,
     pub kind: ToastKind,
-    pub created: Instant,
+    /// When it was shown, by the window clock: set by
+    /// `FlatCraftApp::toast`, `None` until then (it has not aged yet).
+    pub created: Option<Instant>,
     /// A file a click on the toast shows in the file manager.
     pub reveal: Option<PathBuf>,
     /// How long the pointer rested on it before, which does not count.
@@ -94,7 +96,7 @@ impl Toast {
             text: text.into(),
             detail: None,
             kind,
-            created: Instant::now(),
+            created: None,
             reveal: None,
             paused: Duration::ZERO,
             hovered_since: None,
@@ -128,7 +130,8 @@ impl Toast {
         let resting = self
             .hovered_since
             .map_or(Duration::ZERO, |h| now.saturating_duration_since(h));
-        now.saturating_duration_since(self.created)
+        self.created
+            .map_or(Duration::ZERO, |c| now.saturating_duration_since(c))
             .saturating_sub(self.paused + resting)
     }
 
@@ -549,6 +552,8 @@ mod tests {
     #[test]
     fn lifetimes_per_kind() {
         let t0 = Instant::now();
+        // A new toast has not been shown yet: no clock was read.
+        assert!(Toast::info("new").created.is_none());
         let mut toasts = vec![
             Toast::info("info"),
             Toast::success("Saved"),
@@ -556,7 +561,7 @@ mod tests {
             Toast::error("broken"),
         ];
         for t in &mut toasts {
-            t.created = t0;
+            t.created = Some(t0);
         }
         assert_eq!(toasts[0].lifetime(), Some(Duration::from_secs(5)));
         assert_eq!(toasts[1].lifetime(), Some(Duration::from_secs(5)));
@@ -583,7 +588,7 @@ mod tests {
     fn hovering_pauses_the_clock() {
         let t0 = Instant::now();
         let mut t = Toast::info("saved");
-        t.created = t0;
+        t.created = Some(t0);
         let s = Duration::from_secs;
         t.set_hovered(true, t0 + s(2));
         // Ten seconds of resting: the clock stands at 2 s.

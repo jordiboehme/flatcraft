@@ -1028,6 +1028,18 @@ fn a_cloned_document_gets_a_new_id_and_drops_the_pending_send() {
     assert!(s.pending_send().is_none());
 }
 
+/// The pending send is stamped by the session clock (the window's clock
+/// in the app), not by the real one.
+#[test]
+fn a_pending_send_is_stamped_by_the_session_clock() {
+    let d = dirs();
+    let mut s = usb_ui_session(&d);
+    let fixed = std::time::Instant::now() + std::time::Duration::from_secs(3600);
+    s.clock = flatcraft_engine::session::AgentClock(std::sync::Arc::new(move || fixed));
+    request(&mut s);
+    assert_eq!(s.pending_send().unwrap().requested_at, fixed);
+}
+
 #[test]
 fn a_pending_send_expires_after_five_minutes() {
     use flatcraft_engine::session::PENDING_TTL;

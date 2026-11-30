@@ -821,7 +821,7 @@ impl FlatCraftApp {
 
     /// Shows a toast. It ages by [`FlatCraftApp::clock`].
     pub fn toast(&mut self, mut toast: Toast) {
-        toast.created = (self.clock)();
+        toast.created = Some((self.clock)());
         self.ui.toasts.push(toast);
     }
 

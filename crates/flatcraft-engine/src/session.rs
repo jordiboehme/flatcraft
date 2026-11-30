@@ -738,7 +738,8 @@ pub struct Session {
     pub unlocked_hook: Option<UnlockedHook>,
 }
 
-/// A monotonic clock (see [`Session::clock`]).
+/// A monotonic clock (see [`Session::clock`]): agent activity and the
+/// time a pending send was asked for go by it.
 #[derive(Clone)]
 pub struct AgentClock(pub Arc<dyn Fn() -> Instant + Send + Sync>);
 
@@ -1198,7 +1199,7 @@ impl Session {
         self.pending_send = Some(PendingSend {
             id,
             name,
-            requested_at: Instant::now(),
+            requested_at: (self.clock.0)(),
             doc: self.doc().id(),
             plotter_id,
             transport,
