@@ -554,8 +554,6 @@ mod tests {
         assert_eq!(flaws, Vec::<String>::new());
     }
 
-    /// The shapes a single object may have are no flaws: a V-notch of
-    /// 2 deg made of short segments, and a cusp between two curves.
     #[test]
     fn a_narrow_notch_is_no_back_and_forth() {
         // A notch of 1 deg and one of 0.5 deg with straight 10 mm sides:
@@ -594,6 +592,8 @@ mod tests {
         assert_eq!(outline_flaws(&[spur]).len(), 1);
     }
 
+    /// The shapes a single object may have are no flaws: a V-notch of
+    /// 2 deg made of short segments, and a cusp between two curves.
     #[test]
     fn notches_and_cusps_are_no_flaws() {
         let half = 10.0 * 1_f64.to_radians().tan();
