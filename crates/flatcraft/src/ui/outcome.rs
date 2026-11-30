@@ -4,7 +4,7 @@
 //!
 //! The question opens from the Job card's "Rate the cut of ..." button,
 //! for the newest cut with the material that nobody rated yet. Right after a
-//! send it opens only for a cut on a plotter (milestone 3), never after
+//! send it opens only for a cut on a plotter (when USB cutting lands), never after
 //! File Output, which cut nothing yet ([`cutlog::asks_after`]).
 
 use crate::ui::metrics;

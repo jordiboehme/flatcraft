@@ -649,3 +649,18 @@ fn ui_layout_numbers_come_from_metrics() {
         stale.join("\n")
     );
 }
+
+#[test]
+fn no_ui_source_names_a_milestone() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
+    let mut files = Vec::new();
+    ui_sources(&root, &mut files);
+    for f in &files {
+        let src = std::fs::read_to_string(f).unwrap().to_lowercase();
+        assert!(
+            !src.contains("milestone"),
+            "{} names a milestone",
+            f.display()
+        );
+    }
+}

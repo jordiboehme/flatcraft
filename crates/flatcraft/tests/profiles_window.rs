@@ -586,7 +586,7 @@ fn the_mats_page_says_what_comes_for_calibration() {
     let s = session(&dir);
     let mut h = harness(&dir, &s);
     open(&mut h, "Mats");
-    h.get_by_label("The calibration wizard arrives in milestone 3.");
+    h.get_by_label("The calibration wizard is coming soon.");
     assert!(h.query_by_label_contains("mat assistant").is_some());
 }
 

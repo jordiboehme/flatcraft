@@ -14,7 +14,7 @@ use crate::rings;
 
 /// The largest start turn swivelled in place at a waste-side corner. A
 /// lead-in turns only up to this much along its line. Provisional: the
-/// model cannot rate it, and the M3 test cuts decide it.
+/// model cannot rate it, and the first test cuts on a real plotter decide it.
 pub const SWIVEL_MAX_DEG: f64 = 90.0;
 
 /// The tip radius of the arc lead-in. Pinned by Task 10's

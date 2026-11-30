@@ -1679,7 +1679,7 @@ impl Setting {
                 "Says whether this plotter sets the blade depth by itself (an auto blade). Without one, like on the Cameo 2, you turn the blade cap by hand to set the depth. FlatCraft does not use this yet, so this changes nothing today."
             }
             Setting::Calibrated => {
-                "Turn this on once you know the grid values above match this mat exactly. While it is off, FlatCraft keeps every cut 5 mm inside the printed grid, to be safe. The calibration wizard that checks this for you arrives in milestone 3."
+                "Turn this on once you know the grid values above match this mat exactly. While it is off, FlatCraft keeps every cut 5 mm inside the printed grid, to be safe. The calibration wizard that checks this for you is coming soon."
             }
             Setting::HiddenMat => {
                 "Hides this built-in mat from the mat lists, so you only see the mats you own. Untick it to bring the mat back. A mat in use cannot be hidden: that is a mat an open document cuts on, or the mat new documents start on."

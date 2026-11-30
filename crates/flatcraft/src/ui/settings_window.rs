@@ -462,7 +462,7 @@ pub const ROWS: [Row; 26] = [
         "Calibration",
         "Calibration",
         Card::Text(
-            "The calibration wizard and the mat assistant arrive in milestone 3. Until then a mat is used 5 mm inside its grid.",
+            "The calibration wizard and the mat assistant are coming soon. Until then a mat is used 5 mm inside its grid.",
         ),
         "calibrate wizard assistant",
     ),

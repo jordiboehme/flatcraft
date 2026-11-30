@@ -205,7 +205,7 @@ pub fn read_capture(path: &Path) -> Result<Capture, String> {
     })
 }
 
-/// The device line: M1 has no live device yet.
+/// The device line: there is no live device yet.
 pub fn device_status(transport: Option<&TransportSpec>) -> &'static str {
     match transport {
         Some(TransportSpec::Usb { .. }) => "No device (cutting over USB is coming soon)",

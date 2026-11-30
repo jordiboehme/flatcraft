@@ -881,7 +881,7 @@ pub(crate) fn pipeline_settings(
         direction: plotter.ring_direction,
         compensation: compensation(plotter, media, &strategy),
         corner_mode: corner_mode(material.corner_mode),
-        // M3 sets the alignment stroke.
+        // The alignment stroke is not set yet.
         alignment_stroke: None,
         // Without a mat the feed motor moves the sheet: cut it in bands.
         monotonic_feed: media.kind == MediaKind::NoMat,

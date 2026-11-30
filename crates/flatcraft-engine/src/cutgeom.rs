@@ -1010,7 +1010,7 @@ pub(crate) fn outlined_area(
 /// hairline are looked
 /// for over a reach of 0.2 mm, which can pick the apex of a narrow "V"
 /// instead of an end; such a ring is then cut as drawn, with both sides.
-/// Milestone 2 improves the end detection together with the medial axis.
+/// The end detection is meant to improve together with the medial axis.
 fn fill_edges(
     placed: &BezPath,
     rule: OverlayFill,

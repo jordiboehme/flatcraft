@@ -485,7 +485,7 @@ pub struct JobSettings {
     pub speed: Option<u8>,
     pub force: Option<u8>,
     pub passes: Option<u32>,
-    /// A file written before Milestone 2 has none and gets the default.
+    /// A file without it gets the default.
     #[serde(default)]
     pub strategy: CutStrategy,
     /// Extra cuts through the waste that make weeding easier. Off unless

@@ -1085,7 +1085,7 @@ fn position(input: &JobInput) -> Item {
                 "FlatCraft places everything from the 0,0 of the grid printed on the {name}, not from the edge of the mat. Line your material up with the grid."
             );
             if other.as_ref().is_some_and(|(_, _, calibrated)| !calibrated) {
-                message.push_str(" This mat is not calibrated yet, so FlatCraft keeps 5 mm inside the grid. The calibration wizard arrives in milestone 3.");
+                message.push_str(" This mat is not calibrated yet, so FlatCraft keeps 5 mm inside the grid. The calibration wizard is coming soon.");
             }
             item(Check::Position, "Position", message, hint)
         }

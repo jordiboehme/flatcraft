@@ -6,7 +6,7 @@ use kurbo::Point;
 use crate::metrics::{JobMetrics, measure, measure_kept};
 use crate::{SimError, SimSettings, SimTrace, simulate};
 
-/// How fast the plotter moves. A provisional model until the M3 timing
+/// How fast the plotter moves. A provisional model until real timing
 /// measurements: every text that shows its result calls it an estimate.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TimeModel {
@@ -17,7 +17,7 @@ pub struct TimeModel {
 }
 
 impl TimeModel {
-    /// A placeholder until M3 measures the real plotter.
+    /// A placeholder until the real plotter is measured.
     pub const PROVISIONAL: Self = Self {
         mm_per_s_per_speed: 10.0,
         lift_s: 0.15,

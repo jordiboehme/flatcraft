@@ -63,7 +63,7 @@ pub struct Outcome {
 pub enum Target {
     /// File Output: the files written.
     File { files: Vec<PathBuf> },
-    /// A plotter on USB (milestone 3).
+    /// A plotter on USB (when USB cutting lands).
     Usb,
 }
 

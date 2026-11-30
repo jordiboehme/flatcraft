@@ -67,8 +67,8 @@ pub struct PipelineSettings {
     pub compensation: Compensation,
     /// What host compensation does at a corner ([`knife::apply`]).
     pub corner_mode: CornerMode,
-    /// A stroke cut first to turn the blade to a known heading. M2 never
-    /// sets it from the engine.
+    /// A stroke cut first to turn the blade to a known heading. The engine
+    /// never sets it yet.
     pub alignment_stroke: Option<AlignmentStroke>,
     /// The weed box and weed lines cut after the design ([`crate::weed`]).
     pub weed: WeedSettings,

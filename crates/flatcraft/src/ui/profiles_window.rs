@@ -1094,7 +1094,7 @@ pub(crate) fn mats_page(
 }
 
 /// What the Mats page says about calibration.
-pub const CALIBRATION_LATER: &str = "The calibration wizard arrives in milestone 3.";
+pub const CALIBRATION_LATER: &str = "The calibration wizard is coming soon.";
 
 fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highlight, t: &Tokens) {
     let f = Form {

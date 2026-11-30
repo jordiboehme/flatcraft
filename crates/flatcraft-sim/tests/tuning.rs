@@ -1000,7 +1000,7 @@ fn rotate(v: Vec2, a: f64) -> Vec2 {
 
 /// Report only: how the swivel cut-off changes the starts of a piece
 /// entered at a waste-side corner. The model cannot rate a swivel in
-/// material against a lead-in, so 90 deg stays provisional (M3 test cuts).
+/// material against a lead-in, so 90 deg stays provisional (until test cuts on a real plotter).
 #[test]
 fn swivel_max_report() {
     table_header(&[

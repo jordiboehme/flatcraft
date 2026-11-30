@@ -57,7 +57,7 @@ pub struct BenchCase {
 pub enum Variant {
     /// One of the three cut strategies, as the person picks them.
     Strategy(CutStrategy),
-    /// The order without the M2 improvements: nearest neighbour plus
+    /// The order without the later improvements: nearest neighbour plus
     /// 2-opt only, no Or-opt, entry DP, turn or crossing terms (R8 check).
     /// Comparison only.
     Baseline,
