@@ -1630,6 +1630,8 @@ pub(crate) fn deliver_built(
             // Opened along the checked path without following links: the
             // handle is the folder that was checked, or the open fails. The
             // folders still missing below it are made through it.
+            #[cfg(test)]
+            crate::commands::project::tests::between_check_and_open();
             let (base, missing) = flatcraft_device::fsio::Dir::open_deepest(&target)
                 .map_err(|e| {
                     CommandError::Failed(format!("cannot create {}: {e}", dir.display()))

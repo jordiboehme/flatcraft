@@ -419,6 +419,8 @@ pub(crate) fn write_target(
             "the path has no file name",
         )));
     };
+    #[cfg(test)]
+    tests::between_check_and_open();
     // Opened along the checked path without following links: the handle is
     // the folder that was checked, or the open fails.
     let dir = flatcraft_device::fsio::Dir::open(folder).map_err(failed)?;
@@ -1052,6 +1054,20 @@ pub(crate) mod tests {
     thread_local! {
         /// Runs once between the agent path check and the write.
         static BETWEEN: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
+        /// Runs once between the agent path check and the folder open.
+        static BEFORE_OPEN: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
+    }
+
+    /// Runs `f` once between the next path check and its folder open.
+    #[cfg(unix)]
+    pub(crate) fn set_before_open(f: impl FnOnce() + 'static) {
+        BEFORE_OPEN.with(|b| *b.borrow_mut() = Some(Box::new(f)));
+    }
+
+    pub(crate) fn between_check_and_open() {
+        if let Some(f) = BEFORE_OPEN.with(|b| b.borrow_mut().take()) {
+            f();
+        }
     }
 
     /// Runs `f` once between the next agent path check and its write.
@@ -1203,6 +1219,65 @@ pub(crate) mod tests {
             assert!(
                 moved.join(file).is_file(),
                 "{id}: the checked folder got the file"
+            );
+        }
+    }
+
+    /// A real folder swapped for a link to the config dir after the check
+    /// but before the folder is opened: the open sees the link and fails,
+    /// and nothing is written anywhere.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_swapped_for_a_link_before_the_open_fails_the_write() {
+        let config = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let mut s = session(config.path());
+        s.execute(
+            "object.import_svg",
+            json!({ "svg": SVG, "name": "sq" }),
+            Origin::User,
+        )
+        .unwrap();
+        let cases = [
+            ("project.save", "x.flatcraft", json!({})),
+            (
+                "tools.test_patterns",
+                "x.svg",
+                json!({ "add_to_document": false }),
+            ),
+            (
+                "document.export",
+                "x.dxf",
+                json!({ "format": "dxf", "scope": "all" }),
+            ),
+            ("job.send", "", json!({ "name": "swap" })),
+        ];
+        for (n, (id, file, params)) in cases.into_iter().enumerate() {
+            let before = listing(config.path());
+            let real = elsewhere.path().join(format!("real{n}"));
+            let moved = elsewhere.path().join(format!("moved{n}"));
+            std::fs::create_dir(&real).unwrap();
+            let (from, to, cfg) = (real.clone(), moved.clone(), config.path().to_path_buf());
+            set_before_open(move || {
+                std::fs::rename(&from, &to).unwrap();
+                std::os::unix::fs::symlink(&cfg, &from).unwrap();
+            });
+            let mut params = params;
+            match id {
+                "tools.test_patterns" => params["svg_path"] = json!(real.join(file)),
+                "job.send" => s.prefs.output_dir = Some(real.clone()),
+                _ => params["path"] = json!(real.join(file)),
+            }
+            let r = s.execute(id, params, Origin::Agent);
+            assert!(moved.is_dir(), "{id}: the swap ran before the open");
+            assert!(r.is_err(), "{id}: {r:?}");
+            let mut after = listing(config.path());
+            after.retain(|n| n != crate::cutlog::FILE);
+            assert_eq!(after, before, "{id} wrote into the config dir");
+            assert_eq!(
+                std::fs::read_dir(&moved).unwrap().count(),
+                0,
+                "{id}: nothing is written after a failed open"
             );
         }
     }
