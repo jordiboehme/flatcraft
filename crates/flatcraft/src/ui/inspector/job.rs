@@ -91,14 +91,19 @@ pub fn summary(snap: &Snapshot, dot: Dot, open: bool) -> JobSummary {
 /// The word the job line shows for a File Output plotter.
 pub const FILE_SHORT: &str = "File";
 
+/// The word the job line shows for a simulator.
+pub const SIMULATOR_SHORT: &str = "Simulator";
+
 /// The plotter's short name for the job line: the model of a USB plotter
-/// ("Cameo 2"), "File" for a File Output preset. The full name is in the
+/// ("Cameo 2"), "File" for a File Output preset, "Simulator" for a
+/// simulator. The full name is in the
 /// line's hover card.
 pub fn plotter_short(p: &flatcraft_device::PlotterProfile) -> Option<String> {
     use flatcraft_device::TransportSpec;
     let model = p.model.trim();
     match p.transport {
         TransportSpec::File { .. } => Some(FILE_SHORT.to_string()),
+        TransportSpec::Simulator => Some(SIMULATOR_SHORT.to_string()),
         TransportSpec::Usb { .. } => {
             (!model.is_empty() && model.len() < p.name.len()).then(|| model.to_string())
         }

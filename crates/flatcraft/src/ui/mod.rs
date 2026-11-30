@@ -70,6 +70,10 @@ pub const NOTHING_TO_UNDO: &str = "Great Scott! Nothing to undo.";
 pub const PUNCH_IT: &str = "Punch it.";
 pub const PUNCH_IT_ODDS: usize = 5;
 
+/// The toast of a send to the simulator: nothing was written or cut.
+pub const SIMULATED: &str =
+    "Simulated. Nothing was cut and no file was written - it all happened on the holodeck.";
+
 /// File extension of FlatCraft projects.
 pub const PROJECT_EXTENSION: &str = "flatcraft";
 
@@ -2101,6 +2105,11 @@ impl FlatCraftApp {
     /// The toast of a finished send: the written files and a link that
     /// shows them in the file manager.
     fn sent(&mut self, result: &Value) {
+        // A send to the simulator writes and cuts nothing.
+        if result["simulated"].as_bool() == Some(true) {
+            self.toast(Toast::info(SIMULATED));
+            return;
+        }
         if let Some(e) = result["cut_log_error"].as_str() {
             self.toast(Toast::error(e.to_string()));
         }

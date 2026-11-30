@@ -222,16 +222,23 @@ fn mats_in_use(s: &flatcraft_engine::session::Session) -> Vec<(String, String)> 
         .iter()
         .map(|d| {
             (
-                d.document.job.plotter_id.clone(),
+                real_plotter(&d.document.job.plotter_id).to_string(),
                 d.document.job.media_id.clone(),
             )
         })
         .collect();
     out.push((
-        s.prefs.default_plotter.clone(),
+        real_plotter(&s.prefs.default_plotter).to_string(),
         s.default_media(&s.prefs.default_plotter),
     ));
     out
+}
+
+/// The plotter preset behind a job's plotter id: the imitated plotter of a
+/// simulator, else the id itself. The window edits presets, and a
+/// simulator is not one.
+fn real_plotter(id: &str) -> &str {
+    flatcraft_device::imitated(id).unwrap_or(id)
 }
 
 /// The prefix of every id "Save as user preset" makes. No built-in preset
@@ -488,9 +495,16 @@ pub(crate) fn load(app: &mut FlatCraftApp) -> View {
     if st.material.is_none() && st.want_material.is_none() {
         st.want_material = Some(job.material_id.clone());
     }
-    let plotters = s.profiles.plotters();
+    // The simulator entries are not presets: nothing to edit.
+    let plotters: Vec<_> = s
+        .profiles
+        .plotters()
+        .into_iter()
+        .filter(|p| !p.simulator)
+        .collect();
     let materials = s.profiles.materials();
     if let Some(id) = st.want_plotter.take() {
+        let id = real_plotter(&id).to_string();
         let info = plotters.iter().find(|p| p.id == id);
         match (info, s.profiles.plotter_unchecked(&id)) {
             (Some(info), Ok(p)) => {
@@ -2810,11 +2824,11 @@ fn delete(app: &mut FlatCraftApp, kind: Kind, id: &str) {
         let in_use = s.docs.iter().any(|d| {
             let job = &d.document.job;
             match kind {
-                Kind::Plotter => job.plotter_id == id,
+                Kind::Plotter => real_plotter(&job.plotter_id) == id,
                 Kind::Material => job.material_id == id,
             }
         }) || match kind {
-            Kind::Plotter => s.prefs.default_plotter == id,
+            Kind::Plotter => real_plotter(&s.prefs.default_plotter) == id,
             Kind::Material => s.prefs.default_material == id,
         };
         if in_use {

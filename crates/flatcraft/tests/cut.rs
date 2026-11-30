@@ -597,7 +597,7 @@ fn agent_confirmation_dialog_allows() {
     assert!(s.lock().unwrap().pending_send().is_none());
     assert!(h.query_by_label(QUESTION).is_none());
     let toast = app(&h).ui.toasts.last().cloned().unwrap();
-    assert_eq!(toast.text, "USB cutting arrives in milestone 3.");
+    assert_eq!(toast.text, flatcraft_engine::job::USB_NOT_AVAILABLE);
 }
 
 #[test]
@@ -654,7 +654,7 @@ fn allow_sends_the_snapshot_not_the_current_document() {
     // A rebuild would say "Nothing to cut"; the snapshot reaches the USB
     // transport, which M1 does not have yet.
     let toast = app(&h).ui.toasts.last().cloned().unwrap();
-    assert_eq!(toast.text, "USB cutting arrives in milestone 3.");
+    assert_eq!(toast.text, flatcraft_engine::job::USB_NOT_AVAILABLE);
     assert!(s.lock().unwrap().pending_send().is_none());
     assert!(files_in(&dir.path().join("output")).is_empty());
 }

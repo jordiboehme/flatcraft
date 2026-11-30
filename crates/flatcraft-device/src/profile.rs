@@ -31,6 +31,28 @@ pub enum TransportSpec {
         directory: Option<PathBuf>,
         extension: String,
     },
+    /// The simulator: the job is planned and simulated, never written or
+    /// cut. Only the synthetic `simulator:<id>` profiles of the store have
+    /// it ([`simulator_id`]); a preset file that sets it is refused and it
+    /// is never saved.
+    Simulator,
+}
+
+/// The id prefix of the synthetic simulator profiles: `simulator:<plotter id>`
+/// imitates the plotter `<plotter id>`. Preset ids never contain `:`, so it
+/// cannot clash with a saved preset.
+pub const SIMULATOR_PREFIX: &str = "simulator:";
+
+/// The id of the simulator that imitates the plotter `plotter_id`.
+pub fn simulator_id(plotter_id: &str) -> String {
+    format!("{SIMULATOR_PREFIX}{plotter_id}")
+}
+
+/// The id of the plotter the simulator `id` imitates; `None` when `id` is
+/// not a simulator id.
+pub fn imitated(id: &str) -> Option<&str> {
+    id.strip_prefix(SIMULATOR_PREFIX)
+        .filter(|rest| !rest.is_empty())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -634,6 +656,8 @@ impl MaterialProfile {
     /// This material with the override for `plotter_id` applied, if any.
     pub fn for_plotter(&self, plotter_id: &str) -> MaterialProfile {
         let mut out = self.clone();
+        // A simulator plans exactly what its plotter would get.
+        let plotter_id = imitated(plotter_id).unwrap_or(plotter_id);
         if let Some(o) = self.overrides.get(plotter_id) {
             if let Some(v) = o.speed {
                 out.speed = v;

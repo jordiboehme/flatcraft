@@ -82,6 +82,11 @@ fn store(s: &SharedSession) -> ProfileStore {
     s.lock().unwrap().profiles.clone()
 }
 
+/// How many plotter presets there are, without the simulator entries.
+fn presets(s: &SharedSession) -> usize {
+    store(s).plotters().iter().filter(|p| !p.simulator).count()
+}
+
 /// Makes `id` the plotter of the active document, closes the Profiles
 /// window and goes to Prepare.
 fn use_plotter(h: &mut AppHarness, s: &SharedSession, id: &str) {
@@ -600,7 +605,7 @@ fn save_as_a_taken_name_gets_the_next_id() {
     click(&mut h, "Save as user preset...");
     type_into(&mut h, "Preset name", "My Cameo");
     assert!(store(&s).plotter("user-my-cameo-2").is_ok());
-    assert_eq!(store(&s).plotters().len(), 4);
+    assert_eq!(presets(&s), 4);
 }
 
 #[test]
@@ -641,7 +646,7 @@ fn invalid_field_blocks_save_and_save_as() {
     assert!(disabled(&h, "Save preset"));
     assert!(disabled(&h, "Save as user preset..."));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
-    assert_eq!(store(&s).plotters().len(), 3);
+    assert_eq!(presets(&s), 3);
 }
 
 #[test]
@@ -1447,4 +1452,29 @@ fn corner_mode_and_min_radius_override_per_plotter() {
         m.for_plotter("file-output-gpgl-cameo2").corner_mode,
         flatcraft_device::CornerModeSpec::Arc
     );
+}
+
+#[test]
+fn profiles_window_lists_no_simulator() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    s.lock()
+        .unwrap()
+        .execute(
+            "job.set_plotter",
+            json!({ "id": "simulator:silhouette-cameo-2" }),
+            Origin::User,
+        )
+        .unwrap();
+    let mut h = harness(&dir, &s);
+    open(&mut h, "Plotters");
+    h.get_by_label("Silhouette Cameo 2");
+    assert!(
+        h.query_by_label("Simulator (Silhouette Cameo 2)").is_none(),
+        "the simulator is not a preset to edit"
+    );
+    // A job on the simulator opens the plotter it imitates.
+    let draft = app(&h).ui.profiles.plotter.as_ref().map(|d| d.id.clone());
+    assert_eq!(draft.as_deref(), Some("silhouette-cameo-2"));
+    assert!(app(&h).ui.profiles.load_error.is_none());
 }

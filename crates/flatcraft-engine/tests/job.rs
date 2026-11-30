@@ -668,7 +668,7 @@ fn usb_send_reports_not_available_in_m1() {
     let e = s.execute("job.send", json!({}), Origin::User).unwrap_err();
     assert_eq!(
         e,
-        CommandError::Refused("USB cutting arrives in milestone 3.".into())
+        CommandError::Refused(flatcraft_engine::job::USB_NOT_AVAILABLE.into())
     );
     assert!(files(d.out.path()).is_empty());
     assert!(s.byte_log.is_empty());
@@ -707,7 +707,7 @@ fn agent_with_pref_reaches_the_usb_transport() {
     let e = s.execute("job.send", json!({}), Origin::Agent).unwrap_err();
     assert_eq!(
         e,
-        CommandError::Refused("USB cutting arrives in milestone 3.".into())
+        CommandError::Refused(flatcraft_engine::job::USB_NOT_AVAILABLE.into())
     );
     assert!(s.pending_send().is_none());
 }
@@ -763,7 +763,7 @@ fn agent_cannot_self_confirm() {
     let e = s.confirm_pending(newer.id, Instant::now()).unwrap_err();
     assert_eq!(
         e,
-        CommandError::Refused("USB cutting arrives in milestone 3.".into())
+        CommandError::Refused(flatcraft_engine::job::USB_NOT_AVAILABLE.into())
     );
     assert!(s.pending_send().is_none());
     let e = s.confirm_pending(newer.id, Instant::now()).unwrap_err();
@@ -862,7 +862,7 @@ fn confirm_sends_the_snapshot_not_the_current_document() {
     let e = s.confirm_pending(id, Instant::now()).unwrap_err();
     assert_eq!(
         e,
-        CommandError::Refused("USB cutting arrives in milestone 3.".into())
+        CommandError::Refused(flatcraft_engine::job::USB_NOT_AVAILABLE.into())
     );
     assert!(s.pending_send().is_none());
     assert!(files(d.out.path()).is_empty());
@@ -913,7 +913,7 @@ fn switching_documents_keeps_the_snapshot() {
     let e = s.confirm_pending(id, Instant::now()).unwrap_err();
     assert_eq!(
         e,
-        CommandError::Refused("USB cutting arrives in milestone 3.".into())
+        CommandError::Refused(flatcraft_engine::job::USB_NOT_AVAILABLE.into())
     );
 }
 
@@ -1068,7 +1068,7 @@ fn confirm_uses_the_clock_it_is_given() {
         .unwrap_err();
     assert_eq!(
         e,
-        CommandError::Refused("USB cutting arrives in milestone 3.".into())
+        CommandError::Refused(flatcraft_engine::job::USB_NOT_AVAILABLE.into())
     );
     // Too late by the caller's clock: refused and dropped.
     let id = request(&mut s);

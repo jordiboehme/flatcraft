@@ -416,15 +416,17 @@ pub fn transport_text(transport: &TransportSpec, snap: &Snapshot) -> String {
             format!("File Output → {}", dir.display())
         }
         TransportSpec::Usb { vid, pid } => format!("USB {vid:04x}:{pid:04x}"),
+        TransportSpec::Simulator => "Simulator: plays the job, nothing is cut".to_string(),
     }
 }
 
-/// "Send to File Output" or "Send to <model>".
+/// "Send to File Output", "Send to Simulator" or "Send to <model>".
 pub fn send_label(snap: &Snapshot) -> String {
     match &snap.plotter {
         Some(p) if matches!(p.transport, TransportSpec::Usb { .. }) => {
             format!("Send to {}", p.model)
         }
+        Some(p) if p.transport == TransportSpec::Simulator => "Send to Simulator".to_string(),
         _ => "Send to File Output".to_string(),
     }
 }
@@ -528,6 +530,7 @@ impl Status {
                     let device = match p.transport {
                         TransportSpec::File { .. } => "File Output",
                         TransportSpec::Usb { .. } => p.model.as_str(),
+                        TransportSpec::Simulator => "Simulator",
                     };
                     Status::Device(device.to_string(), m.name.clone())
                 }
@@ -1271,6 +1274,7 @@ fn transport_section(ui: &mut Ui, tr: &TransportSpec, snap: &Snapshot, t: &Token
     let short = match tr {
         TransportSpec::File { .. } => "File Output",
         TransportSpec::Usb { .. } => "USB",
+        TransportSpec::Simulator => "Simulator",
     };
     blocks::section(
         ui,

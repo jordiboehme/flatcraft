@@ -26,7 +26,7 @@ use crate::cutgeom::{self, CutGeometry, CutPiece, PieceFacts};
 use crate::cutlog;
 use crate::gate::{self, GateDecision};
 use crate::report::{self, BuildFacts, Issue};
-use crate::session::{CommandError, JobSummary, Origin, Session};
+use crate::session::{CommandError, JobSummary, Origin, Session, internal_error};
 
 /// Join tolerance of the pipeline: path ends closer than this are joined.
 pub const JOIN_TOLERANCE_MM: f64 = 0.01;
@@ -43,8 +43,9 @@ pub const OUTPUT_FOLDER: &str = "FlatCraft Output";
 /// Refusal while an agent's USB send waits for the person.
 pub const WAITING: &str = "Waiting for confirmation in the FlatCraft window.";
 
-/// Refusal of every USB send in milestone 1.
-pub const USB_NOT_AVAILABLE: &str = "USB cutting arrives in milestone 3.";
+/// Refusal of every USB send: cutting over USB does not exist yet.
+pub const USB_NOT_AVAILABLE: &str =
+    "Cutting over USB is coming soon. Send to File Output or the Simulator for now.";
 
 /// Result of the last job build.
 #[derive(Debug, Clone, PartialEq)]
@@ -1350,6 +1351,9 @@ pub fn send_built(
     // Only a checked job can be sent or wait for confirmation.
     let job = checked(result.job.clone())?;
     let sum = summary(&result);
+    if plotter.transport == TransportSpec::Simulator {
+        return simulated(s, plotter, &result, &sum);
+    }
     let mut log = log_entry(s, &sum, result.job.bytes.len(), plotter, &name);
     // The entry names what the job really cut: its own strategy, and for
     // a calibration row only pieces (its tiles), never the document's
@@ -1375,6 +1379,33 @@ pub fn send_built(
     log_sent(s, log, &plotter.transport, &report, &mut value);
     result.sent = Some(report);
     s.doc_mut().set_last_sent(result);
+    Ok(value)
+}
+
+/// The reply of a send to the simulator: the job is planned and simulated
+/// like the imitated plotter's, and nothing is written, cut, logged or
+/// kept as the last sent job. The reply has `simulated: true`, `imitates`
+/// (the plotter id), the numbers of a send and, for the document's own job,
+/// `simulation` (the report of `job.simulate`). A calibration series has
+/// no `simulation`: it is not the document's job.
+fn simulated(
+    s: &mut Session,
+    plotter: &PlotterProfile,
+    result: &JobResult,
+    sum: &JobSummary,
+) -> Result<Value, CommandError> {
+    let mut value = json!({
+        "simulated": true,
+        "imitates": flatcraft_device::imitated(&plotter.id),
+        "toolpaths": sum.toolpaths,
+        "cut_mm": sum.cut_mm,
+        "travel_mm": sum.travel_mm,
+        "warnings": sum.warnings,
+    });
+    if result.calibration.is_none() {
+        let run = crate::simulate::current(s, Some(result.strategy))?;
+        value["simulation"] = run.report_json();
+    }
     Ok(value)
 }
 
@@ -1460,6 +1491,8 @@ pub(crate) fn log_sent(
             files: report.files.clone(),
         },
         TransportSpec::Usb { .. } => cutlog::Target::Usb,
+        // `send_built` answers a simulator send before anything is logged.
+        TransportSpec::Simulator => return,
     };
     match s.log_cut(&entry) {
         Ok(()) => value["cut_log_entry"] = entry.id.into(),
@@ -1544,6 +1577,8 @@ pub(crate) fn deliver_built(
                 .send_job(job, name, &mut s.byte_log)
         }
         TransportSpec::Usb { .. } => Err(TransportError::NotAvailable(USB_NOT_AVAILABLE.into())),
+        // `send_built` answers a simulator send itself: nothing is delivered.
+        TransportSpec::Simulator => return Err(internal_error("job.send")),
     }
     .map_err(transport_error)
 }

@@ -1,0 +1,207 @@
+//! The simulator as an output device: `simulator:<plotter id>` plans and
+//! simulates what the plotter would get and writes nothing.
+
+use std::path::Path;
+
+use flatcraft_device::{ProfileStore, TransportSpec};
+use flatcraft_engine::gate::{GateDecision, check_send};
+use flatcraft_engine::job::{self, USB_NOT_AVAILABLE};
+use flatcraft_engine::prefs::Preferences;
+use flatcraft_engine::session::{CommandError, Origin, Session};
+use serde_json::{Value, json};
+
+const SIM: &str = "simulator:silhouette-cameo-2";
+
+struct Dirs {
+    config: tempfile::TempDir,
+    out: tempfile::TempDir,
+}
+
+fn dirs() -> Dirs {
+    Dirs {
+        config: tempfile::tempdir().unwrap(),
+        out: tempfile::tempdir().unwrap(),
+    }
+}
+
+fn session_with(d: &Dirs, has_ui: bool) -> Session {
+    let prefs = Preferences {
+        output_dir: Some(d.out.path().to_path_buf()),
+        ..Preferences::default()
+    };
+    let profiles = ProfileStore::load(d.config.path()).unwrap();
+    Session::new(profiles, prefs, has_ui, d.config.path().to_path_buf())
+}
+
+const SQUARE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="20" y="20" width="30" height="30"/><circle cx="70" cy="70" r="10"/></svg>"#;
+
+fn run(s: &mut Session, id: &str, params: Value) -> Value {
+    s.execute(id, params, Origin::User)
+        .unwrap_or_else(|e| panic!("{id} failed: {e}"))
+}
+
+fn with_square(s: &mut Session) {
+    run(
+        s,
+        "object.import_svg",
+        json!({ "svg": SQUARE, "name": "square" }),
+    );
+}
+
+fn files(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .map(|it| {
+            it.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+#[test]
+fn sending_to_the_simulator_writes_nothing() {
+    let d = dirs();
+    let mut s = session_with(&d, false);
+    with_square(&mut s);
+    run(&mut s, "job.set_plotter", json!({ "id": SIM }));
+    assert_eq!(s.doc().document.job.plotter_id, SIM);
+    let log_before = s.cut_log().entries.len();
+    let r = run(&mut s, "job.send", json!({}));
+    assert_eq!(r["simulated"], json!(true), "{r}");
+    assert_eq!(r["imitates"], json!("silhouette-cameo-2"));
+    assert!(r["toolpaths"].as_u64().unwrap() > 0, "{r}");
+    assert!(r["cut_mm"].as_f64().unwrap() > 0.0);
+    assert!(r.get("files").is_none(), "{r}");
+    assert!(r.get("cut_log_entry").is_none(), "{r}");
+    assert_eq!(r["simulation"]["mode"], json!("firmware"));
+    assert!(files(d.out.path()).is_empty());
+    assert_eq!(s.cut_log().entries.len(), log_before);
+    assert!(s.doc().last_sent().is_none());
+    assert!(s.byte_log.is_empty());
+    assert!(s.pending_send().is_none());
+}
+
+#[test]
+fn an_agent_may_send_to_the_simulator_without_confirmation() {
+    let d = dirs();
+    let mut s = session_with(&d, true);
+    assert!(!s.prefs.allow_agent_cuts);
+    with_square(&mut s);
+    run(&mut s, "job.set_plotter", json!({ "id": SIM }));
+    let r = s
+        .execute("job.send", json!({}), Origin::Agent)
+        .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(r["simulated"], json!(true), "{r}");
+    assert!(s.pending_send().is_none());
+    assert!(files(d.out.path()).is_empty());
+}
+
+#[test]
+fn the_gate_always_allows_the_simulator() {
+    for origin in [Origin::User, Origin::Agent] {
+        for has_ui in [false, true] {
+            assert_eq!(
+                check_send(
+                    origin,
+                    &TransportSpec::Simulator,
+                    &Preferences::default(),
+                    has_ui
+                ),
+                GateDecision::Allow
+            );
+        }
+    }
+}
+
+#[test]
+fn simulator_send_follows_the_send_gates() {
+    let d = dirs();
+    let mut s = session_with(&d, false);
+    with_square(&mut s);
+    s.doc_mut().document.job.material_id = "no-such-material".into();
+    let file = s.execute("job.send", json!({}), Origin::User).unwrap_err();
+    run(&mut s, "job.set_plotter", json!({ "id": SIM }));
+    let sim = s.execute("job.send", json!({}), Origin::User).unwrap_err();
+    assert_eq!(sim, file);
+    assert!(files(d.out.path()).is_empty());
+
+    // Nothing to cut is refused the same way too.
+    let d = dirs();
+    let mut s = session_with(&d, false);
+    let file = s.execute("job.send", json!({}), Origin::User).unwrap_err();
+    run(&mut s, "job.set_plotter", json!({ "id": SIM }));
+    let sim = s.execute("job.send", json!({}), Origin::User).unwrap_err();
+    assert_eq!(sim, file);
+}
+
+#[test]
+fn the_simulator_plans_exactly_what_its_plotter_would_get() {
+    let d = dirs();
+    let materials = d.config.path().join("materials");
+    std::fs::create_dir_all(&materials).unwrap();
+    std::fs::write(
+        materials.join("my-vinyl.toml"),
+        "id = \"my-vinyl\"\nname = \"My vinyl\"\ninherits = \"vinyl\"\n\
+         [overrides.silhouette-cameo-2]\nspeed = 3\nforce = 12\n",
+    )
+    .unwrap();
+    let mut s = session_with(&d, false);
+    with_square(&mut s);
+    run(&mut s, "job.set_material", json!({ "id": "my-vinyl" }));
+    run(
+        &mut s,
+        "job.set_plotter",
+        json!({ "id": "silhouette-cameo-2" }),
+    );
+    let real = job::build(&s).unwrap();
+    run(&mut s, "job.set_plotter", json!({ "id": SIM }));
+    let sim = job::build(&s).unwrap();
+    assert_eq!(real.settings.speed, 3);
+    assert_eq!(sim.settings, real.settings);
+    assert_eq!(sim.plan, real.plan);
+    assert_eq!(sim.job.bytes, real.job.bytes);
+    assert!(!sim.job.bytes.is_empty());
+}
+
+#[test]
+fn usb_error_names_no_milestone() {
+    assert!(
+        !USB_NOT_AVAILABLE.contains("milestone"),
+        "{USB_NOT_AVAILABLE}"
+    );
+    assert!(USB_NOT_AVAILABLE.contains("coming soon"));
+    let d = dirs();
+    let mut s = session_with(&d, false);
+    with_square(&mut s);
+    run(
+        &mut s,
+        "job.set_plotter",
+        json!({ "id": "silhouette-cameo-2" }),
+    );
+    let e = s.execute("job.send", json!({}), Origin::User).unwrap_err();
+    assert_eq!(e, CommandError::Refused(USB_NOT_AVAILABLE.into()));
+    let CommandError::Refused(text) = e else {
+        unreachable!()
+    };
+    assert!(!text.contains("milestone"), "{text}");
+}
+
+#[test]
+fn profiles_list_marks_the_simulator_entries() {
+    let d = dirs();
+    let mut s = session_with(&d, false);
+    let r = run(&mut s, "profiles.list", json!({}));
+    let plotters = r["plotters"].as_array().unwrap();
+    let sim = plotters.iter().find(|p| p["id"] == json!(SIM)).unwrap();
+    assert_eq!(sim["name"], json!("Simulator (Silhouette Cameo 2)"));
+    assert_eq!(sim["simulator"], json!(true));
+    assert_eq!(sim["system"], json!(true));
+    let real = plotters
+        .iter()
+        .find(|p| p["id"] == json!("silhouette-cameo-2"))
+        .unwrap();
+    assert_eq!(real["simulator"], json!(false));
+    let got = run(&mut s, "profiles.get", json!({ "id": SIM }));
+    assert_eq!(got["transport"], json!("Simulator"));
+}

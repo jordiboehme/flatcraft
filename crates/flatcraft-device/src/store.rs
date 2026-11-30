@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use toml::{Table, Value};
 
 use crate::presets;
-use crate::profile::{MaterialProfile, PlotterProfile};
+use crate::profile::{MaterialProfile, PlotterProfile, TransportSpec, imitated, simulator_id};
 
 const PLOTTER_REPLACE_KEYS: &[&str] = &[
     "protocol",
@@ -84,6 +84,10 @@ pub struct PresetInfo {
     pub name: String,
     pub system: bool,
     pub inherits: Option<String>,
+    /// A synthetic simulator entry (`simulator:<plotter id>`, see
+    /// [`crate::profile::simulator_id`]): not a preset, never saved,
+    /// edited or deleted. Lists of presets to edit leave it out.
+    pub simulator: bool,
 }
 
 /// Merge `over` onto `base`. Plain sub-tables merge key by key. Top-level
@@ -232,6 +236,19 @@ pub fn validate_media(id: &str, p: &PlotterProfile) -> Result<(), ProfileError> 
             id: id.to_string(),
             reason: e.to_string(),
         })?;
+    }
+    Ok(())
+}
+
+/// Refuses the simulator transport on a preset: only the synthetic
+/// simulator profiles have it, and they are never saved.
+fn no_simulator_transport(p: &PlotterProfile) -> Result<(), ProfileError> {
+    if p.transport == TransportSpec::Simulator {
+        return Err(invalid(
+            &p.id,
+            "the Simulator transport is only for the built-in simulator entries. Use USB or File."
+                .into(),
+        ));
     }
     Ok(())
 }
@@ -709,6 +726,7 @@ impl ProfileStore {
                     .get("inherits")
                     .and_then(Value::as_str)
                     .map(str::to_string),
+                simulator: false,
             })
             .collect();
         // System presets first, each part by name as the lists show them.
@@ -721,8 +739,27 @@ impl ProfileStore {
         v
     }
 
+    /// The plotter presets, system ones first, each followed by its
+    /// simulator entry when it is a real plotter (not File Output) that
+    /// resolves: id `simulator:<id>`, named "Simulator (<name>)", system
+    /// and `simulator` true.
     pub fn plotters(&self) -> Vec<PresetInfo> {
-        self.infos(Kind::Plotter)
+        let mut out = Vec::new();
+        for info in self.infos(Kind::Plotter) {
+            let sim = self
+                .simulator(&simulator_id(&info.id))
+                .ok()
+                .map(|p| PresetInfo {
+                    id: p.id,
+                    name: p.name,
+                    system: true,
+                    inherits: None,
+                    simulator: true,
+                });
+            out.push(info);
+            out.extend(sim);
+        }
+        out
     }
 
     pub fn materials(&self) -> Vec<PresetInfo> {
@@ -805,14 +842,40 @@ impl ProfileStore {
 
     /// The plotter preset `id` with inheritance resolved. Cached until the
     /// next save or delete.
+    ///
+    /// A simulator id (`simulator:<plotter id>`) gives the imitated plotter
+    /// with that id, the name "Simulator (<name>)" and
+    /// [`TransportSpec::Simulator`]; every other value is the plotter's. Only
+    /// a real plotter has one: File Output and a simulator do not.
     pub fn plotter(&self, id: &str) -> Result<PlotterProfile, ProfileError> {
+        if imitated(id).is_some() {
+            return self.simulator(id);
+        }
         if let Some(p) = self.resolved().plotters.get(id) {
             return Ok(p.clone());
         }
         let p: PlotterProfile = self.resolve(Kind::Plotter, id)?;
         validate_media(id, &p)?;
         p.validate_values().map_err(|reason| invalid(id, reason))?;
+        no_simulator_transport(&p)?;
         self.resolved().plotters.insert(id.to_string(), p.clone());
+        Ok(p)
+    }
+
+    /// The synthetic simulator profile `id` (see [`ProfileStore::plotter`]).
+    fn simulator(&self, id: &str) -> Result<PlotterProfile, ProfileError> {
+        let unknown = || ProfileError::UnknownPreset { id: id.to_string() };
+        let inner = imitated(id).ok_or_else(unknown)?;
+        if imitated(inner).is_some() {
+            return Err(unknown());
+        }
+        let mut p = self.plotter(inner)?;
+        if !matches!(p.transport, TransportSpec::Usb { .. }) {
+            return Err(unknown());
+        }
+        p.id = id.to_string();
+        p.name = format!("Simulator ({})", p.name);
+        p.transport = TransportSpec::Simulator;
         Ok(p)
     }
 
@@ -821,6 +884,9 @@ impl ProfileStore {
     /// preset with a bad value and let the person fix it. Jobs use
     /// [`ProfileStore::plotter`].
     pub fn plotter_unchecked(&self, id: &str) -> Result<PlotterProfile, ProfileError> {
+        if imitated(id).is_some() {
+            return self.simulator(id);
+        }
         self.resolve(Kind::Plotter, id)
     }
 
@@ -990,6 +1056,7 @@ impl ProfileStore {
         profile
             .validate_values()
             .map_err(|reason| invalid(&profile.id, reason))?;
+        no_simulator_transport(profile)?;
         self.save(Kind::Plotter, profile, &profile.id, &profile.name, parent)
     }
 

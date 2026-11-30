@@ -19,7 +19,7 @@ fn store() -> (tempfile::TempDir, ProfileStore) {
 #[test]
 fn system_presets_load() {
     let (_d, s) = store();
-    assert_eq!(s.plotters().len(), 2);
+    assert_eq!(s.plotters().len(), 3);
     assert_eq!(
         s.materials().len(),
         flatcraft_device::presets::MATERIALS.len()
@@ -334,7 +334,7 @@ fn save_material_and_reject_system_id() {
 fn missing_user_dir_is_fine() {
     let d = tempdir().unwrap();
     let s = ProfileStore::load(&d.path().join("nope")).unwrap();
-    assert_eq!(s.plotters().len(), 2);
+    assert_eq!(s.plotters().len(), 3);
 }
 
 #[test]
@@ -1258,4 +1258,128 @@ fn store_revision_bumps_on_save() {
     bad.overcut_mm = 99.0;
     assert!(s.save_user_material(&bad, "vinyl").is_err());
     assert_eq!(s.revision(), r5);
+}
+
+#[test]
+fn simulator_ids_name_the_plotter_they_imitate() {
+    assert_eq!(SIMULATOR_PREFIX, "simulator:");
+    assert_eq!(
+        simulator_id("silhouette-cameo-2"),
+        "simulator:silhouette-cameo-2"
+    );
+    assert_eq!(
+        imitated("simulator:silhouette-cameo-2"),
+        Some("silhouette-cameo-2")
+    );
+    assert_eq!(imitated("silhouette-cameo-2"), None);
+    assert_eq!(imitated("simulator:"), None);
+}
+
+#[test]
+fn simulator_entry_mirrors_its_plotter() {
+    let (_d, s) = store();
+    let real = s.plotter("silhouette-cameo-2").unwrap();
+    let sim = s.plotter("simulator:silhouette-cameo-2").unwrap();
+    assert_eq!(sim.id, "simulator:silhouette-cameo-2");
+    assert_eq!(sim.name, "Simulator (Silhouette Cameo 2)");
+    assert_eq!(sim.transport, TransportSpec::Simulator);
+    assert_eq!(sim.speed_range, real.speed_range);
+    assert_eq!(sim.force_range, real.force_range);
+    assert_eq!(sim.passes_range, real.passes_range);
+    assert_eq!(sim.capabilities, real.capabilities);
+    assert_eq!(sim.knife_compensation, real.knife_compensation);
+    // Everything else is the imitated plotter's.
+    let mut back = sim.clone();
+    back.id = real.id.clone();
+    back.name = real.name.clone();
+    back.transport = real.transport.clone();
+    assert_eq!(back, real);
+}
+
+#[test]
+fn simulator_entries_follow_real_plotters_in_the_list() {
+    let d = tempdir().unwrap();
+    write(
+        d.path(),
+        "plotters",
+        "mine",
+        "id = \"mine\"\nname = \"Mine\"\ninherits = \"silhouette-cameo-2\"\n",
+    );
+    let s = ProfileStore::load(d.path()).unwrap();
+    let list = s.plotters();
+    let ids: Vec<&str> = list.iter().map(|p| p.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            "file-output-gpgl-cameo2",
+            "silhouette-cameo-2",
+            "simulator:silhouette-cameo-2",
+            "mine",
+            "simulator:mine",
+        ]
+    );
+    let sim = &list[2];
+    assert_eq!(sim.name, "Simulator (Silhouette Cameo 2)");
+    assert!(sim.system && sim.simulator);
+    assert!(
+        list.iter()
+            .filter(|p| !p.id.starts_with("simulator:"))
+            .all(|p| !p.simulator)
+    );
+    // No entry for File Output, none for a simulator itself.
+    assert!(s.plotter("simulator:file-output-gpgl-cameo2").is_err());
+    assert!(s.plotter("simulator:simulator:silhouette-cameo-2").is_err());
+    assert!(s.plotter("simulator:nope").is_err());
+}
+
+#[test]
+fn a_simulator_is_never_saved() {
+    let (d, mut s) = store();
+    let sim = s.plotter("simulator:silhouette-cameo-2").unwrap();
+    assert!(s.save_user_plotter(&sim, "silhouette-cameo-2").is_err());
+    let mut p = sim.clone();
+    p.id = "my-sim".into();
+    p.name = "My sim".into();
+    assert!(s.save_user_plotter(&p, "silhouette-cameo-2").is_err());
+    assert!(!d.path().join("plotters").exists());
+    assert!(
+        s.delete_user_plotter("simulator:silhouette-cameo-2")
+            .is_err()
+    );
+    assert!(
+        s.set_plotter_notes("simulator:silhouette-cameo-2", "x")
+            .is_err()
+    );
+}
+
+#[test]
+fn a_preset_file_cannot_claim_the_simulator_transport() {
+    let d = tempdir().unwrap();
+    write(
+        d.path(),
+        "plotters",
+        "fake",
+        "id = \"fake\"\nname = \"Fake\"\ninherits = \"silhouette-cameo-2\"\ntransport = \"Simulator\"\n",
+    );
+    let s = ProfileStore::load(d.path()).unwrap();
+    assert!(s.plotter("fake").is_err());
+}
+
+#[test]
+fn material_overrides_apply_to_the_simulator_of_their_plotter() {
+    let (_d, s) = store();
+    let mut m = s.material(&s.materials()[0].id).unwrap();
+    let speed = if m.speed == 7 { 6 } else { 7 };
+    m.overrides.insert(
+        "silhouette-cameo-2".into(),
+        MaterialOverride {
+            speed: Some(speed),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        m.for_plotter("simulator:silhouette-cameo-2"),
+        m.for_plotter("silhouette-cameo-2")
+    );
+    assert_eq!(m.for_plotter("simulator:silhouette-cameo-2").speed, speed);
 }

@@ -367,7 +367,7 @@ fn no_key_allows_an_agent_cut() {
                 .ui
                 .toasts
                 .iter()
-                .all(|t| !t.text.contains("milestone 3")),
+                .all(|t| t.text != flatcraft_engine::job::USB_NOT_AVAILABLE),
             "{key:?} allowed the cut"
         );
     }
@@ -382,7 +382,7 @@ fn no_key_allows_an_agent_cut() {
             .ui
             .toasts
             .iter()
-            .any(|t| t.text == "USB cutting arrives in milestone 3.")
+            .any(|t| t.text == flatcraft_engine::job::USB_NOT_AVAILABLE)
     );
 }
 
