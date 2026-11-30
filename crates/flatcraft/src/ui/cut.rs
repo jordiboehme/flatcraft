@@ -252,7 +252,7 @@ impl CutState {
         {
             return;
         }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+        if super::help::cut_pressed(ctx, super::help::CutKey::BackToJob) {
             self.sim_view = false;
         }
     }
@@ -757,7 +757,7 @@ pub const BACK_TO_JOB_CARD: &str =
 /// The quiet quality check's card: its title and hover card, its text,
 /// its text while the latest change is checked, and its button.
 pub const QUALITY_TITLE: &str = "Quality check";
-pub const QUALITY_CARD: &str = "For every job, FlatCraft runs a model of the drag knife in the background and checks where the blade tip really goes. A drag knife's tip trails a little behind the head, so a corner can come out short or a start off the line. This card shows only when something looks off. It never stops you: you can still send.";
+pub const QUALITY_CARD: &str = "When FlatCraft steers the blade itself (host knife compensation in the plotter profile), it runs a model of the drag knife in the background and checks where the blade tip really goes. When the plotter steers the blade itself, nothing is checked. A drag knife's tip trails a little behind the head, so a corner can come out short or a start off the line. This card shows only when something looks off. It never stops you: you can still send.";
 pub const QUALITY_CHECKING: &str = "Checking your latest change...";
 pub const QUALITY_SOMETHING: &str = "The simulation found something worth a look";
 pub const SHOW_IN_SIMULATOR: &str = "Show in Simulator";

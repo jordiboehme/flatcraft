@@ -250,12 +250,27 @@ fn no_em_dash_in_the_help_texts() {
     let _ = Modifiers::NONE;
 }
 
-/// Global and Prepare rows are told apart by exactly one of the two fields.
+/// Global, Prepare and Cut rows are told apart by exactly one of the
+/// three fields.
 #[test]
-fn every_row_is_global_or_prepare() {
+fn every_row_is_global_prepare_or_cut() {
     for s in &SHORTCUTS {
-        assert!(s.run.is_some() != s.prepare.is_some(), "{}", s.what);
+        let kinds = [s.run.is_some(), s.prepare.is_some(), s.cut.is_some()];
+        assert_eq!(kinds.iter().filter(|k| **k).count(), 1, "{}", s.what);
     }
+}
+
+/// The sheet lists Esc for leaving the simulation view, and that row is
+/// the key the Cut workspace handles.
+#[test]
+fn the_sheet_lists_esc_back_to_the_job() {
+    use flatcraft::ui::help::CutKey;
+    let row = SHORTCUTS
+        .iter()
+        .find(|s| s.cut == Some(CutKey::BackToJob))
+        .unwrap();
+    assert_eq!(row.key(), Some(Key::Escape));
+    assert_eq!(row.what, "In Cut: back to the job from the simulation");
 }
 
 /// The table has a row for each arrow key, and they are the nudge keys.

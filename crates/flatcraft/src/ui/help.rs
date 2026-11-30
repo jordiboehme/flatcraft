@@ -133,6 +133,14 @@ pub fn menu(ui: &mut egui::Ui, actions: &mut Vec<Action>) {
 /// The name of the Settings item: the shortcut row and the macOS menu use it.
 pub const SETTINGS_LABEL: &str = "Settings...";
 
+/// What a Cut key does: [`SHORTCUTS`] names the key, and
+/// `CutState::keys` asks the table for it ([`cut_pressed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CutKey {
+    /// Leaves the simulation view.
+    BackToJob,
+}
+
 /// What a Prepare key does. [`SHORTCUTS`] names the key, the handlers in
 /// `prepare_keys`, `canvas::nudge_keys` and `canvas::pointer` ask the table
 /// for it, so the sheet and the handlers cannot drift apart.
@@ -350,6 +358,8 @@ pub struct Shortcut {
     pub run: Option<fn(u64) -> Action>,
     /// What a Prepare key does, `None` for the global keys.
     pub prepare: Option<PrepareKey>,
+    /// What a Cut key does ([`super::cut::CutState::keys`] handles it).
+    pub cut: Option<CutKey>,
     /// On macOS the menu bar owns this key, not the key handler.
     pub menu_on_macos: bool,
     /// The ribbon action (`tools::Tool::id`) whose shortcut this is, so
@@ -418,6 +428,7 @@ const fn global(
         what,
         run: Some(run),
         prepare: None,
+        cut: None,
         menu_on_macos,
         tool: None,
         mac_only: false,
@@ -436,6 +447,22 @@ const fn prepare(
         what,
         run: None,
         prepare: Some(action),
+        cut: None,
+        menu_on_macos: false,
+        tool: None,
+        mac_only: false,
+    }
+}
+
+/// A key of the Cut workspace.
+const fn cut(key: Key, what: &'static str, action: CutKey) -> Shortcut {
+    Shortcut {
+        modifiers: Modifiers::NONE,
+        trigger: Trigger::Key(key),
+        what,
+        run: None,
+        prepare: None,
+        cut: Some(action),
         menu_on_macos: false,
         tool: None,
         mac_only: false,
@@ -451,6 +478,7 @@ const fn while_dragging(what: &'static str, action: PrepareKey) -> Shortcut {
         what,
         run: None,
         prepare: Some(action),
+        cut: None,
         menu_on_macos: false,
         tool: None,
         mac_only: false,
@@ -460,7 +488,7 @@ const fn while_dragging(what: &'static str, action: PrepareKey) -> Shortcut {
 /// Every shortcut the app has. The key handler runs the entries with a
 /// `run`, in this order (a Shift variant before its plain key), and the
 /// shortcuts sheet lists all of them.
-pub const SHORTCUTS: [Shortcut; 36] = [
+pub const SHORTCUTS: [Shortcut; 37] = [
     global(
         CMD_SHIFT,
         Key::S,
@@ -624,7 +652,24 @@ pub const SHORTCUTS: [Shortcut; 36] = [
         "While clicking, or drawing a box or lasso: flip objects in or out of the selection",
         PrepareKey::ToggleInSelection,
     ),
+    cut(
+        Key::Escape,
+        "In Cut: back to the job from the simulation",
+        CutKey::BackToJob,
+    ),
 ];
+
+/// Takes a press of the Cut key `action` from this frame's input; true
+/// when it was pressed.
+pub fn cut_pressed(ctx: &egui::Context, action: CutKey) -> bool {
+    ctx.input_mut(|i| {
+        SHORTCUTS
+            .iter()
+            .filter(|s| s.cut == Some(action))
+            .filter_map(|s| s.key().map(|k| (s.modifiers, k)))
+            .any(|(m, k)| i.consume_key(m, k))
+    })
+}
 
 /// The rows of [`SHORTCUTS`] for a Prepare key.
 fn rows(action: PrepareKey) -> impl Iterator<Item = &'static Shortcut> {
