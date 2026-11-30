@@ -482,15 +482,18 @@ mod sys {
     use std::path::{Path, PathBuf};
     use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
     use windows_sys::Wdk::Storage::FileSystem::{
-        FILE_CREATE, FILE_DIRECTORY_FILE, FILE_DISPOSITION_INFORMATION, FILE_NON_DIRECTORY_FILE,
+        FILE_CREATE, FILE_DIRECTORY_FILE, FILE_DISPOSITION_DELETE, FILE_DISPOSITION_INFORMATION,
+        FILE_DISPOSITION_INFORMATION_EX, FILE_DISPOSITION_POSIX_SEMANTICS, FILE_NON_DIRECTORY_FILE,
         FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION,
-        FILE_SYNCHRONOUS_IO_NONALERT, FileDispositionInformation, FileRenameInformation,
-        NTCREATEFILE_CREATE_DISPOSITION, NTCREATEFILE_CREATE_OPTIONS, NtCreateFile,
-        NtSetInformationFile,
+        FILE_RENAME_POSIX_SEMANTICS, FILE_RENAME_REPLACE_IF_EXISTS, FILE_SYNCHRONOUS_IO_NONALERT,
+        FileDispositionInformation, FileDispositionInformationEx, FileRenameInformation,
+        FileRenameInformationEx, NTCREATEFILE_CREATE_DISPOSITION, NTCREATEFILE_CREATE_OPTIONS,
+        NtCreateFile, NtSetInformationFile,
     };
     use windows_sys::Win32::Foundation::{
         ERROR_SHARING_VIOLATION, HANDLE, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError,
-        UNICODE_STRING,
+        STATUS_INVALID_INFO_CLASS, STATUS_INVALID_PARAMETER, STATUS_NOT_IMPLEMENTED,
+        STATUS_NOT_SUPPORTED, UNICODE_STRING,
     };
     use windows_sys::Win32::Storage::FileSystem::{
         DELETE, FILE_ACCESS_RIGHTS, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_BACKUP_SEMANTICS,
@@ -594,20 +597,41 @@ mod sys {
         size: usize,
         class: i32,
     ) -> io::Result<()> {
+        match set_info_status(file, info, size, class)? {
+            status if status < 0 => Err(nt_error(status)),
+            _ => Ok(()),
+        }
+    }
+
+    /// `NtSetInformationFile`, giving back the NT status.
+    fn set_info_status(
+        file: &OwnedHandle,
+        info: *const core::ffi::c_void,
+        size: usize,
+        class: i32,
+    ) -> io::Result<i32> {
         let mut status_block = IO_STATUS_BLOCK::default();
         let size = u32::try_from(size).map_err(|_| {
             io::Error::new(io::ErrorKind::InvalidInput, "the file name is too long")
         })?;
         // SAFETY: `info` points to `size` initialised bytes of the struct
         // `class` names, alive for the call; `file` is an open handle.
-        let status = unsafe {
+        Ok(unsafe {
             NtSetInformationFile(file.as_raw_handle(), &mut status_block, info, size, class)
-        };
-        if status < 0 {
-            Err(nt_error(status))
-        } else {
-            Ok(())
-        }
+        })
+    }
+
+    /// True when the file system does not know an `...Ex` information
+    /// class or its POSIX flags (FAT, older network shares): the classic
+    /// class is used instead.
+    fn ex_unsupported(status: i32) -> bool {
+        [
+            STATUS_INVALID_INFO_CLASS,
+            STATUS_NOT_SUPPORTED,
+            STATUS_NOT_IMPLEMENTED,
+            STATUS_INVALID_PARAMETER,
+        ]
+        .contains(&status)
     }
 
     impl Dir {
@@ -706,7 +730,8 @@ mod sys {
             // SAFETY: `buf` is zeroed, aligned and at least `size` bytes,
             // which holds the header and the name written after it.
             unsafe {
-                (*info).Anonymous.ReplaceIfExists = true;
+                (*info).Anonymous.Flags =
+                    FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS;
                 (*info).RootDirectory = self.raw();
                 (*info).FileNameLength = name_len;
                 std::ptr::copy_nonoverlapping(
@@ -714,6 +739,22 @@ mod sys {
                     (&raw mut (*info).FileName).cast::<u16>(),
                     wide.len(),
                 );
+            }
+            // POSIX semantics replace a target that another program holds
+            // open with delete sharing; where the file system does not
+            // know them, the classic rename (replace if exists) is used.
+            let status = set_info_status(&file, info.cast(), size, FileRenameInformationEx)?;
+            if !ex_unsupported(status) {
+                return if status < 0 {
+                    Err(nt_error(status))
+                } else {
+                    Ok(())
+                };
+            }
+            // SAFETY: as above; the union's first byte is ReplaceIfExists.
+            unsafe {
+                (*info).Anonymous.Flags = 0;
+                (*info).Anonymous.ReplaceIfExists = true;
             }
             set_info(&file, info.cast(), size, FileRenameInformation)
         }
@@ -729,6 +770,25 @@ mod sys {
                 FILE_OPEN,
                 FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT,
             )?;
+            // POSIX semantics take the name away at once, also while
+            // another program holds the file open; classic delete where the
+            // file system does not know them.
+            let ex = FILE_DISPOSITION_INFORMATION_EX {
+                Flags: FILE_DISPOSITION_DELETE | FILE_DISPOSITION_POSIX_SEMANTICS,
+            };
+            let status = set_info_status(
+                &file,
+                (&raw const ex).cast(),
+                std::mem::size_of::<FILE_DISPOSITION_INFORMATION_EX>(),
+                FileDispositionInformationEx,
+            )?;
+            if !ex_unsupported(status) {
+                return if status < 0 {
+                    Err(nt_error(status))
+                } else {
+                    Ok(())
+                };
+            }
             let info = FILE_DISPOSITION_INFORMATION { DeleteFile: true };
             set_info(
                 &file,
@@ -1088,6 +1148,34 @@ mod tests {
         drop(sub);
         drop(dir);
         fs::rename(&real, &moved).expect("free again once dropped");
+    }
+
+    /// Windows: a write replaces a target that another program holds open
+    /// with delete sharing (as an editor or a viewer may), and a file held
+    /// that way can be removed: POSIX rename and delete semantics.
+    #[cfg(windows)]
+    #[test]
+    fn a_target_held_open_with_delete_sharing_is_replaced() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let root = canonical(d.path());
+        fs::write(root.join("a.txt"), "old").unwrap();
+        fs::write(root.join("b.txt"), "gone").unwrap();
+        // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE
+        let hold = |name: &str| {
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0x7)
+                .open(root.join(name))
+                .unwrap()
+        };
+        let (held_a, held_b) = (hold("a.txt"), hold("b.txt"));
+        let dir = Dir::open(&root).unwrap();
+        dir.write_atomic(OsStr::new("a.txt"), b"new").unwrap();
+        dir.remove_file(OsStr::new("b.txt")).unwrap();
+        assert_eq!(fs::read(root.join("a.txt")).unwrap(), b"new");
+        assert!(!root.join("b.txt").exists(), "the name is gone at once");
+        drop((held_a, held_b));
     }
 
     /// Windows: a junction (or a folder symlink, where the runner may make
