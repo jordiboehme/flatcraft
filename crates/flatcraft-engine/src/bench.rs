@@ -842,7 +842,7 @@ pub fn table(rows: &[BenchRow], millis: bool) -> String {
     s.push('\n');
     for r in rows {
         s.push_str(&format!(
-            "| {} | {:.1} | {} | {} | {} | {} | {} | {} | {} | {:.1} | {} | {:.0} | {} | {} | {:.1} |",
+            "| {} | {:.2} | {} | {} | {} | {} | {} | {} | {} | {:.1} | {} | {:.0} | {} | {} | {:.1} |",
             r.variant,
             r.score,
             r.grade,
@@ -990,9 +990,11 @@ The files are in `tests/fixtures/bench`. They were drawn for FlatCraft.
 ## What the columns mean
 
 - **score** and **grade**: the quality report's summary (100 is perfect).
-  On these jobs the score is 100 everywhere: every row stays well inside
-  the limits, so the score cannot tell the rows apart. The other columns
-  can.
+  The score is the share of the line on target, less up to 2 points for
+  how far the blade tip runs off the line on average, so rows that are
+  all on target still score apart: the closer the tip follows the line,
+  the higher. The grade looks at the share on target, the worst stray,
+  pushes and cuts into kept material.
 - **deviation**: how far the blade tip strays from the planned line at its
   worst, mm.
 - **start**: the worst stray where a cut begins, mm.

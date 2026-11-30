@@ -88,7 +88,8 @@ fn perfect_tracking_scores_100() {
     assert!(p.closure_gap_mm.is_some());
     assert!((m.cut_mm - 200.0).abs() < 1e-9, "{}", m.cut_mm);
     assert_eq!((m.segments, m.lifts, m.pushed), (4, 1, 0));
-    assert_eq!(m.score, 100.0);
+    assert_eq!(m.on_target_pct, 100.0);
+    assert!((m.score - 100.0).abs() < 1e-6, "{}", m.score);
     assert_eq!(m.grade, Grade::Good);
     assert!(m.worst_spots.is_empty(), "{:?}", m.worst_spots);
 }
@@ -107,8 +108,8 @@ fn uncompensated_square_is_not_good() {
     // Measured (M2-P14 rules, 2026-11-25): score 98.67, Hausdorff 0.285,
     // into-kept 0.1427 at three corners, uncut 1.125, stray 1.535. The
     // corner rounding cuts 0.14 mm into the piece, beyond the 0.05 mm path
-    // tolerance, so H1 makes it Poor although the score is above 98.
-    assert!(m.score >= 98.0, "{}", m.score);
+    // tolerance, so H1 makes it Poor although 98 % of it is on target.
+    assert!(m.on_target_pct >= 98.0, "{}", m.on_target_pct);
     assert!(
         (m.max_into_kept_mm - 0.1427).abs() < 0.001,
         "{}",
@@ -586,6 +587,26 @@ fn a_small_inward_offset_is_good() {
     assert_eq!(m.max_into_kept_mm, 0.0);
     assert!(m.score >= 98.0, "{}", m.score);
     assert_eq!(m.grade, Grade::Good);
+}
+
+#[test]
+fn jobs_on_target_that_track_differently_score_apart() {
+    // Both squares are fully on target and Good. The score still tells
+    // them apart: the one that runs closer to the line scores higher.
+    let close = offset_square(0.01);
+    let far = offset_square(0.03);
+    for m in [&close, &far] {
+        assert_eq!(m.on_target_pct, 100.0);
+        assert_eq!(m.grade, Grade::Good);
+        assert!(m.score >= 100.0 - flatcraft_sim::metrics::TRACKING_POINTS);
+    }
+    assert!(
+        close.score > far.score + 0.1,
+        "{} vs {}",
+        close.score,
+        far.score
+    );
+    assert!(close.mean_deviation_mm < far.mean_deviation_mm);
 }
 
 #[test]

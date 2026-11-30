@@ -377,7 +377,10 @@ fn worst_spots_are_ringed_and_centre_the_view() {
     let line = sim::grade_line(m);
     assert!(line.contains(": "), "{line}");
     assert!(h.query_by_label(&line).is_some(), "{line} not shown");
-    assert!(h.query_by_label(&sim::on_target_text(m.score)).is_some());
+    assert!(
+        h.query_by_label(&sim::on_target_text(m.on_target_pct))
+            .is_some()
+    );
     let status = simulate_status(&mut h);
     assert_eq!(status, sim::grade_short(m));
     assert!(!status.contains("score"), "{status}");

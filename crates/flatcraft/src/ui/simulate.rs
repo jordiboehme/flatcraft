@@ -665,10 +665,10 @@ pub fn grade_reason(m: &flatcraft_sim::JobMetrics) -> Option<(&'static str, Stri
                 m.max_into_kept_mm
             ),
         )
-    } else if m.score < 90.0 {
+    } else if m.on_target_pct < 90.0 {
         (
             "misses the line",
-            format!("misses {:.0} % of the line", 100.0 - m.score),
+            format!("misses {:.0} % of the line", 100.0 - m.on_target_pct),
         )
     } else if m.pushed > 0 {
         let times = if m.pushed == 1 {
@@ -688,7 +688,7 @@ pub fn grade_reason(m: &flatcraft_sim::JobMetrics) -> Option<(&'static str, Stri
     } else {
         (
             "misses some line",
-            format!("misses {:.0} % of the line", 100.0 - m.score),
+            format!("misses {:.0} % of the line", 100.0 - m.on_target_pct),
         )
     })
 }
@@ -1347,7 +1347,7 @@ fn panel_with(
                 ("Grade", GRADE_CARD),
                 None,
             );
-            let s = blocks::status_line(ui, &on_target_text(m.score), t.text_dim);
+            let s = blocks::status_line(ui, &on_target_text(m.on_target_pct), t.text_dim);
             super::groups::card(&s, "On target", ON_TARGET_CARD, None, false);
         }
         None => {
@@ -1735,7 +1735,7 @@ fn compare(ui: &mut Ui, st: &mut SimState, snap: &Snapshot, t: &Tokens, actions:
                         };
                         format!(
                             "{:.0} % on target · worst miss {} · travel {:.0} mm · {crossings} · {}",
-                            m.score,
+                            m.on_target_pct,
                             mm(m.max_hausdorff_mm),
                             m.travel_mm,
                             time_text(run.estimate_s)
@@ -1809,7 +1809,7 @@ mod tests {
         // Poor with a high score: cuts into kept material.
         let into_kept = flatcraft_sim::JobMetrics {
             grade: Grade::Poor,
-            score: 98.0,
+            on_target_pct: 98.0,
             max_into_kept_mm: 0.234,
             ..good.clone()
         };
@@ -1820,7 +1820,7 @@ mod tests {
         assert_eq!(grade_short(&into_kept), "Poor · cuts into kept");
         let missed = flatcraft_sim::JobMetrics {
             grade: Grade::Poor,
-            score: 80.0,
+            on_target_pct: 80.0,
             ..good.clone()
         };
         assert_eq!(grade_line(&missed), "Poor: misses 20 % of the line");

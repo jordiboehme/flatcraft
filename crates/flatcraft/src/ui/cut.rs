@@ -1048,7 +1048,7 @@ pub fn sim_status_line(st: &CutState, snap: &Snapshot) -> String {
                     None => format!(
                         "{} · {} % on target",
                         super::simulate::grade_short(m),
-                        m.score.round() as u32
+                        m.on_target_pct.round() as u32
                     ),
                 }
             }

@@ -156,8 +156,22 @@ pub struct JobMetrics {
     /// Blade-down runs (each ends with a lift).
     pub lifts: usize,
     pub pushed: usize,
+    /// The share of the cut that is on target, in percent:
     /// `100 * max(0, 1 - (uncut_mm + stray_mm) / cut_mm)`.
+    pub on_target_pct: f64,
+    /// The mean distance of the path trace from its intended path, each
+    /// sample counted up to `END_TO_END_LIMIT_MM` and weighted by its
+    /// length, mm.
+    pub mean_deviation_mm: f64,
+    /// `on_target_pct`, less up to [`TRACKING_POINTS`] for how far the
+    /// trace runs off the line on average ([`Self::mean_deviation_mm`]
+    /// against `END_TO_END_LIMIT_MM`). Two jobs that are both fully on
+    /// target still score apart when one tracks the line more closely;
+    /// a job on target never scores below `100 - TRACKING_POINTS`.
     pub score: f64,
+    /// From the share on target, the worst deviation, pushes and cuts
+    /// into kept material (H1); the tracking part of the score does not
+    /// change it.
     pub grade: Grade,
     /// Up to [`WORST_SPOTS`], at least [`SPOT_SEPARATION_MM`] apart:
     /// into-kept and pushed first, then by deviation.
@@ -454,6 +468,8 @@ pub fn measure_kept(
     let mut moves = SegmentGrid::default();
     let mut spots = SpotCells::default();
     let mut max_into_kept = 0.0f64;
+    // The deviation of the path trace, capped and weighted by length.
+    let (mut tracked_mm, mut tracked_len) = (0.0f64, 0.0f64);
     let (mut travel_mm, mut travel_crossings) = (0.0, 0usize);
     let mut travel_from = samples.first().map_or(Point::ZERO, |x| x.axis);
     let keep_off = 2.0 * d + eps;
@@ -572,6 +588,8 @@ pub fn measure_kept(
         let Some(corr) = correspondence else {
             continue;
         };
+        tracked_mm += deviation.min(END_TO_END_LIMIT_MM) * len;
+        tracked_len += len;
         let m = &mut per[i];
         m.wander_mm = m.wander_mm.max(deviation);
         m.max_correspondence_mm = m.max_correspondence_mm.max(corr);
@@ -707,22 +725,29 @@ pub fn measure_kept(
     let sum = |f: fn(&PathMetrics) -> f64| per.iter().map(f).sum::<f64>();
     let (uncut_mm, stray_mm, cut_mm) =
         (sum(|m| m.uncut_mm), sum(|m| m.stray_mm), sum(|m| m.cut_mm));
-    let score = if cut_mm > 0.0 {
+    let on_target_pct = if cut_mm > 0.0 {
         100.0 * (1.0 - (uncut_mm + stray_mm) / cut_mm).max(0.0)
     } else if uncut_mm + stray_mm > 0.0 {
         0.0
     } else {
         100.0
     };
+    let mean_deviation_mm = if tracked_len > 0.0 {
+        tracked_mm / tracked_len
+    } else {
+        0.0
+    };
+    let tracking = TRACKING_POINTS * (mean_deviation_mm / END_TO_END_LIMIT_MM).min(1.0);
+    let score = (on_target_pct - tracking).max(0.0);
     let max_hausdorff_mm = max(|m| m.hausdorff_mm);
     let pushed = per.iter().map(|m| m.pushed).sum();
-    let grade = if score >= 98.0
+    let grade = if on_target_pct >= 98.0
         && max_hausdorff_mm <= END_TO_END_LIMIT_MM
         && pushed == 0
         && max_into_kept == 0.0
     {
         Grade::Good
-    } else if score >= 90.0 && max_into_kept == 0.0 {
+    } else if on_target_pct >= 90.0 && max_into_kept == 0.0 {
         Grade::Fair
     } else {
         Grade::Poor
@@ -747,6 +772,8 @@ pub fn measure_kept(
         segments: per.iter().map(|m| m.segments).sum(),
         lifts,
         pushed,
+        on_target_pct,
+        mean_deviation_mm,
         score,
         grade,
         worst_spots: worst_spots(spots.into_vec()),
@@ -764,6 +791,11 @@ fn nearest_on(p: Point, a: Point, b: Point) -> Point {
     }
     a + ((p - a).dot(ab) / len_sq).clamp(0.0, 1.0) * ab
 }
+
+/// The most the score takes off for tracking: a job fully on target, whose
+/// trace runs at the end-to-end limit on average, scores 98, still the
+/// bar of a good grade.
+pub const TRACKING_POINTS: f64 = 2.0;
 
 /// The worst spot candidates, one per cell of half the spot separation
 /// and rank, so memory grows with the area cut, not with the samples.

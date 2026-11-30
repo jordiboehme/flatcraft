@@ -637,8 +637,10 @@ impl SimRun {
             "simulated": true,
             "strategy": strategy_name(self.strategy),
             "score": m.score,
+            "on_target_pct": m.on_target_pct,
             "grade": grade_name(m.grade),
             "metrics": {
+                "mean_deviation_mm": m.mean_deviation_mm,
                 "max_hausdorff_mm": m.max_hausdorff_mm,
                 "max_correspondence_mm": m.max_correspondence_mm,
                 "max_span_frechet_mm": m.max_span_frechet_mm,
