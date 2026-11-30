@@ -294,10 +294,12 @@ pub(crate) const WELD_GAP_MM: f64 = super::CLOSE_TOLERANCE_MM;
 
 /// Two edges of different objects face each other when they run against
 /// each other within this angle, in degrees: the same edge, or two
-/// parallel edges, up to the noise of the import. Two edges that close in
-/// on each other at a larger angle make a wedge, and a wedge is a shape,
-/// not a gap.
-const FACING_DEG: f64 = 1.0;
+/// parallel edges, up to the noise of the import, and the flattened
+/// curves of shapes that rest on each other. Twice the angle at which the
+/// quality suite counts two edges as one cut twice
+/// (`flatcraft_sim::source::PARALLEL_DEG`), so every such pair is filled.
+/// Curves that cross at a larger angle meet in a corner, not a seam.
+const FACING_DEG: f64 = 2.0;
 
 /// How far one area may reach over a facing edge of another, in mm, and
 /// still count as touching it: the f32 noise of an import is far below.
@@ -344,14 +346,14 @@ fn edges_of(contours: &[Contour], set: usize, out: &mut Vec<Edge>) {
 
 /// The gap between edge `s` of one area and edge `t` of another when they
 /// face each other: they run against each other within [`FACING_DEG`],
-/// and `t` lies outside `s`'s area, no more than [`WELD_GAP_MM`] from it,
-/// all along the part of `s` it runs beside. That gap is open at both
-/// ends, a seam between two areas. Gives the polygon that fills it (wound
-/// as the areas are, reaching [`FILL_REACH_MM`] into both) and the length
-/// of the run. `None` for a wedge (edges that close in on each other at a
-/// larger angle or come within the gap only along part of the run),
-/// edges that cross (a notch), edges that overlap (no gap) and a run
-/// shorter than [`TOUCH_NOISE_MM`] (a point).
+/// and `t` lies outside `s`'s area (or on its edge, within the noise)
+/// all along the part of `s` it runs beside. That gap never closes: it is
+/// a seam between two areas, open at both ends. Gives the polygon that
+/// fills it where it is no wider than [`WELD_GAP_MM`] (wound as the areas
+/// are, reaching [`FILL_REACH_MM`] into both) and the length of that run.
+/// `None` for edges that close in on each other at a larger angle, edges
+/// that cross (the notch where they cross is a shape), edges that overlap
+/// (no gap) and a run no longer than [`TOUCH_NOISE_MM`] (a point).
 fn facing(s: &Edge, t: &Edge) -> Option<(Contour, f64)> {
     let sub = |p: [f64; 2], q: [f64; 2]| [p[0] - q[0], p[1] - q[1]];
     let (ds, dt) = (sub(s.b, s.a), sub(t.b, t.a));
@@ -375,16 +377,28 @@ fn facing(s: &Edge, t: &Edge) -> Option<(Contour, f64)> {
     if x1 - x0 <= 0.0 {
         return None;
     }
-    let off = |x: f64| o0 + (o1 - o0) * (x - x0) / (x1 - x0);
-    let (lo, hi) = (x0.max(0.0), x1.min(ls));
-    if hi - lo <= TOUCH_NOISE_MM {
+    let k = (o1 - o0) / (x1 - x0);
+    let off = |x: f64| o0 + k * (x - x0);
+    let (mut lo, mut hi) = (x0.max(0.0), x1.min(ls));
+    if hi <= lo {
         return None;
     }
-    // The gap is right of `s` (negative offset): it may be no wider than
-    // the weld gap anywhere along the run, and `t` may reach into `s`'s
-    // area by no more than the noise.
-    let (glo, ghi) = (-off(lo), -off(hi));
-    if glo.max(ghi) > WELD_GAP_MM || glo.min(ghi) < -TOUCH_NOISE_MM {
+    // The gap is right of `s` (negative offset). Where `t` reaches into
+    // `s`'s area by more than the noise, the edges overlap or cross: no
+    // gap, or a notch where they cross, which stays.
+    if off(lo).max(off(hi)) > TOUCH_NOISE_MM {
+        return None;
+    }
+    // The run is where the gap is no wider than the weld gap. Where it
+    // ends inside both edges, the gap is open there.
+    if k > 0.0 {
+        lo = lo.max(x0 + (-WELD_GAP_MM - o0) / k);
+    } else if k < 0.0 {
+        hi = hi.min(x0 + (-WELD_GAP_MM - o0) / k);
+    } else if o0 < -WELD_GAP_MM {
+        return None;
+    }
+    if hi - lo <= TOUCH_NOISE_MM {
         return None;
     }
     // The points of the fill: on `s`, on `t` (or on `s` where `t` reaches
@@ -454,7 +468,10 @@ fn signed_area(c: &[[f64; 2]]) -> f64 {
 }
 
 /// Calls `f` once for every pair of `edges` of different sets whose
-/// boxes, grown by [`WELD_GAP_MM`], meet.
+/// boxes, grown by [`WELD_GAP_MM`], meet. The boxes go into square cells
+/// about their mean size, and each pair is tested in the one cell that
+/// holds the low corner of where the two boxes meet, so no pair is seen
+/// twice and nothing is hashed.
 fn near_pairs(edges: &[Edge], mut f: impl FnMut(&Edge, &Edge)) {
     if edges.len() < 2 {
         return;
@@ -465,15 +482,65 @@ fn near_pairs(edges: &[Edge], mut f: impl FnMut(&Edge, &Edge)) {
             Rect::from_points((e.a[0], e.a[1]), (e.b[0], e.b[1])).inflate(WELD_GAP_MM, WELD_GAP_MM)
         })
         .collect();
-    let grid = BoxGrid::new(boxes.iter().copied().map(Some).collect());
+    let mean = boxes.iter().map(|b| b.width().max(b.height())).sum::<f64>() / boxes.len() as f64;
+    let size = mean.max(1e-3);
+    let cell = |v: f64| {
+        let k = (v / size).floor();
+        (k.is_finite() && k.abs() < 1e15).then_some(k as i64)
+    };
+    // (cell x, cell y, edge) for every cell of every box; a box over too
+    // many cells is tested against every other box instead.
+    let mut keys: Vec<(i64, i64, usize)> = Vec::new();
+    let mut huge: Vec<usize> = Vec::new();
     for (i, b) in boxes.iter().enumerate() {
-        grid.query(*b, |j| {
-            if j > i && edges[i].set != edges[j].set {
-                f(&edges[i], &edges[j]);
+        match (cell(b.x0), cell(b.y0), cell(b.x1), cell(b.y1)) {
+            (Some(x0), Some(y0), Some(x1), Some(y1))
+                if (x1 - x0 + 1).saturating_mul(y1 - y0 + 1) <= MAX_EDGE_CELLS =>
+            {
+                for x in x0..=x1 {
+                    for y in y0..=y1 {
+                        keys.push((x, y, i));
+                    }
+                }
             }
-        });
+            _ => huge.push(i),
+        }
+    }
+    keys.sort_unstable();
+    let mut test = |i: usize, j: usize| {
+        let (a, b) = (&edges[i], &edges[j]);
+        if a.set != b.set && boxes_meet(boxes[i], boxes[j]) {
+            f(a, b);
+        }
+    };
+    for group in keys.chunk_by(|p, q| (p.0, p.1) == (q.0, q.1)) {
+        let here = (group[0].0, group[0].1);
+        for (k, &(_, _, i)) in group.iter().enumerate() {
+            for &(_, _, j) in &group[k + 1..] {
+                let (bi, bj) = (boxes[i], boxes[j]);
+                if (cell(bi.x0.max(bj.x0)), cell(bi.y0.max(bj.y0))) == (Some(here.0), Some(here.1))
+                {
+                    test(i.min(j), i.max(j));
+                }
+            }
+        }
+    }
+    let mut is_huge = vec![false; edges.len()];
+    for &h in &huge {
+        is_huge[h] = true;
+    }
+    for &h in &huge {
+        for j in 0..edges.len() {
+            if j != h && (!is_huge[j] || j > h) {
+                test(h.min(j), h.max(j));
+            }
+        }
     }
 }
+
+/// A box of an edge over more cells than this is tested against every
+/// other edge instead (a long edge among many short ones).
+const MAX_EDGE_CELLS: i64 = 64;
 
 /// The fills of the seams between the painted areas of different
 /// `members` of a weld: every place where an edge of one faces an edge of
