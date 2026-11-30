@@ -122,7 +122,7 @@ fn override_key(which: Override) -> &'static str {
 /// The speed hint shows while the clamped attempt is still the speed of
 /// this document, plotter and material. On the frame of the attempt the
 /// override command has not run yet, so it shows from the next frame on.
-fn eleven_shown(st: &PrepareState, snap: &Snapshot) -> bool {
+pub fn eleven_shown(st: &PrepareState, snap: &Snapshot) -> bool {
     st.speed_eleven.as_ref().is_some_and(|e| e.current(snap))
 }
 

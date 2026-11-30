@@ -429,9 +429,9 @@ fn details_is_folded_by_default() {
     let details = h.get_by_role_and_label(Role::Button, "Details");
     assert_eq!(details.accesskit_node().data().is_expanded(), Some(false));
     assert!(h.query_by_label("Cut length").is_none());
-    // Its summary says the plan's numbers.
+    // Its summary says the plan's numbers, and that the notes are in it.
     let job = app(&h).ui.cut.job().unwrap();
-    let summary = format!("1 path · {}", cut::mm_text(job.plan.cut_mm));
+    let summary = format!("1 path · {} · notes", cut::mm_text(job.plan.cut_mm));
     let painted = texts_of(&common::painted(&h));
     assert!(painted.contains(&summary), "{summary} in {painted:?}");
     details.click();
@@ -528,7 +528,20 @@ fn reach(h: &mut AppHarness, name: &str) -> Option<String> {
 /// step's plan rows and legend.
 #[test]
 fn every_cut_setting_is_reachable() {
-    let (_d, s, mut h) = cut_with_square();
+    // A user file for the material that is skipped (a built-in preset
+    // has its id), for the skipped-preset note.
+    let dir = tempfile::tempdir().unwrap();
+    let materials = dir.path().join("profiles/materials");
+    std::fs::create_dir_all(&materials).unwrap();
+    std::fs::write(
+        materials.join("copy-paper.toml"),
+        "id = \"copy-paper\"\nname = \"My paper\"\ninherits = \"vellum\"\n",
+    )
+    .unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
     run(
         &s,
         "document.set_notes",
@@ -538,10 +551,36 @@ fn every_cut_setting_is_reachable() {
     h.get_by_role_and_label(Role::Button, "Send to File Output")
         .click();
     h.run_plan();
+    // The Job panel's other lines: the material's tips, the last cut
+    // with it and its rate button, the skipped-preset note.
+    let (tips, last, rate) = {
+        let g = s.lock().unwrap();
+        let tips = g
+            .profiles
+            .material("copy-paper")
+            .unwrap()
+            .tips
+            .unwrap()
+            .trim()
+            .to_string();
+        let log = g.cut_log();
+        let entry = log.entries.last().unwrap().clone();
+        (
+            tips,
+            flatcraft::ui::outcome::last_time_text(&entry),
+            flatcraft::ui::outcome::rate_label(log.to_rate("copy-paper").unwrap()),
+        )
+    };
     let mut names: Vec<&str> = flatcraft::ui::inspector::job::SETTINGS
         .iter()
         .map(|(_, n)| *n)
         .collect();
+    names.extend([
+        tips.as_str(),
+        last.as_str(),
+        rate.as_str(),
+        flatcraft::ui::materials::skipped_text(true),
+    ]);
     // Device & Material's Transport, the Send step's rows and the Path
     // step's plan rows and legend.
     names.extend([
@@ -642,6 +681,99 @@ fn compare_strategies_opens_the_simulation_and_back() {
     assert!(h.query_by_label("Toolpath").is_some());
 }
 
+/// The simulation view closes when Cut is left or another document
+/// becomes active; in it, the Show switches of the plan are dimmed.
+#[test]
+fn the_simulation_view_closes_on_leaving_cut_or_the_document() {
+    let (_d, s, mut h) = cut_with_square();
+    let ctx = h.ctx.clone();
+    let open = |h: &mut AppHarness| {
+        app_mut(h).apply(&ctx, vec![flatcraft::ui::Action::CompareStrategies]);
+        h.run_plan();
+        assert!(app(h).ui.cut.sim_view);
+    };
+    open(&mut h);
+    for name in ["Order numbers", "Travel", "Weed paths", "Kept and waste"] {
+        let n = h.get_by_role_and_label(Role::CheckBox, name);
+        assert!(n.accesskit_node().is_disabled(), "{name}");
+    }
+    assert!(
+        !h.get_by_role_and_label(Role::CheckBox, "Grid")
+            .accesskit_node()
+            .is_disabled()
+    );
+    // Prepare and back: closed.
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    assert!(!app(&h).ui.cut.sim_view, "leaving Cut closes it");
+    // Another document: closed.
+    open(&mut h);
+    run(&s, "document.new", json!({}));
+    h.run_plan();
+    assert!(!app(&h).ui.cut.sim_view, "another document closes it");
+}
+
+/// While the first plan is built, the Show switches say so.
+#[test]
+fn show_switches_wait_for_the_first_plan() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    let open = Arc::new(AtomicBool::new(false));
+    let gate = open.clone();
+    app_mut(&mut h).ui.cut.set_builder(move |input| {
+        while !gate.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        flatcraft_engine::job::build_classified(input)
+    });
+    no_tooltip_delay(&mut h);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    for _ in 0..3 {
+        h.step();
+    }
+    assert!(app(&h).ui.cut.planning());
+    let at = h
+        .get_by_role_and_label(Role::CheckBox, "Travel")
+        .rect()
+        .center();
+    h.hover_at(at);
+    wait(&mut h, "the planning reason", |h| {
+        h.query_by_label(cut::PLANNING_SEND).into_iter().count() > 0
+    });
+    assert!(h.query_by_label(cut_bar::NO_PLAN).is_none());
+    open.store(true, Ordering::SeqCst);
+    common::wait_for_workers(&mut h);
+}
+
+/// A speed typed above the plotter's top is clamped, and the field's
+/// card says so, as the Job panel does.
+#[test]
+fn a_speed_above_the_top_is_clamped_and_the_card_says_so() {
+    let (_d, s, mut h) = cut_with_square();
+    type_into(&mut h, "Speed", "99");
+    let top = s
+        .lock()
+        .unwrap()
+        .profiles
+        .plotter("file-output-gpgl-cameo2")
+        .unwrap()
+        .speed_range[1];
+    assert_eq!(s.lock().unwrap().doc().document.job.speed, Some(top));
+    assert!(app(&h).ui.prepare.speed_eleven.is_some());
+    no_tooltip_delay(&mut h);
+    let at = h.get_by_label("Speed (modified)").rect().center();
+    h.hover_at(at);
+    wait(&mut h, "the eleven note", |h| {
+        h.query_by_label(flatcraft::ui::settings::ELEVEN).is_some()
+    });
+}
+
 #[test]
 fn cut_texts_have_no_em_dash() {
     let (_d, s, mut h) = cut_with_square();
@@ -651,6 +783,7 @@ fn cut_texts_have_no_em_dash() {
         cut_bar::PICK_FIRST,
         cut_bar::SENDS_TO_CARD,
         cut_bar::NO_PLAN,
+        cut_bar::IN_SIMULATION,
         cut_bar::EDIT_MATERIAL,
         cut::DETAILS_CARD,
         cut::SIMULATION_CARD,

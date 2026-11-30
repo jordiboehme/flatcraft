@@ -146,6 +146,8 @@ pub struct CutState {
     /// The simulation view is open: the canvas, the playback bar and the
     /// panel show the simulation of the job (`simulate`).
     pub sim_view: bool,
+    /// The document the simulation view was opened for.
+    sim_doc: Option<u64>,
     pub view: CanvasView,
     pub fit_pending: bool,
     /// The document the view was fitted for.
@@ -184,6 +186,7 @@ impl Default for CutState {
         Self {
             show: CutShow::default(),
             sim_view: false,
+            sim_doc: None,
             view: CanvasView::default(),
             fit_pending: true,
             view_doc: None,
@@ -211,6 +214,25 @@ impl CutState {
         f: impl Fn(&JobInput) -> Result<JobResult, BuildFailure> + Send + Sync + 'static,
     ) {
         self.worker.builder = Arc::new(f);
+    }
+
+    /// Keeps the simulation view open only in Cut (`in_cut`) and for the
+    /// document it was opened for; the first frame it shows takes the
+    /// active document `doc` as its own.
+    pub fn keep_sim_view(&mut self, in_cut: bool, doc: Option<u64>) {
+        if !in_cut || doc.is_none() {
+            self.sim_view = false;
+        }
+        if self.sim_view {
+            match self.sim_doc {
+                None => self.sim_doc = doc,
+                Some(d) if Some(d) != doc => self.sim_view = false,
+                Some(_) => {}
+            }
+        }
+        if !self.sim_view {
+            self.sim_doc = None;
+        }
     }
 
     /// True while a plan is built or waits to be built.
@@ -810,11 +832,15 @@ fn details_section(
 ) {
     let planning = st.planning() && st.plan.is_none();
     let job = st.job();
-    let summary = match &job {
+    let mut summary = match &job {
         _ if planning => PLANNING.to_string(),
         Some(job) => plan_summary(job),
         None => "not planned".to_string(),
     };
+    // The project's notes are in here: the folded section says so.
+    if !snap.notes.trim().is_empty() {
+        summary.push_str(" · notes");
+    }
     let live = if planning { PLANNING } else { "" };
     blocks::section_live(
         ui,
@@ -1467,6 +1493,9 @@ fn draw_toolpaths(
     // On-screen starts with their order number and direction.
     let mut starts: Vec<(usize, Pos2)> = Vec::new();
     let mut arrows: Vec<(Pos2, Vec2)> = Vec::new();
+    // The travel after a hidden weed path starts where nothing is drawn:
+    // it is left out too.
+    let mut after_hidden = false;
     for (i, tp) in paths.iter().take(visible).enumerate() {
         let Some(first) = tp.points.first().copied() else {
             continue;
@@ -1476,9 +1505,11 @@ fn draw_toolpaths(
         at = *tp.points.last().unwrap_or(&first);
         let weed_path = tp.kind == flatcraft_path::ToolpathKind::Weed;
         if weed_path && !show.weed {
+            after_hidden = true;
             continue;
         }
-        if show.travel {
+        let from_hidden = std::mem::take(&mut after_hidden);
+        if show.travel && !from_hidden {
             painter.extend(egui::Shape::dotted_line(&[a, start], travel, 5.0, 0.9));
         }
         let pts = screen_polyline(view, &tp.points);
@@ -1748,6 +1779,68 @@ mod tests {
             cache
                 .get(key(MAX_LABELS, 2.0), &many[..MAX_LABELS])
                 .is_some()
+        );
+    }
+
+    /// The travel dots drawn for `job` with `show`: the centres of the
+    /// dotted travel lines (circles in the travel colour).
+    fn travel_dots(job: &Arc<JobResult>, show: CutShow) -> Vec<Pos2> {
+        let ctx = egui::Context::default();
+        let contrast = Color32::WHITE;
+        let travel = contrast.gamma_multiply(0.45);
+        let view = CanvasView {
+            offset: Vec2::ZERO,
+            px_per_mm: 2.0,
+        };
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter().clone();
+            draw_toolpaths(
+                &painter,
+                &view,
+                rect,
+                job,
+                job.plan.toolpaths.len(),
+                (contrast, Color32::RED, Color32::BLUE),
+                &mut LabelCache::default(),
+                show,
+            );
+        });
+        out.textures_delta.clear();
+        out.shapes
+            .into_iter()
+            .filter_map(|c| match c.shape {
+                egui::Shape::Circle(c) if c.fill == travel => Some(c.center),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// With the weed paths hidden, no travel starts at the end of one.
+    #[test]
+    fn no_travel_starts_at_a_hidden_weed_path() {
+        let mut job = (*PLAN.with(Arc::clone)).clone();
+        let square = job.plan.toolpaths[0].clone();
+        let mut weed = square.clone();
+        weed.kind = flatcraft_path::ToolpathKind::Weed;
+        weed.points = vec![kurbo::Point::new(60.0, 60.0), kurbo::Point::new(80.0, 60.0)];
+        job.plan.toolpaths = vec![square.clone(), weed, square];
+        let job = Arc::new(job);
+        let weed_end = Pos2::new(160.0, 120.0);
+        let near = |dots: &[Pos2]| dots.iter().any(|d| d.distance(weed_end) < 1.0);
+        let all = CutShow::default();
+        assert!(
+            near(&travel_dots(&job, all)),
+            "shown: a travel starts there"
+        );
+        let hidden = CutShow { weed: false, ..all };
+        assert!(
+            !near(&travel_dots(&job, hidden)),
+            "hidden: no travel from it"
+        );
+        assert!(
+            !travel_dots(&job, hidden).is_empty(),
+            "the other travel stays"
         );
     }
 

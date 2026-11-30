@@ -866,8 +866,6 @@ impl FlatCraftApp {
         }
     }
 
-    /// Runs a command on the document `doc_id`, under one lock, only while
-    /// it is still the active document. Errors become toasts.
     /// `job.send` of `doc_id` for the plotter `plotter_id` the person
     /// clicked for. The plotter is compared under the same lock the send
     /// starts under: when it is another one now, nothing is sent
@@ -912,6 +910,8 @@ impl FlatCraftApp {
         }
     }
 
+    /// Runs a command on the document `doc_id`, under one lock, only while
+    /// it is still the active document. Errors become toasts.
     fn run_on(&mut self, doc_id: u64, command: &'static str, params: Value) -> Option<Value> {
         if flatcraft_engine::unlocked::runs_unlocked(command) {
             // Off the session lock on a worker; its result is taken in
@@ -2572,6 +2572,11 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     } else {
         app.ui.home.collect(&ctx);
     }
+    // The simulation view belongs to Cut and to the document it opened
+    // for: leaving Cut or switching documents closes it.
+    app.ui
+        .cut
+        .keep_sim_view(workspace == Workspace::Cut, snap.as_ref().map(|s| s.doc_id));
     if let Some(snap) = &snap {
         // A plan that landed this frame was built on the worker; its cut
         // geometry goes back into the document's cache.

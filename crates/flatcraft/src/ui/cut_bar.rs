@@ -588,14 +588,24 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     };
     let all = values.as_ref().map(|(p, m)| rows(p, m));
     let names = [("Speed", "speed"), ("Force", "force"), ("Passes", "passes")];
+    // A typed speed above the plotter's top is clamped; the field's card
+    // says so while the clamped speed is still the job's (as in the Job
+    // panel).
+    let eleven = job::eleven_shown(cx.prepare, snap).then_some(super::settings::ELEVEN);
+    let mut over: Option<(bool, f64)> = None;
     let mut column = |ui: &mut Ui, id: &str, which: &[usize]| {
         grid(ui, mode, id, |ui| {
             for &i in which {
                 match &all {
                     Some(rows) => {
                         let (name, key, setting, value, preset, range) = rows[i];
-                        if let Some(v) = bar_number(ui, name, setting, value, preset, range) {
+                        let note = (setting == Setting::Speed).then_some(eleven).flatten();
+                        let n = bar_number(ui, name, setting, value, preset, range, note);
+                        if let Some(v) = n.set {
                             set.push((key, v));
+                        }
+                        if let Some(o) = n.over {
+                            over = Some((o, range.1));
                         }
                     }
                     None => {
@@ -616,6 +626,14 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
         column(ui, "flatcraft-cut-bar-speed-force", &[0, 1]);
         column(ui, "flatcraft-cut-bar-passes", &[2]);
     }
+    if let Some((o, top)) = over {
+        cx.prepare.speed_eleven = o.then(|| super::prepare::Eleven {
+            doc_id: snap.doc_id,
+            plotter_id: snap.job.plotter_id.clone(),
+            material_id: snap.job.material_id.clone(),
+            speed: top as u32,
+        });
+    }
     for (key, v) in set {
         // null removes this override only.
         let value = match v {
@@ -626,11 +644,20 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     }
 }
 
+/// What a [`bar_number`] did this frame.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct BarNumber {
+    /// `Some(Some(v))` for a typed value, `Some(None)` for the reset.
+    pub set: Option<Option<f64>>,
+    /// A typed speed was above the top (`true`, clamped) or not.
+    pub over: Option<bool>,
+}
+
 /// A number field of the bar: its label, the field, and the change dot
-/// while `value` differs from the material's `preset`. The field's card
+/// while `value` differs from the material's `preset`. `note` is a line
+/// the card adds in the warning colour (the clamped speed). The field's card
 /// says what it does and its range; while it is changed, the card also
-/// has a button that puts the preset back. Returns `Some(Some(v))` for a
-/// typed value, `Some(None)` for the reset, `None` when nothing happened.
+/// has a button that puts the preset back.
 pub fn bar_number(
     ui: &mut Ui,
     label_text: &str,
@@ -638,7 +665,8 @@ pub fn bar_number(
     value: Option<f64>,
     preset: f64,
     (lo, hi): (f64, f64),
-) -> Option<Option<f64>> {
+    note: Option<&str>,
+) -> BarNumber {
     let t = Tokens::of(ui.visuals());
     let shown = value.unwrap_or(preset);
     let changed = value.is_some_and(|v| v != preset);
@@ -649,6 +677,7 @@ pub fn bar_number(
     );
     label(ui, label_text, &card, None);
     let mut out = None;
+    let over = std::cell::Cell::new(None::<bool>);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = metrics::SPACE_2;
         let mut v = shown;
@@ -661,12 +690,17 @@ pub fn bar_number(
         } else {
             spec
         };
-        let (r, typed) = calc::number(
+        let (r, typed) = calc::number_seen(
             ui,
             ("flatcraft-cut-bar", label_text),
             true,
             &mut v,
             &spec,
+            |n| {
+                if setting == Setting::Speed {
+                    over.set(Some(n.round() > hi));
+                }
+            },
         );
         let name = if changed {
             format!("{label_text} (modified)")
@@ -691,6 +725,9 @@ pub fn bar_number(
         ] {
             tip.show(|ui| {
                 groups::card_ui(ui, label_text, &card, None);
+                if let Some(note) = note {
+                    ui.label(RichText::new(note).color(t.warn_text));
+                }
                 if changed {
                     ui.label(
                         RichText::new(format!(
@@ -707,7 +744,10 @@ pub fn bar_number(
             });
         }
     });
-    out
+    BarNumber {
+        set: out,
+        over: over.get(),
+    }
 }
 
 /// The cut strategies, in the order the combo lists them.
@@ -795,6 +835,10 @@ const SWITCHES: [Switch; 5] = [
 /// Why the Show switches of the plan are dimmed while there is none.
 pub const NO_PLAN: &str = "There is no planned cut to show yet. Import or turn on something to cut, or fix what the Cut panel names.";
 
+/// Why the Show switches of the plan are dimmed in the simulation view.
+pub const IN_SIMULATION: &str =
+    "The simulation shows its own lines. Go back to the job to use these.";
+
 /// The value of the Show switch `i`.
 fn switch_value<'a>(cx: &'a mut BarCx, i: usize) -> &'a mut bool {
     match i {
@@ -814,10 +858,14 @@ fn show_switches(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     // The plan shown (the one before while a new one is built, so the
     // switches do not blink).
     let planned = matches!(super::cut::shown_plan(cx.cut), Some(Ok(_)));
+    // The simulation draws its own lines: these switches are for the plan.
+    let sim = cx.cut.sim_view;
     let one = |ui: &mut Ui, i: usize, cx: &mut BarCx| {
         let s = &SWITCHES[i];
         let why = match i {
             0 => None,
+            _ if sim => Some(IN_SIMULATION),
+            _ if !planned && cx.cut.planning() => Some(super::cut::PLANNING_SEND),
             _ if !planned => Some(NO_PLAN),
             3 => weed_why,
             _ => None,

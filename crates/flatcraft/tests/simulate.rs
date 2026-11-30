@@ -462,6 +462,10 @@ fn a_run_of_another_document_is_never_drawn() {
     run(&s, "document.new", json!({}));
     run(&s, "job.set_plotter", json!({ "id": "host" }));
     common::import_square(&s);
+    // Another document closes the view; opened again for it, it runs.
+    h.step();
+    assert!(!app(&h).ui.cut.sim_view);
+    open_simulation(&mut h);
     h.step();
     h.step();
     assert!(app(&h).ui.cut.sim.simulating());
@@ -619,9 +623,12 @@ fn compare_ending_on_home(dir: &tempfile::TempDir) -> (SharedSession, u64, AppHa
 fn a_comparison_that_ends_on_home_frees_the_worker() {
     let dir = tempfile::tempdir().unwrap();
     let (_s, _id, mut h) = compare_ending_on_home(&dir);
-    // Back in the simulation, the comparison of the unchanged document
-    // shows.
+    // Home closed the simulation view; opened again, the comparison of
+    // the unchanged document shows.
     app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    assert!(!app(&h).ui.cut.sim_view, "leaving Cut closed it");
+    open_simulation(&mut h);
     h.run_plan();
     assert!(app(&h).ui.cut.sim_view);
     assert!(h.query_by_label("Use Fast").is_some());
@@ -638,6 +645,8 @@ fn a_comparison_kept_on_home_is_dropped_when_the_document_changed() {
         json!({ "ids": [id], "dx_mm": 5.0, "dy_mm": 0.0 }),
     );
     app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    open_simulation(&mut h);
     h.run_plan();
     assert!(app(&h).ui.cut.sim_view);
     assert!(h.query_by_label("Use Fast").is_none(), "no stale rows");
