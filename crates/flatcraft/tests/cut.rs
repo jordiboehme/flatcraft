@@ -185,6 +185,9 @@ fn send_line_says_what_is_ready_or_missing() {
     s.lock().unwrap().doc_mut().document.job.plotter_id = "gone".into();
     h.run_plan();
     assert_eq!(send_line(&mut h), cut::NO_PLOTTER);
+    // No preset to name: a plain "Send", dimmed.
+    let b = h.get_by_role_and_label(Role::Button, "Send");
+    assert!(b.accesskit_node().is_disabled());
 }
 
 /// Where the Cut bar's groups are, left to right (their footers).
@@ -198,51 +201,103 @@ fn group_rects(h: &AppHarness) -> Vec<egui::Rect> {
         .collect()
 }
 
-#[test]
-fn the_bar_does_not_flicker_while_the_job_is_planned_again() {
+/// Drags the Cut panel's left edge by `dx` points (negative: wider).
+fn resize_cut_panel(h: &mut AppHarness, dx: f32) {
+    let canvas = app(h).ui.cut.canvas_rect;
+    let send = h.get_by_label("Send to File Output").rect();
+    let from = egui::pos2(canvas.right() + 1.0, send.center().y - 200.0);
+    let to = from + egui::vec2(dx, 0.0);
+    h.hover_at(from);
+    h.run_plan();
+    h.drag_at(from);
+    h.run_plan();
+    for t in [0.25, 0.5, 0.75, 1.0] {
+        h.hover_at(from + (to - from) * t);
+        h.run_plan();
+    }
+    h.drop_at(to);
+    h.run_plan();
+}
+
+/// While a plan is built ("Planning..." under Send) and when it lands
+/// (the ready line), neither the bar nor the Send button moves, at the
+/// panel's default width and a wider one whose text room fits the ready
+/// line on one line but not the planning line.
+fn no_flicker_while_planned_again(widen: f32) {
+    use std::sync::atomic::{AtomicBool, Ordering};
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let id = import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
     to_cut(&mut h);
+    if widen > 0.0 {
+        resize_cut_panel(&mut h, -widen);
+    }
+    let room = h.get_by_label("Send to File Output").rect().width();
+    if widen > 0.0 {
+        assert!((360.0..=420.0).contains(&room), "widened to {room}");
+    }
     let before = group_rects(&h);
     let send = h.get_by_label("Send to File Output").rect();
-    // A replan: the bar and the Send button do not move in any frame.
-    run(
-        &s,
-        "object.move",
-        json!({ "ids": [id], "dx_mm": 5.0, "dy_mm": 0.0 }),
-    );
-    for _ in 0..4 {
-        h.step();
-        assert_eq!(group_rects(&h), before);
-        assert_eq!(h.get_by_label("Send to File Output").rect(), send);
-    }
-    // A changed value and its replan: the bar keeps its layout in every
-    // frame until and after the plan lands.
-    run(&s, "job.set_overrides", json!({ "passes": 2 }));
-    let start = std::time::Instant::now();
-    loop {
-        h.step();
-        assert_eq!(group_rects(&h), before, "the bar keeps its layout");
-        assert_eq!(h.get_by_label("Send to File Output").rect(), send);
-        if app(&h).ui.cut.job().is_some() && !app(&h).ui.cut.planning() {
-            break;
+    // From here, plans wait for the gate.
+    let open = Arc::new(AtomicBool::new(false));
+    let gate = open.clone();
+    app_mut(&mut h).ui.cut.set_builder(move |input| {
+        while !gate.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(2));
         }
+        flatcraft_engine::job::build_classified(input)
+    });
+    for change in [
+        json!({ "ids": [id], "dx_mm": 5.0, "dy_mm": 0.0 }),
+        json!({ "ids": [id], "dx_mm": -5.0, "dy_mm": 0.0 }),
+    ] {
+        open.store(false, Ordering::SeqCst);
+        run(&s, "object.move", change);
+        let mut planning = 0;
+        for _ in 0..6 {
+            h.step();
+            if app(&h).ui.cut.planning() {
+                planning += 1;
+            }
+            assert_eq!(group_rects(&h), before, "{room}: the bar keeps its layout");
+            assert_eq!(
+                h.get_by_label("Send to File Output").rect(),
+                send,
+                "{room}: Send while planning"
+            );
+        }
+        assert!(planning > 0, "{room}: the plan was never pending");
         assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "the plan did not land"
+            h.query_by_label(flatcraft::ui::cut::PLANNING_SEND)
+                .is_some()
         );
-        std::thread::sleep(Duration::from_millis(5));
+        open.store(true, Ordering::SeqCst);
+        common::wait_for_workers(&mut h);
+        assert!(h.query_by_label(flatcraft::ui::cut::READY_FILE).is_some());
+        assert_eq!(
+            h.get_by_label("Send to File Output").rect(),
+            send,
+            "{room}: Send after the plan landed"
+        );
+        assert_eq!(group_rects(&h), before);
     }
     let debug = h.get_by_role_and_label(Role::Button, "Debug panel").rect();
     for r in &before {
         assert!(r.max.x <= debug.min.x, "{r:?}");
     }
-    for _ in 0..4 {
-        h.step();
-        assert_eq!(group_rects(&h), before);
-    }
+}
+
+#[test]
+fn the_bar_does_not_flicker_while_the_job_is_planned_again() {
+    no_flicker_while_planned_again(0.0);
+}
+
+/// About 380 pt of text room: the ready line takes one line there, the
+/// planning line two.
+#[test]
+fn send_does_not_jump_in_a_wider_panel() {
+    no_flicker_while_planned_again(100.0);
 }
 
 #[test]

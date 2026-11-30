@@ -414,7 +414,8 @@ pub fn transport_text(transport: &TransportSpec, snap: &Snapshot) -> String {
 
 /// The Send button's name, after the device: "Send to Cameo 2" (the
 /// model of a USB plotter, else its name), "Send to File Output", "Send
-/// to Simulator (Silhouette Cameo 2)".
+/// to Simulator (Silhouette Cameo 2)", or a plain "Send" while no plotter
+/// preset is found.
 pub fn send_label(snap: &Snapshot) -> String {
     match &snap.plotter {
         Some(p) if matches!(p.transport, TransportSpec::Usb { .. }) => {
@@ -423,7 +424,9 @@ pub fn send_label(snap: &Snapshot) -> String {
             format!("Send to {name}")
         }
         Some(p) if p.transport == TransportSpec::Simulator => format!("Send to {}", p.name),
-        _ => "Send to File Output".to_string(),
+        Some(_) => "Send to File Output".to_string(),
+        // No plotter preset: nothing to name.
+        None => "Send".to_string(),
     }
 }
 
@@ -442,7 +445,7 @@ pub fn show(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
     } else {
         egui::Panel::right("flatcraft-cut-panel")
             .resizable(true)
-            .default_size(280.0)
+            .default_size(metrics::RIGHT_PANEL_W)
             .frame(
                 egui::Frame::new()
                     .fill(t.panel)
@@ -988,6 +991,20 @@ pub const READY_SIMULATOR: &str =
     "Ready. The simulator plays the job: nothing is cut, no file is written.";
 pub const READY_PLOTTER: &str = "Ready. Load the mat and punch it, Chewie.";
 
+/// Every line the Send button's line can show, for its fixed height.
+pub const SEND_LINES: [&str; 10] = [
+    READY_FILE,
+    READY_SIMULATOR,
+    READY_PLOTTER,
+    NO_PLOTTER,
+    NO_MAT,
+    NO_MATERIAL,
+    FIX_FIRST,
+    NOTHING_TO_SEND,
+    PLANNING_SEND,
+    USB_SOON,
+];
+
 /// The line under a Send button that can be pressed.
 pub fn ready_line(snap: &Snapshot) -> &'static str {
     match snap.plotter.as_ref().map(|p| &p.transport) {
@@ -1006,14 +1023,22 @@ fn send_block(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions: 
         Err(why) => why,
     };
     let w = ui.available_width();
-    let r = ui.add(
-        egui::Label::new(
-            RichText::new(line)
-                .font(metrics::secondary())
-                .color(t.text_dim),
-        )
-        .wrap(),
-    );
+    // The line keeps the height of the tallest line it can show at this
+    // width, so the button never moves when the plan lands or a gate
+    // changes.
+    let wrapped = |text: &str| {
+        ui.painter()
+            .layout(text.to_string(), metrics::secondary(), t.text_dim, w)
+    };
+    let slot = SEND_LINES
+        .iter()
+        .map(|l| wrapped(l).size().y)
+        .fold(0.0f32, f32::max);
+    let galley = wrapped(line);
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(w, slot), Sense::hover());
+    ui.painter().galley(rect.left_top(), galley, t.text_dim);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, line));
+    settings::set_name(ui, &r, line);
     super::groups::card(&r, "Send", line, None, false);
     ui.add_space(metrics::SPACE_4);
     let label = send_label(snap);
