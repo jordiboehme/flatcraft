@@ -61,21 +61,13 @@ pub enum PanelUser {
     Open,
 }
 
-/// The theme of a preferences file that has no `theme` key. Only builds
-/// that knew just Dark wrote such files, so they keep Dark; a new install
-/// has no file and gets [`Theme::System`] from `Preferences::default`.
-fn legacy_theme() -> Theme {
-    Theme::Dark
-}
-
-/// Old files may still hold `mcp_enabled` and `mcp_port` (MCP is stdio only now); unknown keys are ignored.
+/// Unknown keys in the file are ignored.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
     pub allow_agent_cuts: bool,
     pub default_plotter: String,
     pub default_material: String,
-    #[serde(default = "legacy_theme")]
     pub theme: Theme,
     pub recent_projects: Vec<PathBuf>,
     /// Where File Output writes when the plotter profile names no directory.
@@ -96,14 +88,8 @@ pub struct Preferences {
     /// The ribbon actions pinned as buttons, by id (see
     /// [`RIBBON_PIN_IDS`]), for every group on every tab. Only the window
     /// writes it (a UI preference); no registry command reads or changes it.
-    /// A file without the key gets [`default_ribbon_pins`], or the migrated
-    /// `arrange_pins` of an earlier version (see [`Preferences::read`]).
+    /// A file without the key gets [`default_ribbon_pins`].
     pub ribbon_pins: Vec<String>,
-    /// The version of the default pins `ribbon_pins` was last brought up
-    /// to ([`PIN_DEFAULTS_VERSION`]). A file without the key is version 0:
-    /// on reading, the default pins retired since then are dropped once.
-    /// Only the window writes it.
-    pub pin_defaults_version: u32,
     /// The values the window's tool cards last ran with, by
     /// "command parameter" ("arrange.auto spacing_mm", "object.copies
     /// layout.grid.columns") or by a card's own field ("pattern.rectangular
@@ -285,151 +271,11 @@ const DEFAULT_PINS: [&str; 22] = [
     "panel.debug",
 ];
 
-/// The pins of the groups that had no pins before `ribbon_pins` existed
-/// (Add, Edit, Linked files and View), as those builds showed them. A file
-/// of that time gets them back; [`upgrade_default_pins`] then brings them
-/// up to the current defaults.
-const OLD_NON_ARRANGE_PINS: [&str; 15] = [
-    "import",
-    "trace",
-    "test_patterns",
-    "duplicate",
-    "copies",
-    "delete",
-    "reload",
-    "zoom.fit",
-    "zoom.100",
-    "view.grid",
-    "view.rulers",
-    "view.kept",
-    "panel.objects",
-    "panel.settings",
-    "panel.debug",
-];
-
-/// What the old Arrange tab showed (Move / Copy, Rectangular pattern,
-/// Rotate -90 and +90, both Mirror directions): the pins an old
-/// `arrange_pins` list of only unknown ids gets.
-const OLD_ARRANGE_PINS: [&str; 6] = [
-    "move_copy",
-    "pattern.rectangular",
-    "rotate.left",
-    "rotate.right",
-    "mirror.horizontal",
-    "mirror.vertical",
-];
-
-/// The version of the default pins. It goes up by one whenever the
-/// default pins change; [`RETIRED_DEFAULT_PINS`] and [`ADDED_DEFAULT_PINS`]
-/// say how.
-pub const PIN_DEFAULTS_VERSION: u32 = 1;
-
-/// The default pins each version dropped. A file with an older
-/// `pin_defaults_version` (a file without the key is version 0) loses
-/// them once; after that the file carries the current version, so a pin
-/// the person adds again stays.
-///
-/// A file of version 0 cannot tell a Test patterns pin of the old
-/// defaults from one the person added: both leave once (accepted by
-/// Jordi, 2026-11-27).
-const RETIRED_DEFAULT_PINS: [(u32, &[&str]); 1] = [
-    // Test patterns left the ribbon (Jordi, 2026-11-27).
-    (1, &["test_patterns"]),
-];
-
-/// The default pins each version added. A file with an older
-/// `pin_defaults_version` gets the ones it does not have yet, once; after
-/// that the file carries the current version, so a pin the person removes
-/// stays removed.
-const ADDED_DEFAULT_PINS: [(u32, &[&str]); 1] = [
-    // The Arrange group of Task 58 (Jordi, 2026-11-27).
-    (1, &["auto_arrange", "group"]),
-];
-
 /// The pins of a new install: the buttons the ribbon showed before pins
 /// were there for every group, so nothing disappears, plus Auto arrange
 /// and Group.
 pub fn default_ribbon_pins() -> Vec<String> {
     DEFAULT_PINS.map(String::from).to_vec()
-}
-
-/// Brings `pins` of default-pins version `from` up to
-/// [`PIN_DEFAULTS_VERSION`]: drops the default pins retired since and adds
-/// the ones added since, unless they are already pinned.
-pub fn upgrade_default_pins(pins: &mut Vec<String>, from: u32) {
-    for (version, ids) in RETIRED_DEFAULT_PINS {
-        if version > from {
-            pins.retain(|p| !ids.contains(&p.as_str()));
-        }
-    }
-    for (version, ids) in ADDED_DEFAULT_PINS {
-        if version > from {
-            for id in ids {
-                if !pins.iter().any(|p| p == id) {
-                    pins.push(id.to_string());
-                }
-            }
-        }
-    }
-}
-
-/// The ids an `arrange_pins` id of an earlier version (Task 33 and its
-/// first whole-command ids) pins now. `align_to_area` is what the old
-/// Align directions lined up with; an Align pin keeps that choice in its
-/// new id.
-fn old_arrange_id(old: &str, align_to_area: bool) -> Vec<String> {
-    let to = if align_to_area { "area" } else { "selection" };
-    let align = |m: &str| format!("align.{m}.{to}");
-    let all_align = || {
-        ["left", "centre", "right", "top", "middle", "bottom"]
-            .iter()
-            .map(|m| align(m))
-            .collect::<Vec<_>>()
-    };
-    let one = |s: &str| vec![s.to_string()];
-    match old {
-        "move_copy" => one("move_copy"),
-        "rotate" => one("rotate"),
-        "rotate_left" => one("rotate.left"),
-        "rotate_right" => one("rotate.right"),
-        "mirror_horizontal" => one("mirror.horizontal"),
-        "mirror_vertical" => one("mirror.vertical"),
-        "mirror" => vec!["mirror.horizontal".into(), "mirror.vertical".into()],
-        "align_left" => vec![align("left")],
-        "align_hcenter" => vec![align("centre")],
-        "align_right" => vec![align("right")],
-        "align_top" => vec![align("top")],
-        "align_vcenter" => vec![align("middle")],
-        "align_bottom" => vec![align("bottom")],
-        "align" => all_align(),
-        "distribute_horizontal" => one("distribute.horizontal"),
-        "distribute_vertical" => one("distribute.vertical"),
-        "distribute" => vec!["distribute.horizontal".into(), "distribute.vertical".into()],
-        "rectangular_pattern" => one("pattern.rectangular"),
-        "circular_pattern" => one("pattern.circular"),
-        // The old Auto arrange pin ran in one click, as `auto_arrange` does.
-        "auto_arrange" => one("auto_arrange"),
-        _ => Vec::new(),
-    }
-}
-
-/// The `arrange_pins` of an earlier version as ribbon pins of the Arrange
-/// tab. Unknown ids and repeats are dropped and the order is kept. A list
-/// that only held unknown ids gets what the old Arrange tab showed, so an old file
-/// never empties the tab by accident; an empty list stays empty (the
-/// person unpinned everything). `align_to_area` is the Align choice the
-/// old pins ran with.
-pub fn migrate_arrange_pins(old: &[String], align_to_area: bool) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for id in old.iter().flat_map(|o| old_arrange_id(o, align_to_area)) {
-        if !out.contains(&id) {
-            out.push(id);
-        }
-    }
-    if out.is_empty() && !old.is_empty() {
-        return OLD_ARRANGE_PINS.map(String::from).to_vec();
-    }
-    out
 }
 
 /// Ribbon pins as stored: unknown ids and repeats are dropped, the order
@@ -448,17 +294,6 @@ pub fn clean_ribbon_pins(pins: &[String]) -> Vec<String> {
     out
 }
 
-/// The pins of a file written before `ribbon_pins` existed: the Add, Edit,
-/// Linked files and View defaults (those groups had no pins) plus its migrated
-/// `arrange_pins`. The old builds never stored what Align lined up with:
-/// every session started with "To the selection", so that is the choice
-/// the old Align pins keep.
-pub fn ribbon_pins_from_arrange(old: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = OLD_NON_ARRANGE_PINS.map(String::from).to_vec();
-    out.extend(migrate_arrange_pins(old, false));
-    out
-}
-
 impl Default for Preferences {
     fn default() -> Self {
         Self {
@@ -471,7 +306,6 @@ impl Default for Preferences {
             auto_reload: false,
             rotate_each: false,
             ribbon_pins: default_ribbon_pins(),
-            pin_defaults_version: PIN_DEFAULTS_VERSION,
             tool_cards: std::collections::BTreeMap::new(),
             panel_objects: PanelUser::None,
             panel_settings: PanelUser::None,
@@ -527,30 +361,8 @@ impl Preferences {
         };
         let broken = |e: toml::de::Error| format!("{} is broken: {e}", path.display());
         let table: toml::Table = toml::from_str(&text).map_err(broken)?;
-        let mut prefs: Self = Self::deserialize(table.clone()).map_err(broken)?;
-        let strings = |key: &str| -> Option<Vec<String>> {
-            table.get(key)?.as_array().map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect()
-            })
-        };
-        prefs.ribbon_pins = match (strings("ribbon_pins"), strings("arrange_pins")) {
-            (Some(pins), _) => clean_ribbon_pins(&pins),
-            // A file of an earlier version: its Arrange pins move over.
-            (None, Some(old)) => ribbon_pins_from_arrange(&old),
-            (None, None) => default_ribbon_pins(),
-        };
-        // The default pins changed since the file was written: once.
-        let version = table
-            .get("pin_defaults_version")
-            .and_then(toml::Value::as_integer)
-            .and_then(|v| u32::try_from(v).ok())
-            .unwrap_or(0);
-        if version < PIN_DEFAULTS_VERSION {
-            upgrade_default_pins(&mut prefs.ribbon_pins, version);
-        }
-        prefs.pin_defaults_version = version.max(PIN_DEFAULTS_VERSION);
+        let mut prefs: Self = Self::deserialize(table).map_err(broken)?;
+        prefs.ribbon_pins = clean_ribbon_pins(&prefs.ribbon_pins);
         Ok(prefs)
     }
 

@@ -1,5 +1,4 @@
-//! The theme preference: new installs follow the system, old files keep
-//! their value.
+//! The theme preference: a file without the key follows the system.
 
 use flatcraft_engine::prefs::{Preferences, Theme};
 
@@ -24,14 +23,12 @@ fn system_round_trips() {
 }
 
 #[test]
-fn old_files_keep_their_theme() {
+fn a_file_keeps_its_theme_or_follows_the_system() {
     for (text, want) in [
         ("theme = \"Dark\"\n", Theme::Dark),
         ("theme = \"Light\"\n", Theme::Light),
-        // A file that exists but has no theme key came from a build that
-        // only knew Dark.
-        ("allow_agent_cuts = true\n", Theme::Dark),
-        ("", Theme::Dark),
+        ("allow_agent_cuts = true\n", Theme::System),
+        ("", Theme::System),
     ] {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("preferences.toml"), text).unwrap();

@@ -1942,18 +1942,12 @@ mod tests {
         let rows: Vec<&str> = fields().collect();
         for key in pref_keys() {
             // The recent projects list and its details are history, not
-            // settings; the version of the default pins is bookkeeping
-            // that goes with the pins; the open panel sections are where
-            // the person left the panels, changed by a click on them; the
-            // tool card values are what the cards last ran with, kept by
-            // the cards themselves.
+            // settings; the open panel sections are where the person left
+            // the panels, changed by a click on them; the tool card values
+            // are what the cards last ran with, kept by the cards themselves.
             if matches!(
                 key.as_str(),
-                "recent_projects"
-                    | "recent_details"
-                    | "pin_defaults_version"
-                    | "panel_sections"
-                    | "tool_cards"
+                "recent_projects" | "recent_details" | "panel_sections" | "tool_cards"
             ) {
                 continue;
             }
@@ -1988,7 +1982,6 @@ mod tests {
             auto_reload: true,
             rotate_each: true,
             ribbon_pins: Vec::new(),
-            pin_defaults_version: 0,
             tool_cards: Default::default(),
             panel_objects: PanelUser::Open,
             panel_settings: PanelUser::Collapsed,
