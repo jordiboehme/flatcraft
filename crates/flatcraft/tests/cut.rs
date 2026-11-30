@@ -854,24 +854,28 @@ fn weeding_controls_set_the_job_and_dim_what_does_not_apply() {
     // repaint when done, which on a busy machine comes after a few frames.
     // Settle by clock, not by a count of frames.
     common::settle(&mut h);
-    // The weeding values are in the Cut bar's Order list.
-    h.get_by_label("Order list").click();
-    common::settle(&mut h);
-    let disabled =
-        |h: &AppHarness, label: &str| h.get_by_label(label).accesskit_node().is_disabled();
+    // The box and the lines are on the Cut bar, in the Weeding group; the
+    // other values are in its list. The three values, dimmed or not:
+    let values = |h: &mut AppHarness| -> [bool; 3] {
+        h.get_by_label("Weeding list").click();
+        common::settle(h);
+        let out = ["Box margin", "One box per object", "Line spacing"]
+            .map(|l| h.get_by_label(l).accesskit_node().is_disabled());
+        h.key_press(egui::Key::Escape);
+        common::settle(h);
+        out
+    };
     // Off by default: the box margin, per object and the spacing are dimmed.
-    assert!(disabled(&h, "Box margin"));
-    assert!(disabled(&h, "One box per object"));
-    assert!(disabled(&h, "Line spacing"));
-    assert!(!disabled(&h, "Weed box"));
+    assert_eq!(values(&mut h), [true, true, true]);
+    let weed_box = h.get_by_role_and_label(Role::CheckBox, "Weed box");
+    assert!(!weed_box.accesskit_node().is_disabled());
     let before = common::undo_len(&s);
-    h.get_by_label("Weed box").click();
+    weed_box.click();
     common::settle(&mut h);
     let state = run(&s, "document.state", json!({}));
     assert_eq!(state["job"]["weed"]["box"], true);
     assert_eq!(common::undo_len(&s), before + 1, "one undo step");
-    assert!(!disabled(&h, "Box margin"));
-    assert!(!disabled(&h, "One box per object"));
+    assert_eq!(values(&mut h), [false, false, true]);
     // The lines combo picks a direction; then the spacing applies.
     h.get_by_label("Weed lines").click();
     common::settle(&mut h);
@@ -879,16 +883,15 @@ fn weeding_controls_set_the_job_and_dim_what_does_not_apply() {
     common::settle(&mut h);
     let state = run(&s, "document.state", json!({}));
     assert_eq!(state["job"]["weed"]["lines"], "both");
-    assert!(!disabled(&h, "Line spacing"));
+    assert!(!values(&mut h)[2]);
     // The margin also sets where the lines stop: with the box off and the
     // lines on it stays enabled; with both off it is dimmed.
     run(&s, "job.set_weeding", json!({ "box": false }));
     common::settle(&mut h);
-    assert!(!disabled(&h, "Box margin"));
-    assert!(disabled(&h, "One box per object"));
+    assert_eq!(values(&mut h)[..2], [false, true]);
     run(&s, "job.set_weeding", json!({ "lines": "off" }));
     common::settle(&mut h);
-    assert!(disabled(&h, "Box margin"));
+    assert!(values(&mut h)[0]);
 }
 
 #[test]
@@ -980,13 +983,27 @@ fn cut_panels_use_sections_with_summaries() {
     let mut h = harness(&dir, s, false);
     to_cut(&mut h);
     assert!(has_section(&h, "Details"));
+    // Open by default.
+    assert!(h.query_by_label("Cut length").is_some(), "open");
     // Folded, the section shows its one-line summary.
+    h.get_by_role_and_label(Role::Button, "Details").click();
+    h.run_plan();
+    assert!(h.query_by_label("Cut length").is_none(), "folded");
     let job = app(&h).ui.cut.job().unwrap();
     let summary = format!("1 path · {}", mm_text(job.plan.cut_mm));
     assert!(painted_texts(&h).contains(&summary), "{summary}");
-    details(&mut h);
-    assert!(h.query_by_label("Cut length").is_some(), "open");
     // The fold is remembered for the window, in the preferences.
+    assert_eq!(
+        app(&h)
+            .session
+            .lock()
+            .unwrap()
+            .prefs
+            .panel_sections
+            .get(flatcraft::ui::cut::DETAILS),
+        Some(&false)
+    );
+    details(&mut h);
     assert_eq!(
         app(&h)
             .session
@@ -1017,7 +1034,6 @@ fn the_notes_are_in_details() {
     );
     let mut h = harness(&dir, s, false);
     to_cut(&mut h);
-    assert!(h.query_by_label("Tape the corners down.").is_none());
     details(&mut h);
     assert!(h.query_by_label("Notes").is_some());
     assert!(h.query_by_label("Tape the corners down.").is_some());

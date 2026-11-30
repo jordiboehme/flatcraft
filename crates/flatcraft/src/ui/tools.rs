@@ -222,6 +222,8 @@ pub enum Act {
     Import,
     Trace,
     TestPatterns,
+    /// Opens the Export dialog, as File > Export... does.
+    Export,
     Duplicate,
     Copies,
     Delete,
@@ -376,7 +378,7 @@ use Style::{Big, Small};
 
 /// Every action, in the order of the ribbon and of the lists. The ids are
 /// `flatcraft_engine::prefs::RIBBON_PIN_IDS`, in the same order.
-pub const TOOLS: [Tool; 45] = [
+pub const TOOLS: [Tool; 46] = [
     tool(
         "import",
         Act::Import,
@@ -406,6 +408,15 @@ pub const TOOLS: [Tool; 45] = [
             "Add the test sheet: small shapes that show how well blade and settings cut. Cut it first on a new machine or material.",
         ),
         "Tests",
+    ),
+    tool(
+        "export",
+        Act::Export,
+        super::menu_model::EXPORT_TITLE,
+        Icon::Export,
+        G::Add,
+        Big,
+        super::export_dialog::MENU_HINT,
     ),
     tool(
         "duplicate",
@@ -834,8 +845,10 @@ pub const TOOLS: [Tool; 45] = [
 /// the one accent part that tells what happens, in the accent colour.
 /// Every other child is ink. Every icon of an action, a group or a
 /// switch has an entry; the framed Align icons use their base icon's.
-pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 55] = [
+pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 56] = [
     (Icon::Import, &[2], &[0, 1]),
+    // Like Import: the tray is paper, the arrow (out) the accent.
+    (Icon::Export, &[2], &[0, 1]),
     (Icon::Trace, &[], &[2]),
     (Icon::TestPatterns, &[0], &[1]),
     (Icon::Duplicate, &[0], &[1]),
@@ -1016,6 +1029,7 @@ impl Tool {
             Act::Import => "object.import",
             Act::Trace => "object.retrace",
             Act::TestPatterns => "tools.test_patterns",
+            Act::Export => "document.export",
             Act::Duplicate => "object.duplicate",
             Act::Copies | Act::RectangularPattern => "object.copies",
             Act::Delete => "object.delete",
@@ -1094,6 +1108,7 @@ impl Tool {
             return Some(super::long::BUSY_CARD);
         }
         match self.act {
+            Act::Export => super::export_dialog::menu_why(Some(snap)),
             Act::Import
             | Act::TestPatterns
             | Act::ZoomFit
@@ -1196,6 +1211,7 @@ impl Tool {
                 actions,
                 Action::run(doc_id, "tools.test_patterns", json!({})),
             ),
+            Act::Export => push(actions, Action::ExportDialog { doc_id }),
             Act::Duplicate => push(actions, ribbon::duplicate_action(doc_id, &ids)),
             Act::Delete => push(actions, ribbon::delete_action(doc_id, &ids)),
             Act::Reload => {

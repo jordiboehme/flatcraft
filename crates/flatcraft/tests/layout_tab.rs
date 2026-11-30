@@ -89,7 +89,10 @@ fn pins_stay_with_their_groups() {
 #[test]
 fn each_action_is_in_its_group_in_order() {
     let ids = |g: GroupId| -> Vec<&str> { g.tools().map(|t| t.id).collect() };
-    assert_eq!(ids(GroupId::Add), ["import", "trace", "test_patterns"]);
+    assert_eq!(
+        ids(GroupId::Add),
+        ["import", "trace", "test_patterns", "export"]
+    );
     assert_eq!(
         ids(GroupId::Edit),
         [

@@ -164,9 +164,7 @@ fn cut_shows_kept_and_waste_until_its_switch_hides_it() {
         app(&h).ui.cut.kept.built_on.as_deref(),
         Some(flatcraft::ui::kept::WORKER)
     );
-    // The legend says what it is, in Details.
-    h.get_by_role_and_label(Role::Button, "Details").click();
-    h.run_plan();
+    // The legend says what it is, in Details (open by default).
     assert!(overlay_drawn(&h));
     h.get_by_label(flatcraft::ui::cut::LEGEND_KEPT.0);
     h.get_by_label(flatcraft::ui::cut::LEGEND_WASTE.0);

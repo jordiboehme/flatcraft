@@ -68,16 +68,27 @@ fn cut_with_square() -> (tempfile::TempDir, SharedSession, AppHarness) {
 }
 
 #[test]
-fn cut_bar_has_machine_material_order_show() {
+fn cut_bar_has_machine_material_cut_order_weeding_show() {
     let (_d, _s, h) = cut_with_square();
     for g in cut_bar::GROUPS {
         let r = h.get_by_label(&cut_bar::footer_name(g)).rect();
         assert!(r.width() > 0.0, "{g:?}");
     }
     let names: Vec<&str> = cut_bar::GROUPS.iter().map(|g| g.title()).collect();
-    assert_eq!(names, ["Machine", "Material", "Order", "Show"]);
+    assert_eq!(
+        names,
+        ["Machine", "Material", "Cut order", "Weeding", "Show"]
+    );
     for name in [
-        "Plotter", "Mat", "Material", "Speed", "Force", "Passes", "Strategy",
+        "Plotter",
+        "Mat",
+        "Material",
+        "Speed",
+        "Force",
+        "Passes",
+        "Strategy",
+        "Weed box",
+        "Weed lines",
     ] {
         assert!(h.query_by_label(name).is_some(), "{name}");
     }
@@ -418,7 +429,7 @@ fn no_hint_cards_when_nothing_to_say() {
 }
 
 #[test]
-fn details_is_folded_by_default() {
+fn details_is_open_by_default() {
     let (_d, s, mut h) = cut_with_square();
     run(
         &s,
@@ -427,15 +438,7 @@ fn details_is_folded_by_default() {
     );
     h.run_plan();
     let details = h.get_by_role_and_label(Role::Button, "Details");
-    assert_eq!(details.accesskit_node().data().is_expanded(), Some(false));
-    assert!(h.query_by_label("Cut length").is_none());
-    // Its summary says the plan's numbers, and that the notes are in it.
-    let job = app(&h).ui.cut.job().unwrap();
-    let summary = format!("1 path · {} · notes", cut::mm_text(job.plan.cut_mm));
-    let painted = texts_of(&common::painted(&h));
-    assert!(painted.contains(&summary), "{summary} in {painted:?}");
-    details.click();
-    h.run_plan();
+    assert_eq!(details.accesskit_node().data().is_expanded(), Some(true));
     for name in ["Paths", "Cut length", "Travel length", "Weed paths"] {
         // "Weed paths" is a Show switch too.
         let row = h
@@ -451,6 +454,23 @@ fn details_is_folded_by_default() {
     for (name, _) in [cut::LEGEND_CUT, cut::LEGEND_TRAVEL, cut::LEGEND_KEPT] {
         assert!(h.query_all_by_label(name).next().is_some(), "{name}");
     }
+    // It still folds, and folded its summary says the plan's numbers and
+    // that the notes are in it.
+    details.click();
+    h.run_plan();
+    let details = h.get_by_role_and_label(Role::Button, "Details");
+    assert_eq!(details.accesskit_node().data().is_expanded(), Some(false));
+    assert!(h.query_by_label("Cut length").is_none());
+    let job = app(&h).ui.cut.job().unwrap();
+    let summary = format!("1 path · {} · notes", cut::mm_text(job.plan.cut_mm));
+    let painted = texts_of(&common::painted(&h));
+    assert!(painted.contains(&summary), "{summary} in {painted:?}");
+    // The fold lasts: leaving Cut and coming back keeps it folded.
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    to_cut(&mut h);
+    let details = h.get_by_role_and_label(Role::Button, "Details");
+    assert_eq!(details.accesskit_node().data().is_expanded(), Some(false));
 }
 
 #[test]
@@ -607,7 +627,15 @@ fn every_cut_setting_is_reachable() {
     }
     // The values used most are on the bar itself.
     for name in [
-        "Plotter", "Mat", "Material", "Speed", "Force", "Passes", "Strategy",
+        "Plotter",
+        "Mat",
+        "Material",
+        "Speed",
+        "Force",
+        "Passes",
+        "Strategy",
+        "Weed box",
+        "Weed lines",
     ] {
         let at = &places.iter().find(|(n, _)| *n == name).unwrap().1;
         assert_eq!(at, "shown", "{name}");
@@ -615,24 +643,219 @@ fn every_cut_setting_is_reachable() {
 }
 
 #[test]
-fn the_order_list_sets_weeding_in_one_step_each() {
+fn the_order_group_is_called_cut_order() {
+    let (_d, _s, mut h) = cut_with_square();
+    assert_eq!(BarGroup::CutOrder.title(), "Cut order");
+    assert!(
+        h.query_by_label(&cut_bar::footer_name(BarGroup::CutOrder))
+            .is_some()
+    );
+    assert!(h.query_by_label("Order list").is_none());
+    // Its card is about the order only.
+    assert!(!BarGroup::CutOrder.card().to_lowercase().contains("weed"));
+    // Its list holds the strategy comparison and nothing of weeding.
+    open_list(&mut h, BarGroup::CutOrder);
+    assert!(
+        h.query_by_label(flatcraft::ui::inspector::job::COMPARE)
+            .is_some()
+    );
+    for name in ["Box margin", "One box per object", "Line spacing"] {
+        assert!(h.query_by_label(name).is_none(), "{name}");
+    }
+}
+
+/// Whether the change dot is painted right of `field`, on its line.
+fn dot_beside(h: &AppHarness, field: egui::Rect) -> bool {
+    let changed = app(h).tokens.changed;
+    common::painted(h).into_iter().any(|sh| match sh {
+        egui::Shape::Circle(c) => {
+            c.fill == changed
+                && c.center.x > field.right()
+                && c.center.x < field.right() + 24.0
+                && (c.center.y - field.center().y).abs() < 4.0
+        }
+        _ => false,
+    })
+}
+
+#[test]
+fn weeding_sits_in_its_own_group() {
+    use flatcraft_core::document::WeedLines;
     let (_d, s, mut h) = cut_with_square();
+    let at = |g: BarGroup| cut_bar::GROUPS.iter().position(|x| *x == g).unwrap();
+    assert_eq!(at(BarGroup::Weeding), at(BarGroup::CutOrder) + 1);
+    // The switch and the combo are on the bar, inside the group.
+    let group = h
+        .get_by_label(&cut_bar::footer_name(BarGroup::Weeding))
+        .rect();
+    let switch = h.get_by_role_and_label(Role::CheckBox, "Weed box").rect();
+    let lines = h.get_by_label("Weed lines").rect();
+    for r in [switch, lines] {
+        assert!(r.left() >= group.left() - 1.0 && r.right() <= group.right() + 1.0);
+        assert!(r.bottom() <= group.top());
+    }
+    // A change is one undo step and shows the dot.
     let undo = undo_len(&s);
-    open_list(&mut h, BarGroup::Order);
-    h.get_by_label("Weed box").click();
+    h.get_by_role_and_label(Role::CheckBox, "Weed box").click();
     h.run_plan();
     assert!(s.lock().unwrap().doc().document.job.weed.weed_box);
-    assert_eq!(undo_len(&s), undo + 1);
-    // The list stays open; its combo picks inside it.
+    assert_eq!(undo_len(&s), undo + 1, "one undo step");
+    let switch = h
+        .get_by_role_and_label(Role::CheckBox, "Weed box (modified)")
+        .rect();
+    assert!(dot_beside(&h, switch), "no change dot beside Weed box");
     h.get_by_label("Weed lines").click();
     h.run_plan();
     h.get_by_label("Both").click();
     h.run_plan();
     assert_eq!(
         s.lock().unwrap().doc().document.job.weed.lines,
-        flatcraft_core::document::WeedLines::Both
+        WeedLines::Both
     );
-    assert_eq!(undo_len(&s), undo + 2);
+    assert_eq!(undo_len(&s), undo + 2, "one undo step");
+    let lines = h.get_by_label("Weed lines (modified)").rect();
+    assert!(dot_beside(&h, lines), "no change dot beside Weed lines");
+    // The footer lists the three other values; each change is one step,
+    // with the dot and the way back.
+    open_list(&mut h, BarGroup::Weeding);
+    for name in ["Box margin", "One box per object", "Line spacing"] {
+        assert!(h.query_by_label(name).is_some(), "{name}");
+    }
+    type_into(&mut h, "Box margin", "4");
+    assert_eq!(s.lock().unwrap().doc().document.job.weed.margin_mm, 4.0);
+    assert_eq!(undo_len(&s), undo + 3, "one undo step");
+    assert!(h.query_by_label("Box margin (modified)").is_some());
+    h.get_by_label("One box per object").click();
+    h.run_plan();
+    assert!(s.lock().unwrap().doc().document.job.weed.per_object);
+    assert_eq!(undo_len(&s), undo + 4, "one undo step");
+    // The list stays open while its values change.
+    assert!(h.query_by_label("Line spacing").is_some());
+    h.get_by_label("Reset box margin").click();
+    h.run_plan();
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.weed.margin_mm,
+        flatcraft_core::document::WeedSettings::default().margin_mm
+    );
+    assert_eq!(undo_len(&s), undo + 5, "one undo step");
+}
+
+#[test]
+fn weeding_values_are_dimmed_when_off() {
+    use flatcraft::ui::settings::{WEED_BOX_OFF, WEED_LINES_OFF, WEEDING_OFF};
+    let (_d, s, mut h) = cut_with_square();
+    no_tooltip_delay(&mut h);
+    let dimmed = |h: &AppHarness, name: &str| h.get_by_label(name).accesskit_node().is_disabled();
+    open_list(&mut h, BarGroup::Weeding);
+    // Both off: all three dimmed, and the card says what to do.
+    for name in ["Box margin", "One box per object", "Line spacing"] {
+        assert!(dimmed(&h, name), "{name}");
+    }
+    let at = h.get_by_label("Box margin").rect().center();
+    h.hover_at(at);
+    wait(&mut h, "the reason", |h| {
+        h.query_by_label_contains(WEEDING_OFF).is_some()
+    });
+    close_list(&mut h);
+    // The box on: its values come alive; the lines' spacing stays dimmed.
+    run(&s, "job.set_weeding", json!({ "box": true }));
+    h.run_plan();
+    open_list(&mut h, BarGroup::Weeding);
+    assert!(!dimmed(&h, "Box margin"));
+    assert!(!dimmed(&h, "One box per object"));
+    assert!(dimmed(&h, "Line spacing"));
+    let at = h.get_by_label("Line spacing").rect().center();
+    h.hover_at(at);
+    wait(&mut h, "the reason", |h| {
+        h.query_by_label_contains(WEED_LINES_OFF).is_some()
+    });
+    close_list(&mut h);
+    // Lines only: the spacing and the margin work, one box per object
+    // waits for the box.
+    run(
+        &s,
+        "job.set_weeding",
+        json!({ "box": false, "lines": "horizontal" }),
+    );
+    h.run_plan();
+    open_list(&mut h, BarGroup::Weeding);
+    assert!(!dimmed(&h, "Line spacing"));
+    assert!(!dimmed(&h, "Box margin"));
+    assert!(dimmed(&h, "One box per object"));
+    let at = h.get_by_label("One box per object").rect().center();
+    h.hover_at(at);
+    wait(&mut h, "the reason", |h| {
+        h.query_by_label_contains(WEED_BOX_OFF).is_some()
+    });
+}
+
+#[test]
+fn the_weeding_group_folds_like_the_others() {
+    // The fold order: Show first, then Weeding, then Cut order, then
+    // Material; Machine only goes icon-only.
+    let n = |g: BarGroup| cut_bar::fold_of(g);
+    let (show, weed, order, material, machine) = (
+        n(BarGroup::Show),
+        n(BarGroup::Weeding),
+        n(BarGroup::CutOrder),
+        n(BarGroup::Material),
+        n(BarGroup::Machine),
+    );
+    assert!(show.icons < weed.icons && weed.icons < order.icons);
+    assert!(weed.tile.unwrap() < order.tile.unwrap());
+    assert!(order.tile.unwrap() < material.tile.unwrap());
+    assert!(machine.tile.is_none());
+    for g in cut_bar::GROUPS {
+        if g != BarGroup::Machine {
+            assert!(n(g).icons < machine.icons, "{g:?} folds before Machine");
+        }
+    }
+    let tile = |h: &AppHarness, g: BarGroup| {
+        h.query_by_label(&cut_bar::footer_name(g)).is_none()
+            && h.query_by_role_and_label(Role::Button, g.title()).is_some()
+    };
+    let mut folded = false;
+    for width in [1400.0f32, 1024.0, 800.0, 640.0] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        import_square(&s);
+        let mut h = harness_sized(&dir, s, [width, 700.0], 8, |a| a);
+        to_cut(&mut h);
+        // Weeding is on the bar at every width: as a footer or a tile.
+        let footer = h
+            .query_by_label(&cut_bar::footer_name(BarGroup::Weeding))
+            .is_some();
+        assert!(footer || tile(&h, BarGroup::Weeding), "{width}");
+        if width >= 1400.0 {
+            assert!(footer, "{width}: full");
+        }
+        // It is a tile before Cut order and Material are.
+        for later in [BarGroup::CutOrder, BarGroup::Material] {
+            if tile(&h, later) {
+                assert!(tile(&h, BarGroup::Weeding), "{width}: {later:?}");
+            }
+        }
+        // As a tile, it opens its group: the switch, the combo and the
+        // three values.
+        if tile(&h, BarGroup::Weeding) {
+            folded = true;
+            h.get_by_role_and_label(Role::Button, "Weeding").click();
+            h.run_plan();
+            for name in [
+                "Weed lines",
+                "Box margin",
+                "One box per object",
+                "Line spacing",
+            ] {
+                assert!(h.query_by_label(name).is_some(), "{width}: {name}");
+            }
+            assert!(
+                h.query_by_role_and_label(Role::CheckBox, "Weed box")
+                    .is_some()
+            );
+        }
+    }
+    assert!(folded, "Weeding folds into its tile on a small window");
 }
 
 #[test]
@@ -657,7 +880,7 @@ fn edit_material_opens_its_preset() {
 #[test]
 fn compare_strategies_opens_the_simulation_and_back() {
     let (_d, _s, mut h) = cut_with_square();
-    open_list(&mut h, BarGroup::Order);
+    open_list(&mut h, BarGroup::CutOrder);
     h.get_by_label(flatcraft::ui::inspector::job::COMPARE)
         .click();
     h.run_plan();

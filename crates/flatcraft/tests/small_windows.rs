@@ -649,7 +649,7 @@ fn the_cut_bar_folds_to_tiles_and_every_group_still_opens() {
         assert_eq!(collapse::level(&h.ctx, cut_bar::bar_id()), level, "{width}");
         // Every group still fits left of the Debug switch.
         let debug = h.get_by_label("Debug panel").rect();
-        for g in ["Material", "Order", "Show"] {
+        for g in ["Material", "Cut order", "Weeding", "Show"] {
             let r = h.get_by_role_and_label(Role::Button, g).rect();
             assert!(
                 r.max.x <= debug.min.x,
@@ -673,14 +673,20 @@ fn the_cut_bar_folds_to_tiles_and_every_group_still_opens() {
             h.step();
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        // Order and Show are tiles; their lists hold their values.
-        for g in [BarGroup::Order, BarGroup::Show] {
+        // Cut order, Weeding and Show are tiles; their lists hold their
+        // values.
+        for g in [BarGroup::CutOrder, BarGroup::Weeding, BarGroup::Show] {
             assert!(find(&h, Role::Button, &cut_bar::footer_name(g)).is_empty());
         }
-        h.get_by_role_and_label(Role::Button, "Order").click();
+        h.get_by_role_and_label(Role::Button, "Cut order").click();
         h.run_plan();
         assert!(h.query_by_label("Strategy").is_some(), "{width}");
+        h.key_press(egui::Key::Escape);
+        h.run_plan();
+        h.get_by_role_and_label(Role::Button, "Weeding").click();
+        h.run_plan();
         assert!(h.query_by_label("Weed box").is_some(), "{width}");
+        assert!(h.query_by_label("Box margin").is_some(), "{width}");
         h.key_press(egui::Key::Escape);
         h.run_plan();
         assert!(h.query_by_label("Weed box").is_none(), "{width}: closed");

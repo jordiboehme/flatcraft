@@ -514,9 +514,9 @@ fn ids_are_unique_and_parse_back() {
 }
 
 /// The actions the menu lists (the one-click Auto arrange and the Debug
-/// panel stay in the ribbon).
+/// panel stay in the ribbon; Export is File > Export..., its own item).
 fn in_menu(t: &tools::Tool) -> bool {
-    !matches!(t.act, Act::AutoArrange | Act::DebugPanel)
+    !matches!(t.act, Act::AutoArrange | Act::DebugPanel | Act::Export)
 }
 
 #[test]

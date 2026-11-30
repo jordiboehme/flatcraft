@@ -918,3 +918,71 @@ fn the_panel_says_which_objects_do_not_fit() {
     let plan = flatcraft::ui::arrange::auto_arrange_plan(&snap, panel.spacing_mm(&snap)).unwrap();
     assert_eq!(plan.did_not_fit, vec![tall]);
 }
+
+#[test]
+fn export_is_in_the_add_group_and_can_be_pinned() {
+    use flatcraft::ui::export_dialog;
+    use flatcraft_engine::prefs::{RIBBON_PIN_IDS, default_ribbon_pins};
+    let export = tools::by_id("export").expect("Export is in the table");
+    assert_eq!(export.act, Act::Export);
+    assert_eq!(export.group, tools::GroupId::Add);
+    assert_eq!(export.title, flatcraft::ui::menu_model::EXPORT_TITLE);
+    // The same card as File > Export.
+    assert_eq!(export.description, export_dialog::MENU_HINT);
+    assert!(RIBBON_PIN_IDS.contains(&"export"));
+    assert!(!default_ribbon_pins().contains(&"export".to_string()));
+    // Nothing to export: dimmed, with the File menu's reason.
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = rig(&dir, s.clone());
+    show_tab(&mut h, "Layout");
+    h.get_by_role_and_label(Role::Button, "Add").click();
+    h.run_plan();
+    let row = export.row_name();
+    assert!(disabled(&h, &row), "dimmed without objects");
+    hover(&mut h, &row);
+    h.get_by_label(export_dialog::NO_OBJECTS);
+    h.get_by_label(export_dialog::MENU_HINT);
+    // Pinned, it is a ribbon button.
+    hover(&mut h, "Pin Export");
+    h.get_by_label("Pin Export").click();
+    h.run_plan();
+    assert!(stored(&h).contains(&"export".to_string()));
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    let b = h.get_by_role_and_label(Role::Button, "Export");
+    assert!(b.accesskit_node().is_disabled());
+    // With something to export, it can be pressed.
+    import_square(&s);
+    h.run_plan();
+    assert!(
+        !h.get_by_role_and_label(Role::Button, "Export")
+            .accesskit_node()
+            .is_disabled()
+    );
+}
+
+#[test]
+fn export_from_the_ribbon_opens_the_export_dialog() {
+    use flatcraft::ui::export_dialog;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    pin(&s, &["export"]);
+    let mut h = rig(&dir, s);
+    show_tab(&mut h, "Layout");
+    assert!(h.query_by_label_contains(export_dialog::TITLE).is_none());
+    h.get_by_role_and_label(Role::Button, "Export").click();
+    h.run_plan();
+    assert!(h.query_by_label_contains(export_dialog::TITLE).is_some());
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert!(h.query_by_label_contains(export_dialog::TITLE).is_none());
+    // The row in the Add list opens it too.
+    h.get_by_role_and_label(Role::Button, "Add").click();
+    h.run_plan();
+    h.get_by_label(&tools::by_id("export").unwrap().row_name())
+        .click();
+    h.run_plan();
+    assert!(h.query_by_label_contains(export_dialog::TITLE).is_some());
+}

@@ -6,17 +6,20 @@
 //! - Material: the material, its speed, force and passes (with the change
 //!   dot against the material and a reset in the field's card), and the
 //!   blade depth for plotters whose blade is set by hand.
-//! - Order: the cut strategy.
+//! - Cut order: the cut strategy.
+//! - Weeding: the weed box and the weed lines (with the change dot against
+//!   the defaults).
 //! - Show: what the canvas draws of the planned cut.
 //!
 //! Each group's footer opens a list of the values used less often: where
 //! the job goes (Machine), the material's other values and "Edit
-//! material..." (Material), weeding and the strategy comparison (Order),
-//! the Show switches with their names (Show). Every value writes through
-//! the same registry commands as Prepare's Job panel, one undo step each.
+//! material..." (Material), the strategy comparison (Cut order), the box
+//! margin, one box per object and the line spacing (Weeding), the Show
+//! switches with their names (Show). Every value writes through the same
+//! registry commands as Prepare's Job panel, one undo step each.
 
 use egui::{Id, Response, RichText, Ui};
-use flatcraft_core::document::CutStrategy;
+use flatcraft_core::document::{CutStrategy, WeedLines, WeedSettings};
 use flatcraft_core::numexpr::{Field, Kind};
 use serde_json::json;
 
@@ -30,13 +33,13 @@ use super::metrics::{
     self, COMPACT_HEIGHT, CUT_ROW, CUT_TOOLS_ROW, GROUP_GAP, RIBBON_PAD, SIZE_GRID_GAP,
 };
 use super::prepare::{PrepareState, Snapshot};
-use super::settings::set_name;
+use super::settings::{set_name, weed_lines_name};
 use super::settings_window::strategy_name;
 use super::theme::Tokens;
 use super::tools::Setting;
 use super::{Action, materials};
 
-/// The width of a combo box of the bar (plotter, mat, material, order).
+/// The width of a combo box of the bar (plotter, mat, material, cut order).
 pub const COMBO_W: f32 = 168.0;
 /// The same while its group is icon-only.
 pub const COMBO_NARROW: f32 = 112.0;
@@ -66,15 +69,17 @@ impl BarCx<'_> {
 pub enum BarGroup {
     Machine,
     Material,
-    Order,
+    CutOrder,
+    Weeding,
     Show,
 }
 
 /// The groups in the bar's order.
-pub const GROUPS: [BarGroup; 4] = [
+pub const GROUPS: [BarGroup; 5] = [
     BarGroup::Machine,
     BarGroup::Material,
-    BarGroup::Order,
+    BarGroup::CutOrder,
+    BarGroup::Weeding,
     BarGroup::Show,
 ];
 
@@ -83,7 +88,8 @@ impl BarGroup {
         match self {
             BarGroup::Machine => "Machine",
             BarGroup::Material => "Material",
-            BarGroup::Order => "Order",
+            BarGroup::CutOrder => "Cut order",
+            BarGroup::Weeding => "Weeding",
             BarGroup::Show => "Show",
         }
     }
@@ -92,7 +98,8 @@ impl BarGroup {
         match self {
             BarGroup::Machine => Icon::Plotter,
             BarGroup::Material => Icon::Layers,
-            BarGroup::Order => Icon::RouteTravel,
+            BarGroup::CutOrder => Icon::RouteTravel,
+            BarGroup::Weeding => Icon::AsGroup,
             BarGroup::Show => Icon::Eye,
         }
     }
@@ -106,8 +113,11 @@ impl BarGroup {
             BarGroup::Material => {
                 "What you cut and how hard: the material, its speed, force and passes. Click for the material's other values (blade depth, overcut, track enhancing, corner mode), its tips and your last cut with it."
             }
-            BarGroup::Order => {
-                "In which order the shapes are cut. Click for weeding (extra cuts that help peel off the waste) and to compare the orders."
+            BarGroup::CutOrder => {
+                "In which order the shapes are cut. Click to compare the orders side by side in the simulation."
+            }
+            BarGroup::Weeding => {
+                "Extra cuts through the waste, so it peels off in small pieces after cutting (that is weeding): a box around your design and lines across the waste. Click for the box margin, one box per object and the line spacing."
             }
             BarGroup::Show => {
                 "What the mat shows of the planned cut. It changes nothing in the cut itself. Click for the same switches with their names."
@@ -115,24 +125,29 @@ impl BarGroup {
         }
     }
 
-    /// Its place in the bar's fold order: Show folds first, then Order,
-    /// then Material; Machine only goes icon-only.
+    /// Its place in the bar's fold order: Show folds first, then Weeding,
+    /// then Cut order, then Material; Machine is the last to go
+    /// icon-only and never becomes a tile.
     fn fold(self) -> Fold {
         match self {
             BarGroup::Show => Fold {
                 icons: 1,
                 tile: Some(2),
             },
-            BarGroup::Order => Fold {
+            BarGroup::Weeding => Fold {
                 icons: 3,
                 tile: Some(4),
             },
-            BarGroup::Material => Fold {
+            BarGroup::CutOrder => Fold {
                 icons: 5,
-                tile: Some(7),
+                tile: Some(6),
+            },
+            BarGroup::Material => Fold {
+                icons: 7,
+                tile: Some(9),
             },
             BarGroup::Machine => Fold {
-                icons: 6,
+                icons: 8,
                 tile: None,
             },
         }
@@ -146,10 +161,16 @@ impl BarGroup {
         match self {
             BarGroup::Machine => |ui, m, cx| group(ui, m, BarGroup::Machine, cx),
             BarGroup::Material => |ui, m, cx| group(ui, m, BarGroup::Material, cx),
-            BarGroup::Order => |ui, m, cx| group(ui, m, BarGroup::Order, cx),
+            BarGroup::CutOrder => |ui, m, cx| group(ui, m, BarGroup::CutOrder, cx),
+            BarGroup::Weeding => |ui, m, cx| group(ui, m, BarGroup::Weeding, cx),
             BarGroup::Show => |ui, m, cx| group(ui, m, BarGroup::Show, cx),
         }
     }
+}
+
+/// The place of `g` in the bar's fold order.
+pub fn fold_of(g: BarGroup) -> Fold {
+    g.fold()
 }
 
 /// The id of the bar, for [`collapse::level`].
@@ -331,7 +352,8 @@ fn fields(ui: &mut Ui, mode: Mode, g: BarGroup, cx: &mut BarCx) {
     match g {
         BarGroup::Machine => machine(ui, mode, cx),
         BarGroup::Material => material(ui, mode, cx),
-        BarGroup::Order => order(ui, mode, cx),
+        BarGroup::CutOrder => order(ui, mode, cx),
+        BarGroup::Weeding => weeding(ui, mode, cx),
         BarGroup::Show => show_switches(ui, mode, cx),
     }
 }
@@ -343,6 +365,18 @@ fn combo_w(ui: &Ui, mode: Mode) -> f32 {
         Mode::List => ui.available_width().max(COMBO_W),
         Mode::Icons | Mode::Collapsed => COMBO_NARROW,
     }
+}
+
+/// A combo box `w` wide in a grid cell. A combo box grows to the room it
+/// is given, and a grid gives a cell the width its column had last
+/// frame, so without this a combo box would keep its Full width when its
+/// group goes icon-only.
+fn sized<R>(ui: &mut Ui, w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.allocate_ui(egui::vec2(w, ui.spacing().interact_size.y), |ui| {
+        ui.set_max_width(w);
+        add(ui)
+    })
+    .inner
 }
 
 /// A field's label: its text, dimmed when the field is, with the field's
@@ -404,10 +438,10 @@ fn machine(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     let mut mat = None;
     grid(ui, mode, "flatcraft-cut-bar-machine", |ui| {
         label(ui, "Plotter", PLOTTER_CARD, None);
-        plotter = plotter_combo(ui, snap, w);
+        plotter = sized(ui, w, |ui| plotter_combo(ui, snap, w));
         ui.end_row();
         label(ui, "Mat", job::MAT_CARD, None);
-        mat = mat_combo(ui, snap, w);
+        mat = sized(ui, w, |ui| mat_combo(ui, snap, w));
         ui.end_row();
     });
     if let Some(id) = plotter {
@@ -773,7 +807,7 @@ const STRATEGIES: [CutStrategy; 3] = [
     CutStrategy::OutlinesLast,
 ];
 
-/// Order: the cut strategy.
+/// Cut order: the cut strategy.
 fn order(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     let current = cx.snap.job.strategy;
     let w = combo_w(ui, mode);
@@ -801,6 +835,111 @@ fn order(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
             "job.set_strategy",
             json!({ "strategy": flatcraft_engine::simulate::strategy_name(s) }),
         );
+    }
+}
+
+/// What the card of a weeding value adds while it differs from the
+/// default.
+fn weed_changed_note(default: &str) -> String {
+    format!("Changed: the default is {default}. The orange dot marks a changed value.")
+}
+
+/// The change dot's slot after a weeding control: always taken, so
+/// nothing moves when the dot comes or goes; painted while `changed`.
+fn change_dot(ui: &mut Ui, changed: bool) {
+    let (dot, _) = ui.allocate_exact_size(
+        egui::vec2(metrics::DOT_SLOT, metrics::DOT_SLOT),
+        egui::Sense::hover(),
+    );
+    if changed {
+        let t = Tokens::of(ui.visuals());
+        ui.painter().circle_filled(dot.center(), 3.5, t.changed);
+    }
+}
+
+/// Weeding: the Weed box switch above the Weed lines combo, each with
+/// the change dot against the defaults; no label column, so the group
+/// stays narrow (the switch names itself, the combo says "Lines: ...").
+/// Every change is one `job.set_weeding` step.
+fn weeding(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
+    let w = cx.snap.job.weed;
+    let default = WeedSettings::default();
+    let labelled = matches!(mode, Mode::Full | Mode::List);
+    let lines_w = if mode == Mode::List {
+        combo_w(ui, mode)
+    } else {
+        COMBO_NARROW
+    };
+    let mut set = None;
+    block(ui, mode, 2, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = metrics::SPACE_2;
+            let changed = w.weed_box != default.weed_box;
+            let base = Setting::WeedBox.card();
+            let card = if changed {
+                format!("{base} {}", weed_changed_note("off"))
+            } else {
+                base.to_string()
+            };
+            // Its width never changes with its state: no jump on a click.
+            let r =
+                groups::compact_switch(ui, Icon::AsGroup, "Weed box", labelled, true, w.weed_box);
+            let name = if changed {
+                "Weed box (modified)"
+            } else {
+                "Weed box"
+            };
+            set_name(ui, &r, name);
+            groups::card(&r, "Weed box", &card, None, false);
+            change_dot(ui, changed);
+            if r.clicked() {
+                set = Some(json!({ "box": !w.weed_box }));
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = metrics::SPACE_2;
+            let changed = w.lines != default.lines;
+            let base = Setting::WeedLines.card();
+            let card = if changed {
+                format!(
+                    "{base} {}",
+                    weed_changed_note(&weed_lines_name(default.lines).to_lowercase())
+                )
+            } else {
+                base.to_string()
+            };
+            let r = sized(ui, lines_w, |ui| {
+                egui::ComboBox::from_id_salt("flatcraft-cut-bar-weed-lines")
+                    .selected_text(format!("Lines: {}", weed_lines_name(w.lines)))
+                    .width(lines_w)
+                    .truncate()
+                    .show_ui(ui, |ui| {
+                        for l in [
+                            WeedLines::Off,
+                            WeedLines::Horizontal,
+                            WeedLines::Vertical,
+                            WeedLines::Both,
+                        ] {
+                            let r = ui.selectable_label(l == w.lines, weed_lines_name(l));
+                            if r.clicked() && l != w.lines {
+                                set = Some(json!({ "lines": job::weed_lines_key(l) }));
+                            }
+                        }
+                    })
+                    .response
+            });
+            let name = if changed {
+                "Weed lines (modified)"
+            } else {
+                "Weed lines"
+            };
+            set_name(ui, &r, name);
+            groups::card(&r, "Weed lines", &card, None, false);
+            change_dot(ui, changed);
+        });
+    });
+    if let Some(params) = set {
+        cx.run("job.set_weeding", params);
     }
 }
 
@@ -839,7 +978,7 @@ const SWITCHES: [Switch; 5] = [
     Switch {
         name: SHOW_NAMES[3],
         icon: Icon::AsGroup,
-        card: "Shows the weed box and weed lines, dashed blue: extra cuts through the waste so it peels off easily. Hiding them here does not change the cut; weeding itself is in the Order list.",
+        card: "Shows the weed box and weed lines on the mat, dashed blue: extra cuts through the waste so it peels off easily. This switch only shows or hides them here and never changes the cut. Turn weeding on or off in the Weeding group.",
     },
     Switch {
         name: SHOW_NAMES[4],
@@ -940,10 +1079,9 @@ fn footer_list(ui: &mut Ui, g: BarGroup, cx: &mut BarCx) {
             }
         }
         BarGroup::Material => material_list(ui, cx, &t),
-        BarGroup::Order => {
-            job::weeding_rows(ui, cx.snap, cx.prepare.sheet_kept, &t, cx.actions);
-            ui.add_space(metrics::SPACE_4);
-            job::compare_link(ui, cx.actions);
+        BarGroup::CutOrder => job::compare_link(ui, cx.actions),
+        BarGroup::Weeding => {
+            job::weeding_values(ui, cx.snap, cx.prepare.sheet_kept, &t, cx.actions);
         }
         BarGroup::Show => show_switches(ui, Mode::List, cx),
     }

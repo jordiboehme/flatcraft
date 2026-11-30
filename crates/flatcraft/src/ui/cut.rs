@@ -917,8 +917,9 @@ fn hint_cards(
     !warnings.is_empty() || !job.issues.is_empty()
 }
 
-/// Details, folded by default: the plan's numbers, the legend, the
-/// project's notes and the troubleshooter.
+/// Details, open by default (still foldable; the fold is remembered like
+/// every section's): the plan's numbers, the legend, the project's notes
+/// and the troubleshooter.
 fn details_section(
     ui: &mut Ui,
     st: &CutState,
@@ -945,7 +946,7 @@ fn details_section(
         DETAILS_CARD,
         &summary,
         live,
-        false,
+        true,
         |ui| {
             blocks::labels(ui, &PLAN_ROWS);
             match &job {

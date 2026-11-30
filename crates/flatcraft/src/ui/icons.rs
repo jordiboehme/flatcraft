@@ -129,6 +129,8 @@ pub enum Icon {
     Pointer,
     /// The Lasso tool of the Select/Lasso toggle.
     Lasso,
+    /// Export: what will be cut, saved as a file for other apps.
+    Export,
     /// "Unlink file": forget the linked file.
     FileX,
     /// The buttons that fold a side panel into its rail.
@@ -143,7 +145,7 @@ macro_rules! svg {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 95] = [
+    pub const ALL: [Icon; 96] = [
         Icon::Import,
         Icon::Trace,
         Icon::Duplicate,
@@ -239,6 +241,7 @@ impl Icon {
         Icon::FileX,
         Icon::PanelRightClose,
         Icon::PanelLeftClose,
+        Icon::Export,
     ];
 
     /// The plain icon a framed "to the cutting area" icon is made from.
@@ -351,6 +354,7 @@ impl Icon {
             Icon::Pipette => svg!("pipette"),
             Icon::Pointer => svg!("mouse-pointer-2"),
             Icon::Lasso => svg!("lasso"),
+            Icon::Export => svg!("share"),
             Icon::AlignLeftArea
             | Icon::AlignCentreArea
             | Icon::AlignRightArea

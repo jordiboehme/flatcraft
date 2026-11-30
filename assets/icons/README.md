@@ -103,6 +103,7 @@ except the two files below.
 | Pick on the mat (Keep) | pipette |
 | Select tool | mouse-pointer-2 |
 | Lasso tool | lasso |
+| Export | share |
 | Simulate (Cut stage) | play |
 | Send (Cut stage) | send |
 | Bring to front | bring-to-front |

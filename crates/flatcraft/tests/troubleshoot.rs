@@ -21,9 +21,7 @@ use serde_json::json;
 fn open_from_send(h: &mut AppHarness) {
     app_mut(h).ui.workspace = Workspace::Cut;
     h.run_plan();
-    // Details, in the Cut panel.
-    h.get_by_role_and_label(Role::Button, "Details").click();
-    h.run_plan();
+    // Details, in the Cut panel (open by default).
     h.get_by_role_and_label(Role::Button, LABEL).click();
     h.run_plan();
 }
