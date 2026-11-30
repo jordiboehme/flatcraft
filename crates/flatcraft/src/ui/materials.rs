@@ -396,6 +396,8 @@ pub fn iron_on_reminder(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut 
     let memo: Option<Memo> = ui.ctx().data(|d| d.get_temp(id));
     let item = match memo {
         Some((k, item)) if k == key => item,
+        // Not iron-on: no reminder, and nothing to build for it.
+        _ if !flatcraft_engine::troubleshoot::iron_on(&input.material) => None,
         old => {
             if input.cut_geometry_if_ready().is_some() {
                 let item = flatcraft_engine::troubleshoot::iron_on_reminder(input);
@@ -403,8 +405,11 @@ pub fn iron_on_reminder(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut 
                     .data_mut(|d| d.insert_temp(id, (key, item.clone())));
                 item
             } else {
+                // The last answer of this document, while every object it
+                // names (and its Mirror button would change) still exists.
                 old.filter(|(k, _)| k.0 == snap.doc_id)
                     .and_then(|(_, item)| item)
+                    .filter(|item| names_only_objects_of(item, snap))
             }
         }
     };
@@ -412,6 +417,21 @@ pub fn iron_on_reminder(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut 
         return;
     };
     show_reminder(ui, &item, snap.doc_id, t, actions);
+}
+
+/// True if every object `item` names, in "Show me" and in its fixes'
+/// arguments, is in the snapshot's document.
+fn names_only_objects_of(item: &Item, snap: &Snapshot) -> bool {
+    let exists = |id: u64| snap.objects.iter().any(|o| o.id == id);
+    let in_args = item.fixes.iter().flat_map(|f| {
+        ["ids", "follow"]
+            .into_iter()
+            .filter_map(|k| f.args.get(k).and_then(serde_json::Value::as_array))
+            .flatten()
+            .filter_map(serde_json::Value::as_u64)
+            .collect::<Vec<_>>()
+    });
+    item.object_ids.iter().copied().chain(in_args).all(exists)
 }
 
 /// The reminder as a hint card: its title, the message, the mirror

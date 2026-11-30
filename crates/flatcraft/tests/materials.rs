@@ -214,6 +214,91 @@ fn iron_on_without_mirror_gets_a_reminder_that_never_blocks() {
     assert!(h.query_by_label(materials::MIRROR_TITLE).is_none());
 }
 
+/// While the plan (and so the cut geometry) is still built, the iron-on
+/// reminder keeps its last answer only while it still holds: never for a
+/// material that is not iron-on, and never when an object it names is
+/// gone (its Mirror button would name old ids).
+#[test]
+fn no_stale_iron_on_reminder_while_the_cut_geometry_is_built() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let b = import_square(&s);
+    s.lock()
+        .unwrap()
+        .execute(
+            "object.move",
+            json!({ "ids": [b], "dx_mm": 80.0 }),
+            Origin::User,
+        )
+        .unwrap();
+    set_material(&s, "heat-transfer-vinyl");
+    let mut h = tall(&dir, &s);
+    cut_stage(&mut h, "Device & Material");
+    h.get_by_label(materials::MIRROR_TITLE);
+    // From here, plans (and their cut geometry) wait for the gate.
+    let open = Arc::new(AtomicBool::new(false));
+    let gate = open.clone();
+    app_mut(&mut h).ui.cut.set_builder(move |input| {
+        while !gate.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        flatcraft_engine::job::build_classified(input)
+    });
+    let frames = |h: &mut AppHarness| {
+        for _ in 0..5 {
+            h.step();
+        }
+    };
+    // The window's input has no cut geometry it could use without a build.
+    let stale = |s: &flatcraft_mcp::SharedSession| {
+        let g = s.lock().unwrap();
+        let st = g.doc();
+        let input = flatcraft_engine::job::JobInput::from_parts(
+            &st.document,
+            g.profiles.plotter(&st.document.job.plotter_id).unwrap(),
+            &g.profiles.material(&st.document.job.material_id).unwrap(),
+        )
+        .with_seed(st.cached_cut_geometry());
+        input.cut_geometry_if_ready().is_none()
+    };
+    // Vinyl and an edit at once: no reminder, though the cache is stale.
+    set_material(&s, "vinyl");
+    s.lock()
+        .unwrap()
+        .execute(
+            "object.move",
+            json!({ "ids": [a], "dx_mm": 2.0 }),
+            Origin::User,
+        )
+        .unwrap();
+    frames(&mut h);
+    assert!(stale(&s));
+    assert!(h.query_by_label(materials::MIRROR_TITLE).is_none());
+    // Back to iron-on, built: the reminder is back.
+    set_material(&s, "heat-transfer-vinyl");
+    open.store(true, Ordering::SeqCst);
+    wait_for_workers(&mut h);
+    h.get_by_label(materials::MIRROR_TITLE);
+    // One of its objects deleted while the plan is built: the remembered
+    // reminder (and its Mirror button) names a deleted object, so it is
+    // not shown.
+    open.store(false, Ordering::SeqCst);
+    s.lock()
+        .unwrap()
+        .execute("object.delete", json!({ "ids": [b] }), Origin::User)
+        .unwrap();
+    frames(&mut h);
+    assert!(stale(&s));
+    assert!(h.query_by_label(materials::MIRROR_TITLE).is_none());
+    // Built: the reminder of what is left.
+    open.store(true, Ordering::SeqCst);
+    wait_for_workers(&mut h);
+    h.get_by_label(materials::MIRROR_TITLE);
+}
+
 #[test]
 fn vinyl_gets_no_mirror_reminder() {
     let dir = tempfile::tempdir().unwrap();
