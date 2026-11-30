@@ -600,7 +600,7 @@ fn allow_sends_the_snapshot_not_the_current_document() {
     h.get_by_role_and_label(Role::Button, "Allow").click();
     h.run_plan();
     // A rebuild would say "Nothing to cut"; the snapshot reaches the USB
-    // transport, which M1 does not have yet.
+    // transport, which does not exist yet.
     let toast = app(&h).ui.toasts.last().cloned().unwrap();
     assert_eq!(toast.text, flatcraft_engine::job::USB_NOT_AVAILABLE);
     assert!(s.lock().unwrap().pending_send().is_none());

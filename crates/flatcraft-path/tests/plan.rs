@@ -226,7 +226,7 @@ fn closed_passes_chain_in_the_plan() {
 #[test]
 fn unchained_closed_passes_are_lifted_laps() {
     // Ruling F6: with `chain_closed_passes` off, closed passes are separate
-    // lifted laps, each with its own overcut, as in M1.
+    // lifted laps, each with its own overcut, as before.
     let mut s = settings();
     s.overcut_mm = 0.5;
     s.passes = 3;

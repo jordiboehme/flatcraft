@@ -389,7 +389,7 @@ fn a_user_preset_with_a_new_built_in_id_is_left_alone_and_explained() {
 
 #[test]
 fn user_presets_made_from_the_old_presets_still_load() {
-    // The four presets of M1 keep their ids, so files made from them stay.
+    // The first four presets keep their ids, so files made from them stay.
     let d = tempdir().unwrap();
     let dir = d.path().join("materials");
     fs::create_dir_all(&dir).unwrap();

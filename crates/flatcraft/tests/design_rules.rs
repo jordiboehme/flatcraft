@@ -650,17 +650,42 @@ fn ui_layout_numbers_come_from_metrics() {
     );
 }
 
+/// A comment word like `M1`, `M2` or `M3` (a milestone name). Ruling ids
+/// (`M2-P13`) and G-code (`M1,1`) are not.
+fn names_a_milestone_in_a_comment(line: &str) -> bool {
+    let Some(at) = line.find("//") else {
+        return false;
+    };
+    let comment = &line[at..];
+    let b = comment.as_bytes();
+    (0..b.len().saturating_sub(1)).any(|i| {
+        b[i] == b'M'
+            && matches!(b[i + 1], b'1'..=b'3')
+            && (i == 0 || !b[i - 1].is_ascii_alphanumeric())
+            && b.get(i + 2)
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && *c != b'-' && *c != b',')
+    })
+}
+
 #[test]
-fn no_ui_source_names_a_milestone() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
+fn no_source_names_a_milestone() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut files = Vec::new();
-    ui_sources(&root, &mut files);
-    for f in &files {
-        let src = std::fs::read_to_string(f).unwrap().to_lowercase();
-        assert!(
-            !src.contains("milestone"),
-            "{} names a milestone",
-            f.display()
-        );
+    for e in std::fs::read_dir(&crates).unwrap() {
+        let src = e.unwrap().path().join("src");
+        if src.is_dir() {
+            ui_sources(&src, &mut files);
+        }
     }
+    assert!(files.len() > 100, "scanned {} files", files.len());
+    let mut bad = Vec::new();
+    for f in &files {
+        let text = std::fs::read_to_string(f).unwrap();
+        for (n, line) in text.lines().enumerate() {
+            if line.to_lowercase().contains("milestone") || names_a_milestone_in_a_comment(line) {
+                bad.push(format!("{}:{}", f.display(), n + 1));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "milestone names: {bad:#?}");
 }

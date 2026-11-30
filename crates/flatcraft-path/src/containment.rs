@@ -140,7 +140,7 @@ fn box_in(inner: Rect, outer: Rect) -> bool {
 /// boundary (a diamond inscribed in a square), the midpoints of the first
 /// [`PROBES`] edges are tried the same way. Partial overlaps fail the box
 /// test. A ring that pokes out of a parent sharing its box can nest
-/// wrongly; M1 accepted that cost.
+/// wrongly; the first version accepted that cost.
 pub(crate) fn nested(
     inner: &[Point],
     ib: Rect,

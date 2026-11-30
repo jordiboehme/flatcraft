@@ -37,7 +37,7 @@ pub fn chain(
     out
 }
 
-/// The passes as separate lifted laps (the M1 way): every closed lap gets
+/// The passes as separate lifted laps (the way the first versions cut): every closed lap gets
 /// its own overcut, and with `reverse_alternate` even passes run in reverse
 /// (and so does their `lap_range`). Passes are numbered from 1.
 pub fn separate(
