@@ -512,10 +512,14 @@ fn agent_job_names_never_reach_the_config_dir() {
         }
     }
     assert!(!d.config.path().join("mcp-token").exists());
-    // Only FlatCraft's own cut log, which every completed send adds to.
+    // Only FlatCraft's own cut log, which every completed send adds to,
+    // and its lock file.
     assert_eq!(
         files(d.config.path()),
-        [flatcraft_engine::cutlog::FILE],
+        [
+            flatcraft_engine::cutlog::FILE,
+            flatcraft_engine::cutlog::LOCK_FILE
+        ],
         "{:?}",
         files(d.config.path())
     );

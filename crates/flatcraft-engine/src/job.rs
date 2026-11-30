@@ -1841,7 +1841,7 @@ mod tests {
                 let mut v: Vec<_> = std::fs::read_dir(d)
                     .unwrap()
                     .map(|e| e.unwrap().file_name())
-                    .filter(|n| n != crate::cutlog::FILE)
+                    .filter(|n| n != crate::cutlog::FILE && n != crate::cutlog::LOCK_FILE)
                     .collect();
                 v.sort();
                 v

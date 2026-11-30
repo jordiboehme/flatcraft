@@ -29,13 +29,21 @@ pub const FILE: &str = "cut-log.jsonl";
 /// The most of the log that is read: the newest part of a larger file.
 const MAX_READ_BYTES: u64 = 16 * 1024 * 1024;
 
+/// The lock file beside the log. Every append and compaction holds an
+/// exclusive lock on it, so the window and a headless `flatcraft mcp`
+/// that share the config dir never lose each other's lines.
+pub const LOCK_FILE: &str = "cut-log.lock";
+
 /// A log larger than this is compacted before the next line is appended
 /// (see [`compact`]), so it stays well inside [`MAX_READ_BYTES`] and old
 /// rated cuts never fall out of what is read.
 const COMPACT_ABOVE_BYTES: u64 = 8 * 1024 * 1024;
 
-/// How many of the newest cuts per material a compaction keeps, rated or
-/// not: as many as `job.history` returns at most.
+/// What a compaction shrinks the log to, about.
+const COMPACT_TO_BYTES: u64 = 4 * 1024 * 1024;
+
+/// How many of the newest cuts per material a compaction always keeps,
+/// rated or not: as many as `job.history` returns at most.
 const KEEP_PER_MATERIAL: usize = 500;
 
 /// How a cut went.
@@ -356,14 +364,22 @@ fn read_tail(file: &Path) -> std::io::Result<Option<String>> {
     Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
-/// Makes a log larger than [`COMPACT_ABOVE_BYTES`] small again. It keeps
-/// every cut that has an outcome (with its newest outcome line) and the
-/// newest [`KEEP_PER_MATERIAL`] cuts of each material; lines that cannot be
-/// read and outcomes of cuts that are gone are dropped. The kept lines stay
-/// in their order and as they were written. The file is replaced
+/// Makes a log larger than [`COMPACT_ABOVE_BYTES`] small again, down to
+/// about [`COMPACT_TO_BYTES`]. The newest [`KEEP_PER_MATERIAL`] cuts of
+/// each material always stay. Of the older ones, the oldest unrated cuts
+/// go first, then, only if that is not enough, the oldest rated ones. A
+/// rated cut keeps its newest outcome line; lines that cannot be read and
+/// outcomes of cuts that are gone are dropped. The kept lines stay in
+/// their order and as they were written. The file is replaced
 /// crash-safely, so a crash leaves the old log or the new one.
+///
+/// A log that cannot shrink to the target is only rewritten when that
+/// frees at least the room between the two limits, so a log of cuts that
+/// all must stay is not rewritten on every append. The caller holds the
+/// log lock ([`LOCK_FILE`]).
 fn compact(file: &Path) -> std::io::Result<()> {
-    if std::fs::metadata(file)?.len() <= COMPACT_ABOVE_BYTES {
+    let len = std::fs::metadata(file)?.len();
+    if len <= COMPACT_ABOVE_BYTES {
         return Ok(());
     }
     let text = String::from_utf8_lossy(&std::fs::read(file)?).into_owned();
@@ -378,24 +394,60 @@ fn compact(file: &Path) -> std::io::Result<()> {
             last_outcome.insert(entry.as_str(), i);
         }
     }
-    // The cuts to keep: rated ones, and the newest per material.
-    let mut keep = std::collections::HashSet::new();
-    let mut per_material: std::collections::HashMap<&str, usize> = Default::default();
-    for (_, line) in lines.iter().rev() {
+    // The cuts, oldest first: id, bytes (with the kept outcome line),
+    // rated, and whether it is one of the newest of its material.
+    struct Cut<'a> {
+        id: &'a str,
+        bytes: u64,
+        rated: bool,
+        newest: bool,
+    }
+    let line_bytes = |i: usize| lines[i].0.len() as u64 + 1;
+    let mut cuts: Vec<Cut> = Vec::new();
+    for (i, (_, line)) in lines.iter().enumerate() {
         if let Some(Line::Cut(e)) = line {
-            let seen = per_material.entry(e.material_id.as_str()).or_default();
-            *seen += 1;
-            if *seen <= KEEP_PER_MATERIAL || last_outcome.contains_key(e.id.as_str()) {
-                keep.insert(e.id.as_str());
-            }
+            let outcome = last_outcome.get(e.id.as_str()).copied();
+            cuts.push(Cut {
+                id: e.id.as_str(),
+                bytes: line_bytes(i) + outcome.map_or(0, line_bytes),
+                rated: outcome.is_some(),
+                newest: false,
+            });
         }
     }
+    let mut per_material: std::collections::HashMap<&str, usize> = Default::default();
+    let materials: Vec<&str> = lines
+        .iter()
+        .filter_map(|(_, l)| match l {
+            Some(Line::Cut(e)) => Some(e.material_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    for (cut, material) in cuts.iter_mut().zip(&materials).rev() {
+        let seen = per_material.entry(material).or_default();
+        *seen += 1;
+        cut.newest = *seen <= KEEP_PER_MATERIAL;
+    }
+    let mut total: u64 = cuts.iter().map(|c| c.bytes).sum();
+    let mut drop = std::collections::HashSet::new();
+    for rated in [false, true] {
+        for c in cuts.iter().filter(|c| c.rated == rated && !c.newest) {
+            if total <= COMPACT_TO_BYTES {
+                break;
+            }
+            total -= c.bytes;
+            drop.insert(c.id);
+        }
+    }
+    let ids: std::collections::HashSet<&str> = cuts.iter().map(|c| c.id).collect();
     let mut out = String::new();
     for (i, (raw, line)) in lines.iter().enumerate() {
         let kept = match line {
-            Some(Line::Cut(e)) => keep.contains(e.id.as_str()),
+            Some(Line::Cut(e)) => !drop.contains(e.id.as_str()),
             Some(Line::Outcome { entry, .. }) => {
-                keep.contains(entry.as_str()) && last_outcome.get(entry.as_str()) == Some(&i)
+                !drop.contains(entry.as_str())
+                    && last_outcome.get(entry.as_str()) == Some(&i)
+                    && ids.contains(entry.as_str())
             }
             None => false,
         };
@@ -404,35 +456,56 @@ fn compact(file: &Path) -> std::io::Result<()> {
             out.push('\n');
         }
     }
+    let new_len = out.len() as u64;
+    if new_len > COMPACT_TO_BYTES && len - new_len < COMPACT_ABOVE_BYTES - COMPACT_TO_BYTES {
+        return Ok(());
+    }
+    #[cfg(test)]
+    tests::during_compaction();
     flatcraft_device::fsio::write_atomic(file, out.as_bytes())
 }
 
-/// Appends one line. A last line that a crash left without its line end
-/// gets one first, so the new line stays readable. A large log is
-/// compacted first ([`compact`]).
+/// Runs `f` while holding the exclusive log lock ([`LOCK_FILE`]).
+fn locked<T>(config_dir: &Path, f: impl FnOnce() -> std::io::Result<T>) -> std::io::Result<T> {
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(config_dir.join(LOCK_FILE))?;
+    lock.lock()?;
+    let result = f();
+    let _ = lock.unlock();
+    result
+}
+
+/// Appends one line under the log lock. A last line that a crash left
+/// without its line end gets one first, so the new line stays readable. A
+/// large log is compacted first ([`compact`]).
 fn append_line(config_dir: &Path, line: &Line) -> std::io::Result<()> {
     std::fs::create_dir_all(config_dir)?;
     let file = path(config_dir);
-    // Best effort: a log that cannot be compacted still takes the line.
-    let _ = compact(&file);
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .read(true)
-        .open(&file)?;
-    let mut text = String::new();
-    if f.metadata()?.len() > 0 {
-        f.seek(SeekFrom::End(-1))?;
-        let mut last = [0u8; 1];
-        f.read_exact(&mut last)?;
-        if last[0] != b'\n' {
-            text.push('\n');
+    locked(config_dir, || {
+        // Best effort: a log that cannot be compacted still takes the line.
+        let _ = compact(&file);
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .read(true)
+            .open(&file)?;
+        let mut text = String::new();
+        if f.metadata()?.len() > 0 {
+            f.seek(SeekFrom::End(-1))?;
+            let mut last = [0u8; 1];
+            f.read_exact(&mut last)?;
+            if last[0] != b'\n' {
+                text.push('\n');
+            }
         }
-    }
-    text.push_str(&serde_json::to_string(line).map_err(std::io::Error::other)?);
-    text.push('\n');
-    f.write_all(text.as_bytes())?;
-    f.sync_data()
+        text.push_str(&serde_json::to_string(line).map_err(std::io::Error::other)?);
+        text.push('\n');
+        f.write_all(text.as_bytes())?;
+        f.sync_data()
+    })
 }
 
 /// Appends a completed send.
@@ -463,4 +536,161 @@ pub(crate) fn append_outcome(
 /// `target`. Only a cut on a plotter: File Output cut nothing yet.
 pub fn asks_after(target: &Target) -> bool {
     matches!(target, Target::Usb)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::sync::{Arc, Mutex};
+
+    thread_local! {
+        /// Runs once in the next compaction, after the log is read and
+        /// before it is replaced.
+        static DURING: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
+    }
+
+    pub(super) fn during_compaction() {
+        if let Some(f) = DURING.with(|d| d.borrow_mut().take()) {
+            f();
+        }
+    }
+
+    fn entry(id: &str, material: &str, pad: usize) -> CutEntry {
+        CutEntry {
+            id: id.into(),
+            date: "2026-11-30T10:00:00Z".into(),
+            document: "x".repeat(pad),
+            path: None,
+            plotter_id: "silhouette-cameo-2".into(),
+            plotter: "Silhouette Cameo 2".into(),
+            material_id: material.into(),
+            material: material.into(),
+            mat_id: "cutting-mat-12x12".into(),
+            mat: "Cutting mat".into(),
+            speed: 5,
+            force: 10,
+            passes: 1,
+            strategy: CutStrategy::default(),
+            keep_mode: None,
+            size: JobSize {
+                bytes: 1,
+                toolpaths: 1,
+                cut_mm: 1.0,
+                travel_mm: 1.0,
+            },
+            target: Target::Usb,
+            calibration: None,
+            outcome: None,
+        }
+    }
+
+    /// A log of `n` cuts of `material`, each about `pad` bytes, written
+    /// directly.
+    fn write_log(dir: &Path, n: usize, material: &str, pad: usize) {
+        let mut text = String::new();
+        for i in 0..n {
+            let line = Line::Cut(Box::new(entry(&format!("c{i}"), material, pad)));
+            text.push_str(&serde_json::to_string(&line).unwrap());
+            text.push('\n');
+        }
+        std::fs::write(path(dir), text).unwrap();
+    }
+
+    /// The window and a headless server share the config dir: a line
+    /// another process appends while one compacts is never lost, because
+    /// both take the log lock. Two handles of the lock file stand for the
+    /// two processes.
+    #[test]
+    fn an_append_during_a_compaction_waits_and_survives() {
+        let dir = tempfile::tempdir().unwrap();
+        // 9 MB of old unrated cuts: the next append compacts.
+        write_log(dir.path(), 4500, "vinyl", 2000);
+        let other: Arc<Mutex<Option<std::thread::JoinHandle<()>>>> = Arc::default();
+        let (config, slot) = (dir.path().to_path_buf(), other.clone());
+        DURING.with(|d| {
+            *d.borrow_mut() = Some(Box::new(move || {
+                let second = std::fs::File::options()
+                    .write(true)
+                    .open(config.join(LOCK_FILE))
+                    .expect("the lock file exists while a compaction runs");
+                assert!(
+                    matches!(second.try_lock(), Err(std::fs::TryLockError::WouldBlock)),
+                    "another process could append during the compaction"
+                );
+                let config = config.clone();
+                *slot.lock().unwrap() = Some(std::thread::spawn(move || {
+                    append(&config, &entry("other", "vinyl", 10)).unwrap();
+                }));
+            }));
+        });
+        append(dir.path(), &entry("mine", "vinyl", 10)).unwrap();
+        let handle = other.lock().unwrap().take().expect("the compaction ran");
+        handle.join().unwrap();
+        let log = read(dir.path());
+        assert!(log.get("mine").is_some());
+        assert!(
+            log.get("other").is_some(),
+            "the other process's line was lost"
+        );
+        assert!(std::fs::metadata(path(dir.path())).unwrap().len() <= COMPACT_TO_BYTES + 4096);
+    }
+
+    /// A log whose cuts must all stay (the newest of their material) is
+    /// not rewritten on every append: a compaction that frees little does
+    /// not replace the file.
+    #[cfg(unix)]
+    #[test]
+    fn a_log_that_cannot_shrink_is_not_rewritten_on_every_append() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        // 500 cuts of one material, 20 KB each: 10 MB that must stay.
+        write_log(dir.path(), KEEP_PER_MATERIAL, "vinyl", 20_000);
+        let inode = || std::fs::metadata(path(dir.path())).unwrap().ino();
+        let first = inode();
+        for i in 0..3 {
+            append(dir.path(), &entry(&format!("new{i}"), "vinyl", 20_000)).unwrap();
+            assert_eq!(inode(), first, "append {i} rewrote the log");
+        }
+        let log = read(dir.path());
+        assert_eq!(log.entries.len(), KEEP_PER_MATERIAL + 3);
+    }
+
+    /// Unrated cuts go first; rated ones beyond the newest per material
+    /// go only when that is not enough.
+    #[test]
+    fn compaction_drops_old_unrated_cuts_before_rated_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        // Old rated cuts (1 MB), then 9 MB of unrated, then a recent batch.
+        let mut text = String::new();
+        let mut push = |line: &Line| {
+            text.push_str(&serde_json::to_string(line).unwrap());
+            text.push('\n');
+        };
+        for i in 0..500 {
+            push(&Line::Cut(Box::new(entry(&format!("r{i}"), "vinyl", 2000))));
+            push(&Line::Outcome {
+                entry: format!("r{i}"),
+                outcome: Outcome {
+                    verdict: Verdict::Good,
+                    note: String::new(),
+                    date: "2026-11-30T10:00:00Z".into(),
+                },
+            });
+        }
+        for i in 0..4500 {
+            push(&Line::Cut(Box::new(entry(&format!("u{i}"), "vinyl", 2000))));
+        }
+        std::fs::write(path(dir.path()), text).unwrap();
+        append(dir.path(), &entry("now", "vinyl", 10)).unwrap();
+        let log = read(dir.path());
+        let len = std::fs::metadata(path(dir.path())).unwrap().len();
+        assert!(len <= COMPACT_TO_BYTES + 4096, "{len}");
+        assert!(
+            (0..500).all(|i| log.get(&format!("r{i}")).is_some()),
+            "a rated cut went"
+        );
+        assert!(log.get("u0").is_none());
+        assert!(log.get("u4499").is_some() && log.get("now").is_some());
+    }
 }

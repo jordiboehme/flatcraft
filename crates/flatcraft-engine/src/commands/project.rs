@@ -1272,7 +1272,7 @@ pub(crate) mod tests {
             assert!(moved.is_dir(), "{id}: the swap ran before the open");
             assert!(r.is_err(), "{id}: {r:?}");
             let mut after = listing(config.path());
-            after.retain(|n| n != crate::cutlog::FILE);
+            after.retain(|n| n != crate::cutlog::FILE && n != crate::cutlog::LOCK_FILE);
             assert_eq!(after, before, "{id} wrote into the config dir");
             assert_eq!(
                 std::fs::read_dir(&moved).unwrap().count(),
