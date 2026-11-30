@@ -105,6 +105,39 @@ fn agent_pill_shows_recent_activity() {
     h.get_by_label("Agent connected");
 }
 
+/// The agent pill and the toasts go by the window's clock: an agent
+/// command is stamped by it, and moving it moves the pill to idle and lets
+/// a toast expire, without sleeping.
+#[test]
+fn agent_pill_and_toasts_go_by_the_window_clock() {
+    use flatcraft::ui::toasts::{LIFETIME, Toast};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    // An hour ahead of the real clock: a stamp taken from it would look old.
+    let now = Arc::new(Mutex::new(Instant::now() + Duration::from_secs(3600)));
+    let c = now.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| {
+        a.with_agent().with_clock(move || *c.lock().unwrap())
+    });
+    s.lock()
+        .unwrap()
+        .execute("document.state", json!({}), Origin::Agent)
+        .unwrap();
+    app_mut(&mut h).toast(Toast::info("Hello from the clock test."));
+    h.run_plan();
+    h.get_by_label("Agent connected");
+    h.get_by_label_contains("Hello from the clock test.");
+    *now.lock().unwrap() += flatcraft::ui::AGENT_ACTIVE.max(LIFETIME) + Duration::from_secs(1);
+    h.run_plan();
+    h.get_by_label("Agent idle");
+    assert!(
+        h.query_by_label_contains("Hello from the clock test.")
+            .is_none()
+    );
+}
+
 #[test]
 fn home_shows_new_open_and_recent_projects() {
     let dir = tempfile::tempdir().unwrap();

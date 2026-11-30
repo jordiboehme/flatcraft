@@ -130,7 +130,7 @@ impl FlatcraftMcp {
             session
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .last_agent_activity = Some(std::time::Instant::now());
+                .mark_agent_activity();
             check(&session).0.to_json()
         })
         .await;
@@ -193,7 +193,7 @@ impl FlatcraftMcp {
         let on_change = Arc::clone(&self.on_change);
         tokio::task::spawn_blocking(move || {
             let mut s = session.lock().unwrap_or_else(|p| p.into_inner());
-            s.last_agent_activity = Some(std::time::Instant::now());
+            s.mark_agent_activity();
             let out = f(&mut s);
             drop(s);
             if notify {

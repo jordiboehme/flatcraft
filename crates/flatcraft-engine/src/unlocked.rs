@@ -133,7 +133,7 @@ impl Key {
 /// [`Session::execute`] does before it runs a command.
 fn begin(s: &mut Session, origin: Origin) {
     if origin == Origin::Agent {
-        s.last_agent_activity = Some(std::time::Instant::now());
+        s.mark_agent_activity();
     }
     s.refresh_prefs(std::time::Instant::now());
 }

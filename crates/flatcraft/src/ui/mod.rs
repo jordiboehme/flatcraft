@@ -625,8 +625,11 @@ impl FlatCraftApp {
     }
 
     /// Reads the time from `clock` instead of `Instant::now` (tests).
+    /// Also the session's clock, so agent activity is stamped by it and
+    /// the agent pill agrees.
     pub fn with_clock(mut self, clock: impl Fn() -> Instant + Send + Sync + 'static) -> Self {
         self.clock = std::sync::Arc::new(clock);
+        lock(&self.session).clock = flatcraft_engine::session::AgentClock(self.clock.clone());
         self
     }
 

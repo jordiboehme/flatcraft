@@ -697,7 +697,13 @@ pub struct Session {
     pub has_ui: bool,
     /// Directory of the preferences and user presets. Agents may not write here.
     pub config_dir: PathBuf,
+    /// When an agent last ran a command, by [`Session::clock`] (see
+    /// [`Session::mark_agent_activity`]).
     pub last_agent_activity: Option<Instant>,
+    /// The monotonic clock agent activity is stamped with. The window sets
+    /// its own clock here, so its agent pill and the stamps agree; tests
+    /// move it without sleeping.
+    pub clock: AgentClock,
     /// Bytes sent to and read from plotters in this session.
     pub byte_log: ByteLog,
     /// A send that waits for confirmation in the GUI (see `confirm_pending`).
@@ -730,6 +736,22 @@ pub struct Session {
     /// command id.
     #[doc(hidden)]
     pub unlocked_hook: Option<UnlockedHook>,
+}
+
+/// A monotonic clock (see [`Session::clock`]).
+#[derive(Clone)]
+pub struct AgentClock(pub Arc<dyn Fn() -> Instant + Send + Sync>);
+
+impl Default for AgentClock {
+    fn default() -> Self {
+        Self(Arc::new(Instant::now))
+    }
+}
+
+impl std::fmt::Debug for AgentClock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AgentClock")
+    }
 }
 
 /// A test hook for the compute step of a command that runs off the
@@ -789,6 +811,7 @@ impl Session {
             has_ui,
             config_dir,
             last_agent_activity: None,
+            clock: AgentClock::default(),
             byte_log: ByteLog::new(),
             pending_send: None,
             next_pending_id: 1,
@@ -820,6 +843,7 @@ impl Session {
             has_ui: self.has_ui,
             config_dir: self.config_dir.clone(),
             last_agent_activity: None,
+            clock: self.clock.clone(),
             byte_log: ByteLog::new(),
             pending_send: None,
             next_pending_id: 1,
@@ -1258,6 +1282,11 @@ impl Session {
         Ok(value)
     }
 
+    /// Notes that an agent is active now, by [`Session::clock`].
+    pub fn mark_agent_activity(&mut self) {
+        self.last_agent_activity = Some((self.clock.0)());
+    }
+
     /// Runs a registry command. Commands that change the document record an
     /// undo step and mark it dirty. A failed command leaves the document as it
     /// was and records nothing.
@@ -1268,7 +1297,7 @@ impl Session {
         origin: Origin,
     ) -> Result<serde_json::Value, CommandError> {
         if origin == Origin::Agent {
-            self.last_agent_activity = Some(Instant::now());
+            self.mark_agent_activity();
         }
         self.refresh_prefs(Instant::now());
         let command =

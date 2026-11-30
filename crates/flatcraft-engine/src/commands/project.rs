@@ -659,7 +659,7 @@ pub fn save_unlocked(
     {
         let mut s = lock();
         if origin == Origin::Agent {
-            s.last_agent_activity = Some(std::time::Instant::now());
+            s.mark_agent_activity();
         }
         s.refresh_prefs(std::time::Instant::now());
         let mut p = Some(p);
