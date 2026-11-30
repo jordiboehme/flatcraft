@@ -204,7 +204,11 @@ pub const PARALLEL_DEG: f64 = 1.0;
 /// one line each, empty when there are none:
 ///
 /// - a **back-and-forth segment**: a path that turns round on itself (a
-///   turn within [`PARALLEL_DEG`] of 180 deg), a zero-area spur;
+///   turn within [`PARALLEL_DEG`] of 180 deg, and the end of the shorter
+///   arm within [`DOUBLE_EDGE_NEAR_MM`] of the longer one), a zero-area
+///   spur. A narrow notch whose straight sides part at once is a shape;
+///   one drawn of many short segments is still seen as a double edge
+///   near its tip;
 /// - a **double edge**: two segments side by side, within
 ///   [`DOUBLE_EDGE_NEAR_MM`] over at least [`DOUBLE_EDGE_MIN_RUN_MM`],
 ///   whether they run the same way or against each other. Inside one ring
@@ -261,7 +265,14 @@ pub fn outline_flaws(paths: &[BezPath]) -> Vec<String> {
             };
             let (u, v) = (b - a, c - b);
             let scale = u.hypot() * v.hypot();
-            if scale > 0.0 && u.dot(v) < 0.0 && u.cross(v).abs() <= parallel * scale {
+            // The end of the shorter arm lies on the longer one: it runs
+            // back along it. A narrow notch parts at once instead.
+            let back_along = if u.hypot() <= v.hypot() {
+                segment_distance(a, b, c)
+            } else {
+                segment_distance(c, a, b)
+            } <= DOUBLE_EDGE_NEAR_MM;
+            if scale > 0.0 && u.dot(v) < 0.0 && u.cross(v).abs() <= parallel * scale && back_along {
                 flaws.push(format!(
                     "back-and-forth segment at ({:.4}, {:.4})",
                     b.x, b.y
@@ -545,6 +556,44 @@ mod tests {
 
     /// The shapes a single object may have are no flaws: a V-notch of
     /// 2 deg made of short segments, and a cusp between two curves.
+    #[test]
+    fn a_narrow_notch_is_no_back_and_forth() {
+        // A notch of 1 deg and one of 0.5 deg with straight 10 mm sides:
+        // the tips turn within 1 deg of 180, but the sides part at once,
+        // 0.17 and 0.09 mm apart at their ends. That is a shape, not a
+        // spur that runs back along itself.
+        for deg in [1.0_f64, 0.5] {
+            let half = 10.0 * (deg.to_radians() / 2.0).tan();
+            let notch = poly(
+                &[
+                    (0.0, 0.0),
+                    (20.0, 0.0),
+                    (20.0, 20.0),
+                    (10.0 + half, 20.0),
+                    (10.0, 10.0),
+                    (10.0 - half, 20.0),
+                    (0.0, 20.0),
+                ],
+                true,
+            );
+            assert_eq!(outline_flaws(&[notch]), Vec::<String>::new(), "{deg} deg");
+        }
+        // A real spur still is one: out 5 mm and back within 0.001 mm.
+        let spur = poly(
+            &[
+                (0.0, 0.0),
+                (20.0, 0.0),
+                (20.0, 20.0),
+                (10.0, 20.0),
+                (10.0, 15.0),
+                (10.001, 20.0),
+                (0.0, 20.0),
+            ],
+            true,
+        );
+        assert_eq!(outline_flaws(&[spur]).len(), 1);
+    }
+
     #[test]
     fn notches_and_cusps_are_no_flaws() {
         let half = 10.0 * 1_f64.to_radians().tan();

@@ -1494,6 +1494,13 @@ pub(crate) mod tests {
     /// outsides: the fill of a gap pushes each side into the area on the
     /// left of its edge.
     #[test]
+    fn the_weld_fills_every_pair_the_quality_check_calls_parallel() {
+        // Structural: edges the quality check counts as one edge cut twice
+        // (within PARALLEL_DEG) always face within FACING_DEG.
+        assert_eq!(FACING_DEG, 2.0 * flatcraft_sim::source::PARALLEL_DEG);
+    }
+
+    #[test]
     fn painted_outsides_run_counter_clockwise() {
         let options = CutOptions::default();
         for path in [

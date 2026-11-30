@@ -518,7 +518,30 @@ fn cross_object_flaws(s: &mut Session, mode: &str) -> Vec<String> {
         .map(|p| p.path.clone())
         .collect();
     assert!(!paths.is_empty(), "{mode}: nothing is cut");
-    source::outline_flaws(&paths)
+    let mut flaws = source::outline_flaws(&paths);
+    // What is kept of a visible outline (its region, read by the plan for
+    // weeding) holds no slit or spur either: each object on its own.
+    for (id, region) in &g.regions {
+        let rings: Vec<BezPath> = region
+            .iter()
+            .filter(|c| c.len() >= 3)
+            .map(|c| {
+                let mut p = BezPath::new();
+                p.move_to((c[0][0], c[0][1]));
+                for q in &c[1..] {
+                    p.line_to((q[0], q[1]));
+                }
+                p.close_path();
+                p
+            })
+            .collect();
+        flaws.extend(
+            source::outline_flaws(&rings)
+                .into_iter()
+                .map(|f| format!("region of {}: {f}", id.0)),
+        );
+    }
+    flaws
 }
 
 /// A rectangle: x, y, width, height.

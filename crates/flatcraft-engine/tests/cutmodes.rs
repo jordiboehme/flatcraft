@@ -744,6 +744,29 @@ fn ring_area(g: &CutGeometry, ids: &[ObjectId]) -> f64 {
 /// a square's top edge, and two circles that touch. None gains a spur, a
 /// slit or an extra piece, whichever way their flattening falls.
 #[test]
+fn large_curves_that_rest_on_each_other_leave_no_double_edge() {
+    // A disc of radius 200 resting on a square (and on another such
+    // disc): near the touch their flattened edges run side by side at
+    // well under 2 deg for a long way. Every pair the quality check calls
+    // a double edge (parallel within 1 deg, within 0.01 mm, 0.05 mm or
+    // longer) faces within the weld's 2 deg and is filled, so none is
+    // left in either cross-object mode.
+    let big = |cx: f64, cy: f64| kurbo::Circle::new((cx, cy), 200.0).to_path(1e-4);
+    for mode in [CutMode::MergedOutline, CutMode::VisibleOutline] {
+        for (name, other) in [
+            ("on a square", rect(-100.0, 200.0, 100.0, 230.0)),
+            ("on a disc", big(0.0, 400.0)),
+        ] {
+            let mut doc = Document::new(job_settings());
+            let a = add(&mut doc, "big", vec![filled(big(0.0, 0.0))], mode);
+            let b = add(&mut doc, "other", vec![filled(other)], mode);
+            let g = geometry(&doc);
+            assert_eq!(flaws(&g, &[a, b]), Vec::<String>::new(), "{name}, {mode:?}");
+        }
+    }
+}
+
+#[test]
 fn merged_curves_that_meet_stay_clean() {
     let disc_area = std::f64::consts::PI * 100.0;
     for phase in [0.0, 1.0, 2.5, 4.0, 7.0, 30.0] {
