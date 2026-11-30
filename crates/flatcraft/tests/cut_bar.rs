@@ -233,6 +233,30 @@ fn show_toggles_hide_order_travel_weed_and_kept() {
     assert!(s.lock().unwrap().doc().document.job.weed.weed_box);
 }
 
+/// With nothing planned, the switches of the plan are dimmed with the
+/// reason; the grid still works.
+#[test]
+fn show_switches_are_dimmed_without_a_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    let dimmed = |h: &AppHarness, name: &str| {
+        h.get_by_role_and_label(Role::CheckBox, name)
+            .accesskit_node()
+            .is_disabled()
+    };
+    assert!(!dimmed(&h, "Grid"));
+    for name in ["Order numbers", "Travel", "Weed paths", "Kept and waste"] {
+        assert!(dimmed(&h, name), "{name}");
+    }
+    import_square(&s);
+    h.run_plan();
+    for name in ["Order numbers", "Travel", "Kept and waste"] {
+        assert!(!dimmed(&h, name), "{name}");
+    }
+}
+
 #[test]
 fn cut_bar_folds_like_the_ribbon() {
     let mut last = Level::Full;
@@ -626,6 +650,7 @@ fn cut_texts_have_no_em_dash() {
         cut_bar::BLADE_CARD,
         cut_bar::PICK_FIRST,
         cut_bar::SENDS_TO_CARD,
+        cut_bar::NO_PLAN,
         cut_bar::EDIT_MATERIAL,
         cut::DETAILS_CARD,
         cut::SIMULATION_CARD,

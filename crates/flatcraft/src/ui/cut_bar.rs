@@ -792,6 +792,9 @@ const SWITCHES: [Switch; 5] = [
     },
 ];
 
+/// Why the Show switches of the plan are dimmed while there is none.
+pub const NO_PLAN: &str = "There is no planned cut to show yet. Import or turn on something to cut, or fix what the Cut panel names.";
+
 /// The value of the Show switch `i`.
 fn switch_value<'a>(cx: &'a mut BarCx, i: usize) -> &'a mut bool {
     match i {
@@ -808,9 +811,17 @@ fn switch_value<'a>(cx: &'a mut BarCx, i: usize) -> &'a mut bool {
 fn show_switches(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     let labelled = matches!(mode, Mode::Full | Mode::List);
     let weed_why = super::cut::weed_why(cx.snap, super::cut::sheet_kept_now(cx.cut, cx.snap));
+    // The plan shown (the one before while a new one is built, so the
+    // switches do not blink).
+    let planned = matches!(super::cut::shown_plan(cx.cut), Some(Ok(_)));
     let one = |ui: &mut Ui, i: usize, cx: &mut BarCx| {
         let s = &SWITCHES[i];
-        let why = if i == 3 { weed_why } else { None };
+        let why = match i {
+            0 => None,
+            _ if !planned => Some(NO_PLAN),
+            3 => weed_why,
+            _ => None,
+        };
         let on = *switch_value(cx, i);
         let r = groups::compact_switch(ui, s.icon, s.name, labelled, why.is_none(), on);
         groups::card(&r, s.name, s.card, why, false);

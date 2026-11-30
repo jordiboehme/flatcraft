@@ -689,7 +689,8 @@ impl FlatCraftApp {
             can_undo,
             can_redo,
             text_focused: ctx.text_edit_focused(),
-            send_ready: matches!(self.ui.cut.plan, Some(Ok(_))),
+            // The Send button's own gate: no item that the button dims.
+            send_ready: snap.is_some_and(|sn| cut::send_gate(&self.ui.cut, sn).is_ok()),
             recent: &recent,
             modal: modal_open(self),
         })

@@ -1145,3 +1145,34 @@ fn reconnect_asks_for_the_moved_file() {
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0].title, "Reconnect file");
 }
+
+/// The File menu's Send item follows the Send button's gate: dimmed while
+/// the button is (here: a plotter on USB), enabled on File Output.
+#[test]
+fn the_send_item_follows_the_send_buttons_gate() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    let model = |h: &mut AppHarness| {
+        let ctx = h.ctx.clone();
+        let snap = flatcraft::ui::prepare::snapshot(app_mut(h), &ctx);
+        app(h).menu_model(&ctx, Some(&snap))
+    };
+    assert!(leaf(&model(&mut h), &Cmd::SendToFile).enabled);
+    s.lock()
+        .unwrap()
+        .execute(
+            "job.set_plotter",
+            serde_json::json!({ "id": "silhouette-cameo-2" }),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap();
+    h.run_plan();
+    assert!(
+        !leaf(&model(&mut h), &Cmd::SendToFile).enabled,
+        "USB: not yet"
+    );
+}

@@ -734,7 +734,7 @@ fn cut_panel(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut
 /// The plan the panel's hint cards come from: the current plan, or while
 /// the plan of the latest change is built, the plan before (so the cards
 /// do not blink).
-fn shown_plan(st: &CutState) -> Option<&Plan> {
+pub fn shown_plan(st: &CutState) -> Option<&Plan> {
     match &st.plan {
         None if st.planning() => st.previous.as_ref(),
         p => p.as_ref(),
