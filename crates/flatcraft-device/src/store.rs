@@ -23,8 +23,8 @@ const PLOTTER_REPLACE_KEYS: &[&str] = &[
 /// Keys of older versions that no longer exist; dropped when a user preset is loaded.
 const LEGACY_PLOTTER_KEYS: &[&str] = &["margins"];
 /// `corner_mode` is an enum: a child replaces it whole, so two variants never
-/// merge into one table.
-const MATERIAL_REPLACE_KEYS: &[&str] = &["corner_mode"];
+/// merge into one table. The same holds in a per-plotter override.
+const MATERIAL_REPLACE_KEYS: &[&str] = &["corner_mode", "overrides.*.corner_mode"];
 /// Keys a preset sets for itself, never inherited or compared with its
 /// parent. Notes belong to one preset: a child starts without them.
 const META_KEYS: &[&str] = &["id", "name", "inherits", NOTES_KEY];
@@ -90,15 +90,47 @@ pub struct PresetInfo {
     pub simulator: bool,
 }
 
-/// Merge `over` onto `base`. Plain sub-tables merge key by key. Top-level
-/// keys in `replace_keys` and any array value are replaced whole; a nested
-/// key with such a name merges like any other table.
+/// The dotted key of `k` below `prefix` (the top level: an empty prefix).
+fn dotted(prefix: &str, k: &str) -> String {
+    if prefix.is_empty() {
+        k.to_string()
+    } else {
+        format!("{prefix}.{k}")
+    }
+}
+
+/// True if the table at the dotted key `key` is replaced whole: `key`
+/// matches one of `replace_keys`, dotted paths in which `*` stands for any
+/// one name (`overrides.*.corner_mode`).
+fn replaced(key: &str, replace_keys: &[&str]) -> bool {
+    replace_keys.iter().any(|pattern| {
+        let mut want = pattern.split('.');
+        let mut have = key.split('.');
+        loop {
+            match (want.next(), have.next()) {
+                (None, None) => return true,
+                (Some(w), Some(h)) if w == "*" || w == h => {}
+                _ => return false,
+            }
+        }
+    })
+}
+
+/// Merge `over` onto `base`. Plain sub-tables merge key by key. Tables at
+/// the dotted keys in `replace_keys` (`*` stands for any one name, see
+/// [`replaced`]) and any array value are replaced whole; a key with such a
+/// name somewhere else merges like any other table.
 pub fn merge_tables(base: &Table, over: &Table, replace_keys: &[&str]) -> Table {
+    merge_at("", base, over, replace_keys)
+}
+
+fn merge_at(prefix: &str, base: &Table, over: &Table, replace_keys: &[&str]) -> Table {
     let mut out = base.clone();
     for (k, v) in over {
+        let key = dotted(prefix, k);
         let merged = match (out.get(k), v) {
-            (Some(Value::Table(b)), Value::Table(o)) if !replace_keys.contains(&k.as_str()) => {
-                Value::Table(merge_tables(b, o, &[]))
+            (Some(Value::Table(b)), Value::Table(o)) if !replaced(&key, replace_keys) => {
+                Value::Table(merge_at(&key, b, o, replace_keys))
             }
             _ => v.clone(),
         };
@@ -109,14 +141,19 @@ pub fn merge_tables(base: &Table, over: &Table, replace_keys: &[&str]) -> Table 
 
 /// Fields of `profile` that differ from `parent`, same nesting rules as merge.
 fn diff_tables(parent: &Table, profile: &Table, replace_keys: &[&str]) -> Table {
+    diff_at("", parent, profile, replace_keys)
+}
+
+fn diff_at(prefix: &str, parent: &Table, profile: &Table, replace_keys: &[&str]) -> Table {
     let mut out = Table::new();
     for (k, v) in profile {
-        if META_KEYS.contains(&k.as_str()) {
+        if prefix.is_empty() && META_KEYS.contains(&k.as_str()) {
             continue;
         }
+        let key = dotted(prefix, k);
         match (parent.get(k), v) {
-            (Some(Value::Table(p)), Value::Table(c)) if !replace_keys.contains(&k.as_str()) => {
-                let d = diff_tables(p, c, &[]);
+            (Some(Value::Table(p)), Value::Table(c)) if !replaced(&key, replace_keys) => {
+                let d = diff_at(&key, p, c, replace_keys);
                 if !d.is_empty() {
                     out.insert(k.clone(), Value::Table(d));
                 }
@@ -148,8 +185,8 @@ fn find_removed(
         };
         match (child.get(k), pv) {
             (None, _) => return Some(key),
-            (Some(Value::Table(c)), Value::Table(p)) if !replace_keys.contains(&k.as_str()) => {
-                if let Some(r) = find_removed(&key, p, c, &[]) {
+            (Some(Value::Table(c)), Value::Table(p)) if !replaced(&key, replace_keys) => {
+                if let Some(r) = find_removed(&key, p, c, replace_keys) {
                     return Some(r);
                 }
             }
@@ -288,8 +325,8 @@ fn flatten_keys(prefix: &str, t: &Table, replace_keys: &[&str], out: &mut Vec<St
             format!("{prefix}.{k}")
         };
         match v {
-            Value::Table(sub) if !replace_keys.contains(&k.as_str()) => {
-                flatten_keys(&key, sub, &[], out)
+            Value::Table(sub) if !replaced(&key, replace_keys) => {
+                flatten_keys(&key, sub, replace_keys, out)
             }
             Value::Array(mats) if prefix.is_empty() && k == "media" => {
                 out.extend(
@@ -1202,6 +1239,43 @@ mod tests {
 
     fn resolves() -> usize {
         RESOLVES.with(Cell::get)
+    }
+
+    /// A nested replace key (`overrides.*.corner_mode`) replaces the
+    /// table whole in a merge, and a diff against the parent gives it back
+    /// whole, so merging the diff again gives the same result.
+    #[test]
+    fn a_nested_replace_key_replaces_whole_and_survives_a_diff() {
+        let t = |s: &str| s.parse::<Table>().unwrap();
+        let parent = t(
+            "[overrides.cameo.corner_mode.LiftOvershoot]\novershoot_mm = 0.1\n[overrides.cameo]\nspeed = 3\n",
+        );
+        let own = t("[overrides.cameo.corner_mode.Other]\nlimit = 2\n");
+        let keys = MATERIAL_REPLACE_KEYS;
+        let merged = merge_tables(&parent, &own, keys);
+        let cameo = &merged["overrides"]["cameo"];
+        assert_eq!(
+            cameo["corner_mode"],
+            t("[Other]\nlimit = 2").into(),
+            "the nested variant is replaced whole, never merged with the parent's"
+        );
+        assert_eq!(cameo["speed"], Value::Integer(3), "the rest still merges");
+        let diff = diff_tables(&parent, &merged, keys);
+        assert_eq!(diff, own);
+        assert_eq!(merge_tables(&parent, &diff, keys), merged);
+        assert!(find_removed("", &parent, &merged, keys).is_none());
+        let mut flat = Vec::new();
+        flatten_keys("", &own, keys, &mut flat);
+        assert_eq!(flat, vec!["overrides.cameo.corner_mode".to_string()]);
+        // Same variant, other value: the result is as before.
+        let tweak = t("[overrides.cameo.corner_mode.LiftOvershoot]\novershoot_mm = 0.2\n");
+        assert_eq!(
+            merge_tables(&parent, &tweak, keys)["overrides"]["cameo"]["corner_mode"],
+            t("[LiftOvershoot]\novershoot_mm = 0.2").into()
+        );
+        assert!(replaced("overrides.x.corner_mode", keys));
+        assert!(!replaced("overrides.corner_mode", keys));
+        assert!(!replaced("a.corner_mode", keys));
     }
 
     #[test]

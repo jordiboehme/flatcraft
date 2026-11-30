@@ -1467,7 +1467,8 @@ fn corner_mode_and_min_radius_override_per_plotter() {
     assert_eq!(
         st.modified_material_fields("user-my-paper"),
         [
-            "overrides.silhouette-cameo-2.corner_mode.LiftOvershoot.overshoot_mm",
+            // The corner mode is one key, replaced whole like the top-level one.
+            "overrides.silhouette-cameo-2.corner_mode",
             "overrides.silhouette-cameo-2.min_radius_mm"
         ]
     );
