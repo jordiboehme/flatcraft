@@ -101,6 +101,7 @@ pub(crate) fn painted(
     } else {
         0.0
     };
+    let options = &super::for_knife(options, min_width);
     let placed = affine * &path.path;
     let mut out = Painted::default();
     if !flatcraft_core::geometry::has_segments(&placed) {

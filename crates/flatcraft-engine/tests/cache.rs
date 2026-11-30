@@ -358,43 +358,97 @@ fn a_closed_strip_below_the_minimum_width_is_one_spine_cut() {
     );
 }
 
-/// The decision rule of the Task 13 addition: at the default cut options
-/// and the default blade, no stroke width is both cut around its outline
-/// and reported as a hairline. With strokes forced to outline, the ones
-/// under the minimum feature size are reported.
+/// The decision rule of the Task 13 addition: at the default cut options,
+/// whatever the blade, no stroke width is both cut around its outline and
+/// reported as a hairline, because the Auto threshold follows the blade's
+/// minimum feature size. With strokes forced to outline, the ones under
+/// the minimum feature size are reported.
 #[test]
 fn no_default_stroke_is_outlined_and_a_hairline() {
-    let min_feature = flatcraft_engine::report::min_feature_mm(0.25);
-    for w in [0.1, 0.5, 1.0, 1.2, 1.49, 1.5, 2.0, 3.0] {
+    for blade in [0.25, 0.45] {
+        let min_feature = flatcraft_engine::report::min_feature_mm(blade);
+        for w in [0.1, 0.5, 1.0, 1.2, 1.49, 1.5, 2.0, 2.5, 2.69, 2.7, 3.0] {
+            let d = dirs();
+            let mut s = blade_session(&d, blade);
+            let id = import(
+                &mut s,
+                &svg(&format!(
+                    r#"<rect x="20" y="20" width="30" height="30" fill="none" stroke="black" stroke-width="{w}"/>"#
+                )),
+                "frame",
+            );
+            let c = run(&mut s, "document.check", json!({}));
+            let g = s.cut_geometry().unwrap();
+            let outlined = g.pieces(flatcraft_core::document::ObjectId(id)).len() > 1;
+            let hairline = codes(&c).contains(&"hairline".to_string());
+            assert!(!(outlined && hairline), "blade {blade}, {w} mm: {c}");
+            // The default outlines exactly the strokes the blade cuts
+            // cleanly.
+            assert_eq!(outlined, w >= min_feature, "blade {blade}, {w} mm");
+            run(
+                &mut s,
+                "object.set_cut_options",
+                json!({ "ids": [id], "strokes": "outline" }),
+            );
+            let c = run(&mut s, "document.check", json!({}));
+            let hairline = codes(&c).contains(&"hairline".to_string());
+            assert_eq!(
+                hairline,
+                w < min_feature,
+                "blade {blade}, {w} mm outlined: {c}"
+            );
+        }
+    }
+}
+
+/// A session whose job plotter is a user preset on the Cameo 2 with a
+/// blade offset of `blade` mm.
+fn blade_session(d: &Dirs, blade: f64) -> Session {
+    let plotters = d.config.path().join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("blade.toml"),
+        format!(
+            "id = \"blade\"\nname = \"blade\"\ninherits = \"file-output-gpgl-cameo2\"\nblade_offset_mm = {blade:?}\n"
+        ),
+    )
+    .unwrap();
+    let mut s = session(d);
+    run(&mut s, "job.set_plotter", json!({ "id": "blade" }));
+    s
+}
+
+#[test]
+fn the_auto_threshold_follows_the_blade_or_the_object() {
+    // A 2 mm stroke: outlined with a 0.25 mm blade (1.5 mm minimum
+    // feature), cut once along its middle with a 0.45 mm blade (2.7 mm).
+    let pieces = |blade: f64, threshold: Value| {
         let d = dirs();
-        let mut s = session(&d);
+        let mut s = blade_session(&d, blade);
         let id = import(
             &mut s,
-            &svg(&format!(
-                r#"<rect x="20" y="20" width="30" height="30" fill="none" stroke="black" stroke-width="{w}"/>"#
-            )),
+            &svg(
+                r#"<rect x="20" y="20" width="30" height="30" fill="none" stroke="black" stroke-width="2"/>"#,
+            ),
             "frame",
         );
-        let c = run(&mut s, "document.check", json!({}));
-        let g = s.cut_geometry().unwrap();
-        let outlined = g.pieces(flatcraft_core::document::ObjectId(id)).len() > 1;
-        let hairline = codes(&c).contains(&"hairline".to_string());
-        assert!(!(outlined && hairline), "{w} mm: {c}");
-        run(
+        let r = run(
             &mut s,
             "object.set_cut_options",
-            json!({ "ids": [id], "strokes": "outline" }),
+            json!({ "ids": [id], "auto_threshold_mm": threshold }),
         );
-        let c = run(&mut s, "document.check", json!({}));
-        let hairline = codes(&c).contains(&"hairline".to_string());
-        assert_eq!(hairline, w < min_feature, "{w} mm outlined: {c}");
-    }
-    // Structural: the default threshold is the default blade's minimum
-    // feature size.
-    assert_eq!(
-        flatcraft_core::document::DEFAULT_AUTO_THRESHOLD_MM,
-        min_feature
-    );
+        let state = r["objects"][0]["cut"]["auto_threshold_mm"].clone();
+        let g = s.cut_geometry().unwrap();
+        (
+            g.pieces(flatcraft_core::document::ObjectId(id)).len(),
+            state,
+        )
+    };
+    assert_eq!(pieces(0.25, json!("blade")), (2, json!("blade")));
+    assert_eq!(pieces(0.45, json!("blade")), (1, json!("blade")));
+    // The object's own threshold wins over the blade.
+    assert_eq!(pieces(0.45, json!(1.0)), (2, json!(1.0)));
+    assert_eq!(pieces(0.25, json!(2.5)), (1, json!(2.5)));
 }
 
 // ---------------------------------------------------------------- stroked spurs

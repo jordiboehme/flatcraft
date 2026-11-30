@@ -1,8 +1,7 @@
 //! Cut geometry per cut mode and stroke treatment.
 
 use flatcraft_core::document::{
-    CutMode, CutOptions, DEFAULT_AUTO_THRESHOLD_MM, Document, JobSettings, Object, Source,
-    StrokeMode,
+    CutMode, CutOptions, Document, JobSettings, Object, Source, StrokeMode,
 };
 use flatcraft_core::geometry::{Cap, CutPath, FillRule, Join, Paint, StrokeInfo};
 use flatcraft_device::ProfileStore;
@@ -378,7 +377,7 @@ fn object_scale_scales_the_stroke() {
         hline(),
         line_paint(0.3, MITER, Cap::Butt),
         CutOptions {
-            auto_threshold_mm: 0.5,
+            auto_threshold_mm: Some(0.5),
             ..CutOptions::default()
         },
     );
@@ -434,7 +433,7 @@ fn cut_options_roundtrip_and_undo() {
     let id = import_line(&mut s);
     assert_eq!(
         state_cut(&mut s, id),
-        json!({ "mode": "object_outlines", "strokes": "auto", "auto_threshold_mm": DEFAULT_AUTO_THRESHOLD_MM })
+        json!({ "mode": "object_outlines", "strokes": "auto", "auto_threshold_mm": "blade" })
     );
     run(
         &mut s,
@@ -467,7 +466,7 @@ fn cut_options_roundtrip_and_undo() {
     run(&mut s, "edit.undo", json!({}));
     assert_eq!(
         state_cut(&mut s, id),
-        json!({ "mode": "object_outlines", "strokes": "auto", "auto_threshold_mm": DEFAULT_AUTO_THRESHOLD_MM })
+        json!({ "mode": "object_outlines", "strokes": "auto", "auto_threshold_mm": "blade" })
     );
 }
 
@@ -493,7 +492,7 @@ fn set_cut_options_refuses_bad_input() {
     }
     assert_eq!(
         state_cut(&mut s, id),
-        json!({ "mode": "object_outlines", "strokes": "auto", "auto_threshold_mm": DEFAULT_AUTO_THRESHOLD_MM })
+        json!({ "mode": "object_outlines", "strokes": "auto", "auto_threshold_mm": "blade" })
     );
 }
 
@@ -821,7 +820,7 @@ fn project_open_repairs_bad_cut_options() {
     );
     assert_eq!(
         state_cut(&mut s2, id),
-        json!({ "mode": "object_outlines", "strokes": "auto", "auto_threshold_mm": DEFAULT_AUTO_THRESHOLD_MM })
+        json!({ "mode": "object_outlines", "strokes": "auto", "auto_threshold_mm": "blade" })
     );
 }
 

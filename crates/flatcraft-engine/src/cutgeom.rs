@@ -72,6 +72,25 @@ pub(crate) fn spine_reach(band: f64) -> f64 {
 /// flatten tolerance).
 pub const BOUNDS_TOLERANCE_MM: f64 = 0.01;
 
+/// The Auto stroke threshold of `options` for a knife whose narrowest
+/// feature is `min_width_mm`: the object's own, or the minimum feature
+/// size of that blade when it follows the blade (the default). A broken
+/// or zero `min_width_mm` stands for the default 0.25 mm blade.
+pub fn auto_threshold_mm(options: &CutOptions, min_width_mm: f64) -> f64 {
+    options.threshold_or(crate::report::min_feature_mm(
+        min_width_mm / crate::report::MIN_WIDTH_BLADE_OFFSETS,
+    ))
+}
+
+/// `options` with its Auto threshold worked out for the knife
+/// (see [`auto_threshold_mm`]), so nothing below needs the knife for it.
+fn for_knife(options: &CutOptions, min_width_mm: f64) -> CutOptions {
+    CutOptions {
+        auto_threshold_mm: Some(auto_threshold_mm(options, min_width_mm)),
+        ..*options
+    }
+}
+
 /// A flattened closed contour (or an open polyline), mat mm.
 pub type Contour = Vec<[f64; 2]>;
 
@@ -439,6 +458,7 @@ fn object_pieces_clipped(
     tol: f64,
     min_width_mm: f64,
 ) -> (Vec<CutPiece>, PieceFacts, Option<Rect>, bool) {
+    let options = &for_knife(options, min_width_mm);
     match options.mode {
         CutMode::AllLines | CutMode::ObjectOutlines => {
             let (pieces, facts, bounds) =
@@ -571,7 +591,7 @@ pub fn cut_bounds(object: &Object, knife: Knife) -> Option<Rect> {
             object.local_bounds.y0,
             object.local_bounds.x1,
             object.local_bounds.y1,
-            object.cut.auto_threshold_mm,
+            auto_threshold_mm(&object.cut, knife.min_width_mm),
             knife.min_width_mm,
             knife.tolerance_mm,
         ]
@@ -732,6 +752,7 @@ pub fn cut_bounds_of(
     affine: Affine,
     knife: Knife,
 ) -> Option<Rect> {
+    let options = &for_knife(options, knife.min_width_mm);
     let outlines = CutOptions {
         mode: CutMode::ObjectOutlines,
         ..*options
@@ -792,8 +813,8 @@ pub fn auto_centre_line_width(paint: Paint, options: &CutOptions, affine: Affine
     (options.mode.cuts_outlines()
         && options.strokes == StrokeMode::Auto
         && width.is_finite()
-        && width < options.auto_threshold_mm)
-        .then_some(width)
+        && width < auto_threshold_mm(options, 0.0))
+    .then_some(width)
 }
 
 /// The placed width of the stroke of `paint` when it is cut around its
@@ -859,6 +880,7 @@ pub fn cut_path_counted(
     min_width_mm: f64,
 ) -> (Vec<BezPath>, usize) {
     let placed = placed_affine * &path.path;
+    let options = &for_knife(options, min_width_mm);
     match options.mode {
         CutMode::AllLines => (vec![placed], 0),
         CutMode::ObjectOutlines | CutMode::MergedOutline | CutMode::VisibleOutline => {
@@ -897,7 +919,9 @@ fn outline_style(paint: Paint, options: &CutOptions, affine: Affine) -> Option<S
     let outline = match options.strokes {
         StrokeMode::CentreLine => false,
         StrokeMode::Outline => true,
-        StrokeMode::Auto => width >= options.auto_threshold_mm,
+        // Resolved for the knife by every entry point; the default blade
+        // otherwise.
+        StrokeMode::Auto => width >= auto_threshold_mm(options, 0.0),
     };
     if !outline || !width.is_finite() || width <= 0.0 {
         return None;

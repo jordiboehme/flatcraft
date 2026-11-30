@@ -167,38 +167,39 @@ pub enum StrokeMode {
 pub struct CutOptions {
     pub mode: CutMode,
     pub strokes: StrokeMode,
-    /// A broken value (null, as JSON writes NaN) loads as NaN, so
-    /// `is_valid` catches it instead of the whole project failing.
-    #[serde(deserialize_with = "lenient_f64")]
-    pub auto_threshold_mm: f64,
-}
-
-fn lenient_f64<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
-    Ok(Option::<f64>::deserialize(d)?.unwrap_or(f64::NAN))
+    /// The stroke width from which Auto cuts a stroke around its outline,
+    /// mm. `None` (the default, `null` in the file) follows the blade of
+    /// the job's plotter: its minimum feature size (6 blade offsets,
+    /// `report::min_feature_mm` in the engine), so a stroke outlined by
+    /// default is never thinner than the strip the report calls a
+    /// hairline, whatever the blade.
+    pub auto_threshold_mm: Option<f64>,
 }
 
 impl CutOptions {
     /// Allowed `auto_threshold_mm`, mm.
     pub const AUTO_THRESHOLD_MM: std::ops::RangeInclusive<f64> = 0.05..=10.0;
 
-    /// True if the threshold is a number in `AUTO_THRESHOLD_MM`.
+    /// True if the threshold follows the blade or is a number in
+    /// `AUTO_THRESHOLD_MM`.
     pub fn is_valid(&self) -> bool {
-        Self::AUTO_THRESHOLD_MM.contains(&self.auto_threshold_mm)
+        self.auto_threshold_mm
+            .is_none_or(|t| Self::AUTO_THRESHOLD_MM.contains(&t))
+    }
+
+    /// The threshold in mm, with `blade_mm` (the minimum feature size of
+    /// the job's blade) when it follows the blade.
+    pub fn threshold_or(&self, blade_mm: f64) -> f64 {
+        self.auto_threshold_mm.unwrap_or(blade_mm)
     }
 }
-
-/// The default `auto_threshold_mm`, mm: the minimum feature size of the
-/// default blade (6 blade offsets of 0.25 mm, `report::min_feature_mm` in
-/// the engine, which checks that both agree). A stroke outlined by default
-/// is never thinner than the strip the report calls a hairline.
-pub const DEFAULT_AUTO_THRESHOLD_MM: f64 = 1.5;
 
 impl Default for CutOptions {
     fn default() -> Self {
         Self {
             mode: CutMode::ObjectOutlines,
             strokes: StrokeMode::Auto,
-            auto_threshold_mm: DEFAULT_AUTO_THRESHOLD_MM,
+            auto_threshold_mm: None,
         }
     }
 }

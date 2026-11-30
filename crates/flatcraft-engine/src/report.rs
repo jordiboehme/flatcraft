@@ -593,6 +593,11 @@ fn pieces_as(
 
 fn measure(input: &JobInput, o: &JobObject, options: &CutOptions, min_feature: f64) -> Shapes {
     let affine = o.transform.affine(o.local_bounds);
+    // Auto follows the blade unless the object has its own threshold.
+    let options = &CutOptions {
+        auto_threshold_mm: Some(options.threshold_or(min_feature)),
+        ..*options
+    };
     // A visible outline leaves its covered parts open on purpose: what is
     // open, closed or small is measured on its outlines as drawn, so the
     // open-paths check never undoes the person's choice.
@@ -1031,7 +1036,7 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
         issues.push(thin_slivers(o, m.slivers, limits, Severity::Warning));
     }
     if m.cut_once > 0 {
-        let threshold = mm(o.cut.auto_threshold_mm);
+        let threshold = mm(o.cut.threshold_or(limits.min_feature_mm));
         let (what, them) = if m.cut_once == 1 {
             (
                 "1 stroke is thinner than".to_string(),

@@ -1935,7 +1935,7 @@ mod tests {
             _: serde_json::Value,
             _: Origin,
         ) -> Result<serde_json::Value, CommandError> {
-            s.doc_mut().document.objects[0].cut.auto_threshold_mm = 2.0;
+            s.doc_mut().document.objects[0].cut.auto_threshold_mm = Some(2.0);
             Ok(serde_json::json!({}))
         }
     }
@@ -1998,7 +1998,7 @@ mod tests {
             _: serde_json::Value,
             _: Origin,
         ) -> Result<serde_json::Value, CommandError> {
-            s.docs[0].document.objects[0].cut.auto_threshold_mm = 2.0;
+            s.docs[0].document.objects[0].cut.auto_threshold_mm = Some(2.0);
             Ok(serde_json::json!({}))
         }
     }
