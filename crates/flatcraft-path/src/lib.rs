@@ -13,6 +13,7 @@ pub mod clean;
 pub mod containment;
 pub mod feed;
 pub mod flatten;
+pub mod grid;
 pub mod knife;
 pub mod model;
 pub mod order;

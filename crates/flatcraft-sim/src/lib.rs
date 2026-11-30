@@ -8,7 +8,6 @@
 //! `report` adds the time estimate.
 
 pub mod display;
-mod grid;
 pub mod metrics;
 pub mod report;
 pub mod source;

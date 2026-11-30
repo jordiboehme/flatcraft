@@ -11,6 +11,7 @@ use kurbo::{ParamCurveNearest as _, Point, Rect};
 
 use flatcraft_core::document::ObjectId;
 
+use crate::grid::{SegmentGrid, cell};
 use crate::plan::{KeepSide, Toolpath, ToolpathKind};
 
 /// Points closer than this to a ring count as on it.
@@ -715,23 +716,6 @@ struct KeptObject<'a> {
 /// outer edges and holes, never cut themselves.
 pub type Regions = std::collections::BTreeMap<ObjectId, Vec<Vec<Point>>>;
 
-/// The edge of a grid cell of [`KeptMaterial`], in millimetres.
-const CELL_MM: f64 = 1.0;
-
-/// Segments are indexed in pieces no longer than this, so a long diagonal
-/// fills a band of cells instead of its whole box.
-const PIECE_MM: f64 = CELL_MM / 2.0;
-
-fn cell(v: f64) -> i64 {
-    (v / CELL_MM).floor() as i64
-}
-
-/// Edges with an end farther out than this, in mm, are not put into the
-/// grid: their cells could be countless (an import with a vertex at
-/// 1e300). They are asked one by one instead, so a broken shape costs
-/// time per query, never an endless build. Far beyond any mat or roll.
-const INDEX_LIMIT_MM: f64 = 1e4;
-
 /// The rings that appear an odd number of times in `rings` (crossings of
 /// a ray), sorted.
 fn odd_rings(mut rings: Vec<usize>) -> Vec<usize> {
@@ -741,13 +725,6 @@ fn odd_rings(mut rings: Vec<usize>) -> Vec<usize> {
         .filter(|run| run.len() % 2 == 1)
         .map(|run| run[0])
         .collect()
-}
-
-/// True when both ends of `a`-`b` lie within [`INDEX_LIMIT_MM`].
-fn indexable(a: Point, b: Point) -> bool {
-    [a.x, a.y, b.x, b.y]
-        .iter()
-        .all(|v| v.abs() <= INDEX_LIMIT_MM)
 }
 
 /// What is kept material and what is waste, for the whole job (review C3).
@@ -763,8 +740,9 @@ fn indexable(a: Point, b: Point) -> bool {
 /// object the sheet around the pieces.
 #[derive(Debug, Clone, PartialEq)]
 pub struct KeptMaterial {
-    /// Every ring edge as (start, end, ring index).
-    segs: Vec<(Point, Point, usize)>,
+    /// Every ring edge, tagged with its ring index, in a grid of 1 mm
+    /// cells.
+    grid: SegmentGrid,
     /// The object each ring belongs to.
     ring_object: Vec<usize>,
     /// The keep mode of each object.
@@ -776,15 +754,6 @@ pub struct KeptMaterial {
     sheets: usize,
     /// The shared sheet: the whole cutting area, boundary included.
     sheet: Rect,
-    /// A uniform grid of [`CELL_MM`] cells: the edges near each cell.
-    cells: HashMap<(i64, i64), Vec<usize>>,
-    /// The last column of each row that holds an edge.
-    row_end: HashMap<i64, i64>,
-    /// The cells that hold edges: (col0, row0, col1, row1).
-    extent: Option<(i64, i64, i64, i64)>,
-    /// The edges outside the grid (see [`INDEX_LIMIT_MM`]), asked by every
-    /// query.
-    far: Vec<usize>,
 }
 
 impl KeptMaterial {
@@ -869,16 +838,12 @@ impl KeptMaterial {
     /// [`KeepMode::Both`] objects.
     fn with_modes(objects: &[KeptObject], cutting_area: Rect) -> Self {
         let mut kept = Self {
-            segs: Vec::new(),
+            grid: SegmentGrid::default(),
             ring_object: Vec::new(),
             modes: objects.iter().map(|o| o.mode).collect(),
             ids: objects.iter().map(|o| o.id).collect(),
             sheets: objects.iter().filter(|o| keeps_sheet(o.mode)).count(),
             sheet: cutting_area,
-            cells: HashMap::new(),
-            row_end: HashMap::new(),
-            extent: None,
-            far: Vec::new(),
         };
         for (o, object) in objects.iter().enumerate() {
             for ring in &object.rings {
@@ -887,8 +852,8 @@ impl KeptMaterial {
                 let n = ring.len();
                 for i in 0..n {
                     let (a, b) = (ring[i], ring[(i + 1) % n]);
-                    if a != b && a.is_finite() && b.is_finite() {
-                        kept.insert(a, b, r);
+                    if a != b {
+                        kept.grid.insert(a, b, r);
                     }
                 }
             }
@@ -896,67 +861,32 @@ impl KeptMaterial {
         kept
     }
 
-    fn insert(&mut self, a: Point, b: Point, ring: usize) {
-        let id = self.segs.len();
-        self.segs.push((a, b, ring));
-        if !indexable(a, b) {
-            self.far.push(id);
-            return;
-        }
-        let pieces = (a.distance(b) / PIECE_MM).ceil().max(1.0) as usize;
-        for k in 0..pieces {
-            let p0 = a.lerp(b, k as f64 / pieces as f64);
-            let p1 = a.lerp(b, (k + 1) as f64 / pieces as f64);
-            let r = Rect::from_points(p0, p1).inflate(EPS, EPS);
-            for row in cell(r.y0)..=cell(r.y1) {
-                for col in cell(r.x0)..=cell(r.x1) {
-                    let ids = self.cells.entry((col, row)).or_default();
-                    // One segment is indexed before the next, so a repeat
-                    // can only be the last entry.
-                    if ids.last() != Some(&id) {
-                        ids.push(id);
-                    }
-                    let end = self.row_end.entry(row).or_insert(col);
-                    *end = (*end).max(col);
-                    self.extent = Some(match self.extent {
-                        None => (col, row, col, row),
-                        Some((c0, r0, c1, r1)) => {
-                            (c0.min(col), r0.min(row), c1.max(col), r1.max(row))
-                        }
-                    });
-                }
-            }
-        }
-    }
-
     /// The rings `p` lies strictly inside. A ring that `p` lies on (within
     /// [`EPS`]) does not count, so the ring's own object counts only its
     /// other rings.
     fn enclosing_rings(&self, p: Point) -> Vec<usize> {
+        let g = &self.grid;
         let (pc, pr) = (cell(p.x), cell(p.y));
         let near = |&(a, b, _): &(Point, Point, usize)| {
             kurbo::Line::new(a, b).nearest(p, 0.0).distance_sq <= EPS * EPS
         };
         // An edge within EPS of p is indexed in p's own cell, or is far.
-        let on: Vec<usize> = self
-            .cells
-            .get(&(pc, pr))
-            .into_iter()
-            .flatten()
-            .chain(&self.far)
-            .map(|&id| self.segs[id])
+        let on: Vec<usize> = g
+            .cell_ids(pc, pr)
+            .iter()
+            .chain(g.far_ids())
+            .map(|&id| g.segment(id))
             .filter(near)
             .map(|s| s.2)
             .collect();
-        let mut rings: Vec<usize> = self
-            .far
+        let mut rings: Vec<usize> = g
+            .far_ids()
             .iter()
-            .map(|&id| self.segs[id])
+            .map(|&id| g.segment(id))
             .filter(|&(a, b, ring)| crosses_ray(a, b, p).is_some() && !on.contains(&ring))
             .map(|s| s.2)
             .collect();
-        let row = self.row_end.get(&pr).copied().zip(self.extent);
-        let Some((end, (c0, ..))) = row else {
+        let (Some(end), Some((c0, ..))) = (g.row_end(pr), g.extent()) else {
             return odd_rings(rings);
         };
         // Walk p's row towards +x. Each crossing is counted in the one cell
@@ -965,8 +895,8 @@ impl KeptMaterial {
         for col in pc.max(c0)..=end {
             #[cfg(test)]
             CELL_VISITS.with(|c| c.set(c.get() + 1));
-            for &id in self.cells.get(&(col, pr)).into_iter().flatten() {
-                let (a, b, ring) = self.segs[id];
+            for &id in g.cell_ids(col, pr) {
+                let (a, b, ring) = g.segment(id);
                 if let Some(x) = crosses_ray(a, b, p)
                     && cell(x) == col
                     && !on.contains(&ring)
@@ -1059,7 +989,7 @@ impl KeptMaterial {
             return false;
         };
         let mut seen = std::collections::HashSet::new();
-        self.segs.iter().any(|&(a, _, ring)| {
+        self.grid.segments().any(|(a, _, ring)| {
             self.ring_object[ring] == o
                 && seen.insert(ring)
                 && self
@@ -1085,20 +1015,16 @@ impl KeptMaterial {
     /// is exactly their shape ([`Region::Shape`] of [`Self::region_at`]).
     pub fn shapes_of(&self, of: impl Fn(ObjectId) -> bool) -> Self {
         let mut out = Self {
-            segs: Vec::new(),
+            grid: SegmentGrid::default(),
             ring_object: Vec::new(),
             modes: Vec::new(),
             ids: Vec::new(),
             sheets: 0,
             sheet: self.sheet,
-            cells: HashMap::new(),
-            row_end: HashMap::new(),
-            extent: None,
-            far: Vec::new(),
         };
         let mut objects: HashMap<usize, usize> = HashMap::new();
         let mut rings: HashMap<usize, usize> = HashMap::new();
-        for &(a, b, ring) in &self.segs {
+        for (a, b, ring) in self.grid.segments() {
             let o = self.ring_object[ring];
             if !of(self.ids[o]) {
                 continue;
@@ -1112,7 +1038,7 @@ impl KeptMaterial {
                 out.ring_object.push(new_o);
                 out.ring_object.len() - 1
             });
-            out.insert(a, b, r);
+            out.grid.insert(a, b, r);
         }
         out
     }
@@ -1174,13 +1100,14 @@ impl KeptMaterial {
         let mut crossings: Vec<(f64, usize)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let row = cell(y);
-        let in_row = self
-            .extent
+        let g = &self.grid;
+        let in_row = g
+            .extent()
             .into_iter()
             .flat_map(|(c0, _, c1, _)| c0..=c1)
-            .flat_map(|col| self.cells.get(&(col, row)).into_iter().flatten());
-        for &id in in_row.chain(&self.far) {
-            let (a, b, ring) = self.segs[id];
+            .flat_map(|col| g.cell_ids(col, row));
+        for &id in in_row.chain(g.far_ids()) {
+            let (a, b, ring) = g.segment(id);
             if seen.insert(id) && (a.y > y) != (b.y > y) {
                 let x = a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x);
                 crossings.push((x, ring));
@@ -1236,70 +1163,8 @@ impl KeptMaterial {
     /// accepts, `f64::INFINITY` when there is none. The search may stop
     /// early with any value above `limit` once no ring can be that near.
     fn nearest(&self, p: Point, take: impl Fn(usize) -> bool, limit: f64) -> f64 {
-        let dist = |id: usize| {
-            let (a, b, ring) = self.segs[id];
-            take(self.ring_object[ring])
-                .then(|| kurbo::Line::new(a, b).nearest(p, 0.0).distance_sq.sqrt())
-        };
-        // The edges outside the grid, one by one.
-        let far = self
-            .far
-            .iter()
-            .filter_map(|&id| dist(id))
-            .fold(f64::INFINITY, f64::min);
-        let Some((c0, r0, c1, r1)) = self.extent else {
-            return far;
-        };
-        // The indexed area in millimetres, and how far p lies outside it.
-        let (x0, y0) = (c0 as f64 * CELL_MM, r0 as f64 * CELL_MM);
-        let (x1, y1) = ((c1 + 1) as f64 * CELL_MM, (r1 + 1) as f64 * CELL_MM);
-        let off = (x0 - p.x)
-            .max(p.x - x1)
-            .max(0.0)
-            .hypot((y0 - p.y).max(p.y - y1).max(0.0));
-        if off > limit || off >= far {
-            return far.min(off);
-        }
-        if off > (x1 - x0).max(y1 - y0) {
-            // Far off the grid the rings of cells would be mostly empty:
-            // look at every edge once instead.
-            return (0..self.segs.len())
-                .filter_map(dist)
-                .fold(f64::INFINITY, f64::min);
-        }
-        // From here p lies within a few extents of the grid, so cell
-        // arithmetic cannot overflow.
-        let (pc, pr) = (cell(p.x), cell(p.y));
-        // Cells nearer to p's cell than the extent hold no edges.
-        let mut k = (c0 - pc).max(pc - c1).max(r0 - pr).max(pr - r1).max(0);
-        let last = (pc - c0).max(c1 - pc).max(pr - r0).max(r1 - pr);
-        let mut best = far;
-        loop {
-            for row in (pr - k).max(r0)..=(pr + k).min(r1) {
-                let edge_row = row == pr - k || row == pr + k;
-                let (lo, hi) = ((pc - k).max(c0), (pc + k).min(c1));
-                // A middle row of ring k holds only its two side cells.
-                // (A middle row exists only for k > 0.)
-                let cols = if edge_row {
-                    (lo..=hi).step_by(1)
-                } else {
-                    (pc - k..=pc + k).step_by((2 * k) as usize)
-                }
-                .filter(|c| (lo..=hi).contains(c));
-                for col in cols {
-                    for &id in self.cells.get(&(col, row)).into_iter().flatten() {
-                        if let Some(d) = dist(id) {
-                            best = best.min(d);
-                        }
-                    }
-                }
-            }
-            // An edge first met beyond ring k of cells is at least k cells away.
-            if best <= k as f64 * CELL_MM || k as f64 * CELL_MM > limit || k >= last {
-                return best;
-            }
-            k += 1;
-        }
+        self.grid
+            .nearest(p, |ring| take(self.ring_object[ring]), 0.0, limit)
     }
 }
 

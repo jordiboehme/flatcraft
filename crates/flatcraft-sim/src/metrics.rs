@@ -15,11 +15,11 @@ use std::collections::HashMap;
 use flatcraft_path::{CORNER_DEG, KeepMode, KeptMaterial, Toolpath, ToolpathKind, WASTE_SEG};
 use kurbo::{Point, Rect, Vec2};
 
-use crate::grid::{SegmentGrid, segment_distance};
 use crate::trace::sample_step;
 use crate::{
     ALGORITHM_LIMIT_MM, END_TO_END_LIMIT_MM, Sample, SimSettings, SimTrace, UNCUT_LIMIT_MM,
 };
+use flatcraft_path::grid::{SegmentGrid, segment_distance};
 
 /// The start deviation looks at this much tip travel after the first path sample.
 pub const START_WINDOW_MM: f64 = 3.0;
@@ -478,9 +478,9 @@ pub fn measure_kept(
 
         let deviation = if classes[k] == Class::Waste {
             per[i].waste_mm += len;
-            intended.nearest(x.tip, |_| true, 0.0)
+            intended.nearest(x.tip, |_| true, 0.0, f64::INFINITY)
         } else {
-            intended.nearest(x.tip, |t| t == i, 0.0)
+            intended.nearest(x.tip, |t| t == i, 0.0, f64::INFINITY)
         };
         dev[k] = deviation as f32;
 
@@ -503,7 +503,7 @@ pub fn measure_kept(
             let to_open_cut = if classes[k] == Class::Waste {
                 deviation
             } else {
-                intended.nearest(x.tip, |_| true, 0.0)
+                intended.nearest(x.tip, |_| true, 0.0, f64::INFINITY)
             };
             let depth = kept.distance_to_cut(x.tip).min(to_open_cut);
             if depth > tolerance {
@@ -592,7 +592,7 @@ pub fn measure_kept(
     // the path moves of its own toolpath.
     for (i, t) in toolpaths.iter().enumerate().filter(|&(i, _)| is_cut(i)) {
         let own = |k: usize| classes[k] == Class::Path && samples[k].toolpath == i;
-        let near = |p: Point| moves.nearest(p, own, 0.0);
+        let near = |p: Point| moves.nearest(p, own, 0.0, f64::INFINITY);
         let m = &mut per[i];
         let mut stretch: Option<(f64, Point)> = None;
         let close = |stretch: &mut Option<(f64, Point)>, spots: &mut SpotCells| {
@@ -786,8 +786,8 @@ mod tests {
     use flatcraft_path::PathRef;
 
     use super::*;
-    use crate::grid::{CELL_VISITS, QUERIES, SEGMENT_CHECKS};
     use crate::simulate;
+    use flatcraft_path::grid::counters::{CELL_VISITS, QUERIES, SEGMENT_CHECKS};
 
     thread_local! {
         /// Frechet DP cells filled, for the cost test.
@@ -824,10 +824,12 @@ mod tests {
         let (cells, queries) = (CELL_VISITS.with(|c| c.get()), QUERIES.with(|c| c.get()));
         let dp = DP_CELLS.with(|c| c.get());
         let checks = SEGMENT_CHECKS.with(|c| c.get());
-        // one query per down sample, two per intended piece, and the ends
+        // Two queries per down sample (the intended path, and the kept
+        // material's clearance, whose rings share the grid type), two per
+        // intended piece, and the ends.
         let pieces = (2000.0 / s.sample_step_mm).ceil() as u64;
         assert!(
-            queries <= trace.samples.len() as u64 + 2 * pieces + n as u64 + 1,
+            queries <= 2 * trace.samples.len() as u64 + 2 * pieces + n as u64 + 1,
             "{queries}"
         );
         // Measured 2026-11-25: 8.8 cells and 193 segment checks per query

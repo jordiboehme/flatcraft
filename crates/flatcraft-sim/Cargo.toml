@@ -12,6 +12,7 @@ flatcraft-path = { path = "../flatcraft-path" }
 kurbo.workspace = true
 
 [dev-dependencies]
+flatcraft-path = { path = "../flatcraft-path", features = ["cost-counters"] }
 flatcraft-core = { path = "../flatcraft-core" }
 flatcraft-device = { path = "../flatcraft-device" }
 proptest.workspace = true
