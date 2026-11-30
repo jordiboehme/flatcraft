@@ -72,21 +72,42 @@ impl Placed {
         }
     }
 
-    /// How far `o` moved since the build, if nothing else of it changed.
-    fn moved(&self, o: &ObjView) -> Option<kurbo::Vec2> {
-        let (a, b) = (&self.transform, &o.transform);
+    /// How `o` was moved, turned, scaled or mirrored since the build, as
+    /// the affine from its old place to its new one, if nothing else of
+    /// it changed. The old pieces under it are close to the new ones (a
+    /// scaled outlined stroke keeps its old width) until the build lands.
+    fn moved(&self, o: &ObjView) -> Option<kurbo::Affine> {
         let same = Arc::ptr_eq(&self.geometry, &o.geometry)
-            && a.scale_x == b.scale_x
-            && a.scale_y == b.scale_y
-            && a.rotation_deg == b.rotation_deg
-            && a.mirror == b.mirror
             && self.local_bounds == o.local_bounds
             && self.cut == o.cut
             && self.visible == o.visible
             && self.cut_enabled == o.cut_enabled
             && self.keep == o.keep;
-        same.then(|| b.center_mm - a.center_mm)
+        if !same {
+            return None;
+        }
+        if self.transform == o.transform {
+            return Some(kurbo::Affine::IDENTITY);
+        }
+        let old = self.transform.affine(self.local_bounds);
+        // A flat transform (scale 0) has no way back.
+        (old.determinant().abs() > 1e-12)
+            .then(|| o.transform.affine(o.local_bounds) * old.inverse())
     }
+}
+
+/// True if two affines place every point within a micrometre of each
+/// other on a mat (up to 2 m from its origin).
+fn same_affine(a: kurbo::Affine, b: kurbo::Affine) -> bool {
+    let (a, b) = (a.as_coeffs(), b.as_coeffs());
+    a[..4]
+        .iter()
+        .zip(&b[..4])
+        .all(|(x, y)| (x - y).abs() < 1e-9)
+        && a[4..]
+            .iter()
+            .zip(&b[4..])
+            .all(|(x, y)| (x - y).abs() < 1e-6)
 }
 
 /// One cut piece as drawn: a polyline in mat mm.
@@ -114,9 +135,10 @@ pub struct Shown {
 /// How the canvas draws one shown object.
 #[derive(Debug, Clone)]
 pub enum Look {
-    /// Its cut pieces as polylines, moved by the offset since the
-    /// build, and how many pieces they are.
-    Pieces(kurbo::Vec2, Arc<Vec<PieceLine>>, usize),
+    /// Its cut pieces as polylines, placed by the affine from where they
+    /// were built to where the object is now, and how many pieces they
+    /// are.
+    Pieces(kurbo::Affine, Arc<Vec<PieceLine>>, usize),
     /// Its own shape: it changed since the build, or it is being dragged
     /// in a mode where its cut depends on the others.
     Plain,
@@ -201,12 +223,12 @@ impl Shown {
             let all: Vec<u64> = std::iter::once(holder).chain(members).collect();
             // A member hidden, skipped or deleted since has no offset, so
             // the others show their own shapes.
-            let offsets: Vec<Option<kurbo::Vec2>> = all.iter().map(|id| moved(*id)).collect();
+            let offsets: Vec<Option<kurbo::Affine>> = all.iter().map(|id| moved(*id)).collect();
             let first = offsets.first().copied().flatten();
             let together = first.is_some()
                 && offsets
                     .iter()
-                    .all(|d| d.zip(first).is_some_and(|(d, f)| (d - f).hypot() < 1e-9));
+                    .all(|d| d.zip(first).is_some_and(|(d, f)| same_affine(d, f)));
             let drags = all.iter().filter(|id| dragged(**id)).count();
             let as_one = together && (drags == 0 || drags == all.len());
             if !as_one {

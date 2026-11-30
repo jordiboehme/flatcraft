@@ -316,6 +316,21 @@ fn no_frame_waits_on_the_cut_geometry_of_400_merged_objects() {
     assert!(longest < Duration::from_secs(5), "{longest:?}");
     gate.set(true);
     wait_for_workers(&mut h);
+    // A scale and a turn too: the old pieces follow, no centre lines.
+    gate.set(false);
+    exec(&s, "object.scale", json!({ "ids": [first], "factor": 1.5 }));
+    exec(
+        &s,
+        "object.rotate",
+        json!({ "ids": [first], "angle_deg": 30.0 }),
+    );
+    for _ in 0..3 {
+        h.step();
+        let drawn = app(&h).ui.prepare.canvas_drawn;
+        assert_eq!(drawn.plain, 0, "{drawn:?}");
+    }
+    gate.set(true);
+    wait_for_workers(&mut h);
     assert!(!*gate.timed_out.lock().unwrap());
     let threads = gate.threads.lock().unwrap().clone();
     assert!(threads.len() >= 2, "{threads:?}");
@@ -355,6 +370,20 @@ fn a_weld_whose_member_moved_alone_shows_its_shapes_until_built_again() {
     wait_for_workers(&mut h);
     gate.set(false);
     exec(&s, "object.move", json!({ "ids": ids, "dy_mm": 3.0 }));
+    for _ in 0..3 {
+        h.step();
+    }
+    let drawn = app(&h).ui.prepare.canvas_drawn;
+    assert_eq!((drawn.pieces, drawn.plain), (1, 0), "{drawn:?}");
+    // Scaled as one group about one anchor: the weld still moves as one.
+    gate.set(true);
+    wait_for_workers(&mut h);
+    gate.set(false);
+    exec(
+        &s,
+        "object.scale",
+        json!({ "ids": ids, "factor": 1.2, "group": true }),
+    );
     for _ in 0..3 {
         h.step();
     }

@@ -1229,8 +1229,7 @@ pub(crate) fn draw_objects(
             Some(Look::Nothing) => continue,
             Some(Look::Pieces(moved, lines, n)) => {
                 drawn.pieces += n;
-                let place =
-                    drag.unwrap_or(kurbo::Affine::IDENTITY) * kurbo::Affine::translate(*moved);
+                let place = drag.unwrap_or(kurbo::Affine::IDENTITY) * *moved;
                 let stroke = Stroke::new(1.25, cut_rgb.gamma_multiply(alpha));
                 for line in lines.iter() {
                     let pts: Vec<Pos2> = line
