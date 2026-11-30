@@ -1760,9 +1760,44 @@ fn sheet(n: usize, mode: CutMode) -> Document {
     doc
 }
 
+/// 400 discs of radius 6 mm, centres 0.4 mm apart across and 0.24 mm
+/// down: every disc overlaps dozens of others, one weld.
+fn dense_discs() -> Document {
+    let mut doc = Document::new(job_settings());
+    for k in 0..400 {
+        let (cx, cy) = (50.0 + (k % 20) as f64 * 0.4, 50.0 + (k / 20) as f64 * 0.24);
+        add(
+            &mut doc,
+            &format!("d{k}"),
+            vec![filled(kurbo::Circle::new((cx, cy), 6.0).to_path(1e-3))],
+            CutMode::MergedOutline,
+        );
+    }
+    doc
+}
+
+/// Timing baseline (test profile, best of 3):
+/// - Task 20c (its own scratch version of 400 dense discs, one weld):
+///   45.9 ms before the seam fills, 66.8 ms with them.
+/// - Task 22, `dense_discs` (rounder discs, flattened to 0.001 mm, so
+///   slower; machine under load): 166 ms. Without the seam fills 144 ms
+///   (the 22 ms they cost is the facing test of every near pair of
+///   edges; no cheap win found). The neck search of thin bands added
+///   117 ms here until convex shapes skipped it.
 #[test]
 #[ignore = "timing table; run with --ignored --nocapture"]
 fn cross_object_pass_timing() {
+    let doc = dense_discs();
+    let best = (0..3)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            let g = build(&doc, None);
+            assert!(!g.pieces(doc.objects[0].id).is_empty());
+            start.elapsed()
+        })
+        .min()
+        .unwrap();
+    eprintln!("TIMING dense discs, one weld: first build {best:?} (best of 3)");
     for mode in [CutMode::MergedOutline, CutMode::VisibleOutline] {
         for n in [100, 200, 400] {
             let doc = sheet(n, mode);
