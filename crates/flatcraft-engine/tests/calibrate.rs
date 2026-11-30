@@ -656,3 +656,41 @@ fn a_no_mat_row_stays_inside_one_feed_band() {
     let bands: Vec<usize> = series.job.plan.toolpaths.iter().map(band_of).collect();
     assert!(bands.iter().all(|&b| b == bands[0]), "{bands:?}");
 }
+
+/// A series sent to a simulator is refused before anything is planned:
+/// its reply already simulates every tile, and a send to the simulator
+/// would only repeat that without a simulation of its own. With send
+/// false it runs as always.
+#[test]
+fn a_series_is_not_sent_to_the_simulator() {
+    let d = dirs();
+    host_plotter(d.config.path(), "usb-host", "silhouette-cameo-2", 0.3, 0.3);
+    let mut s = session_with(&d, true);
+    run(
+        &mut s,
+        "job.set_plotter",
+        json!({ "id": "simulator:usb-host" }),
+    );
+    for origin in [Origin::User, Origin::Agent] {
+        let e = s
+            .execute(
+                "tools.offset_series",
+                json!({ "offsets_mm": OFFSETS, "send": true }),
+                origin,
+            )
+            .unwrap_err();
+        assert_eq!(
+            e,
+            CommandError::Refused(calibrate::SERIES_TO_SIMULATOR.into())
+        );
+    }
+    assert!(files(d.out.path()).is_empty());
+    assert!(s.cut_log().entries.is_empty());
+    let v = run(
+        &mut s,
+        "tools.offset_series",
+        json!({ "offsets_mm": OFFSETS }),
+    );
+    assert_eq!(v["tiles"].as_array().unwrap().len(), OFFSETS.len());
+    assert!(v["sent"].is_null());
+}

@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use flatcraft_core::document::{CutOptions, KeepMode, ObjectId, WeedSettings};
 use flatcraft_core::transform::Transform;
-use flatcraft_device::KnifeCompensation;
+use flatcraft_device::{KnifeCompensation, TransportSpec};
 use flatcraft_path::{
     AppliedCompensation, Compensation, CutPlan, HostSettings, KeptMaterial, PipelineSettings,
     Toolpath, plan,
@@ -57,6 +57,10 @@ pub const GAP_MM: f64 = crate::troubleshoot::TEST_SHAPE_GAP_MM;
 
 /// The job name of a series sent to the plotter.
 pub const SERIES_NAME: &str = "offset-series";
+
+/// The refusal of a series sent to a simulator: the reply simulates every
+/// tile already, and the simulator only plays the document's own job.
+pub const SERIES_TO_SIMULATOR: &str = "The offset series cannot go to a simulator: its reply already simulates every tile and ranks them. Run it without send, or pick a real plotter to cut it.";
 
 /// The refusal for a plotter profile without host compensation.
 pub const NEEDS_HOST: &str =
@@ -172,6 +176,9 @@ pub fn prepare(
         .profiles
         .plotter(&doc.job.plotter_id)
         .map_err(crate::commands::profile_error)?;
+    if send && plotter.transport == TransportSpec::Simulator {
+        return Err(CommandError::Refused(SERIES_TO_SIMULATOR.into()));
+    }
     if send
         && let GateDecision::Refuse(reason) =
             gate::check_send(origin, &plotter.transport, &s.prefs, s.has_ui)

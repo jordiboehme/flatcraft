@@ -1354,11 +1354,13 @@ pub fn send_built(
     // Only a checked job can be sent or wait for confirmation.
     let job = checked(result.job.clone())?;
     let sum = summary(&result);
-    // A job built elsewhere (a calibration series) sent to the simulator:
-    // its numbers, nothing written. The document's own job goes through
-    // `send_to_simulator`, which simulates it.
+    // A job built elsewhere (a calibration series) never goes to the
+    // simulator: it only plays the document's own job, through
+    // `send_to_simulator`. `calibrate::prepare` refuses this earlier.
     if plotter.transport == TransportSpec::Simulator {
-        return Ok(simulator_reply(&plotter.id, &sum));
+        return Err(CommandError::Refused(
+            crate::calibrate::SERIES_TO_SIMULATOR.into(),
+        ));
     }
     let mut log = log_entry(s, &sum, result.job.bytes.len(), plotter, &name);
     // The entry names what the job really cut: its own strategy, and for
