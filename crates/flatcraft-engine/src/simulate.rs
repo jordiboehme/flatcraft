@@ -400,7 +400,7 @@ pub fn store(s: &mut Session, run: Arc<SimRun>) -> bool {
 
 /// The stored simulation of the active document for `key`, if it is still
 /// valid (see [`Session::last_sim`]).
-fn reusable(s: &Session, key: &SimKey) -> Option<Arc<SimRun>> {
+pub(crate) fn reusable(s: &Session, key: &SimKey) -> Option<Arc<SimRun>> {
     s.last_sim().filter(|r| r.key == *key).cloned()
 }
 

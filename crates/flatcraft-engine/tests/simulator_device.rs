@@ -205,3 +205,116 @@ fn profiles_list_marks_the_simulator_entries() {
     let got = run(&mut s, "profiles.get", json!({ "id": SIM }));
     assert_eq!(got["transport"], json!("Simulator"));
 }
+
+#[test]
+fn an_area_failure_is_the_same_for_the_simulator() {
+    let d = dirs();
+    let mut s = session_with(&d, false);
+    with_square(&mut s);
+    let id = s.doc().document.objects[0].id.0;
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [id], "dx_mm": 1000.0 }),
+    );
+    let file = s.execute("job.send", json!({}), Origin::User).unwrap_err();
+    assert!(
+        matches!(&file, CommandError::Refused(m) if m.contains("outside the cutting area")),
+        "{file}"
+    );
+    run(&mut s, "job.set_plotter", json!({ "id": SIM }));
+    let sim = s.execute("job.send", json!({}), Origin::User).unwrap_err();
+    assert_eq!(sim, file);
+    // Off the lock too.
+    let shared = std::sync::Mutex::new(s);
+    let off = flatcraft_engine::unlocked::execute(&shared, "job.send", json!({}), Origin::Agent)
+        .unwrap_err();
+    assert_eq!(off, file);
+}
+
+/// A plotter with host knife compensation, so the simulator really
+/// simulates the blade.
+fn host_session(d: &Dirs) -> Session {
+    let plotters = d.config.path().join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("host.toml"),
+        "id = \"host\"\nname = \"Host\"\ninherits = \"silhouette-cameo-2\"\n\
+         knife_compensation = { Host = { offset_mm = 0.3, pivot_threshold_deg = 0.0 } }\n\
+         blade_offset_mm = 0.3\n",
+    )
+    .unwrap();
+    let mut s = session_with(d, true);
+    with_square(&mut s);
+    run(&mut s, "job.set_plotter", json!({ "id": "simulator:host" }));
+    s
+}
+
+#[test]
+fn a_host_simulator_send_simulates_off_the_lock() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+    let d = dirs();
+    let shared = Arc::new(Mutex::new(host_session(&d)));
+    assert!(flatcraft_engine::unlocked::may_run_unlocked("job.send"));
+    let free = Arc::new(AtomicBool::new(false));
+    let seen = Arc::new(AtomicBool::new(false));
+    {
+        let weak = Arc::downgrade(&shared);
+        let (free, seen) = (free.clone(), seen.clone());
+        shared.lock().unwrap().unlocked_hook = Some(flatcraft_engine::session::UnlockedHook(
+            Arc::new(move |id: &str| {
+                if id != "job.send" {
+                    return;
+                }
+                seen.store(true, Ordering::SeqCst);
+                if let Some(s) = weak.upgrade() {
+                    free.store(s.try_lock().is_ok(), Ordering::SeqCst);
+                }
+            }),
+        ));
+    }
+    let r =
+        flatcraft_engine::unlocked::execute(&shared, "job.send", json!({}), Origin::Agent).unwrap();
+    assert!(
+        seen.load(Ordering::SeqCst),
+        "the simulation ran off the lock"
+    );
+    assert!(
+        free.load(Ordering::SeqCst),
+        "the lock was free while simulating"
+    );
+    assert_eq!(r["simulated"], json!(true), "{r}");
+    assert_eq!(r["imitates"], json!("host"));
+    assert_eq!(r["simulation"]["mode"], json!("host"));
+    assert_eq!(r["simulation"]["simulated"], json!(true));
+    assert!(r["simulation"]["grade"].is_string(), "{r}");
+    let s = shared.lock().unwrap();
+    assert!(
+        s.last_sim().is_some(),
+        "the run is kept as the last simulation"
+    );
+    assert!(s.doc().last_sent().is_none());
+    assert!(s.pending_send().is_none());
+    assert!(files(d.out.path()).is_empty());
+    assert_eq!(
+        r["toolpaths"].as_u64().unwrap() as usize,
+        s.last_sim().unwrap().job.toolpaths_cut(),
+        "the reply sums up the job that was simulated"
+    );
+}
+
+#[test]
+fn a_project_keeps_its_simulator() {
+    let d = dirs();
+    let mut s = session_with(&d, false);
+    with_square(&mut s);
+    run(&mut s, "job.set_plotter", json!({ "id": SIM }));
+    let path = d.out.path().join("sim.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    let mut other = session_with(&d, false);
+    run(&mut other, "project.open", json!({ "path": path }));
+    assert_eq!(other.doc().document.job.plotter_id, SIM);
+    let r = run(&mut other, "job.send", json!({}));
+    assert_eq!(r["simulated"], json!(true), "{r}");
+}

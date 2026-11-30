@@ -287,7 +287,8 @@ impl FlatcraftMcp {
         if command == "project.save" {
             return self.save(params).await;
         }
-        if flatcraft_engine::unlocked::runs_unlocked(&command) {
+        // `job.send` plans and simulates off the lock for a simulator.
+        if flatcraft_engine::unlocked::may_run_unlocked(&command) {
             return match self.unlocked(true, command, params).await {
                 Ok(Ok(v)) => text_ok(&v),
                 Ok(Err(e)) => error_result(&e),

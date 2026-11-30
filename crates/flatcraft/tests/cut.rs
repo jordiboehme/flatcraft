@@ -1179,3 +1179,55 @@ fn the_stage_panel_scrolls_long_content() {
     let line = h.get_by_label_contains("Job: ").rect();
     assert!(line.top() < 200.0, "{line:?}");
 }
+
+/// Sending to the simulator runs off the session lock on a worker and
+/// writes nothing; the toast says so.
+#[test]
+fn send_to_the_simulator_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    s.lock()
+        .unwrap()
+        .execute(
+            "job.set_plotter",
+            json!({ "id": "simulator:silhouette-cameo-2" }),
+            Origin::User,
+        )
+        .unwrap();
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    to_cut(&mut h);
+    stage(&mut h, "Send");
+    h.get_by_role_and_label(Role::Button, "Send to Simulator")
+        .click();
+    for _ in 0..50 {
+        h.run_plan();
+        if app(&h)
+            .ui
+            .toasts
+            .iter()
+            .any(|t| t.text == flatcraft::ui::SIMULATED)
+        {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert!(
+        app(&h)
+            .ui
+            .toasts
+            .iter()
+            .any(|t| t.text == flatcraft::ui::SIMULATED),
+        "{:?}",
+        app(&h)
+            .ui
+            .toasts
+            .iter()
+            .map(|t| &t.text)
+            .collect::<Vec<_>>()
+    );
+    assert!(files_in(&dir.path().join("output")).is_empty());
+    let g = s.lock().unwrap();
+    assert!(g.doc().last_sent().is_none());
+    assert!(g.cut_log().entries.is_empty());
+}

@@ -547,7 +547,9 @@ fn notes(input: &JobInput) -> Option<Item> {
 }
 
 fn last_good_item(set: &Settings, g: &LastGood) -> Item {
-    let on = if g.plotter_id == set.plotter_id {
+    // A simulator imitates its plotter: a good cut on that plotter is "on
+    // this plotter".
+    let on = if g.plotter_id == flatcraft_device::imitated_or_self(&set.plotter_id) {
         String::new()
     } else {
         format!(" (on {})", g.plotter)

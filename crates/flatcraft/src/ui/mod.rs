@@ -1553,7 +1553,29 @@ impl FlatCraftApp {
                 self.ui.cut.stage = cut::Stage::Simulate;
             }
             Action::Send { doc_id } => {
-                self.run_on(doc_id, "job.send", json!({}));
+                // A send to the simulator plans and simulates: off the
+                // session lock on a worker, like the other long commands.
+                // Every other send runs under the lock as before.
+                let to_simulator = {
+                    let s = lock(&self.session);
+                    s.doc_index(doc_id).is_ok_and(|i| {
+                        flatcraft_device::imitated(&s.docs[i].document.job.plotter_id).is_some()
+                    })
+                };
+                if to_simulator {
+                    self.run_long(long::LongJob {
+                        work: long::Work::Command {
+                            doc_id: Some(doc_id),
+                            command: "job.send",
+                            params: json!({}),
+                        },
+                        then: long::Then::Command {
+                            doc_id: Some(doc_id),
+                        },
+                    });
+                } else {
+                    self.run_on(doc_id, "job.send", json!({}));
+                }
             }
             Action::ConfirmPending(id) => {
                 let now = (self.clock)();

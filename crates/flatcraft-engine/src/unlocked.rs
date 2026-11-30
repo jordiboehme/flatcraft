@@ -83,6 +83,14 @@ pub fn runs_unlocked(id: &str) -> bool {
     stale_policy(id).is_some()
 }
 
+/// True if [`execute`] may run `id` off the session lock: the commands of
+/// [`runs_unlocked`], and `job.send`, which plans and simulates off the
+/// lock when the plotter is a simulator and runs under it otherwise. A
+/// caller that does not hold the lock sends these through [`execute`].
+pub fn may_run_unlocked(id: &str) -> bool {
+    runs_unlocked(id) || id == "job.send"
+}
+
 /// The error of a command whose document changed on both tries.
 pub fn changed_error(what: &str) -> CommandError {
     CommandError::Failed(format!(
@@ -217,22 +225,11 @@ fn execute_on(
     params: Value,
     origin: Origin,
 ) -> Result<Value, CommandError> {
+    if id == "job.send" {
+        return send(session, doc, params, origin);
+    }
     let Some(what) = stale_policy(id) else {
-        let mut s = lock(session);
-        return match doc {
-            Some(d) if s.doc_index(d).is_err() => Err(closed(id)),
-            // Only the long commands may run in a document that is not
-            // active; any other (one that opens, closes or switches
-            // documents) would break the active document.
-            Some(d) if s.doc().id() != d => {
-                debug_assert!(
-                    false,
-                    "only long commands run in a document that is not active, not {id}"
-                );
-                Err(internal_error(id))
-            }
-            Some(_) | None => s.execute(id, params, origin),
-        };
+        return locked(session, doc, id, params, origin);
     };
     match id {
         "project.open" => {
@@ -266,6 +263,108 @@ fn execute_on(
             Ok,
         ),
     }
+}
+
+/// `id` under the lock, as [`Session::execute`] runs it: in `doc` only while
+/// it is the active document.
+fn locked(
+    session: &Mutex<Session>,
+    doc: Option<u64>,
+    id: &str,
+    params: Value,
+    origin: Origin,
+) -> Result<Value, CommandError> {
+    let mut s = lock(session);
+    match doc {
+        Some(d) if s.doc_index(d).is_err() => Err(closed(id)),
+        // Only the long commands may run in a document that is not
+        // active; any other (one that opens, closes or switches
+        // documents) would break the active document.
+        Some(d) if s.doc().id() != d => {
+            debug_assert!(
+                false,
+                "only long commands run in a document that is not active, not {id}"
+            );
+            Err(internal_error(id))
+        }
+        Some(_) | None => s.execute(id, params, origin),
+    }
+}
+
+/// `job.send`: to a simulator the job is planned and simulated off the
+/// lock (`job::simulator_prepare`, `simulate::compute`, then
+/// `job::simulator_finish` under the lock again, while the document and
+/// the profiles are as they were); every other send runs under the lock
+/// ([`locked`]), since it writes files or waits for the person.
+fn send(
+    session: &Mutex<Session>,
+    doc: Option<u64>,
+    params: Value,
+    origin: Origin,
+) -> Result<Value, CommandError> {
+    let id = "job.send";
+    for _ in 0..TRIES {
+        let (input, key, hook) = {
+            let mut s = lock(session);
+            let index = target(&s, doc, id)?;
+            let plotter = s
+                .profiles
+                .plotter(&s.docs[index].document.job.plotter_id)
+                .ok()
+                .filter(|p| p.transport == flatcraft_device::TransportSpec::Simulator);
+            let Some(plotter) = plotter else {
+                drop(s);
+                return locked(session, doc, id, params, origin);
+            };
+            begin(&mut s, origin);
+            let _: crate::commands::job::SendParams = crate::commands::parse(params.clone())?;
+            let active = std::mem::replace(&mut s.active, index);
+            let prepared = crate::job::simulator_prepare(&s, &plotter, origin);
+            s.active = active;
+            match prepared? {
+                crate::job::SimulatorSend::Ready(run) => {
+                    return finish_send(&mut s, index, run, origin);
+                }
+                crate::job::SimulatorSend::Compute(input) => {
+                    (input, Key::of(&s, index), s.unlocked_hook.clone())
+                }
+            }
+        };
+        let run = compute(id, hook, || crate::simulate::compute(*input));
+        let mut s = lock(session);
+        let Ok(index) = s.doc_index(key.doc_id) else {
+            s.prune_pending();
+            if doc.is_some() {
+                return Err(closed(id));
+            }
+            continue;
+        };
+        // An agent's command reads the active document: another one
+        // active now is a change too.
+        if Key::of(&s, index) != key || (doc.is_none() && index != s.active) {
+            s.prune_pending();
+            continue;
+        }
+        return finish_send(&mut s, index, std::sync::Arc::new(run?), origin);
+    }
+    Err(changed_error("the job was simulated"))
+}
+
+/// The reply of a send to the simulator in the document at `index`, with
+/// the bookkeeping of a command ([`Session::run_prepared`]).
+fn finish_send(
+    s: &mut Session,
+    index: usize,
+    run: std::sync::Arc<crate::simulate::SimRun>,
+    origin: Origin,
+) -> Result<Value, CommandError> {
+    let finish = FinishSimulatorSend {
+        run: Mutex::new(Some(run)),
+    };
+    let active = std::mem::replace(&mut s.active, index);
+    let result = s.run_prepared(&finish, origin);
+    s.active = active.min(s.docs.len().saturating_sub(1));
+    result
 }
 
 /// True for the commands whose slow part depends only on their inputs
@@ -525,6 +624,42 @@ impl Command for FinishSeries {
             .take()
             .ok_or_else(|| internal_error("tools.offset_series"))?;
         crate::calibrate::finish(s, run, self.send, origin)
+    }
+}
+
+/// A send to the simulator planned and simulated off the lock, finished
+/// (stored, the reply) as the command `job.send`.
+struct FinishSimulatorSend {
+    run: Mutex<Option<std::sync::Arc<crate::simulate::SimRun>>>,
+}
+
+impl Command for FinishSimulatorSend {
+    fn id(&self) -> &'static str {
+        "job.send"
+    }
+    fn title(&self) -> &'static str {
+        "Send job"
+    }
+    fn description(&self) -> &'static str {
+        "Finishes a send to the simulator planned and simulated off the session lock."
+    }
+    fn params_schema(&self) -> schemars::Schema {
+        schemars::schema_for!(crate::commands::NoParams)
+    }
+    fn mutates_document(&self) -> bool {
+        false
+    }
+    fn changes_session(&self) -> bool {
+        true
+    }
+    fn run(&self, s: &mut Session, _: Value, _: Origin) -> Result<Value, CommandError> {
+        let run = self
+            .run
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .ok_or_else(|| internal_error("job.send"))?;
+        crate::job::simulator_finish(s, run)
     }
 }
 

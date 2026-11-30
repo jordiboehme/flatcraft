@@ -55,6 +55,13 @@ pub fn imitated(id: &str) -> Option<&str> {
         .filter(|rest| !rest.is_empty())
 }
 
+/// The plotter behind `id`: the imitated plotter of a simulator, else `id`
+/// itself. Whatever is keyed by plotter (material overrides, presets to
+/// edit, the last good cut) treats a simulator as its plotter.
+pub fn imitated_or_self(id: &str) -> &str {
+    imitated(id).unwrap_or(id)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum KnifeCompensation {
     Firmware {
@@ -657,7 +664,7 @@ impl MaterialProfile {
     pub fn for_plotter(&self, plotter_id: &str) -> MaterialProfile {
         let mut out = self.clone();
         // A simulator plans exactly what its plotter would get.
-        let plotter_id = imitated(plotter_id).unwrap_or(plotter_id);
+        let plotter_id = imitated_or_self(plotter_id);
         if let Some(o) = self.overrides.get(plotter_id) {
             if let Some(v) = o.speed {
                 out.speed = v;

@@ -1312,6 +1312,9 @@ pub(crate) fn send(
     origin: Origin,
 ) -> Result<Value, CommandError> {
     let plotter = plotter(s)?;
+    if plotter.transport == TransportSpec::Simulator {
+        return send_to_simulator(s, &plotter, origin);
+    }
     let name = job_name(s, name);
     // A send the gate refuses says so before any build error.
     if let GateDecision::Refuse(reason) =
@@ -1351,8 +1354,11 @@ pub fn send_built(
     // Only a checked job can be sent or wait for confirmation.
     let job = checked(result.job.clone())?;
     let sum = summary(&result);
+    // A job built elsewhere (a calibration series) sent to the simulator:
+    // its numbers, nothing written. The document's own job goes through
+    // `send_to_simulator`, which simulates it.
     if plotter.transport == TransportSpec::Simulator {
-        return simulated(s, plotter, &result, &sum);
+        return Ok(simulator_reply(&plotter.id, &sum));
     }
     let mut log = log_entry(s, &sum, result.job.bytes.len(), plotter, &name);
     // The entry names what the job really cut: its own strategy, and for
@@ -1382,31 +1388,81 @@ pub fn send_built(
     Ok(value)
 }
 
-/// The reply of a send to the simulator: the job is planned and simulated
-/// like the imitated plotter's, and nothing is written, cut, logged or
-/// kept as the last sent job. The reply has `simulated: true`, `imitates`
-/// (the plotter id), the numbers of a send and, for the document's own job,
-/// `simulation` (the report of `job.simulate`). A calibration series has
-/// no `simulation`: it is not the document's job.
-fn simulated(
-    s: &mut Session,
-    plotter: &PlotterProfile,
-    result: &JobResult,
-    sum: &JobSummary,
-) -> Result<Value, CommandError> {
-    let mut value = json!({
+/// The reply of a send to the simulator: nothing is written, cut, logged
+/// or kept as the last sent job. `simulated: true`, `imitates` (the
+/// plotter id) and the numbers of a send.
+fn simulator_reply(plotter_id: &str, sum: &JobSummary) -> Value {
+    json!({
         "simulated": true,
-        "imitates": flatcraft_device::imitated(&plotter.id),
+        "imitates": flatcraft_device::imitated(plotter_id),
         "toolpaths": sum.toolpaths,
         "cut_mm": sum.cut_mm,
         "travel_mm": sum.travel_mm,
         "warnings": sum.warnings,
-    });
-    if result.calibration.is_none() {
-        let run = crate::simulate::current(s, Some(result.strategy))?;
-        value["simulation"] = run.report_json();
+    })
+}
+
+/// What a send of the active document to the simulator needs next.
+pub(crate) enum SimulatorSend {
+    /// The stored simulation is still valid for the document as it is.
+    Ready(Arc<crate::simulate::SimRun>),
+    /// The job must be planned and simulated ([`crate::simulate::compute`]),
+    /// off the session lock when the caller can.
+    Compute(Box<crate::simulate::SimInput>),
+}
+
+/// Step 1 of a send to the simulator, under the lock: the gate (always
+/// allowed: nothing is cut), then the stored simulation while it is
+/// valid, else the snapshot to plan and simulate. The checks a real send
+/// makes (plotter, material, mat, a job that can be cut) fail here or in
+/// the plan, with the same errors.
+pub(crate) fn simulator_prepare(
+    s: &Session,
+    plotter: &PlotterProfile,
+    origin: Origin,
+) -> Result<SimulatorSend, CommandError> {
+    if let GateDecision::Refuse(reason) =
+        gate::check_send(origin, &plotter.transport, &s.prefs, s.has_ui)
+    {
+        return Err(CommandError::Refused(reason));
     }
-    Ok(value)
+    let input = crate::simulate::snapshot(s, None, crate::simulate::SimGrid::Device)?;
+    Ok(match crate::simulate::reusable(s, &input.key) {
+        Some(run) => SimulatorSend::Ready(run),
+        None => SimulatorSend::Compute(Box::new(input)),
+    })
+}
+
+/// Step 3 of a send to the simulator, under the lock: the reply for `run`,
+/// the planned and simulated job of the active document. The job the
+/// simulation ran on is the one checked and summed up, so the reply is
+/// exactly what the imitated plotter would get. The run is kept as the
+/// document's last simulation while it is valid; nothing else is stored.
+pub(crate) fn simulator_finish(
+    s: &mut Session,
+    run: Arc<crate::simulate::SimRun>,
+) -> Result<Value, CommandError> {
+    checked(run.job.job.clone())?;
+    let sum = summary(&run.job);
+    let mut value = simulator_reply(&run.job.built_for.id, &sum);
+    value["simulation"] = run.report_json();
+    crate::simulate::store(s, run);
+    Ok(crate::commands::landed(s, value))
+}
+
+/// A send of the active document to the simulator, all under the lock
+/// (a caller that holds it, like [`Session::execute`]). The window and the
+/// MCP server plan and simulate off the lock (`crate::unlocked`).
+fn send_to_simulator(
+    s: &mut Session,
+    plotter: &PlotterProfile,
+    origin: Origin,
+) -> Result<Value, CommandError> {
+    let run = match simulator_prepare(s, plotter, origin)? {
+        SimulatorSend::Ready(run) => run,
+        SimulatorSend::Compute(input) => Arc::new(crate::simulate::compute(*input)?),
+    };
+    simulator_finish(s, run)
 }
 
 /// The cut log entry of the active document's job, without its id, time
