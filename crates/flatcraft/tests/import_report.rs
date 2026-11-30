@@ -370,8 +370,6 @@ fn a_job_that_cuts_shows_its_issues_with_fixes_in_cut() {
     );
     let mut h = harness(&dir, s.clone(), false);
     to_cut(&mut h);
-    h.get_by_role_and_label(Role::Tab, "Path").click();
-    h.run_plan();
     assert!(
         h.query_by_label(
             "'lines': 1 filled shape has no area or is thinner than 0.01 mm, so the cut mode Object outlines cuts nothing of it."

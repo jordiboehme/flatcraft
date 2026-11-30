@@ -66,8 +66,8 @@ fn the_list_has_a_heading_rows_a_badge_and_a_footer() {
         "Current",
         "Import, place and size your designs.",
         "Layout \u{b7} View",
-        "Choose plotter and material, check the path and send.",
-        "Device & Material \u{b7} Path \u{b7} Simulate \u{b7} Send",
+        "Choose plotter and material, see the cut and send it.",
+        "Machine \u{b7} Material \u{b7} Order \u{b7} Show",
     ] {
         assert!(t.iter().any(|s| s == want), "missing {want:?} in {t:?}");
     }
@@ -129,9 +129,9 @@ fn arrows_move_enter_picks_and_escape_closes() {
 }
 
 #[test]
-fn texts_come_from_the_stage_names() {
-    for s in flatcraft::ui::cut::Stage::ALL {
-        assert!(switcher::holds(Workspace::Cut).contains(s.name()));
+fn texts_come_from_the_cut_bar_groups() {
+    for g in flatcraft::ui::cut_bar::GROUPS {
+        assert!(switcher::holds(Workspace::Cut).contains(g.title()));
     }
     for w in [Workspace::Home, Workspace::Prepare, Workspace::Cut] {
         assert!(!switcher::purpose(w).contains('\u{2014}'));

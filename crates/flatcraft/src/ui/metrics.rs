@@ -209,7 +209,7 @@ pub const RIBBON_PAD: Vec2 = vec2(4.0, 3.0);
 /// The row of pinned buttons, as tall as a big button. Two compact
 /// switches ([`COMPACT_HEIGHT`]) stack in it.
 pub const BIG_HEIGHT: f32 = 46.0;
-/// The narrowest a big button, a tile or a Cut step gets.
+/// The narrowest a big button or a tile gets.
 pub const BIG_MIN_WIDTH: f32 = 40.0;
 /// Room left and right of a big button's label, and of a tile's title.
 pub const BIG_PAD_X: f32 = 4.0;
@@ -221,8 +221,14 @@ pub const GROUP_FOOTER: f32 = 14.0;
 pub const GROUP_GAP: f32 = 0.0;
 /// Room between two buttons of the ribbon and of the Cut bar.
 pub const BUTTON_GAP: f32 = SPACE_4;
-/// The ribbon's tools row on every tab, and the Cut stage bar.
+/// The ribbon's tools row on every tab.
 pub const TOOLS_ROW: f32 = BIG_HEIGHT + GROUP_GAP + GROUP_FOOTER;
+/// The Cut bar's row of fields: it has no tab row, so its groups get the
+/// tab row's height on top of a ribbon group's, and their footers sit on
+/// the line of the ribbon's group footers.
+pub const CUT_ROW: f32 = TAB_ROW + BIG_HEIGHT;
+/// The Cut bar's groups: the row of fields and the footer.
+pub const CUT_TOOLS_ROW: f32 = CUT_ROW + GROUP_GAP + GROUP_FOOTER;
 /// A compact button: two of them stack inside [`BIG_HEIGHT`].
 pub const COMPACT_HEIGHT: f32 = 22.0;
 /// The padding of a small ribbon button around its icon.
@@ -235,11 +241,8 @@ pub const FIELD_MARGIN: Vec2 = vec2(4.0, 2.0);
 pub const LOCK_COLUMN: f32 = 14.0;
 /// The search field's width on the ribbon.
 pub const SEARCH_WIDTH: f32 = 200.0;
-/// The chevron between two Cut steps.
-pub const STEP_CHEVRON: f32 = 14.0;
-/// The chevron part of a split button (Auto arrange), as wide as a Cut
-/// step's chevron.
-pub const SPLIT_CHEVRON: f32 = STEP_CHEVRON;
+/// The chevron part of a split button (Auto arrange).
+pub const SPLIT_CHEVRON: f32 = 14.0;
 /// The workspace tile: the tab row and the ribbon panel.
 pub const TILE_HEIGHT: f32 = TAB_ROW + RIBBON_PAD.y + TOOLS_ROW + RIBBON_PAD.y;
 /// Room between the workspace tile's edge and its text.
@@ -271,6 +274,13 @@ mod tests {
             assert_eq!(v % GRID, 0.0, "{v}");
         }
         assert_eq!(ROW_GAP, SPACE_4);
+    }
+
+    /// The Cut bar fills the workspace tile's height, with the ribbon's
+    /// padding above and below its groups.
+    #[test]
+    fn the_cut_bar_is_as_tall_as_the_tile() {
+        assert_eq!(RIBBON_PAD.y + CUT_TOOLS_ROW + RIBBON_PAD.y, TILE_HEIGHT);
     }
 
     #[test]

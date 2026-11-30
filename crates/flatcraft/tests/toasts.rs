@@ -371,16 +371,14 @@ fn on_the_smallest_window_notices_keep_the_side_panels_free() {
         stack.width() < flatcraft::ui::toasts::WIDTH,
         "{stack:?} in {canvas:?}"
     );
-    // Cut, Send stage: the stack stays off the stage panel and Send
-    // takes a click while the notice shows.
+    // Cut: the stack stays off the Cut panel and Send takes a click
+    // while the notice shows.
     app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Cut;
     app_mut(&mut h)
         .ui
         .prepare
         .panels
-        .set_collapsed(flatcraft::ui::rails::SidePanel::Stage, false);
-    settle(&mut h);
-    h.get_by_role_and_label(Role::Tab, "Send").click();
+        .set_collapsed(flatcraft::ui::rails::SidePanel::Cut, false);
     settle(&mut h);
     let canvas = app(&h).ui.cut.canvas_rect;
     let stack = stack_rect(&h);
@@ -455,7 +453,6 @@ fn the_zoom_hint_moves_above_the_notices() {
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 900.0], 8, |a| a);
     app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Cut;
     settle(&mut h);
-    h.get_by_role_and_label(Role::Tab, "Path").click();
     wait_for_workers(&mut h);
     settle(&mut h);
     let hint = |h: &AppHarness| {

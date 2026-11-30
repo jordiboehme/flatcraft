@@ -309,7 +309,7 @@ impl SimState {
         self.wanted = None;
     }
 
-    /// Asks for the simulation of `snap` when `active` (the Simulate stage
+    /// Asks for the simulation of `snap` when `active` (the simulation view
     /// shows) and it is not there yet, and takes what the workers
     /// finished. Waits until `deadline` for a run it starts. Takes the
     /// session lock only for a snapshot and a store.

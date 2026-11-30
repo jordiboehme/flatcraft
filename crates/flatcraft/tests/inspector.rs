@@ -1104,7 +1104,7 @@ fn compare_link_opens_the_strategy_comparison() {
     h.get_by_label(job::COMPARE).click();
     h.run_plan();
     assert_eq!(app(&h).ui.workspace, flatcraft::ui::Workspace::Cut);
-    assert_eq!(app(&h).ui.cut.stage, flatcraft::ui::cut::Stage::Simulate);
+    assert!(app(&h).ui.cut.sim_view, "the simulation view opens");
 }
 
 #[test]

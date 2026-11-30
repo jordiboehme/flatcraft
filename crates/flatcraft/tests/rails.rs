@@ -72,16 +72,16 @@ fn each_panel_collapses_and_opens() {
         h.run_plan();
         assert!(collapse_button(&h, panel), "{panel} is open again");
     }
-    // The Cut workspace's stage panel.
+    // The Cut workspace's Cut panel.
     app_mut(&mut h).ui.workspace = Workspace::Cut;
     h.run_plan();
-    assert!(collapse_button(&h, "Cut stage"));
-    h.get_by_label("Collapse the Cut stage panel").click();
+    assert!(collapse_button(&h, "Cut"));
+    h.get_by_label("Collapse the Cut panel").click();
     h.run_plan();
-    assert!(rail_open(&h, "Cut stage"));
-    h.get_by_label_contains("Open the Cut stage panel").click();
+    assert!(rail_open(&h, "Cut"));
+    h.get_by_label_contains("Open the Cut panel").click();
     h.run_plan();
-    assert!(collapse_button(&h, "Cut stage"));
+    assert!(collapse_button(&h, "Cut"));
 }
 
 #[test]
@@ -156,10 +156,10 @@ fn settings_summary_names_the_selection_and_the_job() {
 }
 
 #[test]
-fn stage_summary_names_the_stage() {
-    let s = rails::stage_summary(flatcraft::ui::cut::Stage::Path, Dot::Ready);
-    assert_eq!(s.parts, ["Stage 2 of 4", "Path"]);
-    assert_eq!(s.full(), "Stage 2 of 4 \u{b7} Path \u{b7} Ready to cut");
+fn cut_summary_names_the_device() {
+    let s = rails::cut_summary("Send to File Output", Dot::Ready);
+    assert_eq!(s.parts, ["Send to File Output"]);
+    assert_eq!(s.full(), "Send to File Output \u{b7} Ready to cut");
 }
 
 fn both_dots(h: &mut AppHarness) -> (Dot, Dot) {
@@ -278,13 +278,13 @@ fn small_windows_collapse_the_panels_on_their_own() {
 }
 
 #[test]
-fn the_cut_stage_panel_follows_the_right_threshold() {
+fn the_cut_panel_follows_the_right_threshold() {
     let (_d, _s, mut h, _) = four(1000.0);
     app_mut(&mut h).ui.workspace = Workspace::Cut;
     h.run_plan();
-    assert!(rail_open(&h, "Cut stage"));
+    assert!(rail_open(&h, "Cut"));
     resize(&mut h, 1400.0);
-    assert!(collapse_button(&h, "Cut stage"));
+    assert!(collapse_button(&h, "Cut"));
 }
 
 #[test]
@@ -421,7 +421,7 @@ fn an_open_tool_card_holds_the_settings_panel_open() {
     p.card_open = true;
     p.window_w = 900.0;
     assert!(p.collapsed(SidePanel::Objects));
-    assert!(rails::auto_collapsed(SidePanel::Stage, 1000.0));
+    assert!(rails::auto_collapsed(SidePanel::Cut, 1000.0));
 }
 
 fn rotated(h: &AppHarness) -> Vec<TextShape> {

@@ -19,7 +19,7 @@ use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, vec2};
 use flatcraft_core::document::CutMode;
 use flatcraft_engine::prefs::{PanelUser, Preferences};
 
-use super::cut::{CutState, Stage};
+use super::cut::CutState;
 use super::fonts;
 use super::groups;
 use super::icons::{self, Icon};
@@ -41,8 +41,8 @@ pub enum SidePanel {
     Objects,
     /// Prepare, right: Cut and Job.
     Settings,
-    /// Cut, right: the stage panel.
-    Stage,
+    /// Cut, right: the Cut panel (hints, details and Send).
+    Cut,
 }
 
 impl SidePanel {
@@ -50,7 +50,7 @@ impl SidePanel {
         match self {
             SidePanel::Objects => 0,
             SidePanel::Settings => 1,
-            SidePanel::Stage => 2,
+            SidePanel::Cut => 2,
         }
     }
 
@@ -59,7 +59,7 @@ impl SidePanel {
         match self {
             SidePanel::Objects => "Objects",
             SidePanel::Settings => "Cut and Job",
-            SidePanel::Stage => "Cut stage",
+            SidePanel::Cut => "Cut",
         }
     }
 
@@ -69,7 +69,7 @@ impl SidePanel {
             SidePanel::Settings => {
                 "what is cut and how: cut mode, plotter, mat, material, speed and force"
             }
-            SidePanel::Stage => "the settings and numbers of the current step",
+            SidePanel::Cut => "the hints for this cut, its details and the Send button",
         }
     }
 }
@@ -79,7 +79,7 @@ impl SidePanel {
 pub fn auto_collapsed(kind: SidePanel, window_w: f32) -> bool {
     match kind {
         SidePanel::Objects => window_w < LEFT_BELOW,
-        SidePanel::Settings | SidePanel::Stage => window_w < RIGHT_BELOW,
+        SidePanel::Settings | SidePanel::Cut => window_w < RIGHT_BELOW,
     }
 }
 
@@ -111,7 +111,7 @@ impl Default for Panels {
 impl Panels {
     /// The choices stored in the preferences.
     pub fn from_prefs(p: &Preferences) -> Self {
-        let users = [p.panel_objects, p.panel_settings, p.panel_stage];
+        let users = [p.panel_objects, p.panel_settings, p.panel_cut];
         Self {
             users,
             saved: users,
@@ -170,13 +170,13 @@ impl Panels {
     /// keeping the window width. They count as stored, so nothing is
     /// written back.
     pub fn adopt(&mut self, p: &Preferences) {
-        self.users = [p.panel_objects, p.panel_settings, p.panel_stage];
+        self.users = [p.panel_objects, p.panel_settings, p.panel_cut];
         self.saved = self.users;
     }
 
     /// Stores the choices in a preferences value.
     pub fn write(users: [PanelUser; 3], p: &mut Preferences) {
-        [p.panel_objects, p.panel_settings, p.panel_stage] = users;
+        [p.panel_objects, p.panel_settings, p.panel_cut] = users;
     }
 }
 
@@ -365,13 +365,11 @@ pub fn settings_summary(snap: &Snapshot, dot: Dot) -> Summary {
     }
 }
 
-/// The Cut workspace rail: the stage and its name.
-pub fn stage_summary(stage: Stage, dot: Dot) -> Summary {
+/// The Cut workspace rail: where the job goes ("Send to File Output"),
+/// and the job's state dot.
+pub fn cut_summary(send: &str, dot: Dot) -> Summary {
     Summary {
-        parts: vec![
-            format!("Stage {} of {}", stage.number(), Stage::ALL.len()),
-            stage.name().to_string(),
-        ],
+        parts: vec![send.to_string()],
         dot: Some(dot),
         filter: None,
     }
@@ -582,7 +580,7 @@ pub fn show_rail(ui: &mut Ui, kind: SidePanel, side: Side, t: &Tokens, summary: 
     let id = match kind {
         SidePanel::Objects => "flatcraft-objects-rail",
         SidePanel::Settings => "flatcraft-settings-rail",
-        SidePanel::Stage => "flatcraft-cut-stage-rail",
+        SidePanel::Cut => "flatcraft-cut-panel-rail",
     };
     let panel = match side {
         Side::Left => egui::Panel::left(id),

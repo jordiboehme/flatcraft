@@ -43,8 +43,6 @@ fn sent_once_with_clock() -> (
     });
     app_mut(&mut h).ui.workspace = Workspace::Cut;
     settle(&mut h);
-    h.get_by_role_and_label(Role::Tab, "Send").click();
-    settle(&mut h);
     h.get_by_role_and_label(Role::Button, "Send to File Output")
         .click();
     settle(&mut h);
@@ -89,8 +87,8 @@ fn a_file_output_send_is_logged_and_asks_nothing() {
     assert!(app(&h).ui.outcome.is_none());
 
     // The Job card recalls it.
-    h.get_by_role_and_label(Role::Tab, "Device & Material")
-        .click();
+    // The last cut with the material is in the Cut bar's Material list.
+    h.get_by_label("Material list").click();
     h.run_plan();
     let line = outcome::last_time_text(&log.entries[0]);
     assert!(line.starts_with("Last time with this material: "), "{line}");
@@ -102,8 +100,8 @@ fn a_file_output_send_is_logged_and_asks_nothing() {
 #[test]
 fn the_person_answers_from_the_job_card() {
     let (dir, s, mut h) = sent_once();
-    h.get_by_role_and_label(Role::Tab, "Device & Material")
-        .click();
+    // The last cut with the material is in the Cut bar's Material list.
+    h.get_by_label("Material list").click();
     h.run_plan();
     h.get_by_role_and_label(Role::Button, &rate_button(&dir))
         .click();
@@ -137,8 +135,8 @@ fn the_person_answers_from_the_job_card() {
 fn not_now_records_nothing() {
     let (dir, _s, mut h) = sent_once();
     let before = std::fs::read_to_string(dir.path().join(cutlog::FILE)).unwrap();
-    h.get_by_role_and_label(Role::Tab, "Device & Material")
-        .click();
+    // The last cut with the material is in the Cut bar's Material list.
+    h.get_by_label("Material list").click();
     h.run_plan();
     h.get_by_role_and_label(Role::Button, &rate_button(&dir))
         .click();
@@ -250,8 +248,8 @@ fn rate_asks_about_the_newest_unrated_cut_while_the_line_shows_the_rated_one() {
         .unwrap()
         .record_outcome(&older.id, Verdict::Good, "clean")
         .unwrap();
-    h.get_by_role_and_label(Role::Tab, "Device & Material")
-        .click();
+    // The last cut with the material is in the Cut bar's Material list.
+    h.get_by_label("Material list").click();
     settle(&mut h);
     let log = s.lock().unwrap().cut_log();
     // The line keeps the rule: the newest rated cut.

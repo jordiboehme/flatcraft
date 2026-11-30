@@ -112,12 +112,12 @@ pub struct Preferences {
     /// UI memory); no registry command reads or changes it.
     pub tool_cards: std::collections::BTreeMap<String, String>,
     /// What the person chose for the Prepare Objects panel, the Prepare
-    /// Cut and Job panel and the Cut workspace's stage panel. Only the
+    /// Cut and Job panel and the Cut workspace's Cut panel. Only the
     /// window writes them (UI preferences); no registry command reads or
     /// changes them.
     pub panel_objects: PanelUser,
     pub panel_settings: PanelUser,
-    pub panel_stage: PanelUser,
+    pub panel_cut: PanelUser,
     /// The cut strategy new documents start with. Only the Settings window
     /// writes it (a UI preference); no registry command reads or changes
     /// it. A file without the key, or with a value this version does not
@@ -475,7 +475,7 @@ impl Default for Preferences {
             tool_cards: std::collections::BTreeMap::new(),
             panel_objects: PanelUser::None,
             panel_settings: PanelUser::None,
-            panel_stage: PanelUser::None,
+            panel_cut: PanelUser::None,
             default_strategy: CutStrategy::Quality,
             recent_details: Vec::new(),
             panel_sections: std::collections::BTreeMap::new(),

@@ -32,10 +32,6 @@ pub struct JobSummary {
     pub selection: bool,
     /// The Job panel shows over a selection: a click goes back.
     pub open: bool,
-    /// The line sits in the Cut workspace: there `selection` means the
-    /// stage panel shows another step than Device & Material, and a click
-    /// goes there, where the Job panel is.
-    pub cut: bool,
 }
 
 impl JobSummary {
@@ -54,11 +50,7 @@ impl JobSummary {
 
 /// The card of the job line.
 pub fn job_line_card(s: &JobSummary) -> String {
-    let back = if s.cut && s.selection {
-        "Click it to go to Device & Material, where you change the job."
-    } else if s.cut {
-        "The Job panel is right below, in Device & Material."
-    } else if s.open {
+    let back = if s.open {
         "You see the Job panel over your selection now. Click again, or press Esc, to go back to the selection."
     } else if s.selection {
         "Click it to see only the job, over your selection. Click again, or press Esc, to go back to the selection."

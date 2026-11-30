@@ -265,21 +265,15 @@ fn workspace_tile_aligns_with_group_footers() {
         assert!(near(tile.1, footer.1), "same size at {w}");
         // At rest (nothing hovered) in the footers' colour.
         assert_eq!(tile.2, footer.2, "same colour at {w}");
+        // Cut: the same line, on the Cut bar's group footers (Machine
+        // never folds to a tile).
         app_mut(&mut h).ui.workspace = Workspace::Cut;
         settle(&mut h);
         let tile = glyph_top(&h, "Workspace").expect("the tile's foot");
-        let detail = painted(&h)
-            .into_iter()
-            .find_map(|s| match s {
-                egui::Shape::Text(t) if t.galley.text().contains("pass") => {
-                    Some(t.galley.text().to_string())
-                }
-                _ => None,
-            })
-            .expect("the Path step's status line");
-        let step = glyph_top(&h, &detail).unwrap();
-        assert!(near(tile.0, step.0), "Cut at {w}: {tile:?} {step:?}");
-        assert!(near(tile.1, step.1), "same size at {w}");
+        let f = glyph_top(&h, "Machine").expect("a Cut bar footer");
+        assert!(near(tile.0, f.0), "Cut at {w}: {tile:?} {f:?}");
+        assert!(near(tile.1, f.1), "same size at {w}");
+        assert_eq!(tile.2, f.2, "same colour at {w}");
     }
 }
 

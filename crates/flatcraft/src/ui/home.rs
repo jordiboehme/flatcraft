@@ -1023,7 +1023,7 @@ pub const SAMPLES: [Sample; 6] = [
         id: "window-star",
         title: "Window star",
         sentence: "Paper cut work with 25 inner shapes, cut from the inside out.",
-        hint: "Opens a copy of an eight-point window star with 25 inner shapes. FlatCraft cuts every inner shape before the outline around it. See the order in the Cut workspace, on the Path stage.",
+        hint: "Opens a copy of an eight-point window star with 25 inner shapes. FlatCraft cuts every inner shape before the outline around it. See the order in the Cut workspace: the numbers on the mat.",
         bytes: sample_bytes!("window-star"),
     },
     Sample {

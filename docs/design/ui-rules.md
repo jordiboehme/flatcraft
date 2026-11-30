@@ -24,7 +24,7 @@ shape of the lock or a caret) may keep a local constant next to its drawing.
 | `DOT_SLOT` | 12 pt | Slot of the change dot. |
 | `INDENT` | 16 pt | Indent per group level in Objects. |
 | `RIGHT_PANEL_W` / `LEFT_PANEL_W` | 296 / 224 pt | Width a side panel opens with. |
-| `ICON_COMPACT` / `ICON_BIG` / `ICON_SMALL` | 16 / 24 / 12 pt | Icons in compact places / big ribbon buttons and Cut steps / chevrons and a card's close X. |
+| `ICON_COMPACT` / `ICON_BIG` / `ICON_SMALL` | 16 / 24 / 12 pt | Icons in compact places / big ribbon buttons and tiles / chevrons and a card's close X. |
 | `TEXT_BODY` (`body()`) | 12.5 pt | Body text: labels, values, rows. |
 | `TEXT_SECONDARY` (`secondary()`) | 12 pt | Summaries, notes, the heading's note; always `text_dim`. |
 | `TEXT_SECONDARY` semibold (`subsection_title()`) | 12 pt | Titles of Advanced parts. |
@@ -33,7 +33,7 @@ shape of the lock or a caret) may keep a local constant next to its drawing.
 | `TEXT_SMALL` (`small()`, `caption()`) | 11 pt, `caption()` semibold | Badges ("Current", "Open now"), eyebrow labels ("GENERAL", "NEW"), footnotes. |
 | `TEXT_TITLE` (`title()`) | 16 pt semibold | Titles of windows, dialogs and Settings pages. |
 | `TEXT_DISPLAY` (`display()`) | 24 pt semibold | The one big line of a page: Home's "Start", the About name. |
-| `ICON_BAR` (`ui::ICON_SIZE`) | 18 pt | Icons beside a text in the app bar, the ribbon's lists, the Cut steps and the timeline. |
+| `ICON_BAR` (`ui::ICON_SIZE`) | 18 pt | Icons beside a text in the app bar, the ribbon's lists, the Send button and the timeline. |
 | `WINDOW_PAD` / `CARD_PAD` | 16 / 8 pt | Room inside a window or dialog / inside a card, a toast, a bar over the canvas, a legend. |
 | `WINDOW_BAR` | 48 pt | The header and the footer of the Settings window. |
 | `BUTTON_MIN_W` / `CLOSE_BUTTON` / `CLOSE_INSET` / `SMALL_DIALOG_W` | 64 / 22 / 12 / 360 pt | A window's main button / a window's close x / its room to the window's edge / a one-field dialog. |
@@ -41,16 +41,16 @@ shape of the lock or a caret) may keep a local constant next to its drawing.
 | `LEGEND_SWATCH` / `HAIRLINE` | 44 x 14 / 1 pt | A legend row's line sample / a divider. |
 | `TOOL_CARD_FIELDS_SHARE` / `TOOL_CARD_FOOT_ROWS` | 0.5 / 4 | A tool card's fields take at most half the window's height and leave 4 rows of the panel for the note and the buttons; more fields scroll inside the card. |
 | `ITEM_SPACING`, `BUTTON_PADDING`, `WINDOW_MARGIN`, `TIGHT_BUTTON_PADDING` | (8, 6), (8, 4), 8, (4, 2) pt | egui's base style (`theme::apply`, `theme::tight`). |
-| Ribbon (`TAB_ROW`, `RIBBON_PAD`, `BIG_HEIGHT`, `GROUP_FOOTER`, ...) | as tuned | The ribbon and the Cut bar; see below. |
+| Ribbon (`TAB_ROW`, `RIBBON_PAD`, `BIG_HEIGHT`, `GROUP_FOOTER`, `CUT_ROW`, ...) | as tuned | The ribbon and the Cut bar; see below. |
 
 ### Off-grid values, on purpose
 
 - `ICON_BUTTON` 22 pt: the ribbon's compact height, so a compact button looks the same everywhere; it sits centred in a 28 pt row.
 - `TEXT_BODY` 12.5 pt: egui's Body size, which every widget uses.
-- The ribbon and the Cut bar: `TAB_ROW` 22, `RIBBON_PAD` (4, 3), `BIG_HEIGHT` 46, `BIG_PAD_Y` 3, `GROUP_FOOTER` 14, `COMPACT_HEIGHT` 22, `TILE_PAD` 14, `STEP_CHEVRON` 14, `SPLIT_CHEVRON` 14 (the chevron part of the Auto arrange split button), `LOCK_COLUMN` 14, and egui's Small style in the footers. They were tuned by eye and still come only from `metrics`.
+- The ribbon and the Cut bar: `TAB_ROW` 22, `RIBBON_PAD` (4, 3), `BIG_HEIGHT` 46, `BIG_PAD_Y` 3, `GROUP_FOOTER` 14, `COMPACT_HEIGHT` 22, `TILE_PAD` 14, `SPLIT_CHEVRON` 14 (the chevron part of the Auto arrange split button), `LOCK_COLUMN` 14, and egui's Small style in the footers. The Cut bar has no tab row, so its groups are `CUT_ROW` (`TAB_ROW` + `BIG_HEIGHT`, 68) tall above their footer and fill the workspace tile's height (`CUT_TOOLS_ROW` plus the padding). They were tuned by eye and still come only from `metrics`.
 - The inspector's scroll bar: 6 pt wide, 2 pt from the content, 4 pt from the panel's edge, so it fits the 12 pt padding.
 - `ITEM_SPACING` 6 pt rows: egui's base style for popups, menus and windows. Every list outside the panels inherits it; panels and windows set their own spacing.
-- `ICON_BAR` 18 pt: the app bar's and the Cut steps' icons, tuned by eye with the app bar.
+- `ICON_BAR` 18 pt: the app bar's icons, tuned by eye with the app bar.
 - The guard's allow-list (`crates/flatcraft/tests/design_rules_allow.txt`), each with its reason there:
   - `switcher.rs` `FontId::proportional(10.5)`: the workspace tile's width is still measured with its old 10.5 pt foot, so the ribbon does not move.
   - `fonts.rs` `FontId::proportional(14.0)`: only a glyph probe, nothing is laid out.
@@ -66,6 +66,7 @@ These widths and heights stay where they are used, on purpose. Each sizes one su
 - Preset pages: `profiles_window::LIST_WIDTH` 176 (on the 8 grid; "Heat transfer vinyl (glitter)" fits on one line), the mat name field 160, the colour hex field 90, the override number field 96.
 - Dialogs and windows: `dialog::WIDTH` 440 and `BADGE` 36 (its icon 20); the shortcuts sheet 460; `about::WIDTH` 560, `BADGE_RADIUS` 12, `TEXT_LEFT` 72 and `TEXT_AT` (banner drawing); `import_dialog::PREVIEW_SIZE` 280 and its options column 260.
 - Toasts and bars: `toasts::WIDTH` 340, `MIN_WIDTH` 160, `MIN_STACK_HEIGHT` 48, the close ring `X` 20; `keep_pick::BAR_WIDTH` 420; `report::CARD_WIDTH` 360.
+- Cut bar: `cut_bar::COMBO_W` 168 (a combo box: plotter, mat, material, order), `COMBO_NARROW` 112 (the same while its group is icon-only), `LIST_W` 296 (a footer's list, as wide as a right panel).
 - Menus and cards: hover cards at most 280 (`groups::card_ui`); the context menu at least 190, a tab's menu 180, the ribbon's fold menu 220; the calculator hint at most 320.
 - Home: `home::MAX_WIDTH` 1080, `NEW_CARD_HEIGHT` 76, `NEW_CARD_MIN` 230, `ROW_HEIGHT` 60, `THUMB_BOX` 44, `SAMPLE_PICTURE` 170, `SAMPLE_CARD_MIN` 260.
 - Switcher list: `switcher::LIST_WIDTH` 380, `ROW_HEIGHT` 76.
@@ -94,7 +95,8 @@ Each rule names where it is enforced.
 - **Type.** The whole UI uses only the sizes of the scale, through `metrics::body`, `secondary`, `small`, `caption`, `subsection_title`, `section_title`, `heading`, `title` and `display`; secondary text is `text_dim`. The sizes are enforced by the guard above; their use is checked in review.
 - **Windows and dialogs.** Content sits `WINDOW_PAD` from the edge; a title is `title()`; the close x is `CLOSE_BUTTON` with a 16 pt icon at the top right. Settings rows follow the panel row: a 24 pt control, 28 pt apart, and the lines inside one control (a choice and its explanation) 2 pt apart. Preset forms use the same 28 pt row. Checked in review and by `settings_window` tests.
 - **Data lines.** A label and a value without a control (Cut stats, simulation metrics, legend rows) stay one text line high, `ROW_GAP` apart; the label sits in the section's label column, dimmed, the value in normal ink. Built with `blocks::data_row`. Checked in review.
-- **Cut stage panel.** The job line on top (shared with Prepare's inspector, with the panel's collapse button), the step's heading, then the step's sections. Device & Material is the Job panel itself. Checked by `tests/cut.rs` `stage_one_is_the_job_panel` and `cut_panels_use_sections_with_summaries`.
+- **Cut bar.** Cut has one screen and no steps. The Cut bar takes the ribbon's place and looks like it: groups (Machine, Material, Order, Show) with footers on the line of the ribbon's footers, folding Full -> Icons -> Tile (Show first, then Order, then Material; Machine only goes icon-only). It shows the values used most; each footer opens a list with the rest (where the job goes; the material's other values and "Edit material..."; weeding and the strategy comparison; the Show switches by name). Every value writes through the same command as the Job panel, one undo step each, with the change dot against the material. Checked by `tests/cut_bar.rs` (`cut_bar_has_machine_material_order_show`, `cut_bar_folds_like_the_ribbon`, `every_cut_setting_is_reachable`).
+- **Cut panel.** The right panel of Cut: its heading with the collapse button, hint cards only when there is something to say (what stops the cut, the plan's hints, the iron-on reminder, the test cut), the folded Details (the plan's numbers, the legend, the notes, the troubleshooter), and the Send button at the bottom, named after the device, with its reason or what happens on the line under it. The Send block is laid out from the bottom, so nothing above it moves it. The job's values are not repeated there. Checked by `tests/cut_bar.rs` (`send_reason_shows_under_the_button`, `no_hint_cards_when_nothing_to_say`, `details_is_folded_by_default`) and `tests/cut.rs` `cut_panels_use_sections_with_summaries`.
 - **Colour.** Theme tokens only (`theme::Tokens`); colour means state (selection, change dot, warning, grade), never decoration. The tokens' contrast is enforced by `theme::tests` (`the_change_dot_reads_on_the_panel`, `warning_text_reads_on_every_surface`, `quality_colours_read_on_the_panel`); their use is checked in review.
 - **Icons.** Lucide; 16 pt in compact places, 24 pt in big ribbon buttons (`metrics::ICON_COMPACT`, `ICON_BIG`). Checked in review.
 - **Corners.** Fields and cards 6 pt (`Tokens::radius`), the ribbon 2 pt (`Tokens::ribbon_radius`). Enforced by `theme::tests::corner_radii`.
@@ -102,7 +104,7 @@ Each rule names where it is enforced.
 - **Hover cards.** Every row, section, action and card has one, in plain words, without an em-dash. Enforced by the card tests in `tests/inspector.rs`.
 - **No reserved slots, no jumps.** A note that is usually absent goes into a header line or the hover card, never into an empty line kept free for it; a state that comes and goes ("checking...") sits in its section's header line; a section's header never moves with the selection. Enforced by `no_reserved_empty_slot_in_cut`, `sections_keep_their_place_whatever_is_selected` and `hints_are_checked_off_the_ui_thread_and_the_last_check_shows_faded`.
 - **Tool cards.** A tool card is built from its command's parameter list (`commands::meta` in the engine, the schema, and the card table `tools::FIELD_CARDS`); only a special widget registers by name. A card is the only place its values are edited, with one allowed second editor: the ribbon's Each object switch edits `rotate_each`, the same value as the Rotate card's "Turn about", because the quick rotate and mirror buttons need it. Enforced by `tests/tool_cards.rs`.
-- **One line, one baseline.** The workspace tile's foot sits on the line of the group footers (Prepare) and of the steps' status lines (Cut), in the footers' size and colour. Enforced by `workspace_tile_aligns_with_group_footers`.
+- **One line, one baseline.** The workspace tile's foot sits on the line of the group footers, of the ribbon (Prepare) and of the Cut bar (Cut), in the footers' size and colour. Enforced by `workspace_tile_aligns_with_group_footers`.
 
 ## Why some values are what they are
 

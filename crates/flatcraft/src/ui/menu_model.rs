@@ -308,7 +308,7 @@ pub struct MenuInput<'a> {
     pub can_redo: bool,
     /// A text field has the keyboard: the Edit items work on its text.
     pub text_focused: bool,
-    /// The Cut stage has a job that can be sent.
+    /// The Cut workspace has a job that can be sent.
     pub send_ready: bool,
     pub recent: &'a [PathBuf],
     /// A dialog owns the keyboard (see `ui::modal_open`): only Quit, and

@@ -1,5 +1,5 @@
 //! The "It didn't cut right..." helper in the window: it opens from the
-//! Send stage and the Help menu, shows the engine's checklist for the
+//! Cut panel's Details and the Help menu, shows the engine's checklist for the
 //! picked symptom in order, and its buttons run exactly the engine's
 //! fixes (job overrides, one undo step each).
 
@@ -21,7 +21,8 @@ use serde_json::json;
 fn open_from_send(h: &mut AppHarness) {
     app_mut(h).ui.workspace = Workspace::Cut;
     h.run_plan();
-    h.get_by_role_and_label(Role::Tab, "Send").click();
+    // Details, in the Cut panel.
+    h.get_by_role_and_label(Role::Button, "Details").click();
     h.run_plan();
     h.get_by_role_and_label(Role::Button, LABEL).click();
     h.run_plan();
@@ -160,6 +161,13 @@ fn the_test_shape_button_puts_it_beside_the_design() {
     let s = session(&dir);
     let square = import_square(&s);
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 1200.0], 8, |a| a);
+    // The Cut panel's own test cut card has a button of the same name:
+    // put that tip away first.
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Hide this tip")
+        .click();
+    h.run_plan();
     open_from_send(&mut h);
     pick(&mut h, Symptom::NotThrough);
     let before = undo_len(&s);
@@ -343,6 +351,13 @@ fn cut_only_the_test_shape_from_the_helper() {
         .execute("tools.test_shape", json!({}), Origin::User)
         .unwrap();
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 1200.0], 8, |a| a);
+    // The Cut panel's own test cut card has a button of the same name:
+    // put that tip away first.
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Hide this tip")
+        .click();
+    h.run_plan();
     open_from_send(&mut h);
     pick(&mut h, Symptom::NotThrough);
     let before = undo_len(&s);

@@ -2,8 +2,8 @@
 //! material and the test cut hint), the cut values (speed, force and
 //! passes, with a change dot against the material), the order, and the
 //! folded Weeding, Material tips and Advanced sections. Prepare shows it
-//! when nothing is selected (or the job line asks for it), and the Cut
-//! workspace in its first stage.
+//! when nothing is selected (or the job line asks for it). The Cut bar
+//! shows the most used of its values and its lists the rest.
 
 use egui::{Response, RichText, Ui};
 use flatcraft_core::document::{CutStrategy, WeedLines};
@@ -45,7 +45,7 @@ pub const SECTIONS: [(&str, &str); 6] = [
 /// Every setting of the Job panel, as (section id, accessible name), for
 /// the reachability test: each one is in its section, at most one fold
 /// away.
-pub const SETTINGS: [(&str, &str); 15] = [
+pub const SETTINGS: [(&str, &str); 16] = [
     (MACHINE, "Plotter"),
     (MACHINE, "Mat"),
     (MACHINE, "Material"),
@@ -61,6 +61,7 @@ pub const SETTINGS: [(&str, &str); 15] = [
     (ADVANCED, "Blade depth"),
     (ADVANCED, "Overcut"),
     (ADVANCED, "Track enhancing"),
+    (ADVANCED, "Corner mode"),
 ];
 
 /// The job line's summary of `snap`, with the state dot `dot`; `open`
@@ -84,7 +85,6 @@ pub fn summary(snap: &Snapshot, dot: Dot, open: bool) -> JobSummary {
         dot,
         selection: !snap.selection.is_empty(),
         open,
-        cut: false,
     }
 }
 
@@ -487,11 +487,7 @@ fn order(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                 CutStrategy::OutlinesLast,
             ];
             let choices = all.map(|s| (s, strategy_name(s).to_string()));
-            let hints = [
-                "Clean corners first: the blade starts on corners that go to waste, turns little and travels short.",
-                "Short travel first. Use it for simple shapes when time counts.",
-                "Like Quality, but every outline comes after the holes and inner pieces, so the sheet holds together until the end.",
-            ];
+            let hints = STRATEGY_HINTS;
             blocks::labels(ui, &["Strategy"]);
             let mut picked = None;
             blocks::row(ui, "Strategy", STRATEGY_CARD, None, |ui| {
@@ -516,22 +512,33 @@ fn order(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
                     json!({ "strategy": flatcraft_engine::simulate::strategy_name(s) }),
                 );
             }
-            blocks::actions_row(ui, "", COMPARE_CARD, |ui| {
-                let r = ui.link(COMPARE);
-                set_name(ui, &r, COMPARE);
-                groups::card(&r, COMPARE, COMPARE_CARD, None, false);
-                if r.clicked() {
-                    actions.push(Action::CompareStrategies);
-                }
-            });
+            blocks::actions_row(ui, "", COMPARE_CARD, |ui| compare_link(ui, actions));
         },
         None,
     );
 }
 
+/// The cards of the strategies, in the order Quality, Fast, Outlines
+/// last.
+pub const STRATEGY_HINTS: [&str; 3] = [
+    "Clean corners first: the blade starts on corners that go to waste, turns little and travels short.",
+    "Short travel first. Use it for simple shapes when time counts.",
+    "Like Quality, but every outline comes after the holes and inner pieces, so the sheet holds together until the end.",
+];
+
 /// The Order section's link to the strategy comparison, and its card.
 pub const COMPARE: &str = "Compare strategies";
-pub const COMPARE_CARD: &str = "Opens the Cut workspace at Simulate, where this job is simulated with each cut order side by side: the grade, the worst miss, the travel and the time. Pick one there. Nothing changes until you do.";
+pub const COMPARE_CARD: &str = "Opens the simulation in the Cut workspace, where this job is simulated with each cut order side by side: the grade, the worst miss, the travel and the time. Pick one there. Nothing changes until you do.";
+
+/// The link to the strategy comparison, with its card.
+pub fn compare_link(ui: &mut Ui, actions: &mut Vec<Action>) {
+    let r = ui.link(COMPARE);
+    set_name(ui, &r, COMPARE);
+    groups::card(&r, COMPARE, COMPARE_CARD, None, false);
+    if r.clicked() {
+        actions.push(Action::CompareStrategies);
+    }
+}
 
 /// The `job.set_weeding` value of a weed lines choice.
 fn weed_lines_key(l: WeedLines) -> &'static str {
@@ -624,10 +631,6 @@ fn weed_check(
 
 /// Weeding: the weed box and weed lines of the job (`job.set_weeding`).
 fn weeding(ui: &mut Ui, snap: &Snapshot, sheet_kept: bool, t: &Tokens, actions: &mut Vec<Action>) {
-    use flatcraft_core::limits::{
-        MAX_WEED_MARGIN_MM, MAX_WEED_SPACING_MM, MIN_WEED_MARGIN_MM, MIN_WEED_SPACING_MM,
-    };
-    let w = snap.job.weed;
     let summary = weeding_summary(snap, sheet_kept);
     blocks::section(
         ui,
@@ -636,83 +639,98 @@ fn weeding(ui: &mut Ui, snap: &Snapshot, sheet_kept: bool, t: &Tokens, actions: 
         WEEDING_HINT,
         &summary,
         false,
-        |ui| {
-            let mut set = |params: Value| run(actions, snap, "job.set_weeding", params);
-            blocks::labels(
-                ui,
-                &[
-                    "Weed box",
-                    "Box margin",
-                    "One box per object",
-                    "Weed lines",
-                    "Line spacing",
-                ],
-            );
-            // The settings stay usable: they apply again once no object
-            // keeps the sheet.
-            if sheet_kept {
-                blocks::note(ui, SHEET_KEPT_NO_WEEDING, t.text_dim);
-            }
-            if let Some(v) = weed_check(ui, "Weed box", w.weed_box, Setting::WeedBox, None) {
-                set(json!({ "box": v }));
-            }
-            if let Some(v) = weed_mm(
-                ui,
-                "Box margin",
-                w.margin_mm,
-                (MIN_WEED_MARGIN_MM, MAX_WEED_MARGIN_MM),
-                Setting::WeedMargin,
-                (!w.any()).then_some(WEEDING_OFF),
-            ) {
-                set(json!({ "margin_mm": v }));
-            }
-            if let Some(v) = weed_check(
-                ui,
-                "One box per object",
-                w.per_object,
-                Setting::WeedPerObject,
-                (!w.weed_box).then_some(WEED_BOX_OFF),
-            ) {
-                set(json!({ "per_object": v }));
-            }
-            let all = [
-                WeedLines::Off,
-                WeedLines::Horizontal,
-                WeedLines::Vertical,
-                WeedLines::Both,
-            ];
-            let choices = all.map(|l| (l, weed_lines_name(l).to_string()));
-            let mut picked = None;
-            blocks::row(ui, "Weed lines", Setting::WeedLines.card(), None, |ui| {
-                let (r, p) = combo(
-                    ui,
-                    "Weed lines",
-                    weed_lines_name(w.lines),
-                    &choices,
-                    &[],
-                    Some(&w.lines),
-                    Some(&w.lines),
-                    true,
-                );
-                picked = p;
-                r
-            });
-            if let Some(l) = picked {
-                set(json!({ "lines": weed_lines_key(l) }));
-            }
-            if let Some(v) = weed_mm(
-                ui,
-                "Line spacing",
-                w.spacing_mm,
-                (MIN_WEED_SPACING_MM, MAX_WEED_SPACING_MM),
-                Setting::WeedSpacing,
-                (w.lines == WeedLines::Off).then_some(WEED_LINES_OFF),
-            ) {
-                set(json!({ "spacing_mm": v }));
-            }
-        },
+        |ui| weeding_rows(ui, snap, sheet_kept, t, actions),
         None,
     );
+}
+
+/// The rows of the Weeding section: weed box, its margin and one box
+/// per object, weed lines and their spacing (`job.set_weeding`). The Cut
+/// bar's Order list shows them too.
+pub fn weeding_rows(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    sheet_kept: bool,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) {
+    use flatcraft_core::limits::{
+        MAX_WEED_MARGIN_MM, MAX_WEED_SPACING_MM, MIN_WEED_MARGIN_MM, MIN_WEED_SPACING_MM,
+    };
+    let w = snap.job.weed;
+    let mut set = |params: Value| run(actions, snap, "job.set_weeding", params);
+    blocks::labels(
+        ui,
+        &[
+            "Weed box",
+            "Box margin",
+            "One box per object",
+            "Weed lines",
+            "Line spacing",
+        ],
+    );
+    // The settings stay usable: they apply again once no object
+    // keeps the sheet.
+    if sheet_kept {
+        blocks::note(ui, SHEET_KEPT_NO_WEEDING, t.text_dim);
+    }
+    if let Some(v) = weed_check(ui, "Weed box", w.weed_box, Setting::WeedBox, None) {
+        set(json!({ "box": v }));
+    }
+    if let Some(v) = weed_mm(
+        ui,
+        "Box margin",
+        w.margin_mm,
+        (MIN_WEED_MARGIN_MM, MAX_WEED_MARGIN_MM),
+        Setting::WeedMargin,
+        (!w.any()).then_some(WEEDING_OFF),
+    ) {
+        set(json!({ "margin_mm": v }));
+    }
+    if let Some(v) = weed_check(
+        ui,
+        "One box per object",
+        w.per_object,
+        Setting::WeedPerObject,
+        (!w.weed_box).then_some(WEED_BOX_OFF),
+    ) {
+        set(json!({ "per_object": v }));
+    }
+    let all = [
+        WeedLines::Off,
+        WeedLines::Horizontal,
+        WeedLines::Vertical,
+        WeedLines::Both,
+    ];
+    let choices = all.map(|l| (l, weed_lines_name(l).to_string()));
+    let mut picked = None;
+    blocks::row(ui, "Weed lines", Setting::WeedLines.card(), None, |ui| {
+        let (r, p) = combo(
+            ui,
+            "Weed lines",
+            weed_lines_name(w.lines),
+            &choices,
+            &[],
+            Some(&w.lines),
+            Some(&w.lines),
+            true,
+        );
+        picked = p;
+        r
+    });
+    if let Some(l) = picked {
+        set(json!({ "lines": weed_lines_key(l) }));
+    }
+    if let Some(v) = weed_mm(
+        ui,
+        "Line spacing",
+        w.spacing_mm,
+        (MIN_WEED_SPACING_MM, MAX_WEED_SPACING_MM),
+        Setting::WeedSpacing,
+        (w.lines == WeedLines::Off).then_some(WEED_LINES_OFF),
+    ) {
+        set(json!({ "spacing_mm": v }));
+    }
 }
 
 /// The trimmed text of an optional note, when it has one.
@@ -777,32 +795,36 @@ fn tips(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
         &card,
         &tips_summary(snap),
         false,
-        |ui| {
-            let mut any = false;
-            if let Some(tips) = snap
-                .material
-                .as_ref()
-                .and_then(|m| some_text(m.tips.as_deref()))
-            {
-                ui.add(egui::Label::new(tips).wrap());
-                any = true;
-            }
-            if let Some(p) = &snap.plotter {
-                any |= preset_notes(ui, "Plotter notes", &p.name, p.notes.as_deref(), t);
-            }
-            if let Some(m) = &snap.material {
-                any |= preset_notes(ui, "Material notes", &m.name, m.notes.as_deref(), t);
-            }
-            if !any {
-                blocks::note(
-                    ui,
-                    "No tips for this material, and no notes yet. Add your own notes in Settings, in the presets.",
-                    t.text_dim,
-                );
-            }
-        },
+        |ui| tips_body(ui, snap, t),
         None,
     );
+}
+
+/// The material's tips and the person's notes on the plotter and the
+/// material: the Material tips section, and the Cut bar's Material list.
+pub fn tips_body(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
+    let mut any = false;
+    if let Some(tips) = snap
+        .material
+        .as_ref()
+        .and_then(|m| some_text(m.tips.as_deref()))
+    {
+        ui.add(egui::Label::new(tips).wrap());
+        any = true;
+    }
+    if let Some(p) = &snap.plotter {
+        any |= preset_notes(ui, "Plotter notes", &p.name, p.notes.as_deref(), t);
+    }
+    if let Some(m) = &snap.material {
+        any |= preset_notes(ui, "Material notes", &m.name, m.notes.as_deref(), t);
+    }
+    if !any {
+        blocks::note(
+            ui,
+            "No tips for this material, and no notes yet. Add your own notes in Settings, in the presets.",
+            t.text_dim,
+        );
+    }
 }
 
 /// The person's notes on the picked plotter or material, under a small
@@ -851,47 +873,71 @@ fn advanced(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
         ui,
         ADVANCED,
         "Advanced",
-        "Values of the material you rarely need: the blade depth to set by hand, the overcut and track enhancing. They come from the material preset; change them in Settings, in the presets.",
+        "Values of the material you rarely need: the blade depth to set by hand, the overcut, track enhancing and the corner mode. They come from the material preset; change them in Settings, in the presets.",
         &summary,
         false,
-        |ui| {
-            let Some(m) = &snap.material else {
-                blocks::note(ui, "Pick a material first.", t.text_dim);
-                return;
-            };
-            let from = format!(
-                "It comes from the material {}. Change it in Settings, in the presets of {}.",
-                m.name, m.name
-            );
-            let depth = m.blade_depth_hint.as_deref().unwrap_or("No hint");
-            blocks::labels(ui, &["Blade depth", "Overcut", "Track enhancing"]);
-            blocks::value_row(
-                ui,
-                "Blade depth",
-                &format!("{} {from}", Setting::BladeDepthHint.card()),
-                depth,
-            );
-            blocks::value_row(
-                ui,
-                "Overcut",
-                &format!("{} {from}", Setting::Overcut.card()),
-                &format!("{} mm", m.overcut_mm),
-            );
-            blocks::value_row(
-                ui,
-                "Track enhancing",
-                &format!("{} {from}", Setting::TrackEnhancing.card()),
-                if m.track_enhancing { "On" } else { "Off" },
-            );
-        },
+        |ui| advanced_rows(ui, snap, t),
         None,
     );
+}
+
+/// The rows of the Advanced section: the material's blade depth,
+/// overcut, track enhancing and corner mode, read-only. The Cut bar's
+/// Material list shows them too.
+pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
+    let Some(m) = &snap.material else {
+        blocks::note(ui, "Pick a material first.", t.text_dim);
+        return;
+    };
+    let from = format!(
+        "It comes from the material {}. Change it in Settings, in the presets of {}.",
+        m.name, m.name
+    );
+    let depth = m.blade_depth_hint.as_deref().unwrap_or("No hint");
+    blocks::labels(
+        ui,
+        &["Blade depth", "Overcut", "Track enhancing", "Corner mode"],
+    );
+    blocks::value_row(
+        ui,
+        "Blade depth",
+        &format!("{} {from}", Setting::BladeDepthHint.card()),
+        depth,
+    );
+    blocks::value_row(
+        ui,
+        "Overcut",
+        &format!("{} {from}", Setting::Overcut.card()),
+        &format!("{} mm", m.overcut_mm),
+    );
+    blocks::value_row(
+        ui,
+        "Track enhancing",
+        &format!("{} {from}", Setting::TrackEnhancing.card()),
+        if m.track_enhancing { "On" } else { "Off" },
+    );
+    blocks::value_row(
+        ui,
+        "Corner mode",
+        &format!("{} {from}", Setting::CornerMode.card()),
+        &corner_mode_text(m.corner_mode),
+    );
+}
+
+/// A corner mode in words: "Swivel (arc)", "Lift and overshoot 0.1 mm".
+pub fn corner_mode_text(c: flatcraft_device::CornerModeSpec) -> String {
+    match c {
+        flatcraft_device::CornerModeSpec::Arc => "Swivel (arc)".into(),
+        flatcraft_device::CornerModeSpec::LiftOvershoot { overshoot_mm } => {
+            format!("Lift and overshoot {overshoot_mm} mm")
+        }
+    }
 }
 
 /// The "Last time with this material" line from the cut log (the newest
 /// rated cut with this material, else the newest), and a button that asks
 /// how the newest cut nobody rated yet went.
-fn last_time(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
+pub fn last_time(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
     if let Some(e) = &snap.last_time {
         ui.add_space(metrics::SPACE_4);
         let text = outcome::last_time_text(e);

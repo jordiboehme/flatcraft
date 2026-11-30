@@ -64,7 +64,7 @@ const REACHABLE: [(&str, &[&str]); 26] = [
         ],
     ),
     ("panel_settings", &["Cut and Job panel: Auto"]),
-    ("panel_stage", &["Cut stage panel: Auto"]),
+    ("panel_cut", &["Cut panel: Auto"]),
     ("ribbon_pins", &["Reset pins"]),
     ("default_plotter", &["Default device"]),
     ("default_material", &["Default material"]),

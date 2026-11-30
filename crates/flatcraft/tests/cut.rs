@@ -11,12 +11,11 @@ use common::{
     AppHarness, FakePicker, app, app_mut, harness, harness_with, import_square, session,
     wait_for_source_check,
 };
-use egui::accesskit::{Role, Toggled};
+use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::Workspace;
-use flatcraft::ui::cut::{Stage, mm_text, stage_status};
+use flatcraft::ui::cut::mm_text;
 use flatcraft::ui::files::Revealer;
-use flatcraft::ui::icons::{Icon, Palette};
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 use serde_json::{Value, json};
@@ -33,9 +32,13 @@ fn to_cut(h: &mut AppHarness) {
     h.run_plan();
 }
 
-fn stage(h: &mut AppHarness, name: &str) {
-    h.get_by_role_and_label(Role::Tab, name).click();
-    h.run_plan();
+/// Opens the Cut panel's Details.
+fn details(h: &mut AppHarness) {
+    let d = h.get_by_role_and_label(Role::Button, "Details");
+    if d.accesskit_node().data().is_expanded() != Some(true) {
+        d.click();
+        h.run_plan();
+    }
 }
 
 fn files_in(dir: &std::path::Path) -> Vec<String> {
@@ -62,7 +65,7 @@ impl Revealer for FakeRevealer {
 }
 
 #[test]
-fn send_writes_file_from_stage_4() {
+fn send_writes_file_from_the_cut_panel() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
@@ -70,7 +73,6 @@ fn send_writes_file_from_stage_4() {
     let r = revealed.clone();
     let mut h = harness_with(&dir, s.clone(), move |a| a.with_revealer(r));
     to_cut(&mut h);
-    stage(&mut h, "Send");
     h.get_by_role_and_label(Role::Button, "Send to File Output")
         .click();
     h.run_plan();
@@ -103,7 +105,6 @@ fn sent_bytes_show_in_the_debug_byte_log() {
     import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
     to_cut(&mut h);
-    stage(&mut h, "Send");
     h.get_by_role_and_label(Role::Button, "Debug panel").click();
     h.run_plan();
     assert!(h.query_by_label("No device (File Output)").is_some());
@@ -143,162 +144,57 @@ fn painted_texts(h: &AppHarness) -> Vec<String> {
         .collect()
 }
 
-/// The status line under each stage, as painted on the bar.
-fn status_lines(h: &mut AppHarness) -> Vec<String> {
-    let texts = painted_texts(h);
+/// The line under the Send button, as painted.
+fn send_line(h: &mut AppHarness) -> String {
     let ctx = h.ctx.clone();
     let snap = flatcraft::ui::prepare::snapshot(app_mut(h), &ctx);
-    let want: Vec<String> = Stage::ALL
-        .iter()
-        .map(|s| stage_status(*s, &app(h).ui.cut, &snap))
-        .collect();
-    for w in &want {
-        assert!(texts.contains(w), "{w:?} not painted in {texts:?}");
-    }
-    want
+    let line = match flatcraft::ui::cut::send_gate(&app(h).ui.cut, &snap) {
+        Ok(()) => flatcraft::ui::cut::ready_line(&snap).to_string(),
+        Err(why) => why.to_string(),
+    };
+    assert!(painted_texts(h).contains(&line), "{line:?} not painted");
+    line
 }
 
+/// The Send line says what is ready or what is missing, and the bar
+/// shows the job's values (the steps' status lines of before).
 #[test]
-fn every_stage_shows_its_icon_and_title() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    import_square(&s);
-    let mut h = harness(&dir, s, false);
-    to_cut(&mut h);
-    assert_eq!(
-        Stage::ALL.map(Stage::icon),
-        [Icon::Plotter, Icon::RouteTravel, Icon::Play, Icon::Send]
-    );
-    let textures: Vec<egui::TextureId> = common::painted(&h)
-        .into_iter()
-        .filter_map(|s| match s {
-            egui::Shape::Mesh(m) => Some(m.texture_id),
-            egui::Shape::Rect(r) => Some(r.fill_texture_id()),
-            _ => None,
-        })
-        .collect();
-    let texts = painted_texts(&h);
-    let tokens = app(&h).tokens;
-    for stage in Stage::ALL {
-        // In the Cut colours: ink accent on the selected stage.
-        let pal = Palette::cut(&tokens, stage == Stage::Device);
-        let icon = flatcraft::ui::icons::texture_with(&h.ctx, stage.icon(), 24.0, &pal).id();
-        assert!(textures.contains(&icon), "{stage:?}: no 24 pt icon");
-        let title = format!("{}  {}", stage.number(), stage.name());
-        assert!(texts.contains(&title), "{title:?} not in {texts:?}");
-        // The accessible name stays the stage's name, a tab.
-        let node = h.get_by_role_and_label(Role::Tab, stage.name());
-        let want = if stage == Stage::Device {
-            Toggled::True
-        } else {
-            Toggled::False
-        };
-        assert_eq!(node.accesskit_node().toggled(), Some(want), "{stage:?}");
-    }
-}
-
-#[test]
-fn status_lines_say_what_is_set_or_missing() {
+fn send_line_says_what_is_ready_or_missing() {
+    use flatcraft::ui::cut;
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, s.clone(), false);
     // A fresh document: nothing to cut yet.
     to_cut(&mut h);
-    assert_eq!(
-        status_lines(&mut h),
-        [
-            "File Output · Copy paper",
-            "Nothing to cut",
-            "Nothing to cut",
-            "Nothing to cut"
-        ]
-    );
+    assert_eq!(send_line(&mut h), cut::NOTHING_TO_SEND);
     // A planned job, on file and then on USB, with two passes.
     import_square(&s);
     h.run_plan();
-    assert_eq!(
-        status_lines(&mut h),
-        [
-            "File Output · Copy paper",
-            "Quality · 1 pass",
-            "Not graded",
-            "File · ready"
-        ]
-    );
+    assert_eq!(send_line(&mut h), cut::READY_FILE);
     run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
     run(&s, "job.set_overrides", json!({ "passes": 2 }));
     run(&s, "job.set_weeding", json!({ "box": true }));
     h.run_plan();
-    assert_eq!(
-        status_lines(&mut h),
-        [
-            "Cameo 2 · Copy paper",
-            "Quality · 2 passes · weed",
-            "Not graded",
-            "USB · ready"
-        ]
-    );
+    assert_eq!(send_line(&mut h), cut::USB_SOON);
+    assert_eq!(common::field_text(&h, "Passes (modified)"), "2");
+    let texts = painted_texts(&h);
+    for t in ["Silhouette Cameo 2", "Copy paper", "Quality"] {
+        assert!(texts.iter().any(|x| x == t), "{t} in {texts:?}");
+    }
     // The plotter preset is gone.
     s.lock().unwrap().doc_mut().document.job.plotter_id = "gone".into();
     h.run_plan();
-    assert_eq!(
-        status_lines(&mut h),
-        [
-            "Pick a plotter",
-            "Pick a plotter",
-            "Pick a plotter",
-            "Pick a plotter"
-        ]
-    );
+    assert_eq!(send_line(&mut h), cut::NO_PLOTTER);
 }
 
-#[test]
-fn simulate_stage_opens_and_explains_itself() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    import_square(&s);
-    let mut h = harness(&dir, s, false);
-    h.ctx
-        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
-    to_cut(&mut h);
-    let node = h.get_by_role_and_label(Role::Tab, "Simulate");
-    assert!(!node.accesskit_node().is_disabled());
-    node.click();
-    h.run_plan();
-    assert_eq!(app(&h).ui.cut.stage, Stage::Simulate);
-    let hint = Stage::Simulate.hint();
-    assert!(hint.contains("drag knife"), "{hint}");
-    let at = h
-        .get_by_role_and_label(Role::Tab, "Simulate")
-        .rect()
-        .center();
-    h.hover_at(at);
-    wait_for_label(&mut h, hint);
-    // An enabled stage shows what it does.
-    let at = h.get_by_role_and_label(Role::Tab, "Send").rect().center();
-    h.hover_at(at);
-    wait_for_label(&mut h, Stage::Send.hint());
-}
-
-/// Steps frames until `label` shows; fails after a few seconds, never
-/// after a count of frames.
-fn wait_for_label(h: &mut AppHarness, label: &str) {
-    let start = Instant::now();
-    while h.query_by_label(label).is_none() {
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "{label:?} did not show"
-        );
-        h.step();
-        std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
-/// Where the stage tabs are, left to right.
-fn tab_rects(h: &AppHarness) -> Vec<egui::Rect> {
-    Stage::ALL
+/// Where the Cut bar's groups are, left to right (their footers).
+fn group_rects(h: &AppHarness) -> Vec<egui::Rect> {
+    flatcraft::ui::cut_bar::GROUPS
         .iter()
-        .map(|s| h.get_by_role_and_label(Role::Tab, s.name()).rect())
+        .map(|g| {
+            h.get_by_label(&flatcraft::ui::cut_bar::footer_name(*g))
+                .rect()
+        })
         .collect()
 }
 
@@ -309,9 +205,9 @@ fn the_bar_does_not_flicker_while_the_job_is_planned_again() {
     let id = import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
     to_cut(&mut h);
-    let before = tab_rects(&h);
-    // A replan that keeps the status lines: the bar does not move in any
-    // frame.
+    let before = group_rects(&h);
+    let send = h.get_by_label("Send to File Output").rect();
+    // A replan: the bar and the Send button do not move in any frame.
     run(
         &s,
         "object.move",
@@ -319,43 +215,38 @@ fn the_bar_does_not_flicker_while_the_job_is_planned_again() {
     );
     for _ in 0..4 {
         h.step();
-        assert_eq!(tab_rects(&h), before);
+        assert_eq!(group_rects(&h), before);
+        assert_eq!(h.get_by_label("Send to File Output").rect(), send);
     }
-    // A replan with a longer status line: until the new plan lands the
-    // bar keeps the old line (no "Planning..." blip), the frame it lands
-    // has the new layout, and the frames after it keep it.
+    // A changed value and its replan: the bar keeps its layout in every
+    // frame until and after the plan lands.
     run(&s, "job.set_overrides", json!({ "passes": 2 }));
     let start = std::time::Instant::now();
     loop {
         h.step();
-        if painted_texts(&h).contains(&"Quality · 2 passes".to_string()) {
+        assert_eq!(group_rects(&h), before, "the bar keeps its layout");
+        assert_eq!(h.get_by_label("Send to File Output").rect(), send);
+        if app(&h).ui.cut.job().is_some() && !app(&h).ui.cut.planning() {
             break;
         }
-        assert_eq!(
-            tab_rects(&h),
-            before,
-            "the bar keeps its layout while planning"
-        );
         assert!(
             start.elapsed() < Duration::from_secs(10),
             "the plan did not land"
         );
         std::thread::sleep(Duration::from_millis(5));
     }
-    let after = tab_rects(&h);
-    assert_ne!(after, before, "the Path step grew");
     let debug = h.get_by_role_and_label(Role::Button, "Debug panel").rect();
-    for r in &after {
+    for r in &before {
         assert!(r.max.x <= debug.min.x, "{r:?}");
     }
     for _ in 0..4 {
         h.step();
-        assert_eq!(tab_rects(&h), after);
+        assert_eq!(group_rects(&h), before);
     }
 }
 
 #[test]
-fn stage_texts_have_no_em_dash() {
+fn simulation_texts_have_no_em_dash() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     use flatcraft::ui::simulate as sim;
@@ -380,15 +271,17 @@ fn stage_texts_have_no_em_dash() {
     ]
     .map(String::from)
     .to_vec();
-    for stage in Stage::ALL {
-        texts.extend([stage.name().into(), stage.title(), stage.hint().into()]);
-    }
     let mut h = harness(&dir, s.clone(), false);
     to_cut(&mut h);
-    texts.extend(status_lines(&mut h));
-    import_square(&s);
+    app_mut(&mut h).ui.cut.sim_view = true;
     h.run_plan();
-    texts.extend(status_lines(&mut h));
+    texts.extend(painted_texts(&h));
+    import_square(&s);
+    common::wait_for_workers(&mut h);
+    texts.extend(painted_texts(&h));
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    texts.push(flatcraft::ui::cut::sim_status_line(&app(&h).ui.cut, &snap));
     for t in texts {
         assert!(!t.contains('\u{2014}'), "{t}");
     }
@@ -406,13 +299,12 @@ fn out_of_area_disables_send() {
     );
     let mut h = harness(&dir, s, false);
     to_cut(&mut h);
-    stage(&mut h, "Path");
+    details(&mut h);
     assert!(
         h.query_by_label("'square' is outside the cutting area.")
             .is_some()
     );
     assert!(h.query_by_label_contains("Refused").is_none());
-    stage(&mut h, "Send");
     let send = h.get_by_role_and_label(Role::Button, "Send to File Output");
     assert!(send.accesskit_node().is_disabled());
     send.click();
@@ -434,7 +326,7 @@ fn timeline_limits_drawn_paths() {
     );
     let mut h = harness(&dir, s.clone(), false);
     to_cut(&mut h);
-    stage(&mut h, "Path");
+    details(&mut h);
     assert_eq!(app(&h).ui.cut.timeline.total, 3);
     assert_eq!(app(&h).ui.cut.visible_toolpaths(), 3);
     assert!(h.query_by_label("3 of 3").is_some());
@@ -452,14 +344,14 @@ fn timeline_limits_drawn_paths() {
 }
 
 #[test]
-fn path_stage_shows_stats() {
+fn details_show_the_plan_numbers() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
     let preview = run(&s, "job.preview", json!({}));
     let mut h = harness(&dir, s, false);
     to_cut(&mut h);
-    stage(&mut h, "Path");
+    details(&mut h);
     for label in ["Paths", "Cut length", "Travel length"] {
         assert!(h.query_by_label(label).is_some(), "{label}");
     }
@@ -510,7 +402,7 @@ fn paths_count_leaves_out_what_is_not_cut() {
     assert_eq!(planned, 2, "the plan still holds the speck");
     let mut h = harness(&dir, s, false);
     to_cut(&mut h);
-    stage(&mut h, "Path");
+    details(&mut h);
     let job = app(&h).ui.cut.job().expect("a built job");
     assert_eq!(job.toolpaths_cut(), 1);
     assert!(
@@ -554,18 +446,19 @@ fn weed_count_leaves_out_what_is_not_cut() {
 }
 
 #[test]
-fn device_stage_shows_the_transport() {
+fn the_machine_list_shows_the_transport() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, s.clone(), false);
     to_cut(&mut h);
+    h.get_by_label("Machine list").click();
+    h.run_plan();
     let out = dir.path().join("output");
     let text = format!("File Output → {}", out.display());
     assert!(h.query_by_label(&text).is_some(), "{text}");
     run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
     h.run_plan();
     assert!(h.query_by_label("USB 0b4d:112b").is_some());
-    stage(&mut h, "Send");
     assert!(
         h.query_by_role_and_label(Role::Button, "Send to Cameo 2")
             .is_some()
@@ -752,7 +645,6 @@ fn debug_listing_shows_preview_and_last_sent() {
     import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
     to_cut(&mut h);
-    stage(&mut h, "Send");
     h.get_by_role_and_label(Role::Button, "Debug panel").click();
     h.run_plan();
     h.get_by_role_and_label(Role::Tab, "Listing").click();
@@ -815,7 +707,6 @@ fn a_send_made_while_the_debug_panel_is_closed_shows_later() {
     import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
     to_cut(&mut h);
-    stage(&mut h, "Send");
     h.get_by_role_and_label(Role::Button, "Send to File Output")
         .click();
     h.run_plan();
@@ -834,7 +725,6 @@ fn last_sent_belongs_to_the_active_document() {
     let first = s.lock().unwrap().doc().id();
     let mut h = harness(&dir, s.clone(), false);
     to_cut(&mut h);
-    stage(&mut h, "Send");
     h.get_by_role_and_label(Role::Button, "Send to File Output")
         .click();
     h.run_plan();
@@ -866,7 +756,7 @@ fn skipped_objects_are_left_out_of_the_cut_preview() {
     );
     let mut h = harness(&dir, s.clone(), false);
     to_cut(&mut h);
-    stage(&mut h, "Path");
+    details(&mut h);
     assert_eq!(app(&h).ui.cut.timeline.total, 6);
     run(
         &s,
@@ -884,7 +774,7 @@ fn cut_moves_are_orange_and_travel_is_faint() {
     import_square(&s);
     let mut h = harness(&dir, s, false);
     to_cut(&mut h);
-    stage(&mut h, "Path");
+    details(&mut h);
     // The test harness runs the dark theme, so a mat without a colour of
     // its own has the dark default.
     let default_mat = flatcraft_device::DEFAULT_MAT_COLOR_DARK;
@@ -903,17 +793,14 @@ fn weeding_controls_set_the_job_and_dim_what_does_not_apply() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
-    // The Weeding section of the Job panel starts folded.
-    s.lock()
-        .unwrap()
-        .prefs
-        .panel_sections
-        .insert("job.weeding".into(), true);
     let mut h = harness(&dir, s.clone(), false);
     to_cut(&mut h);
     // Each weeding change starts the kept and waste worker; it asks for a
     // repaint when done, which on a busy machine comes after a few frames.
     // Settle by clock, not by a count of frames.
+    common::settle(&mut h);
+    // The weeding values are in the Cut bar's Order list.
+    h.get_by_label("Order list").click();
     common::settle(&mut h);
     let disabled =
         |h: &AppHarness, label: &str| h.get_by_label(label).accesskit_node().is_disabled();
@@ -950,22 +837,29 @@ fn weeding_controls_set_the_job_and_dim_what_does_not_apply() {
 }
 
 #[test]
-fn path_stage_counts_and_dashes_weed_paths() {
+fn details_count_and_the_canvas_dashes_weed_paths() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
     to_cut(&mut h);
-    stage(&mut h, "Path");
+    details(&mut h);
     let dashes = |h: &AppHarness| {
         common::painted(h)
             .iter()
             .filter(|s| matches!(s, egui::Shape::LineSegment { .. }))
             .count()
     };
-    // Weeding off: the stat and the legend row stay visible, dimmed.
-    let off = |h: &AppHarness, label: &str| h.get_by_label(label).accesskit_node().is_disabled();
-    h.get_by_label(flatcraft::ui::cut::LEGEND_TRAVEL.0);
+    // Weeding off: the stat and the legend row stay visible, dimmed. (The
+    // Cut bar's Show switches share some names; they are left out.)
+    let off = |h: &AppHarness, label: &str| {
+        h.query_all_by_label(label)
+            .find(|n| n.accesskit_node().role() != Role::CheckBox)
+            .unwrap_or_else(|| panic!("{label}"))
+            .accesskit_node()
+            .is_disabled()
+    };
+    assert!(!off(&h, flatcraft::ui::cut::LEGEND_TRAVEL.0));
     assert!(off(&h, "Weed paths"));
     assert!(off(&h, flatcraft::ui::cut::LEGEND_WEED.0));
     assert!(!off(&h, flatcraft::ui::cut::LEGEND_TRAVEL.0));
@@ -1024,57 +918,19 @@ fn has_section(h: &AppHarness, title: &str) -> bool {
 }
 
 #[test]
-fn stage_one_is_the_job_panel() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    import_square(&s);
-    let mut h = harness(&dir, s, false);
-    to_cut(&mut h);
-    assert_eq!(app(&h).ui.cut.stage, Stage::Device);
-    // The Job panel's own sections, the same component as in Prepare.
-    for (_, title) in flatcraft::ui::inspector::job::SECTIONS {
-        assert!(has_section(&h, title), "{title}");
-    }
-    assert!(has_section(&h, "Transport"));
-    // The job line is shared: on top of the stage panel, with the panel's
-    // collapse button.
-    let line = h.get_by_label_contains("Job: ");
-    assert_eq!(line.accesskit_node().role(), Role::Button);
-    let heading = h.get_by_label(&Stage::Device.title()).rect();
-    assert!(line.rect().bottom() <= heading.top());
-    assert!(h.query_by_label("Collapse the Cut stage panel").is_some());
-    // From another step a click on the job line goes back to the job.
-    stage(&mut h, "Path");
-    h.get_by_label_contains("Job: ").click();
-    h.run_plan();
-    assert_eq!(app(&h).ui.cut.stage, Stage::Device);
-}
-
-#[test]
 fn cut_panels_use_sections_with_summaries() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
-    run(
-        &s,
-        "document.set_notes",
-        json!({ "notes": "Tape the corners down." }),
-    );
     let mut h = harness(&dir, s, false);
     to_cut(&mut h);
-    stage(&mut h, "Path");
-    for title in ["Plan", "Hints", "Legend"] {
-        assert!(has_section(&h, title), "Path: {title}");
-    }
-    // Folded, a section shows its one-line summary.
+    assert!(has_section(&h, "Details"));
+    // Folded, the section shows its one-line summary.
     let job = app(&h).ui.cut.job().unwrap();
     let summary = format!("1 path · {}", mm_text(job.plan.cut_mm));
-    assert!(!painted_texts(&h).contains(&summary));
-    let plan = h.get_by_role_and_label(Role::Button, "Plan").rect();
-    common::click_at(&mut h, plan.center());
-    h.run_plan();
-    assert!(h.query_by_label("Cut length").is_none(), "folded");
     assert!(painted_texts(&h).contains(&summary), "{summary}");
+    details(&mut h);
+    assert!(h.query_by_label("Cut length").is_some(), "open");
     // The fold is remembered for the window, in the preferences.
     assert_eq!(
         app(&h)
@@ -1083,44 +939,19 @@ fn cut_panels_use_sections_with_summaries() {
             .unwrap()
             .prefs
             .panel_sections
-            .get(flatcraft::ui::cut::PLAN),
-        Some(&false)
+            .get(flatcraft::ui::cut::DETAILS),
+        Some(&true)
     );
-    stage(&mut h, "Simulate");
+    // The simulation view has its own sections.
+    app_mut(&mut h).ui.cut.sim_view = true;
+    common::wait_for_workers(&mut h);
     for title in ["Numbers", "Hints", "Worst spots", "Strategies", "Legend"] {
-        assert!(has_section(&h, title), "Simulate: {title}");
-    }
-    stage(&mut h, "Send");
-    for title in ["Job", "Hints", "Notes"] {
-        assert!(has_section(&h, title), "Send: {title}");
+        assert!(has_section(&h, title), "Simulation: {title}");
     }
 }
 
 #[test]
-fn playback_bar_hidden_in_device_step() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    import_square(&s);
-    let mut h = harness(&dir, s, false);
-    to_cut(&mut h);
-    assert_eq!(app(&h).ui.cut.stage, Stage::Device);
-    assert!(h.query_by_label("Toolpath").is_none());
-    assert!(h.query_by_label("Play").is_none());
-    let device = app(&h).ui.cut.canvas_rect;
-    // From Path on it shows, and the canvas makes room for it.
-    stage(&mut h, "Path");
-    let bar = h.get_by_label("Toolpath").rect();
-    let path = app(&h).ui.cut.canvas_rect;
-    assert!(path.bottom() < device.bottom(), "{path:?} {device:?}");
-    assert!(bar.top() >= path.bottom());
-    stage(&mut h, "Simulate");
-    assert!(h.query_by_label("Time").is_some());
-    stage(&mut h, "Send");
-    assert!(h.query_by_label("Toolpath").is_some());
-}
-
-#[test]
-fn send_notes_start_open() {
+fn the_notes_are_in_details() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
@@ -1129,40 +960,32 @@ fn send_notes_start_open() {
         "document.set_notes",
         json!({ "notes": "Tape the corners down." }),
     );
-    // Nobody folded it yet.
-    assert!(
-        !s.lock()
-            .unwrap()
-            .prefs
-            .panel_sections
-            .contains_key(flatcraft::ui::cut::NOTES)
-    );
     let mut h = harness(&dir, s, false);
     to_cut(&mut h);
-    stage(&mut h, "Send");
-    let notes = h.get_by_role_and_label(Role::Button, "Notes");
-    assert_eq!(notes.accesskit_node().data().is_expanded(), Some(true));
+    assert!(h.query_by_label("Tape the corners down.").is_none());
+    details(&mut h);
+    assert!(h.query_by_label("Notes").is_some());
     assert!(h.query_by_label("Tape the corners down.").is_some());
 }
 
 #[test]
-fn the_stage_panel_scrolls_long_content() {
+fn the_cut_panel_scrolls_long_content() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
-    {
-        // Every section of the Job panel open: taller than the window.
-        let mut g = s.lock().unwrap();
-        for (id, _) in flatcraft::ui::inspector::job::SECTIONS {
-            g.prefs.panel_sections.insert(id.into(), true);
-        }
-    }
+    let notes: Vec<String> = (1..=40)
+        .map(|i| format!("Line {i} of the notes."))
+        .collect();
+    run(
+        &s,
+        "document.set_notes",
+        json!({ "notes": notes.join("\n") }),
+    );
     let mut h = common::harness_sized(&dir, s, [1400.0, 600.0], 8, |a| a);
     to_cut(&mut h);
-    let header = |h: &AppHarness| {
-        h.get_by_role_and_label(Role::Button, "Machine and material")
-            .rect()
-    };
+    details(&mut h);
+    let header = |h: &AppHarness| h.get_by_role_and_label(Role::Button, "Details").rect();
+    let send = h.get_by_label("Send to File Output").rect();
     let before = header(&h);
     h.hover_at(before.center() + egui::vec2(0.0, 120.0));
     h.event(egui::Event::MouseWheel {
@@ -1175,9 +998,10 @@ fn the_stage_panel_scrolls_long_content() {
     h.run_plan();
     let after = header(&h);
     assert!(after.top() < before.top() - 50.0, "{before:?} {after:?}");
-    // The job line and the heading stay on top.
-    let line = h.get_by_label_contains("Job: ").rect();
-    assert!(line.top() < 200.0, "{line:?}");
+    // The heading and the Send button stay where they are.
+    let heading = h.get_by_label("Collapse the Cut panel").rect();
+    assert!(heading.top() < 200.0, "{heading:?}");
+    assert_eq!(h.get_by_label("Send to File Output").rect(), send);
 }
 
 /// Sending to the simulator runs off the session lock on a worker and
@@ -1197,8 +1021,7 @@ fn send_to_the_simulator_writes_nothing() {
         .unwrap();
     let mut h = harness_with(&dir, s.clone(), |a| a);
     to_cut(&mut h);
-    stage(&mut h, "Send");
-    h.get_by_role_and_label(Role::Button, "Send to Simulator")
+    h.get_by_role_and_label(Role::Button, "Send to Simulator (Silhouette Cameo 2)")
         .click();
     for _ in 0..50 {
         h.run_plan();

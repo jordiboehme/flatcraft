@@ -303,12 +303,12 @@ pub const ROWS: [Row; 26] = [
         "right sidebar rail fold",
     ),
     pref(
-        "panel_stage",
+        "panel_cut",
         Page::Layout,
         "Side panels",
-        "Cut stage panel",
+        "Cut panel",
         Card::Text(
-            "The stage panel of the Cut workspace. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
+            "The panel on the right of the Cut workspace, with the hints, the details of the cut and the Send button. Auto opens it when the window is wide enough and folds it to a slim rail when it is not. Open and Collapsed keep your choice at every width.",
         ),
         "cut workspace sidebar rail fold",
     ),
@@ -517,7 +517,7 @@ pub fn copy_field(field: &str, from: &Preferences, to: &mut Preferences) {
         "ribbon_pins" => to.ribbon_pins.clone_from(&from.ribbon_pins),
         "panel_objects" => to.panel_objects = from.panel_objects,
         "panel_settings" => to.panel_settings = from.panel_settings,
-        "panel_stage" => to.panel_stage = from.panel_stage,
+        "panel_cut" => to.panel_cut = from.panel_cut,
         "default_strategy" => to.default_strategy = from.default_strategy,
         "hidden_tips" => to.hidden_tips.clone_from(&from.hidden_tips),
         "mat_color_light" => to.mat_color_light = from.mat_color_light,
@@ -1594,7 +1594,7 @@ fn layout(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
         for (id, v) in [
             ("panel_objects", &mut d.panel_objects),
             ("panel_settings", &mut d.panel_settings),
-            ("panel_stage", &mut d.panel_stage),
+            ("panel_cut", &mut d.panel_cut),
         ] {
             row_ui(ui, cx, id, |ui| {
                 segmented(ui, &t, row(id), v, &PANEL_CHOICES, false);
@@ -1992,7 +1992,7 @@ mod tests {
             tool_cards: Default::default(),
             panel_objects: PanelUser::Open,
             panel_settings: PanelUser::Collapsed,
-            panel_stage: PanelUser::Open,
+            panel_cut: PanelUser::Open,
             default_strategy: CutStrategy::Fast,
             recent_details: Vec::new(),
             panel_sections: Default::default(),

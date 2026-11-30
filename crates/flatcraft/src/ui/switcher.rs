@@ -7,7 +7,7 @@ use egui::{Align2, Color32, CornerRadius, Key, Modifiers, Rect, Sense, Ui, Vec2,
 use super::icons::{self, Icon};
 use super::prepare::RibbonTab;
 use super::theme::Tokens;
-use super::{Action, FlatCraftApp, Workspace, cut, groups, metrics, ribbon as ribbon_tabs};
+use super::{Action, FlatCraftApp, Workspace, cut_bar, groups, metrics};
 
 /// The workspaces the popup offers.
 pub const CHOICES: [Workspace; 2] = [Workspace::Prepare, Workspace::Cut];
@@ -25,16 +25,17 @@ pub fn purpose(w: Workspace) -> &'static str {
     match w {
         Workspace::Home => "Open a project or start a new one.",
         Workspace::Prepare => "Import, place and size your designs.",
-        Workspace::Cut => "Choose plotter and material, check the path and send.",
+        Workspace::Cut => "Choose plotter and material, see the cut and send it.",
     }
 }
 
-/// What a workspace holds: its ribbon tabs or its stages, joined with dots.
+/// What a workspace holds: its ribbon tabs or the Cut bar's groups,
+/// joined with dots.
 pub fn holds(w: Workspace) -> String {
     let names: Vec<&str> = match w {
         Workspace::Home => vec![],
         Workspace::Prepare => RibbonTab::ALL.iter().map(|t| t.name()).collect(),
-        Workspace::Cut => cut::Stage::ALL.iter().map(|s| s.name()).collect(),
+        Workspace::Cut => cut_bar::GROUPS.iter().map(|g| g.title()).collect(),
     };
     names.join(" \u{b7} ")
 }
@@ -72,40 +73,14 @@ pub fn ribbon(
                         );
                     }
                     (Some(snap), Workspace::Cut) => {
-                        // The same panel as the ribbon's, without tabs, in
-                        // the place of the ribbon panel.
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            egui::Frame::new()
-                                .fill(t.panel)
-                                .stroke(egui::Stroke::new(1.0, t.border))
-                                .corner_radius(t.ribbon_radius)
-                                .inner_margin(egui::Margin::symmetric(
-                                    ribbon_tabs::PANEL_PAD.x as i8,
-                                    ribbon_tabs::PANEL_PAD.y as i8,
-                                ))
-                                .show(ui, |ui| {
-                                    // The panel's height, less its padding
-                                    // and its 1 pt border.
-                                    let inner = TILE_HEIGHT - 2.0 * ribbon_tabs::PANEL_PAD.y - 2.0;
-                                    debug_assert_eq!(
-                                        (inner - cut::BAR_HEIGHT) / 2.0,
-                                        cut_bar_offset()
-                                    );
-                                    ui.set_min_height(inner);
-                                    // The stage bar sits in the middle of the
-                                    // panel's height.
-                                    let room = inner - cut::BAR_HEIGHT;
-                                    ui.add_space(room / 2.0);
-                                    super::cut::stage_bar(
-                                        ui,
-                                        &mut app.ui.cut,
-                                        snap,
-                                        &mut app.ui.show_debug,
-                                        &t,
-                                    );
-                                });
-                        });
+                        let mut cx = cut_bar::BarCx {
+                            cut: &mut app.ui.cut,
+                            prepare: &mut app.ui.prepare,
+                            snap,
+                            show_debug: &mut app.ui.show_debug,
+                            actions,
+                        };
+                        cut_bar::show(ui, &mut cx);
                     }
                     _ => {}
                 }
@@ -232,34 +207,19 @@ pub fn tile_width(ui: &Ui, w: Workspace) -> f32 {
     (name.max(sub + 14.0)).ceil() + 2.0 * TILE_PAD
 }
 
-/// The room above the Cut stage bar inside its panel: the panel is as
-/// tall as the tile, the bar sits in its middle.
-pub fn cut_bar_offset() -> f32 {
-    let inner = TILE_HEIGHT - 2.0 * metrics::RIBBON_PAD.y - 2.0;
-    (inner - cut::BAR_HEIGHT) / 2.0
-}
-
 /// The top of the tile's bottom line ("Workspace" and its chevron) in a
-/// tile whose top is `top`: on the baseline of the text beside it. In
-/// Prepare that is the group footers ("Add", "Edit"), in Cut the steps'
-/// status lines.
-pub fn bottom_line_top(ui: &Ui, w: Workspace, top: f32) -> f32 {
-    match w {
-        Workspace::Cut => {
-            // The stage panel's border, its padding, then the bar.
-            let bar_top = top + 1.0 + metrics::RIBBON_PAD.y + cut_bar_offset();
-            groups::step_detail_top(ui, bar_top + cut::BAR_HEIGHT / 2.0)
-        }
-        _ => {
-            let footer = top
-                + metrics::TAB_ROW
-                + metrics::RIBBON_PAD.y
-                + metrics::BIG_HEIGHT
-                + metrics::GROUP_GAP
-                + metrics::GROUP_FOOTER / 2.0;
-            groups::footer_text_top(ui, footer)
-        }
-    }
+/// tile whose top is `top`: on the baseline of the group footers beside
+/// it ("Add", "Edit" in Prepare, "Machine", "Material" in Cut). The Cut
+/// bar has no tab row but taller groups, so its footers sit on the same
+/// line ([`metrics::CUT_ROW`]).
+pub fn bottom_line_top(ui: &Ui, top: f32) -> f32 {
+    let footer = top
+        + metrics::TAB_ROW
+        + metrics::RIBBON_PAD.y
+        + metrics::BIG_HEIGHT
+        + metrics::GROUP_GAP
+        + metrics::GROUP_FOOTER / 2.0;
+    groups::footer_text_top(ui, footer)
 }
 
 /// The closed switcher: a colour bar on top, the icon and the name in the
@@ -307,7 +267,7 @@ fn tile(ui: &mut Ui, t: &Tokens, w: Workspace) -> egui::Response {
         egui::TextStyle::Small.resolve(ui.style()),
         colour,
     );
-    let sub_y = bottom_line_top(ui, w, rect.top());
+    let sub_y = bottom_line_top(ui, rect.top());
     // The icon and the name, centred in the room above the foot.
     let icon_size = metrics::ICON_BIG;
     let gap = 5.0;

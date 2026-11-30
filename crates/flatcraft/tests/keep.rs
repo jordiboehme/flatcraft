@@ -150,7 +150,7 @@ fn prepare_shows_kept_and_waste_only_when_switched_on() {
 }
 
 #[test]
-fn cut_always_shows_kept_and_waste() {
+fn cut_shows_kept_and_waste_until_its_switch_hides_it() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
@@ -164,11 +164,21 @@ fn cut_always_shows_kept_and_waste() {
         app(&h).ui.cut.kept.built_on.as_deref(),
         Some(flatcraft::ui::kept::WORKER)
     );
-    h.get_by_role_and_label(Role::Tab, "Path").click();
+    // The legend says what it is, in Details.
+    h.get_by_role_and_label(Role::Button, "Details").click();
     h.run_plan();
     assert!(overlay_drawn(&h));
     h.get_by_label(flatcraft::ui::cut::LEGEND_KEPT.0);
     h.get_by_label(flatcraft::ui::cut::LEGEND_WASTE.0);
+    // The Cut bar's Show switch hides it, and shows it again.
+    h.get_by_role_and_label(Role::CheckBox, "Kept and waste")
+        .click();
+    h.run_plan();
+    assert!(!overlay_drawn(&h));
+    h.get_by_role_and_label(Role::CheckBox, "Kept and waste")
+        .click();
+    h.run_plan();
+    assert!(overlay_drawn(&h));
 }
 
 #[test]

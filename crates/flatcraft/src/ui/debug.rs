@@ -266,12 +266,13 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
     let transport = app.ui.cut.transport.clone();
     let job = app.ui.cut.job();
     let mut open = app.ui.show_debug;
-    let corner = ctx.content_rect().right_bottom() - egui::vec2(16.0, 16.0);
+    // The bottom left corner: the Send button sits at the bottom right.
+    let corner = ctx.content_rect().left_bottom() + egui::vec2(16.0, -16.0);
     let st = &mut app.ui.debug;
     egui::Window::new("Debug")
         .id(egui::Id::unique("flatcraft-debug"))
         .open(&mut open)
-        .pivot(egui::Align2::RIGHT_BOTTOM)
+        .pivot(egui::Align2::LEFT_BOTTOM)
         .default_pos(corner)
         .default_size([720.0, 320.0])
         .resizable(true)

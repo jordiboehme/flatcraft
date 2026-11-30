@@ -585,6 +585,7 @@ fn no_number_field_cuts_its_value() {
 
 #[test]
 fn the_cut_bar_fits_at_every_width() {
+    use ui::cut_bar::{self, GROUPS};
     for width in WIDTHS {
         let dir = tempfile::tempdir().unwrap();
         let s = session(&dir);
@@ -595,85 +596,100 @@ fn the_cut_bar_fits_at_every_width() {
         let w = window(&h);
         let debug = h.get_by_label("Debug panel").rect();
         assert!(w.contains_rect(debug), "{width}: Debug panel off-screen");
-        for name in ["Device & Material", "Path", "Simulate", "Send"] {
-            let found = find(&h, Role::Tab, name);
-            let r = match found.first() {
+        // Every group shows on the bar, as its fields with a footer or as
+        // its tile, left of the Debug switch.
+        for g in GROUPS {
+            let footer = find(&h, Role::Button, &cut_bar::footer_name(g));
+            let tile = find(&h, Role::Button, g.title());
+            let r = match footer.first().or(tile.first()) {
                 Some(n) => n.rect(),
-                None => panic!("{width}: {name} missing"),
+                None => panic!("{width}: {g:?} missing"),
             };
             assert!(
                 w.contains_rect(r) && r.max.x <= debug.min.x,
-                "{width}: {name} cut off at {r:?}"
+                "{width}: {g:?} cut off at {r:?}"
             );
         }
-        // From 900 pt up every step shows its title and status line, and
-        // the bar stays as it is.
-        let level = collapse::level(&h.ctx, ui::cut::bar_id());
-        assert_eq!(level, Some(Level::Full), "{width}");
+        // The most used values stay on the bar, whole.
+        for name in ["Plotter", "Mat"] {
+            let r = h.get_by_label(name).rect();
+            assert!(
+                w.contains_rect(r) && r.max.x <= debug.min.x,
+                "{width}: {name}"
+            );
+        }
+        // From 1400 pt up every group is full, and the bar stays as it is.
+        let level = collapse::level(&h.ctx, cut_bar::bar_id());
+        if width >= 1400.0 {
+            assert_eq!(level, Some(Level::Full), "{width}");
+        }
         h.step();
-        assert_eq!(collapse::level(&h.ctx, ui::cut::bar_id()), level, "{width}");
-        shown_whole(&h, "2  Path", width);
-        shown_whole(&h, "File · ready", width);
+        assert_eq!(collapse::level(&h.ctx, cut_bar::bar_id()), level, "{width}");
     }
 }
 
 #[test]
-fn the_cut_bar_folds_to_numbers_then_to_a_list() {
-    // Narrower than a window can be, to walk the whole fold ladder.
-    for (width, want) in [(600.0, Level::Folded(1)), (480.0, Level::Folded(2))] {
+fn the_cut_bar_folds_to_tiles_and_every_group_still_opens() {
+    use ui::cut_bar::{self, BarGroup};
+    // Narrower than a window can be (900 pt), to walk the whole fold
+    // ladder: 600 pt folds every group that can fold.
+    for width in [600.0] {
         let dir = tempfile::tempdir().unwrap();
         let s = session(&dir);
         import_square(&s);
-        let mut h = harness_sized(&dir, s, [width, 600.0], 8, |app| app);
+        let mut h = harness_sized(&dir, s.clone(), [width, 600.0], 8, |app| app);
         app_mut(&mut h).ui.workspace = ui::Workspace::Cut;
         h.run_plan();
-        let level = collapse::level(&h.ctx, ui::cut::bar_id());
-        assert_eq!(level, Some(want), "{width}");
+        let level = collapse::level(&h.ctx, cut_bar::bar_id());
+        assert!(
+            matches!(level, Some(Level::Folded(n)) if n >= 4),
+            "{width}: {level:?}"
+        );
         h.step();
-        assert_eq!(collapse::level(&h.ctx, ui::cut::bar_id()), level, "{width}");
-        if want == Level::Folded(1) {
-            // Icon and number only.
-            shown_whole(&h, "4", width);
-            assert!(texts(&h).iter().all(|t| t.0 != "File · ready"));
-        } else {
-            assert!(find(&h, Role::Tab, "Send").is_empty(), "{width}");
-            h.get_by_label(collapse::MORE).click();
-            h.run_plan();
-        }
-        // A folded step says its status in its card, in plain words.
-        if want == Level::Folded(1) {
-            h.ctx
-                .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
-            let wait = |h: &mut AppHarness, said: &str| {
-                let start = std::time::Instant::now();
-                while h.query_by_label_contains(said).is_none() {
-                    assert!(
-                        start.elapsed() < std::time::Duration::from_secs(10),
-                        "{said:?} did not show"
-                    );
-                    h.step();
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-            };
-            let at = h.get_by_role_and_label(Role::Tab, "Send").rect().center();
-            h.hover_at(at);
-            wait(&mut h, "Ready to write the job to a file.");
-            let at = h
-                .get_by_role_and_label(Role::Tab, "Simulate")
-                .rect()
-                .center();
-            h.hover_at(at);
-            // File Output steers the blade in its firmware.
-            wait(&mut h, "so the knife is not simulated");
+        assert_eq!(collapse::level(&h.ctx, cut_bar::bar_id()), level, "{width}");
+        // Every group still fits left of the Debug switch.
+        let debug = h.get_by_label("Debug panel").rect();
+        for g in ["Material", "Order", "Show"] {
+            let r = h.get_by_role_and_label(Role::Button, g).rect();
             assert!(
-                h.query_by_label_contains(ui::cut::Stage::Simulate.hint())
-                    .is_some()
+                r.max.x <= debug.min.x,
+                "{width}: {g} at {r:?}, Debug at {debug:?}"
             );
         }
-        // Every stage is reachable and works.
-        h.get_by_role_and_label(Role::Tab, "Send").click();
+        // A folded group says what it holds in its card.
+        h.ctx
+            .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+        let at = h
+            .get_by_role_and_label(Role::Button, "Show")
+            .rect()
+            .center();
+        h.hover_at(at);
+        let start = std::time::Instant::now();
+        while h.query_by_label_contains(BarGroup::Show.card()).is_none() {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(10),
+                "{width}: the Show card did not show"
+            );
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        // Order and Show are tiles; their lists hold their values.
+        for g in [BarGroup::Order, BarGroup::Show] {
+            assert!(find(&h, Role::Button, &cut_bar::footer_name(g)).is_empty());
+        }
+        h.get_by_role_and_label(Role::Button, "Order").click();
         h.run_plan();
-        assert_eq!(app(&h).ui.cut.stage, ui::cut::Stage::Send, "{width}");
+        assert!(h.query_by_label("Strategy").is_some(), "{width}");
+        assert!(h.query_by_label("Weed box").is_some(), "{width}");
+        h.key_press(egui::Key::Escape);
+        h.run_plan();
+        assert!(h.query_by_label("Weed box").is_none(), "{width}: closed");
+        // Every value works from a tile.
+        h.get_by_role_and_label(Role::Button, "Show").click();
+        h.run_plan();
+        h.get_by_role_and_label(Role::CheckBox, "Travel").click();
+        h.run_plan();
+        assert!(!app(&h).ui.cut.show.travel, "{width}");
     }
 }
 

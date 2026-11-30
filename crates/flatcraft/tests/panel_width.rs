@@ -10,7 +10,6 @@ use egui::accesskit::Role;
 use egui::{Event, Pos2, Rect};
 use egui_kittest::kittest::Queryable as _;
 use flatcraft::ui::Workspace;
-use flatcraft::ui::cut::Stage;
 use flatcraft_engine::session::Origin;
 use serde_json::json;
 
@@ -99,6 +98,7 @@ fn window_sized(ppp: f32, knife: Option<&str>, width: f32) -> (tempfile::TempDir
             object::ARRANGE,
             object::SOURCE,
             object::HINTS,
+            flatcraft::ui::cut::DETAILS,
         ] {
             st.prefs.panel_sections.insert(id.into(), true);
         }
@@ -106,7 +106,7 @@ fn window_sized(ppp: f32, knife: Option<&str>, width: f32) -> (tempfile::TempDir
             use flatcraft_engine::prefs::PanelUser;
             st.prefs.panel_objects = PanelUser::Open;
             st.prefs.panel_settings = PanelUser::Open;
-            st.prefs.panel_stage = PanelUser::Open;
+            st.prefs.panel_cut = PanelUser::Open;
         }
     }
     import_square(&s);
@@ -123,15 +123,16 @@ fn window_sized(ppp: f32, knife: Option<&str>, width: f32) -> (tempfile::TempDir
 }
 
 #[test]
-fn the_cut_stage_panel_keeps_its_width_while_the_pointer_moves() {
+fn the_cut_panel_keeps_its_width_while_the_pointer_moves() {
     for ppp in [1.0, 2.0] {
         let (_d, mut h) = window(ppp);
         app_mut(&mut h).ui.workspace = Workspace::Cut;
         wait_for_workers(&mut h);
-        for stage in Stage::ALL {
-            app_mut(&mut h).ui.cut.stage = stage;
+        // The job (with Details open), then the simulation.
+        for (sim, name) in [(false, "the job"), (true, "the simulation")] {
+            app_mut(&mut h).ui.cut.sim_view = sim;
             wait_for_workers(&mut h);
-            sweep(&mut h, &format!("{} at {ppp}x", stage.name()));
+            sweep(&mut h, &format!("{name} at {ppp}x"));
         }
     }
 }
@@ -147,14 +148,14 @@ fn the_prepare_panels_keep_their_width_while_the_pointer_moves() {
 fn the_panels_share_a_900_pt_window_without_growing() {
     // Objects, Cut and Job and a tool card, all open.
     prepare_panels_at(1.0, 900.0);
-    // The Cut stage panel.
+    // The Cut panel.
     let (_d, mut h) = window_sized(1.0, None, 900.0);
     app_mut(&mut h).ui.workspace = Workspace::Cut;
     wait_for_workers(&mut h);
-    for stage in Stage::ALL {
-        app_mut(&mut h).ui.cut.stage = stage;
+    for (sim, name) in [(false, "the job"), (true, "the simulation")] {
+        app_mut(&mut h).ui.cut.sim_view = sim;
         wait_for_workers(&mut h);
-        sweep(&mut h, &format!("{} at 900 pt", stage.name()));
+        sweep(&mut h, &format!("{name} at 900 pt"));
     }
 }
 
@@ -190,7 +191,7 @@ fn prepare_panels_at(ppp: f32, width: f32) {
     sweep(&mut h, "Arrange");
 }
 
-/// Moves the pointer over the stage panel and the canvas for 400 frames,
+/// Moves the pointer over the Cut panel and the canvas for 400 frames,
 /// as a person does for a while before reaching for the bar. (A panel
 /// that grew 2 pt per frame took the whole window by then.)
 fn wander(h: &mut AppHarness) {
@@ -214,7 +215,7 @@ fn press(h: &mut AppHarness, at: Pos2) {
 }
 
 /// The rect of the control `name` in the bottom bar, which must lie
-/// under the canvas, never under the stage panel (that would take its
+/// under the canvas, never under the Cut panel (that would take its
 /// clicks), and leave the canvas most of the window.
 fn bar_control(h: &AppHarness, name: &str) -> Rect {
     let r = h.get_by_label(name).rect();
@@ -233,10 +234,10 @@ fn the_playback_bar_takes_clicks_after_the_pointer_moved() {
     let (_d, mut h) = window_with(1.0, Some(host));
     app_mut(&mut h).ui.workspace = Workspace::Cut;
     wait_for_workers(&mut h);
-    // A while on the first step, where the panel once grew.
+    // A while on the job, where the panel once grew.
     wander(&mut h);
-    // Simulate: the run lands and its numbers show.
-    app_mut(&mut h).ui.cut.stage = Stage::Simulate;
+    // The simulation: the run lands and its numbers show.
+    app_mut(&mut h).ui.cut.sim_view = true;
     wait_for_workers(&mut h);
     wander(&mut h);
     assert!(
@@ -272,8 +273,8 @@ fn the_playback_bar_takes_clicks_after_the_pointer_moved() {
         "Stop took the click"
     );
     h.run_plan();
-    // Path: the same bar for the toolpath.
-    app_mut(&mut h).ui.cut.stage = Stage::Path;
+    // Back to the job: the same bar for the toolpath.
+    app_mut(&mut h).ui.cut.sim_view = false;
     wait_for_workers(&mut h);
     wander(&mut h);
     let p = bar_control(&h, "Play").center();
@@ -329,5 +330,5 @@ fn every_resizable_side_panel_holds_its_content_to_its_width() {
             );
         }
     }
-    assert_eq!(found, 3, "Objects, Cut and Job, Cut stage");
+    assert_eq!(found, 3, "Objects, Cut and Job, Cut");
 }

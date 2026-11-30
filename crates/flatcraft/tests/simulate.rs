@@ -1,4 +1,4 @@
-//! The Simulate stage of the Cut workspace, driven through egui_kittest.
+//! The simulation view of the Cut workspace, driven through egui_kittest.
 
 mod common;
 use common::RunPlan;
@@ -11,7 +11,6 @@ use common::{AppHarness, app, app_mut, harness, painted, session};
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable as _;
 use flatcraft::ui::Workspace;
-use flatcraft::ui::cut::{Stage, stage_status};
 use flatcraft::ui::simulate::{self as sim, quality_color, tip_colour};
 use flatcraft::ui::theme::Tokens;
 use flatcraft_engine::session::{Origin, UnlockedHook};
@@ -55,18 +54,30 @@ fn import(s: &SharedSession, svg: &str) {
     );
 }
 
+/// Opens the simulation view, as the Compare strategies link does.
+fn open_simulation(h: &mut AppHarness) {
+    let ctx = h.ctx.clone();
+    app_mut(h).apply(&ctx, vec![flatcraft::ui::Action::CompareStrategies]);
+}
+
 fn to_simulate(h: &mut AppHarness) {
     app_mut(h).ui.workspace = Workspace::Cut;
     h.run_plan();
-    h.get_by_role_and_label(Role::Tab, "Simulate").click();
+    open_simulation(h);
     h.run_plan();
-    assert_eq!(app(h).ui.cut.stage, Stage::Simulate);
+    assert!(app(h).ui.cut.sim_view);
 }
 
+/// The simulation's status line, as its heading shows it.
 fn simulate_status(h: &mut AppHarness) -> String {
     let ctx = h.ctx.clone();
     let snap = flatcraft::ui::prepare::snapshot(app_mut(h), &ctx);
-    stage_status(Stage::Simulate, &app(h).ui.cut, &snap)
+    let line = flatcraft::ui::cut::sim_status_line(&app(h).ui.cut, &snap);
+    assert!(
+        h.query_by_label(flatcraft::ui::cut::SIMULATION_TITLE)
+            .is_some()
+    );
+    line
 }
 
 fn painted_texts(h: &AppHarness) -> Vec<String> {
@@ -286,7 +297,7 @@ fn simulation_runs_off_the_ui_thread() {
     app_mut(&mut h).ui.workspace = Workspace::Cut;
     h.run_plan();
     let (release, entered) = gate_with_entry(&s);
-    h.get_by_role_and_label(Role::Tab, "Simulate").click();
+    open_simulation(&mut h);
     // Step until the worker holds the simulation at the gate. The event
     // ends the wait, not a time: a loaded machine only takes more frames.
     let mut frames = 0;
@@ -318,8 +329,8 @@ fn a_change_while_simulating_never_shows_the_old_run() {
     app_mut(&mut h).ui.workspace = Workspace::Cut;
     h.run_plan();
     let release = gate(&s);
-    h.get_by_role_and_label(Role::Tab, "Simulate").click();
-    // The click lands in the first frame, the run starts in the second.
+    open_simulation(&mut h);
+    // The view opens in the first frame, the run starts in the second.
     h.step();
     h.step();
     assert!(app(&h).ui.cut.sim.simulating());
@@ -416,7 +427,7 @@ fn compare_strategies_lists_all_three_and_uses_one() {
 }
 
 #[test]
-fn the_stage_bar_never_shows_an_old_grade_while_simulating() {
+fn the_simulation_never_shows_an_old_grade_while_simulating() {
     let dir = tempfile::tempdir().unwrap();
     let s = plotter_session(&dir, "host", HOST);
     let id = common::import_square(&s);
@@ -432,7 +443,7 @@ fn the_stage_bar_never_shows_an_old_grade_while_simulating() {
     h.step();
     h.step();
     assert!(app(&h).ui.cut.sim.simulating());
-    // The new state may grade differently: the bar says it is working.
+    // The new state may grade differently: the heading says it is working.
     assert_eq!(simulate_status(&mut h), sim::SIMULATING);
     assert!(!painted_texts(&h).iter().any(|t| t.starts_with("Good")));
     release.send(()).unwrap();
@@ -516,12 +527,19 @@ fn play_draws_the_cut_as_it_goes() {
     assert!(app(&h).ui.cut.sim.clock.playing.is_none());
 }
 
-/// Where the stage tabs are, left to right.
+/// Where the Cut bar's groups (their footers), the simulation's heading
+/// and the Send button are.
 fn tab_rects(h: &AppHarness) -> Vec<egui::Rect> {
-    Stage::ALL
+    let mut v: Vec<egui::Rect> = flatcraft::ui::cut_bar::GROUPS
         .iter()
-        .map(|s| h.get_by_role_and_label(Role::Tab, s.name()).rect())
-        .collect()
+        .map(|g| {
+            h.get_by_label(&flatcraft::ui::cut_bar::footer_name(*g))
+                .rect()
+        })
+        .collect();
+    v.push(h.get_by_label(flatcraft::ui::cut::SIMULATION_TITLE).rect());
+    v.push(h.get_by_label("Send to File Output").rect());
+    v
 }
 
 #[test]
@@ -540,8 +558,8 @@ fn the_bar_keeps_its_layout_while_simulating() {
         "object.move",
         json!({ "ids": [id], "dx_mm": 5.0, "dy_mm": 0.0 }),
     );
-    // Every frame of the run: "Simulating..." in the width of the line
-    // before, so no step moves.
+    // Every frame of the run: "Simulating..." in the heading's one line,
+    // so nothing moves.
     let mut simulating = 0;
     for _ in 0..6 {
         h.step();
@@ -601,10 +619,11 @@ fn compare_ending_on_home(dir: &tempfile::TempDir) -> (SharedSession, u64, AppHa
 fn a_comparison_that_ends_on_home_frees_the_worker() {
     let dir = tempfile::tempdir().unwrap();
     let (_s, _id, mut h) = compare_ending_on_home(&dir);
-    // Back in Simulate, the comparison of the unchanged document shows.
+    // Back in the simulation, the comparison of the unchanged document
+    // shows.
     app_mut(&mut h).ui.workspace = Workspace::Cut;
     h.run_plan();
-    assert_eq!(app(&h).ui.cut.stage, Stage::Simulate);
+    assert!(app(&h).ui.cut.sim_view);
     assert!(h.query_by_label("Use Fast").is_some());
 }
 
@@ -620,7 +639,7 @@ fn a_comparison_kept_on_home_is_dropped_when_the_document_changed() {
     );
     app_mut(&mut h).ui.workspace = Workspace::Cut;
     h.run_plan();
-    assert_eq!(app(&h).ui.cut.stage, Stage::Simulate);
+    assert!(app(&h).ui.cut.sim_view);
     assert!(h.query_by_label("Use Fast").is_none(), "no stale rows");
     let ctx = h.ctx.clone();
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
@@ -629,7 +648,7 @@ fn a_comparison_kept_on_home_is_dropped_when_the_document_changed() {
     h.get_by_label(sim::COMPARE);
 }
 
-/// Where the Simulate sections' headers are.
+/// Where the simulation's sections' headers are.
 fn section_rects(h: &AppHarness) -> Vec<egui::Rect> {
     ["Numbers", "Hints", "Worst spots", "Strategies", "Legend"]
         .iter()

@@ -818,7 +818,7 @@ fn cut_order(input: &JobInput) -> Item {
         Check::CutOrder,
         "Cut order",
         message,
-        "The strategy decides the order of the cuts. The Path stage shows the order with numbers on every line.",
+        "The strategy decides the order of the cuts. The Cut workspace shows the order with numbers on every line.",
     );
     let label = "Cut outlines last";
     if strategy == CutStrategy::OutlinesLast {

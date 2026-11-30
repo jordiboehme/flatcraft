@@ -213,12 +213,11 @@ fn texts(h: &common::AppHarness) -> Vec<String> {
 
 #[test]
 fn the_cut_plan_builds_on_a_worker_and_a_stale_plan_is_never_shown() {
-    use flatcraft::ui::cut::{PLANNING, Stage};
+    use flatcraft::ui::cut::PLANNING;
     let dir = tempfile::tempdir().unwrap();
     let s = common::session(&dir);
     let id = common::import_square(&s);
     let mut h = common::harness(&dir, s.clone(), false);
-    common::app_mut(&mut h).ui.cut.stage = Stage::Path;
     common::app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Cut;
     common::settle(&mut h);
     let gate = plan_gate(common::app_mut(&mut h));

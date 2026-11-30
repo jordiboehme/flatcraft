@@ -786,7 +786,7 @@ pub const TOOLS: [Tool; 45] = [
             Icon::Layers,
             G::Show,
             Big,
-            "Shows what you keep after cutting as plain paper and the waste, the part you throw away, with a light hatch. Each object's Keep setting decides it: a sticker keeps its shape, a stencil keeps the sheet. The Cut workspace always shows it. It needs a job that can be planned.",
+            "Shows what you keep after cutting as plain paper and the waste, the part you throw away, with a light hatch. Each object's Keep setting decides it: a sticker keeps its shape, a stencil keeps the sheet. The Cut workspace shows it too, with its own switch on the Cut bar. It needs a job that can be planned.",
         ),
         "Kept & waste",
     ),
@@ -890,7 +890,7 @@ pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 55] = [
     // Home's New cards.
     (Icon::NewFile, &[0, 1], &[2, 3]),
     (Icon::FolderOpen, &[], &[0]),
-    // The Cut bar's stages: the blade, and the two cuts around the travel.
+    // The plotter and the planned path: the blade, and the two cuts around the travel.
     (Icon::Plotter, &[], &[2]),
     (Icon::RouteTravel, &[], &[0, 2]),
     // The keep picker: the glass tube is paper, the drop at its tip the
@@ -1812,7 +1812,7 @@ impl Setting {
                 "The distance between weed lines, in millimetres. Smaller gives smaller strips that are easier to peel, but more cutting. 20 mm suits most vinyl."
             }
             Setting::MaterialGroup => {
-                "Where this material shows in the material picker: Vinyl, Iron-on, Paper and card, or Film and other. Iron-on materials are cut mirrored, so the Cut stage reminds you to mirror the design when nothing is mirrored."
+                "Where this material shows in the material picker: Vinyl, Iron-on, Paper and card, or Film and other. Iron-on materials are cut mirrored, so the Cut panel reminds you to mirror the design when nothing is mirrored."
             }
             Setting::MatTack => {
                 "The mat this material likes. Tack is how sticky the cutting mat is: light for thin paper and vellum, so it comes off without tearing; standard for vinyl and most card; strong for heavy card and stiff sheets that would shift. Only a recommendation: FlatCraft shows it and never sends it."

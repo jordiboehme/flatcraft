@@ -138,20 +138,6 @@ pub fn tool_card(resp: &Response, tool: &Tool, snap: &Snapshot, beside: bool) {
 
 // ---------------------------------------------------------------- buttons
 
-/// The icon in the colours of `pal`, `size` points.
-pub(crate) fn image_with(
-    ui: &Ui,
-    icon: Icon,
-    size: f32,
-    pal: &icons::Palette,
-) -> egui::Image<'static> {
-    let tex = icons::texture_with(ui.ctx(), icon, size, pal);
-    egui::Image::from_texture(egui::load::SizedTexture::new(
-        tex.id(),
-        egui::Vec2::splat(size),
-    ))
-}
-
 pub(crate) fn image(ui: &Ui, icon: Icon, size: f32) -> egui::Image<'static> {
     let tex = icons::texture(ui.ctx(), icon, size);
     egui::Image::from_texture(egui::load::SizedTexture::new(
@@ -252,9 +238,6 @@ fn paint_state(ui: &Ui, rect: egui::Rect, resp: &Response, selected: Option<bool
     }
 }
 
-/// Room between a step's icon and its title.
-const STEP_GAP: f32 = 3.0;
-
 /// The height of one line of `style`.
 fn line_height(ui: &Ui, style: egui::TextStyle) -> f32 {
     ui.painter()
@@ -267,104 +250,10 @@ fn line_height(ui: &Ui, style: egui::TextStyle) -> f32 {
         .y
 }
 
-/// Where the top of a step's detail line sits in a step whose row is
-/// centred on `center_y` (as [`step_button`] draws it). The workspace
-/// tile puts its own bottom line there.
-pub fn step_detail_top(ui: &Ui, center_y: f32) -> f32 {
-    let title = line_height(ui, egui::TextStyle::Body);
-    let detail = line_height(ui, egui::TextStyle::Small);
-    let icon = metrics::ICON_BIG;
-    let block = icon + STEP_GAP + title + detail;
-    center_y - block / 2.0 + icon + STEP_GAP + title
-}
-
 /// Where the top of a group footer's text sits in a footer centred on
 /// `center_y` (as the group button draws it).
 pub fn footer_text_top(ui: &Ui, center_y: f32) -> f32 {
     center_y - line_height(ui, egui::TextStyle::Small) / 2.0
-}
-
-/// A step of the Cut bar, as tall as the ribbon's tools row
-/// ([`ROW_HEIGHT`]) and drawn like a big ribbon button: the 24 pt icon in
-/// the colours of `pal`, under it `title` in the ribbon tabs' font, and
-/// under that `detail` in the small dim font (left out when `None`), so
-/// the title reads first. It is a tab named `name`; `selected` gets the
-/// selection fill. A dimmed one (`enabled` off) does nothing when clicked.
-/// `reserve` is a detail text whose width the step keeps, so a shorter
-/// passing line ("Simulating...") does not make the bar jump.
-#[allow(clippy::too_many_arguments)]
-pub fn step_button(
-    ui: &mut Ui,
-    icon: Icon,
-    pal: &icons::Palette,
-    title: &str,
-    detail: Option<&str>,
-    reserve: Option<&str>,
-    name: &str,
-    enabled: bool,
-    selected: bool,
-) -> Response {
-    const ICON: f32 = metrics::ICON_BIG;
-    ui.add_enabled_ui(enabled, |ui| {
-        let layout = |text: &str, style: egui::TextStyle| {
-            ui.painter().layout_no_wrap(
-                text.to_string(),
-                style.resolve(ui.style()),
-                egui::Color32::PLACEHOLDER,
-            )
-        };
-        let title_g = layout(title, egui::TextStyle::Body);
-        let detail_g = detail.map(|d| layout(d, egui::TextStyle::Small));
-        let reserve_w = reserve
-            .filter(|_| detail.is_some())
-            .map_or(0.0, |r| layout(r, egui::TextStyle::Small).size().x);
-        let text_w = detail_g
-            .as_ref()
-            .map_or(title_g.size().x, |d| d.size().x.max(title_g.size().x))
-            .max(reserve_w);
-        // A little more room than a big button: its selection fill frames
-        // the larger title.
-        let width = (text_w + 3.0 * BIG_PAD_X).max(BIG_MIN_WIDTH);
-        let (rect, resp) =
-            ui.allocate_exact_size(egui::vec2(width, ROW_HEIGHT), egui::Sense::click());
-        let on = ui.is_enabled();
-        resp.widget_info(|| {
-            egui::WidgetInfo::selected(egui::accesskit::Role::Tab, on, selected, name)
-        });
-        if ui.is_rect_visible(rect) {
-            let visuals = ui.style().interact(&resp);
-            paint_state(ui, rect, &resp, Some(selected), on);
-            let gap = STEP_GAP;
-            let block =
-                ICON + gap + title_g.size().y + detail_g.as_ref().map_or(0.0, |d| d.size().y);
-            let top = rect.center().y - block / 2.0;
-            let icon_rect = egui::Rect::from_center_size(
-                egui::pos2(rect.center().x, top + ICON / 2.0),
-                egui::Vec2::splat(ICON),
-            );
-            // A disabled Ui fades what its painter draws.
-            image_with(ui, icon, ICON, pal).paint_at(ui, icon_rect);
-            let mut y = icon_rect.bottom() + gap;
-            let p = ui.painter();
-            let h = title_g.size().y;
-            p.galley(
-                egui::pos2(rect.center().x - title_g.size().x / 2.0, y),
-                title_g,
-                visuals.text_color(),
-            );
-            y += h;
-            if let Some(d) = detail_g {
-                let dim = if on {
-                    ui.visuals().weak_text_color()
-                } else {
-                    visuals.text_color()
-                };
-                p.galley(egui::pos2(rect.center().x - d.size().x / 2.0, y), d, dim);
-            }
-        }
-        resp
-    })
-    .inner
 }
 
 /// A compact switch ("Each object", "Keep aspect"): a 16 pt icon, with
@@ -478,11 +367,17 @@ fn group_id(group: GroupId) -> Id {
 /// A group's tile: its icon, title and a small chevron, [`ROW_HEIGHT`]
 /// tall and [`tile_width`] wide.
 fn tile(ui: &mut Ui, def: &GroupDef) -> Response {
+    tile_of(ui, group_id(def.id), def.icon, def.title, ROW_HEIGHT)
+}
+
+/// A tile with the id `id`, `icon` and `title`, `height` tall and
+/// [`tile_width`] wide: the ribbon's group tiles and the Cut bar's.
+pub fn tile_of(ui: &mut Ui, id: Id, icon: Icon, title: &str, height: f32) -> Response {
     const ICON: f32 = metrics::ICON_BIG;
-    let width = tile_width(ui, def.title);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, ROW_HEIGHT), egui::Sense::hover());
-    let resp = ui.interact(rect, group_id(def.id), egui::Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, def.title));
+    let width = tile_width(ui, title);
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
+    let resp = ui.interact(rect, id, egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, title));
     if ui.is_rect_visible(rect) {
         let visuals = ui.style().interact(&resp);
         if resp.hovered() || resp.has_focus() {
@@ -497,7 +392,7 @@ fn tile(ui: &mut Ui, def: &GroupDef) -> Response {
         let font = egui::TextStyle::Small.resolve(ui.style());
         let galley = ui
             .painter()
-            .layout_no_wrap(def.title.to_string(), font, visuals.text_color());
+            .layout_no_wrap(title.to_string(), font, visuals.text_color());
         // Icon, title and chevron, in the middle of the row.
         let (gap, chevron) = (3.0, 12.0);
         let block = ICON + gap + galley.size().y + chevron;
@@ -506,7 +401,7 @@ fn tile(ui: &mut Ui, def: &GroupDef) -> Response {
             egui::pos2(rect.center().x, top + ICON / 2.0),
             egui::Vec2::splat(ICON),
         );
-        image(ui, def.icon, ICON).paint_at(ui, icon_rect);
+        image(ui, icon, ICON).paint_at(ui, icon_rect);
         let text_top = icon_rect.bottom() + gap;
         ui.painter().galley(
             egui::pos2(rect.center().x - galley.size().x / 2.0, text_top),
@@ -527,15 +422,22 @@ fn tile(ui: &mut Ui, def: &GroupDef) -> Response {
 /// group's foot on the group's own background; hovered, a light fill
 /// shows it is a button.
 fn group_button(ui: &mut Ui, def: &GroupDef, width: f32) -> Response {
+    footer_button(ui, group_id(def.id), def.title, width)
+}
+
+/// A group's footer button with the id `id`: `title` and a chevron,
+/// `width` wide (at least as wide as its text). The ribbon's group
+/// buttons and the Cut bar's footers.
+pub fn footer_button(ui: &mut Ui, id: Id, title: &str, width: f32) -> Response {
     let font = egui::TextStyle::Small.resolve(ui.style());
-    let galley =
-        ui.painter()
-            .layout_no_wrap(def.title.to_string(), font, egui::Color32::PLACEHOLDER);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(title.to_string(), font, egui::Color32::PLACEHOLDER);
     let chevron = metrics::ICON_SMALL;
     let width = width.max(galley.size().x + chevron + 2.0 * BIG_PAD_X);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, GROUP_FOOTER), egui::Sense::hover());
-    let resp = ui.interact(rect, group_id(def.id), egui::Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, def.title));
+    let resp = ui.interact(rect, id, egui::Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, title));
     if ui.is_rect_visible(rect) {
         let visuals = ui.style().interact(&resp);
         let lit = resp.hovered() || resp.has_focus();
@@ -552,9 +454,7 @@ fn group_button(ui: &mut Ui, def: &GroupDef, width: f32) -> Response {
         let text_w = galley.size().x + 2.0 + chevron;
         let left = rect.center().x - text_w / 2.0;
         let font = egui::TextStyle::Small.resolve(ui.style());
-        let galley = ui
-            .painter()
-            .layout_no_wrap(def.title.to_string(), font, colour);
+        let galley = ui.painter().layout_no_wrap(title.to_string(), font, colour);
         ui.painter().galley(
             egui::pos2(left, rect.center().y - galley.size().y / 2.0),
             galley.clone(),

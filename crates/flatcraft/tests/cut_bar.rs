@@ -1,0 +1,671 @@
+//! The Cut bar and the one-screen Cut workspace, driven through
+//! egui_kittest.
+
+mod common;
+use common::RunPlan;
+
+use std::time::{Duration, Instant};
+
+use common::{AppHarness, app, app_mut, harness, harness_sized, import_square, session, undo_len};
+use egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use flatcraft::ui::Workspace;
+use flatcraft::ui::collapse::{self, Level};
+use flatcraft::ui::cut_bar::{self, BarGroup};
+use flatcraft_engine::session::Origin;
+use flatcraft_mcp::SharedSession;
+use serde_json::{Value, json};
+
+fn run(s: &SharedSession, cmd: &str, params: Value) -> Value {
+    s.lock()
+        .unwrap()
+        .execute(cmd, params, Origin::User)
+        .unwrap()
+}
+
+fn to_cut(h: &mut AppHarness) {
+    app_mut(h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+}
+
+/// Steps frames until `found` holds; fails after a few seconds.
+fn wait(h: &mut AppHarness, what: &str, found: impl Fn(&AppHarness) -> bool) {
+    let start = Instant::now();
+    while !found(h) {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{what} did not show"
+        );
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn no_tooltip_delay(h: &mut AppHarness) {
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+}
+
+fn type_into(h: &mut AppHarness, label: &str, text: &str) {
+    h.get_by_label(label).click();
+    h.run_plan();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_plan();
+    h.get_by_label(label).type_text(text);
+    h.run_plan();
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+}
+
+/// A square on File Output, in Cut.
+fn cut_with_square() -> (tempfile::TempDir, SharedSession, AppHarness) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    (dir, s, h)
+}
+
+#[test]
+fn cut_bar_has_machine_material_order_show() {
+    let (_d, _s, h) = cut_with_square();
+    for g in cut_bar::GROUPS {
+        let r = h.get_by_label(&cut_bar::footer_name(g)).rect();
+        assert!(r.width() > 0.0, "{g:?}");
+    }
+    let names: Vec<&str> = cut_bar::GROUPS.iter().map(|g| g.title()).collect();
+    assert_eq!(names, ["Machine", "Material", "Order", "Show"]);
+    for name in [
+        "Plotter", "Mat", "Material", "Speed", "Force", "Passes", "Strategy",
+    ] {
+        assert!(h.query_by_label(name).is_some(), "{name}");
+    }
+    for name in cut_bar::SHOW_NAMES {
+        let n = h.get_by_role_and_label(Role::CheckBox, name);
+        assert!(n.rect().width() > 0.0, "{name}");
+    }
+    // Left to right, in the bar's order, with the Debug switch at the end.
+    let x: Vec<f32> = cut_bar::GROUPS
+        .iter()
+        .map(|g| h.get_by_label(&cut_bar::footer_name(*g)).rect().left())
+        .collect();
+    assert!(x.windows(2).all(|w| w[0] < w[1]), "{x:?}");
+    let debug = h.get_by_label("Debug panel").rect();
+    assert!(debug.left() > *x.last().unwrap());
+    // No step tabs any more.
+    for old in ["Device & Material", "Path", "Simulate", "Send"] {
+        assert!(h.query_by_role_and_label(Role::Tab, old).is_none(), "{old}");
+    }
+}
+
+#[test]
+fn bar_speed_writes_one_undo_step_and_shows_the_change_dot() {
+    let (_d, s, mut h) = cut_with_square();
+    let undo = undo_len(&s);
+    type_into(&mut h, "Speed", "3");
+    assert_eq!(s.lock().unwrap().doc().document.job.speed, Some(3));
+    assert_eq!(undo_len(&s), undo + 1, "one undo step");
+    // Changed from the material's value: named so, and the dot is painted
+    // in the change colour beside the field.
+    let f = h.get_by_label("Speed (modified)").rect();
+    let changed = app(&h).tokens.changed;
+    let dot = common::painted(&h).into_iter().any(|sh| match sh {
+        egui::Shape::Circle(c) => {
+            c.fill == changed && c.center.x > f.right() && (c.center.y - f.center().y).abs() < 4.0
+        }
+        _ => false,
+    });
+    assert!(dot, "no change dot beside Speed");
+}
+
+#[test]
+fn bar_reset_returns_to_the_preset() {
+    let (_d, s, mut h) = cut_with_square();
+    run(&s, "job.set_overrides", json!({ "speed": 3 }));
+    h.run_plan();
+    let undo = undo_len(&s);
+    no_tooltip_delay(&mut h);
+    let at = h.get_by_label("Speed (modified)").rect().center();
+    h.hover_at(at);
+    wait(&mut h, "the Speed card", |h| {
+        h.query_by_label("Reset speed").is_some()
+    });
+    // The card stays open while the pointer moves onto its button.
+    let b = h.get_by_label("Reset speed").rect().center();
+    let mid = at + (b - at) / 2.0;
+    h.hover_at(mid);
+    h.step();
+    h.hover_at(b);
+    h.step();
+    h.get_by_label("Reset speed").click();
+    h.run_plan();
+    assert_eq!(s.lock().unwrap().doc().document.job.speed, None);
+    assert_eq!(undo_len(&s), undo + 1, "one undo step");
+    assert!(h.query_by_label("Speed (modified)").is_none());
+    assert!(h.query_by_label("Speed").is_some());
+}
+
+/// A session with a user plotter `auto` (inherits File Output) whose blade
+/// depth is set automatically.
+fn auto_blade_session(dir: &tempfile::TempDir) -> SharedSession {
+    let plotters = dir.path().join("profiles").join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("auto.toml"),
+        "id = \"auto\"\nname = \"Auto blade\"\ninherits = \"file-output-gpgl-cameo2\"\n[capabilities]\ntrack_enhancing = true\nregistration_marks = true\nauto_blade = true\n",
+    )
+    .unwrap();
+    session(dir)
+}
+
+#[test]
+fn blade_shows_only_without_auto_blade() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = auto_blade_session(&dir);
+    import_square(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    // File Output imitates the Cameo 2, whose blade is set by hand: the
+    // material's hint shows.
+    let texts = texts_of(&common::painted(&h));
+    assert!(texts.contains(&"blade 2".to_string()), "{texts:?}");
+    let blade = h.get_by_label("Blade");
+    assert_eq!(blade.accesskit_node().value().as_deref(), Some("blade 2"));
+    run(&s, "job.set_plotter", json!({ "id": "auto" }));
+    h.run_plan();
+    assert!(h.query_by_label("Blade").is_none());
+    assert_eq!(app(&h).ui.cut.plan.as_ref().map(|p| p.is_ok()), Some(true));
+}
+
+/// The shapes painted on the canvas last frame.
+fn canvas_shapes(h: &AppHarness) -> Vec<egui::Shape> {
+    let c = app(h).ui.cut.canvas_rect;
+    common::painted(h)
+        .into_iter()
+        .filter(|s| c.contains_rect(s.visual_bounding_rect()))
+        .collect()
+}
+
+fn texts_of(shapes: &[egui::Shape]) -> Vec<String> {
+    shapes
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Clicks the Show switch `name`.
+fn switch(h: &mut AppHarness, name: &str) {
+    h.get_by_role_and_label(Role::CheckBox, name).click();
+    h.run_plan();
+}
+
+#[test]
+fn show_toggles_hide_order_travel_weed_and_kept() {
+    let (_d, s, mut h) = cut_with_square();
+    run(&s, "job.set_weeding", json!({ "box": true }));
+    h.run_plan();
+    let all = canvas_shapes(&h).len();
+    assert!(texts_of(&canvas_shapes(&h)).contains(&"1".to_string()));
+    // Order: the numbers go.
+    switch(&mut h, "Order numbers");
+    assert!(!app(&h).ui.cut.show.order);
+    let no_order = canvas_shapes(&h);
+    assert!(!texts_of(&no_order).contains(&"1".to_string()));
+    assert!(no_order.len() < all);
+    // Travel, weed and kept each take shapes away.
+    let mut before = no_order.len();
+    for name in ["Travel", "Weed paths", "Kept and waste"] {
+        switch(&mut h, name);
+        let now = canvas_shapes(&h).len();
+        assert!(now < before, "{name}: {now} of {before}");
+        before = now;
+    }
+    let show = app(&h).ui.cut.show;
+    assert!(!show.travel && !show.weed && !show.kept);
+    // The grid is Prepare's switch.
+    switch(&mut h, "Grid");
+    assert!(!app(&h).ui.prepare.show_grid);
+    // Nothing of it changes the cut.
+    assert!(s.lock().unwrap().doc().document.job.weed.weed_box);
+}
+
+#[test]
+fn cut_bar_folds_like_the_ribbon() {
+    let mut last = Level::Full;
+    for width in [1400.0f32, 1024.0, 800.0, 640.0] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        import_square(&s);
+        let mut h = harness_sized(&dir, s, [width, 700.0], 8, |a| a);
+        to_cut(&mut h);
+        let level = collapse::level(&h.ctx, cut_bar::bar_id()).expect("drawn");
+        // It stays as it is.
+        h.step();
+        assert_eq!(collapse::level(&h.ctx, cut_bar::bar_id()), Some(level));
+        let n = |l: Level| match l {
+            Level::Full => 0,
+            Level::Measure => 0,
+            Level::Folded(n) => n,
+        };
+        assert!(n(level) >= n(last), "{width}: {level:?} after {last:?}");
+        if width >= 1400.0 {
+            assert_eq!(level, Level::Full);
+        } else {
+            assert!(matches!(level, Level::Folded(_)), "{width}: {level:?}");
+        }
+        last = level;
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 700.0));
+        let debug = h.get_by_label("Debug panel").rect();
+        assert!(window.contains_rect(debug), "{width}");
+        // Machine never folds into a tile: its fields stay.
+        for name in ["Plotter", "Mat"] {
+            let r = h.get_by_label(name).rect();
+            assert!(
+                window.contains_rect(r) && r.right() <= debug.left(),
+                "{width}: {name}"
+            );
+        }
+        // Every group is on the bar: as a footer or as a tile.
+        for g in cut_bar::GROUPS {
+            let found = h.query_by_label(&cut_bar::footer_name(g)).is_some()
+                || h.query_by_role_and_label(Role::Button, g.title()).is_some();
+            assert!(found, "{width}: {g:?}");
+        }
+        // Folded, a tile opens its group: the fields are there.
+        if h.query_by_label(&cut_bar::footer_name(BarGroup::Show))
+            .is_none()
+        {
+            h.get_by_role_and_label(Role::Button, "Show").click();
+            h.run_plan();
+            assert!(
+                h.query_by_role_and_label(Role::CheckBox, "Travel")
+                    .is_some()
+            );
+        }
+    }
+    assert!(matches!(last, Level::Folded(n) if n >= 2), "{last:?}");
+}
+
+// ---------------------------------------------------------------- panel
+
+use flatcraft::ui::cut;
+
+#[test]
+fn send_is_named_after_the_device() {
+    let (_d, s, mut h) = cut_with_square();
+    for (id, name) in [
+        ("silhouette-cameo-2", "Send to Cameo 2"),
+        ("file-output-gpgl-cameo2", "Send to File Output"),
+        (
+            "simulator:silhouette-cameo-2",
+            "Send to Simulator (Silhouette Cameo 2)",
+        ),
+    ] {
+        run(&s, "job.set_plotter", json!({ "id": id }));
+        h.run_plan();
+        let b = h.get_by_role_and_label(Role::Button, name);
+        assert!(b.rect().width() > 0.0, "{id}");
+    }
+}
+
+/// The line under the Send button, and whether the button can be pressed.
+fn send_state(h: &AppHarness, button: &str, line: &str) -> bool {
+    let b = h.get_by_role_and_label(Role::Button, button);
+    let l = h.get_by_label(line).rect();
+    assert!(l.top() >= b.rect().bottom(), "{line:?} under {button:?}");
+    // At the bottom of the panel, under the canvas's top half.
+    assert!(b.rect().top() > app(h).ui.cut.canvas_rect.center().y);
+    !b.accesskit_node().is_disabled()
+}
+
+#[test]
+fn send_reason_shows_under_the_button() {
+    let (_d, s, mut h) = cut_with_square();
+    assert!(send_state(&h, "Send to File Output", cut::READY_FILE));
+    // No material: dimmed, and the line says what to do.
+    s.lock().unwrap().doc_mut().document.job.material_id = "gone".into();
+    h.run_plan();
+    assert!(!send_state(&h, "Send to File Output", cut::NO_MATERIAL));
+    run(&s, "job.set_material", json!({ "id": "copy-paper" }));
+    h.run_plan();
+    // USB: not yet, said plainly, with no milestone.
+    run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
+    h.run_plan();
+    assert!(!send_state(&h, "Send to Cameo 2", cut::USB_SOON));
+    assert!(!cut::USB_SOON.contains("milestone"));
+    // The simulator can be sent to.
+    run(
+        &s,
+        "job.set_plotter",
+        json!({ "id": "simulator:silhouette-cameo-2" }),
+    );
+    h.run_plan();
+    assert!(send_state(
+        &h,
+        "Send to Simulator (Silhouette Cameo 2)",
+        cut::READY_SIMULATOR
+    ));
+}
+
+/// The top of the Details header and the bottom of the panel's heading.
+fn details_gap(h: &AppHarness) -> f32 {
+    let details = h.get_by_role_and_label(Role::Button, "Details").rect();
+    let heading = h.get_by_label("Collapse the Cut panel").rect();
+    details.top() - heading.bottom()
+}
+
+#[test]
+fn no_hint_cards_when_nothing_to_say() {
+    let (dir, s, mut h) = cut_with_square();
+    // A new material asks for a test cut first: a card.
+    assert!(
+        h.query_by_label(flatcraft::ui::materials::TEST_CUT_TITLE)
+            .is_some()
+    );
+    let with_card = details_gap(&h);
+    // Once cut, nothing is left to say: Details comes right under the
+    // heading.
+    h.get_by_role_and_label(Role::Button, "Send to File Output")
+        .click();
+    h.run_plan();
+    assert!(
+        std::fs::read_dir(dir.path().join("output"))
+            .unwrap()
+            .count()
+            > 0
+    );
+    assert!(s.lock().unwrap().cut_log().has_cut("copy-paper"));
+    h.run_plan();
+    assert!(
+        h.query_by_label(flatcraft::ui::materials::TEST_CUT_TITLE)
+            .is_none()
+    );
+    assert!(
+        h.query_by_label(flatcraft::ui::materials::MIRROR_TITLE)
+            .is_none()
+    );
+    let gap = details_gap(&h);
+    assert!(gap < with_card, "{gap} {with_card}");
+    assert!(gap <= 2.0 * flatcraft::ui::metrics::SPACE_8, "{gap}");
+}
+
+#[test]
+fn details_is_folded_by_default() {
+    let (_d, s, mut h) = cut_with_square();
+    run(
+        &s,
+        "document.set_notes",
+        json!({ "notes": "Tape the corners down." }),
+    );
+    h.run_plan();
+    let details = h.get_by_role_and_label(Role::Button, "Details");
+    assert_eq!(details.accesskit_node().data().is_expanded(), Some(false));
+    assert!(h.query_by_label("Cut length").is_none());
+    // Its summary says the plan's numbers.
+    let job = app(&h).ui.cut.job().unwrap();
+    let summary = format!("1 path · {}", cut::mm_text(job.plan.cut_mm));
+    let painted = texts_of(&common::painted(&h));
+    assert!(painted.contains(&summary), "{summary} in {painted:?}");
+    details.click();
+    h.run_plan();
+    for name in ["Paths", "Cut length", "Travel length", "Weed paths"] {
+        // "Weed paths" is a Show switch too.
+        let row = h
+            .query_all_by_label(name)
+            .any(|n| n.accesskit_node().role() != Role::CheckBox);
+        assert!(row, "{name}");
+    }
+    assert!(h.query_by_label("Tape the corners down.").is_some());
+    assert!(
+        h.query_by_role_and_label(Role::Button, flatcraft::ui::troubleshoot::LABEL)
+            .is_some()
+    );
+    for (name, _) in [cut::LEGEND_CUT, cut::LEGEND_TRAVEL, cut::LEGEND_KEPT] {
+        assert!(h.query_all_by_label(name).next().is_some(), "{name}");
+    }
+}
+
+#[test]
+fn playback_always_present_in_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    // Nothing to cut yet: the bar is there all the same.
+    assert!(h.query_by_label("Toolpath").is_some());
+    let canvas = app(&h).ui.cut.canvas_rect;
+    import_square(&s);
+    h.run_plan();
+    assert!(app(&h).ui.cut.job().is_some());
+    assert!(h.query_by_label("Toolpath").is_some());
+    assert!(h.query_by_label("Play").is_some());
+    // Nothing jumped when the plan landed.
+    assert_eq!(app(&h).ui.cut.canvas_rect, canvas);
+    let bar = h.get_by_label("Toolpath").rect();
+    assert!(bar.top() >= canvas.bottom());
+}
+
+/// Opens the list of the group `g` from its footer.
+fn open_list(h: &mut AppHarness, g: BarGroup) {
+    h.get_by_label(&cut_bar::footer_name(g)).click();
+    h.run_plan();
+}
+
+/// Closes an open list with a click on the canvas.
+fn close_list(h: &mut AppHarness) {
+    let at = app(h).ui.cut.canvas_rect.center();
+    common::click_at(h, at);
+    h.run_plan();
+}
+
+/// Whether a node named `name` shows, other than a Show switch (whose
+/// names may match a row's: "Weed paths", "Travel").
+fn shows(h: &AppHarness, name: &str) -> bool {
+    let switch = cut_bar::SHOW_NAMES.contains(&name);
+    h.query_all_by_label(name)
+        .any(|n| !(switch && n.accesskit_node().role() == Role::CheckBox))
+}
+
+/// Where `name` is reachable: on the bar or in the panel as they show,
+/// in one group's list, or in the opened Details.
+fn reach(h: &mut AppHarness, name: &str) -> Option<String> {
+    if shows(h, name) {
+        return Some("shown".into());
+    }
+    for g in cut_bar::GROUPS {
+        open_list(h, g);
+        let found = shows(h, name);
+        close_list(h);
+        if found {
+            return Some(format!("{} list", g.title()));
+        }
+    }
+    let details = h.get_by_role_and_label(Role::Button, "Details");
+    let open = details.accesskit_node().data().is_expanded() == Some(true);
+    if !open {
+        details.click();
+        h.run_plan();
+    }
+    let found = shows(h, name);
+    if !open {
+        h.get_by_role_and_label(Role::Button, "Details").click();
+        h.run_plan();
+    }
+    found.then(|| "Details".into())
+}
+
+/// Every value today's Device & Material, Path and Send steps showed is
+/// reachable in the one Cut screen, at most one fold away: the Job
+/// panel's settings, the transport, the Send step's job rows and the Path
+/// step's plan rows and legend.
+#[test]
+fn every_cut_setting_is_reachable() {
+    let (_d, s, mut h) = cut_with_square();
+    run(
+        &s,
+        "document.set_notes",
+        json!({ "notes": "Tape the corners down." }),
+    );
+    // A cut with this material, for the "Last time" line.
+    h.get_by_role_and_label(Role::Button, "Send to File Output")
+        .click();
+    h.run_plan();
+    let mut names: Vec<&str> = flatcraft::ui::inspector::job::SETTINGS
+        .iter()
+        .map(|(_, n)| *n)
+        .collect();
+    // Device & Material's Transport, the Send step's rows and the Path
+    // step's plan rows and legend.
+    names.extend([
+        "Sends to",
+        "Paths",
+        "Weed paths",
+        "Cut length",
+        "Travel length",
+        cut::LEGEND_CUT.0,
+        cut::LEGEND_WEED.0,
+        cut::LEGEND_TRAVEL.0,
+        cut::LEGEND_KEPT.0,
+        cut::LEGEND_WASTE.0,
+        "Tape the corners down.",
+        flatcraft::ui::troubleshoot::LABEL,
+        flatcraft::ui::inspector::job::COMPARE,
+        cut_bar::EDIT_MATERIAL,
+    ]);
+    let mut places = Vec::new();
+    for name in names {
+        let at = reach(&mut h, name);
+        assert!(at.is_some(), "{name} is not reachable");
+        places.push((name, at.unwrap()));
+    }
+    // The values used most are on the bar itself.
+    for name in [
+        "Plotter", "Mat", "Material", "Speed", "Force", "Passes", "Strategy",
+    ] {
+        let at = &places.iter().find(|(n, _)| *n == name).unwrap().1;
+        assert_eq!(at, "shown", "{name}");
+    }
+}
+
+#[test]
+fn the_order_list_sets_weeding_in_one_step_each() {
+    let (_d, s, mut h) = cut_with_square();
+    let undo = undo_len(&s);
+    open_list(&mut h, BarGroup::Order);
+    h.get_by_label("Weed box").click();
+    h.run_plan();
+    assert!(s.lock().unwrap().doc().document.job.weed.weed_box);
+    assert_eq!(undo_len(&s), undo + 1);
+    // The list stays open; its combo picks inside it.
+    h.get_by_label("Weed lines").click();
+    h.run_plan();
+    h.get_by_label("Both").click();
+    h.run_plan();
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.weed.lines,
+        flatcraft_core::document::WeedLines::Both
+    );
+    assert_eq!(undo_len(&s), undo + 2);
+}
+
+#[test]
+fn edit_material_opens_its_preset() {
+    let (_d, _s, mut h) = cut_with_square();
+    open_list(&mut h, BarGroup::Material);
+    for name in ["Blade depth", "Overcut", "Track enhancing", "Corner mode"] {
+        assert!(h.query_by_label(name).is_some(), "{name}");
+    }
+    h.get_by_role_and_label(Role::Button, cut_bar::EDIT_MATERIAL)
+        .click();
+    h.run_plan();
+    assert!(app(&h).ui.show_settings);
+    assert_eq!(
+        app(&h).ui.settings.page,
+        flatcraft::ui::settings_window::Page::Materials
+    );
+    let shown = app(&h).ui.profiles.material.as_ref().map(|d| d.id.clone());
+    assert_eq!(shown.as_deref(), Some("copy-paper"));
+}
+
+#[test]
+fn compare_strategies_opens_the_simulation_and_back() {
+    let (_d, _s, mut h) = cut_with_square();
+    open_list(&mut h, BarGroup::Order);
+    h.get_by_label(flatcraft::ui::inspector::job::COMPARE)
+        .click();
+    h.run_plan();
+    assert!(app(&h).ui.cut.sim_view);
+    assert!(h.query_by_label(cut::SIMULATION_TITLE).is_some());
+    assert!(
+        h.query_by_label("Time").is_some(),
+        "the simulation's playback"
+    );
+    assert!(cut::SIMULATION_CARD.contains("drag knife"));
+    // The Cut bar and the Send button stay.
+    assert!(h.query_by_label("Strategy").is_some());
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Send to File Output")
+            .is_some()
+    );
+    h.get_by_role_and_label(Role::Button, cut::BACK_TO_JOB)
+        .click();
+    h.run_plan();
+    assert!(!app(&h).ui.cut.sim_view);
+    assert!(h.query_by_label("Toolpath").is_some());
+}
+
+#[test]
+fn cut_texts_have_no_em_dash() {
+    let (_d, s, mut h) = cut_with_square();
+    let mut texts: Vec<String> = [
+        cut_bar::PLOTTER_CARD,
+        cut_bar::BLADE_CARD,
+        cut_bar::PICK_FIRST,
+        cut_bar::SENDS_TO_CARD,
+        cut_bar::EDIT_MATERIAL,
+        cut::DETAILS_CARD,
+        cut::SIMULATION_CARD,
+        cut::SEND_CARD,
+        cut::NO_PLOTTER,
+        cut::NO_MAT,
+        cut::NO_MATERIAL,
+        cut::FIX_FIRST,
+        cut::NOTHING_TO_SEND,
+        cut::USB_SOON,
+        cut::READY_FILE,
+        cut::READY_SIMULATOR,
+        cut::READY_PLOTTER,
+        cut::PLANNING_SEND,
+        cut::WEEDING_OFF,
+        cut::LEGEND_WEED.1,
+    ]
+    .map(String::from)
+    .to_vec();
+    for g in cut_bar::GROUPS {
+        texts.extend([g.title().to_string(), g.card().to_string()]);
+    }
+    texts.extend(flatcraft::ui::inspector::job::STRATEGY_HINTS.map(String::from));
+    // What the bar and the panel paint, on file, USB and the simulator.
+    for id in [
+        "file-output-gpgl-cameo2",
+        "silhouette-cameo-2",
+        "simulator:silhouette-cameo-2",
+    ] {
+        run(&s, "job.set_plotter", json!({ "id": id }));
+        h.run_plan();
+        texts.extend(texts_of(&common::painted(&h)));
+        for g in cut_bar::GROUPS {
+            open_list(&mut h, g);
+            texts.extend(texts_of(&common::painted(&h)));
+            close_list(&mut h);
+        }
+    }
+    for t in texts {
+        assert!(!t.contains('\u{2014}'), "{t}");
+        assert!(!t.contains("milestone"), "{t}");
+    }
+}

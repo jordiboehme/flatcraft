@@ -9,6 +9,7 @@ pub mod canvas;
 pub mod collapse;
 pub mod context_menu;
 pub mod cut;
+pub mod cut_bar;
 pub mod cutview;
 pub mod debug;
 pub mod dialog;
@@ -240,7 +241,7 @@ pub enum Action {
     /// preferences, so the next start has it as it was.
     RememberEach(bool),
     /// Store what the person chose for the side panels (Objects, Cut and
-    /// Job, Cut stage) in the preferences.
+    /// Job, Cut) in the preferences.
     RememberPanels([flatcraft_engine::prefs::PanelUser; 3]),
     /// Store the side panel sections opened or folded since the last time
     /// (merged into `Preferences::panel_sections`).
@@ -340,9 +341,12 @@ pub enum Action {
     /// Redo the last undone change of this document.
     Redo(u64),
     SetWorkspace(Workspace),
-    /// Show the Cut workspace at its Simulate stage, where the strategies
-    /// are compared (the Job panel's Compare link).
+    /// Show the Cut workspace's simulation view, where the strategies are
+    /// compared (the Compare strategies link).
     CompareStrategies,
+    /// Open this material in Settings, in the presets (the Cut bar's
+    /// "Edit material...").
+    EditMaterial(String),
     /// Send this document's job (`job.send`, as the person) to the
     /// plotter `plotter_id`, the one the button or the menu item named.
     /// When the document's plotter is another one by then (an agent
@@ -1609,7 +1613,12 @@ impl FlatCraftApp {
             Action::SetWorkspace(w) => self.ui.workspace = w,
             Action::CompareStrategies => {
                 self.ui.workspace = Workspace::Cut;
-                self.ui.cut.stage = cut::Stage::Simulate;
+                self.ui.cut.sim_view = true;
+            }
+            Action::EditMaterial(id) => {
+                self.ui.settings.page = settings_window::Page::Materials;
+                self.ui.profiles.want_material = Some(id);
+                self.ui.show_settings = true;
             }
             Action::Send { doc_id, plotter_id } => self.send(doc_id, &plotter_id),
             Action::ConfirmPending(id) => {
@@ -2569,8 +2578,8 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         if let Some((doc, rev, input)) = app.ui.cut.update_until(&ctx, snap, deadline) {
             lock(&app.session).offer_cut_geometry(doc, rev, &input);
         }
-        // The Simulate stage simulates on its own worker (see `simulate`).
-        let simulating = workspace == Workspace::Cut && app.ui.cut.stage == cut::Stage::Simulate;
+        // The simulation view simulates on its own worker (see `simulate`).
+        let simulating = workspace == Workspace::Cut && app.ui.cut.sim_view;
         app.ui
             .cut
             .sim

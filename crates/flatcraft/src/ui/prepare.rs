@@ -306,7 +306,7 @@ pub struct PrepareState {
     /// and material.
     pub stencil_told: std::collections::BTreeSet<(u64, u64, String)>,
     /// The kept and waste overlay on the Prepare canvas (View, Show). Off
-    /// until switched on; the Cut workspace always shows it.
+    /// until switched on; the Cut workspace has its own switch (`CutShow`).
     pub show_kept_waste: bool,
     /// The shared sheet is kept (see `cut::sheet_kept_now`), for the
     /// Weeding section. Set each frame.

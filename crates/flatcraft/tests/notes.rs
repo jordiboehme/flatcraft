@@ -244,7 +244,7 @@ fn the_start_page_shows_the_description_under_the_name() {
 }
 
 #[test]
-fn the_cut_workspace_shows_the_notes_above_the_send_button() {
+fn the_cut_workspace_shows_the_notes_in_details_above_the_send_button() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
@@ -256,7 +256,9 @@ fn the_cut_workspace_shows_the_notes_above_the_send_button() {
     let mut h = harness_with(&dir, s.clone(), |a| a);
     app_mut(&mut h).ui.workspace = Workspace::Cut;
     h.run_plan();
-    h.get_by_role_and_label(Role::Tab, "Send").click();
+    // In the Cut panel's Details, which starts folded.
+    assert!(h.query_by_label("Tape the corners down.").is_none());
+    h.get_by_role_and_label(Role::Button, "Details").click();
     h.run_plan();
     let notes = h.get_by_label("Tape the corners down.").rect();
     let send = h
@@ -266,15 +268,14 @@ fn the_cut_workspace_shows_the_notes_above_the_send_button() {
         notes.bottom() <= send.top(),
         "the notes sit above the button"
     );
-    // Collapsible, with a "Notes" heading.
-    h.get_by_role_and_label(Role::Button, "Notes").click();
-    h.run_plan();
-    assert!(h.query_by_label("Tape the corners down.").is_none());
+    // Under a "Notes" title.
+    let title = h.get_by_label("Notes").rect();
+    assert!(title.bottom() <= notes.top());
 
-    // No notes: no section.
+    // No notes: no title.
     run(&s, "document.set_notes", json!({ "notes": "" }));
     h.run_plan();
-    assert!(h.query_by_role_and_label(Role::Button, "Notes").is_none());
+    assert!(h.query_by_label("Notes").is_none());
 }
 
 #[test]

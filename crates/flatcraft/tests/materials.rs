@@ -1,5 +1,5 @@
 //! The material picker in groups with a card per material, the "Start
-//! with a test cut" hint, and the Cut stage's mirror reminder for iron-on
+//! with a test cut" hint, and the Cut panel's mirror reminder for iron-on
 //! material, driven through egui_kittest.
 
 mod common;
@@ -17,11 +17,17 @@ fn tall(dir: &tempfile::TempDir, s: &flatcraft_mcp::SharedSession) -> AppHarness
     harness_sized(dir, s.clone(), [1400.0, 1200.0], 8, |a| a)
 }
 
-/// The Cut workspace at `stage`.
-fn cut_stage(h: &mut AppHarness, stage: &str) {
+/// The Cut workspace: the material picker on the Cut bar, the test cut
+/// and mirror cards in the Cut panel.
+fn to_cut(h: &mut AppHarness) {
     app_mut(h).ui.workspace = Workspace::Cut;
     h.run_plan();
-    h.get_by_role_and_label(Role::Tab, stage).click();
+}
+
+/// Prepare's Job panel (nothing selected).
+fn job_panel(h: &mut AppHarness, s: &flatcraft_mcp::SharedSession) {
+    select_none(s);
+    to_prepare(h);
     h.run_plan();
 }
 
@@ -50,7 +56,7 @@ fn the_picker_lists_materials_in_their_groups() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = tall(&dir, &s);
-    cut_stage(&mut h, "Device & Material");
+    to_cut(&mut h);
     open_picker(&mut h);
     let y = |h: &AppHarness, label: &str| h.get_by_label(label).rect().min.y;
     let order = [
@@ -98,7 +104,7 @@ fn a_material_card_explains_tips_values_mat_and_backing() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = tall(&dir, &s);
-    cut_stage(&mut h, "Device & Material");
+    to_cut(&mut h);
     open_picker(&mut h);
     h.get_by_label("Heat transfer vinyl (glitter)").hover();
     h.run_plan();
@@ -129,7 +135,7 @@ fn a_material_never_cut_suggests_a_test_cut() {
     let s = session(&dir);
     import_square(&s);
     let mut h = tall(&dir, &s);
-    cut_stage(&mut h, "Device & Material");
+    to_cut(&mut h);
     h.get_by_label(materials::TEST_CUT_TITLE);
     let b = h.get_by_role_and_label(Role::Button, materials::TEST_CUT_BUTTON);
     assert!(!b.accesskit_node().is_disabled());
@@ -173,7 +179,7 @@ fn the_test_cut_button_is_dimmed_without_room() {
         )
         .unwrap();
     let mut h = tall(&dir, &s);
-    cut_stage(&mut h, "Device & Material");
+    to_cut(&mut h);
     let b = h.get_by_role_and_label(Role::Button, materials::TEST_CUT_BUTTON);
     assert!(b.accesskit_node().is_disabled());
     b.hover();
@@ -188,14 +194,11 @@ fn iron_on_without_mirror_gets_a_reminder_that_never_blocks() {
     let id = import_square(&s);
     set_material(&s, "heat-transfer-vinyl");
     let mut h = tall(&dir, &s);
-    cut_stage(&mut h, "Send");
+    to_cut(&mut h);
     h.get_by_label(materials::MIRROR_TITLE);
     // The send button stays usable.
     let send = h.get_by_role_and_label(Role::Button, "Send to File Output");
     assert!(!send.accesskit_node().is_disabled());
-    // The Device stage shows it too.
-    cut_stage(&mut h, "Device & Material");
-    h.get_by_label(materials::MIRROR_TITLE);
     h.get_by_role_and_label(Role::Button, materials::MIRROR_BUTTON)
         .click();
     h.run_plan();
@@ -236,7 +239,7 @@ fn no_stale_iron_on_reminder_while_the_cut_geometry_is_built() {
         .unwrap();
     set_material(&s, "heat-transfer-vinyl");
     let mut h = tall(&dir, &s);
-    cut_stage(&mut h, "Device & Material");
+    to_cut(&mut h);
     h.get_by_label(materials::MIRROR_TITLE);
     // From here, plans (and their cut geometry) wait for the gate.
     let open = Arc::new(AtomicBool::new(false));
@@ -306,7 +309,7 @@ fn vinyl_gets_no_mirror_reminder() {
     import_square(&s);
     set_material(&s, "vinyl");
     let mut h = tall(&dir, &s);
-    cut_stage(&mut h, "Send");
+    to_cut(&mut h);
     assert!(h.query_by_label(materials::MIRROR_TITLE).is_none());
 }
 
@@ -316,7 +319,7 @@ fn the_job_card_shows_the_material_tips() {
     let s = session(&dir);
     set_material(&s, "window-cling");
     let mut h = tall(&dir, &s);
-    cut_stage(&mut h, "Device & Material");
+    job_panel(&mut h, &s);
     // The section starts folded; a click on its title opens it.
     assert!(!shows(&h, "Cling side up, backing down."));
     h.get_by_label(flatcraft::ui::settings::TIPS_HEADING)
@@ -355,7 +358,7 @@ fn the_test_shape_room_is_measured_once_per_revision() {
     let s = session(&dir);
     import_square(&s);
     let mut h = tall(&dir, &s);
-    cut_stage(&mut h, "Device & Material");
+    to_cut(&mut h);
     let builds = |h: &AppHarness| app(h).ui.prepare.test_cut_cache.builds;
     let first = builds(&h);
     assert!(first >= 1);
@@ -384,7 +387,7 @@ fn the_test_cut_card_follows_the_backing_sheet() {
         let s = session(&dir);
         set_material(&s, id);
         let mut h = tall(&dir, &s);
-        cut_stage(&mut h, "Device & Material");
+        to_cut(&mut h);
         h.get_by_label(materials::TEST_CUT_TITLE).hover();
         h.run_plan();
         assert_eq!(shows(&h, "drops out"), !backing, "{id}");
@@ -403,7 +406,7 @@ fn every_group_heading_has_a_card() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = tall(&dir, &s);
-    cut_stage(&mut h, "Device & Material");
+    to_cut(&mut h);
     open_picker(&mut h);
     for g in flatcraft_device::MaterialGroup::ALL {
         // The last heading sits below the popup's fold.
@@ -429,7 +432,7 @@ fn a_skipped_user_file_for_the_material_shows_in_the_job_card() {
     let s = session(&dir);
     set_material(&s, "vellum");
     let mut h = tall(&dir, &s);
-    cut_stage(&mut h, "Device & Material");
+    job_panel(&mut h, &s);
     h.get_by_label(materials::skipped_text(true)).hover();
     h.run_plan();
     assert!(shows(&h, "new id"));
@@ -445,7 +448,7 @@ fn the_picker_entries_are_built_once_until_something_changes() {
     let s = session(&dir);
     import_square(&s);
     let mut h = tall(&dir, &s);
-    cut_stage(&mut h, "Device & Material");
+    to_cut(&mut h);
     let builds = |h: &AppHarness| app(h).ui.prepare.cards_cache.builds;
     let first = builds(&h);
     for _ in 0..5 {
@@ -538,7 +541,7 @@ fn a_skipped_file_is_worded_after_why_it_was_skipped() {
     let s = session(&dir);
     set_material(&s, "vellum");
     let mut h = tall(&dir, &s);
-    cut_stage(&mut h, "Device & Material");
+    job_panel(&mut h, &s);
     h.get_by_label(materials::skipped_text(false));
     assert!(h.query_by_label(materials::skipped_text(true)).is_none());
     // The id inside a file of another name is found too.
@@ -553,6 +556,6 @@ fn a_skipped_file_is_worded_after_why_it_was_skipped() {
     let s = session(&dir);
     set_material(&s, "vellum");
     let mut h = tall(&dir, &s);
-    cut_stage(&mut h, "Device & Material");
+    job_panel(&mut h, &s);
     h.get_by_label(materials::skipped_text(false));
 }
