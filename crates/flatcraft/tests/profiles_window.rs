@@ -417,6 +417,21 @@ fn theme_switch_applies_and_persists() {
 }
 
 #[test]
+fn the_material_cards_are_not_rebuilt_while_nothing_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, &s);
+    open(&mut h, "Cutting");
+    h.run_plan();
+    let before = app(&h).ui.profiles.cards_cache.builds;
+    assert!(before >= 1);
+    for _ in 0..5 {
+        h.run_plan();
+    }
+    assert_eq!(app(&h).ui.profiles.cards_cache.builds, before);
+}
+
+#[test]
 fn default_material_combo_has_the_picker_group_headings() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);

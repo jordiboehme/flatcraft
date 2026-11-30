@@ -104,6 +104,9 @@ pub struct SaveAs {
 /// What the window shows besides the session.
 #[derive(Debug, Default)]
 pub struct ProfilesState {
+    /// The grouped material picker's entries (the Settings default
+    /// material), built again only when the presets or the cut log change.
+    pub cards_cache: super::materials::CardsCache,
     pub plotter: Option<Draft<PlotterProfile>>,
     /// The mats of the parent preset: the built-in mats of the selected plotter.
     pub parent_media: Vec<Media>,
@@ -562,7 +565,7 @@ pub(crate) fn load(app: &mut FlatCraftApp) -> View {
     View {
         mats_in_use: mats_in_use(&s),
         plotters,
-        material_cards: super::materials::cards(&s.profiles, &s.cut_log()),
+        material_cards: st.cards_cache.get(&s.profiles, &s.cut_log()),
         materials,
         diagnostics: s.profiles.diagnostics().to_vec(),
         mat_default: (s.prefs.mat_color_light, s.prefs.mat_color_dark),

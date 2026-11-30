@@ -1643,7 +1643,7 @@ fn combo(ui: &mut Ui, name: &str, value: &mut String, choices: &[(String, String
         .to_string();
     let r = egui::ComboBox::from_id_salt(("flatcraft-settings", name))
         .selected_text(text)
-        .width(240.0)
+        .width(metrics::SETTINGS_COMBO_WIDTH)
         .show_ui(ui, |ui| {
             for (id, n) in choices {
                 ui.selectable_value(value, id.clone(), n);
@@ -1683,7 +1683,7 @@ fn cutting(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences, view: &profiles_wi
                 text,
                 &view.material_cards,
                 &t,
-                240.0,
+                metrics::SETTINGS_COMBO_WIDTH,
             );
             if let Some(id) = picked {
                 d.default_material = id;

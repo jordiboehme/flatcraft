@@ -14,6 +14,9 @@ use super::fonts;
 /// The grid: every panel size is a multiple of it.
 pub const GRID: f32 = 4.0;
 
+/// The width of a combo box in the Settings rows, in points.
+pub const SETTINGS_COMBO_WIDTH: f32 = 240.0;
+
 /// The spacing scale, in points. Layout spacing uses only these.
 pub const SPACE_2: f32 = 2.0;
 pub const SPACE_4: f32 = 4.0;
