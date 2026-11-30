@@ -685,7 +685,9 @@ fn touching_paths_of_one_merged_object_weld_without_a_slit() {
         let pieces = all_pieces(&g, &[o]);
         assert_eq!(pieces.len(), 1, "gap {gap}: {pieces:?}");
         assert_eq!(flaws(&g, &[o]), Vec::<String>::new(), "gap {gap}");
-        let want = 5000.0 + 25.0 * gap;
+        // The right square is `gap` narrower; the seam fill adds the gap
+        // along the 25 mm the two edges share.
+        let want = 5000.0 - 50.0 * gap + 25.0 * gap;
         assert!(
             (signed_area(&pieces[0]).abs() - want).abs() < 1e-3,
             "gap {gap}"
