@@ -530,8 +530,8 @@ fn near_pairs(edges: &[Edge], mut f: impl FnMut(&Edge, &Edge)) {
         is_huge[h] = true;
     }
     for &h in &huge {
-        for j in 0..edges.len() {
-            if j != h && (!is_huge[j] || j > h) {
+        for (j, &other_huge) in is_huge.iter().enumerate() {
+            if j != h && (!other_huge || j > h) {
                 test(h.min(j), h.max(j));
             }
         }
