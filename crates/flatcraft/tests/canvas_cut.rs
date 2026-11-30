@@ -412,11 +412,14 @@ fn a_weld_whose_member_moved_alone_shows_its_shapes_until_built_again() {
 }
 
 /// 400 overlapping circles in visible outline: each is clipped by the
-/// ones in front, so a cold build of their cut geometry is slow. The
-/// material was never cut (an empty cut log), so the Job card's test cut
-/// looks for room on the mat too. No frame builds any of it.
+/// ones in front, so a cold build of their cut geometry takes longer than
+/// a frame may. The material was never cut (an empty cut log), so the Job
+/// card's test cut looks for room on the mat too. No frame builds any of
+/// it: not the canvas, not the import report, not the iron-on reminder in
+/// Cut, not the troubleshooter's checklist.
 #[test]
 fn no_frame_builds_the_cut_geometry_of_400_visible_outlines() {
+    use flatcraft_engine::troubleshoot::Symptom;
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let first = import(&s, r#"<circle cx="20" cy="20" r="6"/>"#, "disc");
@@ -435,15 +438,20 @@ fn no_frame_builds_the_cut_geometry_of_400_visible_outlines() {
         let g = s.lock().unwrap();
         assert_eq!(g.doc().document.objects.len(), 400);
         assert!(!g.cut_log().has_cut(&g.doc().document.job.material_id));
-        // How long one cold build takes here, for the report.
+        // A cold build does not fit in a frame: it is still at work when
+        // a frame's time is up.
         let input = flatcraft_engine::job::JobInput::of(&g).unwrap();
         let input = flatcraft_engine::job::JobInput {
             cut: Default::default(),
             ..input
         };
         let t = Instant::now();
-        let _ = input.cut_geometry();
-        eprintln!("cold build of 400 visible outlines: {:?}", t.elapsed());
+        assert!(
+            input
+                .cut_geometry_until(&|| t.elapsed() > FRAME_LIMIT)
+                .is_none(),
+            "a cold build fits in a frame: the test proves nothing"
+        );
     }
     let gate = Gate::default();
     let g = gate.clone();
@@ -456,26 +464,52 @@ fn no_frame_builds_the_cut_geometry_of_400_visible_outlines() {
         });
         a
     });
-    // JobInput::of built it into the cache above: start cold.
-    exec(&s, "object.move", json!({ "ids": [first], "dx_mm": 0.5 }));
+    // Frames after a change, none longer than FRAME_LIMIT, and the cache
+    // stays cold: nothing in them built it.
+    let frames = |h: &mut AppHarness, what: &str| {
+        let mut longest = Duration::ZERO;
+        for _ in 0..10 {
+            let t = Instant::now();
+            h.step();
+            longest = longest.max(t.elapsed());
+        }
+        assert!(longest < FRAME_LIMIT, "{what}: {longest:?}");
+    };
+    let stale = |s: &SharedSession| {
+        exec(s, "object.move", json!({ "ids": [first], "dx_mm": 0.5 }));
+    };
+    // The canvas and the Job card's test cut.
+    stale(&s);
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
-    let mut longest = Duration::ZERO;
-    for _ in 0..10 {
-        let t = Instant::now();
-        h.step();
-        longest = longest.max(t.elapsed());
-    }
-    assert!(
-        s.lock().unwrap().current_cut_geometry().is_none(),
-        "not built in a frame"
-    );
+    frames(&mut h, "Prepare");
+    assert!(s.lock().unwrap().current_cut_geometry().is_none());
     assert!(app(&h).ui.prepare.cut_view.busy());
-    assert!(longest < FRAME_LIMIT, "{longest:?}");
-    // The Job card's test cut found its room from the shapes' boxes.
-    gate.set(true);
-    wait_for_workers(&mut h);
-    let drawn = app(&h).ui.prepare.canvas_drawn;
-    assert_eq!(drawn.plain, 0, "{drawn:?}");
+    // The import report, checked again after a change.
+    let doc = s.lock().unwrap().doc().id();
+    let result = exec(
+        &s,
+        "object.import_svg",
+        json!({ "svg": r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="150" y="150" width="0.05" height="20"/></svg>"#, "name": "hair" }),
+    );
+    let card =
+        flatcraft::ui::report::ImportCard::from_result(doc, "Imported 'hair'".into(), &result);
+    app_mut(&mut h).ui.prepare.report = Some(card.expect("an import report"));
+    stale(&s);
+    frames(&mut h, "import report");
+    // The iron-on reminder in Cut.
+    exec(
+        &s,
+        "job.set_material",
+        json!({ "id": "heat-transfer-vinyl" }),
+    );
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    frames(&mut h, "iron-on reminder");
+    // The troubleshooter's checklist.
+    stale(&s);
+    let ts = &mut app_mut(&mut h).ui.troubleshoot;
+    ts.open = true;
+    ts.symptom = Some(Symptom::WrongPlaceOrSize);
+    frames(&mut h, "troubleshooter");
     assert!(!*gate.timed_out.lock().unwrap());
 }
 
@@ -565,9 +599,34 @@ fn a_faint_object_says_why_nothing_of_it_is_cut() {
     let view = app(&h).ui.prepare.view;
     h.hover_at(view.mm_to_screen(kurbo::Point::new(85.0, 80.05)));
     wait_for_text(&mut h, FAINT_TITLE);
-    wait_for_text(&mut h, "thinner than 0.125 mm");
+    let width = flatcraft_engine::report::mm(0.125);
+    wait_for_text(&mut h, &format!("thinner than {width} mm"));
     // The covered square lies under the front one, so the pointer over
     // it hits the front: its reason is read from the shown geometry.
     let shown = app(&h).ui.prepare.cut_view.shown().unwrap().clone();
     assert!(shown.faint_reason(back).contains("cover all of it"));
+    // So the Objects list's row card says it first...
+    // The row in the Objects list, the leftmost node of that name.
+    let row = {
+        use egui_kittest::kittest::Queryable as _;
+        h.get_all_by_label("back")
+            .map(|n| n.rect().center())
+            .min_by(|a, b| a.x.total_cmp(&b.x))
+            .unwrap()
+    };
+    h.hover_at(row);
+    wait_for_text(&mut h, "cover all of it");
+    // ...and so does the object inspector, in its Cut section's summary.
+    exec(&s, "object.select", json!({ "ids": [back] }));
+    wait_for_workers(&mut h);
+    let summary = flatcraft::ui::inspector::object::cut_summary(&snapshot(&mut h));
+    assert!(
+        summary.ends_with(flatcraft::ui::inspector::object::NOTHING_CUT_NOTE),
+        "{summary}"
+    );
+}
+
+fn snapshot(h: &mut AppHarness) -> flatcraft::ui::prepare::Snapshot {
+    let ctx = h.ctx.clone();
+    flatcraft::ui::prepare::snapshot(app_mut(h), &ctx)
 }

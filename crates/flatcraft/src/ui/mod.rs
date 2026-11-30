@@ -1081,7 +1081,10 @@ impl FlatCraftApp {
         // `stencil_found` shows what it found.
         let ask = {
             let s = lock(&self.session);
-            let st = s.doc();
+            let Ok(index) = s.doc_index(doc_id) else {
+                return;
+            };
+            let st = &s.docs[index];
             let job = &st.document.job;
             match (
                 s.profiles.plotter(&job.plotter_id),
@@ -1103,8 +1106,10 @@ impl FlatCraftApp {
     }
 
     /// Shows the stencil hint card for the objects a finished stencil
-    /// check found, unless the document is closed or has another material
-    /// now, or the hint was given for them already.
+    /// check found, unless the hint was given for them already. A check of
+    /// a document that changed since is not shown but asked again with the
+    /// document as it is now (seeded with its cache), so the card is never
+    /// stale and never lost; one of a closed document is dropped.
     fn stencil_found(
         &mut self,
         ask: &stencil_check::StencilAsk,
@@ -1115,10 +1120,16 @@ impl FlatCraftApp {
             let s = lock(&self.session);
             s.offer_cut_geometry(doc_id, ask.revision, &ask.input);
             s.doc_index(doc_id)
-                .is_ok_and(|i| s.docs[i].document.job.material_id == ask.material)
+                .ok()
+                .map(|i| s.docs[i].revision() == ask.revision)
         };
-        if !current {
-            return;
+        match current {
+            None => return,
+            Some(false) => {
+                self.stencil_hint(doc_id);
+                return;
+            }
+            Some(true) => {}
         }
         let material = ask.material.clone();
         let issues: Vec<_> = found

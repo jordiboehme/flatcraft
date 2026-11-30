@@ -1598,20 +1598,12 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
         Hit::Rotate(_) => ("Rotate", super::tools::Setting::RotateZone.card(), None),
         // An object of which nothing is cut says why, and what to do.
         Hit::Object(id) => {
-            let Some(shown) = snap.cut.as_deref() else {
-                return;
-            };
-            let faint = matches!(
-                shown.looks(&snap.objects, |_| false).get(&id),
-                Some(super::cutview::Look::Faint)
-            );
-            if faint {
-                let why = shown.faint_reason(id);
+            if let Some(why) = snap.nothing_cut.get(&id) {
                 super::groups::card_at_pointer(
                     resp,
                     super::cutview::FAINT_TITLE,
                     super::cutview::FAINT_CARD,
-                    Some(&why),
+                    Some(why),
                     false,
                 );
             }

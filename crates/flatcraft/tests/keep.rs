@@ -273,3 +273,54 @@ fn switching_to_paper_shows_the_stencil_hint_once_per_object_and_material() {
     material(&mut h, "cardstock");
     assert!(app(&h).ui.prepare.report.is_some(), "a new material");
 }
+
+/// A stencil check of a document that changed while it ran is not shown:
+/// it is asked again with the document as it is, so the card is never
+/// stale and never lost.
+#[test]
+fn a_stencil_check_of_an_older_state_is_asked_again() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    run(&s, "job.set_material", json!({ "id": "copy-paper" }));
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><path fill-rule="evenodd" d="M20 20 H60 V70 H20 Z M30 30 H50 V60 H30 Z"/></svg>"#;
+    let o = run(&s, "object.import_svg", json!({ "svg": svg, "name": "O" }))["id"]
+        .as_u64()
+        .unwrap();
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    let open = Arc::new(AtomicBool::new(false));
+    let gate = open.clone();
+    app_mut(&mut h)
+        .ui
+        .prepare
+        .stencil_check
+        .set_checker(move |input| {
+            while !gate.load(Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            flatcraft_engine::report::check(input, None)
+        });
+    let doc = s.lock().unwrap().doc().id();
+    let ctx = h.ctx.clone();
+    let keep = flatcraft::ui::Action::run(
+        doc,
+        "object.set_keep",
+        json!({ "ids": [o], "keep": "stencil" }),
+    );
+    app_mut(&mut h).apply(&ctx, vec![keep]);
+    h.step();
+    assert_eq!(app(&h).ui.prepare.stencil_check.started, 1);
+    // The document changes while the check runs.
+    run(&s, "object.move", json!({ "ids": [o], "dx_mm": 5.0 }));
+    open.store(true, Ordering::SeqCst);
+    wait_for_workers(&mut h);
+    assert_eq!(
+        app(&h).ui.prepare.stencil_check.started,
+        2,
+        "asked again for the new state"
+    );
+    let card = app(&h).ui.prepare.report.as_ref().expect("the hint card");
+    assert_eq!(card.header, "Stencil on paper");
+}

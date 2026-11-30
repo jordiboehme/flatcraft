@@ -1058,6 +1058,10 @@ pub struct Snapshot {
     /// the first build of this document, or without a plotter and a
     /// material.
     pub cut: Option<Arc<cutview::Shown>>,
+    /// The shown, cut objects of which nothing is cut (all slivers, or
+    /// covered in visible outline), with why and what to do
+    /// (`cutview::Shown::faint_reason`).
+    pub nothing_cut: HashMap<u64, String>,
 }
 
 impl Snapshot {
@@ -1392,6 +1396,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             to_rate: cut_log.to_rate(&st.document.job.material_id).cloned(),
             last_good: cut_log.last_good(&st.document.job.material_id).cloned(),
             cut: None,
+            nothing_cut: HashMap::new(),
         }
     };
     let doc_id = snap.doc_id;
@@ -1451,6 +1456,11 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     snap.cut = (snap.plotter.is_some() && snap.material.is_some())
         .then(|| cut_view.shown_for(doc_id))
         .flatten();
+    snap.nothing_cut = snap
+        .cut
+        .as_deref()
+        .map(|c| c.nothing_cut(&snap.objects))
+        .unwrap_or_default();
 
     let p = &mut app.ui.prepare;
     let src = &mut p.sources;

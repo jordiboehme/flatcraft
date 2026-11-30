@@ -242,14 +242,45 @@ pub fn panel(
 pub fn cut_summary(snap: &Snapshot) -> String {
     let mode = common(snap.selected().map(|o| o.cut.mode)).map_or("Mixed", mode_name);
     let keep = common(snap.selected().map(|o| o.keep)).map_or("Mixed", keep_name);
-    format!("{mode} · {keep}")
+    if nothing_cut(snap).is_empty() {
+        format!("{mode} · {keep}")
+    } else {
+        format!("{mode} · {keep} · {NOTHING_CUT_NOTE}")
+    }
+}
+
+/// The Cut summary's note when nothing of a selected object is cut.
+pub const NOTHING_CUT_NOTE: &str = "nothing cut";
+
+/// Why nothing of each selected object is cut (see `Snapshot::nothing_cut`),
+/// with its name when several are selected.
+fn nothing_cut(snap: &Snapshot) -> Vec<String> {
+    let many = snap.selection.len() > 1;
+    snap.selected()
+        .filter_map(|o| {
+            let why = snap.nothing_cut.get(&o.id)?;
+            Some(if many {
+                format!("'{}': {why}", o.name)
+            } else {
+                why.clone()
+            })
+        })
+        .collect()
 }
 
 fn cut(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec<Action>) {
-    let card = match linked_note(snap) {
+    let mut card = match linked_note(snap) {
         Some(n) => format!("{CUT_CARD} {n}"),
         None => CUT_CARD.to_string(),
     };
+    let why = nothing_cut(snap);
+    if !why.is_empty() {
+        card = format!(
+            "{}. {} {card}",
+            super::super::cutview::FAINT_TITLE,
+            why.join(" ")
+        );
+    }
     blocks::section(
         ui,
         CUT,

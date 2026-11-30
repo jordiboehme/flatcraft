@@ -100,6 +100,16 @@ impl TroubleshootState {
             .as_ref()
             .is_some_and(|(k, _)| k.matches(snap, symptom))
         {
+            // Only on the document's cached cut geometry: a frame never
+            // builds it. Until the plan's worker has filled the cache, the
+            // last list of this document and symptom stays.
+            if input.cut_geometry_if_ready().is_none() {
+                return self
+                    .cache
+                    .as_ref()
+                    .filter(|(k, _)| k.doc_id == snap.doc_id && k.symptom == symptom)
+                    .map(|(_, c)| c);
+            }
             let list = troubleshoot::checklist(input, symptom, snap.last_good.as_ref());
             let key = Key {
                 doc_id: snap.doc_id,

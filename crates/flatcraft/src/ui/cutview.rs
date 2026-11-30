@@ -252,6 +252,17 @@ pub const FAINT_TITLE: &str = "Nothing of this is cut";
 pub const FAINT_CARD: &str = "A ghost in the machine: FlatCraft draws it faint and dashed so you can still find it, pick it and fix it, but the knife passes it by.";
 
 impl Shown {
+    /// The objects of `objects` drawn faint (nothing of them is cut), each
+    /// with [`Shown::faint_reason`]: for the canvas's hover card, the
+    /// Objects list's row card and the object inspector.
+    pub fn nothing_cut(&self, objects: &[ObjView]) -> HashMap<u64, String> {
+        self.looks(objects, |_| false)
+            .into_iter()
+            .filter(|(_, l)| matches!(l, Look::Faint))
+            .map(|(id, _)| (id, self.faint_reason(id)))
+            .collect()
+    }
+
     /// Why nothing of object `id` is cut, and what to do, for its hover
     /// card while it is drawn faint.
     pub fn faint_reason(&self, id: u64) -> String {
@@ -262,7 +273,7 @@ impl Shown {
         if self.geometry.facts(oid).slivers > 0 {
             return format!(
                 "All of its filled shapes are thinner than {} mm (half the blade offset), so the knife would only tear them and they are left out. Make them wider, or give the path a stroke cut as a centre line.",
-                self.geometry.min_width_mm
+                flatcraft_engine::report::mm(self.geometry.min_width_mm)
             );
         }
         "It has nothing to cut around: no filled area and no stroke cut as an outline. Give it a fill or a wider stroke, or pick All lines in its cut options to cut the paths as drawn.".into()

@@ -137,6 +137,12 @@ impl ImportCard {
         if self.key.as_ref() == Some(input) {
             return;
         }
+        // Only on the document's cached cut geometry: a frame never builds
+        // it. Until the plan's worker has filled the cache, the last check
+        // stays.
+        if input.cut_geometry_if_ready().is_none() {
+            return;
+        }
         let alive = |id: &u64| snap.objects.iter().any(|o| o.id == *id);
         self.ids.retain(alive);
         self.found.retain(|i| i.object_ids.iter().any(alive));

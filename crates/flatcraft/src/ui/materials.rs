@@ -386,7 +386,29 @@ pub fn iron_on_reminder(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut 
     let Some(Ok(input)) = &snap.job_input else {
         return;
     };
-    let Some(item) = flatcraft_engine::troubleshoot::iron_on_reminder(input) else {
+    // Worked out once per document state, and only on the document's
+    // cached cut geometry: a frame never builds it. Until the plan's
+    // worker has filled the cache, the last answer for this document
+    // stays, so the card does not blink.
+    let id = egui::Id::unique("flatcraft-iron-on-reminder");
+    let key = (snap.doc_id, snap.doc_rev, snap.profiles_rev);
+    type Memo = ((u64, u64, u64), Option<Item>);
+    let memo: Option<Memo> = ui.ctx().data(|d| d.get_temp(id));
+    let item = match memo {
+        Some((k, item)) if k == key => item,
+        old => {
+            if input.cut_geometry_if_ready().is_some() {
+                let item = flatcraft_engine::troubleshoot::iron_on_reminder(input);
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(id, (key, item.clone())));
+                item
+            } else {
+                old.filter(|(k, _)| k.0 == snap.doc_id)
+                    .and_then(|(_, item)| item)
+            }
+        }
+    };
+    let Some(item) = item else {
         return;
     };
     show_reminder(ui, &item, snap.doc_id, t, actions);

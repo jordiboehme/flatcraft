@@ -1009,11 +1009,17 @@ fn object_row(
         actions.push(set_visible_action(doc_id, &[o.id], !o.visible));
     }
 
+    // An object of which nothing is cut says why first: on the canvas it
+    // is only a faint dashed line, hard to point at.
+    let nothing_cut = snap
+        .nothing_cut
+        .get(&o.id)
+        .map(|why| format!("{}. {why}", super::cutview::FAINT_TITLE));
     super::groups::card(
         &row,
         &o.name,
         &format!("{OBJECT_ROW_HINT} {}", LIST_KEYS.as_str()),
-        None,
+        nothing_cut.as_deref(),
         false,
     );
     if row.clicked() {
