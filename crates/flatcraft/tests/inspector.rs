@@ -1794,16 +1794,22 @@ fn an_idle_window_starts_the_waiting_check_when_a_stopped_one_ends() {
         h.step();
     }
     // A stopped check ends: it asks for a frame itself, and that frame
-    // starts the waiting check. No input comes meanwhile.
+    // starts the waiting check. No input comes meanwhile. Only a request
+    // of a hints worker counts: any other thread may ask for a frame at
+    // any time, and that frame could come before the check ended. The two
+    // other checks wait at their gates, so the first hints request is the
+    // ended check's, made after it marked itself ended.
+    let (asked, hints_asked) = std::sync::mpsc::channel();
+    h.ctx.set_repaint_observer(move |_| {
+        if std::thread::current().name() == Some("flatcraft-hints") {
+            let _ = asked.send(());
+        }
+    });
     gates.lock().unwrap()[&vec![a, b, c]].store(true, Ordering::SeqCst);
-    let deadline = std::time::Instant::now() + common::WORKER_TIMEOUT;
-    while !h.ctx.has_requested_repaint() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the ended check asked for no frame"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(2));
-    }
+    hints_asked
+        .recv_timeout(common::WORKER_TIMEOUT)
+        .expect("the ended check asked for no frame");
+    assert!(h.ctx.has_requested_repaint());
     h.step();
     assert_eq!(app(&h).ui.prepare.object_hints.started, started + 1);
     for set in [vec![a, b], vec![b, c]] {
