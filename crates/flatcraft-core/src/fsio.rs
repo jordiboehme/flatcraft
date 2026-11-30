@@ -54,7 +54,8 @@ fn split(target: &Path) -> io::Result<(&Path, &OsStr)> {
 /// write made through the `Dir`.
 ///
 /// - On unix every component of the canonical path is opened without
-///   following links (`openat` with `O_NOFOLLOW`, starting at `/`), and
+///   following links (`openat` with `O_NOFOLLOW`, starting at `/`), with
+///   search permission only (`O_PATH` on Linux, `O_SEARCH` on macOS), and
 ///   every later step (create, rename, remove, sync) is relative to the
 ///   folder's handle (`openat`, `renameat`, `unlinkat`).
 /// - On Windows std has no handle-relative file calls. Every component is
@@ -311,11 +312,52 @@ mod sys {
     use std::os::unix::ffi::OsStrExt;
     use std::path::PathBuf;
 
+    /// Opens a folder with search permission only where the system has a
+    /// flag for it (`O_PATH` on Linux, `O_SEARCH` on macOS), so a folder one
+    /// may pass through but not list (mode 0311, a drop box) still works.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    const SEARCH: OFlags = OFlags::PATH;
+    /// `O_EXEC` (0x4000_0000 in the macOS headers); with `O_DIRECTORY` it
+    /// is `O_SEARCH`. rustix has no name for it on Apple targets.
+    #[cfg(target_vendor = "apple")]
+    const SEARCH: OFlags = OFlags::from_bits_retain(0x4000_0000);
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+    const SEARCH: OFlags = OFlags::RDONLY;
+
     /// Opening a folder: never through a link at its name, never a file.
-    const DIR_FLAGS: OFlags = OFlags::RDONLY
+    const DIR_FLAGS: OFlags = SEARCH
         .union(OFlags::DIRECTORY)
         .union(OFlags::NOFOLLOW)
         .union(OFlags::CLOEXEC);
+
+    /// The folder `fd` opened for reading, for listing and syncing: a
+    /// search-only handle can do neither. Fails without read permission.
+    fn readable(fd: &std::os::fd::OwnedFd) -> io::Result<std::os::fd::OwnedFd> {
+        rustix::fs::openat(
+            fd,
+            ".",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(io::Error::from)
+    }
+
+    /// A folder handle must be a folder: `O_PATH` with `O_NOFOLLOW` could
+    /// otherwise hand back the link itself.
+    fn folder(
+        fd: std::os::fd::OwnedFd,
+        path: &std::path::Path,
+    ) -> io::Result<std::os::fd::OwnedFd> {
+        let st = rustix::fs::fstat(&fd).map_err(io::Error::from)?;
+        if FileType::from_raw_mode(st.st_mode) == FileType::Directory {
+            Ok(fd)
+        } else {
+            Err(io::Error::other(format!(
+                "{} is not a folder (it may have changed into a link after it was checked)",
+                path.display()
+            )))
+        }
+    }
 
     /// A link at the name fails with `ELOOP` (or `ENOTDIR`); both say the
     /// same to a person.
@@ -333,6 +375,7 @@ mod sys {
     impl Dir {
         pub(super) fn open_root(root: PathBuf) -> io::Result<Dir> {
             let fd = rustix::fs::open(&root, DIR_FLAGS, Mode::empty()).map_err(io::Error::from)?;
+            let fd = folder(fd, &root)?;
             Ok(Dir { path: root, fd })
         }
 
@@ -348,6 +391,7 @@ mod sys {
             let path = self.path.join(name);
             let fd = rustix::fs::openat(&self.fd, name, DIR_FLAGS, Mode::empty())
                 .map_err(|e| link_error(e, &path))?;
+            let fd = folder(fd, &path)?;
             Ok(Dir { path, fd })
         }
 
@@ -374,10 +418,13 @@ mod sys {
             rustix::fs::unlinkat(&self.fd, name, AtFlags::empty()).map_err(io::Error::from)
         }
 
-        /// Best effort: some file systems refuse to sync a folder. The
+        /// Best effort: some file systems refuse to sync a folder, and a
+        /// folder without read permission cannot be opened for it. The
         /// files are already synced, so a failure is not reported.
         pub(super) fn sync(&self) {
-            let _ = rustix::fs::fsync(&self.fd);
+            if let Ok(fd) = readable(&self.fd) {
+                let _ = rustix::fs::fsync(&fd);
+            }
         }
 
         /// The mode of the plain file `name`, not through a link: a link
@@ -389,9 +436,12 @@ mod sys {
             })
         }
 
-        /// The names in this folder (read through the handle).
+        /// The names in this folder (read through the handle). Empty when
+        /// the folder cannot be listed (no read permission): best effort.
         pub(super) fn names(&self) -> Vec<OsString> {
-            let Ok(dir) = rustix::fs::Dir::read_from(&self.fd) else {
+            let Ok(dir) = readable(&self.fd)
+                .and_then(|fd| rustix::fs::Dir::read_from(&fd).map_err(io::Error::from))
+            else {
                 return Vec::new();
             };
             dir.filter_map(Result::ok)
@@ -786,6 +836,40 @@ mod tests {
         let dir = Dir::open(&real).unwrap();
         for bad in ["", ".", "..", "a/b"] {
             assert!(dir.write_atomic(OsStr::new(bad), b"x").is_err(), "{bad:?}");
+        }
+    }
+
+    /// A folder one may pass through but not list (mode 0311) on the path,
+    /// and a write-only drop box as the target, still take a write.
+    #[cfg(unix)]
+    #[test]
+    fn folders_without_read_permission_can_be_passed_and_written_into() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let root = canonical(d.path());
+        let pass = root.join("pass");
+        let inner = pass.join("inner");
+        let drop_box = root.join("drop");
+        fs::create_dir_all(&inner).unwrap();
+        fs::create_dir(&drop_box).unwrap();
+        let mode =
+            |p: &Path, m: u32| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
+        mode(&pass, 0o311);
+        mode(&drop_box, 0o311);
+        // Root reads any folder: then there is nothing to test.
+        let skip = fs::read_dir(&pass).is_ok();
+        let result = (!skip).then(|| {
+            Dir::open(&inner)
+                .and_then(|dir| dir.write_atomic(OsStr::new("a.txt"), b"in"))
+                .and_then(|()| Dir::open(&drop_box))
+                .and_then(|dir| dir.write_atomic(OsStr::new("b.txt"), b"box"))
+        });
+        mode(&pass, 0o755);
+        mode(&drop_box, 0o755);
+        if let Some(result) = result {
+            result.unwrap();
+            assert_eq!(fs::read(inner.join("a.txt")).unwrap(), b"in");
+            assert_eq!(fs::read(drop_box.join("b.txt")).unwrap(), b"box");
         }
     }
 
