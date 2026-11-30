@@ -189,6 +189,8 @@ pub enum Request {
 pub(crate) struct View {
     pub(crate) plotters: Vec<PresetInfo>,
     pub(crate) materials: Vec<PresetInfo>,
+    /// The materials as the grouped picker lists them.
+    pub(crate) material_cards: Vec<super::materials::MaterialCard>,
     /// (plotter id, mat id) pairs open jobs and new documents use.
     mats_in_use: Vec<(String, String)>,
     /// User preset files the store could not read.
@@ -560,6 +562,7 @@ pub(crate) fn load(app: &mut FlatCraftApp) -> View {
     View {
         mats_in_use: mats_in_use(&s),
         plotters,
+        material_cards: super::materials::cards(&s.profiles, &s.cut_log()),
         materials,
         diagnostics: s.profiles.diagnostics().to_vec(),
         mat_default: (s.prefs.mat_color_light, s.prefs.mat_color_dark),

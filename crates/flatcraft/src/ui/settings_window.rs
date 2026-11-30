@@ -1670,18 +1670,26 @@ fn cutting(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences, view: &profiles_wi
                 &plotters,
             ))
         });
-        let materials: Vec<(String, String)> = view
-            .materials
-            .iter()
-            .map(|p| (p.id.clone(), p.name.clone()))
-            .collect();
         row_ui(ui, cx, "default_material", |ui| {
-            Some(combo(
+            let text = view
+                .material_cards
+                .iter()
+                .find(|c| c.id == d.default_material)
+                .map_or(d.default_material.as_str(), |c| c.name.as_str());
+            let (r, picked) = super::materials::grouped_combo(
                 ui,
-                "Default material",
-                &mut d.default_material,
-                &materials,
-            ))
+                egui::IdSalt::new(("flatcraft-settings", "Default material")),
+                &d.default_material,
+                text,
+                &view.material_cards,
+                &t,
+                240.0,
+            );
+            if let Some(id) = picked {
+                d.default_material = id;
+            }
+            set_name(ui, &r, "Default material");
+            Some(r)
         });
         row_ui(ui, cx, "default_strategy", |ui| {
             segmented(

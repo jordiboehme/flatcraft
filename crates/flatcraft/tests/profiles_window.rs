@@ -417,6 +417,22 @@ fn theme_switch_applies_and_persists() {
 }
 
 #[test]
+fn default_material_combo_has_the_picker_group_headings() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, &s);
+    open(&mut h, "Cutting");
+    h.get_by_label("Default material").click();
+    h.run_plan();
+    for group in ["Vinyl", "Iron-on", "Paper and card"] {
+        assert!(
+            h.query_by_label(group).is_some(),
+            "no group heading {group}"
+        );
+    }
+}
+
+#[test]
 fn default_material_persists_and_new_documents_use_it() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);

@@ -186,19 +186,39 @@ pub fn picker(ui: &mut Ui, snap: &Snapshot, t: &Tokens) -> (egui::Response, Opti
         .material
         .as_ref()
         .map_or(current.as_str(), |m| m.name.as_str());
+    grouped_combo(
+        ui,
+        egui::IdSalt::new("Material"),
+        current,
+        text,
+        &snap.material_cards,
+        t,
+        ui.available_width(),
+    )
+}
+
+/// The grouped combo itself, for any place that picks a material: group
+/// headings with a card each, one entry per material with its card.
+/// `id_salt` keeps the popups of two pickers apart. Returns the combo and
+/// the picked material's id when it differs from `current`.
+pub fn grouped_combo(
+    ui: &mut Ui,
+    id_salt: egui::IdSalt,
+    current: &str,
+    text: &str,
+    cards: &[MaterialCard],
+    t: &Tokens,
+    width: f32,
+) -> (egui::Response, Option<String>) {
     let mut picked = None;
-    let r = egui::ComboBox::from_id_salt("Material")
+    let r = egui::ComboBox::from_id_salt(id_salt)
         .selected_text(text)
-        .width(ui.available_width())
+        .width(width)
         .truncate()
         .height(600.0)
         .show_ui(ui, |ui| {
             for group in MaterialGroup::ALL {
-                let mut entries = snap
-                    .material_cards
-                    .iter()
-                    .filter(|c| c.group == group)
-                    .peekable();
+                let mut entries = cards.iter().filter(|c| c.group == group).peekable();
                 if entries.peek().is_none() {
                     continue;
                 }
@@ -209,9 +229,9 @@ pub fn picker(ui: &mut Ui, snap: &Snapshot, t: &Tokens) -> (egui::Response, Opti
                 );
                 super::groups::card(&h, group.label(), group_hint(group), None, true);
                 for c in entries {
-                    let r = ui.selectable_label(&c.id == current, &c.name);
+                    let r = ui.selectable_label(c.id == current, &c.name);
                     super::groups::card(&r, &c.name, &card_text(c), None, true);
-                    if r.clicked() && &c.id != current {
+                    if r.clicked() && c.id != current {
                         picked = Some(c.id.clone());
                     }
                 }
