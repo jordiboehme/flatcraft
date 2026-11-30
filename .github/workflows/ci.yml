@@ -321,10 +321,13 @@ jobs:
           annotations: true
 
   # The one check a branch protection rule requires. It always runs and
-  # passes when every job above passed or was skipped (a documentation-only
-  # change, or a tree without Cargo.toml). Any failure or cancellation fails
-  # it. A job `if` without always() would skip this job when a need is
-  # skipped, and a skipped required check is not a reliable signal.
+  # passes only when every job above passed or was skipped (a
+  # documentation-only change, or a tree without Cargo.toml). Any other
+  # result fails it: a failure, a cancellation, or a job that never got a
+  # runner ("abandoned"). It allows the good results instead of listing
+  # the bad ones, so a result GitHub adds later fails too. A job `if`
+  # without always() would skip this job when a need is skipped, and a
+  # skipped required check is not a reliable signal.
   ci-passed:
     name: ci-passed
     timeout-minutes: 5
@@ -335,11 +338,10 @@ jobs:
       - name: Every job passed or was skipped
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
-          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
         run: |
           set -euo pipefail
           echo "ci-passed: job results $RESULTS"
-          if [ "$FAILED" = "true" ]; then
-            echo "::error::at least one CI job failed or was cancelled"
+          if ! jq -e 'length > 0 and all(.[]; . == "success" or . == "skipped")' <<<"$RESULTS" >/dev/null; then
+            echo "::error::at least one CI job did not pass and was not skipped"
             exit 1
           fi
