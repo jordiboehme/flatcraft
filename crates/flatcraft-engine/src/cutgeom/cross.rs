@@ -233,7 +233,7 @@ pub(crate) fn weld(
             }
         }
     }
-    let union = boolean(&contours, &[], OverlayFill::NonZero, tol);
+    let union = close_gaps(boolean(&contours, &[], OverlayFill::NonZero, tol), tol);
     let mut kept: Vec<Contour> = Vec::new();
     for shape in union {
         let w = mean_width(std::slice::from_ref(&shape));
@@ -280,6 +280,215 @@ pub(crate) fn weld(
         }
     }
     (pieces, facts)
+}
+
+/// The widest gap between two painted areas that still welds: the join
+/// tolerance. Edges that touch, or come this close, are one edge inside
+/// the weld, never a slit or an edge cut twice.
+pub(crate) const WELD_GAP_MM: f64 = super::CLOSE_TOLERANCE_MM;
+
+/// Two edges face each other when they run against each other within this
+/// angle, in degrees: touching straight edges, and the flattened segments
+/// of curves where they come close.
+const FACING_DEG: f64 = 10.0;
+
+/// Two edges that meet at a corner (one ends where the other starts) are
+/// a gap only when they turn round within this angle, in degrees: a
+/// zero-area spike. A sharper corner of the shape itself stays.
+const SPIKE_DEG: f64 = 1.0;
+
+/// One straight edge of a contour.
+#[derive(Clone, Copy)]
+struct Edge {
+    a: [f64; 2],
+    b: [f64; 2],
+    /// Which set of contours the edge belongs to (an object, in the
+    /// touch test).
+    set: usize,
+    contour: usize,
+    index: usize,
+    /// The number of edges of its contour.
+    of: usize,
+}
+
+/// The edges of `contours`, all in `set`; contours are closed.
+fn edges_of(contours: &[Contour], set: usize, first_contour: usize, out: &mut Vec<Edge>) {
+    for (k, c) in contours.iter().enumerate() {
+        let n = c.len();
+        for i in 0..n {
+            let (a, b) = (c[i], c[(i + 1) % n]);
+            if a != b {
+                out.push(Edge {
+                    a,
+                    b,
+                    set,
+                    contour: first_contour + k,
+                    index: i,
+                    of: n,
+                });
+            }
+        }
+    }
+}
+
+/// The parts of two edges that face each other across a gap no wider than
+/// [`WELD_GAP_MM`]: the polygons that fill the gap between them (one, or
+/// two triangles where the edges cross), all wound the same way, and the
+/// length of the run. `None` when they do not face each other.
+fn facing(s: &Edge, t: &Edge) -> Option<(Vec<Contour>, f64)> {
+    let sub = |p: [f64; 2], q: [f64; 2]| [p[0] - q[0], p[1] - q[1]];
+    let (ds, dt) = (sub(s.b, s.a), sub(t.b, t.a));
+    let (ls, lt) = (ds[0].hypot(ds[1]), dt[0].hypot(dt[1]));
+    if ls <= 0.0 || lt <= 0.0 {
+        return None;
+    }
+    let u = [ds[0] / ls, ds[1] / ls];
+    let cos = (u[0] * dt[0] + u[1] * dt[1]) / lt;
+    let adjacent = s.contour == t.contour
+        && ((s.index + 1) % s.of == t.index || (t.index + 1) % t.of == s.index);
+    let limit = if adjacent { SPIKE_DEG } else { FACING_DEG };
+    if cos > -limit.to_radians().cos() {
+        return None;
+    }
+    // Along `s` (from s.a, in its direction): where `t` runs, and how far
+    // it lies off `s` there (a linear function of the position).
+    let along = |p: [f64; 2]| {
+        let d = sub(p, s.a);
+        (d[0] * u[0] + d[1] * u[1], u[0] * d[1] - u[1] * d[0])
+    };
+    let ((ta, oa), (tb, ob)) = (along(t.a), along(t.b));
+    if (tb - ta).abs() <= 0.0 {
+        return None;
+    }
+    let off = |x: f64| oa + (ob - oa) * (x - ta) / (tb - ta);
+    let (mut lo, mut hi) = (ta.min(tb).max(0.0), ta.max(tb).min(ls));
+    if hi <= lo {
+        return None;
+    }
+    // Only where `t` lies within the gap of `s`.
+    let k = (ob - oa) / (tb - ta);
+    for bound in [WELD_GAP_MM, -WELD_GAP_MM] {
+        // off(x) <= WELD_GAP_MM and off(x) >= -WELD_GAP_MM.
+        if k.abs() < 1e-15 {
+            continue;
+        }
+        let x = ta + (bound - oa) / k;
+        let keep_below = bound > 0.0;
+        // off rises with x when k > 0.
+        if (k > 0.0) == keep_below {
+            hi = hi.min(x);
+        } else {
+            lo = lo.max(x);
+        }
+    }
+    if hi - lo <= 1e-9 || off(lo).abs() > WELD_GAP_MM * 1.000_001 {
+        return None;
+    }
+    let on_s = |x: f64| [s.a[0] + u[0] * x, s.a[1] + u[1] * x];
+    let on_t = |x: f64| {
+        let o = off(x);
+        [s.a[0] + u[0] * x - u[1] * o, s.a[1] + u[1] * x + u[0] * o]
+    };
+    let (olo, ohi) = (off(lo), off(hi));
+    let mut parts: Vec<Contour> = if olo * ohi < 0.0 {
+        let x0 = lo + (hi - lo) * olo / (olo - ohi);
+        vec![
+            vec![on_s(lo), on_s(x0), on_t(lo)],
+            vec![on_s(x0), on_s(hi), on_t(hi)],
+        ]
+    } else {
+        vec![vec![on_s(lo), on_s(hi), on_t(hi), on_t(lo)]]
+    };
+    for p in &mut parts {
+        if signed_area(p) < 0.0 {
+            p.reverse();
+        }
+    }
+    parts.retain(|p| signed_area(p).abs() > 0.0);
+    Some((parts, hi - lo))
+}
+
+fn signed_area(c: &[[f64; 2]]) -> f64 {
+    let n = c.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (c[i], c[(i + 1) % n]);
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum::<f64>()
+        / 2.0
+}
+
+/// Calls `f` once for every pair of `edges` whose boxes, grown by
+/// [`WELD_GAP_MM`], meet.
+fn near_pairs(edges: &[Edge], mut f: impl FnMut(&Edge, &Edge)) {
+    if edges.len() < 2 {
+        return;
+    }
+    let boxes: Vec<Rect> = edges
+        .iter()
+        .map(|e| {
+            Rect::from_points((e.a[0], e.a[1]), (e.b[0], e.b[1])).inflate(WELD_GAP_MM, WELD_GAP_MM)
+        })
+        .collect();
+    let grid = BoxGrid::new(boxes.iter().copied().map(Some).collect());
+    for (i, b) in boxes.iter().enumerate() {
+        grid.query(*b, |j| {
+            if j > i {
+                f(&edges[i], &edges[j]);
+            }
+        });
+    }
+}
+
+/// The gaps of the weld `shapes`: every place where two of their edges
+/// face each other across no more than [`WELD_GAP_MM`] (a slit, or two
+/// edges that touch or nearly touch), as polygons that fill it, all wound
+/// the same way.
+fn gaps(shapes: &[Vec<Contour>]) -> Vec<Contour> {
+    let mut edges = Vec::new();
+    let mut first = 0;
+    for shape in shapes {
+        edges_of(shape, 0, first, &mut edges);
+        first += shape.len();
+    }
+    let mut out = Vec::new();
+    near_pairs(&edges, |s, t| {
+        if let Some((parts, _)) = facing(s, t) {
+            out.extend(parts);
+        }
+    });
+    out
+}
+
+/// `shapes` (a union) with every gap no wider than [`WELD_GAP_MM`] between
+/// edges that face each other filled: a slit where two areas touch is
+/// closed and two areas that nearly touch are joined. Corners stay where
+/// they are; a point where two parts only touch stays a point.
+fn close_gaps(shapes: Vec<Vec<Contour>>, tol: f64) -> Vec<Vec<Contour>> {
+    let fill = gaps(&shapes);
+    if fill.is_empty() {
+        return shapes;
+    }
+    let union: Vec<Contour> = shapes.into_iter().flatten().collect();
+    boolean(&union, &fill, OverlayFill::NonZero, tol)
+}
+
+/// The length along which the edges of `a` and `b` face each other across
+/// no more than [`WELD_GAP_MM`].
+fn facing_run(a: &[Contour], b: &[Contour]) -> f64 {
+    let mut edges = Vec::new();
+    edges_of(a, 0, 0, &mut edges);
+    edges_of(b, 1, a.len(), &mut edges);
+    let mut run = 0.0;
+    near_pairs(&edges, |s, t| {
+        if s.set != t.set
+            && let Some((_, l)) = facing(s, t)
+        {
+            run += l;
+        }
+    });
+    run
 }
 
 /// The pieces of one object in visible outline, alone: the cuts of each
@@ -578,6 +787,24 @@ fn areas_overlap(a: &[Contour], b: &[Contour], tol: f64) -> bool {
         .is_empty()
 }
 
+/// Areas whose edges face each other along no more than this, in mm,
+/// only touch at a point (a corner on a corner): they do not weld. Two
+/// squares corner to corner cut as two squares, as a person cutting vinyl
+/// expects (a point holds nothing together), and the knife never runs
+/// through that point twice.
+const POINT_TOUCH_MM: f64 = 2.0 * WELD_GAP_MM;
+
+/// True if the painted areas `a` and `b` weld: they overlap (by more than
+/// the tolerance squared), or their edges face each other across no more
+/// than [`WELD_GAP_MM`] (touching or nearly touching) along more than
+/// [`POINT_TOUCH_MM`].
+fn areas_weld(a: &[Contour], b: &[Contour], tol: f64) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    areas_overlap(a, b, tol) || facing_run(a, b) > POINT_TOUCH_MM
+}
+
 /// Works out the cross-object modes of `objects` over the first layer
 /// already in `out` (its solo pieces), and writes the final pieces, facts
 /// and boxes of the objects in those modes.
@@ -632,6 +859,8 @@ pub(super) fn apply(
             let Some(ba) = areas[a].1 else {
                 continue;
             };
+            // Grown by the weld gap: areas this close weld too.
+            let ba = ba.inflate(WELD_GAP_MM, WELD_GAP_MM);
             let mut near = Vec::new();
             grid.query(ba, |b| {
                 if b > a {
@@ -643,7 +872,7 @@ pub(super) fn apply(
                 if oa.keep != ob.keep || find(&mut root, a) == find(&mut root, b) {
                     continue;
                 }
-                if areas_overlap(&areas[a].0, &areas[b].0, tol) {
+                if areas_weld(&areas[a].0, &areas[b].0, tol) {
                     let (ra, rb) = (find(&mut root, a), find(&mut root, b));
                     root[ra.max(rb)] = ra.min(rb);
                 }
@@ -882,7 +1111,7 @@ pub(crate) fn would_weld(a: &JobObject, b: &JobObject, tol: f64, min_width: f64)
             .flat_map(|p| painted(p, &options, affine, tol, min_width).area)
             .collect()
     };
-    areas_overlap(&area(a), &area(b), tol)
+    areas_weld(&area(a), &area(b), tol)
 }
 
 #[cfg(test)]

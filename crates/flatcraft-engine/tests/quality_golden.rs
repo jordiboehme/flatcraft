@@ -497,3 +497,114 @@ fn offset_sensitivity_table() {
         );
     }
 }
+
+/// Every object of `s` set to `mode`, and the flaws of every cut piece
+/// (`source::outline_flaws`): zero-area spurs, edges with fill on both
+/// sides (an edge cut twice) and back-and-forth segments.
+fn cross_object_flaws(s: &mut Session, mode: &str) -> Vec<String> {
+    let ids: Vec<u64> = s.doc().document.objects.iter().map(|o| o.id.0).collect();
+    run(
+        s,
+        "object.set_cut_options",
+        json!({ "ids": ids, "mode": mode }),
+    );
+    let g = s.cut_geometry().unwrap();
+    let paths: Vec<BezPath> = s
+        .doc()
+        .document
+        .objects
+        .iter()
+        .flat_map(|o| g.pieces(o.id))
+        .map(|p| p.path.clone())
+        .collect();
+    assert!(!paths.is_empty(), "{mode}: nothing is cut");
+    source::outline_flaws(&paths)
+}
+
+/// A rectangle: x, y, width, height.
+type Rect4 = (f64, f64, f64, f64);
+
+/// Filled rectangles (x, y, w, h), each imported as its own object, so
+/// edges carry the f32 noise of the import as they do for a person.
+fn rect_case(rects: &[Rect4]) -> Sheet {
+    let mut s = sheet(HOST, 0.3);
+    let ids: Vec<u64> = s
+        .session
+        .doc()
+        .document
+        .objects
+        .iter()
+        .map(|o| o.id.0)
+        .collect();
+    run(&mut s.session, "object.delete", json!({ "ids": ids }));
+    for (k, &(x, y, w, h)) in rects.iter().enumerate() {
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="{x}" y="{y}" width="{w}" height="{h}"/></svg>"#
+        );
+        run(
+            &mut s.session,
+            "object.import_svg",
+            json!({ "svg": svg, "name": format!("r{k}") }),
+        );
+    }
+    s
+}
+
+/// Task 20c: no merged or visible outline result has a zero-area spur, an
+/// edge with fill on both sides or a back-and-forth segment, over the
+/// test sheet and the touching cases: edges that touch exactly, edges
+/// 0.005 mm apart (within the join tolerance), a T-junction, a corner on
+/// a corner, and an object resting on another's edge.
+#[test]
+fn no_cross_object_result_has_zero_area_spurs() {
+    let mut fails = Vec::new();
+    for mode in ["merged_outline", "visible_outline"] {
+        let mut s = sheet(HOST, 0.3);
+        for f in cross_object_flaws(&mut s.session, mode) {
+            fails.push(format!("test sheet, {mode}: {f}"));
+        }
+    }
+    let cases: [(&str, &[Rect4]); 6] = [
+        (
+            "touching",
+            &[(20.0, 20.0, 50.0, 50.0), (70.0, 20.0, 50.0, 50.0)],
+        ),
+        (
+            "touching with a bridge (20b)",
+            &[
+                (20.0, 20.0, 50.0, 50.0),
+                (45.0, 45.0, 50.0, 50.0),
+                (70.0, 20.0, 50.0, 50.0),
+            ],
+        ),
+        (
+            "near-touching",
+            &[(20.0, 20.0, 50.0, 50.0), (70.005, 20.0, 50.0, 50.0)],
+        ),
+        (
+            "T-junction",
+            &[(20.0, 20.0, 60.0, 10.0), (45.0, 30.0, 10.0, 30.0)],
+        ),
+        (
+            "corner on corner",
+            &[(20.0, 20.0, 30.0, 30.0), (50.0, 50.0, 30.0, 30.0)],
+        ),
+        (
+            "resting on an edge",
+            &[
+                (20.0, 20.0, 50.0, 50.0),
+                (30.0, 70.0, 30.0, 30.0),
+                (70.0, 20.0, 50.0, 50.0),
+            ],
+        ),
+    ];
+    for (name, rects) in cases {
+        for mode in ["merged_outline", "visible_outline"] {
+            let mut s = rect_case(rects);
+            for f in cross_object_flaws(&mut s.session, mode) {
+                fails.push(format!("{name}, {mode}: {f}"));
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{fails:#?}");
+}

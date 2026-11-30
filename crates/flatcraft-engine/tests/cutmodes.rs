@@ -307,6 +307,307 @@ fn merged_welds_transitively_and_skips_hidden_and_skipped_objects() {
     }
 }
 
+/// The flaws of every piece of `ids` (`flatcraft_sim::source::outline_flaws`).
+fn flaws(g: &CutGeometry, ids: &[ObjectId]) -> Vec<String> {
+    let paths: Vec<BezPath> = ids
+        .iter()
+        .flat_map(|id| g.pieces(*id))
+        .map(|p| p.path.clone())
+        .collect();
+    flatcraft_sim::source::outline_flaws(&paths)
+}
+
+/// The pieces of `ids` in one list.
+fn all_pieces(g: &CutGeometry, ids: &[ObjectId]) -> Vec<BezPath> {
+    ids.iter()
+        .flat_map(|id| g.pieces(*id))
+        .map(|p| p.path.clone())
+        .collect()
+}
+
+/// Two exactly touching squares (20..70 and 70..120 across, imported and
+/// moved as a person would, so their shared edge carries the f32 noise of
+/// the import: 69.9999989 against 70.0000006) weld into one ring of four
+/// corners, not two rings that cut the shared edge twice.
+#[test]
+fn merged_touching_squares_make_one_ring() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let a = square(&mut s, 20.0, 20.0, 50.0, "a");
+    let c = square(&mut s, 20.0, 20.0, 50.0, "c");
+    run(&mut s, "object.move", json!({ "ids": [c], "dx_mm": 50.0 }));
+    set_mode(&mut s, &[a, c], "merged_outline");
+    let g = s.cut_geometry().unwrap();
+    let ids = [ObjectId(a), ObjectId(c)];
+    let pieces = all_pieces(&g, &ids);
+    assert_eq!(pieces.len(), 1, "{pieces:?}");
+    assert!(closed(&pieces[0]));
+    assert_eq!(vertices(&pieces[0]).len(), 4, "{pieces:?}");
+    assert!((signed_area(&pieces[0]).abs() - 5000.0).abs() < 1e-3);
+    assert_eq!(g.merged_into.get(&ObjectId(c)), Some(&ObjectId(a)));
+    assert_eq!(flaws(&g, &ids), Vec::<String>::new());
+}
+
+/// The Task 20b scene: squares 20..70 and 70..120 touch at x = 70, a
+/// third (45..95, 45..95) overlaps both. The weld had a 25 mm slit along
+/// x = 70 from y 20 to 45; now it is one ring of eight corners.
+#[test]
+fn merged_touching_edge_leaves_no_slit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let ids = [
+        square(&mut s, 20.0, 20.0, 50.0, "a"),
+        square(&mut s, 20.0, 20.0, 50.0, "b"),
+        square(&mut s, 20.0, 20.0, 50.0, "c"),
+    ];
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [ids[1]], "dx_mm": 25.0, "dy_mm": 25.0 }),
+    );
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [ids[2]], "dx_mm": 50.0 }),
+    );
+    set_mode(&mut s, &ids, "merged_outline");
+    let g = s.cut_geometry().unwrap();
+    let ids = ids.map(ObjectId);
+    let pieces = all_pieces(&g, &ids);
+    assert_eq!(pieces.len(), 1, "{pieces:?}");
+    assert_eq!(vertices(&pieces[0]).len(), 8, "{pieces:?}");
+    assert!((signed_area(&pieces[0]).abs() - 6250.0).abs() < 1e-3);
+    assert_eq!(flaws(&g, &ids), Vec::<String>::new());
+}
+
+/// Squares 0.005 mm apart (within the join tolerance of 0.01 mm) weld:
+/// one ring over both and the gap. 0.02 mm apart they stay two rings.
+#[test]
+fn merged_near_touching_squares_weld() {
+    for (gap, rings) in [(0.005, 1), (0.02, 2)] {
+        let mut doc = Document::new(job_settings());
+        let a = add(
+            &mut doc,
+            "a",
+            vec![filled(rect(0.0, 0.0, 20.0, 20.0))],
+            CutMode::MergedOutline,
+        );
+        let b = add(
+            &mut doc,
+            "b",
+            vec![filled(rect(20.0 + gap, 0.0, 40.0 + gap, 20.0))],
+            CutMode::MergedOutline,
+        );
+        let g = geometry(&doc);
+        let pieces = all_pieces(&g, &[a, b]);
+        assert_eq!(pieces.len(), rings, "gap {gap}: {pieces:?}");
+        if rings == 1 {
+            assert_eq!(vertices(&pieces[0]).len(), 4, "{pieces:?}");
+            let want = 20.0 * (40.0 + gap);
+            assert!((signed_area(&pieces[0]).abs() - want).abs() < 1e-3);
+        } else {
+            assert!(g.merged_into.is_empty());
+        }
+    }
+}
+
+/// A stem resting on the middle of a bar's edge (a T, exactly touching,
+/// with the import's noise) welds into one ring of eight corners.
+#[test]
+fn merged_t_junction_makes_one_ring() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let bar = run(
+        &mut s,
+        "object.import_svg",
+        json!({ "svg": r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="20" y="20" width="60" height="10"/></svg>"#, "name": "bar" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let stem = square(&mut s, 45.0, 30.0, 10.0, "stem");
+    let ids = [bar, stem];
+    set_mode(&mut s, &ids, "merged_outline");
+    let g = s.cut_geometry().unwrap();
+    let ids = ids.map(ObjectId);
+    let pieces = all_pieces(&g, &ids);
+    assert_eq!(pieces.len(), 1, "{pieces:?}");
+    assert_eq!(vertices(&pieces[0]).len(), 8, "{pieces:?}");
+    assert!((signed_area(&pieces[0]).abs() - 700.0).abs() < 1e-3);
+    assert_eq!(flaws(&g, &ids), Vec::<String>::new());
+}
+
+/// Two squares that touch only at a corner do not weld: a person cutting
+/// vinyl gets two squares either way (a point holds nothing together),
+/// and one ring through that point would make the knife turn round on
+/// it. A shared edge of 0.04 mm is an edge: those weld.
+#[test]
+fn merged_corner_touching_squares_stay_two_rings() {
+    for (dy, rings) in [(20.0, 2), (19.96, 1)] {
+        let mut doc = Document::new(job_settings());
+        let a = add(
+            &mut doc,
+            "a",
+            vec![filled(rect(0.0, 0.0, 20.0, 20.0))],
+            CutMode::MergedOutline,
+        );
+        let b = add(
+            &mut doc,
+            "b",
+            vec![filled(rect(20.0, dy, 40.0, dy + 20.0))],
+            CutMode::MergedOutline,
+        );
+        let g = geometry(&doc);
+        let pieces = all_pieces(&g, &[a, b]);
+        assert_eq!(pieces.len(), rings, "dy {dy}: {pieces:?}");
+        assert_eq!(g.merged_into.is_empty(), rings == 2, "dy {dy}");
+        assert_eq!(flaws(&g, &[a, b]), Vec::<String>::new());
+    }
+}
+
+/// Corner-touching squares in one weld through a third object (a frame
+/// round both): the frame's hole is split at the corner into two holes,
+/// with no bridge or spur at the touching point.
+#[test]
+fn merged_corner_touch_inside_a_weld_leaves_no_bridge() {
+    let mut doc = Document::new(job_settings());
+    let mut frame = rect(-10.0, -10.0, 50.0, 50.0);
+    // The hole runs the other way, so the non-zero fill leaves it out.
+    frame.move_to((-5.0, -5.0));
+    frame.line_to((-5.0, 45.0));
+    frame.line_to((45.0, 45.0));
+    frame.line_to((45.0, -5.0));
+    frame.close_path();
+    let f = add(
+        &mut doc,
+        "frame",
+        vec![filled(frame)],
+        CutMode::MergedOutline,
+    );
+    let a = add(
+        &mut doc,
+        "a",
+        vec![filled(rect(-7.0, -7.0, 20.0, 20.0))],
+        CutMode::MergedOutline,
+    );
+    let c = add(
+        &mut doc,
+        "c",
+        vec![filled(rect(20.0, 20.0, 47.0, 47.0))],
+        CutMode::MergedOutline,
+    );
+    let g = geometry(&doc);
+    let pieces = all_pieces(&g, &[f, a, c]);
+    // The outer ring, and the hole as one ring through the touching point
+    // or two rings that meet there.
+    assert!((2..=3).contains(&pieces.len()), "{pieces:?}");
+    assert_eq!(flaws(&g, &[f, a, c]), Vec::<String>::new());
+    // No bridge: every corner is a corner of the frame, its hole or a
+    // square, and every edge runs along one of theirs.
+    let on = |v: f64| {
+        [-10.0, -5.0, 20.0, 45.0, 50.0]
+            .iter()
+            .any(|k| (v - k).abs() < 1e-6)
+    };
+    for p in &pieces {
+        for v in vertices(p) {
+            assert!(on(v.x) && on(v.y), "{v:?} in {pieces:?}");
+        }
+    }
+    let area: f64 = pieces.iter().map(signed_area).sum::<f64>().abs();
+    let want = 60.0 * 60.0 - 50.0 * 50.0 + 25.0 * 25.0 * 2.0;
+    assert!((area - want).abs() < 1e-3, "{area} {want}");
+}
+
+/// The weld's fine adjustments stay within the algorithm limit of the
+/// exact union: sharp tips (3 and 10 deg) and a circle over a square.
+#[test]
+fn merged_welds_keep_sharp_tips_and_curves() {
+    use flatcraft_sim::source::{source_segments, two_sided};
+    let tip = |x: f64, deg: f64| {
+        let h = 20.0 * (deg.to_radians() / 2.0).tan();
+        let mut p = BezPath::new();
+        p.move_to((x, 10.0 - h));
+        p.line_to((x + 20.0, 10.0));
+        p.line_to((x, 10.0 + h));
+        p.close_path();
+        p
+    };
+    let mut doc = Document::new(job_settings());
+    let base = add(
+        &mut doc,
+        "base",
+        vec![filled(rect(0.0, 0.0, 10.0, 20.0))],
+        CutMode::MergedOutline,
+    );
+    let t3 = add(
+        &mut doc,
+        "t3",
+        vec![filled(tip(5.0, 3.0))],
+        CutMode::MergedOutline,
+    );
+    let t10 = add(
+        &mut doc,
+        "t10",
+        vec![filled({
+            let mut p = tip(5.0, 10.0);
+            p.apply_affine(kurbo::Affine::translate((0.0, 5.0)));
+            p
+        })],
+        CutMode::MergedOutline,
+    );
+    let disc = add(
+        &mut doc,
+        "disc",
+        vec![filled(kurbo::Circle::new((0.0, 20.0), 6.0).to_path(1e-4))],
+        CutMode::MergedOutline,
+    );
+    let g = geometry(&doc);
+    let ids = [base, t3, t10, disc];
+    let pieces = all_pieces(&g, &ids);
+    assert_eq!(pieces.len(), 1, "{pieces:?}");
+    // The exact union of the same shapes, flattened as the weld is.
+    let shapes: Vec<Vec<[f64; 2]>> = doc
+        .objects
+        .iter()
+        .map(|o| {
+            let mut pts = Vec::new();
+            kurbo::flatten(o.geometry[0].path.iter(), TOL / 2.0, |el| {
+                if let PathEl::MoveTo(q) | PathEl::LineTo(q) = el {
+                    pts.push([q.x, q.y]);
+                }
+            });
+            pts
+        })
+        .collect();
+    use i_overlay::core::fill_rule::FillRule;
+    use i_overlay::core::overlay_rule::OverlayRule;
+    use i_overlay::float::single::SingleFloatOverlay;
+    let mut exact: Vec<Vec<[f64; 2]>> = vec![shapes[0].clone()];
+    for s in &shapes[1..] {
+        exact = exact
+            .overlay(s, OverlayRule::Union, FillRule::NonZero)
+            .into_iter()
+            .flatten()
+            .collect();
+    }
+    let exact: Vec<BezPath> = exact
+        .iter()
+        .map(|c| {
+            let mut p = BezPath::new();
+            p.move_to((c[0][0], c[0][1]));
+            for q in &c[1..] {
+                p.line_to((q[0], q[1]));
+            }
+            p.close_path();
+            p
+        })
+        .collect();
+    let (over, under) = two_sided(&source_segments(&exact), &source_segments(&pieces));
+    let limit = flatcraft_sim::ALGORITHM_LIMIT_MM;
+    assert!(over <= limit && under <= limit, "{over} {under}");
+    assert_eq!(flaws(&g, &ids), Vec::<String>::new());
+}
+
 // ---------------------------------------------------------------- visible
 
 /// H4: a back square (0..20) with a front square (10..30) over its corner.
@@ -471,6 +772,38 @@ fn a_fully_covered_object_is_listed_as_covered() {
 }
 
 // ---------------------------------------------------------------- cache
+
+/// Objects in visible outline resting exactly on another's edge (with
+/// the import's noise): one on the bottom edge, one against the right
+/// edge. Every shared edge is cut once, by the shape in front, and
+/// nothing turns round on itself.
+#[test]
+fn visible_resting_on_an_edge_cuts_it_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let back = square(&mut s, 20.0, 20.0, 50.0, "back");
+    let below = square(&mut s, 20.0, 20.0, 30.0, "below");
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [below], "dx_mm": 10.0, "dy_mm": 50.0 }),
+    );
+    let right = square(&mut s, 20.0, 20.0, 50.0, "right");
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [right], "dx_mm": 50.0 }),
+    );
+    let ids = [back, below, right];
+    set_mode(&mut s, &ids, "visible_outline");
+    let g = s.cut_geometry().unwrap();
+    let ids = ids.map(ObjectId);
+    assert_eq!(flaws(&g, &ids), Vec::<String>::new());
+    // The back's cut: its top, its left and its bottom outside the part
+    // the square below rests on.
+    let back_cut: f64 = g.pieces(ids[0]).iter().map(|p| length(&p.path)).sum();
+    assert!((back_cut - 120.0).abs() < 0.1, "{back_cut}");
+}
 
 fn objects(doc: &Document) -> Vec<job::JobObject> {
     let tops = doc.tree().top_of_each();
@@ -701,6 +1034,14 @@ fn check_merged_area(rects: &[(f64, f64, f64, f64)]) {
     );
 }
 
+/// No merged outline of `rects` has a slit, a spur or an edge cut twice.
+fn check_no_slit(rects: &[(f64, f64, f64, f64)]) {
+    let (doc, ids) = doc_of(rects, CutMode::MergedOutline);
+    let g = geometry(&doc);
+    let f = flaws(&g, &ids);
+    assert!(f.is_empty(), "{f:?} ({rects:?})");
+}
+
 proptest! {
     #![proptest_config(ci_config(48))]
 
@@ -712,6 +1053,11 @@ proptest! {
     #[test]
     fn merged_area_matches_sampled_union(r in rects()) {
         check_merged_area(&r);
+    }
+
+    #[test]
+    fn merged_outline_never_leaves_a_slit(r in jittered_rects()) {
+        check_no_slit(&r);
     }
 }
 
