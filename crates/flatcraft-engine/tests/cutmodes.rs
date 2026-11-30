@@ -608,6 +608,177 @@ fn merged_welds_keep_sharp_tips_and_curves() {
     assert_eq!(flaws(&g, &ids), Vec::<String>::new());
 }
 
+/// The corners of the closed polyline `p`: its vertices where it turns by
+/// more than 0.1 deg, points closer than 1e-4 mm counted as one.
+fn corners(p: &BezPath) -> usize {
+    let mut v = vertices(p);
+    v.dedup_by(|p, q| p.distance(*q) < 1e-4);
+    while v.len() > 1 && v[0].distance(v[v.len() - 1]) < 1e-4 {
+        v.pop();
+    }
+    let n = v.len();
+    (0..n)
+        .filter(|&i| {
+            let (a, b, c) = (v[(i + n - 1) % n], v[i], v[(i + 1) % n]);
+            let (d, e) = (b - a, c - b);
+            d.cross(e).atan2(d.dot(e)).abs() > 0.1_f64.to_radians()
+        })
+        .count()
+}
+
+/// Squares 0..20 and 20..40 across (the second 5 mm lower) that touch or
+/// nearly touch along a 15 mm edge, rotated: when they weld, they are one
+/// ring, never two rings that cut the shared edge twice.
+#[test]
+fn merged_slanted_touching_squares_weld() {
+    for deg in [7.0, 30.0, 45.0] {
+        for gap in [0.0, 1e-6, 0.005] {
+            let rot = kurbo::Affine::rotate_about(f64::to_radians(deg), Point::new(50.0, 50.0));
+            let mut doc = Document::new(job_settings());
+            let a = add(
+                &mut doc,
+                "a",
+                vec![filled(rot * rect(30.0, 30.0, 50.0, 50.0))],
+                CutMode::MergedOutline,
+            );
+            let b = add(
+                &mut doc,
+                "b",
+                vec![filled(rot * rect(50.0 + gap, 35.0, 70.0 + gap, 55.0))],
+                CutMode::MergedOutline,
+            );
+            let g = geometry(&doc);
+            let pieces = all_pieces(&g, &[a, b]);
+            let case = format!("{deg} deg, gap {gap}");
+            assert_eq!(g.merged_into.get(&b), Some(&a), "{case}");
+            assert_eq!(pieces.len(), 1, "{case}: {pieces:?}");
+            // Eight corners; where a corner stands off the other square's
+            // edge by the noise, the step across counts as part of it.
+            assert_eq!(corners(&pieces[0]), 8, "{case}: {pieces:?}");
+            let want = 800.0 + 15.0 * gap;
+            assert!(
+                (signed_area(&pieces[0]).abs() - want).abs() < 1e-3,
+                "{case}"
+            );
+            assert_eq!(flaws(&g, &[a, b]), Vec::<String>::new(), "{case}");
+        }
+    }
+}
+
+/// A circle of radius 10 mm as a path, its flattening turned by `phase`
+/// degrees so its corners fall at different places.
+fn disc(cx: f64, cy: f64, phase: f64) -> BezPath {
+    kurbo::Affine::rotate_about(phase.to_radians(), Point::new(cx, cy))
+        * kurbo::Circle::new((cx, cy), 10.0).to_path(1e-4)
+}
+
+/// The total area of the rings of `ids`.
+fn ring_area(g: &CutGeometry, ids: &[ObjectId]) -> f64 {
+    all_pieces(g, ids)
+        .iter()
+        .map(signed_area)
+        .sum::<f64>()
+        .abs()
+}
+
+/// Curves that meet: circles overlapping by 0.01 mm, a circle resting on
+/// a square's top edge, and two circles that touch. None gains a spur, a
+/// slit or an extra piece, whichever way their flattening falls.
+#[test]
+fn merged_curves_that_meet_stay_clean() {
+    let disc_area = std::f64::consts::PI * 100.0;
+    for phase in [0.0, 1.0, 2.5, 4.0, 7.0, 30.0] {
+        let mut doc = Document::new(job_settings());
+        let a = add(
+            &mut doc,
+            "a",
+            vec![filled(disc(50.0, 50.0, phase))],
+            CutMode::MergedOutline,
+        );
+        let b = add(
+            &mut doc,
+            "b",
+            vec![filled(disc(69.99, 50.0, -phase))],
+            CutMode::MergedOutline,
+        );
+        let g = geometry(&doc);
+        let pieces = all_pieces(&g, &[a, b]);
+        assert_eq!(pieces.len(), 1, "overlapping, phase {phase}: {pieces:?}");
+        assert_eq!(
+            flaws(&g, &[a, b]),
+            Vec::<String>::new(),
+            "overlapping, phase {phase}"
+        );
+
+        let mut doc = Document::new(job_settings());
+        let a = add(
+            &mut doc,
+            "sq",
+            vec![filled(rect(30.0, 60.0, 70.0, 80.0))],
+            CutMode::MergedOutline,
+        );
+        let b = add(
+            &mut doc,
+            "disc",
+            vec![filled(disc(50.0, 50.0, phase))],
+            CutMode::MergedOutline,
+        );
+        let g = geometry(&doc);
+        let pieces = all_pieces(&g, &[a, b]);
+        assert!(
+            (1..=2).contains(&pieces.len()),
+            "resting, phase {phase}: {pieces:?}"
+        );
+        assert_eq!(
+            flaws(&g, &[a, b]),
+            Vec::<String>::new(),
+            "resting, phase {phase}"
+        );
+        let area = ring_area(&g, &[a, b]);
+        assert!(
+            (area - 800.0 - disc_area).abs() < 0.5,
+            "resting, phase {phase}: {area}"
+        );
+
+        let mut doc = Document::new(job_settings());
+        let a = add(
+            &mut doc,
+            "a",
+            vec![filled(disc(50.0, 50.0, phase))],
+            CutMode::MergedOutline,
+        );
+        let b = add(
+            &mut doc,
+            "b",
+            vec![filled(disc(70.0, 50.0, -phase))],
+            CutMode::MergedOutline,
+        );
+        let g = geometry(&doc);
+        let pieces = all_pieces(&g, &[a, b]);
+        assert!(
+            (1..=2).contains(&pieces.len()),
+            "tangent, phase {phase}: {pieces:?}"
+        );
+        assert_eq!(
+            flaws(&g, &[a, b]),
+            Vec::<String>::new(),
+            "tangent, phase {phase}: {:?}",
+            pieces
+                .iter()
+                .map(|p| vertices(p)
+                    .into_iter()
+                    .filter(|v| v.distance(Point::new(60.0, 50.0)) < 1.5)
+                    .collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        );
+        let area = ring_area(&g, &[a, b]);
+        assert!(
+            (area - 2.0 * disc_area).abs() < 0.5,
+            "tangent, phase {phase}: {area}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------- visible
 
 /// H4: a back square (0..20) with a front square (10..30) over its corner.

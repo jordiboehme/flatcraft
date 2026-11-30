@@ -233,7 +233,12 @@ pub(crate) fn weld(
             }
         }
     }
-    let union = close_gaps(boolean(&contours, &[], OverlayFill::NonZero, tol), tol);
+    // The seams between members, filled in the same union. A lone object
+    // has none: it welds exactly as its plain union.
+    if members.len() > 1 {
+        contours.extend(seam_fills(members));
+    }
+    let union = boolean(&contours, &[], OverlayFill::NonZero, tol);
     let mut kept: Vec<Contour> = Vec::new();
     for shape in union {
         let w = mean_width(std::slice::from_ref(&shape));
@@ -287,55 +292,67 @@ pub(crate) fn weld(
 /// the weld, never a slit or an edge cut twice.
 pub(crate) const WELD_GAP_MM: f64 = super::CLOSE_TOLERANCE_MM;
 
-/// Two edges face each other when they run against each other within this
-/// angle, in degrees: touching straight edges, and the flattened segments
-/// of curves where they come close.
-const FACING_DEG: f64 = 10.0;
+/// Two edges of different objects face each other when they run against
+/// each other within this angle, in degrees: the same edge, or two
+/// parallel edges, up to the noise of the import. Two edges that close in
+/// on each other at a larger angle make a wedge, and a wedge is a shape,
+/// not a gap.
+const FACING_DEG: f64 = 1.0;
 
-/// Two edges that meet at a corner (one ends where the other starts) are
-/// a gap only when they turn round within this angle, in degrees: a
-/// zero-area spike. A sharper corner of the shape itself stays.
-const SPIKE_DEG: f64 = 1.0;
+/// How far one area may reach over a facing edge of another, in mm, and
+/// still count as touching it: the f32 noise of an import is far below.
+/// Edges that cross by more make a notch where they cross: that is a
+/// shape, and it is never filled.
+const TOUCH_NOISE_MM: f64 = 1e-4;
 
-/// One straight edge of a contour.
+/// How far a gap fill reaches into the area on each side, in mm. Booleans
+/// snap every point to a grid, so a fill whose sides lay exactly on the
+/// two edges could leave a hair-thin slit along a slanted edge; reaching
+/// past both edges makes it overlap them. Far below anything a knife cuts.
+const FILL_REACH_MM: f64 = 1e-4;
+
+/// The reach of a fill grows from nothing at the ends of an edge (the
+/// corners of its area), this much per mm along the edge, so a fill that
+/// ends at a corner stays inside the area for any corner wider than
+/// atan(0.25) (14 deg). At a sharper corner it pokes out by less than
+/// [`FILL_REACH_MM`] (0.1 um). Its ends at a corner are the corner itself,
+/// so they meet the edges there exactly.
+const FILL_TAPER: f64 = 0.25;
+
+/// One straight edge of a painted area. The area lies on its left (the
+/// areas run counter-clockwise round their outsides).
 #[derive(Clone, Copy)]
 struct Edge {
     a: [f64; 2],
     b: [f64; 2],
-    /// Which set of contours the edge belongs to (an object, in the
-    /// touch test).
+    /// Which area the edge belongs to (a member of a weld).
     set: usize,
-    contour: usize,
-    index: usize,
-    /// The number of edges of its contour.
-    of: usize,
 }
 
 /// The edges of `contours`, all in `set`; contours are closed.
-fn edges_of(contours: &[Contour], set: usize, first_contour: usize, out: &mut Vec<Edge>) {
-    for (k, c) in contours.iter().enumerate() {
+fn edges_of(contours: &[Contour], set: usize, out: &mut Vec<Edge>) {
+    for c in contours {
         let n = c.len();
         for i in 0..n {
             let (a, b) = (c[i], c[(i + 1) % n]);
             if a != b {
-                out.push(Edge {
-                    a,
-                    b,
-                    set,
-                    contour: first_contour + k,
-                    index: i,
-                    of: n,
-                });
+                out.push(Edge { a, b, set });
             }
         }
     }
 }
 
-/// The parts of two edges that face each other across a gap no wider than
-/// [`WELD_GAP_MM`]: the polygons that fill the gap between them (one, or
-/// two triangles where the edges cross), all wound the same way, and the
-/// length of the run. `None` when they do not face each other.
-fn facing(s: &Edge, t: &Edge) -> Option<(Vec<Contour>, f64)> {
+/// The gap between edge `s` of one area and edge `t` of another when they
+/// face each other: they run against each other within [`FACING_DEG`],
+/// and `t` lies outside `s`'s area, no more than [`WELD_GAP_MM`] from it,
+/// all along the part of `s` it runs beside. That gap is open at both
+/// ends, a seam between two areas. Gives the polygon that fills it (wound
+/// as the areas are, reaching [`FILL_REACH_MM`] into both) and the length
+/// of the run. `None` for a wedge (edges that close in on each other at a
+/// larger angle or come within the gap only along part of the run),
+/// edges that cross (a notch), edges that overlap (no gap) and a run
+/// shorter than [`TOUCH_NOISE_MM`] (a point).
+fn facing(s: &Edge, t: &Edge) -> Option<(Contour, f64)> {
     let sub = |p: [f64; 2], q: [f64; 2]| [p[0] - q[0], p[1] - q[1]];
     let (ds, dt) = (sub(s.b, s.a), sub(t.b, t.a));
     let (ls, lt) = (ds[0].hypot(ds[1]), dt[0].hypot(dt[1]));
@@ -343,69 +360,86 @@ fn facing(s: &Edge, t: &Edge) -> Option<(Vec<Contour>, f64)> {
         return None;
     }
     let u = [ds[0] / ls, ds[1] / ls];
-    let cos = (u[0] * dt[0] + u[1] * dt[1]) / lt;
-    let adjacent = s.contour == t.contour
-        && ((s.index + 1) % s.of == t.index || (t.index + 1) % t.of == s.index);
-    let limit = if adjacent { SPIKE_DEG } else { FACING_DEG };
-    if cos > -limit.to_radians().cos() {
+    let v = [dt[0] / lt, dt[1] / lt];
+    if u[0] * v[0] + u[1] * v[1] > -FACING_DEG.to_radians().cos() {
         return None;
     }
-    // Along `s` (from s.a, in its direction): where `t` runs, and how far
-    // it lies off `s` there (a linear function of the position).
+    // Along `s` (from s.a, in its direction), and how far to its left
+    // (into its area).
     let along = |p: [f64; 2]| {
         let d = sub(p, s.a);
         (d[0] * u[0] + d[1] * u[1], u[0] * d[1] - u[1] * d[0])
     };
-    let ((ta, oa), (tb, ob)) = (along(t.a), along(t.b));
-    if (tb - ta).abs() <= 0.0 {
+    // `t` runs the other way: t.b comes first along `s`.
+    let ((x0, o0), (x1, o1)) = (along(t.b), along(t.a));
+    if x1 - x0 <= 0.0 {
         return None;
     }
-    let off = |x: f64| oa + (ob - oa) * (x - ta) / (tb - ta);
-    let (mut lo, mut hi) = (ta.min(tb).max(0.0), ta.max(tb).min(ls));
-    if hi <= lo {
+    let off = |x: f64| o0 + (o1 - o0) * (x - x0) / (x1 - x0);
+    let (lo, hi) = (x0.max(0.0), x1.min(ls));
+    if hi - lo <= TOUCH_NOISE_MM {
         return None;
     }
-    // Only where `t` lies within the gap of `s`.
-    let k = (ob - oa) / (tb - ta);
-    for bound in [WELD_GAP_MM, -WELD_GAP_MM] {
-        // off(x) <= WELD_GAP_MM and off(x) >= -WELD_GAP_MM.
-        if k.abs() < 1e-15 {
-            continue;
-        }
-        let x = ta + (bound - oa) / k;
-        let keep_below = bound > 0.0;
-        // off rises with x when k > 0.
-        if (k > 0.0) == keep_below {
-            hi = hi.min(x);
+    // The gap is right of `s` (negative offset): it may be no wider than
+    // the weld gap anywhere along the run, and `t` may reach into `s`'s
+    // area by no more than the noise.
+    let (glo, ghi) = (-off(lo), -off(hi));
+    if glo.max(ghi) > WELD_GAP_MM || glo.min(ghi) < -TOUCH_NOISE_MM {
+        return None;
+    }
+    // The points of the fill: on `s`, on `t` (or on `s` where `t` reaches
+    // over it), exactly the edges' own ends where the run ends there.
+    let on_s = |x: f64| {
+        if x <= 0.0 {
+            s.a
+        } else if x >= ls {
+            s.b
         } else {
-            lo = lo.max(x);
+            [s.a[0] + u[0] * x, s.a[1] + u[1] * x]
         }
-    }
-    if hi - lo <= 1e-9 || off(lo).abs() > WELD_GAP_MM * 1.000_001 {
-        return None;
-    }
-    let on_s = |x: f64| [s.a[0] + u[0] * x, s.a[1] + u[1] * x];
+    };
     let on_t = |x: f64| {
-        let o = off(x);
-        [s.a[0] + u[0] * x - u[1] * o, s.a[1] + u[1] * x + u[0] * o]
-    };
-    let (olo, ohi) = (off(lo), off(hi));
-    let mut parts: Vec<Contour> = if olo * ohi < 0.0 {
-        let x0 = lo + (hi - lo) * olo / (olo - ohi);
-        vec![
-            vec![on_s(lo), on_s(x0), on_t(lo)],
-            vec![on_s(x0), on_s(hi), on_t(hi)],
-        ]
-    } else {
-        vec![vec![on_s(lo), on_s(hi), on_t(hi), on_t(lo)]]
-    };
-    for p in &mut parts {
-        if signed_area(p) < 0.0 {
-            p.reverse();
+        if x <= x0 {
+            t.b
+        } else if x >= x1 {
+            t.a
+        } else {
+            let o = off(x).min(0.0);
+            [s.a[0] + u[0] * x - u[1] * o, s.a[1] + u[1] * x + u[0] * o]
         }
+    };
+    let (ns, nt) = ([-u[1], u[0]], [-v[1], v[0]]);
+    // How far each side reaches into its area: in full along the middle of
+    // its edge, less near the edge's own ends (the corners of its area).
+    let ramp = FILL_REACH_MM / FILL_TAPER;
+    let reach = |d0: f64, d1: f64| FILL_REACH_MM.min(FILL_TAPER * d0.min(d1).max(0.0));
+    let stops = |e0: f64, e1: f64| {
+        let mut xs = vec![lo];
+        xs.extend(
+            [e0 + ramp, e1 - ramp]
+                .into_iter()
+                .filter(|&x| x > lo && x < hi),
+        );
+        xs.push(hi);
+        xs.sort_by(f64::total_cmp);
+        xs
+    };
+    let push = |p: [f64; 2], n: [f64; 2], r: f64| [p[0] + n[0] * r, p[1] + n[1] * r];
+    let mut fill: Contour = stops(0.0, ls)
+        .into_iter()
+        .map(|x| push(on_s(x), ns, reach(x, ls - x)))
+        .collect();
+    fill.extend(
+        stops(x0, x1)
+            .into_iter()
+            .rev()
+            .map(|x| push(on_t(x), nt, reach(x - x0, x1 - x))),
+    );
+    fill.dedup();
+    if signed_area(&fill) < 0.0 {
+        fill.reverse();
     }
-    parts.retain(|p| signed_area(p).abs() > 0.0);
-    Some((parts, hi - lo))
+    Some((fill, hi - lo))
 }
 
 fn signed_area(c: &[[f64; 2]]) -> f64 {
@@ -419,8 +453,8 @@ fn signed_area(c: &[[f64; 2]]) -> f64 {
         / 2.0
 }
 
-/// Calls `f` once for every pair of `edges` whose boxes, grown by
-/// [`WELD_GAP_MM`], meet.
+/// Calls `f` once for every pair of `edges` of different sets whose
+/// boxes, grown by [`WELD_GAP_MM`], meet.
 fn near_pairs(edges: &[Edge], mut f: impl FnMut(&Edge, &Edge)) {
     if edges.len() < 2 {
         return;
@@ -434,57 +468,44 @@ fn near_pairs(edges: &[Edge], mut f: impl FnMut(&Edge, &Edge)) {
     let grid = BoxGrid::new(boxes.iter().copied().map(Some).collect());
     for (i, b) in boxes.iter().enumerate() {
         grid.query(*b, |j| {
-            if j > i {
+            if j > i && edges[i].set != edges[j].set {
                 f(&edges[i], &edges[j]);
             }
         });
     }
 }
 
-/// The gaps of the weld `shapes`: every place where two of their edges
-/// face each other across no more than [`WELD_GAP_MM`] (a slit, or two
-/// edges that touch or nearly touch), as polygons that fill it, all wound
-/// the same way.
-fn gaps(shapes: &[Vec<Contour>]) -> Vec<Contour> {
+/// The fills of the seams between the painted areas of different
+/// `members` of a weld: every place where an edge of one faces an edge of
+/// another across no more than [`WELD_GAP_MM`] ([`facing`]). Never a
+/// notch, wedge or slot inside one member, so a lone object welds exactly
+/// as its plain union.
+fn seam_fills(members: &[(&[CutPath], &[Painted])]) -> Vec<Contour> {
     let mut edges = Vec::new();
-    let mut first = 0;
-    for shape in shapes {
-        edges_of(shape, 0, first, &mut edges);
-        first += shape.len();
+    for (m, (_, painted)) in members.iter().enumerate() {
+        for p in painted.iter() {
+            edges_of(&p.area, m, &mut edges);
+        }
     }
     let mut out = Vec::new();
     near_pairs(&edges, |s, t| {
-        if let Some((parts, _)) = facing(s, t) {
-            out.extend(parts);
+        if let Some((fill, _)) = facing(s, t) {
+            out.push(fill);
         }
     });
     out
 }
 
-/// `shapes` (a union) with every gap no wider than [`WELD_GAP_MM`] between
-/// edges that face each other filled: a slit where two areas touch is
-/// closed and two areas that nearly touch are joined. Corners stay where
-/// they are; a point where two parts only touch stays a point.
-fn close_gaps(shapes: Vec<Vec<Contour>>, tol: f64) -> Vec<Vec<Contour>> {
-    let fill = gaps(&shapes);
-    if fill.is_empty() {
-        return shapes;
-    }
-    let union: Vec<Contour> = shapes.into_iter().flatten().collect();
-    boolean(&union, &fill, OverlayFill::NonZero, tol)
-}
-
 /// The length along which the edges of `a` and `b` face each other across
-/// no more than [`WELD_GAP_MM`].
+/// no more than [`WELD_GAP_MM`] ([`facing`]): the run that a weld of the
+/// two fills.
 fn facing_run(a: &[Contour], b: &[Contour]) -> f64 {
     let mut edges = Vec::new();
-    edges_of(a, 0, 0, &mut edges);
-    edges_of(b, 1, a.len(), &mut edges);
+    edges_of(a, 0, &mut edges);
+    edges_of(b, 1, &mut edges);
     let mut run = 0.0;
     near_pairs(&edges, |s, t| {
-        if s.set != t.set
-            && let Some((_, l)) = facing(s, t)
-        {
+        if let Some((_, l)) = facing(s, t) {
             run += l;
         }
     });
@@ -1209,6 +1230,166 @@ pub(crate) mod tests {
         grid.query(Rect::new(0.5, 0.5, 0.6, 0.6), |i| got.push(i));
         got.sort_unstable();
         assert_eq!(got, [0, 2]);
+    }
+
+    /// A path of straight lines through `points`, closed.
+    fn polygon(points: &[(f64, f64)]) -> CutPath {
+        let mut p = BezPath::new();
+        p.move_to(points[0]);
+        for q in &points[1..] {
+            p.line_to(*q);
+        }
+        p.close_path();
+        CutPath {
+            path: p,
+            color: None,
+            label: None,
+            paint: Default::default(),
+        }
+    }
+
+    /// A 20 mm square with a V-notch from its top edge, 10 mm deep and
+    /// `deg` wide at the tip, each side made of `n` short segments.
+    fn notched(deg: f64, n: usize) -> CutPath {
+        let half = 10.0 * (deg.to_radians() / 2.0).tan();
+        let mut pts = vec![(0.0, 0.0), (20.0, 0.0), (20.0, 20.0)];
+        for k in 0..=n {
+            let f = k as f64 / n as f64;
+            pts.push((10.0 + half * (1.0 - f), 20.0 - 10.0 * f));
+        }
+        for k in 1..=n {
+            let f = k as f64 / n as f64;
+            pts.push((10.0 - half * f, 10.0 + 10.0 * f));
+        }
+        pts.push((0.0, 20.0));
+        polygon(&pts)
+    }
+
+    /// The weld of one object is exactly the plain union of its painted
+    /// area, as before Task 20c: no notch, cusp, wedge or slot of a single
+    /// object is filled, however narrow.
+    #[test]
+    fn a_lone_object_welds_as_its_plain_union() {
+        let tol = 0.01;
+        let min_width = crate::report::min_width_mm(0.25);
+        let f32_noise = |v: f64| f64::from(v as f32);
+        let mut cases: Vec<(String, Vec<CutPath>)> = Vec::new();
+        for deg in [8.0, 4.0, 2.0, 1.0] {
+            cases.push((format!("V-notch {deg} deg"), vec![notched(deg, 40)]));
+        }
+        // A straight-sided wedge slot: 0.02 mm open, 10 mm deep.
+        cases.push((
+            "wedge slot".into(),
+            vec![polygon(&[
+                (0.0, 0.0),
+                (20.0, 0.0),
+                (20.0, 20.0),
+                (10.01, 20.0),
+                (10.0, 10.0),
+                (9.99, 20.0),
+                (0.0, 20.0),
+            ])],
+        ));
+        // A slot 0.008 mm wide and 10 mm deep, with a flat end.
+        cases.push((
+            "0.008 slot".into(),
+            vec![polygon(&[
+                (0.0, 0.0),
+                (20.0, 0.0),
+                (20.0, 20.0),
+                (10.004, 20.0),
+                (10.004, 10.0),
+                (9.996, 10.0),
+                (9.996, 20.0),
+                (0.0, 20.0),
+            ])],
+        ));
+        // Two subpaths of one path that touch, with the import's noise.
+        let mut two = BezPath::new();
+        for (x0, x1) in [(20.0, 70.0), (70.0, 120.0)] {
+            let (x0, x1) = (f32_noise(x0 + 1e-6), f32_noise(x1 - 1e-6));
+            two.move_to((x0, 20.0));
+            two.line_to((x1, 20.0));
+            two.line_to((x1, 70.0));
+            two.line_to((x0, 70.0));
+            two.close_path();
+        }
+        cases.push((
+            "touching subpaths".into(),
+            vec![CutPath {
+                path: two,
+                color: None,
+                label: None,
+                paint: Default::default(),
+            }],
+        ));
+        // A cusp: the curved triangle between two tangent circles and a
+        // line, its tip where the circles touch.
+        let mut cusp = BezPath::new();
+        cusp.move_to((50.0, 30.0));
+        let arc = |c: (f64, f64), a0: f64| kurbo::Arc {
+            center: c.into(),
+            radii: (10.0, 10.0).into(),
+            start_angle: a0,
+            sweep_angle: std::f64::consts::FRAC_PI_2,
+            x_rotation: 0.0,
+        };
+        cusp.extend(arc((40.0, 30.0), 0.0).append_iter(1e-4));
+        cusp.line_to((60.0, 40.0));
+        cusp.extend(arc((60.0, 30.0), std::f64::consts::FRAC_PI_2).append_iter(1e-4));
+        cusp.close_path();
+        cases.push((
+            "cusp".into(),
+            vec![CutPath {
+                path: cusp,
+                color: None,
+                label: None,
+                paint: Default::default(),
+            }],
+        ));
+        let options = CutOptions {
+            mode: CutMode::MergedOutline,
+            ..CutOptions::default()
+        };
+        for (name, paths) in cases {
+            let painted: Vec<Painted> = paths
+                .iter()
+                .map(|p| super::painted(p, &options, Affine::IDENTITY, tol, min_width))
+                .collect();
+            let (pieces, _) = weld(&[(paths.as_slice(), painted.as_slice())], tol, min_width);
+            // The weld before Task 20c: the plain union, its thin shapes
+            // left out.
+            let contours: Vec<Contour> = painted.iter().flat_map(|p| p.area.clone()).collect();
+            let want: Vec<BezPath> = boolean(&contours, &[], OverlayFill::NonZero, tol)
+                .into_iter()
+                .filter(|s| {
+                    let w = mean_width(std::slice::from_ref(s));
+                    w >= tol && w >= min_width
+                })
+                .flatten()
+                .filter(|c| c.len() >= 3)
+                .map(|c| ring(&c))
+                .collect();
+            let got: Vec<BezPath> = pieces.into_iter().map(|p| p.path).collect();
+            assert!(!want.is_empty(), "{name}");
+            assert_eq!(got, want, "{name}");
+        }
+    }
+
+    /// The painted areas run counter-clockwise (positive area) round their
+    /// outsides: the fill of a gap pushes each side into the area on the
+    /// left of its edge.
+    #[test]
+    fn painted_outsides_run_counter_clockwise() {
+        let options = CutOptions::default();
+        for path in [
+            polygon(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]),
+            polygon(&[(0.0, 0.0), (0.0, 10.0), (10.0, 10.0), (10.0, 0.0)]),
+        ] {
+            let area = painted(&path, &options, Affine::IDENTITY, 0.01, 0.0).area;
+            assert_eq!(area.len(), 1);
+            assert!(signed_area(&area[0]) > 0.0);
+        }
     }
 
     #[test]
