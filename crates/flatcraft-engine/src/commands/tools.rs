@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::object::add_svg;
-use super::project::write_target;
+use super::project::{CheckedTarget, write_target};
 use super::{command, cutting_area, object_mut};
 use crate::patterns::{SHEET_MM, SHEET_NAME, sheet_svg};
 use crate::preview::{MAX_PX, MIN_PX, PreviewKind, render_png};
@@ -35,8 +35,9 @@ pub struct TestPatternsParams {
 /// Writes `text` crash-safely (temp file, sync, rename) to `target`, the
 /// file [`write_target`] resolved and checked for `path`. Links are not
 /// followed again.
-fn write_atomic(path: &Path, target: &Path, text: &str) -> Result<(), CommandError> {
-    flatcraft_device::fsio::write_atomic_at(target, text.as_bytes())
+fn write_atomic(path: &Path, target: &CheckedTarget, text: &str) -> Result<(), CommandError> {
+    target
+        .write(text.as_bytes())
         .map_err(|e| CommandError::Failed(format!("cannot write {}: {e}", path.display())))
 }
 

@@ -358,17 +358,41 @@ pub(crate) fn in_config(target: &Path, given: &Path, config_dir: &Path) -> bool 
     target.starts_with(resolved(&cfg)) || lexical(given).starts_with(lexical(&cfg))
 }
 
+/// The file a command writes, checked: its folder opened once (see
+/// [`fsio::Dir`]) and the file name in it. Every write goes through the
+/// folder's handle and never follows links again, so neither a link
+/// planted at the name nor a folder on the path swapped for a link after
+/// the check can redirect it.
+#[derive(Debug)]
+pub(crate) struct CheckedTarget {
+    dir: flatcraft_device::fsio::Dir,
+    name: std::ffi::OsString,
+    /// The resolved file, as it was checked.
+    path: PathBuf,
+}
+
+impl CheckedTarget {
+    /// The resolved file, as it was checked.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Writes `bytes` crash-safely to the checked file.
+    pub(crate) fn write(&self, bytes: &[u8]) -> std::io::Result<()> {
+        self.dir.write_atomic(&self.name, bytes)
+    }
+}
+
 /// The file a command's write to `path` replaces, resolved once (links at
 /// the path followed, folders resolved by the file system; its folder must
-/// exist), and checked against the agent limit. The command writes to
-/// exactly this target without following links again
-/// (`fsio::write_atomic_at`), so a link planted after the check cannot
-/// redirect the write.
+/// exist), opened (the folder, see [`CheckedTarget`]) and checked against
+/// the agent limit. The command writes through the returned handle, so a
+/// change of the path after the check cannot redirect the write.
 pub(crate) fn write_target(
     path: &Path,
     config_dir: &Path,
     origin: Origin,
-) -> Result<PathBuf, CommandError> {
+) -> Result<CheckedTarget, CommandError> {
     let given = absolute(path);
     let refused = || {
         CommandError::Refused(format!(
@@ -376,25 +400,36 @@ pub(crate) fn write_target(
             config_dir.display()
         ))
     };
+    let failed =
+        |e: std::io::Error| CommandError::Failed(format!("cannot write {}: {e}", path.display()));
     let target = match resolve_strict(&given, 1) {
         Ok(target) => target,
         // Never written, but an agent aiming at the config dir hears why.
         Err(_) if origin == Origin::Agent && in_config(&resolved(&given), &given, config_dir) => {
             return Err(refused());
         }
-        Err(e) => {
-            return Err(CommandError::Failed(format!(
-                "cannot write {}: {e}",
-                path.display()
-            )));
-        }
+        Err(e) => return Err(failed(e)),
     };
     if origin == Origin::Agent && in_config(&target, &given, config_dir) {
         return Err(refused());
     }
+    let (Some(folder), Some(name)) = (target.parent(), target.file_name()) else {
+        return Err(failed(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the path has no file name",
+        )));
+    };
+    // Opened along the checked path without following links: the handle is
+    // the folder that was checked, or the open fails.
+    let dir = flatcraft_device::fsio::Dir::open(folder).map_err(failed)?;
+    let checked = CheckedTarget {
+        dir,
+        name: name.to_os_string(),
+        path: target.clone(),
+    };
     #[cfg(test)]
     tests::between_check_and_write();
-    Ok(target)
+    Ok(checked)
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -432,7 +467,7 @@ fn run_save(s: &mut Session, p: SaveParams, origin: Origin) -> Result<Value, Com
 pub struct SaveJob {
     doc_id: u64,
     path: PathBuf,
-    target: PathBuf,
+    target: CheckedTarget,
     /// The document as it is saved (shapes and sources are shared `Arc`s).
     document: flatcraft_core::document::Document,
     plotter: Option<flatcraft_device::PlotterProfile>,
@@ -526,10 +561,14 @@ impl SaveJob {
             .ok()
         });
         if let Some(hook) = &self.hook {
-            (hook.0)(&self.target);
+            (hook.0)(self.target.path());
         }
-        project::save_at(&self.document, &self.target, thumbnail.as_deref())
-            .map_err(|e| CommandError::Failed(e.to_string()))
+        let bytes = project::to_archive(&self.document, thumbnail.as_deref())
+            .and_then(|a| a.to_bytes())
+            .map_err(|e| CommandError::Failed(e.to_string()))?;
+        self.target
+            .write(&bytes)
+            .map_err(|e| CommandError::Failed(project::ProjectError::from(e).to_string()))
     }
 }
 
@@ -1092,6 +1131,78 @@ pub(crate) mod tests {
                     .file_type()
                     .is_symlink(),
                 "{id}: the write replaced the link"
+            );
+        }
+    }
+
+    /// The config dir's names, sorted, to see that nothing was added.
+    #[cfg(unix)]
+    fn listing(d: &Path) -> Vec<std::ffi::OsString> {
+        let mut names: Vec<_> = std::fs::read_dir(d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// A real folder on the resolved path that is moved away and replaced
+    /// by a link to the config dir after the check does not redirect the
+    /// write: it lands in the folder that was checked (now `moved`).
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_swapped_for_a_link_after_the_check_does_not_redirect_writes() {
+        let config = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let mut s = session(config.path());
+        s.execute(
+            "object.import_svg",
+            json!({ "svg": SVG, "name": "sq" }),
+            Origin::User,
+        )
+        .unwrap();
+        for (n, (id, file, params)) in [
+            ("project.save", "x.flatcraft", json!({})),
+            (
+                "tools.test_patterns",
+                "x.svg",
+                json!({ "add_to_document": false }),
+            ),
+            (
+                "document.export",
+                "x.dxf",
+                json!({ "format": "dxf", "scope": "all" }),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let before = listing(config.path());
+            let real = elsewhere.path().join(format!("real{n}"));
+            let moved = elsewhere.path().join(format!("moved{n}"));
+            std::fs::create_dir(&real).unwrap();
+            let (from, to, cfg) = (real.clone(), moved.clone(), config.path().to_path_buf());
+            set_between(move || {
+                std::fs::rename(&from, &to).unwrap();
+                std::os::unix::fs::symlink(&cfg, &from).unwrap();
+            });
+            let key = if id == "tools.test_patterns" {
+                "svg_path"
+            } else {
+                "path"
+            };
+            let mut params = params;
+            params[key] = json!(real.join(file));
+            let r = s.execute(id, params, Origin::Agent);
+            assert!(r.is_ok(), "{id}: {r:?}");
+            assert_eq!(
+                listing(config.path()),
+                before,
+                "{id} wrote into the config dir through the swapped folder"
+            );
+            assert!(
+                moved.join(file).is_file(),
+                "{id}: the checked folder got the file"
             );
         }
     }

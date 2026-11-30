@@ -3,12 +3,11 @@
 use std::path::PathBuf;
 
 use flatcraft_core::document::ObjectId;
-use flatcraft_core::fsio;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::command;
-use super::project::write_target;
+use super::project::{CheckedTarget, write_target};
 use crate::export::{self, ExportFormat, ExportScope};
 use crate::job::JobInput;
 use crate::session::{CommandError, Origin, Session};
@@ -34,7 +33,7 @@ fn run_export(s: &mut Session, p: ExportParams, origin: Origin) -> Result<Value,
 /// An export made and checked, ready to write (see [`prepare_export`]).
 pub(crate) struct PreparedExport {
     path: PathBuf,
-    target: PathBuf,
+    target: CheckedTarget,
     bytes: Vec<u8>,
     out: Value,
 }
@@ -85,7 +84,7 @@ impl PreparedExport {
     /// Writes the file crash-safely to the checked target and returns
     /// what `document.export` returns.
     pub(crate) fn write(self) -> Result<Value, CommandError> {
-        fsio::write_atomic_at(&self.target, &self.bytes).map_err(|e| {
+        self.target.write(&self.bytes).map_err(|e| {
             CommandError::Failed(format!("cannot write {}: {e}", self.path.display()))
         })?;
         Ok(self.out)

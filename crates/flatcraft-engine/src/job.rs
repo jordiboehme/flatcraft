@@ -1627,10 +1627,17 @@ pub(crate) fn deliver_built(
                     s.config_dir.display()
                 )));
             }
+            // Opened along the checked path without following links: the
+            // handle is the folder that was checked, or the open fails. The
+            // folders still missing below it are made through it.
+            let (base, missing) = flatcraft_device::fsio::Dir::open_deepest(&target)
+                .map_err(|e| {
+                    CommandError::Failed(format!("cannot create {}: {e}", dir.display()))
+                })?;
             #[cfg(test)]
             crate::commands::project::tests::between_check_and_write();
             // Reports and errors name the folder as the person gave it.
-            FileTransport::new(target, extension.clone())
+            FileTransport::in_checked_dir(base, missing, extension.clone())
                 .with_shown_dir(dir)
                 .send_job(job, name, &mut s.byte_log)
         }
@@ -1796,6 +1803,66 @@ mod tests {
             .map(|f| PathBuf::from(f.as_str().unwrap()))
             .collect();
         assert_eq!(files[0], out.join("swap.gpgl"), "the folder as given");
+    }
+
+    /// A real output folder on the resolved path, moved away and replaced
+    /// by a link to the config dir after the check, does not redirect File
+    /// Output: the files land in the folder that was checked, also in a
+    /// subfolder that is made only after the check.
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_swapped_for_a_link_after_the_check_does_not_redirect_file_output() {
+        for sub in ["", "new/jobs"] {
+            let config = tempfile::tempdir().unwrap();
+            let elsewhere = tempfile::tempdir().unwrap();
+            let real = elsewhere.path().join("real");
+            std::fs::create_dir(&real).unwrap();
+            let out = if sub.is_empty() {
+                real.clone()
+            } else {
+                real.join(sub)
+            };
+            let profiles = flatcraft_device::ProfileStore::load(config.path()).unwrap();
+            let prefs = crate::prefs::Preferences {
+                output_dir: Some(out.clone()),
+                ..Default::default()
+            };
+            let mut s = Session::new(profiles, prefs, false, config.path().to_path_buf());
+            s.execute(
+                "object.import_svg",
+                json!({ "svg": SQUARE, "name": "sq" }),
+                Origin::User,
+            )
+            .unwrap();
+            // The send's own cut log line is the one thing it adds there.
+            let listing = |d: &Path| {
+                let mut v: Vec<_> = std::fs::read_dir(d)
+                    .unwrap()
+                    .map(|e| e.unwrap().file_name())
+                    .filter(|n| n != crate::cutlog::FILE)
+                    .collect();
+                v.sort();
+                v
+            };
+            let before = listing(config.path());
+            let moved = elsewhere.path().join("moved");
+            let (from, to, cfg) = (real.clone(), moved.clone(), config.path().to_path_buf());
+            crate::commands::project::tests::set_between(move || {
+                std::fs::rename(&from, &to).unwrap();
+                std::os::unix::fs::symlink(&cfg, &from).unwrap();
+            });
+            let r = s
+                .execute("job.send", json!({ "name": "swap" }), Origin::Agent)
+                .unwrap();
+            assert_eq!(
+                listing(config.path()),
+                before,
+                "{sub:?}: the job went into the config dir"
+            );
+            assert!(moved.join(sub).join("swap.gpgl").is_file(), "{sub:?}");
+            let first = PathBuf::from(r["files"][0].as_str().unwrap());
+            assert_eq!(first, out.join("swap.gpgl"), "the folder as given");
+        }
     }
 
     /// Errors name the output folder as the person set it, not the folder
