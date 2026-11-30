@@ -1357,3 +1357,200 @@ fn narrow_v_hairline_is_fully_covered() {
         }
     }
 }
+
+// ---------------------------------------------------------------- bands thin along part of their length
+
+/// Two 10 mm squares joined by a 20 mm bar `bar` mm wide: wide on
+/// average, thin along the bar.
+fn dumbbell(bar: f64) -> BezPath {
+    let (y0, y1) = (15.0 - bar / 2.0, 15.0 + bar / 2.0);
+    polyline(
+        &[
+            (10.0, 10.0),
+            (20.0, 10.0),
+            (20.0, y0),
+            (40.0, y0),
+            (40.0, 10.0),
+            (50.0, 10.0),
+            (50.0, 20.0),
+            (40.0, 20.0),
+            (40.0, y1),
+            (20.0, y1),
+            (20.0, 20.0),
+            (10.0, 20.0),
+        ],
+        true,
+    )
+}
+
+#[test]
+fn a_stroked_dumbbell_cuts_its_bar_once_and_its_ends_as_rings() {
+    // The bar (0.06 mm) is narrower than half the blade offset: its two
+    // edges cannot both be cut. It is cut once along its middle, and the
+    // two squares are cut as rings that close across the bar's ends.
+    let out = cut(&object(
+        dumbbell(0.06),
+        fill_thin_stroke(),
+        CutOptions::default(),
+    ));
+    let subs = subpaths(&out);
+    let rings: Vec<&BezPath> = subs.iter().filter(|s| s.1).map(|s| &s.0).collect();
+    let lines: Vec<&BezPath> = subs.iter().filter(|s| !s.1).map(|s| &s.0).collect();
+    assert_eq!(rings.len(), 2, "{subs:?}");
+    for r in &rings {
+        assert!((r.area().abs() - 100.0).abs() < 0.01, "{}", r.area());
+    }
+    assert_eq!(lines.len(), 1, "{subs:?}");
+    // A blunt end starts the spine at a corner, half a bar width off.
+    assert!(
+        (length(lines[0]) - 20.0).abs() < 0.05,
+        "{}",
+        length(lines[0])
+    );
+    // Along the middle of the bar, never on its edges twice.
+    for i in 0..=100 {
+        let p = Point::new(20.0 + 0.2 * f64::from(i), 15.0);
+        assert!(dist(lines[0], p) <= 0.031, "{p:?}");
+    }
+    // The line meets both rings, so nothing between them is left uncut.
+    for end in [Point::new(20.0, 15.0), Point::new(40.0, 15.0)] {
+        let d = rings.iter().map(|r| dist(r, end)).fold(f64::MAX, f64::min);
+        assert!(d <= 0.031, "{end:?}: {d}");
+        assert!(dist(lines[0], end) <= 0.031, "{end:?}");
+    }
+}
+
+#[test]
+fn a_fill_only_dumbbell_drops_its_bar_as_a_sliver() {
+    let o = object(dumbbell(0.06), fill_only(), CutOptions::default());
+    let (paths, slivers) = flatcraft_engine::cutgeom::cut_path_counted(
+        &o.geometry[0],
+        &o.cut,
+        o.transform.affine(o.local_bounds),
+        TOL,
+        flatcraft_engine::report::min_width_mm(0.25),
+    );
+    let subs = subpaths(&paths);
+    assert_eq!(subs.len(), 2, "{subs:?}");
+    assert!(
+        subs.iter()
+            .all(|s| s.1 && (s.0.area().abs() - 100.0).abs() < 0.01)
+    );
+    assert_eq!(slivers, 1);
+}
+
+#[test]
+fn a_wide_bar_and_sharp_tips_stay_one_ring() {
+    // A 0.3 mm bar is wider than the blade's narrowest feature: the
+    // dumbbell is one ring, as before.
+    let subs = subpaths(&cut(&object(
+        dumbbell(0.3),
+        fill_thin_stroke(),
+        CutOptions::default(),
+    )));
+    assert_eq!(subs.len(), 1, "{subs:?}");
+    assert!(subs[0].1);
+    // A 10 deg tip is thin near its point, but it meets the rest of the
+    // shape once: a tip, not a bar. It stays part of the ring.
+    let half = 30.0 * (5.0f64).to_radians().tan();
+    let tip = polyline(
+        &[(10.0, 50.0), (40.0, 50.0 - half), (40.0, 50.0 + half)],
+        true,
+    );
+    let subs = subpaths(&cut(&object(
+        tip,
+        fill_thin_stroke(),
+        CutOptions::default(),
+    )));
+    assert_eq!(subs.len(), 1, "{subs:?}");
+    assert!(subs[0].1);
+}
+
+#[test]
+fn a_frame_thin_on_one_side_cuts_that_side_once() {
+    // A 20 mm square frame, 3 mm wide, but only 0.05 mm on its right side
+    // (an even-odd hole): the thin side is a bar between two wide ends.
+    let mut p = polyline(
+        &[(10.0, 10.0), (30.0, 10.0), (30.0, 30.0), (10.0, 30.0)],
+        true,
+    );
+    p.extend(polyline(
+        &[(13.0, 13.0), (29.95, 13.0), (29.95, 27.0), (13.0, 27.0)],
+        true,
+    ));
+    let paint = Paint {
+        fill: Some(FillRule::EvenOdd),
+        stroke: stroke(0.2, MITER, Cap::Butt),
+    };
+    let subs = subpaths(&cut(&object(p, paint, CutOptions::default())));
+    let rings: Vec<&BezPath> = subs.iter().filter(|s| s.1).map(|s| &s.0).collect();
+    let lines: Vec<&BezPath> = subs.iter().filter(|s| !s.1).map(|s| &s.0).collect();
+    // The rest of the frame is one "C" ring, the thin side one line.
+    assert_eq!(rings.len(), 1, "{subs:?}");
+    assert_eq!(lines.len(), 1, "{subs:?}");
+    assert!(
+        (length(lines[0]) - 14.0).abs() < 0.2,
+        "{}",
+        length(lines[0])
+    );
+    assert!(dist(lines[0], Point::new(29.975, 20.0)) < 0.03);
+    // Nothing of the frame's edge is left uncut.
+    for i in 0..=200 {
+        let t = f64::from(i) / 200.0;
+        for q in [
+            Point::new(10.0 + 20.0 * t, 10.0),
+            Point::new(10.0, 10.0 + 20.0 * t),
+            Point::new(13.0 + 16.95 * t, 13.0),
+        ] {
+            let d = subs.iter().map(|s| dist(&s.0, q)).fold(f64::MAX, f64::min);
+            assert!(d < 0.03, "{q:?}: {d}");
+        }
+    }
+}
+
+#[test]
+fn a_branched_hairline_is_cut_along_one_side() {
+    // A closed "Y" hairline 0.06 mm wide: three arms meet in the middle.
+    // The spine knows two ends only, so a branched hairline is cut along
+    // its longer side: one line that reaches every tip and runs out and
+    // back along one arm. Nothing is left uncut. (Cutting it once along
+    // each arm needs the medial axis; not done yet.)
+    let w = 0.03;
+    let (s, c) = (60f64.to_radians().sin(), 60f64.to_radians().cos());
+    let ring = polyline(
+        &[
+            (50.0 - w, 30.0),
+            (50.0 + w, 30.0),
+            (50.0 + w, 50.0 - w),
+            (50.0 + 20.0 * s, 50.0 + 20.0 * c - 2.0 * w),
+            (50.0 + 20.0 * s, 50.0 + 20.0 * c + 2.0 * w),
+            (50.0, 50.0 + 2.0 * w),
+            (50.0 - 20.0 * s, 50.0 + 20.0 * c + 2.0 * w),
+            (50.0 - 20.0 * s, 50.0 + 20.0 * c - 2.0 * w),
+            (50.0 - w, 50.0 - w),
+        ],
+        true,
+    );
+    let out = cut(&object(
+        ring.clone(),
+        fill_thin_stroke(),
+        CutOptions::default(),
+    ));
+    let subs = subpaths(&out);
+    assert_eq!(subs.len(), 1, "{subs:?}");
+    assert!(!subs[0].1, "{subs:?}");
+    // Every point of the hairline's edge is within its width of the cut.
+    for seg in ring.segments() {
+        for i in 0..=50 {
+            let p = kurbo::ParamCurve::eval(&seg, f64::from(i) / 50.0);
+            assert!(dist(&out[0], p) < 0.15, "{p:?}");
+        }
+    }
+}
+
+fn fill_only() -> Paint {
+    Paint {
+        fill: Some(FillRule::NonZero),
+        stroke: None,
+    }
+}

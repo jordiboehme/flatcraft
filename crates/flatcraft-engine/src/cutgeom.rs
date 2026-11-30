@@ -50,11 +50,23 @@ const MIN_TOLERANCE_MM: f64 = 1e-4;
 /// tolerance), mm.
 pub const CLOSE_TOLERANCE_MM: f64 = 0.01;
 
-/// The reach of the spine helpers of a closed hairline ([`spine`],
+/// The least reach of the spine helpers of a closed hairline ([`spine`],
 /// [`hairline_ends`], [`ring_samples`]), mm: two plotter steps of 0.05 mm.
 /// Which closed lines are hairlines is decided by [`hairline_mm`], from the
-/// minimum feature size.
+/// minimum feature size; a wider band than twice this reach (a blade
+/// offset over 0.4 mm) takes a reach of half its width ([`spine_reach`]).
 pub const HAIRLINE_MM: f64 = 0.1;
+
+/// The reach of the spine helpers for a band narrower than `band` mm (a
+/// hairline, a neck, a sliver): [`HAIRLINE_MM`], or half the band when
+/// that is more, so the two sides of any such band lie within two reaches.
+pub(crate) fn spine_reach(band: f64) -> f64 {
+    if band.is_finite() {
+        HAIRLINE_MM.max(band / 2.0)
+    } else {
+        HAIRLINE_MM
+    }
+}
 
 /// Stroker tolerance for bounds of the cut geometry, mm (the default
 /// flatten tolerance).
@@ -1001,6 +1013,11 @@ pub(crate) fn outlined_area(
 /// thin even-odd frame) is cut once, along its middle ([`sliver_once`]),
 /// never along both edges.
 ///
+/// A shape wide on average but thin along part of its length (the bar of
+/// a dumbbell) has necks ([`split_necks`]): a stroked neck is cut once
+/// along its spine, a fill-only one is dropped and counted, and the wide
+/// parts are cut as rings.
+///
 /// The stroked centre line of a subpath that makes the fill is cut too
 /// where it leaves the fill's edge ([`spurs`]): a closed shape with a tail
 /// drawn in the same subpath keeps its tail.
@@ -1010,7 +1027,8 @@ pub(crate) fn outlined_area(
 /// hairline are looked
 /// for over a reach of 0.2 mm, which can pick the apex of a narrow "V"
 /// instead of an end; such a ring is then cut as drawn, with both sides.
-/// The end detection is meant to improve together with the medial axis.
+/// A branched hairline (a closed "Y") has more than two ends; it is cut
+/// along one side, out and back along one arm. Both need the medial axis.
 fn fill_edges(
     placed: &BezPath,
     rule: OverlayFill,
@@ -1043,8 +1061,9 @@ fn fill_edges(
         if width < hidden_below.max(tolerance) {
             if stroke_width.is_some() && !sub.segments.is_empty() {
                 let hairline = sub.ends_meet() && width < hairline_mm(tolerance, min_width);
+                let reach = spine_reach(hairline_mm(tolerance, min_width));
                 lines.push(
-                    match hairline.then(|| spine(&sub.points(tolerance / 2.0))) {
+                    match hairline.then(|| spine(&sub.points(tolerance / 2.0), reach)) {
                         Some(Some(spine)) => spine,
                         _ => sub.elements().collect(),
                     },
@@ -1082,7 +1101,12 @@ fn fill_edges(
     let mut slivers = 0;
     let mut once: Vec<BezPath> = Vec::new();
     let mut kept: Vec<Vec<Contour>> = Vec::new();
-    for shape in edges {
+    // A shape wide on average can still be thin along part of its length
+    // (a dumbbell's bar): its necks are cut like slivers ([`split_necks`])
+    // and its wide parts are checked again, as shapes of their own.
+    let mut queue: std::collections::VecDeque<(Vec<Contour>, bool)> =
+        edges.into_iter().map(|s| (s, true)).collect();
+    while let Some((shape, whole)) = queue.pop_front() {
         let w = mean_width(std::slice::from_ref(&shape));
         if w < tolerance {
             continue;
@@ -1093,6 +1117,28 @@ fn fill_edges(
                 None => slivers += 1,
             }
             continue;
+        }
+        if whole && let Some(split) = split_necks(&shape, min_width, tolerance) {
+            let cut = match stroke_width {
+                // Each neck once, along its spine; if one has no clear
+                // spine, the shape is cut as drawn.
+                Some(_) => split
+                    .necks
+                    .iter()
+                    .map(|n| spine(n, spine_reach(min_width)))
+                    .collect::<Option<Vec<_>>>(),
+                None => {
+                    slivers += split.necks.len();
+                    Some(Vec::new())
+                }
+            };
+            if let Some(cut) = cut {
+                once.extend(cut);
+                for (k, part) in split.wide.into_iter().enumerate() {
+                    queue.insert(k, (part, false));
+                }
+                continue;
+            }
         }
         kept.push(shape);
     }
@@ -1126,7 +1172,7 @@ pub(crate) fn sliver_once(
     let reach = 4.0 * min_width.max(HAIRLINE_MM);
     let built = match shape {
         [outer, hole] => mid_ring(outer, hole, reach),
-        [outer] => spine(outer),
+        [outer] => spine(outer, spine_reach(min_width)),
         _ => None,
     };
     if built.is_some() {
@@ -1404,6 +1450,134 @@ fn chain_once(parts: &[Contour]) -> Vec<Contour> {
     out
 }
 
+/// A shape that is wide on average but thin along part of its length,
+/// split into the parts a knife cuts differently ([`split_necks`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Necks {
+    /// What is left without the necks: shapes (an outer contour and its
+    /// holes) cut as rings. Each closes across the mouths of its necks.
+    pub wide: Vec<Vec<Contour>>,
+    /// The outer contour of every neck.
+    pub necks: Vec<Contour>,
+}
+
+/// The necks of `shape` (an outer contour and its holes, from the fill
+/// boolean): the parts narrower than `min_width` that join wider parts at
+/// both ends, like the bar of a dumbbell or a thin stretch of a frame.
+/// Both edges of a neck lie inside the blade's swing, so they are never
+/// both cut: a stroked neck is cut once, along its spine, and a fill-only
+/// one is dropped as a sliver. The wide parts stay rings.
+///
+/// The thin parts are what an opening leaves out: the shape shrunk by half
+/// of `min_width` and grown back with round corners keeps everything a
+/// disc of that width fits into, and the difference is the rest. That
+/// rest is also the tip of every corner sharper than a right angle and a
+/// thin tail with a free end. Only a part that meets the wide rest in
+/// exactly two places (its two mouths) is a neck; a tip or tail meets it
+/// once and stays part of the ring, as before. A thin part that meets the
+/// rest in three or more places (a branched neck) stays too.
+///
+/// `None` when the shape has no neck, and when the opening fails.
+pub(crate) fn split_necks(shape: &[Contour], min_width: f64, tolerance: f64) -> Option<Necks> {
+    use i_overlay::mesh::float::outline::offset::OutlineOffset;
+    use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
+    let half = min_width / 2.0;
+    if !(half.is_finite() && half > tolerance) || shape.first().is_none_or(|c| c.len() < 3) {
+        return None;
+    }
+    // Round joins of segments no longer than a tenth of the radius.
+    let style = |offset: f64| OutlineStyle::new(offset).line_join(LineJoin::Round(0.1));
+    let source: Vec<Vec<Contour>> = vec![shape.to_vec()];
+    let shrunk = source.outline_as::<i64>(&style(-half));
+    // Thin everywhere: that is a sliver or a hairline, not a neck. And
+    // taking a neck away splits the shape or opens one of its holes, so
+    // the shrunk shape is one piece with as many holes only without one.
+    // Tips and tails vanish without a trace: most shapes stop here.
+    if shrunk.is_empty() || (shrunk.len() == 1 && shrunk[0].len() == shape.len()) {
+        return None;
+    }
+    let opened: Vec<Contour> = shrunk
+        .outline_as::<i64>(&style(half))
+        .into_iter()
+        .flatten()
+        .collect();
+    let mut options = OverlayOptions::<f64>::default();
+    options.min_output_area = tolerance * tolerance;
+    let subj = shape.to_vec();
+    let thin = FloatOverlay::with_subj_and_clip_custom(&subj, &opened, options, Solver::default())
+        .overlay(OverlayRule::Difference, OverlayFill::NonZero);
+    // The shape's own edge, to tell edge from mouth.
+    let mut edge = flatcraft_path::grid::SegmentGrid::default();
+    for c in shape {
+        for k in 0..c.len() {
+            let (a, b) = (c[k], c[(k + 1) % c.len()]);
+            edge.insert(Point::new(a[0], a[1]), Point::new(b[0], b[1]), 0);
+        }
+    }
+    let necks: Vec<Contour> = thin
+        .into_iter()
+        .filter(|part| part.len() == 1 && mouths(&part[0], &edge) == 2)
+        .map(|mut part| part.swap_remove(0))
+        .collect();
+    if necks.is_empty() {
+        return None;
+    }
+    let wide = FloatOverlay::with_subj_and_clip_custom(&subj, &necks, options, Solver::default())
+        .overlay(OverlayRule::Difference, OverlayFill::NonZero)
+        .into_iter()
+        .map(|s| s.into_iter().filter(|c| c.len() >= 3).collect::<Vec<_>>())
+        .filter(|s: &Vec<Contour>| !s.is_empty())
+        .collect();
+    Some(Necks { wide, necks })
+}
+
+/// How far a point of a thin part may lie from the shape's own edge and
+/// still be on it, mm: far below any neck the cut tolerance lets through,
+/// far above the rounding of the booleans.
+const NECK_EDGE_MM: f64 = 1e-4;
+
+/// A mouth shorter than this is rounding noise where the opening meets
+/// the shape's edge, mm.
+const MOUTH_MIN_MM: f64 = 1e-3;
+
+/// How many mouths the closed `part` has: stretches of its edge, longer
+/// than [`MOUTH_MIN_MM`], that do not lie on the shape's own edge `edge`
+/// (there it meets the wide rest of the shape).
+fn mouths(part: &[[f64; 2]], edge: &flatcraft_path::grid::SegmentGrid) -> usize {
+    let n = part.len();
+    if n < 3 {
+        return 0;
+    }
+    // Per edge of the part: its length when it is a mouth, else None.
+    let mouth: Vec<Option<f64>> = (0..n)
+        .map(|k| {
+            let (a, b) = (part[k], part[(k + 1) % n]);
+            let mid = Point::new((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0);
+            let on_edge = edge.nearest(mid, |_| true, NECK_EDGE_MM, NECK_EDGE_MM) <= NECK_EDGE_MM;
+            (!on_edge).then(|| (b[0] - a[0]).hypot(b[1] - a[1]))
+        })
+        .collect();
+    // Start the walk on an edge of the shape: a part with none is all
+    // mouth, and that is no neck.
+    let Some(start) = mouth.iter().position(Option::is_none) else {
+        return 0;
+    };
+    let mut count = 0;
+    let mut run = 0.0;
+    for k in 1..=n {
+        match mouth[(start + k) % n] {
+            Some(len) => run += len,
+            None => {
+                if run > MOUTH_MIN_MM {
+                    count += 1;
+                }
+                run = 0.0;
+            }
+        }
+    }
+    count
+}
+
 /// A closed line whose fill is on average narrower than this is a
 /// hairline and cut once, along its spine, mm: the knife's narrowest
 /// feature (`min_width`, half the blade offset, see
@@ -1552,13 +1726,13 @@ fn subpaths(path: impl IntoIterator<Item = PathEl>) -> Vec<Subpath> {
 /// `None` if the ring has no two clear ends (a loop without tips), or if
 /// neither the spine nor one side covers the whole ring; it is then cut
 /// as drawn, which leaves nothing uncut.
-fn spine(ring: &[[f64; 2]]) -> Option<BezPath> {
+fn spine(ring: &[[f64; 2]], reach: f64) -> Option<BezPath> {
     let mut ring = ring.to_vec();
     ring.dedup();
     if ring.len() > 1 && ring.first() == ring.last() {
         ring.pop();
     }
-    let (i, j) = hairline_ends(&ring)?;
+    let (i, j) = hairline_ends(&ring, reach)?;
     let (i, j) = (i.min(j), i.max(j));
     // Both sides, from the lower end to the upper end.
     let lo = if point_order(&ring[i], &ring[j]).is_le() {
@@ -1586,14 +1760,14 @@ fn spine(ring: &[[f64; 2]]) -> Option<BezPath> {
         .map(|&u| {
             let (p, q) = (a.at(u), b.at(u));
             // The midpoint is at most half this far from the ring.
-            together &= p.distance(q) <= 2.0 * HAIRLINE_MM;
+            together &= p.distance(q) <= 2.0 * reach;
             p.midpoint(q)
         })
         .collect();
     points.dedup();
     let length: f64 = points.windows(2).map(|w| w[0].distance(w[1])).sum();
     let half_ring = (a.length + b.length) / 2.0;
-    let slack = (4.0 * HAIRLINE_MM).max(0.02 * half_ring);
+    let slack = (4.0 * reach).max(0.02 * half_ring);
     if !together || (length - half_ring).abs() > slack {
         // The longer side; equal sides go by their coordinates.
         let pick_a = a
@@ -1613,7 +1787,7 @@ fn spine(ring: &[[f64; 2]]) -> Option<BezPath> {
         // runs along it. If not (the ends were picked at the apex of a
         // narrow "V", so each side is one arm), cutting it would leave
         // the other part uncut: the ring is cut as drawn.
-        if !all_near(ring_samples(&ring), &side.points, 2.0 * HAIRLINE_MM) {
+        if !all_near(ring_samples(&ring, reach), &side.points, 2.0 * reach) {
             return None;
         }
         points = side.points.iter().map(|p| Point::new(p[0], p[1])).collect();
@@ -1627,15 +1801,15 @@ fn spine(ring: &[[f64; 2]]) -> Option<BezPath> {
 }
 
 /// The vertices of the closed `ring` and points along each of its edges,
-/// the closing edge too, at most `HAIRLINE_MM` apart. A long edge between
+/// the closing edge too, at most `step` apart. A long edge between
 /// two vertices must be covered as well as the vertices. The points are
 /// made one at a time as they are used, so a long ring needs no buffer.
-fn ring_samples(ring: &[[f64; 2]]) -> impl Iterator<Item = [f64; 2]> + '_ {
+fn ring_samples(ring: &[[f64; 2]], step: f64) -> impl Iterator<Item = [f64; 2]> + '_ {
     let n = ring.len();
     (0..n).flat_map(move |k| {
         let (a, b) = (ring[k], ring[(k + 1) % n]);
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-        let parts = (dx.hypot(dy) / HAIRLINE_MM).ceil().max(1.0) as usize;
+        let parts = (dx.hypot(dy) / step).ceil().max(1.0) as usize;
         (0..parts).map(move |m| {
             let t = m as f64 / parts as f64;
             [a[0] + dx * t, a[1] + dy * t]
@@ -1746,7 +1920,7 @@ impl<'a> NearIndex<'a> {
 ///
 /// `None` if either end turns by less than 120 degrees: the ring has no
 /// two clear ends.
-fn hairline_ends(ring: &[[f64; 2]]) -> Option<(usize, usize)> {
+fn hairline_ends(ring: &[[f64; 2]], reach: f64) -> Option<(usize, usize)> {
     /// Cosine of the angle between the two arms at an end that turns by
     /// 120 degrees.
     const CLEAR_END: f64 = 0.5;
@@ -1765,7 +1939,7 @@ fn hairline_ends(ring: &[[f64; 2]]) -> Option<(usize, usize)> {
         along.push(total);
         total += step(k);
     }
-    let reach = (2.0 * HAIRLINE_MM).min(total / 4.0);
+    let reach = (2.0 * reach).min(total / 4.0);
     if reach <= 0.0 {
         return None;
     }
@@ -2034,7 +2208,7 @@ pub(crate) mod tests {
         ring.extend(std::iter::repeat_n([0.3, 0.0], 60_000));
         ring.extend([[0.6, 0.0], [0.6, 0.02], [0.0, 0.02]]);
         let start = std::time::Instant::now();
-        let _ = hairline_ends(&ring);
+        let _ = hairline_ends(&ring, HAIRLINE_MM);
         assert!(
             start.elapsed() < std::time::Duration::from_secs(10),
             "{:?}",
@@ -2075,18 +2249,22 @@ pub(crate) mod tests {
 
     #[test]
     fn spine_of_a_there_and_back_line_is_the_line() {
-        let s = spine(&[[0.0, 0.0], [50.0, 0.0], [0.0, 0.0]]).unwrap();
+        let s = spine(&[[0.0, 0.0], [50.0, 0.0], [0.0, 0.0]], HAIRLINE_MM).unwrap();
         let line = [
             PathEl::MoveTo(Point::new(0.0, 0.0)),
             PathEl::LineTo(Point::new(50.0, 0.0)),
         ];
         assert_eq!(s.elements(), line.as_slice());
-        assert!(spine(&[[1.0, 1.0], [1.0, 1.0]]).is_none());
+        assert!(spine(&[[1.0, 1.0], [1.0, 1.0]], HAIRLINE_MM).is_none());
     }
 
     #[test]
     fn spine_of_a_thin_rectangle_runs_through_its_middle() {
-        let s = spine(&[[0.0, 0.0], [50.0, 0.0], [50.0, 0.08], [0.0, 0.08]]).unwrap();
+        let s = spine(
+            &[[0.0, 0.0], [50.0, 0.0], [50.0, 0.08], [0.0, 0.08]],
+            HAIRLINE_MM,
+        )
+        .unwrap();
         let pts: Vec<Point> = s.elements().iter().filter_map(|e| e.end_point()).collect();
         assert_eq!(pts.len(), 4, "{pts:?}");
         // From a corner to a corner, with the long run on the middle.
@@ -2110,8 +2288,12 @@ pub(crate) mod tests {
         // straight 50 mm edge. The longer side passes through all three
         // vertices, but the straight edge is up to 5 mm away from it.
         let ring = [[0.0, 0.0], [25.0, 5.0], [50.0, 0.0]];
-        assert_eq!(hairline_ends(&ring), Some((0, 2)));
-        assert!(spine(&ring).is_none(), "{:?}", spine(&ring));
+        assert_eq!(hairline_ends(&ring, HAIRLINE_MM), Some((0, 2)));
+        assert!(
+            spine(&ring, HAIRLINE_MM).is_none(),
+            "{:?}",
+            spine(&ring, HAIRLINE_MM)
+        );
     }
 
     /// The samples are streamed, never collected: a 1000 km edge costs
@@ -2119,7 +2301,7 @@ pub(crate) mod tests {
     #[test]
     fn ring_samples_are_streamed() {
         let ring = [[0.0, 0.0], [1e9, 0.0], [1e9, 0.05]];
-        let first: Vec<[f64; 2]> = ring_samples(&ring).take(3).collect();
+        let first: Vec<[f64; 2]> = ring_samples(&ring, HAIRLINE_MM).take(3).collect();
         assert_eq!(first[0], [0.0, 0.0]);
         assert!((first[1][0] - HAIRLINE_MM).abs() < 1e-6, "{first:?}");
     }
@@ -2127,7 +2309,7 @@ pub(crate) mod tests {
     #[test]
     fn ring_samples_are_at_most_a_hairline_apart() {
         let ring = [[0.0, 0.0], [50.0, 0.0], [50.0, 0.05], [10.0, 0.25]];
-        let samples: Vec<[f64; 2]> = ring_samples(&ring).collect();
+        let samples: Vec<[f64; 2]> = ring_samples(&ring, HAIRLINE_MM).collect();
         assert!(ring.iter().all(|v| samples.contains(v)));
         let n = samples.len();
         for k in 0..n {
@@ -2147,8 +2329,8 @@ pub(crate) mod tests {
                 [0.05 * a.cos(), 0.05 * a.sin()]
             })
             .collect();
-        assert_eq!(hairline_ends(&circle), None);
-        assert!(spine(&circle).is_none());
+        assert_eq!(hairline_ends(&circle, HAIRLINE_MM), None);
+        assert!(spine(&circle, HAIRLINE_MM).is_none());
     }
 
     #[test]
@@ -2163,7 +2345,7 @@ pub(crate) mod tests {
             let y = if k % 2 == 0 { 0.02 } else { 0.17 };
             ring.push([10.0 - 0.1 * f64::from(k), y]);
         }
-        let s = spine(&ring).unwrap();
+        let s = spine(&ring, HAIRLINE_MM).unwrap();
         let pts: Vec<Point> = s.elements().iter().filter_map(|e| e.end_point()).collect();
         let mut side: Vec<Point> = ring[1..].iter().map(|p| Point::new(p[0], p[1])).collect();
         side.push(Point::new(0.0, 0.0));
@@ -2182,7 +2364,11 @@ pub(crate) mod tests {
             [25.0, 3.0],
             [20.0, 0.02],
         ];
-        assert!(spine(&ring).is_none(), "{:?}", spine(&ring));
+        assert!(
+            spine(&ring, HAIRLINE_MM).is_none(),
+            "{:?}",
+            spine(&ring, HAIRLINE_MM)
+        );
     }
 
     /// Pins the clip rules: a line on the fill's edge gives nothing, a

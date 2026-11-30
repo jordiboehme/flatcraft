@@ -141,11 +141,13 @@ pub(crate) fn painted(
                 if width < hidden_below.max(tol) {
                     if stroke_width.is_some() && !sub.segments.is_empty() {
                         let hairline = sub.ends_meet() && width < hairline_mm(tol, min_width);
-                        out.lines
-                            .push(match hairline.then(|| spine(&sub.points(tol / 2.0))) {
+                        let reach = super::spine_reach(hairline_mm(tol, min_width));
+                        out.lines.push(
+                            match hairline.then(|| spine(&sub.points(tol / 2.0), reach)) {
                                 Some(Some(spine)) => spine,
                                 _ => sub.elements().collect(),
-                            });
+                            },
+                        );
                     }
                 } else if let Some(c) = contour {
                     fill.push(c);
@@ -167,6 +169,27 @@ pub(crate) fn painted(
                             None => out.slivers += 1,
                         }
                         continue;
+                    }
+                    // A neck is cut like a sliver: once along its spine
+                    // when stroked, else dropped. It covers nothing.
+                    if let Some(split) = super::split_necks(&shape, min_width, tol) {
+                        let reach = super::spine_reach(min_width);
+                        let spines = match stroke_width {
+                            Some(_) => split
+                                .necks
+                                .iter()
+                                .map(|n| spine(n, reach))
+                                .collect::<Option<Vec<_>>>(),
+                            None => Some(Vec::new()),
+                        };
+                        if let Some(spines) = spines {
+                            if stroke_width.is_none() {
+                                out.slivers += split.necks.len();
+                            }
+                            out.lines.extend(spines);
+                            out.area.extend(split.wide.into_iter().flatten());
+                            continue;
+                        }
                     }
                     out.area.extend(shape);
                 }
