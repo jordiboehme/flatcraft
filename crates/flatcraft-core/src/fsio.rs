@@ -58,21 +58,25 @@ fn split(target: &Path) -> io::Result<(&Path, &OsStr)> {
 ///   search permission only (`O_PATH` on Linux, `O_SEARCH` on macOS), and
 ///   every later step (create, rename, remove, sync) is relative to the
 ///   folder's handle (`openat`, `renameat`, `unlinkat`).
-/// - On Windows std has no handle-relative file calls. Every component is
-///   opened without following links and held open without delete sharing,
-///   so none of them can be renamed, removed or replaced by a link while
-///   the `Dir` lives; a component that is a link is refused. The writes
-///   themselves go by path below the held folders. Limit: this relies on
-///   the sharing rules, and a process that already holds a component with
-///   delete access makes the open fail (an error, never a write elsewhere).
+/// - On Windows every component is opened relative to the one before
+///   (`NtCreateFile` with the parent's handle as `RootDirectory` and
+///   `FILE_OPEN_REPARSE_POINT`); a component that is a link (a junction or
+///   a folder symlink) is refused. Creating, renaming (`FILE_RENAME_INFORMATION`
+///   with `RootDirectory`) and removing files go through the folder's
+///   handle too. The folder is held without delete sharing, so it cannot be
+///   renamed, removed or replaced while the `Dir` lives. Writing stays
+///   shared: a rename into the folder opens it for adding a file. A program
+///   that holds a folder on the path in a way that conflicts (rare; a sync
+///   tool can) makes the open fail with an error that says so, never a
+///   write elsewhere.
 #[derive(Debug)]
 pub struct Dir {
     path: PathBuf,
     #[cfg(unix)]
     fd: std::os::fd::OwnedFd,
-    /// The held components, the folder itself last.
+    /// The folder, held without delete sharing (see the type docs).
     #[cfg(windows)]
-    _held: Vec<File>,
+    handle: File,
 }
 
 impl Dir {
@@ -466,122 +470,285 @@ mod sys {
     }
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 mod sys {
     use super::{Dir, Permissions, STALE_TEMP};
     use std::ffi::{OsStr, OsString};
     use std::fs::{self, File};
     use std::io;
-    use std::path::PathBuf;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::path::{Path, PathBuf};
+    use windows_sys::Wdk::Foundation::OBJECT_ATTRIBUTES;
+    use windows_sys::Wdk::Storage::FileSystem::{
+        FILE_CREATE, FILE_DIRECTORY_FILE, FILE_DISPOSITION_INFORMATION, FILE_NON_DIRECTORY_FILE,
+        FILE_OPEN, FILE_OPEN_FOR_BACKUP_INTENT, FILE_OPEN_REPARSE_POINT, FILE_RENAME_INFORMATION,
+        FILE_SYNCHRONOUS_IO_NONALERT, FileDispositionInformation, FileRenameInformation,
+        NTCREATEFILE_CREATE_DISPOSITION, NTCREATEFILE_CREATE_OPTIONS, NtCreateFile,
+        NtSetInformationFile,
+    };
+    use windows_sys::Win32::Foundation::{
+        ERROR_SHARING_VIOLATION, HANDLE, OBJ_CASE_INSENSITIVE, RtlNtStatusToDosError,
+        UNICODE_STRING,
+    };
+    use windows_sys::Win32::Storage::FileSystem::{
+        DELETE, FILE_ACCESS_RIGHTS, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_BACKUP_SEMANTICS,
+        FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_WRITE, FILE_LIST_DIRECTORY,
+        FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_MODE, FILE_SHARE_READ,
+        FILE_SHARE_WRITE, FILE_TRAVERSE, SYNCHRONIZE,
+    };
+    use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
-    /// Opens one component without following a link at it and holds it
-    /// without delete sharing, so it cannot be renamed or removed while
-    /// held.
-    #[cfg(windows)]
-    fn hold(path: &std::path::Path) -> io::Result<File> {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_SHARE_READ: u32 = 0x1;
-        const FILE_SHARE_WRITE: u32 = 0x2;
-        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        let f = fs::OpenOptions::new()
-            .read(true)
-            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?;
-        let meta = f.metadata()?;
-        if meta.file_type().is_symlink() {
-            return Err(io::Error::other(format!(
-                "{} changed into a link after it was checked",
-                path.display()
-            )));
+    /// A held folder shares reading and writing but not deleting: it cannot
+    /// be renamed, removed or swapped while held. Writing must stay shared,
+    /// because a rename into the folder opens it for adding a file.
+    const HELD: FILE_SHARE_MODE = FILE_SHARE_READ | FILE_SHARE_WRITE;
+    /// Files are opened like std opens them.
+    const ALL: FILE_SHARE_MODE = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+    /// What a folder handle may do: list, pass through, read attributes.
+    const FOLDER_ACCESS: FILE_ACCESS_RIGHTS =
+        FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES;
+
+    /// An NT status as an io::Error.
+    fn nt_error(status: i32) -> io::Error {
+        // SAFETY: a plain conversion of a status code, no pointers.
+        let code = unsafe { RtlNtStatusToDosError(status) };
+        io::Error::from_raw_os_error(code as i32)
+    }
+
+    /// Says in plain words that another program holds the folder, when it
+    /// does: a folder open in Explorer or a sync tool can block a write.
+    fn in_use(e: io::Error, path: &Path) -> io::Error {
+        if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION as i32) {
+            io::Error::new(
+                e.kind(),
+                format!(
+                    "{} is in use by another program, so FlatCraft cannot write there safely. A folder open in Explorer or in a sync tool can do this: close it there and try again ({e})",
+                    path.display()
+                ),
+            )
+        } else {
+            e
         }
-        if !meta.is_dir() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotADirectory,
-                format!("{} is not a folder", path.display()),
-            ));
+    }
+
+    /// `NtCreateFile` of the one name `name` relative to the folder
+    /// `root`: the name is looked up in that folder object, never by path,
+    /// so a change of the path above cannot redirect it.
+    fn open_at(
+        root: HANDLE,
+        name: &OsStr,
+        access: FILE_ACCESS_RIGHTS,
+        share: FILE_SHARE_MODE,
+        disposition: NTCREATEFILE_CREATE_DISPOSITION,
+        options: NTCREATEFILE_CREATE_OPTIONS,
+    ) -> io::Result<OwnedHandle> {
+        let wide: Vec<u16> = name.encode_wide().collect();
+        let bytes = u16::try_from(wide.len() * 2).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "the file name is too long")
+        })?;
+        let object_name = UNICODE_STRING {
+            Length: bytes,
+            MaximumLength: bytes,
+            Buffer: wide.as_ptr().cast_mut(),
+        };
+        let attributes = OBJECT_ATTRIBUTES {
+            Length: std::mem::size_of::<OBJECT_ATTRIBUTES>() as u32,
+            RootDirectory: root,
+            ObjectName: &object_name,
+            Attributes: OBJ_CASE_INSENSITIVE,
+            SecurityDescriptor: std::ptr::null(),
+            SecurityQualityOfService: std::ptr::null(),
+        };
+        let mut handle: HANDLE = std::ptr::null_mut();
+        let mut status_block = IO_STATUS_BLOCK::default();
+        // SAFETY: every pointer points to a live local for the call; the
+        // name buffer `wide` outlives it; `root` is a handle this Dir owns.
+        let status = unsafe {
+            NtCreateFile(
+                &mut handle,
+                access | SYNCHRONIZE,
+                &attributes,
+                &mut status_block,
+                std::ptr::null(),
+                FILE_ATTRIBUTE_NORMAL,
+                share,
+                disposition,
+                options | FILE_SYNCHRONOUS_IO_NONALERT,
+                std::ptr::null(),
+                0,
+            )
+        };
+        if status < 0 {
+            return Err(nt_error(status));
         }
-        Ok(f)
+        // SAFETY: NtCreateFile succeeded, so `handle` is a new handle we own.
+        Ok(unsafe { OwnedHandle::from_raw_handle(handle) })
+    }
+
+    /// `NtSetInformationFile` with `info` of `size` bytes.
+    fn set_info(
+        file: &OwnedHandle,
+        info: *const core::ffi::c_void,
+        size: usize,
+        class: i32,
+    ) -> io::Result<()> {
+        let mut status_block = IO_STATUS_BLOCK::default();
+        let size = u32::try_from(size).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "the file name is too long")
+        })?;
+        // SAFETY: `info` points to `size` initialised bytes of the struct
+        // `class` names, alive for the call; `file` is an open handle.
+        let status = unsafe {
+            NtSetInformationFile(file.as_raw_handle(), &mut status_block, info, size, class)
+        };
+        if status < 0 {
+            Err(nt_error(status))
+        } else {
+            Ok(())
+        }
     }
 
     impl Dir {
+        fn raw(&self) -> HANDLE {
+            self.handle.as_raw_handle()
+        }
+
         pub(super) fn open_root(root: PathBuf) -> io::Result<Dir> {
-            #[cfg(windows)]
-            let held = vec![hold(&root)?];
-            Ok(Dir {
-                path: root,
-                #[cfg(windows)]
-                _held: held,
-            })
+            let handle = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(ALL)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(&root)
+                .map_err(|e| in_use(e, &root))?;
+            Ok(Dir { path: root, handle })
         }
 
         pub(super) fn try_clone(&self) -> io::Result<Dir> {
             Ok(Dir {
                 path: self.path.clone(),
-                #[cfg(windows)]
-                _held: self
-                    ._held
-                    .iter()
-                    .map(File::try_clone)
-                    .collect::<io::Result<_>>()?,
+                handle: self.handle.try_clone()?,
             })
         }
 
+        /// Opens the folder `name` in this one, not through a link at it
+        /// (a junction or a folder symlink is refused), and holds it.
         pub(super) fn child(&self, name: &OsStr) -> io::Result<Dir> {
             let path = self.path.join(name);
-            #[cfg(windows)]
-            let held = {
-                let mut held: Vec<File> = self
-                    ._held
-                    .iter()
-                    .map(File::try_clone)
-                    .collect::<io::Result<_>>()?;
-                held.push(hold(&path)?);
-                held
-            };
-            #[cfg(not(windows))]
-            if !fs::symlink_metadata(&path)?.is_dir() {
+            let handle = open_at(
+                self.raw(),
+                name,
+                FOLDER_ACCESS,
+                HELD,
+                FILE_OPEN,
+                FILE_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT | FILE_OPEN_FOR_BACKUP_INTENT,
+            )
+            .map_err(|e| in_use(e, &path))?;
+            let handle = File::from(handle);
+            if handle.metadata()?.file_type().is_symlink() {
                 return Err(io::Error::other(format!(
-                    "{} is not a folder",
+                    "{} changed into a link after it was checked",
                     path.display()
                 )));
             }
-            Ok(Dir {
-                path,
-                #[cfg(windows)]
-                _held: held,
-            })
+            Ok(Dir { path, handle })
         }
 
         pub(super) fn make_dir(&self, name: &OsStr) -> io::Result<()> {
-            match fs::create_dir(self.path.join(name)) {
+            match open_at(
+                self.raw(),
+                name,
+                FILE_LIST_DIRECTORY,
+                ALL,
+                FILE_CREATE,
+                FILE_DIRECTORY_FILE | FILE_OPEN_FOR_BACKUP_INTENT,
+            ) {
                 Err(e) if e.kind() != io::ErrorKind::AlreadyExists => Err(e),
                 _ => Ok(()),
             }
         }
 
         pub(super) fn create_new_unchecked(&self, name: &OsStr) -> io::Result<File> {
-            File::options()
-                .write(true)
-                .create_new(true)
-                .open(self.path.join(name))
+            open_at(
+                self.raw(),
+                name,
+                FILE_GENERIC_WRITE,
+                ALL,
+                FILE_CREATE,
+                FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT,
+            )
+            .map(File::from)
         }
 
+        /// Renames through the handle: the file is opened in this folder,
+        /// and the new name is given relative to this folder's handle
+        /// (`FILE_RENAME_INFORMATION.RootDirectory`).
         pub(super) fn rename_unchecked(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
-            fs::rename(self.path.join(from), self.path.join(to))
+            let file = open_at(
+                self.raw(),
+                from,
+                DELETE,
+                ALL,
+                FILE_OPEN,
+                FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT,
+            )?;
+            let wide: Vec<u16> = to.encode_wide().collect();
+            let name_bytes = wide.len() * 2;
+            let header = std::mem::offset_of!(FILE_RENAME_INFORMATION, FileName);
+            let size = (header + name_bytes).max(std::mem::size_of::<FILE_RENAME_INFORMATION>());
+            // u64 words keep the struct aligned.
+            let mut buf = vec![0u64; size.div_ceil(8)];
+            let info = buf.as_mut_ptr().cast::<FILE_RENAME_INFORMATION>();
+            let name_len = u32::try_from(name_bytes).map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidInput, "the file name is too long")
+            })?;
+            // SAFETY: `buf` is zeroed, aligned and at least `size` bytes,
+            // which holds the header and the name written after it.
+            unsafe {
+                (*info).Anonymous.ReplaceIfExists = true;
+                (*info).RootDirectory = self.raw();
+                (*info).FileNameLength = name_len;
+                std::ptr::copy_nonoverlapping(
+                    wide.as_ptr(),
+                    (&raw mut (*info).FileName).cast::<u16>(),
+                    wide.len(),
+                );
+            }
+            set_info(&file, info.cast(), size, FileRenameInformation)
         }
 
+        /// Removes through the handle: the file (or link) is opened in this
+        /// folder and marked for deletion.
         pub(super) fn remove_unchecked(&self, name: &OsStr) -> io::Result<()> {
-            fs::remove_file(self.path.join(name))
+            let file = open_at(
+                self.raw(),
+                name,
+                DELETE,
+                ALL,
+                FILE_OPEN,
+                FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT,
+            )?;
+            let info = FILE_DISPOSITION_INFORMATION { DeleteFile: true };
+            set_info(
+                &file,
+                (&raw const info).cast(),
+                std::mem::size_of::<FILE_DISPOSITION_INFORMATION>(),
+                FileDispositionInformation,
+            )
         }
 
+        /// Windows has no folder sync; the files are synced.
         pub(super) fn sync(&self) {}
 
         pub(super) fn permissions_of(&self, _name: &OsStr) -> Option<Permissions> {
             None
         }
 
+        /// The names in this folder. Listed by path (best effort, for the
+        /// stale temp cleanup only): every removal goes through the
+        /// handle, so a changed path can never make it remove a file
+        /// elsewhere.
         pub(super) fn names(&self) -> Vec<OsString> {
             fs::read_dir(&self.path)
                 .map(|it| it.flatten().map(|e| e.file_name()).collect())
@@ -589,8 +756,18 @@ mod sys {
         }
 
         pub(super) fn is_old_plain_file(&self, name: &OsStr) -> bool {
-            fs::symlink_metadata(self.path.join(name)).is_ok_and(|m| {
-                m.is_file()
+            let Ok(file) = open_at(
+                self.raw(),
+                name,
+                FILE_READ_ATTRIBUTES,
+                ALL,
+                FILE_OPEN,
+                FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT,
+            ) else {
+                return false;
+            };
+            File::from(file).metadata().is_ok_and(|m| {
+                m.file_type().is_file()
                     && m.modified()
                         .ok()
                         .and_then(|t| t.elapsed().ok())
@@ -739,7 +916,7 @@ mod tests {
     }
 
     /// The folder of `d` as the file system names it (macOS: /private/var).
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn canonical(d: &Path) -> PathBuf {
         d.canonicalize().unwrap()
     }
@@ -752,7 +929,7 @@ mod tests {
         std::os::unix::fs::symlink(victim, at).unwrap();
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn listing(d: &Path) -> Vec<std::ffi::OsString> {
         let mut names: Vec<_> = fs::read_dir(d)
             .unwrap()
@@ -871,6 +1048,73 @@ mod tests {
             assert_eq!(fs::read(inner.join("a.txt")).unwrap(), b"in");
             assert_eq!(fs::read(drop_box.join("b.txt")).unwrap(), b"box");
         }
+    }
+
+    /// Windows: the held folder cannot be renamed or removed while the
+    /// `Dir` lives, and every write, rename and removal through it lands in
+    /// that folder. Once dropped, the folder can be renamed again.
+    #[cfg(windows)]
+    #[test]
+    fn a_held_folder_cannot_be_renamed_and_takes_the_files() {
+        let d = tempfile::tempdir().unwrap();
+        let root = canonical(d.path());
+        let real = root.join("real");
+        let moved = root.join("moved");
+        fs::create_dir(&real).unwrap();
+        let dir = Dir::open(&real).unwrap();
+        assert!(
+            fs::rename(&real, &moved).is_err(),
+            "a held folder was renamed"
+        );
+        assert!(fs::remove_dir(&real).is_err(), "a held folder was removed");
+        dir.write_atomic(OsStr::new("a.txt"), b"one").unwrap();
+        dir.write_atomic(OsStr::new("a.txt"), b"two").unwrap();
+        drop(dir.create_new(OsStr::new("b.txt")).unwrap());
+        assert_eq!(
+            dir.create_new(OsStr::new("b.txt")).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        dir.rename(OsStr::new("b.txt"), OsStr::new("c.txt"))
+            .unwrap();
+        dir.remove_file(OsStr::new("c.txt")).unwrap();
+        let sub = dir.create_dirs(&[OsString::from("jobs")]).unwrap();
+        sub.write_atomic(OsStr::new("j.gpgl"), b"H").unwrap();
+        assert_eq!(fs::read(real.join("a.txt")).unwrap(), b"two");
+        assert_eq!(fs::read(real.join("jobs/j.gpgl")).unwrap(), b"H");
+        assert_eq!(
+            listing(&real),
+            vec![OsString::from("a.txt"), OsString::from("jobs")]
+        );
+        drop(sub);
+        drop(dir);
+        fs::rename(&real, &moved).expect("free again once dropped");
+    }
+
+    /// Windows: a junction (or a folder symlink, where the runner may make
+    /// one) at a component of the path is refused, never followed.
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_on_the_path_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let real = d.path().join("real");
+        fs::create_dir_all(real.join("sub")).unwrap();
+        // mklink takes plain paths, not the \\?\ form canonicalize gives.
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(d.path().join("via"))
+            .arg(&real)
+            .status()
+            .unwrap();
+        assert!(made.success(), "mklink /J failed");
+        let root = canonical(d.path());
+        assert!(root.join("via/sub").is_dir(), "the junction works by path");
+        assert!(Dir::open(&root.join("via")).is_err());
+        assert!(Dir::open(&root.join("via").join("sub")).is_err());
+        assert!(Dir::open_deepest(&root.join("via").join("new")).is_err());
+        if std::os::windows::fs::symlink_dir(&real, d.path().join("sym")).is_ok() {
+            assert!(Dir::open(&root.join("sym")).is_err());
+        }
+        assert!(Dir::open(&root.join("real").join("sub")).is_ok());
     }
 
     #[test]
