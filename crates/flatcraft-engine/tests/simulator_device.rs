@@ -318,3 +318,41 @@ fn a_project_keeps_its_simulator() {
     let r = run(&mut other, "job.send", json!({}));
     assert_eq!(r["simulated"], json!(true), "{r}");
 }
+
+#[test]
+fn the_simulator_only_send_refuses_a_real_plotter() {
+    use flatcraft_engine::unlocked::{PLOTTER_CHANGED, send_to_simulator};
+    for real in ["file-output-gpgl-cameo2", "silhouette-cameo-2"] {
+        let d = dirs();
+        let mut s = session_with(&d, true);
+        with_square(&mut s);
+        run(&mut s, "job.set_plotter", json!({ "id": real }));
+        let doc = s.doc().id();
+        // Another tab is active: still refused, never a debug panic.
+        run(&mut s, "document.new", json!({}));
+        let shared = std::sync::Mutex::new(s);
+        for _ in 0..2 {
+            let e = send_to_simulator(&shared, doc, Origin::User).unwrap_err();
+            assert_eq!(e, CommandError::Refused(PLOTTER_CHANGED.into()), "{real}");
+            let mut s = shared.lock().unwrap();
+            let i = s.doc_index(doc).unwrap();
+            s.active = i;
+        }
+        let s = shared.lock().unwrap();
+        assert!(files(d.out.path()).is_empty(), "{real}");
+        assert!(s.cut_log().entries.is_empty());
+        assert!(s.pending_send().is_none());
+        assert!(s.byte_log.is_empty());
+    }
+    // On a simulator it simulates, in a tab that is not active too.
+    let d = dirs();
+    let mut s = session_with(&d, false);
+    with_square(&mut s);
+    run(&mut s, "job.set_plotter", json!({ "id": SIM }));
+    let doc = s.doc().id();
+    run(&mut s, "document.new", json!({}));
+    let shared = std::sync::Mutex::new(s);
+    let r = send_to_simulator(&shared, doc, Origin::User).unwrap();
+    assert_eq!(r["simulated"], json!(true), "{r}");
+    assert_eq!(r["doc_id"], json!(doc));
+}

@@ -188,6 +188,16 @@ pub fn device_grid(plotter: &PlotterProfile, media: &Media) -> DeviceGrid {
     flatcraft_device::gpgl::quantize::device_grid(plotter, media)
 }
 
+impl SimInput {
+    /// The input without its test hook: for a caller that runs its own
+    /// hook around [`compute`] under another command id (`job.send`), so
+    /// a test hook runs once per command.
+    pub(crate) fn without_hook(mut self) -> Self {
+        self.hook = None;
+        self
+    }
+}
+
 /// Step 1, under the lock: what the simulation of the active document
 /// reads. `strategy` replaces the document's own for this run only.
 pub fn snapshot(

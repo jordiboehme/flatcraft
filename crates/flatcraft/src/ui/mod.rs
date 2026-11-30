@@ -74,6 +74,13 @@ pub const PUNCH_IT_ODDS: usize = 5;
 pub const SIMULATED: &str =
     "Simulated. Nothing was cut and no file was written - it all happened on the holodeck.";
 
+/// [`SIMULATED`] for a send that finished while another tab was active.
+pub fn simulated_in(name: &str) -> String {
+    format!(
+        "Simulated {name}. Nothing was cut and no file was written - it all happened on the holodeck."
+    )
+}
+
 /// File extension of FlatCraft projects.
 pub const PROJECT_EXTENSION: &str = "flatcraft";
 
@@ -980,6 +987,10 @@ impl FlatCraftApp {
     /// the active document.
     fn landed_elsewhere(&mut self, command: &str, doc_id: u64, v: &Value) {
         let name = self.doc_name(doc_id);
+        if command == "job.send" && v["simulated"].as_bool() == Some(true) {
+            self.toast(Toast::info(simulated_in(&name)));
+            return;
+        }
         let count = |n: usize, one: &str, many: &str| {
             if n == 1 {
                 format!("1 {one}")
@@ -1554,8 +1565,10 @@ impl FlatCraftApp {
             }
             Action::Send { doc_id } => {
                 // A send to the simulator plans and simulates: off the
-                // session lock on a worker, like the other long commands.
-                // Every other send runs under the lock as before.
+                // session lock on a worker, like the other long commands,
+                // and it only ever simulates (a plotter changed meanwhile
+                // is refused, never cut). Every other send runs under the
+                // lock as before.
                 let to_simulator = {
                     let s = lock(&self.session);
                     s.doc_index(doc_id).is_ok_and(|i| {
@@ -1564,11 +1577,7 @@ impl FlatCraftApp {
                 };
                 if to_simulator {
                     self.run_long(long::LongJob {
-                        work: long::Work::Command {
-                            doc_id: Some(doc_id),
-                            command: "job.send",
-                            params: json!({}),
-                        },
+                        work: long::Work::SimulatorSend { doc_id },
                         then: long::Then::Command {
                             doc_id: Some(doc_id),
                         },

@@ -686,3 +686,117 @@ fn the_end_of_a_quit_round_asks_about_a_waiting_agent() {
     assert_eq!(common::app(&h).ui.unsaved, Some(Unsaved::PendingSend));
     assert!(!common::app(&h).ui.closing);
 }
+
+/// "Send to Simulator" waits behind an import; meanwhile the plotter
+/// changes to a real one. The queued send only ever simulates: it is
+/// refused and nothing is written, logged or cut.
+#[test]
+fn a_queued_simulator_send_never_becomes_a_real_send() {
+    use flatcraft::ui::Action;
+    for real in ["file-output-gpgl-cameo2", "silhouette-cameo-2"] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = common::session(&dir);
+        let png = dir.path().join("square.png");
+        write_square(&png);
+        let picker = common::FakePicker::answering([png]);
+        let mut h = common::harness_with(&dir, s.clone(), move |a| a.with_file_picker(picker));
+        common::import_square(&s);
+        s.lock()
+            .unwrap()
+            .execute(
+                "job.set_plotter",
+                json!({ "id": "simulator:silhouette-cameo-2" }),
+                Origin::User,
+            )
+            .unwrap();
+        common::settle(&mut h);
+        let doc_id = s.lock().unwrap().doc().id();
+        let g = gate(&s);
+        let ctx = h.ctx.clone();
+        common::app_mut(&mut h).apply(&ctx, vec![Action::Import { doc_id }]);
+        assert_eq!(
+            g.entered.recv_timeout(WORKER_TIMEOUT).unwrap(),
+            "object.import"
+        );
+        // The send queues behind the import.
+        common::app_mut(&mut h).apply(&ctx, vec![Action::Send { doc_id }]);
+        // An agent picks a real plotter meanwhile.
+        s.lock()
+            .unwrap()
+            .execute("job.set_plotter", json!({ "id": real }), Origin::Agent)
+            .unwrap();
+        g.release.send(()).unwrap();
+        g.release.send(()).unwrap();
+        common::settle(&mut h);
+        let texts: Vec<String> = common::app(&h)
+            .ui
+            .toasts
+            .iter()
+            .map(|t| t.text.clone())
+            .collect();
+        assert!(
+            texts.iter().any(|t| t == unlocked::PLOTTER_CHANGED),
+            "{real}: {texts:?}"
+        );
+        assert!(
+            !texts
+                .iter()
+                .any(|t| t == flatcraft_engine::job::USB_NOT_AVAILABLE || t.starts_with("Sent")),
+            "{real}: {texts:?}"
+        );
+        let out = dir.path().join("output");
+        let written: Vec<_> = std::fs::read_dir(&out)
+            .map(|r| r.flatten().collect())
+            .unwrap_or_default();
+        assert!(written.is_empty(), "{real}: {written:?}");
+        let st = s.lock().unwrap();
+        assert!(st.cut_log().entries.is_empty(), "{real}");
+        assert!(st.doc().last_sent().is_none(), "{real}");
+        assert!(st.pending_send().is_none(), "{real}");
+    }
+}
+
+/// A send to the simulator that finishes while another tab is active
+/// says so with the simulator toast, naming its document.
+#[test]
+fn a_simulator_send_that_lands_in_another_tab_names_it() {
+    use flatcraft::ui::Action;
+    let dir = tempfile::tempdir().unwrap();
+    let s = common::session(&dir);
+    let mut h = common::harness(&dir, s.clone(), true);
+    common::import_square(&s);
+    s.lock()
+        .unwrap()
+        .execute(
+            "job.set_plotter",
+            json!({ "id": "simulator:silhouette-cameo-2" }),
+            Origin::User,
+        )
+        .unwrap();
+    common::settle(&mut h);
+    let doc_id = s.lock().unwrap().doc().id();
+    let name = common::app(&h).doc_name(doc_id);
+    let g = gate(&s);
+    let ctx = h.ctx.clone();
+    common::app_mut(&mut h).apply(&ctx, vec![Action::Send { doc_id }]);
+    assert_eq!(g.entered.recv_timeout(WORKER_TIMEOUT).unwrap(), "job.send");
+    // Another tab becomes active while it simulates.
+    s.lock()
+        .unwrap()
+        .execute("document.new", json!({}), Origin::User)
+        .unwrap();
+    g.release.send(()).unwrap();
+    common::settle(&mut h);
+    let texts: Vec<String> = common::app(&h)
+        .ui
+        .toasts
+        .iter()
+        .map(|t| t.text.clone())
+        .collect();
+    assert!(
+        texts
+            .iter()
+            .any(|t| *t == flatcraft::ui::simulated_in(&name)),
+        "{texts:?}"
+    );
+}

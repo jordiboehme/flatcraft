@@ -226,7 +226,7 @@ fn execute_on(
     origin: Origin,
 ) -> Result<Value, CommandError> {
     if id == "job.send" {
-        return send(session, doc, params, origin);
+        return send(session, doc, params, origin, false);
     }
     let Some(what) = stale_policy(id) else {
         return locked(session, doc, id, params, origin);
@@ -291,16 +291,41 @@ fn locked(
     }
 }
 
+/// The refusal of [`send_to_simulator`] when the document's plotter is no
+/// longer a simulator.
+pub const PLOTTER_CHANGED: &str = "The plotter changed, so nothing was sent.";
+
+/// `job.send` of the document `doc_id` that only ever simulates: the
+/// window's "Send to Simulator". When the document's plotter is no longer
+/// a simulator by the time it runs (it waited behind another long
+/// command), it is refused with [`PLOTTER_CHANGED`] and nothing is sent,
+/// so a click meant for the simulator never becomes a real cut.
+pub fn send_to_simulator(
+    session: &Mutex<Session>,
+    doc_id: u64,
+    origin: Origin,
+) -> Result<Value, CommandError> {
+    send(
+        session,
+        Some(doc_id),
+        Value::Object(Default::default()),
+        origin,
+        true,
+    )
+}
+
 /// `job.send`: to a simulator the job is planned and simulated off the
 /// lock (`job::simulator_prepare`, `simulate::compute`, then
 /// `job::simulator_finish` under the lock again, while the document and
 /// the profiles are as they were); every other send runs under the lock
-/// ([`locked`]), since it writes files or waits for the person.
+/// ([`locked`]), since it writes files or waits for the person. With
+/// `simulator_only` that other send is refused instead.
 fn send(
     session: &Mutex<Session>,
     doc: Option<u64>,
     params: Value,
     origin: Origin,
+    simulator_only: bool,
 ) -> Result<Value, CommandError> {
     let id = "job.send";
     for _ in 0..TRIES {
@@ -313,6 +338,9 @@ fn send(
                 .ok()
                 .filter(|p| p.transport == flatcraft_device::TransportSpec::Simulator);
             let Some(plotter) = plotter else {
+                if simulator_only {
+                    return Err(CommandError::Refused(PLOTTER_CHANGED.into()));
+                }
                 drop(s);
                 return locked(session, doc, id, params, origin);
             };
@@ -330,7 +358,7 @@ fn send(
                 }
             }
         };
-        let run = compute(id, hook, || crate::simulate::compute(*input));
+        let run = compute(id, hook, || crate::simulate::compute(input.without_hook()));
         let mut s = lock(session);
         let Ok(index) = s.doc_index(key.doc_id) else {
             s.prune_pending();
