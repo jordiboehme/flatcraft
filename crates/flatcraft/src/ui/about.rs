@@ -741,6 +741,40 @@ fn licenses(ui: &mut Ui, st: &mut AboutState) {
 mod tests {
     use super::*;
 
+    /// The wordmark contours belong to [`WORDMARK_SIZE`] and
+    /// [`WORDMARK_SPACING`]: a size or spacing change without new contours
+    /// fails here. IBM Plex Sans Bold, in font units (1000 per em): the
+    /// advances of "FlatCraft" as `hb-shape --features=-liga,-clig,-dlig`
+    /// gives them, the cap height (the F's top), the F's left side bearing
+    /// and the t's right side bearing (fontTools, `hmtx` and `glyf`).
+    #[test]
+    fn the_wordmark_outline_fits_its_size_and_spacing() {
+        const ADVANCES: [f64; 9] = [
+            585.0, 303.0, 563.0, 383.0, 651.0, 390.0, 569.0, 361.0, 383.0,
+        ];
+        const CAP_HEIGHT: f64 = 698.0;
+        const F_LEFT_BEARING: f64 = 77.0;
+        const T_RIGHT_BEARING: f64 = 34.0;
+        assert_eq!(ADVANCES.len(), WORDMARK_TEXT.chars().count());
+        let unit = WORDMARK_SIZE / 1000.0;
+        let boxes: Vec<kurbo::Rect> = WORDMARK
+            .iter()
+            .map(|d| kurbo::Shape::bounding_box(&kurbo::BezPath::from_svg(d).unwrap()))
+            .collect();
+        let all = boxes.iter().copied().reduce(|a, b| a.union(b)).unwrap();
+        // The contours are rounded to 0.01.
+        let near = |got: f64, want: f64, what: &str| {
+            assert!((got - want).abs() <= 0.011, "{what}: {got} vs {want}");
+        };
+        near(boxes[0].y0, -CAP_HEIGHT * unit, "the F's top");
+        near(all.x0, F_LEFT_BEARING * unit, "the left edge");
+        // Every glyph moves on by its advance and the letter spacing; the
+        // last t ends its right side bearing before its advance does.
+        let gaps = (ADVANCES.len() - 1) as f64;
+        let end = ADVANCES.iter().sum::<f64>() * unit + gaps * WORDMARK_SPACING;
+        near(all.x1, end - T_RIGHT_BEARING * unit, "the right edge");
+    }
+
     #[test]
     fn quotes_change_on_every_opening() {
         let mut rng = XorShift::new(3);
