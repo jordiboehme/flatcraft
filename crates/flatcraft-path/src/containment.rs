@@ -2008,9 +2008,9 @@ mod tests {
         // edges are still found.
         assert!(kept.is_kept(Point::new(1.0, 1.0)));
         assert!((kept.distance_to_cut(Point::new(-2.0, 10.0)) - 2.0).abs() < 1e-9);
-        // (An edge 1e300 long squares to infinity, so its nearest point is
-        // only as good as f64 allows: here its end at the origin.)
+        // An edge 1e300 long squares to infinity; it is measured scaled.
         assert!(!kept.is_clear(Point::new(0.2, -0.5), 1.0));
+        assert!(!kept.is_clear(Point::new(5.0, -0.5), 1.0));
         let spans = kept.kept_spans(1.0, -10.0, 10.0);
         assert_eq!(spans.len(), 1, "{spans:?}");
         assert!((spans[0].0 - 0.0).abs() < 1e-9 && spans[0].1 == 10.0);

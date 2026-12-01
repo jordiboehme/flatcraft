@@ -70,14 +70,29 @@ fn indexable(a: Point, b: Point) -> bool {
 }
 
 /// The distance from `p` to the segment `a`-`b` (a point when `a == b`).
+/// A huge segment (an end near 1e300, whose length squared overflows) is
+/// measured in scaled units, and a share along it that still is not a
+/// number takes the nearer end, so the segment is never left out.
 pub fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
     let ab = b - a;
     let len_sq = ab.hypot2();
     if len_sq == 0.0 {
         return p.distance(a);
     }
-    let t = ((p - a).dot(ab) / len_sq).clamp(0.0, 1.0);
-    p.distance(a + t * ab)
+    let mut t = (p - a).dot(ab) / len_sq;
+    if !t.is_finite() {
+        let scale = ab.x.abs().max(ab.y.abs());
+        let (u, v) = ((p - a) / scale, ab / scale);
+        t = u.dot(v) / v.hypot2();
+    }
+    if !t.is_finite() {
+        t = if p.distance(a) <= p.distance(b) {
+            0.0
+        } else {
+            1.0
+        };
+    }
+    p.distance(a + t.clamp(0.0, 1.0) * ab)
 }
 
 /// The cells along `a`-`b` (both indexable), piece by piece.
@@ -352,6 +367,23 @@ mod tests {
         let ids = g.along(Point::new(-3.0, 0.3), Point::new(3.0, 0.9));
         assert_eq!(ids, vec![0]);
         assert_eq!(g.segment(0).2, 0);
+    }
+
+    #[test]
+    fn a_segment_out_to_1e300_is_measured_not_left_out() {
+        let (a, b) = (Point::new(0.0, 0.0), Point::new(1e300, 0.0));
+        // Its length squared overflows: scaled, p lies 2 mm off its middle.
+        let d = segment_distance(Point::new(1e10, 2.0), a, b);
+        assert!((d - 2.0).abs() < 1e-6, "{d}");
+        assert!((segment_distance(Point::new(-3.0, 4.0), a, b) - 5.0).abs() < 1e-9);
+        // A point out at infinity along it still gives a number.
+        let far = segment_distance(Point::new(f64::MAX, f64::MAX), a, Point::new(1e300, 1e300));
+        assert!(!far.is_nan(), "{far}");
+        let mut g = SegmentGrid::default();
+        g.insert(a, b, 0);
+        assert!(
+            (g.nearest(Point::new(1e10, 2.0), |_| true, 0.0, f64::INFINITY) - 2.0).abs() < 1e-6
+        );
     }
 
     /// Both guards: a huge segment stays out of the cells and is still
