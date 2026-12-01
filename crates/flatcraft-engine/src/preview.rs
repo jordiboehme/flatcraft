@@ -482,7 +482,7 @@ pub enum PlanLine {
 /// its own: the window from its theme, a picture from the light theme.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlanInk {
-    /// The cut orange of the mat (`colour::cut_colour`).
+    /// The cut magenta of the mat (`colour::cut_colour`).
     Cut,
     /// The weed blue of the mat (`colour::weed_colour`).
     Weed,

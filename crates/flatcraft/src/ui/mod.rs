@@ -131,6 +131,15 @@ impl Workspace {
             Workspace::Cut => t.accent_cut,
         }
     }
+
+    /// The workspace's colour for text and thin lines: its ink.
+    pub fn ink(self, t: &Tokens) -> egui::Color32 {
+        match self {
+            Workspace::Home => t.text,
+            Workspace::Prepare => t.prepare_ink,
+            Workspace::Cut => t.cut_ink,
+        }
+    }
 }
 
 /// Everything the window shows that is not part of the engine session.

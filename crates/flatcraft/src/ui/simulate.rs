@@ -1633,7 +1633,7 @@ pub const LEGEND_WASTE_MOVE: (&str, &str) = (
 );
 pub const LEGEND_ALIGNMENT: (&str, &str) = (
     "Alignment stroke",
-    "The thick orange line is the alignment stroke: a short first cut in the waste that turns the blade to a known direction.",
+    "The thick magenta line is the alignment stroke: a short first cut in the waste that turns the blade to a known direction.",
 );
 pub const LEGEND_RING: (&str, &str) = (
     "Worst spot",

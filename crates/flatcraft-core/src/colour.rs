@@ -43,16 +43,19 @@ pub fn margin_colour(mat: [u8; 3]) -> [u8; 3] {
     }
 }
 
-/// The colour of cut moves (blade down) on `mat`: the orange of the cut
+/// The cut magenta on light mats: `cut-ink` in DESIGN.md.
+pub const CUT_DEEP: [u8; 3] = [0xB0, 0x14, 0x5A];
+/// The cut magenta on dark mats: `cut-on-mat` in DESIGN.md.
+pub const CUT_BRIGHT: [u8; 3] = [0xFF, 0x7A, 0xB0];
+
+/// The colour of cut moves (blade down) on `mat`: the magenta of the cut
 /// line in the icon style, a deeper one on light mats and a brighter one on
 /// dark ones, whichever reads better. Travel moves use [`contrast_colour`].
 pub fn cut_colour(mat: [u8; 3]) -> [u8; 3] {
-    const DEEP: [u8; 3] = [0xB8, 0x4A, 0x00];
-    const BRIGHT: [u8; 3] = [0xFF, 0x9A, 0x3C];
-    if contrast_ratio(mat, DEEP) >= contrast_ratio(mat, BRIGHT) {
-        DEEP
+    if contrast_ratio(mat, CUT_DEEP) >= contrast_ratio(mat, CUT_BRIGHT) {
+        CUT_DEEP
     } else {
-        BRIGHT
+        CUT_BRIGHT
     }
 }
 
@@ -113,7 +116,7 @@ pub fn grid_line_colour(mat: [u8; 3]) -> [u8; 3] {
 /// The colour of a commanded path that is not graded (firmware mode in
 /// the simulation picture): an indigo, deep on light mats and pale on
 /// dark ones, whichever stands out better from both the mat and its grid
-/// lines. Never a grade colour, the cut orange or the grid's own colour.
+/// lines. Never a grade colour, the cut magenta or the grid's own colour.
 pub fn commanded_colour(mat: [u8; 3]) -> [u8; 3] {
     const DEEP: [u8; 3] = [0x3B, 0x3F, 0xB6];
     const PALE: [u8; 3] = [0xC7, 0xD2, 0xFE];
@@ -149,7 +152,7 @@ pub const WEED_DARK: [u8; 3] = [0x4A, 0x86, 0xE8];
 /// The colour of weed paths on `mat`: the theme's blue (`preferred`, one
 /// of [`WEED_LIGHT`] and [`WEED_DARK`]) when it reads on the mat (ratio at
 /// least 3), else whichever of the two reads better. A blue, so it is
-/// never the cut orange nor the Prepare and selection teal; the dashes
+/// never the cut magenta nor the Prepare and selection teal; the dashes
 /// tell weed paths apart without colour too.
 pub fn weed_colour(mat: [u8; 3], preferred: [u8; 3]) -> [u8; 3] {
     if contrast_ratio(mat, preferred) >= 3.0 {
@@ -222,15 +225,23 @@ mod tests {
     }
 
     #[test]
-    fn cut_orange_reads_on_paper_and_dark_and_differs_from_the_selection() {
-        for mat in [[0xFB, 0xF4, 0xE4], [0x20, 0x22, 0x26]] {
+    fn cut_magenta_reads_on_paper_and_dark_and_differs_from_the_selection() {
+        // The presets' paper, a dark mat, the brand mat and the default mats.
+        for mat in [
+            [0xFB, 0xF4, 0xE4],
+            [0x20, 0x22, 0x26],
+            [0x0E, 0x35, 0x33],
+            [0xFF, 0xFF, 0xFF],
+            [0xE8, 0xE9, 0xEB],
+        ] {
             let c = cut_colour(mat);
             assert!(contrast_ratio(c, mat) >= 3.0, "{mat:?}");
             assert_ne!(c, selection_colour(mat));
             assert_ne!(c, contrast_colour(mat));
         }
-        assert_eq!(cut_colour([0xFB, 0xF4, 0xE4]), [0xB8, 0x4A, 0x00]);
-        assert_eq!(cut_colour([0x20, 0x22, 0x26]), [0xFF, 0x9A, 0x3C]);
+        assert_eq!(cut_colour([0xFB, 0xF4, 0xE4]), CUT_DEEP);
+        assert_eq!(cut_colour([0x20, 0x22, 0x26]), CUT_BRIGHT);
+        assert_eq!(cut_colour([0x0E, 0x35, 0x33]), CUT_BRIGHT);
     }
 
     #[test]

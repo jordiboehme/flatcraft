@@ -1846,7 +1846,7 @@ fn pills(
                 });
             }
             if let Some(w) = &snap.mat_warning {
-                pill(ui, t.accent_cut, &mut |ui| {
+                pill(ui, t.warn, &mut |ui| {
                     ui.label(w.as_str());
                 });
             }

@@ -433,7 +433,7 @@ pub(crate) fn take_notice(st: &mut ProfilesState) -> Option<String> {
 /// or Close while a draft has unsaved edits.
 pub(crate) fn discard_banner(ui: &mut Ui, st: &mut ProfilesState, t: &Tokens) {
     egui::Frame::new()
-        .stroke(egui::Stroke::new(1.0, t.accent_cut))
+        .stroke(egui::Stroke::new(1.0, t.warn))
         .corner_radius(t.radius)
         .inner_margin(egui::Margin::same(metrics::SPACE_8 as i8))
         .show(ui, |ui| {

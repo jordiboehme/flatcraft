@@ -327,11 +327,7 @@ impl Dialog {
                                 let mut out = None;
                                 // The accent fill with a text that keeps
                                 // its contrast in both themes.
-                                let (fill, ink) = if t.is_dark() {
-                                    (t.accent_prepare, t.bg)
-                                } else {
-                                    (t.icon_accent, Color32::WHITE)
-                                };
+                                let (fill, ink) = t.prepare_button();
                                 // Right to left: the primary action is last.
                                 let primary = self.primary.as_ref();
                                 if let Some(label) = primary {

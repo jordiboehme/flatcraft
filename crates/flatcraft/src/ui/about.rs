@@ -17,6 +17,7 @@ use kurbo::Point;
 use super::Action;
 use super::icons::{self, Icon};
 use super::rng::XorShift;
+use super::theme;
 use super::theme::Tokens;
 
 /// The release motto under the version. It is set per release.
@@ -174,12 +175,11 @@ const TRAIL_STEP_MM: f64 = 0.4;
 /// Animation speeds, blade down and up, in mm (of the banner) per second.
 const CUT_SPEED: f64 = 70.0;
 const TRAVEL_SPEED: f64 = 220.0;
-/// The banner's cut colour (`--cut`, neon magenta): the knife and its cuts.
-const CUT: Color32 = Color32::from_rgb(0xFF, 0x3D, 0x8B);
-/// The banner's paper colour (`--paper`): the ring around the knife tip.
-const PAPER: Color32 = Color32::from_rgb(0xF3, 0xEC, 0xDD);
-/// The support buttons' colour (Ko-fi and PayPal).
-const PINK: Color32 = Color32::from_rgb(0xE2, 0x4A, 0x8D);
+/// The banner's cut colour (the brand's neon magenta): the knife and its
+/// cuts. The banner looks the same in both themes.
+const CUT: Color32 = theme::brand::CUT;
+/// The banner's paper colour: the ring around the knife tip.
+const PAPER: Color32 = theme::brand::PAPER;
 const WIDTH: f32 = 560.0;
 
 /// What the dialog shows.
@@ -657,7 +657,7 @@ fn credits(ui: &mut Ui, st: &mut AboutState, t: &Tokens, actions: &mut Vec<Actio
     ui.vertical_centered(|ui| {
         ui.label(RichText::new("FlatCraft").font(metrics::display()));
         ui.label(RichText::new(version_line()).color(t.text_dim));
-        ui.label(RichText::new(MOTTO).italics().color(t.accent_cut));
+        ui.label(RichText::new(MOTTO).italics().color(t.cut_ink));
         ui.add_space(metrics::SPACE_8);
         ui.label(RichText::new(TAGLINE).font(metrics::title()));
         for line in PITCH_LINES {
@@ -666,8 +666,9 @@ fn credits(ui: &mut Ui, st: &mut AboutState, t: &Tokens, actions: &mut Vec<Actio
         ui.add_space(metrics::SPACE_8);
     });
     centered_row(ui, "buttons", |ui| {
+        let (fill, ink) = t.cut_button();
         for (name, url) in [("Ko-fi", KOFI_URL), ("PayPal", PAYPAL_URL)] {
-            let support = egui::Button::new(RichText::new(name).color(Color32::WHITE)).fill(PINK);
+            let support = egui::Button::new(RichText::new(name).color(ink)).fill(fill);
             if ui.add(support).clicked() {
                 actions.push(Action::OpenUrl(url.to_string()));
             }
@@ -688,7 +689,7 @@ fn credits(ui: &mut Ui, st: &mut AboutState, t: &Tokens, actions: &mut Vec<Actio
     });
     centered_row(ui, "made-with", |ui| {
         ui.label(small(MADE_WITH));
-        let heart = icons::texture_colored(ui.ctx(), Icon::Heart, metrics::ICON_SMALL, PINK);
+        let heart = icons::texture_colored(ui.ctx(), Icon::Heart, metrics::ICON_SMALL, t.cut_ink);
         ui.add(
             egui::Image::from_texture(egui::load::SizedTexture::new(
                 heart.id(),

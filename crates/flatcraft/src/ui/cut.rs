@@ -1734,7 +1734,7 @@ fn sim_canvas(
 /// number. `show` leaves out the order (numbers, dots and arrows), the
 /// travel and the weed paths. Returns true when the order numbers are
 /// left out because too many starts are on screen.
-/// Cut moves, start dots and arrows are in the cut orange (`cut`), weed
+/// Cut moves, start dots and arrows are in the cut magenta (`cut`), weed
 /// paths dashed in the weed blue (`weed`), travel and the order numbers in
 /// the mat's contrast colour, so all read on any mat.
 #[allow(clippy::too_many_arguments)]

@@ -1455,7 +1455,7 @@ pub(crate) fn draw_area(
                 m.grid.width_mm,
                 m.grid.height_mm,
             ));
-            let band = t.accent_cut.gamma_multiply(0.22);
+            let band = t.warn.gamma_multiply(0.22);
             for r in outside(grid, a) {
                 painter.rect_filled(r, 0.0, band);
             }

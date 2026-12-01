@@ -318,7 +318,7 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
                     }
                     if let Some(status) = agent {
                         let color = if status == "Agent connected" {
-                            t.accent_prepare
+                            t.prepare_ink
                         } else {
                             t.text_dim
                         };
@@ -577,7 +577,7 @@ fn doc_tab(
             .galley(egui::pos2(x, text_y), name.clone(), color);
         if let Some(dot) = dot {
             let at = egui::pos2(x + name.size().x, rect.center().y - dot.size().y / 2.0);
-            ui.painter().galley(at, dot, t.accent_cut);
+            ui.painter().galley(at, dot, t.changed);
         }
         if active || hovered {
             if close.hovered() {

@@ -742,7 +742,7 @@ fn recent(
             )
         };
         let resp =
-            ui.add(egui::Button::new(RichText::new(&label).color(t.accent_prepare)).frame(false));
+            ui.add(egui::Button::new(RichText::new(&label).color(t.prepare_ink)).frame(false));
         groups::card(&resp, &label, &hint, None, false);
         if resp.clicked() {
             app.ui.home.show_all = !app.ui.home.show_all;
@@ -902,7 +902,7 @@ fn recent_row(
         let right = rect.right() - 14.0;
         if let Some(doc) = row.open {
             let badge =
-                painter.layout_no_wrap("Open now".into(), metrics::caption(), t.accent_prepare);
+                painter.layout_no_wrap("Open now".into(), metrics::caption(), t.prepare_ink);
             let pad = Vec2::new(7.0, 2.0);
             let b = Rect::from_min_size(
                 egui::pos2(
@@ -912,7 +912,7 @@ fn recent_row(
                 badge.size() + 2.0 * pad,
             );
             painter.rect_filled(b, t.ribbon_radius, t.accent_prepare.gamma_multiply(0.18));
-            painter.galley(b.min + pad, badge, t.accent_prepare);
+            painter.galley(b.min + pad, badge, t.prepare_ink);
             if resp.clicked() {
                 let w = row.workspace.unwrap_or(super::Workspace::Prepare);
                 actions.push(Action::ShowOpen(doc, w));
@@ -922,7 +922,7 @@ fn recent_row(
             let ws = row.workspace;
             let when_g = painter.layout_no_wrap(when.clone(), metrics::secondary(), t.text_dim);
             let ws_g = ws.map(|w| {
-                painter.layout_no_wrap(w.name().into(), metrics::secondary(), w.accent(t))
+                painter.layout_no_wrap(w.name().into(), metrics::secondary(), w.ink(t))
             });
             let h = when_g.size().y + ws_g.as_ref().map_or(0.0, |g| g.size().y + 2.0);
             let top = rect.center().y - h / 2.0;
@@ -935,7 +935,7 @@ fn recent_row(
                 let y = top + when_g.size().y + 2.0;
                 let x = right - g.size().x;
                 painter.circle_filled(egui::pos2(x - 7.0, y + g.size().y / 2.0), 3.0, w.accent(t));
-                painter.galley(egui::pos2(x, y), g, w.accent(t));
+                painter.galley(egui::pos2(x, y), g, w.ink(t));
             }
             if resp.clicked() {
                 actions.push(Action::Open(row.path.clone()));

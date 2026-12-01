@@ -728,7 +728,7 @@ fn big_host_job_display_stays_near_the_cap() {
 }
 
 /// Firmware mode draws the commanded path in the mat's neutral contrast
-/// colour, never in a colour of the grade or the cut orange, on a light
+/// colour, never in a colour of the grade or the cut magenta, on a light
 /// and on a dark mat.
 #[test]
 fn firmware_preview_draws_the_commanded_path_neutral() {

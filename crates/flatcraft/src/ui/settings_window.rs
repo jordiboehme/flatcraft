@@ -1091,11 +1091,7 @@ fn footer_ui(
                 out = Some(Footer::Restore);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let (fill, ink) = if t.is_dark() {
-                    (t.accent_prepare, t.bg)
-                } else {
-                    (t.icon_accent, Color32::WHITE)
-                };
+                let (fill, ink) = t.prepare_button();
                 let ok = ui.add(
                     egui::Button::new(RichText::new("OK").color(ink).strong())
                         .fill(fill)
@@ -1779,7 +1775,7 @@ fn agents(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
         row_ui(ui, cx, "allow_agent_cuts", |ui| {
             let r = ui.checkbox(&mut d.allow_agent_cuts, "Allow agents to start cuts");
             let warn = if d.allow_agent_cuts {
-                t.accent_cut
+                t.warn_text
             } else {
                 t.text_dim
             };
