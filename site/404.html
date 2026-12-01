@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Page not found - FlatCraft</title>
+  <meta name="description" content="This page got weeded. Head back to FlatCraft.">
+  <meta name="robots" content="noindex">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#FBF8F1">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0A2120">
+  <script>
+    (function () {
+      try {
+        var t = localStorage.getItem("flatcraft-theme");
+        if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/assets/img/apple-touch-icon.png">
+  <link rel="stylesheet" href="/assets/css/site.css">
+  <script src="/assets/js/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header">
+    <div class="wrap">
+      <a class="brand" href="/" aria-label="FlatCraft home">
+        <img src="/assets/img/mark.svg" width="32" height="32" alt="">
+        <span class="word">Flat<span class="craft">Craft</span></span>
+      </a>
+      <div class="header-actions">
+        <button class="icon-btn theme-toggle" type="button" aria-label="Switch the theme" title="Switch the theme">
+          <svg class="icon icon-sun" aria-hidden="true"><use href="/assets/icons/lucide.svg#sun"/></svg>
+          <svg class="icon icon-moon" aria-hidden="true"><use href="/assets/icons/lucide.svg#moon"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+  <main id="main" class="lost mat-bg">
+    <div class="wrap">
+      <p class="big" aria-hidden="true">404</p>
+      <h1>This page got weeded.</h1>
+      <p class="lead" style="margin: 0 auto 28px;">This is not the page you're looking for. It was peeled off the mat, or it never was on it.</p>
+      <div class="btn-row">
+        <a class="btn btn-primary" href="/">
+          <svg class="icon" aria-hidden="true"><use href="/assets/icons/lucide.svg#house"/></svg>
+          Back to FlatCraft
+        </a>
+        <a class="btn btn-secondary" href="https://github.com/jordiboehme/flatcraft">
+          <svg class="icon" aria-hidden="true"><use href="/assets/icons/lucide.svg#code-xml"/></svg>
+          FlatCraft on GitHub
+        </a>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

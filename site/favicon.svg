@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
+  <!-- Temporary FlatCraft mark for the website: a piece of paper cut out of a cutting mat. Replaced when the app icon is final. -->
+  <rect width="64" height="64" rx="14" fill="#144C48"/>
+  <g stroke="#7FE0D2" stroke-opacity="0.35" stroke-width="1">
+    <path d="M16 4V60M32 4V60M48 4V60M4 16H60M4 32H60M4 48H60"/>
+  </g>
+  <circle cx="32" cy="32" r="17" fill="none" stroke="#F2A33A" stroke-width="3" stroke-dasharray="4 4"/>
+  <circle cx="35" cy="29" r="13" fill="#F3ECDD"/>
+</svg>

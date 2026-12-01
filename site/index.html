@@ -1,0 +1,538 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FlatCraft - your cutting plotter, leveled up</title>
+  <meta name="description" content="FlatCraft is a free, open-source desktop app for cutting plotters. Import a design, place it on the mat, check the cut with a knife simulator and send it. Agents welcome through MCP. No account, no cloud.">
+  <link rel="canonical" href="https://flatcraft.diy/">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#FBF8F1">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0A2120">
+  <script>
+    // Set the stored theme before the first paint, so there is no flash.
+    (function () {
+      try {
+        var t = localStorage.getItem("flatcraft-theme");
+        if (t === "light" || t === "dark") document.documentElement.setAttribute("data-theme", t);
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="assets/img/apple-touch-icon.png">
+  <link rel="preload" href="assets/fonts/IBMPlexSans-Regular-Latin1.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/IBMPlexSans-Bold-Latin1.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="assets/css/site.css">
+
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="FlatCraft">
+  <meta property="og:url" content="https://flatcraft.diy/">
+  <meta property="og:title" content="FlatCraft - your cutting plotter, leveled up">
+  <meta property="og:description" content="A free, open-source desktop app for cutting plotters. Import, arrange, simulate and cut. Agents welcome. No account, no cloud.">
+  <meta property="og:image" content="https://flatcraft.diy/assets/img/og-image.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="FlatCraft: your cutting plotter, leveled up. A paper circle cut out of a teal cutting mat.">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="FlatCraft - your cutting plotter, leveled up">
+  <meta name="twitter:description" content="A free, open-source desktop app for cutting plotters. Import, arrange, simulate and cut. Agents welcome.">
+  <meta name="twitter:image" content="https://flatcraft.diy/assets/img/og-image.png">
+  <meta name="twitter:image:alt" content="FlatCraft: your cutting plotter, leveled up. A paper circle cut out of a teal cutting mat.">
+
+  <script src="assets/js/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap">
+      <a class="brand" href="#top" aria-label="FlatCraft, back to the top">
+        <img src="assets/img/mark.svg" width="32" height="32" alt="">
+        <span class="word">Flat<span class="craft">Craft</span></span>
+      </a>
+      <nav id="site-nav" class="nav" aria-label="Main">
+        <a href="#how">How it works</a>
+        <a href="#features">Features</a>
+        <a href="#agents">Agents</a>
+        <a href="#safety">Safety</a>
+        <a href="#roadmap">Roadmap</a>
+        <a href="#download">Download</a>
+      </nav>
+      <div class="header-actions">
+        <a class="icon-btn" href="https://github.com/jordiboehme/flatcraft" aria-label="FlatCraft on GitHub" title="FlatCraft on GitHub">
+          <svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#code-xml"/></svg>
+        </a>
+        <button class="icon-btn theme-toggle" type="button" aria-label="Switch the theme" title="Switch the theme">
+          <svg class="icon icon-sun" aria-hidden="true"><use href="assets/icons/lucide.svg#sun"/></svg>
+          <svg class="icon icon-moon" aria-hidden="true"><use href="assets/icons/lucide.svg#moon"/></svg>
+        </button>
+        <button class="icon-btn menu-toggle" type="button" aria-label="Menu" aria-expanded="false" aria-controls="site-nav">
+          <svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#menu"/></svg>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- Hero -->
+    <section class="hero mat-bg" id="top" aria-labelledby="hero-title">
+      <div class="wrap">
+        <p class="status-pill"><span class="dot" aria-hidden="true"></span>Early days: first release coming soon</p>
+        <p class="eyebrow">Open source · Rust · MCP</p>
+        <h1 id="hero-title"><span class="flat">Your cutting plotter,</span><br><span class="accent">leveled up.</span></h1>
+        <p class="lead">FlatCraft is a free desktop app for cutting plotters. Bring in a design, place it on the mat, check the cut and send it. Or let your AI agent prepare the job. You bought the plotter, so you decide how it cuts.</p>
+        <div class="btn-row">
+          <a class="btn btn-primary" href="#download">
+            <svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#download"/></svg>
+            Get FlatCraft
+          </a>
+          <a class="btn btn-secondary" href="https://github.com/jordiboehme/flatcraft">
+            <svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#star"/></svg>
+            Star on GitHub
+          </a>
+        </div>
+        <p class="hero-meta">
+          <span><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#scissors"/></svg>Silhouette Cameo 2 first</span>
+          <span><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#cpu"/></svg>Builds on macOS, Windows and Linux</span>
+          <span><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#heart"/></svg>MPL-2.0, no account, no cloud</span>
+        </p>
+        <figure class="shot">
+          <picture>
+            <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/hero-dark.svg">
+            <img src="assets/shots/hero-light.svg" width="1440" height="900" alt="The FlatCraft window in the Prepare workspace, with a sticker sheet on the cutting mat (placeholder until the screenshot is ready)" fetchpriority="high">
+          </picture>
+        </figure>
+      </div>
+    </section>
+
+    <!-- Why -->
+    <section id="why" aria-labelledby="why-title">
+      <div class="wrap story">
+        <div>
+          <p class="eyebrow">Why FlatCraft</p>
+          <h2 id="why-title">Not broken. Just abandoned.</h2>
+          <p>You have a cutting plotter. It works fine. The software that drives it is about to stop working on your computer. That's how good machines end up in landfill.</p>
+          <p>FlatCraft is the way out. It works like a slicer for 3D printers: one profile per plotter, one per material, your own presets on top. Slic3r and PrusaSlicer showed how good that feels for printers. FlatCraft brings it to flat things.</p>
+          <p>One Rust app. No account, no cloud, no subscription, no telemetry. Where we're going, we don't need logins.</p>
+        </div>
+        <blockquote class="quote">
+          <p>"Failure is always an option."</p>
+          <footer>- <cite>Adam Savage</cite>. Giving up on a working machine shouldn't be.</footer>
+        </blockquote>
+      </div>
+    </section>
+
+    <!-- How it works -->
+    <section id="how" class="alt" aria-labelledby="how-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">How it works</p>
+          <h2 id="how-title">From design to cut in four steps.</h2>
+          <p class="lead">No vector editor and no node fiddling. Bring it in, place it, check it, cut it.</p>
+        </div>
+        <ol class="steps">
+          <li class="step">
+            <span class="step-num">01 / Import</span>
+            <svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#import"/></svg>
+            <h3>Bring in a design.</h3>
+            <p>SVG comes in at its true size. PNG, JPEG, WebP and GIF are traced into cut lines.</p>
+          </li>
+          <li class="step">
+            <span class="step-num">02 / Prepare</span>
+            <svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#move"/></svg>
+            <h3>Place it on the mat.</h3>
+            <p>Move, scale, rotate, copy and arrange on a mat that knows its printed grid.</p>
+          </li>
+          <li class="step">
+            <span class="step-num">03 / Check</span>
+            <svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#play"/></svg>
+            <h3>Watch the cut first.</h3>
+            <p>Play the job like a video. The knife simulator grades it before you waste any vinyl.</p>
+          </li>
+          <li class="step">
+            <span class="step-num">04 / Cut</span>
+            <svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#scissors"/></svg>
+            <h3>Send it.</h3>
+            <p>Today the job goes to File Output: the exact bytes your plotter would get. Cutting over USB is next.</p>
+          </li>
+        </ol>
+        <p class="step-note">Honest status: FlatCraft doesn't drive a plotter over USB yet. It prepares every job up to the blade, simulates it and writes it to a file.</p>
+      </div>
+    </section>
+
+    <!-- Workspaces -->
+    <section id="features" aria-labelledby="features-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Features</p>
+          <h2 id="features-title">Built for cut quality.</h2>
+          <p class="lead">Two workspaces: Prepare to place and size your design, Cut to see every move and send the job. Every button has a hover card that says what it does, in plain words.</p>
+        </div>
+
+        <div class="spot">
+          <div class="spot-text">
+            <p><span class="tag">Prepare</span></p>
+            <h3>Place it, size it, done.</h3>
+            <ul class="ticks">
+              <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#check"/></svg><span><strong>Import in true size.</strong> SVG in px, mm or inches comes in at the right size.</span></li>
+              <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#check"/></svg><span><strong>Cut what you mean.</strong> All lines as drawn, the outline of each object, one merged outline or only what you can see. The canvas shows every shape the way it will be cut.</span></li>
+              <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#check"/></svg><span><strong>Arrange like a slicer.</strong> Align, distribute, group, copy in rows or in a circle, and auto-arrange.</span></li>
+              <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#check"/></svg><span><strong>Linked source files.</strong> Changed it in another app? Reload. Moved it? Reconnect. The project keeps its own copy.</span></li>
+            </ul>
+          </div>
+          <figure class="shot">
+            <picture>
+              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/prepare-dark.svg">
+              <img src="assets/shots/prepare-light.svg" width="1440" height="900" loading="lazy" alt="The Prepare workspace with one object selected and the inspector open (placeholder until the screenshot is ready)">
+            </picture>
+          </figure>
+        </div>
+
+        <div class="spot flip">
+          <div class="spot-text">
+            <p><span class="tag">Cut</span></p>
+            <h3>See every move before the blade does.</h3>
+            <ul class="ticks">
+              <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#check"/></svg><span><strong>Holes before outlines,</strong> so a piece never moves before it's done. An overcut closes every shape.</span></li>
+              <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#check"/></svg><span><strong>Pick the cut order:</strong> best quality, fastest, or the outlines last. Numbers on the mat show it.</span></li>
+              <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#check"/></svg><span><strong>Keep what you need:</strong> the pieces, the sheet as a stencil, or both. Weed boxes and lines make the waste easy to peel off.</span></li>
+              <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#check"/></svg><span><strong>File Output:</strong> the exact bytes, plus a readable listing that names the object, path and pass of every command. Think G-code for your plotter.</span></li>
+            </ul>
+          </div>
+          <figure class="shot">
+            <picture>
+              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/cut-dark.svg">
+              <img src="assets/shots/cut-light.svg" width="1440" height="900" loading="lazy" alt="The Cut screen with the cut order numbers and the travel path on the mat (placeholder until the screenshot is ready)">
+            </picture>
+          </figure>
+        </div>
+
+        <div class="spot">
+          <div class="spot-text">
+            <p><span class="tag">Simulate</span></p>
+            <h3>Measured, not guessed.</h3>
+            <p>A drag knife is a tiny caster wheel with a blade on it. FlatCraft simulates the blade tip along the planned path, grades the cut and shows the worst spots before you waste any vinyl.</p>
+            <ul class="ticks">
+              <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#check"/></svg><span><strong>A quiet quality check</strong> runs in the background and speaks up only when a job is worth a look.</span></li>
+              <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#check"/></svg><span><strong>Hints, not walls.</strong> Tiny shapes, objects that nearly touch, an iron-on design that needs a mirror: FlatCraft tells you and offers a fix. Your layout is never blocked.</span></li>
+            </ul>
+          </div>
+          <figure class="shot">
+            <picture>
+              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/simulate-dark.svg">
+              <img src="assets/shots/simulate-light.svg" width="1440" height="900" loading="lazy" alt="The simulation view of the Cut screen with the grade and the worst spots marked (placeholder until the screenshot is ready)">
+            </picture>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <!-- Feature cards -->
+    <section class="alt" aria-labelledby="more-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">More inside</p>
+          <h2 id="more-title">The details that save a sheet.</h2>
+        </div>
+        <div class="cards">
+          <article class="card">
+            <picture>
+              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/trace-dark.svg">
+              <img src="assets/shots/trace-light.svg" width="800" height="500" loading="lazy" alt="The Trace dialog with its live preview (placeholder)">
+            </picture>
+            <div class="card-body">
+              <h3><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#spline"/></svg>Trace pictures</h3>
+              <p>A live preview, and a count of the specks it cleans up. Dust on a scan doesn't turn into confetti.</p>
+            </div>
+          </article>
+          <article class="card">
+            <picture>
+              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/weeding-dark.svg">
+              <img src="assets/shots/weeding-light.svg" width="800" height="500" loading="lazy" alt="A design with a weed box and weed lines (placeholder)">
+            </picture>
+            <div class="card-body">
+              <h3><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#square-dashed"/></svg>Weeding planned</h3>
+              <p>A box around the design and lines through the waste, so the vinyl comes off in strips, not in tears.</p>
+            </div>
+          </article>
+          <article class="card">
+            <picture>
+              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/mat-dark.svg">
+              <img src="assets/shots/mat-light.svg" width="800" height="500" loading="lazy" alt="A cutting mat with its printed grid and the 0,0 origin (placeholder)">
+            </picture>
+            <div class="card-body">
+              <h3><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#grid-3x3"/></svg>Mats that know their grid</h3>
+              <p>FlatCraft's 0,0 is the 0,0 printed on your mat. What you see on the canvas is where the blade goes.</p>
+            </div>
+          </article>
+          <article class="card">
+            <picture>
+              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/materials-dark.svg">
+              <img src="assets/shots/materials-light.svg" width="800" height="500" loading="lazy" alt="The material presets in the Profiles window (placeholder)">
+            </picture>
+            <div class="card-body">
+              <h3><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#layers"/></svg>Profiles, slicer style</h3>
+              <p>Plotter, material and mat presets with inheritance. Common materials are ready out of the box, as starting values for a test cut.</p>
+            </div>
+          </article>
+          <article class="card">
+            <picture>
+              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/hints-dark.svg">
+              <img src="assets/shots/hints-light.svg" width="800" height="500" loading="lazy" alt="Hint cards in the Cut panel (placeholder)">
+            </picture>
+            <div class="card-body">
+              <h3><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#lightbulb"/></svg>Hints for beginners</h3>
+              <p>Every action, group and setting explains itself. Something that doesn't apply right now stays visible, dimmed, and says why.</p>
+            </div>
+          </article>
+          <article class="card">
+            <picture>
+              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/test-patterns-dark.svg">
+              <img src="assets/shots/test-patterns-light.svg" width="800" height="500" loading="lazy" alt="A test strip and its reading guide (placeholder)">
+            </picture>
+            <div class="card-body">
+              <h3><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#flask-conical"/></svg>Test patterns</h3>
+              <p>A short test strip before a job, or a full square sheet for a new blade. A reading guide says which setting to change.</p>
+            </div>
+          </article>
+        </div>
+
+        <div class="mini-grid">
+          <div class="mini">
+            <h3><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#sliders-horizontal"/></svg>One app, many plotters</h3>
+            <p>Every machine gets a profile: the language it speaks and what it can do. A new plotter is a new profile, not a new app.</p>
+          </div>
+          <div class="mini">
+            <h3><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#file-code"/></svg>Nothing moves by accident</h3>
+            <p>File Output is the default device. You see the job before any blade does.</p>
+          </div>
+          <div class="mini">
+            <h3><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#shield-check"/></svg>Local only</h3>
+            <p>No cloud services and no telemetry. Your designs stay on your machine.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Agents -->
+    <section id="agents" class="agents" aria-labelledby="agents-title">
+      <div class="wrap agents-grid">
+        <div>
+          <p class="eyebrow">AI agents / Model Context Protocol</p>
+          <h2 id="agents-title">Agents welcome. The blade stays yours.</h2>
+          <p class="lead">FlatCraft speaks <a href="https://modelcontextprotocol.io">MCP</a> over stdio. Your agent's client starts it, so there's no server to run, no port and no token.</p>
+          <p>Everything a person can do, an agent can do too, from the same command list: import, trace, arrange, pick plotter, material and mat, preview and send to File Output. With <code>--window</code> the app opens and you watch the agent work.</p>
+          <div class="callout">
+            <svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#hand"/></svg>
+            <p>An agent can prepare a job, but a real cut is your call. When USB cutting arrives, a cut an agent starts waits for your click in the window, or for a setting you turned on yourself. An agent can't change your preferences either.</p>
+          </div>
+        </div>
+        <div>
+          <div class="terminal" role="group" aria-label="Add FlatCraft to Claude Code">
+            <div class="terminal-bar" aria-hidden="true"><span></span><span></span><span></span></div>
+<pre><code><span class="c"># Claude Code: add FlatCraft as an MCP server</span>
+<span class="p">$</span> claude mcp add flatcraft -- /path/to/flatcraft mcp --window</code></pre>
+          </div>
+          <table class="tools">
+            <caption class="visually-hidden">The tools of the FlatCraft MCP server</caption>
+            <thead><tr><th scope="col">Tool</th><th scope="col">What it does</th></tr></thead>
+            <tbody>
+              <tr><td><code>version</code></td><td>App version, the active plotter and material, and whether a window is open</td></tr>
+              <tr><td><code>list_commands</code></td><td>All commands, with an optional filter</td></tr>
+              <tr><td><code>describe_command</code></td><td>The description and parameter schema of one command</td></tr>
+              <tr><td><code>execute</code></td><td>Runs a command as an agent</td></tr>
+              <tr><td><code>document</code></td><td>The state of the active document</td></tr>
+              <tr><td><code>preview</code></td><td>A PNG of the canvas or of the cut path</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- Safety -->
+    <section id="safety" aria-labelledby="safety-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Safety first</p>
+          <h2 id="safety-title">A blade has no undo button.</h2>
+          <p class="lead">Today FlatCraft writes files and never moves a blade. These rules are built in already, so they hold from the first USB cut on.</p>
+        </div>
+        <div class="rules">
+          <div class="rule">
+            <svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#shield-check"/></svg>
+            <div><h3>No calibration writes</h3><p>FlatCraft can't send the commands that change a plotter's factory calibration. A last check on every byte refuses anything it doesn't know.</p></div>
+          </div>
+          <div class="rule">
+            <svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#pause"/></svg>
+            <div><h3>No half jobs</h3><p>A job that was sent completely ends with "home". If a write fails halfway, FlatCraft sends nothing more. Don't panic: use the stop button on the machine.</p></div>
+          </div>
+          <div class="rule">
+            <svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#hand"/></svg>
+            <div><h3>People confirm real cuts</h3><p>An agent can prepare a cut, but a USB cut needs your click or a setting you turned on yourself.</p></div>
+          </div>
+          <div class="rule">
+            <svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#ruler"/></svg>
+            <div><h3>No double knife correction</h3><p>The blade offset is corrected in exactly one place, on the plotter or in FlatCraft, never both.</p></div>
+          </div>
+        </div>
+        <p class="punch">With great power comes great responsibility. With great force comes a cut mat.</p>
+      </div>
+    </section>
+
+    <!-- Roadmap -->
+    <section id="roadmap" class="alt" aria-labelledby="roadmap-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Roadmap</p>
+          <h2 id="roadmap-title">Where it's going.</h2>
+          <p class="lead">No dates. It ships when it cuts clean. Built in the open, one reviewed change at a time.</p>
+        </div>
+        <div class="road">
+          <div class="lane now">
+            <h3><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#check"/></svg>Works today</h3>
+            <ul>
+              <li>Import in true size and trace pictures</li>
+              <li>Arrange, copy and auto-arrange on the mat</li>
+              <li>Cut modes, cut order and weeding</li>
+              <li>The knife simulator and its quality grade</li>
+              <li>Plotter, material and mat profiles</li>
+              <li>Test patterns with a reading guide</li>
+              <li>File Output and the MCP server</li>
+            </ul>
+          </div>
+          <div class="lane next">
+            <h3><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#package"/></svg>Coming in 0.1.0</h3>
+            <ul>
+              <li>Several jobs in one project, and export devices: SVG for Cricut, DXF for Silhouette Studio Basic Edition and files for ScanNCut</li>
+              <li>A material database</li>
+              <li>Snapping</li>
+              <li>An offset tool</li>
+              <li>Text with your system fonts, as an outline or as a centre line for pens</li>
+              <li>Stencil bridges, so the middle of an O stays put</li>
+              <li>Steps: pen and blade changes in one project, with a pause in between</li>
+            </ul>
+          </div>
+          <div class="lane">
+            <h3><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#route"/></svg>After that</h3>
+            <ul>
+              <li>Cutting over USB on a real plotter, the Silhouette Cameo 2 first</li>
+              <li>A calibration and mat assistant that measures your mat's grid</li>
+              <li>Several machines at once: queue, pause, resume or stop</li>
+              <li>Wi-Fi for USB plotters with a small ESP32 board</li>
+              <li>A signed app, Homebrew and updates from inside the app</li>
+            </ul>
+          </div>
+        </div>
+        <p class="step-note">Star the repo if you want to see it cut. Don't stop believin'.</p>
+      </div>
+    </section>
+
+    <!-- Download -->
+    <section id="download" aria-labelledby="download-title">
+      <div class="wrap">
+        <div class="download-box cut-frame">
+          <div>
+            <p class="eyebrow">Download</p>
+            <h2 id="download-title">Get FlatCraft.</h2>
+            <p><strong>The first release is coming soon.</strong> There's nothing to download yet. Watch the releases page on GitHub, or build it today.</p>
+            <div class="btn-row">
+              <a class="btn btn-primary" href="https://github.com/jordiboehme/flatcraft/releases/latest">
+                <svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#package"/></svg>
+                Releases on GitHub
+              </a>
+              <a class="btn btn-secondary" href="https://github.com/jordiboehme/flatcraft">
+                <svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#git-branch"/></svg>
+                Source code
+              </a>
+            </div>
+          </div>
+          <div>
+<pre><code>git clone https://github.com/jordiboehme/flatcraft.git
+cd flatcraft
+cargo build --release
+./target/release/flatcraft</code></pre>
+            <p class="note">You need Rust. rustup picks the right version from <code>rust-toolchain.toml</code>. On Linux you also need the window system headers; the <a href="https://github.com/jordiboehme/flatcraft#build-from-source">README</a> lists them.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Help -->
+    <section id="help" class="alt" aria-labelledby="help-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Broken, missing or your plotter?</p>
+          <h2 id="help-title">Help build FlatCraft.</h2>
+          <p class="lead">Help is welcome, most of all from people with a plotter on their desk.</p>
+        </div>
+        <div class="help">
+          <a class="tile" href="https://github.com/jordiboehme/flatcraft/issues/new?template=bug_report.yml">
+            <h3><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#bug"/></svg>Report a bug</h3>
+            <p>Something doesn't work? If a cut looks wrong, attach the listing from File Output.</p>
+          </a>
+          <a class="tile" href="https://github.com/jordiboehme/flatcraft/issues/new?template=plotter_support.yml">
+            <h3><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#scissors"/></svg>Ask for your plotter</h3>
+            <p>Name the model and its USB IDs. A USB recording of a simple cut from the vendor software helps a lot.</p>
+          </a>
+          <a class="tile" href="https://github.com/jordiboehme/flatcraft/issues/new?template=feature_request.yml">
+            <h3><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#sparkles"/></svg>Request a feature</h3>
+            <p>Tell what you want to do and what stops you today.</p>
+          </a>
+        </div>
+        <blockquote class="quote-inline">
+          <p>"Maybe a toothbrush helmet isn't the answer, but at least you're asking the question."</p>
+          <footer>- <cite>Simone Giertz</cite>, TED 2018</footer>
+        </blockquote>
+        <p class="step-note">Want to code? <a href="https://github.com/jordiboehme/flatcraft/blob/main/CONTRIBUTING.md">CONTRIBUTING.md</a> covers how to build and test and the clean-room rule for protocol work. FlatCraft is free. If it saved your plotter from the bin, you can support the work on <a href="https://ko-fi.com/V7V31T6CL9">Ko-fi</a> or <a href="https://paypal.me/jordiboehmelopez">PayPal</a>. Or send me a plotter. ;)</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <div class="footer-grid">
+        <div>
+          <a class="brand" href="#top">
+            <img src="assets/img/mark.svg" width="32" height="32" alt="">
+            <span>Flat<span class="craft">Craft</span></span>
+          </a>
+          <p class="step-note">Long-life software for the plotters we already own. Build it, fix it, keep it running. In the spirit of Adam Savage, Josef Průša, Laura Kampf, Felix Schelhasse, Simone Giertz and Jimmy DiResta.</p>
+        </div>
+        <div>
+          <h2>Product</h2>
+          <ul>
+            <li><a href="#features">Features</a></li>
+            <li><a href="#agents">AI agents</a></li>
+            <li><a href="#roadmap">Roadmap</a></li>
+            <li><a href="#download">Download</a></li>
+          </ul>
+        </div>
+        <div>
+          <h2>Project</h2>
+          <ul>
+            <li><a href="https://github.com/jordiboehme/flatcraft">GitHub</a></li>
+            <li><a href="https://github.com/jordiboehme/flatcraft/releases">Releases</a></li>
+            <li><a href="https://github.com/jordiboehme/flatcraft/issues">Issues and feedback</a></li>
+            <li><a href="https://github.com/jordiboehme/flatcraft/blob/main/CONTRIBUTING.md">Contributing</a></li>
+            <li><a href="https://github.com/jordiboehme/flatcraft/blob/main/docs/protocol/gpgl.md">Protocol notes</a></li>
+          </ul>
+        </div>
+        <div>
+          <h2>Support</h2>
+          <ul>
+            <li><a href="https://ko-fi.com/V7V31T6CL9">Ko-fi</a></li>
+            <li><a href="https://paypal.me/jordiboehmelopez">PayPal</a></li>
+            <li><a href="https://github.com/jordiboehme/flatcraft/blob/main/SECURITY.md">Security</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="footer-small">
+        <p>FlatCraft is free software under the <a href="https://www.mozilla.org/en-US/MPL/2.0/">MPL-2.0</a>. It comes as is, without warranty. It drives a machine with a blade: start with paper and keep a hand near the stop button.</p>
+        <p>FlatCraft is independent. It is not affiliated with, sponsored by or endorsed by Silhouette America, Graphtec, Cricut or Brother. Silhouette, Cameo, Cricut and ScanNCut are trademarks of their owners, named only to describe compatibility.</p>
+        <p>This site sets no cookies and loads nothing from other servers. Your theme choice stays in your browser. Set in <a href="assets/fonts/OFL.txt">IBM Plex</a> (OFL-1.1), icons by <a href="assets/icons/LICENSE">Lucide</a> (ISC).</p>
+        <p><em>Keep cutting.</em></p>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
