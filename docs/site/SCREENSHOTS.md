@@ -34,16 +34,15 @@ of the window, or the window made that small. Light means the app's Light theme,
 
 | Slot | Files | Size (points / pixels at 2x) | Where on the page | App state to show |
 |---|---|---|---|---|
-| `hero` | `hero-light`, `hero-dark` | 1440 x 900 / 2880 x 1800 | Hero, under the buttons | Prepare workspace. The bundled sample `gift-tags` (or `pantry-labels`) on the 12 x 12 inch mat. Nothing selected, both side panels open, the ribbon unfolded. |
-| `prepare` | `prepare-light`, `prepare-dark` | 1440 x 900 / 2880 x 1800 | Features, "Place it, size it, done." | Prepare workspace with one object selected: handles on the canvas, the inspector shows its size, cut mode and stroke settings. Optional: the Copies tool card open. |
-| `cut` | `cut-light`, `cut-dark` | 1440 x 900 / 2880 x 1800 | Features, "See every move before the blade does." | Cut screen with the Cut bar. The cut order numbers and the travel path on the mat, weeding on (weed box and lines), the Cut panel with Details open and the Send button ("Send to File Output"). Playback bar about halfway. |
-| `simulate` | `simulate-light`, `simulate-dark` | 1440 x 900 / 2880 x 1800 | Features, "Measured, not guessed." | The Cut screen in its simulation view (Send to Simulator, or "Show in Simulator" from the quality hint). A graded job with the grade and the worst spots marked, "Back to the job" at the top of the panel. |
-| `trace` | `trace-light`, `trace-dark` | 800 x 500 / 1600 x 1000 | Card "Trace pictures" | The Trace dialog with a scanned PNG, the live preview and the speck count. |
-| `weeding` | `weeding-light`, `weeding-dark` | 800 x 500 / 1600 x 1000 | Card "Weeding planned" | Canvas close-up of the `window-star` or `pantry-labels` sample with the weed box and weed lines on. |
-| `mat` | `mat-light`, `mat-dark` | 800 x 500 / 1600 x 1000 | Card "Mats that know their grid" | Canvas close-up of the mat's printed grid around 0,0, with the origin and the rulers. A mat with its own colour looks good here. |
-| `materials` | `materials-light`, `materials-dark` | 800 x 500 / 1600 x 1000 | Card "Profiles, slicer style" | The Profiles window on the material presets, grouped (Vinyl, Iron-on, Paper and card, Film and other), one preset selected. |
-| `hints` | `hints-light`, `hints-dark` | 800 x 500 / 1600 x 1000 | Card "Hints for beginners" | The Cut panel with hint cards (the `iron-on-shirt` sample shows the iron-on mirror reminder), or a hover card on a dimmed row that says why. |
-| `test-patterns` | `test-patterns-light`, `test-patterns-dark` | 800 x 500 / 1600 x 1000 | Card "Test patterns" | The test strip on the mat with its numbers, and the reading guide in the Cut panel. |
+| `hero` | `hero-light`, `hero-dark` | 1440 x 900 / 2880 x 1800 | Hero, under the buttons | Prepare workspace. The bundled sample `gift-tags` on the 12 x 12 inch mat. Nothing selected, both side panels open, the ribbon unfolded. |
+| `cut` | `cut-light`, `cut-dark` | 1440 x 900 / 2880 x 1800 | "See every move. Before the blade does." | Cut screen with the Cut bar. The cut order numbers and the travel path on the mat, weeding on (weed box and lines), the Cut panel with Details open. Playback bar about halfway. |
+| `trace` | `trace-light`, `trace-dark` | 800 x 500 / 1600 x 1000 | Tools card 01 "Import and trace." | The Trace dialog with a scanned PNG, the live preview and the speck count. |
+| `mat` | `mat-light`, `mat-dark` | 800 x 500 / 1600 x 1000 | Tools card 02 "Arrange on a real mat." | Canvas close-up of the mat's printed grid around 0,0, with the origin, the rulers and a few snapped shapes. |
+| `weeding` | `weeding-light`, `weeding-dark` | 800 x 500 / 1600 x 1000 | Tools card 03 "Weed, bridge and stencil." | Canvas close-up with the weed box and weed lines on (the `window-star` or `pantry-labels` sample). |
+| `materials` | `materials-light`, `materials-dark` | 800 x 500 / 1600 x 1000 | Tools card 04 "Profiles and materials." | The Profiles window on the material database, grouped (Vinyl, Iron-on, Paper and card, Film and other), one material selected. |
+| `sample-gift-tags` | `sample-gift-tags-light`, `-dark` | 800 x 500 / 1600 x 1000 | Samples, "Gift tags." | The `gift-tags` sample opened from Home, canvas only. |
+| `sample-iron-on-shirt` | `sample-iron-on-shirt-light`, `-dark` | 800 x 500 / 1600 x 1000 | Samples, "Iron-on shirt." | The `iron-on-shirt` sample, mirrored, with its weed box. |
+| `sample-stencil` | `sample-stencil-light`, `-dark` | 800 x 500 / 1600 x 1000 | Samples, "Stencil." | The `stencil` sample with the sheet kept and its bridges. |
 
 Every slot shows the same project and the same window size in both themes, so the toggle swaps
 like for like. Use made-up file and folder names; no personal paths in the title bar or dialogs.

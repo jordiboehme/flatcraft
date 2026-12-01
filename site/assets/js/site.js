@@ -77,12 +77,11 @@
     else if (darkQuery.addListener) darkQuery.addListener(onChange);
   }
 
-  // Download button: pick the file for this computer. Without JS it points
-  // at the full list, which works on its own.
-  var dlButton = document.getElementById("dl-button");
-  var dlLabel = document.getElementById("dl-label");
+  // Download buttons: pick the file for this computer. Without JS they point
+  // at the platform list, which works on its own.
+  var dlButtons = document.querySelectorAll("[data-dl]");
   var dlHint = document.getElementById("dl-hint");
-  if (dlButton && dlLabel && dlHint) {
+  if (dlButtons.length) {
     var base = "https://github.com/jordiboehme/flatcraft/releases/latest/download/";
     var ua = navigator.userAgent || "";
     var platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
@@ -95,23 +94,33 @@
     }
     var arm = /aarch64|arm64|armv8/i.test(platform + " " + ua);
     var setHint = function (text) {
+      if (!dlHint) return;
       dlHint.textContent = text;
       dlHint.hidden = !text;
     };
+    var setButtons = function (href, label) {
+      for (var i = 0; i < dlButtons.length; i++) {
+        dlButtons[i].href = href;
+        var l = dlButtons[i].querySelector("[data-dl-label]");
+        if (l) l.textContent = label;
+      }
+    };
     var show = function () {
       if (os === "mac") {
-        dlButton.href = base + "FlatCraft-macos-universal.dmg";
-        dlLabel.textContent = "Download for macOS";
-        setHint("One app for Apple silicon and Intel Macs.");
-      } else if (os === "windows" || os === "linux") {
-        var name = os === "windows" ? "Windows" : "Linux";
-        dlButton.href = base + (os === "windows" ? "FlatCraft-windows-x64.zip" : "FlatCraft-linux-x64.tar.gz");
-        dlLabel.textContent = "Download for " + name + " (x64)";
+        setButtons(base + "FlatCraft-macos-universal.dmg", "Download for macOS");
+        setHint("One app for Apple silicon and Intel Macs. Homebrew works too, see below.");
+      } else if (os === "windows") {
+        setButtons(base + "FlatCraft-windows-x64.zip", "Download for Windows (x64)");
         setHint(arm
-          ? "This looks like an arm64 computer: take the arm64 file from the list instead."
-          : "On an arm64 computer? Take the arm64 file from the list.");
+          ? "This looks like an arm64 PC: take the arm64 file under Windows instead."
+          : "On an arm64 PC? Take the arm64 file under Windows.");
+      } else if (os === "linux") {
+        setButtons(base + "FlatCraft-linux-x64.tar.gz", "Download for Linux (x64)");
+        setHint(arm
+          ? "This looks like an arm64 computer: take the arm64 file under Linux instead."
+          : "On an arm64 computer? Take the arm64 file under Linux.");
       } else if (mobile) {
-        setHint("FlatCraft is a desktop app for macOS, Windows and Linux. Pick a file for your computer from the list.");
+        setHint("FlatCraft is a desktop app. Open this page on your Mac or PC, or pick a file below.");
       }
     };
     show();
