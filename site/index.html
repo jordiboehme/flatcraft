@@ -53,7 +53,7 @@
       </a>
       <nav id="site-nav" class="nav" aria-label="Main">
         <a href="#features">Features</a>
-        <a href="#steps">Steps</a>
+        <a href="#steps">Pen and blade</a>
         <a href="#bridges">Bridges</a>
         <a href="#agents">Agents</a>
         <a href="#simulator">Simulator</a>
@@ -81,11 +81,11 @@
       <div class="wrap">
         <p class="eyebrow">Desktop app for cutting plotters</p>
         <h1 id="hero-title"><span class="flat">Your cutting plotter,</span><br><span class="accent">leveled up.</span></h1>
-        <p class="lead">Bring in a design, place it on the mat, watch the knife simulator grade the cut, then send it. Free, open source and written in Rust. Your AI agent can drive it too.</p>
+        <p class="lead">Bring in a design, place it on the mat, watch the knife simulator grade the cut, then send it to your plotter. Free and open source under the <a href="https://www.mozilla.org/en-US/MPL/2.0/">MPL-2.0</a>. Your AI agent can drive it too.</p>
         <div class="btn-row">
-          <a class="btn btn-primary" href="#download" data-dl>
+          <a class="btn btn-primary" href="#download">
             <svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#download"/></svg>
-            <span data-dl-label>Download FlatCraft</span>
+            Download FlatCraft
           </a>
           <a class="btn btn-secondary" href="#agents">
             <svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#bot"/></svg>
@@ -99,9 +99,9 @@
           </a>
         </div>
         <p class="hero-meta">
-          <span><a href="#download"><!--release:title-->Latest release<!--/release:title--></a></span>
-          <span>macOS · Windows · Linux</span>
-          <span><a href="#download">Other downloads</a></span>
+          <span>No account, no cloud</span>
+          <span>macOS, Windows and Linux</span>
+          <span>Written in Rust</span>
         </p>
         <figure class="shot">
           <picture>
@@ -146,7 +146,7 @@
           <li class="step">
             <span class="step-num">04 / Cut</span>
             <h2 class="step-title">Send it.</h2>
-            <p>Out as a plotter file, or for Cricut, Silhouette and ScanNCut.</p>
+            <p>Straight to the Cameo 2 over USB, or out as a file for Cricut, Silhouette and ScanNCut.</p>
           </li>
         </ol>
       </div>
@@ -178,15 +178,14 @@
     <section id="steps" class="alt" aria-labelledby="steps-title">
       <div class="wrap spot">
         <div class="spot-text">
-          <p class="eyebrow">Steps</p>
-          <h2 id="steps-title">Pen first. Blade second.<br>One project.</h2>
+          <h2 id="steps-title"><span class="nw">Pen first.</span> <span class="nw">Blade second.</span> <span class="nw">One project.</span></h2>
           <p>Split a job into steps, each with its own tool, material, force and speed. FlatCraft pauses between them and tells you what to swap.</p>
           <ol class="substeps">
             <li><span class="step-num">01</span><div><h3>Draw, then cut.</h3><p>Write the numbers with a pen, swap to the blade, cut the stars around them.</p></div></li>
             <li><span class="step-num">02</span><div><h3>Cut, weed, tape, cut again.</h3><p>Cut the vinyl, weed it, put on transfer tape, then cut the outlines.</p></div></li>
             <li><span class="step-num">03</span><div><h3>One shape, many steps.</h3><p>An object can sit in several steps and stays linked. Move it once and every step follows.</p></div></li>
           </ol>
-          <p class="spot-note">The step switcher shows one step and dims the rest, so stacked shapes stay easy to grab. In Cut, a pause card says exactly what to change before you press on.</p>
+          <p class="spot-note">The step switcher shows one step and dims the rest, so stacked shapes stay easy to grab. In Cut, a pause card says exactly what to change before you press on. Halfway there, and nobody is livin' on a prayer.</p>
         </div>
         <figure class="shot">
           <picture>
@@ -225,21 +224,50 @@
         <div>
           <p class="eyebrow">AI agents / Model Context Protocol</p>
           <h2 id="agents-title">Let an agent prepare the job.</h2>
-          <p class="lead">FlatCraft has a built-in <a href="https://modelcontextprotocol.io">MCP</a> server. An agent can import, trace, arrange, pick the material and send the job to a file, with the same commands you use.</p>
+          <p class="lead">FlatCraft has a built-in <a href="https://modelcontextprotocol.io">MCP</a> server. An agent can import, trace, arrange, pick the material and send the job to the plotter or to a file, with the same commands you use.</p>
           <div class="btn-row">
             <a class="btn btn-ghost" href="https://github.com/jordiboehme/flatcraft#ai-agents-mcp">Set up an agent</a>
           </div>
           <div class="callout">
             <svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#hand"/></svg>
-            <p>Agents are optional. FlatCraft works fine without one, and the blade stays your call: a real cut started by an agent waits for your click.</p>
+            <p>Agents are optional. FlatCraft works fine without one, and the blade stays your call: a real cut started by an agent waits for your click. No HAL&nbsp;9000 moments.</p>
           </div>
         </div>
         <div>
-          <div class="terminal" role="group" aria-label="Add FlatCraft to Claude Code">
-            <div class="terminal-bar" aria-hidden="true"><span></span><span></span><span></span></div>
-<pre><code><span class="c"># Claude Code: add FlatCraft as an MCP server</span>
-<span class="p">$</span> claude mcp add flatcraft -- /path/to/flatcraft mcp --window</code></pre>
+          <div class="os-pick" role="group" aria-label="Show the commands for" hidden>
+            <button type="button" data-os="mac" aria-pressed="true">macOS</button>
+            <button type="button" data-os="windows" aria-pressed="false">Windows</button>
+            <button type="button" data-os="linux" aria-pressed="false">Linux</button>
           </div>
+          <div class="terminal" role="group" aria-labelledby="mcp-cmd-title">
+            <div class="terminal-bar">
+              <span class="terminal-title" id="mcp-cmd-title">Claude Code</span>
+              <button class="icon-btn copy-btn" type="button" data-copy="mcp-cmd" aria-label="Copy the Claude Code command" title="Copy the Claude Code command" hidden>
+                <svg class="icon icon-copy" aria-hidden="true"><use href="assets/icons/lucide.svg#copy"/></svg>
+                <svg class="icon icon-done" aria-hidden="true"><use href="assets/icons/lucide.svg#check"/></svg>
+              </button>
+            </div>
+<pre><code><span class="c"># Add FlatCraft as an MCP server</span>
+<span class="p" aria-hidden="true">$ </span><span id="mcp-cmd">claude mcp add flatcraft -- <span data-mcp-path="shell">/Applications/FlatCraft.app/Contents/MacOS/flatcraft</span> <span class="nw">mcp --window</span></span></code></pre>
+          </div>
+          <div class="terminal" role="group" aria-labelledby="mcp-json-title">
+            <div class="terminal-bar">
+              <span class="terminal-title" id="mcp-json-title">Any other MCP client (JSON)</span>
+              <button class="icon-btn copy-btn" type="button" data-copy="mcp-json" aria-label="Copy the JSON config" title="Copy the JSON config" hidden>
+                <svg class="icon icon-copy" aria-hidden="true"><use href="assets/icons/lucide.svg#copy"/></svg>
+                <svg class="icon icon-done" aria-hidden="true"><use href="assets/icons/lucide.svg#check"/></svg>
+              </button>
+            </div>
+<pre><code id="mcp-json">{
+  "mcpServers": {
+    "flatcraft": {
+      "command": "<span data-mcp-path="json">/Applications/FlatCraft.app/Contents/MacOS/flatcraft</span>",
+      "args": ["mcp", "--window"]
+    }
+  }
+}</code></pre>
+          </div>
+          <p class="mcp-note" data-mcp-note>The path points at the app in Applications. On Windows and Linux, use the full path to <code>flatcraft.exe</code> or <code>flatcraft</code> in the folder you extracted.</p>
           <ul class="agent-verbs" aria-label="What an agent can do">
             <li><code>list_commands</code> Find a command</li>
             <li><code>execute</code> Run it</li>
@@ -254,7 +282,6 @@
     <section id="tools" aria-labelledby="tools-title">
       <div class="wrap">
         <div class="section-head">
-          <p class="eyebrow">Tools</p>
           <h2 id="tools-title">Import, write, offset and snap.</h2>
         </div>
         <div class="cards cards-3">
@@ -264,7 +291,6 @@
               <img src="assets/shots/trace-light.svg" width="800" height="500" loading="lazy" alt="The Trace dialog with its live preview (placeholder)">
             </picture>
             <div class="card-body">
-              <span class="step-num">01</span>
               <h3>Import and trace.</h3>
               <p>SVG in px, mm or inches at the right size. PNG, JPEG, WebP and GIF become cut lines, without the dust specks.</p>
             </div>
@@ -275,7 +301,6 @@
               <img src="assets/shots/text-light.svg" width="800" height="500" loading="lazy" alt="A text object in a system font, drawn as an outline and as a centre line (placeholder)">
             </picture>
             <div class="card-body">
-              <span class="step-num">02</span>
               <h3>Text in your own fonts.</h3>
               <p>Any installed font, editable while it is text. Cut it as an outline or draw it as a centre line with a pen. Single-line pen fonts are spotted and drawn once per stroke. The outlines are saved, so the project opens on any computer.</p>
             </div>
@@ -286,9 +311,8 @@
               <img src="assets/shots/offset-light.svg" width="800" height="500" loading="lazy" alt="A sticker contour offset around a selection, the source greyed out (placeholder)">
             </picture>
             <div class="card-body">
-              <span class="step-num">03</span>
               <h3>Offset that follows.</h3>
-              <p>Outside, inside or both, with round or sharp corners. The offset stays linked to its source and the source stays out of the cut. One contour around a whole selection makes a sticker.</p>
+              <p>Outside, inside or both, with round or sharp corners. The offset sticks to its source like Robin to Batman, and the source stays out of the cut. One contour around a whole selection makes a sticker.</p>
             </div>
           </article>
           <article class="card">
@@ -297,7 +321,6 @@
               <img src="assets/shots/mat-light.svg" width="800" height="500" loading="lazy" alt="Snapping on the mat grid with guide lines (placeholder)">
             </picture>
             <div class="card-body">
-              <span class="step-num">04</span>
               <h3>Snap to what matters.</h3>
               <p>The mat grid, object centres and edges, the mat's edges, text baselines. One switch, a choice per target, a held key to skip it for one drag, and guide lines that show what clicked.</p>
             </div>
@@ -308,7 +331,6 @@
               <img src="assets/shots/weeding-light.svg" width="800" height="500" loading="lazy" alt="A design with a weed box and weed lines (placeholder)">
             </picture>
             <div class="card-body">
-              <span class="step-num">05</span>
               <h3>Weeding planned.</h3>
               <p>A weed box and weed lines, so the waste vinyl peels off in strips instead of in tears.</p>
             </div>
@@ -319,7 +341,6 @@
               <img src="assets/shots/materials-light.svg" width="800" height="500" loading="lazy" alt="The material database in the Profiles window (placeholder)">
             </picture>
             <div class="card-body">
-              <span class="step-num">06</span>
               <h3>A material database.</h3>
               <p>Every material sits on a cut-resistance scale from 0 to 1, and FlatCraft turns that into force and speed for your kind of machine. Found a setting that works for something new? One click opens a ready GitHub issue to share it.</p>
             </div>
@@ -368,17 +389,16 @@
               <text x="130" y="42">the holder swings around the</text>
               <text x="130" y="62">corner, the tip stays on it</text>
               <text x="296" y="130" text-anchor="end">blade tip</text>
-              <text x="342" y="130">holder centre</text>
+              <text x="322" y="130">holder centre</text>
               <text x="130" y="198">the tip trails the holder</text>
               <text x="130" y="218">by the blade offset</text>
               <text x="130" y="268">offset: about 0.25 mm,</text>
               <text x="130" y="288">drawn much bigger</text>
             </g>
           </svg>
-          <figcaption>A drag knife works like a caster wheel: the tip trails the holder. Solid orange is the cut, the dashed line is the holder centre. Drawing not to scale.</figcaption>
+          <figcaption>A drag knife works like a caster wheel: the tip trails the holder. The thin solid magenta line is the cut, the thick dashed teal line is the holder centre. Drawing not to scale.</figcaption>
         </figure>
         <div class="spot-text">
-          <p class="eyebrow">Under the hood</p>
           <h2 id="sim-title">A knife simulator,<br>measured not guessed.</h2>
           <p>FlatCraft follows the blade tip along the planned path, checks how far it strays and grades the job. The worst spots show up on the mat, and a quiet check speaks up only when a job is worth a look.</p>
           <figure class="quote">
@@ -398,7 +418,6 @@
     <section id="test-patterns" aria-labelledby="tests-title">
       <div class="wrap">
         <div class="section-head">
-          <p class="eyebrow">Test patterns</p>
           <h2 id="tests-title">The test cut,<br>minus the excuses.</h2>
           <p class="lead">Everybody knows you should cut a test first. Almost nobody does. Here are the four usual reasons, and why they stop working.</p>
         </div>
@@ -411,7 +430,7 @@
           <article class="excuse">
             <p class="excuse-q">"It wastes material."</p>
             <h3>A strip, not a sheet.</h3>
-            <p>The Strip runs across your roll or sheet and is only about 8 cm high, and never narrower than 20 cm, so it fits A4. That is the quick force and blade check before a job. The 280 x 280 mm Square sheet is the full workout for a new machine or a new blade.</p>
+            <p>The Strip is a band about 8 cm high that runs across your roll or sheet. It is at least 20 cm wide, so an A4 sheet works too. It is the quick force and blade check before a job. The 280 x 280 mm Square sheet is the full workout for a new machine or a new blade.</p>
           </article>
           <article class="excuse">
             <p class="excuse-q">"I don't know what I'm looking at."</p>
@@ -440,32 +459,30 @@
           </figure>
         </div>
 
-        <div class="tests-grid">
-          <div>
-            <h3>What the tests look at</h3>
+        <div class="tests-guide">
+          <h3>What the guide tells you</h3>
+          <table class="fixes">
+            <caption class="visually-hidden">What you see and what to change</caption>
+            <thead><tr><th scope="col">You see</th><th scope="col">Change</th></tr></thead>
+            <tbody>
+              <tr><td>It does not cut through</td><td>More force</td></tr>
+              <tr><td>It cuts into the backing</td><td>Less force</td></tr>
+              <tr><td>Corners come out round</td><td>More blade offset</td></tr>
+              <tr><td>Little horns at the corners</td><td>Less blade offset</td></tr>
+              <tr><td>A gap where the cut should close</td><td>More overcut</td></tr>
+              <tr><td>Tiny details tear</td><td>Slower speed, or bigger details</td></tr>
+            </tbody>
+          </table>
+          <details class="tests-more">
+            <summary>What the tests look at</summary>
             <ul class="ticks-plain">
               <li><strong>Peel test:</strong> a square with a triangle and a square with a circle. Peel them and see whether the blade went through the vinyl and stopped at the backing.</li>
               <li><strong>Offset and closure:</strong> a square, a circle and a star that has to close.</li>
               <li><strong>Small details and weeding:</strong> slits, bars, islands and letters down to 0.3 mm.</li>
               <li><strong>Overcut pair:</strong> the same shape with and without it, side by side.</li>
-              <li><strong>Rulers, an F and V tips:</strong> for scale, for mirroring and for sharp corners.</li>
+              <li><strong>Scale, mirror and corners:</strong> rulers check the scale, an F shows whether the cut is mirrored, and V tips show how sharp the corners come out.</li>
             </ul>
-          </div>
-          <div>
-            <h3>What the guide tells you</h3>
-            <table class="fixes">
-              <caption class="visually-hidden">What you see and what to change</caption>
-              <thead><tr><th scope="col">You see</th><th scope="col">Change</th></tr></thead>
-              <tbody>
-                <tr><td>It does not cut through</td><td>More force</td></tr>
-                <tr><td>It cuts into the backing</td><td>Less force</td></tr>
-                <tr><td>Corners come out round</td><td>More blade offset</td></tr>
-                <tr><td>Little horns at the corners</td><td>Less blade offset</td></tr>
-                <tr><td>A gap where the cut should close</td><td>More overcut</td></tr>
-                <tr><td>Tiny details tear</td><td>Slower speed, or bigger details</td></tr>
-              </tbody>
-            </table>
-          </div>
+          </details>
         </div>
       </div>
     </section>
@@ -474,7 +491,6 @@
     <section id="samples" class="alt" aria-labelledby="samples-title">
       <div class="wrap">
         <div class="section-head">
-          <p class="eyebrow">Samples</p>
           <h2 id="samples-title">Start from a sample.</h2>
         </div>
         <div class="cards cards-3">
@@ -519,15 +535,13 @@
     <section id="release" aria-labelledby="release-title">
       <div class="wrap release">
         <div>
-          <p class="eyebrow">Latest release</p>
-          <h2 id="release-title"><!--release:title-->Latest release<!--/release:title--></h2>
-          <p>See what changed, and what to check before you update.</p>
+          <h2 id="release-title">What changed, and what comes next.</h2>
+          <p>Every release has notes: what is new, what got fixed and what to check before you update.</p>
           <p><!--release:notes--><a href="https://github.com/jordiboehme/flatcraft/releases/latest">Release notes</a><!--/release:notes--></p>
         </div>
         <div class="next">
           <h3>Next on the bench</h3>
           <ul>
-            <li>Cutting over USB, the Silhouette Cameo 2 first</li>
             <li>A calibration and mat assistant</li>
             <li>Several machines at once, with a queue</li>
             <li>Wi-Fi for USB plotters with a small ESP32 board</li>
@@ -541,7 +555,6 @@
     <section id="contribute" class="alt" aria-labelledby="contribute-title">
       <div class="wrap">
         <div class="section-head">
-          <p class="eyebrow">Contribute</p>
           <h2 id="contribute-title">Help build FlatCraft.</h2>
           <p class="lead">Report a bug, ask for your plotter or send code. People with a plotter on their desk help the most. The <a href="https://github.com/jordiboehme/flatcraft/blob/main/CONTRIBUTING.md">contribution guide</a> has the details.</p>
         </div>
@@ -570,7 +583,6 @@
     <section id="download" aria-labelledby="download-title">
       <div class="wrap">
         <div class="section-head">
-          <p class="eyebrow">Download</p>
           <h2 id="download-title">Get FlatCraft.</h2>
           <p class="dl-release"><strong><!--release:title-->Latest release<!--/release:title--></strong><span class="sep" aria-hidden="true">·</span><!--release:notes--><a href="https://github.com/jordiboehme/flatcraft/releases/latest">Release notes</a><!--/release:notes--><span class="sep" aria-hidden="true">·</span><a href="https://github.com/jordiboehme/flatcraft/releases/latest/download/SHA256SUMS">SHA256SUMS</a></p>
           <div class="btn-row">
@@ -594,7 +606,6 @@
                 <svg class="icon icon-done" aria-hidden="true"><use href="assets/icons/lucide.svg#check"/></svg>
               </button>
             </div>
-            <p class="visually-hidden" role="status" id="copy-status"></p>
             <h4>Or as a disk image</h4>
             <ul class="files">
               <li><a href="https://github.com/jordiboehme/flatcraft/releases/latest/download/FlatCraft-macos-universal.dmg">FlatCraft-macos-universal.dmg</a> <span class="dl-size"><!--release:size:FlatCraft-macos-universal.dmg--><!--/release:size:FlatCraft-macos-universal.dmg--></span></li>
@@ -641,13 +652,14 @@
           <h3>Works with</h3>
           <p>A project can hold several jobs, and each job picks where it goes:</p>
           <ul>
+            <li><strong>Silhouette Cameo 2 over USB:</strong> FlatCraft drives the plotter itself, no other software needed.</li>
             <li><strong>Simulator:</strong> grades the cut before any material is lost.</li>
             <li><strong>File Output:</strong> the exact bytes for your plotter, plus a readable listing.</li>
             <li><strong>Cricut Design Space:</strong> an SVG, ready to upload.</li>
             <li><strong>Silhouette Studio Basic Edition:</strong> a DXF that the free edition opens.</li>
             <li><strong>Brother ScanNCut:</strong> a cut file for the machine.</li>
           </ul>
-          <p class="note">Cricut, Silhouette Studio and ScanNCut are trademarks of their owners. FlatCraft is not affiliated with them and names them only to say which files it writes.</p>
+          <p class="note">Silhouette, Cameo, Cricut, Silhouette Studio and ScanNCut are trademarks of their owners. FlatCraft is not affiliated with them and names them only to say what it works with.</p>
         </div>
 
         <details class="dl-sums">
@@ -665,6 +677,7 @@ cargo build --release
         </details>
       </div>
     </section>
+    <p class="visually-hidden" role="status" id="copy-status"></p>
   </main>
 
   <footer class="site-footer">
