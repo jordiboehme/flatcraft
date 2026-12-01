@@ -1004,7 +1004,7 @@ fn bar_groups<'a>(ui: &Ui, tab: RibbonTab) -> Vec<Group<Cx<'a>>> {
     };
     tools::groups_of(tab)
         .map(|def| match def.id {
-            GroupId::Add => g(def.id, |ui, m, cx| plain(ui, m, GroupId::Add, cx)),
+            GroupId::Files => g(def.id, |ui, m, cx| plain(ui, m, GroupId::Files, cx)),
             GroupId::Edit => g(def.id, |ui, m, cx| {
                 let extras = Extras {
                     inline: Some(select_toggle),
@@ -1012,7 +1012,6 @@ fn bar_groups<'a>(ui: &Ui, tab: RibbonTab) -> Vec<Group<Cx<'a>>> {
                 };
                 groups::show(ui, m, GroupId::Edit, extras, cx)
             }),
-            GroupId::Files => g(def.id, |ui, m, cx| plain(ui, m, GroupId::Files, cx)),
             GroupId::Size => g(def.id, size_group),
             GroupId::Transform => g(def.id, |ui, m, cx| {
                 let extras = Extras {

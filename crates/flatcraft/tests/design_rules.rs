@@ -257,7 +257,7 @@ fn workspace_tile_aligns_with_group_footers() {
         to_prepare(&mut h);
         settle(&mut h);
         let tile = glyph_top(&h, "Workspace").expect("the tile's foot");
-        let footer = glyph_top(&h, "Add").expect("a group footer");
+        let footer = glyph_top(&h, "Files").expect("a group footer");
         assert!(
             near(tile.0, footer.0),
             "Prepare at {w}: {tile:?} {footer:?}"

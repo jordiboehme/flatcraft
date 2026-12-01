@@ -209,7 +209,7 @@ pub fn tile_width(ui: &Ui, w: Workspace) -> f32 {
 
 /// The top of the tile's bottom line ("Workspace" and its chevron) in a
 /// tile whose top is `top`: on the baseline of the group footers beside
-/// it ("Add", "Edit" in Prepare, "Machine", "Material" in Cut). The Cut
+/// it ("Files", "Edit" in Prepare, "Machine", "Material" in Cut). The Cut
 /// bar has no tab row but taller groups, so its footers sit on the same
 /// line ([`metrics::CUT_ROW`]).
 pub fn bottom_line_top(ui: &Ui, top: f32) -> f32 {

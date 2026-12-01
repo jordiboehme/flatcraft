@@ -176,14 +176,20 @@ fn cards_show_the_description_of_actions_and_groups() {
 fn unpinning_the_last_pin_leaves_the_group_as_a_tile_that_opens_the_list() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
+    // Reload is the last pin of the Files group.
+    s.lock()
+        .unwrap()
+        .prefs
+        .ribbon_pins
+        .retain(|p| p != "import" && p != "trace");
     let mut h = rig(&dir, s);
     let reload = tools::by_act(Act::Reload);
     h.get_by_role_and_label(Role::Button, "Reload");
-    h.get_by_role_and_label(Role::Button, "Linked files")
-        .click();
+    h.get_by_role_and_label(Role::Button, "Files").click();
     h.run_plan();
     hover(&mut h, &reload.row_name());
-    h.get_by_label("Unpin Reload").click();
+    h.get_by_role_and_label(Role::Button, "Unpin Reload")
+        .click();
     h.run_plan();
     h.key_press(egui::Key::Escape);
     h.run_plan();
@@ -192,8 +198,7 @@ fn unpinning_the_last_pin_leaves_the_group_as_a_tile_that_opens_the_list() {
         "unpinned"
     );
     // The group never disappears: its tile opens the list.
-    h.get_by_role_and_label(Role::Button, "Linked files")
-        .click();
+    h.get_by_role_and_label(Role::Button, "Files").click();
     h.run_plan();
     h.get_by_label(&reload.row_name());
     h.get_by_label(FOOTER);
@@ -925,7 +930,7 @@ fn export_is_in_the_add_group_and_can_be_pinned() {
     use flatcraft_engine::prefs::{RIBBON_PIN_IDS, default_ribbon_pins};
     let export = tools::by_id("export").expect("Export is in the table");
     assert_eq!(export.act, Act::Export);
-    assert_eq!(export.group, tools::GroupId::Add);
+    assert_eq!(export.group, tools::GroupId::Files);
     assert_eq!(export.title, flatcraft::ui::menu_model::EXPORT_TITLE);
     // The same card as File > Export.
     assert_eq!(export.description, export_dialog::MENU_HINT);
@@ -936,7 +941,7 @@ fn export_is_in_the_add_group_and_can_be_pinned() {
     let s = session(&dir);
     let mut h = rig(&dir, s.clone());
     show_tab(&mut h, "Layout");
-    h.get_by_role_and_label(Role::Button, "Add").click();
+    h.get_by_role_and_label(Role::Button, "Files").click();
     h.run_plan();
     let row = export.row_name();
     assert!(disabled(&h, &row), "dimmed without objects");
@@ -978,8 +983,8 @@ fn export_from_the_ribbon_opens_the_export_dialog() {
     h.key_press(egui::Key::Escape);
     h.run_plan();
     assert!(h.query_by_label_contains(export_dialog::TITLE).is_none());
-    // The row in the Add list opens it too.
-    h.get_by_role_and_label(Role::Button, "Add").click();
+    // The row in the Files list opens it too.
+    h.get_by_role_and_label(Role::Button, "Files").click();
     h.run_plan();
     h.get_by_label(&tools::by_id("export").unwrap().row_name())
         .click();

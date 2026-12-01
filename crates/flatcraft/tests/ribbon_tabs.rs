@@ -136,7 +136,7 @@ fn every_pinned_action_of_the_add_edit_and_files_groups_is_a_big_button() {
         let mut seen = 0;
         for t in tools::TOOLS
             .iter()
-            .filter(|t| matches!(t.group, GroupId::Add | GroupId::Edit | GroupId::Files))
+            .filter(|t| matches!(t.group, GroupId::Files | GroupId::Edit))
         {
             let found: Vec<Rect> = h
                 .query_all_by_role(Role::Button)

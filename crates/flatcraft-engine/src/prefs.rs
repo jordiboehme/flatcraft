@@ -197,13 +197,13 @@ pub const RIBBON_PIN_IDS: [&str; 46] = [
     "import",
     "trace",
     "test_patterns",
+    "reload",
     "export",
     "duplicate",
     "copies",
     "pattern.rectangular",
     "pattern.circular",
     "delete",
-    "reload",
     "move_copy",
     "rotate",
     "rotate.left",
@@ -245,16 +245,16 @@ pub const RIBBON_PIN_IDS: [&str; 46] = [
 /// The pins of a new install, in table order: the buttons the ribbon
 /// showed before pins were there for every group (nothing a person used
 /// disappears), plus Auto arrange and Group for the Arrange group. Test
-/// patterns is not pinned: it lives in the Add list, search, Help and the
+/// patterns is not pinned: it lives in the Files list, search, Help and the
 /// menus.
 const DEFAULT_PINS: [&str; 22] = [
     "import",
     "trace",
+    "reload",
     "duplicate",
     "copies",
     "pattern.rectangular",
     "delete",
-    "reload",
     "move_copy",
     "rotate.left",
     "rotate.right",

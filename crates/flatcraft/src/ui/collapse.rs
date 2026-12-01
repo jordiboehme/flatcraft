@@ -21,17 +21,16 @@
 //! | 3..  | every other group, right to left (keep groups too) | Icons |
 //! | then | every other movable group, right to left | Tile |
 //!
-//! The Layout tab (Add, Edit, Position and size (keep), Transform, Arrange
-//! and Linked files) has its own order:
+//! The Layout tab (Files, Edit, Position and size (keep), Transform and
+//! Arrange) has its own order:
 //!
 //! | step | group | goes to |
 //! |------|-------|---------|
-//! | 1, 2 | Linked files | Icons, Tile |
-//! | 3, 4 | Arrange | Icons, Tile |
-//! | 5    | Transform | Icons |
-//! | 6    | Position and size | Icons |
-//! | 7, 8 | Edit, Add | Icons |
-//! | 9..11 | Edit, Transform, Add | Tile |
+//! | 1, 2 | Arrange | Icons, Tile |
+//! | 3    | Transform | Icons |
+//! | 4    | Position and size | Icons |
+//! | 5, 6 | Edit, Files | Icons |
+//! | 7..9 | Edit, Transform, Files | Tile |
 //!
 //! So the group that is the least used folds first (Arrange's one-click
 //! helpers are also on the context menu and the keys, Edit's Duplicate

@@ -26,9 +26,8 @@ use flatcraft_engine::commands::group::ReorderTo;
 /// A group of the ribbon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GroupId {
-    Add,
-    Edit,
     Files,
+    Edit,
     Size,
     Transform,
     Arrange,
@@ -56,14 +55,14 @@ const fn fold(icons: u8, tile: Option<u8>) -> Fold {
 }
 
 /// Every group, left to right on its tab.
-pub const GROUPS: [GroupDef; 9] = [
+pub const GROUPS: [GroupDef; 8] = [
     GroupDef {
-        id: GroupId::Add,
+        id: GroupId::Files,
         tab: RibbonTab::Layout,
-        title: "Add",
-        icon: Icon::Plus,
-        description: "Bring designs onto the mat: SVG files (the drawing format most design apps save), pictures to trace, or the test sheet.",
-        fold: fold(8, Some(11)),
+        title: "Files",
+        icon: Icon::FolderOpen,
+        description: "Bring designs onto the mat: SVG files (the drawing format most design apps save), pictures to trace, or the test sheet. An imported object stays linked to its file: change the file in another app, then Reload reads it again. Export saves your design as a file.",
+        fold: fold(6, Some(9)),
     },
     GroupDef {
         id: GroupId::Edit,
@@ -71,7 +70,7 @@ pub const GROUPS: [GroupDef; 9] = [
         title: "Edit",
         icon: Icon::Pencil,
         description: "Pick what to work on, then copy or remove it: one copy, many copies, or copies in rows or around a centre. The Select and Lasso switches decide what a drag on the empty mat draws: a box or a free shape. Undo takes back any step.",
-        fold: fold(7, Some(9)),
+        fold: fold(5, Some(7)),
     },
     GroupDef {
         id: GroupId::Size,
@@ -79,7 +78,7 @@ pub const GROUPS: [GroupDef; 9] = [
         title: "Position and size",
         icon: Icon::Scale,
         description: "Where the selection sits on the mat and how big it is, in millimetres, or its scale in percent. Type a number, then press Tab or Enter or click elsewhere. Esc puts the old value back.",
-        fold: fold(6, None),
+        fold: fold(4, None),
     },
     GroupDef {
         id: GroupId::Transform,
@@ -87,7 +86,7 @@ pub const GROUPS: [GroupDef; 9] = [
         title: "Transform",
         icon: Icon::Transform,
         description: "Move, turn and flip the selection by exact amounts; scale it in the Position and size fields. The Each object switch decides how scale, rotate and mirror work on several objects: each about its own centre, or the selection as one piece. Moving always moves the selection as one piece. Pin the ones you use most to the ribbon.",
-        fold: fold(5, Some(10)),
+        fold: fold(3, Some(8)),
     },
     GroupDef {
         id: GroupId::Arrange,
@@ -95,14 +94,6 @@ pub const GROUPS: [GroupDef; 9] = [
         title: "Arrange",
         icon: Icon::Arrange,
         description: "Line objects up, space them evenly, pack them onto the cutting area, or group them so they act as one. Pin the ones you use most to the ribbon.",
-        fold: fold(3, Some(4)),
-    },
-    GroupDef {
-        id: GroupId::Files,
-        tab: RibbonTab::Layout,
-        title: "Linked files",
-        icon: Icon::Linked,
-        description: "An imported object stays linked to its file. Change the file in another app, then read it again here.",
         fold: fold(1, Some(2)),
     },
     GroupDef {
@@ -384,7 +375,7 @@ pub const TOOLS: [Tool; 46] = [
         Act::Import,
         "Import...",
         Icon::Import,
-        G::Add,
+        G::Files,
         Big,
         "Bring a design or a picture onto the mat. A design is an SVG file, the drawing format most design apps save. A picture gets traced into cut lines.",
     ),
@@ -393,7 +384,7 @@ pub const TOOLS: [Tool; 46] = [
         Act::Trace,
         "Trace...",
         Icon::Trace,
-        G::Add,
+        G::Files,
         Big,
         "Turn the selected picture into cut lines with your own settings. Tracing follows the edges between dark and light.",
     ),
@@ -403,18 +394,27 @@ pub const TOOLS: [Tool; 46] = [
             Act::TestPatterns,
             "Test patterns",
             Icon::TestPatterns,
-            G::Add,
+            G::Files,
             Big,
             "Add the test sheet: small shapes that show how well blade and settings cut. Cut it first on a new machine or material.",
         ),
         "Tests",
     ),
     tool(
+        "reload",
+        Act::Reload,
+        "Reload",
+        Icon::Reload,
+        G::Files,
+        Big,
+        "Read the linked files again after you changed them in another app. Works on the selection, or on every linked object when nothing is selected.",
+    ),
+    tool(
         "export",
         Act::Export,
         super::menu_model::EXPORT_TITLE,
         Icon::Export,
-        G::Add,
+        G::Files,
         Big,
         super::export_dialog::MENU_HINT,
     ),
@@ -468,15 +468,6 @@ pub const TOOLS: [Tool; 46] = [
         G::Edit,
         Big,
         "Remove the selection from the mat. Undo brings it back.",
-    ),
-    tool(
-        "reload",
-        Act::Reload,
-        "Reload",
-        Icon::Reload,
-        G::Files,
-        Big,
-        "Read the linked files again after you changed them in another app. Works on the selection, or on every linked object when nothing is selected.",
     ),
     tool(
         "move_copy",

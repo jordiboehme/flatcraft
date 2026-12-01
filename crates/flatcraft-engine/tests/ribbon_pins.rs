@@ -16,15 +16,16 @@ fn write(dir: &tempfile::TempDir, text: &str) {
 /// The pins of a new install since Task 58, in table order: the buttons
 /// the ribbon showed (Rectangular pattern now in Edit; Move / Copy, the
 /// quarter turns and both mirrors in Transform), Auto arrange and Group
-/// for Arrange, and no Test patterns.
+/// for Arrange, and no Test patterns. Reload sits in the Files group,
+/// after Trace.
 const NEW_INSTALL: [&str; 22] = [
     "import",
     "trace",
+    "reload",
     "duplicate",
     "copies",
     "pattern.rectangular",
     "delete",
-    "reload",
     "move_copy",
     "rotate.left",
     "rotate.right",
