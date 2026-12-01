@@ -723,3 +723,61 @@ fn a_hidden_selection_has_no_handles_and_does_not_drag() {
         flatcraft::ui::canvas::SelectionLook::Handles
     );
 }
+
+/// A shown object over the box of a hidden selection is what the pointer
+/// is on: its hover has no hidden card. With that object hidden too, the
+/// same spot shows the card.
+#[test]
+fn a_shown_object_over_a_hidden_box_has_no_hidden_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let b = import_square(&s);
+    let exec = |cmd: &str, params: Value| {
+        s.lock()
+            .unwrap()
+            .execute(cmd, params, Origin::User)
+            .unwrap();
+    };
+    let f = |v: &Value, k: &str| v[k].as_f64().unwrap();
+    let centre = |id: u64| {
+        let v = bounds(&s, id);
+        (
+            (f(&v, "x0") + f(&v, "x1")) / 2.0,
+            (f(&v, "y0") + f(&v, "y1")) / 2.0,
+        )
+    };
+    // b right over a, then a hidden and selected.
+    let ((ax, ay), (bx, by)) = (centre(a), centre(b));
+    exec(
+        "object.move",
+        json!({ "ids": [b], "dx_mm": ax - bx, "dy_mm": ay - by }),
+    );
+    exec(
+        "object.set_visible",
+        json!({ "ids": [a], "visible": false }),
+    );
+    select(&s, &[a]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    let ab = bounds(&s, a);
+    let view = known_view(&mut h, kurbo::Point::new(f(&ab, "x0"), f(&ab, "y0")));
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    let middle = view.mm_to_screen(kurbo::Point::new(ax, ay));
+    let hidden_card = |h: &mut AppHarness| {
+        h.hover_at(middle);
+        h.run_plan();
+        h.run_plan();
+        h.query_by_label_contains(flatcraft::ui::canvas::HIDDEN_CARD)
+            .is_some()
+    };
+    assert!(!hidden_card(&mut h), "the shown object is on top");
+    exec(
+        "object.set_visible",
+        json!({ "ids": [b], "visible": false }),
+    );
+    select(&s, &[a]);
+    h.run_plan();
+    assert!(hidden_card(&mut h), "nothing shown over the box");
+}

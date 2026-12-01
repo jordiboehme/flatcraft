@@ -970,7 +970,9 @@ fn cold_input(s: &mut Session) -> flatcraft_engine::job::JobInput {
 
 /// Runs `then` in the first worker's build of `input` under `key`, once a
 /// second worker (`cut_geometry`, as the plan asks) waits for that build;
-/// gives what both got (`None` for a first worker that panicked).
+/// gives what both got (`None` for a first worker that panicked). A build
+/// is counted when it starts, before its first stop check, so the first
+/// worker's build counts 1 while it is held, whatever `then` does.
 fn first_build_then(
     input: flatcraft_engine::job::JobInput,
     key: flatcraft_engine::job::ShareKey,
@@ -999,6 +1001,11 @@ fn first_build_then(
         })
     });
     inside_rx.recv().unwrap();
+    assert_eq!(
+        flatcraft_engine::job::cut_builds(key),
+        1,
+        "the held build is counted"
+    );
     let b = std::thread::spawn(move || second.cut_geometry());
     while waiting_for(key) == 0 && !b.is_finished() {
         std::thread::yield_now();

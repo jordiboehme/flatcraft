@@ -637,8 +637,11 @@ static FLIGHTS: std::sync::LazyLock<std::sync::Mutex<Flights>> =
 static CUT_BUILDS: std::sync::Mutex<Vec<(ShareKey, u64)>> = std::sync::Mutex::new(Vec::new());
 
 /// How many keys [`CUT_BUILDS`] remembers: a session makes a new key per
-/// edit, so older ones are dropped.
-const CUT_BUILDS_KEPT: usize = 64;
+/// edit, so older ones are dropped. Large, because `cargo test` runs the
+/// tests of one binary as threads of one process: the keys of the other
+/// tests must not push out a key between a test's build and its read.
+/// 4096 keys are about 128 KB.
+const CUT_BUILDS_KEPT: usize = 4096;
 
 /// How often a waiting worker looks at its own stop flag.
 const SHARE_POLL: std::time::Duration = std::time::Duration::from_millis(10);
