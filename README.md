@@ -42,7 +42,7 @@ One Rust app. No account, no cloud, no subscription. Where we're going, we don't
 
 Early. Nothing to download yet, but you can build it.
 
-FlatCraft already prepares every job up to the blade: import, arrange, pick plotter and material, check the cut and watch a knife simulator cut it first. The jobs land in File Output for now, byte for byte what the plotter would get. Cutting over USB is the next big step.
+FlatCraft already prepares every job up to the blade: import, arrange, pick plotter and material, check the cut and watch a knife simulator cut it first (graded with Host knife compensation, or as a what-if on a firmware plotter). The jobs land in File Output for now, byte for byte what the plotter would get. Cutting over USB is the next big step.
 
 It's built in the open, one reviewed task at a time. Star the repo if you want to see it cut. Don't stop believin'.
 
@@ -52,7 +52,7 @@ It's built in the open, one reviewed task at a time. Star the repo if you want t
 - **Cut what you mean:** four cut modes per object. All lines cuts every line as drawn, Object outlines only the outside of each object, Merged outline one outline for shapes that overlap, and Visible outline only what you can see, even where one object covers another. Strokes are cut on Auto, as a Centre line or around their Outline. An object can have its own overcut, or follow the material. The canvas shows every shape the way it will be cut.
 - **Keep what you need:** keep the pieces, the sheet as a stencil, or both. FlatCraft plans the weeding for you, with boxes and lines that make the waste easy to peel off.
 - **Cut quality first:** holes before outlines, so a piece never moves before it's done. An overcut that closes every shape. Passes that finish one shape, lap by lap, before the blade moves on. Pick the cut order in the Cut bar: Quality, Fast or Outlines last.
-- **A knife simulator:** a drag knife's tip trails a little behind the head, so it can cut a corner short or start off the line. FlatCraft runs a model of the blade over the whole job, grades it Good, Fair or Poor and lists the worst spots; click one to zoom in. Compare strategies runs all three cut orders side by side: grade, worst miss, travel and time. Play the simulated cut like a video, from 0.25x to 4x. Or pick a Simulator as your plotter and send the job there: it plays, nothing is cut. The numbers for a fixed set of jobs are in the [quality benchmarks](docs/quality/benchmarks.md). "Measure twice, cut once."
+- **A knife simulator:** a drag knife's tip trails a little behind the head, so it can cut a corner short or start off the line. FlatCraft runs a model of the blade over the whole job and lists the worst spots; click one to zoom in. With Host knife compensation it also grades the job Good, Fair or Poor. On a plotter that corrects the knife itself (the Cameo 2's default `FC18`) the simulation says "Not graded", and "Compare with FlatCraft's correction" shows the grade you would get with Host. Compare strategies runs all three cut orders side by side: grade, worst miss, travel and time. Play the simulated cut like a video, from 0.25x to 4x. Or pick a Simulator as your plotter and send the job there: it plays, nothing is cut. The numbers for a fixed set of jobs are in the [quality benchmarks](docs/quality/benchmarks.md). "Measure twice, cut once."
 - **FlatCraft steers the blade, if you want:** a plotter usually corrects the knife itself (Firmware compensation, `FC18` on a Cameo 2). Set Knife compensation to Host for a plotter in Settings > Plotters, and FlatCraft moves the blade holder so the trailing tip lands on your line: an arc at every corner and a clean start for every cut, with the extra moves in the waste. Where rounding to plotter steps pushes a move into a piece you keep, FlatCraft tells you. FlatCraft then sends `FC0`, so the knife is never corrected twice. Not sure yet? On a firmware plotter, the simulation's "Compare with FlatCraft's correction" shows the grade you would get.
 - **Hints, not walls:** tiny shapes, objects that nearly touch, a design that has to be mirrored for iron-on, a material you never cut before. FlatCraft tells you and offers a fix, but your creative layout is never blocked.
 - **Arrange like a slicer:** move, scale, rotate, mirror, align, distribute, group, copy in rows or in a circle, and auto-arrange on the mat. No vector editor, no node fiddling: bring it in, place it, cut it.
@@ -73,7 +73,7 @@ It's built in the open, one reviewed task at a time. Star the repo if you want t
 
 ![FlatCraft's Cut workspace in the Light theme. The Cut bar on top has the groups Machine, Material, Cut order, Weeding and Show. On the mat every cut has its order number, a dot where it starts and an arrow for its direction, and dotted lines show the travel. The Cut panel on the right shows the details of the plan and the pink Send to File Output button. A playback bar runs along the bottom.](docs/images/cut.png)
 
-*Cut: one screen for the whole job. Numbers for the order, arrows for the direction, dots for the travel, holes first. Send is the one big button.*
+*Cut: one screen for the whole job. Numbers for the order, arrows for the direction, a dot where each cut starts, dotted lines for the travel, holes first. Send is the one big button.*
 
 <table>
   <tr>
