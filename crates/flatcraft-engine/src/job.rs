@@ -697,19 +697,16 @@ fn shared_build(
             }
         };
         if mine {
+            // Ends the flight even when the build panics: the waiters then
+            // see a stopped build and build themselves, and the key is free
+            // for the next ask.
+            let mut guard = FlightGuard {
+                key,
+                flight,
+                ended: false,
+            };
             let got = build.take().and_then(|b| b());
-            {
-                let mut f = flights();
-                f.running.remove(&key);
-                if let Some(g) = &got {
-                    f.last = Some((key, Arc::downgrade(g)));
-                }
-            }
-            *flight
-                .result
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(got.clone());
-            flight.done.notify_all();
+            guard.end(got.clone());
             return got;
         }
         flight.waiting.fetch_add(1, Ordering::SeqCst);
@@ -739,6 +736,41 @@ fn shared_build(
             Some(Some(g)) => return Some(g),
             // The other build stopped: build here (the loop starts one).
             Some(None) => {}
+        }
+    }
+}
+
+/// Ends a flight: on `end`, or on drop when the build panicked (then as a
+/// stopped build).
+struct FlightGuard {
+    key: ShareKey,
+    flight: Arc<Flight>,
+    ended: bool,
+}
+
+impl FlightGuard {
+    fn end(&mut self, got: Option<Arc<CutGeometry>>) {
+        self.ended = true;
+        {
+            let mut f = flights();
+            f.running.remove(&self.key);
+            if let Some(g) = &got {
+                f.last = Some((self.key, Arc::downgrade(g)));
+            }
+        }
+        *self
+            .flight
+            .result
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(got);
+        self.flight.done.notify_all();
+    }
+}
+
+impl Drop for FlightGuard {
+    fn drop(&mut self) {
+        if !self.ended {
+            self.end(None);
         }
     }
 }

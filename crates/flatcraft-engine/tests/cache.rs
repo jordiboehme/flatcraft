@@ -953,3 +953,91 @@ fn two_workers_of_one_key_build_the_cut_geometry_once() {
     assert!(Arc::ptr_eq(&ga, &gb), "one geometry for both");
     assert_eq!(cut_builds(key), 1, "one build for the key");
 }
+
+/// Three squares of a fresh session as a cut input without a seed.
+fn cold_input(s: &mut Session) -> flatcraft_engine::job::JobInput {
+    for x in [0, 30, 60] {
+        import(
+            s,
+            &svg(&format!(r#"<rect x="{x}" y="0" width="20" height="20"/>"#)),
+            "square",
+        );
+    }
+    flatcraft_engine::job::JobInput::of(s)
+        .unwrap()
+        .with_seed(None)
+}
+
+/// Runs `then` in the first worker's build of `input` under `key`, once a
+/// second worker (`cut_geometry`, as the plan asks) waits for that build;
+/// gives what both got (`None` for a first worker that panicked).
+fn first_build_then(
+    input: flatcraft_engine::job::JobInput,
+    key: flatcraft_engine::job::ShareKey,
+    then: fn() -> bool,
+) -> (
+    Option<Option<Arc<flatcraft_engine::cutgeom::CutGeometry>>>,
+    Arc<flatcraft_engine::cutgeom::CutGeometry>,
+) {
+    use flatcraft_engine::job::waiting_for;
+    use std::sync::{Mutex, mpsc};
+    let (first, second) = (input.clone().shared(key), input.shared(key));
+    let (inside_tx, inside_rx) = mpsc::channel::<()>();
+    let (gate_tx, gate_rx) = mpsc::channel::<()>();
+    let gate = Mutex::new(Some((inside_tx, gate_rx)));
+    let a = std::thread::spawn(move || {
+        first.cut_geometry_until(&|| {
+            let held = gate.lock().unwrap().take();
+            match held {
+                Some((inside, open)) => {
+                    inside.send(()).unwrap();
+                    open.recv().unwrap();
+                    then()
+                }
+                None => false,
+            }
+        })
+    });
+    inside_rx.recv().unwrap();
+    let b = std::thread::spawn(move || second.cut_geometry());
+    while waiting_for(key) == 0 && !b.is_finished() {
+        std::thread::yield_now();
+    }
+    assert!(!b.is_finished(), "the second worker waits for the first");
+    gate_tx.send(()).unwrap();
+    let first = a.join().ok();
+    (first, b.join().unwrap())
+}
+
+/// The build the plan waits for stops (a newer state was asked): the plan
+/// does not wait on, it builds the geometry itself.
+#[test]
+fn a_worker_whose_awaited_build_stopped_builds_itself() {
+    use flatcraft_engine::job::{cut_builds, waiting_for};
+    let d = dirs();
+    let mut s = session(&d);
+    let key = (u64::MAX, 22, 61);
+    let (first, second) = first_build_then(cold_input(&mut s), key, || true);
+    assert!(matches!(first, Some(None)), "the first build stopped");
+    assert_eq!(
+        second.per_object.len(),
+        3,
+        "the second one got its geometry"
+    );
+    assert_eq!(cut_builds(key), 2, "the second one built on its own");
+    assert_eq!(waiting_for(key), 0);
+}
+
+/// The build the plan waits for panics: the plan still gets its geometry
+/// (it builds itself) instead of waiting for ever, and the key is free.
+#[test]
+fn a_worker_whose_awaited_build_panicked_builds_itself() {
+    use flatcraft_engine::job::{cut_builds, waiting_for};
+    let d = dirs();
+    let mut s = session(&d);
+    let key = (u64::MAX, 22, 62);
+    let (first, _second) = first_build_then(cold_input(&mut s), key, || panic!("worker died"));
+    assert!(first.is_none(), "the first worker panicked");
+    assert_eq!(cut_builds(key), 2, "the second one built on its own");
+    assert_eq!(waiting_for(key), 0);
+}
