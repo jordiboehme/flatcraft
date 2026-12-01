@@ -1,5 +1,6 @@
 //! Developer tasks. `cargo xtask capture <file.pcapng>` turns a Wireshark recording into fixtures;
-//! `cargo xtask bench-quality [--write]` runs the quality benchmarks.
+//! `cargo xtask bench-quality [--write]` runs the quality benchmarks;
+//! `cargo xtask readme-shots` renders the README screenshots into `docs/images/`.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -46,6 +47,8 @@ enum Task {
         #[arg(long)]
         write: bool,
     },
+    /// Render the README screenshots into docs/images (macOS with Metal, or a GPU adapter).
+    ReadmeShots,
 }
 
 fn main() -> Result<()> {
@@ -57,6 +60,7 @@ fn main() -> Result<()> {
             device,
         } => run_capture(&file, out.as_deref(), name, device),
         Task::BenchQuality { write } => run_bench(write),
+        Task::ReadmeShots => run_readme_shots(),
     }
 }
 
@@ -65,6 +69,54 @@ fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+}
+
+/// Where the screenshot test lives while it runs. It is not built with the
+/// workspace: rendering needs the `wgpu` feature of egui_kittest, which is
+/// switched on from the command line for this run only.
+const SHOTS_TEST: &str = "crates/flatcraft/tests/zz_readme_shots.rs";
+
+/// Removes the copied screenshot test when the run ends, also on failure.
+struct RemoveOnDrop(PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Copies `docs/images/readme_shots.rs` into the flatcraft tests, runs it
+/// with egui_kittest's `wgpu` feature and removes the copy again.
+fn run_readme_shots() -> Result<()> {
+    let root = workspace_root();
+    let test = root.join(SHOTS_TEST);
+    std::fs::copy(root.join("docs/images/readme_shots.rs"), &test)
+        .with_context(|| format!("copy the screenshot test to {}", test.display()))?;
+    let _remove = RemoveOnDrop(test);
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let status = Command::new(cargo)
+        .current_dir(&root)
+        .args([
+            "test",
+            "-p",
+            "flatcraft",
+            "--features",
+            "egui_kittest/wgpu",
+            "--test",
+            "zz_readme_shots",
+            "--",
+            "--ignored",
+        ])
+        .status()
+        .context("run cargo test")?;
+    if !status.success() {
+        bail!("the screenshot test failed");
+    }
+    println!(
+        "wrote the screenshots to {}",
+        root.join("docs/images").display()
+    );
+    Ok(())
 }
 
 /// Runs every benchmark, prints the tables, then writes the baseline (`write`) or
