@@ -1,9 +1,30 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <!-- Temporary FlatCraft mark for the website: a piece of paper cut out of a cutting mat. Replaced when the app icon is final. -->
-  <rect width="64" height="64" rx="14" fill="#144C48"/>
-  <g stroke="#7FE0D2" stroke-opacity="0.35" stroke-width="1">
-    <path d="M16 4V60M32 4V60M48 4V60M4 16H60M4 32H60M4 48H60"/>
-  </g>
-  <circle cx="32" cy="32" r="17" fill="none" stroke="#F2A33A" stroke-width="3" stroke-dasharray="4 4"/>
-  <circle cx="35" cy="29" r="13" fill="#F3ECDD"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" role="img" aria-labelledby="t d">
+<!-- Made from assets/branding/icon/app-32.svg by assets/branding/icon/export.py. Edit the source, not this file. -->
+  <title id="t">FlatCraft app icon, 32 px</title>
+  <desc id="d">A square sheet of paper lies on a teal cutting mat. A quarter circle has been cut out of its top right corner, and the cut piece lifts up and away from the sheet, beside its magenta cut line. Drawn for 32 px: whole pixels, no grid.</desc>
+  <style>
+    /* FlatCraft palette. Every icon source carries the same block; export.py checks that they agree. */
+    svg {
+      --mat: #0E3533;          /* mat teal: the plate */
+      --mat-deep: #0A2120;     /* deep mat: plate bottom, shadows, outlines */
+      --mat-line: #7FE0D2;     /* the mat's printed grid */
+      --teal: #2BB3A3;         /* second brand colour: plate rim, the document's piece */
+      --cut: #FF3D8B;          /* neon magenta: the cut line only, never an area */
+      --cut-ink: #B0145A;      /* magenta for thin lines on light grounds */
+      --paper: #F3ECDD;        /* the sheet */
+      --paper-bright: #FBF8F1; /* the lifted piece, the document page */
+    }
+  </style>
+  <defs>
+    <linearGradient id="plate-fill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" style="stop-color:#0E3533"/>
+      <stop offset="1" style="stop-color:#0A2120"/>
+    </linearGradient>
+    <clipPath id="plate-clip"><path d="M31 16 30.99 21.04 30.95 22.64 30.88 23.8 30.79 24.74 30.68 25.53 30.53 26.21 30.36 26.82 30.16 27.37 29.93 27.86 29.67 28.3 29.38 28.7 29.06 29.06 28.7 29.38 28.3 29.67 27.86 29.93 27.37 30.16 26.82 30.36 26.21 30.53 25.53 30.68 24.74 30.79 23.8 30.88 22.64 30.95 21.04 30.99 16 31 10.96 30.99 9.36 30.95 8.2 30.88 7.26 30.79 6.47 30.68 5.79 30.53 5.18 30.36 4.63 30.16 4.14 29.93 3.7 29.67 3.3 29.38 2.94 29.06 2.62 28.7 2.33 28.3 2.07 27.86 1.84 27.37 1.64 26.82 1.47 26.21 1.32 25.53 1.21 24.74 1.12 23.8 1.05 22.64 1.01 21.04 1 16 1.01 10.96 1.05 9.36 1.12 8.2 1.21 7.26 1.32 6.47 1.47 5.79 1.64 5.18 1.84 4.63 2.07 4.14 2.33 3.7 2.62 3.3 2.94 2.94 3.3 2.62 3.7 2.33 4.14 2.07 4.63 1.84 5.18 1.64 5.79 1.47 6.47 1.32 7.26 1.21 8.2 1.12 9.36 1.05 10.96 1.01 16 1 21.04 1.01 22.64 1.05 23.8 1.12 24.74 1.21 25.53 1.32 26.21 1.47 26.82 1.64 27.37 1.84 27.86 2.07 28.3 2.33 28.7 2.62 29.06 2.94 29.38 3.3 29.67 3.7 29.93 4.14 30.16 4.63 30.36 5.18 30.53 5.79 30.68 6.47 30.79 7.26 30.88 8.2 30.95 9.36 30.99 10.96Z"/></clipPath>
+  </defs>
+  <path id="plate" d="M31 16 30.99 21.04 30.95 22.64 30.88 23.8 30.79 24.74 30.68 25.53 30.53 26.21 30.36 26.82 30.16 27.37 29.93 27.86 29.67 28.3 29.38 28.7 29.06 29.06 28.7 29.38 28.3 29.67 27.86 29.93 27.37 30.16 26.82 30.36 26.21 30.53 25.53 30.68 24.74 30.79 23.8 30.88 22.64 30.95 21.04 30.99 16 31 10.96 30.99 9.36 30.95 8.2 30.88 7.26 30.79 6.47 30.68 5.79 30.53 5.18 30.36 4.63 30.16 4.14 29.93 3.7 29.67 3.3 29.38 2.94 29.06 2.62 28.7 2.33 28.3 2.07 27.86 1.84 27.37 1.64 26.82 1.47 26.21 1.32 25.53 1.21 24.74 1.12 23.8 1.05 22.64 1.01 21.04 1 16 1.01 10.96 1.05 9.36 1.12 8.2 1.21 7.26 1.32 6.47 1.47 5.79 1.64 5.18 1.84 4.63 2.07 4.14 2.33 3.7 2.62 3.3 2.94 2.94 3.3 2.62 3.7 2.33 4.14 2.07 4.63 1.84 5.18 1.64 5.79 1.47 6.47 1.32 7.26 1.21 8.2 1.12 9.36 1.05 10.96 1.01 16 1 21.04 1.01 22.64 1.05 23.8 1.12 24.74 1.21 25.53 1.32 26.21 1.47 26.82 1.64 27.37 1.84 27.86 2.07 28.3 2.33 28.7 2.62 29.06 2.94 29.38 3.3 29.67 3.7 29.93 4.14 30.16 4.63 30.36 5.18 30.53 5.79 30.68 6.47 30.79 7.26 30.88 8.2 30.95 9.36 30.99 10.96Z" fill="url(#plate-fill)"/>
+  <path id="rim" d="M31 16 30.99 21.04 30.95 22.64 30.88 23.8 30.79 24.74 30.68 25.53 30.53 26.21 30.36 26.82 30.16 27.37 29.93 27.86 29.67 28.3 29.38 28.7 29.06 29.06 28.7 29.38 28.3 29.67 27.86 29.93 27.37 30.16 26.82 30.36 26.21 30.53 25.53 30.68 24.74 30.79 23.8 30.88 22.64 30.95 21.04 30.99 16 31 10.96 30.99 9.36 30.95 8.2 30.88 7.26 30.79 6.47 30.68 5.79 30.53 5.18 30.36 4.63 30.16 4.14 29.93 3.7 29.67 3.3 29.38 2.94 29.06 2.62 28.7 2.33 28.3 2.07 27.86 1.84 27.37 1.64 26.82 1.47 26.21 1.32 25.53 1.21 24.74 1.12 23.8 1.05 22.64 1.01 21.04 1 16 1.01 10.96 1.05 9.36 1.12 8.2 1.21 7.26 1.32 6.47 1.47 5.79 1.64 5.18 1.84 4.63 2.07 4.14 2.33 3.7 2.62 3.3 2.94 2.94 3.3 2.62 3.7 2.33 4.14 2.07 4.63 1.84 5.18 1.64 5.79 1.47 6.47 1.32 7.26 1.21 8.2 1.12 9.36 1.05 10.96 1.01 16 1 21.04 1.01 22.64 1.05 23.8 1.12 24.74 1.21 25.53 1.32 26.21 1.47 26.82 1.64 27.37 1.84 27.86 2.07 28.3 2.33 28.7 2.62 29.06 2.94 29.38 3.3 29.67 3.7 29.93 4.14 30.16 4.63 30.36 5.18 30.53 5.79 30.68 6.47 30.79 7.26 30.88 8.2 30.95 9.36 30.99 10.96Z" clip-path="url(#plate-clip)" style="fill:none;stroke:#2BB3A3" stroke-opacity="0.45" stroke-width="2"/>
+  <path id="sheet" d="M7 11H14A7 7 0 0 0 21 18V25H7Z" style="fill:#F3ECDD"/>
+  <path id="cut-line" d="M14 11A7 7 0 0 0 21 18" style="fill:none;stroke:#FF3D8B" stroke-width="1.5" stroke-linecap="round"/>
+  <path id="piece" d="M18 7H25V14A7 7 0 0 1 18 7Z" style="fill:#FBF8F1"/>
 </svg>
