@@ -724,21 +724,94 @@ fn icon_buttons_come_from_one_helper() {
     assert!(src.contains("pub enum IconLook"));
 }
 
-/// A comment word like `M1`, `M2` or `M3` (a milestone name). Ruling ids
-/// (`M2-P13`) and G-code (`M1,1`) are not.
-fn names_a_milestone_in_a_comment(line: &str) -> bool {
-    let Some(at) = line.find("//") else {
-        return false;
-    };
-    let comment = &line[at..];
+/// The comment text of each line of `src`: what follows `//`, and what
+/// lies inside `/* ... */`, also over several lines and nested.
+fn comment_text(src: &str) -> Vec<String> {
+    let mut depth = 0usize;
+    let mut out = Vec::new();
+    for line in src.lines() {
+        let b = line.as_bytes();
+        let mut text = String::new();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i..].starts_with(b"/*") {
+                depth += 1;
+                i += 2;
+            } else if depth > 0 && b[i..].starts_with(b"*/") {
+                depth -= 1;
+                text.push(' ');
+                i += 2;
+            } else if depth > 0 {
+                let c = line[i..].chars().next().unwrap_or(' ');
+                text.push(c);
+                i += c.len_utf8();
+            } else if b[i..].starts_with(b"//") {
+                text.push_str(&line[i..]);
+                break;
+            } else {
+                i += 1;
+            }
+        }
+        out.push(text);
+    }
+    out
+}
+
+/// A word like `M1`, `M2` or `M3` (a milestone name) in comment text, also
+/// in prose like "M2-era" or "M1, and". Ruling ids (`M2-P13`) and G-code
+/// (`M1,1`) are not.
+fn names_a_milestone(comment: &str) -> bool {
     let b = comment.as_bytes();
     (0..b.len().saturating_sub(1)).any(|i| {
+        let next = b.get(i + 2).copied();
         b[i] == b'M'
             && matches!(b[i + 1], b'1'..=b'3')
             && (i == 0 || !b[i - 1].is_ascii_alphanumeric())
-            && b.get(i + 2)
-                .is_none_or(|c| !c.is_ascii_alphanumeric() && *c != b'-' && *c != b',')
+            && match next {
+                None => true,
+                Some(b'-') => b.get(i + 3) != Some(&b'P'),
+                Some(b',') => !b.get(i + 3).is_some_and(u8::is_ascii_digit),
+                Some(c) => !c.is_ascii_alphanumeric(),
+            }
     })
+}
+
+/// The lines (1-based) of `src` that name a milestone: the word
+/// "milestone" anywhere (a test that checks a text for the word writes it
+/// as the string `"milestone"`), or `M1` to `M3` in a comment.
+fn milestone_lines(src: &str) -> Vec<usize> {
+    let comments = comment_text(src);
+    src.lines()
+        .enumerate()
+        .filter(|(n, line)| {
+            let word = line
+                .to_lowercase()
+                .replace("\"milestone\"", "")
+                .contains("milestone");
+            word || names_a_milestone(&comments[*n])
+        })
+        .map(|(n, _)| n + 1)
+        .collect()
+}
+
+#[test]
+fn the_milestone_guard_finds_what_it_looks_for() {
+    let src = "// done in M2\n\
+               let x = 1; // M3 adds USB\n\
+               /* an M1 leftover */\n\
+               /*\n\
+                  the M2 way\n\
+               */\n\
+               // the M2-era layout\n\
+               // M1, and later\n\
+               let t = \"next milestone\";\n\
+               // ruling M2-P13\n\
+               // G-code M1,1 stops\n\
+               let m2 = M2;\n\
+               assert!(!t.contains(\"milestone\"));\n\
+               // SM1 and M10 and M2X\n\
+               /* outer /* inner */ still M3 */\n";
+    assert_eq!(milestone_lines(src), vec![1, 2, 3, 5, 7, 8, 9, 15]);
 }
 
 #[test]
@@ -746,19 +819,36 @@ fn no_source_names_a_milestone() {
     let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let mut files = Vec::new();
     for e in std::fs::read_dir(&crates).unwrap() {
-        let src = e.unwrap().path().join("src");
-        if src.is_dir() {
-            ui_sources(&src, &mut files);
+        let krate = e.unwrap().path();
+        for dir in ["src", "tests", "benches", "examples"] {
+            if krate.join(dir).is_dir() {
+                ui_sources(&krate.join(dir), &mut files);
+            }
         }
     }
-    assert!(files.len() > 100, "scanned {} files", files.len());
+    // The scan reaches every crate's sources and tests: a few files each
+    // of them must have.
+    for known in [
+        "flatcraft/src/ui/mod.rs",
+        "flatcraft/tests/common/mod.rs",
+        "flatcraft-engine/src/lib.rs",
+        "flatcraft-path/src/lib.rs",
+        "flatcraft-device/src/lib.rs",
+    ] {
+        assert!(
+            files.iter().any(|f| f.ends_with(known)),
+            "{known} was not scanned"
+        );
+    }
     let mut bad = Vec::new();
     for f in &files {
+        // This file names milestones to test the guard.
+        if f.ends_with("flatcraft/tests/design_rules.rs") {
+            continue;
+        }
         let text = std::fs::read_to_string(f).unwrap();
-        for (n, line) in text.lines().enumerate() {
-            if line.to_lowercase().contains("milestone") || names_a_milestone_in_a_comment(line) {
-                bad.push(format!("{}:{}", f.display(), n + 1));
-            }
+        for n in milestone_lines(&text) {
+            bad.push(format!("{}:{n}", f.display()));
         }
     }
     assert!(bad.is_empty(), "milestone names: {bad:#?}");

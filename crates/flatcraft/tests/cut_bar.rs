@@ -367,7 +367,7 @@ fn send_reason_shows_under_the_button() {
     assert!(!send_state(&h, "Send to File Output", cut::NO_MATERIAL));
     run(&s, "job.set_material", json!({ "id": "copy-paper" }));
     h.run_plan();
-    // USB: not yet, said plainly, with no milestone.
+    // USB: not yet, said plainly, with no plan name.
     run(&s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
     h.run_plan();
     assert!(!send_state(&h, "Send to Cameo 2", cut::USB_SOON));

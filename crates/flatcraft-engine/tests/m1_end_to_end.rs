@@ -1,4 +1,4 @@
-//! M1 end to end: a fresh config dir, the test sheet, a traced PNG,
+//! End to end: a fresh config dir, the test sheet, a traced PNG,
 //! auto-arrange and File Output, the way an agent drives it over MCP.
 
 use std::path::{Path, PathBuf};

@@ -165,7 +165,7 @@ fn the_simulator_plans_exactly_what_its_plotter_would_get() {
 }
 
 #[test]
-fn usb_error_names_no_milestone() {
+fn usb_error_has_no_plan_name() {
     assert!(
         !USB_NOT_AVAILABLE.contains("milestone"),
         "{USB_NOT_AVAILABLE}"
