@@ -7,24 +7,49 @@ local http server at the repo root, so the vendored IBM Plex fonts load:
     --window-size=1280,400 --virtual-time-budget=5000 --default-background-color=00000000
     --screenshot=banner.png http://127.0.0.1:8765/assets/branding/banner.html
 Mat: 1 grid cell = 20 px = 5 mm, grid origin (0,0) at x=40, y=28. The ruler labels every 10 cells.
+Colours: each one is defined once in :root below; the SVG only uses them through the classes.
 -->
 <style>
+:root{
+  --mat:#144C48;          /* mat, top of the gradient */
+  --mat-deep:#0A2625;     /* mat, bottom of the gradient; ruler strip; badge fill */
+  --mat-line:#7FE0D2;     /* grid, ruler, travel path, home mark, badge ring */
+  --cut:#F2A33A;          /* cut edge of the pieces; "Craft" */
+  --paper:#F3ECDD;        /* paper; outlines left in the sheet; start dots */
+  --paper-bright:#FFFDF7; /* paper, lit corner of the gradient */
+  --paper-shade:#EDE4D0;  /* paper, shaded corner of the gradient */
+  --ink:#BFF5EC;          /* light text on the mat */
+  --shadow:#021413;       /* drop shadow of lifted pieces */
+}
 @font-face{font-family:"IBM Plex Sans";font-weight:700;src:url("../../site/assets/fonts/IBMPlexSans-Bold-Latin1.woff2") format("woff2")}
 @font-face{font-family:"IBM Plex Sans";font-weight:600;src:url("../../site/assets/fonts/IBMPlexSans-SemiBold-Latin1.woff2") format("woff2")}
 @font-face{font-family:"IBM Plex Mono";font-weight:400;src:url("../../site/assets/fonts/IBMPlexMono-Regular-Latin1.woff2") format("woff2")}
-html,body{margin:0;background:#0A2625}
+html,body{margin:0;background:var(--mat-deep)}
 svg{display:block}
+.s-mat-top{stop-color:var(--mat)}
+.s-mat-bottom{stop-color:var(--mat-deep)}
+.s-paper-bright{stop-color:var(--paper-bright)}
+.s-paper-shade{stop-color:var(--paper-shade)}
+.shadow{flood-color:var(--shadow)}
+.f-mat-deep{fill:var(--mat-deep)}
+.f-mat-line{fill:var(--mat-line)}
+.f-cut{fill:var(--cut)}
+.f-paper{fill:var(--paper)}
+.f-ink{fill:var(--ink)}
+.k-mat-line{stroke:var(--mat-line)}
+.k-cut{stroke:var(--cut)}
+.k-paper{stroke:var(--paper)}
 </style></head><body>
 <svg width="1280" height="400" viewBox="0 0 1280 400" role="img" aria-label="FlatCraft - your cutting plotter, leveled up. Free and open source. Agents welcome.">
 <defs>
-<linearGradient id="mat" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#144C48"/><stop offset="1" stop-color="#0A2625"/></linearGradient>
-<pattern id="g-minor" width="20" height="20" patternUnits="userSpaceOnUse" x="40" y="28"><path d="M0.5 0 V20 M0 0.5 H20" fill="none" stroke="#7FE0D2" stroke-opacity="0.08"/></pattern>
-<pattern id="g-major" width="100" height="100" patternUnits="userSpaceOnUse" x="40" y="28"><path d="M0.5 0 V100 M0 0.5 H100" fill="none" stroke="#7FE0D2" stroke-opacity="0.2"/></pattern>
-<pattern id="r-cell" width="20" height="28" patternUnits="userSpaceOnUse" x="40" y="0"><path d="M0.5 28 V23" stroke="#7FE0D2" stroke-opacity="0.55"/></pattern>
-<pattern id="r-five" width="100" height="28" patternUnits="userSpaceOnUse" x="40" y="0"><path d="M0.5 28 V20" stroke="#7FE0D2" stroke-opacity="0.75"/></pattern>
-<pattern id="r-ten" width="200" height="28" patternUnits="userSpaceOnUse" x="40" y="0"><path d="M0.5 28 V17" stroke="#7FE0D2" stroke-opacity="0.9"/></pattern>
-<linearGradient id="paper" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#FFFDF7"/><stop offset="1" stop-color="#EDE4D0"/></linearGradient>
-<filter id="lift" x="-0.3" y="-0.3" width="1.6" height="1.6"><feDropShadow dx="4" dy="12" stdDeviation="7" flood-color="#021413" flood-opacity="0.55"/></filter>
+<linearGradient id="mat" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="s-mat-top"/><stop offset="1" class="s-mat-bottom"/></linearGradient>
+<pattern id="g-minor" width="20" height="20" patternUnits="userSpaceOnUse" x="40" y="28"><path d="M0.5 0 V20 M0 0.5 H20" fill="none" class="k-mat-line" stroke-opacity="0.08"/></pattern>
+<pattern id="g-major" width="100" height="100" patternUnits="userSpaceOnUse" x="40" y="28"><path d="M0.5 0 V100 M0 0.5 H100" fill="none" class="k-mat-line" stroke-opacity="0.2"/></pattern>
+<pattern id="r-cell" width="20" height="28" patternUnits="userSpaceOnUse" x="40" y="0"><path d="M0.5 28 V23" class="k-mat-line" stroke-opacity="0.55"/></pattern>
+<pattern id="r-five" width="100" height="28" patternUnits="userSpaceOnUse" x="40" y="0"><path d="M0.5 28 V20" class="k-mat-line" stroke-opacity="0.75"/></pattern>
+<pattern id="r-ten" width="200" height="28" patternUnits="userSpaceOnUse" x="40" y="0"><path d="M0.5 28 V17" class="k-mat-line" stroke-opacity="0.9"/></pattern>
+<linearGradient id="paper" x1="0" y1="0" x2="1" y2="1"><stop offset="0" class="s-paper-bright"/><stop offset="1" class="s-paper-shade"/></linearGradient>
+<filter id="lift" x="-0.3" y="-0.3" width="1.6" height="1.6"><feDropShadow dx="4" dy="12" stdDeviation="7" class="shadow" flood-opacity="0.55"/></filter>
 </defs>
 
 <!-- mat and grid -->
@@ -33,18 +58,18 @@ svg{display:block}
 <rect y="28" width="1280" height="372" fill="url(#g-major)"/>
 
 <!-- ruler in mm: a tick per cell, longer every 5 cells, a label every 10 cells -->
-<rect width="1280" height="28" fill="#0A2625"/>
+<rect width="1280" height="28" class="f-mat-deep"/>
 <rect x="40" width="1240" height="28" fill="url(#r-cell)"/>
 <rect x="40" width="1240" height="28" fill="url(#r-five)"/>
 <rect x="40" width="1240" height="28" fill="url(#r-ten)"/>
-<path d="M0 28.5 H1280" stroke="#7FE0D2" stroke-opacity="0.5"/>
-<g font-family="IBM Plex Mono" font-size="11" fill="#7FE0D2" fill-opacity="0.8" text-anchor="middle">
+<path d="M0 28.5 H1280" class="k-mat-line" stroke-opacity="0.5"/>
+<g font-family="IBM Plex Mono" font-size="11" class="f-mat-line" fill-opacity="0.8" text-anchor="middle">
 <text x="40.5" y="13">0</text><text x="240.5" y="13">50</text><text x="440.5" y="13">100</text><text x="640.5" y="13">150</text><text x="840.5" y="13">200</text><text x="1040.5" y="13">250</text><text x="1240.5" y="13">300</text>
 <text x="49" y="13" text-anchor="start">mm</text>
 </g>
 
 <!-- cut lines left in the sheet -->
-<g fill="none" stroke="#F3ECDD" stroke-opacity="0.5" stroke-width="1.25" stroke-linejoin="round">
+<g fill="none" class="k-paper" stroke-opacity="0.5" stroke-width="1.25" stroke-linejoin="round">
 <circle cx="160" cy="250" r="40"/>
 <rect x="260" y="120" width="80" height="80"/>
 <polygon points="460,210 470.8,238.8 501.6,240.2 477.5,259.3 485.7,289 460,272.1 434.3,289 442.5,259.3 418.4,240.2 449.2,238.8"/>
@@ -52,41 +77,41 @@ svg{display:block}
 </g>
 
 <!-- travel with the blade up: from home to the start of each piece -->
-<path d="M40.5 68 L160 210 L260 120 L460 210 L639 120" fill="none" stroke="#7FE0D2" stroke-opacity="0.7" stroke-width="2" stroke-dasharray="2 7" stroke-linecap="round"/>
+<path d="M40.5 68 L160 210 L260 120 L460 210 L639 120" fill="none" class="k-mat-line" stroke-opacity="0.7" stroke-width="2" stroke-dasharray="2 7" stroke-linecap="round"/>
 
 <!-- home, at the grid origin -->
-<g stroke="#7FE0D2" fill="none" stroke-width="1.5"><circle cx="40.5" cy="68" r="7"/><path d="M28.5 68 H52.5 M40.5 56 V80"/></g>
+<g class="k-mat-line" fill="none" stroke-width="1.5"><circle cx="40.5" cy="68" r="7"/><path d="M28.5 68 H52.5 M40.5 56 V80"/></g>
 
 <!-- pieces lifted off the mat, in cut order; the wordmark is the last one -->
-<g filter="url(#lift)" stroke="#F2A33A" stroke-width="2.5" fill="url(#paper)" stroke-linejoin="round">
+<g filter="url(#lift)" class="k-cut" stroke-width="2.5" fill="url(#paper)" stroke-linejoin="round">
 <circle cx="170" cy="262" r="40"/>
 <rect x="270" y="132" width="80" height="80" transform="rotate(6 310 172)"/>
 <polygon points="460,210 470.8,238.8 501.6,240.2 477.5,259.3 485.7,289 460,272.1 434.3,289 442.5,259.3 418.4,240.2 449.2,238.8" transform="translate(10 12) rotate(-10 460 251)"/>
-<text x="640" y="230" font-family="IBM Plex Sans" font-weight="700" font-size="140" letter-spacing="-2.8" stroke-width="2">Flat<tspan fill="#F2A33A">Craft</tspan></text>
+<text x="640" y="230" font-family="IBM Plex Sans" font-weight="700" font-size="140" letter-spacing="-2.8" stroke-width="2">Flat<tspan class="f-cut">Craft</tspan></text>
 </g>
 
 <!-- start points -->
-<g fill="#F3ECDD"><circle cx="160" cy="210" r="4.5"/><circle cx="260" cy="120" r="4.5"/><circle cx="460" cy="210" r="4.5"/><circle cx="639" cy="120" r="4.5"/></g>
+<g class="f-paper"><circle cx="160" cy="210" r="4.5"/><circle cx="260" cy="120" r="4.5"/><circle cx="460" cy="210" r="4.5"/><circle cx="639" cy="120" r="4.5"/></g>
 
 <!-- blade holder in its carriage clamp, on the way from piece 3 to piece 4 -->
 <g transform="translate(549.5 165)">
-<rect x="-5" y="-44" width="10" height="38" rx="2" fill="#F3ECDD"/>
-<path d="M-5 -7 H5 L1 0 H-1 Z" fill="#BFF5EC"/>
-<rect x="-14" y="-32" width="28" height="13" rx="2.5" fill="#0A2625" stroke="#7FE0D2" stroke-width="1.5"/>
-<rect x="-5" y="-49" width="10" height="7" rx="2" fill="#F2A33A"/>
+<rect x="-5" y="-44" width="10" height="38" rx="2" class="f-paper"/>
+<path d="M-5 -7 H5 L1 0 H-1 Z" class="f-ink"/>
+<rect x="-14" y="-32" width="28" height="13" rx="2.5" class="f-mat-deep k-mat-line" stroke-width="1.5"/>
+<rect x="-5" y="-49" width="10" height="7" rx="2" class="f-cut"/>
 </g>
 
 <!-- cut order badges, centred above each start point -->
 <g font-family="IBM Plex Sans" font-weight="600" font-size="16" text-anchor="middle">
-<g transform="translate(160 186)"><circle r="14" fill="#0A2625" stroke="#7FE0D2" stroke-width="1.5"/><text y="5.5" fill="#BFF5EC">1</text></g>
-<g transform="translate(260 96)"><circle r="14" fill="#0A2625" stroke="#7FE0D2" stroke-width="1.5"/><text y="5.5" fill="#BFF5EC">2</text></g>
-<g transform="translate(460 186)"><circle r="14" fill="#0A2625" stroke="#7FE0D2" stroke-width="1.5"/><text y="5.5" fill="#BFF5EC">3</text></g>
-<g transform="translate(639 96)"><circle r="14" fill="#0A2625" stroke="#7FE0D2" stroke-width="1.5"/><text y="5.5" fill="#BFF5EC">4</text></g>
+<g transform="translate(160 186)"><circle r="14" class="f-mat-deep k-mat-line" stroke-width="1.5"/><text y="5.5" class="f-ink">1</text></g>
+<g transform="translate(260 96)"><circle r="14" class="f-mat-deep k-mat-line" stroke-width="1.5"/><text y="5.5" class="f-ink">2</text></g>
+<g transform="translate(460 186)"><circle r="14" class="f-mat-deep k-mat-line" stroke-width="1.5"/><text y="5.5" class="f-ink">3</text></g>
+<g transform="translate(639 96)"><circle r="14" class="f-mat-deep k-mat-line" stroke-width="1.5"/><text y="5.5" class="f-ink">4</text></g>
 </g>
 
 <g font-family="IBM Plex Mono">
-<text x="642" y="302" font-size="28" fill="#BFF5EC">Your cutting plotter, leveled up.</text>
-<text x="642" y="342" font-size="20" fill="#7FE0D2">Free and open source. Agents welcome.</text>
+<text x="642" y="302" font-size="28" class="f-ink">Your cutting plotter, leveled up.</text>
+<text x="642" y="342" font-size="20" class="f-mat-line">Free and open source. Agents welcome.</text>
 </g>
 </svg>
 <script>document.fonts.ready.then(()=>{document.documentElement.dataset.fonts=[...document.fonts].map(f=>f.weight+':'+f.status).join(',')})</script>
