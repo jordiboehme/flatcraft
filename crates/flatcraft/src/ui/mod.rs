@@ -2873,7 +2873,7 @@ impl FlatCraftApp {
     }
 }
 
-/// A dialog that owns the keyboard is open: About, Shortcuts, Trace, Rename, Export, unsaved changes
+/// A dialog that owns the keyboard is open: About, Settings, Trace, Rename, Export, unsaved changes
 /// or the agent's pending send. The tool cards are not dialogs:
 /// the document stays usable behind them.
 pub fn modal_open(app: &FlatCraftApp) -> bool {

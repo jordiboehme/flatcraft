@@ -142,7 +142,7 @@ pub enum CutKey {
 
 /// What a Prepare key does. [`SHORTCUTS`] names the key, the handlers in
 /// `prepare_keys`, `canvas::nudge_keys` and `canvas::pointer` ask the table
-/// for it, so the sheet and the handlers cannot drift apart.
+/// for it, so the Shortcuts page and the handlers cannot drift apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrepareKey {
     SelectAll,
@@ -401,7 +401,7 @@ impl Shortcut {
         self.run.is_some() && matches!(self.what, "Undo" | "Redo")
     }
 
-    /// Whether the key handler or the sheet has this row on this system.
+    /// Whether the key handler or the Shortcuts page has this row on this system.
     pub fn here(&self) -> bool {
         !self.mac_only || cfg!(target_os = "macos")
     }

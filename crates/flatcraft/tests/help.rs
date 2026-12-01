@@ -152,7 +152,7 @@ fn the_menu_waits_while_the_shortcuts_page_is_open() {
 }
 
 #[test]
-fn the_sheet_shows_the_platform_modifier() {
+fn the_shortcuts_page_shows_the_platform_modifier() {
     let save = SHORTCUTS.iter().find(|s| s.what == "Save").unwrap();
     let want = if cfg!(target_os = "macos") {
         "Cmd+S"
@@ -190,9 +190,9 @@ fn every_global_shortcut_has_a_handler() {
     }
 }
 
-/// Every Prepare key in the table does what the sheet says.
+/// Every Prepare key in the table does what the Shortcuts page says.
 #[test]
-fn every_prepare_key_does_what_the_sheet_says() {
+fn every_prepare_key_does_what_the_shortcuts_page_says() {
     for s in SHORTCUTS.iter().filter(|s| s.prepare.is_some()) {
         let dir = tempfile::tempdir().unwrap();
         let sess = session(&dir);
@@ -273,10 +273,10 @@ fn every_row_is_global_prepare_or_cut() {
     }
 }
 
-/// The sheet lists Esc for leaving the simulation view, and that row is
+/// The Shortcuts page lists Esc for leaving the simulation view, and that row is
 /// the key the Cut workspace handles.
 #[test]
-fn the_sheet_lists_esc_back_to_the_job() {
+fn the_shortcuts_page_lists_esc_back_to_the_job() {
     use flatcraft::ui::help::CutKey;
     let row = SHORTCUTS
         .iter()
@@ -319,7 +319,7 @@ fn the_delete_hint_names_the_key_of_the_platform() {
 }
 
 #[test]
-fn the_sheet_lists_the_space_drag_pan_and_settings() {
+fn the_shortcuts_page_lists_the_space_drag_pan_and_settings() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, session(&dir), false);
     open_shortcuts(&mut h);
@@ -367,7 +367,7 @@ fn space_drag_pans_the_canvas() {
 /// The drag modifiers (Shift, Option or Alt, Cmd or Ctrl, and the rotate
 /// zone) are rows of the table, and the canvas asks the table for them.
 #[test]
-fn the_sheet_lists_the_handle_modifiers() {
+fn the_shortcuts_page_lists_the_handle_modifiers() {
     use help::Os;
     use help::PrepareKey::{
         FlipKeepAspect, Lasso, RotateOnCorner, RotateZone, ScaleFromCentre, SelectBox, SnapAngle,
@@ -519,7 +519,7 @@ fn the_cards_name_the_keys_of_each_system() {
 }
 
 #[test]
-fn the_sheet_shows_calculations_and_its_examples_are_right() {
+fn the_shortcuts_page_shows_calculations_and_its_examples_are_right() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, session(&dir), false);
     pick(&mut h, HelpItem::Shortcuts);
