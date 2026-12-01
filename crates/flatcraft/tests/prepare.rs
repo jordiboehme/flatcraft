@@ -3286,6 +3286,34 @@ fn a_hidden_selection_has_no_handles_and_does_not_drag() {
         flatcraft::ui::canvas::SelectionLook::Hidden
     );
     let pt = |x: f64, y: f64| view.mm_to_screen(kurbo::Point::new(x, y));
+    // Drawn dashed: short pieces along the box's top edge, no long line.
+    let top = pt(f(&b, "x0"), f(&b, "y0")).y - 1.0;
+    // output: the painted shapes are drawn again on every frame
+    let edge: Vec<f32> = common::painted(&h)
+        .into_iter()
+        .filter_map(|s| match s {
+            Shape::LineSegment { points, .. }
+                if (points[0].y - top).abs() < 0.5 && (points[1].y - top).abs() < 0.5 =>
+            {
+                Some(points[0].distance(points[1]))
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(edge.len() > 3, "a dashed top edge: {edge:?}");
+    assert!(edge.iter().all(|l| *l <= 5.01), "dashes only: {edge:?}");
+    // Its card says why it has no handles and what to do.
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    let inside = pt(f(&b, "x0") + 5.0, f(&b, "y0") + 5.0);
+    h.hover_at(inside);
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        h.query_by_label_contains(flatcraft::ui::canvas::HIDDEN_CARD)
+            .is_some(),
+        "the hidden box's card"
+    );
     let (before, undo) = (bounds(&s, a), common::undo_len(&s));
     // The bottom-right corner handle, outwards.
     let corner = pt(f(&b, "x1"), f(&b, "y1"));

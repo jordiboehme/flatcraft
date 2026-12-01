@@ -1608,8 +1608,13 @@ fn hidden_box(r: Rect) -> Rect {
     r.expand(1.0)
 }
 
+/// The title of the card over a hidden selection's box.
+pub const HIDDEN_TITLE: &str = "Hidden";
+/// What the card over a hidden selection's box says.
+pub const HIDDEN_CARD: &str = "This selection is hidden, so its box has no handles and a drag does not move it. Show it again with the eye on its row in Objects to move or resize it on the mat, or type its position and size in the fields.";
+
 /// Over a handle or the rotate zone (and not dragging): its cursor and
-/// its card.
+/// its card. Over the box of a hidden selection: why it has no handles.
 fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut PrepareState) {
     // A lasso being drawn, or the Lasso tool ready: the cross aims.
     let lassoing = matches!(st.drag, Some(Drag::Frame { lasso: Some(_), .. }));
@@ -1628,6 +1633,14 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair)
         }
         Look::Plain => {}
+    }
+    if matches!(hit, Hit::Nothing)
+        && selection_look(snap) == SelectionLook::Hidden
+        && let Some(b) = selection_box(snap)
+        && hidden_box(st.view.rect_to_screen(b)).contains(at)
+    {
+        super::groups::card_at_pointer(resp, HIDDEN_TITLE, HIDDEN_CARD, None, false);
+        return;
     }
     let (title, card, why) = match hit {
         Hit::Handle(i) => {
