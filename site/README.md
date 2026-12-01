@@ -38,7 +38,9 @@ http://localhost:8000/404.html to see that page.
 The site follows the system theme (`prefers-color-scheme`). The toggle in the header stores a
 choice in `localStorage` under `flatcraft-theme`. A small script in the `<head>` sets
 `data-theme` on `<html>` before the first paint, so there is no flash of the wrong theme. The
-screenshots follow the toggle too: `site.js` switches every `<source data-theme-source>`.
+screenshots follow the toggle too: `site.js` switches every `<source data-theme-source>`. The
+hero picture is above the fold, so a small inline script right after it switches its source
+at once, before the deferred `site.js` has loaded.
 
 ## Deploy
 

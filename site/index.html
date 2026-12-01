@@ -101,6 +101,18 @@
             <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/hero-dark.svg">
             <img src="assets/shots/hero-light.svg" width="1440" height="900" alt="The FlatCraft window in the Prepare workspace, with a sticker sheet on the cutting mat (placeholder until the screenshot is ready)" fetchpriority="high">
           </picture>
+          <script>
+            // The hero picture is above the fold: follow a stored theme right
+            // away, before the deferred site.js runs, so it never flashes.
+            (function () {
+              var t = document.documentElement.getAttribute("data-theme");
+              if (t !== "light" && t !== "dark") return;
+              var s = document.currentScript.parentNode.querySelector("source[data-theme-source]");
+              if (!s) return;
+              s.setAttribute("data-media", s.getAttribute("media") || "");
+              s.setAttribute("media", t === "dark" ? "all" : "not all");
+            })();
+          </script>
         </figure>
       </div>
     </section>
@@ -115,10 +127,11 @@
           <p>FlatCraft is the way out. It works like a slicer for 3D printers: one profile per plotter, one per material, your own presets on top. Slic3r and PrusaSlicer showed how good that feels for printers. FlatCraft brings it to flat things.</p>
           <p>One Rust app. No account, no cloud, no subscription, no telemetry. Where we're going, we don't need logins.</p>
         </div>
-        <blockquote class="quote">
-          <p>"Failure is always an option."</p>
-          <footer>- <cite>Adam Savage</cite>. Giving up on a working machine shouldn't be.</footer>
-        </blockquote>
+        <figure class="quote">
+          <blockquote><p>"Failure is always an option."</p></blockquote>
+          <figcaption>- <cite>Adam Savage</cite></figcaption>
+          <p class="quote-after">Giving up on a working machine shouldn't be.</p>
+        </figure>
       </div>
     </section>
 
