@@ -737,7 +737,13 @@ fn shared_build(
             // Stopped here: nothing is kept.
             None => return None,
             Some(Some(g)) => return Some(g),
-            // The other build stopped: build here (the loop starts one).
+            // The other build stopped (a newer state was asked, or it
+            // panicked): build here; the loop starts one. This worker still
+            // needs the geometry of this key, so its build runs under its
+            // own stop flag only. `cut_geometry` (the plan) has none: a
+            // plan is never stopped part way, its worker drops a stale
+            // result when it lands, as it did before the builds were
+            // shared.
             Some(None) => {}
         }
     }
