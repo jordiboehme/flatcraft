@@ -102,6 +102,9 @@ pub const PLANNING_CARD: &str = "FlatCraft is working out the cut for your lates
 pub const PLANNING_SEND: &str =
     "Wait a moment: FlatCraft is still planning the cut for your latest change.";
 
+/// The error card of a plan whose build crashed.
+pub const PLAN_CRASHED: &str = "FlatCraft hit an internal error while it planned this cut, so there is nothing to send. Change something to plan it again; if it keeps happening, restart FlatCraft and tell us on GitHub.";
+
 /// Builds a plan; tests replace it with a slow one.
 pub type PlanBuilder = Arc<dyn Fn(&JobInput) -> Result<JobResult, BuildFailure> + Send + Sync>;
 
@@ -430,10 +433,22 @@ impl CutState {
                 match rx.try_recv() {
                     Ok(b) => Some(b),
                     Err(std::sync::mpsc::TryRecvError::Empty) => None,
-                    // The worker died: forget it, ask again next time.
+                    // The worker died (the build panicked): the plan of
+                    // that input fails with an error card, once. Asking
+                    // again would panic again on every frame.
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        self.worker.running = None;
-                        self.wanted = None;
+                        let Some(((doc, input), _)) = self.worker.running.take() else {
+                            return landed;
+                        };
+                        if self
+                            .wanted
+                            .as_ref()
+                            .is_some_and(|(d, i)| *d == doc && *i == input)
+                        {
+                            let failed =
+                                flatcraft_engine::CommandError::Failed(PLAN_CRASHED.into());
+                            self.take(doc, input, Err(BuildFailure::from(failed)));
+                        }
                         return landed;
                     }
                 }

@@ -1466,3 +1466,37 @@ fn the_send_gate_needs_the_plan_of_the_job_as_it_is() {
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
     assert_eq!(send_gate(&app(&h).ui.cut, &snap), Err(PLANNING_SEND));
 }
+
+/// A plan build that panics ends in an error card, once: Send says to fix
+/// the problem, and the window does not plan the same input again on
+/// every frame.
+#[test]
+fn a_crashed_plan_shows_an_error_and_is_not_retried() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    let tries = Arc::new(AtomicUsize::new(0));
+    let t = tries.clone();
+    app_mut(&mut h).ui.cut.set_builder(move |_| {
+        t.fetch_add(1, Ordering::SeqCst);
+        panic!("test: the plan build panics")
+    });
+    to_cut(&mut h);
+    for _ in 0..5 {
+        h.run_plan();
+    }
+    assert!(!app(&h).ui.cut.planning());
+    assert!(matches!(
+        &app(&h).ui.cut.plan,
+        Some(Err(e)) if e.to_string().contains(flatcraft::ui::cut::PLAN_CRASHED)
+    ));
+    assert_eq!(tries.load(Ordering::SeqCst), 1);
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot_with(app_mut(&mut h), &ctx, true);
+    assert_eq!(
+        flatcraft::ui::cut::send_gate(&app(&h).ui.cut, &snap),
+        Err(flatcraft::ui::cut::FIX_FIRST)
+    );
+}
