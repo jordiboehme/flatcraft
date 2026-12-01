@@ -804,24 +804,49 @@ fn preset_list(
     picked
 }
 
-/// Save, Save as, Delete and Revert under an editor.
-#[allow(clippy::too_many_arguments)]
-fn preset_buttons(
-    ui: &mut Ui,
+/// The preset an editor shows, for its buttons.
+struct PresetLine<'a> {
     kind: Kind,
-    id: &str,
-    name: &str,
+    id: &'a str,
+    name: &'a str,
     system: bool,
     has_parent: bool,
     changed: bool,
-    problems: &[String],
+    problems: &'a [String],
+}
+
+/// What the buttons under an editor ask for: the Save as and the Delete
+/// dialog, a revert, and the actions to run.
+struct PresetAsks<'a> {
+    save_as: &'a mut Option<SaveAs>,
+    delete: &'a mut Option<(Kind, String, String)>,
+    revert: &'a mut bool,
+    actions: &'a mut Vec<Action>,
+}
+
+/// Save, Save as, Delete and Revert under an editor.
+fn preset_buttons(
+    ui: &mut Ui,
+    preset: PresetLine<'_>,
     t: &Tokens,
     save: impl FnOnce() -> Request,
-    st_save_as: &mut Option<SaveAs>,
-    st_delete: &mut Option<(Kind, String, String)>,
-    revert: &mut bool,
-    actions: &mut Vec<Action>,
+    asks: PresetAsks<'_>,
 ) {
+    let PresetLine {
+        kind,
+        id,
+        name,
+        system,
+        has_parent,
+        changed,
+        problems,
+    } = preset;
+    let PresetAsks {
+        save_as: st_save_as,
+        delete: st_delete,
+        revert,
+        actions,
+    } = asks;
     for p in problems {
         ui.label(RichText::new(p).color(t.danger));
     }
@@ -968,23 +993,27 @@ fn plotter_page(
             header(ui, &name, parent.as_deref(), system, t);
             preset_buttons(
                 ui,
-                Kind::Plotter,
-                &id,
-                &name,
-                system,
-                parent.is_some(),
-                changed,
-                &problems,
+                PresetLine {
+                    kind: Kind::Plotter,
+                    id: &id,
+                    name: &name,
+                    system,
+                    has_parent: parent.is_some(),
+                    changed,
+                    problems: &problems,
+                },
                 t,
                 || Request::SavePlotter {
                     profile: Box::new(edit),
                     parent: parent.clone().unwrap_or_default(),
                     new: false,
                 },
-                &mut st.save_as,
-                &mut st.confirm_delete,
-                &mut revert,
-                actions,
+                PresetAsks {
+                    save_as: &mut st.save_as,
+                    delete: &mut st.confirm_delete,
+                    revert: &mut revert,
+                    actions,
+                },
             );
             ui.separator();
             body(ui, st, view, t);
@@ -1056,17 +1085,21 @@ pub(crate) fn mats_page(
                 mats(
                     ui,
                     d,
-                    &in_use,
-                    notice,
-                    parent_media,
-                    mat,
-                    hex,
-                    hex_editing,
-                    highlight,
-                    if t.is_dark() {
-                        view.mat_default.1
-                    } else {
-                        view.mat_default.0
+                    MatsView {
+                        in_use: &in_use,
+                        parent: parent_media,
+                        highlight,
+                        default_colour: if t.is_dark() {
+                            view.mat_default.1
+                        } else {
+                            view.mat_default.0
+                        },
+                    },
+                    MatsState {
+                        notice,
+                        selected: mat,
+                        hex_text: hex,
+                        hex_editing,
                     },
                     t,
                 );
@@ -1404,22 +1437,46 @@ fn fresh_mat_id(base: &str, taken: &[&str]) -> String {
         .unwrap_or_else(|| base.to_string())
 }
 
+/// What the Mats section reads besides the draft: the mats documents use,
+/// the parent's mats, the search highlight and the default mat colour of
+/// the theme.
+struct MatsView<'a> {
+    in_use: &'a [&'a str],
+    parent: &'a [Media],
+    highlight: &'a Highlight,
+    default_colour: [u8; 3],
+}
+
+/// The Mats section's own state: its notice, the picked mat and the hex
+/// field being typed.
+struct MatsState<'a> {
+    notice: &'a mut Option<String>,
+    selected: &'a mut Option<String>,
+    hex_text: &'a mut String,
+    hex_editing: &'a mut bool,
+}
+
 /// The Mats section: list, add, copy, delete, the fields of the selected
 /// mat and a small drawing of it.
-#[allow(clippy::too_many_arguments)]
 fn mats(
     ui: &mut Ui,
     d: &mut Draft<PlotterProfile>,
-    in_use: &[&str],
-    notice: &mut Option<String>,
-    parent: &[Media],
-    selected: &mut Option<String>,
-    hex_text: &mut String,
-    hex_editing: &mut bool,
-    highlight: &Highlight,
-    default_colour: [u8; 3],
+    view: MatsView<'_>,
+    state: MatsState<'_>,
     t: &Tokens,
 ) {
+    let MatsView {
+        in_use,
+        parent,
+        highlight,
+        default_colour,
+    } = view;
+    let MatsState {
+        notice,
+        selected,
+        hex_text,
+        hex_editing,
+    } = state;
     let f = Form {
         modified: &d.modified,
         t,
@@ -1883,23 +1940,27 @@ pub(crate) fn materials_page(
             let edit = d.edit.clone();
             preset_buttons(
                 ui,
-                Kind::Material,
-                &id,
-                &name,
-                system,
-                parent.is_some(),
-                d.changed(),
-                &problems,
+                PresetLine {
+                    kind: Kind::Material,
+                    id: &id,
+                    name: &name,
+                    system,
+                    has_parent: parent.is_some(),
+                    changed: d.changed(),
+                    problems: &problems,
+                },
                 t,
                 || Request::SaveMaterial {
                     profile: Box::new(edit),
                     parent: parent.clone().unwrap_or_default(),
                     new: false,
                 },
-                &mut st.save_as,
-                &mut st.confirm_delete,
-                &mut revert,
-                actions,
+                PresetAsks {
+                    save_as: &mut st.save_as,
+                    delete: &mut st.confirm_delete,
+                    revert: &mut revert,
+                    actions,
+                },
             );
             ui.separator();
             egui::ScrollArea::vertical()
