@@ -491,6 +491,9 @@ pub struct FlatCraftApp {
     pub agent: bool,
     /// The notice that the agent disconnected was shown.
     agent_gone_told: bool,
+    /// The agent's pending send that shows, and when it first showed
+    /// (by the window's clock): Allow waits [`ALLOW_ARM`] after that.
+    pending_seen: Option<(u64, Instant)>,
     /// File dialogs; tests replace them.
     pub files: Box<dyn files::FilePicker>,
     /// Traces the Trace dialog's previews; tests replace it.
@@ -578,6 +581,7 @@ impl FlatCraftApp {
             follows_system: theme == Theme::System,
             agent: false,
             agent_gone_told: false,
+            pending_seen: None,
             files: Box::new(files::NativePicker),
             tracer: std::sync::Arc::new(flatcraft_import::trace::trace),
             revealer: Box::new(files::NativeRevealer::default()),
@@ -3508,11 +3512,28 @@ fn pending_view(app: &mut FlatCraftApp) -> Option<PendingView> {
 /// the request shown (its id).
 fn pending_modal(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Action>) {
     let Some(p) = pending_view(app) else {
+        app.pending_seen = None;
         return;
     };
     ctx.request_repaint_after(p.left);
+    // Allow waits a moment after the request first shows: the agent picks
+    // when it appears, and a click the person meant for the window must
+    // not land on it.
+    let now = (app.clock)();
+    let seen = match app.pending_seen {
+        Some((id, at)) if id == p.id => at,
+        _ => {
+            app.pending_seen = Some((p.id, now));
+            now
+        }
+    };
+    let waited = now.saturating_duration_since(seen);
+    let arming = waited < ALLOW_ARM;
+    if arming {
+        ctx.request_repaint_after(ALLOW_ARM - waited);
+    }
     let t = app.tokens;
-    let d = pending_dialog(&p);
+    let d = pending_dialog(&p).secondary_blocked(arming.then(|| ALLOW_WAIT.to_string()));
     let answer = d.show(ctx, &t, |ui| {
         for w in &p.summary.warnings {
             ui.add(egui::Label::new(egui::RichText::new(w).color(t.warn_text)).wrap());
@@ -3524,6 +3545,13 @@ fn pending_modal(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<
         None => {}
     }
 }
+
+/// How long Allow stays dimmed after an agent's request first shows.
+pub const ALLOW_ARM: Duration = Duration::from_secs(1);
+
+/// Why Allow is dimmed for [`ALLOW_ARM`].
+pub const ALLOW_WAIT: &str =
+    "Allow is ready in a second, so a click you meant for something else cannot start a cut.";
 
 /// The dialog of an agent's pending send.
 pub fn pending_dialog(p: &PendingView) -> dialog::Dialog {

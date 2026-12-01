@@ -520,9 +520,17 @@ fn agent_confirmation_dialog_allows() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     agent_request(&s);
-    let mut h = harness(&dir, s.clone(), true);
+    let (mut h, clock) = common::agent_harness_with_clock(&dir, s.clone());
     // The dialog shows in every workspace, Home included.
     assert!(h.query_by_label(QUESTION).is_some());
+    // Allow is dimmed for its first second: a click meant for the window
+    // allows nothing.
+    let allow = h.get_by_role_and_label(Role::Button, "Allow");
+    assert!(allow.accesskit_node().is_disabled());
+    allow.click();
+    h.run_plan();
+    assert!(s.lock().unwrap().pending_send().is_some());
+    common::allow_ready(&mut h, &clock);
     h.get_by_role_and_label(Role::Button, "Allow").click();
     h.run_plan();
     assert!(s.lock().unwrap().pending_send().is_none());
@@ -567,7 +575,7 @@ fn allow_sends_the_snapshot_not_the_current_document() {
         .unwrap()
         .execute("job.set_overrides", json!({ "force": 30 }), Origin::Agent)
         .unwrap();
-    let mut h = harness(&dir, s.clone(), true);
+    let (mut h, clock) = common::agent_harness_with_clock(&dir, s.clone());
     // The dialog shows the snapshot, not the empty document.
     let line = format!("1 path, {} cut,", mm_text(snapshot.summary.cut_mm));
     assert!(h.query_by_label_contains(&line).is_some(), "{line}");
@@ -580,6 +588,7 @@ fn allow_sends_the_snapshot_not_the_current_document() {
         // The document now builds to something else (here: nothing).
         assert!(flatcraft_engine::job::build(&g).is_err());
     }
+    common::allow_ready(&mut h, &clock);
     h.get_by_role_and_label(Role::Button, "Allow").click();
     h.run_plan();
     // A rebuild would say "Nothing to cut"; the snapshot reaches the USB

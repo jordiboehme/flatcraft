@@ -373,7 +373,8 @@ fn no_key_allows_an_agent_cut() {
     }
     // Only a click on Allow allows.
     let (dir, s) = waiting_send();
-    let mut h = harness(&dir, s.clone(), true);
+    let (mut h, clock) = common::agent_harness_with_clock(&dir, s.clone());
+    common::allow_ready(&mut h, &clock);
     h.get_by_role_and_label(Role::Button, "Allow").click();
     h.run_plan();
     assert!(s.lock().unwrap().pending_send().is_none());
@@ -716,6 +717,8 @@ fn the_agent_cut_buttons_have_cards() {
     h.get_by_label(SEND_QUESTION);
     hover_button(&mut h, "Allow");
     assert!(shows(&h, ALLOW_HINT));
+    // Dimmed for its first second, and its card says why.
+    assert!(shows(&h, flatcraft::ui::ALLOW_WAIT));
     hover_button(&mut h, "Deny");
     assert!(shows(&h, DENY_HINT));
     // Hovering answers nothing.

@@ -102,6 +102,9 @@ pub struct Dialog {
     pub primary_hint: String,
     /// What the secondary button does, for its hover card.
     pub secondary_hint: String,
+    /// Why the secondary action cannot run yet: the button is dimmed and
+    /// its card says this. `None`: it can run.
+    pub secondary_blocked: Option<String>,
     /// What Cancel does, for its hover card.
     pub cancel_hint: String,
 }
@@ -127,6 +130,7 @@ impl Dialog {
             cancel: "Cancel".into(),
             primary_hint: String::new(),
             secondary_hint: String::new(),
+            secondary_blocked: None,
             cancel_hint: CANCEL_HINT.into(),
         }
     }
@@ -172,6 +176,13 @@ impl Dialog {
     /// What the secondary button does, for its hover card.
     pub fn secondary_hint(mut self, hint: impl Into<String>) -> Self {
         self.secondary_hint = hint.into();
+        self
+    }
+
+    /// Dims the secondary action with `why` in its card (`None`: it can
+    /// run).
+    pub fn secondary_blocked(mut self, why: Option<String>) -> Self {
+        self.secondary_blocked = why;
         self
     }
 
@@ -319,8 +330,14 @@ impl Dialog {
                                     t.danger
                                 };
                                 let b = egui::Button::new(RichText::new(label).color(color));
-                                let r = ui.add(b);
-                                card(&r, label, &self.secondary_hint, None, false);
+                                let r = ui.add_enabled(self.secondary_blocked.is_none(), b);
+                                card(
+                                    &r,
+                                    label,
+                                    &self.secondary_hint,
+                                    self.secondary_blocked.as_deref(),
+                                    false,
+                                );
                                 r.clicked().then_some(Answer::Secondary)
                             },
                             |ui| {
