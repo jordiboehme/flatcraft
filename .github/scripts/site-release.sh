@@ -27,15 +27,16 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/values"
 
-# 0. The star count, as a plain number. Shown only when it is known.
+# 0. The star count, as a plain number. Shown only when it is known and at
+#    least 10; a tiny count on the button does more harm than good.
 if [ "${STARS+set}" = set ]; then
   stars=$STARS
 else
   stars=$(gh api "repos/$repo" --jq .stargazers_count)
 fi
 case "$stars" in
-  '' | 0 | *[!0-9]*) ;;
-  *) printf '%s' "$stars" >"$work/values/stars" ;;
+  '' | *[!0-9]*) ;;
+  *) if [ "$stars" -ge 10 ]; then printf '%s' "$stars" >"$work/values/stars"; fi ;;
 esac
 
 # 1. The release, or nothing.
