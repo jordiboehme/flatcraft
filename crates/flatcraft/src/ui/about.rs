@@ -65,10 +65,16 @@ pub const QUOTES: [(&str, &str); 8] = [
     ("Always Be Knolling.", "Tom Sachs"),
 ];
 
-/// The quotes short enough for a toast: the one a successful Send shows.
+/// The quotes a successful Send shows: short enough for a toast, and
+/// none that reads wrong after a success.
 pub fn send_quotes() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
-    QUOTES.iter().filter(|(q, _)| q.len() <= SEND_QUOTE_MAX)
+    QUOTES
+        .iter()
+        .filter(|(q, _)| q.len() <= SEND_QUOTE_MAX && !NOT_AFTER_A_SEND.contains(q))
 }
+
+/// Quotes that read wrong right after a successful Send.
+pub const NOT_AFTER_A_SEND: [&str; 1] = ["Failure is always an option."];
 
 /// The longest quote a Send toast shows, in bytes.
 pub const SEND_QUOTE_MAX: usize = 40;
@@ -755,6 +761,19 @@ fn licenses(ui: &mut Ui, st: &mut AboutState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A successful Send always has a quote to show, never one that reads
+    /// wrong after a success.
+    #[test]
+    fn send_quotes_are_never_empty_and_fit_a_success() {
+        let quotes: Vec<_> = send_quotes().collect();
+        assert!(quotes.len() >= 3, "{quotes:?}");
+        for (q, _) in &quotes {
+            assert!(!NOT_AFTER_A_SEND.contains(q), "{q}");
+            assert!(q.len() <= SEND_QUOTE_MAX);
+        }
+        assert!(!quotes.iter().any(|(q, _)| q.contains("Failure")));
+    }
 
     /// The wordmark contours belong to [`WORDMARK_SIZE`] and
     /// [`WORDMARK_SPACING`]: a size or spacing change without new contours

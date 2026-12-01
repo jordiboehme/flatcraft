@@ -2310,7 +2310,10 @@ impl FlatCraftApp {
             String::new()
         } else {
             let quotes: Vec<_> = about::send_quotes().collect();
-            about::credited(quotes[self.rng.below(quotes.len())])
+            match quotes.len() {
+                0 => "Ship it!".to_string(),
+                n => about::credited(quotes[self.rng.below(n)]),
+            }
         };
         let Some(first) = files.first().cloned() else {
             self.toast(Toast::success(if punch {
