@@ -482,3 +482,5 @@ section { padding: 88px 0; }
 @media (max-width: 860px) { .tests-shots, .tests-grid { grid-template-columns: 1fr; gap: 24px; } }
 @media (max-width: 600px) { .excuses { grid-template-columns: 1fr; } }
 .excuses > *, .tests-shots > *, .tests-grid > * { min-width: 0; }
+.made-with { color: var(--text); margin-top: 12px; }
+.made-with .heart { font-style: normal; }
