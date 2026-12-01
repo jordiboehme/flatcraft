@@ -53,6 +53,8 @@
       </a>
       <nav id="site-nav" class="nav" aria-label="Main">
         <a href="#features">Features</a>
+        <a href="#steps">Steps</a>
+        <a href="#bridges">Bridges</a>
         <a href="#agents">Agents</a>
         <a href="#simulator">Simulator</a>
         <a href="https://github.com/jordiboehme/flatcraft#readme">Docs</a>
@@ -166,6 +168,51 @@
       </div>
     </section>
 
+    <!-- 3b. Stand-out feature: Steps -->
+    <section id="steps" class="alt" aria-labelledby="steps-title">
+      <div class="wrap spot">
+        <div class="spot-text">
+          <p class="eyebrow">Steps</p>
+          <h2 id="steps-title">Pen first. Blade second.<br>One project.</h2>
+          <p>Split a job into steps, each with its own tool, material, force and speed. FlatCraft pauses between them and tells you what to swap.</p>
+          <ol class="substeps">
+            <li><span class="step-num">01</span><div><h3>Draw, then cut.</h3><p>Write the numbers with a pen, swap to the blade, cut the stars around them.</p></div></li>
+            <li><span class="step-num">02</span><div><h3>Cut, weed, tape, cut again.</h3><p>Cut the vinyl, weed it, put on transfer tape, then cut the outlines.</p></div></li>
+            <li><span class="step-num">03</span><div><h3>One shape, many steps.</h3><p>An object can sit in several steps and stays linked. Move it once and every step follows.</p></div></li>
+          </ol>
+          <p class="spot-note">The step switcher shows one step and dims the rest, so stacked shapes stay easy to grab. In Cut, a pause card says exactly what to change before you press on.</p>
+        </div>
+        <figure class="shot">
+          <picture>
+            <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/steps-dark.svg">
+            <img src="assets/shots/steps-light.svg" width="1440" height="900" loading="lazy" alt="The step switcher with a pen step and a blade step, the other step dimmed on the mat (placeholder until the screenshot is ready)">
+          </picture>
+        </figure>
+      </div>
+    </section>
+
+    <!-- 3c. Stand-out feature: Bridges -->
+    <section id="bridges" aria-labelledby="bridges-title">
+      <div class="wrap spot flip">
+        <div class="spot-text">
+          <p class="eyebrow">Stencil bridges</p>
+          <h2 id="bridges-title">Keep the hole<br>in the doughnut.</h2>
+          <p>Cut a stencil and the middle of every O, A and B wants to fall out. Bridges keep those islands tied to the sheet.</p>
+          <ol class="substeps">
+            <li><span class="step-num">01</span><div><h3>Draw a bridge.</h3><p>It snaps to your shapes, Shift keeps it to 15 degree steps, and it is 2 mm wide unless you say otherwise. It only shows up where it crosses waste.</p></div></li>
+            <li><span class="step-num">02</span><div><h3>Or let Auto bridges do it.</h3><p>Pick the width, the direction and one or two bridges per island, and watch the live preview.</p></div></li>
+            <li><span class="step-num">03</span><div><h3>No floating islands.</h3><p>A check finds every piece that would drop out, before the blade finds it for you.</p></div></li>
+          </ol>
+        </div>
+        <figure class="shot">
+          <picture>
+            <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/auto-bridges-dark.svg">
+            <img src="assets/shots/auto-bridges-light.svg" width="1440" height="900" loading="lazy" alt="The Auto bridges tool card with its live preview on a lettering stencil (placeholder until the screenshot is ready)">
+          </picture>
+        </figure>
+      </div>
+    </section>
+
     <!-- 4. Agents -->
     <section id="agents" class="agents" aria-labelledby="agents-title">
       <div class="wrap agents-grid">
@@ -202,9 +249,9 @@
       <div class="wrap">
         <div class="section-head">
           <p class="eyebrow">Tools</p>
-          <h2 id="tools-title">Import, arrange, weed and cut.</h2>
+          <h2 id="tools-title">Import, write, offset and snap.</h2>
         </div>
-        <div class="cards">
+        <div class="cards cards-3">
           <article class="card">
             <picture>
               <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/trace-dark.svg">
@@ -218,13 +265,35 @@
           </article>
           <article class="card">
             <picture>
-              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/mat-dark.svg">
-              <img src="assets/shots/mat-light.svg" width="800" height="500" loading="lazy" alt="A cutting mat with its printed grid and the 0,0 origin (placeholder)">
+              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/text-dark.svg">
+              <img src="assets/shots/text-light.svg" width="800" height="500" loading="lazy" alt="A text object in a system font, drawn as an outline and as a centre line (placeholder)">
             </picture>
             <div class="card-body">
               <span class="step-num">02</span>
-              <h3>Arrange on a real mat.</h3>
-              <p>Snap, align, copy in rows or in a circle. FlatCraft's 0,0 is the 0,0 printed on your mat.</p>
+              <h3>Text in your own fonts.</h3>
+              <p>Any installed font, editable while it is text. Cut it as an outline or draw it as a centre line with a pen. Single-line pen fonts are spotted and drawn once per stroke. The outlines are saved, so the project opens on any computer.</p>
+            </div>
+          </article>
+          <article class="card">
+            <picture>
+              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/offset-dark.svg">
+              <img src="assets/shots/offset-light.svg" width="800" height="500" loading="lazy" alt="A sticker contour offset around a selection, the source greyed out (placeholder)">
+            </picture>
+            <div class="card-body">
+              <span class="step-num">03</span>
+              <h3>Offset that follows.</h3>
+              <p>Outside, inside or both, with round or sharp corners. The offset stays linked to its source and the source stays out of the cut. One contour around a whole selection makes a sticker.</p>
+            </div>
+          </article>
+          <article class="card">
+            <picture>
+              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/mat-dark.svg">
+              <img src="assets/shots/mat-light.svg" width="800" height="500" loading="lazy" alt="Snapping on the mat grid with guide lines (placeholder)">
+            </picture>
+            <div class="card-body">
+              <span class="step-num">04</span>
+              <h3>Snap to what matters.</h3>
+              <p>The mat grid, object centres and edges, the mat's edges, text baselines. One switch, a choice per target, a held key to skip it for one drag, and guide lines that show what clicked.</p>
             </div>
           </article>
           <article class="card">
@@ -233,9 +302,9 @@
               <img src="assets/shots/weeding-light.svg" width="800" height="500" loading="lazy" alt="A design with a weed box and weed lines (placeholder)">
             </picture>
             <div class="card-body">
-              <span class="step-num">03</span>
-              <h3>Weed, bridge and stencil.</h3>
-              <p>Weed boxes and lines for vinyl, bridges that keep the middle of an O in a stencil.</p>
+              <span class="step-num">05</span>
+              <h3>Weeding planned.</h3>
+              <p>A weed box and weed lines, so the waste vinyl peels off in strips instead of in tears.</p>
             </div>
           </article>
           <article class="card">
@@ -244,19 +313,16 @@
               <img src="assets/shots/materials-light.svg" width="800" height="500" loading="lazy" alt="The material database in the Profiles window (placeholder)">
             </picture>
             <div class="card-body">
-              <span class="step-num">04</span>
-              <h3>Profiles and materials.</h3>
-              <p>A material database with starting values, plus plotter and mat presets you can make your own.</p>
+              <span class="step-num">06</span>
+              <h3>A material database.</h3>
+              <p>Every material sits on a cut-resistance scale from 0 to 1, and FlatCraft turns that into force and speed for your kind of machine. Found a setting that works for something new? One click opens a ready GitHub issue to share it.</p>
             </div>
           </article>
         </div>
         <ul class="also" aria-label="Also inside">
-          <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#type"/></svg>Text with your system fonts, as an outline or a centre line for pens</li>
-          <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#square-dashed"/></svg>An offset tool for outlines and sticker borders</li>
-          <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#pen-tool"/></svg>Steps: pen and blade in one project, with a pause to swap</li>
-          <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#layers"/></svg>Several jobs per project, exported for Cricut (SVG), Silhouette Studio Basic Edition (DXF) and ScanNCut</li>
+          <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#flask-conical"/></svg>A test strip and a square test sheet, with a guide to reading them</li>
           <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#lightbulb"/></svg>A hover card on every button, in plain words</li>
-          <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#flask-conical"/></svg>Test strips with a reading guide for force and blade</li>
+          <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#layers"/></svg>Several jobs per project, each with its own device</li>
         </ul>
       </div>
     </section>
@@ -472,6 +538,19 @@
             <p class="note">FlatCraft needs libxkbcommon and OpenGL (Mesa), and the desktop's file chooser portal for Open and Save. Most desktops have them. On a minimal Debian or Ubuntu:</p>
             <pre><code>sudo apt install libxkbcommon-x11-0 libgl1 libegl1 xdg-desktop-portal-gtk</code></pre>
           </article>
+        </div>
+
+        <div class="works-with" id="works-with">
+          <h3>Works with</h3>
+          <p>A project can hold several jobs, and each job picks where it goes:</p>
+          <ul>
+            <li><strong>Simulator:</strong> grades the cut before any material is lost.</li>
+            <li><strong>File Output:</strong> the exact bytes for your plotter, plus a readable listing.</li>
+            <li><strong>Cricut Design Space:</strong> an SVG, ready to upload.</li>
+            <li><strong>Silhouette Studio Basic Edition:</strong> a DXF that the free edition opens.</li>
+            <li><strong>Brother ScanNCut:</strong> a cut file for the machine.</li>
+          </ul>
+          <p class="note">Cricut, Silhouette Studio and ScanNCut are trademarks of their owners. FlatCraft is not affiliated with them and names them only to say which files it writes.</p>
         </div>
 
         <details class="dl-sums">
