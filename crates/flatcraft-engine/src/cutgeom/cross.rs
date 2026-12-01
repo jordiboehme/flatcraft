@@ -42,8 +42,7 @@ use kurbo::{Affine, BezPath, Point, Rect, Shape};
 
 use super::{
     Contour, CutGeometry, CutPiece, MIN_TOLERANCE_MM, PieceFacts, boolean, chain_once, fill_rule,
-    hairline_mm, is_finite, mean_width, outline_style, outlined_area, placed_width, ring, spine,
-    subpaths,
+    hairline_mm, is_finite, mean_width, outline_style, outlined_area, placed_width, ring, subpaths,
 };
 use crate::job::JobObject;
 
@@ -143,9 +142,12 @@ pub(crate) fn painted(
                     if stroke_width.is_some() && !sub.segments.is_empty() {
                         let hairline = sub.ends_meet() && width < hairline_mm(tol, min_width);
                         let reach = super::spine_reach(hairline_mm(tol, min_width));
+                        let area: Vec<Contour> = own.iter().flatten().cloned().collect();
                         out.lines.push(
-                            match hairline.then(|| spine(&sub.points(tol / 2.0), reach)) {
-                                Some(Some(spine)) => spine,
+                            match hairline.then(|| {
+                                super::band_cut(&sub.points(tol / 2.0), &area, reach, min_width)
+                            }) {
+                                Some(Some(cut)) => cut,
                                 _ => sub.elements().collect(),
                             },
                         );
@@ -174,12 +176,11 @@ pub(crate) fn painted(
                     // A neck is cut like a sliver: once along its spine
                     // when stroked, else dropped. It covers nothing.
                     if let Some(split) = super::split_necks(&shape, min_width, tol) {
-                        let reach = super::spine_reach(min_width);
                         let spines = match stroke_width {
                             Some(_) => split
                                 .necks
                                 .iter()
-                                .map(|n| spine(n, reach))
+                                .map(|n| super::neck_cut(n, min_width))
                                 .collect::<Option<Vec<_>>>(),
                             None => Some(Vec::new()),
                         };
@@ -294,6 +295,45 @@ pub(crate) fn weld(
                 None => facts.slivers += 1,
             }
             continue;
+        }
+        // A neck the union made (two tails that meet, a bar between two
+        // objects): cut once along its middle when a stroked path paints
+        // it, else dropped and counted, as in object outlines. A lone
+        // path's necks were split when it was painted.
+        if makers.len() > 1
+            && let Some(split) = super::split_necks(&shape, min_width, tol)
+        {
+            let cuts = split
+                .necks
+                .iter()
+                .map(|n| {
+                    let near = contours_box(std::slice::from_ref(&n.contour));
+                    let stroked = members.iter().any(|(geometry, painted)| {
+                        geometry.iter().zip(painted.iter()).any(|(path, p)| {
+                            path.paint.stroke.is_some()
+                                && matches!((p.area_box, near), (Some(a), Some(b)) if boxes_meet(a, b))
+                                && areas_meet(std::slice::from_ref(&n.contour), &p.area)
+                        })
+                    });
+                    if stroked {
+                        super::neck_cut(n, min_width).map(Some)
+                    } else {
+                        Some(None)
+                    }
+                })
+                .collect::<Option<Vec<_>>>();
+            // A stroked neck without a clear middle: the shape is cut as
+            // drawn.
+            if let Some(cuts) = cuts {
+                for cut in cuts {
+                    match cut {
+                        Some(line) => once.push(line),
+                        None => facts.slivers += 1,
+                    }
+                }
+                kept.extend(split.wide.into_iter().flatten().filter(|c| c.len() >= 3));
+                continue;
+            }
         }
         kept.extend(shape.into_iter().filter(|c| c.len() >= 3));
     }

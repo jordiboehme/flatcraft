@@ -439,10 +439,13 @@ fn merged_t_junction_makes_one_ring() {
 /// Two squares that touch only at a corner do not weld: a person cutting
 /// vinyl gets two squares either way (a point holds nothing together),
 /// and one ring through that point would make the knife turn round on
-/// it. A shared edge of 0.04 mm is an edge: those weld.
+/// it. An overlap of 0.2 mm welds into one ring. An overlap of 0.04 mm
+/// welds too, but it is a neck narrower than the knife's narrowest
+/// feature between two wide parts: dropped as a sliver, so the weld
+/// gives two rings that close across it.
 #[test]
 fn merged_corner_touching_squares_stay_two_rings() {
-    for (dy, rings) in [(20.0, 2), (19.96, 1)] {
+    for (dy, rings, slivers) in [(20.0, 2, 0), (19.8, 1, 0), (19.96, 2, 1)] {
         let mut doc = Document::new(job_settings());
         let a = add(
             &mut doc,
@@ -459,7 +462,8 @@ fn merged_corner_touching_squares_stay_two_rings() {
         let g = geometry(&doc);
         let pieces = all_pieces(&g, &[a, b]);
         assert_eq!(pieces.len(), rings, "dy {dy}: {pieces:?}");
-        assert_eq!(g.merged_into.is_empty(), rings == 2, "dy {dy}");
+        assert_eq!(g.merged_into.is_empty(), dy == 20.0, "dy {dy}");
+        assert_eq!(g.facts(a).slivers + g.facts(b).slivers, slivers, "dy {dy}");
         assert_eq!(flaws(&g, &[a, b]), Vec::<String>::new());
     }
 }
@@ -722,6 +726,107 @@ fn a_stroked_sliver_in_a_merged_outline_is_cut_once() {
     assert_eq!(open.len(), 1, "{pieces:?}");
     assert!((length(open[0]) - 30.0).abs() < 0.1, "{}", length(open[0]));
     assert_eq!(g.facts(o).slivers, 0);
+}
+
+/// A 10 mm square at `x0` with a 0.06 mm tail from the middle of one side
+/// to `tail_x`: thin, but with one free end, so on its own it stays part
+/// of the square's ring.
+fn lollipop(x0: f64, tail_x: f64, stroked: bool) -> CutPath {
+    let (y0, y1) = (14.97, 15.03);
+    let pts: Vec<(f64, f64)> = if tail_x > x0 {
+        vec![
+            (x0, 10.0),
+            (x0 + 10.0, 10.0),
+            (x0 + 10.0, y0),
+            (tail_x, y0),
+            (tail_x, y1),
+            (x0 + 10.0, y1),
+            (x0 + 10.0, 20.0),
+            (x0, 20.0),
+        ]
+    } else {
+        vec![
+            (x0, 10.0),
+            (x0 + 10.0, 10.0),
+            (x0 + 10.0, 20.0),
+            (x0, 20.0),
+            (x0, y1),
+            (tail_x, y1),
+            (tail_x, y0),
+            (x0, y0),
+        ]
+    };
+    let mut p = BezPath::new();
+    p.move_to(pts[0]);
+    for q in &pts[1..] {
+        p.line_to(*q);
+    }
+    p.close_path();
+    CutPath {
+        path: p,
+        color: None,
+        label: None,
+        paint: Paint {
+            fill: Some(flatcraft_core::geometry::FillRule::NonZero),
+            stroke: stroked.then_some(StrokeInfo {
+                width_mm: 0.2,
+                join: Join::Miter { limit: 4.0 },
+                cap: Cap::Butt,
+            }),
+        },
+    }
+}
+
+#[test]
+fn a_neck_from_the_weld_union_is_cut_once() {
+    // Two squares, each with a thin tail; the tails overlap end to end.
+    // Alone each tail is a tip of its square's ring. Welded, the tails are
+    // one 20 mm bar between two wide parts: a neck, cut once along its
+    // middle when stroked, dropped as a sliver when fill-only.
+    for stroked in [true, false] {
+        let mut doc = Document::new(job_settings());
+        let a = add(
+            &mut doc,
+            "a",
+            vec![lollipop(10.0, 30.5, stroked)],
+            CutMode::MergedOutline,
+        );
+        let b = add(
+            &mut doc,
+            "b",
+            vec![lollipop(40.0, 29.5, stroked)],
+            CutMode::MergedOutline,
+        );
+        let g = geometry(&doc);
+        let pieces = all_pieces(&g, &[a, b]);
+        let rings: Vec<&BezPath> = pieces.iter().filter(|p| closed(p)).collect();
+        let open: Vec<&BezPath> = pieces.iter().filter(|p| !closed(p)).collect();
+        assert_eq!(rings.len(), 2, "stroked {stroked}: {pieces:?}");
+        for r in &rings {
+            assert!((r.area().abs() - 100.0).abs() < 0.01, "{}", r.area());
+        }
+        let slivers = g.facts(a).slivers + g.facts(b).slivers;
+        if stroked {
+            assert_eq!(open.len(), 1, "{pieces:?}");
+            assert!((length(open[0]) - 20.0).abs() < 0.05, "{}", length(open[0]));
+            for i in 0..=100 {
+                let p = Point::new(20.0 + 0.2 * f64::from(i), 15.0);
+                let d = open[0]
+                    .segments()
+                    .map(|s| {
+                        kurbo::ParamCurveNearest::nearest(&s, p, 1e-9)
+                            .distance_sq
+                            .sqrt()
+                    })
+                    .fold(f64::MAX, f64::min);
+                assert!(d <= 0.031, "{p:?}: {d}");
+            }
+            assert_eq!(slivers, 0);
+        } else {
+            assert!(open.is_empty(), "{pieces:?}");
+            assert_eq!(slivers, 1);
+        }
+    }
 }
 
 /// A circle of radius 10 mm as a path, its flattening turned by `phase`

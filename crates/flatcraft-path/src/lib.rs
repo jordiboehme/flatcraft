@@ -22,6 +22,7 @@ pub mod passes;
 pub mod plan;
 pub mod quantize;
 pub mod rings;
+pub mod skeleton;
 pub mod strategy;
 pub mod weed;
 

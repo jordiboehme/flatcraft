@@ -1507,13 +1507,48 @@ fn a_frame_thin_on_one_side_cuts_that_side_once() {
     }
 }
 
+/// The distance from `p` to the nearest of the straight `axes`.
+fn axes_dist(axes: &[(Point, Point)], p: Point) -> f64 {
+    axes.iter()
+        .map(|(a, b)| kurbo::Line::new(*a, *b).nearest(p, 1e-9).distance_sq.sqrt())
+        .fold(f64::MAX, f64::min)
+}
+
+/// Checks that `out` cuts a branched hairline `ring` with the middle
+/// lines `axes` once: `lines` open paths, together as long as the axes,
+/// every cut on an axis, and every point of the hairline's edge near a
+/// cut.
+fn assert_cut_once_along(out: &[BezPath], ring: &BezPath, axes: &[(Point, Point)], lines: usize) {
+    let subs = subpaths(out);
+    assert_eq!(subs.len(), lines, "{subs:?}");
+    assert!(subs.iter().all(|s| !s.1), "{subs:?}");
+    let total: f64 = subs.iter().map(|s| length(&s.0)).sum();
+    let want: f64 = axes.iter().map(|(a, b)| a.distance(*b)).sum();
+    // Never out and back along an arm: one cut per arm.
+    assert!((total - want).abs() < 0.3, "{total} vs {want}");
+    for (s, _) in &subs {
+        for seg in s.segments() {
+            for i in 0..=20 {
+                let p = kurbo::ParamCurve::eval(&seg, f64::from(i) / 20.0);
+                assert!(axes_dist(axes, p) < 0.04, "{p:?} is off the middle");
+            }
+        }
+    }
+    for seg in ring.segments() {
+        for i in 0..=50 {
+            let p = kurbo::ParamCurve::eval(&seg, f64::from(i) / 50.0);
+            let d = subs.iter().map(|s| dist(&s.0, p)).fold(f64::MAX, f64::min);
+            assert!(d < 0.12, "{p:?} is {d} mm from a cut");
+        }
+    }
+}
+
 #[test]
-fn a_branched_hairline_is_cut_along_one_side() {
+fn a_y_hairline_is_cut_once_along_its_skeleton() {
     // A closed "Y" hairline 0.06 mm wide: three arms meet in the middle.
-    // The spine knows two ends only, so a branched hairline is cut along
-    // its longer side: one line that reaches every tip and runs out and
-    // back along one arm. Nothing is left uncut. (Cutting it once along
-    // each arm needs the medial axis; not done yet.)
+    // It is cut once along each arm: the two arms that run on
+    // straightest as one line, the third as another. Never along both
+    // edges, never out and back.
     let w = 0.03;
     let (s, c) = (60f64.to_radians().sin(), 60f64.to_radians().cos());
     let ring = polyline(
@@ -1535,15 +1570,148 @@ fn a_branched_hairline_is_cut_along_one_side() {
         fill_thin_stroke(),
         CutOptions::default(),
     ));
+    let centre = Point::new(50.0, 50.0);
+    let axes = [
+        (Point::new(50.0, 30.0), centre),
+        (centre, Point::new(50.0 + 20.0 * s, 50.0 + 20.0 * c)),
+        (centre, Point::new(50.0 - 20.0 * s, 50.0 + 20.0 * c)),
+    ];
+    assert_cut_once_along(&out, &ring, &axes, 2);
+}
+
+#[test]
+fn a_t_and_an_x_hairline_are_cut_once() {
+    let h = 0.03;
+    // A "T": a 20 mm bar with a 10 mm stem from its middle.
+    let t = polyline(
+        &[
+            (40.0, 50.0 - h),
+            (60.0, 50.0 - h),
+            (60.0, 50.0 + h),
+            (50.0 + h, 50.0 + h),
+            (50.0 + h, 60.0),
+            (50.0 - h, 60.0),
+            (50.0 - h, 50.0 + h),
+            (40.0, 50.0 + h),
+        ],
+        true,
+    );
+    let out = cut(&object(
+        t.clone(),
+        fill_thin_stroke(),
+        CutOptions::default(),
+    ));
+    let centre = Point::new(50.0, 50.0);
+    let axes = [
+        (Point::new(40.0, 50.0), Point::new(60.0, 50.0)),
+        (centre, Point::new(50.0, 60.0)),
+    ];
+    assert_cut_once_along(&out, &t, &axes, 2);
+    // The bar is one line through the junction.
+    assert!(
+        subpaths(&out)
+            .iter()
+            .any(|s| (length(&s.0) - 20.0).abs() < 0.1),
+        "{out:?}"
+    );
+    // An "X": two 20 mm bars that cross.
+    let x = polyline(
+        &[
+            (40.0, 50.0 - h),
+            (50.0 - h, 50.0 - h),
+            (50.0 - h, 40.0),
+            (50.0 + h, 40.0),
+            (50.0 + h, 50.0 - h),
+            (60.0, 50.0 - h),
+            (60.0, 50.0 + h),
+            (50.0 + h, 50.0 + h),
+            (50.0 + h, 60.0),
+            (50.0 - h, 60.0),
+            (50.0 - h, 50.0 + h),
+            (40.0, 50.0 + h),
+        ],
+        true,
+    );
+    let out = cut(&object(
+        x.clone(),
+        fill_thin_stroke(),
+        CutOptions::default(),
+    ));
+    let axes = [
+        (Point::new(40.0, 50.0), Point::new(60.0, 50.0)),
+        (Point::new(50.0, 40.0), Point::new(50.0, 60.0)),
+    ];
+    assert_cut_once_along(&out, &x, &axes, 2);
+    for (s, _) in subpaths(&out) {
+        assert!((length(&s) - 20.0).abs() < 0.1, "{}", length(&s));
+    }
+}
+
+#[test]
+fn three_wide_parts_joined_by_thin_bars_keep_their_rings() {
+    // Three 10 mm squares joined by 0.06 mm bars that meet in a "T": the
+    // thin part meets the wide rest in three places. The squares stay
+    // rings that close across the bars' ends; the bars are cut once,
+    // along their middle, and meet the rings.
+    let h = 0.03;
+    let shape = polyline(
+        &[
+            (20.0, 45.0),
+            (30.0, 45.0),
+            (30.0, 50.0 - h),
+            (70.0, 50.0 - h),
+            (70.0, 45.0),
+            (80.0, 45.0),
+            (80.0, 55.0),
+            (70.0, 55.0),
+            (70.0, 50.0 + h),
+            (50.0 + h, 50.0 + h),
+            (50.0 + h, 70.0),
+            (55.0, 70.0),
+            (55.0, 80.0),
+            (45.0, 80.0),
+            (45.0, 70.0),
+            (50.0 - h, 70.0),
+            (50.0 - h, 50.0 + h),
+            (30.0, 50.0 + h),
+            (30.0, 55.0),
+            (20.0, 55.0),
+        ],
+        true,
+    );
+    let out = cut(&object(shape, fill_thin_stroke(), CutOptions::default()));
     let subs = subpaths(&out);
-    assert_eq!(subs.len(), 1, "{subs:?}");
-    assert!(!subs[0].1, "{subs:?}");
-    // Every point of the hairline's edge is within its width of the cut.
-    for seg in ring.segments() {
-        for i in 0..=50 {
-            let p = kurbo::ParamCurve::eval(&seg, f64::from(i) / 50.0);
-            assert!(dist(&out[0], p) < 0.15, "{p:?}");
+    let rings: Vec<&BezPath> = subs.iter().filter(|s| s.1).map(|s| &s.0).collect();
+    let lines: Vec<&BezPath> = subs.iter().filter(|s| !s.1).map(|s| &s.0).collect();
+    assert_eq!(rings.len(), 3, "{subs:?}");
+    for r in &rings {
+        assert!((r.area().abs() - 100.0).abs() < 0.01, "{}", r.area());
+    }
+    assert_eq!(lines.len(), 2, "{subs:?}");
+    let total: f64 = lines.iter().map(|l| length(l)).sum();
+    assert!((total - 60.0).abs() < 0.1, "{total}");
+    let axes = [
+        (Point::new(30.0, 50.0), Point::new(70.0, 50.0)),
+        (Point::new(50.0, 50.0), Point::new(50.0, 70.0)),
+    ];
+    for l in &lines {
+        for seg in l.segments() {
+            for i in 0..=20 {
+                let p = kurbo::ParamCurve::eval(&seg, f64::from(i) / 20.0);
+                assert!(axes_dist(&axes, p) < 0.031, "{p:?}");
+            }
         }
+    }
+    // Each bar reaches its square, so nothing between them is uncut.
+    for end in [
+        Point::new(30.0, 50.0),
+        Point::new(70.0, 50.0),
+        Point::new(50.0, 70.0),
+    ] {
+        let d = rings.iter().map(|r| dist(r, end)).fold(f64::MAX, f64::min);
+        assert!(d <= 0.031, "{end:?}: {d}");
+        let d = lines.iter().map(|l| dist(l, end)).fold(f64::MAX, f64::min);
+        assert!(d <= 0.031, "{end:?}: {d}");
     }
 }
 

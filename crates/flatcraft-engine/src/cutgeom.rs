@@ -50,7 +50,7 @@ const MIN_TOLERANCE_MM: f64 = 1e-4;
 /// tolerance), mm.
 pub const CLOSE_TOLERANCE_MM: f64 = 0.01;
 
-/// The least reach of the spine helpers of a closed hairline ([`spine`],
+/// The least reach of the spine helpers of a closed hairline ([`spine_checked`],
 /// [`hairline_ends`], [`ring_samples`]), mm: two plotter steps of 0.05 mm.
 /// Which closed lines are hairlines is decided by [`hairline_mm`], from the
 /// minimum feature size; a wider band than twice this reach (a blade
@@ -1063,8 +1063,8 @@ pub(crate) fn outlined_area(
 /// hairline are looked
 /// for over a reach of 0.2 mm, which can pick the apex of a narrow "V"
 /// instead of an end; such a ring is then cut as drawn, with both sides.
-/// A branched hairline (a closed "Y") has more than two ends; it is cut
-/// along one side, out and back along one arm. Both need the medial axis.
+/// A branched hairline (a closed "Y", "T", "X" or star) has more than two
+/// ends: it is cut once along its skeleton ([`band_cut`]).
 fn fill_edges(
     placed: &BezPath,
     rule: OverlayFill,
@@ -1098,9 +1098,12 @@ fn fill_edges(
             if stroke_width.is_some() && !sub.segments.is_empty() {
                 let hairline = sub.ends_meet() && width < hairline_mm(tolerance, min_width);
                 let reach = spine_reach(hairline_mm(tolerance, min_width));
+                let area: Vec<Contour> = own.iter().flatten().cloned().collect();
                 lines.push(
-                    match hairline.then(|| spine(&sub.points(tolerance / 2.0), reach)) {
-                        Some(Some(spine)) => spine,
+                    match hairline
+                        .then(|| band_cut(&sub.points(tolerance / 2.0), &area, reach, min_width))
+                    {
+                        Some(Some(cut)) => cut,
                         _ => sub.elements().collect(),
                     },
                 );
@@ -1156,12 +1159,12 @@ fn fill_edges(
         }
         if whole && let Some(split) = split_necks(&shape, min_width, tolerance) {
             let cut = match stroke_width {
-                // Each neck once, along its spine; if one has no clear
-                // spine, the shape is cut as drawn.
+                // Each neck once, along its spine or skeleton; if one
+                // has neither, the shape is cut as drawn.
                 Some(_) => split
                     .necks
                     .iter()
-                    .map(|n| spine(n, spine_reach(min_width)))
+                    .map(|n| neck_cut(n, min_width))
                     .collect::<Option<Vec<_>>>(),
                 None => {
                     slivers += split.necks.len();
@@ -1196,7 +1199,8 @@ fn fill_edges(
 /// - A band between two rings (one hole, like a thin frame): the middle
 ///   ring, each point halfway between a point of the outer ring and the
 ///   nearest point of the hole ([`mid_ring`]).
-/// - A strip with no hole (a crescent): its spine ([`spine`]).
+/// - A strip with no hole (a crescent): its spine, or its skeleton when
+///   it branches ([`band_cut`]).
 /// - When neither can be built and checked: the longest of the stroked
 ///   centre lines `centre` that runs along the shape, else the shape's
 ///   outer contour. One line either way.
@@ -1208,7 +1212,7 @@ pub(crate) fn sliver_once(
     let reach = 4.0 * min_width.max(HAIRLINE_MM);
     let built = match shape {
         [outer, hole] => mid_ring(outer, hole, reach),
-        [outer] => spine(outer, spine_reach(min_width)),
+        [outer] => band_cut(outer, shape, spine_reach(min_width), min_width),
         _ => None,
     };
     if built.is_some() {
@@ -1493,8 +1497,18 @@ pub(crate) struct Necks {
     /// What is left without the necks: shapes (an outer contour and its
     /// holes) cut as rings. Each closes across the mouths of its necks.
     pub wide: Vec<Vec<Contour>>,
-    /// The outer contour of every neck.
-    pub necks: Vec<Contour>,
+    /// Every neck.
+    pub necks: Vec<Neck>,
+}
+
+/// One neck of a shape ([`split_necks`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Neck {
+    /// Its outer contour.
+    pub contour: Contour,
+    /// Where it meets the wide rest of the shape: two for a bar, three or
+    /// more for a branched neck.
+    pub mouths: usize,
 }
 
 /// The necks of `shape` (an outer contour and its holes, from the fill
@@ -1509,9 +1523,15 @@ pub(crate) struct Necks {
 /// disc of that width fits into, and the difference is the rest. That
 /// rest is also the tip of every corner sharper than a right angle and a
 /// thin tail with a free end. Only a part that meets the wide rest in
-/// exactly two places (its two mouths) is a neck; a tip or tail meets it
-/// once and stays part of the ring, as before. A thin part that meets the
-/// rest in three or more places (a branched neck) stays too.
+/// two places or more (its mouths) is a neck: a bar between two wide
+/// parts, or a branched neck joining three or more ("Y", "T", star),
+/// which is cut along its skeleton ([`neck_cut`]). A tip or tail meets it
+/// once and stays part of the ring, as before.
+///
+/// The opening is paid only when the shape may have a thin part: a
+/// convex shape has none, and a shape whose edge never faces itself
+/// across the material closer than `min_width` ([`has_thin_part`]) has
+/// none either.
 ///
 /// `None` when the shape has no neck, and when the opening fails.
 pub(crate) fn split_necks(shape: &[Contour], min_width: f64, tolerance: f64) -> Option<Necks> {
@@ -1528,8 +1548,13 @@ pub(crate) fn split_necks(shape: &[Contour], min_width: f64, tolerance: f64) -> 
     {
         return None;
     }
+    if !has_thin_part(shape, min_width) {
+        return None;
+    }
     // Round joins of segments no longer than a tenth of the radius.
     let style = |offset: f64| OutlineStyle::new(offset).line_join(LineJoin::Round(0.1));
+    #[cfg(test)]
+    tests::NECK_OPENINGS.with(|c| c.set(c.get() + 1));
     let source: Vec<Vec<Contour>> = vec![shape.to_vec()];
     let shrunk = source.outline_as::<i64>(&style(-half));
     // Thin everywhere: that is a sliver or a hairline, not a neck. And
@@ -1557,21 +1582,142 @@ pub(crate) fn split_necks(shape: &[Contour], min_width: f64, tolerance: f64) -> 
             edge.insert(Point::new(a[0], a[1]), Point::new(b[0], b[1]), 0);
         }
     }
-    let necks: Vec<Contour> = thin
+    let necks: Vec<Neck> = thin
         .into_iter()
-        .filter(|part| part.len() == 1 && mouths(&part[0], &edge) == 2)
-        .map(|mut part| part.swap_remove(0))
+        .filter(|part| part.len() == 1)
+        .filter_map(|mut part| {
+            let mouths = mouths(&part[0], &edge);
+            (mouths >= 2).then(|| Neck {
+                contour: part.swap_remove(0),
+                mouths,
+            })
+        })
         .collect();
     if necks.is_empty() {
         return None;
     }
-    let wide = FloatOverlay::with_subj_and_clip_custom(&subj, &necks, options, Solver::default())
+    let cut: Vec<Contour> = necks.iter().map(|n| n.contour.clone()).collect();
+    let wide = FloatOverlay::with_subj_and_clip_custom(&subj, &cut, options, Solver::default())
         .overlay(OverlayRule::Difference, OverlayFill::NonZero)
         .into_iter()
         .map(|s| s.into_iter().filter(|c| c.len() >= 3).collect::<Vec<_>>())
         .filter(|s: &Vec<Contour>| !s.is_empty())
         .collect();
     Some(Necks { wide, necks })
+}
+
+/// True when the edge of `shape` (an outer contour and its holes, the
+/// material on the left of an outer contour that runs counter-clockwise,
+/// holes the other way) faces itself across the material closer than
+/// `min_width` somewhere: a vertex and a point of another edge that lie
+/// more than twice `min_width` apart along the edge (or on different
+/// contours), with the straight line between them leaving the vertex into
+/// the material and meeting the other edge from the material's side.
+///
+/// Every neck has such a pair: the nearest points of two edges that do
+/// not cross lie at a vertex of one of them, and the two sides of a neck
+/// lie far apart along the edge (round a wide part). A sharp tip has one
+/// too (the opening then finds it is no neck). The empty wedge between
+/// two scallops of a weld of discs does not count: the line runs outside.
+/// Broken coordinates count as thin, so the opening decides as before.
+fn has_thin_part(shape: &[Contour], min_width: f64) -> bool {
+    struct E {
+        a: [f64; 2],
+        b: [f64; 2],
+        contour: usize,
+        /// Where the edge starts along its contour, mm.
+        at: f64,
+        len: f64,
+        /// The edge before this one in its contour.
+        prev: usize,
+    }
+    let Some(outer) = shape.first() else {
+        return false;
+    };
+    // +1 when the material lies on the left of every edge.
+    let side = if signed_area(outer) >= 0.0 { 1.0 } else { -1.0 };
+    let mut edges: Vec<E> = Vec::new();
+    let mut perimeter: Vec<f64> = Vec::new();
+    let mut grid = flatcraft_path::grid::SegmentGrid::default();
+    for (ci, c) in shape.iter().enumerate() {
+        let first = edges.len();
+        let n = c.len();
+        let mut at = 0.0;
+        for k in 0..n {
+            let (a, b) = (c[k], c[(k + 1) % n]);
+            let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+            grid.insert(Point::new(a[0], a[1]), Point::new(b[0], b[1]), edges.len());
+            edges.push(E {
+                a,
+                b,
+                contour: ci,
+                at,
+                len,
+                prev: first + (k + n - 1) % n,
+            });
+            at += len;
+        }
+        if !at.is_finite() {
+            return true;
+        }
+        perimeter.push(at);
+    }
+    let cross = |u: [f64; 2], v: [f64; 2]| u[0] * v[1] - u[1] * v[0];
+    let far_along = 2.0 * min_width;
+    for (ei, e) in edges.iter().enumerate() {
+        let v = e.a;
+        let p = &edges[e.prev];
+        let d_in = [v[0] - p.a[0], v[1] - p.a[1]];
+        let d_out = [e.b[0] - v[0], e.b[1] - v[1]];
+        let convex = side * cross(d_in, d_out) >= 0.0;
+        for tag in grid.tags_within(Point::new(v[0], v[1]), min_width) {
+            if tag == ei || tag == e.prev {
+                continue;
+            }
+            let f = &edges[tag];
+            let (dx, dy) = (f.b[0] - f.a[0], f.b[1] - f.a[1]);
+            let len2 = dx * dx + dy * dy;
+            let t = if len2 > 0.0 {
+                (((v[0] - f.a[0]) * dx + (v[1] - f.a[1]) * dy) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            if f.contour == e.contour {
+                let along = (e.at - (f.at + t * f.len)).abs();
+                if along.min(perimeter[e.contour] - along) < far_along {
+                    continue;
+                }
+            }
+            let q = [f.a[0] + dx * t, f.a[1] + dy * t];
+            let u = [q[0] - v[0], q[1] - v[1]];
+            if u[0].hypot(u[1]) < 1e-9 {
+                // The edge touches itself: a pinch.
+                return true;
+            }
+            // From the material's side of the other edge.
+            let at_q = side * cross([dx, dy], [v[0] - f.a[0], v[1] - f.a[1]]) > 0.0;
+            // Into the material at the vertex.
+            let (l_in, l_out) = (side * cross(d_in, u) > 0.0, side * cross(d_out, u) > 0.0);
+            let at_v = if convex { l_in && l_out } else { l_in || l_out };
+            if at_q && at_v {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// The signed area of the closed contour `c` (positive when it runs
+/// counter-clockwise, y up).
+fn signed_area(c: &[[f64; 2]]) -> f64 {
+    let n = c.len();
+    (0..n)
+        .map(|k| {
+            let (a, b) = (c[k], c[(k + 1) % n]);
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum::<f64>()
+        / 2.0
 }
 
 /// True when the closed contour `c` turns the same way at every vertex
@@ -1787,7 +1933,10 @@ fn subpaths(path: impl IntoIterator<Item = PathEl>) -> Vec<Subpath> {
 /// `None` if the ring has no two clear ends (a loop without tips), or if
 /// neither the spine nor one side covers the whole ring; it is then cut
 /// as drawn, which leaves nothing uncut.
-fn spine(ring: &[[f64; 2]], reach: f64) -> Option<BezPath> {
+///
+/// Returns the path and whether it is the proven spine (true) or one side
+/// of the ring standing in for it (false); [`band_cut`] reads that.
+fn spine_checked(ring: &[[f64; 2]], reach: f64) -> Option<(BezPath, bool)> {
     let mut ring = ring.to_vec();
     ring.dedup();
     if ring.len() > 1 && ring.first() == ring.last() {
@@ -1829,7 +1978,8 @@ fn spine(ring: &[[f64; 2]], reach: f64) -> Option<BezPath> {
     let length: f64 = points.windows(2).map(|w| w[0].distance(w[1])).sum();
     let half_ring = (a.length + b.length) / 2.0;
     let slack = (4.0 * reach).max(0.02 * half_ring);
-    if !together || (length - half_ring).abs() > slack {
+    let proven = together && (length - half_ring).abs() <= slack;
+    if !proven {
         // The longer side; equal sides go by their coordinates.
         let pick_a = a
             .length
@@ -1858,7 +2008,78 @@ fn spine(ring: &[[f64; 2]], reach: f64) -> Option<BezPath> {
     for p in &points[1..] {
         path.line_to(*p);
     }
-    Some(path)
+    Some((path, proven))
+}
+
+/// The one cut of a closed thin band `ring` (a hairline, a neck, a
+/// sliver) whose area is `area` (its contours, from the fill boolean):
+/// the proven [`spine_checked`] when its two sides run alike. When they do not,
+/// the band may branch (a "Y", "T", "X" or star): if its skeleton has a
+/// junction, it is cut once along the skeleton ([`skeleton_cut`]).
+/// Otherwise what [`spine_checked`] gives (one side, or `None`).
+fn band_cut(ring: &[[f64; 2]], area: &[Contour], reach: f64, min_width: f64) -> Option<BezPath> {
+    match spine_checked(ring, reach) {
+        Some((path, true)) => Some(path),
+        other => skeleton_cut(area, min_width, true).or(other.map(|(path, _)| path)),
+    }
+}
+
+/// How many times the knife's narrowest feature a spur of a skeleton may
+/// be long and still be pruned: the corners of a blunt end and the pixel
+/// noise along an edge are about half a width long.
+const SKELETON_PRUNE_WIDTHS: f64 = 3.0;
+
+/// The one cut along the middle of the thin shape `area` (contours, read
+/// even-odd): its skeleton ([`flatcraft_path::skeleton`]), branches
+/// joined straightest through each junction, free ends run on to the
+/// edge (the tip of an arm, or the mouth where a neck meets a wide part).
+/// With `branched`, `None` unless the skeleton has a junction. `None`
+/// too when the shape is wider than the knife's narrowest feature
+/// anywhere or has no skeleton.
+fn skeleton_cut(area: &[Contour], min_width: f64, branched: bool) -> Option<BezPath> {
+    use flatcraft_path::skeleton::{SkeletonOptions, skeleton};
+    let width = min_width.max(HAIRLINE_MM);
+    #[cfg(test)]
+    tests::SKELETONS.with(|c| c.set(c.get() + 1));
+    let s = skeleton(
+        area,
+        &SkeletonOptions {
+            max_half_width: width,
+            prune_mm: SKELETON_PRUNE_WIDTHS * width,
+            extend_ends: true,
+        },
+    )?;
+    if branched && s.junctions.is_empty() {
+        return None;
+    }
+    let mut path = BezPath::new();
+    for line in s.joined() {
+        if line.len() < 2 {
+            continue;
+        }
+        let closed = line.len() > 2 && line.first() == line.last();
+        path.move_to(Point::new(line[0][0], line[0][1]));
+        let n = if closed { line.len() - 1 } else { line.len() };
+        for q in &line[1..n] {
+            path.line_to(Point::new(q[0], q[1]));
+        }
+        if closed {
+            path.close_path();
+        }
+    }
+    (!path.elements().is_empty()).then_some(path)
+}
+
+/// The one cut of the neck `neck`: a band with two mouths along its
+/// spine ([`band_cut`]), a branched one (three mouths or more) along its
+/// skeleton.
+pub(crate) fn neck_cut(neck: &Neck, min_width: f64) -> Option<BezPath> {
+    let area = std::slice::from_ref(&neck.contour);
+    if neck.mouths == 2 {
+        band_cut(&neck.contour, area, spine_reach(min_width), min_width)
+    } else {
+        skeleton_cut(area, min_width, false)
+    }
 }
 
 /// The vertices of the closed `ring` and points along each of its edges,
@@ -2231,10 +2452,19 @@ pub(crate) mod tests {
         pub(crate) static CUT_BOUNDS_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// How often an object was cut (not taken over) on this thread.
         pub(crate) static OBJECT_CUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// How often the neck search opened a shape on this thread.
+        pub(crate) static NECK_OPENINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// How often a skeleton was built on this thread.
+        pub(crate) static SKELETONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     use super::*;
     use kurbo::ParamCurveArclen as _;
+
+    /// The path of [`spine_checked`].
+    fn spine(ring: &[[f64; 2]], reach: f64) -> Option<BezPath> {
+        spine_checked(ring, reach).map(|(path, _)| path)
+    }
 
     #[test]
     fn a_path_without_segments_has_no_cut_bounds() {
@@ -2581,6 +2811,88 @@ pub(crate) mod tests {
         assert!(!is_convex(&ell));
         // A convex shape never has a neck: the opening is not even tried.
         assert_eq!(split_necks(&[square.to_vec()], 0.125, 0.01), None);
+    }
+
+    #[test]
+    fn a_shape_without_thin_parts_skips_the_skeleton() {
+        // Shapes that are not convex but have no thin part: an "L", a "U"
+        // with 2 mm stems, and the union of overlapping discs (shallow
+        // notches between them). None pays the opening of the neck
+        // search or builds a skeleton.
+        let ell = vec![
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 5.0],
+            [5.0, 5.0],
+            [5.0, 10.0],
+            [0.0, 10.0],
+        ];
+        let u = vec![
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0],
+            [8.0, 10.0],
+            [8.0, 2.0],
+            [2.0, 2.0],
+            [2.0, 10.0],
+            [0.0, 10.0],
+        ];
+        let discs: Vec<Contour> = (0..5)
+            .flat_map(|k| {
+                contours(
+                    kurbo::Circle::new((f64::from(k) * 0.4, 0.0), 6.0).path_elements(1e-3),
+                    1e-3,
+                )
+            })
+            .collect();
+        let union = boolean(&discs, &[], OverlayFill::NonZero, 0.01).swap_remove(0);
+        assert!(!is_convex(&union[0]));
+        for shape in [vec![ell], vec![u], union] {
+            NECK_OPENINGS.set(0);
+            SKELETONS.set(0);
+            assert_eq!(split_necks(&shape, 0.125, 0.01), None);
+            let mut path = BezPath::new();
+            for c in &shape {
+                path.extend(ring(c));
+            }
+            let (out, slivers) = fill_edges(&path, OverlayFill::NonZero, Some(0.2), 0.01, 0.125);
+            assert_eq!((out.len(), slivers), (shape.len(), 0));
+            assert_eq!(NECK_OPENINGS.get(), 0, "{shape:?}");
+            assert_eq!(SKELETONS.get(), 0);
+        }
+        // A thin bar pays the opening; a branched hairline builds a
+        // skeleton.
+        NECK_OPENINGS.set(0);
+        let bell = vec![
+            [10.0, 10.0],
+            [20.0, 10.0],
+            [20.0, 14.97],
+            [40.0, 14.97],
+            [40.0, 10.0],
+            [50.0, 10.0],
+            [50.0, 20.0],
+            [40.0, 20.0],
+            [40.0, 15.03],
+            [20.0, 15.03],
+            [20.0, 20.0],
+            [10.0, 20.0],
+        ];
+        assert!(split_necks(&[bell], 0.125, 0.01).is_some());
+        assert_eq!(NECK_OPENINGS.get(), 1);
+        SKELETONS.set(0);
+        let h = 0.03;
+        let tee = vec![
+            [40.0, 50.0 - h],
+            [60.0, 50.0 - h],
+            [60.0, 50.0 + h],
+            [50.0 + h, 50.0 + h],
+            [50.0 + h, 60.0],
+            [50.0 - h, 60.0],
+            [50.0 - h, 50.0 + h],
+            [40.0, 50.0 + h],
+        ];
+        fill_edges(&ring(&tee), OverlayFill::NonZero, Some(0.2), 0.01, 0.125);
+        assert_eq!(SKELETONS.get(), 1);
     }
 
     #[test]
