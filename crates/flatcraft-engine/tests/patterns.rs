@@ -1049,3 +1049,31 @@ fn preview_draws_a_skipped_object_dimmed() {
         "{cut_ink} {skip_ink} {empty_ink}"
     );
 }
+
+#[test]
+fn the_square_sheet_as_a_file_needs_no_cutting_area() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    // The plotter is gone: there is no cutting area.
+    s.doc_mut().document.job.plotter_id = "gone".into();
+    let out = tempfile::tempdir().unwrap();
+    let path = out.path().join("sheet.svg");
+    run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "add_to_document": false, "svg_path": path }),
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        sheet_svg(SheetLayout::Square, SHEET_MM)
+    );
+    // The strip takes its width from the cutting area, so it needs one.
+    assert!(
+        s.execute(
+            "tools.test_patterns",
+            json!({ "layout": "strip", "add_to_document": false, "svg_path": path }),
+            Origin::User,
+        )
+        .is_err()
+    );
+}

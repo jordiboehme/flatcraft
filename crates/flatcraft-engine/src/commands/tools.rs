@@ -63,8 +63,15 @@ fn run_test_patterns(
         Some(path) => Some(write_target(path, &s.config_dir, origin)?),
         None => None,
     };
-    let area = cutting_area(s)?;
-    let sheet = patterns::sheet(p.layout, patterns::strip_width(area.width()));
+    // Only the strip and placing on the mat need the cutting area: the
+    // square sheet written as a file needs none.
+    let area = if p.add_to_document || p.layout == SheetLayout::Strip {
+        Some(cutting_area(s)?)
+    } else {
+        None
+    };
+    let width = area.map_or(patterns::SHEET_MM, |a| patterns::strip_width(a.width()));
+    let sheet = patterns::sheet(p.layout, width);
     let mut out = Map::new();
     out.insert("layout".into(), json!(p.layout));
     out.insert("width_mm".into(), json!(sheet.width_mm));
@@ -73,7 +80,7 @@ fn run_test_patterns(
         write_atomic(path, target, &sheet.svg)?;
         out.insert("svg_path".into(), json!(path));
     }
-    if p.add_to_document {
+    if let (true, Some(area)) = (p.add_to_document, area) {
         let name = p.layout.name().to_string();
         let (id, _) = add_svg(s, name.clone(), sheet.main_svg.clone().into_bytes().into())?;
         place_sheet(s, id, &sheet, area)?;

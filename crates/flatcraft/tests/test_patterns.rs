@@ -28,10 +28,10 @@ fn home_test_patterns_asks_square_or_strip() {
     h.run_plan();
     assert!(s.lock().unwrap().doc().document.objects.is_empty());
     h.get_by_label(flatcraft::ui::home::TEST_CHOICE_TITLE);
-    // The strip comes first, as the usual check before a job.
-    let strip = h.get_by_role_and_label(Role::Button, "Strip").rect();
-    let square = h.get_by_role_and_label(Role::Button, "Square sheet").rect();
-    let _ = (strip, square);
+    // The strip comes first, as the usual check before a job: it is
+    // the default button and the first line.
+    h.get_by_role_and_label(Role::Button, "Strip");
+    h.get_by_role_and_label(Role::Button, "Square sheet");
     let body = flatcraft::ui::home::TEST_CHOICE_BODY;
     assert!(body[0].starts_with("Strip") && body[1].starts_with("Square sheet"));
 
