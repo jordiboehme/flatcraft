@@ -1,15 +1,14 @@
 //! The bundled third-party licence list (`assets/licenses/THIRD-PARTY.txt`,
-//! shown by About > Licenses) matches `cargo metadata`: every crate the app
+//! shown by About > Licenses) matches `cargo tree`: every crate the app
 //! links on any platform, with its version and licence.
 //!
 //! After a dependency change, rewrite the file with
 //! `FLATCRAFT_BLESS_LICENSES=1 cargo test -p flatcraft --test licenses`.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::Command;
 
-use serde_json::Value;
 
 const HEADER: &str = "\
 FlatCraft is free software under the MPL-2.0. It stands on the shoulders of
@@ -21,21 +20,36 @@ Fonts
 Icons
   Lucide 1.79.0 - ISC (assets/icons/LICENSE)
 
-Rust crates (every platform, from cargo metadata)
+Rust crates (every platform, from cargo tree)
 ";
 
 fn root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-fn metadata() -> Value {
+/// The list as it should be: the crates `cargo tree` gives for the
+/// `flatcraft` package through normal dependencies on every target (build
+/// and dev dependencies are not shipped), without the workspace's own
+/// crates. `cargo tree` resolves the features of the app alone, as it is
+/// built and as `cargo deny` checks it; the `resolve` of `cargo metadata`
+/// unifies them over the whole workspace and listed crates the app does
+/// not link (arboard, clipboard-win, error-code).
+fn expected() -> String {
     let cargo = option_env!("CARGO").unwrap_or("cargo");
     let out = Command::new(cargo)
         .args([
-            "metadata",
-            "--format-version",
-            "1",
+            "tree",
             "--locked",
+            "--package",
+            "flatcraft",
+            "--edges",
+            "normal",
+            "--target",
+            "all",
+            "--prefix",
+            "none",
+            "--format",
+            "{p}|{l}",
             "--manifest-path",
         ])
         .arg(root().join("Cargo.toml"))
@@ -43,73 +57,34 @@ fn metadata() -> Value {
         .expect("cargo runs");
     assert!(
         out.status.success(),
-        "cargo metadata failed: {}",
+        "cargo tree failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    serde_json::from_slice(&out.stdout).expect("cargo metadata prints JSON")
-}
-
-/// The list as it should be: the crates reachable from `flatcraft` through
-/// normal dependencies (build and dev dependencies are not shipped),
-/// without the workspace's own crates.
-fn expected(meta: &Value) -> String {
-    let members: BTreeSet<&str> = meta["workspace_members"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(Value::as_str)
-        .collect();
-    let packages: HashMap<&str, &Value> = meta["packages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| (p["id"].as_str().unwrap(), p))
-        .collect();
-    let nodes: HashMap<&str, &Value> = meta["resolve"]["nodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|n| (n["id"].as_str().unwrap(), n))
-        .collect();
-    let app = packages
-        .values()
-        .find(|p| p["name"] == "flatcraft")
-        .map(|p| p["id"].as_str().unwrap())
-        .unwrap();
-    let mut seen = BTreeSet::new();
-    let mut todo = vec![app];
-    while let Some(id) = todo.pop() {
-        if !seen.insert(id) {
+    let mut rows = BTreeSet::new();
+    for line in String::from_utf8(out.stdout).expect("cargo tree prints UTF-8").lines() {
+        let line = line.trim_end_matches(" (*)");
+        let Some((package, license)) = line.split_once('|') else {
+            continue;
+        };
+        // A proc macro says so: "serde_derive v1.0.229 (proc-macro)". It
+        // runs at build time, but the code it writes is in the app, so it
+        // is listed too.
+        let package = package.trim_end_matches(" (proc-macro)");
+        // A workspace crate names its path: "flatcraft-core v0.1.0 (/...)".
+        if package.contains(" (") {
             continue;
         }
-        for dep in nodes[id]["deps"].as_array().unwrap() {
-            let normal = dep["dep_kinds"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|k| k["kind"].is_null());
-            if normal {
-                todo.push(dep["pkg"].as_str().unwrap());
-            }
-        }
+        let Some((name, version)) = package.split_once(" v") else {
+            continue;
+        };
+        let license = if license.is_empty() {
+            "custom licence file"
+        } else {
+            license
+        };
+        rows.insert((name.to_string(), version.to_string(), license.to_string()));
     }
-    let mut rows: Vec<(String, String, String)> = seen
-        .into_iter()
-        .filter(|id| !members.contains(id))
-        .map(|id| {
-            let p = packages[id];
-            let license = p["license"]
-                .as_str()
-                .unwrap_or("custom licence file")
-                .to_string();
-            (
-                p["name"].as_str().unwrap().to_string(),
-                p["version"].as_str().unwrap().to_string(),
-                license,
-            )
-        })
-        .collect();
-    rows.sort();
+    assert!(rows.len() > 100, "cargo tree listed only {} crates", rows.len());
     let mut out = HEADER.to_string();
     for (name, version, license) in rows {
         out.push_str(&format!("  {name} {version} - {license}\n"));
@@ -118,8 +93,8 @@ fn expected(meta: &Value) -> String {
 }
 
 #[test]
-fn bundled_licence_list_matches_cargo_metadata() {
-    let want = expected(&metadata());
+fn bundled_licence_list_matches_cargo_tree() {
+    let want = expected();
     let path = root().join("assets/licenses/THIRD-PARTY.txt");
     if std::env::var_os("FLATCRAFT_BLESS_LICENSES").is_some() {
         std::fs::write(&path, &want).unwrap();
