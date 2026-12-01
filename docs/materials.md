@@ -45,9 +45,9 @@ None of these values was checked on a real cut yet. Glitter and flock iron-on ar
 | `window-cling` | Window cling | Film and other | 5 | 8 | 1 | 1 | light | yes |
 | `magnet-sheet` | Printable magnet sheet (thin) | Film and other | 1 | 24 | 1 | 4 | strong | no |
 
-The ids `vinyl`, `heat-transfer-vinyl`, `copy-paper` and `cardstock` are the four presets of the first milestone. They keep their ids, so projects, the cut log and your own presets made from them keep working; only their names and values changed.
+The ids `vinyl`, `heat-transfer-vinyl`, `copy-paper` and `cardstock` are the four first presets FlatCraft had. They keep their ids, so projects, the cut log and your own presets made from them keep working; only their names and values changed.
 
-The "Start with a test cut" hint shows for every material that has no cut in the cut log on this computer. Any send counts, a file export too, and the check goes by the preset id: a preset of the first milestone that was cut before does not show the hint again, even though its values changed.
+The "Start with a test cut" hint shows for every material that has no cut in the cut log on this computer. Any send counts, a file export too, and the check goes by the preset id: one of those four that was cut before does not show the hint again, even though its values changed.
 
 Each preset also carries one or two tips (which side goes up, how to weed). The picker shows them when you hover a material, and the Job card shows them under "Material tips". Your own notes on a preset stay separate and are never overwritten.
 
@@ -152,7 +152,7 @@ The rule we follow is the one from our research: thick or dense material, about 
 | Lift and overshoot, 0.1 mm | `cardstock`, `cardstock-heavy`, `magnet-sheet` | Card is the material the vendor mode is made for, and users report cleaner corners on it. Heavy card (about 0.3-0.4 mm) is squarely in the thick class. Light card (about 0.2-0.25 mm) is a little under the line, but it is dense, and the reports of cleaner corners are about card in general. The thin magnet sheet is about 0.3 mm of dense rubber. None of them has a backing sheet, so a lift cannot pull a loose piece up. |
 | Turn in place (an arc, also called swivel) | all others | Vinyl, iron-on, sticker paper, stencil film and window cling sit on a backing sheet: users report that their corners can lift and stick to the blade with this mode. Copy paper, vellum and kraft paper are thin, and the arc is fine there. Kraft paper's long fibres also fray at an extra lift and restart. |
 
-Every preset sets its corner mode in the file, so you can see it. A preset you make from one of them can switch it in the Profiles window (Corner mode, and Cut past corners for the length). None of this was checked on a real cut yet; the test sheet of milestone 3 decides.
+Every preset sets its corner mode in the file, so you can see it. A preset you make from one of them can switch it in the Profiles window (Corner mode, and Cut past corners for the length). None of this was checked on a real cut yet; the first test cuts on a real plotter decide.
 
 The minimum radius (`min_radius_mm`) is not set in any preset: it then equals the plotter's blade offset. Curves tighter than it get a warning before the cut, with every knife compensation.
 

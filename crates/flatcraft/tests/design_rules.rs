@@ -854,6 +854,20 @@ fn no_source_names_a_milestone() {
     assert!(bad.is_empty(), "milestone names: {bad:#?}");
 }
 
+/// The materials guide is read by people who never saw the plan: it says
+/// what the presets are, not which milestone brought them.
+#[test]
+fn the_materials_guide_names_no_milestone() {
+    let guide = include_str!("../../../docs/materials.md");
+    let bad: Vec<usize> = guide
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.to_lowercase().contains("milestone") || names_a_milestone(l))
+        .map(|(n, _)| n + 1)
+        .collect();
+    assert!(bad.is_empty(), "docs/materials.md names a milestone on lines {bad:?}");
+}
+
 // ---------------------------------------------------------------- colour
 
 /// Accent colours are fills; text in an accent uses its ink
