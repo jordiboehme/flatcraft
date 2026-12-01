@@ -367,8 +367,9 @@ fn the_test_shape_avoids_objects_and_stays_inside_the_area() {
     assert_eq!(out["added"], true);
     let id = out["id"].as_u64().unwrap();
     let shape = bounds(&mut s, id);
-    assert!((shape.width() - 30.0).abs() < 1e-6, "{shape:?}");
-    assert!((shape.height() - 30.0).abs() < 1e-6, "{shape:?}");
+    // The peel test: two 20 mm squares side by side.
+    assert!((shape.width() - 45.0).abs() < 1e-3, "{shape:?}");
+    assert!((shape.height() - 20.0).abs() < 1e-3, "{shape:?}");
     let area = area(&mut s);
     assert_eq!(area.x0, 5.0, "an uncalibrated mat keeps 5 mm");
     assert!(
@@ -630,7 +631,7 @@ fn cut_only_the_test_shape_skips_the_rest_once() {
     );
     // The job cuts only the test shape.
     let p = run(&mut s, "job.preview", json!({}));
-    assert_eq!(p["toolpaths"], 2, "{p}");
+    assert_eq!(p["toolpaths"], 4, "{p}");
     // A second click changes nothing.
     apply(&mut s, &c, Check::TestShape, "Cut only the test shape");
     assert_eq!(s.doc().undo.undo_len(), before + 1);
@@ -1479,6 +1480,6 @@ fn the_test_shape_item_follows_the_backing_sheet() {
     assert!(
         item(&c, Check::TestShape)
             .message
-            .contains("does the hole drop out")
+            .contains("do the triangle and the circle drop out")
     );
 }

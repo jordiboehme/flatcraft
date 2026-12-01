@@ -35,7 +35,15 @@ const UPSTREAM_EXTRA_MM: f64 = 0.005;
 
 /// The pattern groups with corners (turns of 30 deg and more).
 fn is_corner_group(label: &str) -> bool {
-    ["square-50", "hole-in-square", "f-glyph"].contains(&label) || label.starts_with("star-")
+    [
+        "flatcraft-sheet-1-peel",
+        "flatcraft-sheet-2-offset",
+        "flatcraft-sheet-4-f",
+        "flatcraft-sheet-7-overcut-0",
+        "flatcraft-sheet-7-overcut-material",
+    ]
+    .contains(&label)
+        || label.starts_with("flatcraft-sheet-6-tip-")
 }
 
 struct Sheet {
@@ -275,10 +283,11 @@ fn check_groups(what: &str, g: &Golden, limit: f64) -> Vec<String> {
     fails
 }
 
-/// The sheet's groups (`patterns::sheet_svg`): square-50, hole-in-square,
-/// open-line, s-curve, circles, f-glyph, ruler-x, ruler-y and one per star
-/// tip.
-const GROUPS: usize = 8 + flatcraft_engine::patterns::STAR_ANGLES.len();
+/// The square sheet's groups (`patterns::sheet_svg`): the numbers of the
+/// nine tests (both rulers share one), peel, offset, slits, bars,
+/// islands, letters, f, ruler-x, ruler-y, the two overcut squares,
+/// circles, s-curve and one per V tip.
+const GROUPS: usize = 9 + 13 + flatcraft_engine::patterns::TIP_ANGLES.len();
 
 #[test]
 fn test_sheet_meets_algorithm_limit() {
@@ -434,7 +443,7 @@ fn host_beats_uncompensated_on_every_corner_pattern() {
     }
     assert_eq!(
         corner_groups,
-        3 + flatcraft_engine::patterns::STAR_ANGLES.len()
+        5 + flatcraft_engine::patterns::TIP_ANGLES.len()
     );
 }
 

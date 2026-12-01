@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use super::object::add_svg;
 use super::project::{CheckedTarget, write_target};
 use super::{command, cutting_area, object_mut};
-use crate::patterns::{SHEET_MM, SHEET_NAME, sheet_svg};
+use crate::patterns::{self, SheetLayout};
 use crate::preview::{MAX_PX, MIN_PX, PreviewKind, render_png};
 use crate::session::{CommandError, Origin, Session};
 
@@ -25,7 +25,10 @@ fn default_true() -> bool {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TestPatternsParams {
-    /// Add the sheet to the active document as the object "Test patterns" (default true).
+    /// "square" (default): the full 280 x 280 mm sheet. "strip": a short strip across the cutting width, the usual check before a job.
+    #[serde(default)]
+    pub layout: SheetLayout,
+    /// Add the sheet to the active document (default true).
     #[serde(default = "default_true")]
     pub add_to_document: bool,
     /// Also write the sheet as an SVG file at this path.
@@ -60,27 +63,81 @@ fn run_test_patterns(
         Some(path) => Some(write_target(path, &s.config_dir, origin)?),
         None => None,
     };
-    let svg = sheet_svg();
+    let area = cutting_area(s)?;
+    let sheet = patterns::sheet(p.layout, patterns::strip_width(area.width()));
     let mut out = Map::new();
+    out.insert("layout".into(), json!(p.layout));
+    out.insert("width_mm".into(), json!(sheet.width_mm));
+    out.insert("height_mm".into(), json!(sheet.height_mm));
     if let (Some(path), Some(target)) = (&p.svg_path, &target) {
-        write_atomic(path, target, &svg)?;
+        write_atomic(path, target, &sheet.svg)?;
         out.insert("svg_path".into(), json!(path));
     }
     if p.add_to_document {
-        let (id, _) = add_svg(s, SHEET_NAME.to_string(), svg.clone().into_bytes().into())?;
-        centre_sheet(s, id)?;
+        let name = p.layout.name().to_string();
+        let (id, _) = add_svg(s, name.clone(), sheet.main_svg.clone().into_bytes().into())?;
+        place_sheet(s, id, &sheet, area)?;
         out.insert("id".into(), id.0.into());
+        let mut ids = vec![id];
+        if let Some(zero) = &sheet.no_overcut_svg {
+            let (zid, _) = add_svg(
+                s,
+                patterns::NO_OVERCUT_NAME.to_string(),
+                zero.clone().into_bytes().into(),
+            )?;
+            place_sheet(s, zid, &sheet, area)?;
+            object_mut(&mut s.doc_mut().document, zid)?.cut.overcut_mm = Some(0.0);
+            out.insert("no_overcut_id".into(), zid.0.into());
+            ids.push(zid);
+            let group = s.doc_mut().document.group(&ids, name);
+            out.insert("group_id".into(), group.0.into());
+        }
+        let st = s.doc_mut();
+        st.selection = ids.into_iter().collect();
+        append_guide(s, p.layout)?;
     }
     Ok(Value::Object(out))
 }
 
-/// Puts the middle of the sheet page (not of its geometry) on the middle of
-/// the cutting area.
-fn centre_sheet(s: &mut Session, id: ObjectId) -> Result<(), CommandError> {
-    let area = cutting_area(s)?;
+/// Adds the reading guide of `layout` to the project notes, unless the
+/// notes hold it already.
+fn append_guide(s: &mut Session, layout: SheetLayout) -> Result<(), CommandError> {
+    let guide = patterns::guide_text(layout.tests());
+    let notes = &s.doc().document.notes;
+    if notes.contains(guide.trim_end()) {
+        return Ok(());
+    }
+    let joined = if notes.trim().is_empty() {
+        guide
+    } else {
+        format!("{}\n\n{guide}", notes.trim_end())
+    };
+    if joined.chars().count() > super::notes::MAX_NOTES_CHARS {
+        // The sheet is there; only the notes have no room for the guide.
+        return Ok(());
+    }
+    s.doc_mut().document.notes = joined;
+    Ok(())
+}
+
+/// Puts the square sheet's page (not its geometry) in the middle of the
+/// cutting area, and the strip's page at the top-left of it.
+fn place_sheet(
+    s: &mut Session,
+    id: ObjectId,
+    sheet: &patterns::Sheet,
+    area: kurbo::Rect,
+) -> Result<(), CommandError> {
     let o = object_mut(&mut s.doc_mut().document, id)?;
-    let page_centre = kurbo::Point::new(SHEET_MM / 2.0, SHEET_MM / 2.0);
-    o.transform.center_mm = area.center() + (o.local_bounds.center() - page_centre);
+    let page_centre = kurbo::Point::new(sheet.width_mm / 2.0, sheet.height_mm / 2.0);
+    let at = match sheet.layout {
+        SheetLayout::Square => area.center(),
+        SheetLayout::Strip => kurbo::Point::new(
+            area.x0 + sheet.width_mm / 2.0,
+            area.y0 + sheet.height_mm / 2.0,
+        ),
+    };
+    o.transform.center_mm = at + (o.local_bounds.center() - page_centre);
     Ok(())
 }
 
@@ -91,7 +148,7 @@ command!(
     mutates: true,
     params: TestPatternsParams,
     run: run_test_patterns,
-    description: "Makes the FlatCraft test sheet, 280 x 280 mm, to cut first on a real machine. It holds a 50 mm square, eight V tips (15 to 170 degrees, legs 20 mm), circles of radius 0.5 to 25 mm, a 30 mm square with a 10 mm hole, a 40 mm line, an S curve, an asymmetric F (stem on the left, arms pointing right, 20 mm tall) and 100 mm rulers along x and y with 10 mm ticks. With add_to_document (default true) it is added as the object 'Test patterns', centred in the cutting area. With svg_path it is also written as an SVG file (agents may not write inside the FlatCraft config directory). Returns {id (when added), svg_path (when written)}.",
+    description: "Makes the FlatCraft test patterns, to cut on a real machine. Every test has its number cut next to it in small digits (4 mm): 1 peel test (two 20 mm squares, one with a 10 mm triangle inside, one with a 12 mm circle), 2 offset and closure (a 30 mm square, a 25 mm circle and an 8-point star 40 mm wide), 3 small details (slits, bars, islands of 1 to 5 mm in a 15 mm frame, letters 4 to 10 mm high in IBM Plex Sans), 4 an asymmetric F (stem on the left, arms pointing right, 20 mm tall), 5 100 mm rulers with 10 mm ticks, 6 V tips (legs 20 mm), 7 an overcut pair (two 25 mm squares, the left one cut with no overcut), 8 circles of radius 0.5 to 25 mm, 9 an S curve. layout 'square' (default) is the full sheet, 280 x 280 mm, every test 10 mm apart, centred in the cutting area: the full check for a new machine or blade. layout 'strip' is the usual check before a job: tests 1 to 6 (tips of 30, 60, 90 and 120 degrees, fewer details, one ruler) on a short strip (under 100 mm) as wide as the cutting area (at least 200 mm), at its top-left; the tests keep their size at every width. With add_to_document (default true) it is added as the object 'Test patterns' (the square sheet; its square without overcut is the object 'Test patterns, no overcut' with the cut option overcut_mm 0, and the two are grouped) or 'Test strip', and the guide to reading it (what to look at, which setting to change and which way) is added to the project notes. With svg_path the sheet is also written as an SVG file, every test in one file (agents may not write inside the FlatCraft config directory); the per-object overcut does not travel with the file. Returns {layout, width_mm, height_mm, id (when added), no_overcut_id and group_id (square sheet, when added), svg_path (when written)}.",
 );
 
 // ---------------------------------------------------------------- tools.test_shape
@@ -102,8 +159,9 @@ fn run_test_shape(s: &mut Session, _: super::NoParams, _: Origin) -> Result<Valu
     let input = crate::job::JobInput::of(s)?;
     let Some(spot) = crate::troubleshoot::test_shape_spot(&input) else {
         return Err(CommandError::Refused(format!(
-            "There is no free spot for the test shape: it needs a {} square with {} around it inside the cutting area. Move your design closer together, or pick a larger mat.",
-            crate::report::mm(crate::patterns::TEST_SQUARE_MM),
+            "There is no free spot for the test shape: it needs {} x {} with {} around it inside the cutting area. Move your design closer together, or pick a larger mat.",
+            crate::report::mm(crate::patterns::PEEL_WIDTH_MM),
+            crate::report::mm(crate::patterns::PEEL_SQUARE_MM),
             crate::report::mm(TEST_SHAPE_GAP_MM)
         )));
     };
@@ -148,7 +206,7 @@ command!(
     mutates: true,
     params: super::NoParams,
     run: run_test_shape,
-    description: "Puts the test shape on the mat: the 30 mm square with a 10 mm hole from the test sheet, as the object 'Test shape', selected. It goes to the first free spot of the cutting area, reading from the top-left row by row, at least 5 mm away from every other object (hidden and skipped ones too). If the test shape is already there, it moves to that spot instead of adding a second one. Cut it first to check that the knife cuts through, the hole drops out and the size is right. Refused when there is no room. Returns {id, added (false when it moved the one already there), bounds_mm: {x0, y0, x1, y1}}.",
+    description: "Puts the test shape on the mat: the peel test of the test sheet (two 20 mm squares side by side, 5 mm apart, one with a 10 mm triangle inside and one with a 12 mm circle inside), 45 x 20 mm, as the object 'Test shape', selected. It goes to the first free spot of the cutting area, reading from the top-left row by row, at least 5 mm away from every other object (hidden and skipped ones too). If the test shape is already there, it moves to that spot instead of adding a second one. Cut it first and peel the squares off: when the knife cuts through, the triangle and the circle stay behind; when it cuts too deep, the backing is cut too. Refused when there is no room. Returns {id, added (false when it moved the one already there), bounds_mm: {x0, y0, x1, y1}}.",
 );
 
 // ---------------------------------------------------------------- tools.offset_series

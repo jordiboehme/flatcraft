@@ -21,6 +21,20 @@ pub fn system_fonts() -> Arc<usvg::fontdb::Database> {
         .clone()
 }
 
+/// A font database with IBM Plex Sans only, the font FlatCraft ships: text
+/// set with it looks the same on every computer, and loading it never
+/// waits for the system fonts. The test sheet draws its numbers and
+/// letters with it.
+pub fn plex_fonts() -> Arc<usvg::fontdb::Database> {
+    static PLEX: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
+    PLEX.get_or_init(|| {
+        let mut db = usvg::fontdb::Database::new();
+        db.load_font_data(PLEX_SANS.to_vec());
+        Arc::new(db)
+    })
+    .clone()
+}
+
 /// The font database an SVG needs: the system fonts when it may hold text
 /// (the word "text" appears anywhere, so a `<text>` element in any
 /// namespace, or a style that names one, always gets them; a gzipped

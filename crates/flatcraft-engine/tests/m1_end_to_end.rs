@@ -107,9 +107,11 @@ fn m1_end_to_end() {
     }
 
     // 2. Test sheet, a traced PNG, auto-arrange.
-    let sheet = run(&mut s, "tools.test_patterns", json!({}))["id"]
-        .as_u64()
-        .unwrap();
+    let r = run(&mut s, "tools.test_patterns", json!({}));
+    let sheet = r["id"].as_u64().unwrap();
+    // The square sheet is a group: the sheet and its square cut without
+    // overcut. Arrange packs it as one.
+    let sheet_group = r["group_id"].as_u64().unwrap();
     let png = src.path().join("ring.png");
     ring_png(&png);
     let r = run(&mut s, "object.import", json!({ "path": png }));
@@ -128,13 +130,13 @@ fn m1_end_to_end() {
         .map(|v| v.as_u64().unwrap())
         .collect();
     placed.sort_unstable();
-    assert_eq!(placed, vec![sheet, ring], "{r}");
+    assert_eq!(placed, vec![sheet_group, ring], "{r}");
     assert!(r["did_not_fit"].as_array().unwrap().is_empty(), "{r}");
 
     // The tallest object, the sheet, sits at the top-left of the cutting area.
     let state = run(&mut s, "document.state", json!({}));
     let objects = state["objects"].as_array().unwrap().clone();
-    assert_eq!(objects.len(), 2);
+    assert_eq!(objects.len(), 3);
     let sheet_bounds = &objects
         .iter()
         .find(|o| o["id"].as_u64() == Some(sheet))
@@ -209,10 +211,11 @@ fn m1_end_to_end() {
     let hole_paths: Vec<(usize, f64)> = geometry
         .iter()
         .enumerate()
-        .filter(|(_, p)| p.label.as_deref() == Some("hole-in-square"))
+        .filter(|(_, p)| p.label.as_deref() == Some("flatcraft-sheet-1-peel"))
         .map(|(i, p)| (i, p.path.bounding_box().width()))
         .collect();
-    assert_eq!(hole_paths.len(), 2, "{hole_paths:?}");
+    // The peel test: a square with a triangle, a square with a circle.
+    assert_eq!(hole_paths.len(), 4, "{hole_paths:?}");
     let index_of = |w: f64| {
         hole_paths
             .iter()
@@ -220,7 +223,7 @@ fn m1_end_to_end() {
             .unwrap()
             .0
     };
-    let (hole, outline) = (index_of(10.0), index_of(30.0));
+    let (hole, outline) = (index_of(10.0), index_of(20.0));
     let at = |i: usize| {
         first(plan, |t| {
             t.source.object == ObjectId(sheet) && t.source.path_index == i

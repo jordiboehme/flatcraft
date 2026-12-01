@@ -4,7 +4,10 @@ use flatcraft_core::geometry::{CutPath, bounds};
 use flatcraft_device::ProfileStore;
 use flatcraft_device::gpgl::quantize::to_device;
 use flatcraft_engine::job;
-use flatcraft_engine::patterns::sheet_svg;
+use flatcraft_engine::patterns::{
+    self, NUMBER_MM, SHEET_MM, STRIP_MAX_HEIGHT_MM, STRIP_MIN_MM, STRIP_TIP_ANGLES, SheetLayout,
+    TIP_ANGLES, sheet, sheet_svg, strip_width,
+};
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::preview::{PreviewKind, render_png};
 use flatcraft_engine::registry;
@@ -27,20 +30,31 @@ fn run(s: &mut Session, id: &str, params: Value) -> Value {
         .unwrap_or_else(|e| panic!("{id} failed: {e}"))
 }
 
-fn sheet_paths() -> Vec<CutPath> {
-    // The sheet has no text, so no fonts are needed.
+fn paths_of(svg: &str) -> Vec<CutPath> {
+    // The sheet's numbers and letters are outlines, so no fonts are needed.
     import_svg(
-        sheet_svg().as_bytes(),
+        svg.as_bytes(),
         std::sync::Arc::new(usvg::fontdb::Database::new()),
     )
     .unwrap()
     .paths
 }
 
+fn sheet_paths() -> Vec<CutPath> {
+    paths_of(&sheet_svg(SheetLayout::Square, SHEET_MM))
+}
+
+fn strip_paths(width: f64) -> Vec<CutPath> {
+    paths_of(&sheet_svg(SheetLayout::Strip, width))
+}
+
+const P: &str = "flatcraft-sheet-";
+
 fn labelled<'a>(paths: &'a [CutPath], label: &str) -> Vec<&'a CutPath> {
+    let full = format!("{P}{label}");
     paths
         .iter()
-        .filter(|p| p.label.as_deref() == Some(label))
+        .filter(|p| p.label.as_deref() == Some(full.as_str()))
         .collect()
 }
 
@@ -49,31 +63,83 @@ fn bounds_of(paths: &[&CutPath]) -> Rect {
     bounds(&owned).expect("paths have bounds")
 }
 
+/// The box of each test with its number, by test number.
+fn test_boxes(paths: &[CutPath]) -> std::collections::BTreeMap<u8, Rect> {
+    let mut out: std::collections::BTreeMap<u8, Rect> = Default::default();
+    for p in paths {
+        let n = patterns::test_number(p.label.as_deref().unwrap()).unwrap();
+        let b = p.path.bounding_box();
+        out.entry(n).and_modify(|r| *r = r.union(b)).or_insert(b);
+    }
+    out
+}
+
+/// The boxes of the units of the square sheet: each test with its
+/// number; the two rulers are one test but two units.
+fn units(paths: &[CutPath]) -> Vec<(String, Rect)> {
+    let mut out: Vec<(String, Rect)> = Vec::new();
+    for (n, b) in test_boxes(paths) {
+        if n != 5 {
+            out.push((n.to_string(), b));
+        }
+    }
+    let number = bounds_of(&labelled(paths, "5-number"));
+    let rx = bounds_of(&labelled(paths, "5-ruler-x"));
+    let ry = bounds_of(&labelled(paths, "5-ruler-y"));
+    // Each ruler has its own number: the one left of it.
+    let numbers = labelled(paths, "5-number");
+    assert_eq!(numbers.len(), 2, "both rulers are numbered");
+    let _ = number;
+    for (name, r) in [("ruler-x", rx), ("ruler-y", ry)] {
+        let mut b = r;
+        for n in &numbers {
+            let nb = n.path.bounding_box();
+            if (nb.y0 - r.y0).abs() < 1e-6 {
+                b = b.union(nb);
+            }
+        }
+        out.push((name.into(), b));
+    }
+    out
+}
+
+fn gap(a: &Rect, b: &Rect) -> f64 {
+    let dx = (a.x0 - b.x1).max(b.x0 - a.x1);
+    let dy = (a.y0 - b.y1).max(b.y0 - a.y1);
+    dx.max(dy)
+}
+
 #[test]
 fn sheet_imports_at_true_size() {
     let paths = sheet_paths();
-    let sq = bounds_of(&labelled(&paths, "square-50"));
-    assert!((sq.width() - 50.0).abs() < 1e-3, "{sq:?}");
-    assert!((sq.height() - 50.0).abs() < 1e-3, "{sq:?}");
-    let rx = bounds_of(&labelled(&paths, "ruler-x"));
+    let rx = bounds_of(&labelled(&paths, "5-ruler-x"));
     assert!((rx.width() - 100.0).abs() < 1e-3, "{rx:?}");
-    let ry = bounds_of(&labelled(&paths, "ruler-y"));
+    let ry = bounds_of(&labelled(&paths, "5-ruler-y"));
     assert!((ry.height() - 100.0).abs() < 1e-3, "{ry:?}");
-    let f = bounds_of(&labelled(&paths, "f-glyph"));
+    let f = bounds_of(&labelled(&paths, "4-f"));
     assert!((f.height() - 20.0).abs() < 1e-3, "{f:?}");
-    let line = bounds_of(&labelled(&paths, "open-line"));
-    assert!((line.width() - 40.0).abs() < 1e-3, "{line:?}");
-    let hole = labelled(&paths, "hole-in-square");
-    assert_eq!(hole.len(), 2);
-    let mut sizes: Vec<f64> = hole.iter().map(|p| p.path.bounding_box().width()).collect();
-    sizes.sort_by(f64::total_cmp);
-    assert!((sizes[0] - 10.0).abs() < 1e-3 && (sizes[1] - 30.0).abs() < 1e-3);
+    let mut overcut = labelled(&paths, "7-overcut-0");
+    overcut.extend(labelled(&paths, "7-overcut-material"));
+    assert_eq!(overcut.len(), 2);
+    for sq in overcut {
+        let b = sq.path.bounding_box();
+        assert!((b.width() - 25.0).abs() < 1e-3 && (b.height() - 25.0).abs() < 1e-3);
+    }
+    let offset = labelled(&paths, "2-offset");
+    let mut widths: Vec<f64> = offset.iter().map(|p| p.path.bounding_box().width()).collect();
+    widths.sort_by(f64::total_cmp);
+    assert_eq!(widths.len(), 3);
+    for (w, want) in widths.iter().zip([25.0, 30.0, 40.0]) {
+        assert!((w - want).abs() < 1e-3, "{widths:?}");
+    }
+    let page = sheet(SheetLayout::Square, 0.0);
+    assert_eq!((page.width_mm, page.height_mm), (SHEET_MM, SHEET_MM));
 }
 
 #[test]
 fn circles_have_the_listed_radii() {
     let paths = sheet_paths();
-    let mut diameters: Vec<f64> = labelled(&paths, "circles")
+    let mut diameters: Vec<f64> = labelled(&paths, "8-circles")
         .iter()
         .map(|p| p.path.bounding_box().width())
         .collect();
@@ -86,30 +152,11 @@ fn circles_have_the_listed_radii() {
 }
 
 #[test]
-fn every_pattern_has_a_group_and_the_layout_keeps_its_distance() {
+fn square_sheet_keeps_ten_mm_between_tests() {
     let paths = sheet_paths();
-    let groups = [
-        "square-50",
-        "circles",
-        "hole-in-square",
-        "open-line",
-        "s-curve",
-        "f-glyph",
-        "ruler-x",
-        "ruler-y",
-    ];
-    let mut rects: Vec<(String, Rect)> = Vec::new();
-    for g in groups {
-        let found = labelled(&paths, g);
-        assert!(!found.is_empty(), "no path labelled {g}");
-        rects.push((g.to_string(), bounds_of(&found)));
-    }
-    let stars: Vec<&CutPath> = paths
-        .iter()
-        .filter(|p| p.label.as_deref().is_some_and(|l| l.starts_with("star-")))
-        .collect();
-    rects.push(("star".into(), bounds_of(&stars)));
-    for (name, r) in &rects {
+    let units = units(&paths);
+    assert_eq!(units.len(), 10, "{units:?}");
+    for (name, r) in &units {
         assert!(
             r.x0 >= 10.0 - 1e-6
                 && r.y0 >= 10.0 - 1e-6
@@ -118,15 +165,384 @@ fn every_pattern_has_a_group_and_the_layout_keeps_its_distance() {
             "{name} too close to the border: {r:?}"
         );
     }
-    for (i, (an, a)) in rects.iter().enumerate() {
-        for (bn, b) in &rects[i + 1..] {
-            let dx = (a.x0 - b.x1).max(b.x0 - a.x1);
-            let dy = (a.y0 - b.y1).max(b.y0 - a.y1);
+    for (i, (an, a)) in units.iter().enumerate() {
+        for (bn, b) in &units[i + 1..] {
+            assert!(gap(a, b) >= 10.0 - 1e-3, "{an} and {bn} are closer than 10 mm");
+        }
+    }
+}
+
+#[test]
+fn every_test_has_its_number() {
+    for (layout, paths) in [
+        (SheetLayout::Square, sheet_paths()),
+        (SheetLayout::Strip, strip_paths(200.0)),
+        (SheetLayout::Strip, strip_paths(600.0)),
+    ] {
+        let tests = patterns::sheet_tests(&paths);
+        assert_eq!(
+            tests.iter().copied().collect::<Vec<_>>(),
+            layout.tests(),
+            "{layout:?}"
+        );
+        for n in layout.tests() {
+            let number = labelled(&paths, &format!("{n}-number"));
+            assert!(!number.is_empty(), "{layout:?}: test {n} has no number");
+            // Small digits, about 4 mm high (the rulers have one each).
+            let tallest = number
+                .iter()
+                .map(|p| p.path.bounding_box().height())
+                .fold(0.0, f64::max);
             assert!(
-                dx.max(dy) >= 10.0 - 1e-6,
-                "{an} and {bn} are closer than 10 mm"
+                (tallest - NUMBER_MM).abs() < 0.3,
+                "{layout:?} {n}: {tallest}"
+            );
+            let nb = number[0].path.bounding_box();
+            // Next to its test: left of it, within a few mm, at its top.
+            let test: Vec<&CutPath> = paths
+                .iter()
+                .filter(|p| {
+                    let l = p.label.as_deref().unwrap();
+                    patterns::test_number(l) == Some(*n) && !l.ends_with("-number")
+                })
+                .collect();
+            let tb = bounds_of(&test);
+            assert!(
+                nb.x1 <= tb.x0 && tb.x0 - nb.x1 < 3.0 && (nb.y0 - tb.y0).abs() < 1e-3
+                    || *n == 5,
+                "{layout:?} {n}: number {nb:?}, test {tb:?}"
             );
         }
+        // The digits are the right ones: "1" is one ring, "6" has a hole.
+        let rings = |label: &str| {
+            labelled(&paths, label)
+                .iter()
+                .flat_map(|p| p.path.elements().iter())
+                .filter(|e| matches!(e, PathEl::MoveTo(_)))
+                .count()
+        };
+        assert_eq!(rings("1-number"), 1, "{layout:?}");
+        assert_eq!(rings("6-number"), 2, "{layout:?}");
+    }
+    // The number of every test lies next to that test, and is cut: the
+    // sheet carries no SVG text.
+    for svg in [
+        sheet_svg(SheetLayout::Square, SHEET_MM),
+        sheet_svg(SheetLayout::Strip, 300.0),
+    ] {
+        assert!(!svg.contains("text"), "the sheet must need no fonts");
+    }
+}
+
+#[test]
+fn strip_never_scales_a_test() {
+    let narrow = strip_paths(200.0);
+    let wide = strip_paths(500.0);
+    assert_eq!(narrow.len(), wide.len());
+    let size = |paths: &[CutPath], label: &str| {
+        let b = bounds_of(&paths.iter().filter(|p| p.label.as_deref() == Some(label)).collect::<Vec<_>>());
+        (b.width(), b.height())
+    };
+    let mut labels: Vec<String> = narrow.iter().filter_map(|p| p.label.clone()).collect();
+    labels.dedup();
+    for l in &labels {
+        let (a, b) = (size(&narrow, l), size(&wide, l));
+        assert!(
+            (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3,
+            "{l}: {a:?} vs {b:?}"
+        );
+    }
+    // The same tests as the square sheet keep the same size there too.
+    let square = sheet_paths();
+    for l in ["flatcraft-sheet-1-peel", "flatcraft-sheet-2-offset", "flatcraft-sheet-4-f", "flatcraft-sheet-5-ruler-x"] {
+        let (a, b) = (size(&narrow, l), size(&square, l));
+        assert!((a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3, "{l}");
+    }
+    // The room grows: the rightmost test moves with the width.
+    let right = |paths: &[CutPath]| bounds(paths).unwrap().x1;
+    assert!(right(&wide) > right(&narrow) + 250.0);
+    // The strip holds four V tips: 30, 60, 90 and 120 degrees.
+    for a in STRIP_TIP_ANGLES {
+        assert_eq!(labelled(&narrow, &format!("6-tip-{a}")).len(), 1);
+    }
+    assert_eq!(labelled(&narrow, "5-ruler-y").len(), 0, "one ruler");
+}
+
+#[test]
+fn strip_fits_the_material_width_and_is_short() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let r = run(&mut s, "tools.test_patterns", json!({ "layout": "strip" }));
+    let state = run(&mut s, "document.state", json!({}));
+    let area = &state["cutting_area_mm"];
+    let (ax0, ay0, ax1) = (
+        area["x0"].as_f64().unwrap(),
+        area["y0"].as_f64().unwrap(),
+        area["x1"].as_f64().unwrap(),
+    );
+    let width = ax1 - ax0;
+    assert!(width >= STRIP_MIN_MM);
+    assert_eq!(r["width_mm"].as_f64().unwrap(), width, "{r}");
+    let h = r["height_mm"].as_f64().unwrap();
+    assert!((60.0..=STRIP_MAX_HEIGHT_MM).contains(&h), "{r}");
+    let doc = &s.doc().document;
+    assert_eq!(doc.objects.len(), 1);
+    let o = &doc.objects[0];
+    assert_eq!(o.name, "Test strip");
+    let b = bounds(&o.placed_paths()).unwrap();
+    // Inside the cutting area, spanning it from left to right, at its top.
+    assert!(b.x0 >= ax0 && b.x1 <= ax1 && b.y0 >= ay0, "{b:?}");
+    assert!(b.x0 - ax0 < 10.0 && ax1 - b.x1 < 10.0, "{b:?} in {width}");
+    assert!(b.y1 - ay0 <= STRIP_MAX_HEIGHT_MM, "{b:?}");
+    // Its tests keep 5 mm between them.
+    let paths = o.placed_paths();
+    let boxes = test_boxes(&paths);
+    let list: Vec<(u8, Rect)> = boxes.into_iter().collect();
+    for (i, (an, a)) in list.iter().enumerate() {
+        for (bn, b) in &list[i + 1..] {
+            assert!(gap(a, b) >= 5.0 - 1e-3, "{an} and {bn}");
+        }
+    }
+    // A wider cutting area makes a wider strip, a narrow one never
+    // narrower than 200 mm.
+    assert_eq!(strip_width(150.0), STRIP_MIN_MM);
+    assert_eq!(strip_width(400.0), 400.0);
+    let wide = sheet(SheetLayout::Strip, 400.0);
+    assert_eq!(wide.width_mm, 400.0);
+    assert!(wide.height_mm <= STRIP_MAX_HEIGHT_MM);
+    let small = sheet(SheetLayout::Strip, 120.0);
+    assert_eq!(small.width_mm, STRIP_MIN_MM);
+}
+
+#[test]
+fn tools_test_patterns_takes_a_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let out = tempfile::tempdir().unwrap();
+    for (layout, name) in [("strip", "strip.svg"), ("square", "square.svg")] {
+        let path = out.path().join(name);
+        let r = run(
+            &mut s,
+            "tools.test_patterns",
+            json!({ "layout": layout, "add_to_document": false, "svg_path": path }),
+        );
+        assert_eq!(r["layout"], json!(layout));
+        let want = match layout {
+            "strip" => sheet_svg(SheetLayout::Strip, r["width_mm"].as_f64().unwrap()),
+            _ => sheet_svg(SheetLayout::Square, SHEET_MM),
+        };
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), want);
+    }
+    // The default is the square sheet.
+    let r = run(&mut s, "tools.test_patterns", json!({}));
+    assert_eq!(r["layout"], json!("square"));
+    assert_eq!(r["width_mm"], json!(SHEET_MM));
+    let e = s
+        .execute(
+            "tools.test_patterns",
+            json!({ "layout": "round" }),
+            Origin::User,
+        )
+        .unwrap_err();
+    assert!(matches!(e, CommandError::InvalidParams(_)), "{e}");
+    // The schema names both layouts.
+    let schema = registry::get("tools.test_patterns").unwrap().params_schema();
+    let text = serde_json::to_string(&schema).unwrap();
+    assert!(text.contains("strip") && text.contains("square"), "{text}");
+}
+
+#[test]
+fn the_sheet_brings_its_reading_guide_into_the_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    run(
+        &mut s,
+        "document.append_notes",
+        json!({ "text": "Blue vinyl, shiny side up." }),
+    );
+    run(&mut s, "tools.test_patterns", json!({ "layout": "strip" }));
+    let notes = s.doc().document.notes.clone();
+    assert!(notes.starts_with("Blue vinyl, shiny side up."), "{notes}");
+    assert!(notes.contains(&patterns::guide_text(SheetLayout::Strip.tests())));
+    assert!(notes.contains(patterns::GUIDE_TITLE));
+    assert!(!notes.contains("Overcut pair"), "the strip has no test 7");
+    // Twice the same sheet: the guide is there once.
+    run(&mut s, "tools.test_patterns", json!({ "layout": "strip" }));
+    assert_eq!(s.doc().document.notes, notes);
+    assert!(!notes.contains('\u{2014}'));
+}
+
+#[test]
+fn each_guide_line_names_a_setting() {
+    for t in &patterns::GUIDE {
+        assert!(!t.lines.is_empty(), "test {}", t.number);
+        for l in t.lines {
+            assert!(
+                l.fix.to_lowercase().contains(l.setting.name()),
+                "test {}: {:?} does not name {}",
+                t.number,
+                l.fix,
+                l.setting.name()
+            );
+            assert!(!l.fix.contains('\u{2014}') && !l.seen.contains('\u{2014}'));
+        }
+        assert!(!t.look.contains('\u{2014}'));
+    }
+    let numbers: Vec<u8> = patterns::GUIDE.iter().map(|t| t.number).collect();
+    assert_eq!(numbers, SheetLayout::Square.tests());
+    // Force and speed live in the material, offset in the plotter.
+    use patterns::GuideSetting as G;
+    assert!(G::Force.in_material() && G::Speed.in_material() && G::Overcut.in_material());
+    assert!(!G::BladeOffset.in_material() && !G::Scale.in_material());
+}
+
+#[test]
+fn the_overcut_pair_cuts_one_square_without_overcut() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let r = run(&mut s, "tools.test_patterns", json!({}));
+    let main = r["id"].as_u64().unwrap();
+    let zero = r["no_overcut_id"].as_u64().unwrap();
+    let doc = &s.doc().document;
+    assert_eq!(doc.objects.len(), 2);
+    let z = doc.get(flatcraft_core::document::ObjectId(zero)).unwrap();
+    assert_eq!(z.name, patterns::NO_OVERCUT_NAME);
+    assert_eq!(z.cut.overcut_mm, Some(0.0));
+    let m = doc.get(flatcraft_core::document::ObjectId(main)).unwrap();
+    assert_eq!(m.cut.overcut_mm, None);
+    // Both lie where they lie on the sheet: the pair side by side.
+    let zb = bounds(&z.placed_paths()).unwrap();
+    let ob = bounds_of(
+        &m.placed_paths()
+            .iter()
+            .filter(|p| p.label.as_deref() == Some("flatcraft-sheet-7-overcut-material"))
+            .collect::<Vec<_>>(),
+    );
+    assert!((ob.x0 - zb.x1 - 10.0).abs() < 1e-3 && (ob.y0 - zb.y0).abs() < 1e-3);
+    // The two are one group, and one undo step.
+    let group = r["group_id"].as_u64().unwrap();
+    assert!(doc.tree().is_group(flatcraft_core::document::ObjectId(group)));
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.doc().document.objects.is_empty());
+}
+
+#[test]
+fn the_test_shape_is_the_peel_test() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    run(&mut s, "tools.test_shape", json!({}));
+    let o = &s.doc().document.objects[0];
+    assert_eq!(o.name, patterns::TEST_SHAPE_NAME);
+    let mut boxes: Vec<Rect> = o.geometry.iter().map(|p| p.path.bounding_box()).collect();
+    boxes.sort_by(|a, b| a.x0.total_cmp(&b.x0).then(b.width().total_cmp(&a.width())));
+    assert_eq!(boxes.len(), 4, "{boxes:?}");
+    let (sq1, tri, sq2, circle) = (boxes[0], boxes[1], boxes[2], boxes[3]);
+    for sq in [sq1, sq2] {
+        assert!((sq.width() - 20.0).abs() < 1e-3 && (sq.height() - 20.0).abs() < 1e-3);
+    }
+    assert!((tri.width() - 10.0).abs() < 1e-3 && (tri.height() - 10.0).abs() < 1e-3);
+    assert!((circle.width() - 12.0).abs() < 1e-3 && (circle.height() - 12.0).abs() < 1e-3);
+    // Each inner shape sits in the middle of its square.
+    assert!((tri.center() - sq1.center()).hypot() < 1e-3);
+    assert!((circle.center() - sq2.center()).hypot() < 1e-3);
+    // The triangle is a closed triangle.
+    let tri_path = o
+        .geometry
+        .iter()
+        .find(|p| (p.path.bounding_box().width() - 10.0).abs() < 1e-3)
+        .unwrap();
+    let corners = tri_path
+        .path
+        .elements()
+        .iter()
+        .filter(|e| matches!(e, PathEl::LineTo(_) | PathEl::MoveTo(_)))
+        .count();
+    assert!((3..=4).contains(&corners));
+    // The sheet's peel test is the same shape.
+    let peel = bounds_of(&labelled(&sheet_paths(), "1-peel"));
+    let shape = bounds(&o.geometry).unwrap();
+    assert!((peel.width() - shape.width()).abs() < 1e-3 && (peel.height() - shape.height()).abs() < 1e-3);
+    // It is told apart from the sheet: the sheet is no test shape, and the
+    // test shape has no sheet tests.
+    assert!(patterns::sheet_tests(o.geometry.iter()).is_empty());
+}
+
+#[test]
+fn rulers_are_twelve_separate_paths_with_10_mm_ticks() {
+    let paths = sheet_paths();
+    let strip = strip_paths(200.0);
+    for (paths, label, along_x) in [
+        (&paths, "5-ruler-x", true),
+        (&paths, "5-ruler-y", false),
+        (&strip, "5-ruler-x", true),
+    ] {
+        let rs = labelled(paths, label);
+        assert_eq!(rs.len(), 12, "{label}: 1 line + 11 ticks");
+        for r in &rs {
+            let subpaths = r
+                .path
+                .elements()
+                .iter()
+                .filter(|e| matches!(e, PathEl::MoveTo(_)))
+                .count();
+            assert_eq!(subpaths, 1, "{label}: one stroke per path");
+        }
+        let rects: Vec<Rect> = rs.iter().map(|r| r.path.bounding_box()).collect();
+        let long = |r: &Rect| if along_x { r.width() } else { r.height() };
+        let (lines, ticks): (Vec<_>, Vec<_>) = rects.iter().partition(|r| long(r) > 50.0);
+        assert_eq!(lines.len(), 1);
+        assert!((long(lines[0]) - 100.0).abs() < 1e-3);
+        assert_eq!(ticks.len(), 11);
+        let mut pos: Vec<f64> = ticks
+            .iter()
+            .map(|r| if along_x { r.x0 } else { r.y0 })
+            .collect();
+        pos.sort_by(f64::total_cmp);
+        for w in pos.windows(2) {
+            assert!((w[1] - w[0] - 10.0).abs() < 1e-3, "{label}: tick spacing");
+        }
+        for t in &ticks {
+            assert!((if along_x { t.height() } else { t.width() } - 5.0).abs() < 1e-3);
+        }
+    }
+}
+
+#[test]
+fn the_sheet_cuts_inner_shapes_before_their_square() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    run(&mut s, "tools.test_patterns", json!({}));
+    let o = &s.doc().document.objects[0];
+    let peel: Vec<usize> = o
+        .geometry
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.label.as_deref() == Some("flatcraft-sheet-1-peel"))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(peel.len(), 4);
+    let result = job::build(&s).unwrap();
+    // (position in the cut order, width, left) of the peel toolpaths.
+    let rings: Vec<(usize, f64, f64)> = result
+        .plan
+        .toolpaths
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.source.object == o.id && peel.contains(&t.source.path_index))
+        .map(|(k, t)| {
+            let xs = t.points.iter().map(|p| p.x);
+            let x0 = xs.clone().fold(f64::MAX, f64::min);
+            (k, xs.fold(f64::MIN, f64::max) - x0, x0)
+        })
+        .collect();
+    assert_eq!(rings.len(), 4, "{rings:?}");
+    let left = rings.iter().map(|r| r.2).fold(f64::MAX, f64::min);
+    for half in [left, left + 25.0] {
+        let pair: Vec<_> = rings.iter().filter(|r| r.2 >= half - 1.0 && r.2 < half + 21.0).collect();
+        assert_eq!(pair.len(), 2, "{rings:?}");
+        let inner = pair.iter().min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+        let outer = pair.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
+        assert!(inner.0 < outer.0, "the inner shape must be cut first: {rings:?}");
     }
 }
 
@@ -146,7 +562,7 @@ fn apex_angle(p: &CutPath) -> f64 {
             .elements()
             .iter()
             .any(|e| matches!(e, PathEl::ClosePath)),
-        "star tip must be closed"
+        "a tip must be closed"
     );
     let mut distinct: Vec<Point> = Vec::new();
     for q in pts {
@@ -163,39 +579,26 @@ fn apex_angle(p: &CutPath) -> f64 {
 }
 
 #[test]
-fn star_has_eight_tips() {
+fn the_square_sheet_has_eight_tips() {
     let paths = sheet_paths();
-    let stars: Vec<&CutPath> = paths
+    let tips: Vec<&CutPath> = paths
         .iter()
-        .filter(|p| p.label.as_deref().is_some_and(|l| l.starts_with("star-")))
+        .filter(|p| p.label.as_deref().is_some_and(|l| l.starts_with("flatcraft-sheet-6-tip-")))
         .collect();
-    assert_eq!(stars.len(), 8);
-    let mut apexes_x = Vec::new();
-    for want in [15, 30, 45, 60, 90, 120, 150, 170] {
-        let label = format!("star-{want}");
+    assert_eq!(tips.len(), 8);
+    let mut boxes = Vec::new();
+    for want in TIP_ANGLES {
+        let label = format!("6-tip-{want}");
         let tip = labelled(&paths, &label);
         assert_eq!(tip.len(), 1, "{label}");
         let got = apex_angle(tip[0]);
         assert!((got - f64::from(want)).abs() < 0.01, "{label}: {got}");
-        let apex = tip[0]
-            .path
-            .elements()
-            .iter()
-            .filter_map(|e| match e {
-                PathEl::MoveTo(q) | PathEl::LineTo(q) => Some(*q),
-                _ => None,
-            })
-            .min_by(|a, b| a.y.total_cmp(&b.y))
-            .unwrap();
-        apexes_x.push(apex.x);
+        boxes.push(tip[0].path.bounding_box());
     }
-    for row in apexes_x.chunks(4) {
-        for w in row.windows(2) {
-            assert!(
-                (w[1] - w[0] - 50.0).abs() < 1e-3,
-                "apex pitch {}",
-                w[1] - w[0]
-            );
+    // Neighbours keep 10 mm.
+    for (i, a) in boxes.iter().enumerate() {
+        for b in &boxes[i + 1..] {
+            assert!(gap(a, b) >= 10.0 - 1e-3, "{a:?} {b:?}");
         }
     }
 }
@@ -209,13 +612,13 @@ fn f_check(s: &Session) -> Result<(), String> {
     let paths = sheet.placed_paths();
     let f_index = paths
         .iter()
-        .position(|p| p.label.as_deref() == Some("f-glyph"))
+        .position(|p| p.label.as_deref() == Some("flatcraft-sheet-4-f"))
         .ok_or("no f-glyph path")?;
     if !result
         .job
         .listing
         .iter()
-        .any(|l| l.note.contains("[f-glyph]"))
+        .any(|l| l.note.contains("[flatcraft-sheet-4-f]"))
     {
         return Err("no listing note names f-glyph".into());
     }
@@ -318,72 +721,6 @@ fn f_glyph_check_fails_when_mirrored() {
         );
         run(&mut s, "tools.test_patterns", json!({}));
         assert!(f_check(&s).is_err(), "{axis}: the check must fail");
-    }
-}
-
-#[test]
-fn rulers_are_twelve_separate_paths_with_10_mm_ticks() {
-    let paths = sheet_paths();
-    for (label, along_x) in [("ruler-x", true), ("ruler-y", false)] {
-        let rs = labelled(&paths, label);
-        assert_eq!(rs.len(), 12, "{label}: 1 line + 11 ticks");
-        for r in &rs {
-            let subpaths = r
-                .path
-                .elements()
-                .iter()
-                .filter(|e| matches!(e, PathEl::MoveTo(_)))
-                .count();
-            assert_eq!(subpaths, 1, "{label}: one stroke per path");
-        }
-        let rects: Vec<Rect> = rs.iter().map(|r| r.path.bounding_box()).collect();
-        let long = |r: &Rect| if along_x { r.width() } else { r.height() };
-        let (lines, ticks): (Vec<_>, Vec<_>) = rects.iter().partition(|r| long(r) > 50.0);
-        assert_eq!(lines.len(), 1);
-        assert!((long(lines[0]) - 100.0).abs() < 1e-3);
-        assert_eq!(ticks.len(), 11);
-        let mut pos: Vec<f64> = ticks
-            .iter()
-            .map(|r| if along_x { r.x0 } else { r.y0 })
-            .collect();
-        pos.sort_by(f64::total_cmp);
-        for w in pos.windows(2) {
-            assert!((w[1] - w[0] - 10.0).abs() < 1e-3, "{label}: tick spacing");
-        }
-        for t in &ticks {
-            assert!((if along_x { t.height() } else { t.width() } - 5.0).abs() < 1e-3);
-        }
-    }
-}
-
-#[test]
-fn hole_and_circles_are_as_documented() {
-    let paths = sheet_paths();
-    let hole = labelled(&paths, "hole-in-square");
-    let mut rects: Vec<Rect> = hole.iter().map(|p| p.path.bounding_box()).collect();
-    rects.sort_by(|a, b| b.width().total_cmp(&a.width()));
-    let (outer, inner) = (rects[0], rects[1]);
-    assert!((outer.center().x - inner.center().x).abs() < 1e-3);
-    assert!((outer.center().y - inner.center().y).abs() < 1e-3);
-
-    let mut circles: Vec<Rect> = labelled(&paths, "circles")
-        .iter()
-        .map(|p| p.path.bounding_box())
-        .collect();
-    circles.sort_by(|a, b| a.width().total_cmp(&b.width()));
-    let want = [
-        (0.5, 10.5),
-        (1.0, 22.0),
-        (2.0, 35.0),
-        (5.0, 52.0),
-        (10.0, 77.0),
-        (25.0, 122.0),
-    ];
-    assert_eq!(circles.len(), want.len());
-    for (c, (r, cx)) in circles.iter().zip(want) {
-        assert!((c.width() / 2.0 - r).abs() < 1e-3, "radius {r}");
-        assert!((c.center().x - cx).abs() < 1e-3, "centre x of r {r}");
-        assert!((c.center().y - 105.0).abs() < 1e-3, "centre y of r {r}");
     }
 }
 
@@ -555,7 +892,8 @@ fn test_patterns_adds_a_centred_object() {
     let id = r["id"].as_u64().unwrap();
     assert!(r.get("svg_path").is_none());
     let doc = &s.doc().document;
-    assert_eq!(doc.objects.len(), 1);
+    // The sheet, and its square cut without overcut.
+    assert_eq!(doc.objects.len(), 2);
     let o = &doc.objects[0];
     assert_eq!(o.id.0, id);
     assert_eq!(o.name, "Test patterns");
@@ -582,7 +920,10 @@ fn test_patterns_writes_the_svg_atomically() {
     );
     assert!(r.get("id").is_none());
     assert_eq!(r["svg_path"].as_str().unwrap(), path.to_str().unwrap());
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), sheet_svg());
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        sheet_svg(SheetLayout::Square, SHEET_MM)
+    );
     assert!(s.doc().document.objects.is_empty());
     // Only a file was written: the document is unchanged.
     assert!(!s.doc().undo.can_undo());
@@ -626,62 +967,6 @@ fn test_patterns_needs_something_to_do() {
         )
         .unwrap_err();
     assert!(matches!(e, CommandError::InvalidParams(_)));
-}
-
-#[test]
-fn test_sheet_has_no_overlapping_patterns() {
-    let paths = sheet_paths();
-    let mut labels: Vec<String> = paths.iter().filter_map(|p| p.label.clone()).collect();
-    labels.sort();
-    labels.dedup();
-    // Every labelled group, with each star tip on its own.
-    assert_eq!(labels.len(), 8 + 8);
-    let rects: Vec<(String, Rect)> = labels
-        .iter()
-        .map(|l| (l.clone(), bounds_of(&labelled(&paths, l))))
-        .collect();
-    for (i, (an, a)) in rects.iter().enumerate() {
-        for (bn, b) in &rects[i + 1..] {
-            let dx = (a.x0 - b.x1).max(b.x0 - a.x1);
-            let dy = (a.y0 - b.y1).max(b.y0 - a.y1);
-            assert!(dx.max(dy) >= 5.0, "{an} and {bn} are closer than 5 mm");
-        }
-    }
-}
-
-#[test]
-fn test_sheet_cuts_the_hole_before_its_square() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut s = session(&dir);
-    run(&mut s, "tools.test_patterns", json!({}));
-    let o = &s.doc().document.objects[0];
-    let hole_paths: Vec<usize> = o
-        .geometry
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| p.label.as_deref() == Some("hole-in-square"))
-        .map(|(i, _)| i)
-        .collect();
-    assert!(!hole_paths.is_empty());
-    let result = job::build(&s).unwrap();
-    // (position in the cut order, width) of the hole-in-square toolpaths.
-    let rings: Vec<(usize, f64)> = result
-        .plan
-        .toolpaths
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| hole_paths.contains(&t.source.path_index))
-        .map(|(k, t)| {
-            let xs = t.points.iter().map(|p| p.x);
-            let w = xs.clone().fold(f64::MIN, f64::max) - xs.fold(f64::MAX, f64::min);
-            (k, w)
-        })
-        .collect();
-    assert_eq!(rings.len(), 2, "{rings:?}");
-    let inner = rings.iter().min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
-    let outer = rings.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
-    assert!(inner.1 < 12.0 && outer.1 > 29.0, "{rings:?}");
-    assert!(inner.0 < outer.0, "the hole must be cut first: {rings:?}");
 }
 
 #[test]

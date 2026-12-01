@@ -23,7 +23,7 @@ use serde_json::json;
 
 use crate::cutlog::CutEntry;
 use crate::job::{JobInput, JobObject};
-use crate::patterns::{TEST_HOLE_MM, TEST_SQUARE_MM, is_test_shape};
+use crate::patterns::{PEEL_SQUARE_MM, PEEL_WIDTH_MM, is_test_shape};
 use crate::report::{self, Code, Fix};
 
 /// How far the test shape keeps from every object, mm.
@@ -394,7 +394,7 @@ pub fn test_shape_spot_among(
     crate::placement::free_spot(
         area,
         taken,
-        Vec2::new(TEST_SQUARE_MM, TEST_SQUARE_MM),
+        Vec2::new(PEEL_WIDTH_MM, PEEL_SQUARE_MM),
         TEST_SHAPE_GAP_MM,
     )
 }
@@ -1049,9 +1049,8 @@ fn mirror(input: &JobInput) -> Item {
 fn scale(input: &JobInput) -> Item {
     let p = &input.plotter;
     let mut message = format!(
-        "Check the size of your design in Prepare, on the Layout tab. Some apps save SVG files at 72 or 96 dots per inch, so a design can come in at another size. Then cut the test shape and measure it: the square is {} wide and the hole {}.",
-        report::mm(TEST_SQUARE_MM),
-        report::mm(TEST_HOLE_MM)
+        "Check the size of your design in Prepare, on the Layout tab. Some apps save SVG files at 72 or 96 dots per inch, so a design can come in at another size. Then cut the test shape and measure it: each of its two squares is {} wide.",
+        report::mm(PEEL_SQUARE_MM)
     );
     if (p.scale_x - 1.0).abs() > 1e-9 || (p.scale_y - 1.0).abs() > 1e-9 {
         message.push_str(&format!(
@@ -1059,7 +1058,7 @@ fn scale(input: &JobInput) -> Item {
             p.name, p.scale_x, p.scale_y
         ));
     }
-    message.push_str(" For an exact check, cut the test sheet in a new project (Home, New, Test patterns) and measure its two 100 mm rulers: 1 mm off there is 1 % off. If the plotter cuts a little too long or too short, change Scale x or Scale y of the plotter in Settings (save it as your own preset first).");
+    message.push_str(" For an exact check, cut the square test sheet (Home, Test patterns, Square sheet) and measure its two 100 mm rulers: 1 mm off there is 1 % off. If the plotter cuts a little too long or too short, change Scale x or Scale y of the plotter in Settings (save it as your own preset first).");
     item(
         Check::Scale,
         "Size",
@@ -1097,14 +1096,13 @@ fn test_shape(input: &JobInput) -> Item {
         Check::TestShape,
         "Cut a test shape first",
         format!(
-            "Put a {} square with a {} hole on a free spot of the mat, away from your design, and cut it first: {}, is it the right size?",
-            report::mm(TEST_SQUARE_MM),
-            report::mm(TEST_HOLE_MM),
+            "Put the peel test (two {} squares, one with a triangle and one with a circle inside) on a free spot of the mat, away from your design, and cut it first: {}, is it the right size?",
+            report::mm(PEEL_SQUARE_MM),
             // On a backing sheet the blade must not go through it.
             if input.material.backing {
-                "does it peel off the backing cleanly, does the hole lift out, is the backing only lightly marked and not cut through"
+                "do the squares peel off the backing cleanly while the triangle and the circle stay behind, is the backing only lightly marked and not cut through"
             } else {
-                "does it come out, does the hole drop out"
+                "do the squares come out, do the triangle and the circle drop out"
             }
         ),
         "Cut only the test shape sets everything else to Skip cutting for the next send. Afterwards, press Undo, or turn Skip cutting off in the Objects list or the right-click menu. Adding the test shape again moves the one already there, so you never get two.",
@@ -1114,9 +1112,8 @@ fn test_shape(input: &JobInput) -> Item {
         it.fixes.push(Fix {
             label: label.into(),
             description: format!(
-                "Adds a {} square with a {} hole, at least {} away from every object, as the object '{}'. If it is already there, it moves to the free spot. Undo takes it back.",
-                report::mm(TEST_SQUARE_MM),
-                report::mm(TEST_HOLE_MM),
+                "Adds the peel test, two {} squares with a triangle and a circle inside, at least {} away from every object, as the object '{}'. If it is already there, it moves to the free spot. Undo takes it back.",
+                report::mm(PEEL_SQUARE_MM),
                 report::mm(TEST_SHAPE_GAP_MM),
                 crate::patterns::TEST_SHAPE_NAME
             ),
@@ -1127,8 +1124,9 @@ fn test_shape(input: &JobInput) -> Item {
         it.blocked.push(blocked(
             label,
             format!(
-                "There is no free spot for a {} square with {} around it. Move your design closer together, or pick a larger mat.",
-                report::mm(TEST_SQUARE_MM),
+                "There is no free spot for the peel test ({} x {}) with {} around it. Move your design closer together, or pick a larger mat.",
+                report::mm(PEEL_WIDTH_MM),
+                report::mm(PEEL_SQUARE_MM),
                 report::mm(TEST_SHAPE_GAP_MM)
             ),
         ));
