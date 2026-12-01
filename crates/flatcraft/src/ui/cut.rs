@@ -559,7 +559,85 @@ pub fn show(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
                 &t,
                 app.ui.prepare.show_grid,
             );
+            // The main action stays in sight at every window size: with
+            // the panel folded to its rail, a compact Send sits in the
+            // canvas's corner.
+            if app.ui.prepare.panels.collapsed(SidePanel::Cut) {
+                compact_send(ui, rect, app, snap, actions);
+            }
         });
+}
+
+/// The name of the compact Send block, for tests and screen readers.
+pub const COMPACT_SEND: &str = "Send, compact";
+
+/// The compact Send in the canvas's bottom-right corner while the Cut
+/// panel is folded: "Back to the job" in the simulation view, the Send
+/// button and its line. As wide as the panel's Send, or half the canvas.
+fn compact_send(
+    ui: &mut Ui,
+    canvas: Rect,
+    app: &mut FlatCraftApp,
+    snap: &Snapshot,
+    actions: &mut Vec<Action>,
+) {
+    let t = app.tokens;
+    let pad = metrics::SPACE_8;
+    let w = (metrics::RIGHT_PANEL_W - 2.0 * metrics::PANEL_PAD_X)
+        .min(canvas.width() / 2.0)
+        .max(metrics::BUTTON_MIN_W);
+    let area = Rect::from_min_max(
+        egui::pos2(canvas.right() - pad - w - 2.0 * metrics::CARD_PAD, canvas.top() + pad),
+        canvas.max - Vec2::splat(pad),
+    );
+    let gate = send_gate(&app.ui.cut, snap);
+    let line = match gate {
+        Ok(()) => ready_line(snap),
+        Err(why) => why,
+    };
+    let mut back = false;
+    let shown = ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(area)
+            .layout(egui::Layout::bottom_up(egui::Align::Min)),
+        |ui| {
+            egui::Frame::new()
+                .fill(t.panel)
+                .stroke(egui::Stroke::new(1.0, t.border))
+                .corner_radius(t.radius)
+                .inner_margin(egui::Margin::same(metrics::CARD_PAD as i8))
+                .show(ui, |ui| {
+                    // Laid out from the bottom, like the panel's Send block:
+                    // the line, the button, then "Back to the job".
+                    ui.set_width(w);
+                    ui.spacing_mut().item_spacing.y = metrics::SPACE_4;
+                    let r = ui.add(
+                        egui::Label::new(
+                            RichText::new(line)
+                                .font(metrics::secondary())
+                                .color(t.text_dim),
+                        )
+                        .wrap(),
+                    );
+                    super::groups::card(&r, "Send", line, None, false);
+                    send_button(ui, snap, gate, w, &t, actions);
+                    if app.ui.cut.sim_view {
+                        let b = ui.add(
+                            egui::Button::new(BACK_TO_JOB).min_size(Vec2::new(w, metrics::CONTROL)),
+                        );
+                        super::groups::card(&b, BACK_TO_JOB, BACK_TO_JOB_CARD, None, false);
+                        back = b.clicked();
+                    }
+                })
+                .response
+        },
+    );
+    let r = shown.inner;
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Group, true, COMPACT_SEND));
+    settings::set_name(ui, &r, COMPACT_SEND);
+    if back {
+        app.ui.cut.sim_view = false;
+    }
 }
 
 /// The playback bar under the canvas: the toolpath timeline, or the

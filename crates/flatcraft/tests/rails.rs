@@ -8,7 +8,7 @@ use common::RunPlan;
 use common::*;
 use egui::epaint::TextShape;
 use egui::{Rect, Shape, vec2};
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::rails::{self, Dot, SidePanel};
 use flatcraft::ui::{Workspace, prepare};
 use flatcraft_engine::prefs::{PanelUser, Preferences};
@@ -261,17 +261,17 @@ fn the_job_tells_choices_from_problems_and_nothing_to_cut() {
 
 #[test]
 fn small_windows_collapse_the_panels_on_their_own() {
-    let (_d, _s, mut h, _) = four(1000.0);
-    assert!(rail_open(&h, "Cut and Job"), "right: below 1100 pt");
+    // Objects folds first: the right panel holds the job and Send.
+    const { assert!(rails::LEFT_BELOW > rails::RIGHT_BELOW) };
+    let (_d, _s, mut h, _) = four(1200.0);
+    assert!(rail_open(&h, "Objects"), "left: below 1240 pt");
     assert!(
-        collapse_button(&h, "Objects"),
-        "left: 1000 pt is above 960 pt"
+        collapse_button(&h, "Cut and Job"),
+        "right: 1200 pt is above 1100 pt"
     );
-    resize(&mut h, 1050.0);
-    assert!(rail_open(&h, "Cut and Job"));
-    assert!(collapse_button(&h, "Objects"));
-    resize(&mut h, 900.0);
-    assert!(rail_open(&h, "Objects"), "left: below 960 pt");
+    resize(&mut h, 1000.0);
+    assert!(rail_open(&h, "Cut and Job"), "right: below 1100 pt");
+    assert!(rail_open(&h, "Objects"));
     resize(&mut h, 1400.0);
     assert!(collapse_button(&h, "Cut and Job"), "they open again");
     assert!(collapse_button(&h, "Objects"));
@@ -646,4 +646,54 @@ fn the_rail_dot_does_not_rebuild_the_job_during_a_drag_or_nudge() {
     );
     h.run_plan();
     assert!(std::sync::Arc::ptr_eq(&after, &plan(&h)), "once");
+}
+
+/// The workspace's main action is visible at every window size: at the
+/// smallest window the Cut panel is a rail, yet Send (with its line) sits
+/// whole on the canvas, "Back to the job" too in the simulation view, and
+/// Prepare's Import stays in the ribbon.
+#[test]
+fn the_main_action_is_visible_at_the_smallest_window() {
+    use egui::accesskit::Role;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = harness_sized(&dir, s, flatcraft::ui::MIN_WINDOW, 8, |a| a);
+    let screen = h.ctx.content_rect();
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    assert!(rail_open(&h, "Cut"), "the panel folds at the smallest size");
+    let canvas = app(&h).ui.cut.canvas_rect;
+    let send = h.get_by_role_and_label(Role::Button, "Send to File Output");
+    assert!(canvas.contains_rect(send.rect()), "{:?} in {canvas:?}", send.rect());
+    assert!(screen.contains_rect(send.rect()));
+    assert!(!send.accesskit_node().is_disabled(), "Send can be pressed");
+    h.get_by_label(flatcraft::ui::cut::READY_FILE);
+    let block = h.get_by_label(flatcraft::ui::cut::COMPACT_SEND).rect();
+    // In the bottom-right corner, clear of the mat's top-left.
+    assert!(block.min.x > canvas.center().x && block.min.y > canvas.center().y);
+    // It clicks.
+    send.click();
+    h.run_plan();
+    assert!(app(&h).ui.toasts.last().is_some_and(|t| t.text.starts_with("Sent!")));
+    // The simulation view keeps its way back.
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::ShowSimulation]);
+    h.run_plan();
+    assert!(app(&h).ui.cut.sim_view);
+    let back = h.get_by_role_and_label(Role::Button, flatcraft::ui::cut::BACK_TO_JOB);
+    assert!(screen.contains_rect(back.rect()));
+    h.get_by_role_and_label(Role::Button, "Send to File Output");
+    back.click();
+    h.run_plan();
+    assert!(!app(&h).ui.cut.sim_view);
+    // With the panel open again the compact block goes away.
+    resize(&mut h, 1400.0);
+    assert!(h.query_by_label(flatcraft::ui::cut::COMPACT_SEND).is_none());
+    // Prepare: Import stays in the ribbon at the smallest size.
+    h.set_size(egui::Vec2::from(flatcraft::ui::MIN_WINDOW));
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    let import = h.get_by_label("Import").rect();
+    assert!(screen.contains_rect(import), "{import:?}");
 }

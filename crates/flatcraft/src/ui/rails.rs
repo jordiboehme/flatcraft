@@ -29,10 +29,12 @@ use super::theme::Tokens;
 
 /// The width of a rail, in points.
 pub const RAIL_W: f32 = 28.0;
-/// The right panels collapse on their own below this window width.
+/// The right panels collapse on their own below this window width. In Cut
+/// a compact Send stays on the canvas then (`cut::compact_send`).
 pub const RIGHT_BELOW: f32 = 1100.0;
-/// The Objects panel collapses on its own below this window width.
-pub const LEFT_BELOW: f32 = 960.0;
+/// The Objects panel collapses on its own below this window width: before
+/// the right panel, which holds the job and the main action.
+pub const LEFT_BELOW: f32 = 1240.0;
 
 /// Which side panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
