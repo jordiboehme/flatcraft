@@ -169,7 +169,7 @@ impl Unit {
                     let (exit, exit_heading) = if back_to_start {
                         (at, -tangent)
                     } else {
-                        rings::exit_state(&ring, c.index, s.overcut_mm)
+                        rings::exit_state(&ring, c.index, s.overcut_of(t.source.object))
                     };
                     Entry {
                         index: c.index,
@@ -2383,6 +2383,34 @@ mod tests {
                 } else {
                     let want = rings::exit_state(ring, e.index, s.overcut_mm);
                     assert_eq!((e.exit, e.exit_heading), want, "{passes} {reverse}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_ring_exits_with_its_own_objects_overcut() {
+        // Object 1 is cut without overcut, object 2 with the material's
+        // 2 mm. Each unit's exit state follows its own object's overcut.
+        let mut s = settings(CutStrategy::Quality);
+        s.overcut_mm = 2.0;
+        s.overcuts.insert(ObjectId(1), 0.0);
+        let (paths, _) = prepared(vec![
+            ring(1, 0.0, 0.0, 10.0, 10.0),
+            ring(2, 20.0, 0.0, 30.0, 10.0),
+        ]);
+        for t in &paths {
+            let u = Unit::new(t, &s);
+            let overcut = s.overcut_of(t.source.object);
+            assert!(!u.candidates.is_empty());
+            for e in &u.candidates {
+                let want = rings::exit_state(&u.points, e.index, overcut);
+                assert_eq!((e.exit, e.exit_heading), want, "{:?}", t.source);
+                if t.source.object == ObjectId(1) {
+                    // No overcut: the cut ends where it started.
+                    assert_eq!(e.exit, e.at);
+                } else {
+                    assert_ne!(e.exit, e.at);
                 }
             }
         }
