@@ -695,7 +695,9 @@ fn the_sections_stay_in_place_while_a_run_goes() {
 
 /// Opens Simulate with the first run of `s` held at the gate, checks
 /// that the placeholder panel shows, lets the run land and checks that
-/// no section header moved.
+/// no section header moved. Only for a clean run: a run with hints, worst
+/// spots or a grade line that wraps (a pen on a square, say) has taller
+/// sections than the placeholder can know of, and moves them by design.
 fn first_run_keeps_the_headers(dir: &tempfile::TempDir, s: &SharedSession) {
     common::import_square(s);
     let mut h = harness(dir, s.clone(), false);
@@ -716,10 +718,22 @@ fn first_run_keeps_the_headers(dir: &tempfile::TempDir, s: &SharedSession) {
     assert!(app(&h).ui.cut.sim.simulating());
     assert!(app_mut(&mut h).ui.cut.sim.faded().is_none(), "a run before");
     let placeholder = section_rects(&h);
+    assert!(
+        h.get_by_role_and_label(Role::Button, sim::COMPARE)
+            .accesskit_node()
+            .is_disabled(),
+        "the placeholder's Compare is dimmed"
+    );
     release.send(()).unwrap();
     h.run_plan();
     assert!(!app(&h).ui.cut.sim.simulating());
-    assert!(h.query_by_label("Lifts").is_some());
+    // Landed: the placeholder's Compare button is dimmed, the run's is not.
+    assert!(
+        !h.get_by_role_and_label(Role::Button, sim::COMPARE)
+            .accesskit_node()
+            .is_disabled(),
+        "the run did not land"
+    );
     assert_eq!(section_rects(&h), placeholder, "the first run landed");
 }
 

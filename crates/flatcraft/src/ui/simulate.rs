@@ -1121,121 +1121,127 @@ pub const NO_SPOTS_FIRMWARE: &str =
 /// A metric: its name, its card and its value.
 type Metric = (&'static str, &'static str, String);
 
-/// The names of the Numbers rows [`metrics_of`] gives: a graded run's,
-/// or in firmware mode the sent path's.
-fn metric_names(firmware: bool) -> &'static [&'static str] {
-    if firmware {
-        &[
-            "Cut length",
-            "Travel",
-            "Segments",
-            "Lifts",
-            "Largest turn per vertex",
-            "Time (estimate)",
-        ]
-    } else {
-        &[
-            "Worst miss",
-            "Worst corner",
-            "Closure gap",
-            "Not cut through",
-            "Into kept material",
-            "Blade pushed",
-            "Cut length",
-            "Travel",
-            "Lifts",
-            "Time (estimate)",
-        ]
-    }
+/// The Numbers rows of a graded run (host and pen mode): name and card.
+/// [`metrics_of`] gives their values in this order, and the panel of a
+/// first run that is still simulating shows the same rows.
+const GRADED_ROWS: [(&str, &str); 10] = [
+    (
+        "Worst miss",
+        "The farthest the blade tip strays from your line anywhere in the job. Within 0.06 mm it is green on the mat.",
+    ),
+    (
+        "Worst corner",
+        "The farthest the tip misses a corner. A drag knife cuts corners short unless FlatCraft or the plotter steers it around them.",
+    ),
+    (
+        "Closure gap",
+        "How far the end of a closed cut misses its start. A gap leaves the piece hanging by a thread.",
+    ),
+    (
+        "Not cut through",
+        "The length of line the blade never reaches. The piece will not come out there.",
+    ),
+    (
+        "Into kept material",
+        "The deepest the blade tip goes into a part you keep, for example while it turns. Zero is what you want.",
+    ),
+    (
+        "Blade pushed",
+        "Moves where the head pushes the blade from behind instead of pulling it. That can tear the material.",
+    ),
+    (
+        "Cut length",
+        "How far the blade cuts, waste moves included.",
+    ),
+    (
+        "Travel",
+        "How far the head moves with the blade up, between cuts.",
+    ),
+    (
+        "Lifts",
+        "How often the blade goes up. Each lift and drop costs a little time.",
+    ),
+    (
+        "Time (estimate)",
+        "A rough guess of the cut time at this speed, from the moves and the lifts. Real plotters vary.",
+    ),
+];
+
+/// The Numbers rows of a firmware run (the sent path): name and card, in
+/// the order [`metrics_of`] gives their values.
+const SENT_ROWS: [(&str, &str); 6] = [
+    ("Cut length", "How far the head moves with the blade down."),
+    (
+        "Travel",
+        "How far the head moves with the blade up, between cuts.",
+    ),
+    (
+        "Segments",
+        "The straight moves the plotter gets. Curves are sent as many short ones.",
+    ),
+    ("Lifts", "How often the blade goes up."),
+    (
+        "Largest turn per vertex",
+        "The largest change of direction between two segments of a curve. Small numbers mean smooth curves.",
+    ),
+    (
+        "Time (estimate)",
+        "A rough guess of the cut time at this speed, from the moves and the lifts. Real plotters vary.",
+    ),
+];
+
+/// The names of the Numbers rows: a graded run's, or in firmware mode the
+/// sent path's.
+fn metric_names(firmware: bool) -> Vec<&'static str> {
+    let rows: &[(&str, &str)] = if firmware { &SENT_ROWS } else { &GRADED_ROWS };
+    rows.iter().map(|r| r.0).collect()
+}
+
+/// `rows` with their `values`, one each (the lengths match at compile
+/// time).
+fn with_values<const N: usize>(
+    rows: &[(&'static str, &'static str); N],
+    values: [String; N],
+) -> Vec<Metric> {
+    rows.iter()
+        .zip(values)
+        .map(|(&(name, card), value)| (name, card, value))
+        .collect()
 }
 
 fn metrics_of(run: &SimRun) -> Vec<Metric> {
     match &run.result {
         Some(r) => {
             let m = &r.metrics;
-            vec![
-                (
-                    "Worst miss",
-                    "The farthest the blade tip strays from your line anywhere in the job. Within 0.06 mm it is green on the mat.",
+            with_values(
+                &GRADED_ROWS,
+                [
                     mm(m.max_hausdorff_mm),
-                ),
-                (
-                    "Worst corner",
-                    "The farthest the tip misses a corner. A drag knife cuts corners short unless FlatCraft or the plotter steers it around them.",
                     mm(m.max_corner_deviation_mm),
-                ),
-                (
-                    "Closure gap",
-                    "How far the end of a closed cut misses its start. A gap leaves the piece hanging by a thread.",
                     mm(m.max_closure_gap_mm),
-                ),
-                (
-                    "Not cut through",
-                    "The length of line the blade never reaches. The piece will not come out there.",
                     format!("{:.1} mm", m.uncut_mm),
-                ),
-                (
-                    "Into kept material",
-                    "The deepest the blade tip goes into a part you keep, for example while it turns. Zero is what you want.",
                     mm(m.max_into_kept_mm),
-                ),
-                (
-                    "Blade pushed",
-                    "Moves where the head pushes the blade from behind instead of pulling it. That can tear the material.",
                     m.pushed.to_string(),
-                ),
-                (
-                    "Cut length",
-                    "How far the blade cuts, waste moves included.",
                     super::cut::mm_text(m.cut_mm),
-                ),
-                (
-                    "Travel",
-                    "How far the head moves with the blade up, between cuts.",
                     super::cut::mm_text(m.travel_mm),
-                ),
-                (
-                    "Lifts",
-                    "How often the blade goes up. Each lift and drop costs a little time.",
                     m.lifts.to_string(),
-                ),
-                (
-                    "Time (estimate)",
-                    "A rough guess of the cut time at this speed, from the moves and the lifts. Real plotters vary.",
                     time_text(run.estimate_s),
-                ),
-            ]
+                ],
+            )
         }
         None => {
             let c = &run.commanded;
-            vec![
-                (
-                    "Cut length",
-                    "How far the head moves with the blade down.",
+            with_values(
+                &SENT_ROWS,
+                [
                     super::cut::mm_text(c.cut_mm),
-                ),
-                (
-                    "Travel",
-                    "How far the head moves with the blade up, between cuts.",
                     super::cut::mm_text(c.travel_mm),
-                ),
-                (
-                    "Segments",
-                    "The straight moves the plotter gets. Curves are sent as many short ones.",
                     c.segments.to_string(),
-                ),
-                ("Lifts", "How often the blade goes up.", c.lifts.to_string()),
-                (
-                    "Largest turn per vertex",
-                    "The largest change of direction between two segments of a curve. Small numbers mean smooth curves.",
+                    c.lifts.to_string(),
                     format!("{:.1} deg", c.max_turn_per_vertex_deg),
-                ),
-                (
-                    "Time (estimate)",
-                    "A rough guess of the cut time at this speed, from the moves and the lifts. Real plotters vary.",
                     time_text(run.estimate_s),
-                ),
-            ]
+                ],
+            )
         }
     }
 }
@@ -1553,8 +1559,8 @@ pub fn running_panel(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
         SIMULATING,
         true,
         |ui| {
-            blocks::labels(ui, names);
-            for &name in names {
+            blocks::labels(ui, &names);
+            for name in names {
                 // Dimmed, and their cards say why.
                 blocks::data_row(ui, name, SIMULATING_CARD, "...", Some(SIMULATING_CARD));
             }
