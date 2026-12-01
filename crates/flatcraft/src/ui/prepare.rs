@@ -746,6 +746,12 @@ impl ShapeCache {
         self.pending.len()
     }
 
+    /// The x scale of the shape of object `id` in document `doc_id` that
+    /// the worker builds or will build next, if any (tests wait on it).
+    pub fn building_scale_x(&self, doc_id: u64, id: u64) -> Option<f64> {
+        self.pending.get(&(doc_id, id)).map(|k| k.scale_x)
+    }
+
     /// The worker is building shapes of document `doc_id`.
     pub fn building_for(&self, doc_id: u64) -> bool {
         self.pending.keys().any(|(d, _)| *d == doc_id)
