@@ -3,9 +3,10 @@
 //! Markdown (run with `--nocapture`); `docs/quality/knife-compensation.md`
 //! holds the tables of the last full run.
 //!
-//! The shapes are the test sheet's (`flatcraft_engine::patterns`): circles,
-//! star tips, the 50 mm square, the square with a hole, a 10 mm round hole
-//! and the S-curve, at their sheet positions. They are planned on the
+//! The shapes are this file's own tuning set, built here and not read
+//! from `flatcraft_engine::patterns`: circles, star tips, a 50 mm square, a
+//! square with a hole, a 10 mm round hole and an S-curve, each at a fixed
+//! spot on the mat. They are planned on the
 //! cutting area of an uncalibrated 12x12 mat (the grid, inset by 5 mm) with
 //! `Compensation::Host` at d = 0.25 and 0.3 mm, and simulated in float and
 //! in device mode (R3): 20 units per mm, grid origin 0. Kept material is
@@ -179,7 +180,7 @@ fn round_hole(c: Point) -> Vec<PlacedPath> {
     ]
 }
 
-/// The test sheet's shapes, one job each.
+/// The tuning shapes, one job each.
 fn sheet() -> Vec<Case> {
     let mut out = vec![
         case(
@@ -1553,7 +1554,7 @@ fn rounded_points_go_through_the_emitter_unchanged() {
     }
 }
 
-/// Host mode sends exactly the rounding-aware knife output: the test sheet,
+/// Host mode sends exactly the rounding-aware knife output: the tuning set,
 /// planned with host compensation on the device grid of a calibrated,
 /// mirrored plotter with a grid origin, emitted as host axis paths (one path
 /// per run). The `M` and `D` coordinates are the planned device-grid points
