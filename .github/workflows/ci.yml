@@ -213,11 +213,13 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      # Without --all-targets: the tests turn on features (build-counters,
-      # cost-counters) through their dev-dependencies, so only this run
-      # lints the code exactly as the app is built.
+      # The app as it ships: only the flatcraft package (its workspace
+      # crates come along as dependencies) and no --all-targets. The tests
+      # turn on features (build-counters, cost-counters, bench) through
+      # their dev-dependencies, and xtask turns on bench; with
+      # --workspace those features would be unified into this run too.
       - name: cargo clippy (the app's own build)
-        run: cargo clippy --workspace --locked -- -D warnings
+        run: cargo clippy -p flatcraft --locked -- -D warnings
 
       # The Windows code (cfg(windows), for example the file writes in
       # flatcraft-core's fsio) is compiled by the Windows test leg but not
