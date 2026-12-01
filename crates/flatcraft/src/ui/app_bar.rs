@@ -693,7 +693,9 @@ fn doc_tabs(
 ) {
     let pad = ui.spacing().button_padding.x;
     let gap = ui.spacing().item_spacing.x;
-    let icon_w = ICON_SIZE + 2.0 * pad;
+    // The New document button as drawn (the other flat icons of the bar
+    // are drawn before the tabs, so it is known on the first frame).
+    let icon_w = super::icon_button_width(ui, IconLook::Flat);
     let font = egui::TextStyle::Button.resolve(ui.style());
     let width = |text: String| {
         ui.painter()
@@ -707,7 +709,12 @@ fn doc_tabs(
         .iter()
         .map(|tab| width(tab.name.clone()) + if tab.dirty { dot_w } else { 0.0 })
         .collect();
-    let more_w = width("»".into()) + 2.0 * pad + gap;
+    let more_id = egui::Id::unique("flatcraft-all-documents-width");
+    let more_w = ui
+        .ctx()
+        .data(|d| d.get_temp::<f32>(more_id))
+        .unwrap_or_else(|| width("»".into()) + 2.0 * pad)
+        + gap;
     // Room for the tabs: all that is left but the New document button.
     let room = ui.available_width() - icon_w - gap;
     let active_ix = tabs.iter().position(|t| t.id == active).unwrap_or(0);
@@ -730,6 +737,9 @@ fn doc_tabs(
     }
     if fit.more {
         let resp = ui.add(egui::Button::new("»").frame_when_inactive(false));
+        // Measured for the next frame's fit.
+        let w = resp.rect.width();
+        ui.ctx().data_mut(|d| d.insert_temp(more_id, w));
         card(&resp, ALL_DOCUMENTS, ALL_HINT, None, false);
         set_name(ui, &resp, ALL_DOCUMENTS);
         hot.push(resp.rect);

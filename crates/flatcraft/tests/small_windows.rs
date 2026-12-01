@@ -812,3 +812,42 @@ fn the_active_tab_stays_visible_with_12_documents() {
         );
     }
 }
+
+/// The tabs leave room for the New document button and the "»" list as
+/// they are drawn, whatever the button padding: at 900 pt with 12
+/// documents nothing of the left side runs into Settings, and the button
+/// sits right after the last tab.
+#[test]
+fn the_tabs_fit_with_another_button_padding() {
+    for pad in [
+        egui::vec2(4.0, 2.0),
+        egui::vec2(8.0, 4.0),
+        egui::vec2(16.0, 6.0),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        new_documents(&s, 11);
+        let mut h = sized(&dir, s.clone(), 900.0);
+        h.ctx.global_style_mut(|st| {
+            st.spacing.button_padding = pad;
+            st.spacing.interact_size = egui::vec2(60.0, 20.0);
+        });
+        h.run_plan();
+        h.run_plan();
+        let settings = h.get_by_label("Settings").rect();
+        let plus = h.get_by_role_and_label(Role::Button, "New document").rect();
+        let more = h.get_by_label(app_bar::ALL_DOCUMENTS).rect();
+        let help = h.get_by_label("Help").rect();
+        let right = settings.min.x.min(help.min.x);
+        for (name, r) in [("New document", plus), ("all documents", more)] {
+            assert!(
+                window(&h).contains_rect(r) && r.max.x <= right + 0.5,
+                "{pad:?}: {name} at {r:?}, the right side starts at {right}"
+            );
+        }
+        // The tab fit counts the real widths: the New document button
+        // never runs past the left side.
+        let slack = right - plus.max.x;
+        assert!(slack >= -0.5, "{pad:?}: {slack}");
+    }
+}
