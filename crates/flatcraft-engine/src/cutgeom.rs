@@ -2060,6 +2060,11 @@ const SKELETON_PRUNE_WIDTHS: f64 = 3.0;
 /// With `branched`, `None` unless the skeleton has a junction. `None`
 /// too when the shape is wider than the knife's narrowest feature
 /// anywhere or has no skeleton.
+///
+/// An arm shorter than the prune length ([`SKELETON_PRUNE_WIDTHS`] times
+/// the narrowest feature) is dropped with the spurs: the skeleton cannot
+/// tell it from the corner forks of a blunt end, and it is so short that
+/// the blade's own swing round the junction covers most of it.
 fn skeleton_cut(area: &[Contour], min_width: f64, branched: bool) -> Option<BezPath> {
     use flatcraft_path::skeleton::{SkeletonOptions, skeleton};
     let width = min_width.max(HAIRLINE_MM);
