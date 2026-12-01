@@ -34,6 +34,12 @@ fn home_test_patterns_asks_square_or_strip() {
     h.get_by_role_and_label(Role::Button, "Square sheet");
     let body = flatcraft::ui::home::TEST_CHOICE_BODY;
     assert!(body[0].starts_with("Strip") && body[1].starts_with("Square sheet"));
+    // The strip says how wide a cutting area it needs.
+    assert!(
+        body[0].contains("at least 200 mm of cutting width"),
+        "{}",
+        body[0]
+    );
 
     // Cancel: nothing happens, Home stays.
     h.get_by_role_and_label(Role::Button, "Cancel").click();

@@ -96,7 +96,7 @@ pub const NEW_CARDS: [NewCard; 4] = [
 pub const TEST_CHOICE_TITLE: &str = "Which test do you want to cut?";
 /// The two lines under it: the strip first, the usual choice.
 pub const TEST_CHOICE_BODY: [&str; 2] = [
-    "Strip: the usual check of force and blade before a job. A short row across your material, so little goes to waste.",
+    "Strip: the usual check of force and blade before a job. A short row across your material, so little goes to waste. It needs at least 200 mm of cutting width.",
     "Square sheet: the full check, 280 x 280 mm, for the first time with a new machine or blade.",
 ];
 /// The card of the Strip button.

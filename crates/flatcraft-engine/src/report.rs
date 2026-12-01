@@ -1304,6 +1304,31 @@ fn area_issue(o: &JobObject, b: Rect, area: Rect, shared: &[u64]) -> Option<Issu
     let name = quoted(&o.name);
     let id = o.id.0;
     if b.width() > area.width() + EPS || b.height() > area.height() + EPS {
+        let message = format!(
+            "{name} is {} x {}, larger than the cutting area ({} x {}).",
+            mm(b.width()).trim_end_matches(" mm"),
+            mm(b.height()),
+            mm(area.width()).trim_end_matches(" mm"),
+            mm(area.height())
+        );
+        // Test patterns only tell the truth at their true size: no
+        // scaling for them, the mat or material must be big enough.
+        if !crate::patterns::sheet_tests(o.geometry.iter()).is_empty() {
+            return Some(Issue {
+                code: Code::LargerThanArea,
+                severity: Severity::Error,
+                object_ids: shared.to_vec(),
+                paths: 0,
+                message,
+                hint: format!(
+                    "Test patterns must be cut at their true size, so they are never scaled. Pick a bigger mat or a wider material: the test strip needs at least {} mm of cutting width, the square sheet {} x {} mm.",
+                    crate::patterns::STRIP_MIN_MM,
+                    crate::patterns::SHEET_MM,
+                    crate::patterns::SHEET_MM
+                ),
+                fixes: Vec::new(),
+            });
+        }
         let wf = (area.width() - FIT_MARGIN_MM) / b.width();
         let hf = (area.height() - FIT_MARGIN_MM) / b.height();
         let f = wf.min(hf);
@@ -1324,13 +1349,7 @@ fn area_issue(o: &JobObject, b: Rect, area: Rect, shared: &[u64]) -> Option<Issu
             severity: Severity::Error,
             object_ids: shared.to_vec(),
             paths: 0,
-            message: format!(
-                "{name} is {} x {}, larger than the cutting area ({} x {}).",
-                mm(b.width()).trim_end_matches(" mm"),
-                mm(b.height()),
-                mm(area.width()).trim_end_matches(" mm"),
-                mm(area.height())
-            ),
+            message,
             hint: format!(
                 "Scale it down to fit, or pick a bigger mat in the job settings.{and_move}"
             ),

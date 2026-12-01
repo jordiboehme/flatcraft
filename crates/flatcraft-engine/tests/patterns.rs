@@ -329,6 +329,56 @@ fn strip_fits_the_material_width_and_is_short() {
     assert_eq!(small.width_mm, STRIP_MIN_MM);
 }
 
+/// A session whose plotter is the Cameo 2 with one more medium: a roll
+/// fed without a mat, `width` mm wide, selected.
+fn narrow_roll_session(dir: &tempfile::TempDir, width: f64) -> Session {
+    let plotters = dir.path().join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("narrow.toml"),
+        format!(
+            "id = \"narrow\"\nname = \"Narrow\"\ninherits = \"silhouette-cameo-2\"\n\
+             media = [{{ id = \"roll\", name = \"Roll\", kind = \"NoMat\", width_mm = {width:.1}, \
+             height_mm = 1000.0, calibrated = false, grid = {{ origin_x_mm = 0.0, \
+             origin_y_mm = 0.0, width_mm = {width:.1}, height_mm = 1000.0 }} }}]\n"
+        ),
+    )
+    .unwrap();
+    let mut s = session(dir);
+    run(&mut s, "job.set_plotter", json!({ "id": "narrow" }));
+    run(&mut s, "job.set_media", json!({ "id": "roll" }));
+    s
+}
+
+#[test]
+fn the_strip_says_it_needs_200_mm_of_cutting_width() {
+    // The command and the window say it before the strip is made.
+    let description = registry::get("tools.test_patterns").unwrap().description();
+    assert!(
+        description.contains("at least 200 mm of cutting width"),
+        "{description}"
+    );
+    // On a narrower roll the strip keeps its size, and the refusal says
+    // why instead of offering to scale the tests.
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = narrow_roll_session(&dir, 150.0);
+    run(&mut s, "tools.test_patterns", json!({ "layout": "strip" }));
+    let r = run(&mut s, "job.preview", json!({}));
+    assert_eq!(r["ready"], false, "{r}");
+    let issue = r["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["code"] == "larger_than_area")
+        .unwrap_or_else(|| panic!("{r}"));
+    let hint = issue["hint"].as_str().unwrap();
+    assert!(
+        hint.contains("test strip") && hint.contains("200 mm"),
+        "{hint}"
+    );
+    assert!(issue["fixes"].as_array().unwrap().is_empty(), "{issue}");
+}
+
 #[test]
 fn tools_test_patterns_takes_a_layout() {
     let dir = tempfile::tempdir().unwrap();
