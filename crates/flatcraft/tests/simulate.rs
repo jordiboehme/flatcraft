@@ -1214,3 +1214,44 @@ fn the_firmware_card_compares_with_flatcrafts_correction() {
     common::wait_for_workers(&mut h);
     h.get_by_label(sim::NOT_COMPARED);
 }
+
+/// A compare still running when the job changes is forgotten: the card of
+/// the new state offers the button again instead of "Comparing...".
+#[test]
+fn a_change_forgets_a_running_compare() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = plotter_session(&dir, "fw", "{ Firmware = { fc = 18 } }");
+    import(
+        &s,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="20" y="20" width="30" height="30"/></svg>"#,
+    );
+    let mut h = harness(&dir, s.clone(), false);
+    let (tx, rx) = mpsc::channel::<()>();
+    let rx = Arc::new(Mutex::new(rx));
+    app_mut(&mut h).ui.cut.sim.set_computer(move |input| {
+        if input.mode == flatcraft_engine::simulate::SimMode::Host {
+            let _ = rx.lock().unwrap().recv();
+        }
+        flatcraft_engine::simulate::compute(input)
+    });
+    to_simulate(&mut h);
+    common::wait_for_workers(&mut h);
+    h.get_by_role_and_label(Role::Button, sim::COMPARE_HOST).click();
+    // Steps, not run_plan: the gated compare keeps the window busy.
+    for _ in 0..3 {
+        h.step();
+    }
+    assert!(app(&h).ui.cut.sim.host_comparing());
+    run(&s, "job.set_strategy", json!({ "strategy": "fast" }));
+    h.step();
+    assert!(!app(&h).ui.cut.sim.host_comparing(), "forgotten");
+    common::wait_for_workers(&mut h);
+    assert!(!app(&h).ui.cut.sim.host_comparing());
+    h.get_by_label(sim::NOT_COMPARED);
+    assert!(
+        !h.get_by_role_and_label(Role::Button, sim::COMPARE_HOST)
+            .accesskit_node()
+            .is_disabled()
+    );
+    let _ = tx.send(());
+}

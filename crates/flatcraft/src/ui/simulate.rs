@@ -427,6 +427,12 @@ impl SimState {
         if self.host.result.as_ref().is_some_and(|(k, _)| *k != ckey) {
             self.host.result = None;
         }
+        // A compare of a state before is forgotten (its worker's answer
+        // goes nowhere), so the card of the new state is not stuck on
+        // "Comparing...".
+        if self.host.running.as_ref().is_some_and(|(k, _)| *k != ckey) {
+            self.host.running = None;
+        }
         let needs = active && self.current.is_none() && self.wanted.as_ref() != Some(&key);
         if needs {
             let s = lock(session);
