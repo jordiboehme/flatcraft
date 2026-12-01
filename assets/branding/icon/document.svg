@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="t d">
+  <title id="t">FlatCraft project file</title>
+  <desc id="d">A FlatCraft project file: a white page with a folded corner. A magenta cut runs across the page, and one corner of the cut shape peels up and shows the mat below.</desc>
+  <style>
+    /* FlatCraft palette. Every icon source carries the same block; export.py checks that they agree. */
+    svg {
+      --mat: #0E3533;          /* mat teal: the hole under the flap, the dark vinyl sheet */
+      --mat-deep: #0A2120;     /* deep mat: bottom of the dark sheet, shadows, outlines */
+      --mat-line: #7FE0D2;     /* the mat's printed grid (social image) */
+      --teal: #2BB3A3;         /* second brand colour ("Craft" on the social image) */
+      --cut: #FF3D8B;          /* neon magenta: the cut line only, never an area */
+      --cut-ink: #B0145A;      /* magenta for thin lines on light grounds (not used by the icon yet) */
+      --paper: #F3ECDD;        /* warm paper (text on the social image) */
+      --card: #FFFFFF;         /* the white card, the document page, the backing under dark vinyl */
+      --card-edge: #D9D4CA;    /* the faint edge of the card, so it holds on white */
+      --back-fold: #A9B7B4;    /* back of the card at the fold */
+      --back-mid: #D8E0DE;     /* back of the card, middle */
+      --back-tip: #F4F7F6;     /* back of the card at the tip, the page's folded corner */
+      --back-flat: #BFD3CF;    /* back of the card in the flat small drawings */
+      --vinyl-fold: #5F8A84;   /* back of the dark vinyl at the fold */
+      --vinyl-mid: #9FBDB8;    /* back of the dark vinyl, middle */
+      --vinyl-tip: #D3E2DF;    /* back of the dark vinyl at the tip */
+    }
+  </style>
+  <defs>
+    <linearGradient id="flap-fill" gradientUnits="userSpaceOnUse" x1="455.25" y1="568.75" x2="555.48" y2="468.52">
+      <stop offset="0" style="stop-color:var(--back-fold)"/>
+      <stop offset="0.3" style="stop-color:var(--back-mid)"/>
+      <stop offset="1" style="stop-color:var(--back-tip)"/>
+    </linearGradient>
+    <clipPath id="page-clip"><path d="M228 96H656L832 272V892Q832 928 796 928H228Q192 928 192 892V132Q192 96 228 96Z"/></clipPath>
+    <filter id="contact" x="-0.1" y="-0.1" width="1.2" height="1.2" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="4"/>
+      <feOffset dy="4.8" result="b"/>
+      <feFlood style="flood-color:var(--mat-deep)" flood-opacity="0.5"/>
+      <feComposite in2="b" operator="in"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="flap-shadow" x="-0.5" y="-0.5" width="2" height="2" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="9.29"/>
+      <feOffset dx="6.64" dy="11.95" result="b"/>
+      <feFlood style="flood-color:var(--mat-deep)" flood-opacity="0.55"/>
+      <feComposite in2="b" operator="in"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <path id="page" d="M228 96H656L832 272V892Q832 928 796 928H228Q192 928 192 892V132Q192 96 228 96Z" style="fill:var(--card)" filter="url(#contact)"/>
+  <g clip-path="url(#page-clip)">
+    <path id="hexagon" d="M391.17 632.83 L260.58 145.46 L617.36 -211.32 L1104.73 -80.73 L1235.32 406.64 L878.54 763.42Z" style="fill:var(--card);stroke:var(--cut)" stroke-width="11.95" stroke-linejoin="round"/>
+    <path id="hole" d="M391.17 632.83 L615.62 692.97 Q455.25 568.75 331.03 408.38Z" style="fill:var(--mat)"/>
+    <path id="cut-under-flap" d="M615.62 692.97 L391.17 632.83 L331.03 408.38" style="fill:none;stroke:var(--cut)" stroke-opacity="0.45" stroke-width="11.95" stroke-linejoin="round"/>
+    <path id="flap" d="M615.62 692.97 Q455.25 568.75 331.03 408.38 Q437.84 458.65 555.48 468.52 Q565.35 586.16 615.62 692.97Z" fill="url(#flap-fill)" filter="url(#flap-shadow)"/>
+  </g>
+  <path id="page-edge" d="M228 96H656L832 272V892Q832 928 796 928H228Q192 928 192 892V132Q192 96 228 96Z" style="fill:none;stroke:var(--mat-deep)" stroke-opacity="0.7" stroke-width="12" stroke-linejoin="round"/>
+  <path id="fold" d="M656 96V272H832Z" style="fill:var(--back-tip);stroke:var(--mat-deep)" stroke-opacity="0.7" stroke-width="12" stroke-linejoin="round"/>
+</svg>

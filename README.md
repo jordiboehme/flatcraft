@@ -1,8 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/branding/icon-dark-256.png">
-    <img src="assets/branding/icon-light-256.png" width="112" height="112" alt="FlatCraft">
-  </picture>
+  <img src="assets/branding/icon/export/hicolor/256x256/apps/io.github.jordiboehme.flatcraft.png" width="112" height="112" alt="FlatCraft app icon: a white card on a teal cutting mat. A big hexagon is cut through it with a magenta line, and one corner peels up and shows the mat below">
 </p>
 
 <h1 align="center">FlatCraft</h1>
@@ -33,7 +30,7 @@
   <a href="https://ko-fi.com/V7V31T6CL9"><img src="https://img.shields.io/badge/Ko--fi-support-FF5E5B?logo=kofi&logoColor=white" alt="Support on Ko-fi"></a>
 </p>
 
-![FlatCraft: a teal cutting mat with a ruler, paper pieces lifted off the mat in their cut order, and the dotted travel path between them](assets/branding/banner.png)
+![FlatCraft - your cutting plotter, leveled up. Agents welcome. Free and open source. A teal cutting mat with a ruler, where a circle, a square, a star and then the FlatCraft wordmark itself are lifted off the mat in cut order 1 to 4. A dotted travel line runs from the home mark to each piece, and a short magenta cut mark shows where the blade starts on the wordmark. The app icon sits beside the tagline.](assets/branding/banner.png)
 
 You have a cutting plotter. It works fine. The software that drives it is about to stop working on your computer. That's how good machines end up in landfill: not broken, just abandoned.
 

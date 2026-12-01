@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" role="img" aria-labelledby="t d">
+  <title id="t">FlatCraft project file, 16 px</title>
+  <desc id="d">A FlatCraft project file: a white page with a folded corner. A magenta cut runs across the page, and one corner of the cut shape peels up and shows the mat below. Drawn for 16 px on whole pixels: flat colours, a straight flap and no shadow.</desc>
+  <style>
+    /* FlatCraft palette. Every icon source carries the same block; export.py checks that they agree. */
+    svg {
+      --mat: #0E3533;          /* mat teal: the hole under the flap, the dark vinyl sheet */
+      --mat-deep: #0A2120;     /* deep mat: bottom of the dark sheet, shadows, outlines */
+      --mat-line: #7FE0D2;     /* the mat's printed grid (social image) */
+      --teal: #2BB3A3;         /* second brand colour ("Craft" on the social image) */
+      --cut: #FF3D8B;          /* neon magenta: the cut line only, never an area */
+      --cut-ink: #B0145A;      /* magenta for thin lines on light grounds (not used by the icon yet) */
+      --paper: #F3ECDD;        /* warm paper (text on the social image) */
+      --card: #FFFFFF;         /* the white card, the document page, the backing under dark vinyl */
+      --card-edge: #D9D4CA;    /* the faint edge of the card, so it holds on white */
+      --back-fold: #A9B7B4;    /* back of the card at the fold */
+      --back-mid: #D8E0DE;     /* back of the card, middle */
+      --back-tip: #F4F7F6;     /* back of the card at the tip, the page's folded corner */
+      --back-flat: #BFD3CF;    /* back of the card in the flat small drawings */
+      --vinyl-fold: #5F8A84;   /* back of the dark vinyl at the fold */
+      --vinyl-mid: #9FBDB8;    /* back of the dark vinyl, middle */
+      --vinyl-tip: #D3E2DF;    /* back of the dark vinyl at the tip */
+    }
+  </style>
+  <defs>
+    <clipPath id="page-clip"><path d="M2.5 0.5H9.5L13.5 4.5V15.5H2.5Z"/></clipPath>
+  </defs>
+  <path id="page" d="M2.5 0.5H9.5L13.5 4.5V15.5H2.5Z" style="fill:var(--card)"/>
+  <g clip-path="url(#page-clip)" shape-rendering="crispEdges">
+    <path id="hole" d="M5 8h1v1h-1zM6 9h1v1h-1zM6 10h2v1h-2zM6 11h3v1h-3zM6 12h4v1h-4zM9 13h2v1h-2z" style="fill:var(--mat)"/>
+    <path id="flap" d="M5 6h2v1h-2zM5 7h7v1h-7zM6 8h6v1h-6zM7 9h5v1h-5zM8 10h4v1h-4zM9 11h4v1h-4zM10 12h3v1h-3zM11 13h2v1h-2z" style="fill:var(--back-flat)"/>
+    <path id="cut-line" d="M3 1h1v1h-1zM3 2h1v1h-1zM3 3h1v1h-1zM3 4h1v1h-1zM4 5h1v1h-1zM4 6h1v1h-1zM4 7h1v1h-1zM4 8h1v1h-1zM5 9h1v1h-1zM5 10h1v1h-1zM5 11h1v1h-1zM5 12h1v1h-1zM5 13h4v1h-4zM9 14h4v1h-4zM13 15h4v1h-4z" style="fill:var(--cut)"/>
+  </g>
+  <path id="page-edge" d="M2.5 0.5H9.5L13.5 4.5V15.5H2.5Z" style="fill:none;stroke:var(--mat-deep)" stroke-opacity="0.85" stroke-width="1" stroke-linejoin="round"/>
+  <path id="fold" d="M9.5 0.5V4.5H13.5Z" style="fill:var(--back-tip);stroke:var(--mat-deep)" stroke-opacity="0.85" stroke-width="1" stroke-linejoin="round"/>
+</svg>

@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" role="img" aria-labelledby="t d">
+  <title id="t">FlatCraft app icon, 24 px</title>
+  <desc id="d">A white card on the teal cutting mat. A big hexagon is cut through the card with a magenta cut line. One corner of the hexagon peels up and shows the mat below. Drawn for 24 px on whole pixels: flat colours, a straight flap and no shadow.</desc>
+  <style>
+    /* FlatCraft palette. Every icon source carries the same block; export.py checks that they agree. */
+    svg {
+      --mat: #0E3533;          /* mat teal: the hole under the flap, the dark vinyl sheet */
+      --mat-deep: #0A2120;     /* deep mat: bottom of the dark sheet, shadows, outlines */
+      --mat-line: #7FE0D2;     /* the mat's printed grid (social image) */
+      --teal: #2BB3A3;         /* second brand colour ("Craft" on the social image) */
+      --cut: #FF3D8B;          /* neon magenta: the cut line only, never an area */
+      --cut-ink: #B0145A;      /* magenta for thin lines on light grounds (not used by the icon yet) */
+      --paper: #F3ECDD;        /* warm paper (text on the social image) */
+      --card: #FFFFFF;         /* the white card, the document page, the backing under dark vinyl */
+      --card-edge: #D9D4CA;    /* the faint edge of the card, so it holds on white */
+      --back-fold: #A9B7B4;    /* back of the card at the fold */
+      --back-mid: #D8E0DE;     /* back of the card, middle */
+      --back-tip: #F4F7F6;     /* back of the card at the tip, the page's folded corner */
+      --back-flat: #BFD3CF;    /* back of the card in the flat small drawings */
+      --vinyl-fold: #5F8A84;   /* back of the dark vinyl at the fold */
+      --vinyl-mid: #9FBDB8;    /* back of the dark vinyl, middle */
+      --vinyl-tip: #D3E2DF;    /* back of the dark vinyl at the tip */
+    }
+  </style>
+  <defs>
+    <clipPath id="plate-clip"><path d="M23 12 22.99 15.7 22.96 16.87 22.91 17.72 22.85 18.41 22.76 18.99 22.66 19.49 22.53 19.94 22.38 20.34 22.22 20.7 22.03 21.02 21.81 21.31 21.58 21.58 21.31 21.81 21.02 22.03 20.7 22.22 20.34 22.38 19.94 22.53 19.49 22.66 18.99 22.76 18.41 22.85 17.72 22.91 16.87 22.96 15.7 22.99 12 23 8.3 22.99 7.13 22.96 6.28 22.91 5.59 22.85 5.01 22.76 4.51 22.66 4.06 22.53 3.66 22.38 3.3 22.22 2.98 22.03 2.69 21.81 2.42 21.58 2.19 21.31 1.97 21.02 1.78 20.7 1.62 20.34 1.47 19.94 1.34 19.49 1.24 18.99 1.15 18.41 1.09 17.72 1.04 16.87 1.01 15.7 1 12 1.01 8.3 1.04 7.13 1.09 6.28 1.15 5.59 1.24 5.01 1.34 4.51 1.47 4.06 1.62 3.66 1.78 3.3 1.97 2.98 2.19 2.69 2.42 2.42 2.69 2.19 2.98 1.97 3.3 1.78 3.66 1.62 4.06 1.47 4.51 1.34 5.01 1.24 5.59 1.15 6.28 1.09 7.13 1.04 8.3 1.01 12 1 15.7 1.01 16.87 1.04 17.72 1.09 18.41 1.15 18.99 1.24 19.49 1.34 19.94 1.47 20.34 1.62 20.7 1.78 21.02 1.97 21.31 2.19 21.58 2.42 21.81 2.69 22.03 2.98 22.22 3.3 22.38 3.66 22.53 4.06 22.66 4.51 22.76 5.01 22.85 5.59 22.91 6.28 22.96 7.13 22.99 8.3Z"/></clipPath>
+  </defs>
+  <path id="sheet" d="M23 12 22.99 15.7 22.96 16.87 22.91 17.72 22.85 18.41 22.76 18.99 22.66 19.49 22.53 19.94 22.38 20.34 22.22 20.7 22.03 21.02 21.81 21.31 21.58 21.58 21.31 21.81 21.02 22.03 20.7 22.22 20.34 22.38 19.94 22.53 19.49 22.66 18.99 22.76 18.41 22.85 17.72 22.91 16.87 22.96 15.7 22.99 12 23 8.3 22.99 7.13 22.96 6.28 22.91 5.59 22.85 5.01 22.76 4.51 22.66 4.06 22.53 3.66 22.38 3.3 22.22 2.98 22.03 2.69 21.81 2.42 21.58 2.19 21.31 1.97 21.02 1.78 20.7 1.62 20.34 1.47 19.94 1.34 19.49 1.24 18.99 1.15 18.41 1.09 17.72 1.04 16.87 1.01 15.7 1 12 1.01 8.3 1.04 7.13 1.09 6.28 1.15 5.59 1.24 5.01 1.34 4.51 1.47 4.06 1.62 3.66 1.78 3.3 1.97 2.98 2.19 2.69 2.42 2.42 2.69 2.19 2.98 1.97 3.3 1.78 3.66 1.62 4.06 1.47 4.51 1.34 5.01 1.24 5.59 1.15 6.28 1.09 7.13 1.04 8.3 1.01 12 1 15.7 1.01 16.87 1.04 17.72 1.09 18.41 1.15 18.99 1.24 19.49 1.34 19.94 1.47 20.34 1.62 20.7 1.78 21.02 1.97 21.31 2.19 21.58 2.42 21.81 2.69 22.03 2.98 22.22 3.3 22.38 3.66 22.53 4.06 22.66 4.51 22.76 5.01 22.85 5.59 22.91 6.28 22.96 7.13 22.99 8.3Z" style="fill:var(--card)"/>
+  <path id="card-edge" d="M22.5 12 22.49 15.53 22.46 16.65 22.42 17.46 22.36 18.11 22.27 18.67 22.17 19.15 22.05 19.58 21.91 19.96 21.75 20.3 21.57 20.61 21.37 20.89 21.14 21.14 20.89 21.37 20.61 21.57 20.3 21.75 19.96 21.91 19.58 22.05 19.15 22.17 18.67 22.27 18.11 22.36 17.46 22.42 16.65 22.46 15.53 22.49 12 22.5 8.47 22.49 7.35 22.46 6.54 22.42 5.89 22.36 5.33 22.27 4.85 22.17 4.42 22.05 4.04 21.91 3.7 21.75 3.39 21.57 3.11 21.37 2.86 21.14 2.63 20.89 2.43 20.61 2.25 20.3 2.09 19.96 1.95 19.58 1.83 19.15 1.73 18.67 1.64 18.11 1.58 17.46 1.54 16.65 1.51 15.53 1.5 12 1.51 8.47 1.54 7.35 1.58 6.54 1.64 5.89 1.73 5.33 1.83 4.85 1.95 4.42 2.09 4.04 2.25 3.7 2.43 3.39 2.63 3.11 2.86 2.86 3.11 2.63 3.39 2.43 3.7 2.25 4.04 2.09 4.42 1.95 4.85 1.83 5.33 1.73 5.89 1.64 6.54 1.58 7.35 1.54 8.47 1.51 12 1.5 15.53 1.51 16.65 1.54 17.46 1.58 18.11 1.64 18.67 1.73 19.15 1.83 19.58 1.95 19.96 2.09 20.3 2.25 20.61 2.43 20.89 2.63 21.14 2.86 21.37 3.11 21.57 3.39 21.75 3.7 21.91 4.04 22.05 4.42 22.17 4.85 22.27 5.33 22.36 5.89 22.42 6.54 22.46 7.35 22.49 8.47Z" style="fill:none;stroke:var(--card-edge)" stroke-width="1"/>
+  <g clip-path="url(#plate-clip)" shape-rendering="crispEdges">
+    <path id="hole" d="M7 10h1v1h-1zM7 11h2v1h-2zM7 12h3v1h-3zM8 13h3v1h-3zM8 14h4v1h-4zM8 15h5v1h-5zM11 16h3v1h-3z" style="fill:var(--mat)"/>
+    <path id="flap" d="M6 8h5v1h-5zM7 9h8v1h-8zM8 10h7v1h-7zM9 11h6v1h-6zM10 12h5v1h-5zM11 13h5v1h-5zM12 14h4v1h-4zM13 15h3v1h-3zM14 16h2v1h-2zM15 17h1v1h-1z" style="fill:var(--back-flat)"/>
+    <path id="cut-line" d="M4 0h1v1h-1zM4 1h1v1h-1zM4 2h1v1h-1zM4 3h1v1h-1zM4 4h1v1h-1zM5 5h1v1h-1zM5 6h1v1h-1zM5 7h1v1h-1zM5 8h1v1h-1zM6 9h1v1h-1zM6 10h1v1h-1zM6 11h1v1h-1zM6 12h1v1h-1zM7 13h1v1h-1zM7 14h1v1h-1zM7 15h1v1h-1zM7 16h4v1h-4zM11 17h4v1h-4zM15 18h4v1h-4zM19 19h4v1h-4zM23 20h1v1h-1z" style="fill:var(--cut)"/>
+  </g>
+</svg>

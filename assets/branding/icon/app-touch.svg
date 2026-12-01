@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="t d">
+  <title id="t">FlatCraft touch icon</title>
+  <desc id="d">A white card on the teal cutting mat. A big hexagon is cut through the card with a magenta cut line. One corner of the hexagon peels up and shows the mat below.</desc>
+  <style>
+    /* FlatCraft palette. Every icon source carries the same block; export.py checks that they agree. */
+    svg {
+      --mat: #0E3533;          /* mat teal: the hole under the flap, the dark vinyl sheet */
+      --mat-deep: #0A2120;     /* deep mat: bottom of the dark sheet, shadows, outlines */
+      --mat-line: #7FE0D2;     /* the mat's printed grid (social image) */
+      --teal: #2BB3A3;         /* second brand colour ("Craft" on the social image) */
+      --cut: #FF3D8B;          /* neon magenta: the cut line only, never an area */
+      --cut-ink: #B0145A;      /* magenta for thin lines on light grounds (not used by the icon yet) */
+      --paper: #F3ECDD;        /* warm paper (text on the social image) */
+      --card: #FFFFFF;         /* the white card, the document page, the backing under dark vinyl */
+      --card-edge: #D9D4CA;    /* the faint edge of the card, so it holds on white */
+      --back-fold: #A9B7B4;    /* back of the card at the fold */
+      --back-mid: #D8E0DE;     /* back of the card, middle */
+      --back-tip: #F4F7F6;     /* back of the card at the tip, the page's folded corner */
+      --back-flat: #BFD3CF;    /* back of the card in the flat small drawings */
+      --vinyl-fold: #5F8A84;   /* back of the dark vinyl at the fold */
+      --vinyl-mid: #9FBDB8;    /* back of the dark vinyl, middle */
+      --vinyl-tip: #D3E2DF;    /* back of the dark vinyl at the tip */
+    }
+  </style>
+  <defs>
+    <linearGradient id="flap-fill" gradientUnits="userSpaceOnUse" x1="421.2" y1="602.8" x2="581.56" y2="442.44">
+      <stop offset="0" style="stop-color:var(--back-fold)"/>
+      <stop offset="0.3" style="stop-color:var(--back-mid)"/>
+      <stop offset="1" style="stop-color:var(--back-tip)"/>
+    </linearGradient>
+    <clipPath id="plate-clip"><path d="M0 0H1024V1024H0Z"/></clipPath>
+    <filter id="flap-shadow" x="-0.5" y="-0.5" width="2" height="2" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="14.87"/>
+      <feOffset dx="10.62" dy="19.12" result="b"/>
+      <feFlood style="flood-color:var(--mat-deep)" flood-opacity="0.55"/>
+      <feComposite in2="b" operator="in"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <path id="sheet" d="M0 0H1024V1024H0Z" style="fill:var(--card)"/>
+  <g clip-path="url(#plate-clip)">
+    <path id="hexagon" d="M318.67 705.33 L109.73 -74.47 L680.58 -645.32 L1460.37 -436.37 L1669.32 343.42 L1098.47 914.27Z" style="fill:var(--card);stroke:var(--cut)" stroke-width="19.12" stroke-linejoin="round"/>
+    <path id="hole" d="M318.67 705.33 L677.79 801.55 Q421.2 602.8 222.45 346.21Z" style="fill:var(--mat)"/>
+    <path id="cut-under-flap" d="M677.79 801.55 L318.67 705.33 L222.45 346.21" style="fill:none;stroke:var(--cut)" stroke-opacity="0.45" stroke-width="19.12" stroke-linejoin="round"/>
+    <path id="flap" d="M677.79 801.55 Q421.2 602.8 222.45 346.21 Q393.35 426.64 581.56 442.44 Q597.36 630.65 677.79 801.55Z" fill="url(#flap-fill)" filter="url(#flap-shadow)"/>
+  </g>
+</svg>

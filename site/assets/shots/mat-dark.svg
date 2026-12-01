@@ -3,11 +3,11 @@
   <g fill="none" stroke-width="2.7">
     <circle cx="124.0" cy="134.0" r="39.6" stroke="#2BB3A3"/>
     <rect x="196.0" y="98.0" width="81.0" height="81.0" rx="7.2" stroke="#2BB3A3"/>
-    <path d="M340.0 92.6 l21.6 45.0 48.6 3.6 -36.0 32.4 10.8 48.6 -45.0 -25.2 -45.0 25.2 10.8 -48.6 -36.0 -32.4 48.6 -3.6z" stroke="#F2A33A"/>
+    <path d="M340.0 92.6 l21.6 45.0 48.6 3.6 -36.0 32.4 10.8 48.6 -45.0 -25.2 -45.0 25.2 10.8 -48.6 -36.0 -32.4 48.6 -3.6z" stroke="#FF3D8B"/>
   </g><rect x="536" y="60" width="200" height="16" rx="4" fill="#272B30"/><rect x="536" y="90" width="150" height="16" rx="4" fill="#272B30"/><rect x="536" y="120" width="200" height="16" rx="4" fill="#272B30"/><rect x="536" y="150" width="150" height="16" rx="4" fill="#272B30"/><rect x="536" y="180" width="200" height="16" rx="4" fill="#272B30"/><rect x="536" y="210" width="150" height="16" rx="4" fill="#272B30"/><rect x="536" y="240" width="200" height="16" rx="4" fill="#272B30"/><rect x="536" y="270" width="150" height="16" rx="4" fill="#272B30"/>
 <rect width="800" height="500" fill="#15171A" fill-opacity="0.35"/>
   <g font-family="'IBM Plex Sans', system-ui, sans-serif" text-anchor="middle">
-    <rect x="152.0" y="190.0" width="496.0" height="120" rx="10" fill="#1D2024" stroke="#F2A33A" stroke-width="3" stroke-dasharray="12 8"/>
+    <rect x="152.0" y="190.0" width="496.0" height="120" rx="10" fill="#1D2024" stroke="#FF3D8B" stroke-width="3" stroke-dasharray="12 8"/>
     <text x="400.0" y="222.8" font-size="12.8" font-weight="600" letter-spacing="3" fill="#9AA1AB">PLACEHOLDER SCREENSHOT</text>
     <text x="400.0" y="254.8" font-size="25.6" font-weight="600" fill="#E6E8EB">Mat grid</text>
     <text x="400.0" y="282.0" font-size="13.600000000000001" fill="#9AA1AB">Printed grid and its 0,0 - dark theme - 1600 x 1000 px</text>
