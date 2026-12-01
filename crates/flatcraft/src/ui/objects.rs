@@ -386,7 +386,7 @@ struct RowDrag {
 pub const FOLD_WHILE_FILTERING: &str = "While you filter the list, every group that shows is open, so you see what matches. Clear the filter (Esc in the field) to fold or open groups again.";
 
 /// The card of a group row.
-pub const GROUP_ROW_HINT: &str = "A group: its objects act as one. Click to select the whole group, click the arrow to see its members. Drag a row onto a group to put it in, or below the list to take it out. Double-click to rename.";
+pub const GROUP_ROW_HINT: &str = "A group: its objects act as one. Click to select the whole group, click the arrow to see its members. Drag a row onto a group to put it in, or below the list to take it out; drag it above or below another row to change which lies in front. Double-click to rename.";
 
 /// How clicks pick rows, with the keys of `os` (see [`row_click`]).
 pub fn list_keys_hint(os: super::help::Os) -> String {
@@ -406,7 +406,7 @@ pub const GROUP_MEMBER_HINT: &str = "Double-click a member on the mat to change 
 pub const SOURCE_CHANGED_CARD: &str = "Source file changed: the file has changed since the import. Use Reload source in the context menu or in Source in the inspector to bring the change in.";
 
 /// The card of an object row.
-pub const OBJECT_ROW_HINT: &str = "An object on the mat. Click to select it. Double-click to rename. The eye hides it, the scissors skip it when cutting.";
+pub const OBJECT_ROW_HINT: &str = "An object on the mat. Click to select it. Double-click to rename. Drag it above or below another row to change which lies in front: lower rows lie in front. The eye hides it, the scissors skip it when cutting.";
 
 /// The rows of the children of `parent` (the top level for `None`), in
 /// order, with the members of open groups under their group.
@@ -605,42 +605,99 @@ fn top_level_drop(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Ac
     }
 }
 
-/// Makes `row` a drag source for `ids` and a drop target: a row dropped
-/// on a group goes into it, on an object into that object's group.
-/// Returns true while something is held over it.
+/// Where a row held over another row lands: into the row's group, or
+/// right behind (above) or in front of (below) it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DropAt {
+    Into,
+    Behind,
+    InFront,
+}
+
+/// Makes the row of `me` (in the group `parent`, `None` at the top level)
+/// a drag source and a drop target. A row dropped on the upper or lower
+/// part of a sibling's row goes right above or below it in the list (one
+/// `object.reorder` step); dropped on the middle of a group's row it goes
+/// into that group, and a row from another group dropped on an object's
+/// row goes into that object's group (`object.move_to_group`). Returns
+/// where a row held over it would land.
 fn drag_and_drop(
     row: &egui::Response,
     snap: &Snapshot,
-    ids: Vec<u64>,
-    into: Option<u64>,
+    me: u64,
+    parent: Option<u64>,
+    group: bool,
     actions: &mut Vec<Action>,
-) -> bool {
-    let me = ids.clone();
-    row.dnd_set_drag_payload(RowDrag { ids });
+) -> Option<DropAt> {
+    use flatcraft_core::document::ObjectId;
+    row.dnd_set_drag_payload(RowDrag { ids: vec![me] });
     // A row never drops onto itself or onto a row inside it (a group onto
     // one of its own members): the panel does not offer what the engine
     // would refuse.
     let fits = |p: &RowDrag| {
-        !p.ids.iter().any(|d| {
-            me.iter().any(|m| {
-                snap.tree.within(
-                    flatcraft_core::document::ObjectId(*m),
-                    flatcraft_core::document::ObjectId(*d),
-                )
-            })
+        !p.ids
+            .iter()
+            .any(|d| snap.tree.within(ObjectId(me), ObjectId(*d)))
+    };
+    let siblings = |p: &RowDrag| {
+        p.ids
+            .iter()
+            .all(|d| *d != me && snap.tree.parent(ObjectId(*d)).map(|g| g.0) == parent)
+    };
+    let at = |p: &RowDrag| -> Option<DropAt> {
+        if !fits(p) {
+            return None;
+        }
+        // Without groups there is nothing to go into.
+        let into = (group || !snap.tree.is_flat()).then_some(DropAt::Into);
+        if !siblings(p) {
+            return into;
+        }
+        let y = row.ctx.pointer_latest_pos()?.y;
+        let f = (y - row.rect.top()) / row.rect.height().max(1.0);
+        let edge = if group { 0.25 } else { 0.5 };
+        Some(if f < edge {
+            DropAt::Behind
+        } else if f >= 1.0 - edge {
+            DropAt::InFront
+        } else {
+            into.unwrap_or(DropAt::InFront)
         })
     };
-    let hover = row.dnd_hover_payload::<RowDrag>().is_some_and(|p| fits(&p));
+    let hover = row.dnd_hover_payload::<RowDrag>().and_then(|p| at(&p));
     if let Some(p) = row.dnd_release_payload::<RowDrag>()
-        && fits(&p)
+        && let Some(drop) = at(&p)
     {
-        actions.push(Action::run(
-            snap.doc_id,
-            "object.move_to_group",
-            json!({ "ids": p.ids, "group_id": into }),
-        ));
+        let (cmd, params) = match drop {
+            DropAt::Into => (
+                "object.move_to_group",
+                json!({ "ids": p.ids, "group_id": if group { Some(me) } else { parent } }),
+            ),
+            DropAt::Behind => ("object.reorder", json!({ "ids": p.ids, "behind": me })),
+            DropAt::InFront => ("object.reorder", json!({ "ids": p.ids, "in_front_of": me })),
+        };
+        actions.push(Action::run(snap.doc_id, cmd, params));
     }
     hover
+}
+
+/// Marks where a held row would land on `rect`: a frame for into, a line
+/// on the top or bottom edge for above or below.
+fn paint_drop(ui: &Ui, rect: egui::Rect, at: Option<DropAt>, t: &Tokens) {
+    let stroke = egui::Stroke::new(1.5, t.accent_prepare);
+    let p = ui.painter();
+    match at {
+        Some(DropAt::Into) => {
+            p.rect_stroke(rect, t.radius, stroke, egui::StrokeKind::Inside);
+        }
+        Some(DropAt::Behind) => {
+            p.hline(rect.x_range(), rect.top() + 1.0, stroke);
+        }
+        Some(DropAt::InFront) => {
+            p.hline(rect.x_range(), rect.bottom() - 1.0, stroke);
+        }
+        None => {}
+    }
 }
 
 /// A group's row: the fold arrow, the group icon, its name and size, and
@@ -676,7 +733,11 @@ fn group_row(
     let visible = objs.iter().any(|o| o.visible);
     let cut = objs.iter().any(|o| o.cut_enabled);
     let quiet = !(visible && cut);
-    let hover = drag_and_drop(&row, snap, vec![id], Some(id), actions);
+    let parent = snap
+        .tree
+        .parent(flatcraft_core::document::ObjectId(id))
+        .map(|g| g.0);
+    let hover = drag_and_drop(&row, snap, id, parent, true, actions);
     if ui.is_rect_visible(rect) {
         let fill = if selected {
             t.accent_prepare.gamma_multiply(0.22)
@@ -686,14 +747,7 @@ fn group_row(
             egui::Color32::TRANSPARENT
         };
         ui.painter().rect_filled(rect, t.radius, fill);
-        if hover {
-            ui.painter().rect_stroke(
-                rect,
-                t.radius,
-                egui::Stroke::new(1.5, t.accent_prepare),
-                egui::StrokeKind::Inside,
-            );
-        }
+        paint_drop(ui, rect, hover, t);
     }
     let mut left = rect;
     left.set_left(rect.left() + depth as f32 * INDENT);
@@ -876,13 +930,11 @@ fn object_row(
 ) {
     let doc_id = snap.doc_id;
     let selected = snap.selection.contains(&o.id);
-    // Drag sense only where a row can go somewhere: with groups.
-    let sense = if snap.tree.is_flat() {
-        egui::Sense::click()
-    } else {
-        egui::Sense::click_and_drag()
-    };
-    let (rect, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_HEIGHT), sense);
+    // Every row drags: above or below another row, or into a group.
+    let (rect, row) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), ROW_HEIGHT),
+        egui::Sense::click_and_drag(),
+    );
     let name_text = o.name.clone();
     row.widget_info(|| {
         egui::WidgetInfo::selected(
@@ -894,7 +946,7 @@ fn object_row(
     });
     let over = row.contains_pointer();
     let quiet = !(o.visible && o.cut_enabled);
-    let hover = !snap.tree.is_flat() && drag_and_drop(&row, snap, vec![o.id], o.parent, actions);
+    let hover = drag_and_drop(&row, snap, o.id, o.parent, false, actions);
     if ui.is_rect_visible(rect) {
         let fill = if selected {
             t.accent_prepare.gamma_multiply(0.22)
@@ -904,14 +956,7 @@ fn object_row(
             egui::Color32::TRANSPARENT
         };
         ui.painter().rect_filled(rect, t.radius, fill);
-        if hover {
-            ui.painter().rect_stroke(
-                rect,
-                t.radius,
-                egui::Stroke::new(1.5, t.accent_prepare),
-                egui::StrokeKind::Inside,
-            );
-        }
+        paint_drop(ui, rect, hover, t);
     }
     // The kind, the name and the marks; members sit under their group,
     // past its fold arrow.

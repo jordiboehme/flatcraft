@@ -465,3 +465,56 @@ fn a_selected_group_box_leaves_out_hidden_members() {
     let bx = flatcraft::ui::canvas::selection_box(&sn).unwrap();
     assert!((bx.x0 - 30.0).abs() < 1e-3, "{bx:?}");
 }
+
+fn doc_order(s: &SharedSession) -> Vec<u64> {
+    s.lock()
+        .unwrap()
+        .doc()
+        .document
+        .objects
+        .iter()
+        .map(|o| o.id.0)
+        .collect()
+}
+
+#[test]
+fn rows_drag_above_and_below_to_reorder() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, [a, b, c], g) = grouped(&dir);
+    for (id, name) in [(a, "one"), (b, "two"), (c, "three")] {
+        exec(&s, "object.rename", json!({ "id": id, "name": name }));
+    }
+    let (mut h, _) = rig(&dir, s.clone());
+    assert_eq!(doc_order(&s), [a, b, c]);
+    // A point on a row's name side, `f` of the way down the row.
+    let on = |h: &AppHarness, label: &str, f: f32| {
+        let r = h.get_by_role_and_label(Role::Button, label).rect();
+        Pos2::new(r.left() + 40.0, r.top() + r.height() * f)
+    };
+    // The last row onto the top edge of the first one (the group): it
+    // goes behind the group, one undo step, still on its own.
+    let undo = common::undo_len(&s);
+    let (from, to) = (
+        on(&h, "three", 0.5),
+        on(&h, "Group 1, group of 2 objects", 0.1),
+    );
+    drag(&mut h, from, to);
+    assert_eq!(doc_order(&s), [c, a, b]);
+    assert_eq!(common::undo_len(&s), undo + 1, "one undo step");
+    assert_eq!(parent(&s, c), None);
+    // Inside the group: "two" above "one".
+    h.get_by_role_and_label(Role::Button, "Open Group 1")
+        .click();
+    h.run_plan();
+    let (from, to) = (on(&h, "two", 0.5), on(&h, "one", 0.2));
+    drag(&mut h, from, to);
+    assert_eq!(doc_order(&s), [c, b, a]);
+    assert_eq!(parent(&s, b), Some(g));
+    // And back below it.
+    let (from, to) = (on(&h, "two", 0.5), on(&h, "one", 0.8));
+    drag(&mut h, from, to);
+    assert_eq!(doc_order(&s), [c, a, b]);
+    // Undo takes back one drop at a time.
+    exec(&s, "edit.undo", json!({}));
+    assert_eq!(doc_order(&s), [c, b, a]);
+}

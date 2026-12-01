@@ -343,21 +343,82 @@ pub fn reordered(
     order
 }
 
+/// The document order `order` with the objects `leaves` put right next to
+/// `target` (an object or a group): right behind it, or right in front of
+/// it with `in_front`. What moves must be the target's siblings (in the
+/// same group, or all at the top level), so every group stays in one
+/// piece; the moved objects keep their order among themselves.
+pub fn placed_next_to(
+    order: &[ObjectId],
+    tree: &flatcraft_core::nodes::Tree,
+    leaves: &[ObjectId],
+    target: ObjectId,
+    in_front: bool,
+) -> Result<Vec<ObjectId>, String> {
+    let at_target = tree.leaves_of(target);
+    if at_target.is_empty() {
+        return Err(format!("there is no object or group {}", target.0));
+    }
+    let chosen: std::collections::BTreeSet<ObjectId> = leaves.iter().copied().collect();
+    if at_target.iter().any(|l| chosen.contains(l)) {
+        return Err("an object cannot be placed next to itself".into());
+    }
+    let scope = tree.parent(target);
+    if tree.units(leaves).iter().any(|u| tree.parent(*u) != scope) {
+        return Err("behind and in_front_of take a sibling: an object or group in the same group as what moves (or both at the top level). Move it into that group first with object.move_to_group".into());
+    }
+    let (picked, mut rest): (Vec<ObjectId>, Vec<ObjectId>) =
+        order.iter().partition(|id| chosen.contains(id));
+    let spots = rest
+        .iter()
+        .enumerate()
+        .filter(|(_, id)| at_target.contains(id))
+        .map(|(k, _)| k);
+    let insert = if in_front {
+        spots.max().map(|k| k + 1)
+    } else {
+        spots.min()
+    }
+    .unwrap_or(rest.len());
+    rest.splice(insert..insert, picked);
+    Ok(rest)
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReorderParams {
     /// Object or group ids; empty means the current selection.
     #[serde(default)]
     pub ids: Vec<u64>,
-    /// front, forward (one step), backward (one step) or back.
-    pub to: ReorderTo,
+    /// front, forward (one step), backward (one step) or back. Leave it
+    /// out when giving behind or in_front_of.
+    #[serde(default)]
+    pub to: Option<ReorderTo>,
+    /// Put them right behind this object or group (a sibling).
+    #[serde(default)]
+    pub behind: Option<u64>,
+    /// Put them right in front of this object or group (a sibling).
+    #[serde(default)]
+    pub in_front_of: Option<u64>,
 }
 
 fn run_reorder(s: &mut Session, p: ReorderParams, _: Origin) -> Result<Value, CommandError> {
     let leaves = super::resolve_ids(s, &p.ids)?;
     let doc = &s.doc().document;
     let order: Vec<ObjectId> = doc.objects.iter().map(|o| o.id).collect();
-    let new = reordered(&order, &doc.tree(), &leaves, p.to);
+    let tree = doc.tree();
+    let new = match (p.to, p.behind, p.in_front_of) {
+        (Some(to), None, None) => reordered(&order, &tree, &leaves, to),
+        (None, Some(t), None) => placed_next_to(&order, &tree, &leaves, ObjectId(t), false)
+            .map_err(CommandError::InvalidParams)?,
+        (None, None, Some(t)) => placed_next_to(&order, &tree, &leaves, ObjectId(t), true)
+            .map_err(CommandError::InvalidParams)?,
+        _ => {
+            return Err(CommandError::InvalidParams(
+                "give exactly one of to, behind or in_front_of".into(),
+            ));
+        }
+    };
     let changed = new != order;
     if changed {
         let doc = &mut s.doc_mut().document;
@@ -376,5 +437,5 @@ command!(
     mutates: true,
     params: ReorderParams,
     run: run_reorder,
-    description: "Changes which objects lie in front, in one undo step (the window's Bring to front Shift+Cmd+], Bring forward Cmd+], Send backward Cmd+[ and Send to back Shift+Cmd+[, Ctrl on Windows and Linux). The stacking order is the document order (document.state lists objects in it): later objects lie in front. It decides what the visible_outline cut mode covers, and how the canvas draws overlaps. to: front puts them in front of everything, back behind everything, forward one step in front of the next sibling, backward one step behind the sibling right behind; a sibling is an object or a whole group at the same level, so a group is passed as one block. A whole group moves as one block; its objects end up next to each other. Objects picked inside a group move on their own and step only among the members of their group (at the end of the group they stay). Nothing moves on the mat. Already in front (or at the back) changes nothing and records no undo step. An empty ids list means the current selection. Returns {ids (the objects moved), order (every object id in the new order, back to front), changed}.",
+    description: "Changes which objects lie in front, in one undo step (the window's Bring to front Shift+Cmd+], Bring forward Cmd+], Send backward Cmd+[ and Send to back Shift+Cmd+[, Ctrl on Windows and Linux). The stacking order is the document order (document.state lists objects in it): later objects lie in front. It decides what the visible_outline cut mode covers, and how the canvas draws overlaps. to: front puts them in front of everything, back behind everything, forward one step in front of the next sibling, backward one step behind the sibling right behind; a sibling is an object or a whole group at the same level, so a group is passed as one block. A whole group moves as one block; its objects end up next to each other. Objects picked inside a group move on their own and step only among the members of their group (at the end of the group they stay). Nothing moves on the mat. Instead of to, behind or in_front_of puts them right behind or right in front of one sibling (an object or group id in the same group, or both at the top level), as the Objects panel does when a row is dragged above or below another row; give exactly one of to, behind and in_front_of. Already in front (or at the back, or already next to it) changes nothing and records no undo step. An empty ids list means the current selection. Returns {ids (the objects moved), order (every object id in the new order, back to front), changed}.",
 );

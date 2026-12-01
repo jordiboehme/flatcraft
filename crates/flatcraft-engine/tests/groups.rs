@@ -938,3 +938,70 @@ fn a_hand_edited_group_tree_is_mended_on_open() {
     assert_eq!(doc.get(ObjectId(b)).unwrap().parent, None);
     assert!(doc.next_id > 92);
 }
+
+fn order(s: &Session) -> Vec<u64> {
+    s.doc().document.objects.iter().map(|o| o.id.0).collect()
+}
+
+/// `object.reorder` with `behind` or `in_front_of` puts objects right next
+/// to a sibling, in one undo step (the Objects panel's row drag): at the
+/// top level, a whole group as one block, and inside a group among its
+/// members.
+#[test]
+fn reorder_next_to_a_sibling() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 0.0, 0.0, 10.0, 10.0);
+    let b = rect(&mut s, "b", 20.0, 0.0, 10.0, 10.0);
+    let c = rect(&mut s, "c", 40.0, 0.0, 10.0, 10.0);
+    let e = rect(&mut s, "e", 60.0, 0.0, 10.0, 10.0);
+    assert_eq!(order(&s), [a, b, c, e]);
+    let undo = s.doc().undo.undo_len();
+    // The last one right behind the first (the list's top row).
+    let v = run(&mut s, "object.reorder", json!({ "ids": [e], "behind": a }));
+    assert_eq!(v["changed"], true);
+    assert_eq!(order(&s), [e, a, b, c]);
+    assert_eq!(s.doc().undo.undo_len(), undo + 1, "one undo step");
+    run(
+        &mut s,
+        "object.reorder",
+        json!({ "ids": [e], "in_front_of": c }),
+    );
+    assert_eq!(order(&s), [a, b, c, e]);
+    // Already there: no change, no step.
+    let undo = s.doc().undo.undo_len();
+    let v = run(
+        &mut s,
+        "object.reorder",
+        json!({ "ids": [e], "in_front_of": c }),
+    );
+    assert_eq!(v["changed"], false);
+    assert_eq!(s.doc().undo.undo_len(), undo);
+    // A group moves as one block, past a whole group too.
+    let g = group(&mut s, &[b, c]);
+    run(&mut s, "object.reorder", json!({ "ids": [g], "behind": a }));
+    assert_eq!(order(&s), [b, c, a, e]);
+    run(&mut s, "object.reorder", json!({ "ids": [e], "behind": g }));
+    assert_eq!(order(&s), [e, b, c, a]);
+    // Inside a group: among its members.
+    run(&mut s, "object.reorder", json!({ "ids": [c], "behind": b }));
+    assert_eq!(order(&s), [e, c, b, a]);
+    assert_eq!(parent(&s, c), Some(g));
+    // Undo takes back one drop.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(order(&s), [e, b, c, a]);
+    // A target in another group, itself, or two places at once: refused.
+    fails(&mut s, "object.reorder", json!({ "ids": [a], "behind": b }));
+    fails(&mut s, "object.reorder", json!({ "ids": [a], "behind": a }));
+    fails(
+        &mut s,
+        "object.reorder",
+        json!({ "ids": [a], "behind": e, "in_front_of": e }),
+    );
+    fails(
+        &mut s,
+        "object.reorder",
+        json!({ "ids": [a], "to": "front", "behind": e }),
+    );
+    fails(&mut s, "object.reorder", json!({ "ids": [a] }));
+}
