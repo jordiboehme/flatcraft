@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>FlatCraft social image</title>
+<!-- The social image for flatcraft.diy (1200 x 630). assets/branding/icon/export.py screenshots this
+     page with headless Chrome into site/assets/img/og-image.png. Fonts come from the site's own folder. -->
+<style>
+  :root {
+    --mat: #0E3533;
+    --mat-deep: #0A2120;
+    --mat-line: #7FE0D2;
+    --teal: #2BB3A3;
+    --cut: #FF3D8B;
+    --cut-ink: #B0145A;
+    --paper: #F3ECDD;
+    --paper-bright: #FBF8F1;
+  }
+  @font-face { font-family: "IBM Plex Sans"; font-weight: 700; src: url("../../site/assets/fonts/IBMPlexSans-Bold-Latin1.woff2") format("woff2"); }
+  @font-face { font-family: "IBM Plex Sans"; font-weight: 600; src: url("../../site/assets/fonts/IBMPlexSans-SemiBold-Latin1.woff2") format("woff2"); }
+  @font-face { font-family: "IBM Plex Mono"; font-weight: 400; src: url("../../site/assets/fonts/IBMPlexMono-Regular-Latin1.woff2") format("woff2"); }
+  html, body { margin: 0; width: 1200px; height: 630px; overflow: hidden; background: var(--mat-deep); }
+  .card {
+    position: relative; width: 1200px; height: 630px;
+    background:
+      linear-gradient(to right, color-mix(in srgb, var(--mat-line) 16%, transparent) 1px, transparent 1px) 0 0 / 150px 150px,
+      linear-gradient(to bottom, color-mix(in srgb, var(--mat-line) 16%, transparent) 1px, transparent 1px) 0 0 / 150px 150px,
+      linear-gradient(to right, color-mix(in srgb, var(--mat-line) 6%, transparent) 1px, transparent 1px) 0 0 / 30px 30px,
+      linear-gradient(to bottom, color-mix(in srgb, var(--mat-line) 6%, transparent) 1px, transparent 1px) 0 0 / 30px 30px,
+      linear-gradient(to bottom, var(--mat), var(--mat-deep));
+  }
+  .text { position: absolute; left: 90px; top: 188px; }
+  h1 { margin: 0; font: 700 128px/1 "IBM Plex Sans", sans-serif; letter-spacing: -0.02em; color: var(--paper); }
+  h1 span { color: var(--teal); }  /* magenta stays on the cut line only */
+  p { margin: 30px 0 0; font: 600 40px/1.2 "IBM Plex Sans", sans-serif; color: var(--paper); }
+  .tags { margin-top: 34px; font: 400 22px/1 "IBM Plex Mono", monospace; letter-spacing: 0.16em; color: var(--mat-line); }
+  svg { position: absolute; left: 780px; top: 145px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="text">
+    <h1>Flat<span>Craft</span></h1>
+    <p>Your cutting plotter, leveled up.</p>
+    <div class="tags">OPEN SOURCE · RUST · MCP · FLATCRAFT.DIY</div>
+  </div>
+  <!-- The mark from assets/branding/icon/app.svg without its plate: the og background is the mat. 256 grid. -->
+  <svg width="340" height="340" viewBox="12 12 232 232" role="img" aria-label="A sheet of paper on the mat. A disc lifts up from its round slot with a magenta cut line, and a dashed magenta triangle marks a cut still to come">
+    <defs>
+      <filter id="lift" x="-0.5" y="-0.5" width="2" height="2" color-interpolation-filters="sRGB">
+        <feGaussianBlur in="SourceAlpha" stdDeviation="4"/>
+        <feOffset dx="-3" dy="6" result="b"/>
+        <feFlood style="flood-color:var(--mat-deep)" flood-opacity="0.6"/>
+        <feComposite in2="b" operator="in"/>
+        <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+      </filter>
+      <filter id="contact" x="-0.1" y="-0.1" width="1.2" height="1.2" color-interpolation-filters="sRGB">
+        <feGaussianBlur in="SourceAlpha" stdDeviation="1.5"/>
+        <feOffset dy="2" result="b"/>
+        <feFlood style="flood-color:var(--mat-deep)" flood-opacity="0.6"/>
+        <feComposite in2="b" operator="in"/>
+        <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+      </filter>
+    </defs>
+    <rect x="22" y="22" width="212" height="212" rx="46" style="fill:var(--paper)" filter="url(#contact)"/>
+    <circle cx="128" cy="140" r="54" style="fill:var(--mat)"/>
+    <circle cx="128" cy="140" r="52" style="fill:none;stroke:var(--cut)" stroke-width="4"/>
+    <path d="M58.00 170.00L78.78 206.00L37.22 206.00Z" style="fill:none;stroke:var(--cut)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5.82 8.04" stroke-dashoffset="2.91"/>
+    <circle cx="174" cy="94" r="54" style="fill:var(--paper-bright)" filter="url(#lift)"/>
+  </svg>
+</div>
+</body>
+</html>

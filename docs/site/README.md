@@ -13,13 +13,13 @@ All paths are inside `site/`.
 |---|---|
 | `index.html` | The landing page |
 | `404.html` | The page for a missing address. It uses root paths (`/assets/...`), since it is served for any path |
-| `assets/css/site.css` | All styles. The colour tokens are at the top, for both themes (see Colours below) |
-| `assets/js/site.js` | The theme toggle, the picture swap, the download button, the agent setup paths per system, the copy buttons and the phone menu |
+| `assets/css/site.css` | All styles. The colour tokens are at the top, for both themes |
+| `assets/js/site.js` | The theme toggle, the picture swap, the download button and the phone menu |
 | `assets/fonts/` | IBM Plex Sans and IBM Plex Mono: IBM's own split woff2 files (Latin1 and Latin2), unchanged, with `OFL.txt` |
 | `assets/icons/lucide.svg` | A sprite of Lucide icons (1.79.0, unchanged paths), with `LICENSE` (ISC) |
-| `assets/img/` | The mark, the touch icon and the social image |
+| `assets/img/` | The mark (`mark.svg`), the touch icon and the social image. All made by `assets/branding/icon/export.py`, see [assets/branding/README.md](../../assets/branding/README.md) |
 | `assets/shots/` | Screenshot slots, light and dark. See [SCREENSHOTS.md](SCREENSHOTS.md) |
-| `favicon.svg` | The favicon (the mark) |
+| `favicon.svg` | The favicon: the 16 px drawing of the app icon, made by the same script |
 | `CNAME` | `flatcraft.diy` |
 
 The GitHub buttons use GitHub's mark (octicons `mark-github`, v19.33.0, MIT) inline, as
@@ -48,29 +48,6 @@ screenshots follow the toggle too: `site.js` switches every `<source data-theme-
 hero picture is above the fold, so a small inline script right after it switches its source
 at once, before the deferred `site.js` has loaded.
 
-## Colours
-
-The brand colours are mat `#0E3533`, mat-deep `#0A2120`, mat-line `#7FE0D2`, paper `#F3ECDD`,
-paper-bright `#FBF8F1`, teal `#2BB3A3` and the cut magenta `#FF3D8B`. Magenta is kept for three
-things: the primary button (dark text `#2B0616` on it, never white), the cut-line motif (the
-dashed lines and the cut in the knife drawing) and the accent in the hero headline, plus
-"Craft" in the wordmark, as on the banner. Step numbers,
-tags and list markers are dim text, not magenta.
-
-Text and thin lines use inks that reach at least 4.5:1 on their ground:
-
-| Use | Light theme | Dark theme |
-|---|---|---|
-| Magenta text | `#B0145A` | `#FF8DBB` |
-| Magenta thin lines | `#B0145A` | `#FF8DBB` |
-| "Craft" in the wordmark (19.2px bold, large text) | `#B0145A` | `#FF3D8B` (5.0:1) |
-| Magenta on the mat (agents band) | `#FF7AB0` | `#FF7AB0` |
-| Teal text and links | `#0A7468` | `#7FE0D2` |
-| Focus ring | `#0A7468` | `#7FE0D2` (`#7FE0D2` on the mat in both) |
-
-Magenta and teal are close in lightness, so the knife drawing tells the cut and the holder path
-apart by width and dash, not by colour alone.
-
 ## Downloads: the asset-name contract
 
 The download links never name a version. They use GitHub's stable "latest" URLs,
@@ -89,12 +66,6 @@ point at the newest release. The release workflow must publish exactly these ass
 
 Renaming an asset breaks the website's links. Change both together.
 
-The agents section shows the path to the `flatcraft` binary for each system, in the Claude Code
-command and in the JSON config: `/Applications/FlatCraft.app/Contents/MacOS/flatcraft` on macOS,
-`C:\Users\you\FlatCraft\flatcraft.exe` on Windows and `/home/you/FlatCraft/flatcraft` on Linux.
-The paths live in `site.js` (the macOS one also in `index.html`) and must match the release
-packaging.
-
 ## Release data at deploy time
 
 `site/index.html` has markers around the parts that depend on the release:
@@ -105,7 +76,7 @@ packaging.
 | `<!--release:notes-->...<!--/release:notes-->` | a link to `releases/latest` | a link to the release's own page (`html_url`) |
 | `<!--release:size:<asset>--><!--/release:size:<asset>-->` | empty, hidden by CSS | the file size, for example "48.2 MB" |
 | `<!--release:sums--><!--/release:sums-->` | empty | a `<pre>` with one SHA-256 per file, inside the Checksums disclosure |
-| `<!--release:stars--><!--/release:stars-->` | empty, hidden by CSS | the repository's `stargazers_count` on the "Star on GitHub" button; filled even before the first release, left empty below 10 |
+| `<!--release:stars--><!--/release:stars-->` | empty, hidden by CSS | the repository's `stargazers_count` on the "Star on GitHub" button; filled even before the first release, left empty at 0 |
 
 The star count comes from `gh api repos/jordiboehme/flatcraft` at deploy time, so it is as fresh as the last deploy. The browser never asks GitHub for it.
 
@@ -130,7 +101,7 @@ RELEASE_JSON=release.json sh .github/scripts/site-release.sh /tmp/site-test   # 
 RELEASE_JSON=404 sh .github/scripts/site-release.sh /tmp/site-test            # no release yet
 ```
 
-`SUMS_FILE=<file>` stands in for the `SHA256SUMS` download and `STARS=<n>` for the star count in a test (`STARS=` means no count; a count below 10 is left out too).
+`SUMS_FILE=<file>` stands in for the `SHA256SUMS` download and `STARS=<n>` for the star count in a test (`STARS=` means no count).
 
 ## Deploy
 
