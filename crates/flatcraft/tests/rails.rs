@@ -708,6 +708,39 @@ fn the_main_action_is_visible_at_the_smallest_window() {
     assert!(screen.contains_rect(import), "{import:?}");
 }
 
+/// In a narrow window the Cut panel is a rail, so the compact Send's
+/// reason points at the panel on the right, not at cards "above". Its
+/// line keeps one height, so the button does not move when the reason
+/// changes.
+#[test]
+fn the_compact_send_points_at_the_cut_panel_and_does_not_jump() {
+    use egui::accesskit::Role;
+    use flatcraft::ui::cut;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness_sized(&dir, s.clone(), flatcraft::ui::MIN_WINDOW, 8, |a| a);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    // Nothing to cut yet.
+    h.get_by_label(cut::COMPACT_NOTHING_TO_SEND);
+    assert!(h.query_by_label(cut::NOTHING_TO_SEND).is_none());
+    let empty = h
+        .get_by_role_and_label(Role::Button, "Send to File Output")
+        .rect();
+    // Ready: a shorter line, the same place.
+    import_square(&s);
+    h.run_plan();
+    h.get_by_label(cut::READY_FILE);
+    let ready = h
+        .get_by_role_and_label(Role::Button, "Send to File Output")
+        .rect();
+    assert_eq!(empty, ready);
+    assert_eq!(cut::compact_reason(cut::FIX_FIRST), cut::COMPACT_FIX_FIRST);
+    for t in [cut::COMPACT_FIX_FIRST, cut::COMPACT_NOTHING_TO_SEND] {
+        assert!(!t.contains("above") && !t.contains('\u{2014}'), "{t}");
+    }
+}
+
 /// The notices over the canvas never cover the compact Send block, at
 /// any width: across from it they stack above it.
 #[test]

@@ -639,7 +639,7 @@ fn compact_send(
     let gate = send_gate(&app.ui.cut, snap);
     let line = match gate {
         Ok(()) => ready_line(snap),
-        Err(why) => why,
+        Err(why) => compact_reason(why),
     };
     let mut back = false;
     let shown = ui.scope_builder(
@@ -657,15 +657,9 @@ fn compact_send(
                     // the line, the button, then "Back to the job".
                     ui.set_width(w);
                     ui.spacing_mut().item_spacing.y = metrics::SPACE_4;
-                    let r = ui.add(
-                        egui::Label::new(
-                            RichText::new(line)
-                                .font(metrics::secondary())
-                                .color(t.text_dim),
-                        )
-                        .wrap(),
-                    );
-                    super::groups::card(&r, "Send", line, None, false);
+                    // A fixed slot, so the button does not jump when the
+                    // line wraps differently.
+                    send_line(ui, line, &compact_lines(), w, &t);
                     send_button(ui, snap, gate, w, &t, actions);
                     if app.ui.cut.sim_view {
                         let b = ui.add(
@@ -1478,14 +1472,20 @@ fn send_block(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions: 
         Err(why) => why,
     };
     let w = ui.available_width();
-    // The line keeps the height of the tallest line it can show at this
-    // width, so the button never moves when the plan lands or a gate
-    // changes.
+    send_line(ui, line, &SEND_LINES, w, t);
+    ui.add_space(metrics::SPACE_4);
+    send_button(ui, snap, gate, w, t, actions);
+}
+
+/// The line under a Send button, `w` wide. It keeps the height of the
+/// tallest of `lines` at this width, so the button never moves when the
+/// plan lands or a gate changes.
+fn send_line(ui: &mut Ui, line: &str, lines: &[&str], w: f32, t: &Tokens) {
     let wrapped = |text: &str| {
         ui.painter()
             .layout(text.to_string(), metrics::secondary(), t.text_dim, w)
     };
-    let slot = SEND_LINES
+    let slot = lines
         .iter()
         .map(|l| wrapped(l).size().y)
         .fold(0.0f32, f32::max);
@@ -1495,8 +1495,29 @@ fn send_block(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions: 
     r.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, line));
     settings::set_name(ui, &r, line);
     super::groups::card(&r, "Send", line, None, false);
-    ui.add_space(metrics::SPACE_4);
-    send_button(ui, snap, gate, w, t, actions);
+}
+
+/// The compact Send's own text for a reason that points at the Cut
+/// panel's cards: in a narrow window they are folded into the rail, not
+/// above the button.
+pub fn compact_reason(why: &'static str) -> &'static str {
+    match why {
+        FIX_FIRST => COMPACT_FIX_FIRST,
+        NOTHING_TO_SEND => COMPACT_NOTHING_TO_SEND,
+        other => other,
+    }
+}
+
+/// [`FIX_FIRST`] in the compact Send.
+pub const COMPACT_FIX_FIRST: &str =
+    "Fix the problem first. Open the Cut panel on the right: its cards say what to do.";
+/// [`NOTHING_TO_SEND`] in the compact Send.
+pub const COMPACT_NOTHING_TO_SEND: &str =
+    "There is nothing to cut yet. Open the Cut panel on the right: its cards say why.";
+
+/// Every line the compact Send's line can show, for its fixed height.
+fn compact_lines() -> Vec<&'static str> {
+    SEND_LINES.iter().map(|l| compact_reason(l)).collect()
 }
 
 /// The Send button itself, `w` wide: the workspace's one filled button,

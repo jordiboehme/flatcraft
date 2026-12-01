@@ -1055,7 +1055,9 @@ fn the_shape_worker_builds_only_the_newest_shape() {
         // before the first build ends, or the worker may take the middle
         // one alone. No clock decides it (it flaked on a Windows runner
         // when a frame came late).
-        let want = s.lock().unwrap().doc().document.objects[0].transform.scale_x;
+        let want = s.lock().unwrap().doc().document.objects[0]
+            .transform
+            .scale_x;
         let start = std::time::Instant::now();
         while app(&h).ui.prepare.cache.building_scale_x(doc, id) != Some(want) {
             h.step();
