@@ -1206,13 +1206,48 @@ fn the_firmware_card_compares_with_flatcrafts_correction() {
         stored.result.is_none(),
         "the stored run is still the firmware one"
     );
-    // The canvas still shows the sent path.
-    assert!(painted_texts(&h).contains(&sim::FIRMWARE_CANVAS.to_string()));
+    // The canvas shows FlatCraft's corrected path while the compare is
+    // on, and says so; the sent path's note is gone meanwhile.
+    let texts = painted_texts(&h);
+    assert!(texts.contains(&sim::HOST_CANVAS.to_string()), "{texts:?}");
+    assert!(!texts.contains(&sim::FIRMWARE_CANVAS.to_string()));
+    let host_total = app(&h).ui.cut.sim.clock.total_mm;
+    assert!(host_total > 0.0);
+    assert!(app(&h).ui.cut.sim.drawn_down.1 > 0, "the tip path is drawn");
+    // Closing the compare shows the plotter's path again; nothing stored.
+    h.get_by_role_and_label(Role::Button, sim::BACK_TO_PLOTTER)
+        .click();
+    h.run_plan();
+    let texts = painted_texts(&h);
+    assert!(texts.contains(&sim::FIRMWARE_CANVAS.to_string()));
+    assert!(!texts.contains(&sim::HOST_CANVAS.to_string()));
+    h.get_by_label(sim::NOT_COMPARED);
+    let stored = s.lock().unwrap().last_sim().cloned().unwrap();
+    assert!(
+        stored.result.is_none(),
+        "the stored run is still the firmware one"
+    );
+    assert_eq!(common::undo_len(&s), undo);
+    assert_eq!(s.lock().unwrap().doc().revision(), rev);
+    // Compared again, then a change of the job: back to the sent path.
+    h.get_by_role_and_label(Role::Button, sim::COMPARE_HOST)
+        .click();
+    h.run_plan();
+    common::wait_until(&mut h, |a| a.ui.cut.sim.busy());
+    h.run_plan();
+    assert!(painted_texts(&h).contains(&sim::HOST_CANVAS.to_string()));
     // A change of the job drops the compare: it was for that state only.
     run(&s, "job.set_strategy", json!({ "strategy": "fast" }));
     h.run_plan();
     common::wait_for_workers(&mut h);
     h.get_by_label(sim::NOT_COMPARED);
+    let texts = painted_texts(&h);
+    assert!(texts.contains(&sim::FIRMWARE_CANVAS.to_string()));
+    assert!(!texts.contains(&sim::HOST_CANVAS.to_string()));
+    assert!(
+        s.lock().unwrap().last_sim().unwrap().result.is_none(),
+        "never stored"
+    );
 }
 
 /// A compare still running when the job changes is forgotten: the card of

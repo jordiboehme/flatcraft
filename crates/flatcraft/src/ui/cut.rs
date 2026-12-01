@@ -1862,6 +1862,14 @@ fn sim_canvas(
     match st.sim.current(snap).cloned() {
         Some(Ok(cur)) => {
             let view = st.view;
+            // While FlatCraft's correction is compared, its tip path stands
+            // in for the sent path, and the note says which one shows.
+            if let Some(host) = st.sim.host_shown(snap) {
+                st.sim.drawn_down =
+                    sim::draw(painter, &host, &input(&view, st.sim.clock.t_mm, false));
+                sim::canvas_note(painter, rect, sim::HOST_CANVAS, t);
+                return;
+            }
             st.sim.drawn_down =
                 sim::draw(painter, &cur.run, &input(&view, st.sim.clock.t_mm, false));
             if cur.run.result.is_none() {

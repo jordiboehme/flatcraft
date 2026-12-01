@@ -38,6 +38,13 @@ pub const SIMULATING_CARD: &str = "FlatCraft is running the knife over your late
 /// The note on the canvas in firmware mode.
 pub const FIRMWARE_CANVAS: &str = "The sent path: the plotter adds its own knife compensation.";
 
+/// The note on the canvas while FlatCraft's correction is compared.
+pub const HOST_CANVAS: &str = "FlatCraft's corrected knife path, for comparing only: the job still sends your plotter's path.";
+
+/// The card's button while the compare shows, and its card.
+pub const BACK_TO_PLOTTER: &str = "Show my plotter's path";
+pub const BACK_TO_PLOTTER_CARD: &str = "Ends the compare: the canvas shows the path your plotter gets again. Nothing was changed by the compare.";
+
 /// The teaching card of a firmware plotter in Simulate: its title, its
 /// text, its two rows and its button. The canvas says what is drawn (the
 /// sent path); the card says why nothing is graded and offers a compare.
@@ -174,6 +181,9 @@ struct Compare {
 #[derive(Default)]
 struct HostCompare {
     requested: bool,
+    /// The canvas showed the host run in the last update: when this
+    /// changes, the playback clock takes the length of the path shown.
+    on_canvas: bool,
     result: Option<(CompareKey, Result<Arc<SimRun>, CommandError>)>,
     running: Option<(CompareKey, Receiver<HostRun>)>,
 }
@@ -295,6 +305,20 @@ impl SimState {
     /// True while that run is asked for or goes.
     pub fn host_comparing(&self) -> bool {
         self.host.requested || self.host.running.is_some()
+    }
+
+    /// The compared host run the canvas shows instead of the sent path:
+    /// a finished, graded compare of `snap`'s state.
+    pub fn host_shown(&self, snap: &Snapshot) -> Option<Arc<SimRun>> {
+        match self.host_compared(snap) {
+            Some(Ok(run)) if run.result.is_some() => Some(run.clone()),
+            _ => None,
+        }
+    }
+
+    /// Ends the compare: the canvas shows the plotter's own path again.
+    pub fn close_host_compare(&mut self) {
+        self.host.result = None;
     }
 
     /// That run for `snap`'s state, if it finished.
@@ -474,6 +498,19 @@ impl SimState {
         self.pump(ctx, session, deadline);
         self.pump_compare(session, snap);
         self.pump_host(snap);
+        // The canvas switches between the sent path and the host run: the
+        // playback clock takes the length of the one it shows.
+        let shown = self.host_shown(snap);
+        if shown.is_some() != self.host.on_canvas {
+            self.host.on_canvas = shown.is_some();
+            let run = shown.or_else(|| match self.current(snap) {
+                Some(Ok(c)) => Some(c.run.clone()),
+                _ => None,
+            });
+            if let Some(run) = run {
+                self.clock.reset(total_mm(&run));
+            }
+        }
     }
 
     /// Simulates the job of `snap`'s state as if FlatCraft corrected the
@@ -1438,14 +1475,15 @@ pub fn firmware_card(ui: &mut Ui, view: HostView, t: &Tokens) -> bool {
             };
             blocks::data_row(ui, FLATCRAFT_FIX, FLATCRAFT_FIX_CARD, &value, why);
             let running = matches!(view, HostView::Running);
-            let b = ui.add_enabled(!running, egui::Button::new(COMPARE_HOST));
-            super::groups::card(
-                &b,
-                COMPARE_HOST,
-                COMPARE_HOST_CARD,
-                running.then_some(SIMULATING_CARD),
-                false,
-            );
+            // While the compare shows, the button ends it.
+            let (label, card) = match &view {
+                HostView::Done(run) if run.result.is_some() => {
+                    (BACK_TO_PLOTTER, BACK_TO_PLOTTER_CARD)
+                }
+                _ => (COMPARE_HOST, COMPARE_HOST_CARD),
+            };
+            let b = ui.add_enabled(!running, egui::Button::new(label));
+            super::groups::card(&b, label, card, running.then_some(SIMULATING_CARD), false);
             clicked = b.clicked();
         });
     clicked
@@ -1567,8 +1605,13 @@ fn panel_with(
                 Some(Err(e)) => HostView::Failed(super::person_text(e)),
                 None => HostView::Idle,
             };
+            let shown = matches!(&view, HostView::Done(r) if r.result.is_some());
             if firmware_card(ui, view, t) {
-                st.request_host_compare();
+                if shown {
+                    st.close_host_compare();
+                } else {
+                    st.request_host_compare();
+                }
             }
         }
     }
