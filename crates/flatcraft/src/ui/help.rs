@@ -367,6 +367,11 @@ pub struct Shortcut {
     /// Only the macOS menu bar has this key (Windows and Linux have no such
     /// row and no handler).
     pub mac_only: bool,
+    /// On macOS the menu owns the key while its item is enabled; a dimmed
+    /// item lets the key through to the window, and the key handler takes
+    /// it then (so the Send key can say why nothing was sent). A key the
+    /// menu took never reaches the window, so it never runs twice.
+    pub when_menu_dimmed: bool,
 }
 
 impl Shortcut {
@@ -377,6 +382,13 @@ impl Shortcut {
     }
 
     /// The same shortcut, for macOS only.
+    /// Also run by the key handler on macOS: the key reaches the window
+    /// only while the menu item is dimmed.
+    const fn when_menu_dimmed(mut self) -> Self {
+        self.when_menu_dimmed = true;
+        self
+    }
+
     const fn mac_only(mut self) -> Self {
         self.mac_only = true;
         self
@@ -438,6 +450,7 @@ const fn global(
         menu_on_macos,
         tool: None,
         mac_only: false,
+        when_menu_dimmed: false,
     }
 }
 
@@ -457,6 +470,7 @@ const fn prepare(
         menu_on_macos: false,
         tool: None,
         mac_only: false,
+        when_menu_dimmed: false,
     }
 }
 
@@ -472,6 +486,7 @@ const fn cut(key: Key, what: &'static str, action: CutKey) -> Shortcut {
         menu_on_macos: false,
         tool: None,
         mac_only: false,
+        when_menu_dimmed: false,
     }
 }
 
@@ -488,6 +503,7 @@ const fn while_dragging(what: &'static str, action: PrepareKey) -> Shortcut {
         menu_on_macos: false,
         tool: None,
         mac_only: false,
+        when_menu_dimmed: false,
     }
 }
 
@@ -534,7 +550,7 @@ pub const SHORTCUTS: [Shortcut; 41] = [
         |_| Action::SetWorkspace(Workspace::Cut),
         true,
     ),
-    global(CMD, Key::Enter, SEND_JOB, Action::SendKey, true),
+    global(CMD, Key::Enter, SEND_JOB, Action::SendKey, true).when_menu_dimmed(),
     global(CMD_SHIFT, Key::Z, "Redo", Action::Redo, true),
     // Not a menu key: the key handler redoes on every system.
     global(CMD, Key::Y, "Redo", Action::Redo, false),
@@ -821,7 +837,7 @@ pub fn run_shortcuts(ctx: &egui::Context, active: u64, actions: &mut Vec<Action>
     ctx.input_mut(|i| {
         for s in &SHORTCUTS {
             let Some(run) = s.run else { continue };
-            if !s.here() || (s.menu_on_macos && cfg!(target_os = "macos")) {
+            if !s.here() || (s.menu_on_macos && !s.when_menu_dimmed && cfg!(target_os = "macos")) {
                 continue;
             }
             if field && s.field_key() {

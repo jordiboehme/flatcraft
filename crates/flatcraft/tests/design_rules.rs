@@ -877,7 +877,11 @@ fn accent_fills_are_never_text() {
             }
         }
     }
-    assert!(bad.is_empty(), "accent as text, use the ink:\n{}", bad.join("\n"));
+    assert!(
+        bad.is_empty(),
+        "accent as text, use the ink:\n{}",
+        bad.join("\n")
+    );
 }
 
 /// A field shows its edge in the window: the Job panel's Speed field is
@@ -906,7 +910,10 @@ fn fields_show_their_three_to_one_edge() {
             _ => false,
         });
         assert!(edged, "{theme:?}: no field_border edge at the Speed field");
-        assert_ne!(t.field_border, t.border, "edges are not the decorative line");
+        assert_ne!(
+            t.field_border, t.border,
+            "edges are not the decorative line"
+        );
     }
 }
 

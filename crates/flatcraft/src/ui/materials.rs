@@ -389,13 +389,7 @@ pub fn test_cut_hint(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
 /// The folded test cut hint: one dimmed line with the button as a link
 /// and an X that hides the tip for good. Returns whether the link was
 /// clicked.
-fn test_cut_folded(
-    ui: &mut Ui,
-    name: &str,
-    backing: bool,
-    why: Option<&str>,
-    t: &Tokens,
-) -> bool {
+fn test_cut_folded(ui: &mut Ui, name: &str, backing: bool, why: Option<&str>, t: &Tokens) -> bool {
     use super::inspector::blocks;
     ui.add_space(metrics::SPACE_4);
     let mut clicked = false;
@@ -408,7 +402,13 @@ fn test_cut_folded(
                 .font(metrics::secondary())
                 .color(t.text_dim),
         );
-        super::groups::card(&r, TEST_CUT_TITLE, &test_cut_text(name, backing), None, false);
+        super::groups::card(
+            &r,
+            TEST_CUT_TITLE,
+            &test_cut_text(name, backing),
+            None,
+            false,
+        );
         let link = ui.add_enabled(
             why.is_none(),
             egui::Button::new(

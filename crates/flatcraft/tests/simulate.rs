@@ -1236,7 +1236,8 @@ fn a_change_forgets_a_running_compare() {
     });
     to_simulate(&mut h);
     common::wait_for_workers(&mut h);
-    h.get_by_role_and_label(Role::Button, sim::COMPARE_HOST).click();
+    h.get_by_role_and_label(Role::Button, sim::COMPARE_HOST)
+        .click();
     // Steps, not run_plan: the gated compare keeps the window busy.
     for _ in 0..3 {
         h.step();

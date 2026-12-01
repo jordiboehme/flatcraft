@@ -601,7 +601,14 @@ fn no_shortcut_is_a_menu_key_and_run_by_the_key_handler() {
             };
             let mut out = ctx.run_ui(input, |ui| help::run_shortcuts(ui, 1, &mut actions));
             out.textures_delta.clear();
-            assert_eq!(actions.is_empty(), s.menu_on_macos, "{}", s.what);
+            // A row the key handler also runs while its item is dimmed
+            // (the menu takes the key while the item is enabled).
+            assert_eq!(
+                actions.is_empty(),
+                s.menu_on_macos && !s.when_menu_dimmed,
+                "{}",
+                s.what
+            );
         }
     }
 }
