@@ -3255,3 +3255,66 @@ fn objects_panel_ctrl_click_toggles_and_cmd_shift_adds_a_range() {
     row(&mut h, 3, Modifiers::SHIFT);
     assert_eq!(selection(&s), [b, c, d]);
 }
+
+/// A selected hidden object shows a dashed box without handles, and a
+/// drag on its handles or inside its box changes nothing.
+#[test]
+fn a_hidden_selection_has_no_handles_and_does_not_drag() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    s.lock()
+        .unwrap()
+        .execute(
+            "object.set_visible",
+            json!({ "ids": [a], "visible": false }),
+            Origin::User,
+        )
+        .unwrap();
+    select(&s, &[a]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    let f = |v: &Value, k: &str| v[k].as_f64().unwrap();
+    let b = bounds(&s, a);
+    let view = known_view(&mut h, kurbo::Point::new(f(&b, "x0"), f(&b, "y0")));
+    let snap = {
+        let ctx = h.ctx.clone();
+        flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx)
+    };
+    assert_eq!(
+        flatcraft::ui::canvas::selection_look(&snap),
+        flatcraft::ui::canvas::SelectionLook::Hidden
+    );
+    let pt = |x: f64, y: f64| view.mm_to_screen(kurbo::Point::new(x, y));
+    let (before, undo) = (bounds(&s, a), common::undo_len(&s));
+    // The bottom-right corner handle, outwards.
+    let corner = pt(f(&b, "x1"), f(&b, "y1"));
+    drag(&mut h, corner, corner + Vec2::new(40.0, 40.0));
+    // Inside the box.
+    let middle = pt(
+        (f(&b, "x0") + f(&b, "x1")) / 2.0,
+        (f(&b, "y0") + f(&b, "y1")) / 2.0,
+    );
+    drag(&mut h, middle, middle + Vec2::new(30.0, 0.0));
+    assert_eq!(bounds(&s, a), before);
+    assert_eq!(common::undo_len(&s), undo);
+    // Shown again, it has its handles.
+    s.lock()
+        .unwrap()
+        .execute(
+            "object.set_visible",
+            json!({ "ids": [a], "visible": true }),
+            Origin::User,
+        )
+        .unwrap();
+    select(&s, &[a]);
+    h.run_plan();
+    let snap = {
+        let ctx = h.ctx.clone();
+        flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx)
+    };
+    assert_eq!(
+        flatcraft::ui::canvas::selection_look(&snap),
+        flatcraft::ui::canvas::SelectionLook::Handles
+    );
+}

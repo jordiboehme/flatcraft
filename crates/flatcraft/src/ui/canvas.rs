@@ -226,6 +226,35 @@ fn handle_shown(i: usize, screen: Rect) -> bool {
     }
 }
 
+/// How the selection box is drawn and handled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SelectionLook {
+    /// Nothing selected.
+    None,
+    /// A solid box with handles, a rotate zone and a drag.
+    Handles,
+    /// Every selected object is hidden: a dashed box, no handles, and
+    /// nothing on the canvas drags it (show it first, or use the fields).
+    Hidden,
+}
+
+/// The look of the selection of `snap`.
+pub fn selection_look(snap: &Snapshot) -> SelectionLook {
+    let mut objs = snap
+        .selection
+        .iter()
+        .filter_map(|id| snap.object(*id))
+        .peekable();
+    if objs.peek().is_none() {
+        return SelectionLook::None;
+    }
+    if objs.any(|o| o.visible) {
+        SelectionLook::Handles
+    } else {
+        SelectionLook::Hidden
+    }
+}
+
 /// The common box of the selected objects, in mm: the shown ones, or all
 /// when every one is hidden.
 pub fn selection_box(snap: &Snapshot) -> Option<kurbo::Rect> {
@@ -670,7 +699,10 @@ fn hit_test_memo(snap: &Snapshot, view: &CanvasView, memo: &HitMemo, at: Pos2) -
 }
 
 fn hit_test(snap: &Snapshot, view: &CanvasView, at: Pos2) -> Hit {
-    if let Some(b) = selection_box(snap) {
+    // A hidden selection has no handles and no rotate zone.
+    if let Some(b) = selection_box(snap)
+        && selection_look(snap) == SelectionLook::Handles
+    {
         let screen = view.rect_to_screen(b);
         // The corners first: they win where handles overlap.
         for (i, c) in handle_points(b).into_iter().enumerate() {
@@ -1550,6 +1582,24 @@ fn draw_selection(
     }
     let b = live_box(snap, st)?;
     let r = st.view.rect_to_screen(b);
+    if selection_look(snap) == SelectionLook::Hidden {
+        // Hidden: a dashed box to find it by, nothing to grab.
+        let r = r.expand(1.0);
+        let corners = [
+            r.left_top(),
+            r.right_top(),
+            r.right_bottom(),
+            r.left_bottom(),
+            r.left_top(),
+        ];
+        painter.extend(egui::Shape::dashed_line(
+            &corners,
+            Stroke::new(1.5, pick),
+            5.0,
+            4.0,
+        ));
+        return Some(r);
+    }
     painter.rect_stroke(r, 0.0, Stroke::new(1.5, pick), egui::StrokeKind::Outside);
     for (i, c) in handle_points(b).into_iter().enumerate() {
         if handle_shown(i, r) {
