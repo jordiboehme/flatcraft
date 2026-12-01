@@ -109,22 +109,24 @@ fn compare(variants: &[Variant]) -> Vec<Vec<bench::BenchRow>> {
 #[test]
 fn order_improvements_do_not_cost_travel() {
     // R8: Or-opt, the entry DP and the crossing penalty on top of nearest
-    // neighbour plus 2-opt never add travel, except where the crossing
-    // penalty buys fewer travel crossings (the square test sheet: 38 mm
-    // more travel for 16 fewer crossings). Fast has them with no turn
-    // weight, so its travel is at most the baseline's on every case, or
-    // it crosses its own cuts less often.
+    // neighbour plus 2-opt never add travel, except to buy fewer travel
+    // crossings. Fast has them with no turn weight, so its extra travel
+    // over the baseline is at most what the planner itself pays for a
+    // crossing (order::CROSSING_PENALTY_MM) times the crossings it saves.
     let mut misses = Vec::new();
     for rows in compare(&[Variant::Strategy(CutStrategy::Fast), Variant::Baseline]) {
         let (f, b) = (&rows[0], &rows[1]);
+        let saved = b.travel_crossings.saturating_sub(f.travel_crossings);
+        let allowed = flatcraft_path::order::CROSSING_PENALTY_MM * saved as f64;
         println!(
-            "{}: fast travel {} vs baseline {}",
-            f.case, f.travel_mm, b.travel_mm
+            "{}: fast travel {} vs baseline {}, {} crossings saved, {} mm allowed",
+            f.case, f.travel_mm, b.travel_mm, saved, allowed
         );
-        if f.travel_mm > b.travel_mm && f.travel_crossings >= b.travel_crossings {
+        // 1e-6 only keeps float noise out.
+        if f.travel_mm - b.travel_mm > allowed + 1e-6 {
             misses.push(format!(
-                "{}: fast travel {} > baseline {}",
-                f.case, f.travel_mm, b.travel_mm
+                "{}: fast travel {} > baseline {} + {} mm for {} fewer crossings",
+                f.case, f.travel_mm, b.travel_mm, allowed, saved
             ));
         }
     }
