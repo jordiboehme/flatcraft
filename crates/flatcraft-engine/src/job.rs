@@ -710,23 +710,26 @@ fn shared_build(
             return got;
         }
         flight.waiting.fetch_add(1, Ordering::SeqCst);
-        let waited = {
-            let mut r = flight
-                .result
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            loop {
+        let waited = loop {
+            {
+                let r = flight
+                    .result
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if let Some(got) = r.as_ref() {
                     break Some(got.clone());
                 }
-                if stop() {
-                    break None;
-                }
-                r = flight
+                let (r, _) = flight
                     .done
                     .wait_timeout(r, SHARE_POLL)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .0;
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if let Some(got) = r.as_ref() {
+                    break Some(got.clone());
+                }
+            }
+            // Asked outside the lock: a stop flag is the caller's code.
+            if stop() {
+                break None;
             }
         };
         flight.waiting.fetch_sub(1, Ordering::SeqCst);
