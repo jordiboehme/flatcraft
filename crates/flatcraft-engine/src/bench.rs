@@ -638,8 +638,12 @@ impl Baseline {
 /// What a row may lose against its baseline before it counts as a
 /// regression: the plan decision of Task 18.
 pub mod rule {
-    /// The score may drop by this.
-    pub const SCORE_DROP: f64 = 1.0;
+    /// The score may drop by this. A job fully on target scores between
+    /// 98 and 100 (the rows read 99.71 to 99.90), so a drop of a tenth is
+    /// already a real change; the mm metrics below catch most of the same
+    /// regressions first. The rule is one-sided: a better score is locked
+    /// in only by `--write`, with the change named in the commit.
+    pub const SCORE_DROP: f64 = 0.1;
     /// A mm metric may grow by this factor ...
     pub const MM_FACTOR: f64 = 1.05;
     /// ... plus this, mm.
@@ -1041,7 +1045,7 @@ The files are in `tests/fixtures/bench`. They were drawn for FlatCraft.
 Every strategy row must stay as good as its row in
 `tests/fixtures/bench/baseline.json`:
 
-- the score drops by at most 1,
+- the score drops by at most 0.1,
 - each mm number grows by at most 5 % plus 0.002 mm,
 - travel grows by at most 5 %,
 - segments grow by at most 10 %,

@@ -75,7 +75,7 @@ The files are in `tests/fixtures/bench`. They were drawn for FlatCraft.
 Every strategy row must stay as good as its row in
 `tests/fixtures/bench/baseline.json`:
 
-- the score drops by at most 1,
+- the score drops by at most 0.1,
 - each mm number grows by at most 5 % plus 0.002 mm,
 - travel grows by at most 5 %,
 - segments grow by at most 10 %,
