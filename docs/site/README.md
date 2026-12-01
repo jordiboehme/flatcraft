@@ -17,9 +17,9 @@ All paths are inside `site/`.
 | `assets/js/site.js` | The theme toggle, the picture swap, the download button, the agent setup paths per system, the copy buttons and the phone menu |
 | `assets/fonts/` | IBM Plex Sans and IBM Plex Mono: IBM's own split woff2 files (Latin1 and Latin2), unchanged, with `OFL.txt` |
 | `assets/icons/lucide.svg` | A sprite of Lucide icons (1.79.0, unchanged paths), with `LICENSE` (ISC) |
-| `assets/img/` | The temporary mark, the touch icon and the social image |
+| `assets/img/` | The mark, the touch icon and the social image |
 | `assets/shots/` | Screenshot slots, light and dark. See [SCREENSHOTS.md](SCREENSHOTS.md) |
-| `favicon.svg` | The favicon (the temporary mark) |
+| `favicon.svg` | The favicon (the mark) |
 | `CNAME` | `flatcraft.diy` |
 
 The GitHub buttons use GitHub's mark (octicons `mark-github`, v19.33.0, MIT) inline, as
