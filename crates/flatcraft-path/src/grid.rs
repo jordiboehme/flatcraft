@@ -80,7 +80,7 @@ pub fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
         return p.distance(a);
     }
     let mut t = (p - a).dot(ab) / len_sq;
-    if !t.is_finite() {
+    if !(t.is_finite() && len_sq.is_finite()) {
         let scale = ab.x.abs().max(ab.y.abs());
         let (u, v) = ((p - a) / scale, ab / scale);
         t = u.dot(v) / v.hypot2();
@@ -376,6 +376,8 @@ mod tests {
         let d = segment_distance(Point::new(1e10, 2.0), a, b);
         assert!((d - 2.0).abs() < 1e-6, "{d}");
         assert!((segment_distance(Point::new(-3.0, 4.0), a, b) - 5.0).abs() < 1e-9);
+        // Only the length squared overflows here: still 0.5 mm off it.
+        assert!((segment_distance(Point::new(5.0, -0.5), a, b) - 0.5).abs() < 1e-9);
         // A point out at infinity along it still gives a number.
         let far = segment_distance(Point::new(f64::MAX, f64::MAX), a, Point::new(1e300, 1e300));
         assert!(!far.is_nan(), "{far}");
