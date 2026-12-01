@@ -10,7 +10,7 @@ use flatcraft_device::ProfileStore;
 use flatcraft_device::gpgl::check_safe;
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::{Origin, Session};
-use kurbo::Shape;
+use kurbo::{Rect, Shape};
 use serde_json::{Value, json};
 
 /// The host preset of the golden quality suite: File Output with host
@@ -132,22 +132,31 @@ fn m2_end_to_end() {
         "no FC0 in the host job"
     );
 
-    // 6. The hole-in-square test: the hole is cut before its square.
+    // 6. The hole-in-square test (two 20 mm squares, one with a triangle,
+    //    one with a circle): each hole is cut before the square around it.
     let geometry = &s.doc().document.get(ObjectId(sheet)).unwrap().geometry;
-    let peel: Vec<(usize, f64)> = geometry
+    let peel: Vec<(usize, Rect)> = geometry
         .iter()
         .enumerate()
         .filter(|(_, p)| p.label.as_deref() == Some("flatcraft-sheet-1-peel"))
-        .map(|(i, p)| (i, p.path.bounding_box().width()))
+        .map(|(i, p)| (i, p.path.bounding_box()))
         .collect();
     assert_eq!(peel.len(), 4, "{peel:?}");
-    let index_of = |w: f64| peel.iter().find(|(_, pw)| (pw - w).abs() < 1e-3).unwrap().0;
-    let (hole, square) = (index_of(10.0), index_of(20.0));
+    let (squares, holes): (Vec<_>, Vec<_>) = peel
+        .iter()
+        .partition(|(_, b)| (b.width() - 20.0).abs() < 1e-3);
+    assert_eq!((squares.len(), holes.len()), (2, 2), "{peel:?}");
     let plan = &s.doc().last_job().unwrap().plan.toolpaths;
     let at = |i: usize| {
         plan.iter()
             .position(|t| t.source.object == ObjectId(sheet) && t.source.path_index == i)
             .expect("the path is planned")
     };
-    assert!(at(hole) < at(square), "the square was cut before its hole");
+    for (hole, hb) in &holes {
+        let (square, _) = squares
+            .iter()
+            .find(|(_, sb)| sb.contains_rect(*hb))
+            .unwrap_or_else(|| panic!("no square around the hole {hb:?}"));
+        assert!(at(*hole) < at(*square), "a square was cut before its hole");
+    }
 }
