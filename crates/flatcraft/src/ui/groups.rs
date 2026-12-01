@@ -35,6 +35,10 @@ pub const FOOTER: &str = "Pinned actions show on the ribbon. Hover a row to pin 
 /// The tooltips of the pin toggle.
 pub const PIN_TIP: &str = "Add to toolbar";
 pub const UNPIN_TIP: &str = "Remove from toolbar";
+/// What the pin toggle's card says under its title.
+const PIN_CARD: &str =
+    "Puts this action on the ribbon as a button of its own, so it is one click away.";
+const UNPIN_CARD: &str = "Takes this action's button off the ribbon. It stays in this list.";
 
 /// What the groups draw with and work on.
 pub struct Cx<'a> {
@@ -794,12 +798,15 @@ fn row(ui: &mut Ui, t: &'static Tool, cx: &mut Cx) {
         // it has no button of its own to pin.
         let pinnable = t.act != Act::AutoArrangePanel;
         if pinnable && (hovered || is_pinned || focused || has_focus) {
-            let (icon, tip) = match (is_pinned, hovered) {
-                (true, true) => (Icon::PinOff, UNPIN_TIP),
-                (true, false) => (Icon::Pin, UNPIN_TIP),
-                (false, _) => (Icon::Pin, PIN_TIP),
+            let (icon, tip, card) = match (is_pinned, hovered) {
+                (true, true) => (Icon::PinOff, UNPIN_TIP, UNPIN_CARD),
+                (true, false) => (Icon::Pin, UNPIN_TIP, UNPIN_CARD),
+                (false, _) => (Icon::Pin, PIN_TIP, PIN_CARD),
             };
-            let r = super::icon_button_hint(ui, icon, &pin_name(t, is_pinned), true, tip);
+            // The card is titled with what the toggle does; its name says
+            // which action it pins.
+            let r = super::icon_button(ui, icon, super::IconLook::Boxed, tip, card, None);
+            set_name(ui, &r, &pin_name(t, is_pinned));
             has_focus |= r.has_focus();
             if r.clicked() {
                 // Pinning adds the action's own id; unpinning removes every

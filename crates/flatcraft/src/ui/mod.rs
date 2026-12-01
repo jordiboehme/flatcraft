@@ -2457,19 +2457,28 @@ pub const ICON_SIZE: f32 = metrics::ICON_BAR;
 /// Cut bar are tested at this width: nothing is cut off or out of reach.
 pub const MIN_WINDOW: [f32; 2] = [900.0, 600.0];
 
-/// An icon-only button. `name` is its accessible name and its tooltip.
-pub fn icon_button(ui: &mut egui::Ui, icon: Icon, name: &str, enabled: bool) -> egui::Response {
-    icon_button_hint(ui, icon, name, enabled, name)
+/// The two looks of an icon-only button (docs/design/ui-rules.md, Icon
+/// buttons).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IconLook {
+    /// A framed button: the actions in panels, cards and the timeline.
+    Boxed,
+    /// No frame until the pointer is on it: the app bar, in the style of
+    /// a title bar.
+    Flat,
 }
 
-/// An icon-only button with the accessible name `name` and the tooltip
-/// `hint`.
-pub fn icon_button_hint(
+/// An icon-only button in `look`, with an [`ICON_SIZE`] icon. `name` is
+/// its accessible name and the title of its hover card, `card` says what
+/// it does, and `why` dims it and says why. Every icon button with a bar
+/// icon is built here.
+pub fn icon_button(
     ui: &mut egui::Ui,
     icon: Icon,
+    look: IconLook,
     name: &str,
-    enabled: bool,
-    hint: &str,
+    card: &str,
+    why: Option<&str>,
 ) -> egui::Response {
     let tex = icons::texture(ui.ctx(), icon, ICON_SIZE);
     let image = egui::Image::from_texture(egui::load::SizedTexture::new(
@@ -2477,9 +2486,27 @@ pub fn icon_button_hint(
         egui::Vec2::splat(ICON_SIZE),
     ))
     .alt_text(name);
-    ui.add_enabled(enabled, egui::Button::image(image))
-        .on_hover_text(hint)
-        .on_disabled_hover_text(hint)
+    let button = egui::Button::image(image).frame_when_inactive(look == IconLook::Boxed);
+    let r = ui.add_enabled(why.is_none(), button);
+    groups::card(&r, name, card, why, false);
+    // Remembered, so a layout that must know the width before it draws
+    // the button (the app bar's tabs) uses the real one.
+    let width = r.rect.width();
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(icon_button_id(look), width));
+    r
+}
+
+fn icon_button_id(look: IconLook) -> egui::Id {
+    egui::Id::unique(("flatcraft-icon-button-width", look))
+}
+
+/// The width of an icon button in `look` as it was last drawn; before the
+/// first one, the icon and the button padding.
+pub fn icon_button_width(ui: &egui::Ui, look: IconLook) -> f32 {
+    ui.ctx()
+        .data(|d| d.get_temp(icon_button_id(look)))
+        .unwrap_or(ICON_SIZE + 2.0 * ui.spacing().button_padding.x)
 }
 
 /// Keyboard shortcuts: the table in [`help::SHORTCUTS`]. On macOS the menu

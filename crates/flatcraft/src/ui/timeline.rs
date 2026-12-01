@@ -9,7 +9,7 @@ use egui::Ui;
 
 use super::icons::Icon;
 use super::theme::Tokens;
-use super::{icon_button, settings::set_name};
+use super::{IconLook, icon_button, settings::set_name};
 
 /// Shortest and longest playback of a whole job, in seconds.
 const PLAY_MIN_S: f64 = 2.0;
@@ -81,12 +81,17 @@ pub fn show(ui: &mut Ui, tl: &mut Timeline, t: &Tokens) {
     ui.horizontal(|ui| {
         let has = tl.total > 0;
         if tl.playing.is_some() {
-            if icon_button(ui, Icon::Close, "Stop", true).clicked() {
+            let r = icon_button(ui, Icon::Close, IconLook::Boxed, "Stop", STOP_CARD, None);
+            if r.clicked() {
                 tl.playing = None;
             }
-        } else if icon_button(ui, Icon::Play, "Play", has).clicked() {
-            tl.play(now);
-            ui.ctx().request_repaint();
+        } else {
+            let why = (!has).then_some(PLAN_NOTHING);
+            let r = icon_button(ui, Icon::Play, IconLook::Boxed, "Play", PLAN_PLAY_CARD, why);
+            if r.clicked() {
+                tl.play(now);
+                ui.ctx().request_repaint();
+            }
         }
         let mut index = tl.visible();
         ui.spacing_mut().slider_width = (ui.available_width() - 160.0).max(120.0);
@@ -104,6 +109,13 @@ pub fn show(ui: &mut Ui, tl: &mut Timeline, t: &Tokens) {
         );
     });
 }
+
+/// The hover card of Stop, in both timelines.
+pub const STOP_CARD: &str = "Stops the playback where it is.";
+/// The hover card of Play under the cut plan.
+pub const PLAN_PLAY_CARD: &str = "Plays the cut order: the paths show one after the other, the way the knife cuts them. It starts over when it is at the end.";
+/// Why Play under the cut plan is dimmed.
+pub const PLAN_NOTHING: &str = "Nothing to play yet: there is no path to cut.";
 
 /// Head travel per second of playback at 1x, mm.
 pub const SIM_RATE_MM_S: f64 = 50.0;
@@ -190,18 +202,6 @@ impl SimClock {
     }
 }
 
-/// An icon-only button named `name` without a tooltip of its own: its
-/// hover card comes from `groups::card`, and two would stack.
-fn card_icon_button(ui: &mut Ui, icon: Icon, name: &str, enabled: bool) -> egui::Response {
-    let tex = super::icons::texture(ui.ctx(), icon, super::ICON_SIZE);
-    let image = egui::Image::from_texture(egui::load::SizedTexture::new(
-        tex.id(),
-        egui::Vec2::splat(super::ICON_SIZE),
-    ))
-    .alt_text(name);
-    ui.add_enabled(enabled, egui::Button::image(image))
-}
-
 /// The speed's label: "0.25x".
 pub fn speed_label(speed: f64) -> String {
     format!("{speed}x")
@@ -217,15 +217,13 @@ pub fn show_sim(ui: &mut Ui, clock: &mut SimClock, has: bool, sent: bool, t: &To
     let why = (!has).then_some(SIM_NOTHING);
     ui.horizontal(|ui| {
         if clock.playing.is_some() {
-            let r = card_icon_button(ui, Icon::Close, "Stop", true);
-            super::groups::card(&r, "Stop", "Stops the playback where it is.", None, false);
+            let r = icon_button(ui, Icon::Close, IconLook::Boxed, "Stop", STOP_CARD, None);
             if r.clicked() {
                 clock.playing = None;
             }
         } else {
-            let r = card_icon_button(ui, Icon::Play, "Play", has);
             let card = if sent { SENT_PLAY_CARD } else { SIM_PLAY_CARD };
-            super::groups::card(&r, "Play", card, why, false);
+            let r = icon_button(ui, Icon::Play, IconLook::Boxed, "Play", card, why);
             if r.clicked() {
                 clock.play(now);
                 ui.ctx().request_repaint();

@@ -647,8 +647,14 @@ pub fn show(
         // Header: icon, title and the close button.
         ui.horizontal_top(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                let r = crate::ui::icon_button(ui, Icon::Close, CLOSE, true);
-                groups::card(&r, CLOSE, CLOSE_CARD, None, false);
+                let r = crate::ui::icon_button(
+                    ui,
+                    Icon::Close,
+                    crate::ui::IconLook::Boxed,
+                    CLOSE,
+                    CLOSE_CARD,
+                    None,
+                );
                 if r.clicked() {
                     out = Some(Outcome::Cancel);
                 }

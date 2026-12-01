@@ -650,6 +650,74 @@ fn ui_layout_numbers_come_from_metrics() {
     );
 }
 
+/// The image buttons built outside `ui::icon_button`, each with the reason
+/// it is not an icon button of the app bar or a panel.
+const IMAGE_BUTTONS: [(&str, usize, &str); 5] = [
+    (
+        "groups.rs",
+        2,
+        "the ribbon's own big and compact tool buttons",
+    ),
+    (
+        "dialog.rs",
+        1,
+        "a window's close x: CLOSE_BUTTON with a 16 pt icon",
+    ),
+    (
+        "settings_window.rs",
+        1,
+        "a window's close x: CLOSE_BUTTON with a 16 pt icon",
+    ),
+    (
+        "inspector/blocks.rs",
+        2,
+        "a row's reset arrow and a hint's close, drawn in the row",
+    ),
+    (
+        "inspector/object.rs",
+        2,
+        "the compact ICON_BUTTON actions of the object inspector",
+    ),
+];
+
+/// Every icon-only button with a bar icon comes from one helper,
+/// `ui::icon_button`, in one of its two looks (boxed in panels, flat in the
+/// app bar). No file builds a second one by hand.
+#[test]
+fn icon_buttons_come_from_one_helper() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
+    let mut files = Vec::new();
+    ui_sources(&root, &mut files);
+    let mut bad = Vec::new();
+    for f in &files {
+        let rel = f
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let src = strip_comments(&std::fs::read_to_string(f).unwrap());
+        let n = src.matches("Button::image(").count();
+        let allowed = match rel.as_str() {
+            "mod.rs" => 1,
+            other => IMAGE_BUTTONS
+                .iter()
+                .find(|(file, _, _)| *file == other)
+                .map_or(0, |(_, n, _)| *n),
+        };
+        if n != allowed {
+            bad.push(format!("{rel}: {n} image buttons, {allowed} allowed"));
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "build icon buttons with ui::icon_button (or list the file in IMAGE_BUTTONS with a reason):\n{}",
+        bad.join("\n")
+    );
+    let src = std::fs::read_to_string(root.join("mod.rs")).unwrap();
+    assert!(src.contains("pub fn icon_button("));
+    assert!(src.contains("pub enum IconLook"));
+}
+
 /// A comment word like `M1`, `M2` or `M3` (a milestone name). Ruling ids
 /// (`M2-P13`) and G-code (`M1,1`) are not.
 fn names_a_milestone_in_a_comment(line: &str) -> bool {

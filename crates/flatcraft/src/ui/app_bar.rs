@@ -12,7 +12,9 @@ use super::groups::card;
 use super::icons::{self, Icon};
 use super::settings::set_name;
 use super::theme::Tokens;
-use super::{Action, FlatCraftApp, ICON_SIZE, Workspace, lock, project_name};
+use super::{
+    Action, FlatCraftApp, ICON_SIZE, IconLook, Workspace, icon_button, lock, project_name,
+};
 
 /// Height of the app bar. On macOS it is the title bar's height, so the
 /// traffic lights sit in its middle.
@@ -213,7 +215,7 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
                 |ui| {
                     app_name(ui, &t);
                     ui.add_space(metrics::SPACE_8);
-                    let home = flat_icon(ui, Icon::Home, "Home", HOME_HINT, None);
+                    let home = icon_button(ui, Icon::Home, IconLook::Flat, "Home", HOME_HINT, None);
                     hot.push(home.rect);
                     if home.clicked() {
                         actions.push(Action::SetWorkspace(Workspace::Home));
@@ -258,17 +260,13 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
                     });
                     card(&file.0, "File", FILE_HINT, None, false);
                     hot.push(file.0.rect);
-                    let save = flat_icon(ui, Icon::Save, "Save", SAVE_HINT, None);
-                    let undo = flat_icon(
-                        ui,
-                        Icon::Undo,
+                    let save = icon_button(ui, Icon::Save, IconLook::Flat, "Save", SAVE_HINT, None);
+                    let undo = icon_button(ui, Icon::Undo, IconLook::Flat,
                         "Undo",
                         UNDO_HINT,
                         (!can_undo).then_some("There is nothing to undo yet."),
                     );
-                    let redo = flat_icon(
-                        ui,
-                        Icon::Redo,
+                    let redo = icon_button(ui, Icon::Redo, IconLook::Flat,
                         "Redo",
                         REDO_HINT,
                         (!can_redo).then_some(
@@ -305,9 +303,9 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
                         actions.push(Action::ShowAbout);
                     }
                     ui.add_space(metrics::SPACE_4);
-                    let help = flat_icon(ui, Icon::Help, "Help", HELP_HINT, None);
+                    let help = icon_button(ui, Icon::Help, IconLook::Flat, "Help", HELP_HINT, None);
                     egui::Popup::menu(&help).show(|ui| super::help::menu(ui, actions));
-                    let settings = flat_icon(ui, Icon::Settings, "Settings", SETTINGS_HINT, None);
+                    let settings = icon_button(ui, Icon::Settings, IconLook::Flat, "Settings", SETTINGS_HINT, None);
                     hot_right.extend([version.rect, help.rect, settings.rect]);
                     if settings.clicked() {
                         actions.push(Action::ShowSettings);
@@ -401,30 +399,6 @@ fn app_icon(ctx: &egui::Context, dark: bool) -> egui::TextureHandle {
     let tex = ctx.load_texture("flatcraft-app-icon", image, egui::TextureOptions::LINEAR);
     ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
     tex
-}
-
-/// A flat icon button: no box, only a hover fill. `name` is its
-/// accessible name and the title of its hover card, `description` says
-/// what it does; a dimmed one (`why` set) says why first.
-pub fn flat_icon(
-    ui: &mut Ui,
-    icon: Icon,
-    name: &str,
-    description: &str,
-    why: Option<&str>,
-) -> egui::Response {
-    let tex = icons::texture(ui.ctx(), icon, ICON_SIZE);
-    let image = egui::Image::from_texture(egui::load::SizedTexture::new(
-        tex.id(),
-        egui::Vec2::splat(ICON_SIZE),
-    ))
-    .alt_text(name);
-    let r = ui.add_enabled(
-        why.is_none(),
-        egui::Button::image(image).frame_when_inactive(false),
-    );
-    card(&r, name, description, why, false);
-    r
 }
 
 /// A thin vertical line between the commands and the tabs.
@@ -773,7 +747,14 @@ fn doc_tabs(
             }
         });
     }
-    let plus = flat_icon(ui, Icon::Plus, "New document", NEW_HINT, None);
+    let plus = icon_button(
+        ui,
+        Icon::Plus,
+        IconLook::Flat,
+        "New document",
+        NEW_HINT,
+        None,
+    );
     hot.push(plus.rect);
     if plus.clicked() {
         actions.push(Action::NewDocument);
