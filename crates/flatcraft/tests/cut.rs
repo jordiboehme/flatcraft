@@ -75,6 +75,13 @@ fn send_writes_file_from_the_cut_panel() {
     assert_eq!(written, app(&h).ui.cut.job().unwrap().job.bytes);
     let toast = app(&h).ui.toasts.last().cloned().unwrap();
     assert!(toast.text.starts_with("Sent!"), "{}", toast.text);
+    // A maker says it, word for word and credited.
+    assert!(
+        flatcraft::ui::about::send_quotes()
+            .any(|q| toast.text.ends_with(&flatcraft::ui::about::credited(q))),
+        "{}",
+        toast.text
+    );
     let detail = toast.detail.clone().unwrap_or_default();
     assert!(detail.contains(".gpgl.txt"), "{detail}");
     let gpgl = toast.reveal.clone().unwrap();

@@ -65,6 +65,20 @@ pub const QUOTES: [(&str, &str); 8] = [
     ("Always Be Knolling.", "Tom Sachs"),
 ];
 
+/// The quotes short enough for a toast: the one a successful Send shows.
+pub fn send_quotes() -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+    QUOTES.iter().filter(|(q, _)| q.len() <= SEND_QUOTE_MAX)
+}
+
+/// The longest quote a Send toast shows, in bytes.
+pub const SEND_QUOTE_MAX: usize = 40;
+
+/// A quote with its author, for a toast: `"Every defect gets respect."
+/// - Laura Kampf`.
+pub fn credited((quote, author): &(&str, &str)) -> String {
+    format!("\u{201c}{quote}\u{201d} - {author}")
+}
+
 /// The third-party crates in the app and their licences, kept in step with
 /// `cargo metadata` by the `licenses` test.
 pub const THIRD_PARTY: &str = include_str!("../../../../assets/licenses/THIRD-PARTY.txt");

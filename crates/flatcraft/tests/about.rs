@@ -353,7 +353,10 @@ fn punch_it_follows_the_seeded_rolls() {
             punched += 1;
             assert_eq!(texts[0], PUNCH_IT);
         } else {
-            assert!(texts[0].starts_with("Sent!"), "{}", texts[0]);
+            // Otherwise a maker's quote, credited, from the same rolls.
+            let quotes: Vec<_> = flatcraft::ui::about::send_quotes().collect();
+            let q = flatcraft::ui::about::credited(quotes[rolls.below(quotes.len())]);
+            assert_eq!(texts[0], format!("Sent! {q}"));
         }
     }
     // The seed gives both kinds of toast.

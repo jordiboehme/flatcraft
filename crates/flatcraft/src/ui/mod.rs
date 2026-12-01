@@ -2280,13 +2280,20 @@ impl FlatCraftApp {
             .flatten()
             .filter_map(|f| f.as_str().map(PathBuf::from))
             .collect();
-        // About one send in five, the toast quotes Star Wars instead.
+        // About one send in five, the toast quotes Star Wars instead;
+        // otherwise a maker says it (one of the About dialog's quotes).
         let punch = self.rng.one_in(PUNCH_IT_ODDS);
+        let quote = if punch {
+            String::new()
+        } else {
+            let quotes: Vec<_> = about::send_quotes().collect();
+            about::credited(quotes[self.rng.below(quotes.len())])
+        };
         let Some(first) = files.first().cloned() else {
             self.toast(Toast::success(if punch {
-                PUNCH_IT
+                PUNCH_IT.to_string()
             } else {
-                "Sent. Ship it!"
+                format!("Sent. {quote}")
             }));
             return;
         };
@@ -2304,7 +2311,7 @@ impl FlatCraftApp {
             .map(|d| d.display().to_string())
             .unwrap_or_default();
         self.toast(
-            Toast::success("Sent! Ship it!")
+            Toast::success(format!("Sent! {quote}"))
                 .with_detail(format!("Wrote {} to {dir}", names.join(", ")))
                 .with_reveal(first),
         );
