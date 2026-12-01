@@ -11,6 +11,9 @@ publish = false
 # Counts the cut geometry builds per share key (`job::cut_builds`), for the
 # tests that check two workers share one build. Off in the app.
 build-counters = []
+# The quality benchmarks (`bench`): the harness, its cases and the
+# baseline rule. Only the xtask and the tests use them; off in the app.
+bench = []
 
 [dependencies]
 flatcraft-core = { path = "../flatcraft-core" }
@@ -33,8 +36,8 @@ sha2.workspace = true
 pdf-writer.workspace = true
 
 [dev-dependencies]
-# The crate's own tests read the build counters.
-flatcraft-engine = { path = ".", features = ["build-counters"] }
+# The crate's own tests read the build counters and run the benchmarks.
+flatcraft-engine = { path = ".", features = ["build-counters", "bench"] }
 proptest.workspace = true
 image = { workspace = true, features = ["png"] }
 tempfile.workspace = true
