@@ -632,9 +632,13 @@ struct Flights {
 static FLIGHTS: std::sync::LazyLock<std::sync::Mutex<Flights>> =
     std::sync::LazyLock::new(Default::default);
 
-/// How many cut geometry builds keyed inputs started, per key (tests).
-static CUT_BUILDS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<ShareKey, u64>>> =
-    std::sync::LazyLock::new(Default::default);
+/// How many cut geometry builds keyed inputs started, per key, for the
+/// last [`CUT_BUILDS_KEPT`] keys (tests).
+static CUT_BUILDS: std::sync::Mutex<Vec<(ShareKey, u64)>> = std::sync::Mutex::new(Vec::new());
+
+/// How many keys [`CUT_BUILDS`] remembers: a session makes a new key per
+/// edit, so older ones are dropped.
+const CUT_BUILDS_KEPT: usize = 64;
 
 /// How often a waiting worker looks at its own stop flag.
 const SHARE_POLL: std::time::Duration = std::time::Duration::from_millis(10);
@@ -653,9 +657,9 @@ pub fn cut_builds(key: ShareKey) -> u64 {
     CUT_BUILDS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&key)
-        .copied()
-        .unwrap_or(0)
+        .iter()
+        .find(|(k, _)| *k == key)
+        .map_or(0, |(_, n)| *n)
 }
 
 /// How many workers wait for the running build of `key` (tests).
@@ -853,11 +857,18 @@ impl JobInput {
         if let Some(key) = self.cut.share
             && !seeded
         {
-            *CUT_BUILDS
+            let mut builds = CUT_BUILDS
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .entry(key)
-                .or_default() += 1;
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            match builds.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, n)) => *n += 1,
+                None => {
+                    if builds.len() >= CUT_BUILDS_KEPT {
+                        builds.remove(0);
+                    }
+                    builds.push((key, 1));
+                }
+            }
         }
     }
 
