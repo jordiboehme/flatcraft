@@ -196,6 +196,9 @@ pub struct CutState {
     pub view_doc: Option<u64>,
     /// The canvas area of the last frame, in points.
     pub canvas_rect: Rect,
+    /// The compact Send block on the canvas in this frame, if it shows:
+    /// the notices stay off it.
+    pub compact_send_rect: Option<Rect>,
     pub timeline: Timeline,
     /// The document and input the plan was built from.
     plan_key: Option<(u64, JobInput)>,
@@ -234,6 +237,7 @@ impl Default for CutState {
             fit_pending: true,
             view_doc: None,
             canvas_rect: Rect::NOTHING,
+            compact_send_rect: None,
             timeline: Timeline::default(),
             plan_key: None,
             plan: None,
@@ -565,6 +569,7 @@ pub fn show(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
             // The main action stays in sight at every window size: with
             // the panel folded to its rail, a compact Send sits in the
             // canvas's corner.
+            app.ui.cut.compact_send_rect = None;
             if app.ui.prepare.panels.collapsed(SidePanel::Cut) {
                 compact_send(ui, rect, app, snap, actions);
             }
@@ -639,6 +644,7 @@ fn compact_send(
         },
     );
     let r = shown.inner;
+    app.ui.cut.compact_send_rect = Some(r.rect);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Group, true, COMPACT_SEND));
     settings::set_name(ui, &r, COMPACT_SEND);
     if back {

@@ -2916,7 +2916,8 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             canvas: app.ui.cut.canvas_rect,
             report: None,
             pills: None,
-            bar: None,
+            // The compact Send of a narrow window, bottom right.
+            bar: app.ui.cut.compact_send_rect,
         }),
         Workspace::Home => None,
     };

@@ -707,3 +707,32 @@ fn the_main_action_is_visible_at_the_smallest_window() {
     let import = h.get_by_label("Import").rect();
     assert!(screen.contains_rect(import), "{import:?}");
 }
+
+/// The notices over the canvas never cover the compact Send block, at
+/// any width: across from it they stack above it.
+#[test]
+fn notices_never_cover_the_compact_send() {
+    use flatcraft::ui::toasts::{Toast, stack_rect};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = harness_sized(&dir, s, flatcraft::ui::MIN_WINDOW, 8, |a| a);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    for w in [900.0, 760.0, 640.0, 520.0] {
+        h.set_size(egui::vec2(w, 600.0));
+        app_mut(&mut h).ui.toasts.clear();
+        for text in ["first", "second", "third"] {
+            app_mut(&mut h).toast(Toast::info(text));
+        }
+        h.run_plan();
+        h.run_plan();
+        let block = app(&h)
+            .ui
+            .cut
+            .compact_send_rect
+            .expect("the compact Send shows");
+        let stack = stack_rect(&h.ctx).expect("the notices show");
+        assert!(!stack.intersects(block), "{w}: {stack:?} covers {block:?}");
+    }
+}
