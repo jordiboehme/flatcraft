@@ -381,7 +381,6 @@ impl Shortcut {
         self
     }
 
-    /// The same shortcut, for macOS only.
     /// Also run by the key handler on macOS: the key reaches the window
     /// only while the menu item is dimmed.
     const fn when_menu_dimmed(mut self) -> Self {
@@ -389,6 +388,7 @@ impl Shortcut {
         self
     }
 
+    /// The same shortcut, for macOS only.
     const fn mac_only(mut self) -> Self {
         self.mac_only = true;
         self

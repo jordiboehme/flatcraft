@@ -1049,6 +1049,9 @@ impl FlatCraftApp {
     /// under the lock.
     fn finish_long(&mut self, job: long::LongJob, result: Result<Value, CommandError>) {
         let command = job.command();
+        // The material of a simulator send counts only for its success:
+        // taken here, given back below for a result.
+        let sending = self.ui.sending_material.take();
         let v = match result {
             Err(e) if e == flatcraft_engine::unlocked::not_active() => {
                 self.toast(Toast::warning(flatcraft_engine::unlocked::NOT_ACTIVE));
@@ -1064,6 +1067,9 @@ impl FlatCraftApp {
             }
             Ok(v) => v,
         };
+        if matches!(job.work, long::Work::SimulatorSend { .. }) {
+            self.ui.sending_material = sending;
+        }
         // The document the result landed in (the engine says so), which
         // is not the active one when the person switched tabs meanwhile.
         let active = lock(&self.session).doc().id();
@@ -1716,6 +1722,11 @@ impl FlatCraftApp {
                     .find(|d| d.id() == doc_id)
                     .map(|d| d.document.job.material_id.clone());
                 self.send(doc_id, &plotter_id);
+                // Only a simulator send still under way keeps it, for its
+                // result; every other outcome is known by now.
+                if !self.long.busy() {
+                    self.ui.sending_material = None;
+                }
                 self.fold_sent(ctx);
             }
             Action::SendKey(doc_id) => self.send_key(ctx, doc_id),
