@@ -72,7 +72,8 @@ fn indexable(a: Point, b: Point) -> bool {
 /// The distance from `p` to the segment `a`-`b` (a point when `a == b`).
 /// A huge segment (an end near 1e300, whose length squared overflows) is
 /// measured in scaled units, and a share along it that still is not a
-/// number takes the nearer end, so the segment is never left out.
+/// number (also an edge longer than `f64::MAX`) gives the distance to the
+/// nearer end, so the segment is never left out.
 pub fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
     let ab = b - a;
     let len_sq = ab.hypot2();
@@ -85,12 +86,10 @@ pub fn segment_distance(p: Point, a: Point, b: Point) -> f64 {
         let (u, v) = ((p - a) / scale, ab / scale);
         t = u.dot(v) / v.hypot2();
     }
+    // Still no share: the nearer end, measured directly. `a + t * ab`
+    // would be NaN for an edge longer than f64::MAX (`ab` infinite).
     if !t.is_finite() {
-        t = if p.distance(a) <= p.distance(b) {
-            0.0
-        } else {
-            1.0
-        };
+        return p.distance(a).min(p.distance(b));
     }
     p.distance(a + t.clamp(0.0, 1.0) * ab)
 }
@@ -434,6 +433,15 @@ mod tests {
         let ids = g.along(Point::new(-3.0, 0.3), Point::new(3.0, 0.9));
         assert_eq!(ids, vec![0]);
         assert_eq!(g.segment(0).2, 0);
+    }
+
+    /// An edge longer than `f64::MAX` (its `b - a` overflows to infinity)
+    /// measures to its nearer end, never NaN.
+    #[test]
+    fn an_edge_longer_than_f64_max_measures_to_its_nearer_end() {
+        let (a, b) = (Point::new(-f64::MAX, 0.0), Point::new(f64::MAX, 0.0));
+        assert_eq!(segment_distance(Point::new(-f64::MAX, 3.0), a, b), 3.0);
+        assert_eq!(segment_distance(Point::new(f64::MAX, -4.0), a, b), 4.0);
     }
 
     #[test]

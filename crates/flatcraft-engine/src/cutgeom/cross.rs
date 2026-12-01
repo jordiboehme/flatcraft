@@ -967,7 +967,9 @@ fn areas_overlap(a: &[Contour], b: &[Contour], tol: f64) -> bool {
         .is_empty()
 }
 
-/// True if the areas `a` and `b` share any area at all, however small.
+/// True if the areas `a` and `b` overlap, however small the shared area.
+/// Areas that only touch along an edge or at a point share no area and do
+/// not count.
 fn areas_meet(a: &[Contour], b: &[Contour]) -> bool {
     if a.is_empty() || b.is_empty() {
         return false;
@@ -1315,6 +1317,18 @@ pub(crate) mod tests {
         /// How many boxes the grids of the cross-object pass tested on
         /// this thread.
         pub(crate) static BOX_TESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    /// `areas_meet` counts shared area only: squares that touch along an
+    /// edge do not meet, a sliver of overlap does.
+    #[test]
+    fn areas_meet_counts_overlap_not_edge_contact() {
+        let square = |x: f64| -> Vec<Contour> {
+            vec![vec![[x, 0.0], [x + 10.0, 0.0], [x + 10.0, 10.0], [x, 10.0]]]
+        };
+        assert!(!areas_meet(&square(0.0), &square(10.0)), "edge contact");
+        assert!(areas_meet(&square(0.0), &square(9.999)), "overlap");
+        assert!(!areas_meet(&square(0.0), &square(20.0)), "apart");
     }
 
     /// `n` squares of 8 mm on a grid, each overlapping its neighbours by
