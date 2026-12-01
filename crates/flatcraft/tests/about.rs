@@ -15,7 +15,7 @@ use egui::{Event, Modifiers};
 use egui_kittest::kittest::Queryable as _;
 use flatcraft::ui::about::{self, QUOTES};
 use flatcraft::ui::rng::XorShift;
-use flatcraft::ui::{Action, NOTHING_TO_UNDO, PUNCH_IT, PUNCH_IT_ODDS};
+use flatcraft::ui::{Action, NOTHING_TO_REDO, NOTHING_TO_UNDO, PUNCH_IT, PUNCH_IT_ODDS};
 
 fn act(h: &mut AppHarness, action: Action) {
     let ctx = h.ctx.clone();
@@ -284,9 +284,6 @@ fn undo_with_nothing_to_undo_says_great_scott() {
     let s = session(&dir);
     let mut h = harness(&dir, s.clone(), false);
     let doc = s.lock().unwrap().doc().id();
-    act(&mut h, Action::Redo(doc));
-    assert!(!toasts(&h).iter().any(|t| t == NOTHING_TO_UNDO));
-    app_mut(&mut h).ui.toasts.clear();
     act(&mut h, Action::Undo(doc));
     assert_eq!(toasts(&h), vec![NOTHING_TO_UNDO.to_string()]);
     app_mut(&mut h).ui.toasts.clear();
@@ -295,6 +292,36 @@ fn undo_with_nothing_to_undo_says_great_scott() {
     assert_eq!(common::undo_len(&s), 1);
     act(&mut h, Action::Undo(doc));
     assert_eq!(common::undo_len(&s), 0);
+    assert!(toasts(&h).is_empty(), "{:?}", toasts(&h));
+}
+
+#[test]
+fn redo_with_nothing_to_redo_is_a_friendly_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, s.clone(), false);
+    let doc = s.lock().unwrap().doc().id();
+    act(&mut h, Action::Redo(doc));
+    let all: Vec<_> = app(&h)
+        .ui
+        .toasts
+        .iter()
+        .map(|t| (t.kind, t.text.clone()))
+        .collect();
+    assert_eq!(
+        all,
+        vec![(
+            flatcraft::ui::toasts::ToastKind::Info,
+            NOTHING_TO_REDO.to_string()
+        )]
+    );
+    app_mut(&mut h).ui.toasts.clear();
+    // With a change to redo, Redo redoes it and says nothing.
+    import_square(&s);
+    act(&mut h, Action::Undo(doc));
+    assert_eq!(common::undo_len(&s), 0);
+    act(&mut h, Action::Redo(doc));
+    assert_eq!(common::undo_len(&s), 1);
     assert!(toasts(&h).is_empty(), "{:?}", toasts(&h));
 }
 

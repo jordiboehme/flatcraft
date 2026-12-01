@@ -67,6 +67,9 @@ pub use toasts::Toast;
 /// The toast of Undo with nothing to undo.
 pub const NOTHING_TO_UNDO: &str = "Great Scott! Nothing to undo.";
 
+/// The toast of Redo with nothing to redo.
+pub const NOTHING_TO_REDO: &str = "No fate. Nothing to redo.";
+
 /// The toast of about one successful send in [`PUNCH_IT_ODDS`].
 pub const PUNCH_IT: &str = "Punch it.";
 pub const PUNCH_IT_ODDS: usize = 5;
@@ -1613,7 +1616,17 @@ impl FlatCraftApp {
                 }
             }
             Action::Redo(doc_id) => {
-                self.execute("edit.redo", json!({ "doc_id": doc_id }));
+                // Like Undo: an empty stack is a note, not an error.
+                let nothing = {
+                    let s = lock(&self.session);
+                    s.doc_index(doc_id)
+                        .is_ok_and(|i| !s.docs[i].undo.can_redo())
+                };
+                if nothing {
+                    self.toast(Toast::info(NOTHING_TO_REDO));
+                } else {
+                    self.execute("edit.redo", json!({ "doc_id": doc_id }));
+                }
             }
             Action::SetWorkspace(w) => self.ui.workspace = w,
             Action::ShowSimulation => self.show_simulation(),
