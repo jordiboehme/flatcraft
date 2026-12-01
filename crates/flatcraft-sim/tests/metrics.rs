@@ -915,3 +915,16 @@ fn a_travel_out_of_a_junction_still_crosses_its_cut_far_away() {
     let (_, m, _) = sim(&job, Point::new(0.0, -10.0), &s);
     assert_eq!(m.travel_crossings, 1);
 }
+
+#[test]
+fn the_junction_exemption_ends_at_blade_offset_plus_keep_off() {
+    let d = 0.3;
+    let s = SimSettings::float(d);
+    // The exemption reaches d + keep-off = 0.3 + 0.62 = 0.92 mm from the
+    // lift at (0.3, 0). The travel to (-1.3, 5.643) meets the line at
+    // (0, 1.058), 1.1 mm from the lift: just outside, so it counts.
+    let mut job = junction_job(d);
+    job.push(host_line((-1.0, 5.643), (-6.0, 5.643), d, 3));
+    let (_, m, _) = sim(&job, Point::new(0.0, -10.0), &s);
+    assert_eq!(m.travel_crossings, 1);
+}
