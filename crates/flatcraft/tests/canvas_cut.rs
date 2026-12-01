@@ -640,7 +640,6 @@ fn the_canvas_and_the_plan_build_one_cold_cut_geometry() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     overlapping(&s, "merged_outline");
-    let before = flatcraft_engine::job::cut_builds();
     let mut h = harness(&dir, s.clone(), false);
     app_mut(&mut h).ui.prepare.show_kept_waste = true;
     to_prepare(&mut h);
@@ -650,5 +649,10 @@ fn the_canvas_and_the_plan_build_one_cold_cut_geometry() {
         "the canvas got it"
     );
     assert!(app(&h).ui.cut.job().is_some(), "the plan got it");
-    assert_eq!(flatcraft_engine::job::cut_builds() - before, 1);
+    // The builds of this document state's key, so no other test counts.
+    let key = {
+        let st = s.lock().unwrap();
+        (st.doc().id(), st.doc().revision(), st.profiles.revision())
+    };
+    assert_eq!(flatcraft_engine::job::cut_builds(key), 1);
 }

@@ -926,7 +926,6 @@ fn two_workers_of_one_key_build_the_cut_geometry_once() {
     let input = JobInput::of(&s).unwrap().with_seed(None);
     let key = (u64::MAX, 22, 32);
     let (first, second) = (input.clone().shared(key), input.shared(key));
-    let before = cut_builds();
     // The first worker stops in its build until the test opens the gate.
     let (inside_tx, inside_rx) = mpsc::channel::<()>();
     let (gate_tx, gate_rx) = mpsc::channel::<()>();
@@ -948,9 +947,9 @@ fn two_workers_of_one_key_build_the_cut_geometry_once() {
         std::thread::yield_now();
     }
     assert!(!b.is_finished(), "the second worker built on its own");
-    assert_eq!(cut_builds() - before, 1);
+    assert_eq!(cut_builds(key), 1);
     gate_tx.send(()).unwrap();
     let (ga, gb) = (a.join().unwrap().unwrap(), b.join().unwrap());
     assert!(Arc::ptr_eq(&ga, &gb), "one geometry for both");
-    assert_eq!(cut_builds() - before, 1, "one build for the key");
+    assert_eq!(cut_builds(key), 1, "one build for the key");
 }

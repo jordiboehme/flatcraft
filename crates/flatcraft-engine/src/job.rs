@@ -632,8 +632,9 @@ struct Flights {
 static FLIGHTS: std::sync::LazyLock<std::sync::Mutex<Flights>> =
     std::sync::LazyLock::new(Default::default);
 
-/// How many cut geometry builds inputs started (tests).
-static CUT_BUILDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// How many cut geometry builds keyed inputs started, per key (tests).
+static CUT_BUILDS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<ShareKey, u64>>> =
+    std::sync::LazyLock::new(Default::default);
 
 /// How often a waiting worker looks at its own stop flag.
 const SHARE_POLL: std::time::Duration = std::time::Duration::from_millis(10);
@@ -644,11 +645,17 @@ fn flights() -> std::sync::MutexGuard<'static, Flights> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// How many builds of the cut geometry inputs started in this process,
-/// leaving out the ones their seed answered (tests: two workers of one
-/// key start one).
-pub fn cut_builds() -> u64 {
-    CUT_BUILDS.load(std::sync::atomic::Ordering::SeqCst)
+/// How many builds of the cut geometry inputs with the share key `key`
+/// started, leaving out the ones their seed answered (tests: two workers
+/// of one key start one). Per key, so other documents and tests running
+/// at the same time do not count.
+pub fn cut_builds(key: ShareKey) -> u64 {
+    CUT_BUILDS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&key)
+        .copied()
+        .unwrap_or(0)
 }
 
 /// How many workers wait for the running build of `key` (tests).
@@ -802,8 +809,14 @@ impl JobInput {
             .seed
             .as_ref()
             .is_some_and(|g| g.is_for(&self.objects, self.tolerance_mm(), self.min_width_mm()));
-        if !seeded {
-            CUT_BUILDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if let Some(key) = self.cut.share
+            && !seeded
+        {
+            *CUT_BUILDS
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .entry(key)
+                .or_default() += 1;
         }
     }
 
