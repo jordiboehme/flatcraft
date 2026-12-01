@@ -1,8 +1,9 @@
 //! The About dialog: banner, version, release motto, tagline, support
 //! links, credits, a maker quote and the third-party licences. It also
 //! holds two easter eggs: the maker quote changes on every opening, and
-//! five clicks on the banner send a simulated knife along its dotted travel
-//! path, cutting the four shape outlines in order before it drives home.
+//! five clicks on the banner send a simulated knife from home along its
+//! dotted travel path, cutting the four pieces (the last one is the
+//! wordmark) in order before it drives home.
 
 use crate::ui::metrics;
 use std::time::{Duration, Instant};
@@ -90,69 +91,81 @@ pub const TEXT_FADE_IN: Duration = Duration::from_millis(400);
 pub const TEXT_HOLD: Duration = Duration::from_secs(3);
 pub const TEXT_FADE_OUT: Duration = Duration::from_millis(600);
 
-/// The banner image (2560 x 640 pixels, drawn on a 1280 x 320 grid).
+/// The banner image (2560 x 800 pixels, drawn on a 1280 x 400 grid).
 const BANNER_PNG: &[u8] = include_bytes!("../../../../assets/branding/banner.png");
 /// The banner's own coordinate grid (its HTML source).
-const BANNER_GRID: Vec2 = Vec2::new(1280.0, 320.0);
+const BANNER_GRID: Vec2 = Vec2::new(1280.0, 400.0);
 
 // The geometry below is copied from assets/branding/banner.html, in its
-// 1280 x 320 space; the test `knife_geometry_is_the_banner_html` keeps
-// them in step.
+// 1280 x 400 space: the cut lines left in the sheet (`class="k-paper"`),
+// the dotted travel path, the start dots and the cut order badges. The
+// test `knife_geometry_is_the_banner_html` keeps them in step.
 
-/// Where the dotted teal travel path starts (its first point).
-pub const TRAVEL_START: (f64, f64) = (690.0, 300.0);
-/// The circle (shape 1): centre and radius. Its cut starts and ends at
-/// the rightmost point, where the travel path meets it.
-pub const CIRCLE: (f64, f64, f64) = (770.0, 190.0, 44.0);
-/// The square (shape 2): x, y, width, height. The cut starts at x, y.
-pub const SQUARE: (f64, f64, f64, f64) = (850.0, 140.0, 80.0, 80.0);
-/// The star (shape 3), from its top point.
+/// The knife's home: the home mark at the grid origin, where the dotted
+/// travel path starts.
+pub const HOME: (f64, f64) = (40.5, 68.0);
+/// Where the dotted travel path starts (its first point): home.
+pub const TRAVEL_START: (f64, f64) = HOME;
+/// The circle (piece 1): centre and radius. Its cut starts and ends at
+/// the top, where the travel path meets it.
+pub const CIRCLE: (f64, f64, f64) = (160.0, 250.0, 40.0);
+/// The square (piece 2): x, y, width, height. The cut starts at x, y.
+pub const SQUARE: (f64, f64, f64, f64) = (260.0, 120.0, 80.0, 80.0);
+/// The star (piece 3), from its top point.
 pub const STAR: [(f64, f64); 10] = [
-    (1030.0, 128.0),
-    (1042.93, 162.2),
-    (1079.45, 163.93),
-    (1050.92, 186.8),
-    (1060.56, 222.07),
-    (1030.0, 202.0),
-    (999.44, 222.07),
-    (1009.08, 186.8),
-    (980.55, 163.93),
-    (1017.07, 162.2),
+    (460.0, 210.0),
+    (470.8, 238.8),
+    (501.6, 240.2),
+    (477.5, 259.3),
+    (485.7, 289.0),
+    (460.0, 272.1),
+    (434.3, 289.0),
+    (442.5, 259.3),
+    (418.4, 240.2),
+    (449.2, 238.8),
 ];
-/// The F (shape 4), from its bottom-left corner.
-pub const LETTER_F: [(f64, f64); 10] = [
-    (1130.0, 240.0),
-    (1130.0, 130.0),
-    (1200.0, 130.0),
-    (1200.0, 152.0),
-    (1152.0, 152.0),
-    (1152.0, 176.0),
-    (1188.0, 176.0),
-    (1188.0, 196.0),
-    (1152.0, 196.0),
-    (1152.0, 240.0),
+/// The wordmark (piece 4) is the text "FlatCraft" at this x and baseline,
+/// in IBM Plex Sans Bold, this size and this letter spacing.
+pub const WORDMARK_TEXT: &str = "FlatCraft";
+pub const WORDMARK_AT: (f64, f64) = (630.0, 218.0);
+pub const WORDMARK_SIZE: f64 = 140.0;
+pub const WORDMARK_SPACING: f64 = -2.8;
+/// The wordmark's start point as the banner marks it (start dot, badge
+/// and end of the travel path): the top left corner of the F.
+pub const WORDMARK_START: (f64, f64) = (639.0, 120.0);
+/// The outlines of [`WORDMARK_TEXT`], one closed contour per string, in
+/// banner units relative to [`WORDMARK_AT`] (y down, baseline at 0). The
+/// F comes first and starts at its top left corner; the last t starts at
+/// its top, so the way home leaves upwards.
+///
+/// Made once from `site/assets/fonts/IBMPlexSans-Bold-Latin1.woff2` (the
+/// font the banner renders with): fontTools turns it into a TTF, `hb-shape
+/// --features=-liga,-clig,-dlig` gives the advances with kerning, every
+/// glyph moves on by its advance times 140/1000 plus the -2.8 letter
+/// spacing, and the TrueType quadratics are written out as `Q` segments,
+/// rounded to 0.01.
+pub const WORDMARK: [&str; 11] = [
+    "M10.78 -97.72 L75.6 -97.72 L75.6 -78.82 L32.06 -78.82 L32.06 -58.8 L69.16 -58.8 L69.16 -40.04 L32.06 -40.04 L32.06 0 L10.78 0 L10.78 -97.72 Z",
+    "M109.34 0 Q98.7 0 93.73 -5.18 Q88.76 -10.36 88.76 -20.16 L88.76 -103.6 L109.48 -103.6 L109.48 -16.1 L118.72 -16.1 L118.72 0 L109.34 0 Z",
+    "M182.7 0 Q177.1 0 173.39 -3.5 Q169.68 -7 168.7 -12.88 L167.86 -12.88 Q166.18 -5.74 160.44 -2.03 Q154.7 1.68 146.3 1.68 Q135.24 1.68 129.36 -4.2 Q123.48 -10.08 123.48 -19.74 Q123.48 -31.36 131.95 -37.03 Q140.42 -42.7 154.98 -42.7 L166.6 -42.7 L166.6 -47.32 Q166.6 -52.64 163.8 -55.79 Q161 -58.94 154.42 -58.94 Q148.26 -58.94 144.62 -56.28 Q140.98 -53.62 138.6 -50.26 L126.28 -61.18 Q130.76 -67.76 137.55 -71.47 Q144.34 -75.18 155.96 -75.18 Q171.64 -75.18 179.48 -68.32 Q187.32 -61.46 187.32 -48.3 L187.32 -16.1 L194.18 -16.1 L194.18 0 L182.7 0 Z",
+    "M154 -12.74 Q159.18 -12.74 162.89 -14.98 Q166.6 -17.22 166.6 -22.26 L166.6 -30.94 L156.52 -30.94 Q144.34 -30.94 144.34 -22.68 L144.34 -20.58 Q144.34 -16.52 146.86 -14.63 Q149.38 -12.74 154 -12.74 Z",
+    "M230.16 0 Q219.38 0 213.85 -5.46 Q208.32 -10.92 208.32 -21.42 L208.32 -57.4 L197.96 -57.4 L197.96 -73.5 L203.14 -73.5 Q207.34 -73.5 208.88 -75.53 Q210.42 -77.56 210.42 -81.34 L210.42 -93.38 L229.04 -93.38 L229.04 -73.5 L243.6 -73.5 L243.6 -57.4 L229.04 -57.4 L229.04 -16.1 L242.48 -16.1 L242.48 0 L230.16 0 Z",
+    "M295.82 1.68 Q285.88 1.68 277.9 -1.47 Q269.92 -4.62 264.32 -10.85 Q258.72 -17.08 255.64 -26.39 Q252.56 -35.7 252.56 -48.16 Q252.56 -60.48 255.64 -70.07 Q258.72 -79.66 264.32 -86.17 Q269.92 -92.68 277.9 -96.04 Q285.88 -99.4 295.82 -99.4 Q309.4 -99.4 318.22 -93.87 Q327.04 -88.34 332.36 -76.44 L314.02 -66.92 Q312.06 -73.08 307.93 -76.79 Q303.8 -80.5 295.82 -80.5 Q286.44 -80.5 280.77 -74.41 Q275.1 -68.32 275.1 -56.7 L275.1 -41.02 Q275.1 -29.4 280.77 -23.31 Q286.44 -17.22 295.82 -17.22 Q303.66 -17.22 308.35 -21.49 Q313.04 -25.76 315.28 -31.78 L332.64 -21.7 Q327.18 -10.5 318.29 -4.41 Q309.4 1.68 295.82 1.68 Z",
+    "M343.56 0 L343.56 -73.5 L364.28 -73.5 L364.28 -57.54 L364.98 -57.54 Q365.54 -60.62 366.94 -63.49 Q368.34 -66.36 370.65 -68.6 Q372.96 -70.84 376.18 -72.17 Q379.4 -73.5 383.74 -73.5 L387.38 -73.5 L387.38 -54.18 L382.2 -54.18 Q373.1 -54.18 368.69 -51.8 Q364.28 -49.42 364.28 -42.98 L364.28 0 L343.56 0 Z",
+    "M449.68 0 Q444.08 0 440.37 -3.5 Q436.66 -7 435.68 -12.88 L434.84 -12.88 Q433.16 -5.74 427.42 -2.03 Q421.68 1.68 413.28 1.68 Q402.22 1.68 396.34 -4.2 Q390.46 -10.08 390.46 -19.74 Q390.46 -31.36 398.93 -37.03 Q407.4 -42.7 421.96 -42.7 L433.58 -42.7 L433.58 -47.32 Q433.58 -52.64 430.78 -55.79 Q427.98 -58.94 421.4 -58.94 Q415.24 -58.94 411.6 -56.28 Q407.96 -53.62 405.58 -50.26 L393.26 -61.18 Q397.74 -67.76 404.53 -71.47 Q411.32 -75.18 422.94 -75.18 Q438.62 -75.18 446.46 -68.32 Q454.3 -61.46 454.3 -48.3 L454.3 -16.1 L461.16 -16.1 L461.16 0 L449.68 0 Z",
+    "M420.98 -12.74 Q426.16 -12.74 429.87 -14.98 Q433.58 -17.22 433.58 -22.26 L433.58 -30.94 L423.5 -30.94 Q411.32 -30.94 411.32 -22.68 L411.32 -20.58 Q411.32 -16.52 413.84 -14.63 Q416.36 -12.74 420.98 -12.74 Z",
+    "M475.86 -57.4 L465.5 -57.4 L465.5 -73.5 L475.86 -73.5 L475.86 -82.18 Q475.86 -92.82 481.46 -98.21 Q487.06 -103.6 497.84 -103.6 L511.28 -103.6 L511.28 -87.5 L496.58 -87.5 L496.58 -73.5 L511.28 -73.5 L511.28 -57.4 L496.58 -57.4 L496.58 0 L475.86 0 L475.86 -57.4 Z",
+    "M525.98 -93.38 L544.6 -93.38 L544.6 -73.5 L559.16 -73.5 L559.16 -57.4 L544.6 -57.4 L544.6 -16.1 L558.04 -16.1 L558.04 0 L545.72 0 Q534.94 0 529.41 -5.46 Q523.88 -10.92 523.88 -21.42 L523.88 -57.4 L513.52 -57.4 L513.52 -73.5 L518.7 -73.5 Q522.9 -73.5 524.44 -75.53 Q525.98 -77.56 525.98 -81.34 L525.98 -93.38 Z",
 ];
-/// The numbered badges 1 to 4 (centres, radius 12). Badge k lights up
-/// when the outline of shape k is cut.
-pub const BADGES: [(f32, f32); 4] = [
-    (728.0, 136.0),
-    (890.0, 104.0),
-    (970.0, 104.0),
-    (1112.0, 104.0),
-];
-const BADGE_RADIUS: f32 = 12.0;
-/// The text block's left edge (`left: 72px`).
-const TEXT_LEFT: f32 = 72.0;
-
-/// The knife's home, at the bottom left of the banner. The way home runs
-/// along the bottom edge, under the free space where "End of line." shows.
-pub const HOME: (f64, f64) = (24.0, 312.0);
-/// The corner the knife turns at on its way home from the F.
-const HOME_TURN: (f64, f64) = (1130.0, 312.0);
-/// "End of line.": its left edge and vertical centre, in the free space
-/// under the tagline and the line under it (which ends at about y 250),
-/// left of the travel path.
-const TEXT_AT: (f32, f32) = (TEXT_LEFT, 283.0);
+/// The numbered badges 1 to 4 (centres, radius 14). Badge k lights up
+/// when the outline of piece k is cut.
+pub const BADGES: [(f32, f32); 4] = [(160.0, 186.0), (260.0, 96.0), (460.0, 186.0), (639.0, 96.0)];
+const BADGE_RADIUS: f32 = 14.0;
+/// "End of line.": its left edge (the grid origin) and vertical centre,
+/// in the free mat under the circle and the star, left of the tagline
+/// (which starts at x 642).
+const TEXT_AT: (f32, f32) = (40.0, 350.0);
+const TEXT_RIGHT: f32 = 630.0;
 
 /// Banner units per simulated millimetre.
 const UNITS_PER_MM: f64 = 10.0;
@@ -161,6 +174,10 @@ const TRAIL_STEP_MM: f64 = 0.4;
 /// Animation speeds, blade down and up, in mm (of the banner) per second.
 const CUT_SPEED: f64 = 70.0;
 const TRAVEL_SPEED: f64 = 220.0;
+/// The banner's cut colour (`--cut`, neon magenta): the knife and its cuts.
+const CUT: Color32 = Color32::from_rgb(0xFF, 0x3D, 0x8B);
+/// The banner's paper colour (`--paper`): the ring around the knife tip.
+const PAPER: Color32 = Color32::from_rgb(0xF3, 0xEC, 0xDD);
 /// The support buttons' colour (Ko-fi and PayPal).
 const PINK: Color32 = Color32::from_rgb(0xE2, 0x4A, 0x8D);
 const WIDTH: f32 = 560.0;
@@ -186,8 +203,8 @@ pub struct TrailPoint {
     pub secs: f32,
     /// The blade is down on the move into this point.
     pub down: bool,
-    /// The shape (0 to 3) being cut or travelled to; `None` on the way
-    /// to the travel path and on the way home.
+    /// The piece (0 to 3) being cut or travelled to; `None` on the way
+    /// home.
     pub shape: Option<usize>,
 }
 
@@ -196,7 +213,7 @@ pub struct TrailPoint {
 pub struct Knife {
     pub started: Instant,
     pub trail: Vec<TrailPoint>,
-    /// When the cut of each shape starts and ends, in seconds.
+    /// When the cut of each piece starts and ends, in seconds.
     pub cut_start: [f32; 4],
     pub cut_end: [f32; 4],
     /// When the knife is home.
@@ -309,13 +326,15 @@ fn mm((x, y): (f64, f64)) -> Point {
     Point::new(x / UNITS_PER_MM, y / UNITS_PER_MM)
 }
 
-/// The four outlines as closed rings in mm, each starting (and ending)
-/// where the travel path meets it.
-pub fn outlines() -> [Vec<Point>; 4] {
+/// The outlines as closed rings in mm with the piece (0 to 3) each one
+/// belongs to, in cut order. Each ring starts (and ends) where the travel
+/// path meets it; the wordmark (piece 4, index 3) is several rings.
+pub fn outlines() -> Vec<(usize, Vec<Point>)> {
     let (cx, cy, r) = CIRCLE;
     let circle = (0..=96)
         .map(|i| {
-            let a = std::f64::consts::TAU * f64::from(i) / 96.0;
+            // From the top, clockwise on the screen.
+            let a = std::f64::consts::TAU * f64::from(i) / 96.0 - std::f64::consts::FRAC_PI_2;
             mm((cx + r * a.cos(), cy + r * a.sin()))
         })
         .collect();
@@ -324,26 +343,49 @@ pub fn outlines() -> [Vec<Point>; 4] {
         .into_iter()
         .map(mm)
         .collect();
-    let ring = |pts: &[(f64, f64)]| {
-        pts.iter()
-            .chain(pts.first())
-            .copied()
-            .map(mm)
-            .collect::<Vec<_>>()
-    };
-    [circle, square, ring(&STAR), ring(&LETTER_F)]
+    let star = STAR.iter().chain(STAR.first()).copied().map(mm).collect();
+    let mut out = vec![(0, circle), (1, square), (2, star)];
+    out.extend(wordmark().into_iter().map(|ring| (3, ring)));
+    out
 }
 
-/// Simulates a 0.25 mm drag knife: from home to the start of the dotted
-/// travel path, then along it to each shape in turn (flatcraft_sim does
-/// the cuts and the travel between them), then home along the bottom.
+/// The wordmark's contours, flattened, in mm.
+fn wordmark() -> Vec<Vec<Point>> {
+    WORDMARK
+        .iter()
+        .map(|d| {
+            let mut path = kurbo::BezPath::from_svg(d).unwrap_or_default();
+            path.apply_affine(kurbo::Affine::translate(WORDMARK_AT));
+            let mut ring = Vec::new();
+            // 0.05 banner units: well under a pixel of the dialog.
+            kurbo::flatten(path, 0.05, |el| match el {
+                kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) => ring.push(mm((p.x, p.y))),
+                kurbo::PathEl::ClosePath => {
+                    if let Some(&first) = ring.first()
+                        && ring.last() != Some(&first)
+                    {
+                        ring.push(first);
+                    }
+                }
+                _ => {}
+            });
+            ring
+        })
+        .collect()
+}
+
+/// Simulates a 0.25 mm drag knife: from home along the dotted travel path
+/// to each piece in turn (flatcraft_sim does the cuts and the travel
+/// between them), then up from the end of the wordmark and home along
+/// the top of the mat.
 pub fn knife(now: Instant) -> Knife {
-    let paths: Vec<Toolpath> = outlines()
-        .into_iter()
+    let rings = outlines();
+    let paths: Vec<Toolpath> = rings
+        .iter()
         .enumerate()
-        .map(|(i, points)| {
+        .map(|(i, (_, points))| {
             Toolpath::new(
-                points,
+                points.clone(),
                 true,
                 PathRef {
                     object: ObjectId(i as u64),
@@ -352,6 +394,7 @@ pub fn knife(now: Instant) -> Knife {
             )
         })
         .collect();
+    let piece = |toolpath: usize| rings.get(toolpath).map(|r| r.0);
     let start = mm(TRAVEL_START);
     let trace = simulate(&paths, start, &SimSettings::float(0.25));
     let samples: Vec<_> = trace.iter().flat_map(|t| &t.samples).collect();
@@ -375,7 +418,9 @@ pub fn knife(now: Instant) -> Knife {
             shape: None,
         });
     };
-    travel_to(&mut trail, &mut secs, &mut last, start);
+    if start != last {
+        travel_to(&mut trail, &mut secs, &mut last, start);
+    }
     // Along the simulation: time by the axis travel, blade down slower.
     let mut prev_t = samples.first().map_or(0.0, |s| s.t_mm);
     let mut kept_t = f64::NEG_INFINITY;
@@ -383,13 +428,14 @@ pub fn knife(now: Instant) -> Knife {
         let speed = if s.down { CUT_SPEED } else { TRAVEL_SPEED };
         secs += (s.t_mm - prev_t) / speed;
         prev_t = s.t_mm;
-        let prev = trail.last().copied();
-        let changed = prev.is_some_and(|p| p.down != s.down || p.shape != Some(s.toolpath));
-        // The last sample before the blade goes up or down (or the next
-        // shape starts) stays too, so a cut ends where it really ends.
-        let end = samples
-            .get(i + 1)
-            .is_none_or(|n| n.down != s.down || n.toolpath != s.toolpath);
+        let run = |n: &&flatcraft_sim::Sample| n.down != s.down || n.toolpath != s.toolpath;
+        // The first and the last sample of a run (blade down or up, one
+        // contour) stay, so a cut starts and ends where it really does.
+        let changed = i
+            .checked_sub(1)
+            .and_then(|j| samples.get(j))
+            .is_some_and(run);
+        let end = samples.get(i + 1).is_none_or(run);
         if s.t_mm - kept_t < TRAIL_STEP_MM && !changed && !end {
             continue;
         }
@@ -398,11 +444,12 @@ pub fn knife(now: Instant) -> Knife {
             at: to_banner(s.tip),
             secs: secs as f32,
             down: s.down,
-            shape: Some(s.toolpath),
+            shape: piece(s.toolpath),
         });
     }
     last = samples.last().map_or(start, |s| s.axis);
-    travel_to(&mut trail, &mut secs, &mut last, mm(HOME_TURN));
+    let turn = Point::new(last.x, mm(HOME).y);
+    travel_to(&mut trail, &mut secs, &mut last, turn);
     travel_to(&mut trail, &mut secs, &mut last, mm(HOME));
 
     let mut cut_start = [f32::INFINITY; 4];
@@ -439,7 +486,7 @@ fn banner_texture(ctx: &egui::Context) -> TextureHandle {
     tex
 }
 
-/// Halves premultiplied RGBA with a 2x2 box filter, so the 4.5x shrink in
+/// Halves premultiplied RGBA with a 2x2 box filter, so the 2.3x shrink in
 /// the dialog does not alias.
 fn halve(w: usize, h: usize, rgba: &[u8]) -> egui::ColorImage {
     let (hw, hh) = ((w / 2).max(1), (h / 2).max(1));
@@ -500,7 +547,7 @@ pub fn show(
             if st.licenses {
                 licenses(ui, st);
             } else {
-                banner(ui, st, t, radius, now);
+                banner(ui, st, radius, now);
                 egui::Frame::new()
                     .inner_margin(egui::Margin::symmetric(
                         metrics::SPACE_24 as i8,
@@ -514,7 +561,7 @@ pub fn show(
     }
 }
 
-fn banner(ui: &mut Ui, st: &mut AboutState, t: &Tokens, radius: CornerRadius, now: Instant) {
+fn banner(ui: &mut Ui, st: &mut AboutState, radius: CornerRadius, now: Instant) {
     let tex = banner_texture(ui.ctx());
     let size = Vec2::new(WIDTH, WIDTH * BANNER_GRID.y / BANNER_GRID.x);
     let top = CornerRadius {
@@ -548,8 +595,8 @@ fn banner(ui: &mut Ui, st: &mut AboutState, t: &Tokens, radius: CornerRadius, no
     let secs = now.saturating_duration_since(knife.started).as_secs_f32();
     let fade = knife.trail_alpha(now);
     let painter = ui.painter_at(rect);
-    let cut = egui::Stroke::new(2.0, t.accent_cut.gamma_multiply(fade));
-    let travel = egui::Stroke::new(1.0, t.accent_cut.gamma_multiply(0.35 * fade));
+    let cut = egui::Stroke::new(2.0, CUT.gamma_multiply(fade));
+    let travel = egui::Stroke::new(1.0, CUT.gamma_multiply(0.35 * fade));
     let trail = knife.trail_at(secs);
     // Runs of the same kind (cut or travel) become one line each.
     let mut i = 1;
@@ -565,15 +612,11 @@ fn banner(ui: &mut Ui, st: &mut AboutState, t: &Tokens, radius: CornerRadius, no
     for (k, &(x, y)) in BADGES.iter().enumerate() {
         if knife.cut_end[k] <= secs {
             let c = to_screen(Pos2::new(x, y));
-            painter.circle_filled(
-                c,
-                BADGE_RADIUS * scale,
-                t.accent_cut.gamma_multiply(0.45 * fade),
-            );
+            painter.circle_filled(c, BADGE_RADIUS * scale, CUT.gamma_multiply(0.45 * fade));
             painter.circle_stroke(
                 c,
                 BADGE_RADIUS * scale + 1.0,
-                egui::Stroke::new(2.0, t.accent_cut.gamma_multiply(fade)),
+                egui::Stroke::new(2.0, CUT.gamma_multiply(fade)),
             );
         }
     }
@@ -581,15 +624,15 @@ fn banner(ui: &mut Ui, st: &mut AboutState, t: &Tokens, radius: CornerRadius, no
         && let Some(tip) = trail.last()
     {
         let p = to_screen(tip.at);
-        painter.circle_filled(p, 4.0, t.accent_cut);
-        painter.circle_stroke(p, 6.0, egui::Stroke::new(1.0, Color32::WHITE));
+        painter.circle_filled(p, 4.0, CUT);
+        painter.circle_stroke(p, 6.0, egui::Stroke::new(1.0, PAPER));
     }
     let alpha = knife.text_alpha(now);
     if alpha > 0.0 {
         // Left-aligned and vertically centred on TEXT_AT, in a band that
-        // ends before the travel path starts (x 690).
+        // ends before the tagline starts.
         let left_mid = to_screen(Pos2::new(TEXT_AT.0, TEXT_AT.1));
-        let right = to_screen(Pos2::new(TRAVEL_START.0 as f32, TEXT_AT.1)).x;
+        let right = to_screen(Pos2::new(TEXT_RIGHT, TEXT_AT.1)).x;
         let band = egui::Rect::from_min_max(
             left_mid - Vec2::new(0.0, 20.0),
             Pos2::new(right, left_mid.y + 20.0),
@@ -602,7 +645,7 @@ fn banner(ui: &mut Ui, st: &mut AboutState, t: &Tokens, radius: CornerRadius, no
                 egui::Label::new(
                     RichText::new(END_OF_LINE)
                         .font(metrics::display())
-                        .color(t.accent_cut.gamma_multiply(alpha)),
+                        .color(CUT.gamma_multiply(alpha)),
                 )
                 .selectable(false),
             );
@@ -715,30 +758,35 @@ mod tests {
     #[test]
     fn knife_cuts_the_shapes_in_order_and_ends_home() {
         let k = knife(Instant::now());
-        // Shape k is cut completely before shape k + 1 starts.
+        // Piece k is cut completely before piece k + 1 starts.
         for w in 0..3 {
             assert!(k.cut_start[w] < k.cut_end[w], "{k:?}");
-            assert!(k.cut_end[w] < k.cut_start[w + 1], "shape {w}");
+            assert!(k.cut_end[w] < k.cut_start[w + 1], "piece {w}");
         }
-        // The F is cut: blade-down points run around its whole outline.
-        let f: Vec<Pos2> = k
+        assert!(k.cut_start[3] < k.cut_end[3]);
+        // The wordmark is cut: blade-down points run along every contour.
+        let cut: Vec<Pos2> = k
             .trail
             .iter()
             .filter(|p| p.down && p.shape == Some(3))
             .map(|p| p.at)
             .collect();
-        for &(x, y) in &LETTER_F {
-            let corner = Pos2::new(x as f32, y as f32);
-            let near = f
-                .iter()
-                .map(|p| p.distance(corner))
-                .fold(f32::MAX, f32::min);
-            // The tip trails the axis by 0.25 mm (2.5 banner units).
-            assert!(near < 6.0, "F corner {corner:?} not cut ({near})");
+        let rings = wordmark();
+        assert_eq!(rings.len(), WORDMARK.len());
+        for ring in &rings {
+            for p in ring.iter().step_by(4) {
+                let at = Pos2::new((p.x * UNITS_PER_MM) as f32, (p.y * UNITS_PER_MM) as f32);
+                let near = cut.iter().map(|c| c.distance(at)).fold(f32::MAX, f32::min);
+                // The tip trails the axis by 0.25 mm (2.5 banner units).
+                assert!(near < 6.0, "wordmark point {at:?} not cut ({near})");
+            }
         }
-        // Between the shapes the blade is up, along the dotted path.
-        let start = k.trail.iter().position(|p| p.shape.is_some()).unwrap();
-        assert!(k.trail[start].at.distance(Pos2::new(690.0, 300.0)) < 3.0);
+        // The knife starts at home, on the dotted path, the blade up.
+        let first = k.trail[0];
+        assert_eq!(first.at, Pos2::new(HOME.0 as f32, HOME.1 as f32));
+        let start = TRAVEL_START;
+        assert_eq!(first.at, Pos2::new(start.0 as f32, start.1 as f32));
+        assert!(!k.trail[1].down);
         // Home at the end, the blade up.
         let end = k.trail.last().unwrap();
         assert_eq!(end.at, Pos2::new(HOME.0 as f32, HOME.1 as f32));
@@ -750,12 +798,13 @@ mod tests {
     #[test]
     fn every_cut_ends_as_a_cut() {
         let k = knife(Instant::now());
-        // The simulation's last blade-down point of each shape, unthinned.
-        let paths: Vec<Toolpath> = outlines()
-            .into_iter()
-            .map(|p| {
+        // The simulation's last blade-down point of each piece, unthinned.
+        let rings = outlines();
+        let paths: Vec<Toolpath> = rings
+            .iter()
+            .map(|(_, p)| {
                 Toolpath::new(
-                    p,
+                    p.clone(),
                     true,
                     PathRef {
                         object: ObjectId(0),
@@ -765,11 +814,11 @@ mod tests {
             })
             .collect();
         let trace = simulate(&paths, mm(TRAVEL_START), &SimSettings::float(0.25)).unwrap();
-        for shape in 0..4 {
+        for piece in 0..4 {
             let last = trace
                 .samples
                 .iter()
-                .rfind(|s| s.down && s.toolpath == shape)
+                .rfind(|s| s.down && rings[s.toolpath].0 == piece)
                 .unwrap();
             let want = Pos2::new(
                 (last.tip.x * UNITS_PER_MM) as f32,
@@ -778,12 +827,12 @@ mod tests {
             let drawn = k
                 .trail
                 .iter()
-                .rfind(|p| p.down && p.shape == Some(shape))
+                .rfind(|p| p.down && p.shape == Some(piece))
                 .unwrap();
-            assert_eq!(drawn.at, want, "shape {shape}");
+            assert_eq!(drawn.at, want, "piece {piece}");
             // The next point is travel: the cut is not drawn on into it.
             let i = k.trail.iter().position(|p| p == drawn).unwrap();
-            assert!(!k.trail[i + 1].down, "shape {shape}");
+            assert!(!k.trail[i + 1].down, "piece {piece}");
         }
     }
 
@@ -805,64 +854,109 @@ mod tests {
         assert!((2.0..8.0).contains(&k.run_secs), "{}", k.run_secs);
     }
 
-    /// The constants are the banner's own geometry.
+    /// The constants are the banner's own geometry. The markup is read
+    /// through its stable hooks (classes, `d` values, transforms and
+    /// shape attributes), never through colours.
     #[test]
     fn knife_geometry_is_the_banner_html() {
         let html = include_str!("../../../../assets/branding/banner.html");
+        let n = |v: f64| format!("{v}");
+        // The element that starts with `open`, up to its first `</g>`.
         let group = |open: &str| {
             let i = html.find(open).unwrap_or_else(|| panic!("no {open}"));
             let j = html[i..].find("</g>").unwrap() + i;
             &html[i..j]
         };
-        let n = |v: f64| format!("{v}");
-        let travel = group(r##"<g fill="none" stroke="#7FE0D2" stroke-opacity="0.6""##);
-        let pts = [
-            TRAVEL_START,
-            (CIRCLE.0 + CIRCLE.2, CIRCLE.1),
+        assert!(html.contains(&format!(
+            r#"viewBox="0 0 {} {}""#,
+            BANNER_GRID.x, BANNER_GRID.y
+        )));
+
+        // Home: the home mark at the grid origin, where the travel starts.
+        let home = format!(r#"<circle cx="{}" cy="{}" r="7"/>"#, n(HOME.0), n(HOME.1));
+        assert!(html.contains(&home), "{home}");
+
+        // The dotted travel path: home, then the start of each piece.
+        let starts = [
+            (CIRCLE.0, CIRCLE.1 - CIRCLE.2),
             (SQUARE.0, SQUARE.1),
             STAR[0],
-            LETTER_F[0],
+            WORDMARK_START,
         ];
-        for w in pts.windows(2) {
-            let d = format!(
-                r#"<path d="M{} {} L{} {}">"#,
-                n(w[0].0),
-                n(w[0].1),
-                n(w[1].0),
-                n(w[1].1)
-            );
-            assert!(travel.contains(&d), "{d}");
+        let mut d = format!("M{} {}", n(TRAVEL_START.0), n(TRAVEL_START.1));
+        for (x, y) in starts {
+            d += &format!(" L{} {}", n(x), n(y));
         }
-        let outlines = group(r##"<g fill="none" stroke="#F2A33A" stroke-opacity="0.6""##);
+        let travel = format!(r#"<path d="{d}" fill="none" class="k-mat-line""#);
+        assert!(html.contains(&travel), "{travel}");
+
+        // The start dots.
+        let dots = group(r#"<g class="f-paper">"#);
+        for (x, y) in starts {
+            let want = format!(r#"<circle cx="{}" cy="{}" r="4.5"/>"#, n(x), n(y));
+            assert!(dots.contains(&want), "{want}");
+        }
+
+        // The cut lines left in the sheet: the outlines the knife cuts.
+        let sheet = group(r#"<g fill="none" class="k-paper""#);
         let (cx, cy, r) = CIRCLE;
         let (x, y, w, h) = SQUARE;
         let star: Vec<String> = STAR
             .iter()
             .map(|p| format!("{},{}", n(p.0), n(p.1)))
             .collect();
-        let f: Vec<String> = LETTER_F
-            .iter()
-            .map(|p| format!("{} {}", n(p.0), n(p.1)))
-            .collect();
         for want in [
-            format!(r#"<circle cx="{}" cy="{}" r="{}">"#, n(cx), n(cy), n(r)),
+            format!(r#"<circle cx="{}" cy="{}" r="{}"/>"#, n(cx), n(cy), n(r)),
             format!(
-                r#"<rect x="{}" y="{}" width="{}" height="{}">"#,
+                r#"<rect x="{}" y="{}" width="{}" height="{}"/>"#,
                 n(x),
                 n(y),
                 n(w),
                 n(h)
             ),
-            format!(r#"<polygon points="{}">"#, star.join(" ")),
-            format!(r#"<path d="M{} Z">"#, f.join(" L")),
+            format!(r#"<polygon points="{}"/>"#, star.join(" ")),
+            format!(
+                r#"<text x="{}" y="{}" font-family="IBM Plex Sans" font-weight="700" font-size="{}" letter-spacing="{}">{WORDMARK_TEXT}</text>"#,
+                n(WORDMARK_AT.0),
+                n(WORDMARK_AT.1),
+                n(WORDMARK_SIZE),
+                n(WORDMARK_SPACING)
+            ),
         ] {
-            assert!(outlines.contains(&want), "{want}");
+            assert!(sheet.contains(&want), "{want}");
         }
+
+        // The wordmark outline starts at the F's top left corner, which
+        // the banner marks with the start dot (radius 4.5) and the fresh
+        // cut along its top edge.
+        let rings = wordmark();
+        let f = rings[0][0];
+        let (fx, fy) = (f.x * UNITS_PER_MM, f.y * UNITS_PER_MM);
+        let off = (fx - WORDMARK_START.0).hypot(fy - WORDMARK_START.1);
+        assert!(off < 4.5, "wordmark starts at {fx}, {fy}");
+        let fresh = format!(r#"<path d="M{} {:.1} H"#, n(WORDMARK_START.0), fy);
+        assert!(html.contains(&fresh), "{fresh}");
+        // Its contours stay inside the wordmark's line box.
+        let em = WORDMARK_SIZE;
+        for ring in &rings {
+            for p in ring {
+                let (px, py) = (p.x * UNITS_PER_MM, p.y * UNITS_PER_MM);
+                assert!(
+                    (WORDMARK_AT.0..WORDMARK_AT.0 + 5.0 * em).contains(&px),
+                    "{px}"
+                );
+                assert!(
+                    (WORDMARK_AT.1 - em..WORDMARK_AT.1 + 0.3 * em).contains(&py),
+                    "{py}"
+                );
+            }
+        }
+
+        // The cut order badges, centred above each start point.
         for (x, y) in BADGES {
-            let want = format!(r#"<circle cx="{x}" cy="{y}" r="{BADGE_RADIUS}""#);
+            let want = format!(r#"<g transform="translate({x} {y})"><circle r="{BADGE_RADIUS}""#);
             assert!(html.contains(&want), "{want}");
         }
-        assert!(html.contains(&format!("left: {TEXT_LEFT}px")));
     }
 
     #[test]

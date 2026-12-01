@@ -416,7 +416,8 @@ fn the_banner_spans_the_dialog_and_the_buttons_are_centred() {
     open_about(&mut h);
     let banner = h.get_by_label(about::BANNER_NAME).rect();
     assert!((banner.width() - 560.0).abs() < 1.0, "{banner:?}");
-    assert!((banner.height() - 140.0).abs() < 1.0, "{banner:?}");
+    // The banner is 1280 x 400, so 560 wide is 175 high.
+    assert!((banner.height() - 175.0).abs() < 1.0, "{banner:?}");
     let left = h.get_by_role_and_label(Role::Button, "Ko-fi").rect();
     let right = h.get_by_role_and_label(Role::Button, "GitHub").rect();
     let gap_left = left.left() - banner.left();
