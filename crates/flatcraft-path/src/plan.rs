@@ -625,6 +625,13 @@ pub fn plan_with_regions(
         mode_of,
         unit_of,
         s.cutting_area,
+        weed::clamp_area(
+            s.cutting_area,
+            match s.compensation {
+                crate::knife::Compensation::Host(h) => Some(h.offset_mm),
+                crate::knife::Compensation::Tip => None,
+            },
+        ),
         &s.weed,
     );
     let toolpaths = weed::sequence(toolpaths, &weeds, s);

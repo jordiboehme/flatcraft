@@ -123,18 +123,40 @@ pub fn generate(
     area: Rect,
     s: &WeedSettings,
 ) -> Weeds {
-    generate_with_regions(design, &Regions::new(), mode_of, unit_of, area, s)
+    generate_with_regions(design, &Regions::new(), mode_of, unit_of, area, area, s)
+}
+
+/// Room for rounding to plotter steps, mm, on top of the host offset in
+/// [`clamp_area`].
+pub const HOST_EDGE_ROUNDING_MM: f64 = 0.05;
+
+/// The rectangle the weed boxes and lines are clamped to: the cutting
+/// area, or with host compensation of offset `d` the area inset by `d`
+/// (plus [`HOST_EDGE_ROUNDING_MM`]). With host compensation the holder runs
+/// up to `d` outside the tip's path (ahead of it on a line, round a corner
+/// on its pivot arc), so a weed box clamped to the area's very edge would
+/// put the holder outside the media and get the whole job refused, with
+/// the person's design named as the culprit. Inset, the box stays
+/// sendable; a box that no longer fits is left out with the usual
+/// warning.
+pub fn clamp_area(area: Rect, host_offset_mm: Option<f64>) -> Rect {
+    match host_offset_mm {
+        Some(d) if d > 0.0 => area.inset(-(d + HOST_EDGE_ROUNDING_MM)),
+        _ => area,
+    }
 }
 
 /// [`generate`], with the kept-material outlines `regions` that stand for
 /// the rings of the objects they list (see
-/// [`KeptMaterial::from_toolpaths_and_regions`]).
+/// [`KeptMaterial::from_toolpaths_and_regions`]), and the boxes and lines
+/// clamped to `clamp` ([`clamp_area`]) instead of the cutting area.
 pub fn generate_with_regions(
     design: &[Toolpath],
     regions: &Regions,
     mode_of: impl Fn(ObjectId) -> KeepMode,
     unit_of: impl Fn(ObjectId) -> ObjectId,
     area: Rect,
+    clamp: Rect,
     s: &WeedSettings,
 ) -> Weeds {
     let mut out = Weeds::default();
@@ -174,7 +196,7 @@ pub fn generate_with_regions(
         vec![all]
     }
     .into_iter()
-    .map(|b| (b, b.inflate(m, m).intersect(area)))
+    .map(|b| (b, b.inflate(m, m).intersect(clamp)))
     .collect();
     if s.weed_box {
         let c = WEED_CLEARANCE_MM - 1e-9;
@@ -199,7 +221,7 @@ pub fn generate_with_regions(
         let regions: Vec<Rect> = if s.weed_box && s.per_object {
             groups.iter().map(|g| g.1).collect()
         } else {
-            vec![all.inflate(m, m).intersect(area)]
+            vec![all.inflate(m, m).intersect(clamp)]
         };
         for vertical in [false, true] {
             if (vertical && !s.lines.vertical()) || (!vertical && !s.lines.horizontal()) {

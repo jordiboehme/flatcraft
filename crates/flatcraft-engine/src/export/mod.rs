@@ -157,6 +157,15 @@ fn weed_shapes(
         |o| keep.get(&o).copied().unwrap_or_default(),
         |o| units.get(&o).copied().unwrap_or(o),
         area,
+        // Clamped as the job's weeds are, so the export shows the box
+        // that is cut.
+        flatcraft_path::weed::clamp_area(
+            area,
+            match input.plotter.knife_compensation {
+                flatcraft_device::KnifeCompensation::Host { offset_mm, .. } => Some(offset_mm),
+                _ => None,
+            },
+        ),
         &input.job.weed,
     );
     let lines = weeds.lines.iter().map(|l| ExportShape {

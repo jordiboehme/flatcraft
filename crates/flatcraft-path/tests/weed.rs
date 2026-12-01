@@ -832,3 +832,32 @@ fn weeding_never_cuts_the_sheet_of_a_both_object() {
     assert_eq!(w.boxes.len(), 1);
     assert!(!w.lines.is_empty());
 }
+
+/// With host compensation the weed box of a design near the edge of the
+/// cutting area keeps the holder on the media: no axis point of the job
+/// leaves the area, so the job is sendable (the box is clamped inside by
+/// the offset, not to the very edge).
+#[test]
+fn a_host_weed_box_at_the_edge_keeps_the_holder_on_the_media() {
+    use flatcraft_path::{Compensation, HostSettings};
+    let area = Rect::new(0.0, 0.0, 300.0, 300.0);
+    let d = 0.3;
+    let s = PipelineSettings {
+        compensation: Compensation::Host(HostSettings::new(d, 0.0)),
+        ..settings(box_only(5.0, false))
+    };
+    // 3 mm from the left edge: the 5 mm margin reaches past it.
+    let out = plan(&[placed(1, rect_path(3.0, 50.0, 20.0, 20.0))], &s).unwrap();
+    let boxes = weeds(&out);
+    assert_eq!(boxes.len(), 1, "the box is cut");
+    let inner = area.inset(-d);
+    for t in &out.toolpaths {
+        for run in t.axis.as_ref().unwrap() {
+            for p in &run.points {
+                assert!(area.contains(*p), "{p:?} off the media");
+            }
+        }
+    }
+    let b = bounds(&boxes[0].points);
+    assert!(b.x0 >= inner.x0, "{b:?}");
+}
