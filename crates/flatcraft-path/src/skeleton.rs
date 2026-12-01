@@ -1483,4 +1483,89 @@ mod tests {
             Err(SkeletonError::Invalid)
         );
     }
+
+    #[test]
+    fn a_huge_thin_shape_is_refused_at_once() {
+        // A bar 0.01 mm wide and 100 m long: some 4e8 pixels.
+        let ring = bar([0.0, 0.0], [100_000.0, 0.0], 0.01);
+        let start = std::time::Instant::now();
+        assert_eq!(
+            skeleton(&[ring], &options(0.1)),
+            Err(SkeletonError::TooLarge)
+        );
+        assert!(start.elapsed() < std::time::Duration::from_millis(100));
+    }
+
+    #[test]
+    fn degenerate_shapes_neither_panic_nor_lie() {
+        // No area: all points on a line.
+        let flat = vec![[0.0, 0.0], [5.0, 0.0], [10.0, 0.0]];
+        assert_eq!(skeleton(&[flat], &options(0.1)), Err(SkeletonError::Empty));
+        // A ring that touches itself: two thin bars crossing in one point
+        // drawn as one bow tie. Whatever comes out stays on the shape.
+        let bow = vec![[0.0, -0.03], [10.0, 0.03], [10.0, -0.03], [0.0, 0.03]];
+        if let Ok(s) = skeleton(&[bow], &options(0.1)) {
+            for p in s.branches.iter().flat_map(|b| &b.points) {
+                assert!(p[0] > -0.05 && p[0] < 10.05 && p[1].abs() < 0.05, "{p:?}");
+            }
+        }
+        // A sliver 1e-6 mm wide: still one line along it.
+        let sliver = bar([0.0, 0.0], [10.0, 0.0], 1e-6);
+        let s = skeleton(&[sliver], &options(0.1)).unwrap();
+        let total: f64 = s.branches.iter().map(Branch::length).sum();
+        assert!((total - 10.0).abs() < 0.01, "{total}: {s:?}");
+        for p in s.branches.iter().flat_map(|b| &b.points) {
+            assert!(p[1].abs() < 1e-3, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn the_same_shape_gives_the_same_skeleton() {
+        let tips = [[50.0, 30.0], [50.0 + 17.32, 60.0], [50.0 - 17.32, 60.0]];
+        let ring = star([50.0, 50.0], &tips, 0.08);
+        let a = skeleton(std::slice::from_ref(&ring), &options(0.1)).unwrap();
+        let b = skeleton(&[ring], &options(0.1)).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(a.joined(), b.joined());
+    }
+
+    #[test]
+    fn a_star_of_five_pairs_four_arms_and_leaves_one() {
+        let c = [50.0, 50.0];
+        let tips: Vec<[f64; 2]> = (0..5)
+            .map(|k| {
+                let a = (90.0 + 72.0 * f64::from(k)).to_radians();
+                [c[0] + 10.0 * a.cos(), c[1] + 10.0 * a.sin()]
+            })
+            .collect();
+        let ring = star(c, &tips, 0.06);
+        let s = skeleton(&[ring], &options(0.1)).unwrap();
+        assert_eq!(s.junctions.len(), 1, "{s:?}");
+        assert_eq!(s.branches.len(), 5, "{s:?}");
+        let joined = s.joined();
+        // Two pairs run on through the junction; the odd arm is alone.
+        assert_eq!(joined.len(), 3, "{joined:?}");
+        let mut lengths: Vec<f64> = joined.iter().map(|l| polyline_length(l)).collect();
+        lengths.sort_by(f64::total_cmp);
+        assert!((lengths[0] - 10.0).abs() < 0.1, "{lengths:?}");
+        assert!(
+            (lengths[1] - 20.0).abs() < 0.1 && (lengths[2] - 20.0).abs() < 0.1,
+            "{lengths:?}"
+        );
+        for t in &tips {
+            for i in 0..=50 {
+                let u = f64::from(i) / 50.0;
+                let p = [c[0] + (t[0] - c[0]) * u, c[1] + (t[1] - c[1]) * u];
+                assert!(lines_dist(&joined, p) < 0.03, "{p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn options_have_a_default_for_a_width() {
+        let o = SkeletonOptions::new(0.1);
+        assert_eq!(o.max_half_width, 0.1);
+        assert!((o.prune_mm - 0.4).abs() < 1e-12);
+        assert!(o.extend_ends);
+    }
 }
