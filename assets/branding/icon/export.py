@@ -152,6 +152,8 @@ def main():
         hicolor(DOC_SMALL, 'document.svg', 'mimetypes', DOC_ID, tmp)
         write_png(render('app-macos.svg', 1024, tmp), os.path.join(OUT, f'{APP_ID}-macos-1024.png'))
         write_png(render('app.svg', 1024, tmp), os.path.join(OUT, f'{APP_ID}-1024.png'))
+        # The dark appearance (dark vinyl), for the Icon Composer icon of the release work.
+        write_png(render('app-dark.svg', 1024, tmp), os.path.join(OUT, f'{APP_ID}-dark-1024.png'))
         legacy(tmp)
         site(tmp)
         if '--no-og' not in sys.argv:

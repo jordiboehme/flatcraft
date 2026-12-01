@@ -14,7 +14,15 @@
     --cut: #FF3D8B;
     --cut-ink: #B0145A;
     --paper: #F3ECDD;
-    --paper-bright: #FBF8F1;
+    --card: #FFFFFF;
+    --card-edge: #D9D4CA;
+    --back-fold: #A9B7B4;
+    --back-mid: #D8E0DE;
+    --back-tip: #F4F7F6;
+    --back-flat: #BFD3CF;
+    --vinyl-fold: #5F8A84;
+    --vinyl-mid: #9FBDB8;
+    --vinyl-tip: #D3E2DF;
   }
   @font-face { font-family: "IBM Plex Sans"; font-weight: 700; src: url("../../site/assets/fonts/IBMPlexSans-Bold-Latin1.woff2") format("woff2"); }
   @font-face { font-family: "IBM Plex Sans"; font-weight: 600; src: url("../../site/assets/fonts/IBMPlexSans-SemiBold-Latin1.woff2") format("woff2"); }
@@ -44,29 +52,38 @@
     <p>Your cutting plotter, leveled up.</p>
     <div class="tags">OPEN SOURCE · RUST · MCP · FLATCRAFT.DIY</div>
   </div>
-  <!-- The mark from assets/branding/icon/app.svg without its plate: the og background is the mat. 256 grid. -->
-  <svg width="340" height="340" viewBox="12 12 232 232" role="img" aria-label="A sheet of paper on the mat. A disc lifts up from its round slot with a magenta cut line, and a dashed magenta triangle marks a cut still to come">
+  <!-- The app icon from assets/branding/icon/app.svg: the white card with the hexagon corner peeling up,
+       on the mat. 256 grid; the card is 212 wide. -->
+  <svg width="340" height="340" viewBox="12 12 232 232" role="img" aria-label="A white card on the teal cutting mat. A big hexagon is cut through it with a magenta line, and one corner peels up and shows the mat below">
     <defs>
-      <filter id="lift" x="-0.5" y="-0.5" width="2" height="2" color-interpolation-filters="sRGB">
-        <feGaussianBlur in="SourceAlpha" stdDeviation="4"/>
-        <feOffset dx="-3" dy="6" result="b"/>
-        <feFlood style="flood-color:var(--mat-deep)" flood-opacity="0.6"/>
+      <linearGradient id="flap-fill" gradientUnits="userSpaceOnUse" x1="109.2" y1="146.8" x2="142.4" y2="113.6">
+        <stop offset="0" style="stop-color:var(--back-fold)"/>
+        <stop offset="0.3" style="stop-color:var(--back-mid)"/>
+        <stop offset="1" style="stop-color:var(--back-tip)"/>
+      </linearGradient>
+      <clipPath id="card-clip"><path d="M234 128 233.91 163.61 233.64 174.94 233.18 183.13 232.54 189.73 231.71 195.32 230.7 200.18 229.48 204.49 228.07 208.33 226.46 211.79 224.63 214.91 222.57 217.73 220.28 220.28 217.73 222.57 214.91 224.63 211.79 226.46 208.33 228.07 204.49 229.48 200.18 230.7 195.32 231.71 189.73 232.54 183.13 233.18 174.94 233.64 163.61 233.91 128 234 92.39 233.91 81.06 233.64 72.87 233.18 66.27 232.54 60.68 231.71 55.82 230.7 51.51 229.48 47.67 228.07 44.21 226.46 41.09 224.63 38.27 222.57 35.72 220.28 33.43 217.73 31.37 214.91 29.54 211.79 27.93 208.33 26.52 204.49 25.3 200.18 24.29 195.32 23.46 189.73 22.82 183.13 22.36 174.94 22.09 163.61 22 128 22.09 92.39 22.36 81.06 22.82 72.87 23.46 66.27 24.29 60.68 25.3 55.82 26.52 51.51 27.93 47.67 29.54 44.21 31.37 41.09 33.43 38.27 35.72 35.72 38.27 33.43 41.09 31.37 44.21 29.54 47.67 27.93 51.51 26.52 55.82 25.3 60.68 24.29 66.27 23.46 72.87 22.82 81.06 22.36 92.39 22.09 128 22 163.61 22.09 174.94 22.36 183.13 22.82 189.73 23.46 195.32 24.29 200.18 25.3 204.49 26.52 208.33 27.93 211.79 29.54 214.91 31.37 217.73 33.43 220.28 35.72 222.57 38.27 224.63 41.09 226.46 44.21 228.07 47.67 229.48 51.51 230.7 55.82 231.71 60.68 232.54 66.27 233.18 72.87 233.64 81.06 233.91 92.39Z"/></clipPath>
+      <filter id="card-shadow" x="-0.2" y="-0.2" width="1.4" height="1.4" color-interpolation-filters="sRGB">
+        <feGaussianBlur in="SourceAlpha" stdDeviation="5.28"/>
+        <feOffset dy="4.4" result="b"/>
+        <feFlood style="flood-color:var(--mat-deep)" flood-opacity="0.8"/>
         <feComposite in2="b" operator="in"/>
         <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
       </filter>
-      <filter id="contact" x="-0.1" y="-0.1" width="1.2" height="1.2" color-interpolation-filters="sRGB">
-        <feGaussianBlur in="SourceAlpha" stdDeviation="1.5"/>
-        <feOffset dy="2" result="b"/>
-        <feFlood style="flood-color:var(--mat-deep)" flood-opacity="0.6"/>
+      <filter id="flap-shadow" x="-0.5" y="-0.5" width="2" height="2" color-interpolation-filters="sRGB">
+        <feGaussianBlur in="SourceAlpha" stdDeviation="3.08"/>
+        <feOffset dx="2.2" dy="3.96" result="b"/>
+        <feFlood style="flood-color:var(--mat-deep)" flood-opacity="0.55"/>
         <feComposite in2="b" operator="in"/>
         <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
       </filter>
     </defs>
-    <rect x="22" y="22" width="212" height="212" rx="46" style="fill:var(--paper)" filter="url(#contact)"/>
-    <circle cx="128" cy="140" r="54" style="fill:var(--mat)"/>
-    <circle cx="128" cy="140" r="52" style="fill:none;stroke:var(--cut)" stroke-width="4"/>
-    <path d="M58.00 170.00L78.78 206.00L37.22 206.00Z" style="fill:none;stroke:var(--cut)" stroke-width="4" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5.82 8.04" stroke-dashoffset="2.91"/>
-    <circle cx="174" cy="94" r="54" style="fill:var(--paper-bright)" filter="url(#lift)"/>
+    <path d="M234 128 233.91 163.61 233.64 174.94 233.18 183.13 232.54 189.73 231.71 195.32 230.7 200.18 229.48 204.49 228.07 208.33 226.46 211.79 224.63 214.91 222.57 217.73 220.28 220.28 217.73 222.57 214.91 224.63 211.79 226.46 208.33 228.07 204.49 229.48 200.18 230.7 195.32 231.71 189.73 232.54 183.13 233.18 174.94 233.64 163.61 233.91 128 234 92.39 233.91 81.06 233.64 72.87 233.18 66.27 232.54 60.68 231.71 55.82 230.7 51.51 229.48 47.67 228.07 44.21 226.46 41.09 224.63 38.27 222.57 35.72 220.28 33.43 217.73 31.37 214.91 29.54 211.79 27.93 208.33 26.52 204.49 25.3 200.18 24.29 195.32 23.46 189.73 22.82 183.13 22.36 174.94 22.09 163.61 22 128 22.09 92.39 22.36 81.06 22.82 72.87 23.46 66.27 24.29 60.68 25.3 55.82 26.52 51.51 27.93 47.67 29.54 44.21 31.37 41.09 33.43 38.27 35.72 35.72 38.27 33.43 41.09 31.37 44.21 29.54 47.67 27.93 51.51 26.52 55.82 25.3 60.68 24.29 66.27 23.46 72.87 22.82 81.06 22.36 92.39 22.09 128 22 163.61 22.09 174.94 22.36 183.13 22.82 189.73 23.46 195.32 24.29 200.18 25.3 204.49 26.52 208.33 27.93 211.79 29.54 214.91 31.37 217.73 33.43 220.28 35.72 222.57 38.27 224.63 41.09 226.46 44.21 228.07 47.67 229.48 51.51 230.7 55.82 231.71 60.68 232.54 66.27 233.18 72.87 233.64 81.06 233.91 92.39Z" style="fill:var(--card)" filter="url(#card-shadow)"/>
+    <g clip-path="url(#card-clip)">
+      <path d="M87.98 168.02 L44.72 6.58 L162.9 -111.6 L324.34 -68.34 L367.6 93.1 L249.42 211.28Z" style="fill:var(--card);stroke:var(--cut)" stroke-width="3.96" stroke-linejoin="round"/>
+      <path d="M87.98 168.02 L162.32 187.95 Q109.2 146.8 68.05 93.68Z" style="fill:var(--mat)"/>
+      <path d="M162.32 187.95 L87.98 168.02 L68.05 93.68" style="fill:none;stroke:var(--cut)" stroke-opacity="0.45" stroke-width="3.96" stroke-linejoin="round"/>
+      <path d="M162.32 187.95 Q109.2 146.8 68.05 93.68 Q103.43 110.33 142.4 113.6 Q145.67 152.57 162.32 187.95Z" fill="url(#flap-fill)" filter="url(#flap-shadow)"/>
+    </g>
   </svg>
 </div>
 </body>
