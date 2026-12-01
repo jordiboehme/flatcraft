@@ -252,6 +252,24 @@ normalized to (direction, endpoint, hex) lines for replay tests. [1] U
 | 13 | What does `FE` mean exactly? The research says lift between paths, the knife note says lift at sharp corners. | Decoder text, cut quality | [1] | R, K |
 | 14 | Does `D` accept decimals or half units on the Cameo 2 (capture question for M3)? | Whole 0.05 mm units alone put a point up to 0.035 mm off a line; the simulator measured 0.042 mm at 20 units per mm and 0.020 mm at 40 (FlatCraft measurement, Task 10) | FlatCraft measurement | - |
 
+### Knife questions for the M3 test cuts and captures
+
+The M2 knife model (host compensation, the simulator, the time estimate) rests on a few assumptions
+that only a real machine can confirm. They are answered in M3 with test cuts on the Cameo 2 (the
+test patterns, `tools.offset_series`) and with captures (`docs/capture.md`, run list 6.4). Until
+then the values below are assumptions, not facts. [1] U
+
+| # | Question | What M2 assumes | How M3 finds out |
+|---|---|---|---|
+| 14 | Are decimals or finer units accepted in `D`? | Whole units, 20 per mm | Question 14 above: a capture of Studio's `D` lines, then a test cut with half units |
+| 15 | Does the blade keep its heading while lifted? | Yes: the tracked heading carries over every lift | Test cut: lines that start at a known heading after a lift, compared with and without a swivel in place |
+| 16 | What is the swivel cut-off angle per material? | 90 deg for every material (`SWIVEL_MAX_DEG`, provisional) | Test cuts with swivels of 45, 60, 90 and 120 deg on paper, cardstock and vinyl |
+| 17 | What does `FC` do with many short segments? | Nothing special: firmware compensation treats each vertex alike | A capture and a test cut of a finely flattened circle with `FC18`, compared with host mode (`FC0`) |
+| 18 | Can force change inside a job? | One force per job | A capture of a Studio job with two materials or two force settings |
+| 19 | What is the real blade offset? | `blade_offset_mm = 0.25` (0.3 in the host preset) | `tools.offset_series` on the target material: the tile with the cleanest corners and circles names the offset |
+| 20 | Does the time model hold? | `TimeModel::PROVISIONAL`: 10 mm/s per speed step on the longer axis, 0.15 s per lift | Time real jobs on the test sheet at speed 1, 5 and 10 and compare with `estimate_s` |
+| 21 | Where does the alignment stroke go, and how long is it? | No stroke; the first heading is assumed to be +x | Test cuts with strokes of 2, 3 and 5 mm outside the grid, then the first path's corners measured |
+
 ## 9. M1 job sequence, exact bytes
 
 This section is the reference for the emitter's golden test (`square_job_golden`). If code and this section
