@@ -22,6 +22,9 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
 - Rendering needs the `wgpu` feature of `egui_kittest`. The workspace does not switch it on, so the
   test is not built with the workspace. The xtask copies the file into `crates/flatcraft/tests/`,
   runs it with `--features egui_kittest/wgpu` and removes the copy again. No Cargo file changes.
+- A run that is killed (Ctrl+C twice, a crash) can leave the copy
+  `crates/flatcraft/tests/zz_readme_shots.rs` behind, and then `cargo test --workspace` does not
+  build. The next `cargo xtask readme-shots` removes it first; or delete the file by hand.
 - It runs on macOS, where `wgpu` finds a Metal adapter. On Linux it needs a GPU or a software adapter
   (lavapipe or llvmpipe).
 - Each shot uses its own temp config dir: no recent files, no personal paths, the theme set in the

@@ -90,6 +90,13 @@ impl Drop for RemoveOnDrop {
 fn run_readme_shots() -> Result<()> {
     let root = workspace_root();
     let test = root.join(SHOTS_TEST);
+    // A killed run leaves its copy behind, and then the workspace tests do
+    // not build (the copy needs the wgpu feature). Remove it first.
+    if test.exists() {
+        std::fs::remove_file(&test)
+            .with_context(|| format!("remove the copy a killed run left: {}", test.display()))?;
+        println!("removed the copy a killed run left: {}", test.display());
+    }
     std::fs::copy(root.join("docs/images/readme_shots.rs"), &test)
         .with_context(|| format!("copy the screenshot test to {}", test.display()))?;
     let _remove = RemoveOnDrop(test);
