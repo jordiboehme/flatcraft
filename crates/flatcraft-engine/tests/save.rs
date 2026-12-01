@@ -83,11 +83,18 @@ fn real(p: &Path) -> PathBuf {
         .join(p.file_name().unwrap())
 }
 
-/// The second save waits for the first: nothing of it reaches the write
-/// step while the first one writes.
-fn assert_waits(h: &Hook) {
-    std::thread::sleep(Duration::from_millis(200));
-    assert!(h.entered.try_recv().is_err(), "the second save waits");
+/// The second save waits for the first: the first holds the save gate
+/// while it writes (checked without waiting, so this part cannot pass by
+/// luck), and nothing of the second reaches the write step meanwhile. The
+/// second part can only fail, never flake: a broken wait shows up as an
+/// early entry within the 200 ms.
+fn assert_waits(h: &Hook, shared: &Arc<Mutex<Session>>) {
+    let gate = shared.lock().unwrap().save_gate();
+    assert!(gate.try_lock().is_err(), "the first save holds the gate");
+    assert!(
+        h.entered.recv_timeout(Duration::from_millis(200)).is_err(),
+        "the second save waits"
+    );
 }
 
 #[test]
@@ -136,7 +143,7 @@ fn two_saves_of_one_document_end_with_the_newer_one_on_disk() {
         json!({ "ids": [id], "dx_mm": 20.0, "dy_mm": 0.0 }),
     );
     let b = save_in_thread(&shared, json!({ "path": path }));
-    assert_waits(&h);
+    assert_waits(&h, &shared);
     assert!(shared.try_lock().is_ok(), "the waiting save holds no lock");
     h.go.send(false).unwrap();
     assert_eq!(h.entered.recv().unwrap(), real(&path));
@@ -162,7 +169,7 @@ fn save_as_to_two_paths_ends_with_the_last_one() {
     let a = save_in_thread(&shared, json!({ "path": one }));
     assert_eq!(h.entered.recv().unwrap(), real(&one));
     let b = save_in_thread(&shared, json!({ "path": two }));
-    assert_waits(&h);
+    assert_waits(&h, &shared);
     h.go.send(false).unwrap();
     assert_eq!(h.entered.recv().unwrap(), real(&two));
     h.go.send(false).unwrap();
@@ -196,7 +203,7 @@ fn a_failed_save_does_not_undo_the_relink_of_another() {
     let a = save_in_thread(&shared, json!({ "path": p1 }));
     assert_eq!(h.entered.recv().unwrap(), real(&p1));
     let b = save_in_thread(&shared, json!({ "path": p2 }));
-    assert_waits(&h);
+    assert_waits(&h, &shared);
     // The first save panics in its write step: a plain error.
     h.go.send(true).unwrap();
     assert_eq!(h.entered.recv().unwrap(), real(&p2));

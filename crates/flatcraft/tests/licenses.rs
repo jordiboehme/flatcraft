@@ -9,7 +9,6 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::Command;
 
-
 const HEADER: &str = "\
 FlatCraft is free software under the MPL-2.0. It stands on the shoulders of
 these works. Thank you, makers.
@@ -61,7 +60,10 @@ fn expected() -> String {
         String::from_utf8_lossy(&out.stderr)
     );
     let mut rows = BTreeSet::new();
-    for line in String::from_utf8(out.stdout).expect("cargo tree prints UTF-8").lines() {
+    for line in String::from_utf8(out.stdout)
+        .expect("cargo tree prints UTF-8")
+        .lines()
+    {
         let line = line.trim_end_matches(" (*)");
         let Some((package, license)) = line.split_once('|') else {
             continue;
@@ -84,7 +86,11 @@ fn expected() -> String {
         };
         rows.insert((name.to_string(), version.to_string(), license.to_string()));
     }
-    assert!(rows.len() > 100, "cargo tree listed only {} crates", rows.len());
+    assert!(
+        rows.len() > 100,
+        "cargo tree listed only {} crates",
+        rows.len()
+    );
     let mut out = HEADER.to_string();
     for (name, version, license) in rows {
         out.push_str(&format!("  {name} {version} - {license}\n"));

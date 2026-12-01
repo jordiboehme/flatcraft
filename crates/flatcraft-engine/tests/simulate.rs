@@ -419,20 +419,12 @@ fn simulate_does_not_hold_the_session_lock() {
     let input = simulate::snapshot(&shared.lock().unwrap(), None, SimGrid::Device).unwrap();
     let worker = std::thread::spawn(move || simulate::compute(input));
     started_rx.recv().unwrap();
-    // compute is running now: the lock must be free within 50 ms.
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
-    let state = loop {
-        if let Ok(mut s) = shared.try_lock() {
-            break s
-                .execute("document.state", json!({}), Origin::Agent)
-                .unwrap();
-        }
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the session lock was held during compute"
-        );
-        std::thread::yield_now();
-    };
+    // compute is running now, parked in the hook: the lock is free.
+    let state = shared
+        .try_lock()
+        .expect("the session lock was held during compute")
+        .execute("document.state", json!({}), Origin::Agent)
+        .unwrap();
     assert_eq!(state["objects"].as_array().unwrap().len(), 1);
     go_tx.send(()).unwrap();
     let r = Arc::new(worker.join().unwrap().unwrap());
