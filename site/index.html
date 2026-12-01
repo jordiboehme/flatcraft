@@ -337,30 +337,45 @@
     <section id="simulator" class="alt" aria-labelledby="sim-title">
       <div class="wrap spot">
         <figure class="diagram">
-          <svg viewBox="0 0 520 340" role="img" aria-labelledby="diagram-title diagram-desc">
+          <svg viewBox="40 20 440 290" role="img" aria-labelledby="diagram-title diagram-desc">
             <title id="diagram-title">How a drag knife trails its holder</title>
-            <desc id="diagram-desc">A square is the line to cut. The blade tip trails the centre of the holder by the blade offset, so at a corner the holder turns on a small arc while the tip stays on the corner.</desc>
+            <desc id="diagram-desc">An L-shaped line is the cut. The holder runs d ahead of the tip on the same line; at a corner it passes the corner by d and swings on an arc around it while the tip stays on the corner.</desc>
             <defs>
               <pattern id="dgrid" width="20" height="20" patternUnits="userSpaceOnUse">
                 <path d="M20 0H0V20" fill="none" class="d-grid"/>
               </pattern>
             </defs>
-            <rect width="520" height="340" fill="url(#dgrid)"/>
-                        <path d="M80 270V90H300" class="d-cut"/>
-            <path d="M62 290V90A18 18 0 0 1 80 72H300" class="d-axis"/>
-            <circle cx="80" cy="90" r="6" class="d-tip"/>
-            <circle cx="62" cy="90" r="6" class="d-holder"/>
-            <circle cx="300" cy="90" r="6" class="d-tip"/>
-            <circle cx="300" cy="72" r="6" class="d-holder"/>
+            <rect x="40" y="20" width="440" height="290" fill="url(#dgrid)"/>
+            <!-- The cut: the line the blade tip has to follow. -->
+            <path d="M80 290V100H300" class="d-cut"/>
+            <!-- The holder centre: d ahead of the tip, a quarter arc of radius d around the corner. -->
+            <path d="M80 254V64A36 36 0 0 1 116 100H336" class="d-holder-path"/>
+            <!-- The radius d during the swivel. -->
+            <path d="M80 100L105.46 74.54" class="d-radius"/>
+            <!-- On the straight edge: tip, holder and the d between them. -->
+            <circle cx="80" cy="220" r="5" class="d-tip"/>
+            <circle cx="80" cy="184" r="5" class="d-holder"/>
+            <path d="M92 184H100M96 184V220M92 220H100" class="d-dim"/>
+            <text x="104" y="207" class="d-d">d</text>
+            <!-- At the corner: tip on the corner, holder arriving above and leaving to the right. -->
+            <circle cx="80" cy="64" r="5" class="d-holder"/>
+            <circle cx="116" cy="100" r="5" class="d-holder"/>
+            <circle cx="80" cy="100" r="5" class="d-tip"/>
+            <!-- At the end. -->
+            <circle cx="336" cy="100" r="5" class="d-holder"/>
+            <circle cx="300" cy="100" r="5" class="d-tip"/>
             <g class="d-label">
-              <text x="96" y="118">blade tip on the corner</text>
-              <text x="314" y="76">holder centre</text>
-              <text x="314" y="100">blade tip</text>
-              <text x="96" y="62">the holder turns on an arc</text>
-              <text x="96" y="300">offset: about 0.25 mm, drawn much bigger</text>
+              <text x="130" y="42">the holder swings around the</text>
+              <text x="130" y="62">corner, the tip stays on it</text>
+              <text x="296" y="130" text-anchor="end">blade tip</text>
+              <text x="342" y="130">holder centre</text>
+              <text x="130" y="198">the tip trails the holder</text>
+              <text x="130" y="218">by the blade offset</text>
+              <text x="130" y="268">offset: about 0.25 mm,</text>
+              <text x="130" y="288">drawn much bigger</text>
             </g>
           </svg>
-          <figcaption>A drag knife works like a caster wheel: the tip trails the holder. Drawing not to scale.</figcaption>
+          <figcaption>A drag knife works like a caster wheel: the tip trails the holder. Solid orange is the cut, the dashed line is the holder centre. Drawing not to scale.</figcaption>
         </figure>
         <div class="spot-text">
           <p class="eyebrow">Under the hood</p>

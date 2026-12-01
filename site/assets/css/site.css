@@ -329,11 +329,16 @@ section { padding: 88px 0; }
 .diagram svg { width: 100%; height: auto; }
 .diagram figcaption { font-size: 0.88rem; color: var(--text-dim); margin-top: 8px; }
 .d-grid { stroke: var(--grid-major); stroke-width: 1; }
-.d-cut { fill: none; stroke: var(--cut); stroke-width: 3; stroke-dasharray: 8 6; }
-.d-axis { fill: none; stroke: var(--accent); stroke-width: 2.5; }
-.d-tip { fill: var(--cut); }
+/* The cut is solid orange; the holder path is a thicker dashed teal line, so
+   both stay visible where they run on the same line. */
+.d-cut { fill: none; stroke: var(--cut); stroke-width: 3; stroke-linejoin: round; }
+.d-holder-path { fill: none; stroke: var(--accent); stroke-width: 4; stroke-dasharray: 7 6; stroke-linecap: round; opacity: 0.9; }
+.d-radius { fill: none; stroke: var(--text-dim); stroke-width: 1.5; stroke-dasharray: 2 3; }
+.d-dim { fill: none; stroke: var(--text-dim); stroke-width: 1.5; }
+.d-d { font-family: var(--mono); font-size: 15px; font-style: italic; fill: var(--text); }
+.d-tip { fill: var(--cut); stroke: var(--surface); stroke-width: 1.5; }
 .d-holder { fill: var(--surface); stroke: var(--accent); stroke-width: 2.5; }
-.d-label { font-family: var(--mono); font-size: 13px; fill: var(--text-dim); }
+.d-label { font-family: var(--mono); font-size: 15px; fill: var(--text-dim); }
 #simulator .quote { margin-top: 24px; }
 .rules-mini { list-style: none; padding: 0; margin: 20px 0 0; }
 .rules-mini li { display: flex; gap: 10px; color: var(--text-dim); margin-bottom: 8px; }
