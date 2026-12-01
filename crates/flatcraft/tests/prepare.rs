@@ -1018,7 +1018,7 @@ fn settings_rows_have_one_accessible_node_each() {
     let mut h = harness(&dir, s.clone(), false);
     to_prepare(&mut h);
     // The object inspector, with the square selected.
-    for label in ["Cut mode", "Keep", "Strokes"] {
+    for label in ["Cut mode", "Keep", "Strokes", "Overcut"] {
         assert_eq!(h.query_all_by_label(label).count(), 1, "{label}");
     }
     // The Job panel, over it.

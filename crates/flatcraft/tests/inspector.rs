@@ -1167,6 +1167,75 @@ fn position_fields_in_the_inspector_apply_like_the_ribbon() {
 }
 
 #[test]
+fn object_overcut_follows_the_material_until_it_is_set() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = window(&dir, 1400.0, |s| {
+        let id = selection_all(s)[0];
+        run(s, "object.select", json!({ "ids": [id] }));
+    });
+    let id = selection_all(&s)[0];
+    let overcut = |s: &SharedSession| {
+        s.lock()
+            .unwrap()
+            .doc()
+            .document
+            .get(flatcraft_core::document::ObjectId(id))
+            .unwrap()
+            .cut
+            .overcut_mm
+    };
+    let base = snap(&mut h).material.unwrap().overcut_mm;
+    let shown = |h: &AppHarness, label: &str| value(h, label).parse::<f64>().unwrap();
+    // Material is the default: the field shows its overcut, unchanged.
+    assert_eq!(overcut(&s), None);
+    assert!((shown(&h, "Overcut") - base).abs() < 1e-9);
+    assert!(!has(&h, "Reset overcut"));
+    // Its card says what overcut is and when to change it.
+    in_inspector(&h, "Overcut")[0].hover();
+    h.run_plan();
+    assert!(
+        h.query_by_label_contains("past the start").is_some(),
+        "the card says what overcut is"
+    );
+    // A typed value is this object's own overcut, one step to undo.
+    let undo = undo_len(&s);
+    in_inspector(&h, "Overcut")[0].click();
+    h.run_plan();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run_plan();
+    h.event(egui::Event::Text("0".into()));
+    h.run_plan();
+    h.key_press(Key::Enter);
+    h.run_plan();
+    assert_eq!(overcut(&s), Some(0.0));
+    assert_eq!(undo_len(&s), undo + 1, "one step to undo");
+    assert!((shown(&h, "Overcut (modified)") - 0.0).abs() < 1e-9);
+    // The arrow puts the material's overcut back.
+    h.get_by_role_and_label(Role::Button, "Reset overcut")
+        .click();
+    h.run_plan();
+    assert_eq!(overcut(&s), None);
+    assert_eq!(undo_len(&s), undo + 2);
+    assert!(!has(&h, "Reset overcut"));
+    // Two objects that differ: the card says so, and the arrow is there.
+    let other = import_square(&s);
+    run(
+        &s,
+        "object.set_cut_options",
+        json!({ "ids": [other], "overcut_mm": 1.5 }),
+    );
+    run(&s, "object.select", json!({ "ids": [id, other] }));
+    h.run_plan();
+    assert!(has(&h, "Reset overcut"));
+    in_inspector(&h, "Overcut (modified)")[0].hover();
+    h.run_plan();
+    assert!(
+        h.query_by_label_contains("different overcuts").is_some(),
+        "the card says the objects differ"
+    );
+}
+
+#[test]
 fn every_object_section_has_a_plain_card() {
     for text in [
         object::CUT_CARD,

@@ -5,7 +5,8 @@
 //!
 //! - A heading that names what is edited ("2 objects", "Group 'Badge'",
 //!   "Star · in group Badge").
-//! - Cut: cut mode, keep (with the picker on the mat) and strokes.
+//! - Cut: cut mode, keep (with the picker on the mat), strokes and
+//!   overcut (the material's, or the object's own).
 //! - Position and size: the ribbon's X, Y, W, H (with the lock), % and
 //!   Angle fields, the same fields with the same rules.
 //! - Arrange: align, distribute, order and groups, as small buttons.
@@ -31,7 +32,7 @@ use super::super::settings::{
 use super::super::theme::Tokens;
 use super::super::tools::{self, Act, AlignMode, AlignTo, Setting};
 use super::super::{Action, canvas, groups, keep_pick, metrics, report, ribbon};
-use super::blocks::{self, HintButton};
+use super::blocks::{self, HintButton, SourceValue};
 use super::job;
 use flatcraft_engine::commands::group::ReorderTo;
 
@@ -70,11 +71,12 @@ pub const FIELDS: [(SizeField, &str); 6] = [
 /// accessible name), for the reachability test: each one is in its
 /// section, at most one fold away. The Source actions depend on the
 /// object (a file, a picture): they are [`SOURCE_ITEMS`], always shown.
-pub const SETTINGS: [(&str, &str); 26] = [
+pub const SETTINGS: [(&str, &str); 27] = [
     (CUT, "Cut mode"),
     (CUT, "Keep"),
     (CUT, keep_pick::BUTTON),
     (CUT, "Strokes"),
+    (CUT, "Overcut"),
     (POSITION, "X"),
     (POSITION, "Y"),
     (POSITION, "Width"),
@@ -108,6 +110,12 @@ pub const POSITION_CARD: &str = "Where the selection sits on the mat and how big
 pub const ARRANGE_CARD: &str = "Line the objects up, space them evenly, put them in front of or behind others, or group them so they act as one.";
 pub const SOURCE_CARD: &str = "The file the objects were imported from. FlatCraft keeps its own copy in the project, so a change in the file only shows after you read it again.";
 pub const HINTS_CARD: &str = "What FlatCraft noticed about these objects before you cut: things that will not cut well, and objects very close to or over each other. A button fixes it, Ignore keeps it the way it is.";
+
+/// The card of the Overcut row.
+pub const OVERCUT_CARD: &str = "Overcut: how far the blade runs past the start of a closed shape, so the cut really closes and the piece comes out. The default is Material: the overcut your material has. Type a value to give these objects their own, and the arrow sets them back to Material. Raise it when a shape still hangs on where its cut closes; lower it, or set 0, when a small tail shows past a corner. From 0 to 5 mm.";
+
+/// The Overcut card's note when the selected objects differ.
+pub const OVERCUT_MIXED: &str = "The selected objects have different overcuts; the field shows the first one's, and a typed value sets it for all of them.";
 
 /// Why Strokes is dimmed.
 pub const STROKES_ALL_LINES: &str = "All lines cuts every line along its middle, so there is no stroke to outline. Pick another cut mode first.";
@@ -297,7 +305,7 @@ fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
     let doc_id = snap.doc_id;
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
     let h = metrics::CONTROL;
-    blocks::labels(ui, &["Cut mode", "Keep", "Strokes"]);
+    blocks::labels(ui, &["Cut mode", "Keep", "Strokes", "Overcut"]);
 
     let mode = common(snap.selected().map(|o| o.cut.mode));
     let modes = CUT_MODES.map(|m| (m, mode_name(m).to_string()));
@@ -408,6 +416,73 @@ fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
             json!({ "strokes": v }),
         ));
     }
+
+    overcut_row(ui, snap, actions);
+}
+
+/// The Overcut row: the material's overcut, or the objects' own. A typed
+/// value is their own; the reset arrow follows the material again.
+fn overcut_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    use super::super::calc::{self, Number};
+    use flatcraft_core::limits::MAX_OVERCUT_MM;
+    use flatcraft_core::numexpr::{Field, Kind};
+    let base = snap
+        .material
+        .as_ref()
+        .map_or(flatcraft_path::plan::DEFAULT_OVERCUT_MM, |m| m.overcut_mm);
+    let first = snap.selected().next().and_then(|o| o.cut.overcut_mm);
+    let mixed = common(snap.selected().map(|o| o.cut.overcut_mm)).is_none();
+    let value = first.unwrap_or(base);
+    let source = SourceValue {
+        label: snap.material.as_ref().map_or_else(
+            || "the material".into(),
+            |m| format!("the material {}", m.name),
+        ),
+        value: format!("{} mm", tools::trim_number(base)),
+        changed: snap.selected().any(|o| o.cut.overcut_mm.is_some()),
+        reset: Action::run(
+            snap.doc_id,
+            "object.set_cut_options",
+            json!({ "overcut_mm": "material" }),
+        ),
+    };
+    let card = if mixed {
+        format!(
+            "{OVERCUT_CARD} {OVERCUT_MIXED} {}",
+            calc::hint(Kind::Length)
+        )
+    } else {
+        format!("{OVERCUT_CARD} {}", calc::hint(Kind::Length))
+    };
+    let mut v = value;
+    let mut typed = false;
+    let row = blocks::row(ui, "Overcut", &card, Some(source), |ui| {
+        // The field fills the value column, less the unit after it (as
+        // the Job panel's mm rows).
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let unit = ui
+            .painter()
+            .layout_no_wrap("mm".into(), font, egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+            .ceil();
+        let w = ui.available_width() - unit - ui.spacing().item_spacing.x;
+        let spec = Number::new(Field::new(Kind::Length).range(0.0, MAX_OVERCUT_MM))
+            .decimals(0, 2)
+            .unit("mm")
+            .width(w);
+        let (r, t) = calc::number(ui, ("flatcraft-object", "overcut"), true, &mut v, &spec);
+        typed = t;
+        r
+    });
+    if typed && (v != value || mixed) {
+        actions.push(Action::run(
+            snap.doc_id,
+            "object.set_cut_options",
+            json!({ "overcut_mm": v }),
+        ));
+    }
+    actions.extend(row.reset);
 }
 
 /// "20", "20.5": a millimetre value for a summary.

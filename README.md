@@ -52,7 +52,7 @@ It's built in the open, one reviewed task at a time. Star the repo if you want t
 ## What it does
 
 - **Import in true size:** SVG in px, mm or inches comes in at the right size. PNG, JPEG, WebP and GIF are traced into cut outlines. The Trace dialog shows a live preview and counts the specks it cleans up, so dust on a scan doesn't turn into confetti.
-- **Cut what you mean:** cut all lines as drawn, the outline of each object, one merged outline for shapes that overlap, or only what you can see. Strokes are cut on auto, as a centre line or around their outline. The canvas shows every shape the way it will be cut.
+- **Cut what you mean:** cut all lines as drawn, the outline of each object, one merged outline for shapes that overlap, or only what you can see. Strokes are cut on auto, as a centre line or around their outline. An object can have its own overcut, or follow the material. The canvas shows every shape the way it will be cut.
 - **Keep what you need:** keep the pieces, the sheet as a stencil, or both. FlatCraft plans the weeding for you, with boxes and lines that make the waste easy to peel off.
 - **Cut quality first:** holes before outlines, so a piece never moves before it's done. An overcut that closes every shape. Passes that finish one shape, lap by lap, before the blade moves on. Pick the cut order: best quality, fastest, or the outlines last.
 - **A knife simulator:** FlatCraft simulates the blade and grades the cut, and it shows the worst spots before you waste any vinyl.

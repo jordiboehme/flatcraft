@@ -74,7 +74,7 @@ fn assert_rows(h: &AppHarness, labels: &[&str]) {
 fn inspector_rows_share_one_height() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = window(&dir, &["object.position"], |_, _| {});
-    assert_rows(&h, &["Cut mode", "Keep", "Strokes"]);
+    assert_rows(&h, &["Cut mode", "Keep", "Strokes", "Overcut"]);
     assert_rows(&h, &["X", "Y", "Width", "Height", "Scale", "Angle"]);
     // Headers are one height too.
     for l in ["Cut", "Position and size", "Hints"] {
@@ -109,6 +109,12 @@ fn value_widgets_fill_the_value_column() {
         }
     };
     check(&h, &["Cut mode", "Strokes"]);
+    // Overcut starts with the column; its unit "mm" ends it.
+    assert!(near(
+        rect(&h, "Overcut").left(),
+        rect(&h, "Cut mode").left()
+    ));
+    assert!(rect(&h, "Overcut").right() < end);
     // Keep shares its row with the pick button, which ends the column.
     let keep = rect(&h, "Keep");
     let pick = rect(&h, "Pick on the mat...");
@@ -140,7 +146,7 @@ fn no_reserved_empty_slot_in_cut() {
     });
     // The next header follows the last row of Cut at once, also for a
     // linked copy (its note is in the heading and the card).
-    let gap = |h: &AppHarness| rect(h, "Position and size").top() - rect(h, "Strokes").bottom();
+    let gap = |h: &AppHarness| rect(h, "Position and size").top() - rect(h, "Overcut").bottom();
     let linked = gap(&h);
     assert!(
         near(linked, (metrics::ROW - metrics::CONTROL) / 2.0),
