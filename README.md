@@ -33,7 +33,7 @@
   <a href="https://ko-fi.com/V7V31T6CL9"><img src="https://img.shields.io/badge/Ko--fi-support-FF5E5B?logo=kofi&logoColor=white" alt="Support on Ko-fi"></a>
 </p>
 
-![FlatCraft - your cutting plotter, leveled up. Agents welcome. A teal cutting mat with a millimetre ruler. A circle, a square, a star and then the FlatCraft wordmark itself are lifted off the mat in cut order 1 to 4, each above the outline it left in the sheet. A dotted line runs from the home mark to the start of each piece, with the blade on its way to the wordmark. Below the wordmark: Your cutting plotter, leveled up. Free and open source. Agents welcome.](assets/branding/banner.png)
+![FlatCraft - your cutting plotter, leveled up. Agents welcome. Free and open source. A teal cutting mat with a ruler, where a circle, a square, a star and then the FlatCraft wordmark itself are lifted off the mat in cut order 1 to 4. A dotted travel line runs from the home mark to each piece, with the blade on its way to the wordmark.](assets/branding/banner.png)
 
 You have a cutting plotter. It works fine. The software that drives it is about to stop working on your computer. That's how good machines end up in landfill: not broken, just abandoned.
 
