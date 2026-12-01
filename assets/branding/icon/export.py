@@ -51,7 +51,7 @@ def resolve(name):
 
 
 def check_palettes():
-    sources = sorted(n for n in os.listdir(HERE) if n.endswith('.svg'))
+    sources = sorted(n for n in os.listdir(HERE) if n.endswith('.svg')) + [os.path.join('..', 'og-image.html')]
     first = None
     for n in sources:
         p = palette(open(os.path.join(HERE, n), encoding='utf-8').read())
