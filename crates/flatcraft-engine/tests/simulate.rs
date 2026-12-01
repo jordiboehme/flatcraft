@@ -290,6 +290,21 @@ fn every_strategy_grades_good_on_the_test_strip_with_a_host_plotter() {
     }
 }
 
+/// The "Compare with FlatCraft's correction" run of a firmware plotter is
+/// never stored as the job's simulation: its grade is for a job cut
+/// differently.
+#[test]
+fn a_host_compensated_what_if_run_is_never_stored() {
+    let d = dirs();
+    let mut s = plotter_session(&d, "fw", FIRMWARE, 0.3);
+    import(&mut s, SQUARE_50);
+    let input = simulate::snapshot(&s, None, SimGrid::Device).unwrap();
+    let what_if = simulate::with_host_compensation(input);
+    let run = Arc::new(simulate::compute(what_if).unwrap());
+    assert!(!simulate::store(&mut s, run));
+    assert!(s.last_sim().is_none());
+}
+
 #[test]
 fn compare_strategies_reports_three() {
     let d = dirs();

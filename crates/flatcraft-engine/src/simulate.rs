@@ -419,10 +419,20 @@ pub fn store(s: &mut Session, run: Arc<SimRun>) -> bool {
     if !fresh(s, &run.key) {
         return false;
     }
-    s.offer_cut_geometry(run.key.doc_id, run.key.doc_revision, &run.input);
     let Ok(i) = s.doc_index(run.key.doc_id) else {
         return false;
     };
+    // Only a run of the plotter as it is: never a what-if run with another
+    // knife compensation ([`with_host_compensation`]), whose grade would be
+    // shown, read by an agent or reused for a send as the job's own.
+    let built_for_now = s
+        .profiles
+        .plotter(&s.docs[i].document.job.plotter_id)
+        .is_ok_and(|p| p == run.job.built_for);
+    if !built_for_now {
+        return false;
+    }
+    s.offer_cut_geometry(run.key.doc_id, run.key.doc_revision, &run.input);
     s.docs[i].set_last_sim(run);
     true
 }
