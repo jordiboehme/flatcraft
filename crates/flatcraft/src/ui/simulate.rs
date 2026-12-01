@@ -1121,6 +1121,34 @@ pub const NO_SPOTS_FIRMWARE: &str =
 /// A metric: its name, its card and its value.
 type Metric = (&'static str, &'static str, String);
 
+/// The names of the Numbers rows [`metrics_of`] gives: a graded run's,
+/// or in firmware mode the sent path's.
+fn metric_names(firmware: bool) -> &'static [&'static str] {
+    if firmware {
+        &[
+            "Cut length",
+            "Travel",
+            "Segments",
+            "Lifts",
+            "Largest turn per vertex",
+            "Time (estimate)",
+        ]
+    } else {
+        &[
+            "Worst miss",
+            "Worst corner",
+            "Closure gap",
+            "Not cut through",
+            "Into kept material",
+            "Blade pushed",
+            "Cut length",
+            "Travel",
+            "Lifts",
+            "Time (estimate)",
+        ]
+    }
+}
+
 fn metrics_of(run: &SimRun) -> Vec<Metric> {
     match &run.result {
         Some(r) => {
@@ -1309,7 +1337,7 @@ pub fn running(
                 panel_with(ui, st, &cur, snap, t, actions, true);
             });
         }
-        None => running_panel(ui, t),
+        None => running_panel(ui, snap, t),
     }
 }
 
@@ -1501,19 +1529,21 @@ fn panel_with(
 /// The panel while the first simulation of this document runs: the
 /// grade with "...", and every section of a finished run in its place,
 /// dimmed: Numbers with "Simulating..." in its header and its rows with
-/// "...", the others with "..." and the reason in their cards.
-pub fn running_panel(ui: &mut Ui, t: &Tokens) {
+/// "...", the others with "..." (or what they will show anyway: the
+/// dimmed Compare button, the firmware note of Worst spots) and the
+/// reason in their cards. The rows are the ones the run will have (host
+/// and pen mode, or firmware mode by the plotter's knife compensation),
+/// so no section header moves when the run lands.
+pub fn running_panel(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
     use super::inspector::blocks;
-    grade_placeholder(ui, "...");
+    let firmware = snap
+        .plotter
+        .as_ref()
+        .is_some_and(|p| SimMode::of(p) == SimMode::Firmware);
+    grade_placeholder(ui, if firmware { NOT_GRADED } else { "..." });
     let note = blocks::status_line(ui, "", t.text_dim);
     super::groups::card(&note, SIMULATING, SIMULATING_CARD, None, false);
-    let names = [
-        "Worst miss",
-        "Worst corner",
-        "Cut length",
-        "Travel",
-        "Time (estimate)",
-    ];
+    let names = metric_names(firmware);
     blocks::section_live(
         ui,
         NUMBERS,
@@ -1523,8 +1553,8 @@ pub fn running_panel(ui: &mut Ui, t: &Tokens) {
         SIMULATING,
         true,
         |ui| {
-            blocks::labels(ui, &names);
-            for name in names {
+            blocks::labels(ui, names);
+            for &name in names {
                 // Dimmed, and their cards say why.
                 blocks::data_row(ui, name, SIMULATING_CARD, "...", Some(SIMULATING_CARD));
             }
@@ -1543,10 +1573,31 @@ pub fn running_panel(ui: &mut Ui, t: &Tokens) {
             &format!("{card} {SIMULATING_CARD}"),
             "...",
             true,
-            |ui| {
-                let r = ui.add_enabled(false, egui::Label::new("..."));
-                super::groups::card(&r, title, card, Some(SIMULATING_CARD), false);
-                ui.add_space(metrics::ROW_GAP);
+            |ui| match id {
+                // What a landed run shows here does not depend on the run:
+                // the same text, so the height is the same.
+                SPOTS if firmware => {
+                    let r = ui.add_enabled(
+                        false,
+                        egui::Label::new(RichText::new(NO_SPOTS_FIRMWARE).color(t.text_dim)).wrap(),
+                    );
+                    super::groups::card(&r, title, card, Some(NO_SPOTS_FIRMWARE), false);
+                    ui.add_space(metrics::ROW_GAP);
+                }
+                // The Compare button of a run not compared yet, dimmed
+                // until the run lands.
+                STRATEGIES => {
+                    ui.spacing_mut().item_spacing.y = metrics::ROW_GAP;
+                    let r = ui.add_enabled(false, egui::Button::new(COMPARE));
+                    super::groups::card(&r, COMPARE, COMPARE_CARD, Some(SIMULATING_CARD), false);
+                    ui.add_space(metrics::ROW_GAP);
+                }
+                // One line, as "Nothing to tell." or "None beyond the
+                // limit." of a landed run.
+                _ => {
+                    let r = blocks::status_line(ui, "...", t.text_dim);
+                    super::groups::card(&r, title, card, Some(SIMULATING_CARD), false);
+                }
             },
             None,
         );

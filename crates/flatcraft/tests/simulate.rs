@@ -703,6 +703,51 @@ fn the_sections_stay_in_place_while_a_run_goes() {
     assert_eq!(section_rects(&h), landed, "landed");
 }
 
+/// Opens Simulate with the first run of `s` held at the gate, checks
+/// that the placeholder panel shows, lets the run land and checks that
+/// no section header moved.
+fn first_run_keeps_the_headers(dir: &tempfile::TempDir, s: &SharedSession) {
+    common::import_square(s);
+    let mut h = harness(dir, s.clone(), false);
+    // No run before: the gate holds the first one, so the view shows the
+    // placeholder panel ("..." in every section) until it lands.
+    let (release, entered) = gate_with_entry(s);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    open_simulation(&mut h);
+    let mut frames = 0;
+    while entered.try_recv().is_err() {
+        h.step();
+        frames += 1;
+        assert!(frames < 100_000, "the simulation never started");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    h.step();
+    h.step();
+    assert!(app(&h).ui.cut.sim.simulating());
+    assert!(app_mut(&mut h).ui.cut.sim.faded().is_none(), "a run before");
+    let placeholder = section_rects(&h);
+    release.send(()).unwrap();
+    h.run_plan();
+    assert!(!app(&h).ui.cut.sim.simulating());
+    assert!(h.query_by_label("Lifts").is_some());
+    assert_eq!(section_rects(&h), placeholder, "the first run landed");
+}
+
+#[test]
+fn header_rect_does_not_jump_on_the_first_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = plotter_session(&dir, "host", HOST);
+    first_run_keeps_the_headers(&dir, &s);
+}
+
+#[test]
+fn header_rect_does_not_jump_on_the_first_firmware_run() {
+    let dir = tempfile::tempdir().unwrap();
+    // File Output steers the blade in its firmware (FC18).
+    let s = session(&dir);
+    first_run_keeps_the_headers(&dir, &s);
+}
+
 // ------------------------------------------------ the simulator as a device
 
 /// A session whose job goes to the simulator of a USB plotter preset
