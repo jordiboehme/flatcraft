@@ -1175,3 +1175,61 @@ fn previews_use_the_light_default_of_the_preferences() {
         flatcraft_engine::preview::render_document_png(&plotter, &doc, max_px, mine).unwrap();
     assert_eq!(pixel(&thumb, x, y), mine);
 }
+
+/// A closed "Y" hairline, three squares joined by thin bars in a "T", and
+/// two squares whose thin tails weld into a bar: each thin part is cut
+/// once along its middle (Task 73). The simulated knife pushes nowhere
+/// and cuts into no kept material, also where a bar's line ends on a
+/// square's ring.
+#[test]
+fn branched_hairlines_and_necks_simulate_clean() {
+    let d = dirs();
+    let mut s = plotter_session(&d, "host", HOST, 0.3);
+    let stroked = r#"fill="black" stroke="black" stroke-width="0.2""#;
+    let (w, sx, cy) = (0.03, 20.0 * 60f64.to_radians().sin(), 20.0 * 0.5);
+    import(
+        &mut s,
+        &format!(
+            r#"<path {stroked} d="M{} 30 L{} 30 L{} {} L{} {} L{} {} L50 {} L{} {} L{} {} L{} {} Z"/>"#,
+            50.0 - w,
+            50.0 + w,
+            50.0 + w,
+            50.0 - w,
+            50.0 + sx,
+            50.0 + cy - 2.0 * w,
+            50.0 + sx,
+            50.0 + cy + 2.0 * w,
+            50.0 + 2.0 * w,
+            50.0 - sx,
+            50.0 + cy + 2.0 * w,
+            50.0 - sx,
+            50.0 + cy - 2.0 * w,
+            50.0 - w,
+            50.0 - w,
+        ),
+    );
+    import(
+        &mut s,
+        &format!(
+            r#"<path {stroked} d="M20 95 H30 V99.97 H70 V95 H80 V105 H70 V100.03 H50.03 V120 H55 V130 H45 V120 H49.97 V100.03 H30 V105 H20 Z"/>"#
+        ),
+    );
+    let a = import(
+        &mut s,
+        &format!(r#"<path {stroked} d="M110 10 H120 V14.97 H130.5 V15.03 H120 V20 H110 Z"/>"#),
+    );
+    let b = import(
+        &mut s,
+        &format!(r#"<path {stroked} d="M140 10 H150 V20 H140 V15.03 H129.5 V14.97 H140 Z"/>"#),
+    );
+    run(
+        &mut s,
+        "object.set_cut_options",
+        json!({ "ids": [a, b], "mode": "merged_outline" }),
+    );
+    let r = run(&mut s, "job.simulate", json!({}));
+    assert_eq!(r["simulated"], true, "{r}");
+    assert_eq!(r["metrics"]["pushed"], 0, "{r}");
+    assert_eq!(r["metrics"]["max_into_kept_mm"], 0.0, "{r}");
+    assert_eq!(r["metrics"]["uncut_mm"], 0.0, "{r}");
+}

@@ -47,6 +47,10 @@ use crate::grid::{SegmentGrid, segment_distance};
 /// The most pixels a skeleton is built from; a larger shape has none.
 pub const MAX_PIXELS: usize = 4_000_000;
 
+/// The smallest pixel, mm: far below any knife's step. A part thinner
+/// than this is still one chain (the pixels its edges run through).
+const MIN_PIXEL_MM: f64 = 1e-4;
+
 /// Pixels per mean width of the shape.
 const PIXELS_PER_WIDTH: f64 = 6.0;
 
@@ -126,7 +130,14 @@ pub fn skeleton(rings: &[Vec<[f64; 2]>], options: &SkeletonOptions) -> Option<Sk
     if !(mean_width.is_finite() && mean_width > 0.0) {
         return None;
     }
-    let pixel = (mean_width / PIXELS_PER_WIDTH).min(half / 3.0);
+    let pixel = (mean_width / PIXELS_PER_WIDTH)
+        .min(half / 3.0)
+        .max(MIN_PIXEL_MM);
+    // About the pixels inside and along the edge: fail fast instead of
+    // filling a huge grid.
+    if area.abs() / (pixel * pixel) + 2.0 * perimeter / pixel > MAX_PIXELS as f64 {
+        return None;
+    }
     let mut edge = SegmentGrid::default();
     for (k, r) in rings.iter().enumerate() {
         for i in 0..r.len() {
