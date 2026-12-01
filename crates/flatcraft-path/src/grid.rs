@@ -279,6 +279,40 @@ impl SegmentGrid {
         best
     }
 
+    /// The tags of every segment within `r` of `p`, sorted, each once.
+    /// Empty when `p` or `r` is not finite.
+    pub fn tags_within(&self, p: Point, r: f64) -> Vec<usize> {
+        if !(p.is_finite() && r.is_finite() && r >= 0.0) {
+            return Vec::new();
+        }
+        let mut tags = Vec::new();
+        let mut check = |id: u32| {
+            let (a, b, tag) = self.segs[id as usize];
+            if segment_distance(p, a, b) <= r {
+                tags.push(tag);
+            }
+        };
+        self.far.iter().copied().for_each(&mut check);
+        if let Some((c0, r0, c1, r1)) = self.extent {
+            let (x0, y0) = (c0 as f64 * CELL_MM, r0 as f64 * CELL_MM);
+            let (x1, y1) = ((c1 + 1) as f64 * CELL_MM, (r1 + 1) as f64 * CELL_MM);
+            let reach = r + EPS;
+            // Off the cells by more than r: no indexed segment is that
+            // near, and the cell numbers of p are never worked out.
+            if p.x >= x0 - reach && p.x <= x1 + reach && p.y >= y0 - reach && p.y <= y1 + reach {
+                let cols = cell(p.x - reach).max(c0)..=cell(p.x + reach).min(c1);
+                for row in cell(p.y - reach).max(r0)..=cell(p.y + reach).min(r1) {
+                    for col in cols.clone() {
+                        self.cell_ids(col, row).iter().copied().for_each(&mut check);
+                    }
+                }
+            }
+        }
+        tags.sort_unstable();
+        tags.dedup();
+        tags
+    }
+
     /// The ids of the segments that may meet `a`-`b`: those indexed in
     /// the cells along it and those outside the cells, sorted, each once.
     /// Every segment that meets `a`-`b` is among them.
@@ -357,6 +391,39 @@ mod tests {
             g.nearest(Point::ZERO, |_| false, 0.0, f64::INFINITY),
             f64::INFINITY
         );
+    }
+
+    #[test]
+    fn tags_within_matches_brute_force() {
+        let mut g = SegmentGrid::default();
+        let segs = [
+            (Point::new(0.0, 0.0), Point::new(10.0, 3.0), 4),
+            (Point::new(4.0, -6.0), Point::new(4.5, 8.0), 1),
+            (Point::new(-3.0, 2.0), Point::new(-3.0, 2.0), 4),
+            (Point::new(1e300, 0.0), Point::new(-1e300, 0.0), 7),
+        ];
+        for &(a, b, tag) in &segs {
+            g.insert(a, b, tag);
+        }
+        for r in [0.0, 0.01, 0.4, 1.0, 2.5] {
+            for ix in -40..=60 {
+                for iy in -40..=60 {
+                    let p = Point::new(ix as f64 * 0.73 - 8.0, iy as f64 * 0.61 - 9.0);
+                    let mut brute: Vec<usize> = segs
+                        .iter()
+                        .filter(|&&(a, b, _)| segment_distance(p, a, b) <= r)
+                        .map(|s| s.2)
+                        .collect();
+                    brute.sort_unstable();
+                    brute.dedup();
+                    assert_eq!(g.tags_within(p, r), brute, "{p:?} r {r}");
+                }
+            }
+        }
+        // A point on a cell line finds the segment in the next cell.
+        assert_eq!(g.tags_within(Point::new(4.0, -6.0), 0.0), vec![1]);
+        assert!(g.tags_within(Point::new(1e300, 1e300), 1.0).is_empty());
+        assert!(g.tags_within(Point::new(f64::NAN, 0.0), 1.0).is_empty());
     }
 
     #[test]

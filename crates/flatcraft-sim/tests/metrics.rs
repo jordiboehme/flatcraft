@@ -858,3 +858,60 @@ fn a_ring_cut_without_tip_travel_has_no_closure_gap() {
     assert_eq!(m.per_path[0].closure_gap_mm, None);
     assert_eq!(m.max_closure_gap_mm, 0.0);
 }
+
+/// A straight cut from `a` to `b` with the host axis of blade offset `d`:
+/// the axis runs `d` ahead of the tip along the cut.
+fn host_line(a: (f64, f64), b: (f64, f64), d: f64, object: u64) -> Toolpath {
+    let (a, b) = (Point::from(a), Point::from(b));
+    let h = (b - a).normalize() * d;
+    with_runs(
+        Toolpath::new(vec![a, b], false, source(object)),
+        vec![(vec![a + h, b + h], vec![W, 0])],
+    )
+}
+
+/// A line along x = 0 from y = -10 to y = 30, then a tick from (-5, 0)
+/// that ends on it. The knife lifts out of the tick's end 0.3 mm past
+/// the line, on its far side.
+fn junction_job(d: f64) -> Vec<Toolpath> {
+    vec![
+        host_line((0.0, -10.0), (0.0, 30.0), d, 1),
+        host_line((-5.0, 0.0), (0.0, 0.0), d, 2),
+    ]
+}
+
+#[test]
+fn a_travel_out_of_a_junction_does_not_cross_the_cut_it_ended_on() {
+    let d = 0.3;
+    let s = SimSettings::float(d);
+    // The next tick 10 mm on: the travel back over the line meets it
+    // 0.67 mm from where the knife lifted, beyond the 0.6 mm keep-off.
+    let mut job = junction_job(d);
+    job.push(host_line((-5.0, 10.0), (0.0, 10.0), d, 3));
+    let (_, m, _) = sim(&job, Point::new(0.0, -10.0), &s);
+    assert_eq!(m.travel_crossings, 0);
+}
+
+#[test]
+fn a_travel_out_of_a_junction_still_crosses_other_cuts() {
+    let d = 0.3;
+    let s = SimSettings::float(d);
+    // A finished cut at x = -2 lies across the same travel.
+    let mut job = vec![host_line((-2.0, 2.0), (-2.0, 8.0), d, 4)];
+    job.extend(junction_job(d));
+    job.push(host_line((-5.0, 10.0), (0.0, 10.0), d, 3));
+    let (_, m, _) = sim(&job, Point::new(-2.0, 2.0), &s);
+    assert_eq!(m.travel_crossings, 1);
+}
+
+#[test]
+fn a_travel_out_of_a_junction_still_crosses_its_cut_far_away() {
+    let d = 0.3;
+    let s = SimSettings::float(d);
+    // The travel to (-1.3, 20) meets the line about 3.75 mm from where the
+    // knife lifted: far from the junction, so it counts.
+    let mut job = junction_job(d);
+    job.push(host_line((-1.0, 20.0), (-6.0, 20.0), d, 3));
+    let (_, m, _) = sim(&job, Point::new(0.0, -10.0), &s);
+    assert_eq!(m.travel_crossings, 1);
+}

@@ -57,7 +57,11 @@ The files are in `tests/fixtures/bench`. They were drawn for FlatCraft.
 - **uncut**: line length the blade never cuts through, mm.
 - **pushed**: how often the blade is pushed from behind.
 - **travel mm** and **crossings**: blade-up moves, and how often they cross
-  a line that is cut already.
+  a line that is cut already. One crossing does not count: when a cut ends
+  on another cut (a tick that ends in a line), the knife lifts out of that
+  junction and the move away passes over the line right there. That is
+  the line's own slit at the lift, not a snag, so a crossing of that line
+  within the blade offset plus the keep-off of the lift is left out.
 - **entry turn deg**: how far the blade has to turn at the starts of all
   cuts together, in degrees. The quality strategy spends some travel to
   keep this low.

@@ -288,22 +288,22 @@ fn span_frechet(path: &[Point], trace: &[Point]) -> f64 {
     prev[b.len() - 1]
 }
 
-/// True when the travel `p1`-`p2` properly crosses the move `q1`-`q2` more
-/// than `keep_off` from both ends of the travel (a travel starts where the
-/// last cut ended, and the tip trails the axis by `d`).
-fn crosses(p1: Point, p2: Point, q1: Point, q2: Point, keep_off: f64) -> bool {
+/// Where the travel `p1`-`p2` properly crosses the move `q1`-`q2`, when
+/// that is more than `keep_off` from both ends of the travel (a travel
+/// starts where the last cut ended, and the tip trails the axis by `d`).
+fn crosses(p1: Point, p2: Point, q1: Point, q2: Point, keep_off: f64) -> Option<Point> {
     let (r, s) = (p2 - p1, q2 - q1);
     let denom = r.cross(s);
     if denom == 0.0 {
-        return false;
+        return None;
     }
     let t = (q1 - p1).cross(s) / denom;
     let u = (q1 - p1).cross(r) / denom;
     if !((0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u)) {
-        return false;
+        return None;
     }
     let at = p1 + t * r;
-    at.distance(p1) > keep_off && at.distance(p2) > keep_off
+    (at.distance(p1) > keep_off && at.distance(p2) > keep_off).then_some(at)
 }
 
 /// The corners of the job in 1 mm cells, for the radius queries.
@@ -460,6 +460,21 @@ pub fn measure_kept(
             span_starts,
         });
     }
+    // The other cuts each end of a cut toolpath ends on (within the strict
+    // tolerance): a travel that leaves from that end lifts out of the
+    // junction, see the crossing count below.
+    let ends_on: Vec<[Vec<usize>; 2]> = toolpaths
+        .iter()
+        .enumerate()
+        .map(|(i, t)| match (t.points.first(), t.points.last()) {
+            (Some(&first), Some(&last)) if is_cut(i) => [first, last].map(|p| {
+                let mut on = intended.tags_within(p, eps);
+                on.retain(|&j| j != i);
+                on
+            }),
+            _ => Default::default(),
+        })
+        .collect();
     let corner_grid = CornerGrid::new(corner_list);
     let mut corner_dev = vec![0.0f64; corner_grid.corners.len()];
     let mut twist = vec![0.0f64; corner_grid.corners.len()];
@@ -472,6 +487,8 @@ pub fn measure_kept(
     let (mut tracked_mm, mut tracked_len) = (0.0f64, 0.0f64);
     let (mut travel_mm, mut travel_crossings) = (0.0, 0usize);
     let mut travel_from = samples.first().map_or(Point::ZERO, |x| x.axis);
+    // The cuts the cut a travel leaves from ended on.
+    let mut junction: &[usize] = &[];
     let keep_off = 2.0 * d + eps;
     let corner_r = TWIST_RADIUS_MM.max(2.0 * d);
 
@@ -480,13 +497,36 @@ pub fn measure_kept(
         if classes[k] == Class::Up {
             if classes[k - 1] != Class::Up {
                 travel_from = prev.axis;
+                junction = match (ends_on.get(prev.toolpath), toolpaths.get(prev.toolpath)) {
+                    (Some([first, last]), Some(t)) if k > 1 => {
+                        let near =
+                            |p: Option<&Point>| p.is_some_and(|p| p.distance(prev.tip) <= keep_off);
+                        if near(t.points.last()) {
+                            last
+                        } else if near(t.points.first()) {
+                            first
+                        } else {
+                            &[]
+                        }
+                    }
+                    _ => &[],
+                };
             }
             travel_mm += prev.axis.distance(x.axis);
             let last = classes.get(k + 1).is_none_or(|c| *c != Class::Up);
             if last {
+                // A travel out of the end of a cut that ended on another
+                // cut lifts the knife out of that junction: it passes over
+                // the cut it ended on right there, by design. A crossing of
+                // that cut within d + keep_off of the lift does not count;
+                // any other crossing does.
                 let crossed = moves.along(travel_from, x.axis).into_iter().any(|id| {
-                    let (a, b, _) = moves.segment(id);
-                    crosses(travel_from, x.axis, a, b, keep_off)
+                    let (a, b, tag) = moves.segment(id);
+                    crosses(travel_from, x.axis, a, b, keep_off).is_some_and(|at| {
+                        let at_junction = junction.contains(&samples[tag].toolpath)
+                            && at.distance(travel_from) <= d + keep_off;
+                        !at_junction
+                    })
                 });
                 travel_crossings += usize::from(crossed);
             }
