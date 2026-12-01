@@ -65,7 +65,7 @@ It's built in the open, one reviewed task at a time. Star the repo if you want t
 - **One app, many plotters:** every machine gets a profile: the language it speaks, how it connects and what it can do. A new plotter is a new profile, not a new app.
 - **Profiles, PrusaSlicer style:** plotter, material and mat presets with inheritance, and common materials ready out of the box. Speed, force, passes and overcut per material, and a quick override per job.
 - **Agents welcome, blade stays yours:** an agent can prepare jobs and send them to File Output. A USB cut started by an agent waits for your click in the window, or for a setting you turned on yourself.
-- **Test patterns and a capture tool:** a test sheet with squares, circles, sharp tips, an asymmetric F and rulers, to check scale and mirroring. And `cargo xtask capture`, which turns a Wireshark recording of the vendor software into test fixtures, for the clean-room protocol work.
+- **Test patterns and a capture tool:** from Home, a short test strip for the usual check of force and blade before a job, or a full square sheet for a new machine or blade. Every test is numbered, and a reading guide in the Cut panel and the project notes says what to look at and which setting to change. And `cargo xtask capture`, which turns a Wireshark recording of the vendor software into test fixtures, for the clean-room protocol work.
 
 Screenshots are coming. The app is still teasing its hair for the album cover.
 

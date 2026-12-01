@@ -128,7 +128,6 @@ fn the_menus_and_their_items_come_in_order() {
             "Close",
             "-",
             "Import...",
-            "Test patterns",
             "Send to File Output"
         ]
     );
@@ -851,14 +850,13 @@ fn a_text_field_keeps_the_keys_of_duplicate_import_and_delete() {
 }
 
 #[test]
-fn trace_reload_reconnect_and_test_patterns_are_listed_with_their_rules() {
+fn trace_reload_and_reconnect_are_listed_with_their_rules() {
     let (_d, _s, mut h, _) = with_selection(1);
     let m = model_of(&mut h, &[]);
     assert_eq!(tool(&m, "trace").title, "Trace...");
     assert!(!tool(&m, "trace").enabled, "a vector is not a picture");
     assert!(!tool(&m, "reload").enabled, "not imported from a file");
     assert!(!leaf(&m, &Cmd::Reconnect).enabled);
-    assert!(tool(&m, "test_patterns").enabled);
     assert_eq!(tool(&m, "import").title, "Import...");
 }
 

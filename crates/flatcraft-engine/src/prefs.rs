@@ -193,10 +193,9 @@ impl Preferences {
 /// Every id `ribbon_pins` can hold, in the order of the ribbon's table
 /// (`flatcraft::ui::tools::TOOLS`). An Align id carries what it lines up
 /// with: `align.left.selection` and `align.left.area` are two pins.
-pub const RIBBON_PIN_IDS: [&str; 46] = [
+pub const RIBBON_PIN_IDS: [&str; 45] = [
     "import",
     "trace",
-    "test_patterns",
     "reload",
     "export",
     "duplicate",
@@ -245,12 +244,10 @@ pub const RIBBON_PIN_IDS: [&str; 46] = [
 /// The pins of a new install, in table order: the buttons the ribbon
 /// showed before pins were there for every group (nothing a person used
 /// disappears), plus Auto arrange and Group for the Arrange group. The
-/// Files group shows Import, Trace, Test patterns and Reload; Export waits
-/// in its list.
-const DEFAULT_PINS: [&str; 23] = [
+/// Files group shows Import, Trace and Reload; Export waits in its list.
+const DEFAULT_PINS: [&str; 22] = [
     "import",
     "trace",
-    "test_patterns",
     "reload",
     "duplicate",
     "copies",

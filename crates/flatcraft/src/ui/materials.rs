@@ -297,9 +297,9 @@ pub const TEST_CUT_BUTTON: &str = "Add a test shape";
 /// depends on the backing sheet: on one, the blade must not go through it.
 pub fn test_cut_text(material: &str, backing: bool) -> String {
     let good = if backing {
-        "a good cut lets the square peel off its backing cleanly, the hole lifts out of the square, and the backing shows only a light line, not a cut through it. If the backing is cut through, lower the force"
+        "a good cut lets both squares peel off the backing cleanly while the triangle and the circle stay behind, and the backing shows only a light line, not a cut through it. If the backing is cut through, lower the force"
     } else {
-        "a good cut goes all the way through: the square comes free and the hole drops out. If a corner still hangs on, raise the force a little or cut again"
+        "a good cut goes all the way through: both squares come free and the triangle and the circle drop out. If a corner still hangs on, raise the force a little or cut again"
     };
     format!(
         "You have not cut {material} on this computer yet, so these are starting values, not your values. Cut a small test shape first and look at it: {good}. A test cut is cheaper than a ruined sheet."
@@ -328,7 +328,7 @@ pub fn test_cut_hint(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
         format!("You have not cut {name} yet. Cut a small test shape first, then the design.");
     let button = super::inspector::blocks::HintButton {
         label: TEST_CUT_BUTTON,
-        card: "Puts a 30 mm square with a 10 mm hole on a free spot of the mat, away from your design. Cut it first, check it, then cut the rest. Undo takes it back.",
+        card: "Puts the peel test on a free spot of the mat, away from your design: two 20 mm squares, one with a triangle and one with a circle inside. Cut it first, peel it, then cut the rest. Undo takes it back.",
         why: (!tc.room).then_some(NO_ROOM),
     };
     let clicked = super::inspector::blocks::hint_card(

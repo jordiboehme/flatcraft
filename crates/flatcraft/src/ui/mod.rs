@@ -153,6 +153,8 @@ pub struct UiState {
     pub debug: debug::DebugState,
     /// The open unsaved-changes dialog.
     pub unsaved: Option<Unsaved>,
+    /// Home's Test patterns card asks Strip or Square sheet.
+    pub test_choice: bool,
     /// The open Export dialog.
     pub export: Option<export_dialog::ExportDialog>,
     /// The person chose to quit (nothing unsaved, saved or discarded): the
@@ -333,6 +335,9 @@ pub enum Action {
     /// A card of Home's New row: the existing New, Import, Open or Test
     /// patterns action, on a new project where it needs one.
     StartWith(home::Start),
+    /// The answer to the Test patterns card: a new project with this
+    /// test sheet.
+    TestPatterns(flatcraft_engine::patterns::SheetLayout),
     /// Make this document the active one.
     Switch(u64),
     /// Close this document.
@@ -349,6 +354,9 @@ pub enum Action {
     /// Open this material in Settings, in the presets (the Cut bar's
     /// "Edit material...").
     EditMaterial(String),
+    /// Open this plotter in Settings, in the presets (the reading guide
+    /// of a test sheet, for the blade offset, the scale and the mirror).
+    EditPlotter(String),
     /// Send this document's job (`job.send`, as the person) to the
     /// plotter `plotter_id`, the one the button or the menu item named.
     /// When the document's plotter is another one by then (an agent
@@ -1633,6 +1641,17 @@ impl FlatCraftApp {
                 self.ui.profiles.want_material = Some(id);
                 self.ui.show_settings = true;
             }
+            Action::EditPlotter(id) => {
+                self.ui.settings.page = settings_window::Page::Plotters;
+                self.ui.profiles.want_plotter = Some(id);
+                self.ui.show_settings = true;
+            }
+            Action::TestPatterns(layout) => {
+                self.ui.test_choice = false;
+                if let Some(doc_id) = self.new_project() {
+                    self.run_on(doc_id, "tools.test_patterns", json!({ "layout": layout }));
+                }
+            }
             Action::Send { doc_id, plotter_id } => self.send(doc_id, &plotter_id),
             Action::ConfirmPending(id) => {
                 let now = (self.clock)();
@@ -1844,11 +1863,8 @@ impl FlatCraftApp {
                     self.run_on(doc_id, "object.import", json!({ "path": path }));
                 }
             }
-            home::Start::TestPatterns => {
-                if let Some(doc_id) = self.new_project() {
-                    self.run_on(doc_id, "tools.test_patterns", json!({}));
-                }
-            }
+            // The project is made once the person picked a layout.
+            home::Start::TestPatterns => self.ui.test_choice = true,
         }
     }
 
@@ -2774,6 +2790,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     pending_modal(&ctx, app, &mut actions);
     app.skip_settled_quit_question(&ctx);
     unsaved_modal(&ctx, app, &mut actions);
+    test_choice_modal(&ctx, app, &mut actions);
 
     app.note_workspace();
     if app.ui.workspace != Workspace::Home {
@@ -2882,6 +2899,7 @@ pub fn modal_open(app: &FlatCraftApp) -> bool {
         || app.ui.trace.is_some()
         || app.ui.prepare.rename.is_some()
         || app.ui.unsaved.is_some()
+        || app.ui.test_choice
         || app.ui.export.is_some()
         || app.ui.troubleshoot.open
         || lock(&app.session).pending_send().is_some()
@@ -2937,6 +2955,22 @@ pub const STAY_WAITING_HINT: &str = "Stay in FlatCraft. The agent's request keep
 /// The cards of the agent's cut request.
 pub const ALLOW_HINT: &str = "Send this cut to the plotter now. Check the mat and the blade first.";
 pub const DENY_HINT: &str = "Say no. Nothing is sent and the request is dropped.";
+
+/// The question of Home's Test patterns card: Strip (the primary, Enter)
+/// or Square sheet. Cancel makes nothing.
+fn test_choice_modal(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Action>) {
+    use flatcraft_engine::patterns::SheetLayout;
+    if !app.ui.test_choice {
+        return;
+    }
+    let t = app.tokens;
+    match home::test_choice_dialog().show(ctx, &t, |_| {}) {
+        Some(dialog::Answer::Primary) => actions.push(Action::TestPatterns(SheetLayout::Strip)),
+        Some(dialog::Answer::Secondary) => actions.push(Action::TestPatterns(SheetLayout::Square)),
+        Some(dialog::Answer::Cancel) => app.ui.test_choice = false,
+        None => {}
+    }
+}
 
 /// The unsaved-changes dialog: "Save changes to <name>?" with Don't
 /// Save, Cancel and Save, for closing a document and, one document after

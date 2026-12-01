@@ -410,12 +410,7 @@ fn without_a_cutting_area_the_actions_that_need_one_are_dimmed() {
     s.lock().unwrap().doc_mut().document.job.plotter_id = "gone".into();
     pin(
         &s,
-        &[
-            "auto_arrange",
-            "auto_arrange.panel",
-            "align.left.area",
-            "test_patterns",
-        ],
+        &["auto_arrange", "auto_arrange.panel", "align.left.area"],
     );
     let mut h = rig(&dir, s.clone());
     let ctx = h.ctx.clone();
@@ -424,7 +419,6 @@ fn without_a_cutting_area_the_actions_that_need_one_are_dimmed() {
     for act in [
         Act::AutoArrange,
         Act::AutoArrangePanel,
-        Act::TestPatterns,
         Act::Align(tools::AlignMode::Left, tools::AlignTo::Area),
     ] {
         assert_eq!(
@@ -443,7 +437,6 @@ fn without_a_cutting_area_the_actions_that_need_one_are_dimmed() {
         Some(tools::NO_AREA)
     );
     // On the ribbon: dimmed, the reason on hover, a click does nothing.
-    assert!(disabled(&h, "Test patterns"));
     show_tab(&mut h, "Layout");
     for name in [
         "Auto arrange",

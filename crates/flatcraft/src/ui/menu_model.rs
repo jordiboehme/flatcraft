@@ -651,7 +651,6 @@ fn file_menu(inp: &MenuInput) -> Sub {
                 ),
                 Entry::Separator,
                 import,
-                tool_item("test_patterns", inp),
                 item(
                     Cmd::SendToFile,
                     send_title,

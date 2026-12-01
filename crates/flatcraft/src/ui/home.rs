@@ -34,7 +34,8 @@ pub enum Start {
     Import,
     /// Pick a project file and open it.
     Open,
-    /// A new project with the test sheet on it.
+    /// Asks for the strip or the square sheet, then a new project with
+    /// it.
     TestPatterns,
 }
 
@@ -86,10 +87,37 @@ pub const NEW_CARDS: [NewCard; 4] = [
         start: Start::TestPatterns,
         icon: Icon::TestPatterns,
         title: "Test patterns",
-        line: || "Check scale, mirroring and your blade".into(),
-        hint: "A new project with the FlatCraft test sheet: squares, circles, sharp tips, rulers and an F that shows mirroring. Cut it first on a new machine or blade, then measure. Trust, but verify.",
+        line: || "Check force, blade and size".into(),
+        hint: "A new project with numbered tests to cut before the real thing. It asks which one: the strip, a short row across your material for the usual check of force and blade before a job, or the square sheet, the full check for a new machine or blade. The project notes and the Cut panel say how to read each test. Trust, but verify.",
     },
 ];
+
+/// The question the Test patterns card asks.
+pub const TEST_CHOICE_TITLE: &str = "Which test do you want to cut?";
+/// The two lines under it: the strip first, the usual choice.
+pub const TEST_CHOICE_BODY: [&str; 2] = [
+    "Strip: the usual check of force and blade before a job. A short row across your material, so little goes to waste.",
+    "Square sheet: the full check, 280 x 280 mm, for the first time with a new machine or blade.",
+];
+/// The card of the Strip button.
+pub const STRIP_HINT: &str = "Makes a new project with the test strip: as wide as your mat or material and less than 100 mm high. It holds the peel test, the corner and closure test, small details, the F, a ruler and four sharp tips. Enter picks it.";
+/// The card of the Square sheet button.
+pub const SQUARE_HINT: &str = "Makes a new project with the full test sheet, 280 x 280 mm: everything on the strip, plus the overcut pair, more tips, both rulers, circles and an S curve. Cut it once for a new machine or blade.";
+/// The card of Cancel.
+pub const TEST_CANCEL_HINT: &str = "Close this question. No project is made.";
+
+/// The dialog of the Test patterns card.
+pub fn test_choice_dialog() -> super::dialog::Dialog {
+    use super::dialog::{Dialog, Kind};
+    Dialog::new("test-patterns", Kind::Info, TEST_CHOICE_TITLE)
+        .body(TEST_CHOICE_BODY[0])
+        .body(TEST_CHOICE_BODY[1])
+        .secondary("Square sheet", false)
+        .secondary_hint(SQUARE_HINT)
+        .primary("Strip")
+        .primary_hint(STRIP_HINT)
+        .cancel_hint(TEST_CANCEL_HINT)
+}
 
 /// How many cards of at least `min` points fit in a row `width` wide,
 /// from `choices` (the first that fits, else the last).

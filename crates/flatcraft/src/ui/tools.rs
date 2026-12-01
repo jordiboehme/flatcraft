@@ -212,7 +212,6 @@ impl AlignTo {
 pub enum Act {
     Import,
     Trace,
-    TestPatterns,
     /// Opens the Export dialog, as File > Export... does.
     Export,
     Duplicate,
@@ -369,7 +368,7 @@ use Style::{Big, Small};
 
 /// Every action, in the order of the ribbon and of the lists. The ids are
 /// `flatcraft_engine::prefs::RIBBON_PIN_IDS`, in the same order.
-pub const TOOLS: [Tool; 46] = [
+pub const TOOLS: [Tool; 45] = [
     tool(
         "import",
         Act::Import,
@@ -387,18 +386,6 @@ pub const TOOLS: [Tool; 46] = [
         G::Files,
         Big,
         "Turn the selected picture into cut lines with your own settings. Tracing follows the edges between dark and light.",
-    ),
-    labelled(
-        tool(
-            "test_patterns",
-            Act::TestPatterns,
-            "Test patterns",
-            Icon::TestPatterns,
-            G::Files,
-            Big,
-            "Add the test sheet: small shapes that show how well blade and settings cut. Cut it first on a new machine or material.",
-        ),
-        "Tests",
     ),
     tool(
         "reload",
@@ -1021,7 +1008,6 @@ impl Tool {
         Some(match self.act {
             Act::Import => "object.import",
             Act::Trace => "object.retrace",
-            Act::TestPatterns => "tools.test_patterns",
             Act::Export => "document.export",
             Act::Duplicate => "object.duplicate",
             Act::Copies | Act::RectangularPattern => "object.copies",
@@ -1088,10 +1074,7 @@ impl Tool {
         // The engine refuses these without a cutting area.
         let needs_area = matches!(
             self.act,
-            Act::Align(_, AlignTo::Area)
-                | Act::AutoArrange
-                | Act::AutoArrangePanel
-                | Act::TestPatterns
+            Act::Align(_, AlignTo::Area) | Act::AutoArrange | Act::AutoArrangePanel
         );
         if needs_area && snap.area.is_none() {
             return Some(NO_AREA);
@@ -1103,7 +1086,6 @@ impl Tool {
         match self.act {
             Act::Export => super::export_dialog::menu_why(Some(snap)),
             Act::Import
-            | Act::TestPatterns
             | Act::ZoomFit
             | Act::Zoom100
             | Act::Grid
@@ -1200,10 +1182,6 @@ impl Tool {
                     push(actions, Action::TraceDialog { doc_id, id });
                 }
             }
-            Act::TestPatterns => push(
-                actions,
-                Action::run(doc_id, "tools.test_patterns", json!({})),
-            ),
             Act::Export => push(actions, Action::ExportDialog { doc_id }),
             Act::Duplicate => push(actions, ribbon::duplicate_action(doc_id, &ids)),
             Act::Delete => push(actions, ribbon::delete_action(doc_id, &ids)),

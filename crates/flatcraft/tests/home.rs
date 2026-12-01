@@ -84,21 +84,6 @@ fn open_card_opens_the_file_dialog() {
 }
 
 #[test]
-fn test_patterns_card_makes_the_test_sheet_in_a_new_project() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    let mut h = harness_with(&dir, s.clone(), |a| a);
-    h.get_by_role_and_label(Role::Button, "Test patterns")
-        .click();
-    wait_for_source_check(&mut h);
-    let st = s.lock().unwrap();
-    assert_eq!(st.doc().document.objects.len(), 1);
-    assert_eq!(st.doc().document.objects[0].name, "Test patterns");
-    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
-    assert!(app(&h).ui.toasts.is_empty(), "{:?}", app(&h).ui.toasts);
-}
-
-#[test]
 fn the_new_cards_wrap_at_the_smallest_window() {
     let dir = tempfile::tempdir().unwrap();
     let h = harness_sized(&dir, session(&dir), [900.0, 600.0], 8, |a| a);

@@ -88,10 +88,7 @@ fn pins_stay_with_their_groups() {
 #[test]
 fn each_action_is_in_its_group_in_order() {
     let ids = |g: GroupId| -> Vec<&str> { g.tools().map(|t| t.id).collect() };
-    assert_eq!(
-        ids(GroupId::Files),
-        ["import", "trace", "test_patterns", "reload", "export"]
-    );
+    assert_eq!(ids(GroupId::Files), ["import", "trace", "reload", "export"]);
     assert_eq!(
         ids(GroupId::Edit),
         [
@@ -258,15 +255,15 @@ fn reload_is_in_the_files_group() {
     assert_eq!(GroupId::Files.def().tab, RibbonTab::Layout);
     // Its own card, still.
     assert!(reload.description.contains("linked files"));
-    // On the bar by default: Import, Trace, Test patterns and Reload;
-    // Export waits in the list.
+    // On the bar by default: Import, Trace and Reload; Export waits in
+    // the list. The test patterns start from Home only.
     let pins = flatcraft_engine::prefs::default_ribbon_pins();
     let bar: Vec<&str> = GroupId::Files
         .tools()
         .filter(|t| pins.iter().any(|p| p == t.id))
         .map(|t| t.id)
         .collect();
-    assert_eq!(bar, ["import", "trace", "test_patterns", "reload"]);
+    assert_eq!(bar, ["import", "trace", "reload"]);
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness_sized(&dir, s, [1400.0, 900.0], 8, |app| app);

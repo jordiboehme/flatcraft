@@ -538,12 +538,8 @@ pub fn search_target(id: &str, doc_id: u64) -> Option<SearchTarget> {
         "document.export" => Action(super::Action::ExportDialog { doc_id }),
         "document.check_sources" => Action(super::Action::CheckSources),
         "object.import" => Action(super::Action::Import { doc_id }),
-        "object.reload"
-        | "object.unlink"
-        | "object.delete"
-        | "object.duplicate"
-        | "arrange.auto"
-        | "tools.test_patterns" => Run,
+        "object.reload" | "object.unlink" | "object.delete" | "object.duplicate"
+        | "arrange.auto" => Run,
         // With one object selected, picking these opens the Trace dialog or
         // the Rectangular pattern panel (see `pick`).
         "object.retrace" | "object.copies" => Tab(RibbonTab::Layout),

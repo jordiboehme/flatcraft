@@ -161,7 +161,7 @@ The firmware string: the capture contains the `FG` question and its reply (for e
 
 ## Part 6: the run list
 
-The test pattern sheet comes from FlatCraft (command `tools.test_patterns`): 50 mm square, corner star, circles, hole in a square, open line, S-curve, a small "F" and a 100 mm ruler. If FlatCraft cannot make it yet, use a plain 50 mm square drawn in Studio and name the pattern `square50` instead of `sheet`.
+The test pattern sheet comes from FlatCraft (command `tools.test_patterns`, the square sheet): numbered tests with a peel test, a square, circle and star for the blade offset, small details, a small "F", 100 mm rulers, V tips, an overcut pair, circles and an S-curve. If FlatCraft cannot make it yet, use a plain 50 mm square drawn in Studio and name the pattern `square50` instead of `sheet`.
 
 Baseline values: pick the ones Studio proposes for "copy paper" and write them in the note file. Low, mid and high are three clearly different values within the Cameo 2 range (speed 1-10, force 1-33).
 

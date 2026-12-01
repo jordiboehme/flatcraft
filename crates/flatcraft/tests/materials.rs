@@ -390,15 +390,15 @@ fn the_test_cut_card_follows_the_backing_sheet() {
         to_cut(&mut h);
         h.get_by_label(materials::TEST_CUT_TITLE).hover();
         h.run_plan();
-        assert_eq!(shows(&h, "drops out"), !backing, "{id}");
+        assert_eq!(shows(&h, "drop out"), !backing, "{id}");
         assert_eq!(
             shows(&h, "only a light line, not a cut through it"),
             backing,
             "{id}"
         );
     }
-    assert!(!materials::test_cut_text("Vinyl", true).contains("drops out"));
-    assert!(materials::test_cut_text("Copy paper", false).contains("drops out"));
+    assert!(!materials::test_cut_text("Vinyl", true).contains("drop out"));
+    assert!(materials::test_cut_text("Copy paper", false).contains("drop out"));
 }
 
 #[test]

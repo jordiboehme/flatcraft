@@ -31,6 +31,7 @@ use super::rails::{self, Side, SidePanel};
 use super::theme::Tokens;
 use super::timeline::{self, Timeline};
 use super::{Action, FlatCraftApp, fonts, person_text, settings};
+use flatcraft_engine::patterns::{GUIDE, GUIDE_INTRO, GUIDE_TITLE, GuideSetting, GuideTest};
 
 /// Where a label sits from its start point, in points.
 const LABEL_OFFSET: Vec2 = Vec2::new(5.0, -4.0);
@@ -916,7 +917,146 @@ fn cut_body(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
     quality_card(ui, st, snap, &t, actions);
     super::materials::iron_on_reminder(ui, snap, &t, actions);
     super::materials::test_cut_hint(ui, snap, &t, actions);
+    guide_section(ui, snap, &t, actions);
     details_section(ui, st, snap, &t, actions);
+}
+
+// ---------------------------------------------------------------- reading guide
+
+/// The id of the "How to read this test" section.
+pub const GUIDE_SECTION: &str = "cut.guide";
+/// The card of that section.
+pub const GUIDE_CARD: &str = "Shows when the job holds a FlatCraft test sheet. It lists every numbered test: what to look at, what it means, and which setting to change in which direction. The same guide is in the project notes, so you can print it.";
+
+/// The heading of one test in the guide: "1 Peel test".
+pub fn guide_heading(t: &GuideTest) -> String {
+    format!("{} {}", t.number, t.name)
+}
+
+/// The label of the button a guide line has for its setting: "Force...".
+pub fn guide_link(setting: GuideSetting) -> String {
+    let name = setting.name();
+    let mut c = name.chars();
+    let first = c.next().map(|f| f.to_uppercase().collect::<String>());
+    format!("{}{}...", first.unwrap_or_default(), c.as_str())
+}
+
+/// The card of that button.
+pub fn guide_link_card(setting: GuideSetting) -> String {
+    let name = setting.name();
+    if setting.in_material() {
+        format!(
+            "Opens your material in Settings, where you change its {name} for good. Raise or lower it in small steps and cut the test again. To try a value for this job only, use the Material group of the Cut bar."
+        )
+    } else {
+        format!(
+            "Opens your plotter in Settings, where you change its {name}. Save the plotter as your own preset first, then change one value at a time and cut the test again."
+        )
+    }
+}
+
+/// Why that button is dimmed: the job has no such preset.
+fn guide_link_why(setting: GuideSetting, snap: &Snapshot) -> Option<&'static str> {
+    if setting.in_material() {
+        snap.material.is_none().then_some(NO_MATERIAL)
+    } else {
+        snap.plotter.is_none().then_some(NO_PLOTTER)
+    }
+}
+
+/// The numbers of the test sheet's tests in the job, worked out once per
+/// document state from its visible objects (empty when it holds none).
+pub fn sheet_tests(ui: &Ui, snap: &Snapshot) -> Vec<u8> {
+    let id = egui::Id::unique("flatcraft-test-sheet-tests");
+    let key = (snap.doc_id, snap.doc_rev);
+    type Memo = ((u64, u64), Vec<u8>);
+    if let Some((k, tests)) = ui.ctx().data(|d| d.get_temp::<Memo>(id))
+        && k == key
+    {
+        return tests;
+    }
+    let Some(Ok(input)) = &snap.job_input else {
+        return Vec::new();
+    };
+    let tests: Vec<u8> = flatcraft_engine::patterns::sheet_tests(
+        input
+            .objects
+            .iter()
+            .filter(|o| o.visible)
+            .flat_map(|o| o.geometry.iter()),
+    )
+    .into_iter()
+    .collect();
+    ui.ctx()
+        .data_mut(|d| d.insert_temp::<Memo>(id, (key, tests.clone())));
+    tests
+}
+
+/// "How to read this test": every test of the sheet in the job, with its
+/// lines and a button per line that opens the setting it names. Only when
+/// the job holds a test sheet.
+fn guide_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
+    let tests = sheet_tests(ui, snap);
+    if tests.is_empty() {
+        return;
+    }
+    let summary = format!("{} tests", tests.len());
+    blocks::section(
+        ui,
+        GUIDE_SECTION,
+        GUIDE_TITLE,
+        GUIDE_CARD,
+        &summary,
+        true,
+        |ui| {
+            blocks::note(ui, GUIDE_INTRO, t.text_dim);
+            for test in GUIDE.iter().filter(|g| tests.contains(&g.number)) {
+                ui.add_space(metrics::SPACE_8);
+                let heading = guide_heading(test);
+                let r = ui.label(
+                    RichText::new(&heading)
+                        .font(metrics::subsection_title())
+                        .color(t.text),
+                );
+                super::groups::card(&r, &heading, test.look, None, false);
+                blocks::note(ui, test.look, t.text_dim);
+                for (i, line) in test.lines.iter().enumerate() {
+                    ui.add_space(metrics::SPACE_4);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("{}: {}.", line.seen, line.fix))
+                                .size(metrics::TEXT_SECONDARY)
+                                .color(t.text),
+                        )
+                        .wrap(),
+                    );
+                    let label = guide_link(line.setting);
+                    let why = guide_link_why(line.setting, snap);
+                    let r = ui
+                        .push_id((test.number, i), |ui| {
+                            ui.add_enabled(why.is_none(), egui::Button::new(&label).small())
+                        })
+                        .inner;
+                    super::groups::card(&r, &label, &guide_link_card(line.setting), why, false);
+                    if r.clicked() {
+                        let target = if line.setting.in_material() {
+                            snap.material
+                                .as_ref()
+                                .map(|m| Action::EditMaterial(m.id.clone()))
+                        } else {
+                            snap.plotter
+                                .as_ref()
+                                .map(|p| Action::EditPlotter(p.id.clone()))
+                        };
+                        actions.extend(target);
+                    }
+                }
+            }
+            ui.add_space(metrics::ROW_GAP);
+        },
+        None,
+    );
+    ui.add_space(metrics::SPACE_8);
 }
 
 /// The plan's hints as cards: its warnings, then its issues with their fix
