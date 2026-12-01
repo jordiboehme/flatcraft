@@ -16,11 +16,12 @@ fn write(dir: &tempfile::TempDir, text: &str) {
 /// The pins of a new install since Task 58, in table order: the buttons
 /// the ribbon showed (Rectangular pattern now in Edit; Move / Copy, the
 /// quarter turns and both mirrors in Transform), Auto arrange and Group
-/// for Arrange, and no Test patterns. Reload sits in the Files group,
-/// after Trace.
-const NEW_INSTALL: [&str; 22] = [
+/// for Arrange. The Files group shows Import, Trace, Test patterns and
+/// Reload.
+const NEW_INSTALL: [&str; 23] = [
     "import",
     "trace",
+    "test_patterns",
     "reload",
     "duplicate",
     "copies",
@@ -48,7 +49,6 @@ fn a_new_install_pins_what_the_ribbon_showed() {
     let dir = tempfile::tempdir().unwrap();
     let p = Preferences::load(dir.path());
     assert_eq!(p.ribbon_pins, strings(&NEW_INSTALL));
-    assert!(!p.ribbon_pins.contains(&"test_patterns".to_string()));
     assert_eq!(Preferences::default().ribbon_pins, default_ribbon_pins());
     assert!(
         p.ribbon_pins
@@ -175,7 +175,6 @@ fn a_file_with_old_keys_loads_with_defaults_and_ignores_them() {
     assert!(p.rotate_each);
     assert_eq!(p.ribbon_pins, default_ribbon_pins());
     assert_eq!(p.theme, Theme::System, "a file without theme: the default");
-    assert!(!p.ribbon_pins.contains(&"test_patterns".to_string()));
 }
 
 #[test]

@@ -156,7 +156,7 @@ fn every_pinned_action_of_the_add_edit_and_files_groups_is_a_big_button() {
         }
         // At 900 pt groups may be tiles; at 1400 pt and wider every pin shows.
         if width >= 1400.0 {
-            assert_eq!(seen, 7, "{width}");
+            assert_eq!(seen, 8, "{width}");
         }
     }
 }

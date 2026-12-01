@@ -244,12 +244,13 @@ pub const RIBBON_PIN_IDS: [&str; 46] = [
 
 /// The pins of a new install, in table order: the buttons the ribbon
 /// showed before pins were there for every group (nothing a person used
-/// disappears), plus Auto arrange and Group for the Arrange group. Test
-/// patterns is not pinned: it lives in the Files list, search, Help and the
-/// menus.
-const DEFAULT_PINS: [&str; 22] = [
+/// disappears), plus Auto arrange and Group for the Arrange group. The
+/// Files group shows Import, Trace, Test patterns and Reload; Export waits
+/// in its list.
+const DEFAULT_PINS: [&str; 23] = [
     "import",
     "trace",
+    "test_patterns",
     "reload",
     "duplicate",
     "copies",
