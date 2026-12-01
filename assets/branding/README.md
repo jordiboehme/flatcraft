@@ -147,5 +147,5 @@ icon already. Remove them once nothing loads them.
 
 ## Banner
 
-`banner.html` renders `banner.png`, the picture in the README. The app icon sits beside the
-tagline, in the `app-icon` group; it is the same drawing as `app.svg`, scaled onto a 78 px card.
+`banner.html` renders `banner.png`, the picture in the README. The banner carries no app icon;
+the wordmark is its mark.
