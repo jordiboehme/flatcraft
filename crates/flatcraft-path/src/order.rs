@@ -2714,13 +2714,13 @@ mod tests {
         assert!(stats.crossing_tests <= 60 * n, "{stats:?}");
     }
 
-    /// Wall-clock check (Ruling F30): run by hand or by the quality bench.
+    /// Wall-clock check (Ruling F30): run by hand with --ignored.
     /// Measured 0.33 to 0.40 s locally with the exact stop rule (Apple
     /// silicon, test profile, on a busy machine), so the bound is 1.2 s,
     /// not the plan's 3 s. It times the construction alone; the
     /// improvement has its own timing test.
     #[test]
-    #[ignore = "wall-clock perf check, run by hand or by the quality bench"]
+    #[ignore = "wall-clock perf check, run by hand with --ignored"]
     fn nn_of_20000_squares_is_fast_in_debug() {
         let s = settings(CutStrategy::Quality);
         let (paths, tree) = prepared(random_squares(20_000));
@@ -3010,7 +3010,7 @@ mod tests {
     /// Wall-clock check (Ruling F30): construct plus improve of 5000
     /// squares in a debug build, bound 5 s from the plan.
     #[test]
-    #[ignore = "wall-clock perf check, run by hand or by the quality bench"]
+    #[ignore = "wall-clock perf check, run by hand with --ignored"]
     fn order_of_5000_squares_improves_in_under_5_s() {
         let s = settings(CutStrategy::Quality);
         let (paths, tree) = prepared(random_squares(5000));

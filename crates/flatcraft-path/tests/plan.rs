@@ -996,14 +996,14 @@ fn with_defaults_uses_the_spec_defaults() {
 }
 
 /// Wall-clock check (Ruling F30) of the whole pipeline on a large, dense
-/// job (20000 overlapping squares): run by hand or by the quality bench.
+/// job (20000 overlapping squares): run by hand with --ignored.
 /// The counters are the real check; this one only catches a gross slowdown.
 /// Measured 1.5 to 1.9 s with the improvement scoring crossings (Apple
 /// silicon, test profile, load about 50; 0.42 s on a quieter machine),
 /// with single runs up to 4.2 s at load 58, so the bound is about 3 times
 /// the busy measured time: 5.7 s.
 #[test]
-#[ignore = "wall-clock perf check, run by hand or by the quality bench"]
+#[ignore = "wall-clock perf check, run by hand with --ignored"]
 fn plan_of_20000_squares_is_fast() {
     let mut seed = 11u64;
     let mut next = || {

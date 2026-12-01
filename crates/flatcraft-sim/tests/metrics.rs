@@ -540,7 +540,7 @@ fn long_ring() -> Vec<Point> {
 /// 0.31 s locally (2026-11-25), and its bound is 3x that. Run it with
 /// `cargo test -p flatcraft-sim --test metrics -- --ignored`.
 #[test]
-#[ignore = "wall-clock perf check, run by hand or by the quality bench"]
+#[ignore = "wall-clock perf check, run by hand with --ignored"]
 fn metrics_of_long_path_are_fast() {
     let ring = long_ring();
     let home = ring[0];
