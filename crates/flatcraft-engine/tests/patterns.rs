@@ -447,6 +447,27 @@ fn the_overcut_pair_cuts_one_square_without_overcut() {
 }
 
 #[test]
+fn the_overcut_pair_guide_holds_for_mirrored_material() {
+    // A side swaps when the material is cut mirrored: wherever the overcut
+    // pair's guide names a side it names the mirrored case too, in the
+    // guide (the card and the notes share it) and in the command's
+    // description.
+    let mirrored = "the right one when your material is cut mirrored";
+    let guide = patterns::GUIDE.iter().find(|t| t.number == 7).unwrap();
+    assert!(guide.look.contains(mirrored), "{}", guide.look);
+    // (The F of test 4 names sides on purpose: it is the mirror check.)
+    let texts = std::iter::once(guide.look).chain(guide.lines.iter().map(|l| l.seen));
+    for text in texts {
+        let sided = text.contains("left") || text.contains("right");
+        assert!(!sided || text.contains("mirrored"), "{text}");
+    }
+    let notes = patterns::guide_text(&[7]);
+    assert!(notes.contains(mirrored), "{notes}");
+    let description = registry::get("tools.test_patterns").unwrap().description();
+    assert!(description.contains("mirrored"), "{description}");
+}
+
+#[test]
 fn the_test_shape_is_the_peel_test() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);

@@ -1005,7 +1005,7 @@ pub const GUIDE: [GuideTest; 9] = [
     GuideTest {
         number: 7,
         name: "Overcut pair",
-        look: "Two 25 mm squares: the left one is cut without overcut, the right one with your material's overcut. Overcut means the blade cuts a little past the start, so the cut closes for sure.",
+        look: "Two 25 mm squares: the left one (the right one when your material is cut mirrored) is cut without overcut, the other one with your material's overcut. Overcut means the blade cuts a little past the start, so the cut closes for sure.",
         lines: &[
             gl(
                 "Both squares hang on at one corner",
@@ -1013,7 +1013,7 @@ pub const GUIDE: [GuideTest; 9] = [
                 GuideSetting::Overcut,
             ),
             gl(
-                "The right square has a small tail past a corner",
+                "The square with overcut has a small tail past a corner",
                 "lower the overcut",
                 GuideSetting::Overcut,
             ),
