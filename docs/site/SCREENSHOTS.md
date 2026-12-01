@@ -44,6 +44,8 @@ of the window, or the window made that small. Light means the app's Light theme,
 | `mat` | `mat-light`, `mat-dark` | 800 x 500 / 1600 x 1000 | Tools card 04 "Snap to what matters." | A drag in progress snapping to an object edge or centre, with the guide lines showing, the mat grid behind. |
 | `weeding` | `weeding-light`, `weeding-dark` | 800 x 500 / 1600 x 1000 | Tools card 05 "Weeding planned." | Canvas close-up with the weed box and weed lines on (the `window-star` or `pantry-labels` sample). |
 | `materials` | `materials-light`, `materials-dark` | 800 x 500 / 1600 x 1000 | Tools card 06 "A material database." | The material database: materials with their cut resistance (0 to 1), the force and speed for the active machine, and the share button. |
+| `test-strip` | `test-strip-light`, `test-strip-dark` | 800 x 500 / 1600 x 1000 | Test patterns, left picture | The Strip from Home > Test patterns on the mat, about 8 cm high across the sheet, every test with its small cut number visible. |
+| `test-guide` | `test-guide-light`, `test-guide-dark` | 800 x 500 / 1600 x 1000 | Test patterns, right picture | The Cut panel with the "How to read this test" guide open: numbered rows with what to look at and the setting to change. |
 | `sample-gift-tags` | `sample-gift-tags-light`, `-dark` | 800 x 500 / 1600 x 1000 | Samples, "Gift tags." | The `gift-tags` sample opened from Home, canvas only. |
 | `sample-iron-on-shirt` | `sample-iron-on-shirt-light`, `-dark` | 800 x 500 / 1600 x 1000 | Samples, "Iron-on shirt." | The `iron-on-shirt` sample, mirrored, with its weed box. |
 | `sample-stencil` | `sample-stencil-light`, `-dark` | 800 x 500 / 1600 x 1000 | Samples, "Stencil." | The `stencil` sample with the sheet kept and its bridges. |

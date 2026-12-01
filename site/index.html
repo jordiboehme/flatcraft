@@ -326,7 +326,7 @@
           </article>
         </div>
         <ul class="also" aria-label="Also inside">
-          <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#flask-conical"/></svg>A test strip and a square test sheet, with a guide to reading them</li>
+          <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#flask-conical"/></svg><a href="#test-patterns">Test patterns that tell you what to change</a></li>
           <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#lightbulb"/></svg>A hover card on every button, in plain words</li>
           <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#layers"/></svg>Several jobs per project, each with its own device</li>
         </ul>
@@ -394,8 +394,84 @@
       </div>
     </section>
 
+    <!-- 6b. Test patterns -->
+    <section id="test-patterns" aria-labelledby="tests-title">
+      <div class="wrap">
+        <div class="section-head">
+          <p class="eyebrow">Test patterns</p>
+          <h2 id="tests-title">The test cut,<br>minus the excuses.</h2>
+          <p class="lead">Everybody knows you should cut a test first. Almost nobody does. Here are the four usual reasons, and why they stop working.</p>
+        </div>
+        <div class="excuses">
+          <article class="excuse">
+            <p class="excuse-q">"It's a hassle."</p>
+            <h3>One click.</h3>
+            <p>Test patterns on Home opens a ready project. Pick the Strip or the Square sheet. Nothing to draw, nothing to set up.</p>
+          </article>
+          <article class="excuse">
+            <p class="excuse-q">"It wastes material."</p>
+            <h3>A strip, not a sheet.</h3>
+            <p>The Strip runs across your roll or sheet and is only about 8 cm high, and never narrower than 20 cm, so it fits A4. That is the quick force and blade check before a job. The 280 x 280 mm Square sheet is the full workout for a new machine or a new blade.</p>
+          </article>
+          <article class="excuse">
+            <p class="excuse-q">"I don't know what I'm looking at."</p>
+            <h3>Numbered, and explained.</h3>
+            <p>Every test has a small cut number. In Cut, the "How to read this test" guide walks through them: what to look at, what it means and which setting to turn which way, each with a link straight to that setting. The guide is also saved as the project's notes, ready to print.</p>
+          </article>
+          <article class="excuse">
+            <p class="excuse-q">"It looks good enough."</p>
+            <h3>Your eyes miss things.</h3>
+            <p>The tests are built to catch what a quick look doesn't: a backing that got scored, a corner that went soft, a star that never quite closes.</p>
+          </article>
+        </div>
+
+        <div class="tests-shots">
+          <figure class="shot">
+            <picture>
+              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/test-strip-dark.svg">
+              <img src="assets/shots/test-strip-light.svg" width="800" height="500" loading="lazy" alt="The test strip on the mat, every test with its cut number (placeholder)">
+            </picture>
+          </figure>
+          <figure class="shot">
+            <picture>
+              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/test-guide-dark.svg">
+              <img src="assets/shots/test-guide-light.svg" width="800" height="500" loading="lazy" alt="The How to read this test guide in the Cut panel (placeholder)">
+            </picture>
+          </figure>
+        </div>
+
+        <div class="tests-grid">
+          <div>
+            <h3>What the tests look at</h3>
+            <ul class="ticks-plain">
+              <li><strong>Peel test:</strong> a square with a triangle and a square with a circle. Peel them and see whether the blade went through the vinyl and stopped at the backing.</li>
+              <li><strong>Offset and closure:</strong> a square, a circle and a star that has to close.</li>
+              <li><strong>Small details and weeding:</strong> slits, bars, islands and letters down to 0.3 mm.</li>
+              <li><strong>Overcut pair:</strong> the same shape with and without it, side by side.</li>
+              <li><strong>Rulers, an F and V tips:</strong> for scale, for mirroring and for sharp corners.</li>
+            </ul>
+          </div>
+          <div>
+            <h3>What the guide tells you</h3>
+            <table class="fixes">
+              <caption class="visually-hidden">What you see and what to change</caption>
+              <thead><tr><th scope="col">You see</th><th scope="col">Change</th></tr></thead>
+              <tbody>
+                <tr><td>It does not cut through</td><td>More force</td></tr>
+                <tr><td>It cuts into the backing</td><td>Less force</td></tr>
+                <tr><td>Corners come out round</td><td>More blade offset</td></tr>
+                <tr><td>Little horns at the corners</td><td>Less blade offset</td></tr>
+                <tr><td>A gap where the cut should close</td><td>More overcut</td></tr>
+                <tr><td>Tiny details tear</td><td>Slower speed, or bigger details</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <!-- 7. Samples -->
-    <section id="samples" aria-labelledby="samples-title">
+    <section id="samples" class="alt" aria-labelledby="samples-title">
       <div class="wrap">
         <div class="section-head">
           <p class="eyebrow">Samples</p>
@@ -440,7 +516,7 @@
     </section>
 
     <!-- 8. Latest release -->
-    <section id="release" class="alt" aria-labelledby="release-title">
+    <section id="release" aria-labelledby="release-title">
       <div class="wrap release">
         <div>
           <p class="eyebrow">Latest release</p>
@@ -462,7 +538,7 @@
     </section>
 
     <!-- 9. Contribute -->
-    <section id="contribute" aria-labelledby="contribute-title">
+    <section id="contribute" class="alt" aria-labelledby="contribute-title">
       <div class="wrap">
         <div class="section-head">
           <p class="eyebrow">Contribute</p>
@@ -491,7 +567,7 @@
     </section>
 
     <!-- 10. Download and install -->
-    <section id="download" class="alt" aria-labelledby="download-title">
+    <section id="download" aria-labelledby="download-title">
       <div class="wrap">
         <div class="section-head">
           <p class="eyebrow">Download</p>
