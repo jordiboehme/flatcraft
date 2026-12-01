@@ -42,7 +42,7 @@ egui = { version = "=0.37.0", default-features = false }
 egui_kittest = "=0.37.0"
 rfd = "=0.18.0"
 clap = "=4.6.10"
-muda = "=0.21.2"
+muda = "=0.22.0"
 objc2-app-kit = { version = "=0.3.2", default-features = false }
 objc2-foundation = { version = "=0.3.2", default-features = false }
 proptest = "=1.12.0"

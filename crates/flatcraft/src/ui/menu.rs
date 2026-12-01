@@ -83,10 +83,10 @@ impl AppMenu {
         let (menu, items, subs) = build(&model)?;
         let (tx, events) = mpsc::channel();
         let ctx = ctx.clone();
-        MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
+        MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |e: MenuEvent| {
             let _ = tx.send(e);
             ctx.request_repaint();
-        }));
+        })));
         Ok(Self {
             menu,
             events,
