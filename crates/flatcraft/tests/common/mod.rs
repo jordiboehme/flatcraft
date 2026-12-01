@@ -1,6 +1,9 @@
 //! Helpers shared by the window tests.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "each test binary that includes this module uses only some of it"
+)]
 
 pub mod prepare;
 

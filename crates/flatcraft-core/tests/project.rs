@@ -513,7 +513,10 @@ fn empty_notes_are_not_written_and_old_files_load_without_them() {
 fn an_older_build_ignores_the_notes() {
     /// The shape of project.json before notes, as an older build reads it.
     #[derive(serde::Deserialize)]
-    #[allow(dead_code)]
+    #[allow(
+        dead_code,
+        reason = "the fields are only deserialized, as an older build does"
+    )]
     struct OldDocument {
         format_version: u32,
         objects: Vec<serde_json::Value>,

@@ -21,7 +21,10 @@
 //!   than the join tolerance and no line is shorter than the shortest cut:
 //!   the plan keeps every input path.
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "each test binary that includes this module uses only some of it"
+)]
 
 use flatcraft_core::document::ObjectId;
 use flatcraft_path::{PathRef, PlacedPath};

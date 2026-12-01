@@ -1,7 +1,10 @@
 //! Helpers shared by the Prepare window tests (prepare.rs,
 //! prepare_arrange.rs and prepare_selection.rs).
 
-#![allow(dead_code)]
+#![allow(
+    dead_code,
+    reason = "each test binary that includes this module uses only some of it"
+)]
 
 use std::path::Path;
 
