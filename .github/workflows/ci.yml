@@ -356,17 +356,14 @@ jobs:
         run: |
           set -euo pipefail
           echo "ci-passed: needs results $RESULTS"
-          if ! jq -e 'length > 0 and all(.[]; . == "success" or . == "skipped")' <<<"$RESULTS" >/dev/null; then
-            echo "::error::at least one CI job did not pass and was not skipped"
-            exit 1
-          fi
 
           # Every job of this attempt except this one, one entry per matrix
           # leg. All of them are needs of this job, so they have finished;
           # the API can lag a few seconds behind, so a job that still reads
           # as not completed is asked for again before it counts as bad.
           jobs=""
-          for try in 1 2 3 4 5 6; do
+          tries=6
+          for try in $(seq 1 "$tries"); do
             jobs=$(gh api --paginate \
               "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
               --jq '.jobs[] | select(.name != "ci-passed") | {name, status, conclusion}' \
@@ -374,12 +371,20 @@ jobs:
             if jq -e 'all(.[]; .status == "completed")' <<<"$jobs" >/dev/null; then
               break
             fi
-            echo "ci-passed: try $try, a job is not completed yet, asking again"
-            sleep 10
+            if [ "$try" -lt "$tries" ]; then
+              echo "ci-passed: try $try, a job is not completed yet, asking again"
+              sleep 10
+            fi
           done
 
+          # The list first, so a failing log names the leg that broke.
           echo "ci-passed: jobs of run $RUN_ID attempt $RUN_ATTEMPT"
           jq -r '.[] | "  \(.conclusion // .status)  \(.name)"' <<<"$jobs"
+
+          if ! jq -e 'length > 0 and all(.[]; . == "success" or . == "skipped")' <<<"$RESULTS" >/dev/null; then
+            echo "::error::at least one CI job did not pass and was not skipped"
+            exit 1
+          fi
           # `changes` always runs, so an empty list means the query is wrong.
           if ! jq -e 'length > 0 and all(.[]; .status == "completed" and (.conclusion == "success" or .conclusion == "skipped"))' <<<"$jobs" >/dev/null; then
             echo "::error::at least one CI job (or matrix leg) did not pass and was not skipped"
