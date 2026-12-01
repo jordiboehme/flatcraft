@@ -816,7 +816,12 @@ mod tests {
         let LinePattern::Dotted { radius, .. } = travel.pattern else {
             panic!("travel is dotted");
         };
-        assert!(cut.width >= 1.4 * travel.width, "{} vs {}", cut.width, travel.width);
+        assert!(
+            cut.width >= 1.4 * travel.width,
+            "{} vs {}",
+            cut.width,
+            travel.width
+        );
         assert!(cut.width >= 1.4 * 2.0 * radius);
         assert!(travel.alpha < cut.alpha);
     }

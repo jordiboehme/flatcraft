@@ -616,19 +616,16 @@ fn home_uses_its_band() {
 /// A sample's card lies over that sample, never over its neighbours.
 #[test]
 fn sample_cards_do_not_cover_their_neighbours() {
-    use flatcraft::ui::home::SAMPLES;
     use egui_kittest::kittest::Queryable as _;
+    use flatcraft::ui::home::SAMPLES;
     let dir = tempfile::tempdir().unwrap();
-    let mut h = common::harness_sized(
-        &dir,
-        common::session(&dir),
-        [1400.0, 1400.0],
-        8,
-        |a| a,
-    );
+    let mut h = common::harness_sized(&dir, common::session(&dir), [1400.0, 1400.0], 8, |a| a);
     let rects: Vec<egui::Rect> = SAMPLES
         .iter()
-        .map(|s| h.get_by_role_and_label(egui::accesskit::Role::Button, s.title).rect())
+        .map(|s| {
+            h.get_by_role_and_label(egui::accesskit::Role::Button, s.title)
+                .rect()
+        })
         .collect();
     for (i, s) in SAMPLES.iter().enumerate() {
         h.get_by_role_and_label(egui::accesskit::Role::Button, s.title)
@@ -638,7 +635,12 @@ fn sample_cards_do_not_cover_their_neighbours() {
         let card = h.get_by_label(s.hint).rect();
         for (j, r) in rects.iter().enumerate() {
             if j != i {
-                assert!(!card.intersects(*r), "{}'s card covers {}", s.title, SAMPLES[j].title);
+                assert!(
+                    !card.intersects(*r),
+                    "{}'s card covers {}",
+                    s.title,
+                    SAMPLES[j].title
+                );
             }
         }
     }

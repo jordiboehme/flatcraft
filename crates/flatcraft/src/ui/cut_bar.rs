@@ -511,7 +511,13 @@ fn plotter_combo(ui: &mut Ui, snap: &Snapshot, w: f32) -> Option<String> {
         })
         .response;
     set_name(ui, &r, "Plotter");
-    groups::card(&r, "Plotter", &format!("{PLOTTER_CARD} Now: {full}."), None, false);
+    groups::card(
+        &r,
+        "Plotter",
+        &format!("{PLOTTER_CARD} Now: {full}."),
+        None,
+        false,
+    );
     picked
 }
 

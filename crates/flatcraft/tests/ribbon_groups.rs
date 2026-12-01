@@ -995,7 +995,10 @@ fn ribbon_labels_and_footers_are_at_least_text_small() {
     let s = common::session(&dir);
     common::import_square(&s);
     let mut h = common::harness(&dir, s, false);
-    for w in [flatcraft::ui::Workspace::Prepare, flatcraft::ui::Workspace::Cut] {
+    for w in [
+        flatcraft::ui::Workspace::Prepare,
+        flatcraft::ui::Workspace::Cut,
+    ] {
         common::app_mut(&mut h).ui.workspace = w;
         h.run_plan();
         let a = common::app(&h);

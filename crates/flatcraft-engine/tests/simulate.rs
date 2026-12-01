@@ -1251,7 +1251,11 @@ fn firmware_jobs_compare_with_host_compensation_without_changing_anything() {
     let run_ = simulate::compute(host).unwrap();
     assert_eq!(run_.mode, SimMode::Host);
     let r = run_.result.as_ref().expect("graded");
-    assert_eq!(r.metrics.grade, Grade::Good, "a square with the right offset");
+    assert_eq!(
+        r.metrics.grade,
+        Grade::Good,
+        "a square with the right offset"
+    );
     // Nothing changed: the profile, the document, the stored run.
     assert_eq!(s.profiles.plotter("fw").unwrap(), before_plotter);
     assert_eq!(run(&mut s, "document.state", json!({})), before_doc);

@@ -590,8 +590,8 @@ fn header(ui: &mut Ui, name: &str, parent: Option<&str>, system: bool, t: &Token
         // A closed lock before the line: read-only at a glance.
         let r = ui
             .horizontal(|ui| {
-                let (slot, _) =
-                    ui.allocate_exact_size(egui::Vec2::splat(metrics::ICON_COMPACT), Sense::hover());
+                let (slot, _) = ui
+                    .allocate_exact_size(egui::Vec2::splat(metrics::ICON_COMPACT), Sense::hover());
                 let shape =
                     super::ribbon::lock_shape(slot.center(), false, ui.ctx().pixels_per_point());
                 ui.painter().rect_filled(shape.body, 1.0, t.text_dim);

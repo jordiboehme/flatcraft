@@ -665,7 +665,11 @@ fn the_main_action_is_visible_at_the_smallest_window() {
     assert!(rail_open(&h, "Cut"), "the panel folds at the smallest size");
     let canvas = app(&h).ui.cut.canvas_rect;
     let send = h.get_by_role_and_label(Role::Button, "Send to File Output");
-    assert!(canvas.contains_rect(send.rect()), "{:?} in {canvas:?}", send.rect());
+    assert!(
+        canvas.contains_rect(send.rect()),
+        "{:?} in {canvas:?}",
+        send.rect()
+    );
     assert!(screen.contains_rect(send.rect()));
     assert!(!send.accesskit_node().is_disabled(), "Send can be pressed");
     h.get_by_label(flatcraft::ui::cut::READY_FILE);
@@ -675,7 +679,13 @@ fn the_main_action_is_visible_at_the_smallest_window() {
     // It clicks.
     send.click();
     h.run_plan();
-    assert!(app(&h).ui.toasts.last().is_some_and(|t| t.text.starts_with("Sent!")));
+    assert!(
+        app(&h)
+            .ui
+            .toasts
+            .last()
+            .is_some_and(|t| t.text.starts_with("Sent!"))
+    );
     // The simulation view keeps its way back.
     let ctx = h.ctx.clone();
     app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::ShowSimulation]);

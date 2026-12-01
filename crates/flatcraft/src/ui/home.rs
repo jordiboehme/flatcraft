@@ -921,9 +921,8 @@ fn recent_row(
             let when = ago(now, row.opened);
             let ws = row.workspace;
             let when_g = painter.layout_no_wrap(when.clone(), metrics::secondary(), t.text_dim);
-            let ws_g = ws.map(|w| {
-                painter.layout_no_wrap(w.name().into(), metrics::secondary(), w.ink(t))
-            });
+            let ws_g =
+                ws.map(|w| painter.layout_no_wrap(w.name().into(), metrics::secondary(), w.ink(t)));
             let h = when_g.size().y + ws_g.as_ref().map_or(0.0, |g| g.size().y + 2.0);
             let top = rect.center().y - h / 2.0;
             painter.galley(

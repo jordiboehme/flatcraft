@@ -4,8 +4,8 @@
 
 use egui::{Key, KeyboardShortcut, Modifiers};
 
-use super::{Action, Workspace};
 use super::about::BUILD;
+use super::{Action, Workspace};
 
 pub const GUIDE_URL: &str = "https://github.com/jordiboehme/flatcraft#readme";
 pub const BUG_URL: &str =

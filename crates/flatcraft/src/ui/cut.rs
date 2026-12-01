@@ -590,7 +590,10 @@ fn compact_send(
         .min(canvas.width() / 2.0)
         .max(metrics::BUTTON_MIN_W);
     let area = Rect::from_min_max(
-        egui::pos2(canvas.right() - pad - w - 2.0 * metrics::CARD_PAD, canvas.top() + pad),
+        egui::pos2(
+            canvas.right() - pad - w - 2.0 * metrics::CARD_PAD,
+            canvas.top() + pad,
+        ),
         canvas.max - Vec2::splat(pad),
     );
     let gate = send_gate(&app.ui.cut, snap);

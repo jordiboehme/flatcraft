@@ -1553,9 +1553,14 @@ fn system_presets_show_a_lock_and_the_list_short_names() {
         .flatten()
         .collect();
     let t = app(&h).tokens;
-    assert!(shown.contains(&("Cardstock".to_string(), t.text)), "{shown:?}");
     assert!(
-        shown.iter().any(|(s, c)| s.starts_with("heavy") && *c == t.text_dim),
+        shown.contains(&("Cardstock".to_string(), t.text)),
+        "{shown:?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|(s, c)| s.starts_with("heavy") && *c == t.text_dim),
         "{shown:?}"
     );
 }

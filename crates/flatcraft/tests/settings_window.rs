@@ -619,9 +619,7 @@ fn the_keyboard_page_lists_the_drag_modifiers() {
 #[test]
 fn a_hidden_tip_stays_hidden_until_settings_shows_it_again() {
     use flatcraft::ui::inspector::blocks::{HIDE_TIP, HIDE_TIP_CARD};
-    use flatcraft::ui::materials::{
-        TEST_CUT_TIP, TEST_CUT_TITLE, test_cut_fold_id, test_cut_line,
-    };
+    use flatcraft::ui::materials::{TEST_CUT_TIP, TEST_CUT_TITLE, test_cut_fold_id, test_cut_line};
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     // The card shows only with something on the mat.
@@ -662,7 +660,11 @@ fn a_hidden_tip_stays_hidden_until_settings_shows_it_again() {
         .unwrap()
         .name;
     h.get_by_label(&test_cut_line(&name));
-    assert!(stored(&dir).hidden_tips.contains(&test_cut_fold_id(&material)));
+    assert!(
+        stored(&dir)
+            .hidden_tips
+            .contains(&test_cut_fold_id(&material))
+    );
     assert!(!stored(&dir).hidden_tips.contains(TEST_CUT_TIP));
     // Once per material: another one shows the whole card again.
     s.lock()

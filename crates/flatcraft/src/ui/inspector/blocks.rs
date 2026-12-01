@@ -1158,9 +1158,10 @@ pub const HIDE_TIP_TARGET: f32 = 20.0;
 pub fn hide_tip_button(ui: &mut Ui, t: &Tokens) -> bool {
     let size = metrics::ICON_SMALL;
     let tex = icons::texture(ui.ctx(), Icon::Close, size);
-    let image = egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), vec2(size, size)))
-        .tint(t.text_dim)
-        .alt_text(HIDE_TIP);
+    let image =
+        egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), vec2(size, size)))
+            .tint(t.text_dim)
+            .alt_text(HIDE_TIP);
     let r = ui.add_sized(
         vec2(HIDE_TIP_TARGET, HIDE_TIP_TARGET),
         egui::Button::image(image).frame(false),

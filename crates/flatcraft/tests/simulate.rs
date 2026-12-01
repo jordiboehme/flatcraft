@@ -129,7 +129,10 @@ fn firmware_mode_shows_commanded_path_note() {
     for line in [sim::FIRMWARE_CANVAS, sim::FIRMWARE_TEACH] {
         assert_eq!(texts.iter().filter(|t| *t == line).count(), 1, "{line}");
     }
-    assert!(h.query_by_label(sim::FIRMWARE_CANVAS).is_none(), "not in the panel");
+    assert!(
+        h.query_by_label(sim::FIRMWARE_CANVAS).is_none(),
+        "not in the panel"
+    );
     assert!(h.query_by_label("Path sent to the plotter").is_some());
     assert!(painted_texts(&h).contains(&sim::FIRMWARE_CANVAS.to_string()));
     assert_eq!(simulate_status(&mut h), "Not graded");
@@ -1180,7 +1183,8 @@ fn the_firmware_card_compares_with_flatcrafts_correction() {
     let rev = s.lock().unwrap().doc().revision();
     let plotter = s.lock().unwrap().profiles.plotter("fw").unwrap();
     h.get_by_label(sim::NOT_COMPARED);
-    h.get_by_role_and_label(Role::Button, sim::COMPARE_HOST).click();
+    h.get_by_role_and_label(Role::Button, sim::COMPARE_HOST)
+        .click();
     h.run_plan();
     common::wait_until(&mut h, |a| a.ui.cut.sim.busy());
     h.run_plan();
@@ -1198,7 +1202,10 @@ fn the_firmware_card_compares_with_flatcrafts_correction() {
     assert_eq!(s.lock().unwrap().doc().revision(), rev);
     assert_eq!(s.lock().unwrap().profiles.plotter("fw").unwrap(), plotter);
     let stored = s.lock().unwrap().last_sim().cloned().unwrap();
-    assert!(stored.result.is_none(), "the stored run is still the firmware one");
+    assert!(
+        stored.result.is_none(),
+        "the stored run is still the firmware one"
+    );
     // The canvas still shows the sent path.
     assert!(painted_texts(&h).contains(&sim::FIRMWARE_CANVAS.to_string()));
     // A change of the job drops the compare: it was for that state only.

@@ -1209,9 +1209,19 @@ fn bar_texts(h: &AppHarness) -> Vec<(String, egui::Color32, f32, egui::Rect)> {
 #[test]
 fn the_show_group_is_icon_toggles() {
     let (_d, _s, h) = cut_with_square();
-    assert_eq!(cut_bar::fold_of(BarGroup::Show).icons, 1, "Show folds first");
+    assert_eq!(
+        cut_bar::fold_of(BarGroup::Show).icons,
+        1,
+        "Show folds first"
+    );
     let texts = bar_texts(&h);
-    for name in ["Grid", "Order numbers", "Travel", "Weed paths", "Kept and waste"] {
+    for name in [
+        "Grid",
+        "Order numbers",
+        "Travel",
+        "Weed paths",
+        "Kept and waste",
+    ] {
         // The switch is there (its name is its accessible name) ...
         h.get_by_role_and_label(Role::CheckBox, name);
         // ... but its name is not painted in the bar.
@@ -1229,7 +1239,10 @@ fn active_states_in_cut_use_the_cut_accent() {
     let (_d, _s, h) = cut_with_square();
     let t = app(&h).tokens;
     let grid = h.get_by_role_and_label(Role::CheckBox, "Grid");
-    assert_eq!(grid.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    assert_eq!(
+        grid.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True)
+    );
     let r = grid.rect();
     let strokes: Vec<egui::Color32> = common::painted(&h)
         .into_iter()
@@ -1258,7 +1271,12 @@ fn material_leads_its_group_with_the_larger_label() {
     };
     assert_eq!(size("Material"), flatcraft::ui::metrics::TEXT_HEADING);
     for other in ["Plotter", "Mat", "Speed", "Force"] {
-        assert!(size(other) < size("Material"), "{other} {} {}", size(other), size("Material"));
+        assert!(
+            size(other) < size("Material"),
+            "{other} {} {}",
+            size(other),
+            size("Material")
+        );
     }
 }
 
@@ -1270,7 +1288,10 @@ fn the_plotter_name_is_never_cut_off() {
     let (_d, _s, mut h) = cut_with_square();
     let ctx = h.ctx.clone();
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
-    assert_eq!(snap.plotter.as_ref().unwrap().name, "File Output (GPGL Cameo 2)");
+    assert_eq!(
+        snap.plotter.as_ref().unwrap().name,
+        "File Output (GPGL Cameo 2)"
+    );
     let combo = h.get_by_label("Plotter").rect();
     let shown: Vec<String> = bar_texts(&h)
         .into_iter()
@@ -1288,5 +1309,8 @@ fn the_plotter_name_is_never_cut_off() {
     ] {
         assert!(!plain.contains(jargon), "{plain}");
     }
-    assert_eq!(flatcraft::ui::simulate::LEGEND_COMMANDED.0, "Path sent to the plotter");
+    assert_eq!(
+        flatcraft::ui::simulate::LEGEND_COMMANDED.0,
+        "Path sent to the plotter"
+    );
 }

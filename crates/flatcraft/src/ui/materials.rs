@@ -395,12 +395,20 @@ fn test_cut_folded(ui: &mut Ui, name: &str, why: Option<&str>, t: &Tokens) -> bo
     let mut clicked = false;
     ui.horizontal(|ui| {
         let line = test_cut_line(name);
-        let r = ui.label(RichText::new(&line).font(metrics::secondary()).color(t.text_dim));
+        let r = ui.label(
+            RichText::new(&line)
+                .font(metrics::secondary())
+                .color(t.text_dim),
+        );
         super::groups::card(&r, TEST_CUT_TITLE, &test_cut_text(name, true), None, false);
         let link = ui.add_enabled(
             why.is_none(),
-            egui::Button::new(RichText::new(TEST_CUT_BUTTON).font(metrics::secondary()).color(t.prepare_ink))
-                .frame(false),
+            egui::Button::new(
+                RichText::new(TEST_CUT_BUTTON)
+                    .font(metrics::secondary())
+                    .color(t.prepare_ink),
+            )
+            .frame(false),
         );
         super::settings::set_name(ui, &link, TEST_CUT_BUTTON);
         super::groups::card(&link, TEST_CUT_BUTTON, TEST_CUT_LINE_CARD, why, false);

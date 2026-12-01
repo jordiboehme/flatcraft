@@ -38,7 +38,6 @@ pub const SIMULATING_CARD: &str = "FlatCraft is running the knife over your late
 /// The note on the canvas in firmware mode.
 pub const FIRMWARE_CANVAS: &str = "The sent path: the plotter adds its own knife compensation.";
 
-
 /// The teaching card of a firmware plotter in Simulate: its title, its
 /// text, its two rows and its button. The canvas says what is drawn (the
 /// sent path); the card says why nothing is graded and offers a compare.
@@ -176,8 +175,11 @@ struct Compare {
 struct HostCompare {
     requested: bool,
     result: Option<(CompareKey, Result<Arc<SimRun>, CommandError>)>,
-    running: Option<(CompareKey, Receiver<(CompareKey, Result<SimRun, CommandError>)>)>,
+    running: Option<(CompareKey, Receiver<HostRun>)>,
 }
+
+/// A finished host run with the state it is of.
+type HostRun = (CompareKey, Result<SimRun, CommandError>);
 
 /// Everything Simulate remembers between frames.
 pub struct SimState {

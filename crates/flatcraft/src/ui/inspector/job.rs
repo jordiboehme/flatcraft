@@ -1099,7 +1099,9 @@ pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
 /// A corner mode in words: "Turn in place", "Lift and overshoot 0.1 mm".
 pub fn corner_mode_text(c: flatcraft_device::CornerModeSpec) -> String {
     match c {
-        flatcraft_device::CornerModeSpec::Arc => super::super::profiles_window::TURN_IN_PLACE.into(),
+        flatcraft_device::CornerModeSpec::Arc => {
+            super::super::profiles_window::TURN_IN_PLACE.into()
+        }
         flatcraft_device::CornerModeSpec::LiftOvershoot { overshoot_mm } => {
             format!("Lift and overshoot {overshoot_mm} mm")
         }
