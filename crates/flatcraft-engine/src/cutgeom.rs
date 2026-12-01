@@ -1541,6 +1541,12 @@ pub(crate) struct Neck {
 ///
 /// `None` when the shape has no neck, and when the opening fails.
 pub(crate) fn split_necks(shape: &[Contour], min_width: f64, tolerance: f64) -> Option<Necks> {
+    necks_of(shape, min_width, tolerance, true)
+}
+
+/// [`split_necks`], with the cheap [`has_thin_part`] test first when
+/// `precheck` (always, outside the tests that prove it changes nothing).
+fn necks_of(shape: &[Contour], min_width: f64, tolerance: f64, precheck: bool) -> Option<Necks> {
     use i_overlay::mesh::float::outline::offset::OutlineOffset;
     use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
     let half = min_width / 2.0;
@@ -1554,7 +1560,7 @@ pub(crate) fn split_necks(shape: &[Contour], min_width: f64, tolerance: f64) -> 
     {
         return None;
     }
-    if !has_thin_part(shape, min_width) {
+    if precheck && !has_thin_part(shape, min_width) {
         return None;
     }
     // Round joins of segments no longer than a tenth of the radius.
@@ -1612,9 +1618,8 @@ pub(crate) fn split_necks(shape: &[Contour], min_width: f64, tolerance: f64) -> 
     Some(Necks { wide, necks })
 }
 
-/// True when the edge of `shape` (an outer contour and its holes, the
-/// material on the left of an outer contour that runs counter-clockwise,
-/// holes the other way) faces itself across the material closer than
+/// True when the edge of `shape` (an outer contour and its holes) faces
+/// itself across the material closer than
 /// `min_width` somewhere: a vertex and a point of another edge that lie
 /// more than twice `min_width` apart along the edge (or on different
 /// contours), with the straight line between them leaving the vertex into
@@ -1626,6 +1631,19 @@ pub(crate) fn split_necks(shape: &[Contour], min_width: f64, tolerance: f64) -> 
 /// too (the opening then finds it is no neck). The empty wedge between
 /// two scallops of a weld of discs does not count: the line runs outside.
 /// Broken coordinates count as thin, so the opening decides as before.
+///
+/// Precondition: the hole contours run the other way round than the
+/// outer one, as i_overlay's booleans give them (the material lies on
+/// the same side, left or right, of every edge; the side is read from the
+/// outer contour's direction). Every caller passes a shape from such a
+/// boolean.
+///
+/// A miss would cost the cut, not safety: the shape would stay one ring,
+/// cut along both edges of its thin bar, as before Task 22c, with both
+/// cuts inside the blade's swing. The property test
+/// `the_thin_part_test_never_changes_the_necks` checks that it gives the
+/// same necks as the opening alone on random dumbbells, frames and
+/// branched shapes.
 fn has_thin_part(shape: &[Contour], min_width: f64) -> bool {
     struct E {
         a: [f64; 2],
@@ -2899,6 +2917,92 @@ pub(crate) mod tests {
         ];
         fill_edges(&ring(&tee), OverlayFill::NonZero, Some(0.2), 0.01, 0.125);
         assert_eq!(SKELETONS.get(), 1);
+    }
+
+    /// A square of side `s` at (`x`, `y`).
+    fn sq(x: f64, y: f64, s: f64) -> Contour {
+        vec![[x, y], [x + s, y], [x + s, y + s], [x, y + s]]
+    }
+
+    /// A bar `w` wide from `a` to `b`.
+    fn bar(a: [f64; 2], b: [f64; 2], w: f64) -> Contour {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len = dx.hypot(dy);
+        let (nx, ny) = (-dy / len * w / 2.0, dx / len * w / 2.0);
+        vec![
+            [a[0] + nx, a[1] + ny],
+            [a[0] - nx, a[1] - ny],
+            [b[0] - nx, b[1] - ny],
+            [b[0] + nx, b[1] + ny],
+        ]
+    }
+
+    fn turned(c: Contour, deg: f64) -> Contour {
+        let (s, k) = deg.to_radians().sin_cos();
+        c.into_iter()
+            .map(|p| [p[0] * k - p[1] * s, p[0] * s + p[1] * k])
+            .collect()
+    }
+
+    /// The pre-check never changes what the opening finds, for every
+    /// shape of the fill boolean of `parts` (read with `rule`).
+    fn same_necks(parts: &[Contour], rule: OverlayFill, min_width: f64) {
+        for shape in boolean(parts, &[], rule, 0.01) {
+            let with = necks_of(&shape, min_width, 0.01, true);
+            let without = necks_of(&shape, min_width, 0.01, false);
+            assert_eq!(with, without, "{shape:?}");
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(48))]
+
+        #[test]
+        fn the_thin_part_test_never_changes_the_necks(
+            s1 in 1.0f64..10.0,
+            s2 in 1.0f64..10.0,
+            w in 0.005f64..0.4,
+            len in 0.02f64..8.0,
+            deg in 0.0f64..360.0,
+            frame in 0.01f64..0.4,
+            arm in 0.5f64..6.0,
+            blade in 0.15f64..0.6,
+        ) {
+            let min_width = blade / 2.0;
+            // A dumbbell: two squares and a bar between them.
+            let y = s1 / 2.0;
+            let dumbbell = [
+                sq(0.0, 0.0, s1),
+                bar([s1 - 0.01, y], [s1 + len + 0.01, y], w),
+                sq(s1 + len, y - s2 / 2.0, s2),
+            ];
+            same_necks(&dumbbell.map(|c| turned(c, deg)), OverlayFill::NonZero, min_width);
+            // A frame thin on one side: an even-odd hole.
+            let hole = vec![
+                [3.0, 3.0],
+                [20.0 - frame, 3.0],
+                [20.0 - frame, 17.0],
+                [3.0, 17.0],
+            ];
+            same_necks(&[turned(sq(0.0, 0.0, 20.0), deg), turned(hole, deg)], OverlayFill::EvenOdd, min_width);
+            // Three squares joined by a "T" of bars, and a thin star with
+            // a free arm.
+            let c = [20.0, 20.0];
+            let ends = [[20.0 - 8.0 - arm, 20.0], [20.0 + 8.0 + arm, 20.0], [20.0, 20.0 + 8.0 + arm]];
+            let mut tee: Vec<Contour> = ends.iter().map(|e| bar(c, *e, w)).collect();
+            tee.push(sq(ends[0][0] - s1, 20.0 - s1 / 2.0, s1));
+            tee.push(sq(ends[1][0], 20.0 - s2 / 2.0, s2));
+            tee.push(sq(20.0 - s1 / 2.0, ends[2][1], s1));
+            same_necks(&tee.iter().map(|c| turned(c.clone(), deg)).collect::<Vec<_>>(), OverlayFill::NonZero, min_width);
+            let star: Vec<Contour> = (0..5)
+                .map(|k| {
+                    let a = (deg + 72.0 * f64::from(k)).to_radians();
+                    bar(c, [c[0] + (arm + 1.0) * a.cos(), c[1] + (arm + 1.0) * a.sin()], w)
+                })
+                .chain([sq(c[0] + arm, c[1] - s1 / 2.0, s1)])
+                .collect();
+            same_necks(&star, OverlayFill::NonZero, min_width);
+        }
     }
 
     #[test]
