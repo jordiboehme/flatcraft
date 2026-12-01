@@ -1564,40 +1564,14 @@ fn draw_selection(
         && let Some(gb) = snap.box_of(&snap.leaves_of(g))
     {
         let r = st.view.rect_to_screen(gb).expand(4.0);
-        let dash = Stroke::new(1.0, pick.gamma_multiply(0.8));
-        let corners = [
-            r.left_top(),
-            r.right_top(),
-            r.right_bottom(),
-            r.left_bottom(),
-        ];
-        for i in 0..4 {
-            painter.extend(egui::Shape::dashed_line(
-                &[corners[i], corners[(i + 1) % 4]],
-                dash,
-                5.0,
-                4.0,
-            ));
-        }
+        dashed_rect(painter, r, Stroke::new(1.0, pick.gamma_multiply(0.8)));
     }
     let b = live_box(snap, st)?;
     let r = st.view.rect_to_screen(b);
     if selection_look(snap) == SelectionLook::Hidden {
         // Hidden: a dashed box to find it by, nothing to grab.
-        let r = r.expand(1.0);
-        let corners = [
-            r.left_top(),
-            r.right_top(),
-            r.right_bottom(),
-            r.left_bottom(),
-            r.left_top(),
-        ];
-        painter.extend(egui::Shape::dashed_line(
-            &corners,
-            Stroke::new(1.5, pick),
-            5.0,
-            4.0,
-        ));
+        let r = hidden_box(r);
+        dashed_rect(painter, r, Stroke::new(1.5, pick));
         return Some(r);
     }
     painter.rect_stroke(r, 0.0, Stroke::new(1.5, pick), egui::StrokeKind::Outside);
@@ -1608,6 +1582,30 @@ fn draw_selection(
         }
     }
     Some(r)
+}
+
+/// A rectangle drawn dashed, side by side, each side starting with a
+/// dash: the box of an entered group and of a hidden selection.
+fn dashed_rect(painter: &egui::Painter, r: Rect, stroke: Stroke) {
+    let corners = [
+        r.left_top(),
+        r.right_top(),
+        r.right_bottom(),
+        r.left_bottom(),
+    ];
+    for i in 0..4 {
+        painter.extend(egui::Shape::dashed_line(
+            &[corners[i], corners[(i + 1) % 4]],
+            stroke,
+            5.0,
+            4.0,
+        ));
+    }
+}
+
+/// The dashed box of a hidden selection around its box `r` on screen.
+fn hidden_box(r: Rect) -> Rect {
+    r.expand(1.0)
 }
 
 /// Over a handle or the rotate zone (and not dragging): its cursor and
