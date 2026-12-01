@@ -964,6 +964,15 @@ impl JobInput {
             .collect()
     }
 
+    /// The overcut of every object with an overcut of its own
+    /// ([`flatcraft_core::document::CutOptions::overcut_mm`]).
+    pub fn overcuts(&self) -> std::collections::BTreeMap<ObjectId, f64> {
+        self.objects
+            .iter()
+            .filter_map(|o| Some((o.id, o.cut.overcut_mm?)))
+            .collect()
+    }
+
     /// The active document's objects, job settings and profiles, with
     /// the document's cut geometry (`Session::cut_geometry`).
     pub fn of(session: &Session) -> Result<Self, CommandError> {
@@ -1127,6 +1136,7 @@ pub(crate) fn pipeline_settings(
         weed: job.weed,
         weed_units: input.weed_units(),
         keep_modes: input.keep_modes(),
+        overcuts: input.overcuts(),
         ..PipelineSettings::with_defaults(area, plotter.home_mm(media))
     })
 }

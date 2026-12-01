@@ -2148,7 +2148,11 @@ pub(crate) fn cut_json(c: &CutOptions) -> Value {
         Some(t) => json!(t),
         None => json!("blade"),
     };
-    json!({ "mode": mode, "strokes": strokes, "auto_threshold_mm": threshold })
+    let overcut = match c.overcut_mm {
+        Some(o) => json!(o),
+        None => json!("material"),
+    };
+    json!({ "mode": mode, "strokes": strokes, "auto_threshold_mm": threshold, "overcut_mm": overcut })
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -2163,6 +2167,25 @@ pub struct SetCutOptionsParams {
     pub strokes: Option<StrokeModeParam>,
     /// Strokes at least this wide in mm (after scaling) are cut as outline in auto, 0.05 to 10, or "blade" to follow the minimum feature size of the plotter's blade (the default). Omit to keep the current value.
     pub auto_threshold_mm: Option<ThresholdParam>,
+    /// How far the blade cuts past the start of each closed ring of the object, mm, 0 to 5, or "material" to take the material's overcut (the default). Omit to keep the current value.
+    pub overcut_mm: Option<OvercutParam>,
+}
+
+/// An overcut: millimetres, or "material".
+#[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum OvercutParam {
+    /// The overcut in mm, 0 to 5.
+    Mm(#[schemars(range(min = 0.0, max = 5.0))] f64),
+    /// Take the material's overcut.
+    Material(MaterialWord),
+}
+
+/// The word "material".
+#[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MaterialWord {
+    Material,
 }
 
 /// An Auto threshold: millimetres, or "blade".
@@ -2187,10 +2210,22 @@ fn run_set_cut_options(
     p: SetCutOptionsParams,
     _: Origin,
 ) -> Result<Value, CommandError> {
-    if p.mode.is_none() && p.strokes.is_none() && p.auto_threshold_mm.is_none() {
+    if p.mode.is_none()
+        && p.strokes.is_none()
+        && p.auto_threshold_mm.is_none()
+        && p.overcut_mm.is_none()
+    {
         return Err(CommandError::InvalidParams(
-            "give at least one of mode, strokes and auto_threshold_mm".into(),
+            "give at least one of mode, strokes, auto_threshold_mm and overcut_mm".into(),
         ));
+    }
+    if let Some(OvercutParam::Mm(o)) = p.overcut_mm
+        && !(0.0..=flatcraft_core::limits::MAX_OVERCUT_MM).contains(&o)
+    {
+        return Err(CommandError::InvalidParams(format!(
+            "overcut_mm must be between 0 and {}, or \"material\"",
+            flatcraft_core::limits::MAX_OVERCUT_MM
+        )));
     }
     if let Some(ThresholdParam::Mm(t)) = p.auto_threshold_mm
         && !CutOptions::AUTO_THRESHOLD_MM.contains(&t)
@@ -2219,6 +2254,11 @@ fn run_set_cut_options(
             Some(ThresholdParam::Blade(_)) => c.auto_threshold_mm = None,
             None => {}
         }
+        match p.overcut_mm {
+            Some(OvercutParam::Mm(o)) => c.overcut_mm = Some(o),
+            Some(OvercutParam::Material(_)) => c.overcut_mm = None,
+            None => {}
+        }
         let c = *c;
         // Linked copies share the cut options.
         doc.spread_shared(*id);
@@ -2237,7 +2277,7 @@ command!(
     mutates: true,
     params: SetCutOptionsParams,
     run: run_set_cut_options,
-    description: "Sets what is cut of each object (one undo step). mode: all_lines cuts every path as drawn (its centre line), whatever its fill or stroke; object_outlines (default) cuts the outline of every visible shape: fills, plus strokes as set by strokes; merged_outline welds: shown, cut objects in merged_outline whose painted shapes overlap (also through a chain of others) and that have the same keep mode are cut as one outline around all of them, so the lines where they overlap are not cut and holes stay holes, and lines without area (centre-line strokes) are cut only where they leave the merged shape; all its pieces belong to the backmost object of the weld (the first in document order), so that object's keep mode counts, and objects with another keep mode do not weld; use it for overlapping letters or shapes that should come out as one piece; visible_outline cuts only what is seen: objects later in the document lie in front (and later paths of one object in front of its earlier ones; object.reorder changes the order of objects), every shown object with painted area (fill, or a stroke cut as outline) covers what lies behind it whatever its own mode, also when it is skipped, and only objects in visible_outline leave the covered parts out, so an edge two shapes share is cut once, by the one in front; a ring nothing covers stays closed, clipped rings become open paths; use it for layered designs like a sticker with a front layer. Merging and covering work across any objects, grouped or not, linked copies too; hidden objects never weld or cover. strokes: auto (default) cuts strokes at least auto_threshold_mm wide (default \"blade\": the minimum feature size of the plotter's blade, 6 blade offsets, 1.5 mm for a 0.25 mm blade, so a stroke outlined by default is never a hairline in document.check, and it follows a change of plotter; or a number from 0.05 to 10; measured after scaling) around their outline and thinner ones as centre line; centre_line cuts the path itself; outline cuts around the visible stroke shape with its corner and end style (sharp miter corners stay sharp). A path with a fill and an outline stroke is cut along the edge of fill and stroke together; holes stay holes. In all_lines and object_outlines, different paths that overlap are each cut completely. Fields you omit keep their value; give at least one. Traced images are fills; the cut mode only normalises their outlines (direction and start point), what is cut stays the same. A filled path with a centre-line stroke is cut along the edge of its fill. Linked copies (see object.copies) share their cut options, so setting them on one sets them on all members of its group, in the same undo step. An empty ids list means the current selection. Returns {objects: [{id, cut: {mode, strokes, auto_threshold_mm}}]}, with every changed object, linked copies included.",
+    description: "Sets what is cut of each object (one undo step). mode: all_lines cuts every path as drawn (its centre line), whatever its fill or stroke; object_outlines (default) cuts the outline of every visible shape: fills, plus strokes as set by strokes; merged_outline welds: shown, cut objects in merged_outline whose painted shapes overlap (also through a chain of others) and that have the same keep mode are cut as one outline around all of them, so the lines where they overlap are not cut and holes stay holes, and lines without area (centre-line strokes) are cut only where they leave the merged shape; all its pieces belong to the backmost object of the weld (the first in document order), so that object's keep mode counts, and objects with another keep mode do not weld; use it for overlapping letters or shapes that should come out as one piece; visible_outline cuts only what is seen: objects later in the document lie in front (and later paths of one object in front of its earlier ones; object.reorder changes the order of objects), every shown object with painted area (fill, or a stroke cut as outline) covers what lies behind it whatever its own mode, also when it is skipped, and only objects in visible_outline leave the covered parts out, so an edge two shapes share is cut once, by the one in front; a ring nothing covers stays closed, clipped rings become open paths; use it for layered designs like a sticker with a front layer. Merging and covering work across any objects, grouped or not, linked copies too; hidden objects never weld or cover. strokes: auto (default) cuts strokes at least auto_threshold_mm wide (default \"blade\": the minimum feature size of the plotter's blade, 6 blade offsets, 1.5 mm for a 0.25 mm blade, so a stroke outlined by default is never a hairline in document.check, and it follows a change of plotter; or a number from 0.05 to 10; measured after scaling) around their outline and thinner ones as centre line; centre_line cuts the path itself; outline cuts around the visible stroke shape with its corner and end style (sharp miter corners stay sharp). A path with a fill and an outline stroke is cut along the edge of fill and stroke together; holes stay holes. In all_lines and object_outlines, different paths that overlap are each cut completely. overcut_mm: how far the blade cuts past the start of each closed ring of the object so the cut closes for sure, 0 to 5 mm, or \"material\" (the default) to take the material's overcut; the test sheet uses it to cut one square without overcut. Fields you omit keep their value; give at least one. Traced images are fills; the cut mode only normalises their outlines (direction and start point), what is cut stays the same. A filled path with a centre-line stroke is cut along the edge of its fill. Linked copies (see object.copies) share their cut options, so setting them on one sets them on all members of its group, in the same undo step. An empty ids list means the current selection. Returns {objects: [{id, cut: {mode, strokes, auto_threshold_mm, overcut_mm}}]}, with every changed object, linked copies included.",
 );
 
 // ---------------------------------------------------------------- keep

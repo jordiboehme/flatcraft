@@ -433,14 +433,14 @@ fn cut_options_roundtrip_and_undo() {
     let id = import_line(&mut s);
     assert_eq!(
         state_cut(&mut s, id),
-        json!({ "mode": "object_outlines", "strokes": "auto", "auto_threshold_mm": "blade" })
+        json!({ "mode": "object_outlines", "strokes": "auto", "auto_threshold_mm": "blade", "overcut_mm": "material" })
     );
     run(
         &mut s,
         "object.set_cut_options",
         json!({ "ids": [id], "mode": "all_lines", "strokes": "centre_line", "auto_threshold_mm": 1.0 }),
     );
-    let set = json!({ "mode": "all_lines", "strokes": "centre_line", "auto_threshold_mm": 1.0 });
+    let set = json!({ "mode": "all_lines", "strokes": "centre_line", "auto_threshold_mm": 1.0, "overcut_mm": "material" });
     assert_eq!(state_cut(&mut s, id), set);
 
     // Only the given fields change.
@@ -449,7 +449,7 @@ fn cut_options_roundtrip_and_undo() {
         "object.set_cut_options",
         json!({ "ids": [id], "strokes": "outline" }),
     );
-    let set = json!({ "mode": "all_lines", "strokes": "outline", "auto_threshold_mm": 1.0 });
+    let set = json!({ "mode": "all_lines", "strokes": "outline", "auto_threshold_mm": 1.0, "overcut_mm": "material" });
     assert_eq!(state_cut(&mut s, id), set);
 
     let path = dir.path().join("p.flatcraft");
@@ -461,12 +461,12 @@ fn cut_options_roundtrip_and_undo() {
     run(&mut s, "edit.undo", json!({}));
     assert_eq!(
         state_cut(&mut s, id),
-        json!({ "mode": "all_lines", "strokes": "centre_line", "auto_threshold_mm": 1.0 })
+        json!({ "mode": "all_lines", "strokes": "centre_line", "auto_threshold_mm": 1.0, "overcut_mm": "material" })
     );
     run(&mut s, "edit.undo", json!({}));
     assert_eq!(
         state_cut(&mut s, id),
-        json!({ "mode": "object_outlines", "strokes": "auto", "auto_threshold_mm": "blade" })
+        json!({ "mode": "object_outlines", "strokes": "auto", "auto_threshold_mm": "blade", "overcut_mm": "material" })
     );
 }
 
@@ -492,7 +492,7 @@ fn set_cut_options_refuses_bad_input() {
     }
     assert_eq!(
         state_cut(&mut s, id),
-        json!({ "mode": "object_outlines", "strokes": "auto", "auto_threshold_mm": "blade" })
+        json!({ "mode": "object_outlines", "strokes": "auto", "auto_threshold_mm": "blade", "overcut_mm": "material" })
     );
 }
 
@@ -820,7 +820,7 @@ fn project_open_repairs_bad_cut_options() {
     );
     assert_eq!(
         state_cut(&mut s2, id),
-        json!({ "mode": "object_outlines", "strokes": "auto", "auto_threshold_mm": "blade" })
+        json!({ "mode": "object_outlines", "strokes": "auto", "auto_threshold_mm": "blade", "overcut_mm": "material" })
     );
 }
 

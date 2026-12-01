@@ -174,6 +174,10 @@ pub struct CutOptions {
     /// default is never thinner than the strip the report calls a
     /// hairline, whatever the blade.
     pub auto_threshold_mm: Option<f64>,
+    /// How far the blade cuts past the start of each closed ring of this
+    /// object, mm, so the cut closes for sure. `None` (the default) takes
+    /// the material's overcut.
+    pub overcut_mm: Option<f64>,
 }
 
 impl CutOptions {
@@ -181,10 +185,14 @@ impl CutOptions {
     pub const AUTO_THRESHOLD_MM: std::ops::RangeInclusive<f64> = 0.05..=10.0;
 
     /// True if the threshold follows the blade or is a number in
-    /// `AUTO_THRESHOLD_MM`.
+    /// `AUTO_THRESHOLD_MM`, and the overcut follows the material or is 0
+    /// to `MAX_OVERCUT_MM`.
     pub fn is_valid(&self) -> bool {
         self.auto_threshold_mm
             .is_none_or(|t| Self::AUTO_THRESHOLD_MM.contains(&t))
+            && self
+                .overcut_mm
+                .is_none_or(|o| (0.0..=crate::limits::MAX_OVERCUT_MM).contains(&o))
     }
 
     /// The threshold in mm, with `blade_mm` (the minimum feature size of
@@ -200,6 +208,7 @@ impl Default for CutOptions {
             mode: CutMode::ObjectOutlines,
             strokes: StrokeMode::Auto,
             auto_threshold_mm: None,
+            overcut_mm: None,
         }
     }
 }

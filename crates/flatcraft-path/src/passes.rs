@@ -24,10 +24,22 @@ pub fn chain(
     reverse_alternate: bool,
     overcut_mm: f64,
 ) -> Vec<Toolpath> {
+    chain_with(paths, passes, reverse_alternate, |_| overcut_mm)
+}
+
+/// [`chain`] with the overcut of each toolpath from `overcut_of` (an
+/// object's own overcut).
+pub fn chain_with(
+    paths: Vec<Toolpath>,
+    passes: u32,
+    reverse_alternate: bool,
+    overcut_of: impl Fn(&Toolpath) -> f64,
+) -> Vec<Toolpath> {
     debug_assert!(passes >= 1, "plan validates passes >= 1");
     let passes = passes.max(1);
     let mut out = Vec::with_capacity(paths.len());
     for t in paths {
+        let overcut_mm = overcut_of(&t);
         if t.closed && !reverse_alternate {
             out.push(chained(t, passes, overcut_mm));
         } else {
@@ -46,10 +58,21 @@ pub fn separate(
     reverse_alternate: bool,
     overcut_mm: f64,
 ) -> Vec<Toolpath> {
+    separate_with(paths, passes, reverse_alternate, |_| overcut_mm)
+}
+
+/// [`separate`] with the overcut of each toolpath from `overcut_of`.
+pub fn separate_with(
+    paths: Vec<Toolpath>,
+    passes: u32,
+    reverse_alternate: bool,
+    overcut_of: impl Fn(&Toolpath) -> f64,
+) -> Vec<Toolpath> {
     debug_assert!(passes >= 1, "plan validates passes >= 1");
     let passes = passes.max(1);
     let mut out = Vec::with_capacity(paths.len() * passes as usize);
     for t in paths {
+        let overcut_mm = overcut_of(&t);
         out.extend(repeat(t, passes, reverse_alternate, overcut_mm));
     }
     out
