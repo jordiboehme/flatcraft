@@ -207,6 +207,8 @@ fn mm(v: f64) -> String {
     format!("{v:.4}")
 }
 
+/// The tables are printed on purpose: with `--nocapture` this file is
+/// the quality report (docs and reviews quote it); a normal run hides them.
 fn table_header(cols: &[&str]) {
     println!();
     println!("| {} |", cols.join(" | "));

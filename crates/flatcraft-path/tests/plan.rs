@@ -1004,7 +1004,6 @@ fn plan_of_20000_squares_is_fast() {
     let t0 = std::time::Instant::now();
     let out = plan(&input, &settings()).unwrap();
     let secs = t0.elapsed().as_secs_f64();
-    eprintln!("plan of 20000 squares: {secs} s");
     assert_eq!(out.toolpaths.len(), 20_000);
     assert!(secs < 5.7, "{secs} s");
 }

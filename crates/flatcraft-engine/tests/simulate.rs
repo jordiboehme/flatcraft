@@ -715,16 +715,16 @@ fn big_host_job_display_stays_near_the_cap() {
             x.down && x.seg == flatcraft_path::WASTE_SEG && f64::from(**d) > END_TO_END_LIMIT_MM
         })
         .count();
-    eprintln!(
-        "samples {samples}, far waste {far_waste}, shown {}",
+    assert!(
+        run_.display.len() <= simulate::DISPLAY_POINTS + 2,
+        "{} shown of {samples} samples, {far_waste} far waste",
         run_.display.len()
     );
     assert!(
-        run_.display.len() <= simulate::DISPLAY_POINTS + 2,
-        "{} shown",
+        run_.display.len() >= simulate::DISPLAY_POINTS * 9 / 10,
+        "{} shown of {samples} samples, {far_waste} far waste",
         run_.display.len()
     );
-    assert!(run_.display.len() >= simulate::DISPLAY_POINTS * 9 / 10);
 }
 
 /// Firmware mode draws the commanded path in the mat's neutral contrast

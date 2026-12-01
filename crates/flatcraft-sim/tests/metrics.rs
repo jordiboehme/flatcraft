@@ -518,7 +518,6 @@ fn order_improvement_lowers_simulated_travel_and_time() {
     };
     let (nn_travel, nn_secs) = measured(0);
     let (travel, secs) = measured(base.strategy.rounds);
-    eprintln!("travel {nn_travel} -> {travel} mm, time {nn_secs} -> {secs} s");
     assert!(travel < 0.95 * nn_travel, "{nn_travel} -> {travel}");
     assert!(secs < nn_secs, "{nn_secs} -> {secs}");
 }

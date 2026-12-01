@@ -225,6 +225,7 @@ fn series_simulation_prefers_the_real_offset() {
         "tools.offset_series",
         json!({ "offsets_mm": offsets }),
     );
+    // Printed on purpose: with --nocapture it shows the series as a table.
     println!("offset_mm | max_hausdorff_mm | grade | score | rank");
     for t in v["tiles"].as_array().unwrap() {
         println!(
