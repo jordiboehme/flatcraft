@@ -261,18 +261,12 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
                     card(&file.0, "File", FILE_HINT, None, false);
                     hot.push(file.0.rect);
                     let save = icon_button(ui, Icon::Save, IconLook::Flat, "Save", SAVE_HINT, None);
-                    let undo = icon_button(ui, Icon::Undo, IconLook::Flat,
-                        "Undo",
-                        UNDO_HINT,
-                        (!can_undo).then_some("There is nothing to undo yet."),
+                    let undo_why = (!can_undo).then_some("There is nothing to undo yet.");
+                    let undo = icon_button(ui, Icon::Undo, IconLook::Flat, "Undo", UNDO_HINT, undo_why);
+                    let redo_why = (!can_redo).then_some(
+                        "There is nothing to redo. Redo brings back what Undo took back.",
                     );
-                    let redo = icon_button(ui, Icon::Redo, IconLook::Flat,
-                        "Redo",
-                        REDO_HINT,
-                        (!can_redo).then_some(
-                            "There is nothing to redo. Redo brings back what Undo took back.",
-                        ),
-                    );
+                    let redo = icon_button(ui, Icon::Redo, IconLook::Flat, "Redo", REDO_HINT, redo_why);
                     hot.extend([save.rect, undo.rect, redo.rect]);
                     if save.clicked() {
                         actions.push(Action::Save { doc_id: active });
