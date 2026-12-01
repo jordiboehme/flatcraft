@@ -213,6 +213,22 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      # Without --all-targets: the tests turn on features (build-counters,
+      # cost-counters) through their dev-dependencies, so only this run
+      # lints the code exactly as the app is built.
+      - name: cargo clippy (the app's own build)
+        run: cargo clippy --workspace --locked -- -D warnings
+
+      # The Windows code (cfg(windows), for example the file writes in
+      # flatcraft-core's fsio) is compiled by the Windows test leg but not
+      # linted there. A check for the Windows target needs no Windows
+      # runner: clippy only checks, it links nothing.
+      - name: cargo clippy (Windows target)
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          rustup target add x86_64-pc-windows-msvc
+          cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
+
   test:
     name: test (${{ matrix.os }})
     timeout-minutes: 45
@@ -268,10 +284,10 @@ jobs:
           shared-key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # --no-tests=warn: a workspace whose crates have no tests yet is not an
-      # error.
+      # --no-tests=fail: a filter or build mistake that selects no test
+      # fails instead of passing. .config/nextest.toml stops a hung test.
       - name: cargo nextest run
-        run: cargo nextest run --workspace --locked --no-tests=warn
+        run: cargo nextest run --workspace --locked --no-tests=fail
 
       # nextest does not run doctests.
       - name: cargo test --doc
@@ -295,7 +311,8 @@ jobs:
         with:
           # The rust-toolchain.toml pin, so the action's container does not
           # resolve a different toolchain. Dependabot does not update this
-          # value: move it together with rust-toolchain.toml.
+          # value: move it together with rust-toolchain.toml (the test
+          # the_rust_version_is_the_same_everywhere checks it).
           rust-version: '1.100.1'
           # `check` without a list runs all four: advisories, bans,
           # licenses and sources.
