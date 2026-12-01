@@ -645,14 +645,15 @@ pub fn issue_cards(
             });
         }
         let detail = fixes.is_empty().then_some(issue.hint.as_str());
-        let clicked = blocks::hint_card_with(
+        let clicked = blocks::tone_card(
             ui,
             t,
             None,
             Some((issue.code.title(), &issue.hint)),
             &issue.message,
+            &[],
             detail,
-            issue.severity == flatcraft_engine::report::Severity::Error,
+            blocks::Tone::of(issue.severity),
             &buttons,
         );
         match clicked {
@@ -698,7 +699,12 @@ fn reasons(
     } else {
         "This is what stops the cut. The cards below say what to do."
     };
-    let r = blocks::status_line(ui, title, t.danger);
+    // Only info (an empty document): a quiet line, nothing is wrong.
+    let quiet = issues
+        .iter()
+        .all(|i| i.severity == flatcraft_engine::report::Severity::Info);
+    let colour = if quiet { t.text_dim } else { t.danger };
+    let r = blocks::status_line(ui, title, colour);
     super::groups::card(&r, title, lead, None, false);
     let list = super::report::by_severity(issues.iter());
     issue_cards(ui, &list, doc_id, t, actions);
@@ -707,6 +713,13 @@ fn reasons(
 /// The card of the legend.
 pub const LEGEND_CARD: &str =
     "What the lines and areas on the mat mean. Hover a row to learn more.";
+
+/// Details without a plan (nothing to cut yet, or a problem stops it):
+/// what will show here, instead of rows of dots.
+pub const NO_PLAN: &str =
+    "No plan yet. Once there is something to cut, its paths and lengths show up here.";
+/// The card of that line.
+pub const NO_PLAN_CARD: &str = "Details lists the plan of the cut: how many paths, how far the knife cuts and how far it travels, and what the lines on the mat mean. It fills in as soon as the job has something to cut.";
 
 /// The names of the plan rows, in order.
 const PLAN_ROWS: [&str; 4] = ["Paths", "Weed paths", "Cut length", "Travel length"];
@@ -1126,7 +1139,11 @@ fn details_section(
             blocks::labels(ui, &PLAN_ROWS);
             match &job {
                 Some(job) => plan_rows(ui, job, snap),
-                None => planning_rows(ui),
+                None if planning => planning_rows(ui),
+                None => {
+                    let r = blocks::note(ui, NO_PLAN, t.text_dim);
+                    super::groups::card(&r, "Details", NO_PLAN_CARD, None, false);
+                }
             }
             if let Some(job) = &job {
                 sub_title(ui, "Legend", LEGEND_CARD, t);
@@ -1333,17 +1350,46 @@ fn send_block(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions: 
     settings::set_name(ui, &r, line);
     super::groups::card(&r, "Send", line, None, false);
     ui.add_space(metrics::SPACE_4);
+    send_button(ui, snap, gate, w, t, actions);
+}
+
+/// The Send button itself, `w` wide: the workspace's one filled button,
+/// in the cut magenta with dark text while it can be pressed, a plain
+/// dimmed button with its reason in the card while it cannot. The Cut
+/// panel and the compact Send of a narrow window both use it.
+pub fn send_button(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    gate: Result<(), &'static str>,
+    w: f32,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) -> egui::Response {
     let label = send_label(snap);
-    let tex = super::icons::texture(ui.ctx(), super::icons::Icon::Send, super::ICON_SIZE);
+    let ready = gate.is_ok();
+    let (fill, ink) = t.cut_button();
+    let tex = if ready {
+        super::icons::texture_colored(ui.ctx(), super::icons::Icon::Send, super::ICON_SIZE, ink)
+    } else {
+        super::icons::texture(ui.ctx(), super::icons::Icon::Send, super::ICON_SIZE)
+    };
     let image = egui::Image::from_texture(egui::load::SizedTexture::new(
         tex.id(),
         Vec2::splat(super::ICON_SIZE),
     ));
-    let r = ui.add_enabled(
-        gate.is_ok(),
-        egui::Button::image_and_text(image, label.as_str())
-            .min_size(Vec2::new(w, metrics::CONTROL)),
-    );
+    let mut button = egui::Button::image_and_text(
+        image,
+        if ready {
+            RichText::new(label.as_str()).color(ink).strong()
+        } else {
+            RichText::new(label.as_str())
+        },
+    )
+    .min_size(Vec2::new(w, metrics::CONTROL));
+    if ready {
+        button = button.fill(fill).stroke(egui::Stroke::new(1.0, fill));
+    }
+    let r = ui.add_enabled(ready, button);
     let card = match &snap.plotter {
         Some(p) => format!(
             "{SEND_CARD} Sends to: {}.",
@@ -1354,11 +1400,19 @@ fn send_block(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions: 
     super::groups::card(&r, &label, &card, gate.err(), false);
     settings::set_name(ui, &r, &label);
     if r.clicked() {
-        actions.push(Action::Send {
-            doc_id: snap.doc_id,
-            plotter_id: snap.job.plotter_id.clone(),
-        });
+        send(ui.ctx(), snap, actions);
     }
+    r
+}
+
+/// What the Send button, its key and the compact Send do: fold the test
+/// cut card of this material (the first Send is past the test), then send.
+pub fn send(ctx: &egui::Context, snap: &Snapshot, actions: &mut Vec<Action>) {
+    super::materials::fold_test_cut(ctx, &snap.job.material_id);
+    actions.push(Action::Send {
+        doc_id: snap.doc_id,
+        plotter_id: snap.job.plotter_id.clone(),
+    });
 }
 
 /// The legend rows of the planned cut: name and hover card.

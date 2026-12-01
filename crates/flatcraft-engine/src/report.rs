@@ -2260,9 +2260,11 @@ pub fn nothing_to_cut(input: &JobInput, facts: &BuildFacts, too_short: bool) -> 
     };
     let mut out = Vec::new();
     if facts.objects == 0 {
+        // Info: an empty document is where every project starts, not a
+        // fault. It still stops the cut (there is nothing to cut).
         out.push(Issue {
             code: Code::EmptyDocument,
-            severity: Severity::Error,
+            severity: Severity::Info,
             object_ids: Vec::new(),
             paths: 0,
             message: "The document is empty, so there is nothing to cut.".into(),

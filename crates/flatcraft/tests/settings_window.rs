@@ -619,13 +619,18 @@ fn the_keyboard_page_lists_the_drag_modifiers() {
 #[test]
 fn a_hidden_tip_stays_hidden_until_settings_shows_it_again() {
     use flatcraft::ui::inspector::blocks::{HIDE_TIP, HIDE_TIP_CARD};
-    use flatcraft::ui::materials::{TEST_CUT_TIP, TEST_CUT_TITLE};
+    use flatcraft::ui::materials::{
+        TEST_CUT_TIP, TEST_CUT_TITLE, test_cut_fold_id, test_cut_line,
+    };
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
+    // The card shows only with something on the mat.
+    common::import_square(&s);
     s.lock()
         .unwrap()
         .execute("object.select", json!({ "ids": [] }), Origin::User)
         .unwrap();
+    let material = s.lock().unwrap().doc().document.job.material_id.clone();
     let mut h = harness(&dir, &s);
     to_prepare(&mut h);
     // Nothing hidden: the button is dimmed and says why.
@@ -647,11 +652,19 @@ fn a_hidden_tip_stays_hidden_until_settings_shows_it_again() {
     h.get_by_label(HIDE_TIP).hover();
     h.run_plan();
     assert!(h.query_by_label(HIDE_TIP_CARD).is_some());
+    // The first X folds the card to one line, for this material.
     h.get_by_role_and_label(Role::Button, HIDE_TIP).click();
     h.run_plan();
     assert!(h.query_by_label(TEST_CUT_TITLE).is_none());
-    assert!(stored(&dir).hidden_tips.contains(TEST_CUT_TIP));
-    // Hidden for every material, not only this one.
+    let ctx = h.ctx.clone();
+    let name = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx)
+        .material
+        .unwrap()
+        .name;
+    h.get_by_label(&test_cut_line(&name));
+    assert!(stored(&dir).hidden_tips.contains(&test_cut_fold_id(&material)));
+    assert!(!stored(&dir).hidden_tips.contains(TEST_CUT_TIP));
+    // Once per material: another one shows the whole card again.
     s.lock()
         .unwrap()
         .execute(
@@ -659,6 +672,21 @@ fn a_hidden_tip_stays_hidden_until_settings_shows_it_again() {
             json!({ "id": "kraft-paper" }),
             Origin::User,
         )
+        .unwrap();
+    h.run_plan();
+    h.get_by_label(TEST_CUT_TITLE);
+    // Its X folds it, the line's X hides the tip for good.
+    h.get_by_role_and_label(Role::Button, HIDE_TIP).click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, HIDE_TIP).click();
+    h.run_plan();
+    assert!(h.query_by_label(TEST_CUT_TITLE).is_none());
+    assert!(h.query_by_label(HIDE_TIP).is_none());
+    assert!(stored(&dir).hidden_tips.contains(TEST_CUT_TIP));
+    // Hidden for every material, not only this one.
+    s.lock()
+        .unwrap()
+        .execute("job.set_material", json!({ "id": "vinyl" }), Origin::User)
         .unwrap();
     h.run_plan();
     assert!(h.query_by_label(TEST_CUT_TITLE).is_none());

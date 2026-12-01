@@ -1139,6 +1139,23 @@ pub fn take_hidden_tips(ctx: &egui::Context) -> Option<std::collections::BTreeSe
 /// The size of the X's hit target, in points.
 pub const HIDE_TIP_TARGET: f32 = 20.0;
 
+/// A tip's X: a small icon with a target big enough to hit. Returns
+/// whether it was clicked.
+pub fn hide_tip_button(ui: &mut Ui, t: &Tokens) -> bool {
+    let size = metrics::ICON_SMALL;
+    let tex = icons::texture(ui.ctx(), Icon::Close, size);
+    let image = egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), vec2(size, size)))
+        .tint(t.text_dim)
+        .alt_text(HIDE_TIP);
+    let r = ui.add_sized(
+        vec2(HIDE_TIP_TARGET, HIDE_TIP_TARGET),
+        egui::Button::image(image).frame(false),
+    );
+    set_name(ui, &r, HIDE_TIP);
+    groups::card(&r, HIDE_TIP, HIDE_TIP_CARD, None, false);
+    r.clicked()
+}
+
 /// The name and the card of a hint card's X.
 pub const HIDE_TIP: &str = "Hide this tip";
 pub const HIDE_TIP_CARD: &str = "Hide this tip. You can show it again in Settings.";
@@ -1190,10 +1207,57 @@ pub fn hint_card_slot(
     blocking: bool,
     actions: &[HintButton<'_>],
 ) -> Option<usize> {
-    let (accent, title_ink) = if blocking {
-        (t.danger, t.danger)
-    } else {
-        (t.warn, t.warn_text)
+    let tone = if blocking { Tone::Danger } else { Tone::Warn };
+    tone_card(ui, t, dismiss, title, issue, slot, detail, tone, actions)
+}
+
+/// How loud a hint card is: red for what stops the cut, amber for what
+/// is worth a look, neutral for what is only good to know (an empty
+/// document, a hint of severity info).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Danger,
+    Warn,
+    Info,
+}
+
+impl Tone {
+    /// The tone of an issue's severity.
+    pub fn of(severity: flatcraft_engine::report::Severity) -> Self {
+        use flatcraft_engine::report::Severity;
+        match severity {
+            Severity::Error => Tone::Danger,
+            Severity::Warning => Tone::Warn,
+            Severity::Info => Tone::Info,
+        }
+    }
+}
+
+/// [`hint_card_slot`] in the given [`Tone`].
+#[allow(clippy::too_many_arguments)]
+pub fn tone_card(
+    ui: &mut Ui,
+    t: &Tokens,
+    dismiss: Option<&str>,
+    title: Option<(&str, &str)>,
+    issue: &str,
+    slot: &[&str],
+    detail: Option<&str>,
+    tone: Tone,
+    actions: &[HintButton<'_>],
+) -> Option<usize> {
+    let (fill, stroke, title_ink) = match tone {
+        Tone::Danger => (
+            t.danger.gamma_multiply(0.10),
+            t.danger.gamma_multiply(0.6),
+            t.danger,
+        ),
+        Tone::Warn => (
+            t.warn.gamma_multiply(0.10),
+            t.warn.gamma_multiply(0.6),
+            t.warn_text,
+        ),
+        Tone::Info => (t.surface, t.border, t.text),
     };
     if dismiss.is_some_and(|id| tip_hidden(ui.ctx(), id)) {
         return None;
@@ -1201,8 +1265,8 @@ pub fn hint_card_slot(
     let mut clicked = None;
     let mut hide = false;
     egui::Frame::new()
-        .fill(accent.gamma_multiply(0.10))
-        .stroke(egui::Stroke::new(1.0, accent.gamma_multiply(0.6)))
+        .fill(fill)
+        .stroke(egui::Stroke::new(1.0, stroke))
         .corner_radius(t.radius)
         .inner_margin(egui::Margin::same(metrics::CARD_PAD as i8))
         .show(ui, |ui| {
@@ -1220,22 +1284,7 @@ pub fn hint_card_slot(
                     }
                     if dismiss.is_some() {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let size = metrics::ICON_SMALL;
-                            let tex = icons::texture(ui.ctx(), Icon::Close, size);
-                            let image = egui::Image::from_texture(egui::load::SizedTexture::new(
-                                tex.id(),
-                                vec2(size, size),
-                            ))
-                            .tint(t.text_dim)
-                            .alt_text(HIDE_TIP);
-                            // A small icon, a target big enough to hit.
-                            let r = ui.add_sized(
-                                vec2(HIDE_TIP_TARGET, HIDE_TIP_TARGET),
-                                egui::Button::image(image).frame(false),
-                            );
-                            set_name(ui, &r, HIDE_TIP);
-                            groups::card(&r, HIDE_TIP, HIDE_TIP_CARD, None, false);
-                            hide = r.clicked();
+                            hide = hide_tip_button(ui, t);
                         });
                     }
                 });

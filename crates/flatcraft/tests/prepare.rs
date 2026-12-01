@@ -277,19 +277,48 @@ fn mat_margin_is_a_darker_shade_and_the_area_is_the_mat_colour() {
     );
 }
 
+/// Moves object `id` so its top-left corner sits at `x`, `y` mm.
+fn move_to(s: &SharedSession, id: u64, x: f64, y: f64) {
+    s.lock()
+        .unwrap()
+        .execute(
+            "object.move",
+            json!({ "ids": [id], "x_mm": x, "y_mm": y }),
+            Origin::User,
+        )
+        .unwrap();
+}
+
+/// An uncalibrated mat is no permanent pill: its note lives in the Mat
+/// card, and it warns only while an object reaches into the 5 mm band.
 #[test]
-fn uncalibrated_pill_only_for_mats() {
+fn uncalibrated_mat_warns_only_in_the_band() {
+    use flatcraft::ui::prepare::{INSET_BAND_WARNING, UNCALIBRATED_NOTE, mat_card, snapshot};
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
+    let id = import_square(&s);
+    move_to(&s, id, 20.0, 20.0);
     let mut h = harness(&dir, s.clone(), false);
     to_prepare(&mut h);
-    h.get_by_label("This mat is not calibrated yet");
+    assert!(h.query_by_label("This mat is not calibrated yet").is_none());
+    assert!(h.query_by_label(INSET_BAND_WARNING).is_none());
+    let ctx = h.ctx.clone();
+    let snap = snapshot(app_mut(&mut h), &ctx);
+    assert!(snap.uncalibrated_mat());
+    assert!(mat_card(&snap).contains(UNCALIBRATED_NOTE));
+    // Into the band: a warning.
+    move_to(&s, id, 1.0, 1.0);
+    h.run_plan();
+    h.get_by_label(INSET_BAND_WARNING);
+    // Without a mat there is no band and no note.
     s.lock()
         .unwrap()
         .execute("job.set_media", json!({ "id": "no-mat" }), Origin::User)
         .unwrap();
     h.run_plan();
-    assert!(h.query_by_label("This mat is not calibrated yet").is_none());
+    assert!(h.query_by_label(INSET_BAND_WARNING).is_none());
+    let snap = snapshot(app_mut(&mut h), &ctx);
+    assert!(!mat_card(&snap).contains(UNCALIBRATED_NOTE));
 }
 
 #[test]
@@ -1096,6 +1125,9 @@ fn the_mat_combo_shows_the_fallback_mat() {
 fn pills_stay_clear_of_the_cutting_area_corner() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
+    // A square in the band of the uncalibrated mat brings up a pill.
+    let id = import_square(&s);
+    move_to(&s, id, 1.0, 1.0);
     let mut h = harness(&dir, s.clone(), false);
     to_prepare(&mut h);
     let a = &state(&s)["cutting_area_mm"];
@@ -1106,7 +1138,9 @@ fn pills_stay_clear_of_the_cutting_area_corner() {
             .prepare
             .view
             .rect_to_screen(kurbo::Rect::new(x0, y0, x0 + 50.0, y0 + 50.0));
-    let pill = h.get_by_label("This mat is not calibrated yet").rect();
+    let pill = h
+        .get_by_label(flatcraft::ui::prepare::INSET_BAND_WARNING)
+        .rect();
     assert!(!pill.intersects(corner), "{pill:?} covers {corner:?}");
     let canvas = app(&h).ui.prepare.canvas_rect;
     assert!(canvas.contains_rect(pill));

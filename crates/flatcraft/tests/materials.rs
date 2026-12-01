@@ -386,6 +386,8 @@ fn the_test_cut_card_follows_the_backing_sheet() {
         let dir = tempfile::tempdir().unwrap();
         let s = session(&dir);
         set_material(&s, id);
+        // An empty document has no test cut card: something to cut first.
+        import_square(&s);
         let mut h = tall(&dir, &s);
         to_cut(&mut h);
         h.get_by_label(materials::TEST_CUT_TITLE).hover();

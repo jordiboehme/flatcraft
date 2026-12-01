@@ -270,7 +270,8 @@ fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) 
                 .map(|m| (m.id.clone(), mark(&m.id, &m.name)))
                 .collect();
             let mut picked = None;
-            blocks::row(ui, "Mat", MAT_CARD, None, |ui| {
+            let mat_card = super::super::prepare::mat_card(snap);
+            blocks::row(ui, "Mat", &mat_card, None, |ui| {
                 let (r, p) = combo(
                     ui,
                     "Mat",

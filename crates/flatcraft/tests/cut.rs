@@ -1106,3 +1106,136 @@ fn send_to_the_simulator_writes_nothing() {
     assert!(g.doc().last_sent().is_none());
     assert!(g.cut_log().entries.is_empty());
 }
+
+/// The filled rectangles painted inside `rect`, with their fill.
+fn fills_in(h: &AppHarness, rect: egui::Rect) -> Vec<(egui::Color32, egui::Rect)> {
+    common::painted(h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Rect(r) if r.fill.a() > 0 && rect.contains_rect(r.rect) => {
+                Some((r.fill, r.rect))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Send is the Cut workspace's one filled button: the cut magenta while it
+/// can be pressed, a plain dimmed button while it cannot.
+#[test]
+fn send_is_the_one_filled_button_in_cut() {
+    use flatcraft::ui::theme::Tokens;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    let t = app(&h).tokens;
+    let screen = h.ctx.content_rect();
+    let send = h
+        .get_by_role_and_label(Role::Button, "Send to File Output")
+        .rect();
+    let filled: Vec<_> = fills_in(&h, screen)
+        .into_iter()
+        // The workspace tile's thin colour bar is no button.
+        .filter(|(c, r)| *c == t.accent_cut && r.height() >= flatcraft::ui::metrics::ICON_BUTTON)
+        .collect();
+    assert_eq!(filled.len(), 1, "{filled:?}");
+    assert!(filled[0].1.intersects(send), "{filled:?} is not {send:?}");
+    // Its text is the dark ink, never white.
+    let texts = common::painted(&h);
+    assert!(texts.iter().any(|s| matches!(s,
+        egui::Shape::Text(tx) if send.contains(tx.pos)
+            && tx.galley.job.sections.iter().any(|x| x.format.color == t.on_cut))));
+    // Without a material it is dimmed and not filled.
+    s.lock().unwrap().doc_mut().document.job.material_id = "gone".into();
+    h.run_plan();
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Send to File Output")
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(
+        fills_in(&h, screen)
+            .iter()
+            .all(|(c, r)| *c != t.accent_cut || r.height() < flatcraft::ui::metrics::ICON_BUTTON),
+        "a dimmed Send is not filled"
+    );
+}
+
+/// An empty document is where every project starts: a quiet card, not a
+/// red alarm. Send stays dimmed, Details says what will show, and there
+/// is no test cut card yet.
+#[test]
+fn an_empty_document_is_a_quiet_card_and_send_stays_dimmed() {
+    use flatcraft::ui::theme::Tokens;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    let t = app(&h).tokens;
+    h.get_by_label("Empty document");
+    assert!(
+        h.get_by_role_and_label(Role::Button, "Send to File Output")
+            .accesskit_node()
+            .is_disabled()
+    );
+    // No red anywhere in the panel: not the card, not its title line.
+    let panel = h.get_by_label("Empty document").rect().expand(400.0);
+    for shape in common::painted(&h) {
+        match shape {
+            egui::Shape::Rect(r) if panel.contains_rect(r.rect) => {
+                assert_ne!(r.stroke.color, t.danger.gamma_multiply(0.6));
+                assert_ne!(r.fill, t.danger.gamma_multiply(0.10));
+            }
+            egui::Shape::Text(tx) if panel.contains(tx.pos) => {
+                assert!(
+                    tx.galley
+                        .job
+                        .sections
+                        .iter()
+                        .all(|x| x.format.color != t.danger),
+                    "{}",
+                    tx.galley.text()
+                );
+            }
+            _ => {}
+        }
+    }
+    details(&mut h);
+    h.get_by_label(flatcraft::ui::cut::NO_PLAN);
+    assert!(h.query_by_label("...").is_none());
+    assert!(
+        h.query_by_label(flatcraft::ui::materials::TEST_CUT_TITLE)
+            .is_none()
+    );
+}
+
+/// The test cut card shows once per material and folds to one line after
+/// the first Send; the line keeps the button. A send to the simulator logs
+/// no cut, so the material is still new afterwards; a written file or a
+/// real cut logs one, and then there is no card at all.
+#[test]
+fn the_test_cut_card_folds_after_the_first_send() {
+    use flatcraft::ui::materials::{TEST_CUT_BUTTON, TEST_CUT_TITLE, test_cut_line};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(
+        &s,
+        "job.set_plotter",
+        json!({ "id": "simulator:silhouette-cameo-2" }),
+    );
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    h.get_by_label(TEST_CUT_TITLE);
+    h.get_by_role_and_label(Role::Button, "Send to Simulator (Silhouette Cameo 2)")
+        .click();
+    h.run_plan();
+    common::select_none(&s);
+    common::to_prepare(&mut h);
+    common::show_job(&mut h);
+    assert!(h.query_by_label(TEST_CUT_TITLE).is_none());
+    h.get_by_label(&test_cut_line("Copy paper"));
+    h.get_by_role_and_label(Role::Button, TEST_CUT_BUTTON);
+}

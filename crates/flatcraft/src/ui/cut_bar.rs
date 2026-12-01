@@ -440,7 +440,8 @@ fn machine(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
         label(ui, "Plotter", PLOTTER_CARD, None);
         plotter = sized(ui, w, |ui| plotter_combo(ui, snap, w));
         ui.end_row();
-        label(ui, "Mat", job::MAT_CARD, None);
+        let card = super::prepare::mat_card(snap);
+        label(ui, "Mat", &card, None);
         mat = sized(ui, w, |ui| mat_combo(ui, snap, w));
         ui.end_row();
     });
@@ -530,7 +531,7 @@ fn mat_combo(ui: &mut Ui, snap: &Snapshot, w: f32) -> Option<String> {
         })
         .response;
     set_name(ui, &r, "Mat");
-    groups::card(&r, "Mat", job::MAT_CARD, None, false);
+    groups::card(&r, "Mat", &super::prepare::mat_card(snap), None, false);
     picked
 }
 

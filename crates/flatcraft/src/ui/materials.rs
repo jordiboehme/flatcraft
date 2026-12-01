@@ -309,18 +309,60 @@ pub fn test_cut_text(material: &str, backing: bool) -> String {
 /// Why the test shape button is dimmed.
 pub const NO_ROOM: &str = "There is no free spot on the mat for the test shape. Move your design closer together, or pick a larger mat.";
 
+/// The id that folds the test cut card of `material` to its one-line
+/// hint (in `Preferences.hidden_tips`, like a hidden tip): set by the
+/// card's X and by the first Send.
+pub fn test_cut_fold_id(material: &str) -> String {
+    format!("{TEST_CUT_TIP}.folded/{material}")
+}
+
+/// Folds the test cut card of `material` to its one-line hint.
+pub fn fold_test_cut(ctx: &egui::Context, material: &str) {
+    let id = test_cut_fold_id(material);
+    if !super::inspector::blocks::tip_hidden(ctx, &id) {
+        super::inspector::blocks::hide_tip(ctx, &id);
+    }
+}
+
+/// The one-line hint the test cut card folds to.
+pub fn test_cut_line(material: &str) -> String {
+    format!("First time on {material}?")
+}
+
+/// The card of that line's link.
+pub const TEST_CUT_LINE_CARD: &str = "Puts the peel test on a free spot of the mat, away from your design: two 20 mm squares, one with a triangle and one with a circle inside. Cut it first, peel it, then cut the rest. Undo takes it back. A test cut is cheaper than a ruined sheet.";
+
 /// "Start with a test cut" in the Job panel's Machine and material
-/// section (a hint card), for a material the cut log
-/// has never seen. The button runs `tools.test_shape`; it is dimmed, with
-/// the reason, when the mat has no room for the shape.
+/// section and in the Cut panel, for a material the cut log has never
+/// seen, while the document has something on the mat. The full card shows
+/// once per material; its X or the first Send folds it to one line with
+/// the same button, and that line's X hides the tip for good (Settings
+/// shows it again). The button runs `tools.test_shape`; it is dimmed,
+/// with the reason, when the mat has no room for the shape.
 pub fn test_cut_hint(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
     let Some(tc) = &snap.test_cut else {
         return;
     };
+    // An empty document has nothing to test the cut for yet.
+    if snap.objects.is_empty() {
+        return;
+    }
+    let ctx = ui.ctx().clone();
+    if super::inspector::blocks::tip_hidden(&ctx, TEST_CUT_TIP) {
+        return;
+    }
     let name = snap
         .material
         .as_ref()
         .map_or(snap.job.material_id.as_str(), |m| m.name.as_str());
+    let fold = test_cut_fold_id(&snap.job.material_id);
+    let why = (!tc.room).then_some(NO_ROOM);
+    if super::inspector::blocks::tip_hidden(&ctx, &fold) {
+        if test_cut_folded(ui, name, why, t) {
+            actions.push(Action::run(snap.doc_id, "tools.test_shape", json!({})));
+        }
+        return;
+    }
     let backing = snap.material.as_ref().is_none_or(|m| m.backing);
     let text = test_cut_text(name, backing);
     ui.add_space(metrics::SPACE_4);
@@ -329,12 +371,12 @@ pub fn test_cut_hint(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
     let button = super::inspector::blocks::HintButton {
         label: TEST_CUT_BUTTON,
         card: "Puts the peel test on a free spot of the mat, away from your design: two 20 mm squares, one with a triangle and one with a circle inside. Cut it first, peel it, then cut the rest. Undo takes it back.",
-        why: (!tc.room).then_some(NO_ROOM),
+        why,
     };
     let clicked = super::inspector::blocks::hint_card(
         ui,
         t,
-        Some(TEST_CUT_TIP),
+        Some(&fold),
         Some((TEST_CUT_TITLE, &text)),
         &issue,
         &[button],
@@ -342,6 +384,34 @@ pub fn test_cut_hint(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
     if clicked == Some(0) {
         actions.push(Action::run(snap.doc_id, "tools.test_shape", json!({})));
     }
+}
+
+/// The folded test cut hint: one dimmed line with the button as a link
+/// and an X that hides the tip for good. Returns whether the link was
+/// clicked.
+fn test_cut_folded(ui: &mut Ui, name: &str, why: Option<&str>, t: &Tokens) -> bool {
+    use super::inspector::blocks;
+    ui.add_space(metrics::SPACE_4);
+    let mut clicked = false;
+    ui.horizontal(|ui| {
+        let line = test_cut_line(name);
+        let r = ui.label(RichText::new(&line).font(metrics::secondary()).color(t.text_dim));
+        super::groups::card(&r, TEST_CUT_TITLE, &test_cut_text(name, true), None, false);
+        let link = ui.add_enabled(
+            why.is_none(),
+            egui::Button::new(RichText::new(TEST_CUT_BUTTON).font(metrics::secondary()).color(t.prepare_ink))
+                .frame(false),
+        );
+        super::settings::set_name(ui, &link, TEST_CUT_BUTTON);
+        super::groups::card(&link, TEST_CUT_BUTTON, TEST_CUT_LINE_CARD, why, false);
+        clicked = link.clicked();
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if blocks::hide_tip_button(ui, t) {
+                blocks::hide_tip(ui.ctx(), TEST_CUT_TIP);
+            }
+        });
+    });
+    clicked
 }
 
 /// The key of [`TestCutCache`]: the document, its revision, and the

@@ -391,6 +391,16 @@ fn on_the_smallest_window_notices_keep_the_side_panels_free() {
 fn on_a_canvas_too_short_for_a_card_the_notices_fold_into_one_line() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
+    // A square in the 5 mm band of the uncalibrated mat brings up a pill.
+    let id = import_square(&s);
+    s.lock()
+        .unwrap()
+        .execute(
+            "object.move",
+            serde_json::json!({ "ids": [id], "x_mm": 1.0, "y_mm": 1.0 }),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap();
     // So short that the pills leave less than one card's room.
     let mut h = harness_sized(&dir, s, [1000.0, 250.0], 8, |a| a);
     app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Prepare;

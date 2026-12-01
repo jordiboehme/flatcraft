@@ -460,7 +460,8 @@ fn an_empty_document_has_nothing_to_cut_and_no_fix() {
         "Nothing to cut: no visible object has cut paths."
     );
     let i = issue(&p, "empty_document");
-    assert_eq!(i["severity"], "error");
+    // The start of every project, not a fault: info, yet it stops the cut.
+    assert_eq!(i["severity"], "info");
     assert_eq!(i["object_ids"], json!([]));
     assert_eq!(i["fixes"], json!([]));
     assert!(i["hint"].as_str().unwrap().contains("Import"));

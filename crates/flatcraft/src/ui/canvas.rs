@@ -1448,7 +1448,8 @@ pub(crate) fn draw_area(
             .mat
             .as_ref()
             .is_some_and(|m| m.kind == MediaKind::Mat && !m.calibrated);
-        if uncalibrated && let Some(m) = &snap.mat {
+        // The band shows only as a warning: while something reaches into it.
+        if uncalibrated && snap.in_inset_band() > 0 && let Some(m) = &snap.mat {
             let grid = view.rect_to_screen(kurbo::Rect::new(
                 0.0,
                 0.0,

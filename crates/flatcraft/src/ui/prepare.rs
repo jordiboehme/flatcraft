@@ -1204,7 +1204,46 @@ impl Snapshot {
             .as_ref()
             .is_some_and(|m| m.kind == MediaKind::Mat && !m.calibrated)
     }
+
+    /// How many cut objects reach into the 5 mm band an uncalibrated mat
+    /// keeps free inside its grid: they touch the grid but leave the
+    /// cutting area. 0 on a calibrated mat or without a mat.
+    pub fn in_inset_band(&self) -> usize {
+        let (Some(a), Some(m)) = (self.area, &self.mat) else {
+            return 0;
+        };
+        if !self.uncalibrated_mat() {
+            return 0;
+        }
+        let grid = kurbo::Rect::new(0.0, 0.0, m.grid.width_mm, m.grid.height_mm);
+        self.objects
+            .iter()
+            .filter(|o| o.visible && o.cut_enabled)
+            .filter_map(ObjView::bounds)
+            .filter(|b| !flatcraft_engine::commands::inside(*b, a) && b.overlaps(grid))
+            .count()
+    }
 }
+
+/// The mat's card, with the calibration note while the mat is not
+/// calibrated: the note lives here (the Mat row of the Job panel and the
+/// Mat label and list of the Cut bar), not in a pill that cannot be fixed.
+pub fn mat_card(snap: &Snapshot) -> String {
+    let card = super::inspector::job::MAT_CARD;
+    if snap.uncalibrated_mat() {
+        format!("{card} {UNCALIBRATED_NOTE}")
+    } else {
+        card.to_string()
+    }
+}
+
+/// What an uncalibrated mat means, in the mat's card.
+pub const UNCALIBRATED_NOTE: &str = "This mat is not calibrated yet, so FlatCraft keeps every cut 5 mm inside its printed grid, to be safe. That is plenty of room for most designs; the calibration wizard is coming soon.";
+
+/// The warning when an object reaches into that 5 mm band.
+pub const INSET_BAND_WARNING: &str = "Too close to the edge of an uncalibrated mat";
+/// Its card.
+pub const INSET_BAND_CARD: &str = "This mat is not calibrated yet, so FlatCraft keeps every cut 5 mm inside its printed grid. Something reaches into that strip, which is marked on the mat: move it 5 mm in from the grid's edge. Position and size in the ribbon, or a drag, does it.";
 
 /// Takes the snapshot. The lock is held only to copy what is needed;
 /// shapes that changed are rebuilt after it is released.
@@ -1850,11 +1889,10 @@ fn pills(
                     ui.label(w.as_str());
                 });
             }
-            if snap.uncalibrated_mat() {
-                pill(ui, t.accent_cut, &mut |ui| {
-                    ui.label("This mat is not calibrated yet").on_hover_text(
-                        "Objects keep 5 mm from the edge of the grid until the mat is calibrated.",
-                    );
+            if snap.in_inset_band() > 0 {
+                pill(ui, t.warn, &mut |ui| {
+                    let r = ui.label(INSET_BAND_WARNING);
+                    super::groups::card(&r, INSET_BAND_WARNING, INSET_BAND_CARD, None, false);
                 });
             }
             let outside = snap.outside_area();

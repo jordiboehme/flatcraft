@@ -160,12 +160,15 @@ fn the_test_shape_button_puts_it_beside_the_design() {
     let square = import_square(&s);
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 1200.0], 8, |a| a);
     // The Cut panel's own test cut card has a button of the same name:
-    // put that tip away first.
+    // put that tip away first. Its X folds it to one line, the line's X
+    // hides it.
     app_mut(&mut h).ui.workspace = Workspace::Cut;
     h.run_plan();
-    h.get_by_role_and_label(Role::Button, "Hide this tip")
-        .click();
-    h.run_plan();
+    for _ in 0..2 {
+        h.get_by_role_and_label(Role::Button, "Hide this tip")
+            .click();
+        h.run_plan();
+    }
     open_from_send(&mut h);
     pick(&mut h, Symptom::NotThrough);
     let before = undo_len(&s);
@@ -350,12 +353,15 @@ fn cut_only_the_test_shape_from_the_helper() {
         .unwrap();
     let mut h = harness_sized(&dir, s.clone(), [1400.0, 1200.0], 8, |a| a);
     // The Cut panel's own test cut card has a button of the same name:
-    // put that tip away first.
+    // put that tip away first. Its X folds it to one line, the line's X
+    // hides it.
     app_mut(&mut h).ui.workspace = Workspace::Cut;
     h.run_plan();
-    h.get_by_role_and_label(Role::Button, "Hide this tip")
-        .click();
-    h.run_plan();
+    for _ in 0..2 {
+        h.get_by_role_and_label(Role::Button, "Hide this tip")
+            .click();
+        h.run_plan();
+    }
     open_from_send(&mut h);
     pick(&mut h, Symptom::NotThrough);
     let before = undo_len(&s);
