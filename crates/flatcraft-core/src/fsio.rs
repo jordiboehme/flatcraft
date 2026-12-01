@@ -754,7 +754,7 @@ mod sys {
             // SAFETY: as above; the union's first byte is ReplaceIfExists.
             unsafe {
                 (*info).Anonymous.Flags = 0;
-                (*info).Anonymous.ReplaceIfExists = true;
+                (*info).Anonymous.ReplaceIfExists = 1;
             }
             set_info(&file, info.cast(), size, FileRenameInformation)
         }
@@ -789,7 +789,7 @@ mod sys {
                     Ok(())
                 };
             }
-            let info = FILE_DISPOSITION_INFORMATION { DeleteFile: true };
+            let info = FILE_DISPOSITION_INFORMATION { DeleteFile: 1 };
             set_info(
                 &file,
                 (&raw const info).cast(),
