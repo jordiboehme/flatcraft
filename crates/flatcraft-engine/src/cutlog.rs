@@ -503,17 +503,50 @@ fn note_attempt(lock: &mut std::fs::File, len: Option<u64>) {
 /// Takes the exclusive lock on `lock`.
 fn take_lock(lock: &std::fs::File) -> std::io::Result<()> {
     #[cfg(test)]
-    if tests::LOCK_UNSUPPORTED.with(std::cell::Cell::get) {
-        return Err(std::io::ErrorKind::Unsupported.into());
+    if let Some(fail) = tests::LOCK_ERROR.with(std::cell::Cell::get) {
+        return Err(fail());
     }
     lock.lock()
+}
+
+/// `ENOLCK` ("no locks available"): what Linux gives for a lock on an NFS
+/// share mounted without locking (37; 77 on the BSDs and macOS).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const ENOLCK: Option<i32> = Some(37);
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
+const ENOLCK: Option<i32> = Some(77);
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+)))]
+const ENOLCK: Option<i32> = None;
+
+/// Whether `e` says that the file system has no file locks: `Unsupported`,
+/// or `ENOLCK` (std has no error kind for it).
+fn no_file_locks(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::Unsupported
+        || ENOLCK.is_some_and(|code| e.raw_os_error() == Some(code))
 }
 
 /// Runs `f` while holding the exclusive log lock ([`LOCK_FILE`]), with the
 /// lock file (it also notes the last compaction attempt).
 ///
-/// A file system without file locks (`lock` is unsupported there, as on
-/// some network shares) runs `f` without the lock rather than losing the
+/// A file system without file locks (`lock` is unsupported there, or
+/// fails with `ENOLCK` as on an NFS share without locking) runs `f`
+/// without the lock rather than losing the
 /// line: one FlatCraft process at a time is the common case, and only a
 /// second process appending during a compaction could lose a line then.
 fn locked<T>(
@@ -528,7 +561,7 @@ fn locked<T>(
         .open(config_dir.join(LOCK_FILE))?;
     let held = match take_lock(&lock) {
         Ok(()) => true,
-        Err(e) if e.kind() == std::io::ErrorKind::Unsupported => false,
+        Err(e) if no_file_locks(&e) => false,
         Err(e) => return Err(e),
     };
     let result = f(&mut lock);
@@ -610,8 +643,8 @@ mod tests {
         static DURING: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
         /// How often a compaction read the whole log on this thread.
         pub(super) static FULL_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-        /// Makes the log lock act as on a file system without file locks.
-        pub(super) static LOCK_UNSUPPORTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Makes taking the log lock fail with this error.
+        pub(super) static LOCK_ERROR: std::cell::Cell<Option<fn() -> std::io::Error>> = const { std::cell::Cell::new(None) };
     }
 
     pub(super) fn during_compaction() {
@@ -732,32 +765,92 @@ mod tests {
     #[test]
     fn without_file_locks_the_line_is_still_appended() {
         let dir = tempfile::tempdir().unwrap();
-        LOCK_UNSUPPORTED.with(|u| u.set(true));
-        let r = append(dir.path(), &entry("unlocked", "vinyl", 10));
-        LOCK_UNSUPPORTED.with(|u| u.set(false));
+        let r = append_with_lock_error(dir.path(), "unlocked", || {
+            std::io::ErrorKind::Unsupported.into()
+        });
         r.unwrap();
         assert!(read(dir.path()).get("unlocked").is_some());
     }
 
+    /// Appends one line while taking the log lock fails with `fail`.
+    fn append_with_lock_error(
+        dir: &Path,
+        id: &str,
+        fail: fn() -> std::io::Error,
+    ) -> std::io::Result<()> {
+        LOCK_ERROR.with(|e| e.set(Some(fail)));
+        let r = append(dir, &entry(id, "vinyl", 10));
+        LOCK_ERROR.with(|e| e.set(None));
+        r
+    }
+
+    /// An NFS share without locking answers `ENOLCK`: the same as no file
+    /// locks, the line is appended.
+    #[test]
+    fn enolck_counts_as_no_file_locks() {
+        let Some(code) = ENOLCK else { return };
+        assert!(no_file_locks(&std::io::Error::from_raw_os_error(code)));
+        let dir = tempfile::tempdir().unwrap();
+        let r = append_with_lock_error(dir.path(), "nfs", || {
+            std::io::Error::from_raw_os_error(ENOLCK.unwrap_or_default())
+        });
+        r.unwrap();
+        assert!(read(dir.path()).get("nfs").is_some());
+    }
+
+    /// Any other lock error is an error: the line is not written without
+    /// the lock.
+    #[test]
+    fn another_lock_error_fails_the_append() {
+        let dir = tempfile::tempdir().unwrap();
+        let r = append_with_lock_error(dir.path(), "denied", || {
+            std::io::ErrorKind::PermissionDenied.into()
+        });
+        assert_eq!(r.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(read(dir.path()).get("denied").is_none());
+    }
+
     /// After a compaction that could not shrink the log, the log is read in
-    /// full again once it has grown by the 4 MB step, and then compacted.
+    /// full again once it has grown by the step (the bytes between
+    /// [`COMPACT_ABOVE_BYTES`] and [`COMPACT_TO_BYTES`]), not before, and
+    /// then compacted.
     #[test]
     fn a_log_that_grew_by_the_step_is_read_again() {
         let dir = tempfile::tempdir().unwrap();
+        let size = || std::fs::metadata(path(dir.path())).unwrap().len();
         // 10 MB of the newest cuts of one material: nothing can go.
         write_log(dir.path(), KEEP_PER_MATERIAL, "vinyl", 20_000);
         let reads = || FULL_READS.with(std::cell::Cell::get);
         let before = reads();
+        let attempt = size();
         append(dir.path(), &entry("a", "vinyl", 10)).unwrap();
         assert_eq!(reads() - before, 1);
-        // 4.4 MB more: the log grew by more than the step, and the oldest
-        // cuts beyond the newest 500 can go now.
-        for i in 0..220 {
+        // Appends until one sees the log grown by the step since that
+        // attempt: none before it reads the log again, that one does, and
+        // the oldest cuts beyond the newest 500 can go then.
+        let step = COMPACT_ABOVE_BYTES - COMPACT_TO_BYTES;
+        let mut i = 0;
+        loop {
+            let grown = size() - attempt;
             append(dir.path(), &entry(&format!("v{i}"), "vinyl", 20_000)).unwrap();
+            i += 1;
+            if grown < step {
+                assert_eq!(reads() - before, 1, "read again at {grown} of {step} bytes");
+            } else {
+                assert_eq!(reads() - before, 2, "read once more after the step");
+                break;
+            }
         }
-        assert_eq!(reads() - before, 2, "read once more after the step");
-        let len = std::fs::metadata(path(dir.path())).unwrap().len();
-        assert!(len < 11 * 1024 * 1024, "{len}");
+        // What is left: the newest 500 cuts and the new line.
+        let line = serde_json::to_string(&Line::Cut(Box::new(entry("v0", "vinyl", 20_000))))
+            .unwrap()
+            .len() as u64
+            + 16;
+        assert!(
+            size() <= (KEEP_PER_MATERIAL as u64 + 1) * line,
+            "{}",
+            size()
+        );
     }
 
     /// Unrated cuts go first; rated ones beyond the newest per material
