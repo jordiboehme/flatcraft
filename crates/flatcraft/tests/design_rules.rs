@@ -853,3 +853,97 @@ fn no_source_names_a_milestone() {
     }
     assert!(bad.is_empty(), "milestone names: {bad:#?}");
 }
+
+// ---------------------------------------------------------------- colour
+
+/// Accent colours are fills; text in an accent uses its ink
+/// (`prepare_ink`, `cut_ink`). The guard fails on an accent token passed
+/// as a text colour: `.color(t.accent_..)` or a galley, a layout or a
+/// painted text in `t.accent_..`.
+#[test]
+fn accent_fills_are_never_text() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
+    let mut files = Vec::new();
+    ui_sources(&root, &mut files);
+    let mut bad = Vec::new();
+    for f in &files {
+        let src = strip_comments(&std::fs::read_to_string(f).unwrap());
+        for (n, line) in src.lines().enumerate() {
+            let text_call = [".color(", "layout_no_wrap(", ".galley(", ".text("]
+                .iter()
+                .any(|c| line.contains(c));
+            if text_call && (line.contains("t.accent_cut") || line.contains("t.accent_prepare")) {
+                bad.push(format!("{}:{}: {}", f.display(), n + 1, line.trim()));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "accent as text, use the ink:\n{}", bad.join("\n"));
+}
+
+/// A field shows its edge in the window: the Job panel's Speed field is
+/// outlined in `field_border`, in both themes.
+#[test]
+fn fields_show_their_three_to_one_edge() {
+    for theme in [
+        flatcraft_engine::prefs::Theme::Dark,
+        flatcraft_engine::prefs::Theme::Light,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let h = window(&dir, &["job.cut_values"], |s, _| {
+            s.lock().unwrap().prefs.theme = theme;
+            run(s, "object.select", json!({ "ids": [] }));
+        });
+        let t = app(&h).tokens;
+        assert_eq!(t.is_dark(), theme == flatcraft_engine::prefs::Theme::Dark);
+        let speed = rect(&h, "Speed");
+        let edged = painted(&h).iter().any(|s| match s {
+            egui::Shape::Rect(r) => {
+                // On the Speed row, right of its label: the field.
+                r.stroke.color == t.field_border
+                    && r.rect.y_range().contains(speed.center().y)
+                    && r.rect.left() >= speed.left()
+            }
+            _ => false,
+        });
+        assert!(edged, "{theme:?}: no field_border edge at the Speed field");
+        assert_ne!(t.field_border, t.border, "edges are not the decorative line");
+    }
+}
+
+/// Every rule ui-rules.md adds with this colour and layout round names a
+/// test that exists: the rule and its guard stay together.
+#[test]
+fn the_rules_name_tests_that_exist() {
+    let rules = include_str!("../../../docs/design/ui-rules.md");
+    let design = include_str!("../../../DESIGN.md");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut all = String::new();
+    let mut files = Vec::new();
+    ui_sources(&root.join("src"), &mut files);
+    ui_sources(&root.join("tests"), &mut files);
+    for f in files {
+        all.push_str(&std::fs::read_to_string(f).unwrap());
+    }
+    for name in [
+        "theme_matches_design_md",
+        "site_css_uses_the_brand",
+        "cut_accent_is_no_status_colour",
+        "accent_text_reaches_four_and_a_half_on_light",
+        "control_boundaries_reach_three_to_one",
+        "the_main_action_is_visible_at_the_smallest_window",
+        "small_windows_collapse_the_panels_on_their_own",
+        "send_is_the_one_filled_button_in_cut",
+        "an_empty_document_is_a_quiet_card_and_send_stays_dimmed",
+        "the_test_cut_card_folds_after_the_first_send",
+        "uncalibrated_mat_warns_only_in_the_band",
+        "the_show_group_is_icon_toggles",
+        "active_states_in_cut_use_the_cut_accent",
+        "material_leads_its_group_with_the_larger_label",
+        "ribbon_labels_and_footers_are_at_least_text_small",
+        "the_firmware_card_compares_with_flatcrafts_correction",
+    ] {
+        assert!(rules.contains(name), "ui-rules.md does not name {name}");
+        assert!(all.contains(&format!("fn {name}(")), "no test {name}");
+    }
+    assert!(rules.contains("DESIGN.md") && design.contains("field_border"));
+}
