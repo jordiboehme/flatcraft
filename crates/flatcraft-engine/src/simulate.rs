@@ -235,6 +235,25 @@ pub fn snapshot(
     })
 }
 
+/// `input` as if FlatCraft corrected the knife (host compensation with
+/// the plotter's blade offset and the default pivot threshold of 0
+/// degrees, an arc at every corner) instead of the plotter's firmware: the
+/// window's "Compare with FlatCraft's correction" for a firmware plotter.
+/// Only the copy changes, never the profile or the document; the run is
+/// for showing, never stored as the job's simulation and never sent. An
+/// input already in host or pen mode stays as it is.
+pub fn with_host_compensation(mut input: SimInput) -> SimInput {
+    if input.mode == SimMode::Firmware {
+        let offset_mm = input.input.plotter.blade_offset_mm;
+        input.input.plotter.knife_compensation = KnifeCompensation::Host {
+            offset_mm,
+            pivot_threshold_deg: 0.0,
+        };
+        input.mode = SimMode::Host;
+    }
+    input
+}
+
 pub(crate) fn sim_error(e: SimError) -> CommandError {
     match e {
         SimError::TooManySamples { .. } => CommandError::Refused(e.to_string()),

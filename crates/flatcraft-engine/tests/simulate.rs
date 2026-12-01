@@ -1233,3 +1233,27 @@ fn branched_hairlines_and_necks_simulate_clean() {
     assert_eq!(r["metrics"]["max_into_kept_mm"], 0.0, "{r}");
     assert_eq!(r["metrics"]["uncut_mm"], 0.0, "{r}");
 }
+
+/// A firmware plotter's job simulated as if FlatCraft corrected the knife:
+/// graded like a host job, while the profile, the document and the stored
+/// simulation stay as they are.
+#[test]
+fn firmware_jobs_compare_with_host_compensation_without_changing_anything() {
+    let d = dirs();
+    let mut s = plotter_session(&d, "fw", FIRMWARE, 0.25);
+    import(&mut s, r#"<rect x="20" y="20" width="30" height="30"/>"#);
+    let before_doc = run(&mut s, "document.state", json!({}));
+    let before_plotter = s.profiles.plotter("fw").unwrap();
+    let input = simulate::snapshot(&s, None, SimGrid::Device).unwrap();
+    assert_eq!(input.mode, SimMode::Firmware);
+    let host = simulate::with_host_compensation(input);
+    assert_eq!(host.mode, SimMode::Host);
+    let run_ = simulate::compute(host).unwrap();
+    assert_eq!(run_.mode, SimMode::Host);
+    let r = run_.result.as_ref().expect("graded");
+    assert_eq!(r.metrics.grade, Grade::Good, "a square with the right offset");
+    // Nothing changed: the profile, the document, the stored run.
+    assert_eq!(s.profiles.plotter("fw").unwrap(), before_plotter);
+    assert_eq!(run(&mut s, "document.state", json!({})), before_doc);
+    assert!(s.last_sim().is_none());
+}

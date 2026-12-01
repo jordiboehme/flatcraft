@@ -38,11 +38,21 @@ pub const SIMULATING_CARD: &str = "FlatCraft is running the knife over your late
 /// The note on the canvas in firmware mode.
 pub const FIRMWARE_CANVAS: &str = "The sent path: the plotter adds its own knife compensation.";
 
-/// The grade line in firmware mode: nothing is graded.
-pub const NOT_GRADED: &str = "Not graded: the plotter compensates the knife";
 
-/// The one-line note under it.
-pub const FIRMWARE_LINE: &str = "The plotter adds its own knife compensation.";
+/// The teaching card of a firmware plotter in Simulate: its title, its
+/// text, its two rows and its button. The canvas says what is drawn (the
+/// sent path); the card says why nothing is graded and offers a compare.
+pub const FIRMWARE_TITLE: &str = "Your plotter steers the blade";
+pub const FIRMWARE_TEACH: &str =
+    "Your plotter corrects the knife itself, so there is nothing for FlatCraft to grade here.";
+pub const YOUR_PLOTTER: &str = "Your plotter";
+pub const YOUR_PLOTTER_CARD: &str = "The grade of the job as it is set up: your plotter corrects the knife inside the machine, where FlatCraft cannot look, so it has no grade.";
+pub const NOT_GRADED_SHORT: &str = "Not graded";
+pub const FLATCRAFT_FIX: &str = "FlatCraft";
+pub const FLATCRAFT_FIX_CARD: &str = "The grade the same job gets when FlatCraft corrects the knife instead (host compensation, with this plotter's blade offset). A good grade here means FlatCraft's correction is an option for this plotter; you switch it in Settings, Plotters.";
+pub const NOT_COMPARED: &str = "not compared yet";
+pub const COMPARE_HOST: &str = "Compare with FlatCraft's correction";
+pub const COMPARE_HOST_CARD: &str = "Simulates this job once more as if FlatCraft corrected the knife, and shows that grade next to yours. Only for this view: the job, the plotter and what is sent stay exactly as they are. Like a test drive, no paperwork.";
 
 /// The card of the grade line in firmware mode.
 pub const NOT_GRADED_CARD: &str = "With firmware compensation the plotter turns the blade around every corner itself. FlatCraft cannot look inside the plotter, so it does not grade the cut and colours nothing green, amber or red. Play still shows what is sent: the cut order, the travel and each time the knife goes up and down.";
@@ -159,6 +169,16 @@ struct Compare {
     running: Option<(CompareKey, Receiver<Compared>)>,
 }
 
+/// The firmware job simulated as if FlatCraft corrected the knife, for
+/// the teaching card of a firmware plotter: the same three steps as the
+/// strategy comparison, for this view only, never stored or sent.
+#[derive(Default)]
+struct HostCompare {
+    requested: bool,
+    result: Option<(CompareKey, Result<Arc<SimRun>, CommandError>)>,
+    running: Option<(CompareKey, Receiver<(CompareKey, Result<SimRun, CommandError>)>)>,
+}
+
 /// Everything Simulate remembers between frames.
 pub struct SimState {
     computer: SimComputer,
@@ -173,6 +193,7 @@ pub struct SimState {
     running: Option<(SimKey, Receiver<Simulated>)>,
     queued: Option<SimInput>,
     compare: Compare,
+    host: HostCompare,
     /// The run before as the panel shows it while a newer one runs.
     faded: Option<Current>,
     /// The timeline of the simulation.
@@ -194,6 +215,7 @@ impl Default for SimState {
             running: None,
             queued: None,
             compare: Compare::default(),
+            host: HostCompare::default(),
             faded: None,
             clock: SimClock::default(),
             computed: 0,
@@ -259,6 +281,28 @@ impl SimState {
             || self.queued.is_some()
             || self.compare.running.is_some()
             || self.compare.requested
+            || self.host.running.is_some()
+            || self.host.requested
+    }
+
+    /// Asks for the firmware job simulated with FlatCraft's correction.
+    pub fn request_host_compare(&mut self) {
+        self.host.requested = true;
+    }
+
+    /// True while that run is asked for or goes.
+    pub fn host_comparing(&self) -> bool {
+        self.host.requested || self.host.running.is_some()
+    }
+
+    /// That run for `snap`'s state, if it finished.
+    pub fn host_compared(&self, snap: &Snapshot) -> Option<&Result<Arc<SimRun>, CommandError>> {
+        let key = compare_key(snap);
+        self.host
+            .result
+            .as_ref()
+            .filter(|(k, _)| *k == key)
+            .map(|(_, r)| r)
     }
 
     /// True while the simulation of the current state runs.
@@ -378,6 +422,9 @@ impl SimState {
         if self.compare.rows.as_ref().is_some_and(|(k, _)| *k != ckey) {
             self.compare.rows = None;
         }
+        if self.host.result.as_ref().is_some_and(|(k, _)| *k != ckey) {
+            self.host.result = None;
+        }
         let needs = active && self.current.is_none() && self.wanted.as_ref() != Some(&key);
         if needs {
             let s = lock(session);
@@ -405,12 +452,67 @@ impl SimState {
         // drops a request.
         if !view {
             self.compare.requested = false;
-        } else if self.compare.requested && !self.simulating() {
-            self.compare.requested = false;
-            self.start_compare(ctx, session, snap);
+            self.host.requested = false;
+        } else {
+            if self.compare.requested && !self.simulating() {
+                self.compare.requested = false;
+                self.start_compare(ctx, session, snap);
+            }
+            if self.host.requested {
+                self.host.requested = false;
+                self.start_host(ctx, session, snap);
+            }
         }
         self.pump(ctx, session, deadline);
         self.pump_compare(session, snap);
+        self.pump_host(snap);
+    }
+
+    /// Simulates the job of `snap`'s state as if FlatCraft corrected the
+    /// knife, on a worker. Nothing of the document or the profile changes.
+    fn start_host(&mut self, ctx: &egui::Context, session: &SharedSession, snap: &Snapshot) {
+        if self.host.running.is_some() {
+            return;
+        }
+        let ckey = compare_key(snap);
+        let input = simulate::snapshot(&lock(session), None, SimGrid::Device);
+        let input = match input {
+            Ok(i) => simulate::with_host_compensation(i),
+            Err(e) => {
+                self.host.result = Some((ckey, Err(e)));
+                return;
+            }
+        };
+        let (tx, rx) = mpsc::channel();
+        let computer = self.computer.clone();
+        let repaint = ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("flatcraft-host-compare".into())
+            .spawn(move || {
+                let _ = tx.send((ckey, computer(input)));
+                repaint.request_repaint();
+            });
+        if spawned.is_err() {
+            self.host.result = Some((ckey, Err(internal())));
+            return;
+        }
+        self.host.running = Some((ckey, rx));
+    }
+
+    /// Takes a finished host run: kept only for the state it is of.
+    fn pump_host(&mut self, snap: &Snapshot) {
+        let Some((_, rx)) = &self.host.running else {
+            return;
+        };
+        let (ckey, run) = match rx.try_recv() {
+            Ok(r) => r,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => (compare_key(snap), Err(internal())),
+        };
+        self.host.running = None;
+        if ckey == compare_key(snap) {
+            self.host.result = Some((ckey, run.map(Arc::new)));
+        }
     }
 
     /// Takes a run the worker finished (and starts a queued one) without a
@@ -422,6 +524,17 @@ impl SimState {
     pub fn poll(&mut self, ctx: &egui::Context, session: &SharedSession) {
         self.pump(ctx, session, std::time::Instant::now());
         self.compare.requested = false;
+        self.host.requested = false;
+        if let Some((_, rx)) = &self.host.running {
+            match rx.try_recv() {
+                Ok((k, run)) => {
+                    self.host.running = None;
+                    self.host.result = Some((k, run.map(Arc::new)));
+                }
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => self.host.running = None,
+            }
+        }
         let Some((_, rx)) = &self.compare.running else {
             return;
         };
@@ -1116,7 +1229,7 @@ pub const LEGEND_CARD: &str =
 
 /// Why Worst spots is dimmed in firmware mode.
 pub const NO_SPOTS_FIRMWARE: &str =
-    "The plotter compensates the knife itself, so FlatCraft has no worst spots to show.";
+    "Worst spots come with a grade. Compare with FlatCraft's correction above to see one.";
 
 /// A metric: its name, its card and its value.
 type Metric = (&'static str, &'static str, String);
@@ -1275,6 +1388,61 @@ fn grade_line_ui(
     });
 }
 
+/// What the teaching card's FlatCraft row shows.
+pub enum HostView {
+    /// Not asked for (or another state).
+    Idle,
+    Running,
+    Done(Arc<SimRun>),
+    Failed(String),
+}
+
+/// The teaching card of a firmware plotter, in the grade's place: why
+/// nothing is graded, the two grades side by side (the plotter's, which
+/// there is none of, and FlatCraft's once compared) and the button that
+/// compares. Always the same rows, so nothing below moves when the
+/// compare lands. Returns whether the button was clicked.
+pub fn firmware_card(ui: &mut Ui, view: HostView, t: &Tokens) -> bool {
+    use super::inspector::blocks;
+    let mut clicked = false;
+    egui::Frame::new()
+        .fill(t.surface)
+        .stroke(egui::Stroke::new(1.0, t.border))
+        .corner_radius(t.radius)
+        .inner_margin(egui::Margin::same(metrics::CARD_PAD as i8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = metrics::SPACE_4;
+            let card = format!("{NOT_GRADED_CARD}\n\n{}", simulate::FIRMWARE_NOTE);
+            let r = ui.label(RichText::new(FIRMWARE_TITLE).font(metrics::section_title()));
+            super::groups::card(&r, FIRMWARE_TITLE, &card, None, false);
+            ui.add(egui::Label::new(FIRMWARE_TEACH).wrap());
+            blocks::labels(ui, &[YOUR_PLOTTER, FLATCRAFT_FIX]);
+            blocks::data_row(ui, YOUR_PLOTTER, YOUR_PLOTTER_CARD, NOT_GRADED_SHORT, None);
+            let (value, why) = match &view {
+                HostView::Idle => (NOT_COMPARED.to_string(), None),
+                HostView::Running => (COMPARING.to_string(), None),
+                HostView::Done(run) => match &run.result {
+                    Some(r) => (grade_short(&r.metrics), None),
+                    None => (NOT_GRADED_SHORT.to_string(), None),
+                },
+                HostView::Failed(e) => (e.clone(), None),
+            };
+            blocks::data_row(ui, FLATCRAFT_FIX, FLATCRAFT_FIX_CARD, &value, why);
+            let running = matches!(view, HostView::Running);
+            let b = ui.add_enabled(!running, egui::Button::new(COMPARE_HOST));
+            super::groups::card(
+                &b,
+                COMPARE_HOST,
+                COMPARE_HOST_CARD,
+                running.then_some(SIMULATING_CARD),
+                false,
+            );
+            clicked = b.clicked();
+        });
+    clicked
+}
+
 /// "..." where the grade goes while a run goes, as tall as the grade line
 /// `like` would be, so the sections below keep their place.
 fn grade_placeholder(ui: &mut Ui, like: &str) {
@@ -1369,8 +1537,7 @@ fn panel_with(
             blocks::status_line(ui, "", t.text_dim);
         }
         None if running => {
-            grade_placeholder(ui, NOT_GRADED);
-            blocks::status_line(ui, "", t.text_dim);
+            firmware_card(ui, HostView::Idle, t);
         }
         Some(r) => {
             let m = &r.metrics;
@@ -1386,10 +1553,15 @@ fn panel_with(
             super::groups::card(&s, "On target", ON_TARGET_CARD, None, false);
         }
         None => {
-            let card = format!("{NOT_GRADED_CARD}\n\n{}", simulate::FIRMWARE_NOTE);
-            grade_line_ui(ui, NOT_GRADED, None, ("Grade", &card), None);
-            let s = blocks::status_line(ui, FIRMWARE_LINE, t.text_dim);
-            super::groups::card(&s, "Knife compensation", &card, None, false);
+            let view = match st.host_compared(snap) {
+                _ if st.host_comparing() => HostView::Running,
+                Some(Ok(run)) => HostView::Done(run.clone()),
+                Some(Err(e)) => HostView::Failed(super::person_text(e)),
+                None => HostView::Idle,
+            };
+            if firmware_card(ui, view, t) {
+                st.request_host_compare();
+            }
         }
     }
     let rows = metrics_of(run);
@@ -1546,9 +1718,16 @@ pub fn running_panel(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
         .plotter
         .as_ref()
         .is_some_and(|p| SimMode::of(p) == SimMode::Firmware);
-    grade_placeholder(ui, if firmware { NOT_GRADED } else { "..." });
-    let note = blocks::status_line(ui, "", t.text_dim);
-    super::groups::card(&note, SIMULATING, SIMULATING_CARD, None, false);
+    if firmware {
+        ui.scope(|ui| {
+            ui.disable();
+            firmware_card(ui, HostView::Idle, t);
+        });
+    } else {
+        grade_placeholder(ui, "...");
+        let note = blocks::status_line(ui, "", t.text_dim);
+        super::groups::card(&note, SIMULATING, SIMULATING_CARD, None, false);
+    }
     let names = metric_names(firmware);
     blocks::section_live(
         ui,

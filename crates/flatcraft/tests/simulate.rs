@@ -121,9 +121,15 @@ fn firmware_mode_shows_commanded_path_note() {
     common::import_square(&s);
     let mut h = harness(&dir, s, false);
     to_simulate(&mut h);
-    // Nothing is graded; one line says why.
-    assert!(h.query_by_label(sim::NOT_GRADED).is_some());
-    assert!(h.query_by_label(sim::FIRMWARE_LINE).is_some());
+    // Nothing is graded; the teaching card says why, in other words than
+    // the canvas: no sentence shows twice.
+    assert!(h.query_by_label(sim::FIRMWARE_TEACH).is_some());
+    assert!(h.query_by_label(sim::COMPARE_HOST).is_some());
+    let texts = painted_texts(&h);
+    for line in [sim::FIRMWARE_CANVAS, sim::FIRMWARE_TEACH] {
+        assert_eq!(texts.iter().filter(|t| *t == line).count(), 1, "{line}");
+    }
+    assert!(h.query_by_label(sim::FIRMWARE_CANVAS).is_none(), "not in the panel");
     assert!(h.query_by_label("Path sent to the plotter").is_some());
     assert!(painted_texts(&h).contains(&sim::FIRMWARE_CANVAS.to_string()));
     assert_eq!(simulate_status(&mut h), "Not graded");
@@ -207,7 +213,7 @@ fn firmware_mode_plays_the_sent_path() {
     for word in ["Good", "Fair", "Poor"] {
         assert!(h.query_by_label(word).is_none(), "{word}");
     }
-    assert!(h.query_by_label(sim::NOT_GRADED).is_some());
+    assert!(h.query_by_label(sim::FIRMWARE_TEACH).is_some());
 }
 
 #[test]
@@ -806,7 +812,7 @@ fn sending_to_the_simulator_opens_the_simulation_view() {
         if knife == HOST {
             assert!(h.query_by_label(sim::COMPARE).is_some());
         } else {
-            assert!(h.query_by_label(sim::NOT_GRADED).is_some());
+            assert!(h.query_by_label(sim::FIRMWARE_TEACH).is_some());
         }
         // A send from the File menu while Prepare shows goes to Cut and
         // opens the view there.
@@ -1154,4 +1160,50 @@ fn no_layout_jump_when_the_check_lands() {
     h.run_plan();
     assert!(h.query_by_label_contains("worth a look").is_some());
     assert_eq!(screen_rects(&h), before);
+}
+
+/// On a firmware plotter the teaching card compares with FlatCraft's own
+/// correction in one click: both grades show, and nothing changes: the
+/// job, the plotter, the undo steps and the stored simulation.
+#[test]
+fn the_firmware_card_compares_with_flatcrafts_correction() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = plotter_session(&dir, "fw", "{ Firmware = { fc = 18 } }");
+    import(
+        &s,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="20" y="20" width="30" height="30"/></svg>"#,
+    );
+    let mut h = harness(&dir, s.clone(), false);
+    to_simulate(&mut h);
+    common::wait_for_workers(&mut h);
+    let undo = common::undo_len(&s);
+    let rev = s.lock().unwrap().doc().revision();
+    let plotter = s.lock().unwrap().profiles.plotter("fw").unwrap();
+    h.get_by_label(sim::NOT_COMPARED);
+    h.get_by_role_and_label(Role::Button, sim::COMPARE_HOST).click();
+    h.run_plan();
+    common::wait_until(&mut h, |a| a.ui.cut.sim.busy());
+    h.run_plan();
+    // Both grades: the plotter's (none) and FlatCraft's.
+    h.get_by_label(sim::NOT_GRADED_SHORT);
+    assert!(h.query_by_label(sim::NOT_COMPARED).is_none());
+    assert!(
+        ["Good", "Fair", "Poor"]
+            .iter()
+            .any(|g| h.query_by_label_contains(g).is_some()),
+        "a grade shows"
+    );
+    // Nothing changed.
+    assert_eq!(common::undo_len(&s), undo);
+    assert_eq!(s.lock().unwrap().doc().revision(), rev);
+    assert_eq!(s.lock().unwrap().profiles.plotter("fw").unwrap(), plotter);
+    let stored = s.lock().unwrap().last_sim().cloned().unwrap();
+    assert!(stored.result.is_none(), "the stored run is still the firmware one");
+    // The canvas still shows the sent path.
+    assert!(painted_texts(&h).contains(&sim::FIRMWARE_CANVAS.to_string()));
+    // A change of the job drops the compare: it was for that state only.
+    run(&s, "job.set_strategy", json!({ "strategy": "fast" }));
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    h.get_by_label(sim::NOT_COMPARED);
 }
