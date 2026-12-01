@@ -48,19 +48,15 @@ pub enum Work {
     /// "Send to Simulator (...)" for the document `doc_id`, clicked for
     /// the simulator `plotter_id`: it only ever simulates; when the
     /// plotter is no longer that simulator by the time it runs, nothing is
-    /// sent ([`flatcraft_engine::unlocked::send_to_simulator`]).
-    /// `material` is the document's material at the click: its test cut
-    /// card folds when the send went through.
-    SimulatorSend {
-        doc_id: u64,
-        plotter_id: String,
-        material: Option<String>,
-    },
+    /// sent ([`flatcraft_engine::unlocked::send_to_simulator`]). A
+    /// simulation is no test cut: it folds no test cut card.
+    SimulatorSend { doc_id: u64, plotter_id: String },
     /// Send of the document `doc_id` to the plotter `plotter_id` (not a
     /// simulator) when the job the window showed is no longer the one of
     /// the document: it is planned again off the lock and sent while the
     /// document stays as it was ([`flatcraft_engine::unlocked::send_planned`]).
-    /// `material` as for [`Work::SimulatorSend`].
+    /// `material` is the document's material at the click: its test cut
+    /// card folds when the send went through.
     Send {
         doc_id: u64,
         plotter_id: String,
@@ -73,10 +69,8 @@ impl Work {
     /// folds when it went through; `None` for other work.
     pub fn send(&self) -> Option<(u64, Option<&str>)> {
         match self {
-            Work::SimulatorSend {
-                doc_id, material, ..
-            }
-            | Work::Send {
+            Work::SimulatorSend { doc_id, .. } => Some((*doc_id, None)),
+            Work::Send {
                 doc_id, material, ..
             } => Some((*doc_id, material.as_deref())),
             _ => None,

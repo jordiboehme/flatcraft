@@ -324,6 +324,11 @@ pub fn fold_test_cut(ctx: &egui::Context, material: &str) {
     }
 }
 
+/// True once a real send with `material` folded its test cut card.
+pub fn test_cut_was_folded(ctx: &egui::Context, material: &str) -> bool {
+    super::inspector::blocks::tip_hidden(ctx, &test_cut_fold_id(material))
+}
+
 /// The one-line hint the test cut card folds to.
 pub fn test_cut_line(material: &str) -> String {
     format!("First time on {material}?")

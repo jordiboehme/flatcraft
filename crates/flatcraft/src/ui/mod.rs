@@ -1023,7 +1023,6 @@ impl FlatCraftApp {
                 work: long::Work::SimulatorSend {
                     doc_id,
                     plotter_id: plotter_id.to_string(),
-                    material,
                 },
                 then,
             });
@@ -1795,7 +1794,8 @@ impl FlatCraftApp {
             }
             Action::Send { doc_id, plotter_id } => {
                 // The first send that goes through folds the test cut card
-                // of its material (in `sent`), never a failed one.
+                // of its material (in `sent`), never a failed one and never
+                // a send to the simulator (a simulation is no test cut).
                 self.send(ctx, doc_id, &plotter_id);
                 self.fold_sent(ctx);
             }

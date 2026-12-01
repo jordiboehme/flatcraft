@@ -1235,6 +1235,38 @@ fn the_test_cut_card_folds_after_the_first_send() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
+    run(&s, "job.set_material", json!({ "id": "copy-paper" }));
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    h.get_by_label(TEST_CUT_TITLE);
+    h.get_by_role_and_label(Role::Button, "Send to File Output")
+        .click();
+    h.run_plan();
+    // A real send folds the card, and its cut log entry means the
+    // material was cut: the card is gone.
+    assert!(flatcraft::ui::materials::test_cut_was_folded(
+        &h.ctx,
+        "copy-paper"
+    ));
+    common::select_none(&s);
+    common::to_prepare(&mut h);
+    common::show_job(&mut h);
+    assert!(h.query_by_label(TEST_CUT_TITLE).is_none());
+    assert!(h.query_by_label(&test_cut_line("Copy paper")).is_none());
+    assert!(
+        h.query_by_role_and_label(Role::Button, TEST_CUT_BUTTON)
+            .is_none()
+    );
+}
+
+/// A send to the simulator is no test cut: the card stays whole.
+#[test]
+fn a_simulator_send_leaves_the_test_cut_card_whole() {
+    use flatcraft::ui::materials::TEST_CUT_TITLE;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(&s, "job.set_material", json!({ "id": "copy-paper" }));
     run(
         &s,
         "job.set_plotter",
@@ -1245,13 +1277,27 @@ fn the_test_cut_card_folds_after_the_first_send() {
     h.get_by_label(TEST_CUT_TITLE);
     h.get_by_role_and_label(Role::Button, "Send to Simulator (Silhouette Cameo 2)")
         .click();
+    common::wait_for_long(&mut h);
     h.run_plan();
+    assert!(
+        app(&h)
+            .ui
+            .toasts
+            .iter()
+            .any(|t| t.text == flatcraft::ui::SIMULATED)
+    );
+    assert!(!flatcraft::ui::materials::test_cut_was_folded(
+        &h.ctx,
+        "copy-paper"
+    ));
     common::select_none(&s);
     common::to_prepare(&mut h);
     common::show_job(&mut h);
-    assert!(h.query_by_label(TEST_CUT_TITLE).is_none());
-    h.get_by_label(&test_cut_line("Copy paper"));
-    h.get_by_role_and_label(Role::Button, TEST_CUT_BUTTON);
+    h.get_by_label(TEST_CUT_TITLE);
+    assert!(
+        h.query_by_label(&flatcraft::ui::materials::test_cut_line("Copy paper"))
+            .is_none()
+    );
 }
 
 /// The Send key sends like the button, only in Cut and only when Send
