@@ -353,25 +353,42 @@ fn halfway(pts: &[Point]) -> Point {
     pts[0]
 }
 
+/// The largest hole lead-in radius `plan` takes, mm. Task 10 measured 0.5
+/// to 3 mm; far larger radii only make the knife stage sample long arcs.
+pub const MAX_HOLE_LEAD_IN_RADIUS_MM: f64 = 10.0;
+
+/// The smallest arc step `plan` takes, degrees. Task 10 measured 5 to 30
+/// deg; a tiny step makes an arc take an endless number of points.
+pub const MIN_ARC_STEP_DEG: f64 = 0.5;
+
 /// The first knife value of `s` that is out of range, for `plan`'s
 /// validation: offsets, radii and the overshoot must be finite and at least
-/// 0, the angles from 0 to 180 degrees, the arc step above 0 and a device
-/// grid without an invalid value ([`DeviceGrid::invalid_value`]), which is
-/// the value reported.
+/// 0, the host offset at most [`flatcraft_core::limits::MAX_HOST_OFFSET_MM`]
+/// and the hole lead-in radius at most [`MAX_HOLE_LEAD_IN_RADIUS_MM`], the
+/// angles from 0 to 180 degrees, the arc step at least
+/// [`MIN_ARC_STEP_DEG`] and a device grid without an invalid value
+/// ([`DeviceGrid::invalid_value`]), which is the value reported. The
+/// bounds keep a library caller from making the knife stage loop for ever.
 pub(crate) fn invalid_value(s: &PipelineSettings) -> Option<f64> {
     let mut bad = Vec::new();
     if let Compensation::Host(h) = s.compensation {
-        let length = |v: f64| !(v.is_finite() && v >= 0.0);
+        let length = |v: f64, max: f64| !(v.is_finite() && (0.0..=max).contains(&v));
         let angle = |v: f64| !(v.is_finite() && (0.0..=180.0).contains(&v));
         bad.extend(
             [
-                (h.offset_mm, length(h.offset_mm)),
-                (h.hole_lead_in_radius_mm, length(h.hole_lead_in_radius_mm)),
+                (
+                    h.offset_mm,
+                    length(h.offset_mm, flatcraft_core::limits::MAX_HOST_OFFSET_MM),
+                ),
+                (
+                    h.hole_lead_in_radius_mm,
+                    length(h.hole_lead_in_radius_mm, MAX_HOLE_LEAD_IN_RADIUS_MM),
+                ),
                 (h.pivot_threshold_deg, angle(h.pivot_threshold_deg)),
                 (h.swivel_max_deg, angle(h.swivel_max_deg)),
                 (
                     h.arc_step_deg,
-                    angle(h.arc_step_deg) || h.arc_step_deg == 0.0,
+                    angle(h.arc_step_deg) || h.arc_step_deg < MIN_ARC_STEP_DEG,
                 ),
                 (
                     h.device_grid.and_then(|g| g.invalid_value()).unwrap_or(0.0),
@@ -1087,6 +1104,10 @@ mod tests {
             bad_host(|h| h.swivel_max_deg = 200.0),
             bad_host(|h| h.hole_lead_in_radius_mm = f64::INFINITY),
             bad_host(|h| h.arc_step_deg = 0.0),
+            bad_host(|h| h.arc_step_deg = 1e-300),
+            bad_host(|h| h.offset_mm = 1e300),
+            bad_host(|h| h.offset_mm = flatcraft_core::limits::MAX_HOST_OFFSET_MM + 0.1),
+            bad_host(|h| h.hole_lead_in_radius_mm = 1e300),
             bad_host(|h| h.device_grid = Some(DeviceGrid::new(0.0, Point::ZERO))),
             bad_host(|h| h.device_grid = Some(DeviceGrid::new(20.0, Point::new(f64::NAN, 0.0)))),
             PipelineSettings {
