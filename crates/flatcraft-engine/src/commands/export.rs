@@ -26,6 +26,13 @@ pub struct ExportParams {
     pub include_skipped: bool,
 }
 
+/// The warning of an exported object that reaches past the mat grid.
+pub fn off_page_warning(name: &str) -> String {
+    format!(
+        "'{name}' reaches past the mat grid, so part of it is off the exported page. A cut refuses it too: move it inside the grid."
+    )
+}
+
 fn run_export(s: &mut Session, p: ExportParams, origin: Origin) -> Result<Value, CommandError> {
     prepare_export(s, p, origin)?.write()
 }
@@ -64,6 +71,7 @@ pub(crate) fn prepare_export(
     let doc = export::collect(&input, ids, p.include_skipped)?;
     let target = write_target(&p.path, &s.config_dir, origin)?;
     let bytes = export::write(&doc, p.format);
+    let warnings: Vec<String> = doc.off_page().into_iter().map(off_page_warning).collect();
     let out = json!({
         "path": p.path,
         "format": p.format.extension(),
@@ -71,6 +79,7 @@ pub(crate) fn prepare_export(
         "shapes": doc.shape_count(),
         "width_mm": doc.width_mm,
         "height_mm": doc.height_mm,
+        "warnings": warnings,
     });
     Ok(PreparedExport {
         path: p.path,
@@ -98,5 +107,5 @@ command!(
     mutates: false,
     params: ExportParams,
     run: run_export,
-    description: "Writes what will be cut as an SVG, DXF or PDF file: the cut shapes of the objects as placed on the mat (after tracing, scale, rotation and mirror), as closed and open polylines in mm, flattened with the plotter's flatten tolerance. The weed box and weed lines of the job settings (job.set_weeding) are cut, so they are exported too, made for the exported objects (SVG group id \"weed\", DXF layer WEED). Overcut, passes, knife compensation and travel are not included. Coordinates: the mat grid's 0,0 is 0,0 and the page is the size of the grid. SVG keeps y down (width and height in mm, one group per object); DXF is ASCII R12 in mm with one layer per object and y up (flipped, so the layout reads the right way round); PDF is one page at 1:1. Hidden objects are never exported; skipped objects only with include_skipped. This is not a project save: the document keeps its path and unsaved state. Agents may not write inside the FlatCraft config directory. Returns {path, format, objects, shapes (weed shapes included), width_mm, height_mm}.",
+    description: "Writes what will be cut as an SVG, DXF or PDF file: the cut shapes of the objects as placed on the mat (after tracing, scale, rotation and mirror), as closed and open polylines in mm, flattened with the plotter's flatten tolerance. The weed box and weed lines of the job settings (job.set_weeding) are cut, so they are exported too, made for the exported objects (SVG group id \"weed\", DXF layer WEED). Overcut, passes, knife compensation and travel are not included. Coordinates: the mat grid's 0,0 is 0,0 and the page is the size of the grid. SVG keeps y down (width and height in mm, one group per object); DXF is ASCII R12 in mm with one layer per object and y up (flipped, so the layout reads the right way round); PDF is one page at 1:1. Hidden objects are never exported; skipped objects only with include_skipped. This is not a project save: the document keeps its path and unsaved state. Agents may not write inside the FlatCraft config directory. Returns {path, format, objects, shapes (weed shapes included), width_mm, height_mm, warnings: [text] (an object that reaches past the grid is still exported, but that part is off the page)}.",
 );

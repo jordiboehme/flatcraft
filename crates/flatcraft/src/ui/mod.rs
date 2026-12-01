@@ -2357,6 +2357,11 @@ impl FlatCraftApp {
                 .with_detail(format!("Wrote {what} to {}", display_name(&path)))
                 .with_reveal(path),
         );
+        for w in v["warnings"].as_array().into_iter().flatten() {
+            if let Some(w) = w.as_str() {
+                self.toast(Toast::warning(w.to_string()));
+            }
+        }
     }
 
     /// Shows the simulation view of the Cut workspace.

@@ -112,6 +112,20 @@ pub struct ExportDoc {
 }
 
 impl ExportDoc {
+    /// The names of the objects with a shape that leaves the page (the
+    /// mat grid): that part is off the PDF page and outside the SVG view.
+    pub fn off_page(&self) -> Vec<&str> {
+        const EPS: f64 = 1e-6;
+        let inside = |p: &Point| {
+            p.x >= -EPS && p.y >= -EPS && p.x <= self.width_mm + EPS && p.y <= self.height_mm + EPS
+        };
+        self.objects
+            .iter()
+            .filter(|o| o.shapes.iter().any(|s| !s.points.iter().all(inside)))
+            .map(|o| o.name.as_str())
+            .collect()
+    }
+
     /// How many shapes the export holds, weeds included.
     pub fn shape_count(&self) -> usize {
         self.objects.iter().map(|o| o.shapes.len()).sum::<usize>() + self.weeds.len()

@@ -524,3 +524,32 @@ fn the_export_is_the_geometry_the_cut_uses() {
         assert!(found, "{sh:?}");
     }
 }
+
+/// An object that reaches past the mat grid is still exported (to check a
+/// layout), but the reply warns that part of it is off the page, in the
+/// words a cut uses for the same place.
+#[test]
+fn an_object_past_the_grid_is_exported_with_a_warning() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import(&mut s, SHAPES, "Edge piece");
+    let out = d.out.path().join("inside.svg");
+    let r = export_to(&mut s, &out, "svg", json!({}));
+    assert_eq!(r["warnings"], json!([]), "{r}");
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [id], "dx_mm": -40.0, "dy_mm": 0.0 }),
+    );
+    let out = d.out.path().join("edge.svg");
+    let r = export_to(&mut s, &out, "svg", json!({}));
+    assert!(out.exists());
+    let w = r["warnings"].as_array().unwrap();
+    assert_eq!(w.len(), 1, "{r}");
+    let w = w[0].as_str().unwrap();
+    assert!(
+        w.contains("'Edge piece'") && w.contains("off the exported page"),
+        "{w}"
+    );
+    assert!(!w.contains('\u{2014}'));
+}
