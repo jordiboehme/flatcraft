@@ -3153,17 +3153,21 @@ mod tests {
             toward_entries(&units, &mut tour, start, &s, 0);
             prop_assert_eq!(unit_order(&tour), unit_order(&improved));
             // Every stretch of changed entries holds a touching line.
+            let changed = |k: usize| tour[k] != improved[k];
             let mut k = 0;
             while k < tour.len() {
+                if !changed(k) {
+                    k += 1;
+                    continue;
+                }
                 let first = k;
-                while k < tour.len() && tour[k] != improved[k] {
+                while k < tour.len() && changed(k) {
                     k += 1;
                 }
                 prop_assert!(
-                    first == k || (first..k).any(|j| touching(&units[tour[j].unit])),
+                    (first..k).any(|j| touching(&units[tour[j].unit])),
                     "{}..{}", first, k
                 );
-                k += 1;
             }
             // Brute force over the two ends of every line. The improvement
             // ends with the exact DP, so a stretch without a touching line
