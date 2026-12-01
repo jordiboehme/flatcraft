@@ -1071,6 +1071,7 @@ pub(crate) mod tests {
     }
 
     /// Runs `f` once between the next agent path check and its write.
+    #[cfg(unix)]
     pub(crate) fn set_between(f: impl FnOnce() + 'static) {
         BETWEEN.with(|b| *b.borrow_mut() = Some(Box::new(f)));
     }
@@ -1081,6 +1082,8 @@ pub(crate) mod tests {
         }
     }
 
+    /// A session on `config` (the tests that use it need symlinks).
+    #[cfg(unix)]
     fn session(config: &Path) -> Session {
         let profiles = flatcraft_device::ProfileStore::load(config).unwrap();
         let prefs = crate::prefs::Preferences {

@@ -2008,6 +2008,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     const SQUARE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="20" y="20" width="30" height="30"/></svg>"#;
 
     /// A link in the output folder's path re-pointed into the config dir
