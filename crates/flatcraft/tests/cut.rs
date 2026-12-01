@@ -1279,6 +1279,19 @@ fn the_send_key_sends_like_the_button() {
             .iter()
             .any(|n| n.ends_with(".gpgl"))
     );
+    // While a value is still typed, the key waits: the field has not
+    // counted it yet, so the job would go with the old value.
+    let sent = files_in(&dir.path().join("output")).len();
+    h.get_by_label("Force").click();
+    h.run_plan();
+    h.get_by_label("Force").type_text("12");
+    h.run_plan();
+    assert!(h.ctx.text_edit_focused());
+    app_mut(&mut h).apply(&ctx, vec![Action::SendKey(doc)]);
+    h.run_plan();
+    let last = app(&h).ui.toasts.last().unwrap().text.clone();
+    assert_eq!(last, flatcraft::ui::cut::SEND_KEY_FINISH_TYPING);
+    assert_eq!(files_in(&dir.path().join("output")).len(), sent);
     assert!(flatcraft::ui::cut::SEND_KEY_NOTE.contains("Cmd+Enter"));
     assert!(flatcraft::ui::switcher::KEYS.contains("Cmd+3"));
 }

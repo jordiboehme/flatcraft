@@ -907,6 +907,13 @@ impl FlatCraftApp {
             self.toast(Toast::info(cut::SEND_KEY_ONLY_IN_CUT));
             return;
         }
+        // A value still being typed counts only when its field is left: a
+        // key press does not leave it, so the job would go with the old
+        // value.
+        if ctx.text_edit_focused() {
+            self.toast(Toast::info(cut::SEND_KEY_FINISH_TYPING));
+            return;
+        }
         let snap = prepare::snapshot(self, ctx);
         if snap.doc_id != doc_id {
             return;

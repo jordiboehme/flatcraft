@@ -654,7 +654,8 @@ fn file_menu(inp: &MenuInput) -> Sub {
                 item(
                     Cmd::SendToFile,
                     send_title,
-                    inp.workspace == Workspace::Cut && inp.send_ready,
+                    // A value still being typed would not count yet.
+                    inp.workspace == Workspace::Cut && inp.send_ready && !inp.text_focused,
                     Accel::of(help::SEND_JOB),
                 ),
             ],

@@ -1501,6 +1501,10 @@ pub fn send(snap: &Snapshot, actions: &mut Vec<Action>) {
 /// The Send key's line in the Send button's card.
 pub const SEND_KEY_NOTE: &str = "Key: Cmd+Enter (Ctrl+Enter on Windows and Linux).";
 
+/// Why the Send key did nothing while a field is being typed in.
+pub const SEND_KEY_FINISH_TYPING: &str =
+    "Finish the value you are typing first: press Enter or Tab, then send.";
+
 /// Why the Send key did nothing outside Cut.
 pub const SEND_KEY_ONLY_IN_CUT: &str =
     "Send works in Cut. Press Cmd+3 (Ctrl+3) to go there and check the job first.";

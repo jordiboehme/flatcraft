@@ -423,6 +423,12 @@ fn the_cut_workspace_dims_the_prepare_items_and_enables_send() {
     );
     let m = MenuModel::build(&input(false));
     assert!(!leaf(&m, &Cmd::SendToFile).enabled, "no job, no send");
+    // A value still being typed would not count yet: no send then.
+    let m = MenuModel::build(&MenuInput {
+        text_focused: true,
+        ..input(true)
+    });
+    assert!(!leaf(&m, &Cmd::SendToFile).enabled, "typing, no send");
 }
 
 #[test]
