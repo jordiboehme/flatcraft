@@ -115,7 +115,15 @@ pub const TEST_SHAPE_LABEL: &str = "flatcraft-test-shape";
 
 /// Which test sheet to make.
 #[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize, serde::Serialize, schemars::JsonSchema,
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    serde::Deserialize,
+    serde::Serialize,
+    schemars::JsonSchema,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum SheetLayout {
@@ -306,13 +314,12 @@ fn peel_marks() -> Vec<Mark> {
     let x2 = s + PEEL_GAP_MM;
     vec![
         rect(0.0, 0.0, s, s),
-        polygon(&[
-            (s / 2.0, inset),
-            (s - inset, s - inset),
-            (inset, s - inset),
-        ]),
+        polygon(&[(s / 2.0, inset), (s - inset, s - inset), (inset, s - inset)]),
         rect(x2, 0.0, s, s),
-        Mark::Circle(kurbo::Point::new(x2 + s / 2.0, s / 2.0), PEEL_CIRCLE_MM / 2.0),
+        Mark::Circle(
+            kurbo::Point::new(x2 + s / 2.0, s / 2.0),
+            PEEL_CIRCLE_MM / 2.0,
+        ),
     ]
 }
 
@@ -571,7 +578,11 @@ fn unit(test: Test) -> Unit {
     for p in test.parts {
         parts.push(Part {
             label: format!("{}-{}", test.number, p.label),
-            marks: p.marks.iter().map(|m| m.moved(tx - tb.x0, -tb.y0)).collect(),
+            marks: p
+                .marks
+                .iter()
+                .map(|m| m.moved(tx - tb.x0, -tb.y0))
+                .collect(),
         });
     }
     Unit {
@@ -686,13 +697,7 @@ pub fn sheet(layout: SheetLayout, width_mm: f64) -> Sheet {
                 ],
                 vec![unit(circles()), unit(s_curve())],
             ];
-            let (parts, h) = lay_out(
-                rows,
-                SHEET_MM,
-                Some(SHEET_MM),
-                SQUARE_GAP_MM,
-                SQUARE_GAP_MM,
-            );
+            let (parts, h) = lay_out(rows, SHEET_MM, Some(SHEET_MM), SQUARE_GAP_MM, SQUARE_GAP_MM);
             (parts, SHEET_MM, h)
         }
         SheetLayout::Strip => {
@@ -900,11 +905,7 @@ pub const GUIDE_TITLE: &str = "How to read this test";
 pub const GUIDE_INTRO: &str = "Cut the sheet, then play detective: every test has its number cut next to it. Change one setting at a time and cut again on a fresh spot.";
 
 const fn gl(seen: &'static str, fix: &'static str, setting: GuideSetting) -> GuideLine {
-    GuideLine {
-        seen,
-        fix,
-        setting,
-    }
+    GuideLine { seen, fix, setting }
 }
 
 /// How to read each numbered test: the one source of the Cut panel's

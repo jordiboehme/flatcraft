@@ -126,7 +126,10 @@ fn sheet_imports_at_true_size() {
         assert!((b.width() - 25.0).abs() < 1e-3 && (b.height() - 25.0).abs() < 1e-3);
     }
     let offset = labelled(&paths, "2-offset");
-    let mut widths: Vec<f64> = offset.iter().map(|p| p.path.bounding_box().width()).collect();
+    let mut widths: Vec<f64> = offset
+        .iter()
+        .map(|p| p.path.bounding_box().width())
+        .collect();
     widths.sort_by(f64::total_cmp);
     assert_eq!(widths.len(), 3);
     for (w, want) in widths.iter().zip([25.0, 30.0, 40.0]) {
@@ -167,7 +170,10 @@ fn square_sheet_keeps_ten_mm_between_tests() {
     }
     for (i, (an, a)) in units.iter().enumerate() {
         for (bn, b) in &units[i + 1..] {
-            assert!(gap(a, b) >= 10.0 - 1e-3, "{an} and {bn} are closer than 10 mm");
+            assert!(
+                gap(a, b) >= 10.0 - 1e-3,
+                "{an} and {bn} are closer than 10 mm"
+            );
         }
     }
 }
@@ -208,8 +214,7 @@ fn every_test_has_its_number() {
                 .collect();
             let tb = bounds_of(&test);
             assert!(
-                nb.x1 <= tb.x0 && tb.x0 - nb.x1 < 3.0 && (nb.y0 - tb.y0).abs() < 1e-3
-                    || *n == 5,
+                nb.x1 <= tb.x0 && tb.x0 - nb.x1 < 3.0 && (nb.y0 - tb.y0).abs() < 1e-3 || *n == 5,
                 "{layout:?} {n}: number {nb:?}, test {tb:?}"
             );
         }
@@ -240,7 +245,12 @@ fn strip_never_scales_a_test() {
     let wide = strip_paths(500.0);
     assert_eq!(narrow.len(), wide.len());
     let size = |paths: &[CutPath], label: &str| {
-        let b = bounds_of(&paths.iter().filter(|p| p.label.as_deref() == Some(label)).collect::<Vec<_>>());
+        let b = bounds_of(
+            &paths
+                .iter()
+                .filter(|p| p.label.as_deref() == Some(label))
+                .collect::<Vec<_>>(),
+        );
         (b.width(), b.height())
     };
     let mut labels: Vec<String> = narrow.iter().filter_map(|p| p.label.clone()).collect();
@@ -254,7 +264,12 @@ fn strip_never_scales_a_test() {
     }
     // The same tests as the square sheet keep the same size there too.
     let square = sheet_paths();
-    for l in ["flatcraft-sheet-1-peel", "flatcraft-sheet-2-offset", "flatcraft-sheet-4-f", "flatcraft-sheet-5-ruler-x"] {
+    for l in [
+        "flatcraft-sheet-1-peel",
+        "flatcraft-sheet-2-offset",
+        "flatcraft-sheet-4-f",
+        "flatcraft-sheet-5-ruler-x",
+    ] {
         let (a, b) = (size(&narrow, l), size(&square, l));
         assert!((a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3, "{l}");
     }
@@ -346,7 +361,9 @@ fn tools_test_patterns_takes_a_layout() {
         .unwrap_err();
     assert!(matches!(e, CommandError::InvalidParams(_)), "{e}");
     // The schema names both layouts.
-    let schema = registry::get("tools.test_patterns").unwrap().params_schema();
+    let schema = registry::get("tools.test_patterns")
+        .unwrap()
+        .params_schema();
     let text = serde_json::to_string(&schema).unwrap();
     assert!(text.contains("strip") && text.contains("square"), "{text}");
 }
@@ -421,7 +438,10 @@ fn the_overcut_pair_cuts_one_square_without_overcut() {
     assert!((ob.x0 - zb.x1 - 10.0).abs() < 1e-3 && (ob.y0 - zb.y0).abs() < 1e-3);
     // The two are one group, and one undo step.
     let group = r["group_id"].as_u64().unwrap();
-    assert!(doc.tree().is_group(flatcraft_core::document::ObjectId(group)));
+    assert!(
+        doc.tree()
+            .is_group(flatcraft_core::document::ObjectId(group))
+    );
     run(&mut s, "edit.undo", json!({}));
     assert!(s.doc().document.objects.is_empty());
 }
@@ -461,7 +481,10 @@ fn the_test_shape_is_the_peel_test() {
     // The sheet's peel test is the same shape.
     let peel = bounds_of(&labelled(&sheet_paths(), "1-peel"));
     let shape = bounds(&o.geometry).unwrap();
-    assert!((peel.width() - shape.width()).abs() < 1e-3 && (peel.height() - shape.height()).abs() < 1e-3);
+    assert!(
+        (peel.width() - shape.width()).abs() < 1e-3
+            && (peel.height() - shape.height()).abs() < 1e-3
+    );
     // It is told apart from the sheet: the sheet is no test shape, and the
     // test shape has no sheet tests.
     assert!(patterns::sheet_tests(o.geometry.iter()).is_empty());
@@ -538,11 +561,17 @@ fn the_sheet_cuts_inner_shapes_before_their_square() {
     assert_eq!(rings.len(), 4, "{rings:?}");
     let left = rings.iter().map(|r| r.2).fold(f64::MAX, f64::min);
     for half in [left, left + 25.0] {
-        let pair: Vec<_> = rings.iter().filter(|r| r.2 >= half - 1.0 && r.2 < half + 21.0).collect();
+        let pair: Vec<_> = rings
+            .iter()
+            .filter(|r| r.2 >= half - 1.0 && r.2 < half + 21.0)
+            .collect();
         assert_eq!(pair.len(), 2, "{rings:?}");
         let inner = pair.iter().min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
         let outer = pair.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
-        assert!(inner.0 < outer.0, "the inner shape must be cut first: {rings:?}");
+        assert!(
+            inner.0 < outer.0,
+            "the inner shape must be cut first: {rings:?}"
+        );
     }
 }
 
@@ -583,7 +612,11 @@ fn the_square_sheet_has_eight_tips() {
     let paths = sheet_paths();
     let tips: Vec<&CutPath> = paths
         .iter()
-        .filter(|p| p.label.as_deref().is_some_and(|l| l.starts_with("flatcraft-sheet-6-tip-")))
+        .filter(|p| {
+            p.label
+                .as_deref()
+                .is_some_and(|l| l.starts_with("flatcraft-sheet-6-tip-"))
+        })
         .collect();
     assert_eq!(tips.len(), 8);
     let mut boxes = Vec::new();

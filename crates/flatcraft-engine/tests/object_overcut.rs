@@ -56,10 +56,17 @@ fn an_object_cuts_with_its_own_overcut() {
     let mut s = session(&dir);
     let a = square(&mut s, 20.0, "a");
     let b = square(&mut s, 100.0, "b");
-    let material = s.profiles.material(&s.doc().document.job.material_id).unwrap();
+    let material = s
+        .profiles
+        .material(&s.doc().document.job.material_id)
+        .unwrap();
     let overcut = material.overcut_mm;
     assert!(overcut > 0.0);
-    assert!((cut_length(&s, a) - (80.0 + overcut)).abs() < 1e-4, "{} {overcut}", cut_length(&s, a));
+    assert!(
+        (cut_length(&s, a) - (80.0 + overcut)).abs() < 1e-4,
+        "{} {overcut}",
+        cut_length(&s, a)
+    );
 
     let r = run(
         &mut s,
@@ -67,7 +74,11 @@ fn an_object_cuts_with_its_own_overcut() {
         json!({ "ids": [a], "overcut_mm": 0.0 }),
     );
     assert_eq!(r["objects"][0]["cut"]["overcut_mm"], json!(0.0));
-    assert!((cut_length(&s, a) - 80.0).abs() < 1e-4, "{}", cut_length(&s, a));
+    assert!(
+        (cut_length(&s, a) - 80.0).abs() < 1e-4,
+        "{}",
+        cut_length(&s, a)
+    );
     assert!((cut_length(&s, b) - (80.0 + overcut)).abs() < 1e-4);
 
     // "material" follows the material again.

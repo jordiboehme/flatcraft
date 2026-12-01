@@ -629,19 +629,13 @@ pub fn plan_with_regions(
     );
     let toolpaths = weed::sequence(toolpaths, &weeds, s);
     let mut toolpaths = if s.chain_closed_passes {
-        passes::chain_with(
-            toolpaths,
-            s.passes,
-            s.reverse_alternate_passes,
-            |t| s.overcut_of(t.source.object),
-        )
+        passes::chain_with(toolpaths, s.passes, s.reverse_alternate_passes, |t| {
+            s.overcut_of(t.source.object)
+        })
     } else {
-        passes::separate_with(
-            toolpaths,
-            s.passes,
-            s.reverse_alternate_passes,
-            |t| s.overcut_of(t.source.object),
-        )
+        passes::separate_with(toolpaths, s.passes, s.reverse_alternate_passes, |t| {
+            s.overcut_of(t.source.object)
+        })
     };
 
     // Ruling F3: `from_toolpaths` reads `lap()` of pass 1, never `points`,
