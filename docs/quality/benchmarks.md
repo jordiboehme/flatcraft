@@ -190,6 +190,19 @@ parts: the travel in mm, a price per turn of the blade at a start (in mm
 per radian), and a price per crossing (in mm). The baseline order only
 looks at travel. Lower is better.
 
+Quality and Outlines last add one more rule. An open path whose end
+touches another cut (within the join tolerance, anywhere on that cut) is
+cut toward it: starting at the touching end costs 2 mm extra. A tick at
+the side of a line then starts at its free end and ends in the line's slit,
+so the blade never starts next to a slit and catches its free edge. The
+other direction still wins when it saves more than 2 mm of travel. When
+both ends touch, the path ends at the cut that was made first; when
+neither touched cut is made yet, or both ends touch the same cut, travel
+decides. The rule only picks directions and starts once the order is
+fixed, so it never changes the order. With feed bands (monotonic feed),
+only cuts in the same band count. Fast keeps pure travel. The table below
+leaves this rule out, since the baseline does not have it.
+
 | job | variant | travel mm | turn mm | crossings mm | total mm |
 |---|---|---|---|---|---|
 | test-sheet | quality | 1115.3 | 60.3 | 10.0 | 1185.6 |

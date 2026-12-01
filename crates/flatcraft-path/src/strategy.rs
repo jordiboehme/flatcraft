@@ -6,7 +6,7 @@
 
 use flatcraft_core::document::CutStrategy;
 
-use crate::order::BUDGET;
+use crate::order::{BUDGET, TOWARD_CUT_ALLOWANCE_MM};
 
 /// What one radian of blade turn at an entry costs, in millimetres of travel.
 pub const TURN_WEIGHT: f64 = 2.0;
@@ -43,6 +43,9 @@ pub struct StrategySettings {
     pub entry_dp: bool,
     /// The crossing penalty in the construction. Internal.
     pub crossing_penalty: bool,
+    /// What starting an open path at an end that touches another cut
+    /// costs: [`TOWARD_CUT_ALLOWANCE_MM`], or 0 for Fast (pure travel).
+    pub toward_cut_allowance_mm: f64,
 }
 
 impl StrategySettings {
@@ -56,12 +59,14 @@ impl StrategySettings {
             or_opt: true,
             entry_dp: true,
             crossing_penalty: true,
+            toward_cut_allowance_mm: TOWARD_CUT_ALLOWANCE_MM,
         };
         match strategy {
             CutStrategy::Quality => quality,
             CutStrategy::Fast => Self {
                 turn_weight_mm_per_rad: 0.0,
                 host_pivot_threshold_deg: FAST_PIVOT_THRESHOLD_DEG,
+                toward_cut_allowance_mm: 0.0,
                 ..quality
             },
             CutStrategy::OutlinesLast => Self {
@@ -105,5 +110,8 @@ mod tests {
         assert_eq!(q.host_pivot_threshold_deg, 0.0);
         assert_eq!(k.host_pivot_threshold_deg, 0.0);
         assert_eq!(f.host_pivot_threshold_deg, FAST_PIVOT_THRESHOLD_DEG);
+        assert_eq!(q.toward_cut_allowance_mm, TOWARD_CUT_ALLOWANCE_MM);
+        assert_eq!(k.toward_cut_allowance_mm, TOWARD_CUT_ALLOWANCE_MM);
+        assert_eq!(f.toward_cut_allowance_mm, 0.0);
     }
 }

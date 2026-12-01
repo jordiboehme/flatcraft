@@ -1,5 +1,6 @@
-use flatcraft_core::document::ObjectId;
+use flatcraft_core::document::{CutStrategy, ObjectId};
 use flatcraft_path::clean::length;
+use flatcraft_path::strategy::StrategySettings;
 use flatcraft_path::{
     KeepSide, PathRef, PipelineSettings, PlacedPath, PlanError, SettingsField, plan,
 };
@@ -1076,4 +1077,80 @@ fn shape_lines_drop_a_ring_without_length() {
     dot.line_to((10.0, 10.0));
     dot.close_path();
     assert!(flatcraft_path::shape_lines(&dot, 0.01, 0.01).is_empty());
+}
+
+fn line_path(a: (f64, f64), b: (f64, f64)) -> BezPath {
+    let mut p = BezPath::new();
+    p.move_to(a);
+    p.line_to(b);
+    p
+}
+
+#[test]
+fn a_tick_is_cut_toward_the_line_it_touches() {
+    // The two rulers of the test pattern: a 100 mm line and 11 ticks of
+    // 5 mm that start on it, every 10 mm, each its own path. The 9 ticks at
+    // the line's side must start at their free end and end on the line.
+    // The first and the last tick meet the line's ends: there the rule
+    // weighs 2 mm against the travel like anywhere else.
+    let mut input = vec![
+        placed(100, line_path((10.0, 250.0), (110.0, 250.0))),
+        placed(200, line_path((260.0, 70.0), (260.0, 170.0))),
+    ];
+    for i in 0..=10 {
+        let d = 10.0 * i as f64;
+        input.push(placed(
+            101 + i,
+            line_path((10.0 + d, 250.0), (10.0 + d, 245.0)),
+        ));
+        input.push(placed(
+            201 + i,
+            line_path((260.0, 70.0 + d), (255.0, 70.0 + d)),
+        ));
+    }
+    for strategy in [CutStrategy::Quality, CutStrategy::OutlinesLast] {
+        let s = PipelineSettings {
+            strategy: StrategySettings::for_strategy(strategy),
+            ..settings()
+        };
+        let out = plan(&input, &s).unwrap();
+        let side_ticks: Vec<&[Point]> = out
+            .toolpaths
+            .iter()
+            .map(|t| t.points.as_slice())
+            .filter(|t| t.len() == 2 && (length(t) - 5.0).abs() < 1e-9)
+            .filter(|t| (20.0..=100.0).contains(&t[0].x) || (80.0..=160.0).contains(&t[0].y))
+            .collect();
+        assert_eq!(side_ticks.len(), 18, "{strategy:?}: 9 per ruler");
+        for t in side_ticks {
+            let on_the_line = t[1].y == 250.0 || t[1].x == 260.0;
+            assert!(on_the_line, "{strategy:?}: {t:?} must end on its line");
+        }
+    }
+}
+
+#[test]
+fn a_tick_ending_on_a_line_cuts_nothing_beyond_the_line() {
+    // Open paths get no overcut, also with the default overcut on: the
+    // tick's cut stops on the line. What lies past the line at the end of
+    // a tick is the knife axis, d ahead of the tip, not a cut.
+    let s = PipelineSettings {
+        overcut_mm: 0.5,
+        ..settings()
+    };
+    let input = [
+        placed(1, line_path((10.0, 250.0), (110.0, 250.0))),
+        placed(2, line_path((50.0, 250.0), (50.0, 245.0))),
+    ];
+    let out = plan(&input, &s).unwrap();
+    let tick = out
+        .toolpaths
+        .iter()
+        .find(|t| t.source.object.0 == 2)
+        .unwrap();
+    assert_eq!(
+        tick.points,
+        [Point::new(50.0, 245.0), Point::new(50.0, 250.0)]
+    );
+    assert!((length(&tick.points) - 5.0).abs() < 1e-12);
 }

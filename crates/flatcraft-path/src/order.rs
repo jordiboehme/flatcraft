@@ -14,6 +14,13 @@
 //! [`improve`] then shortens that tour with 2-opt and Or-opt moves over
 //! neighbour lists and picks every entry again with the exact [`entry_dp`],
 //! within an evaluation [`BUDGET`]. No move puts a child after its parent.
+//!
+//! With Quality and Outlines last, an open path whose end touches another
+//! cut is cut toward that cut: once the order is final, [`toward_entries`]
+//! chooses the entries again with [`TOWARD_CUT_ALLOWANCE_MM`] more for
+//! starting at a touching end ([`toward_cost`]). Starting next to a slit
+//! lets the blade catch the free edge; ending in it is clean. The order
+//! itself does not see the rule.
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -21,6 +28,7 @@ use std::collections::{HashMap, VecDeque};
 use kurbo::{Point, Rect, Vec2};
 
 use crate::containment::ContainmentTree;
+use crate::grid::SegmentGrid;
 use crate::plan::{ASSUMED_START_HEADING, PipelineSettings, Toolpath};
 use crate::rings;
 
@@ -34,6 +42,11 @@ pub const KEPT_SIDE_PENALTY_MM: f64 = 1000.0;
 
 /// Added to the cost for each finished cut a travel move crosses.
 pub const CROSSING_PENALTY_MM: f64 = 5.0;
+
+/// Added to the cost of starting an open path at an end that touches
+/// another cut (Quality and Outlines last), so the path is cut toward that
+/// cut unless the other way saves more travel than this.
+pub const TOWARD_CUT_ALLOWANCE_MM: f64 = 2.0;
 
 /// The edge of an entry grid cell, in millimetres. A sparse job gets larger
 /// cells, so the grid never has more than [`CELLS_PER_ENTRY`] cells per
@@ -99,6 +112,9 @@ pub struct Unit {
     pub candidates: Vec<Entry>,
     /// At least one candidate is a waste-side corner.
     pub has_waste_corner: bool,
+    /// For an open path: the other units its first and its last point
+    /// touch, sorted (see [`mark_touches`]). Empty until then.
+    pub touches: [Vec<usize>; 2],
 }
 
 /// The unit heading from vertex `i` to the next vertex of `points` that
@@ -171,6 +187,7 @@ impl Unit {
                 closed: true,
                 candidates,
                 has_waste_corner,
+                touches: Default::default(),
             }
         } else {
             let points = t.points.clone();
@@ -208,6 +225,7 @@ impl Unit {
                 closed: false,
                 candidates,
                 has_waste_corner: false,
+                touches: Default::default(),
             }
         }
     }
@@ -241,6 +259,102 @@ impl Unit {
         };
         (0..count).map(move |i| (self.points[i], self.points[(i + 1) % n]))
     }
+}
+
+/// Fill [`Unit::touches`] of every open unit: the other units with a cut
+/// segment (a ring's closing edge included) within `tolerance_mm` of its
+/// first and of its last point. One grid over all segments is built for
+/// the call, so it costs one small query per end.
+pub fn mark_touches(units: &mut [Unit], tolerance_mm: f64) {
+    if units.iter().all(|u| u.closed || u.points.is_empty()) {
+        return;
+    }
+    let mut grid = SegmentGrid::default();
+    for (k, u) in units.iter().enumerate() {
+        if u.points.len() == 1 {
+            grid.insert(u.points[0], u.points[0], k);
+        }
+        for (a, b) in u.segments() {
+            grid.insert(a, b, k);
+        }
+    }
+    for (k, u) in units.iter_mut().enumerate() {
+        let (Some(&first), Some(&last)) = (u.points.first(), u.points.last()) else {
+            continue;
+        };
+        if u.closed {
+            continue;
+        }
+        u.touches = [first, last].map(|end| {
+            let mut tags = grid.tags_within(end, tolerance_mm);
+            tags.retain(|&t| t != k);
+            tags
+        });
+    }
+}
+
+/// The position of each unit in `tour`, `usize::MAX` for one not in it:
+/// the ranks [`toward_cost`] reads.
+pub fn ranks(tour: &[Placement], units: usize) -> Vec<usize> {
+    let mut rank = vec![usize::MAX; units];
+    for (k, p) in tour.iter().enumerate() {
+        if let Some(r) = rank.get_mut(p.unit) {
+            *r = k;
+        }
+    }
+    rank
+}
+
+/// The toward-cut term of entering open unit `u` at `candidate`, with
+/// `rank` the cut position of each unit (`usize::MAX` when not cut yet):
+/// `s.strategy.toward_cut_allowance_mm` when the path would start at the
+/// end it should end at, else 0.
+///
+/// - One end touches another cut ([`Unit::touches`]): the path should end
+///   there.
+/// - Both ends touch: of the touched units cut before `u`, the one cut
+///   first decides; the path should end at its end. With none cut before
+///   `u`, or the same one at both ends, there is no term and plain cost
+///   decides.
+///
+/// Rings, and open paths that touch nothing, get 0.
+pub fn toward_cost(
+    units: &[Unit],
+    u: usize,
+    candidate: usize,
+    rank: &[usize],
+    s: &PipelineSettings,
+) -> f64 {
+    let allowance = s.strategy.toward_cut_allowance_mm;
+    let unit = &units[u];
+    if allowance <= 0.0 || unit.closed || unit.candidates.len() != 2 {
+        return 0.0;
+    }
+    let [first, last] = &unit.touches;
+    // The end the path should end at: 0 for its first point, 1 for its last.
+    let end = match (first.is_empty(), last.is_empty()) {
+        (true, true) => return 0.0,
+        (false, true) => 0,
+        (true, false) => 1,
+        (false, false) => {
+            let own = rank.get(u).copied().unwrap_or(usize::MAX);
+            let earliest = |touched: &[usize]| {
+                touched
+                    .iter()
+                    .map(|&v| rank.get(v).copied().unwrap_or(usize::MAX))
+                    .filter(|&r| r < own)
+                    .min()
+                    .unwrap_or(usize::MAX)
+            };
+            let (a, b) = (earliest(first), earliest(last));
+            if a == b {
+                return 0.0;
+            }
+            usize::from(b < a)
+        }
+    };
+    // Candidate 0 starts at the first point, candidate 1 at the last.
+    if candidate == end { allowance } else { 0.0 }
 }
 
 /// The cost of entering unit `u` at `e` from the head at `head` with the
@@ -571,9 +685,13 @@ fn order_group(
     s: &PipelineSettings,
     work: &mut OrderWork,
 ) -> (Vec<Toolpath>, Option<(Point, Vec2)>) {
-    let units: Vec<Unit> = paths.iter().map(|t| Unit::new(t, s)).collect();
+    let mut units: Vec<Unit> = paths.iter().map(|t| Unit::new(t, s)).collect();
+    if s.strategy.toward_cut_allowance_mm > 0.0 {
+        mark_touches(&mut units, s.join_tolerance_mm);
+    }
     let (mut tour, built) = construct_with_stats(&units, tree, start, s);
-    let improved = improve(&units, &mut tour, tree, start, s);
+    let mut improved = improve(&units, &mut tour, tree, start, s);
+    improved.evaluations += toward_entries(&units, &mut tour, start, s);
     work.add(&built, &improved);
     let exit = tour
         .iter()
@@ -634,12 +752,41 @@ pub struct ImproveStats {
 /// term: what [`improve`] and [`entry_dp`] lower. A unit without an entry
 /// costs nothing and leaves the head where it is, as in [`construct`].
 pub fn tour_cost(units: &[Unit], tour: &[Placement], start: Point, s: &PipelineSettings) -> f64 {
+    toward_aware_cost(units, tour, start, s, false)
+}
+
+/// [`tour_cost`] plus the [`toward_cost`] of every entry (with the ranks
+/// of `tour`): what [`toward_entries`] lowers.
+pub fn toward_tour_cost(
+    units: &[Unit],
+    tour: &[Placement],
+    start: Point,
+    s: &PipelineSettings,
+) -> f64 {
+    toward_aware_cost(units, tour, start, s, true)
+}
+
+fn toward_aware_cost(
+    units: &[Unit],
+    tour: &[Placement],
+    start: Point,
+    s: &PipelineSettings,
+    toward: bool,
+) -> f64 {
+    let rank = if toward {
+        ranks(tour, units.len())
+    } else {
+        Vec::new()
+    };
     let (mut head, mut heading) = (start, s.start_heading);
     let mut total = 0.0;
     for p in tour {
         let u = &units[p.unit];
         if let Some(e) = u.candidates.get(p.candidate) {
             total += cost(head, heading, u, e, s);
+            if toward {
+                total += toward_cost(units, p.unit, p.candidate, &rank, s);
+            }
             head = e.exit;
             heading = e.exit_heading;
         }
@@ -716,8 +863,49 @@ pub fn respects_precedence(
 /// exact: no other choice of entries gives a lower [`tour_cost`]. The tour
 /// changes only when the cost drops. Returns the edges evaluated.
 pub fn entry_dp(units: &[Unit], tour: &mut [Placement], start: Point, s: &PipelineSettings) -> u64 {
-    let (chosen, evaluations) = entry_dp_choice(units, tour, start, s);
+    let (chosen, evaluations) = entry_dp_choice(units, tour, start, s, false);
     if tour_cost(units, &chosen, start, s) < tour_cost(units, tour, start, s) {
+        tour.copy_from_slice(&chosen);
+    }
+    evaluations
+}
+
+/// Choose the entries of the fixed order `tour` again under
+/// [`toward_tour_cost`]: the last step of [`order`], after [`improve`]. The
+/// order never changes, so the ranks of every touched path are known and
+/// the [`toward_cost`] of every candidate is fixed: the layered DP is exact
+/// for it. Only directions and entries change.
+///
+/// With `crossing_penalty` the result is applied run by run like the DP in
+/// [`improve`], scored against the cuts finished before each travel (the
+/// order is final), so a run that makes a travel cross more finished cuts
+/// is applied only when it still gains. Does nothing
+/// (and returns 0) when no open path touches another cut or the strategy
+/// has no allowance. Returns the edges evaluated.
+pub fn toward_entries(
+    units: &[Unit],
+    tour: &mut [Placement],
+    start: Point,
+    s: &PipelineSettings,
+) -> u64 {
+    let touching = units
+        .iter()
+        .any(|u| u.touches.iter().any(|t| !t.is_empty()));
+    let valid = tour
+        .iter()
+        .all(|p| p.unit < units.len() && p.candidate < units[p.unit].candidates.len().max(1));
+    if s.strategy.toward_cut_allowance_mm <= 0.0 || !touching || !valid {
+        return 0;
+    }
+    let (chosen, evaluations) = entry_dp_choice(units, tour, start, s, true);
+    if s.strategy.crossing_penalty {
+        // The order is final: count only the cuts finished before each
+        // travel, as [`tour_crossings`] does.
+        let mut cuts = all_cuts(units);
+        cuts.rank_by(tour, units.len());
+        let mut stats = ImproveStats::default();
+        apply_dp_runs(units, tour, &chosen, start, s, &mut cuts, &mut stats, true);
+    } else if toward_tour_cost(units, &chosen, start, s) < toward_tour_cost(units, tour, start, s) {
         tour.copy_from_slice(&chosen);
     }
     evaluations
@@ -737,10 +925,16 @@ fn entry_dp_choice(
     tour: &[Placement],
     start: Point,
     s: &PipelineSettings,
+    toward: bool,
 ) -> (Vec<Placement>, u64) {
     let layers = layers(units, tour);
     let Some(&last) = layers.last() else {
         return (tour.to_vec(), 0);
+    };
+    let rank = if toward {
+        ranks(tour, units.len())
+    } else {
+        Vec::new()
     };
     let mut evaluations = 0u64;
     let mut back: Vec<Vec<u32>> = Vec::with_capacity(layers.len());
@@ -760,7 +954,10 @@ fn entry_dp_choice(
                     }
                 };
                 evaluations += 1;
-                let c = before + cost(head, heading, u, e, s);
+                let mut c = before + cost(head, heading, u, e, s);
+                if toward {
+                    c += toward_cost(units, tour[k].unit, b, &rank, s);
+                }
                 // Ties keep the lower predecessor, so the result is stable.
                 if c < here[b] {
                     here[b] = c;
@@ -791,6 +988,7 @@ fn entry_dp_choice(
 /// its cost gain is above [`MIN_GAIN_MM`] and still positive with
 /// [`CROSSING_PENALTY_MM`] per crossing. Returns the change of the crossing
 /// count.
+#[allow(clippy::too_many_arguments)]
 fn apply_dp_runs(
     units: &[Unit],
     tour: &mut [Placement],
@@ -799,10 +997,17 @@ fn apply_dp_runs(
     s: &PipelineSettings,
     cuts: &mut CutIndex,
     stats: &mut ImproveStats,
+    toward: bool,
 ) -> i64 {
     let layers = layers(units, tour);
     // Runs are independent, so every run is scored against the old tour.
     let old = tour.to_vec();
+    // A run changes entries only, so the ranks stay the old tour's.
+    let rank = if toward {
+        ranks(&old, units.len())
+    } else {
+        Vec::new()
+    };
     // The cost and crossings of the travel into layer `li`, with
     // `chosen`'s placements at the layers where `new` holds.
     let mut join = |li: usize, new: &dyn Fn(usize) -> bool, stats: &mut ImproveStats| {
@@ -823,7 +1028,11 @@ fn apply_dp_runs(
         let mut cs = ConstructStats::default();
         let crossed = cuts.crossings(head, e.at, to.unit, &mut cs);
         stats.crossing_tests += cs.crossing_tests;
-        (cost(head, heading, u, e, s), crossed as i64)
+        let mut c = cost(head, heading, u, e, s);
+        if toward {
+            c += toward_cost(units, to.unit, to.candidate, &rank, s);
+        }
+        (c, crossed as i64)
     };
     let changed = |lj: usize| old[layers[lj]] != chosen[layers[lj]];
     let mut delta = 0i64;
@@ -969,11 +1178,12 @@ pub fn improve(
                         stats.entry_dp_changes += u32::from(*tour != old);
                     }
                     Some(cuts) => {
-                        let (chosen, evaluations) = entry_dp_choice(units, tour, start, s);
+                        let (chosen, evaluations) = entry_dp_choice(units, tour, start, s, false);
                         stats.evaluations += evaluations;
                         let runs = stats.entry_dp_runs;
                         let index = &mut cuts.borrow_mut();
-                        crossed += apply_dp_runs(units, tour, &chosen, start, s, index, &mut stats);
+                        crossed +=
+                            apply_dp_runs(units, tour, &chosen, start, s, index, &mut stats, false);
                         stats.entry_dp_changes += u32::from(stats.entry_dp_runs > runs);
                     }
                 }
@@ -2324,6 +2534,7 @@ mod tests {
                 closed: false,
                 candidates: Vec::new(),
                 has_waste_corner: false,
+                touches: Default::default(),
             },
         ];
         let tree = ContainmentTree {
@@ -2846,5 +3057,141 @@ mod tests {
             improve(&units, &mut again, &tree, start, &s);
             prop_assert_eq!(again, tour);
         }
+    }
+
+    proptest! {
+        #[test]
+        fn toward_entries_are_exact_and_keep_the_order(
+            lines in prop::collection::vec((0u8..5, 0u8..5, 0u8..5, 0u8..5), 2..9),
+            start in (-5.0f64..15.0, -5.0f64..15.0),
+        ) {
+            // Lines between the points of a 5 x 5 grid of 2 mm: many ends
+            // touch another line, many lines touch at both ends.
+            let paths: Vec<Toolpath> = lines
+                .iter()
+                .enumerate()
+                .map(|(i, &(a, b, c, d))| {
+                    let q = |v: u8| 2.0 * f64::from(v);
+                    tp(i as u64, &[(q(a), q(b)), (q(c), q(d) + 0.5)], false)
+                })
+                .collect();
+            let (paths, tree) = prepared(paths);
+            let mut s = settings(CutStrategy::Quality);
+            // Without the crossing term the pass takes the DP result whole.
+            s.strategy.crossing_penalty = false;
+            let start = p(start.0, start.1);
+            let mut units: Vec<Unit> = paths.iter().map(|t| Unit::new(t, &s)).collect();
+            mark_touches(&mut units, s.join_tolerance_mm);
+            let mut tour = construct(&units, &tree, start, &s);
+            improve(&units, &mut tour, &tree, start, &s);
+            let improved = tour.clone();
+            toward_entries(&units, &mut tour, start, &s);
+            prop_assert_eq!(unit_order(&tour), unit_order(&improved));
+            // Brute force over the two ends of every line.
+            let mut best = f64::INFINITY;
+            let mut trial = tour.clone();
+            for code in 0..(1usize << trial.len()) {
+                for (k, pl) in trial.iter_mut().enumerate() {
+                    pl.candidate = (code >> k) & 1;
+                }
+                best = best.min(toward_tour_cost(&units, &trial, start, &s));
+            }
+            let got = toward_tour_cost(&units, &tour, start, &s);
+            prop_assert!((got - best).abs() < 1e-9, "{} vs {}", got, best);
+        }
+    }
+
+    /// The middle of the test pattern's ruler: a 100 mm line along
+    /// y = 250 and the 9 ticks of 5 mm that start inside it, every 10 mm.
+    fn ruler() -> Vec<Toolpath> {
+        let mut paths = vec![tp(100, &[(10.0, 250.0), (110.0, 250.0)], false)];
+        for i in 1..=9 {
+            let x = 10.0 + 10.0 * i as f64;
+            paths.push(tp(i, &[(x, 250.0), (x, 245.0)], false));
+        }
+        paths
+    }
+
+    /// A tick from (50, 0) to (50, `len`) on a line along y = 0, the head
+    /// at (50, -20) with the blade heading along x, so both ends of the
+    /// tick need the same turn and only travel and the rule decide.
+    fn tick_on_a_line(len: f64, strategy: CutStrategy) -> Vec<Toolpath> {
+        let mut s = settings(strategy);
+        s.start_heading = Vec2::new(1.0, 0.0);
+        run(
+            vec![
+                tp(1, &[(0.0, 0.0), (100.0, 0.0)], false),
+                tp(2, &[(50.0, 0.0), (50.0, len)], false),
+            ],
+            p(50.0, -20.0),
+            &s,
+        )
+    }
+
+    fn tick(out: &[Toolpath]) -> &[Point] {
+        &out.iter().find(|t| t.source.object.0 == 2).unwrap().points
+    }
+
+    #[test]
+    fn the_toward_rule_costs_at_most_the_allowance() {
+        assert_eq!(TOWARD_CUT_ALLOWANCE_MM, 2.0);
+        // Starting at the free end costs 1 mm more travel: the rule wins.
+        let out = tick_on_a_line(1.0, CutStrategy::Quality);
+        assert_eq!(tick(&out), [p(50.0, 1.0), p(50.0, 0.0)]);
+        // It costs 5 mm more: travel wins, the tick starts on the line.
+        let out = tick_on_a_line(5.0, CutStrategy::Quality);
+        assert_eq!(tick(&out), [p(50.0, 0.0), p(50.0, 5.0)]);
+    }
+
+    #[test]
+    fn fast_ignores_the_toward_rule() {
+        assert_eq!(
+            StrategySettings::for_strategy(CutStrategy::Fast).toward_cut_allowance_mm,
+            0.0
+        );
+        let out = tick_on_a_line(1.0, CutStrategy::Fast);
+        assert_eq!(tick(&out), [p(50.0, 0.0), p(50.0, 1.0)]);
+        let out = run(ruler(), Point::ZERO, &settings(CutStrategy::Fast));
+        let on_the_line = out
+            .iter()
+            .filter(|t| t.source.object.0 != 100 && t.points[0].y == 250.0)
+            .count();
+        assert!(
+            on_the_line > 0,
+            "not vacuous: travel alone starts some ticks on the line"
+        );
+    }
+
+    #[test]
+    fn both_touching_ends_end_at_the_earlier_cut() {
+        // A bridge from (0, 0) to (2, 0) between line A (x = 0) and line C
+        // (x = 2). D ends at (1, 30), as far from both bridge ends with the
+        // same turn, so only the rule decides the bridge's direction.
+        let s = settings(CutStrategy::Quality);
+        let paths = [
+            tp(0, &[(0.0, -10.0), (0.0, 10.0)], false),
+            tp(1, &[(2.0, -10.0), (2.0, 10.0)], false),
+            tp(2, &[(1.0, 40.0), (1.0, 30.0)], false),
+            tp(3, &[(0.0, 0.0), (2.0, 0.0)], false),
+        ];
+        let mut units: Vec<Unit> = paths.iter().map(|t| Unit::new(t, &s)).collect();
+        mark_touches(&mut units, s.join_tolerance_mm);
+        assert_eq!(units[3].touches, [vec![0], vec![1]]);
+        assert!(
+            units[..3]
+                .iter()
+                .all(|u| u.touches.iter().all(Vec::is_empty))
+        );
+        let end_of_bridge = |order: &[usize]| {
+            let mut tour = placements(order);
+            toward_entries(&units, &mut tour, p(1.0, -50.0), &s);
+            let pl = tour.iter().find(|pl| pl.unit == 3).unwrap();
+            *units[3].path(pl.candidate).last().unwrap()
+        };
+        assert_eq!(end_of_bridge(&[0, 1, 2, 3]), p(0.0, 0.0), "A first");
+        assert_eq!(end_of_bridge(&[1, 0, 2, 3]), p(2.0, 0.0), "C first");
+        // Only paths cut before the bridge count.
+        assert_eq!(end_of_bridge(&[2, 3, 0, 1]), end_of_bridge(&[2, 3, 1, 0]));
+        assert_eq!(end_of_bridge(&[1, 2, 3, 0]), p(2.0, 0.0), "only C before");
     }
 }
