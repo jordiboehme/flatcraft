@@ -275,11 +275,15 @@ pub(crate) fn weld(
             // As in object outlines: a sliver of a stroked path shows
             // through its stroke, so it is cut once, along its middle; a
             // fill-only one is dropped and counted.
+            // Made by a stroked path: its area overlaps that path's own
+            // area (boxes alone would also count a sliver in the hole of
+            // a large stroked ring).
             let near = contours_box(&shape);
             let stroked = members.iter().any(|(geometry, painted)| {
                 geometry.iter().zip(painted.iter()).any(|(path, p)| {
                     path.paint.stroke.is_some()
                         && matches!((p.area_box, near), (Some(a), Some(b)) if boxes_meet(a, b))
+                        && areas_meet(&shape, &p.area)
                 })
             });
             match stroked
@@ -922,6 +926,19 @@ fn areas_overlap(a: &[Contour], b: &[Contour], tol: f64) -> bool {
         .is_empty()
 }
 
+/// True if the areas `a` and `b` share any area at all, however small.
+fn areas_meet(a: &[Contour], b: &[Contour]) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    let mut options = OverlayOptions::<f64>::default();
+    options.min_output_area = 0.0;
+    let (a, b) = (a.to_vec(), b.to_vec());
+    !FloatOverlay::with_subj_and_clip_custom(&a, &b, options, Solver::default())
+        .overlay(OverlayRule::Intersect, OverlayFill::NonZero)
+        .is_empty()
+}
+
 /// Areas whose edges face each other along no more than this, in mm,
 /// only touch at a point (a corner on a corner): they do not weld. Two
 /// squares corner to corner cut as two squares, as a person cutting vinyl
@@ -1488,6 +1505,53 @@ pub(crate) mod tests {
             assert!(!want.is_empty(), "{name}");
             assert_eq!(got, want, "{name}");
         }
+    }
+
+    #[test]
+    fn a_fill_only_sliver_in_the_hole_of_a_stroked_ring_is_dropped() {
+        // One merged object: a large ring cut as a stroke outline, and a
+        // fill-only strip 0.05 mm thin in its hole. Their boxes meet, but
+        // the strip is no part of the stroked area: it is dropped and
+        // counted, not cut along its middle.
+        let ccw = |pts: &[(f64, f64)]| -> Contour { pts.iter().map(|&(x, y)| [x, y]).collect() };
+        let ring = vec![
+            ccw(&[(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (0.0, 100.0)]),
+            ccw(&[(10.0, 10.0), (10.0, 90.0), (90.0, 90.0), (90.0, 10.0)]),
+        ];
+        let strip = vec![ccw(&[
+            (25.0, 50.0),
+            (75.0, 50.0),
+            (75.0, 50.05),
+            (25.0, 50.05),
+        ])];
+        let mut stroked = polygon(&[(5.0, 5.0), (95.0, 5.0), (95.0, 95.0), (5.0, 95.0)]);
+        stroked.paint.stroke = Some(flatcraft_core::geometry::StrokeInfo {
+            width_mm: 10.0,
+            join: flatcraft_core::geometry::Join::Round,
+            cap: flatcraft_core::geometry::Cap::Round,
+        });
+        let filled = polygon(&[(25.0, 50.0), (75.0, 50.0), (75.0, 50.05), (25.0, 50.05)]);
+        let geometry = [stroked, filled];
+        let painted = [
+            Painted {
+                area_box: contours_box(&ring),
+                area: ring,
+                ..Painted::default()
+            },
+            Painted {
+                area_box: contours_box(&strip),
+                area: strip,
+                ..Painted::default()
+            },
+        ];
+        let (pieces, facts) = weld(&[(&geometry[..], &painted[..])], 0.01, 0.125);
+        assert_eq!(facts.slivers, 1, "{pieces:?}");
+        assert_eq!(pieces.len(), 2, "the ring's two edges only: {pieces:?}");
+        assert!(
+            pieces
+                .iter()
+                .all(|p| p.path.elements().last() == Some(&kurbo::PathEl::ClosePath))
+        );
     }
 
     #[test]
