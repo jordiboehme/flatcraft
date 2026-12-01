@@ -649,10 +649,10 @@ pub fn grade_colour(g: Grade, t: &Tokens) -> Color32 {
 /// serious reason first: (short, for the stage bar and the comparison;
 /// long, a phrase after the grade in the panel). `None` for Good.
 ///
-/// The score only counts the line that is missed or strays, so a job can
-/// score 98 and still be Poor (it cuts into what you keep). The grade
-/// therefore always comes with its reason, and the score is shown as what
-/// it is: the share of the line on target.
+/// The share of the line on target (`on_target_pct`) only counts the line
+/// that is missed or strays, so a job can be 98 % on target and still be
+/// Poor (it cuts into what you keep). The grade therefore always comes
+/// with its reason, and the window shows that share as what it is.
 pub fn grade_reason(m: &flatcraft_sim::JobMetrics) -> Option<(&'static str, String)> {
     if m.grade == Grade::Good {
         return None;
@@ -710,9 +710,10 @@ pub fn grade_short(m: &flatcraft_sim::JobMetrics) -> String {
     }
 }
 
-/// The score as what it measures: "98 % of the line on target".
-pub fn on_target_text(score: f64) -> String {
-    format!("{score:.0} % of the line on target")
+/// The share of the line on target (`on_target_pct`) in words:
+/// "98 % of the line on target".
+pub fn on_target_text(on_target_pct: f64) -> String {
+    format!("{on_target_pct:.0} % of the line on target")
 }
 
 /// The name of a grade as the window shows it.
@@ -1339,7 +1340,7 @@ fn panel_with(
         }
         Some(r) => {
             let m = &r.metrics;
-            // The grade and why first; the score after it, as what it is.
+            // The grade and why first; the share on target after it.
             grade_line_ui(
                 ui,
                 &grade_line(m),
@@ -1798,7 +1799,7 @@ mod tests {
     }
 
     /// The grade always comes with the reason that decided it, so a high
-    /// score next to Poor never reads as a contradiction; the reason
+    /// share on target next to Poor never reads as a contradiction; the reason
     /// follows the engine's grading order.
     #[test]
     fn grade_reason_explains_a_grade_the_score_does_not() {
@@ -1806,7 +1807,7 @@ mod tests {
         assert_eq!(good.grade, Grade::Good);
         assert_eq!(grade_reason(&good), None);
         assert_eq!(grade_line(&good), "Good");
-        // Poor with a high score: cuts into kept material.
+        // Poor with a high share on target: cuts into kept material.
         let into_kept = flatcraft_sim::JobMetrics {
             grade: Grade::Poor,
             on_target_pct: 98.0,
