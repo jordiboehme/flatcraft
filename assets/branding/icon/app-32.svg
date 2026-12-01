@@ -1,30 +1,35 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" role="img" aria-labelledby="t d">
   <title id="t">FlatCraft app icon, 32 px</title>
-  <desc id="d">A close-up of a sheet of paper on a teal cutting mat. A disc has been cut out and lifts up from its round slot, which has a magenta cut line. A dashed magenta triangle on the paper is a cut the blade has not made yet. Drawn for 32 px on whole pixels. The dashed triangle is three corner dots.</desc>
+  <desc id="d">A white card on the teal cutting mat. A big hexagon is cut through the card with a magenta cut line. One corner of the hexagon peels up and shows the mat below. Drawn for 32 px on whole pixels: flat colours, a straight flap and no shadow.</desc>
   <style>
     /* FlatCraft palette. Every icon source carries the same block; export.py checks that they agree. */
     svg {
-      --mat: #0E3533;          /* mat teal: the plate and the holes */
-      --mat-deep: #0A2120;     /* deep mat: plate bottom, shadows, outlines */
-      --mat-line: #7FE0D2;     /* the mat's printed grid */
-      --teal: #2BB3A3;         /* second brand colour: the plate's thin rim light */
-      --cut: #FF3D8B;          /* neon magenta: thin cut lines only, never an area */
+      --mat: #0E3533;          /* mat teal: the hole under the flap, the dark vinyl sheet */
+      --mat-deep: #0A2120;     /* deep mat: bottom of the dark sheet, shadows, outlines */
+      --mat-line: #7FE0D2;     /* the mat's printed grid (social image) */
+      --teal: #2BB3A3;         /* second brand colour ("Craft" on the social image) */
+      --cut: #FF3D8B;          /* neon magenta: the cut line only, never an area */
       --cut-ink: #B0145A;      /* magenta for thin lines on light grounds (not used by the icon yet) */
-      --paper: #F3ECDD;        /* the sheet, the document page */
-      --paper-bright: #FBF8F1; /* the lifted disc, the page's folded corner */
+      --paper: #F3ECDD;        /* warm paper (text on the social image) */
+      --card: #FFFFFF;         /* the white card, the document page, the backing under dark vinyl */
+      --card-edge: #D9D4CA;    /* the faint edge of the card, so it holds on white */
+      --back-fold: #A9B7B4;    /* back of the card at the fold */
+      --back-mid: #D8E0DE;     /* back of the card, middle */
+      --back-tip: #F4F7F6;     /* back of the card at the tip, the page's folded corner */
+      --back-flat: #BFD3CF;    /* back of the card in the flat small drawings */
+      --vinyl-fold: #5F8A84;   /* back of the dark vinyl at the fold */
+      --vinyl-mid: #9FBDB8;    /* back of the dark vinyl, middle */
+      --vinyl-tip: #D3E2DF;    /* back of the dark vinyl at the tip */
     }
   </style>
   <defs>
-    <linearGradient id="plate-fill" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" style="stop-color:var(--mat)"/>
-      <stop offset="1" style="stop-color:var(--mat-deep)"/>
-    </linearGradient>
+    <clipPath id="plate-clip"><path d="M31 16 30.99 21.04 30.95 22.64 30.88 23.8 30.79 24.74 30.68 25.53 30.53 26.21 30.36 26.82 30.16 27.37 29.93 27.86 29.67 28.3 29.38 28.7 29.06 29.06 28.7 29.38 28.3 29.67 27.86 29.93 27.37 30.16 26.82 30.36 26.21 30.53 25.53 30.68 24.74 30.79 23.8 30.88 22.64 30.95 21.04 30.99 16 31 10.96 30.99 9.36 30.95 8.2 30.88 7.26 30.79 6.47 30.68 5.79 30.53 5.18 30.36 4.63 30.16 4.14 29.93 3.7 29.67 3.3 29.38 2.94 29.06 2.62 28.7 2.33 28.3 2.07 27.86 1.84 27.37 1.64 26.82 1.47 26.21 1.32 25.53 1.21 24.74 1.12 23.8 1.05 22.64 1.01 21.04 1 16 1.01 10.96 1.05 9.36 1.12 8.2 1.21 7.26 1.32 6.47 1.47 5.79 1.64 5.18 1.84 4.63 2.07 4.14 2.33 3.7 2.62 3.3 2.94 2.94 3.3 2.62 3.7 2.33 4.14 2.07 4.63 1.84 5.18 1.64 5.79 1.47 6.47 1.32 7.26 1.21 8.2 1.12 9.36 1.05 10.96 1.01 16 1 21.04 1.01 22.64 1.05 23.8 1.12 24.74 1.21 25.53 1.32 26.21 1.47 26.82 1.64 27.37 1.84 27.86 2.07 28.3 2.33 28.7 2.62 29.06 2.94 29.38 3.3 29.67 3.7 29.93 4.14 30.16 4.63 30.36 5.18 30.53 5.79 30.68 6.47 30.79 7.26 30.88 8.2 30.95 9.36 30.99 10.96Z"/></clipPath>
   </defs>
-  <path id="plate" d="M31 16 30.99 21.04 30.95 22.64 30.88 23.8 30.79 24.74 30.68 25.53 30.53 26.21 30.36 26.82 30.16 27.37 29.93 27.86 29.67 28.3 29.38 28.7 29.06 29.06 28.7 29.38 28.3 29.67 27.86 29.93 27.37 30.16 26.82 30.36 26.21 30.53 25.53 30.68 24.74 30.79 23.8 30.88 22.64 30.95 21.04 30.99 16 31 10.96 30.99 9.36 30.95 8.2 30.88 7.26 30.79 6.47 30.68 5.79 30.53 5.18 30.36 4.63 30.16 4.14 29.93 3.7 29.67 3.3 29.38 2.94 29.06 2.62 28.7 2.33 28.3 2.07 27.86 1.84 27.37 1.64 26.82 1.47 26.21 1.32 25.53 1.21 24.74 1.12 23.8 1.05 22.64 1.01 21.04 1 16 1.01 10.96 1.05 9.36 1.12 8.2 1.21 7.26 1.32 6.47 1.47 5.79 1.64 5.18 1.84 4.63 2.07 4.14 2.33 3.7 2.62 3.3 2.94 2.94 3.3 2.62 3.7 2.33 4.14 2.07 4.63 1.84 5.18 1.64 5.79 1.47 6.47 1.32 7.26 1.21 8.2 1.12 9.36 1.05 10.96 1.01 16 1 21.04 1.01 22.64 1.05 23.8 1.12 24.74 1.21 25.53 1.32 26.21 1.47 26.82 1.64 27.37 1.84 27.86 2.07 28.3 2.33 28.7 2.62 29.06 2.94 29.38 3.3 29.67 3.7 29.93 4.14 30.16 4.63 30.36 5.18 30.53 5.79 30.68 6.47 30.79 7.26 30.88 8.2 30.95 9.36 30.99 10.96Z" fill="url(#plate-fill)"/>
-  <path id="sheet" d="M29 16 28.99 20.37 28.96 21.76 28.9 22.76 28.82 23.57 28.72 24.26 28.59 24.85 28.45 25.38 28.27 25.85 28.07 26.28 27.85 26.66 27.6 27 27.32 27.32 27 27.6 26.66 27.85 26.28 28.07 25.85 28.27 25.38 28.45 24.85 28.59 24.26 28.72 23.57 28.82 22.76 28.9 21.76 28.96 20.37 28.99 16 29 11.63 28.99 10.24 28.96 9.24 28.9 8.43 28.82 7.74 28.72 7.15 28.59 6.62 28.45 6.15 28.27 5.72 28.07 5.34 27.85 5 27.6 4.68 27.32 4.4 27 4.15 26.66 3.93 26.28 3.73 25.85 3.55 25.38 3.41 24.85 3.28 24.26 3.18 23.57 3.1 22.76 3.04 21.76 3.01 20.37 3 16 3.01 11.63 3.04 10.24 3.1 9.24 3.18 8.43 3.28 7.74 3.41 7.15 3.55 6.62 3.73 6.15 3.93 5.72 4.15 5.34 4.4 5 4.68 4.68 5 4.4 5.34 4.15 5.72 3.93 6.15 3.73 6.62 3.55 7.15 3.41 7.74 3.28 8.43 3.18 9.24 3.1 10.24 3.04 11.63 3.01 16 3 20.37 3.01 21.76 3.04 22.76 3.1 23.57 3.18 24.26 3.28 24.85 3.41 25.38 3.55 25.85 3.73 26.28 3.93 26.66 4.15 27 4.4 27.32 4.68 27.6 5 27.85 5.34 28.07 5.72 28.27 6.15 28.45 6.62 28.59 7.15 28.72 7.74 28.82 8.43 28.9 9.24 28.96 10.24 28.99 11.63Z" style="fill:var(--paper)"/>
-  <circle id="slot" cx="16" cy="18" r="7" style="fill:var(--mat)"/>
-  <circle id="cut-line" cx="16" cy="18" r="6.25" style="fill:none;stroke:var(--cut)" stroke-width="1.5"/>
-  <g id="planned-cut" style="fill:var(--cut)"><rect x="7" y="20" width="2" height="2"/><rect x="4" y="25" width="2" height="2"/><rect x="10" y="25" width="2" height="2"/></g>
-  <circle id="disc-shadow" cx="21" cy="13" r="7" style="fill:var(--mat-deep)" fill-opacity="0.55"/>
-  <circle id="disc" cx="22" cy="12" r="7" style="fill:var(--paper-bright)"/>
+  <path id="sheet" d="M31 16 30.99 21.04 30.95 22.64 30.88 23.8 30.79 24.74 30.68 25.53 30.53 26.21 30.36 26.82 30.16 27.37 29.93 27.86 29.67 28.3 29.38 28.7 29.06 29.06 28.7 29.38 28.3 29.67 27.86 29.93 27.37 30.16 26.82 30.36 26.21 30.53 25.53 30.68 24.74 30.79 23.8 30.88 22.64 30.95 21.04 30.99 16 31 10.96 30.99 9.36 30.95 8.2 30.88 7.26 30.79 6.47 30.68 5.79 30.53 5.18 30.36 4.63 30.16 4.14 29.93 3.7 29.67 3.3 29.38 2.94 29.06 2.62 28.7 2.33 28.3 2.07 27.86 1.84 27.37 1.64 26.82 1.47 26.21 1.32 25.53 1.21 24.74 1.12 23.8 1.05 22.64 1.01 21.04 1 16 1.01 10.96 1.05 9.36 1.12 8.2 1.21 7.26 1.32 6.47 1.47 5.79 1.64 5.18 1.84 4.63 2.07 4.14 2.33 3.7 2.62 3.3 2.94 2.94 3.3 2.62 3.7 2.33 4.14 2.07 4.63 1.84 5.18 1.64 5.79 1.47 6.47 1.32 7.26 1.21 8.2 1.12 9.36 1.05 10.96 1.01 16 1 21.04 1.01 22.64 1.05 23.8 1.12 24.74 1.21 25.53 1.32 26.21 1.47 26.82 1.64 27.37 1.84 27.86 2.07 28.3 2.33 28.7 2.62 29.06 2.94 29.38 3.3 29.67 3.7 29.93 4.14 30.16 4.63 30.36 5.18 30.53 5.79 30.68 6.47 30.79 7.26 30.88 8.2 30.95 9.36 30.99 10.96Z" style="fill:var(--card)"/>
+  <path id="card-edge" d="M30.5 16 30.49 20.87 30.45 22.42 30.39 23.54 30.3 24.44 30.19 25.21 30.05 25.87 29.88 26.46 29.69 26.99 29.47 27.46 29.22 27.89 28.94 28.27 28.62 28.62 28.27 28.94 27.89 29.22 27.46 29.47 26.99 29.69 26.46 29.88 25.87 30.05 25.21 30.19 24.44 30.3 23.54 30.39 22.42 30.45 20.87 30.49 16 30.5 11.13 30.49 9.58 30.45 8.46 30.39 7.56 30.3 6.79 30.19 6.13 30.05 5.54 29.88 5.01 29.69 4.54 29.47 4.11 29.22 3.73 28.94 3.38 28.62 3.06 28.27 2.78 27.89 2.53 27.46 2.31 26.99 2.12 26.46 1.95 25.87 1.81 25.21 1.7 24.44 1.61 23.54 1.55 22.42 1.51 20.87 1.5 16 1.51 11.13 1.55 9.58 1.61 8.46 1.7 7.56 1.81 6.79 1.95 6.13 2.12 5.54 2.31 5.01 2.53 4.54 2.78 4.11 3.06 3.73 3.38 3.38 3.73 3.06 4.11 2.78 4.54 2.53 5.01 2.31 5.54 2.12 6.13 1.95 6.79 1.81 7.56 1.7 8.46 1.61 9.58 1.55 11.13 1.51 16 1.5 20.87 1.51 22.42 1.55 23.54 1.61 24.44 1.7 25.21 1.81 25.87 1.95 26.46 2.12 26.99 2.31 27.46 2.53 27.89 2.78 28.27 3.06 28.62 3.38 28.94 3.73 29.22 4.11 29.47 4.54 29.69 5.01 29.88 5.54 30.05 6.13 30.19 6.79 30.3 7.56 30.39 8.46 30.45 9.58 30.49 11.13Z" style="fill:none;stroke:var(--card-edge)" stroke-width="1"/>
+  <g clip-path="url(#plate-clip)" shape-rendering="crispEdges">
+    <path id="hole" d="M9 13h1v1h-1zM10 14h1v1h-1zM10 15h2v1h-2zM10 16h3v1h-3zM10 17h4v1h-4zM11 18h4v1h-4zM11 19h5v1h-5zM11 20h6v1h-6zM14 21h4v1h-4zM18 22h1v1h-1z" style="fill:var(--mat)"/>
+    <path id="flap" d="M9 11h2v1h-2zM9 12h6v1h-6zM10 13h9v1h-9zM11 14h8v1h-8zM12 15h7v1h-7zM13 16h6v1h-6zM14 17h6v1h-6zM15 18h5v1h-5zM16 19h4v1h-4zM17 20h3v1h-3zM18 21h3v1h-3zM19 22h2v1h-2z" style="fill:var(--back-flat)"/>
+    <path id="cut-line" d="M5 0h1v1h-1zM5 1h1v1h-1zM6 2h1v1h-1zM6 3h1v1h-1zM6 4h1v1h-1zM6 5h1v1h-1zM7 6h1v1h-1zM7 7h1v1h-1zM7 8h1v1h-1zM7 9h1v1h-1zM8 10h1v1h-1zM8 11h1v1h-1zM8 12h1v1h-1zM8 13h1v1h-1zM9 14h1v1h-1zM9 15h1v1h-1zM9 16h1v1h-1zM9 17h1v1h-1zM10 18h1v1h-1zM10 19h1v1h-1zM10 20h1v1h-1zM10 21h4v1h-4zM14 22h4v1h-4zM18 23h4v1h-4zM22 24h4v1h-4zM26 25h4v1h-4zM30 26h2v1h-2z" style="fill:var(--cut)"/>
+  </g>
 </svg>
