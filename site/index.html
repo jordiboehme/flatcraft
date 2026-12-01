@@ -397,8 +397,8 @@
       <div class="wrap">
         <div class="section-head">
           <p class="eyebrow">Roadmap</p>
-          <h2 id="roadmap-title">Where it's going.</h2>
-          <p class="lead">No dates. It ships when it cuts clean. Built in the open, one reviewed change at a time.</p>
+          <h2 id="roadmap-title">What's in it, and where it's going.</h2>
+          <p class="lead">Built in the open, one reviewed change at a time. What comes next has no dates: it ships when it cuts clean.</p>
         </div>
         <div class="road">
           <div class="lane now">
@@ -414,7 +414,7 @@
             </ul>
           </div>
           <div class="lane next">
-            <h3><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#package"/></svg>Coming in 0.1.0</h3>
+            <h3><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#package"/></svg>New in 0.1.0</h3>
             <ul>
               <li>Several jobs in one project, and export devices: SVG for Cricut, DXF for Silhouette Studio Basic Edition and files for ScanNCut</li>
               <li>A material database</li>
@@ -432,7 +432,7 @@
               <li>A calibration and mat assistant that measures your mat's grid</li>
               <li>Several machines at once: queue, pause, resume or stop</li>
               <li>Wi-Fi for USB plotters with a small ESP32 board</li>
-              <li>A signed app, Homebrew and updates from inside the app</li>
+              <li>Updates from inside the app</li>
             </ul>
           </div>
         </div>
@@ -444,29 +444,69 @@
     <section id="download" aria-labelledby="download-title">
       <div class="wrap">
         <div class="download-box cut-frame">
-          <div>
+          <div class="dl-main">
             <p class="eyebrow">Download</p>
             <h2 id="download-title">Get FlatCraft.</h2>
-            <p><strong>The first release is coming soon.</strong> There's nothing to download yet. Watch the releases page on GitHub, or build it today.</p>
+            <p class="dl-release"><strong><!--release:title-->Latest release<!--/release:title--></strong><span class="sep" aria-hidden="true">·</span><!--release:notes--><a href="https://github.com/jordiboehme/flatcraft/releases/latest">Release notes</a><!--/release:notes--></p>
+            <p>Free for macOS, Windows and Linux.</p>
             <div class="btn-row">
-              <a class="btn btn-primary" href="https://github.com/jordiboehme/flatcraft/releases/latest">
-                <svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#package"/></svg>
-                Releases on GitHub
-              </a>
-              <a class="btn btn-secondary" href="https://github.com/jordiboehme/flatcraft">
-                <svg class="icon icon-github" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M10.226 17.284c-2.965-.36-5.054-2.493-5.054-5.256 0-1.123.404-2.336 1.078-3.144-.292-.741-.247-2.314.09-2.965.898-.112 2.111.36 2.83 1.01.853-.269 1.752-.404 2.853-.404 1.1 0 1.999.135 2.807.382.696-.629 1.932-1.1 2.83-.988.315.606.36 2.179.067 2.942.72.854 1.101 2 1.101 3.167 0 2.763-2.089 4.852-5.098 5.234.763.494 1.28 1.572 1.28 2.807v2.336c0 .674.561 1.056 1.235.786 4.066-1.55 7.255-5.615 7.255-10.646C23.5 6.188 18.334 1 11.978 1 5.62 1 .5 6.188.5 12.545c0 4.986 3.167 9.12 7.435 10.669.606.225 1.19-.18 1.19-.786V20.63a2.9 2.9 0 0 1-1.078.224c-1.483 0-2.359-.808-2.987-2.313-.247-.607-.517-.966-1.034-1.033-.27-.023-.359-.135-.359-.27 0-.27.45-.471.898-.471.652 0 1.213.404 1.797 1.235.45.651.921.943 1.483.943.561 0 .92-.202 1.437-.719.382-.381.674-.718.944-.943"/></svg>
-                Source code
+              <a class="btn btn-primary" id="dl-button" href="#all-downloads">
+                <svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#download"/></svg>
+                <span id="dl-label">Choose your download</span>
               </a>
             </div>
+            <p class="note" id="dl-hint" hidden></p>
+            <div class="brew">
+              <p class="brew-title"><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#terminal"/></svg>Or with Homebrew on macOS</p>
+              <div class="brew-line">
+                <code id="brew-cmd">brew install --cask jordiboehme/tap/flatcraft</code>
+                <button class="icon-btn copy-btn" type="button" data-copy="brew-cmd" aria-label="Copy the Homebrew command" title="Copy the Homebrew command" hidden>
+                  <svg class="icon icon-copy" aria-hidden="true"><use href="assets/icons/lucide.svg#copy"/></svg>
+                  <svg class="icon icon-done" aria-hidden="true"><use href="assets/icons/lucide.svg#check"/></svg>
+                </button>
+              </div>
+              <p class="visually-hidden" role="status" id="copy-status"></p>
+            </div>
           </div>
-          <div>
+          <div id="all-downloads" class="dl-list">
+            <h3>All downloads</h3>
+            <div class="dl-group">
+              <h4>macOS</h4>
+              <ul>
+                <li><a href="https://github.com/jordiboehme/flatcraft/releases/latest/download/FlatCraft-macos-universal.dmg">FlatCraft-macos-universal.dmg</a> <span>Apple silicon and Intel</span> <span class="dl-size"><!--release:size:FlatCraft-macos-universal.dmg--><!--/release:size:FlatCraft-macos-universal.dmg--></span></li>
+              </ul>
+              <p class="note">Signed and notarized by Apple, so it opens without a warning.</p>
+            </div>
+            <div class="dl-group">
+              <h4>Windows</h4>
+              <ul>
+                <li><a href="https://github.com/jordiboehme/flatcraft/releases/latest/download/FlatCraft-windows-x64.zip">FlatCraft-windows-x64.zip</a> <span>x64, most PCs</span> <span class="dl-size"><!--release:size:FlatCraft-windows-x64.zip--><!--/release:size:FlatCraft-windows-x64.zip--></span></li>
+                <li><a href="https://github.com/jordiboehme/flatcraft/releases/latest/download/FlatCraft-windows-arm64.zip">FlatCraft-windows-arm64.zip</a> <span>arm64</span> <span class="dl-size"><!--release:size:FlatCraft-windows-arm64.zip--><!--/release:size:FlatCraft-windows-arm64.zip--></span></li>
+              </ul>
+              <p class="note">The Windows build is not signed yet. SmartScreen may warn you: click "More info", then "Run anyway".</p>
+            </div>
+            <div class="dl-group">
+              <h4>Linux</h4>
+              <ul>
+                <li><a href="https://github.com/jordiboehme/flatcraft/releases/latest/download/FlatCraft-linux-x64.tar.gz">FlatCraft-linux-x64.tar.gz</a> <span>x64</span> <span class="dl-size"><!--release:size:FlatCraft-linux-x64.tar.gz--><!--/release:size:FlatCraft-linux-x64.tar.gz--></span></li>
+                <li><a href="https://github.com/jordiboehme/flatcraft/releases/latest/download/FlatCraft-linux-arm64.tar.gz">FlatCraft-linux-arm64.tar.gz</a> <span>arm64</span> <span class="dl-size"><!--release:size:FlatCraft-linux-arm64.tar.gz--><!--/release:size:FlatCraft-linux-arm64.tar.gz--></span></li>
+              </ul>
+            </div>
+            <details class="dl-sums">
+              <summary>Checksums</summary>
+              <p class="note">Every file has its SHA-256 in <a href="https://github.com/jordiboehme/flatcraft/releases/latest/download/SHA256SUMS">SHA256SUMS</a>. Check a download with <code>shasum -a 256 -c SHA256SUMS</code>.</p>
+              <!--release:sums--><!--/release:sums-->
+            </details>
+          </div>
+        </div>
+        <details class="from-source">
+          <summary>Build it from source</summary>
 <pre><code>git clone https://github.com/jordiboehme/flatcraft.git
 cd flatcraft
 cargo build --release
 ./target/release/flatcraft</code></pre>
-            <p class="note">You need Rust. rustup picks the right version from <code>rust-toolchain.toml</code>. On Linux you also need the window system headers; the <a href="https://github.com/jordiboehme/flatcraft#build-from-source">README</a> lists them.</p>
-          </div>
-        </div>
+          <p class="note">You need Rust. rustup picks the right version from <code>rust-toolchain.toml</code>. On Linux you also need the window system headers; the <a href="https://github.com/jordiboehme/flatcraft#build-from-source">README</a> lists them. The code is on <a href="https://github.com/jordiboehme/flatcraft">GitHub</a>.</p>
+        </details>
       </div>
     </section>
 

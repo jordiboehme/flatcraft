@@ -77,6 +77,76 @@
     else if (darkQuery.addListener) darkQuery.addListener(onChange);
   }
 
+  // Download button: pick the file for this computer. Without JS it points
+  // at the full list, which works on its own.
+  var dlButton = document.getElementById("dl-button");
+  var dlLabel = document.getElementById("dl-label");
+  var dlHint = document.getElementById("dl-hint");
+  if (dlButton && dlLabel && dlHint) {
+    var base = "https://github.com/jordiboehme/flatcraft/releases/latest/download/";
+    var ua = navigator.userAgent || "";
+    var platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || "";
+    var mobile = /Android|iPhone|iPad|iPod/i.test(ua) || (navigator.userAgentData && navigator.userAgentData.mobile);
+    var os = null;
+    if (!mobile) {
+      if (/Mac/i.test(platform) || /Macintosh/i.test(ua)) os = "mac";
+      else if (/Win/i.test(platform) || /Windows/i.test(ua)) os = "windows";
+      else if (/Linux|X11/i.test(platform) || /Linux|X11/i.test(ua)) os = "linux";
+    }
+    var arm = /aarch64|arm64|armv8/i.test(platform + " " + ua);
+    var setHint = function (text) {
+      dlHint.textContent = text;
+      dlHint.hidden = !text;
+    };
+    var show = function () {
+      if (os === "mac") {
+        dlButton.href = base + "FlatCraft-macos-universal.dmg";
+        dlLabel.textContent = "Download for macOS";
+        setHint("One app for Apple silicon and Intel Macs.");
+      } else if (os === "windows" || os === "linux") {
+        var name = os === "windows" ? "Windows" : "Linux";
+        dlButton.href = base + (os === "windows" ? "FlatCraft-windows-x64.zip" : "FlatCraft-linux-x64.tar.gz");
+        dlLabel.textContent = "Download for " + name + " (x64)";
+        setHint(arm
+          ? "This looks like an arm64 computer: take the arm64 file from the list instead."
+          : "On an arm64 computer? Take the arm64 file from the list.");
+      } else if (mobile) {
+        setHint("FlatCraft is a desktop app for macOS, Windows and Linux. Pick a file for your computer from the list.");
+      }
+    };
+    show();
+    // Chromium can tell the CPU for sure.
+    if (navigator.userAgentData && navigator.userAgentData.getHighEntropyValues && (os === "windows" || os === "linux")) {
+      navigator.userAgentData.getHighEntropyValues(["architecture"]).then(function (v) {
+        arm = v.architecture === "arm";
+        show();
+      }, function () {});
+    }
+  }
+
+  // Copy buttons. They stay hidden without JS, the command is still there to select.
+  var copyButtons = document.querySelectorAll(".copy-btn[data-copy]");
+  var copyStatus = document.getElementById("copy-status");
+  for (var c = 0; c < copyButtons.length; c++) {
+    (function (btn) {
+      var source = document.getElementById(btn.getAttribute("data-copy"));
+      if (!source || !navigator.clipboard) return;
+      btn.hidden = false;
+      btn.addEventListener("click", function () {
+        navigator.clipboard.writeText(source.textContent).then(function () {
+          btn.classList.add("copied");
+          if (copyStatus) copyStatus.textContent = "Copied to the clipboard.";
+          setTimeout(function () {
+            btn.classList.remove("copied");
+            if (copyStatus) copyStatus.textContent = "";
+          }, 2000);
+        }, function () {
+          if (copyStatus) copyStatus.textContent = "Copy did not work. Select the command and copy it by hand.";
+        });
+      });
+    })(copyButtons[c]);
+  }
+
   // Phone menu.
   var menuBtn = document.querySelector(".menu-toggle");
   var nav = document.getElementById("site-nav");
