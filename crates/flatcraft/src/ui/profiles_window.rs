@@ -2741,38 +2741,23 @@ fn delete_dialog(
     let Some((kind, id, name)) = st.confirm_delete.clone() else {
         return;
     };
-    let mut close = false;
-    egui::Modal::new(egui::Id::unique("flatcraft-profiles-delete")).show(ctx, |ui| {
-        ui.set_width(metrics::SMALL_DIALOG_W);
-        ui.label(RichText::new(format!("Delete {name}?")).font(metrics::title()));
-        ui.label(RichText::new("Its file is removed. This cannot be undone.").color(t.text_dim));
-        ui.add_space(metrics::SPACE_8);
-        ui.horizontal(|ui| {
-            let r = ui.button("Yes, delete");
-            action_card(
-                &r,
-                "Yes, delete",
-                "Removes the preset file for good. This cannot be undone.",
-                None,
-            );
-            if r.clicked() {
-                actions.push(Action::Profiles(Request::Delete(kind, id.clone())));
-                close = true;
-            }
-            let r = ui.button("Keep it");
-            action_card(
-                &r,
-                "Keep it",
-                "Closes this question and keeps the preset.",
-                None,
-            );
-            if r.clicked() {
-                close = true;
-            }
-        });
-    });
-    if close {
-        st.confirm_delete = None;
+    let d = super::dialog::Dialog::new(
+        "profiles-delete",
+        super::dialog::Kind::Warning,
+        format!("Delete {name}?"),
+    )
+    .body("Its file is removed. This cannot be undone.")
+    .secondary("Yes, delete", false)
+    .secondary_hint("Removes the preset file for good. This cannot be undone.")
+    .cancel("Keep it")
+    .cancel_hint("Closes this question and keeps the preset.");
+    match d.show(ctx, t, |_| {}) {
+        Some(super::dialog::Answer::Secondary) => {
+            actions.push(Action::Profiles(Request::Delete(kind, id.clone())));
+            st.confirm_delete = None;
+        }
+        Some(_) => st.confirm_delete = None,
+        None => {}
     }
 }
 
@@ -2932,8 +2917,14 @@ fn saved(app: &mut FlatCraftApp, kind: Kind, id: &str, name: &str, result: Resul
 }
 
 fn delete(app: &mut FlatCraftApp, kind: Kind, id: &str) {
-    let result = {
+    let (name, result) = {
         let mut s = lock(&app.session);
+        // The toasts name the preset as the person knows it.
+        let name = match kind {
+            Kind::Plotter => s.profiles.plotter(id).map(|p| p.name).ok(),
+            Kind::Material => s.profiles.material(id).map(|m| m.name).ok(),
+        }
+        .unwrap_or_else(|| id.to_string());
         let in_use = s.docs.iter().any(|d| {
             let job = &d.document.job;
             match kind {
@@ -2944,7 +2935,7 @@ fn delete(app: &mut FlatCraftApp, kind: Kind, id: &str) {
             Kind::Plotter => flatcraft_device::imitated_or_self(&s.prefs.default_plotter) == id,
             Kind::Material => s.prefs.default_material == id,
         };
-        if in_use {
+        let result = if in_use {
             Err(
                 "It is in use by an open document or as the default, so it was not deleted. Pick another preset there first."
                     .to_string(),
@@ -2955,7 +2946,8 @@ fn delete(app: &mut FlatCraftApp, kind: Kind, id: &str) {
                 Kind::Material => s.profiles.delete_user_material(id),
             }
             .map_err(|e| e.to_string())
-        }
+        };
+        (name, result)
     };
     match result {
         Ok(()) => {
@@ -2970,9 +2962,9 @@ fn delete(app: &mut FlatCraftApp, kind: Kind, id: &str) {
                     st.want_material = None;
                 }
             }
-            app.toast(Toast::info(format!("Deleted {id}.")));
+            app.toast(Toast::info(format!("Deleted {name}.")));
         }
-        Err(e) => app.toast(Toast::error(format!("Cannot delete {id}: {e}"))),
+        Err(e) => app.toast(Toast::error(format!("Cannot delete {name}: {e}"))),
     }
 }
 

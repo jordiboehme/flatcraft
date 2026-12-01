@@ -343,6 +343,21 @@ fn delete_user_preset() {
     click(&mut h, "Yes, delete");
     assert!(!file.exists());
     assert!(store(&s).plotter("user-my-cameo").is_err());
+    // The notice names the preset, not its id.
+    assert!(
+        app(&h)
+            .ui
+            .toasts
+            .iter()
+            .any(|t| t.text == "Deleted My Cameo."),
+        "{:?}",
+        app(&h)
+            .ui
+            .toasts
+            .iter()
+            .map(|t| &t.text)
+            .collect::<Vec<_>>()
+    );
     assert!(h.query_by_label("My Cameo").is_none());
 }
 

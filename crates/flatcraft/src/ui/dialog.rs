@@ -310,6 +310,13 @@ impl Dialog {
                     .frame_when_inactive(false),
                 );
                 set_name(ui, &x, CLOSE_NAME);
+                card(
+                    &x,
+                    CLOSE_NAME,
+                    &format!("Closes this question, like {}.", self.cancel),
+                    None,
+                    false,
+                );
                 if x.clicked() {
                     clicked = Some(Answer::Cancel);
                 }
