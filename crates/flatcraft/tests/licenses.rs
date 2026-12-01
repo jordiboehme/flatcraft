@@ -49,6 +49,11 @@ fn expected() -> String {
             "none",
             "--format",
             "{p}|{l}",
+            // Plain text whatever the environment says: CI sets
+            // CARGO_TERM_COLOR=always, and the coloured " (*)" of a crate
+            // seen before then no longer matched its plain form.
+            "--color",
+            "never",
             "--manifest-path",
         ])
         .arg(root().join("Cargo.toml"))
@@ -108,11 +113,25 @@ fn bundled_licence_list_matches_cargo_tree() {
     let have = std::fs::read_to_string(&path)
         .unwrap_or_default()
         .replace("\r\n", "\n");
-    assert!(
-        have == want,
-        "assets/licenses/THIRD-PARTY.txt is out of date. Run \
-         FLATCRAFT_BLESS_LICENSES=1 cargo test -p flatcraft --test licenses"
-    );
+    if have != want {
+        // The lines only one side has, so a failure on CI shows its cause.
+        let have_lines: BTreeSet<&str> = have.lines().collect();
+        let want_lines: BTreeSet<&str> = want.lines().collect();
+        let only = |a: &BTreeSet<&str>, b: &BTreeSet<&str>| {
+            a.difference(b)
+                .take(10)
+                .map(|l| format!("  {l:?}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        panic!(
+            "assets/licenses/THIRD-PARTY.txt is out of date. Run \
+             FLATCRAFT_BLESS_LICENSES=1 cargo test -p flatcraft --test licenses\n\
+             only in the file (first 10):\n{}\nonly in cargo tree (first 10):\n{}",
+            only(&have_lines, &want_lines),
+            only(&want_lines, &have_lines)
+        );
+    }
     assert_eq!(
         flatcraft::ui::about::THIRD_PARTY.replace("\r\n", "\n"),
         want
