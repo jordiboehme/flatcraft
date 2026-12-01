@@ -847,3 +847,47 @@ fn the_card_buttons_stay_in_sight_in_a_short_window() {
     let close = h.get_by_label(tool_card::CLOSE).rect();
     assert!(close.top() >= 0.0, "{close:?}");
 }
+
+/// Copies... opens the Rectangular pattern card. After an OK it opens
+/// again with the last columns, rows and spacing; Cancel keeps the earlier
+/// ones.
+#[test]
+fn copies_reopen_with_the_last_count_and_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, _, _] = three(&s);
+    let mut h = window(&dir, s.clone(), 1400.0);
+    select(&s, &[a]);
+    h.run_plan();
+    let kind = PanelKind::RectangularPattern;
+    let values = |h: &AppHarness| {
+        let c = &app(h).ui.prepare.panel.as_ref().unwrap().card;
+        (
+            c.u64("object.copies", "layout.grid.columns"),
+            c.u64(arrange::ROWS.owner, arrange::ROWS.key),
+            c.f64("object.copies", "gap_x_mm"),
+            c.f64("object.copies", "gap_y_mm"),
+        )
+    };
+    open(&mut h, kind);
+    type_into(&mut h, "Columns", "3");
+    type_into(&mut h, "Rows", "2");
+    type_into(&mut h, "Spacing X", "7");
+    type_into(&mut h, "Spacing Y", "4");
+    let set = values(&h);
+    assert_eq!(set, (Some(3), Some(2), Some(7.0), Some(4.0)));
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_plan();
+    wait_for_workers(&mut h);
+    assert!(app(&h).ui.prepare.panel.is_none());
+    select(&s, &[a]);
+    h.run_plan();
+    open(&mut h, kind);
+    assert_eq!(values(&h), set, "OK remembers");
+    // Cancel keeps the values of the last OK.
+    type_into(&mut h, "Columns", "5");
+    h.get_by_label(&cancel_name()).click();
+    h.run_plan();
+    open(&mut h, kind);
+    assert_eq!(values(&h), set, "Cancel keeps the earlier ones");
+}
