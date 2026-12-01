@@ -855,6 +855,10 @@ fn weeding_controls_set_the_job_and_dim_what_does_not_apply() {
     // The lines combo picks a direction; then the spacing applies.
     h.get_by_label("Weed lines").click();
     common::settle(&mut h);
+    // The popup can end at the window's bottom edge, where a click on its
+    // centre may miss: scroll the entry into view first.
+    h.get_by_label("Both").scroll_to_me();
+    common::settle(&mut h);
     h.get_by_label("Both").click();
     common::settle(&mut h);
     let state = run(&s, "document.state", json!({}));

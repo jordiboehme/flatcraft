@@ -71,6 +71,16 @@ fn rate_button(dir: &tempfile::TempDir) -> String {
     outcome::rate_label(log.to_rate("vinyl").unwrap())
 }
 
+/// Clicks the rate button `label` in the Material list. It can sit at
+/// the window's bottom edge, where a click on its centre may miss, so it
+/// is scrolled into view first.
+fn click_rate(h: &mut AppHarness, label: &str) {
+    h.get_by_role_and_label(Role::Button, label).scroll_to_me();
+    settle(h);
+    h.get_by_role_and_label(Role::Button, label).click();
+    settle(h);
+}
+
 fn dialog_open(h: &AppHarness) -> bool {
     app(h).ui.outcome.is_some()
         && h.query_by_role_and_label(Role::Button, "It went well")
@@ -103,9 +113,7 @@ fn the_person_answers_from_the_job_card() {
     // The last cut with the material is in the Cut bar's Material list.
     h.get_by_label("Material list").click();
     h.run_plan();
-    h.get_by_role_and_label(Role::Button, &rate_button(&dir))
-        .click();
-    h.run_plan();
+    click_rate(&mut h, &rate_button(&dir));
     assert!(dialog_open(&h));
     assert!(
         in_dialog(&h, "Save").accesskit_node().is_disabled(),
@@ -138,9 +146,7 @@ fn not_now_records_nothing() {
     // The last cut with the material is in the Cut bar's Material list.
     h.get_by_label("Material list").click();
     h.run_plan();
-    h.get_by_role_and_label(Role::Button, &rate_button(&dir))
-        .click();
-    h.run_plan();
+    click_rate(&mut h, &rate_button(&dir));
     h.get_by_role_and_label(Role::Button, "It did not go well")
         .click();
     h.run_plan();
@@ -260,8 +266,7 @@ fn rate_asks_about_the_newest_unrated_cut_while_the_line_shows_the_rated_one() {
     // In the 900 pt window the button sits low in the stage panel; the
     // notices of the sends show over the canvas, not over it.
     assert!(notice_shows(&h));
-    h.get_by_role_and_label(Role::Button, &label).click();
-    settle(&mut h);
+    click_rate(&mut h, &label);
     assert_eq!(app(&h).ui.outcome.as_ref().unwrap().entry, newer.id);
 }
 
