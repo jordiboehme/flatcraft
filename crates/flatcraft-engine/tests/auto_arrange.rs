@@ -297,8 +297,24 @@ fn any_box() -> impl Strategy<Value = Rect> {
         .prop_map(|(x, y, w, h)| Rect::new(x, y, x + w, y + h))
 }
 
+/// The seed of every property run in CI, as `CI_SEED` in
+/// flatcraft-path's `tests/support/shapes.rs`: CI draws the same cases on
+/// every run and every OS, so a red run is real and repeats. A failure
+/// still writes its `cc` line to the `proptest-regressions` file, which
+/// replays first.
+const CI_SEED: u64 = 0x5eed_f1a7_c4af_7016;
+
+/// The proptest settings of a CI property run of `cases` cases.
+fn ci_config(cases: u32) -> proptest::test_runner::Config {
+    proptest::test_runner::Config {
+        cases,
+        rng_seed: proptest::test_runner::RngSeed::Fixed(CI_SEED),
+        ..proptest::test_runner::Config::default()
+    }
+}
+
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(200))]
+    #![proptest_config(ci_config(200))]
 
     /// Every packed box lies inside the cutting area and keeps the spacing
     /// from every obstacle and every other packed box; the same input
