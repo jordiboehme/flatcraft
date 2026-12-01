@@ -27,12 +27,18 @@ jobs:
   #
   # 1. There is no Cargo.toml at the root yet. main held only documentation
   #    before the workspace landed.
-  # 2. The change touches documentation only: root-level *.md, docs/**,
-  #    release-notes/**, site/** (the website, which no crate reads), LICENSE,
-  #    .github/*.md, .github/badges/** and .github/FUNDING.yml.
+  # 2. The change touches documentation that no test reads only: root-level
+  #    *.md other than README.md and DESIGN.md, release-notes/**, the
+  #    website (site/** without its stylesheet), LICENSE, .github/*.md,
+  #    .github/badges/** and .github/FUNDING.yml.
   #
   # Everything else counts as code, including .github/workflows/** (a
-  # workflow change has to exercise itself) and markdown deeper in the tree.
+  # workflow change has to exercise itself), markdown deeper in the tree,
+  # and the documents the tests read: README.md, DESIGN.md, docs/** (a test
+  # scans all of it) and site/assets/css/** (the brand colours). A change
+  # to one of them runs every test, so it cannot merge green and leave
+  # main red. crates/flatcraft/tests/ci_paths.rs keeps this list true: it
+  # fails when a test reads a file this classifier calls documentation.
   #
   # The classifier fails safe: an unknown event, a missing or zeroed base, a
   # force push, a git error or an empty file list all set code=true. The
@@ -115,7 +121,8 @@ jobs:
             [ -n "$f" ] || continue
             case "$f" in
               .github/workflows/*) verdict=code ;;
-              docs/*|release-notes/*) verdict=docs ;;
+              README.md|DESIGN.md|docs/*|site/assets/css/*) verdict=code ;;
+              release-notes/*)     verdict=docs ;;
               site/*)              verdict=docs ;;
               LICENSE|LICENSE.md|LICENSE.txt) verdict=docs ;;
               .github/badges/*|.github/FUNDING.yml|.github/*.md) verdict=docs ;;
