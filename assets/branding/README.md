@@ -2,13 +2,31 @@
 
 ## The app icon
 
-A sheet of paper on the teal cutting mat. A quarter circle is cut out of its top right corner,
-and the cut piece lifts up and away from the sheet. The magenta line is the path the blade took.
-No letter, no tool: the icon shows the cut itself, so it works at 16 px as well as at 1024 px.
+A close-up of a sheet of paper on the teal cutting mat, with a thin rim of the mat around it.
+A disc has been cut out and lifts up from its round slot; the solid magenta ring is the cut the
+blade made. The dashed magenta triangle is a cut that is planned but not made yet, drawn the way
+the app draws a planned path. So the icon tells the job in one picture: plan, cut, lift.
+No letter, no tool.
 
 There is one app icon, used everywhere: dock, taskbar, the app's own bar, this README and the
-website. The `.flatcraft` project files get a document icon built from the same parts: a page
-whose corner is the cut-out, with the cut piece in teal lifting off it.
+website. The `.flatcraft` project files get a document icon from the same parts: a page with a
+folded corner, the lifted disc over its slot with the magenta cut line, and the dashed triangle
+at large sizes.
+
+### Small sizes
+
+Each small size is its own drawing on whole pixels, with a crisp one-pixel shadow under the disc
+instead of a blur, and no mat grid.
+
+| Size | What is left |
+|---|---|
+| 64 px and up | Everything: grid, soft shadows, cut ring, triangle with three dashes per side |
+| 48 px | Cut ring 1.5 px, triangle with two dashes per side |
+| 32 px | Cut ring 1 px, the triangle as three corner marks |
+| 24 px | Cut ring 1 px, no triangle |
+| 16 px | The two circles only |
+
+The document icon drops the triangle below 64 px and the cut ring at 16 px.
 
 ## Sources
 
@@ -18,12 +36,12 @@ All sources are plain SVG files in [`icon/`](icon). Open them in a browser or in
 |---|---|---|
 | `app-macos.svg` | macOS master: Apple's grid, an 824 px plate with a 100 px inset on 1024, and a soft plate shadow | `.icns` from 64 px up, the dock |
 | `app.svg` | Windows and Linux master: edge to edge (plate about 94 %), no outer shadow | `.ico` and hicolor from 64 px up, the scalable SVG |
-| `app-16.svg`, `app-24.svg`, `app-32.svg`, `app-48.svg` | Drawings for small sizes on the edge-to-edge plate: whole pixels, no grid, nothing tilted | `.ico` and hicolor at those sizes, the favicon (16) and the website mark (32) |
+| `app-16.svg`, `app-24.svg`, `app-32.svg`, `app-48.svg` | Drawings for small sizes on the edge-to-edge plate: whole pixels, no grid, see the table above | `.ico` and hicolor at those sizes, the favicon (16) and the website mark (32) |
 | `app-macos-16.svg`, `app-macos-32.svg` | The same small drawings on Apple's grid | `.icns` at 16 and 32 (32 also serves 16@2x) |
-| `app-touch.svg` | Full-bleed square, no rounded corners (iOS adds its own mask) | the 180 px `apple-touch-icon.png` |
+| `app-touch.svg` | Full-bleed square of mat, no rounded corners (iOS adds its own mask), with the sheet inside | the 180 px `apple-touch-icon.png` |
 | `document.svg` | The `.flatcraft` document icon | `.icns`, `.ico` and hicolor from 64 px up |
 | `document-16.svg` ... `document-48.svg` | Small drawings of the document icon | 16, 24, 32 and 48 px |
-| `../og-image.html` | The website's social image (1200 x 630), with the mark's parts on the mat | `site/assets/img/og-image.png` |
+| `../og-image.html` | The website's social image (1200 x 630): the sheet with its slot, disc and triangle, straight on the mat | `site/assets/img/og-image.png` |
 
 The plate is a superellipse (`|x|^5 + |y|^5 = 1`). It has continuous curvature like Apple's
 icon shape, not circular corner arcs. `icon/squircle.py X Y SIZE [STEPS]` prints its path, for
@@ -42,14 +60,14 @@ export again. The export stops if the SVG sources do not agree.
 
 | Variable | Value | Role |
 |---|---|---|
-| `--mat` | `#0E3533` | the plate (mat teal), top |
-| `--mat-deep` | `#0A2120` | the plate bottom, shadows, outlines |
-| `--mat-line` | `#7FE0D2` | the mat's printed grid |
-| `--teal` | `#2BB3A3` | second brand colour: the plate rim, the document's piece, "Craft" on the social image |
-| `--cut` | `#FF3D8B` | neon magenta: the cut line only, never an area |
-| `--cut-ink` | `#B0145A` | magenta for thin lines on light grounds (the document's cut line) |
-| `--paper` | `#F3ECDD` | the sheet |
-| `--paper-bright` | `#FBF8F1` | the lifted piece, the document page |
+| `--mat` | `#0E3533` | the plate (mat teal) and the holes, top of the plate |
+| `--mat-deep` | `#0A2120` | the plate bottom, shadows, the document's outline |
+| `--mat-line` | `#7FE0D2` | the mat's printed grid, the social image's small text |
+| `--teal` | `#2BB3A3` | second brand colour: the plate's thin rim light, "Craft" on the social image |
+| `--cut` | `#FF3D8B` | neon magenta: the solid cut ring and the dashed planned cut, thin lines only, never an area |
+| `--cut-ink` | `#B0145A` | magenta for thin lines on light grounds; defined for the shared scheme, not used by the icon yet |
+| `--paper` | `#F3ECDD` | the sheet, the document page |
+| `--paper-bright` | `#FBF8F1` | the lifted disc, the document's folded corner |
 
 ## Export
 

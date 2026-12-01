@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/branding/icon/export/hicolor/256x256/apps/io.github.jordiboehme.flatcraft.png" width="112" height="112" alt="FlatCraft app icon: a sheet of paper on a teal cutting mat, with a quarter circle cut from its corner along a magenta cut line and lifting away">
+  <img src="assets/branding/icon/export/hicolor/256x256/apps/io.github.jordiboehme.flatcraft.png" width="112" height="112" alt="FlatCraft app icon: a sheet of paper on a teal cutting mat. A disc lifts up from its round slot with a magenta cut line, and a dashed magenta triangle marks a cut still to come">
 </p>
 
 <h1 align="center">FlatCraft</h1>
