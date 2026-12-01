@@ -521,10 +521,12 @@ pub struct PlanLook {
 /// they read apart from the design, and travel dotted and faint.
 pub const fn plan_look(line: PlanLine) -> PlanLook {
     match line {
+        // Cuts are heavier than the travel, so the two differ by weight
+        // as well as by colour and pattern.
         PlanLine::Cut => PlanLook {
             ink: PlanInk::Cut,
             alpha: 1.0,
-            width: 1.5,
+            width: 2.0,
             pattern: LinePattern::Solid,
         },
         PlanLine::Weed => PlanLook {
@@ -539,10 +541,10 @@ pub const fn plan_look(line: PlanLine) -> PlanLook {
         PlanLine::Travel => PlanLook {
             ink: PlanInk::Contrast,
             alpha: 0.45,
-            width: 1.8,
+            width: 1.4,
             pattern: LinePattern::Dotted {
                 spacing: 5.0,
-                radius: 0.9,
+                radius: 0.7,
             },
         },
     }
@@ -805,6 +807,20 @@ mod tests {
         assert_eq!(line_colour([0xF4, 0xF1, 0xEA]), [0x1B, 0x1E, 0x22]);
     }
 
+    /// Cuts and travel differ by weight, not only by colour and pattern:
+    /// a cut line is clearly heavier than the travel's dots.
+    #[test]
+    fn cut_lines_outweigh_the_travel() {
+        let cut = plan_look(PlanLine::Cut);
+        let travel = plan_look(PlanLine::Travel);
+        let LinePattern::Dotted { radius, .. } = travel.pattern else {
+            panic!("travel is dotted");
+        };
+        assert!(cut.width >= 1.4 * travel.width, "{} vs {}", cut.width, travel.width);
+        assert!(cut.width >= 1.4 * 2.0 * radius);
+        assert!(travel.alpha < cut.alpha);
+    }
+
     /// The picture draws plan lines from the table the window draws them
     /// from (`plan_look`): weed cuts dashed by the table's dash and gap,
     /// travel dotted at its opacity, cuts solid.
@@ -814,7 +830,7 @@ mod tests {
         let px = |n: f32| f64::from(n);
         let (_, cut) = picture_stroke(plan_look(PlanLine::Cut), mat, px);
         assert!(cut.dash.is_none());
-        assert_eq!(cut.width, 1.5);
+        assert_eq!(cut.width, 2.0);
         let LinePattern::Dashed { dash, gap } = plan_look(PlanLine::Weed).pattern else {
             panic!("weed cuts are dashed");
         };

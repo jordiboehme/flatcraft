@@ -37,8 +37,10 @@ use flatcraft_engine::patterns::{GUIDE, GUIDE_INTRO, GUIDE_TITLE, GuideSetting, 
 const LABEL_OFFSET: Vec2 = Vec2::new(5.0, -4.0);
 /// Rough size of label text at the label font: width per character and
 /// line height, in points.
-const LABEL_CHAR_W: f32 = 6.0;
+const LABEL_CHAR_W: f32 = 6.5;
 const LABEL_H: f32 = 11.0;
+/// The half size of the room a start's dot keeps free of labels.
+const LABEL_DOT: f32 = 4.0;
 
 /// Order numbers and arrows are left out while more starts than this are
 /// on screen; a hint asks to zoom in.
@@ -1919,7 +1921,7 @@ fn draw_toolpaths(
         let look = plan_look(flatcraft_engine::preview::plan_line(tp.kind));
         // The newest drawn path stands out while the timeline is scrubbed.
         let width = if i + 1 == visible && visible < paths.len() {
-            2.5
+            look.width + 1.0
         } else {
             look.width
         };
@@ -1970,7 +1972,10 @@ pub struct Label {
 }
 
 /// Where the order numbers go. Starts within 1 point of each other share
-/// one label ("6, 17"); a label that would cover another moves below it.
+/// one label ("6, 17"). A label sits above and right of its start; when
+/// that spot covers another label or another start's dot, it tries the
+/// other corners (below right, above left, below left), and only then
+/// moves down below what it covered, so numbers never sit on each other.
 pub fn place_labels(starts: &[(usize, Pos2)]) -> Vec<Label> {
     fn bounds(at: Pos2, text: &str) -> Rect {
         Rect::from_min_max(
@@ -1978,6 +1983,8 @@ pub fn place_labels(starts: &[(usize, Pos2)]) -> Vec<Label> {
             Pos2::new(at.x + LABEL_CHAR_W * text.len() as f32, at.y),
         )
     }
+    // A start's dot and the root of its arrow.
+    let dot = |p: Pos2| Rect::from_center_size(p, Vec2::splat(2.0 * LABEL_DOT));
     let mut out: Vec<Label> = Vec::new();
     for (n, start) in starts {
         if let Some(l) = out.iter_mut().find(|l| l.start.distance(*start) <= 1.0) {
@@ -1985,7 +1992,25 @@ pub fn place_labels(starts: &[(usize, Pos2)]) -> Vec<Label> {
             continue;
         }
         let text = n.to_string();
-        let mut at = *start + LABEL_OFFSET;
+        let w = LABEL_CHAR_W * text.len() as f32;
+        let free = |at: Pos2, out: &[Label]| {
+            let mine = bounds(at, &text);
+            !out.iter().any(|l| bounds(l.at, &l.text).intersects(mine))
+                && !starts
+                    .iter()
+                    .any(|(_, p)| p.distance(*start) > 1.0 && dot(*p).intersects(mine))
+        };
+        let corners = [
+            *start + LABEL_OFFSET,
+            *start + Vec2::new(LABEL_OFFSET.x, LABEL_H - LABEL_OFFSET.y),
+            *start + Vec2::new(-LABEL_OFFSET.x - w, LABEL_OFFSET.y),
+            *start + Vec2::new(-LABEL_OFFSET.x - w, LABEL_H - LABEL_OFFSET.y),
+        ];
+        let mut at = corners
+            .iter()
+            .copied()
+            .find(|c| free(*c, &out))
+            .unwrap_or(corners[0]);
         // Each move puts the label below one it covered, so this ends
         // after at most one move per placed label.
         for _ in 0..=out.len() {
@@ -2099,6 +2124,32 @@ mod tests {
         // Far apart labels stay next to their start.
         let far = place_labels(&[(1, Pos2::ZERO), (2, Pos2::new(200.0, 0.0))]);
         assert_eq!(far[1].at, Pos2::new(200.0, 0.0) + LABEL_OFFSET);
+    }
+
+    /// A number never sits on another start's dot: crowded starts (the
+    /// "9" and "10" of two tags meeting at one corner) take another
+    /// corner, and no two labels or a label and a dot overlap.
+    #[test]
+    fn crowded_numbers_keep_off_each_other_and_the_dots() {
+        let starts = [
+            (9, Pos2::new(100.0, 100.0)),
+            (10, Pos2::new(104.0, 104.0)),
+            (11, Pos2::new(108.0, 96.0)),
+            (12, Pos2::new(96.0, 108.0)),
+        ];
+        let labels = place_labels(&starts);
+        assert_eq!(labels.len(), 4);
+        for (i, a) in labels.iter().enumerate() {
+            for b in &labels[i + 1..] {
+                assert!(!label_box(a).intersects(label_box(b)), "{a:?} covers {b:?}");
+            }
+            for (_, p) in &starts {
+                if p.distance(a.start) > 1.0 {
+                    let d = Rect::from_center_size(*p, Vec2::splat(2.0 * LABEL_DOT));
+                    assert!(!label_box(a).intersects(d), "{a:?} covers the dot at {p:?}");
+                }
+            }
+        }
     }
 
     /// A real plan: a square on the default plotter.
