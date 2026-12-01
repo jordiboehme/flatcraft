@@ -153,3 +153,36 @@ fn no_tab_menu_while_a_dialog_is_open() {
     h.run_plan();
     assert!(h.query_by_label("Close other tabs").is_none());
 }
+
+/// A file manager that always refuses.
+struct RefusingRevealer;
+
+impl flatcraft::ui::files::Revealer for RefusingRevealer {
+    fn reveal(&mut self, _file: &std::path::Path) -> Result<(), String> {
+        Err("no file manager".into())
+    }
+}
+
+#[test]
+fn a_failed_reveal_names_the_project_like_its_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = dir.path().join("Stickers.flatcraft");
+    s.lock()
+        .unwrap()
+        .execute("project.save", json!({ "path": path }), Origin::User)
+        .unwrap();
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_revealer(RefusingRevealer));
+    open_menu(&mut h, "Stickers");
+    h.get_by_role_and_label(Role::Button, reveal_menu_label())
+        .click();
+    h.run_plan();
+    let texts: Vec<String> = app(&h).ui.toasts.iter().map(|t| t.text.clone()).collect();
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.contains("of Stickers:") && t.contains("no file manager")),
+        "{texts:?}"
+    );
+    assert!(!texts.iter().any(|t| t.contains(".flatcraft")), "{texts:?}");
+}

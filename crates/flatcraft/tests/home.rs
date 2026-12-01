@@ -241,6 +241,7 @@ fn a_missing_recent_project_can_be_located_or_removed() {
     let other = dir.path().join("lost.flatcraft");
     s.lock().unwrap().prefs.recent_projects = vec![gone.clone(), other.clone()];
     let picker = FakePicker::answering([moved.clone()]);
+    let requests = picker.requests.clone();
     let mut h = harness_with(&dir, s.clone(), |a| a.with_file_picker(picker));
     assert!(texts(&h).contains(&"File moved or deleted".to_string()));
     // Locate the first one.
@@ -249,6 +250,13 @@ fn a_missing_recent_project_can_be_located_or_removed() {
         .unwrap()
         .click();
     wait_for_source_check(&mut h);
+    {
+        // The dialog's title names the project as the list does; the file
+        // name it suggests keeps the extension.
+        let asked = requests.lock().unwrap();
+        assert_eq!(asked[0].title, "Locate old place");
+        assert_eq!(asked[0].file_name.as_deref(), Some("old place.flatcraft"));
+    }
     assert_eq!(
         s.lock().unwrap().doc().path.as_deref(),
         Some(moved.as_path())

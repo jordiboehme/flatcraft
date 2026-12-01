@@ -1556,7 +1556,7 @@ impl FlatCraftApp {
             }
             Action::LocateRecent(old) => {
                 let req = files::FileRequest {
-                    title: format!("Locate {}", display_name(&old)),
+                    title: format!("Locate {}", project_name(&old)),
                     filters: vec![files::filter("FlatCraft project", &[PROJECT_EXTENSION])],
                     file_name: Some(display_name(&old)),
                     ..Default::default()
@@ -1693,7 +1693,7 @@ impl FlatCraftApp {
                 if let Err(e) = self.revealer.reveal(&file) {
                     self.toast(Toast::error(format!(
                         "Cannot open the folder of {}: {e}",
-                        display_name(&file)
+                        project_name(&file)
                     )));
                 }
             }
