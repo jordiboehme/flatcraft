@@ -257,11 +257,12 @@ normalized to (direction, endpoint, hex) lines for replay tests. [1] U
 The M2 knife model (host compensation, the simulator, the time estimate) rests on a few assumptions
 that only a real machine can confirm. They are answered in M3 with test cuts on the Cameo 2 (the
 test patterns, `tools.offset_series`) and with captures (`docs/capture.md`, run list 6.4). Until
-then the values below are assumptions, not facts. [1] U
+then the values below are assumptions, not facts. The numbers go on from the list above, and its
+question 14 (decimals or half units in `D`; M2 assumes whole units, 20 per mm) belongs here too: a capture of Studio's `D` lines, then a
+test cut with half units. [1] U
 
 | # | Question | What M2 assumes | How M3 finds out |
 |---|---|---|---|
-| 14 | Are decimals or finer units accepted in `D`? | Whole units, 20 per mm | Question 14 above: a capture of Studio's `D` lines, then a test cut with half units |
 | 15 | Does the blade keep its heading while lifted? | Yes: the tracked heading carries over every lift | Test cut: lines that start at a known heading after a lift, compared with and without a swivel in place |
 | 16 | What is the swivel cut-off angle per material? | 90 deg for every material (`SWIVEL_MAX_DEG`, provisional) | Test cuts with swivels of 45, 60, 90 and 120 deg on paper, cardstock and vinyl |
 | 17 | What does `FC` do with many short segments? | Nothing special: firmware compensation treats each vertex alike | A capture and a test cut of a finely flattened circle with `FC18`, compared with host mode (`FC0`) |

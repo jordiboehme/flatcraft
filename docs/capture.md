@@ -217,6 +217,23 @@ For every mat run:
 
 Wrong measurements are fine. Write down what you see, even if it looks odd. The odd ones teach most.
 
+### 6.3 Check run 0 and run 1 right away
+
+After run 0 and again after run 1, do not wait for the end of the session. Save the pcapng in `~/Desktop/captures/` and run the tool at once (Part 7):
+
+```
+cargo xtask capture ~/Desktop/captures/connect__studio-start.pcapng
+cargo xtask capture ~/Desktop/captures/sheet__baseline.pcapng
+```
+
+Then check three things before you run the rest of the list:
+
+- In Wireshark you see `URB_BULK out` packets to the Cameo.
+- The tool printed a device address and no "no commands found" warning.
+- The `.gpgl.txt` file has commands and none of them appear doubled.
+
+If one check fails, stop and fix the setup first.
+
 ### 6.4 Knife runs and test cuts (M3)
 
 FlatCraft's knife simulator and its host compensation rest on a few guesses that only the real
@@ -238,23 +255,6 @@ the note file like for every other run.
 
 The test cuts need FlatCraft's USB output, which comes in M3. Until then they wait; the capture
 runs (21, 24, 25) can be done with the rest of the session.
-
-### 6.3 Check run 0 and run 1 right away
-
-After run 0 and again after run 1, do not wait for the end of the session. Save the pcapng in `~/Desktop/captures/` and run the tool at once (Part 7):
-
-```
-cargo xtask capture ~/Desktop/captures/connect__studio-start.pcapng
-cargo xtask capture ~/Desktop/captures/sheet__baseline.pcapng
-```
-
-Then check three things before you run the rest of the list:
-
-- In Wireshark you see `URB_BULK out` packets to the Cameo.
-- The tool printed a device address and no "no commands found" warning.
-- The `.gpgl.txt` file has commands and none of them appear doubled.
-
-If one check fails, stop and fix the setup first.
 
 ## Part 7: turn each capture into fixtures
 
