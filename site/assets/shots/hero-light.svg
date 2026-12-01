@@ -3,11 +3,11 @@
   <g fill="none" stroke-width="4.199999999999999">
     <circle cx="444.0" cy="314.0" r="61.599999999999994" stroke="#2BB3A3"/>
     <rect x="556.0" y="258.0" width="125.99999999999999" height="125.99999999999999" rx="11.2" stroke="#2BB3A3"/>
-    <path d="M780.0 249.6 l33.599999999999994 70.0 75.6 5.6 -56.0 50.4 16.799999999999997 75.6 -70.0 -39.199999999999996 -70.0 39.199999999999996 16.799999999999997 -75.6 -56.0 -50.4 75.6 -5.6z" stroke="#F2A33A"/>
+    <path d="M780.0 249.6 l33.599999999999994 70.0 75.6 5.6 -56.0 50.4 16.799999999999997 75.6 -70.0 -39.199999999999996 -70.0 39.199999999999996 16.799999999999997 -75.6 -56.0 -50.4 75.6 -5.6z" stroke="#B0145A"/>
   </g>
 <rect width="1440" height="900" fill="#F4F5F7" fill-opacity="0.35"/>
   <g font-family="'IBM Plex Sans', system-ui, sans-serif" text-anchor="middle">
-    <rect x="340.0" y="375.0" width="760" height="150" rx="10" fill="#FFFFFF" stroke="#F2A33A" stroke-width="3" stroke-dasharray="12 8"/>
+    <rect x="340.0" y="375.0" width="760" height="150" rx="10" fill="#FFFFFF" stroke="#B0145A" stroke-width="3" stroke-dasharray="12 8"/>
     <text x="720.0" y="416.0" font-size="16" font-weight="600" letter-spacing="3" fill="#5E6670">PLACEHOLDER SCREENSHOT</text>
     <text x="720.0" y="456.0" font-size="32" font-weight="600" fill="#1B1E22">Prepare workspace</text>
     <text x="720.0" y="490.0" font-size="17" fill="#5E6670">Gift tags sample on the mat - light theme - 2880 x 1800 px</text>
