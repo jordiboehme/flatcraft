@@ -171,3 +171,38 @@ fn every_file_a_test_reads_runs_the_tests() {
         "these files are read by the code, but a change to only them skips the tests in CI; add them to the classifier's code patterns in .github/workflows/ci.yml: {skipped:?}"
     );
 }
+
+/// The Rust version is written in four places: rust-toolchain.toml (what
+/// rustup installs), Cargo.toml's rust-version and the cargo-deny steps of
+/// ci.yml and security.yml (their container does not read the toolchain
+/// file). They must agree.
+#[test]
+fn the_rust_version_is_the_same_everywhere() {
+    let read = |p: &str| std::fs::read_to_string(root().join(p)).unwrap();
+    let value = |text: &str, key: &str| -> Vec<String> {
+        text.lines()
+            .filter_map(|l| l.trim().strip_prefix(key))
+            .map(|v| {
+                v.trim()
+                    .trim_start_matches('=')
+                    .trim()
+                    .trim_matches(|c| c == '"' || c == '\'')
+                    .to_string()
+            })
+            .collect()
+    };
+    let toolchain = value(&read("rust-toolchain.toml"), "channel");
+    assert_eq!(toolchain.len(), 1, "{toolchain:?}");
+    let want = &toolchain[0];
+    for (file, key) in [
+        ("Cargo.toml", "rust-version"),
+        (".github/workflows/ci.yml", "rust-version:"),
+        (".github/workflows/security.yml", "rust-version:"),
+    ] {
+        let found = value(&read(file), key);
+        assert!(!found.is_empty(), "no {key} in {file}");
+        for v in found {
+            assert_eq!(&v, want, "{file} says {v}, rust-toolchain.toml says {want}");
+        }
+    }
+}
