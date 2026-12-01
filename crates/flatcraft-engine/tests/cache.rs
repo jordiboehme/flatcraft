@@ -906,3 +906,51 @@ fn cut_geometry_if_ready_never_builds() {
     };
     assert!(none.cut_geometry_if_ready().is_none(), "no seed");
 }
+
+/// Two workers asking for the cut geometry of one key (the canvas and the
+/// plan of one document state) share one build: the second one waits for
+/// the first instead of building again, and both get the same geometry.
+#[test]
+fn two_workers_of_one_key_build_the_cut_geometry_once() {
+    use flatcraft_engine::job::{JobInput, cut_builds, waiting_for};
+    use std::sync::{Mutex, mpsc};
+    let d = dirs();
+    let mut s = session(&d);
+    for x in [0, 30, 60] {
+        import(
+            &mut s,
+            &svg(&format!(r#"<rect x="{x}" y="0" width="20" height="20"/>"#)),
+            "square",
+        );
+    }
+    let input = JobInput::of(&s).unwrap().with_seed(None);
+    let key = (u64::MAX, 22, 32);
+    let (first, second) = (input.clone().shared(key), input.shared(key));
+    let before = cut_builds();
+    // The first worker stops in its build until the test opens the gate.
+    let (inside_tx, inside_rx) = mpsc::channel::<()>();
+    let (gate_tx, gate_rx) = mpsc::channel::<()>();
+    let gate = Mutex::new(Some((inside_tx, gate_rx)));
+    let a = std::thread::spawn(move || {
+        first.cut_geometry_until(&|| {
+            if let Some((inside, open)) = gate.lock().unwrap().take() {
+                inside.send(()).unwrap();
+                open.recv().unwrap();
+            }
+            false
+        })
+    });
+    inside_rx.recv().unwrap();
+    let b = std::thread::spawn(move || second.cut_geometry());
+    // The second one waits for the first build, it does not start its own
+    // (one that built on its own would end while the first one is held).
+    while waiting_for(key) == 0 && !b.is_finished() {
+        std::thread::yield_now();
+    }
+    assert!(!b.is_finished(), "the second worker built on its own");
+    assert_eq!(cut_builds() - before, 1);
+    gate_tx.send(()).unwrap();
+    let (ga, gb) = (a.join().unwrap().unwrap(), b.join().unwrap());
+    assert!(Arc::ptr_eq(&ga, &gb), "one geometry for both");
+    assert_eq!(cut_builds() - before, 1, "one build for the key");
+}

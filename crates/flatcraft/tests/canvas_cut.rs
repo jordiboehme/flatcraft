@@ -630,3 +630,25 @@ fn snapshot(h: &mut AppHarness) -> flatcraft::ui::prepare::Snapshot {
     let ctx = h.ctx.clone();
     flatcraft::ui::prepare::snapshot(app_mut(h), &ctx)
 }
+
+/// With the plan wanted in Prepare (the kept and waste overlay; the
+/// troubleshooter and the import report want it the same way), the canvas
+/// worker and the plan worker need the same cold cut geometry: one builds
+/// it, the other waits for that build or takes it, so it is built once.
+#[test]
+fn the_canvas_and_the_plan_build_one_cold_cut_geometry() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    overlapping(&s, "merged_outline");
+    let before = flatcraft_engine::job::cut_builds();
+    let mut h = harness(&dir, s.clone(), false);
+    app_mut(&mut h).ui.prepare.show_kept_waste = true;
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    assert!(
+        app(&h).ui.prepare.cut_view.shown().is_some(),
+        "the canvas got it"
+    );
+    assert!(app(&h).ui.cut.job().is_some(), "the plan got it");
+    assert_eq!(flatcraft_engine::job::cut_builds() - before, 1);
+}

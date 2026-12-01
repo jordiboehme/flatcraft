@@ -589,6 +589,8 @@ pub struct JobInput {
 pub struct CutSeed {
     seed: Option<Arc<CutGeometry>>,
     resolved: std::sync::OnceLock<Arc<CutGeometry>>,
+    /// The key under which workers share one build (see [`ShareKey`]).
+    share: Option<ShareKey>,
 }
 
 impl CutSeed {
@@ -597,6 +599,139 @@ impl CutSeed {
         Self {
             seed,
             resolved: std::sync::OnceLock::new(),
+            share: None,
+        }
+    }
+}
+
+/// The key under which the window's workers share one build of the cut
+/// geometry: the document, its revision and the profiles' revision. Two
+/// inputs with the same key have the same objects and the same knife, so
+/// while one worker builds, another one of the same key waits for that
+/// build instead of making its own. Only workers wait; a frame never
+/// builds (it reads `cut_geometry_if_ready`).
+pub type ShareKey = (u64, u64, u64);
+
+/// One build of a shared key: its result once it ended (`Some(None)` when
+/// it stopped), and how many wait for it.
+#[derive(Default)]
+struct Flight {
+    result: std::sync::Mutex<Option<Option<Arc<CutGeometry>>>>,
+    done: std::sync::Condvar,
+    waiting: std::sync::atomic::AtomicUsize,
+}
+
+/// The shared builds running now, and the last one that ended (held
+/// weakly: the document's cache keeps it alive while it is used).
+#[derive(Default)]
+struct Flights {
+    running: std::collections::HashMap<ShareKey, Arc<Flight>>,
+    last: Option<(ShareKey, std::sync::Weak<CutGeometry>)>,
+}
+
+static FLIGHTS: std::sync::LazyLock<std::sync::Mutex<Flights>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// How many cut geometry builds inputs started (tests).
+static CUT_BUILDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// How often a waiting worker looks at its own stop flag.
+const SHARE_POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
+fn flights() -> std::sync::MutexGuard<'static, Flights> {
+    FLIGHTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// How many builds of the cut geometry inputs started in this process,
+/// leaving out the ones their seed answered (tests: two workers of one
+/// key start one).
+pub fn cut_builds() -> u64 {
+    CUT_BUILDS.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// How many workers wait for the running build of `key` (tests).
+pub fn waiting_for(key: ShareKey) -> usize {
+    flights()
+        .running
+        .get(&key)
+        .map_or(0, |f| f.waiting.load(std::sync::atomic::Ordering::SeqCst))
+}
+
+/// The cut geometry of `key`: the build another worker runs for it, or the
+/// one that just ended, else `build`, which then runs here and is shared
+/// with every worker that asks meanwhile. A waiting worker gives up with
+/// `None` when its own `stop` says so; when the build it waits for stopped,
+/// it builds itself.
+fn shared_build(
+    key: ShareKey,
+    stop: &dyn Fn() -> bool,
+    build: impl FnOnce() -> Option<Arc<CutGeometry>>,
+) -> Option<Arc<CutGeometry>> {
+    use std::sync::atomic::Ordering;
+    let mut build = Some(build);
+    loop {
+        let (flight, mine) = {
+            let mut f = flights();
+            if let Some((k, g)) = &f.last
+                && *k == key
+                && let Some(g) = g.upgrade()
+            {
+                return Some(g);
+            }
+            match f.running.get(&key) {
+                Some(flight) => (flight.clone(), false),
+                None => {
+                    let flight = Arc::new(Flight::default());
+                    f.running.insert(key, flight.clone());
+                    (flight, true)
+                }
+            }
+        };
+        if mine {
+            let got = build.take().and_then(|b| b());
+            {
+                let mut f = flights();
+                f.running.remove(&key);
+                if let Some(g) = &got {
+                    f.last = Some((key, Arc::downgrade(g)));
+                }
+            }
+            *flight
+                .result
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(got.clone());
+            flight.done.notify_all();
+            return got;
+        }
+        flight.waiting.fetch_add(1, Ordering::SeqCst);
+        let waited = {
+            let mut r = flight
+                .result
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            loop {
+                if let Some(got) = r.as_ref() {
+                    break Some(got.clone());
+                }
+                if stop() {
+                    break None;
+                }
+                r = flight
+                    .done
+                    .wait_timeout(r, SHARE_POLL)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .0;
+            }
+        };
+        flight.waiting.fetch_sub(1, Ordering::SeqCst);
+        match waited {
+            // Stopped here: nothing is kept.
+            None => return None,
+            Some(Some(g)) => return Some(g),
+            // The other build stopped: build here (the loop starts one).
+            Some(None) => {}
         }
     }
 }
@@ -638,17 +773,45 @@ impl JobInput {
     /// seed where it still fits. Every reader of the input (the build, the
     /// export, the report) shares it.
     pub fn cut_geometry(&self) -> Arc<CutGeometry> {
+        if let Some(key) = self.cut.share
+            && self.cut.resolved.get().is_none()
+            && let Some(g) = shared_build(key, &|| false, || Some(self.build_cut_geometry()))
+        {
+            return self.cut.resolved.get_or_init(|| g).clone();
+        }
         self.cut
             .resolved
-            .get_or_init(|| {
-                cutgeom::objects_cut_geometry(
-                    &self.objects,
-                    self.tolerance_mm(),
-                    self.min_width_mm(),
-                    self.cut.seed.as_ref(),
-                )
-            })
+            .get_or_init(|| self.build_cut_geometry())
             .clone()
+    }
+
+    fn build_cut_geometry(&self) -> Arc<CutGeometry> {
+        self.count_build();
+        cutgeom::objects_cut_geometry(
+            &self.objects,
+            self.tolerance_mm(),
+            self.min_width_mm(),
+            self.cut.seed.as_ref(),
+        )
+    }
+
+    /// Counts a build its seed does not answer (see [`cut_builds`]).
+    fn count_build(&self) {
+        let seeded = self
+            .cut
+            .seed
+            .as_ref()
+            .is_some_and(|g| g.is_for(&self.objects, self.tolerance_mm(), self.min_width_mm()));
+        if !seeded {
+            CUT_BUILDS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// The input with the key its workers share a build under (see
+    /// [`ShareKey`]).
+    pub fn shared(mut self, key: ShareKey) -> Self {
+        self.cut.share = Some(key);
+        self
     }
 
     /// [`JobInput::cut_geometry`] that gives up when `stop` says so
@@ -658,13 +821,20 @@ impl JobInput {
         if let Some(g) = self.cut.resolved.get() {
             return Some(g.clone());
         }
-        let built = cutgeom::objects_cut_geometry_until(
-            &self.objects,
-            self.tolerance_mm(),
-            self.min_width_mm(),
-            self.cut.seed.as_ref(),
-            stop,
-        )?;
+        let build = || {
+            self.count_build();
+            cutgeom::objects_cut_geometry_until(
+                &self.objects,
+                self.tolerance_mm(),
+                self.min_width_mm(),
+                self.cut.seed.as_ref(),
+                stop,
+            )
+        };
+        let built = match self.cut.share {
+            Some(key) => shared_build(key, stop, build)?,
+            None => build()?,
+        };
         Some(self.cut.resolved.get_or_init(|| built).clone())
     }
 
@@ -771,7 +941,9 @@ impl JobInput {
     /// The input with the cut geometry `seed` to start from (a window
     /// passes the document's cached one, see `DocState::cached_cut_geometry`).
     pub fn with_seed(mut self, seed: Option<Arc<CutGeometry>>) -> Self {
+        let share = self.cut.share;
         self.cut = CutSeed::new(seed);
+        self.cut.share = share;
         self
     }
 }

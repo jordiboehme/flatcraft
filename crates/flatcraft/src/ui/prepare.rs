@@ -1334,7 +1334,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             (Some(g), _, _) => Some(g),
             (None, Some(p), Some(m)) if ask_cut && !cut_view.asked(cut_key) => {
                 Some(Err(JobInput::from_parts(&st.document, p.clone(), m)
-                    .with_seed(st.cached_cut_geometry())))
+                    .with_seed(st.cached_cut_geometry())
+                    .shared(cut_key)))
             }
             _ => None,
         };
@@ -1383,8 +1384,11 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             job_input: want_job.then(|| match (&plotter, &material) {
                 // The document's cached cut geometry seeds the build,
                 // which runs outside the lock (`CutState::update`).
+                // The canvas worker builds under the same key: one build
+                // serves both.
                 (Some(p), Some(m)) => Ok(JobInput::from_parts(&st.document, p.clone(), m)
-                    .with_seed(st.cached_cut_geometry())),
+                    .with_seed(st.cached_cut_geometry())
+                    .shared(cut_key)),
                 _ => JobInput::of(&s),
             }),
             output_pref: s.prefs.output_dir.clone(),
