@@ -71,9 +71,11 @@ fn rate_button(dir: &tempfile::TempDir) -> String {
     outcome::rate_label(log.to_rate("vinyl").unwrap())
 }
 
-/// Clicks the rate button `label` in the Material list. It can sit at
-/// the window's bottom edge, where a click on its centre may miss, so it
-/// is scrolled into view first.
+/// Clicks the rate button `label` in the Material list, scrolled into
+/// view first. The scroll is a guard against a layout change that moves
+/// the button out of view; today it is in view and the scroll does
+/// nothing. A flake of these clicks was seen once (Task 60) and its cause
+/// is unconfirmed.
 fn click_rate(h: &mut AppHarness, label: &str) {
     h.get_by_role_and_label(Role::Button, label).scroll_to_me();
     settle(h);
