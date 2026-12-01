@@ -48,12 +48,80 @@ screenshots follow the toggle too: `site.js` switches every `<source data-theme-
 hero picture is above the fold, so a small inline script right after it switches its source
 at once, before the deferred `site.js` has loaded.
 
+## Downloads: the asset-name contract
+
+The download links never name a version. They use GitHub's stable "latest" URLs,
+`https://github.com/jordiboehme/flatcraft/releases/latest/download/<asset>`, so they always
+point at the newest release. The release workflow must publish exactly these asset names:
+
+| Platform | Asset |
+|---|---|
+| macOS, universal (Apple silicon and Intel), signed and notarized | `FlatCraft-macos-universal.dmg` |
+| Windows x64 | `FlatCraft-windows-x64.zip` |
+| Windows arm64 | `FlatCraft-windows-arm64.zip` |
+| Linux x64 | `FlatCraft-linux-x64.tar.gz` |
+| Linux arm64 | `FlatCraft-linux-arm64.tar.gz` |
+| Checksums (`sha256sum` format: hash, two spaces, name) | `SHA256SUMS` |
+| Homebrew | `brew install --cask jordiboehme/tap/flatcraft` |
+
+Renaming an asset breaks the website's links. Change both together.
+
+## Release data at deploy time
+
+`site/index.html` has markers around the parts that depend on the release:
+
+| Marker | Fallback (no release yet) | Filled in |
+|---|---|---|
+| `<!--release:title-->Latest release<!--/release:title-->` | "Latest release" | "FlatCraft v0.1.0 - released 5 March 2027" |
+| `<!--release:notes-->...<!--/release:notes-->` | a link to `releases/latest` | a link to the release's own page (`html_url`) |
+| `<!--release:size:<asset>--><!--/release:size:<asset>-->` | empty, hidden by CSS | the file size, for example "48.2 MB" |
+| `<!--release:sums--><!--/release:sums-->` | empty | a `<pre>` with one SHA-256 per file, inside the Checksums disclosure |
+
+The deploy job copies `site/` to a temporary folder and runs `.github/scripts/site-release.sh`
+on the copy. The script (POSIX sh, jq and awk, nothing else) reads
+`gh api repos/jordiboehme/flatcraft/releases/latest` with the job's token (`contents: read`):
+the tag, the published date, `html_url`, and each asset's name, size and `digest`. When an asset
+has no digest, it reads the hashes from the `SHA256SUMS` asset instead. It replaces only the text
+between each pair of markers, HTML-escaped. When the API answers 404 (no release yet), the
+script changes nothing and the page keeps its fallback text. Any other API error fails the job,
+so a broken token never publishes a half-filled page. The repository files are never changed,
+and nothing is fetched by the browser at run time.
+
+A marker pair must stay on one line. A new marker needs a value in the script; an unknown key
+keeps its fallback.
+
+Test it locally without the API:
+
+```sh
+cp -R site /tmp/site-test
+RELEASE_JSON=release.json sh .github/scripts/site-release.sh /tmp/site-test   # a saved API answer
+RELEASE_JSON=404 sh .github/scripts/site-release.sh /tmp/site-test            # no release yet
+```
+
+`SUMS_FILE=<file>` stands in for the `SHA256SUMS` download in a test.
+
 ## Deploy
 
-`.github/workflows/pages.yml` deploys `site/` on every push to `main` that changes `site/**`
-(or the workflow), and on demand from the Actions tab (Run workflow). It uses the official
-`actions/configure-pages`, `actions/upload-pages-artifact` and `actions/deploy-pages`, pinned by
-commit SHA, into the `github-pages` environment.
+`.github/workflows/pages.yml` deploys on:
+
+- a push to `main` that changes `site/**`, the script or the workflow;
+- a published release (`release: published`), so the version and sizes show up right away;
+- demand from the Actions tab (Run workflow).
+
+It always builds from `main` (a release event checks out `main`, not the tag). It uses the
+official `actions/configure-pages`, `actions/upload-pages-artifact` and `actions/deploy-pages`,
+pinned by commit SHA, into the `github-pages` environment.
+
+Two things for the release workflow:
+
+- A release created with the workflow's own `GITHUB_TOKEN` does not start other workflows, so
+  `release: published` would not fire. Either create the release with a GitHub App or personal
+  token, or end the release workflow with `gh workflow run pages.yml --ref main` (a
+  `workflow_dispatch` is allowed with `GITHUB_TOKEN`; the job then needs `actions: write`).
+- The `github-pages` environment only accepts deployments from allowed branches. The release
+  event runs with the tag as its ref, so either allow the release tags (for example `v*`) under
+  Settings > Environments > github-pages > Deployment branches and tags, or use the
+  `workflow_dispatch` route above, which runs on `main`.
 
 ## One-time setup (repository owner)
 
