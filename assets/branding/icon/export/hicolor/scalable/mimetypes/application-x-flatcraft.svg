@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="t d">
+  <title id="t">FlatCraft project file</title>
+  <desc id="d">A FlatCraft project file: a page of paper whose top right corner is cut out as a quarter circle, with the cut piece lifting off it.</desc>
+  <style>
+    /* FlatCraft palette. Every icon source carries the same block; export.py checks that they agree. */
+    svg {
+      --mat: #0E3533;          /* mat teal: the plate */
+      --mat-deep: #0A2120;     /* deep mat: plate bottom, shadows, outlines */
+      --mat-line: #7FE0D2;     /* the mat's printed grid */
+      --teal: #2BB3A3;         /* second brand colour: plate rim, the document's piece */
+      --cut: #FF3D8B;          /* neon magenta: the cut line only, never an area */
+      --cut-ink: #B0145A;      /* magenta for thin lines on light grounds */
+      --paper: #F3ECDD;        /* the sheet */
+      --paper-bright: #FBF8F1; /* the lifted piece, the document page */
+    }
+  </style>
+  <defs>
+    <filter id="lift" x="-0.4" y="-0.4" width="1.8" height="1.8" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="16"/>
+      <feOffset dx="-12" dy="24" result="b"/>
+      <feFlood style="flood-color:#0A2120" flood-opacity="0.55"/>
+      <feComposite in2="b" operator="in"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="contact" x="-0.1" y="-0.1" width="1.2" height="1.2" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="3"/>
+      <feOffset dy="4" result="b"/>
+      <feFlood style="flood-color:#0A2120" flood-opacity="0.45"/>
+      <feComposite in2="b" operator="in"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <path id="page" d="M212 146H500A284 284 0 0 0 784 430V938Q784 974 748 974H212Q176 974 176 938V182Q176 146 212 146Z" style="fill:#FBF8F1;stroke:#0A2120" stroke-opacity="0.6" stroke-width="12" stroke-linejoin="round"/>
+  <path id="cut-line" d="M500 146A284 284 0 0 0 784 430" style="fill:none;stroke:#B0145A" stroke-width="14" stroke-linecap="round"/>
+  <path id="piece" d="M584 56H874V346A290 290 0 0 1 584 56Z" style="fill:#2BB3A3" filter="url(#lift)"/>
+</svg>

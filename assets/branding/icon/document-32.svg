@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" role="img" aria-labelledby="t d">
+  <title id="t">FlatCraft project file, 32 px</title>
+  <desc id="d">A FlatCraft project file: a page of paper whose top right corner is cut out as a quarter circle, with the cut piece lifting off it. Drawn for 32 px.</desc>
+  <style>
+    /* FlatCraft palette. Every icon source carries the same block; export.py checks that they agree. */
+    svg {
+      --mat: #0E3533;          /* mat teal: the plate */
+      --mat-deep: #0A2120;     /* deep mat: plate bottom, shadows, outlines */
+      --mat-line: #7FE0D2;     /* the mat's printed grid */
+      --teal: #2BB3A3;         /* second brand colour: plate rim, the document's piece */
+      --cut: #FF3D8B;          /* neon magenta: the cut line only, never an area */
+      --cut-ink: #B0145A;      /* magenta for thin lines on light grounds */
+      --paper: #F3ECDD;        /* the sheet */
+      --paper-bright: #FBF8F1; /* the lifted piece, the document page */
+    }
+  </style>
+  <defs>
+  </defs>
+  <path id="page" d="M5.5 7.5H15A8.5 8.5 0 0 0 23.5 16V30.5H5.5V7.5Z" style="fill:var(--paper-bright);stroke:var(--mat-deep)" stroke-opacity="0.75" stroke-width="1" stroke-linejoin="round"/>
+  <path id="piece" d="M18 4H27V13A9 9 0 0 1 18 4Z" style="fill:var(--teal)"/>
+</svg>

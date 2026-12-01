@@ -1,0 +1,98 @@
+# FlatCraft branding
+
+## The app icon
+
+A sheet of paper on the teal cutting mat. A quarter circle is cut out of its top right corner,
+and the cut piece lifts up and away from the sheet. The magenta line is the path the blade took.
+No letter, no tool: the icon shows the cut itself, so it works at 16 px as well as at 1024 px.
+
+There is one app icon, used everywhere: dock, taskbar, the app's own bar, this README and the
+website. The `.flatcraft` project files get a document icon built from the same parts: a page
+whose corner is the cut-out, with the cut piece in teal lifting off it.
+
+## Sources
+
+All sources are plain SVG files in [`icon/`](icon). Open them in a browser or in any SVG editor.
+
+| File | What it is | Used for |
+|---|---|---|
+| `app-macos.svg` | macOS master: Apple's grid, an 824 px plate with a 100 px inset on 1024, and a soft plate shadow | `.icns` from 64 px up, the dock |
+| `app.svg` | Windows and Linux master: edge to edge (plate about 94 %), no outer shadow | `.ico` and hicolor from 64 px up, the scalable SVG |
+| `app-16.svg`, `app-24.svg`, `app-32.svg`, `app-48.svg` | Drawings for small sizes on the edge-to-edge plate: whole pixels, no grid, nothing tilted | `.ico` and hicolor at those sizes, the favicon (16) and the website mark (32) |
+| `app-macos-16.svg`, `app-macos-32.svg` | The same small drawings on Apple's grid | `.icns` at 16 and 32 (32 also serves 16@2x) |
+| `app-touch.svg` | Full-bleed square, no rounded corners (iOS adds its own mask) | the 180 px `apple-touch-icon.png` |
+| `document.svg` | The `.flatcraft` document icon | `.icns`, `.ico` and hicolor from 64 px up |
+| `document-16.svg` ... `document-48.svg` | Small drawings of the document icon | 16, 24, 32 and 48 px |
+| `../og-image.html` | The website's social image (1200 x 630), with the mark's parts on the mat | `site/assets/img/og-image.png` |
+
+The plate is a superellipse (`|x|^5 + |y|^5 = 1`). It has continuous curvature like Apple's
+icon shape, not circular corner arcs. `icon/squircle.py X Y SIZE [STEPS]` prints its path, for
+example `python3 assets/branding/icon/squircle.py 100 100 824` for the macOS plate.
+
+The macOS plate shadow is y 10 px, blur 10 px, black at 30 % (on 1024). This is an
+approximation of Apple's template shadow, written from memory, not checked against Apple's
+template file. It lives in one place, the `plate-shadow` filter in `app-macos.svg`. Swap in
+the exact values when you have Apple's template at hand.
+
+## Colours
+
+Every source starts with the same `<style>` block of CSS custom properties. To change a colour,
+change it in every source (a search and replace over `icon/*.svg` and `og-image.html`), then
+export again. The export stops if the SVG sources do not agree.
+
+| Variable | Value | Role |
+|---|---|---|
+| `--mat` | `#0E3533` | the plate (mat teal), top |
+| `--mat-deep` | `#0A2120` | the plate bottom, shadows, outlines |
+| `--mat-line` | `#7FE0D2` | the mat's printed grid |
+| `--teal` | `#2BB3A3` | second brand colour: the plate rim, the document's piece, "Craft" on the social image |
+| `--cut` | `#FF3D8B` | neon magenta: the cut line only, never an area |
+| `--cut-ink` | `#B0145A` | magenta for thin lines on light grounds (the document's cut line) |
+| `--paper` | `#F3ECDD` | the sheet |
+| `--paper-bright` | `#FBF8F1` | the lifted piece, the document page |
+
+## Export
+
+Needs Python 3 with Pillow, `rsvg-convert` (librsvg, `brew install librsvg`), `iconutil`
+(part of macOS) and Google Chrome for the social image (`CHROME=/path/to/chrome` if it is not
+in `/Applications`).
+
+```sh
+python3 assets/branding/icon/export.py            # everything
+python3 assets/branding/icon/export.py --no-og    # everything but the social image
+```
+
+`rsvg-convert` does not read CSS variables, so the script first replaces every `var(--x)` with
+its colour. It then writes, from the sources only:
+
+| Output | Made from |
+|---|---|
+| `icon/export/io.github.jordiboehme.flatcraft.icns` | `app-macos-16`, `app-macos-32`, then `app-macos.svg` (16 to 512 at @1x and @2x) |
+| `icon/export/io.github.jordiboehme.flatcraft.ico` | `app-16` ... `app-48`, then `app.svg` at 64 and 256 |
+| `icon/export/hicolor/<N>x<N>/apps/io.github.jordiboehme.flatcraft.png` | N = 16, 24, 32, 48 (small drawings), 64, 128, 256, 512 (`app.svg`) |
+| `icon/export/hicolor/scalable/apps/io.github.jordiboehme.flatcraft.svg` | `app.svg`, colours resolved |
+| `icon/export/application-x-flatcraft.icns`, `.ico` | the document sources, same size rules |
+| `icon/export/hicolor/<N>x<N>/mimetypes/application-x-flatcraft.png`, `scalable/mimetypes/application-x-flatcraft.svg` | the document sources |
+| `icon/export/io.github.jordiboehme.flatcraft-1024.png`, `...-macos-1024.png` | the two masters at 1024 |
+| `site/favicon.svg`, `site/assets/img/mark.svg` | `app-16.svg` and `app-32.svg`, colours resolved |
+| `site/assets/img/apple-touch-icon.png` | `app-touch.svg` at 180, opaque |
+| `site/assets/img/og-image.png` | `og-image.html`, screenshot by headless Chrome |
+| `icon-dark.png`, `icon-light.png` (1024), `icon-dark-256.png`, `icon-light-256.png` | `app-macos.svg`. Old names the app still loads, see below |
+
+Check a container after an export:
+
+```sh
+iconutil -c iconset assets/branding/icon/export/io.github.jordiboehme.flatcraft.icns -o /tmp/check.iconset
+python3 -c "from PIL import Image; im = Image.open('assets/branding/icon/export/io.github.jordiboehme.flatcraft.ico'); print(im.info['sizes'])"
+```
+
+## Old file names
+
+`crates/flatcraft/src/main.rs` still loads `assets/branding/icon-dark.png` as the window icon.
+Until the release work wires the files in `icon/export/` into the app bundle, the Windows
+resource and the Linux package, the four old names hold the new icon (the macOS master), so the
+app shows the new icon already. Remove them once nothing loads them.
+
+## Banner
+
+`banner.html` renders `banner.png`, the picture in the README.

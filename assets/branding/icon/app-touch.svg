@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="t d">
+  <title id="t">FlatCraft touch icon</title>
+  <desc id="d">A square sheet of paper lies on a teal cutting mat. A quarter circle has been cut out of its top right corner, and the cut piece lifts up and away from the sheet, beside its magenta cut line.</desc>
+  <style>
+    /* FlatCraft palette. Every icon source carries the same block; export.py checks that they agree. */
+    svg {
+      --mat: #0E3533;          /* mat teal: the plate */
+      --mat-deep: #0A2120;     /* deep mat: plate bottom, shadows, outlines */
+      --mat-line: #7FE0D2;     /* the mat's printed grid */
+      --teal: #2BB3A3;         /* second brand colour: plate rim, the document's piece */
+      --cut: #FF3D8B;          /* neon magenta: the cut line only, never an area */
+      --cut-ink: #B0145A;      /* magenta for thin lines on light grounds */
+      --paper: #F3ECDD;        /* the sheet */
+      --paper-bright: #FBF8F1; /* the lifted piece, the document page */
+    }
+  </style>
+  <defs>
+    <linearGradient id="plate-fill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" style="stop-color:var(--mat)"/>
+      <stop offset="1" style="stop-color:var(--mat-deep)"/>
+    </linearGradient>
+    <clipPath id="plate-clip"><path d="M0 0H1024V1024H0Z"/></clipPath>
+    <filter id="lift" x="-0.4" y="-0.4" width="1.8" height="1.8" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="17.66"/>
+      <feOffset dx="-13.25" dy="26.5" result="b"/>
+      <feFlood style="flood-color:var(--mat-deep)" flood-opacity="0.55"/>
+      <feComposite in2="b" operator="in"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="contact" x="-0.1" y="-0.1" width="1.2" height="1.2" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="3.31"/>
+      <feOffset dy="4.42" result="b"/>
+      <feFlood style="flood-color:var(--mat-deep)" flood-opacity="0.45"/>
+      <feComposite in2="b" operator="in"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <path id="plate" d="M0 0H1024V1024H0Z" fill="url(#plate-fill)"/>
+  <g id="mat-grid" clip-path="url(#plate-clip)" style="stroke:var(--mat-line)">
+    <path d="M52 -40V1064M-40 52H1064" stroke-opacity="0.1" stroke-width="2.76"/>
+    <path d="M144 -40V1064M-40 144H1064" stroke-opacity="0.1" stroke-width="2.76"/>
+    <path d="M236 -40V1064M-40 236H1064" stroke-opacity="0.24" stroke-width="3.86"/>
+    <path d="M328 -40V1064M-40 328H1064" stroke-opacity="0.1" stroke-width="2.76"/>
+    <path d="M420 -40V1064M-40 420H1064" stroke-opacity="0.1" stroke-width="2.76"/>
+    <path d="M512 -40V1064M-40 512H1064" stroke-opacity="0.24" stroke-width="3.86"/>
+    <path d="M604 -40V1064M-40 604H1064" stroke-opacity="0.1" stroke-width="2.76"/>
+    <path d="M696 -40V1064M-40 696H1064" stroke-opacity="0.1" stroke-width="2.76"/>
+    <path d="M788 -40V1064M-40 788H1064" stroke-opacity="0.24" stroke-width="3.86"/>
+    <path d="M880 -40V1064M-40 880H1064" stroke-opacity="0.1" stroke-width="2.76"/>
+    <path d="M972 -40V1064M-40 972H1064" stroke-opacity="0.1" stroke-width="2.76"/>
+  </g>
+  <path id="sheet" d="M218.94 303.78H459.94A260.28 260.28 0 0 0 720.22 564.06V805.06H218.94Z" style="fill:var(--paper)" filter="url(#contact)"/>
+  <path id="cut-line" d="M459.94 303.78A260.28 260.28 0 0 0 720.22 564.06" style="fill:none;stroke:var(--cut)" stroke-width="17.35" stroke-linecap="round"/>
+  <path id="piece" d="M544.78 218.94H805.06V479.22A260.28 260.28 0 0 1 544.78 218.94Z" style="fill:var(--paper-bright)" filter="url(#lift)"/>
+</svg>
