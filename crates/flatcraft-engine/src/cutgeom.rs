@@ -2072,7 +2072,8 @@ fn skeleton_cut(area: &[Contour], min_width: f64, branched: bool) -> Option<BezP
             prune_mm: SKELETON_PRUNE_WIDTHS * width,
             extend_ends: true,
         },
-    )?;
+    )
+    .ok()?;
     if branched && s.junctions.is_empty() {
         return None;
     }

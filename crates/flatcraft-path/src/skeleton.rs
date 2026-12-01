@@ -23,10 +23,13 @@
 //!    are junctions (a cluster of them is one junction), pixels with one
 //!    neighbour are ends. Every branch between them is one polyline; a
 //!    loop without junction (a thin ring) is one closed polyline.
-//! 4. Spurs are pruned: a branch from a junction to a free end shorter
-//!    than `prune_mm` (the corners of a blunt end, pixel noise along an
-//!    edge) is taken away, the shortest first, and branches that meet at
-//!    a junction left with two of them are joined into one.
+//! 4. Spurs are pruned, round after round: every branch from a junction
+//!    to a free end shorter than `prune_mm` (the corners of a blunt end,
+//!    pixel noise along an edge) is taken away in the same round, except
+//!    that a junction never loses all its branches (the longest of them
+//!    stays). Then the two branches at every junction left with two are
+//!    joined into one, and a junction left with one is a free end. The
+//!    rounds stop when no spur is left.
 //! 5. Each pixel point of a branch is moved to the middle between the two
 //!    edges across it (a ray each way, at right angles to the branch),
 //!    except near a junction, where "across" means nothing. The points are
@@ -35,7 +38,10 @@
 //!    reaches the tip of an arm or the mouth where a neck meets a wider
 //!    part.
 //!
-//! The work is bounded: at most [`MAX_PIXELS`] pixels, else no skeleton.
+//! The work is bounded: at most [`MAX_PIXELS`] pixels, else
+//! [`SkeletonError::TooLarge`], checked from an estimate before any grid
+//! is filled. The result depends only on the input: two calls give the
+//! same skeleton.
 
 use std::collections::{BinaryHeap, HashMap};
 use std::hash::{BuildHasherDefault, Hasher};
@@ -54,6 +60,25 @@ const MIN_PIXEL_MM: f64 = 1e-4;
 /// Pixels per mean width of the shape.
 const PIXELS_PER_WIDTH: f64 = 6.0;
 
+/// Why a shape has no skeleton.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SkeletonError {
+    /// No ring with area: fewer than three points, or all on a line.
+    #[error("the shape has no area")]
+    Empty,
+    /// A point of the shape lies farther than `max_half_width` from its
+    /// edge: it is not thin.
+    #[error("the shape is wider than the skeleton is built for")]
+    TooWide,
+    /// The shape needs more than [`MAX_PIXELS`] pixels.
+    #[error("the shape is too large for its width")]
+    TooLarge,
+    /// A coordinate or an option is not a finite number, or an option is
+    /// out of range.
+    #[error("the shape or the options are not valid numbers")]
+    Invalid,
+}
+
 /// What the skeleton is built for.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SkeletonOptions {
@@ -65,6 +90,25 @@ pub struct SkeletonOptions {
     pub prune_mm: f64,
     /// Run every free end on to the edge of the shape.
     pub extend_ends: bool,
+}
+
+impl SkeletonOptions {
+    /// Spurs shorter than this many `max_half_width` are pruned by
+    /// [`SkeletonOptions::new`]: the corners of a blunt end and the pixel
+    /// noise along an edge are at most about one half width long.
+    pub const PRUNE_HALF_WIDTHS: f64 = 4.0;
+
+    /// Options for a shape at most twice `max_half_width` wide: spurs up
+    /// to [`Self::PRUNE_HALF_WIDTHS`] half widths are pruned, and free
+    /// ends run on to the edge (a cut reaches the tips; a pen line that
+    /// should stop half a stroke short sets `extend_ends` to false).
+    pub fn new(max_half_width: f64) -> Self {
+        Self {
+            max_half_width,
+            prune_mm: Self::PRUNE_HALF_WIDTHS * max_half_width,
+            extend_ends: true,
+        }
+    }
 }
 
 /// One end of a [`Branch`].
@@ -81,8 +125,14 @@ pub enum End {
 /// One branch of a skeleton: a polyline between two ends, mm.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Branch {
+    /// The polyline from `start` to `end`, mm: at least two points (one
+    /// only for the skeleton of a dot). It begins and ends exactly on its
+    /// junctions, so branches that meet share that point; a loop repeats
+    /// its first point at the end.
     pub points: Vec<[f64; 2]>,
+    /// What the first point is.
     pub start: End,
+    /// What the last point is.
     pub end: End,
 }
 
@@ -96,39 +146,59 @@ impl Branch {
 /// The skeleton of a thin shape.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Skeleton {
+    /// Every branch once: a branch runs from an end or a junction to the
+    /// next end or junction, never through a junction; a thin ring
+    /// without junction is one loop. In no particular order, but the same
+    /// for the same input. [`Skeleton::joined`] joins them into lines.
     pub branches: Vec<Branch>,
     /// Where three or more branches meet, mm.
     pub junctions: Vec<[f64; 2]>,
 }
 
 /// The skeleton of the thin shape `rings` (closed rings, even-odd rule,
-/// mm). `None` when there is nothing to build (no area, a broken value)
-/// or the shape is wider than `options.max_half_width` allows, or it
-/// needs more than [`MAX_PIXELS`] pixels.
-pub fn skeleton(rings: &[Vec<[f64; 2]>], options: &SkeletonOptions) -> Option<Skeleton> {
+/// mm; anything that holds a slice of points, such as `Vec<[f64; 2]>`).
+///
+/// # Errors
+///
+/// [`SkeletonError::Invalid`] for a coordinate or option that is not a
+/// finite number (or a `max_half_width` that is not positive),
+/// [`SkeletonError::Empty`] when no ring has area,
+/// [`SkeletonError::TooWide`] when the shape is wider than
+/// `options.max_half_width` allows, and [`SkeletonError::TooLarge`] when
+/// it needs more than [`MAX_PIXELS`] pixels.
+pub fn skeleton<R: AsRef<[[f64; 2]]>>(
+    rings: &[R],
+    options: &SkeletonOptions,
+) -> Result<Skeleton, SkeletonError> {
     let half = options.max_half_width;
-    if !(half.is_finite() && half > 0.0) {
-        return None;
+    if !(half.is_finite() && half > 0.0) || options.prune_mm.is_nan() {
+        return Err(SkeletonError::Invalid);
+    }
+    if rings
+        .iter()
+        .flat_map(|r| r.as_ref().iter())
+        .any(|p| !(p[0].is_finite() && p[1].is_finite()))
+    {
+        return Err(SkeletonError::Invalid);
     }
     let rings: Vec<&[[f64; 2]]> = rings
         .iter()
-        .map(Vec::as_slice)
+        .map(AsRef::as_ref)
         .filter(|r| r.len() >= 3)
         .collect();
-    if rings.is_empty()
-        || rings
-            .iter()
-            .flat_map(|r| r.iter())
-            .any(|p| !(p[0].is_finite() && p[1].is_finite()))
-    {
-        return None;
+    if rings.is_empty() {
+        return Err(SkeletonError::Empty);
     }
     let (area, perimeter) = rings.iter().fold((0.0, 0.0), |(a, p), r| {
         (a + signed_area(r), p + ring_length(r))
     });
     let mean_width = 2.0 * area.abs() / perimeter;
     if !(mean_width.is_finite() && mean_width > 0.0) {
-        return None;
+        return Err(if area.is_finite() && perimeter.is_finite() {
+            SkeletonError::Empty
+        } else {
+            SkeletonError::TooLarge
+        });
     }
     let pixel = (mean_width / PIXELS_PER_WIDTH)
         .min(half / 3.0)
@@ -136,7 +206,7 @@ pub fn skeleton(rings: &[Vec<[f64; 2]>], options: &SkeletonOptions) -> Option<Sk
     // About the pixels inside and along the edge: fail fast instead of
     // filling a huge grid.
     if area.abs() / (pixel * pixel) + 2.0 * perimeter / pixel > MAX_PIXELS as f64 {
-        return None;
+        return Err(SkeletonError::TooLarge);
     }
     let mut edge = SegmentGrid::default();
     for (k, r) in rings.iter().enumerate() {
@@ -153,7 +223,7 @@ pub fn skeleton(rings: &[Vec<[f64; 2]>], options: &SkeletonOptions) -> Option<Sk
         let c = grid.centre(k);
         let d = edge.nearest(Point::new(c[0], c[1]), |_| true, 0.0, limit + pixel);
         if d > limit {
-            return None;
+            return Err(SkeletonError::TooWide);
         }
         // A pixel only an edge runs through lies outside (or on the
         // edge): it goes first, so the outer layer thins evenly.
@@ -162,7 +232,7 @@ pub fn skeleton(rings: &[Vec<[f64; 2]>], options: &SkeletonOptions) -> Option<Sk
     grid.thin();
     let mut graph = Graph::of(&grid);
     graph.prune(options.prune_mm);
-    Some(graph.finish(&grid, &edge, options))
+    Ok(graph.finish(&grid, &edge, options))
 }
 
 impl Skeleton {
@@ -383,9 +453,9 @@ const AROUND: [(i32, i32); 8] = [
 ];
 
 impl Raster {
-    fn draw(rings: &[&[[f64; 2]]], size: f64) -> Option<Raster> {
+    fn draw(rings: &[&[[f64; 2]]], size: f64) -> Result<Raster, SkeletonError> {
         if !(size.is_finite() && size > 0.0) {
-            return None;
+            return Err(SkeletonError::Invalid);
         }
         let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
         for p in rings.iter().flat_map(|r| r.iter()) {
@@ -398,7 +468,7 @@ impl Raster {
         let cols = ((x1 - origin[0]) / size).ceil() + 2.0;
         let rows = ((y1 - origin[1]) / size).ceil() + 2.0;
         if !(cols < i32::MAX as f64 && rows < MAX_PIXELS as f64) {
-            return None;
+            return Err(SkeletonError::TooLarge);
         }
         let rows = rows as usize;
         let mut grid = Raster {
@@ -460,10 +530,13 @@ impl Raster {
                 }
             }
         }
-        (!grid.pixels.is_empty()).then_some(grid)
+        if grid.pixels.is_empty() {
+            return Err(SkeletonError::Empty);
+        }
+        Ok(grid)
     }
 
-    fn add(&mut self, i: i32, j: i32) -> Option<()> {
+    fn add(&mut self, i: i32, j: i32) -> Result<(), SkeletonError> {
         let n = self.pixels.len();
         self.index.entry(key(i, j)).or_insert_with(|| {
             self.pixels.push(Pixel {
@@ -474,7 +547,10 @@ impl Raster {
             });
             n as u32
         });
-        (self.pixels.len() <= MAX_PIXELS).then_some(())
+        if self.pixels.len() > MAX_PIXELS {
+            return Err(SkeletonError::TooLarge);
+        }
+        Ok(())
     }
 
     fn centre(&self, k: usize) -> [f64; 2] {
@@ -1391,7 +1467,20 @@ mod tests {
     #[test]
     fn a_wide_shape_has_no_skeleton() {
         let square = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
-        assert!(skeleton(&[square], &options(0.1)).is_none());
-        assert!(skeleton(&[], &options(0.1)).is_none());
+        assert_eq!(
+            skeleton(&[square], &options(0.1)),
+            Err(SkeletonError::TooWide)
+        );
+        let none: [&[[f64; 2]]; 0] = [];
+        assert_eq!(skeleton(&none, &options(0.1)), Err(SkeletonError::Empty));
+        let ring = bar([0.0, 0.0], [10.0, 0.0], 0.05);
+        let mut bad = options(0.1);
+        bad.max_half_width = f64::NAN;
+        assert_eq!(skeleton(&[&ring], &bad), Err(SkeletonError::Invalid));
+        let broken = vec![[0.0, 0.0], [f64::INFINITY, 0.0], [1.0, 1.0]];
+        assert_eq!(
+            skeleton(&[broken], &options(0.1)),
+            Err(SkeletonError::Invalid)
+        );
     }
 }
