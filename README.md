@@ -139,7 +139,7 @@ For Claude Desktop, add it to `claude_desktop_config.json` (Settings > Developer
 }
 ```
 
-With `--window` the app opens and you watch the agent work. Without it FlatCraft runs headless, which is fine for File Output.
+With `--window` the app opens and you watch the agent work. When the agent goes away, the window stays open with your work in it and says "Agent disconnected"; you close it when you are done. Without `--window` FlatCraft runs headless, which is fine for File Output, and it ends with the agent.
 
 Everything a person can do, an agent can do too, from the same command list: import, trace, arrange, pick plotter, material and mat, simulate the knife, compare the cut orders, preview and send to File Output. The server has six tools:
 

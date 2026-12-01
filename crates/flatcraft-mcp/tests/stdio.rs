@@ -81,3 +81,64 @@ async fn stdio_ends_when_input_closes() {
     drop(client_w);
     server.await.unwrap().unwrap();
 }
+
+/// `flatcraft mcp --window`: when the client closes its end after the
+/// handshake, the server stops (within a bound, never hangs), the session
+/// notes that no agent is connected and the window is woken to say so.
+/// The window itself stays: the person closes it.
+#[tokio::test]
+async fn a_window_session_notes_that_the_agent_disconnected() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let (client_w, server_r) = tokio::io::duplex(1 << 16);
+    let (server_w, client_r) = tokio::io::duplex(1 << 16);
+    let s = session(&dir);
+    let woken = Arc::new(AtomicUsize::new(0));
+    let wake = woken.clone();
+    let server = tokio::spawn(stdio::serve_window_with(
+        s.clone(),
+        Arc::new(move || {
+            wake.fetch_add(1, Ordering::SeqCst);
+        }),
+        server_r,
+        server_w,
+    ));
+    let mut w = client_w;
+    let mut lines = BufReader::new(client_r).lines();
+    let init = json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+        "protocolVersion":"2025-06-18","capabilities":{},
+        "clientInfo":{"name":"test","version":"0"}}});
+    w.write_all(format!("{init}\n").as_bytes()).await.unwrap();
+    lines.next_line().await.unwrap().unwrap();
+    assert!(!s.lock().unwrap().agent_disconnected);
+    drop(w);
+    tokio::time::timeout(std::time::Duration::from_secs(30), server)
+        .await
+        .expect("the server stops when the client goes away")
+        .unwrap()
+        .unwrap();
+    assert!(s.lock().unwrap().agent_disconnected);
+    assert!(woken.load(Ordering::SeqCst) >= 1);
+}
+
+/// A client that goes away before the handshake is a disconnect too.
+#[tokio::test]
+async fn a_window_session_notes_a_client_that_never_said_hello() {
+    let dir = tempfile::tempdir().unwrap();
+    let (client_w, server_r) = tokio::io::duplex(1 << 16);
+    let (server_w, _client_r) = tokio::io::duplex(1 << 16);
+    let s = session(&dir);
+    let server = tokio::spawn(stdio::serve_window_with(
+        s.clone(),
+        Arc::new(|| {}),
+        server_r,
+        server_w,
+    ));
+    drop(client_w);
+    tokio::time::timeout(std::time::Duration::from_secs(30), server)
+        .await
+        .expect("the server stops")
+        .unwrap()
+        .unwrap();
+    assert!(s.lock().unwrap().agent_disconnected);
+}

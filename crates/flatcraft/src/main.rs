@@ -50,8 +50,10 @@ fn run_headless(config_dir: PathBuf) -> anyhow::Result<()> {
 }
 
 /// `flatcraft mcp --window`: the server on a background thread, the window
-/// on the main thread (macOS needs that). When the client goes away the
-/// window stays; closing the window ends the process.
+/// on the main thread (macOS needs that). The window belongs to the
+/// person: when the client goes away, the server stops and the window
+/// stays open, its agent pill reads "Agent disconnected" and a notice says
+/// so (`stdio::serve_window`). Closing the window ends the process.
 fn run_mcp_window(config_dir: PathBuf) -> anyhow::Result<()> {
     let session = load_session(config_dir.clone(), true)?;
     let repaint: Arc<Mutex<Option<egui::Context>>> = Arc::default();
@@ -70,10 +72,12 @@ fn run_mcp_window(config_dir: PathBuf) -> anyhow::Result<()> {
     let server_session = session.clone();
     std::thread::Builder::new()
         .name("mcp-stdio".into())
-        .spawn(move || match stdio::serve(server_session, on_change) {
-            Ok(()) => eprintln!("flatcraft: the MCP client closed the connection"),
-            Err(e) => eprintln!("flatcraft: the MCP server stopped: {e:#}"),
-        })
+        .spawn(
+            move || match stdio::serve_window(server_session, on_change) {
+                Ok(()) => eprintln!("flatcraft: the MCP client closed the connection"),
+                Err(e) => eprintln!("flatcraft: the MCP server stopped: {e:#}"),
+            },
+        )
         .context("cannot start the MCP server thread")?;
     // The server thread is not joined: a pending stdin read never ends.
     run_window(session, config_dir, Some(repaint))

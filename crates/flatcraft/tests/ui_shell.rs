@@ -93,6 +93,44 @@ fn agent_pill_only_with_agent() {
     assert!(h.query_by_label("Agent connected").is_none());
 }
 
+/// When the agent's connection closes, the window stays and says so: the
+/// pill reads "Agent disconnected" and one notice tells the person, with a
+/// hover card on the pill for every state.
+#[test]
+fn the_window_says_when_the_agent_disconnected() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, s.clone(), true);
+    h.get_by_label(flatcraft::ui::AGENT_IDLE);
+    s.lock().unwrap().agent_disconnected = true;
+    h.run_plan();
+    h.get_by_label(flatcraft::ui::AGENT_DISCONNECTED);
+    let told = |h: &common::AppHarness| {
+        app(h)
+            .ui
+            .toasts
+            .iter()
+            .filter(|t| t.text == flatcraft::ui::AGENT_GONE)
+            .count()
+    };
+    assert_eq!(told(&h), 1);
+    h.run_plan();
+    assert_eq!(told(&h), 1, "said once");
+    for status in [
+        flatcraft::ui::AGENT_CONNECTED,
+        flatcraft::ui::AGENT_IDLE,
+        flatcraft::ui::AGENT_DISCONNECTED,
+    ] {
+        let card = flatcraft::ui::agent_card(status);
+        assert!(
+            card.contains("MCP") || card.contains("connection"),
+            "{card}"
+        );
+        assert!(!card.contains('\u{2014}'));
+    }
+    assert!(!flatcraft::ui::AGENT_GONE.contains('\u{2014}'));
+}
+
 #[test]
 fn agent_pill_shows_recent_activity() {
     let dir = tempfile::tempdir().unwrap();

@@ -98,6 +98,30 @@ pub const MENU_RECENT: usize = 10;
 /// An agent call this recent counts as a connected agent.
 pub const AGENT_ACTIVE: Duration = Duration::from_secs(60);
 
+/// The agent pill: an agent called within [`AGENT_ACTIVE`].
+pub const AGENT_CONNECTED: &str = "Agent connected";
+/// The agent pill: the agent is connected but quiet.
+pub const AGENT_IDLE: &str = "Agent idle";
+/// The agent pill: the agent's connection closed.
+pub const AGENT_DISCONNECTED: &str = "Agent disconnected";
+/// The notice when the agent's connection closed.
+pub const AGENT_GONE: &str = "The agent disconnected. The window stays open and your work is all here. Save it before you close the window.";
+
+/// The hover card of the agent pill, for its label.
+pub fn agent_card(status: &str) -> &'static str {
+    match status {
+        AGENT_CONNECTED => {
+            "An AI agent is working in this window through MCP (the Model Context Protocol, how agents use apps). It did something in the last minute. It cannot start a cut on its own: you confirm every cut."
+        }
+        AGENT_DISCONNECTED => {
+            "The agent's connection closed, so it cannot do anything here any more. The window is yours: keep working, save, and close it when you are done. Start the agent again to connect a new one."
+        }
+        _ => {
+            "An AI agent is connected through MCP (the Model Context Protocol, how agents use apps), but it did nothing in the last minute. It cannot start a cut on its own: you confirm every cut."
+        }
+    }
+}
+
 /// The three places of the app.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Workspace {
@@ -465,6 +489,8 @@ pub struct FlatCraftApp {
     pub follows_system: bool,
     /// True for a window started by `flatcraft mcp --window`.
     pub agent: bool,
+    /// The notice that the agent disconnected was shown.
+    agent_gone_told: bool,
     /// File dialogs; tests replace them.
     pub files: Box<dyn files::FilePicker>,
     /// Traces the Trace dialog's previews; tests replace it.
@@ -551,6 +577,7 @@ impl FlatCraftApp {
             tokens,
             follows_system: theme == Theme::System,
             agent: false,
+            agent_gone_told: false,
             files: Box::new(files::NativePicker),
             tracer: std::sync::Arc::new(flatcraft_import::trace::trace),
             revealer: Box::new(files::NativeRevealer::default()),
@@ -2563,11 +2590,26 @@ impl FlatCraftApp {
         if !self.agent {
             return None;
         }
-        let last = lock(&self.session).last_agent_activity;
-        Some(match last {
-            Some(t) if now.saturating_duration_since(t) < AGENT_ACTIVE => "Agent connected",
-            _ => "Agent idle",
+        let s = lock(&self.session);
+        if s.agent_disconnected {
+            return Some(AGENT_DISCONNECTED);
+        }
+        Some(match s.last_agent_activity {
+            Some(t) if now.saturating_duration_since(t) < AGENT_ACTIVE => AGENT_CONNECTED,
+            _ => AGENT_IDLE,
         })
+    }
+
+    /// Tells the person once that the agent's connection closed: the
+    /// window stays open, with everything in it.
+    fn tell_agent_gone(&mut self) {
+        if !self.agent || self.agent_gone_told {
+            return;
+        }
+        if lock(&self.session).agent_disconnected {
+            self.agent_gone_told = true;
+            self.toast(Toast::info(AGENT_GONE));
+        }
     }
 }
 
@@ -3435,6 +3477,7 @@ pub struct PendingView {
 /// Expires an old pending send and copies what the dialog shows, under
 /// one lock. Only the summary is copied, never the job bytes.
 fn pending_view(app: &mut FlatCraftApp) -> Option<PendingView> {
+    app.tell_agent_gone();
     let now = (app.clock)();
     let (expired, view) = {
         let mut s = lock(&app.session);

@@ -865,7 +865,10 @@ fn the_materials_guide_names_no_milestone() {
         .filter(|(_, l)| l.to_lowercase().contains("milestone") || names_a_milestone(l))
         .map(|(n, _)| n + 1)
         .collect();
-    assert!(bad.is_empty(), "docs/materials.md names a milestone on lines {bad:?}");
+    assert!(
+        bad.is_empty(),
+        "docs/materials.md names a milestone on lines {bad:?}"
+    );
 }
 
 // ---------------------------------------------------------------- colour

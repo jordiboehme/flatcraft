@@ -317,18 +317,21 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
                         card(&r, &note, super::long::NOTE_CARD, None, false);
                     }
                     if let Some(status) = agent {
-                        let color = if status == "Agent connected" {
+                        let color = if status == super::AGENT_CONNECTED {
                             t.prepare_ink
                         } else {
                             t.text_dim
                         };
-                        egui::Frame::new()
+                        let r = egui::Frame::new()
                             .stroke(egui::Stroke::new(1.0, color))
                             .corner_radius(t.radius * 2)
                             .inner_margin(egui::Margin::symmetric(metrics::SPACE_8 as i8, metrics::SPACE_2 as i8))
                             .show(ui, |ui| {
                                 ui.label(RichText::new(status).color(color));
-                            });
+                            })
+                            .response
+                            .interact(egui::Sense::hover());
+                        card(&r, status, super::agent_card(status), None, false);
                     }
                 },
             );

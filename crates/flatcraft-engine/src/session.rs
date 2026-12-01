@@ -700,6 +700,10 @@ pub struct Session {
     /// When an agent last ran a command, by [`Session::clock`] (see
     /// [`Session::mark_agent_activity`]).
     pub last_agent_activity: Option<Instant>,
+    /// The MCP client of a window session (`flatcraft mcp --window`)
+    /// closed the connection: no agent can reach this session any more.
+    /// The window stays open and says so.
+    pub agent_disconnected: bool,
     /// The monotonic clock agent activity is stamped with. The window sets
     /// its own clock here, so its agent pill and the stamps agree; tests
     /// move it without sleeping.
@@ -812,6 +816,7 @@ impl Session {
             has_ui,
             config_dir,
             last_agent_activity: None,
+            agent_disconnected: false,
             clock: AgentClock::default(),
             byte_log: ByteLog::new(),
             pending_send: None,
@@ -844,6 +849,7 @@ impl Session {
             has_ui: self.has_ui,
             config_dir: self.config_dir.clone(),
             last_agent_activity: None,
+            agent_disconnected: false,
             clock: self.clock.clone(),
             byte_log: ByteLog::new(),
             pending_send: None,
