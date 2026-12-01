@@ -1932,30 +1932,39 @@ fn legend(ui: &mut Ui, snap: &Snapshot, run: &SimRun, t: &Tokens) {
     super::cut::legend_rows(ui, mat, contrast, &rows);
 }
 
+/// The card of the error line when the strategy comparison failed.
+pub const COMPARE_FAILED_CARD: &str = "The comparison did not finish, so there are no numbers to show. Nothing in your job changed. Press Compare strategies to run it again.";
+
 /// The card of a strategy's numbers in the comparison.
 pub const COMPARE_ROW_CARD: &str = "On target: the share of your line the blade cuts within the limit. Worst miss: the farthest the blade tip strays from your line. Travel: how far the head moves with the blade up. Crossings: blade-up moves over a finished cut, each can snag a loose piece. Time: a rough guess of the cut time.";
 
 fn compare(ui: &mut Ui, st: &mut SimState, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
     let comparing = st.comparing();
-    let Some(rows) = st.compared(snap).cloned() else {
-        let r = ui.add_enabled(!comparing, egui::Button::new(COMPARE));
-        let why = comparing.then_some("Wait a moment: the strategies are being compared.");
-        super::groups::card(&r, COMPARE, COMPARE_CARD, why, false);
-        if r.clicked() {
-            st.request_compare();
-        }
-        if comparing {
-            ui.horizontal(|ui| {
-                ui.spinner();
-                ui.label(RichText::new(COMPARING).color(t.text_dim));
-            });
-        }
-        return;
-    };
+    let rows = st.compared(snap).cloned();
     let runs = match rows {
-        Ok(r) => r,
-        Err(e) => {
-            ui.label(RichText::new(super::person_text(&e)).color(t.danger));
+        Some(Ok(r)) if !comparing => r,
+        rows => {
+            // A failed comparison says why, and the button stays under it
+            // to try again.
+            if let Some(Err(e)) = &rows
+                && !comparing
+            {
+                let text = super::person_text(e);
+                let r = ui.add(egui::Label::new(RichText::new(&text).color(t.danger)).wrap());
+                super::groups::card(&r, "Compare strategies", COMPARE_FAILED_CARD, None, false);
+            }
+            let r = ui.add_enabled(!comparing, egui::Button::new(COMPARE));
+            let why = comparing.then_some("Wait a moment: the strategies are being compared.");
+            super::groups::card(&r, COMPARE, COMPARE_CARD, why, false);
+            if r.clicked() {
+                st.request_compare();
+            }
+            if comparing {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new(COMPARING).color(t.text_dim));
+                });
+            }
             return;
         }
     };

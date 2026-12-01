@@ -401,6 +401,46 @@ fn worst_spots_are_ringed_and_centre_the_view() {
     assert!(view.px_per_mm >= 8.0);
 }
 
+/// A failed comparison says why, with a card, and the button stays to try
+/// again.
+#[test]
+fn a_failed_compare_can_be_tried_again() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let s = plotter_session(&dir, "host", HOST);
+    import(
+        &s,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="10" y="10" width="40" height="40"/></svg>"#,
+    );
+    let mut h = harness(&dir, s.clone(), false);
+    to_simulate(&mut h);
+    // Fast fails until the test lets it through.
+    let broken = Arc::new(AtomicBool::new(true));
+    let b = broken.clone();
+    app_mut(&mut h).ui.cut.sim.set_computer(move |input| {
+        if b.load(Ordering::SeqCst) && input.strategy == flatcraft_core::document::CutStrategy::Fast
+        {
+            return Err(flatcraft_engine::CommandError::Failed(
+                "The comparison broke. Try again.".into(),
+            ));
+        }
+        flatcraft_engine::simulate::compute(input)
+    });
+    h.get_by_label(sim::COMPARE).click();
+    common::wait_until(&mut h, |a| a.ui.cut.sim.comparing());
+    h.get_by_label_contains("The comparison broke. Try again.");
+    assert!(h.query_by_label("Use Fast").is_none());
+    broken.store(false, Ordering::SeqCst);
+    h.get_by_label(sim::COMPARE).click();
+    common::wait_until(&mut h, |a| a.ui.cut.sim.comparing());
+    assert!(
+        h.query_by_label("The comparison broke. Try again.")
+            .is_none()
+    );
+    h.get_by_label("Use Fast");
+    assert!(!sim::COMPARE_FAILED_CARD.contains('\u{2014}'));
+}
+
 #[test]
 fn compare_strategies_lists_all_three_and_uses_one() {
     let dir = tempfile::tempdir().unwrap();
