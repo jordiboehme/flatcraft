@@ -47,11 +47,15 @@ impl Code {
         let mut n = 1;
         let mut chars = src.chars().peekable();
         let mut in_str = false;
+        // The source character before `c`, to tell `r"` (a raw string)
+        // from the end of an identifier.
+        let mut prev = ' ';
         let mut push = |c: char, n: usize, code: &mut String| {
             code.push(c);
             line.extend(std::iter::repeat_n(n, c.len_utf8()));
         };
         while let Some(c) = chars.next() {
+            let before = std::mem::replace(&mut prev, c);
             if c == '\n' {
                 n += 1;
                 comments.push(String::new());
@@ -75,6 +79,34 @@ impl Code {
                     in_str = true;
                     push('"', n, &mut code);
                 }
+                // A raw string (`r"..."`, `r#"..."#`, also after `b` or `c`):
+                // no escapes, and it ends only at a quote with as many `#`.
+                'r' if (!is_ident(before) || matches!(before, 'b' | 'c'))
+                    && raw_hashes(&chars).is_some() =>
+                {
+                    let hashes = raw_hashes(&chars).unwrap_or(0);
+                    for _ in 0..=hashes {
+                        chars.next();
+                    }
+                    push('"', n, &mut code);
+                    let mut run: Option<usize> = None;
+                    for d in chars.by_ref() {
+                        if d == '\n' {
+                            n += 1;
+                            comments.push(String::new());
+                        }
+                        run = match (run, d) {
+                            (_, '"') => Some(0),
+                            (Some(k), '#') => Some(k + 1),
+                            _ => None,
+                        };
+                        if run == Some(hashes) {
+                            break;
+                        }
+                    }
+                    push('"', n, &mut code);
+                    prev = '"';
+                }
                 // A char literal: '"' must not open a string.
                 '\'' if chars.clone().nth(1) == Some('\'') => {
                     chars.next();
@@ -91,8 +123,10 @@ impl Code {
                     }
                     comments[n - 1].push_str(&text);
                 }
+                // Block comments nest in Rust.
                 '/' if chars.peek() == Some(&'*') => {
                     chars.next();
+                    let mut depth = 1;
                     let mut last = ' ';
                     for d in chars.by_ref() {
                         if d == '\n' {
@@ -100,10 +134,21 @@ impl Code {
                             comments.push(String::new());
                         }
                         if last == '*' && d == '/' {
-                            break;
+                            depth -= 1;
+                            if depth == 0 {
+                                break;
+                            }
+                            last = ' ';
+                            continue;
+                        }
+                        if last == '/' && d == '*' {
+                            depth += 1;
+                            last = ' ';
+                            continue;
                         }
                         last = d;
                     }
+                    prev = ' ';
                 }
                 c if c.is_whitespace() => {}
                 c => push(c, n, &mut code),
@@ -149,6 +194,49 @@ impl Code {
         }
         (&self.code[open..], self.code.len())
     }
+}
+
+/// Whether `c` can be part of an identifier.
+fn is_ident(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// The number of `#` when the characters after an `r` open a raw string
+/// (`#`s and then a quote), or `None`.
+fn raw_hashes(chars: &std::iter::Peekable<std::str::Chars<'_>>) -> Option<usize> {
+    let mut hashes = 0;
+    for d in chars.clone() {
+        match d {
+            '#' => hashes += 1,
+            '"' => return Some(hashes),
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// The frame count of a loop head `for <name> in 0..N {` or `0..=N` at the
+/// start of `rest` (code without whitespace), or `None` when `rest` starts
+/// with no such loop.
+fn loop_frames(rest: &str) -> Option<usize> {
+    let after_for = rest.strip_prefix("for")?;
+    // The name and `in0` run together without whitespace: `forkin0..8`.
+    let word_len = after_for
+        .char_indices()
+        .find(|(_, c)| !is_ident(*c))
+        .map_or(after_for.len(), |(k, _)| k);
+    let word = &after_for[..word_len];
+    if word.len() <= "in0".len() || !word.ends_with("in0") {
+        return None;
+    }
+    let range = after_for[word_len..].strip_prefix("..")?;
+    let (inclusive, range) = match range.strip_prefix('=') {
+        Some(r) => (true, r),
+        None => (false, range),
+    };
+    let digits: String = range.chars().take_while(char::is_ascii_digit).collect();
+    let n = digits.parse::<usize>().unwrap_or(usize::MAX);
+    Some(if inclusive { n.saturating_add(1) } else { n })
 }
 
 /// Lines (1-based) of `src` that call `Harness::run` without a `// run:`
@@ -263,10 +351,11 @@ fn steps(c: &Code) -> Vec<(usize, Step)> {
         .any(|w| rest.starts_with(w))
         {
             out.push((c.line_at(i), Step::Wait));
-        } else if let Some(range) = rest.strip_prefix("for_in0..") {
+        } else if let Some(frames) = (i == 0 || !code[..i].ends_with(is_ident))
+            .then(|| loop_frames(rest))
+            .flatten()
+        {
             // A loop of more than three frames is a wait too.
-            let digits: String = range.chars().take_while(char::is_ascii_digit).collect();
-            let frames = digits.parse::<usize>().unwrap_or(usize::MAX);
             if let Some(open) = rest.find('{') {
                 let (body, _) = c.group(i + open + 1, '{', '}');
                 if body.contains(".step()") && frames > 3 {
@@ -328,6 +417,16 @@ let s = "// not a comment"; h.run();
 let t = "h.run()";
 "#;
     assert_eq!(bare_runs(src), vec![1, 2, 8, 9, 11, 12]);
+    // Raw strings have no escapes and end at a quote with as many `#`;
+    // block comments nest.
+    let src = r###"let a = r"no escape \"; h.run();
+let b = r#"one "quote" h.run() inside"#;
+let c = br##"a "# is not the end h.run()"##; h.run();
+/* outer /* inner */ h.run(); */
+h.run();
+let r#type = 1; h.run();
+"###;
+    assert_eq!(bare_runs(src), vec![1, 3, 5, 6]);
     let src = r#"h.drag_at(at);
 h.run_plan();
 h.drop_at(at);
@@ -371,8 +470,23 @@ h.event(egui::Event::PointerButton {
     pressed: false,
     modifiers: egui::Modifiers::NONE,
 });
+h.drag_at(q);
+for frame in 0..8 {
+    h.step();
+}
+h.drop_at(q);
+h.drag_at(q);
+for _ in 0..=3 {
+    h.step();
+}
+h.drop_at(q);
+h.drag_at(q);
+for frame in 0..=2 {
+    h.step();
+}
+h.drop_at(q);
 "#;
-    assert_eq!(held_clicks(src), vec![1, 16, 21, 31]);
+    assert_eq!(held_clicks(src), vec![1, 16, 21, 31, 44, 49]);
     let src = r#"h.output().platform_output.commands;
 h
     .output()
