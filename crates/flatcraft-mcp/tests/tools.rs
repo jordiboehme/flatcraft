@@ -578,3 +578,39 @@ async fn execute_job_simulate_returns_grade() {
     assert_ne!(r.is_error, Some(true), "{}", text(&r));
     assert!(r.content.iter().any(|c| c.as_image().is_some()));
 }
+
+/// The MCP server sends project.save through its own path (save_unlocked)
+/// and document.export off the lock (unlocked::execute). Both still refuse
+/// an agent's write into the FlatCraft config directory and write nothing.
+#[tokio::test]
+async fn agent_writes_into_the_config_dir_are_refused() {
+    let f = connect().await;
+    let config = f.session.lock().unwrap().config_dir.clone();
+    let r = call(
+        &f,
+        "execute",
+        json!({ "command": "object.import_svg", "params": { "svg": SVG, "name": "box" } }),
+    )
+    .await;
+    assert_ne!(r.is_error, Some(true), "{}", text(&r));
+    let project = config.join("sneaky.flatcraft");
+    let r = call(
+        &f,
+        "execute",
+        json!({ "command": "project.save", "params": { "path": project } }),
+    )
+    .await;
+    assert_eq!(r.is_error, Some(true), "{}", text(&r));
+    assert!(text(&r).contains("config directory"), "{}", text(&r));
+    assert!(!project.exists());
+    let svg = config.join("sneaky.svg");
+    let r = call(
+        &f,
+        "execute",
+        json!({ "command": "document.export", "params": { "path": svg, "format": "svg" } }),
+    )
+    .await;
+    assert_eq!(r.is_error, Some(true), "{}", text(&r));
+    assert!(text(&r).contains("config directory"), "{}", text(&r));
+    assert!(!svg.exists());
+}
