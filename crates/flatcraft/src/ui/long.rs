@@ -1,5 +1,5 @@
 //! The window's long commands (import, trace, reload, relink, open,
-//! export) on a worker thread, through the engine's unlocked path
+//! export, a send that has to be planned first) on a worker thread, through the engine's unlocked path
 //! (`flatcraft_engine::unlocked`): the session lock is held only for the
 //! snapshot and the store, so the window keeps drawing and an agent keeps
 //! working. One runs at a time, in the order they were asked for, so a
@@ -26,7 +26,7 @@ use serde_json::Value;
 pub const LONG_WAIT: Duration = Duration::from_millis(50);
 
 /// Why an action that starts a long command is dimmed while one runs.
-pub const BUSY_CARD: &str = "Wait a moment: FlatCraft is still busy with the last import, trace, file or export. The note at the top right says what it is doing. This one is ready again when that is done.";
+pub const BUSY_CARD: &str = "Wait a moment: FlatCraft is still busy with the last import, trace, file, export or send. The note at the top right says what it is doing. This one is ready again when that is done.";
 
 /// The hover card of the busy note.
 pub const NOTE_CARD: &str = "FlatCraft is working on this in the background. The window keeps working meanwhile: you can look around, zoom and change things. Imports, traces, opening and exporting you ask for now wait their turn, and the note says what comes next.";
@@ -49,7 +49,39 @@ pub enum Work {
     /// the simulator `plotter_id`: it only ever simulates; when the
     /// plotter is no longer that simulator by the time it runs, nothing is
     /// sent ([`flatcraft_engine::unlocked::send_to_simulator`]).
-    SimulatorSend { doc_id: u64, plotter_id: String },
+    /// `material` is the document's material at the click: its test cut
+    /// card folds when the send went through.
+    SimulatorSend {
+        doc_id: u64,
+        plotter_id: String,
+        material: Option<String>,
+    },
+    /// Send of the document `doc_id` to the plotter `plotter_id` (not a
+    /// simulator) when the job the window showed is no longer the one of
+    /// the document: it is planned again off the lock and sent while the
+    /// document stays as it was ([`flatcraft_engine::unlocked::send_planned`]).
+    /// `material` as for [`Work::SimulatorSend`].
+    Send {
+        doc_id: u64,
+        plotter_id: String,
+        material: Option<String>,
+    },
+}
+
+impl Work {
+    /// The document of a send, and the material whose test cut card
+    /// folds when it went through; `None` for other work.
+    pub fn send(&self) -> Option<(u64, Option<&str>)> {
+        match self {
+            Work::SimulatorSend {
+                doc_id, material, ..
+            }
+            | Work::Send {
+                doc_id, material, ..
+            } => Some((*doc_id, material.as_deref())),
+            _ => None,
+        }
+    }
 }
 
 /// What the window does with the result.
@@ -84,13 +116,24 @@ impl LongJob {
         match &self.work {
             Work::Command { command, .. } => command,
             Work::Open(_) | Work::Sample { .. } => "project.open",
-            Work::SimulatorSend { .. } => "job.send",
+            Work::SimulatorSend { .. } | Work::Send { .. } => "job.send",
         }
     }
 
     /// What the busy note says while it runs.
     pub fn note(&self) -> &'static str {
-        note(self.command())
+        match self.work {
+            Work::SimulatorSend { .. } => "Simulating...",
+            _ => note(self.command()),
+        }
+    }
+
+    /// What the busy note says of it while it waits.
+    pub fn next_text(&self) -> &'static str {
+        match self.work {
+            Work::SimulatorSend { .. } => "simulating",
+            _ => next_text(self.command()),
+        }
     }
 }
 
@@ -103,6 +146,7 @@ pub fn note(command: &str) -> &'static str {
         "object.relink" => "Reading the file...",
         "document.export" => "Exporting...",
         "project.open" => "Opening...",
+        "job.send" => "Sending...",
         _ => "Working...",
     }
 }
@@ -116,6 +160,7 @@ pub fn next_text(command: &str) -> &'static str {
         "object.relink" => "reading the file",
         "document.export" => "exporting",
         "project.open" => "opening",
+        "job.send" => "sending",
         _ => "more work",
     }
 }
@@ -162,11 +207,11 @@ impl LongJobs {
         let waiting: Vec<&LongJob> = jobs.collect();
         Some(match waiting.as_slice() {
             [] => first.note().to_string(),
-            [next] => format!("{} ({} next)", first.note(), next_text(next.command())),
+            [next] => format!("{} ({} next)", first.note(), next.next_text()),
             [next, rest @ ..] => format!(
                 "{} ({} next, {} more waiting)",
                 first.note(),
-                next_text(next.command()),
+                next.next_text(),
                 rest.len()
             ),
         })
@@ -175,6 +220,20 @@ impl LongJobs {
     /// True while a long command runs or waits.
     pub fn busy(&self) -> bool {
         self.running.is_some() || !self.queue.is_empty()
+    }
+
+    /// How many long commands run or wait.
+    pub fn queued(&self) -> usize {
+        usize::from(self.running.is_some()) + self.queue.len()
+    }
+
+    /// True while a send of the document `doc_id` runs or waits.
+    pub fn sending(&self, doc_id: u64) -> bool {
+        self.running
+            .iter()
+            .map(|(j, _)| j)
+            .chain(self.queue.iter())
+            .any(|j| j.work.send().is_some_and(|(d, _)| d == doc_id))
     }
 
     /// Queues `job`.
@@ -257,8 +316,11 @@ pub fn run(session: &SharedSession, work: Work) -> Result<Value, CommandError> {
             Origin::User,
         ),
         Work::Sample { bytes, title } => unlocked::open_bytes(session, bytes, &title, Origin::User),
-        Work::SimulatorSend { doc_id, plotter_id } => {
-            unlocked::send_to_simulator(session, doc_id, &plotter_id, Origin::User)
-        }
+        Work::SimulatorSend {
+            doc_id, plotter_id, ..
+        } => unlocked::send_to_simulator(session, doc_id, &plotter_id, Origin::User),
+        Work::Send {
+            doc_id, plotter_id, ..
+        } => unlocked::send_planned(session, doc_id, &plotter_id, None, true),
     }
 }

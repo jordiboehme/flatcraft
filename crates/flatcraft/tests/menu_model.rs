@@ -1169,7 +1169,7 @@ fn the_send_item_follows_the_send_buttons_gate() {
     h.run_plan();
     let model = |h: &mut AppHarness| {
         let ctx = h.ctx.clone();
-        let snap = flatcraft::ui::prepare::snapshot(app_mut(h), &ctx);
+        let snap = flatcraft::ui::prepare::snapshot_with(app_mut(h), &ctx, true);
         app(h).menu_model(&ctx, Some(&snap))
     };
     assert!(leaf(&model(&mut h), &Cmd::SendToFile).enabled);

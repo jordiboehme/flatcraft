@@ -146,9 +146,8 @@ impl Workspace {
 #[derive(Debug, Default)]
 pub struct UiState {
     pub workspace: Workspace,
-    /// The material of the send under way, and the materials whose test
-    /// cut card folds once their send went through (`sent`).
-    sending_material: Option<String>,
+    /// The materials whose test cut card folds once their send went
+    /// through (`sent`); each send carries its own material.
     sent_materials: Vec<String>,
     pub toasts: Vec<Toast>,
     pub show_debug: bool,
@@ -896,14 +895,6 @@ impl FlatCraftApp {
         }
     }
 
-    /// `job.send` of `doc_id` for the plotter `plotter_id` the person
-    /// clicked for. The plotter is compared under the same lock the send
-    /// starts under: when it is another one now, nothing is sent
-    /// ([`flatcraft_engine::unlocked::PLOTTER_CHANGED`]). A send to the
-    /// simulator plans and simulates off the session lock on a worker,
-    /// like the other long commands, and it only ever simulates (it
-    /// checks the plotter again when it runs). Every other send runs
-    /// under the lock as before.
     /// The Send key: in Cut, the same as the Send button when it could be
     /// pressed; otherwise a notice with the reason the button gives.
     fn send_key(&mut self, ctx: &egui::Context, doc_id: u64) {
@@ -918,7 +909,7 @@ impl FlatCraftApp {
             self.toast(Toast::info(cut::SEND_KEY_FINISH_TYPING));
             return;
         }
-        let snap = prepare::snapshot(self, ctx);
+        let snap = prepare::snapshot_with(self, ctx, true);
         if snap.doc_id != doc_id {
             return;
         }
@@ -939,42 +930,98 @@ impl FlatCraftApp {
         }
     }
 
-    fn send(&mut self, doc_id: u64, plotter_id: &str) {
-        let result = {
-            let mut s = lock(&self.session);
-            let current = s
-                .doc_index(doc_id)
-                .ok()
-                .map(|i| s.docs[i].document.job.plotter_id.clone());
-            match current {
-                Some(p) if p != plotter_id => Err(CommandError::Refused(
-                    flatcraft_engine::unlocked::PLOTTER_CHANGED.into(),
-                )),
-                Some(_) if flatcraft_device::imitated(plotter_id).is_some() => Ok(None),
-                _ if s.doc().id() != doc_id => Ok(Some(None)),
-                _ => s
-                    .execute("job.send", json!({}), Origin::User)
-                    .map(|v| Some(Some(v))),
-            }
+    /// Why Send rests now for the document `doc_id`
+    /// ([`cut::CutState::send_rest`]): a send of it runs or waits, or one
+    /// went out a moment ago. While it rests, a repaint is asked for the
+    /// moment it ends, so the button comes back by itself.
+    pub fn send_rest(&self, ctx: &egui::Context, doc_id: u64) -> Option<&'static str> {
+        let now = (self.clock)();
+        let why = self
+            .ui
+            .cut
+            .send_rest(doc_id, self.long.sending(doc_id), now);
+        if why == Some(cut::SENT_JUST_NOW)
+            && let Some((_, at)) = self.ui.cut.sent_at
+        {
+            ctx.request_repaint_after(
+                cut::SEND_REST.saturating_sub(now.saturating_duration_since(at)),
+            );
+        }
+        why
+    }
+
+    /// `job.send` of `doc_id` for the plotter `plotter_id` the person
+    /// clicked for. Nothing is sent while Send rests ([`Self::send_rest`]):
+    /// a double click, or a click that waited behind a busy frame, sends
+    /// once. The plotter is compared under the same lock the send starts
+    /// under: when it is another one now, nothing is sent
+    /// ([`flatcraft_engine::unlocked::PLOTTER_CHANGED`]).
+    ///
+    /// A send to the simulator plans and simulates off the session lock
+    /// on a worker, like the other long commands, and it only ever
+    /// simulates (it checks the plotter again when it runs). Every other
+    /// send sends the job the Cut panel planned and shows, without
+    /// planning again under the lock; when the document changed since
+    /// (an agent, or a value committed by the click itself), it is planned
+    /// again on a worker ([`long::Work::Send`]), so the window never
+    /// freezes on Send.
+    fn send(&mut self, ctx: &egui::Context, doc_id: u64, plotter_id: &str) {
+        if self.send_rest(ctx, doc_id).is_some() {
+            return;
+        }
+        let material = lock(&self.session)
+            .docs
+            .iter()
+            .find(|d| d.id() == doc_id)
+            .map(|d| d.document.job.material_id.clone());
+        let then = long::Then::Command {
+            doc_id: Some(doc_id),
         };
-        match result {
-            Err(e) => {
-                self.ui.sending_material = None;
-                self.toast(Toast::error(person_text(&e)));
+        if flatcraft_device::imitated(plotter_id).is_some() {
+            let changed = {
+                let s = lock(&self.session);
+                s.doc_index(doc_id)
+                    .ok()
+                    .is_some_and(|i| s.docs[i].document.job.plotter_id != plotter_id)
+            };
+            if changed {
+                self.toast(Toast::error(flatcraft_engine::unlocked::PLOTTER_CHANGED));
+                return;
             }
-            Ok(None) => self.run_long(long::LongJob {
+            self.run_long(long::LongJob {
                 work: long::Work::SimulatorSend {
                     doc_id,
                     plotter_id: plotter_id.to_string(),
+                    material,
                 },
-                then: long::Then::Command {
-                    doc_id: Some(doc_id),
-                },
-            }),
-            Ok(Some(None)) => self.toast(Toast::warning(
-                "Another document became active, so nothing was changed.",
-            )),
-            Ok(Some(Some(v))) => self.after_command("job.send", &v),
+                then,
+            });
+            return;
+        }
+        let planned = self.ui.cut.planned(doc_id);
+        let result = flatcraft_engine::unlocked::send_planned(
+            &self.session,
+            doc_id,
+            plotter_id,
+            planned,
+            false,
+        );
+        match result {
+            Err(e) if e == flatcraft_engine::unlocked::job_changed() => {
+                self.run_long(long::LongJob {
+                    work: long::Work::Send {
+                        doc_id,
+                        plotter_id: plotter_id.to_string(),
+                        material,
+                    },
+                    then,
+                });
+            }
+            Err(e) => self.toast(Toast::error(person_text(&e))),
+            Ok(v) => {
+                self.ui.cut.sent_at = Some((doc_id, (self.clock)()));
+                self.sent(&v, material);
+            }
         }
     }
 
@@ -1049,9 +1096,6 @@ impl FlatCraftApp {
     /// under the lock.
     fn finish_long(&mut self, job: long::LongJob, result: Result<Value, CommandError>) {
         let command = job.command();
-        // The material of a simulator send counts only for its success:
-        // taken here, given back below for a result.
-        let sending = self.ui.sending_material.take();
         let v = match result {
             Err(e) if e == flatcraft_engine::unlocked::not_active() => {
                 self.toast(Toast::warning(flatcraft_engine::unlocked::NOT_ACTIVE));
@@ -1067,8 +1111,13 @@ impl FlatCraftApp {
             }
             Ok(v) => v,
         };
-        if matches!(job.work, long::Work::SimulatorSend { .. }) {
-            self.ui.sending_material = sending;
+        // The test cut card of a send's material folds once it went
+        // through, also when it landed in another tab.
+        if let Some((doc_id, material)) = job.work.send() {
+            self.ui.cut.sent_at = Some((doc_id, (self.clock)()));
+            if let Some(m) = material {
+                self.ui.sent_materials.push(m.to_string());
+            }
         }
         // The document the result landed in (the engine says so), which
         // is not the active one when the person switched tabs meanwhile.
@@ -1438,7 +1487,7 @@ impl FlatCraftApp {
                     }
                 }
             }
-            "job.send" => self.sent(result),
+            "job.send" => self.sent(result, None),
             "object.unlink" => p.sources.forget(&ids(&result["ids"])),
             "object.delete" => p.sources.forget(&ids(&result["deleted"])),
             _ => {}
@@ -1716,17 +1765,7 @@ impl FlatCraftApp {
             Action::Send { doc_id, plotter_id } => {
                 // The first send that goes through folds the test cut card
                 // of its material (in `sent`), never a failed one.
-                self.ui.sending_material = lock(&self.session)
-                    .docs
-                    .iter()
-                    .find(|d| d.id() == doc_id)
-                    .map(|d| d.document.job.material_id.clone());
-                self.send(doc_id, &plotter_id);
-                // Only a simulator send still under way keeps it, for its
-                // result; every other outcome is known by now.
-                if !self.long.busy() {
-                    self.ui.sending_material = None;
-                }
+                self.send(ctx, doc_id, &plotter_id);
                 self.fold_sent(ctx);
             }
             Action::SendKey(doc_id) => self.send_key(ctx, doc_id),
@@ -1734,7 +1773,18 @@ impl FlatCraftApp {
                 let now = (self.clock)();
                 let result = lock(&self.session).confirm_pending(id, now);
                 match result {
-                    Ok(v) => self.sent(&v),
+                    // The material of the confirmed cut is the one its
+                    // cut log entry names.
+                    Ok(v) => {
+                        let material = v["cut_log_entry"].as_str().and_then(|e| {
+                            lock(&self.session)
+                                .cut_log()
+                                .get(e)
+                                .map(|e| e.material_id.clone())
+                        });
+                        self.sent(&v, material);
+                        self.fold_sent(ctx);
+                    }
                     Err(e) => self.toast(Toast::error(person_text(&e))),
                 }
             }
@@ -2286,8 +2336,9 @@ impl FlatCraftApp {
 
     /// The toast of a finished send: the written files and a link that
     /// shows them in the file manager.
-    fn sent(&mut self, result: &Value) {
-        if let Some(m) = self.ui.sending_material.take() {
+    /// `material` is the material of the send: its test cut card folds.
+    fn sent(&mut self, result: &Value, material: Option<String>) {
+        if let Some(m) = material {
             self.ui.sent_materials.push(m);
         }
         // A send to the simulator writes and cuts nothing: it opens the

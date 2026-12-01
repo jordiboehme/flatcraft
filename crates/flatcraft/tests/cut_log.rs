@@ -243,6 +243,9 @@ fn rate_asks_about_the_newest_unrated_cut_while_the_line_shows_the_rated_one() {
     // A second send while the first one's notice shows: it must not cover
     // the button. Then rate the first one.
     assert!(notice_shows(&h));
+    // Send rests a second after a send; this one comes later on purpose.
+    app_mut(&mut h).ui.cut.sent_at = None;
+    settle(&mut h);
     h.get_by_role_and_label(Role::Button, "Send to File Output")
         .click();
     settle(&mut h);

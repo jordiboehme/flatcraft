@@ -340,6 +340,9 @@ fn punch_it_follows_the_seeded_rolls() {
     let mut punched = 0;
     for _ in 0..20 {
         app_mut(&mut h).ui.toasts.clear();
+        // Send rests a second after each send; these sends come one by
+        // one on purpose.
+        app_mut(&mut h).ui.cut.sent_at = None;
         act(
             &mut h,
             Action::Send {

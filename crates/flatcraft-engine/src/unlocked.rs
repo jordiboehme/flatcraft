@@ -169,6 +169,9 @@ pub fn execute(
 /// What [`execute_in`] says when the document is no longer the active one.
 pub const NOT_ACTIVE: &str = "Another document became active, so nothing was changed.";
 
+/// What a send says when its document is no longer the active one.
+pub const SEND_NOT_ACTIVE: &str = "Another document became active, so nothing was sent.";
+
 /// The error of a command that must run in the active document when
 /// another one is active (a command the window runs under the lock).
 pub fn not_active() -> CommandError {
@@ -383,6 +386,123 @@ fn send(
         return finish_send(&mut s, index, std::sync::Arc::new(run?), origin);
     }
     Err(changed_error("the job was simulated"))
+}
+
+/// A job the window shows: the input it was built from and the built job.
+pub type Planned = (crate::job::JobInput, std::sync::Arc<crate::job::JobResult>);
+
+/// What [`send_planned`] says when it may not plan and the job it was
+/// given is not the one of the document as it is now.
+pub fn job_changed() -> CommandError {
+    CommandError::Refused(crate::job::JOB_CHANGED.into())
+}
+
+/// The window's Send to a plotter that is not a simulator (File Output,
+/// USB): `job.send` of the document `doc_id`, clicked for `plotter_id`,
+/// as the person. It sends `planned`, the job the window planned and
+/// showed, when it is the job of the document as it is now, so a click
+/// does not plan again under the lock. Otherwise, with `plan`, the job
+/// is planned off the lock and sent while the document is still as it
+/// was; without `plan` it fails with [`job_changed`] and nothing is sent
+/// (the caller then runs it with `plan` on a worker).
+///
+/// Every rule of a send holds: nothing goes when the document is no
+/// longer active ([`SEND_NOT_ACTIVE`]) or closed, or the plotter is no longer
+/// the clicked one ([`PLOTTER_CHANGED`]); the preferences are read fresh
+/// and the gate refuses before anything is planned; the send runs with
+/// the bookkeeping of a command (a panic rolls back) through
+/// `job::send_built`, which checks the job against the plotter.
+pub fn send_planned(
+    session: &Mutex<Session>,
+    doc_id: u64,
+    plotter_id: &str,
+    planned: Option<Planned>,
+    plan: bool,
+) -> Result<Value, CommandError> {
+    let id = "job.send";
+    let origin = Origin::User;
+    let mut planned = planned;
+    for _ in 0..=TRIES {
+        let (input, hook) = {
+            let mut s = lock(session);
+            let index = s.doc_index(doc_id).map_err(|_| closed(id))?;
+            if index != s.active {
+                return Err(CommandError::Refused(SEND_NOT_ACTIVE.into()));
+            }
+            let current = s.docs[index].document.job.plotter_id.clone();
+            if current != plotter_id {
+                return Err(CommandError::Refused(PLOTTER_CHANGED.into()));
+            }
+            begin(&mut s, origin);
+            let plotter = s
+                .profiles
+                .plotter(&current)
+                .map_err(crate::commands::profile_error)?;
+            if plotter.transport == flatcraft_device::TransportSpec::Simulator {
+                return Err(internal_error(id));
+            }
+            if let crate::gate::GateDecision::Refuse(reason) =
+                crate::gate::check_send(origin, &plotter.transport, &s.prefs, s.has_ui)
+            {
+                return Err(CommandError::Refused(reason));
+            }
+            let now = crate::job::JobInput::unbuilt(&s)?;
+            if let Some((input, job)) = planned.take()
+                && input == now
+            {
+                let finish = FinishPlannedSend {
+                    job: Mutex::new(Some((input, job))),
+                };
+                let result = s.run_prepared(&finish, origin);
+                s.drop_stale_sims();
+                return result;
+            }
+            if !plan {
+                return Err(job_changed());
+            }
+            (now, s.unlocked_hook.clone())
+        };
+        let built = compute(id, hook, || crate::job::build_input(&input))?;
+        planned = Some((input, std::sync::Arc::new(built)));
+    }
+    Err(changed_error("the job was planned"))
+}
+
+/// Sends a job planned off the lock ([`send_planned`]) under the lock,
+/// with the bookkeeping of a command.
+struct FinishPlannedSend {
+    job: Mutex<Option<Planned>>,
+}
+
+impl Command for FinishPlannedSend {
+    fn id(&self) -> &'static str {
+        "job.send"
+    }
+    fn title(&self) -> &'static str {
+        "Send job"
+    }
+    fn description(&self) -> &'static str {
+        "Sends a job the window planned off the session lock."
+    }
+    fn params_schema(&self) -> schemars::Schema {
+        schemars::schema_for!(crate::commands::NoParams)
+    }
+    fn mutates_document(&self) -> bool {
+        false
+    }
+    fn changes_session(&self) -> bool {
+        true
+    }
+    fn run(&self, s: &mut Session, _: Value, origin: Origin) -> Result<Value, CommandError> {
+        let (input, job) = self
+            .job
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+            .ok_or_else(|| internal_error("job.send"))?;
+        let job = std::sync::Arc::unwrap_or_clone(job);
+        crate::job::send_planned(s, &input, job, origin)
+    }
 }
 
 /// The reply of a send to the simulator in the document at `index`, with

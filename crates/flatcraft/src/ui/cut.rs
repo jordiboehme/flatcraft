@@ -224,6 +224,10 @@ pub struct CutState {
     /// The simulation view: the simulation, its timeline and the
     /// strategy comparison.
     pub sim: super::simulate::SimState,
+    /// The document and the time of the last Send click that went to
+    /// the engine: Send rests for [`SEND_REST`] after it, so a double
+    /// click sends once.
+    pub sent_at: Option<(u64, std::time::Instant)>,
 }
 
 impl Default for CutState {
@@ -250,6 +254,7 @@ impl Default for CutState {
             labels: LabelCache::default(),
             kept: super::kept::KeptCache::default(),
             sim: super::simulate::SimState::default(),
+            sent_at: None,
         }
     }
 }
@@ -473,6 +478,36 @@ impl CutState {
         self.plan_key = Some((doc, input));
         self.wanted = None;
         self.previous = None;
+    }
+
+    /// The job shown for the document `doc_id`, with the input it was
+    /// planned from, while its plan worked: what Send sends without
+    /// planning again ([`flatcraft_engine::unlocked::send_planned`]).
+    pub fn planned(&self, doc_id: u64) -> Option<flatcraft_engine::unlocked::Planned> {
+        match (&self.plan_key, &self.plan) {
+            (Some((d, input)), Some(Ok(job))) if *d == doc_id => Some((input.clone(), job.clone())),
+            _ => None,
+        }
+    }
+
+    /// Why Send rests now for the document `doc_id`: a send of it runs
+    /// (`sending`), or one went out less than [`SEND_REST`] ago (until
+    /// `now`). `None` when it may send.
+    pub fn send_rest(
+        &self,
+        doc_id: u64,
+        sending: bool,
+        now: std::time::Instant,
+    ) -> Option<&'static str> {
+        if sending {
+            return Some(SENDING);
+        }
+        match self.sent_at {
+            Some((d, at)) if d == doc_id && now.saturating_duration_since(at) < SEND_REST => {
+                Some(SENT_JUST_NOW)
+            }
+            _ => None,
+        }
     }
 
     /// The built job, if the plan worked.
@@ -1357,10 +1392,19 @@ pub const NO_MATERIAL: &str = "Pick a material first, in the Cut bar under Mater
 /// Why Send is dimmed when the plan failed.
 pub const FIX_FIRST: &str = "Fix the problem above first. The cards say what to do.";
 pub const NOTHING_TO_SEND: &str = "There is nothing to cut yet. The cards above say why.";
+/// Why Send is dimmed while a send of the job runs.
+pub const SENDING: &str = "Sending the job. Send is back when it is done.";
+/// Why Send is dimmed for a moment after a send.
+pub const SENT_JUST_NOW: &str =
+    "Sent just now. Send is back in a second, so a double click sends once.";
+/// How long Send rests after a send ([`SENT_JUST_NOW`]).
+pub const SEND_REST: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Why the job cannot be sent now, or `Ok` when it can: a plotter, a mat
 /// and a material are picked, the plan of the latest change is ready and
-/// has no problem, and the plotter is not on USB (that comes later).
+/// has no problem (the plan of the snapshot's own input, never an older
+/// one), no send of it runs or just went out, and the plotter is not on
+/// USB (that comes later).
 pub fn send_gate(st: &CutState, snap: &Snapshot) -> Result<(), &'static str> {
     let Some(p) = &snap.plotter else {
         return Err(NO_PLOTTER);
@@ -1377,6 +1421,16 @@ pub fn send_gate(st: &CutState, snap: &Snapshot) -> Result<(), &'static str> {
         None => return Err(PLANNING_SEND),
         Some(Ok(_)) => {}
     }
+    let shown = match (&st.plan_key, &snap.job_input) {
+        (Some((d, shown)), Some(Ok(now))) => *d == snap.doc_id && shown == now,
+        _ => false,
+    };
+    if !shown {
+        return Err(PLANNING_SEND);
+    }
+    if let Some(why) = snap.send_rest {
+        return Err(why);
+    }
     if matches!(p.transport, TransportSpec::Usb { .. }) {
         return Err(USB_SOON);
     }
@@ -1391,7 +1445,7 @@ pub const READY_SIMULATOR: &str =
 pub const READY_PLOTTER: &str = "Ready. Load the mat and punch it, Chewie.";
 
 /// Every line the Send button's line can show, for its fixed height.
-pub const SEND_LINES: [&str; 10] = [
+pub const SEND_LINES: [&str; 12] = [
     READY_FILE,
     READY_SIMULATOR,
     READY_PLOTTER,
@@ -1401,6 +1455,8 @@ pub const SEND_LINES: [&str; 10] = [
     FIX_FIRST,
     NOTHING_TO_SEND,
     PLANNING_SEND,
+    SENDING,
+    SENT_JUST_NOW,
     USB_SOON,
 ];
 

@@ -823,6 +823,9 @@ fn sending_to_the_simulator_opens_the_simulation_view() {
         h.run_plan();
         assert!(!app(&h).ui.cut.sim_view);
         app_mut(&mut h).ui.workspace = Workspace::Prepare;
+        // Send rests a second after a send; this one comes later on
+        // purpose.
+        app_mut(&mut h).ui.cut.sent_at = None;
         h.run_plan();
         let doc_id = s.lock().unwrap().doc().id();
         let ctx = h.ctx.clone();

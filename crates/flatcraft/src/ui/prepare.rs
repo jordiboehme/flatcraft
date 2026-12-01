@@ -988,6 +988,9 @@ pub struct Snapshot {
     /// A long command of the window (import, trace, open, export) runs or
     /// waits (`FlatCraftApp::long`): the actions that start one are dimmed.
     pub busy: bool,
+    /// Why Send rests now (`CutState::send_rest`): a send of this
+    /// document runs or just went out.
+    pub send_rest: Option<&'static str>,
     /// The document's revision (`DocState::revision`): it changes with
     /// every change of the document, undo and redo included.
     pub doc_rev: u64,
@@ -1381,6 +1384,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         Snapshot {
             doc_id: st.id(),
             busy,
+            send_rest: None,
             doc_rev: st.revision(),
             profiles_rev: s.profiles.revision(),
             objects,
@@ -1536,6 +1540,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         .filter(|id| !ids.contains(id))
         .collect();
     src.forget(&gone);
+    snap.send_rest = app.send_rest(ctx, snap.doc_id);
     snap
 }
 

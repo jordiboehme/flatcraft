@@ -130,7 +130,7 @@ fn sent_bytes_show_in_the_debug_byte_log() {
 /// The line under the Send button, as painted.
 fn send_line(h: &mut AppHarness) -> String {
     let ctx = h.ctx.clone();
-    let snap = flatcraft::ui::prepare::snapshot(app_mut(h), &ctx);
+    let snap = flatcraft::ui::prepare::snapshot_with(app_mut(h), &ctx, true);
     let line = match flatcraft::ui::cut::send_gate(&app(h).ui.cut, &snap) {
         Ok(()) => flatcraft::ui::cut::ready_line(&snap).to_string(),
         Err(why) => why.to_string(),
@@ -1320,4 +1320,149 @@ fn a_failed_send_keeps_the_test_cut_card() {
     h.run_plan();
     assert!(files_in(&dir.path().join("output")).is_empty());
     h.get_by_label(TEST_CUT_TITLE);
+}
+
+/// A double click on Send sends once: the second click lands while the
+/// first send is just done, so it is dropped (with a plotter it would cut
+/// twice).
+#[test]
+fn a_double_click_on_send_sends_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    to_cut(&mut h);
+    h.get_by_role_and_label(Role::Button, "Send to File Output")
+        .click();
+    h.step();
+    h.get_by_role_and_label(Role::Button, "Send to File Output")
+        .click();
+    h.step();
+    h.run_plan();
+    assert_eq!(s.lock().unwrap().cut_log().entries.len(), 1);
+    let gpgl = files_in(&dir.path().join("output"))
+        .into_iter()
+        .filter(|n| n.ends_with(".gpgl"))
+        .count();
+    assert_eq!(gpgl, 1);
+}
+
+/// A double click on "Send to Simulator" queues one simulation, not two.
+#[test]
+fn a_double_click_on_send_to_the_simulator_simulates_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(
+        &s,
+        "job.set_plotter",
+        json!({ "id": "simulator:silhouette-cameo-2" }),
+    );
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    to_cut(&mut h);
+    let label = "Send to Simulator (Silhouette Cameo 2)";
+    h.get_by_role_and_label(Role::Button, label).click();
+    h.step();
+    h.get_by_role_and_label(Role::Button, label).click();
+    h.step();
+    assert!(app(&h).long.queued() <= 1, "{}", app(&h).long.queued());
+    common::wait_for_long(&mut h);
+    h.run_plan();
+    let simulated = app(&h)
+        .ui
+        .toasts
+        .iter()
+        .filter(|t| t.text == flatcraft::ui::SIMULATED)
+        .count();
+    assert_eq!(simulated, 1);
+}
+
+/// Send sends the job the Cut panel planned and shows: it does not plan
+/// it again under the session lock (that froze the window on a big job).
+#[test]
+fn send_sends_the_job_the_panel_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    // The panel's plans carry a mark no engine build makes.
+    app_mut(&mut h).ui.cut.set_builder(|input| {
+        let mut job = flatcraft_engine::job::build_classified(input)?;
+        job.warnings.push("planned by the panel".into());
+        Ok(job)
+    });
+    to_cut(&mut h);
+    h.get_by_role_and_label(Role::Button, "Send to File Output")
+        .click();
+    h.run_plan();
+    let g = s.lock().unwrap();
+    let sent = g.doc().last_sent().expect("sent");
+    assert!(
+        sent.warnings.iter().any(|w| w == "planned by the panel"),
+        "{:?}",
+        sent.warnings
+    );
+}
+
+/// When the document changed after the frame the person clicked in (an
+/// agent moved an object), Send plans the job again on a worker and sends
+/// the job of the document as it is now, never the older one.
+#[test]
+fn send_plans_again_off_the_lock_when_the_job_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = import_square(&s);
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    to_cut(&mut h);
+    let shown = app(&h).ui.cut.job().unwrap();
+    let doc_id = s.lock().unwrap().doc().id();
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [id], "dx_mm": 10.0, "dy_mm": 0.0 }),
+    );
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(
+        &ctx,
+        vec![flatcraft::ui::Action::Send {
+            doc_id,
+            plotter_id: "file-output-gpgl-cameo2".into(),
+        }],
+    );
+    common::wait_for_long(&mut h);
+    h.run_plan();
+    let g = s.lock().unwrap();
+    let sent = g.doc().last_sent().expect("sent");
+    assert_ne!(sent.job.bytes, shown.job.bytes);
+    assert_eq!(
+        sent.job.bytes,
+        flatcraft_engine::job::build(&g).unwrap().job.bytes
+    );
+    assert_eq!(g.cut_log().entries.len(), 1);
+}
+
+/// The gate checks that the plan it allows is the plan of the snapshot's
+/// own job, never one of an older document state.
+#[test]
+fn the_send_gate_needs_the_plan_of_the_job_as_it_is() {
+    use flatcraft::ui::cut::{PLANNING_SEND, send_gate};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = import_square(&s);
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    to_cut(&mut h);
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot_with(app_mut(&mut h), &ctx, true);
+    assert_eq!(send_gate(&app(&h).ui.cut, &snap), Ok(()));
+    // The document changes; the panel has not planned it yet.
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [id], "dx_mm": 10.0, "dy_mm": 0.0 }),
+    );
+    let snap = flatcraft::ui::prepare::snapshot_with(app_mut(&mut h), &ctx, true);
+    assert_eq!(send_gate(&app(&h).ui.cut, &snap), Err(PLANNING_SEND));
+    // Without the job in the snapshot, the gate cannot tell: it waits.
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    assert_eq!(send_gate(&app(&h).ui.cut, &snap), Err(PLANNING_SEND));
 }

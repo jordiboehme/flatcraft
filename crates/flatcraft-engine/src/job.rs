@@ -990,7 +990,18 @@ impl JobInput {
     /// The active document's objects, job settings and profiles, with
     /// the document's cut geometry (`Session::cut_geometry`).
     pub fn of(session: &Session) -> Result<Self, CommandError> {
-        let doc = &session.doc().document;
+        let input = Self::unbuilt(session)?;
+        let cut = session.cut_geometry_of(&input);
+        let _ = input.cut.resolved.set(cut);
+        Ok(input)
+    }
+
+    /// The input of the active document without its cut geometry: cheap,
+    /// for a comparison with the input of a job built before, or for a
+    /// build off the lock (with the document's cached geometry as seed).
+    pub fn unbuilt(session: &Session) -> Result<Self, CommandError> {
+        let st = session.doc();
+        let doc = &st.document;
         let job = &doc.job;
         let plotter = session
             .profiles
@@ -1000,10 +1011,7 @@ impl JobInput {
             .profiles
             .material(&job.material_id)
             .map_err(profile_error)?;
-        let input = Self::from_parts(doc, plotter, &material);
-        let cut = session.cut_geometry_of(&input);
-        let _ = input.cut.resolved.set(cut);
-        Ok(input)
+        Ok(Self::from_parts(doc, plotter, &material).with_seed(st.cached_cut_geometry()))
     }
 
     /// The input of `doc` with profiles the caller already resolved: the
@@ -1586,6 +1594,39 @@ pub(crate) fn send(
         return Err(CommandError::Refused(reason));
     }
     let result = build(s)?;
+    send_built(s, &plotter, result, name, origin)
+}
+
+/// The refusal of a send whose job was planned for the document as it was
+/// before a change: the window plans it again and sends that
+/// ([`crate::unlocked::send_planned`]).
+pub const JOB_CHANGED: &str = "The job changed before it was sent, so nothing was sent.";
+
+/// Sends `result`, the job built (off the lock) from `input`, the input
+/// of the active document. Everything [`send`] checks holds: the gate
+/// first, then the job must be the one of the document as it is now (its
+/// input equal to `input`, else [`JOB_CHANGED`] and nothing is sent), and
+/// [`send_built`] checks the rest. Never for a simulator, which only
+/// [`send_to_simulator`] plays.
+pub(crate) fn send_planned(
+    s: &mut Session,
+    input: &JobInput,
+    result: JobResult,
+    origin: Origin,
+) -> Result<Value, CommandError> {
+    let plotter = plotter(s)?;
+    if plotter.transport == TransportSpec::Simulator {
+        return Err(internal_error("job.send"));
+    }
+    let name = job_name(s, None);
+    if let GateDecision::Refuse(reason) =
+        gate::check_send(origin, &plotter.transport, &s.prefs, s.has_ui)
+    {
+        return Err(CommandError::Refused(reason));
+    }
+    if JobInput::unbuilt(s)? != *input {
+        return Err(CommandError::Refused(JOB_CHANGED.into()));
+    }
     send_built(s, &plotter, result, name, origin)
 }
 
