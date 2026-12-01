@@ -21,12 +21,22 @@ instead of a blur, and no mat grid.
 | Size | What is left |
 |---|---|
 | 64 px and up | Everything: grid, soft shadows, cut ring, triangle with three dashes per side |
-| 48 px | Cut ring 1.5 px, triangle with two dashes per side |
-| 32 px | Cut ring 1 px, the triangle as three corner marks |
+| 48 px | Cut ring 2 px, the triangle as six 2 px dots |
+| 32 px | Cut ring 1.5 px, the triangle as three 2 px corner dots |
 | 24 px | Cut ring 1 px, no triangle |
 | 16 px | The two circles only |
 
 The document icon drops the triangle below 64 px and the cut ring at 16 px.
+
+The cut ring sits just inside the edge of its slot, so the slot keeps one clean outer edge.
+Magenta on paper is 2.8:1, a little under 3:1, so at 32 and 48 px the ring is half a pixel
+thicker instead of darker, and the triangle is drawn as solid square dots on whole pixels
+instead of a dashed stroke, which would land on half pixels.
+
+macOS (checked on macOS 27) shows a plain `.icns` at 16 and 32 px on a grey backing plate, with
+the icon shrunk inside it, whatever the small drawings look like; at 64 px and up it shows the
+icon as it is. Only an Icon Composer icon in an asset catalog avoids this, see the release notes
+below.
 
 ## Sources
 
@@ -103,6 +113,16 @@ Check a container after an export:
 iconutil -c iconset assets/branding/icon/export/io.github.jordiboehme.flatcraft.icns -o /tmp/check.iconset
 python3 -c "from PIL import Image; im = Image.open('assets/branding/icon/export/io.github.jordiboehme.flatcraft.ico'); print(im.info['sizes'])"
 ```
+
+## Release work
+
+- macOS: put `io.github.jordiboehme.flatcraft.icns` in the bundle (`CFBundleIconFile`) and
+  declare the `.flatcraft` type with `application-x-flatcraft.icns`. To avoid the grey plate at
+  small sizes, build an Icon Composer icon from the same layers (mat plate, sheet, slot with its
+  cut ring, disc, planned triangle) into the app's asset catalog.
+- Windows: embed the `.ico` as the exe's icon resource.
+- Linux: install the hicolor folders, a `.desktop` file with `Icon=io.github.jordiboehme.flatcraft`,
+  and a shared-mime-info file for `application/x-flatcraft` with the glob `*.flatcraft`.
 
 ## Old file names
 

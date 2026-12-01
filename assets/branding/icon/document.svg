@@ -33,7 +33,7 @@
   <path id="page" d="M228 96H656L832 272V892Q832 928 796 928H228Q192 928 192 892V132Q192 96 228 96Z" style="fill:var(--paper);stroke:var(--mat-deep)" stroke-opacity="0.7" stroke-width="12" stroke-linejoin="round" filter="url(#contact)"/>
   <path id="fold" d="M656 96V272H832Z" style="fill:var(--paper-bright);stroke:var(--mat-deep)" stroke-opacity="0.7" stroke-width="12" stroke-linejoin="round"/>
   <circle id="slot" cx="492" cy="600" r="176" style="fill:var(--mat)"/>
-  <circle id="cut-line" cx="492" cy="600" r="176" style="fill:none;stroke:var(--cut)" stroke-width="14"/>
+  <circle id="cut-line" cx="492" cy="600" r="169" style="fill:none;stroke:var(--cut)" stroke-width="14"/>
   <path id="planned-cut" d="M318 718L385.55 835L250.45 835Z" style="fill:none;stroke:var(--cut)" stroke-width="14" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="18.91 26.12" stroke-dashoffset="9.46"/>
-  <circle id="disc" cx="612" cy="480" r="176" style="fill:var(--paper-bright)" filter="url(#lift)"/>
+  <circle id="disc" cx="632" cy="460" r="176" style="fill:var(--paper-bright)" filter="url(#lift)"/>
 </svg>

@@ -18,8 +18,8 @@
   </defs>
   <path id="page" d="M4.5 1.5H19.5L27.5 9.5V30.5H4.5Z" style="fill:var(--paper);stroke:var(--mat-deep)" stroke-opacity="0.8" stroke-width="1" stroke-linejoin="round"/>
   <path id="fold" d="M19.5 1.5V9.5H27.5Z" style="fill:var(--paper-bright);stroke:var(--mat-deep)" stroke-opacity="0.8" stroke-width="1" stroke-linejoin="round"/>
-  <circle id="slot" cx="14" cy="21" r="7" style="fill:var(--mat)"/>
-  <circle id="cut-line" cx="14" cy="21" r="7" style="fill:none;stroke:var(--cut)" stroke-width="1"/>
-  <circle id="disc-shadow" cx="17" cy="18" r="7" style="fill:var(--mat-deep)" fill-opacity="0.55"/>
-  <circle id="disc" cx="18" cy="17" r="7" style="fill:var(--paper-bright)"/>
+  <circle id="slot" cx="13" cy="22" r="6" style="fill:var(--mat)"/>
+  <circle id="cut-line" cx="13" cy="22" r="5.25" style="fill:none;stroke:var(--cut)" stroke-width="1.5"/>
+  <circle id="disc-shadow" cx="17" cy="18" r="6" style="fill:var(--mat-deep)" fill-opacity="0.55"/>
+  <circle id="disc" cx="18" cy="17" r="6" style="fill:var(--paper-bright)"/>
 </svg>
