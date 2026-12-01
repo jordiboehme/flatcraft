@@ -446,3 +446,12 @@ section { padding: 88px 0; }
 .works-with li::marker { color: var(--accent); }
 @media (max-width: 860px) { .works-with ul { grid-template-columns: 1fr; } }
 @media (max-width: 1180px) { .nav a { padding: 8px 8px; font-size: 0.92rem; } }
+
+/* ---------- Star on GitHub ---------- */
+.btn-star { gap: 8px; }
+.btn-star .icon + .icon { margin-left: -2px; color: var(--cut-ink); }
+.star-count:empty { display: none; }
+.star-count {
+  font-family: var(--mono); font-size: 0.85rem; font-weight: 400; padding: 1px 8px; margin-left: 2px;
+  border-radius: 999px; background: var(--surface-alt); color: var(--text);
+}

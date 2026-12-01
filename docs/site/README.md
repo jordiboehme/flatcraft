@@ -76,6 +76,9 @@ Renaming an asset breaks the website's links. Change both together.
 | `<!--release:notes-->...<!--/release:notes-->` | a link to `releases/latest` | a link to the release's own page (`html_url`) |
 | `<!--release:size:<asset>--><!--/release:size:<asset>-->` | empty, hidden by CSS | the file size, for example "48.2 MB" |
 | `<!--release:sums--><!--/release:sums-->` | empty | a `<pre>` with one SHA-256 per file, inside the Checksums disclosure |
+| `<!--release:stars--><!--/release:stars-->` | empty, hidden by CSS | the repository's `stargazers_count` on the "Star on GitHub" button; filled even before the first release, left empty at 0 |
+
+The star count comes from `gh api repos/jordiboehme/flatcraft` at deploy time, so it is as fresh as the last deploy. The browser never asks GitHub for it.
 
 The deploy job copies `site/` to a temporary folder and runs `.github/scripts/site-release.sh`
 on the copy. The script (POSIX sh, jq and awk, nothing else) reads
@@ -98,7 +101,7 @@ RELEASE_JSON=release.json sh .github/scripts/site-release.sh /tmp/site-test   # 
 RELEASE_JSON=404 sh .github/scripts/site-release.sh /tmp/site-test            # no release yet
 ```
 
-`SUMS_FILE=<file>` stands in for the `SHA256SUMS` download in a test.
+`SUMS_FILE=<file>` stands in for the `SHA256SUMS` download and `STARS=<n>` for the star count in a test (`STARS=` means no count).
 
 ## Deploy
 
