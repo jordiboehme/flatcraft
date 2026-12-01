@@ -479,7 +479,8 @@ pub enum CutStrategy {
     /// turns, short travel.
     #[default]
     Quality,
-    /// Short travel first: blade turns cost nothing.
+    /// Short travel first: blade turns cost nothing, except a start too
+    /// wide to swivel in place when FlatCraft steers the knife.
     Fast,
     /// As Quality, but every outline comes after every hole and inner
     /// piece, so the sheet holds together until the end.

@@ -3,6 +3,8 @@
 //! Every strategy uses the same entry candidates, keeps the kept-side
 //! penalty and cuts every child before its parent. They differ in how much
 //! a blade turn costs and in whether outlines wait for everything else.
+//! Fast lets turns cost nothing, except (with host compensation) the part
+//! of a start turn beyond the swivel limit ([`HOST_WIDE_TURN_WEIGHT`]).
 
 use flatcraft_core::document::CutStrategy;
 
@@ -10,6 +12,18 @@ use crate::order::{BUDGET, TOWARD_CUT_ALLOWANCE_MM};
 
 /// What one radian of blade turn at an entry costs, in millimetres of travel.
 pub const TURN_WEIGHT: f64 = 2.0;
+
+/// What one radian of start turn beyond the host swivel limit
+/// (`knife::SWIVEL_MAX_DEG`) costs Fast, in millimetres of travel, when
+/// FlatCraft steers the knife. Fast lets the plotter turn the blade for
+/// free, but with host compensation a start that turns more than the
+/// swivel limit needs a lead-in move in the waste next to the cut; in a
+/// tight spot (a letter's counter) rounding to plotter steps then pushes
+/// it into kept material. Measured on the test strip with a host plotter
+/// (final M2 review): with no weight, Fast picked 150 to 180 deg starts
+/// in the letters and graded Poor (7 moves into kept material, 0.056 mm);
+/// with this weight it grades Good with the same travel class.
+pub const HOST_WIDE_TURN_WEIGHT: f64 = TURN_WEIGHT;
 
 /// How many improvement rounds the order runs at most (Task 6).
 pub const ROUNDS: u32 = 3;
@@ -46,6 +60,10 @@ pub struct StrategySettings {
     /// What starting an open path at an end that touches another cut
     /// costs: [`TOWARD_CUT_ALLOWANCE_MM`], or 0 for Fast (pure travel).
     pub toward_cut_allowance_mm: f64,
+    /// What one radian of start turn beyond the host swivel limit costs
+    /// with host compensation: [`HOST_WIDE_TURN_WEIGHT`] for Fast, 0 for
+    /// the others (their turn weight already counts the whole turn).
+    pub host_wide_turn_weight_mm_per_rad: f64,
 }
 
 impl StrategySettings {
@@ -60,6 +78,7 @@ impl StrategySettings {
             entry_dp: true,
             crossing_penalty: true,
             toward_cut_allowance_mm: TOWARD_CUT_ALLOWANCE_MM,
+            host_wide_turn_weight_mm_per_rad: 0.0,
         };
         match strategy {
             CutStrategy::Quality => quality,
@@ -67,6 +86,7 @@ impl StrategySettings {
                 turn_weight_mm_per_rad: 0.0,
                 host_pivot_threshold_deg: FAST_PIVOT_THRESHOLD_DEG,
                 toward_cut_allowance_mm: 0.0,
+                host_wide_turn_weight_mm_per_rad: HOST_WIDE_TURN_WEIGHT,
                 ..quality
             },
             CutStrategy::OutlinesLast => Self {
@@ -113,5 +133,8 @@ mod tests {
         assert_eq!(q.toward_cut_allowance_mm, TOWARD_CUT_ALLOWANCE_MM);
         assert_eq!(k.toward_cut_allowance_mm, TOWARD_CUT_ALLOWANCE_MM);
         assert_eq!(f.toward_cut_allowance_mm, 0.0);
+        assert_eq!(q.host_wide_turn_weight_mm_per_rad, 0.0);
+        assert_eq!(k.host_wide_turn_weight_mm_per_rad, 0.0);
+        assert_eq!(f.host_wide_turn_weight_mm_per_rad, HOST_WIDE_TURN_WEIGHT);
     }
 }

@@ -266,6 +266,30 @@ fn firmware_mode_is_not_simulated() {
     assert!(stored.result.is_none());
 }
 
+/// Every strategy grades Good on the test strip with a host plotter, and
+/// none cuts into kept material. Fast once picked starts that turn 150 to
+/// 180 deg in the letters; with FlatCraft steering the knife such a start
+/// needs a lead-in in the waste next to the cut, and rounding to plotter
+/// steps pushed seven of them into kept material (0.056 mm, Poor).
+#[test]
+fn every_strategy_grades_good_on_the_test_strip_with_a_host_plotter() {
+    let d = dirs();
+    let mut s = plotter_session(&d, "host", HOST, 0.3);
+    run(&mut s, "tools.test_patterns", json!({ "layout": "strip" }));
+    for strategy in ["quality", "fast", "outlines_last"] {
+        let r = run(&mut s, "job.simulate", json!({ "strategy": strategy }));
+        assert_eq!(r["grade"], "good", "{strategy}: {}", r["warnings"]);
+        assert_eq!(r["metrics"]["max_into_kept_mm"], 0.0, "{strategy}");
+        let warnings = r["warnings"].as_array().unwrap();
+        assert!(
+            !warnings
+                .iter()
+                .any(|w| w.as_str().unwrap().contains("piece you keep")),
+            "{strategy}: {warnings:?}"
+        );
+    }
+}
+
 #[test]
 fn compare_strategies_reports_three() {
     let d = dirs();

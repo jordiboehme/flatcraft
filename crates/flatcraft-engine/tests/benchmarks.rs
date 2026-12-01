@@ -110,17 +110,27 @@ fn compare(variants: &[Variant]) -> Vec<Vec<bench::BenchRow>> {
 fn order_improvements_do_not_cost_travel() {
     // R8: Or-opt, the entry DP and the crossing penalty on top of nearest
     // neighbour plus 2-opt never add travel, except to buy fewer travel
-    // crossings. Fast has them with no turn weight, so its extra travel
-    // over the baseline is at most what the planner itself pays for a
-    // crossing (order::CROSSING_PENALTY_MM) times the crossings it saves.
+    // crossings or (with host compensation, which every case uses) fewer
+    // starts too wide to swivel in place. Fast has them with no turn
+    // weight below the swivel limit, so its extra travel over the
+    // baseline is at most what the planner itself pays for a crossing
+    // (order::CROSSING_PENALTY_MM) times the crossings it saves, plus the
+    // host wide turn weight times the wide turn it saves.
     let mut misses = Vec::new();
     for rows in compare(&[Variant::Strategy(CutStrategy::Fast), Variant::Baseline]) {
         let (f, b) = (&rows[0], &rows[1]);
         let saved = b.travel_crossings.saturating_sub(f.travel_crossings);
-        let allowed = flatcraft_path::order::CROSSING_PENALTY_MM * saved as f64;
+        let wide_saved = (b.wide_turn_deg - f.wide_turn_deg).max(0.0).to_radians();
+        let allowed = flatcraft_path::order::CROSSING_PENALTY_MM * saved as f64
+            + flatcraft_path::strategy::HOST_WIDE_TURN_WEIGHT * wide_saved;
         println!(
-            "{}: fast travel {} vs baseline {}, {} crossings saved, {} mm allowed",
-            f.case, f.travel_mm, b.travel_mm, saved, allowed
+            "{}: fast travel {} vs baseline {}, {} crossings and {:.1} deg of wide turns saved, {} mm allowed",
+            f.case,
+            f.travel_mm,
+            b.travel_mm,
+            saved,
+            wide_saved.to_degrees(),
+            allowed
         );
         // 1e-6 only keeps float noise out.
         if f.travel_mm - b.travel_mm > allowed + 1e-6 {

@@ -163,6 +163,11 @@ pub struct BenchRow {
     /// simulated samples. Not stored; budget tests bound it.
     #[serde(skip)]
     pub work: u64,
+    /// The part of each entry turn beyond the host swivel limit
+    /// (`knife::SWIVEL_MAX_DEG`), summed, deg: what Fast's host wide turn
+    /// weight lowers. Not stored; the order tests read it.
+    #[serde(skip)]
+    pub wide_turn_deg: f64,
 }
 
 impl BenchRow {
@@ -400,11 +405,25 @@ fn compute_row(input: simulate::SimInput, case: &str, variant: Variant) -> Bench
         estimate_s: round(sim.estimate_s),
         millis,
         work: sim.job.plan.order_work.total() + r.trace.samples.len() as u64,
+        wide_turn_deg: wide_turn_deg(sim.plan_index.iter().map(|&i| &sim.job.plan.toolpaths[i])),
     }
 }
 
 /// See [`BenchRow::entry_turn_deg`].
 pub fn entry_turn_deg<'a>(toolpaths: impl Iterator<Item = &'a flatcraft_path::Toolpath>) -> f64 {
+    entry_turns(toolpaths, 0.0)
+}
+
+/// See [`BenchRow::wide_turn_deg`].
+pub fn wide_turn_deg<'a>(toolpaths: impl Iterator<Item = &'a flatcraft_path::Toolpath>) -> f64 {
+    entry_turns(toolpaths, flatcraft_path::knife::SWIVEL_MAX_DEG)
+}
+
+/// The entry turns of `toolpaths` beyond `limit` deg, summed, deg.
+fn entry_turns<'a>(
+    toolpaths: impl Iterator<Item = &'a flatcraft_path::Toolpath>,
+    limit: f64,
+) -> f64 {
     let mut heading = flatcraft_path::ASSUMED_START_HEADING;
     let mut total = 0.0;
     for t in toolpaths {
@@ -412,7 +431,7 @@ pub fn entry_turn_deg<'a>(toolpaths: impl Iterator<Item = &'a flatcraft_path::To
         let Some(first) = p.windows(2).map(|w| w[1] - w[0]).find(|v| v.hypot2() > 0.0) else {
             continue;
         };
-        total += flatcraft_path::order::turn_rad(heading, first).to_degrees();
+        total += (flatcraft_path::order::turn_rad(heading, first).to_degrees() - limit).max(0.0);
         if let Some(last) = p
             .windows(2)
             .rev()
@@ -1043,8 +1062,10 @@ commit, with the difference in the commit message.
 
 Two more checks keep the cut order honest:
 
-- **fast** has no more travel than **baseline** on every job: the newer
-  order tricks never cost travel.
+- **fast** has no more travel than **baseline** on every job, except
+  what it spends to remove crossings or starts that turn too far for the
+  blade to swivel in place: the newer order tricks never cost travel
+  otherwise.
 - **quality** does better than **baseline** at what it aims for, on every
   job: travel, plus a price for every turn of the blade at a start, plus
   a price for every crossing, added up. And it never has more crossings.

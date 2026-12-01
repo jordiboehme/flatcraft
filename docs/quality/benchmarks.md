@@ -93,8 +93,10 @@ commit, with the difference in the commit message.
 
 Two more checks keep the cut order honest:
 
-- **fast** has no more travel than **baseline** on every job: the newer
-  order tricks never cost travel.
+- **fast** has no more travel than **baseline** on every job, except
+  what it spends to remove crossings or starts that turn too far for the
+  blade to swivel in place: the newer order tricks never cost travel
+  otherwise.
 - **quality** does better than **baseline** at what it aims for, on every
   job: travel, plus a price for every turn of the blade at a start, plus
   a price for every crossing, added up. And it never has more crossings.
@@ -112,7 +114,7 @@ run took on your machine.
 | variant | score | grade | deviation | start | closure gap | into kept | uncut | pushed | travel mm | crossings | entry turn deg | segments | lifts | time s |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | quality | 99.76 | good | 0.0400 | 0.0366 | 0.0203 | 0.0000 | 0.0000 | 0 | 1738.7 | 26 | 3309 | 6902 | 101 | 110.2 |
-| fast | 99.76 | good | 0.0400 | 0.0351 | 0.0166 | 0.0000 | 0.0000 | 0 | 1678.9 | 21 | 7423 | 7265 | 101 | 109.5 |
+| fast | 99.76 | good | 0.0423 | 0.0423 | 0.0224 | 0.0000 | 0.0000 | 0 | 1702.3 | 25 | 5988 | 7131 | 101 | 109.7 |
 | outlines_last | 99.76 | good | 0.0400 | 0.0348 | 0.0154 | 0.0000 | 0.0000 | 0 | 2280.6 | 35 | 2683 | 6829 | 101 | 122.1 |
 | baseline | 99.76 | good | 0.0411 | 0.0411 | 0.0248 | 0.0000 | 0.0000 | 0 | 1640.6 | 37 | 5949 | 7169 | 101 | 110.6 |
 | passes_chained | 99.76 | good | 0.0400 | 0.0366 | 0.0203 | 0.0000 | 0.0000 | 0 | 2124.9 | 27 | 3309 | 13231 | 126 | 184.8 |
@@ -123,7 +125,7 @@ run took on your machine.
 | variant | score | grade | deviation | start | closure gap | into kept | uncut | pushed | travel mm | crossings | entry turn deg | segments | lifts | time s |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | quality | 99.90 | good | 0.0350 | 0.0350 | 0.0190 | 0.0000 | 0.0000 | 0 | 199.6 | 16 | 846 | 3803 | 36 | 23.7 |
-| fast | 99.89 | good | 0.0456 | 0.0456 | 0.0148 | 0.0000 | 0.0000 | 0 | 202.3 | 13 | 2418 | 4005 | 36 | 24.0 |
+| fast | 99.89 | good | 0.0350 | 0.0350 | 0.0138 | 0.0000 | 0.0000 | 0 | 221.9 | 13 | 2015 | 3934 | 36 | 24.2 |
 | outlines_last | 99.90 | good | 0.0351 | 0.0351 | 0.0187 | 0.0000 | 0.0000 | 0 | 319.8 | 18 | 1184 | 3870 | 36 | 26.1 |
 | baseline | 99.90 | good | 0.0342 | 0.0342 | 0.0174 | 0.0000 | 0.0000 | 0 | 216.8 | 24 | 2819 | 3992 | 36 | 24.1 |
 | passes_chained | 99.90 | good | 0.0350 | 0.0350 | 0.0190 | 0.0000 | 0.0000 | 0 | 199.6 | 16 | 846 | 7477 | 36 | 38.0 |
@@ -134,7 +136,7 @@ run took on your machine.
 | variant | score | grade | deviation | start | closure gap | into kept | uncut | pushed | travel mm | crossings | entry turn deg | segments | lifts | time s |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | quality | 99.77 | good | 0.0402 | 0.0361 | 0.0167 | 0.0000 | 0.0000 | 0 | 299.6 | 0 | 863 | 2014 | 15 | 27.2 |
-| fast | 99.77 | good | 0.0402 | 0.0325 | 0.0218 | 0.0000 | 0.0000 | 0 | 298.0 | 2 | 1469 | 2045 | 15 | 27.2 |
+| fast | 99.77 | good | 0.0402 | 0.0325 | 0.0218 | 0.0000 | 0.0000 | 0 | 301.2 | 2 | 1165 | 2024 | 15 | 27.2 |
 | outlines_last | 99.77 | good | 0.0402 | 0.0340 | 0.0220 | 0.0000 | 0.0000 | 0 | 421.8 | 6 | 755 | 2006 | 15 | 30.0 |
 | baseline | 99.77 | good | 0.0402 | 0.0300 | 0.0186 | 0.0000 | 0.0000 | 0 | 350.2 | 6 | 1021 | 1986 | 15 | 28.4 |
 | passes_chained | 99.77 | good | 0.0402 | 0.0361 | 0.0167 | 0.0000 | 0.0000 | 0 | 299.6 | 0 | 863 | 3774 | 15 | 46.9 |
@@ -145,7 +147,7 @@ run took on your machine.
 | variant | score | grade | deviation | start | closure gap | into kept | uncut | pushed | travel mm | crossings | entry turn deg | segments | lifts | time s |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | quality | 99.84 | good | 0.0426 | 0.0426 | 0.2248 | 0.0000 | 0.0000 | 0 | 328.0 | 10 | 471 | 6465 | 86 | 28.1 |
-| fast | 99.85 | good | 0.0346 | 0.0346 | 0.2086 | 0.0000 | 0.0000 | 0 | 201.2 | 1 | 8643 | 6738 | 86 | 27.6 |
+| fast | 99.85 | good | 0.0347 | 0.0347 | 0.2228 | 0.0000 | 0.0000 | 0 | 188.1 | 3 | 6150 | 6506 | 86 | 27.1 |
 | outlines_last | 99.84 | good | 0.0426 | 0.0426 | 0.2248 | 0.0000 | 0.0000 | 0 | 328.0 | 10 | 471 | 6465 | 86 | 28.1 |
 | baseline | 99.85 | good | 0.0347 | 0.0347 | 0.2228 | 0.0000 | 0.0000 | 0 | 281.3 | 25 | 6605 | 6631 | 86 | 28.8 |
 | passes_chained | 99.85 | good | 0.0426 | 0.0426 | 0.2247 | 0.0000 | 0.0000 | 0 | 328.0 | 10 | 471 | 11701 | 86 | 35.2 |
@@ -167,7 +169,7 @@ run took on your machine.
 | variant | score | grade | deviation | start | closure gap | into kept | uncut | pushed | travel mm | crossings | entry turn deg | segments | lifts | time s |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | quality | 99.88 | good | 0.0419 | 0.0419 | 0.0136 | 0.0000 | 0.0000 | 0 | 371.1 | 1 | 671 | 3919 | 34 | 33.0 |
-| fast | 99.88 | good | 0.0328 | 0.0328 | 0.0047 | 0.0000 | 0.0000 | 0 | 368.6 | 3 | 1637 | 4022 | 34 | 33.0 |
+| fast | 99.88 | good | 0.0326 | 0.0302 | 0.0061 | 0.0000 | 0.0000 | 0 | 394.7 | 4 | 1502 | 4003 | 34 | 33.4 |
 | outlines_last | 99.88 | good | 0.0392 | 0.0392 | 0.0070 | 0.0000 | 0.0000 | 0 | 435.8 | 6 | 806 | 3910 | 34 | 34.3 |
 | baseline | 99.88 | good | 0.0326 | 0.0325 | 0.0081 | 0.0000 | 0.0000 | 0 | 416.7 | 26 | 1291 | 3968 | 34 | 33.8 |
 | passes_chained | 99.88 | good | 0.0419 | 0.0419 | 0.0136 | 0.0000 | 0.0000 | 0 | 371.1 | 1 | 671 | 7187 | 34 | 52.9 |
@@ -178,7 +180,7 @@ run took on your machine.
 | variant | score | grade | deviation | start | closure gap | into kept | uncut | pushed | travel mm | crossings | entry turn deg | segments | lifts | time s |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | quality | 99.71 | good | 0.0489 | 0.0489 | 0.0240 | 0.0000 | 0.0000 | 0 | 952.8 | 65 | 4140 | 16466 | 251 | 115.8 |
-| fast | 99.71 | good | 0.0459 | 0.0459 | 0.0278 | 0.0000 | 0.0000 | 0 | 729.7 | 75 | 22903 | 17892 | 251 | 114.8 |
+| fast | 99.71 | good | 0.0459 | 0.0459 | 0.0212 | 0.0000 | 0.0000 | 0 | 744.6 | 70 | 14455 | 17296 | 251 | 113.6 |
 | outlines_last | 99.71 | good | 0.0444 | 0.0444 | 0.0191 | 0.0000 | 0.0000 | 0 | 1219.8 | 102 | 4795 | 16495 | 251 | 120.9 |
 | baseline | 99.71 | good | 0.0459 | 0.0459 | 0.0181 | 0.0000 | 0.0000 | 0 | 811.0 | 111 | 17086 | 17334 | 251 | 115.5 |
 | passes_chained | 99.71 | good | 0.0489 | 0.0489 | 0.0240 | 0.0000 | 0.0000 | 0 | 952.8 | 65 | 4140 | 32032 | 251 | 173.2 |

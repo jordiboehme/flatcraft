@@ -359,12 +359,25 @@ pub fn toward_cost(
 
 /// The cost of entering unit `u` at `e` from the head at `head` with the
 /// blade at `heading`, without the crossing term (spec 8.3, R8):
-/// Chebyshev travel, plus the turn weight times the blade turn, plus
-/// [`KEPT_SIDE_PENALTY_MM`] for a ring entered off its waste-side corners.
+/// Chebyshev travel, plus the turn weight times the blade turn, plus (with
+/// host compensation) the wide turn weight times the part of the turn
+/// beyond the swivel limit, plus [`KEPT_SIDE_PENALTY_MM`] for a ring
+/// entered off its waste-side corners.
 pub fn cost(head: Point, heading: Vec2, u: &Unit, e: &Entry, s: &PipelineSettings) -> f64 {
     let kept_side = u.closed && !e.waste_corner && u.has_waste_corner;
+    let turn = turn_rad(heading, e.tangent);
+    let wide = match s.compensation {
+        crate::knife::Compensation::Host(hs)
+            if s.strategy.host_wide_turn_weight_mm_per_rad > 0.0 =>
+        {
+            s.strategy.host_wide_turn_weight_mm_per_rad
+                * (turn - hs.swivel_max_deg.to_radians()).max(0.0)
+        }
+        _ => 0.0,
+    };
     travel_cost(head, e.at)
-        + s.strategy.turn_weight_mm_per_rad * turn_rad(heading, e.tangent)
+        + s.strategy.turn_weight_mm_per_rad * turn
+        + wide
         + if kept_side { KEPT_SIDE_PENALTY_MM } else { 0.0 }
 }
 
