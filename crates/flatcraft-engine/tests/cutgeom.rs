@@ -1553,3 +1553,30 @@ fn fill_only() -> Paint {
         stroke: None,
     }
 }
+
+#[test]
+fn a_dropped_bar_is_named_in_the_sliver_hint() {
+    // A fill-only dumbbell: its 0.06 mm bar is dropped, so the shape comes
+    // out as two pieces. The hint says that can happen.
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let svg = svg200(r#"<path d="M10 10 H20 V14.97 H40 V10 H50 V20 H40 V15.03 H20 V20 H10 Z"/>"#);
+    run(
+        &mut s,
+        "object.import_svg",
+        json!({ "svg": svg, "name": "bell" }),
+    );
+    let c = run(&mut s, "document.check", json!({}));
+    let issue = c["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["code"] == "thin_slivers")
+        .unwrap_or_else(|| panic!("{c}"));
+    let hint = issue["hint"].as_str().unwrap();
+    assert!(
+        hint.contains("narrow bridge between two wide parts"),
+        "{hint}"
+    );
+    assert!(!hint.contains('\u{2014}'), "{hint}");
+}
