@@ -1,23 +1,29 @@
 # flatcraft.diy
 
-The FlatCraft website. Plain HTML, CSS and a little vanilla JavaScript: no build step, no
-framework and no requests to other servers (no CDN, no web fonts from elsewhere, no analytics).
-GitHub Pages serves this folder as it is.
+The FlatCraft website lives in [`site/`](../../site) at the repository root. Plain HTML, CSS and
+a little vanilla JavaScript: no build step, no framework and no requests to other servers (no
+CDN, no web fonts from elsewhere, no analytics). GitHub Pages serves that folder as it is. This
+page and [SCREENSHOTS.md](SCREENSHOTS.md) live here, outside `site/`, so they are not published.
 
 ## Files
+
+All paths are inside `site/`.
 
 | Path | What it is |
 |---|---|
 | `index.html` | The landing page |
 | `404.html` | The page for a missing address. It uses root paths (`/assets/...`), since it is served for any path |
 | `assets/css/site.css` | All styles. The colour tokens are at the top, for both themes |
-| `assets/js/site.js` | The theme toggle and the phone menu |
+| `assets/js/site.js` | The theme toggle, the picture swap, the download button and the phone menu |
 | `assets/fonts/` | IBM Plex Sans and IBM Plex Mono: IBM's own split woff2 files (Latin1 and Latin2), unchanged, with `OFL.txt` |
 | `assets/icons/lucide.svg` | A sprite of Lucide icons (1.79.0, unchanged paths), with `LICENSE` (ISC) |
 | `assets/img/` | The temporary mark, the touch icon and the social image |
-| `assets/shots/` | Screenshot slots, light and dark. See `SCREENSHOTS.md` |
+| `assets/shots/` | Screenshot slots, light and dark. See [SCREENSHOTS.md](SCREENSHOTS.md) |
 | `favicon.svg` | The favicon (the temporary mark) |
 | `CNAME` | `flatcraft.diy` |
+
+The GitHub buttons use GitHub's mark (octicons `mark-github`, v19.33.0, MIT) inline, as
+GitHub's logo guidelines allow for a link to a repository.
 
 The fonts come from the release zips named in `assets/fonts/README.md` at the repository root
 (`@ibm/plex-sans@1.3.6` and `@ibm/plex-mono@2.5.0`, same checksums), path
@@ -27,7 +33,7 @@ them, not subset by us.
 ## Preview locally
 
 ```sh
-python3 -m http.server -d site
+python3 -m http.server -d site   # from the repository root
 ```
 
 Then open http://localhost:8000. The local server has no custom 404; open
@@ -44,7 +50,7 @@ at once, before the deferred `site.js` has loaded.
 
 ## Deploy
 
-`.github/workflows/pages.yml` deploys this folder on every push to `main` that changes `site/**`
+`.github/workflows/pages.yml` deploys `site/` on every push to `main` that changes `site/**`
 (or the workflow), and on demand from the Actions tab (Run workflow). It uses the official
 `actions/configure-pages`, `actions/upload-pages-artifact` and `actions/deploy-pages`, pinned by
 commit SHA, into the `github-pages` environment.
@@ -103,4 +109,4 @@ and
 - Look at both themes, at desktop and at phone width (390 px). Nothing may scroll sideways.
 - No em-dash in the text (use "-"), and no third-party request.
 - A new picture needs alt text; a new screenshot slot needs a light and a dark file and a row in
-  `SCREENSHOTS.md`.
+  [SCREENSHOTS.md](SCREENSHOTS.md).

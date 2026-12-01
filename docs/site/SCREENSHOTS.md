@@ -1,12 +1,12 @@
 # Website screenshots
 
 The website shows app screenshots in the visitor's theme. Every slot has a light and a dark file.
-Until the real screenshots exist, each slot holds a labelled SVG placeholder in `assets/shots/`.
+Until the real screenshots exist, each slot holds a labelled SVG placeholder in `site/assets/shots/`.
 This page lists every slot, so a capture recipe only has to fill them.
 
 ## How a slot works
 
-Each slot is a `<picture>` in `index.html`:
+Each slot is a `<picture>` in `site/index.html` (paths in it are relative to `site/`):
 
 ```html
 <picture>
@@ -16,13 +16,13 @@ Each slot is a `<picture>` in `index.html`:
 ```
 
 - The light file is the `<img>`, the dark file is the `<source>`. Keep `data-theme-source` on the
-  source: the theme toggle in `assets/js/site.js` finds the sources by it and switches them.
+  source: the theme toggle in `site/assets/js/site.js` finds the sources by it and switches them.
 - `width` and `height` on the `<img>` are the slot's size in points (CSS pixels). They keep the
   layout from jumping while the image loads. Keep them when the file changes.
 - Capture at 2x (the pixel size in the table), so the pictures are sharp on high density screens.
 
-To fill a slot, write `<slot>-light.png` and `<slot>-dark.png` into `assets/shots/`, change the two
-file names in `index.html` from `.svg` to `.png`, delete the two placeholders and drop
+To fill a slot, write `<slot>-light.png` and `<slot>-dark.png` into `site/assets/shots/`, change the two
+file names in `site/index.html` from `.svg` to `.png`, delete the two placeholders and drop
 "(placeholder ...)" from the alt text. PNG is fine; keep each file under about 400 KB
 (`oxipng -o 4` or `pngquant` help with the app's flat colours).
 
