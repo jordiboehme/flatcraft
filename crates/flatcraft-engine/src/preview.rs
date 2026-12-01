@@ -4,7 +4,7 @@
 //! (their cut geometry, so a stroke shows the outline the knife cuts) in
 //! their colours.
 //! Path view: the media and cutting area, then the toolpaths in cut order
-//! (each with its number), travel moves dashed and a dot on every start point;
+//! (each with its number), travel moves dotted and a dot on every start point;
 //! the 0,0 where the first travel move starts is marked and labelled H (home).
 //! Order numbers come from a tiny built-in 3x5 digit font, because the engine
 //! has no text rendering library. Direction arrows are not drawn.
@@ -415,36 +415,19 @@ fn draw(
             draw_simulation(canvas, run);
         }
         View::Path(result) => {
-            let [cr, cg, cb] = flatcraft_core::colour::cut_colour(mat_colour);
-            let cut = paint(color(cr, cg, cb));
-            // The light theme's weed blue (the image has no theme), or the
-            // dark one when only that reads on the mat.
-            let [wr, wg, wb] =
-                flatcraft_core::colour::weed_colour(mat_colour, flatcraft_core::colour::WEED_LIGHT);
-            let weed = paint(color(wr, wg, wb));
-            let travel = paint(Color::from_rgba8(lr, lg, lb, 150));
+            // The lines as the window draws them (`plan_look`).
+            let look = |l| picture_stroke(plan_look(l), mat_colour, px);
+            let (cut, cut_stroke) = look(PlanLine::Cut);
+            let (weed, weed_stroke) = look(PlanLine::Weed);
+            let (travel, travel_stroke) = look(PlanLine::Travel);
             let start = paint(color(0xd6, 0x28, 0x28));
             let [tr, tg, tb] = label_colour(mat_colour);
             let label = paint(color(tr, tg, tb));
-            let cut_stroke = Stroke {
-                width: px(1.5) as f32,
-                line_join: LineJoin::Round,
-                ..Stroke::default()
-            };
-            let travel_stroke = Stroke {
-                width: px(1.0) as f32,
-                dash: StrokeDash::new(vec![px(5.0) as f32, px(4.0) as f32], 0.0),
-                ..Stroke::default()
-            };
-            let weed_stroke = Stroke {
-                dash: StrokeDash::new(vec![px(8.0) as f32, px(4.0) as f32], 0.0),
-                ..cut_stroke.clone()
-            };
             let cell = (max_px as f32 / 512.0).round().max(1.0);
             // The plan's travel starts at the device home (the media corner).
             let home = result.plan.home;
             let mut at = home;
-            // Mark the home and label it H: the first dashed travel line
+            // Mark the home and label it H: the first dotted travel line
             // leaves from here. Below and right of the point, moved inside
             // the image when the home lies on its right or bottom edge.
             let mark = 6.0 * cell;
@@ -463,11 +446,10 @@ fn draw(
                 }
                 if let Some(p) = polyline(&t.points, t.closed) {
                     // Weed paths are dashed: they read apart from the
-                    // design (solid) and the travel (short dashes, thin).
-                    let (ink, stroke) = if t.kind == flatcraft_path::ToolpathKind::Weed {
-                        (&weed, &weed_stroke)
-                    } else {
-                        (&cut, &cut_stroke)
+                    // design (solid) and the travel (dotted, faint).
+                    let (ink, stroke) = match plan_line(t.kind) {
+                        PlanLine::Weed => (&weed, &weed_stroke),
+                        _ => (&cut, &cut_stroke),
                     };
                     pm.stroke_path(&p, ink, stroke, mat, None);
                 }
@@ -486,6 +468,135 @@ fn draw(
         }
     }
     pm.encode_png().map_err(|e| failed(&e.to_string()))
+}
+
+/// A line of a cut plan: a cut, a weed cut or the travel between them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanLine {
+    Cut,
+    Weed,
+    Travel,
+}
+
+/// The colour a plan line takes. Each renderer turns it into a colour of
+/// its own: the window from its theme, a picture from the light theme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanInk {
+    /// The cut orange of the mat (`colour::cut_colour`).
+    Cut,
+    /// The weed blue of the mat (`colour::weed_colour`).
+    Weed,
+    /// The mat's contrast colour (`colour::contrast_colour`).
+    Contrast,
+}
+
+/// How a line is drawn along its length.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LinePattern {
+    Solid,
+    /// Dashes and gaps of these lengths.
+    Dashed {
+        dash: f32,
+        gap: f32,
+    },
+    /// Dots of this radius, this far apart.
+    Dotted {
+        spacing: f32,
+        radius: f32,
+    },
+}
+
+/// How a plan line is drawn: the same in the window (points) and in a
+/// picture (pixels), so the cut plan reads alike in both.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlanLook {
+    pub ink: PlanInk,
+    /// Its opacity, 0 to 1.
+    pub alpha: f32,
+    pub width: f32,
+    pub pattern: LinePattern,
+}
+
+/// The one style table of plan lines: cuts solid, weed cuts dashed, so
+/// they read apart from the design, and travel dotted and faint.
+pub const fn plan_look(line: PlanLine) -> PlanLook {
+    match line {
+        PlanLine::Cut => PlanLook {
+            ink: PlanInk::Cut,
+            alpha: 1.0,
+            width: 1.5,
+            pattern: LinePattern::Solid,
+        },
+        PlanLine::Weed => PlanLook {
+            ink: PlanInk::Weed,
+            alpha: 1.0,
+            width: 1.5,
+            pattern: LinePattern::Dashed {
+                dash: 6.0,
+                gap: 4.0,
+            },
+        },
+        PlanLine::Travel => PlanLook {
+            ink: PlanInk::Contrast,
+            alpha: 0.45,
+            width: 1.8,
+            pattern: LinePattern::Dotted {
+                spacing: 5.0,
+                radius: 0.9,
+            },
+        },
+    }
+}
+
+/// The plan line of a toolpath.
+pub fn plan_line(kind: flatcraft_path::ToolpathKind) -> PlanLine {
+    match kind {
+        flatcraft_path::ToolpathKind::Weed => PlanLine::Weed,
+        _ => PlanLine::Cut,
+    }
+}
+
+/// The colour of `ink` in a picture of a plan on a mat of `mat`: the
+/// light theme's weed blue (a picture has no theme), or the dark one
+/// when only that reads on the mat.
+pub fn picture_ink(ink: PlanInk, mat: [u8; 3]) -> [u8; 3] {
+    match ink {
+        PlanInk::Cut => flatcraft_core::colour::cut_colour(mat),
+        PlanInk::Weed => {
+            flatcraft_core::colour::weed_colour(mat, flatcraft_core::colour::WEED_LIGHT)
+        }
+        PlanInk::Contrast => line_colour(mat),
+    }
+}
+
+/// The paint and stroke of `look` in a picture, `px` mm per pixel.
+fn picture_stroke(
+    look: PlanLook,
+    mat: [u8; 3],
+    px: impl Fn(f32) -> f64,
+) -> (Paint<'static>, Stroke) {
+    let [r, g, b] = picture_ink(look.ink, mat);
+    let a = (look.alpha * 255.0).round() as u8;
+    let ink = paint(Color::from_rgba8(r, g, b, a));
+    let mut stroke = Stroke {
+        width: px(look.width) as f32,
+        line_join: LineJoin::Round,
+        ..Stroke::default()
+    };
+    match look.pattern {
+        LinePattern::Solid => {}
+        LinePattern::Dashed { dash, gap } => {
+            stroke.dash = StrokeDash::new(vec![px(dash) as f32, px(gap) as f32], 0.0);
+        }
+        LinePattern::Dotted { spacing, radius } => {
+            // A round cap on a dash of almost no length is a dot.
+            let dot = px(0.01) as f32;
+            stroke.width = px(2.0 * radius) as f32;
+            stroke.line_cap = LineCap::Round;
+            stroke.dash = StrokeDash::new(vec![dot, px(spacing) as f32 - dot], 0.0);
+        }
+    }
+    (ink, stroke)
 }
 
 /// The pixmap and the scale a view draws with.
@@ -692,6 +803,40 @@ mod tests {
         assert_eq!(line_colour([0x80, 0x80, 0x80]), [0x1B, 0x1E, 0x22]);
         assert_eq!(line_colour([0x20, 0x20, 0x20]), [0xF4, 0xF5, 0xF7]);
         assert_eq!(line_colour([0xF4, 0xF1, 0xEA]), [0x1B, 0x1E, 0x22]);
+    }
+
+    /// The picture draws plan lines from the table the window draws them
+    /// from (`plan_look`): weed cuts dashed by the table's dash and gap,
+    /// travel dotted at its opacity, cuts solid.
+    #[test]
+    fn the_picture_draws_plan_lines_from_the_table() {
+        let mat = [0xF4, 0xF1, 0xEA];
+        let px = |n: f32| f64::from(n);
+        let (_, cut) = picture_stroke(plan_look(PlanLine::Cut), mat, px);
+        assert!(cut.dash.is_none());
+        assert_eq!(cut.width, 1.5);
+        let LinePattern::Dashed { dash, gap } = plan_look(PlanLine::Weed).pattern else {
+            panic!("weed cuts are dashed");
+        };
+        let (weed_ink, weed) = picture_stroke(plan_look(PlanLine::Weed), mat, px);
+        let want = StrokeDash::new(vec![dash, gap], 0.0).unwrap();
+        assert_eq!(format!("{:?}", weed.dash), format!("{:?}", Some(want)));
+        let [r, g, b] =
+            flatcraft_core::colour::weed_colour(mat, flatcraft_core::colour::WEED_LIGHT);
+        assert_eq!(weed_ink.shader, paint(color(r, g, b)).shader);
+        let (travel_ink, travel) = picture_stroke(plan_look(PlanLine::Travel), mat, px);
+        assert_eq!(travel.line_cap, LineCap::Round);
+        assert!(travel.dash.is_some());
+        let [r, g, b] = line_colour(mat);
+        let a = (plan_look(PlanLine::Travel).alpha * 255.0).round() as u8;
+        assert_eq!(
+            travel_ink.shader,
+            paint(Color::from_rgba8(r, g, b, a)).shader
+        );
+        assert_eq!(
+            plan_line(flatcraft_path::ToolpathKind::Weed),
+            PlanLine::Weed
+        );
     }
 
     /// Numbers and the H must read on a dark mat too.

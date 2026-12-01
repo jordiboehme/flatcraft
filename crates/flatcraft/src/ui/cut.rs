@@ -22,6 +22,7 @@ use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use flatcraft_device::TransportSpec;
 use flatcraft_engine::CommandError;
 use flatcraft_engine::job::{BuildFailure, JobInput, JobResult, build_classified, file_output_dir};
+use flatcraft_engine::preview::{LinePattern, PlanInk, PlanLine, PlanLook, plan_look};
 
 use super::canvas::{self, CanvasView};
 use super::inspector::blocks;
@@ -43,9 +44,43 @@ const LABEL_H: f32 = 11.0;
 pub const MAX_LABELS: usize = 300;
 /// The hint shown instead of the order numbers.
 pub const ZOOM_HINT: &str = "Zoom in to see the order numbers";
-/// Dash and gap of a weed path on the canvas, in points.
-pub const WEED_DASH: f32 = 6.0;
-pub const WEED_GAP: f32 = 4.0;
+/// The colour of `look` from the canvas's colours of its inks (contrast,
+/// cut, weed), at the look's opacity.
+pub fn plan_colour(look: PlanLook, (contrast, cut, weed): (Color32, Color32, Color32)) -> Color32 {
+    let base = match look.ink {
+        PlanInk::Cut => cut,
+        PlanInk::Weed => weed,
+        PlanInk::Contrast => contrast,
+    };
+    if look.alpha < 1.0 {
+        base.gamma_multiply(look.alpha)
+    } else {
+        base
+    }
+}
+
+/// Draws `pts` as `look` says (the table the plan picture uses too), in
+/// `colour`, `width` points wide.
+pub fn plan_stroke(
+    painter: &egui::Painter,
+    pts: &[Pos2],
+    look: PlanLook,
+    colour: Color32,
+    width: f32,
+) {
+    let stroke = Stroke::new(width, colour);
+    match look.pattern {
+        LinePattern::Solid => {
+            painter.add(egui::Shape::line(pts.to_vec(), stroke));
+        }
+        LinePattern::Dashed { dash, gap } => {
+            painter.extend(egui::Shape::dashed_line(pts, stroke, dash, gap));
+        }
+        LinePattern::Dotted { spacing, radius } => {
+            painter.extend(egui::Shape::dotted_line(pts, colour, spacing, radius));
+        }
+    }
+}
 
 /// The plan of the current input, or why there is none.
 pub type Plan = Result<Arc<JobResult>, CommandError>;
@@ -1276,7 +1311,7 @@ fn legend(ui: &mut Ui, snap: &Snapshot, job: &JobResult, t: &Tokens) {
         (
             LEGEND_TRAVEL,
             S::Dotted,
-            contrast.gamma_multiply(0.45),
+            plan_colour(plan_look(PlanLine::Travel), (contrast, contrast, contrast)),
             None,
         ),
         (LEGEND_KEPT, S::Kept, t.kept_paper, None),
@@ -1324,15 +1359,12 @@ fn legend_lines(ui: &mut Ui, mat: [u8; 3], contrast: Color32, rows: &[LegendRow]
                     p.line_segment(line, Stroke::new(3.0, colour));
                 }
                 LegendSample::Dashed => {
-                    p.extend(egui::Shape::dashed_line(
-                        &line,
-                        Stroke::new(1.5, colour),
-                        WEED_DASH,
-                        WEED_GAP,
-                    ));
+                    let look = plan_look(PlanLine::Weed);
+                    plan_stroke(p, &line, look, colour, look.width);
                 }
                 LegendSample::Dotted => {
-                    p.extend(egui::Shape::dotted_line(&line, colour, 5.0, 0.9));
+                    let look = plan_look(PlanLine::Travel);
+                    plan_stroke(p, &line, look, colour, look.width);
                 }
                 LegendSample::Ring => {
                     p.circle_stroke(rect.center(), 5.5, Stroke::new(2.0, colour));
@@ -1577,7 +1609,9 @@ fn draw_toolpaths(
     show: CutShow,
 ) -> bool {
     let paths = &job.plan.toolpaths;
-    let travel = contrast.gamma_multiply(0.45);
+    let inks = (contrast, cut, weed);
+    let travel_look = plan_look(PlanLine::Travel);
+    let travel = plan_colour(travel_look, inks);
     let font = fonts::medium(10.0);
     let mut at = job.plan.home;
     // On-screen starts with their order number and direction.
@@ -1600,32 +1634,24 @@ fn draw_toolpaths(
         }
         let from_hidden = std::mem::take(&mut after_hidden);
         if show.travel && !from_hidden {
-            painter.extend(egui::Shape::dotted_line(&[a, start], travel, 5.0, 0.9));
+            plan_stroke(painter, &[a, start], travel_look, travel, travel_look.width);
         }
         let pts = screen_polyline(view, &tp.points);
+        let look = plan_look(flatcraft_engine::preview::plan_line(tp.kind));
         // The newest drawn path stands out while the timeline is scrubbed.
         let width = if i + 1 == visible && visible < paths.len() {
             2.5
         } else {
-            1.5
+            look.width
         };
         // A closed toolpath already returns to its start and runs on by
         // the overcut, so it is drawn as the open line it is cut as.
         if let Some(next) = pts.iter().find(|p| p.distance(start) > 0.5) {
             arrows.push((start, (*next - start).normalized()));
         }
-        if weed_path {
-            // Weed paths are dashed, so they read apart from the design
-            // (solid) and the travel (dotted).
-            painter.extend(egui::Shape::dashed_line(
-                &pts,
-                Stroke::new(width, weed),
-                WEED_DASH,
-                WEED_GAP,
-            ));
-        } else {
-            painter.add(egui::Shape::line(pts, Stroke::new(width, cut)));
-        }
+        // Weed paths are dashed, so they read apart from the design
+        // (solid) and the travel (dotted): the table the picture uses.
+        plan_stroke(painter, &pts, look, plan_colour(look, inks), width);
         if !show.order {
             continue;
         }
@@ -1877,7 +1903,7 @@ mod tests {
     fn travel_dots(job: &Arc<JobResult>, show: CutShow) -> Vec<Pos2> {
         let ctx = egui::Context::default();
         let contrast = Color32::WHITE;
-        let travel = contrast.gamma_multiply(0.45);
+        let travel = plan_colour(plan_look(PlanLine::Travel), (contrast, contrast, contrast));
         let view = CanvasView {
             offset: Vec2::ZERO,
             px_per_mm: 2.0,
@@ -1931,6 +1957,81 @@ mod tests {
         assert!(
             !travel_dots(&job, hidden).is_empty(),
             "the other travel stays"
+        );
+    }
+
+    /// The canvas draws weed paths and travel from the same table as the
+    /// plan picture (`preview::plan_look`): a weed path's dashes are the
+    /// table's dash long, travel is dots at the table's opacity, and the
+    /// light theme's weed colour is the picture's.
+    #[test]
+    fn the_canvas_draws_plan_lines_from_the_picture_table() {
+        let mut job = (*PLAN.with(Arc::clone)).clone();
+        let square = job.plan.toolpaths[0].clone();
+        let mut weed = square.clone();
+        weed.kind = flatcraft_path::ToolpathKind::Weed;
+        weed.points = vec![
+            kurbo::Point::new(60.0, 60.0),
+            kurbo::Point::new(160.0, 60.0),
+        ];
+        job.plan.toolpaths = vec![square, weed];
+        let job = Arc::new(job);
+        let ctx = egui::Context::default();
+        let (contrast, cut, weed_ink) = (Color32::WHITE, Color32::RED, Color32::BLUE);
+        let view = CanvasView {
+            offset: Vec2::ZERO,
+            px_per_mm: 1.0,
+        };
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter().clone();
+            draw_toolpaths(
+                &painter,
+                &view,
+                rect,
+                &job,
+                job.plan.toolpaths.len(),
+                (contrast, cut, weed_ink),
+                &mut LabelCache::default(),
+                CutShow::default(),
+            );
+        });
+        out.textures_delta.clear();
+        let LinePattern::Dashed { dash, .. } = plan_look(PlanLine::Weed).pattern else {
+            panic!("weed paths are dashed");
+        };
+        let dashes: Vec<f32> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::LineSegment { points, stroke } if stroke.color == weed_ink => {
+                    Some(points[0].distance(points[1]))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(dashes.len() > 5, "{dashes:?}");
+        assert!(
+            dashes.iter().all(|d| *d <= dash + 0.01),
+            "{dashes:?}, the table says {dash}"
+        );
+        assert!(dashes.iter().filter(|d| (**d - dash).abs() < 0.01).count() > 5);
+        let travel = plan_colour(plan_look(PlanLine::Travel), (contrast, cut, weed_ink));
+        assert!(
+            out.shapes
+                .iter()
+                .any(|c| matches!(&c.shape, egui::Shape::Circle(d) if d.fill == travel))
+        );
+        // The light theme's weed blue is the picture's.
+        let mat = [0xF4, 0xF1, 0xEA];
+        let light = Tokens::light();
+        assert_eq!(
+            canvas::weed_rgb(mat, &light),
+            canvas::rgb(flatcraft_engine::preview::picture_ink(PlanInk::Weed, mat))
+        );
+        assert_eq!(
+            canvas::rgb(canvas::cut_colour(mat)),
+            canvas::rgb(flatcraft_engine::preview::picture_ink(PlanInk::Cut, mat))
         );
     }
 
