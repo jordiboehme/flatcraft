@@ -1842,6 +1842,9 @@ fn job_weeding_rows_show_the_change_dot_and_reset() {
     h.run_plan();
     let same = format!("Unchanged: {} says off too.", job::DEFAULT_SOURCE);
     assert!(h.query_by_label_contains(&same).is_some(), "{same}");
+    // The weed unit is the top-level group: the card says so.
+    let group = "A group counts as one object and gets one box.";
+    assert!(h.query_by_label_contains(group).is_some(), "{group}");
     // The card names FlatCraft's default.
     let reset = h.get_by_role_and_label(Role::Button, "Reset box margin");
     reset.hover();

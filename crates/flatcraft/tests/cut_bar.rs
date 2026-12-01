@@ -787,6 +787,11 @@ fn weeding_values_are_dimmed_when_off() {
     wait(&mut h, "the reason", |h| {
         h.query_by_label_contains(WEED_BOX_OFF).is_some()
     });
+    // The same card as in the Job panel: a group gets one box.
+    assert!(
+        h.query_by_label_contains("A group counts as one object and gets one box.")
+            .is_some()
+    );
 }
 
 #[test]
