@@ -586,9 +586,31 @@ fn header(ui: &mut Ui, name: &str, parent: Option<&str>, system: bool, t: &Token
         (Some(p), false) => format!("User preset, inherits from {p}"),
         (None, false) => "User preset".to_string(),
     };
-    ui.label(RichText::new(origin).color(t.text_dim));
+    if system {
+        // A closed lock before the line: read-only at a glance.
+        let r = ui
+            .horizontal(|ui| {
+                let (slot, _) =
+                    ui.allocate_exact_size(egui::Vec2::splat(metrics::ICON_COMPACT), Sense::hover());
+                let shape =
+                    super::ribbon::lock_shape(slot.center(), false, ui.ctx().pixels_per_point());
+                ui.painter().rect_filled(shape.body, 1.0, t.text_dim);
+                ui.painter()
+                    .line(shape.shackle, egui::Stroke::new(1.0, t.text_dim));
+                ui.label(RichText::new(format!("{origin} {READ_ONLY_MARK}")).color(t.text_dim));
+            })
+            .response;
+        super::groups::card(&r, "Read-only", READ_ONLY_CARD, None, false);
+    } else {
+        ui.label(RichText::new(origin).color(t.text_dim));
+    }
     ui.add_space(metrics::SPACE_4);
 }
+
+/// What the header adds for a system preset.
+pub const READ_ONLY_MARK: &str = "\u{b7} read-only";
+/// The card of the lock line.
+pub const READ_ONLY_CARD: &str = "System presets come with FlatCraft and stay as they are, so you can always go back to them. To change a value, use Save as user preset: your copy keeps up with this one for everything you leave alone.";
 
 /// Text painted without an accessibility node, so the widget next to it
 /// is the only node with that name. `dot` marks a modified field.
@@ -785,7 +807,9 @@ fn preset_list(
         for p in presets.iter().filter(|p| p.system == system) {
             any = true;
             let on = selected == Some(p.id.as_str());
-            let r = ui.add(egui::Button::selectable(on, &p.name));
+            let r = ui.add(egui::Button::selectable(on, list_name(ui, &p.name, t)));
+            // The whole name stays the row's name.
+            set_name(ui, &r, &p.name);
             action_card(
                 &r,
                 &p.name,
@@ -802,6 +826,27 @@ fn preset_list(
         ui.add_space(metrics::SPACE_8);
     }
     picked
+}
+
+/// A preset's row in the list: its short name, then what the brackets
+/// held, dimmed ("Cardstock" and "heavy, about 250-300 g/m2"), so the
+/// names line up and the weight or type reads as a detail.
+pub fn list_name(ui: &Ui, name: &str, t: &Tokens) -> egui::text::LayoutJob {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::default();
+    let (short, detail) = match name.split_once(" (") {
+        Some((a, b)) => (a, b.strip_suffix(')')),
+        None => (name, None),
+    };
+    job.append(short, 0.0, egui::TextFormat::simple(font.clone(), t.text));
+    if let Some(d) = detail {
+        job.append(
+            d,
+            metrics::SPACE_4,
+            egui::TextFormat::simple(metrics::secondary(), t.text_dim),
+        );
+    }
+    job
 }
 
 /// The preset an editor shows, for its buttons.

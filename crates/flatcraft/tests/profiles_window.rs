@@ -1510,3 +1510,52 @@ fn profiles_window_lists_no_simulator() {
     assert_eq!(draft.as_deref(), Some("silhouette-cameo-2"));
     assert!(app(&h).ui.profiles.load_error.is_none());
 }
+
+/// A system preset says it is read-only with a closed lock in its header,
+/// and the list shows short names with the detail dimmed, keeping the
+/// whole name as the row's name.
+#[test]
+fn system_presets_show_a_lock_and_the_list_short_names() {
+    use flatcraft::ui::profiles_window::{READ_ONLY_CARD, READ_ONLY_MARK};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, &s);
+    open(&mut h, "Materials");
+    let line = h
+        .query_by_label_contains(READ_ONLY_MARK)
+        .expect("the read-only line");
+    line.hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(h.query_by_label(READ_ONLY_CARD).is_some());
+    // The whole name is the row's name; the painted text is split.
+    let row = h
+        .get_by_role_and_label(Role::Button, "Cardstock (heavy, about 250-300 g/m2)")
+        .rect();
+    let shown: Vec<(String, egui::Color32)> = common::painted(&h)
+        .into_iter()
+        .filter_map(|sh| match sh {
+            egui::Shape::Text(t) if row.contains(t.pos) => Some(
+                t.galley
+                    .job
+                    .sections
+                    .iter()
+                    .map(|x| {
+                        (
+                            t.galley.job.text[x.byte_range.start.0..x.byte_range.end.0].to_string(),
+                            x.format.color,
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let t = app(&h).tokens;
+    assert!(shown.contains(&("Cardstock".to_string(), t.text)), "{shown:?}");
+    assert!(
+        shown.iter().any(|(s, c)| s.starts_with("heavy") && *c == t.text_dim),
+        "{shown:?}"
+    );
+}
