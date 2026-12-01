@@ -95,8 +95,11 @@ pub struct SkeletonOptions {
 impl SkeletonOptions {
     /// Spurs shorter than this many `max_half_width` are pruned by
     /// [`SkeletonOptions::new`]: the corners of a blunt end and the pixel
-    /// noise along an edge are at most about one half width long.
-    pub const PRUNE_HALF_WIDTHS: f64 = 4.0;
+    /// noise along an edge are at most about one half width long, so 3
+    /// leaves a margin of 3. The engine's cut along a thin part uses
+    /// [`SkeletonOptions::new`] too, with the full width as the half width
+    /// (an arm shorter than 3 widths goes with the spurs there).
+    pub const PRUNE_HALF_WIDTHS: f64 = 3.0;
 
     /// Options for a shape at most twice `max_half_width` wide: spurs up
     /// to [`Self::PRUNE_HALF_WIDTHS`] half widths are pruned, and free
@@ -1578,7 +1581,7 @@ mod tests {
     fn options_have_a_default_for_a_width() {
         let o = SkeletonOptions::new(0.1);
         assert_eq!(o.max_half_width, 0.1);
-        assert!((o.prune_mm - 0.4).abs() < 1e-12);
+        assert!((o.prune_mm - 0.3).abs() < 1e-12);
         assert!(o.extend_ends);
     }
 }

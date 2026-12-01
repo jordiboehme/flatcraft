@@ -2048,11 +2048,6 @@ fn band_cut(ring: &[[f64; 2]], area: &[Contour], reach: f64, min_width: f64) -> 
     }
 }
 
-/// How many times the knife's narrowest feature a spur of a skeleton may
-/// be long and still be pruned: the corners of a blunt end and the pixel
-/// noise along an edge are about half a width long.
-const SKELETON_PRUNE_WIDTHS: f64 = 3.0;
-
 /// The one cut along the middle of the thin shape `area` (contours, read
 /// even-odd): its skeleton ([`flatcraft_path::skeleton`]), branches
 /// joined straightest through each junction, free ends run on to the
@@ -2061,10 +2056,11 @@ const SKELETON_PRUNE_WIDTHS: f64 = 3.0;
 /// too when the shape is wider than the knife's narrowest feature
 /// anywhere or has no skeleton.
 ///
-/// An arm shorter than the prune length ([`SKELETON_PRUNE_WIDTHS`] times
-/// the narrowest feature) is dropped with the spurs: the skeleton cannot
-/// tell it from the corner forks of a blunt end, and it is so short that
-/// the blade's own swing round the junction covers most of it.
+/// An arm shorter than the prune length (3 times the narrowest feature,
+/// `SkeletonOptions::PRUNE_HALF_WIDTHS` with the width as the half width)
+/// is dropped with the spurs: the skeleton cannot tell it from the corner
+/// forks of a blunt end, and it is so short that the blade's own swing
+/// round the junction covers most of it.
 fn skeleton_cut(area: &[Contour], min_width: f64, branched: bool) -> Option<BezPath> {
     use flatcraft_path::skeleton::{SkeletonOptions, skeleton};
     let width = min_width.max(HAIRLINE_MM);
@@ -2078,15 +2074,7 @@ fn skeleton_cut(area: &[Contour], min_width: f64, branched: bool) -> Option<BezP
     // full width as the half width (a margin of 2) keeps all of those; a
     // wide part is still refused (it is never handed over: necks and
     // hairlines only).
-    let s = skeleton(
-        area,
-        &SkeletonOptions {
-            max_half_width: width,
-            prune_mm: SKELETON_PRUNE_WIDTHS * width,
-            extend_ends: true,
-        },
-    )
-    .ok()?;
+    let s = skeleton(area, &SkeletonOptions::new(width)).ok()?;
     if branched && s.junctions.is_empty() {
         return None;
     }
