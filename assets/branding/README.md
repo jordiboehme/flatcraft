@@ -18,7 +18,7 @@ variant of the Icon Composer icon (see the release work below).
 
 ### Small sizes
 
-Each small size (16, 24, 32 and 48 px) is its own flat drawing on whole pixels: no gradient, no
+Each small size (16, 24, 32, 48 and 64 px) is its own flat drawing on whole pixels: no gradient, no
 shadow, the flap in one solid colour (`--back-flat`) and with straight edges. The cut lines are
 pixel stairs that follow the hexagon's 15 degree edges (one step every three or four pixels), so
 they stay sharp and full magenta instead of a blurred pink. The fold is an exact 45 degree
@@ -26,8 +26,8 @@ diagonal and the flap is the hole mirrored over it, cell by cell.
 
 | Size | Cut line | Card edge |
 |---|---|---|
-| 64 px and up | The full drawing: soft flap shadow, gradient, curled flap edges | 6 units on 1024 |
-| 48 px | 2 px stairs | 1 px |
+| 128 px and up | The full drawing: soft flap shadow, gradient, curled flap edges | 6 units on 1024 |
+| 64 px, 48 px | 2 px stairs | 1 px |
 | 32 px, 24 px, 16 px | 1 px stairs | 1 px |
 
 The faint card edge (`--card-edge`) keeps the white card visible on a white dock or page. The
@@ -45,11 +45,11 @@ All sources are plain SVG files in [`icon/`](icon). Open them in a browser or in
 
 | File | What it is | Used for |
 |---|---|---|
-| `app-macos.svg` | macOS master: Apple's grid, an 824 px plate with a 100 px inset on 1024, and a soft plate shadow | `.icns` from 64 px up, the dock |
-| `app.svg` | Windows and Linux master: edge to edge (plate about 94 %), no outer shadow | `.ico` and hicolor from 64 px up, the scalable SVG |
+| `app-macos.svg` | macOS master: Apple's grid, an 824 px plate with a 100 px inset on 1024, and a soft plate shadow | `.icns` from 128 px up, the dock |
+| `app.svg` | Windows and Linux master: edge to edge (plate about 94 %), no outer shadow | `.ico` and hicolor from 128 px up, the scalable SVG |
 | `app-dark.svg` | The dark appearance in dark vinyl, edge to edge like `app.svg` | `io.github.jordiboehme.flatcraft-dark-1024.png`, later the Icon Composer dark variant |
-| `app-16.svg`, `app-24.svg`, `app-32.svg`, `app-48.svg` | Flat drawings for small sizes on the edge-to-edge plate, see the table above | `.ico` and hicolor at those sizes, the favicon (16) and the website mark (32) |
-| `app-macos-16.svg`, `app-macos-32.svg` | The same small drawings on Apple's grid | `.icns` at 16 and 32 (32 also serves 16@2x) |
+| `app-16.svg`, `app-24.svg`, `app-32.svg`, `app-48.svg`, `app-64.svg` | Flat drawings for small sizes on the edge-to-edge plate, see the table above | `.ico` and hicolor at those sizes, the favicon (16) and the website mark (32) |
+| `app-macos-16.svg`, `app-macos-32.svg`, `app-macos-64.svg` | The same small drawings on Apple's grid | `.icns` at 16, 32 and 64 (32 also serves 16@2x, 64 serves 32@2x) |
 | `app-touch.svg` | Full-bleed square card, no rounded corners (iOS adds its own mask) | the 180 px `apple-touch-icon.png` |
 | `document.svg` | The `.flatcraft` document icon | `.icns`, `.ico` and hicolor from 64 px up |
 | `document-16.svg` ... `document-48.svg` | Small flat drawings of the document icon | 16, 24, 32 and 48 px |
@@ -107,9 +107,9 @@ its colour. It then writes, from the sources only:
 
 | Output | Made from |
 |---|---|
-| `icon/export/io.github.jordiboehme.flatcraft.icns` | `app-macos-16`, `app-macos-32`, then `app-macos.svg` (16 to 512 at @1x and @2x) |
-| `icon/export/io.github.jordiboehme.flatcraft.ico` | `app-16` ... `app-48`, then `app.svg` at 64 and 256 |
-| `icon/export/hicolor/<N>x<N>/apps/io.github.jordiboehme.flatcraft.png` | N = 16, 24, 32, 48 (small drawings), 64, 128, 256, 512 (`app.svg`) |
+| `icon/export/io.github.jordiboehme.flatcraft.icns` | `app-macos-16`, `app-macos-32`, `app-macos-64`, then `app-macos.svg` (16 to 512 at @1x and @2x) |
+| `icon/export/io.github.jordiboehme.flatcraft.ico` | `app-16` ... `app-64`, then `app.svg` at 256 |
+| `icon/export/hicolor/<N>x<N>/apps/io.github.jordiboehme.flatcraft.png` | N = 16, 24, 32, 48, 64 (small drawings), 128, 256, 512 (`app.svg`) |
 | `icon/export/hicolor/scalable/apps/io.github.jordiboehme.flatcraft.svg` | `app.svg`, colours resolved |
 | `icon/export/application-x-flatcraft.icns`, `.ico` | the document sources, same size rules |
 | `icon/export/hicolor/<N>x<N>/mimetypes/application-x-flatcraft.png`, `scalable/mimetypes/application-x-flatcraft.svg` | the document sources |

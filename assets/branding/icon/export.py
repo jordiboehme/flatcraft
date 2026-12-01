@@ -24,9 +24,9 @@ APP_ID = 'io.github.jordiboehme.flatcraft'
 DOC_ID = 'application-x-flatcraft'
 CHROME = os.environ.get('CHROME', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome')
 
-# Which drawing makes which pixel size. From 64 px up the full drawing is used.
-APP_SMALL = {16: 'app-16.svg', 24: 'app-24.svg', 32: 'app-32.svg', 48: 'app-48.svg'}
-MAC_SMALL = {16: 'app-macos-16.svg', 32: 'app-macos-32.svg'}
+# Which drawing makes which pixel size. From 128 px up the full drawing is used.
+APP_SMALL = {16: 'app-16.svg', 24: 'app-24.svg', 32: 'app-32.svg', 48: 'app-48.svg', 64: 'app-64.svg'}
+MAC_SMALL = {16: 'app-macos-16.svg', 32: 'app-macos-32.svg', 64: 'app-macos-64.svg'}
 DOC_SMALL = {16: 'document-16.svg', 24: 'document-24.svg', 32: 'document-32.svg', 48: 'document-48.svg'}
 HICOLOR = (16, 24, 32, 48, 64, 128, 256, 512)
 ICO = (16, 24, 32, 48, 64, 256)
