@@ -20,7 +20,7 @@ pub const TURN_WEIGHT: f64 = 2.0;
 /// swivel limit needs a lead-in move in the waste next to the cut; in a
 /// tight spot (a letter's counter) rounding to plotter steps then pushes
 /// it into kept material. Measured on the test strip with a host plotter
-/// (final M2 review): with no weight, Fast picked 150 to 180 deg starts
+/// (final review): with no weight, Fast picked 150 to 180 deg starts
 /// in the letters and graded Poor (7 moves into kept material, 0.056 mm);
 /// with this weight it grades Good with the same travel class.
 pub const HOST_WIDE_TURN_WEIGHT: f64 = TURN_WEIGHT;
