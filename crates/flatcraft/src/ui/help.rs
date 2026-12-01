@@ -1,9 +1,8 @@
 //! The Help menu (the app bar's Help button and the macOS menu bar), the
 //! keyboard shortcut table that drives both the key handler and the
-//! shortcuts sheet, and the "Report a problem" link.
+//! Shortcuts page of Settings, and the "Report a problem" link.
 
-use crate::ui::metrics;
-use egui::{Key, KeyboardShortcut, Modifiers, RichText};
+use egui::{Key, KeyboardShortcut, Modifiers};
 
 use super::Action;
 use super::about::BUILD;
@@ -487,7 +486,7 @@ const fn while_dragging(what: &'static str, action: PrepareKey) -> Shortcut {
 
 /// Every shortcut the app has. The key handler runs the entries with a
 /// `run`, in this order (a Shift variant before its plain key), and the
-/// shortcuts sheet lists all of them.
+/// Shortcuts page of Settings lists all of them.
 pub const SHORTCUTS: [Shortcut; 37] = [
     global(
         CMD_SHIFT,
@@ -807,7 +806,7 @@ pub fn run_shortcuts(ctx: &egui::Context, active: u64, actions: &mut Vec<Action>
     });
 }
 
-/// The title of the shortcuts sheet's section on calculations.
+/// The title of the Shortcuts page's section on calculations.
 pub const CALC_TITLE: &str = "Calculations in number fields";
 
 /// What the section says first.
@@ -823,50 +822,3 @@ pub const CALC_EXAMPLES: [(&str, &str); 7] = [
     ("12,5", "12.5: a comma works when there is no dot"),
     ("360/8", "45 degrees. Angles take deg (or \u{00b0})"),
 ];
-
-/// The shortcuts sheet. Returns false once it should close.
-pub fn show_shortcuts(ctx: &egui::Context) -> bool {
-    let modal = egui::Modal::new(egui::Id::unique("flatcraft-shortcuts")).show(ctx, |ui| {
-        ui.set_width(460.0);
-        ui.label(RichText::new("Keyboard shortcuts").font(metrics::title()));
-        ui.add_space(metrics::SPACE_8);
-        // The list scrolls in a short window, so Close stays in reach.
-        let room = (ctx.content_rect().height() * 0.6).max(120.0);
-        egui::ScrollArea::vertical()
-            .max_height(room)
-            .min_scrolled_height(room)
-            .show(ui, sheet_body);
-        ui.add_space(metrics::SPACE_8);
-        ui.button("Close").clicked()
-    });
-    !(modal.inner || modal.should_close())
-}
-
-/// The keys and the calculations of the shortcuts sheet.
-fn sheet_body(ui: &mut egui::Ui) {
-    {
-        egui::Grid::new("flatcraft-shortcut-grid")
-            .num_columns(2)
-            .spacing([metrics::SPACE_24, metrics::SPACE_4])
-            .show(ui, |ui| {
-                for s in SHORTCUTS.iter().filter(|s| s.here()) {
-                    ui.label(RichText::new(s.keys()).monospace());
-                    ui.label(s.what);
-                    ui.end_row();
-                }
-            });
-        ui.add_space(metrics::SPACE_8);
-        ui.label(RichText::new(CALC_TITLE).font(metrics::heading()));
-        ui.label(CALC_INTRO);
-        egui::Grid::new("flatcraft-calc-grid")
-            .num_columns(2)
-            .spacing([metrics::SPACE_24, metrics::SPACE_4])
-            .show(ui, |ui| {
-                for (typed, what) in CALC_EXAMPLES {
-                    ui.label(RichText::new(typed).monospace());
-                    ui.label(what);
-                    ui.end_row();
-                }
-            });
-    }
-}

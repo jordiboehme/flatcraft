@@ -1,4 +1,4 @@
-//! The Help menu, the shortcuts sheet and the shortcut table.
+//! The Help menu, the Shortcuts page it opens and the shortcut table.
 
 mod common;
 use common::RunPlan;
@@ -95,14 +95,17 @@ fn about_item_opens_the_dialog_on_every_platform() {
     assert!(got.urls().is_empty());
 }
 
+/// Help > Keyboard shortcuts opens the Shortcuts page of Settings; there is
+/// no sheet of its own any more.
 #[test]
-fn shortcuts_item_opens_the_sheet_and_close_ends_it() {
+fn shortcuts_item_opens_the_settings_page() {
+    use flatcraft::ui::settings_window::Page;
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, session(&dir), false);
     pick(&mut h, HelpItem::Shortcuts);
     h.run_plan();
-    assert!(app(&h).ui.show_shortcuts);
-    h.get_by_label("Keyboard shortcuts");
+    assert!(app(&h).ui.show_settings);
+    assert_eq!(app(&h).ui.settings.page, Page::Shortcuts);
     let cmd = if cfg!(target_os = "macos") {
         "Cmd"
     } else {
@@ -110,31 +113,41 @@ fn shortcuts_item_opens_the_sheet_and_close_ends_it() {
     };
     h.get_by_label(&format!("{cmd}+Shift+S"));
     h.get_by_label("Save As");
-    // Keys do not reach the app behind the sheet.
-    h.get_by_role_and_label(Role::Button, "Close").click();
+    // Another page last time: the item still opens Shortcuts.
+    app_mut(&mut h).ui.show_settings = false;
+    app_mut(&mut h).ui.settings.page = Page::Appearance;
     h.run_plan();
-    assert!(!app(&h).ui.show_shortcuts);
-    assert!(h.query_by_label("Select all objects").is_none());
+    pick(&mut h, HelpItem::Shortcuts);
+    h.run_plan();
+    assert!(app(&h).ui.show_settings);
+    assert_eq!(app(&h).ui.settings.page, Page::Shortcuts);
+}
+
+/// Opens the Shortcuts page as the Help menu does.
+fn open_shortcuts(h: &mut AppHarness) {
+    let ctx = h.ctx.clone();
+    app_mut(h).apply(&ctx, vec![Action::ShowShortcuts]);
+    h.run_plan();
 }
 
 #[test]
-fn escape_closes_the_sheet() {
+fn escape_closes_the_shortcuts_page() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, session(&dir), false);
-    app_mut(&mut h).ui.show_shortcuts = true;
-    h.run_plan();
+    open_shortcuts(&mut h);
+    assert!(app(&h).ui.show_settings);
     h.key_press(Key::Escape);
     h.run_plan();
-    assert!(!app(&h).ui.show_shortcuts);
+    assert!(!app(&h).ui.show_settings);
 }
 
 #[test]
-fn the_menu_waits_while_the_sheet_is_open() {
+fn the_menu_waits_while_the_shortcuts_page_is_open() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, session(&dir), false);
     let all = || HelpItem::ALL.map(HelpItem::action).to_vec();
     assert_eq!(app(&h).menu_gate(all()), all());
-    app_mut(&mut h).ui.show_shortcuts = true;
+    open_shortcuts(&mut h);
     assert_eq!(app(&h).menu_gate(all()), Vec::<Action>::new());
 }
 
@@ -309,8 +322,7 @@ fn the_delete_hint_names_the_key_of_the_platform() {
 fn the_sheet_lists_the_space_drag_pan_and_settings() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, session(&dir), false);
-    app_mut(&mut h).ui.show_shortcuts = true;
-    h.run_plan();
+    open_shortcuts(&mut h);
     h.get_by_label("Space");
     h.get_by_label("Pan the canvas (hold it and drag, or drag with the middle button)");
     h.get_by_label("Settings...");
@@ -411,8 +423,7 @@ fn the_sheet_lists_the_handle_modifiers() {
     assert!(drags.iter().all(|s| s.run.is_none()));
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, session(&dir), false);
-    app_mut(&mut h).ui.show_shortcuts = true;
-    h.run_plan();
+    open_shortcuts(&mut h);
     assert_eq!(h.get_all_by_label("Shift+drag").count(), 3);
     assert_eq!(h.get_all_by_label("drag").count(), 2);
     assert_eq!(h.get_all_by_label(option).count(), 2);
@@ -513,7 +524,7 @@ fn the_sheet_shows_calculations_and_its_examples_are_right() {
     let mut h = harness(&dir, session(&dir), false);
     pick(&mut h, HelpItem::Shortcuts);
     h.run_plan();
-    h.get_by_label(help::CALC_TITLE);
+    h.get_by_label(help::CALC_INTRO);
     h.get_by_label("3/4in + 1cm");
     use flatcraft_core::numexpr::{Kind, eval};
     for (typed, what) in help::CALC_EXAMPLES {

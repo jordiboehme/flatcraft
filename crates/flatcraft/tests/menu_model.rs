@@ -1036,7 +1036,7 @@ fn effects(f: &Fixture) -> String {
     let requests = f.picker.requests.lock().unwrap().len();
     let revealed = f.revealed.0.lock().unwrap().len();
     format!(
-        "{doc} {docs} {requests} {revealed} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+        "{doc} {docs} {requests} {revealed} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
         a.ui.workspace,
         (
             p.rename.is_some(),
@@ -1051,7 +1051,6 @@ fn effects(f: &Fixture) -> String {
             p.panels.clone()
         ),
         a.ui.about.open,
-        a.ui.show_shortcuts,
         a.ui.troubleshoot.open,
         a.ui.show_settings,
         (&a.ui.unsaved, &a.ui.export),

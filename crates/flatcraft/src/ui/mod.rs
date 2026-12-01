@@ -141,8 +141,6 @@ pub struct UiState {
     pub show_debug: bool,
     /// The Settings window is open.
     pub show_settings: bool,
-    /// The keyboard shortcuts sheet is open.
-    pub show_shortcuts: bool,
     pub profiles: profiles_window::ProfilesState,
     pub settings: settings_window::SettingsState,
     pub prepare: prepare::PrepareState,
@@ -391,7 +389,7 @@ pub enum Action {
     Profiles(profiles_window::Request),
     /// Open the About dialog (Help menu, macOS app menu).
     ShowAbout,
-    /// Open the keyboard shortcuts sheet.
+    /// Open the Shortcuts page of Settings.
     ShowShortcuts,
     /// Open a link in the browser.
     OpenUrl(String),
@@ -1770,7 +1768,11 @@ impl FlatCraftApp {
             }
             Action::Profiles(req) => profiles_window::apply(self, req),
             Action::ShowAbout => self.ui.about.open(&mut self.rng),
-            Action::ShowShortcuts => self.ui.show_shortcuts = true,
+            Action::ShowShortcuts => {
+                self.ui.settings.search.clear();
+                self.ui.settings.page = settings_window::Page::Shortcuts;
+                self.ui.show_settings = true;
+            }
             Action::Troubleshoot => {
                 if self.ui.workspace == Workspace::Home {
                     self.ui.workspace = Workspace::Cut;
@@ -2733,9 +2735,6 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     let now = (app.clock)();
     let t = app.tokens;
     about::show(&ctx, &mut app.ui.about, &t, now, &mut actions);
-    if app.ui.show_shortcuts {
-        app.ui.show_shortcuts = help::show_shortcuts(&ctx);
-    }
     match &snap {
         Some(snap) => {
             let t = app.tokens;
@@ -2853,7 +2852,6 @@ impl FlatCraftApp {
 pub fn modal_open(app: &FlatCraftApp) -> bool {
     app.ui.about.open
         || app.ui.show_settings
-        || app.ui.show_shortcuts
         || app.ui.trace.is_some()
         || app.ui.prepare.rename.is_some()
         || app.ui.unsaved.is_some()

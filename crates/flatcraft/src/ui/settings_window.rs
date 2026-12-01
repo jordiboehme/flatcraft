@@ -221,7 +221,7 @@ const fn other(
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 26] = [
+pub const ROWS: [Row; 27] = [
     pref(
         "hidden_tips",
         Page::General,
@@ -387,6 +387,16 @@ pub const ROWS: [Row; 26] = [
             "The keys that save clicks, from Save to nudging the selection. On a Mac they use Cmd, elsewhere Ctrl.",
         ),
         "keys hotkeys keyboard cmd ctrl",
+    ),
+    other(
+        "calculations",
+        Page::Shortcuts,
+        "Calculations",
+        help::CALC_TITLE,
+        Card::Text(
+            "Every number field takes a calculation, like 100/3 or 2in. The examples show what you can type.",
+        ),
+        "calculate math formula expression units inch mm",
     ),
     other(
         "plotter.knife",
@@ -1862,6 +1872,24 @@ fn shortcuts(ui: &mut Ui, cx: &mut Cx<'_>) {
                         ui.end_row();
                     }
                 });
+            None
+        });
+    });
+    section(ui, cx, "Calculations", |ui, cx| {
+        row_ui(ui, cx, "calculations", |ui| {
+            ui.vertical(|ui| {
+                ui.add(egui::Label::new(help::CALC_INTRO).wrap());
+                egui::Grid::new("flatcraft-settings-calculations")
+                    .num_columns(2)
+                    .spacing([metrics::SPACE_16, metrics::SPACE_4])
+                    .show(ui, |ui| {
+                        for (typed, what) in help::CALC_EXAMPLES {
+                            ui.label(RichText::new(typed).monospace());
+                            ui.add(egui::Label::new(what).wrap());
+                            ui.end_row();
+                        }
+                    });
+            });
             None
         });
     });

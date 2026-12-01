@@ -821,12 +821,12 @@ fn escape_returns_to_the_job() {
     let mut h = harness(&dir, s, false);
     to_simulate(&mut h);
     // A dialog keeps Escape: it closes the dialog, not the view.
-    app_mut(&mut h).ui.show_shortcuts = true;
+    app_mut(&mut h).ui.about.open = true;
     h.run_plan();
     h.key_press(Key::Escape);
     h.run_plan();
     assert!(app(&h).ui.cut.sim_view, "a dialog");
-    app_mut(&mut h).ui.show_shortcuts = false;
+    app_mut(&mut h).ui.about.close();
     h.run_plan();
     // An open menu of the window's menu bar: Escape closes the menu only.
     h.get_by_label("File").click();

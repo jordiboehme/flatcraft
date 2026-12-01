@@ -48,7 +48,7 @@ fn is_open(h: &AppHarness) -> bool {
 /// The controls of every row of the window (every setting the old
 /// Settings and Profiles window had, and the new ones), by row id. The
 /// test fails when a row has no entry here, so a new setting needs one.
-const REACHABLE: [(&str, &[&str]); 26] = [
+const REACHABLE: [(&str, &[&str]); 27] = [
     ("hidden_tips", &["Show hidden tips again"]),
     ("output_dir", &["Choose folder...", "Use the default"]),
     ("auto_reload", &["Reload changed files automatically"]),
@@ -89,6 +89,7 @@ const REACHABLE: [(&str, &[&str]); 26] = [
         ],
     ),
     ("shortcuts", &["Select all objects"]),
+    ("calculations", &["3/4in + 1cm"]),
     (
         "plotter.knife",
         &["Silhouette Cameo 2", "Knife compensation"],
