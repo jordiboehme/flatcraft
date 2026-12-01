@@ -53,7 +53,8 @@ at once, before the deferred `site.js` has loaded.
 The brand colours are mat `#0E3533`, mat-deep `#0A2120`, mat-line `#7FE0D2`, paper `#F3ECDD`,
 paper-bright `#FBF8F1`, teal `#2BB3A3` and the cut magenta `#FF3D8B`. Magenta is kept for three
 things: the primary button (dark text `#2B0616` on it, never white), the cut-line motif (the
-dashed lines and the cut in the knife drawing) and the accent in the hero headline. Step numbers,
+dashed lines and the cut in the knife drawing) and the accent in the hero headline, plus
+"Craft" in the wordmark, as on the banner. Step numbers,
 tags and list markers are dim text, not magenta.
 
 Text and thin lines use inks that reach at least 4.5:1 on their ground:
@@ -62,6 +63,7 @@ Text and thin lines use inks that reach at least 4.5:1 on their ground:
 |---|---|---|
 | Magenta text | `#B0145A` | `#FF8DBB` |
 | Magenta thin lines | `#B0145A` | `#FF8DBB` |
+| "Craft" in the wordmark (19.2px bold, large text) | `#B0145A` | `#FF3D8B` (5.0:1) |
 | Magenta on the mat (agents band) | `#FF7AB0` | `#FF7AB0` |
 | Teal text and links | `#0A7468` | `#7FE0D2` |
 | Focus ring | `#0A7468` | `#7FE0D2` (`#7FE0D2` on the mat in both) |

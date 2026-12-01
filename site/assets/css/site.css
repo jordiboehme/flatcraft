@@ -1,6 +1,6 @@
 /* FlatCraft website. Plain CSS, no build step.
    The colours: a teal cutting mat, warm paper, the Prepare teal and a neon
-   magenta for the cut line. Magenta is kept for three things only: the
+   magenta for the cut line. Magenta is kept for the wordmark's "Craft" and three things: the
    primary button, the cut-line motif (the dashed lines) and the accent in the
    big headline. Light is "paper on the desk", dark is "the mat at night". */
 
@@ -49,6 +49,7 @@
   --on-cut: #2B0616;      /* text on a magenta fill, never white */
   --cut-ink: #B0145A;     /* magenta as text */
   --cut-line: #B0145A;    /* magenta thin lines */
+  --wordmark: #B0145A;    /* "Craft" in the wordmark */
   --focus: #0A7468;
   --mat: #0E3533;         /* the cutting mat */
   --mat-line: #7FE0D2;
@@ -83,6 +84,7 @@
   --on-cut: #2B0616;
   --cut-ink: #FF8DBB;     /* magenta as text */
   --cut-line: #FF8DBB;    /* magenta thin lines */
+  --wordmark: #FF3D8B;    /* 19.2px bold is large text; 5.0:1 on the page */
   --focus: #7FE0D2;
   --mat: #061716;
   --band: #0E3533;        /* the agents band, one step above the page */
@@ -108,6 +110,7 @@
     --on-cut: #2B0616;
     --cut-ink: #FF8DBB;     /* magenta as text */
     --cut-line: #FF8DBB;    /* magenta thin lines */
+    --wordmark: #FF3D8B;    /* 19.2px bold is large text; 5.0:1 on the page */
     --focus: #7FE0D2;
     --mat: #061716;
     --band: #0E3533;        /* the agents band, one step above the page */
@@ -199,7 +202,7 @@ section { padding: 88px 0; }
 .site-header .wrap { display: flex; align-items: center; gap: 20px; min-height: 64px; }
 .brand { display: flex; align-items: center; gap: 10px; color: var(--text); text-decoration: none; font-weight: 700; font-size: 1.2rem; letter-spacing: -0.01em; }
 .brand img { width: 32px; height: 32px; }
-.brand .craft { color: var(--accent); }
+.brand .craft { color: var(--wordmark); }
 .nav { display: flex; align-items: center; gap: 4px; margin-left: auto; }
 .nav a { color: var(--text); text-decoration: none; padding: 8px 12px; border-radius: var(--radius-s); font-size: 0.95rem; }
 .nav a:hover { background: var(--surface-alt); }
