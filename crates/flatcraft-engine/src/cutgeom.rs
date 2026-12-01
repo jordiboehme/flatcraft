@@ -2065,6 +2065,14 @@ fn skeleton_cut(area: &[Contour], min_width: f64, branched: bool) -> Option<BezP
     let width = min_width.max(HAIRLINE_MM);
     #[cfg(test)]
     tests::SKELETONS.with(|c| c.set(c.get() + 1));
+    // The band is narrower than `width`, so half of it would do along an
+    // arm. But a junction is wider than its arms: where n arms of width w
+    // meet, the widest disc has a radius of (w / 2) / sin(180 deg / n),
+    // 0.58 w for a "Y", 0.71 w for a "T" or an "X", 0.85 w for a star of
+    // five. And a hairline is narrower than `width` only on average. The
+    // full width as the half width (a margin of 2) keeps all of those; a
+    // wide part is still refused (it is never handed over: necks and
+    // hairlines only).
     let s = skeleton(
         area,
         &SkeletonOptions {
