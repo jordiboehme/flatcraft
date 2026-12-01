@@ -1100,7 +1100,8 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
         if n > 0 {
             issues.push(Issue {
                 code: Code::StencilIsland,
-                severity: Severity::Info,
+                // A warning: the parts fall out unless the person acts.
+                severity: Severity::Warning,
                 // Linked copies share the keep mode: one line for all.
                 object_ids: shared.clone(),
                 paths: n,
@@ -1881,7 +1882,8 @@ fn pair_issues(
                 fixes.push(ignore_fix(Code::ObjectsClose, a, b));
                 out.push(Issue {
                     code: Code::ObjectsClose,
-                    severity: Severity::Info,
+                    // A warning: the blade may tear the strip.
+                    severity: Severity::Warning,
                     object_ids: vec![a.id.0, b.id.0],
                     paths: 0,
                     message: format!(
@@ -1901,7 +1903,7 @@ fn pair_issues(
         {
             out.push(Issue {
                 code: Code::ObjectsClose,
-                severity: Severity::Info,
+                severity: Severity::Warning,
                 object_ids: vec![a.id.0, b.id.0],
                 paths: 0,
                 message: format!(

@@ -236,7 +236,7 @@ fn a_paper_stencil_says_that_the_middle_of_an_o_falls_out() {
     let found = islands(&r["report"]);
     assert_eq!(found.len(), 1, "{r}");
     let i = &found[0];
-    assert_eq!(i["severity"], "info");
+    assert_eq!(i["severity"], "warning");
     assert_eq!(i["object_ids"], json!([o]), "the O, not the L");
     assert_eq!(i["paths"], 1);
     assert_eq!(i["fixes"], json!([]));

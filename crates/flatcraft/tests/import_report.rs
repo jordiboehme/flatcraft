@@ -417,7 +417,7 @@ fn hidden_lines_are_counted_and_one_click_scrolls_to_them() {
     assert_eq!(more(&h), None);
 }
 
-/// Two objects 0.3 mm apart: a hint (info, a dim dot), with Move apart
+/// Two objects 0.3 mm apart: a warning (the blade may tear the strip), with Move apart
 /// and Ignore. Ignoring it hides it for good, in one undo step; nothing
 /// is moved on its own.
 #[test]
@@ -441,7 +441,7 @@ fn a_near_touching_pair_is_a_hint_that_can_be_ignored() {
     assert!(
         card.all()
             .iter()
-            .all(|i| i.severity == flatcraft_engine::report::Severity::Info)
+            .all(|i| i.severity == flatcraft_engine::report::Severity::Warning)
     );
     assert!(
         h.query_by_role_and_label(Role::Button, "Move apart")

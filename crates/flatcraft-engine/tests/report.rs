@@ -1026,7 +1026,7 @@ fn objects_closer_than_the_minimum_feature_are_a_hint() {
     let c = check(&mut t.s);
     well_formed(&c);
     let i = issue(&c, "objects_close");
-    assert_eq!(i["severity"], "info");
+    assert_eq!(i["severity"], "warning");
     assert_eq!(i["object_ids"], json!([a, b]));
     assert_eq!(
         i["message"],
