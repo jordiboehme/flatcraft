@@ -867,7 +867,7 @@ fn the_weeding_group_folds_like_the_others() {
 fn edit_material_opens_its_preset() {
     let (_d, _s, mut h) = cut_with_square();
     open_list(&mut h, BarGroup::Material);
-    for name in ["Blade depth", "Overcut", "Track enhancing", "Corner mode"] {
+    for name in ["Blade depth", "Overcut", "Steady feed", "Corner mode"] {
         assert!(h.query_by_label(name).is_some(), "{name}");
     }
     h.get_by_role_and_label(Role::Button, cut_bar::EDIT_MATERIAL)
@@ -1260,4 +1260,33 @@ fn material_leads_its_group_with_the_larger_label() {
     for other in ["Plotter", "Mat", "Speed", "Force"] {
         assert!(size(other) < size("Material"), "{other} {} {}", size(other), size("Material"));
     }
+}
+
+/// A long plotter name is never cut off in the middle: the Cut bar's
+/// combo shows it without its part in brackets, the whole name is in the
+/// card. The plain words replace the jargon of the panels.
+#[test]
+fn the_plotter_name_is_never_cut_off() {
+    let (_d, _s, mut h) = cut_with_square();
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    assert_eq!(snap.plotter.as_ref().unwrap().name, "File Output (GPGL Cameo 2)");
+    let combo = h.get_by_label("Plotter").rect();
+    let shown: Vec<String> = bar_texts(&h)
+        .into_iter()
+        .filter(|(_, _, _, r)| combo.contains(r.center()))
+        .map(|(t, ..)| t)
+        .collect();
+    assert!(shown.contains(&"File Output".to_string()), "{shown:?}");
+    assert!(shown.iter().all(|t| !t.contains('\u{2026}')), "{shown:?}");
+    // Plain words for the technical settings; the cards keep the terms.
+    use flatcraft::ui::profiles_window::{CUT_PAST_CORNERS, STEADY_FEED, TURN_IN_PLACE};
+    for (plain, jargon) in [
+        (STEADY_FEED, "Track enhancing"),
+        (TURN_IN_PLACE, "Swivel"),
+        (CUT_PAST_CORNERS, "overshoot"),
+    ] {
+        assert!(!plain.contains(jargon), "{plain}");
+    }
+    assert_eq!(flatcraft::ui::simulate::LEGEND_COMMANDED.0, "Path sent to the plotter");
 }

@@ -1321,7 +1321,7 @@ fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highligh
                 let c = &mut p.capabilities;
                 f.check(
                     ui,
-                    "Track enhancing",
+                    STEADY_FEED,
                     "capabilities.track_enhancing",
                     Setting::TrackEnhancingSupport,
                     &mut c.track_enhancing,
@@ -2115,7 +2115,7 @@ fn material_form(
                 });
                 f.check(
                     ui,
-                    "Track enhancing",
+                    STEADY_FEED,
                     "track_enhancing",
                     Setting::TrackEnhancing,
                     &mut m.track_enhancing,
@@ -2176,7 +2176,7 @@ enum CornerChoice {
 
 impl CornerChoice {
     const CHOICES: [(CornerChoice, &'static str); 2] = [
-        (CornerChoice::Arc, "Swivel (arc)"),
+        (CornerChoice::Arc, TURN_IN_PLACE),
         (CornerChoice::Lift, "Lift and overshoot"),
     ];
 
@@ -2226,7 +2226,7 @@ fn corner_rows(ui: &mut Ui, f: &Form<'_>, m: &mut MaterialProfile) {
     let mut shown = shown_overshoot(m.corner_mode);
     f.row_dimmed(
         ui,
-        "Corner overshoot (mm)",
+        CUT_PAST_CORNERS,
         "corner_mode",
         Setting::CornerOvershoot,
         (!lift).then_some(OVERSHOOT_OFF),
@@ -2294,7 +2294,13 @@ const DEFAULT_CORNER_OVERSHOOT_MM: f64 = 0.1;
 /// The minimum radius a material gets when it switches to its own value.
 const DEFAULT_MIN_RADIUS_MM: f64 = 0.25;
 /// Why the corner overshoot field is dimmed.
-pub const OVERSHOOT_OFF: &str = "Corner mode is Swivel (arc), so the blade never overshoots. Pick Lift and overshoot to set one.";
+pub const OVERSHOOT_OFF: &str = "Corner mode is Turn in place, so the blade never cuts past a corner. Pick Lift and overshoot to set how far.";
+
+/// The plain names of three technical settings; their cards explain the
+/// technical term.
+pub const STEADY_FEED: &str = "Steady feed";
+pub const TURN_IN_PLACE: &str = "Turn in place";
+pub const CUT_PAST_CORNERS: &str = "Cut past corners (mm)";
 /// Why the minimum radius field is dimmed.
 pub const MIN_RADIUS_OFF: &str = "Own value is off, so the plotter's blade offset is the minimum radius. Tick Own value to set one for this material.";
 
@@ -2436,7 +2442,7 @@ fn corner_overrides(
             for h in [
                 "Plotter",
                 "Corner mode",
-                "Corner overshoot (mm)",
+                CUT_PAST_CORNERS,
                 "Minimum radius (mm)",
             ] {
                 paint_text(ui, h, dim, None);

@@ -1181,8 +1181,8 @@ const SENT_ROWS: [(&str, &str); 6] = [
     ),
     ("Lifts", "How often the blade goes up."),
     (
-        "Largest turn per vertex",
-        "The largest change of direction between two segments of a curve. Small numbers mean smooth curves.",
+        "Sharpest bend",
+        "The largest change of direction where two of the short straight moves meet, in degrees. Small numbers mean smooth curves.",
     ),
     (
         "Time (estimate)",
@@ -1640,8 +1640,8 @@ pub const LEGEND_RING: (&str, &str) = (
     "A ring marks a place beyond the limit. Hover it to see what happens there, click it to zoom in.",
 );
 pub const LEGEND_COMMANDED: (&str, &str) = (
-    "Commanded path",
-    "The path the plotter is told to move along. The firmware turns the blade around the corners itself, so FlatCraft cannot show where the tip really goes.",
+    "Path sent to the plotter",
+    "The path the plotter is told to move along (the commanded path). The firmware turns the blade around the corners itself, so FlatCraft cannot show where the tip really goes.",
 );
 
 fn legend(ui: &mut Ui, snap: &Snapshot, run: &SimRun, t: &Tokens) {

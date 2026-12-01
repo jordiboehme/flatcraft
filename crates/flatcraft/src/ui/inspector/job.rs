@@ -60,7 +60,7 @@ pub const SETTINGS: [(&str, &str); 16] = [
     (WEEDING, "Line spacing"),
     (ADVANCED, "Blade depth"),
     (ADVANCED, "Overcut"),
-    (ADVANCED, "Track enhancing"),
+    (ADVANCED, super::super::profiles_window::STEADY_FEED),
     (ADVANCED, "Corner mode"),
 ];
 
@@ -108,6 +108,38 @@ pub fn plotter_short(p: &flatcraft_device::PlotterProfile) -> Option<String> {
             (!model.is_empty() && model.len() < p.name.len()).then(|| model.to_string())
         }
     }
+}
+
+/// The plotter's name as a combo box `width` points wide shows it: the
+/// whole name when it fits, else without its part in brackets ("File
+/// Output" for "File Output (GPGL Cameo 2)"), else its short name, so
+/// the name is never cut off in the middle. The whole name is in the
+/// combo's card and its list.
+pub fn fitting_plotter_name(ui: &Ui, snap: &Snapshot, width: f32) -> String {
+    let full = snap
+        .plotter
+        .as_ref()
+        .map_or(snap.job.plotter_id.as_str(), |p| p.name.as_str());
+    // The combo's arrow and its padding take this much of the width.
+    let room = width - ui.spacing().icon_width - 2.0 * ui.spacing().button_padding.x;
+    let fits = |text: &str| {
+        ui.painter()
+            .layout_no_wrap(
+                text.to_string(),
+                egui::TextStyle::Button.resolve(ui.style()),
+                egui::Color32::PLACEHOLDER,
+            )
+            .size()
+            .x
+            <= room
+    };
+    let bare = full.split(" (").next().unwrap_or(full).trim();
+    let short = snap.plotter.as_ref().and_then(plotter_short);
+    [Some(full.to_string()), Some(bare.to_string()), short]
+        .into_iter()
+        .flatten()
+        .find(|n| fits(n))
+        .unwrap_or_else(|| full.to_string())
 }
 
 /// The `job.set_overrides` field of an override.
@@ -246,11 +278,13 @@ fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) 
                 .collect();
             blocks::labels(ui, &["Plotter", "Mat", "Material"]);
             let mut picked = None;
-            blocks::row(ui, "Plotter", PLOTTER_CARD, None, |ui| {
+            let plotter_card = format!("{PLOTTER_CARD} Now: {plotter}.");
+            blocks::row(ui, "Plotter", &plotter_card, None, |ui| {
+                let shown = fitting_plotter_name(ui, snap, ui.available_width());
                 let (r, p) = combo(
                     ui,
                     "Plotter",
-                    plotter,
+                    &shown,
                     &plotters,
                     &[],
                     Some(&snap.job.plotter_id),
@@ -1029,7 +1063,12 @@ pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
     let depth = m.blade_depth_hint.as_deref().unwrap_or("No hint");
     blocks::labels(
         ui,
-        &["Blade depth", "Overcut", "Track enhancing", "Corner mode"],
+        &[
+            "Blade depth",
+            "Overcut",
+            super::super::profiles_window::STEADY_FEED,
+            "Corner mode",
+        ],
     );
     blocks::value_row(
         ui,
@@ -1045,7 +1084,7 @@ pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
     );
     blocks::value_row(
         ui,
-        "Track enhancing",
+        super::super::profiles_window::STEADY_FEED,
         &format!("{} {from}", Setting::TrackEnhancing.card()),
         if m.track_enhancing { "On" } else { "Off" },
     );
@@ -1057,10 +1096,10 @@ pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
     );
 }
 
-/// A corner mode in words: "Swivel (arc)", "Lift and overshoot 0.1 mm".
+/// A corner mode in words: "Turn in place", "Lift and overshoot 0.1 mm".
 pub fn corner_mode_text(c: flatcraft_device::CornerModeSpec) -> String {
     match c {
-        flatcraft_device::CornerModeSpec::Arc => "Swivel (arc)".into(),
+        flatcraft_device::CornerModeSpec::Arc => super::super::profiles_window::TURN_IN_PLACE.into(),
         flatcraft_device::CornerModeSpec::LiftOvershoot { overshoot_mm } => {
             format!("Lift and overshoot {overshoot_mm} mm")
         }

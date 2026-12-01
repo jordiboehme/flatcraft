@@ -1657,7 +1657,7 @@ impl Setting {
                 "Flips the y axis: y runs from the far end of the mat instead of the start. Turn it on only when this plotter counts y the other way round (without it, its cuts come out upside down). The Cameo 2 leaves it off."
             }
             Setting::TrackEnhancingSupport => {
-                "Says whether this plotter has track enhancing. Track enhancing is a mode for the feed rollers (the rubber wheels that move the mat or sheet) that is meant to help long or heavy material run straight. A material can only use it when this is on."
+                "Steady feed: says whether this plotter has track enhancing, a mode for the feed rollers (the rubber wheels that move the mat or sheet) that is meant to help long or heavy material run straight. A material can only use it when this is on."
             }
             Setting::RegistrationMarks => {
                 "Says whether this plotter can find registration marks: small printed marks near the corners of a sheet that the plotter's light sensor looks for, so it can cut around a picture you printed. FlatCraft does not use registration marks yet, so this changes nothing today."
@@ -1672,7 +1672,7 @@ impl Setting {
                 "Hides this built-in mat from the mat lists, so you only see the mats you own. Untick it to bring the mat back. A mat in use cannot be hidden: that is a mat an open document cuts on, or the mat new documents start on."
             }
             Setting::TrackEnhancing => {
-                "Turns on track enhancing for this material: a mode for the feed rollers (the rubber wheels that move the mat or sheet) that is meant to help long or heavy material run straight. It only works when the plotter's own Track enhancing box is on too."
+                "Steady feed turns on track enhancing for this material: a mode for the feed rollers (the rubber wheels that move the mat or sheet) that is meant to help long or heavy material run straight. It only works when the plotter's own Steady feed box is on too."
             }
             Setting::Backing => {
                 "The material sits on a backing sheet, like vinyl. Small loose parts stay on it until you lift them with transfer tape. Vinyl, sticker paper and masking film sit on a backing sheet; copy paper and cardstock do not, so there the middle of a stencil's O falls out."
@@ -1741,7 +1741,7 @@ impl Setting {
                 "Which way round the blade cuts closed shapes (rings, like a circle or the outline of a letter), as you see them on the canvas: counter-clockwise (against the hands of a clock) or clockwise. A drag blade trails behind its holder, so cutting every ring the same way gives the same kind of corner everywhere. Counter-clockwise is the usual choice. Change it only when test cuts come out cleaner the other way. It only changes the order of the points, never the shape."
             }
             Setting::CornerMode => {
-                "What the blade does at a sharp corner when FlatCraft steers it (Host knife compensation). Swivel (arc): the blade stays down and turns on the spot around the corner point. Fine for vinyl and thin paper. Lift and overshoot: the blade cuts a little past the corner, lifts, and starts the next line fresh. Thick or dense material like heavy card holds a buried blade so tight that it turns badly, and this gives cleaner corners there. FlatCraft only overshoots where the extra cut lands in the waste, and curves are never lifted. With Firmware compensation the plotter handles corners itself, so this changes nothing there."
+                "What the blade does at a sharp corner when FlatCraft steers it (Host knife compensation). Turn in place (an arc, also called swivel): the blade stays down and turns on the spot around the corner point. Fine for vinyl and thin paper. Lift and overshoot: the blade cuts a little past the corner, lifts, and starts the next line fresh. Thick or dense material like heavy card holds a buried blade so tight that it turns badly, and this gives cleaner corners there. FlatCraft only overshoots where the extra cut lands in the waste, and curves are never lifted. With Firmware compensation the plotter handles corners itself, so this changes nothing there."
             }
             Setting::CornerOvershoot => {
                 "For Lift and overshoot: how far the blade cuts past a sharp corner before it lifts, in millimetres. The overshoot is the small extra cut beyond the corner; it makes sure the corner is cut through. 0.1 mm is the usual value. It always lands in the waste."

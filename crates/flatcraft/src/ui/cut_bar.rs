@@ -469,10 +469,11 @@ fn machine(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
 /// The plotter combo. Returns the picked plotter's id.
 fn plotter_combo(ui: &mut Ui, snap: &Snapshot, w: f32) -> Option<String> {
     let current = &snap.job.plotter_id;
-    let name = snap
+    let full = snap
         .plotter
         .as_ref()
         .map_or(current.as_str(), |p| p.name.as_str());
+    let name = job::fitting_plotter_name(ui, snap, w);
     let mut picked = None;
     let r = egui::ComboBox::from_id_salt("flatcraft-cut-bar-plotter")
         .selected_text(name)
@@ -510,7 +511,7 @@ fn plotter_combo(ui: &mut Ui, snap: &Snapshot, w: f32) -> Option<String> {
         })
         .response;
     set_name(ui, &r, "Plotter");
-    groups::card(&r, "Plotter", PLOTTER_CARD, None, false);
+    groups::card(&r, "Plotter", &format!("{PLOTTER_CARD} Now: {full}."), None, false);
     picked
 }
 

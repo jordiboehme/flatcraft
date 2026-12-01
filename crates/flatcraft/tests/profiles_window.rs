@@ -1107,8 +1107,8 @@ fn dimmed_fields_say_why_on_their_card() {
     // A system preset is read-only.
     open(&mut h, "Plotters");
     click(&mut h, "Silhouette Cameo 2");
-    assert!(disabled(&h, "Track enhancing"));
-    hover(&mut h, "Track enhancing");
+    assert!(disabled(&h, "Steady feed"));
+    hover(&mut h, "Steady feed");
     assert!(h.query_by_label(SYSTEM_READ_ONLY).is_some());
     // An override value counts only while its box is ticked.
     open(&mut h, "Materials");
@@ -1124,7 +1124,7 @@ fn dimmed_fields_say_why_on_their_card() {
     // The overshoot only counts with Lift and overshoot, the minimum
     // radius only with its own value.
     for (field, reason) in [
-        ("Corner overshoot (mm)", OVERSHOOT_OFF),
+        ("Cut past corners (mm)", OVERSHOOT_OFF),
         ("Minimum radius (mm)", MIN_RADIUS_OFF),
     ] {
         assert!(disabled(&h, field), "{field}");
@@ -1314,10 +1314,10 @@ fn corner_mode_saves_to_user_material() {
     click(&mut h, "Save as user preset...");
     type_into(&mut h, "Preset name", "My Paper");
     // Copy paper swivels: the overshoot is dimmed.
-    assert!(disabled(&h, "Corner overshoot (mm)"));
+    assert!(disabled(&h, "Cut past corners (mm)"));
     click(&mut h, "Corner mode");
     click(&mut h, "Lift and overshoot");
-    type_into(&mut h, "Corner overshoot (mm)", "0.2");
+    type_into(&mut h, "Cut past corners (mm)", "0.2");
     click(&mut h, "Save preset");
 
     let st = store(&s);

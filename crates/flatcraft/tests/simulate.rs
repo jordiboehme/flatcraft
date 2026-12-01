@@ -124,7 +124,7 @@ fn firmware_mode_shows_commanded_path_note() {
     // Nothing is graded; one line says why.
     assert!(h.query_by_label(sim::NOT_GRADED).is_some());
     assert!(h.query_by_label(sim::FIRMWARE_LINE).is_some());
-    assert!(h.query_by_label("Commanded path").is_some());
+    assert!(h.query_by_label("Path sent to the plotter").is_some());
     assert!(painted_texts(&h).contains(&sim::FIRMWARE_CANVAS.to_string()));
     assert_eq!(simulate_status(&mut h), "Not graded");
     // The sent path plays: the timeline is enabled.

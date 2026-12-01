@@ -222,6 +222,12 @@ pub fn job_line(
 /// The separator between the parts of the job line.
 const SEP: &str = " · ";
 
+/// A preset's short name: its name before a part in brackets
+/// ("Cardstock" for "Cardstock (heavy, about 250-300 g/m2)").
+pub fn short_name(name: &str) -> &str {
+    name.split(" (").next().unwrap_or(name).trim()
+}
+
 /// Paints the job line's parts from `at`, within `width`. The mat and the
 /// strategy always show in full (they are short and they are what a
 /// person checks after a change); the plotter and the material share the
@@ -244,7 +250,15 @@ fn line_parts(
     let sep = measure(SEP);
     let fixed = measure(&s.mat) + measure(&s.strategy) + 3.0 * sep;
     let room = width - fixed;
-    let (pw, mw) = (measure(plotter), measure(&s.material));
+    // A material whose whole name does not fit shows its short name, the
+    // part before the brackets ("Cardstock" for "Cardstock (heavy, ...)"),
+    // so it is not cut off in the middle; the whole name is in the card.
+    let material = if measure(plotter) + measure(&s.material) <= room {
+        s.material.as_str()
+    } else {
+        short_name(&s.material)
+    };
+    let (pw, mw) = (measure(plotter), measure(material));
     // A part that needs less than half gives the rest to the other.
     let (pw, mw) = if pw + mw <= room {
         (pw, mw)
@@ -258,10 +272,10 @@ fn line_parts(
     // Below a few letters a part says nothing: the whole line is cut short
     // (a part that is short by itself, like "File", is fine).
     let need = |w: f32, full: f32| w < full.min(metrics::SPACE_24);
-    if need(pw, measure(plotter)) || need(mw, measure(&s.material)) {
+    if need(pw, measure(plotter)) || need(mw, measure(material)) {
         one_line(
             p,
-            &[plotter, &s.material, &s.mat, &s.strategy].join(SEP),
+            &[plotter, material, &s.mat, &s.strategy].join(SEP),
             font,
             color,
             at,
@@ -274,7 +288,7 @@ fn line_parts(
     let parts = [
         (plotter, pw + 0.5),
         (SEP, sep + 0.5),
-        (s.material.as_str(), mw + 0.5),
+        (material, mw + 0.5),
         (SEP, sep + 0.5),
         (s.mat.as_str(), f32::INFINITY),
         (SEP, sep + 0.5),

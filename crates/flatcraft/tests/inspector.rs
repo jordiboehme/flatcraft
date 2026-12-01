@@ -603,11 +603,9 @@ fn job_line_always_paints_the_mat_and_the_strategy() {
             job::FILE_SHORT
         };
         assert!(texts.contains(&short.to_string()), "{texts:?}");
-        // The plotter and the material are cut short, each on its own.
-        assert!(
-            texts.iter().any(|t| t.starts_with("Cardstock")),
-            "{texts:?}"
-        );
+        // A long material shows its short name, never cut off in the
+        // middle.
+        assert!(texts.contains(&"Cardstock".to_string()), "{texts:?}");
         // A change of either shows at once.
         run(
             &s,

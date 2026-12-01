@@ -150,9 +150,9 @@ The rule we follow is the one from our research: thick or dense material, about 
 | Corner mode | Presets | Why |
 |---|---|---|
 | Lift and overshoot, 0.1 mm | `cardstock`, `cardstock-heavy`, `magnet-sheet` | Card is the material the vendor mode is made for, and users report cleaner corners on it. Heavy card (about 0.3-0.4 mm) is squarely in the thick class. Light card (about 0.2-0.25 mm) is a little under the line, but it is dense, and the reports of cleaner corners are about card in general. The thin magnet sheet is about 0.3 mm of dense rubber. None of them has a backing sheet, so a lift cannot pull a loose piece up. |
-| Swivel (arc) | all others | Vinyl, iron-on, sticker paper, stencil film and window cling sit on a backing sheet: users report that their corners can lift and stick to the blade with this mode. Copy paper, vellum and kraft paper are thin, and the arc is fine there. Kraft paper's long fibres also fray at an extra lift and restart. |
+| Turn in place (an arc, also called swivel) | all others | Vinyl, iron-on, sticker paper, stencil film and window cling sit on a backing sheet: users report that their corners can lift and stick to the blade with this mode. Copy paper, vellum and kraft paper are thin, and the arc is fine there. Kraft paper's long fibres also fray at an extra lift and restart. |
 
-Every preset sets its corner mode in the file, so you can see it. A preset you make from one of them can switch it in the Profiles window (Corner mode, and Corner overshoot for the length). None of this was checked on a real cut yet; the test sheet of milestone 3 decides.
+Every preset sets its corner mode in the file, so you can see it. A preset you make from one of them can switch it in the Profiles window (Corner mode, and Cut past corners for the length). None of this was checked on a real cut yet; the test sheet of milestone 3 decides.
 
 The minimum radius (`min_radius_mm`) is not set in any preset: it then equals the plotter's blade offset. Curves tighter than it get a warning before the cut, with every knife compensation.
 
