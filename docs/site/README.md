@@ -61,7 +61,7 @@ Text and thin lines use inks that reach at least 4.5:1 on their ground:
 | Use | Light theme | Dark theme |
 |---|---|---|
 | Magenta text | `#B0145A` | `#FF8DBB` |
-| Magenta thin lines | `#B0145A` | `#FF3D8B` |
+| Magenta thin lines | `#B0145A` | `#FF8DBB` |
 | Magenta on the mat (agents band) | `#FF7AB0` | `#FF7AB0` |
 | Teal text and links | `#0A7468` | `#7FE0D2` |
 | Focus ring | `#0A7468` | `#7FE0D2` (`#7FE0D2` on the mat in both) |

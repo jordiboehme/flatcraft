@@ -82,7 +82,7 @@
   --cut: #FF3D8B;
   --on-cut: #2B0616;
   --cut-ink: #FF8DBB;     /* magenta as text */
-  --cut-line: #FF3D8B;    /* magenta thin lines */
+  --cut-line: #FF8DBB;    /* magenta thin lines */
   --focus: #7FE0D2;
   --mat: #061716;
   --band: #0E3533;        /* the agents band, one step above the page */
@@ -107,7 +107,7 @@
     --cut: #FF3D8B;
     --on-cut: #2B0616;
     --cut-ink: #FF8DBB;     /* magenta as text */
-    --cut-line: #FF3D8B;    /* magenta thin lines */
+    --cut-line: #FF8DBB;    /* magenta thin lines */
     --focus: #7FE0D2;
     --mat: #061716;
     --band: #0E3533;        /* the agents band, one step above the page */
@@ -407,6 +407,7 @@ section { padding: 88px 0; }
   flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; display: block;
   background: var(--mat); color: var(--mat-text); padding: 11px 14px; border-radius: var(--radius-s); font-size: 0.84rem;
 }
+.copy-btn[hidden] { display: none; }
 .copy-btn .icon-done { display: none; }
 .copy-btn.copied .icon-copy { display: none; }
 .copy-btn.copied .icon-done { display: block; color: var(--accent); }
