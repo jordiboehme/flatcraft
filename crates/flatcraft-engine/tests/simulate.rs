@@ -305,6 +305,25 @@ fn a_host_compensated_what_if_run_is_never_stored() {
     assert!(s.last_sim().is_none());
 }
 
+/// With a pen (blade offset 0) a thin filled bar is still drawn: the
+/// knife's sliver limit does not apply when no blade swings.
+#[test]
+fn a_pen_draws_a_thin_fill() {
+    let d = dirs();
+    let mut s = plotter_session(&d, "pen", PEN, 0.0);
+    import(&mut s, r#"<rect x="20" y="20" width="0.1" height="20"/>"#);
+    let r = run(&mut s, "job.preview", json!({}));
+    assert_eq!(r["ready"], true, "{r}");
+    assert!(r["toolpaths"].as_u64().unwrap() >= 1, "{r}");
+    let text = r.to_string();
+    assert!(!text.contains("too thin"), "{text}");
+    // A knife with the default offset leaves the same bar out.
+    let mut k = plotter_session(&d, "knife", PEN, 0.25);
+    import(&mut k, r#"<rect x="20" y="20" width="0.1" height="20"/>"#);
+    let r = run(&mut k, "job.preview", json!({}));
+    assert_ne!(r["ready"], true, "{r}");
+}
+
 #[test]
 fn compare_strategies_reports_three() {
     let d = dirs();

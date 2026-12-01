@@ -291,13 +291,24 @@ pub fn min_feature_mm(blade_offset_mm: f64) -> f64 {
 /// width limit follows from the blade offset like this one and
 /// [`min_feature_mm`].
 pub fn min_width_mm(blade_offset_mm: f64) -> f64 {
+    if blade_offset_mm == 0.0 {
+        // No blade (a pen): nothing swings, so only shapes thinner than
+        // the flatten tolerance are left out.
+        return PEN_MIN_WIDTH_MM;
+    }
     MIN_WIDTH_BLADE_OFFSETS * blade_offset(blade_offset_mm)
 }
+
+/// [`min_width_mm`] for a blade offset of exactly 0 (a pen): the default
+/// flatten tolerance.
+pub const PEN_MIN_WIDTH_MM: f64 = 0.01;
 
 /// [`min_width_mm`] in blade offsets.
 pub const MIN_WIDTH_BLADE_OFFSETS: f64 = 0.5;
 
-/// The blade offset, or the default 0.25 mm for a broken value.
+/// The blade offset, or the default 0.25 mm for a broken value (negative or
+/// not finite; 0, a pen, is handled where it matters, see
+/// [`min_width_mm`]).
 fn blade_offset(blade_offset_mm: f64) -> f64 {
     if blade_offset_mm.is_finite() && blade_offset_mm > 0.0 {
         blade_offset_mm
