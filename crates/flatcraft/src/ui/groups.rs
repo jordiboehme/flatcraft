@@ -33,8 +33,8 @@ use super::metrics::{
 /// The footer of every list.
 pub const FOOTER: &str = "Pinned actions show on the ribbon. Hover a row to pin or unpin it.";
 /// The tooltips of the pin toggle.
-pub const PIN_TIP: &str = "Add to toolbar";
-pub const UNPIN_TIP: &str = "Remove from toolbar";
+pub const PIN_TIP: &str = "Add to ribbon";
+pub const UNPIN_TIP: &str = "Remove from ribbon";
 /// What the pin toggle's card says under its title.
 const PIN_CARD: &str =
     "Puts this action on the ribbon as a button of its own, so it is one click away.";
