@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{
-    AppHarness, FakePicker, app, app_mut, harness, harness_with, import_square, session,
-    wait_for_source_check,
+    AppHarness, FakePicker, app, app_mut, harness, harness_with, import_square, painted_texts,
+    session, wait_for_source_check,
 };
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -131,17 +131,6 @@ fn sent_bytes_show_in_the_debug_byte_log() {
             .iter()
             .any(|l| l.note.contains("'square', path 0, pass 1"))
     );
-}
-
-/// Every text painted last frame.
-fn painted_texts(h: &AppHarness) -> Vec<String> {
-    common::painted(h)
-        .into_iter()
-        .filter_map(|s| match s {
-            egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
-            _ => None,
-        })
-        .collect()
 }
 
 /// The line under the Send button, as painted.

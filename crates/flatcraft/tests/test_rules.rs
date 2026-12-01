@@ -505,12 +505,15 @@ for c in &h.output().shapes {}
 #[test]
 fn window_tests_wait_by_event_and_click_in_fixed_frames() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
-    let mut files: Vec<_> = std::fs::read_dir(&root)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|x| x == "rs"))
-        .collect();
-    files.push(root.join("common/mod.rs"));
+    let rust_files = |dir: &std::path::Path| -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "rs"))
+            .collect()
+    };
+    let mut files = rust_files(&root);
+    files.extend(rust_files(&root.join("common")));
     assert!(files.len() > 30, "scanned {} files", files.len());
     let mut bad = Vec::new();
     for f in &files {

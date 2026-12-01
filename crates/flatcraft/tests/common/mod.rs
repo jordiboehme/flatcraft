@@ -2,6 +2,8 @@
 
 #![allow(dead_code)]
 
+pub mod prepare;
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -241,6 +243,17 @@ pub fn painted(h: &AppHarness) -> Vec<egui::Shape> {
         walk(&c.shape, &mut out);
     }
     out
+}
+
+/// Every text painted last frame.
+pub fn painted_texts(h: &AppHarness) -> Vec<String> {
+    painted(h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect()
 }
 
 pub fn app(h: &AppHarness) -> &FlatCraftApp {

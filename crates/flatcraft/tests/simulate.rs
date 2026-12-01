@@ -7,7 +7,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{AppHarness, app, app_mut, harness, painted, session};
+use common::{AppHarness, app, app_mut, harness, painted, painted_texts, session};
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::Workspace;
@@ -82,16 +82,6 @@ fn simulate_status(h: &mut AppHarness) -> String {
             .is_some()
     );
     line
-}
-
-fn painted_texts(h: &AppHarness) -> Vec<String> {
-    painted(h)
-        .into_iter()
-        .filter_map(|s| match s {
-            egui::Shape::Text(t) => Some(t.galley.job.text.clone()),
-            _ => None,
-        })
-        .collect()
 }
 
 #[test]
