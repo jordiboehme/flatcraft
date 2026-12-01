@@ -357,13 +357,13 @@ pub fn test_cut_hint(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
         .map_or(snap.job.material_id.as_str(), |m| m.name.as_str());
     let fold = test_cut_fold_id(&snap.job.material_id);
     let why = (!tc.room).then_some(NO_ROOM);
+    let backing = snap.material.as_ref().is_none_or(|m| m.backing);
     if super::inspector::blocks::tip_hidden(&ctx, &fold) {
-        if test_cut_folded(ui, name, why, t) {
+        if test_cut_folded(ui, name, backing, why, t) {
             actions.push(Action::run(snap.doc_id, "tools.test_shape", json!({})));
         }
         return;
     }
-    let backing = snap.material.as_ref().is_none_or(|m| m.backing);
     let text = test_cut_text(name, backing);
     ui.add_space(metrics::SPACE_4);
     let issue =
@@ -389,18 +389,26 @@ pub fn test_cut_hint(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
 /// The folded test cut hint: one dimmed line with the button as a link
 /// and an X that hides the tip for good. Returns whether the link was
 /// clicked.
-fn test_cut_folded(ui: &mut Ui, name: &str, why: Option<&str>, t: &Tokens) -> bool {
+fn test_cut_folded(
+    ui: &mut Ui,
+    name: &str,
+    backing: bool,
+    why: Option<&str>,
+    t: &Tokens,
+) -> bool {
     use super::inspector::blocks;
     ui.add_space(metrics::SPACE_4);
     let mut clicked = false;
     ui.horizontal(|ui| {
-        let line = test_cut_line(name);
+        // The short name keeps the line short in a narrow panel; the card
+        // has the whole name.
+        let line = test_cut_line(super::inspector::blocks::short_name(name));
         let r = ui.label(
             RichText::new(&line)
                 .font(metrics::secondary())
                 .color(t.text_dim),
         );
-        super::groups::card(&r, TEST_CUT_TITLE, &test_cut_text(name, true), None, false);
+        super::groups::card(&r, TEST_CUT_TITLE, &test_cut_text(name, backing), None, false);
         let link = ui.add_enabled(
             why.is_none(),
             egui::Button::new(

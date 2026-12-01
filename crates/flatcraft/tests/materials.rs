@@ -561,3 +561,29 @@ fn a_skipped_file_is_worded_after_why_it_was_skipped() {
     job_panel(&mut h, &s);
     h.get_by_label(materials::skipped_text(false));
 }
+
+/// The folded test cut line names a long material by its short name and
+/// its card follows the material's backing sheet, like the full card.
+#[test]
+fn the_folded_test_cut_line_is_short_and_follows_the_backing() {
+    use flatcraft::ui::materials::{fold_test_cut, test_cut_line, test_cut_text};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    set_material(&s, "cardstock-heavy");
+    import_square(&s);
+    let mut h = tall(&dir, &s);
+    to_cut(&mut h);
+    fold_test_cut(&h.ctx.clone(), "cardstock-heavy");
+    h.run_plan();
+    let line = test_cut_line("Cardstock");
+    h.get_by_label(&line).hover();
+    h.run_plan();
+    h.run_plan();
+    // Cardstock has no backing sheet: the card speaks of parts dropping out.
+    let ctx = h.ctx.clone();
+    let name = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx)
+        .material
+        .unwrap()
+        .name;
+    assert!(h.query_by_label(&test_cut_text(&name, false)).is_some());
+}
