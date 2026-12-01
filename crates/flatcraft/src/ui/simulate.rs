@@ -895,7 +895,8 @@ pub fn waste_colour() -> Color32 {
 
 /// The colour of the head's path.
 pub fn head_colour() -> Color32 {
-    Color32::from_rgba_unmultiplied(0x8a, 0x8f, 0x98, 200)
+    let [r, g, b] = flatcraft_engine::preview::HEAD_INK;
+    Color32::from_rgba_unmultiplied(r, g, b, flatcraft_engine::preview::HEAD_ALPHA)
 }
 
 // ---------------------------------------------------------------- drawing

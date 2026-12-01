@@ -505,7 +505,7 @@ fn banner_texture(ctx: &egui::Context) -> TextureHandle {
         Ok(p) => halve(p.width() as usize, p.height() as usize, p.data()),
         // The PNG is built in, so this does not happen; a flat teal keeps
         // the layout.
-        Err(_) => egui::ColorImage::filled([2, 1], Color32::from_rgb(0x0E, 0x35, 0x33)),
+        Err(_) => egui::ColorImage::filled([2, 1], super::theme::brand::MAT),
     };
     let tex = ctx.load_texture("flatcraft-banner", image, egui::TextureOptions::LINEAR);
     ctx.data_mut(|d| d.insert_temp(id, tex.clone()));

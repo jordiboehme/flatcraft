@@ -644,6 +644,13 @@ pub const COMMANDED_WIDTH_PX: f32 = 2.5;
 /// The colour of blade-down waste moves (swivels, lead-ins, overshoots).
 pub const WASTE_INK: [u8; 3] = [0x5a, 0x6b, 0x8c];
 
+/// The colour of the head's path (the blade holder, which runs ahead of
+/// the tip with host compensation) in the simulation preview and the
+/// window's simulation view, and its opacity there.
+pub const HEAD_INK: [u8; 3] = [0x8a, 0x8f, 0x98];
+/// See [`HEAD_INK`].
+pub const HEAD_ALPHA: u8 = 200;
+
 /// How a stretch of tip moves is drawn.
 #[derive(Clone, Copy, PartialEq)]
 enum Ink {
@@ -700,7 +707,12 @@ fn draw_simulation(c: Canvas<'_>, run: &crate::simulate::SimRun) {
     };
     let samples = &run.display;
     // The head: every blade-down axis move, thin grey.
-    let axis_paint = paint(Color::from_rgba8(0x8a, 0x8f, 0x98, 200));
+    let axis_paint = paint(Color::from_rgba8(
+        HEAD_INK[0],
+        HEAD_INK[1],
+        HEAD_INK[2],
+        HEAD_ALPHA,
+    ));
     let axis_stroke = Stroke {
         width: px_mm,
         line_join: LineJoin::Round,
