@@ -1295,3 +1295,29 @@ fn the_send_key_sends_like_the_button() {
     assert!(flatcraft::ui::cut::SEND_KEY_NOTE.contains("Cmd+Enter"));
     assert!(flatcraft::ui::switcher::KEYS.contains("Cmd+3"));
 }
+
+/// A send that fails folds nothing: the test cut card stays whole.
+#[test]
+fn a_failed_send_keeps_the_test_cut_card() {
+    use flatcraft::ui::Action;
+    use flatcraft::ui::materials::TEST_CUT_TITLE;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    h.get_by_label(TEST_CUT_TITLE);
+    let doc = s.lock().unwrap().doc().id();
+    let ctx = h.ctx.clone();
+    // The plotter the button named is no longer the job's: refused.
+    app_mut(&mut h).apply(
+        &ctx,
+        vec![Action::Send {
+            doc_id: doc,
+            plotter_id: "simulator:silhouette-cameo-2".into(),
+        }],
+    );
+    h.run_plan();
+    assert!(files_in(&dir.path().join("output")).is_empty());
+    h.get_by_label(TEST_CUT_TITLE);
+}

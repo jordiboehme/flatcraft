@@ -146,6 +146,10 @@ impl Workspace {
 #[derive(Debug, Default)]
 pub struct UiState {
     pub workspace: Workspace,
+    /// The material of the send under way, and the materials whose test
+    /// cut card folds once their send went through (`sent`).
+    sending_material: Option<String>,
+    sent_materials: Vec<String>,
     pub toasts: Vec<Toast>,
     pub show_debug: bool,
     /// The Settings window is open.
@@ -928,6 +932,13 @@ impl FlatCraftApp {
         }
     }
 
+    /// Folds the test cut cards of the materials whose send went through.
+    fn fold_sent(&mut self, ctx: &egui::Context) {
+        for m in std::mem::take(&mut self.ui.sent_materials) {
+            materials::fold_test_cut(ctx, &m);
+        }
+    }
+
     fn send(&mut self, doc_id: u64, plotter_id: &str) {
         let result = {
             let mut s = lock(&self.session);
@@ -947,7 +958,10 @@ impl FlatCraftApp {
             }
         };
         match result {
-            Err(e) => self.toast(Toast::error(person_text(&e))),
+            Err(e) => {
+                self.ui.sending_material = None;
+                self.toast(Toast::error(person_text(&e)));
+            }
             Ok(None) => self.run_long(long::LongJob {
                 work: long::Work::SimulatorSend {
                     doc_id,
@@ -1694,16 +1708,15 @@ impl FlatCraftApp {
                 }
             }
             Action::Send { doc_id, plotter_id } => {
-                // The first Send folds the test cut card of the material.
-                let material = lock(&self.session)
+                // The first send that goes through folds the test cut card
+                // of its material (in `sent`), never a failed one.
+                self.ui.sending_material = lock(&self.session)
                     .docs
                     .iter()
                     .find(|d| d.id() == doc_id)
                     .map(|d| d.document.job.material_id.clone());
-                if let Some(m) = material {
-                    materials::fold_test_cut(ctx, &m);
-                }
                 self.send(doc_id, &plotter_id);
+                self.fold_sent(ctx);
             }
             Action::SendKey(doc_id) => self.send_key(ctx, doc_id),
             Action::ConfirmPending(id) => {
@@ -2263,6 +2276,9 @@ impl FlatCraftApp {
     /// The toast of a finished send: the written files and a link that
     /// shows them in the file manager.
     fn sent(&mut self, result: &Value) {
+        if let Some(m) = self.ui.sending_material.take() {
+            self.ui.sent_materials.push(m);
+        }
         // A send to the simulator writes and cuts nothing: it opens the
         // simulation view, which plays the run the send stored.
         if result["simulated"].as_bool() == Some(true) {
@@ -2607,6 +2623,8 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // One wait budget for the whole frame (long commands and the plan).
     app.frame_deadline = Some(Instant::now() + long::LONG_WAIT);
     app.pump_long();
+    // A simulator send ends on a worker: its fold comes here.
+    app.fold_sent(&ctx);
     // An import report that waited for its tab shows now that it is open.
     {
         let active = lock(&app.session).doc().id();
