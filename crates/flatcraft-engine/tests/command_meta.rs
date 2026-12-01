@@ -140,7 +140,10 @@ fn the_registry_refuses_values_outside_the_schema_range() {
     let profiles = flatcraft_device::ProfileStore::load(&dir.path().join("profiles")).unwrap();
     let mut s = flatcraft_engine::Session::new(
         profiles,
-        flatcraft_engine::Preferences::default(),
+        flatcraft_engine::Preferences {
+            output_dir: Some(dir.path().join("output")),
+            ..flatcraft_engine::Preferences::default()
+        },
         true,
         dir.path().to_path_buf(),
     );

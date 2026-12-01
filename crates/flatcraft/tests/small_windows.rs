@@ -714,7 +714,7 @@ fn the_agent_pill_leaves_room_for_the_active_tab() {
         s.lock()
             .unwrap()
             .execute("document.switch", json!({ "doc_id": id }), Origin::User)
-            .ok();
+            .unwrap();
         h.run_plan();
         let name = format!("Untitled {}", i + 1);
         let tab = h.get_by_role_and_label(Role::Button, &name).rect();
@@ -771,7 +771,7 @@ fn the_active_tab_stays_visible_with_12_documents() {
             s.lock()
                 .unwrap()
                 .execute("document.switch", json!({ "doc_id": id }), Origin::User)
-                .ok();
+                .unwrap();
             app_mut(&mut h).ui.workspace = ui::Workspace::Prepare;
             h.run_plan();
             let active = s.lock().unwrap().doc().id();

@@ -516,7 +516,7 @@ fn a_dropped_import_that_lands_in_another_tab_leaves_the_active_one_alone() {
     s.lock()
         .unwrap()
         .execute("object.select", json!({ "ids": [] }), Origin::User)
-        .ok();
+        .unwrap();
     h.step();
     let undo_b = s.lock().unwrap().doc().undo.undo_len();
     let selection_b = s.lock().unwrap().doc().selection.clone();

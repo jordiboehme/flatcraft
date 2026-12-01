@@ -13,7 +13,10 @@ fn session(dir: &tempfile::TempDir) -> SharedSession {
     let profiles = ProfileStore::load(dir.path()).unwrap();
     Arc::new(Mutex::new(Session::new(
         profiles,
-        Preferences::default(),
+        Preferences {
+            output_dir: Some(dir.path().join("output")),
+            ..Preferences::default()
+        },
         false,
         dir.path().to_path_buf(),
     )))
