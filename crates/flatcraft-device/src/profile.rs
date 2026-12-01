@@ -293,9 +293,10 @@ mod hex_color {
     }
 }
 
-/// The file form of [`Media`]: `kind`, `grid` and `calibrated` are optional, so older
-/// files load. A missing grid is the whole physical size from the mat's top-left corner
-/// (unmirrored physical frame, before any axis mirror).
+/// The file form of [`Media`]: `kind`, `grid`, `calibrated` and `color` are optional, for
+/// media that have no printed grid or colour (a plain sheet). A missing grid is the whole
+/// physical size from the mat's top-left corner (unmirrored physical frame, before any axis
+/// mirror); a missing kind is a mat, and a missing `calibrated` is false.
 #[derive(Deserialize)]
 struct MediaFile {
     id: String,
@@ -368,15 +369,12 @@ pub struct PlotterProfile {
     pub scale_x: f64,
     pub scale_y: f64,
     pub knife_compensation: KnifeCompensation,
-    /// The direction closed shapes are cut in. Files without the key get
-    /// counter-clockwise.
-    #[serde(default)]
+    /// The direction closed shapes are cut in.
     pub ring_direction: RingDirection,
     pub blade_offset_mm: f64,
     pub speed_range: [u8; 2],
     pub force_range: [u8; 2],
-    /// The pass counts a job may use. Older presets load with 1 to 20.
-    #[serde(default = "default_passes_range")]
+    /// The pass counts a job may use.
     pub passes_range: [u32; 2],
     pub capabilities: Capabilities,
     pub flatten_tolerance_mm: f64,
@@ -385,13 +383,6 @@ pub struct PlotterProfile {
     /// ([`crate::store::PRESET_NOTES_FILE`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
-}
-
-/// Pass counts of a plotter preset that does not set `passes_range`.
-pub const DEFAULT_PASSES_RANGE: [u32; 2] = [1, 20];
-
-fn default_passes_range() -> [u32; 2] {
-    DEFAULT_PASSES_RANGE
 }
 
 impl PlotterProfile {

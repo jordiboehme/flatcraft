@@ -1086,9 +1086,10 @@ fn a_user_plotter_that_inherits_follows_the_built_in_mat_colour() {
 }
 
 #[test]
-fn old_plotter_toml_defaults_to_ccw() {
+fn a_plotter_file_names_its_ring_direction() {
     let d = tempdir().unwrap();
-    // A full plotter file of an older version, without ring_direction.
+    // A full plotter file without ring_direction: there is no default to
+    // fall back to, so it is skipped with a reason that names the key.
     let cameo = presets::PLOTTERS
         .iter()
         .find(|(id, _)| *id == "silhouette-cameo-2")
@@ -1098,14 +1099,12 @@ fn old_plotter_toml_defaults_to_ccw() {
         .filter(|l| !l.starts_with("ring_direction") && !l.contains("counter-clockwise"))
         .collect::<Vec<_>>()
         .join("\n")
-        .replace("silhouette-cameo-2", "old-plotter");
+        .replace("silhouette-cameo-2", "no-direction");
     assert!(!cameo.contains("ring_direction"));
-    write(d.path(), "plotters", "old-plotter", &cameo);
+    write(d.path(), "plotters", "no-direction", &cameo);
     let s = ProfileStore::load(d.path()).unwrap();
-    assert_eq!(
-        s.plotter("old-plotter").unwrap().ring_direction,
-        RingDirection::Ccw
-    );
+    let e = s.plotter("no-direction").unwrap_err().to_string();
+    assert!(e.contains("ring_direction"), "{e}");
     assert_eq!(
         s.plotter("silhouette-cameo-2").unwrap().ring_direction,
         RingDirection::Ccw
