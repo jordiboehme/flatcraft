@@ -351,6 +351,31 @@ fn narrow_roll_session(dir: &tempfile::TempDir, width: f64) -> Session {
 }
 
 #[test]
+fn without_a_mat_the_strip_follows_the_cutting_area() {
+    // The preset roll without a mat: the strip is as wide as its cutting
+    // area.
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    run(&mut s, "job.set_media", json!({ "id": "no-mat" }));
+    let state = run(&mut s, "document.state", json!({}));
+    assert_eq!(state["mat"]["kind"], "no_mat");
+    let area = &state["cutting_area_mm"];
+    let width = area["x1"].as_f64().unwrap() - area["x0"].as_f64().unwrap();
+    let r = run(&mut s, "tools.test_patterns", json!({ "layout": "strip" }));
+    assert_eq!(r["width_mm"].as_f64().unwrap(), width, "{r}");
+    // A wider roll, a wider strip.
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = narrow_roll_session(&dir, 500.0);
+    let r = run(&mut s, "tools.test_patterns", json!({ "layout": "strip" }));
+    assert_eq!(r["width_mm"].as_f64().unwrap(), 490.0, "{r}");
+    // A roll narrower than 200 mm: the strip is never under 200 mm.
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = narrow_roll_session(&dir, 150.0);
+    let r = run(&mut s, "tools.test_patterns", json!({ "layout": "strip" }));
+    assert_eq!(r["width_mm"].as_f64().unwrap(), STRIP_MIN_MM, "{r}");
+}
+
+#[test]
 fn the_strip_says_it_needs_200_mm_of_cutting_width() {
     // The command and the window say it before the strip is made.
     let description = registry::get("tools.test_patterns").unwrap().description();
