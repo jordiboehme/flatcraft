@@ -27,7 +27,7 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
 - Each shot uses its own temp config dir: no recent files, no personal paths, the theme set in the
   preferences. The project is the bundled `gift-tags` sample with a traced rocket (a PNG drawn by
   the test, imported, then unlinked so no file path shows), saved as `Rocket tags` in the temp dir.
-  The simulation shot uses a File Output preset with host knife compensation, so it has a grade.
+  The simulation shot uses a File Output preset with host knife compensation, "Host steering", so it has a grade.
 
 ## The shots
 

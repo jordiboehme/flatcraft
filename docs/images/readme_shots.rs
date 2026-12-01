@@ -19,7 +19,7 @@ const WINDOW: [f32; 2] = [1440.0, 900.0];
 const MARGIN: u32 = 8;
 
 /// A host compensated plotter, so the simulation has a grade.
-const HOST_PRESET: &str = "id = \"host\"\nname = \"File Output (FlatCraft steers the blade)\"\ninherits = \"file-output-gpgl-cameo2\"\nknife_compensation = { Host = { offset_mm = 0.3, pivot_threshold_deg = 0.0 } }\nblade_offset_mm = 0.3\n";
+const HOST_PRESET: &str = "id = \"host\"\nname = \"Host steering (File Output)\"\ninherits = \"file-output-gpgl-cameo2\"\nknife_compensation = { Host = { offset_mm = 0.3, pivot_threshold_deg = 0.0 } }\nblade_offset_mm = 0.3\n";
 
 /// A rocket to trace: black on white, with a round window and a flame. The
 /// blur softens every corner, so the traced outline has no curve tighter
