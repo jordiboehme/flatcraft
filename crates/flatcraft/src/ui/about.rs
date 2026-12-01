@@ -213,6 +213,9 @@ pub struct AboutState {
     /// Banner clicks since the dialog opened or the knife last started.
     pub banner_clicks: u32,
     pub knife: Option<Knife>,
+    /// The system asks for reduced motion: the banner's knife does not
+    /// run. The window sets it while the dialog shows.
+    pub reduce_motion: bool,
 }
 
 /// One point of the knife's way, in banner units.
@@ -334,6 +337,9 @@ impl AboutState {
 
     /// One click on the banner; the fifth starts the knife.
     pub fn click_banner(&mut self, now: Instant) {
+        if self.reduce_motion {
+            return;
+        }
         self.banner_clicks += 1;
         if self.banner_clicks >= BANNER_CLICKS {
             self.banner_clicks = 0;

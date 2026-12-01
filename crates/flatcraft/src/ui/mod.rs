@@ -2966,6 +2966,9 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     }
     let now = (app.clock)();
     let t = app.tokens;
+    if app.ui.about.open {
+        app.ui.about.reduce_motion = (app.reduce_motion)();
+    }
     about::show(&ctx, &mut app.ui.about, &t, now, &mut actions);
     match &snap {
         Some(snap) => {

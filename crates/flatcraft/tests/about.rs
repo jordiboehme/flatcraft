@@ -38,8 +38,23 @@ fn with_fake_clock(dir: &tempfile::TempDir) -> (AppHarness, Arc<Mutex<Instant>>)
     let c = now.clone();
     let h = harness_with(dir, session(dir), move |a| {
         a.with_clock(move || *c.lock().unwrap())
+            .with_reduce_motion(|| false)
     });
     (h, now)
+}
+
+/// With reduced motion asked for by the system, banner clicks never start
+/// the knife.
+#[test]
+fn reduced_motion_keeps_the_banner_still() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_with(&dir, session(&dir), |a| a.with_reduce_motion(|| true));
+    open_about(&mut h);
+    for _ in 0..about::BANNER_CLICKS {
+        h.get_by_label(about::BANNER_NAME).click();
+        h.run_plan();
+    }
+    assert!(app(&h).ui.about.knife.is_none());
 }
 
 /// The plotter new documents start on.
