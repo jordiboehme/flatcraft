@@ -1548,6 +1548,11 @@ pub fn send_button(
     actions: &mut Vec<Action>,
 ) -> egui::Response {
     let label = send_label(snap);
+    // A long plotter name is shortened with "..." so the button keeps its
+    // width; its accessible name and its card keep the whole name.
+    let room =
+        w - super::ICON_SIZE - 2.0 * ui.spacing().button_padding.x - ui.spacing().icon_spacing;
+    let shown = fit_text(ui, &label, room);
     let ready = gate.is_ok();
     let (fill, ink) = t.cut_button();
     let tex = if ready {
@@ -1562,9 +1567,9 @@ pub fn send_button(
     let mut button = egui::Button::image_and_text(
         image,
         if ready {
-            RichText::new(label.as_str()).color(ink).strong()
+            RichText::new(shown.as_str()).color(ink).strong()
         } else {
-            RichText::new(label.as_str())
+            RichText::new(shown.as_str())
         },
     )
     .min_size(Vec2::new(w, metrics::CONTROL));
@@ -1585,6 +1590,34 @@ pub fn send_button(
         send(snap, actions);
     }
     r
+}
+
+/// `text` as it fits in `width` points in the button font (strong, which
+/// is the wider of the two looks), shortened at the end with "..." when
+/// it does not.
+pub fn fit_text(ui: &Ui, text: &str, width: f32) -> String {
+    let fits = |t: &str| {
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let g = ui
+            .painter()
+            .layout_no_wrap(t.to_string(), font, egui::Color32::WHITE);
+        // Strong text is drawn a touch wider; leave a little room.
+        g.size().x * 1.05 <= width
+    };
+    if fits(text) {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut n = chars.len();
+    while n > 1 {
+        n -= 1;
+        let mut t: String = chars[..n].iter().collect::<String>().trim_end().to_string();
+        t.push_str("...");
+        if fits(&t) {
+            return t;
+        }
+    }
+    "...".to_string()
 }
 
 /// What the Send button and the compact Send do: send the job to the

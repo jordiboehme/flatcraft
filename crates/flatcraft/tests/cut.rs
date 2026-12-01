@@ -1509,3 +1509,37 @@ fn a_crashed_plan_shows_an_error_and_is_not_retried() {
         Err(flatcraft::ui::cut::FIX_FIRST)
     );
 }
+
+/// A long plotter name does not grow the Send button past its panel: the
+/// shown text ends in "...", the button keeps its full name for screen
+/// readers and in its card.
+#[test]
+fn a_long_plotter_name_is_shortened_on_the_send_button() {
+    let dir = tempfile::tempdir().unwrap();
+    let plotters = dir.path().join("profiles").join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    let long = "My very own Cameo in the workshop next to the laser and the 3D printer";
+    std::fs::write(
+        plotters.join("long.toml"),
+        format!("id = \"long\"\nname = \"{long}\"\ninherits = \"silhouette-cameo-2\"\n"),
+    )
+    .unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    run(&s, "job.set_plotter", json!({ "id": "simulator:long" }));
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    to_cut(&mut h);
+    let label = format!("Send to Simulator ({long})");
+    let button = h.get_by_role_and_label(Role::Button, &label).rect();
+    assert!(
+        button.width() <= flatcraft::ui::metrics::RIGHT_PANEL_W,
+        "{button:?}"
+    );
+    assert!(
+        painted_texts(&h)
+            .iter()
+            .any(|t| t.starts_with("Send to Simulator") && t.ends_with("...")),
+        "{:?}",
+        painted_texts(&h)
+    );
+}
