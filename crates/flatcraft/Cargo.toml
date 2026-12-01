@@ -33,6 +33,8 @@ objc2-app-kit = { workspace = true, features = ["std", "NSWorkspace", "NSAccessi
 objc2-foundation = { workspace = true, features = ["std", "NSUserDefaults", "NSString"] }
 
 [dev-dependencies]
+# The window tests read the cut geometry build counters.
+flatcraft-engine = { path = "../flatcraft-engine", features = ["build-counters"] }
 egui_kittest.workspace = true
 tempfile.workspace = true
 toml.workspace = true

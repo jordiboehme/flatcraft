@@ -633,14 +633,18 @@ static FLIGHTS: std::sync::LazyLock<std::sync::Mutex<Flights>> =
     std::sync::LazyLock::new(Default::default);
 
 /// How many cut geometry builds keyed inputs started, per key, for the
-/// last [`CUT_BUILDS_KEPT`] keys (tests).
-static CUT_BUILDS: std::sync::Mutex<Vec<(ShareKey, u64)>> = std::sync::Mutex::new(Vec::new());
+/// last [`CUT_BUILDS_KEPT`] keys. Test instrumentation: only with the
+/// `build-counters` feature, which the tests turn on through their
+/// dev-dependencies, so the app never counts.
+#[cfg(feature = "build-counters")]
+static CUT_BUILDS: std::sync::Mutex<std::collections::VecDeque<(ShareKey, u64)>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
 
-/// How many keys [`CUT_BUILDS`] remembers: a session makes a new key per
-/// edit, so older ones are dropped. Large, because `cargo test` runs the
-/// tests of one binary as threads of one process: the keys of the other
-/// tests must not push out a key between a test's build and its read.
-/// 4096 keys are about 128 KB.
+/// How many keys [`CUT_BUILDS`] remembers. Large, because `cargo test`
+/// runs the tests of one binary as threads of one process: the keys of
+/// the other tests must not push out a key between a test's build and its
+/// read.
+#[cfg(feature = "build-counters")]
 const CUT_BUILDS_KEPT: usize = 4096;
 
 /// How often a waiting worker looks at its own stop flag.
@@ -655,7 +659,8 @@ fn flights() -> std::sync::MutexGuard<'static, Flights> {
 /// How many builds of the cut geometry inputs with the share key `key`
 /// started, leaving out the ones their seed answered (tests: two workers
 /// of one key start one). Per key, so other documents and tests running
-/// at the same time do not count.
+/// at the same time do not count. Only with the `build-counters` feature.
+#[cfg(feature = "build-counters")]
 pub fn cut_builds(key: ShareKey) -> u64 {
     CUT_BUILDS
         .lock()
@@ -850,7 +855,13 @@ impl JobInput {
         )
     }
 
+    /// Counts a build its seed does not answer (see `cut_builds`; nothing
+    /// without the `build-counters` feature).
+    #[cfg(not(feature = "build-counters"))]
+    fn count_build(&self) {}
+
     /// Counts a build its seed does not answer (see [`cut_builds`]).
+    #[cfg(feature = "build-counters")]
     fn count_build(&self) {
         let seeded = self
             .cut
@@ -867,9 +878,9 @@ impl JobInput {
                 Some((_, n)) => *n += 1,
                 None => {
                     if builds.len() >= CUT_BUILDS_KEPT {
-                        builds.remove(0);
+                        builds.pop_front();
                     }
-                    builds.push((key, 1));
+                    builds.push_back((key, 1));
                 }
             }
         }

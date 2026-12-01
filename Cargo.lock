@@ -1455,6 +1455,7 @@ dependencies = [
  "directories",
  "flatcraft-core",
  "flatcraft-device",
+ "flatcraft-engine",
  "flatcraft-import",
  "flatcraft-path",
  "flatcraft-sim",
