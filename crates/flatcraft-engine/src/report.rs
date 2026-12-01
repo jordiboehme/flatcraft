@@ -658,12 +658,12 @@ fn measure(input: &JobInput, o: &JobObject, options: &CutOptions, min_feature: f
                 }
             }
         }
-        if cutgeom::auto_centre_line_width(p.paint, options, affine)
+        if cutgeom::auto_centre_line_width(p.paint, options, affine, input.min_width_mm())
             .is_some_and(|w| w >= WIDE_STROKE_MM)
         {
             m.cut_once += 1;
         }
-        if let Some(w) = cutgeom::outline_width(p.paint, options, affine)
+        if let Some(w) = cutgeom::outline_width(p.paint, options, affine, input.min_width_mm())
             && w < min_feature
         {
             m.hairline += 1;

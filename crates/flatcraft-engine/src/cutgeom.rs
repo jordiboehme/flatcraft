@@ -806,24 +806,36 @@ pub(crate) fn path_box(
 
 /// The placed width of the stroke of `paint` when the stroke mode Auto
 /// cuts it once, along its middle, because it is thinner than the
-/// object's threshold, else `None`.
-pub fn auto_centre_line_width(paint: Paint, options: &CutOptions, affine: Affine) -> Option<f64> {
+/// object's threshold (for a knife whose narrowest feature is
+/// `min_width_mm`, see [`auto_threshold_mm`]), else `None`.
+pub fn auto_centre_line_width(
+    paint: Paint,
+    options: &CutOptions,
+    affine: Affine,
+    min_width_mm: f64,
+) -> Option<f64> {
     let s = paint.stroke?;
     let width = placed_width(s.width_mm, affine);
     (options.mode.cuts_outlines()
         && options.strokes == StrokeMode::Auto
         && width.is_finite()
-        && width < auto_threshold_mm(options, 0.0))
+        && width < auto_threshold_mm(options, min_width_mm))
     .then_some(width)
 }
 
 /// The placed width of the stroke of `paint` when it is cut around its
-/// outline (both edges), else `None`.
-pub fn outline_width(paint: Paint, options: &CutOptions, affine: Affine) -> Option<f64> {
+/// outline (both edges) by a knife whose narrowest feature is
+/// `min_width_mm`, else `None`.
+pub fn outline_width(
+    paint: Paint,
+    options: &CutOptions,
+    affine: Affine,
+    min_width_mm: f64,
+) -> Option<f64> {
     if !options.mode.cuts_outlines() {
         return None;
     }
-    outline_style(paint, options, affine).map(|s| s.width)
+    outline_style(paint, &for_knife(options, min_width_mm), affine).map(|s| s.width)
 }
 
 /// The box of the drawn shape of `path` as it is cut: the stroke outline
@@ -2523,6 +2535,29 @@ pub(crate) mod tests {
         let strip = vec![vec![[0.0, 0.0], [50.0, 0.0], [50.0, 0.1], [0.0, 0.1]]];
         assert!((mean_width(&[strip]) - 0.1).abs() < 1e-3);
         assert_eq!(mean_width(&[]), 0.0);
+    }
+
+    #[test]
+    fn stroke_widths_follow_the_knife_they_are_asked_for() {
+        // A 2 mm stroke with the default options (Auto follows the blade):
+        // outlined by a 0.25 mm blade (1.5 mm), cut once by 0.45 (2.7 mm).
+        let paint = Paint {
+            fill: None,
+            stroke: Some(flatcraft_core::geometry::StrokeInfo {
+                width_mm: 2.0,
+                join: Join::Round,
+                cap: Cap::Round,
+            }),
+        };
+        let options = CutOptions::default();
+        let id = Affine::IDENTITY;
+        assert_eq!(auto_centre_line_width(paint, &options, id, 0.125), None);
+        assert_eq!(outline_width(paint, &options, id, 0.125), Some(2.0));
+        assert_eq!(
+            auto_centre_line_width(paint, &options, id, 0.225),
+            Some(2.0)
+        );
+        assert_eq!(outline_width(paint, &options, id, 0.225), None);
     }
 
     #[test]
