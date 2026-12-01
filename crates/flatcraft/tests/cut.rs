@@ -3,19 +3,17 @@
 mod common;
 use common::RunPlan;
 
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::{
-    AppHarness, FakePicker, app, app_mut, harness, harness_with, import_square, painted_texts,
-    session, wait_for_source_check,
+    AppHarness, FakePicker, FakeRevealer, app, app_mut, harness, harness_with, import_square,
+    painted_texts, session, wait_for_source_check,
 };
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::Workspace;
 use flatcraft::ui::cut::mm_text;
-use flatcraft::ui::files::Revealer;
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 use serde_json::{Value, json};
@@ -51,17 +49,6 @@ fn files_in(dir: &std::path::Path) -> Vec<String> {
         .unwrap_or_default();
     v.sort();
     v
-}
-
-/// Records revealed files instead of opening the file manager.
-#[derive(Clone, Default)]
-struct FakeRevealer(Arc<Mutex<Vec<PathBuf>>>);
-
-impl Revealer for FakeRevealer {
-    fn reveal(&mut self, file: &std::path::Path) -> Result<(), String> {
-        self.0.lock().unwrap().push(file.to_path_buf());
-        Ok(())
-    }
 }
 
 #[test]

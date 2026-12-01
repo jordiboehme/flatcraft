@@ -6,26 +6,16 @@
 mod common;
 use common::RunPlan;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use common::*;
 use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable as _;
-use flatcraft::ui::files::{Revealer, reveal_label};
+use flatcraft::ui::files::reveal_label;
 use flatcraft::ui::toasts::{CLOSE_NAME, LIFETIME, ToastKind, WARNING_LIFETIME};
 use flatcraft::ui::{Action, NOTHING_TO_UNDO, Toast};
-
-#[derive(Clone, Default)]
-struct FakeRevealer(Arc<Mutex<Vec<PathBuf>>>);
-
-impl Revealer for FakeRevealer {
-    fn reveal(&mut self, file: &Path) -> Result<(), String> {
-        self.0.lock().unwrap().push(file.to_path_buf());
-        Ok(())
-    }
-}
 
 struct Rig {
     h: AppHarness,

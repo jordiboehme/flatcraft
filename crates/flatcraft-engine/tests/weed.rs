@@ -1,40 +1,15 @@
 //! Weed box and weed lines (Task 51) through the engine: the command, the
 //! document state, the job listing, the project file and the export.
 
-use flatcraft_device::ProfileStore;
+mod common;
+use common::{dirs, run, session};
+
 use flatcraft_engine::export;
 use flatcraft_engine::job::{self, JobInput};
-use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::{CommandError, Origin, Session};
 use flatcraft_path::ToolpathKind;
 use kurbo::Point;
 use serde_json::{Value, json};
-
-struct Dirs {
-    config: tempfile::TempDir,
-    out: tempfile::TempDir,
-}
-
-fn dirs() -> Dirs {
-    Dirs {
-        config: tempfile::tempdir().unwrap(),
-        out: tempfile::tempdir().unwrap(),
-    }
-}
-
-fn session(d: &Dirs) -> Session {
-    let profiles = ProfileStore::load(d.config.path()).unwrap();
-    let prefs = Preferences {
-        output_dir: Some(d.out.path().to_path_buf()),
-        ..Preferences::default()
-    };
-    Session::new(profiles, prefs, false, d.config.path().to_path_buf())
-}
-
-fn run(s: &mut Session, id: &str, params: Value) -> Value {
-    s.execute(id, params, Origin::User)
-        .unwrap_or_else(|e| panic!("{id} failed: {e}"))
-}
 
 /// Two labels with a letter O in one of them.
 const LABELS: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><path fill-rule="evenodd" d="M 20 20 H 80 V 60 H 20 Z M 30 30 H 70 V 50 H 30 Z"/><rect x="100" y="20" width="60" height="40"/><circle cx="60" cy="120" r="20"/></svg>"#;

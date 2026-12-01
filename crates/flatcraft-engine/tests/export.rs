@@ -1,42 +1,17 @@
 //! Export of what will be cut: SVG, DXF and PDF, the scope rules, skipped
 //! and hidden objects, the agent limit and the placement.
 
+mod common;
+use common::{dirs, run, session};
+
 use std::path::Path;
 use std::sync::Arc;
 
-use flatcraft_device::ProfileStore;
 use flatcraft_engine::export::{self, ExportFormat, ExportScope};
 use flatcraft_engine::job::JobInput;
-use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::{CommandError, Origin, Session};
 use kurbo::Point;
 use serde_json::{Value, json};
-
-struct Dirs {
-    config: tempfile::TempDir,
-    out: tempfile::TempDir,
-}
-
-fn dirs() -> Dirs {
-    Dirs {
-        config: tempfile::tempdir().unwrap(),
-        out: tempfile::tempdir().unwrap(),
-    }
-}
-
-fn session(d: &Dirs) -> Session {
-    let profiles = ProfileStore::load(d.config.path()).unwrap();
-    let prefs = Preferences {
-        output_dir: Some(d.out.path().to_path_buf()),
-        ..Preferences::default()
-    };
-    Session::new(profiles, prefs, false, d.config.path().to_path_buf())
-}
-
-fn run(s: &mut Session, id: &str, params: Value) -> Value {
-    s.execute(id, params, Origin::User)
-        .unwrap_or_else(|e| panic!("{id} failed: {e}"))
-}
 
 /// A square and a circle, so the export has a polygon and a flattened curve.
 const SHAPES: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="20" y="20" width="30" height="30"/><circle cx="70" cy="70" r="15"/></svg>"#;
