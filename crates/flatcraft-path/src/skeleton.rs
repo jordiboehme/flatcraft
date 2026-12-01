@@ -454,6 +454,8 @@ const AROUND: [(i32, i32); 8] = [
 
 impl Raster {
     fn draw(rings: &[&[[f64; 2]]], size: f64) -> Result<Raster, SkeletonError> {
+        #[cfg(test)]
+        tests::RASTERS.with(|n| n.set(n.get() + 1));
         if !(size.is_finite() && size > 0.0) {
             return Err(SkeletonError::Invalid);
         }
@@ -1233,6 +1235,11 @@ fn simplify(points: &[[f64; 2]], tol: f64) -> Vec<[f64; 2]> {
 mod tests {
     use super::*;
 
+    thread_local! {
+        /// How many rasters `Raster::draw` started on this thread.
+        pub(super) static RASTERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
     fn options(half: f64) -> SkeletonOptions {
         SkeletonOptions {
             max_half_width: half,
@@ -1486,14 +1493,20 @@ mod tests {
 
     #[test]
     fn a_huge_thin_shape_is_refused_at_once() {
-        // A bar 0.01 mm wide and 100 m long: some 4e8 pixels.
+        // A bar 0.01 mm wide and 100 m long: some 4e8 pixels. The estimate
+        // refuses it before any grid is drawn (no wall clock: a loaded
+        // runner must not fail it).
         let ring = bar([0.0, 0.0], [100_000.0, 0.0], 0.01);
-        let start = std::time::Instant::now();
+        let before = RASTERS.with(std::cell::Cell::get);
         assert_eq!(
             skeleton(&[ring], &options(0.1)),
             Err(SkeletonError::TooLarge)
         );
-        assert!(start.elapsed() < std::time::Duration::from_millis(100));
+        assert_eq!(
+            RASTERS.with(std::cell::Cell::get),
+            before,
+            "a grid was drawn"
+        );
     }
 
     #[test]
