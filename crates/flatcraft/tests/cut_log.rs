@@ -311,3 +311,52 @@ fn the_local_day_uses_the_offset_of_that_instant() {
     );
     assert_eq!(outcome::day_in("not a date", &berlin), "not a date");
 }
+
+/// The question owns the keys: while it shows, the Send key does not send
+/// the job again behind it (with a plotter, that would cut the used mat a
+/// second time), and the menu bar is closed too.
+#[test]
+fn the_question_owns_the_send_key_and_the_menu() {
+    use egui::{Key, Modifiers};
+    let (dir, _s, mut h) = sent_once();
+    let log = cutlog::read(dir.path());
+    assert_eq!(log.entries.len(), 1);
+    app_mut(&mut h).ui.outcome = Some(OutcomeDialog::about(&log.entries[0]));
+    settle(&mut h);
+    assert!(dialog_open(&h));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+    settle(&mut h);
+    settle(&mut h);
+    assert_eq!(cutlog::read(dir.path()).entries.len(), 1, "sent again");
+    assert!(flatcraft::ui::modal_open(app(&h)));
+    let doc_id = app(&h).session.lock().unwrap().doc().id();
+    let send = flatcraft::ui::Action::Send {
+        doc_id,
+        plotter_id: "file-output".into(),
+    };
+    assert_eq!(
+        app(&h).menu_gate(vec![send, flatcraft::ui::Action::Quit]),
+        vec![flatcraft::ui::Action::Quit]
+    );
+}
+
+/// While the question shows in Prepare, Delete does not remove the
+/// selected object behind it.
+#[test]
+fn the_question_owns_the_delete_key() {
+    use egui::Key;
+    let (dir, s, mut h) = sent_once();
+    let id = s.lock().unwrap().doc().document.objects[0].id;
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    s.lock()
+        .unwrap()
+        .execute("object.select", json!({ "ids": [id] }), Origin::User)
+        .unwrap();
+    settle(&mut h);
+    let log = cutlog::read(dir.path());
+    app_mut(&mut h).ui.outcome = Some(OutcomeDialog::about(&log.entries[0]));
+    settle(&mut h);
+    h.key_press(Key::Delete);
+    settle(&mut h);
+    assert_eq!(s.lock().unwrap().doc().document.objects.len(), 1);
+}

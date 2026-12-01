@@ -2832,7 +2832,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     match (&snap, workspace) {
         (Some(snap), Workspace::Cut) => {
             // A dialog owns Escape, also the "How did it go?" one.
-            if !modal && app.ui.outcome.is_none() {
+            if !modal {
                 app.ui.cut.keys(&ctx);
             }
             cut::show(ui, app, snap, &mut actions);
@@ -2983,8 +2983,8 @@ impl FlatCraftApp {
     }
 }
 
-/// A dialog that owns the keyboard is open: About, Settings, Trace, Rename, Export, unsaved changes
-/// or the agent's pending send. The tool cards are not dialogs:
+/// A dialog that owns the keyboard is open: About, Settings, Trace, Rename, Export, unsaved changes,
+/// the "How did it go?" question or the agent's pending send. The tool cards are not dialogs:
 /// the document stays usable behind them.
 pub fn modal_open(app: &FlatCraftApp) -> bool {
     app.ui.about.open
@@ -2995,6 +2995,7 @@ pub fn modal_open(app: &FlatCraftApp) -> bool {
         || app.ui.test_choice
         || app.ui.export.is_some()
         || app.ui.troubleshoot.open
+        || app.ui.outcome.is_some()
         || lock(&app.session).pending_send().is_some()
 }
 
