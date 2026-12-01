@@ -110,12 +110,12 @@ run took on your machine.
 
 | variant | score | grade | deviation | start | closure gap | into kept | uncut | pushed | travel mm | crossings | entry turn deg | segments | lifts | time s |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| quality | 99.84 | good | 0.0359 | 0.0278 | 0.0176 | 0.0000 | 0.0000 | 0 | 1115.3 | 2 | 1728 | 1455 | 44 | 59.2 |
+| quality | 99.84 | good | 0.0359 | 0.0278 | 0.0176 | 0.0000 | 0.0000 | 0 | 1123.6 | 1 | 1617 | 1462 | 44 | 59.5 |
 | fast | 99.84 | good | 0.0359 | 0.0278 | 0.0206 | 0.0000 | 0.0000 | 0 | 1074.0 | 5 | 2699 | 1521 | 44 | 59.3 |
-| outlines_last | 99.84 | good | 0.0359 | 0.0278 | 0.0127 | 0.0000 | 0.0000 | 0 | 1181.3 | 1 | 1824 | 1463 | 44 | 61.0 |
+| outlines_last | 99.84 | good | 0.0359 | 0.0278 | 0.0127 | 0.0000 | 0.0000 | 0 | 1194.9 | 1 | 1644 | 1453 | 44 | 61.2 |
 | baseline | 99.84 | good | 0.0359 | 0.0278 | 0.0164 | 0.0000 | 0.0000 | 0 | 1113.7 | 12 | 1683 | 1465 | 44 | 60.6 |
-| passes_chained | 99.84 | good | 0.0359 | 0.0278 | 0.0176 | 0.0000 | 0.0000 | 0 | 1541.5 | 4 | 1728 | 2704 | 70 | 104.8 |
-| passes_separate | 99.84 | good | 0.0359 | 0.0278 | 0.0179 | 0.0000 | 0.0000 | 0 | 1553.8 | 5 | 1807 | 2739 | 88 | 108.0 |
+| passes_chained | 99.84 | good | 0.0359 | 0.0278 | 0.0176 | 0.0000 | 0.0000 | 0 | 1549.7 | 3 | 1617 | 2711 | 70 | 105.1 |
+| passes_separate | 99.84 | good | 0.0359 | 0.0278 | 0.0179 | 0.0000 | 0.0000 | 0 | 1562.0 | 4 | 1696 | 2746 | 88 | 108.2 |
 
 ### small-text
 
@@ -205,7 +205,7 @@ leaves this rule out, since the baseline does not have it.
 
 | job | variant | travel mm | turn mm | crossings mm | total mm |
 |---|---|---|---|---|---|
-| test-sheet | quality | 1115.3 | 60.3 | 10.0 | 1185.6 |
+| test-sheet | quality | 1123.6 | 56.4 | 5.0 | 1185.0 |
 | test-sheet | baseline | 1113.7 | 58.7 | 60.0 | 1232.4 |
 | small-text | quality | 199.6 | 29.5 | 80.0 | 309.1 |
 | small-text | baseline | 216.8 | 98.4 | 120.0 | 435.3 |
