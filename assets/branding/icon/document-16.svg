@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" role="img" aria-labelledby="t d">
+  <title id="t">FlatCraft project file, 16 px</title>
+  <desc id="d">A FlatCraft project file: a page with a folded corner. A disc lifts up from its round slot with a magenta cut line, and a dashed magenta triangle marks a cut still to come. Drawn for 16 px, without the triangle.</desc>
+  <style>
+    /* FlatCraft palette. Every icon source carries the same block; export.py checks that they agree. */
+    svg {
+      --mat: #0E3533;          /* mat teal: the plate and the holes */
+      --mat-deep: #0A2120;     /* deep mat: plate bottom, shadows, outlines */
+      --mat-line: #7FE0D2;     /* the mat's printed grid */
+      --teal: #2BB3A3;         /* second brand colour: the plate's thin rim light */
+      --cut: #FF3D8B;          /* neon magenta: thin cut lines only, never an area */
+      --cut-ink: #B0145A;      /* magenta for thin lines on light grounds (not used by the icon yet) */
+      --paper: #F3ECDD;        /* the sheet, the document page */
+      --paper-bright: #FBF8F1; /* the lifted disc, the page's folded corner */
+    }
+  </style>
+  <defs>
+  </defs>
+  <path id="page" d="M2.5 0.5H9.5L13.5 4.5V15.5H2.5Z" style="fill:var(--paper);stroke:var(--mat-deep)" stroke-opacity="0.85" stroke-width="1" stroke-linejoin="round"/>
+  <path id="fold" d="M9.5 0.5V4.5H13.5Z" style="fill:var(--paper-bright);stroke:var(--mat-deep)" stroke-opacity="0.85" stroke-width="1" stroke-linejoin="round"/>
+  <circle id="slot" cx="7" cy="11" r="3" style="fill:var(--mat)"/>
+  <circle id="disc-shadow" cx="10" cy="9" r="3" style="fill:var(--mat-deep)" fill-opacity="0.55"/>
+  <circle id="disc" cx="10" cy="8" r="3" style="fill:var(--paper-bright)"/>
+</svg>

@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="t d">
+  <title id="t">FlatCraft project file</title>
+  <desc id="d">A FlatCraft project file: a page with a folded corner. A disc lifts up from its round slot with a magenta cut line, and a dashed magenta triangle marks a cut still to come.</desc>
+  <style>
+    /* FlatCraft palette. Every icon source carries the same block; export.py checks that they agree. */
+    svg {
+      --mat: #0E3533;          /* mat teal: the plate and the holes */
+      --mat-deep: #0A2120;     /* deep mat: plate bottom, shadows, outlines */
+      --mat-line: #7FE0D2;     /* the mat's printed grid */
+      --teal: #2BB3A3;         /* second brand colour: the plate's thin rim light */
+      --cut: #FF3D8B;          /* neon magenta: thin cut lines only, never an area */
+      --cut-ink: #B0145A;      /* magenta for thin lines on light grounds (not used by the icon yet) */
+      --paper: #F3ECDD;        /* the sheet, the document page */
+      --paper-bright: #FBF8F1; /* the lifted disc, the page's folded corner */
+    }
+  </style>
+  <defs>
+    <filter id="lift" x="-0.5" y="-0.5" width="2" height="2" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="16"/>
+      <feOffset dx="-12" dy="24" result="b"/>
+      <feFlood style="flood-color:#0A2120" flood-opacity="0.6"/>
+      <feComposite in2="b" operator="in"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <filter id="contact" x="-0.1" y="-0.1" width="1.2" height="1.2" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="4"/>
+      <feOffset dy="4.8" result="b"/>
+      <feFlood style="flood-color:#0A2120" flood-opacity="0.5"/>
+      <feComposite in2="b" operator="in"/>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <path id="page" d="M228 96H656L832 272V892Q832 928 796 928H228Q192 928 192 892V132Q192 96 228 96Z" style="fill:#F3ECDD;stroke:#0A2120" stroke-opacity="0.7" stroke-width="12" stroke-linejoin="round" filter="url(#contact)"/>
+  <path id="fold" d="M656 96V272H832Z" style="fill:#FBF8F1;stroke:#0A2120" stroke-opacity="0.7" stroke-width="12" stroke-linejoin="round"/>
+  <circle id="slot" cx="492" cy="600" r="176" style="fill:#0E3533"/>
+  <circle id="cut-line" cx="492" cy="600" r="169" style="fill:none;stroke:#FF3D8B" stroke-width="14"/>
+  <path id="planned-cut" d="M318 718L385.55 835L250.45 835Z" style="fill:none;stroke:#FF3D8B" stroke-width="14" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="18.91 26.12" stroke-dashoffset="9.46"/>
+  <circle id="disc" cx="632" cy="460" r="176" style="fill:#FBF8F1" filter="url(#lift)"/>
+</svg>

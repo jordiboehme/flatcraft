@@ -111,9 +111,10 @@
         setHint("One app for Apple silicon and Intel Macs. Homebrew works too, see below.");
       } else if (os === "windows") {
         setButtons(base + "FlatCraft-windows-x64.zip", "Download for Windows (x64)");
-        setHint(arm
+        setHint((arm
           ? "This looks like an arm64 PC: take the arm64 file under Windows instead."
-          : "On an arm64 PC? Take the arm64 file under Windows.");
+          : "On an arm64 PC? Take the arm64 file under Windows.") +
+          " The build is not signed yet, so SmartScreen may warn you: click \"More info\", then \"Run anyway\".");
       } else if (os === "linux") {
         setButtons(base + "FlatCraft-linux-x64.tar.gz", "Download for Linux (x64)");
         setHint(arm
@@ -131,6 +132,45 @@
         show();
       }, function () {});
     }
+  }
+
+  // Agent setup: put in the path to the app for the visitor's system. Without
+  // JS the macOS path stays, and the note under it names the other systems.
+  var osButtons = document.querySelectorAll(".os-pick [data-os]");
+  if (osButtons.length) {
+    var mcpPaths = {
+      mac: "/Applications/FlatCraft.app/Contents/MacOS/flatcraft",
+      windows: "C:\\Users\\you\\FlatCraft\\flatcraft.exe",
+      linux: "/home/you/FlatCraft/flatcraft"
+    };
+    var mcpNotes = {
+      mac: "The path points at the app in Applications.",
+      windows: "Change \"you\" to your user name, or use the folder where you extracted FlatCraft.",
+      linux: "Change \"you\" to your user name, or use the folder where you extracted FlatCraft."
+    };
+    var pickOs = function (name) {
+      var path = mcpPaths[name];
+      var shell = document.querySelectorAll("[data-mcp-path=shell]");
+      var json = document.querySelectorAll("[data-mcp-path=json]");
+      for (var i = 0; i < shell.length; i++) shell[i].textContent = path;
+      // In JSON every backslash is doubled.
+      for (var j = 0; j < json.length; j++) json[j].textContent = path.replace(/\\/g, "\\\\");
+      var note = document.querySelector("[data-mcp-note]");
+      if (note) note.textContent = mcpNotes[name];
+      for (var k = 0; k < osButtons.length; k++) {
+        osButtons[k].setAttribute("aria-pressed", osButtons[k].getAttribute("data-os") === name ? "true" : "false");
+      }
+    };
+    for (var b = 0; b < osButtons.length; b++) {
+      osButtons[b].addEventListener("click", function (e) {
+        pickOs(e.currentTarget.getAttribute("data-os"));
+      });
+    }
+    osButtons[0].parentNode.hidden = false;
+    var sys = navigator.platform || "";
+    var ownOs = /Win/i.test(sys) ? "windows"
+      : (/Linux|X11/i.test(sys) && !/Android/i.test(navigator.userAgent || "")) ? "linux" : "mac";
+    pickOs(ownOs);
   }
 
   // Copy buttons. They stay hidden without JS, the command is still there to select.
