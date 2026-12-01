@@ -691,7 +691,7 @@ fn order_group(
     }
     let (mut tour, built) = construct_with_stats(&units, tree, start, s);
     let mut improved = improve(&units, &mut tour, tree, start, s);
-    improved.evaluations += toward_entries(&units, &mut tour, start, s);
+    improved.evaluations += toward_entries(&units, &mut tour, start, s, improved.evaluations);
     work.add(&built, &improved);
     let exit = tour
         .iter()
@@ -874,7 +874,12 @@ pub fn entry_dp(units: &[Unit], tour: &mut [Placement], start: Point, s: &Pipeli
 /// [`toward_tour_cost`]: the last step of [`order`], after [`improve`]. The
 /// order never changes, so the ranks of every touched path are known and
 /// the [`toward_cost`] of every candidate is fixed: the layered DP is exact
-/// for it. Only directions and entries change.
+/// for it. Only directions and entries change, and only in the runs of
+/// changed entries that hold a touching path (with the neighbours whose
+/// best entry follows from its new direction); every other unit keeps the
+/// entry [`improve`] gave it. The DP's edges count against the strategy's
+/// budget after the `spent` evaluations of [`improve`]; when they do not
+/// fit, the pass is skipped and the tour stays as it is.
 ///
 /// With `crossing_penalty` the result is applied run by run like the DP in
 /// [`improve`], scored against the cuts finished before each travel (the
@@ -887,17 +892,19 @@ pub fn toward_entries(
     tour: &mut [Placement],
     start: Point,
     s: &PipelineSettings,
+    spent: u64,
 ) -> u64 {
-    let touching = units
-        .iter()
-        .any(|u| u.touches.iter().any(|t| !t.is_empty()));
     let valid = tour
         .iter()
         .all(|p| p.unit < units.len() && p.candidate < units[p.unit].candidates.len().max(1));
-    if s.strategy.toward_cut_allowance_mm <= 0.0 || !touching || !valid {
+    if s.strategy.toward_cut_allowance_mm <= 0.0 || !units.iter().any(touching) || !valid {
         return 0;
     }
-    let (chosen, evaluations) = entry_dp_choice(units, tour, start, s, true);
+    if spent.saturating_add(entry_dp_edges(units, tour)) > s.strategy.budget {
+        return 0;
+    }
+    let (mut chosen, evaluations) = entry_dp_choice(units, tour, start, s, true);
+    keep_runs_with_touching(units, tour, &mut chosen);
     if s.strategy.crossing_penalty {
         // The order is final: count only the cuts finished before each
         // travel, as [`tour_crossings`] does.
@@ -909,6 +916,36 @@ pub fn toward_entries(
         tour.copy_from_slice(&chosen);
     }
     evaluations
+}
+
+/// True when an end of open unit `u` touches another cut.
+fn touching(u: &Unit) -> bool {
+    !u.closed && u.touches.iter().any(|t| !t.is_empty())
+}
+
+/// Undo every run of `chosen` (a stretch of layers whose entry differs
+/// from `tour`) that holds no touching unit: those units keep the entries
+/// [`improve`] gave them. A run changes only the travels into its layers
+/// and into the layer after it, so the runs that stay are not affected.
+fn keep_runs_with_touching(units: &[Unit], tour: &[Placement], chosen: &mut [Placement]) {
+    let layers = layers(units, tour);
+    let changed = |lj: usize, chosen: &[Placement]| tour[layers[lj]] != chosen[layers[lj]];
+    let mut li = 0;
+    while li < layers.len() {
+        if !changed(li, chosen) {
+            li += 1;
+            continue;
+        }
+        let first = li;
+        while li < layers.len() && changed(li, chosen) {
+            li += 1;
+        }
+        if !(first..li).any(|lj| touching(&units[tour[layers[lj]].unit])) {
+            for lj in first..li {
+                chosen[layers[lj]] = tour[layers[lj]];
+            }
+        }
+    }
 }
 
 /// The positions of `tour` whose unit has candidates: the layers of the
@@ -3085,9 +3122,24 @@ mod tests {
             let mut tour = construct(&units, &tree, start, &s);
             improve(&units, &mut tour, &tree, start, &s);
             let improved = tour.clone();
-            toward_entries(&units, &mut tour, start, &s);
+            toward_entries(&units, &mut tour, start, &s, 0);
             prop_assert_eq!(unit_order(&tour), unit_order(&improved));
-            // Brute force over the two ends of every line.
+            // Every stretch of changed entries holds a touching line.
+            let mut k = 0;
+            while k < tour.len() {
+                let first = k;
+                while k < tour.len() && tour[k] != improved[k] {
+                    k += 1;
+                }
+                prop_assert!(
+                    first == k || (first..k).any(|j| touching(&units[tour[j].unit])),
+                    "{}..{}", first, k
+                );
+                k += 1;
+            }
+            // Brute force over the two ends of every line. The improvement
+            // ends with the exact DP, so a stretch without a touching line
+            // cannot gain, and the pass is still exact.
             let mut best = f64::INFINITY;
             let mut trial = tour.clone();
             for code in 0..(1usize << trial.len()) {
@@ -3144,6 +3196,79 @@ mod tests {
     }
 
     #[test]
+    fn the_toward_pass_leaves_far_rings_as_they_were() {
+        // One tick on a line, and squares far away: the pass may turn the
+        // tick, but every ring keeps the entry the order gave it.
+        let job = || {
+            let mut paths = vec![
+                tp(1, &[(0.0, 0.0), (100.0, 0.0)], false),
+                tp(2, &[(50.0, 0.0), (50.0, 1.0)], false),
+            ];
+            for i in 0..6 {
+                let x = 200.0 + 15.0 * i as f64;
+                paths.push(ring(10 + i, x, 50.0 + 3.0 * i as f64, x + 10.0, 60.0));
+            }
+            paths
+        };
+        let mut s = settings(CutStrategy::Quality);
+        s.start_heading = Vec2::new(1.0, 0.0);
+        let with = run(job(), p(50.0, -20.0), &s);
+        s.strategy.toward_cut_allowance_mm = 0.0;
+        let without = run(job(), p(50.0, -20.0), &s);
+        assert_eq!(ids(&with), ids(&without));
+        for (a, b) in with.iter().zip(&without).filter(|(a, _)| a.closed) {
+            assert_eq!(a.points, b.points, "ring {}", a.source.object.0);
+        }
+        // Not vacuous: the tick does turn.
+        assert_eq!(tick(&with), [p(50.0, 1.0), p(50.0, 0.0)]);
+        assert_eq!(tick(&without), [p(50.0, 0.0), p(50.0, 1.0)]);
+
+        // On a fixed tour whose rings sit at their first candidates, not
+        // the cheapest ones, the pass turns only the tick: the rings'
+        // stretch of better entries holds no touching path, so it stays.
+        let s = settings(CutStrategy::Quality);
+        let mut units: Vec<Unit> = job().iter().map(|t| Unit::new(t, &s)).collect();
+        mark_touches(&mut units, s.join_tolerance_mm);
+        let start = p(250.0, 40.0);
+        let mut best = placements(&[2, 3, 4, 5, 6, 7, 0, 1]);
+        entry_dp(&units, &mut best, start, &s);
+        let mut before = best.clone();
+        for pl in &mut before[..6] {
+            pl.candidate = 0;
+        }
+        assert_ne!(
+            before[..6],
+            best[..6],
+            "not vacuous: the rings could do better"
+        );
+        let mut tour = before.clone();
+        toward_entries(&units, &mut tour, start, &s, 0);
+        assert_eq!(tour[..7], before[..7]);
+        assert_ne!(tour[7], before[7], "the tick turns");
+    }
+
+    #[test]
+    fn a_spent_budget_skips_the_toward_pass() {
+        let s = settings(CutStrategy::Quality);
+        let paths = [
+            tp(1, &[(0.0, 0.0), (100.0, 0.0)], false),
+            tp(2, &[(50.0, 0.0), (50.0, 1.0)], false),
+        ];
+        let mut units: Vec<Unit> = paths.iter().map(|t| Unit::new(t, &s)).collect();
+        mark_touches(&mut units, s.join_tolerance_mm);
+        let before = placements(&[1, 0]);
+        let mut tour = before.clone();
+        assert_eq!(
+            toward_entries(&units, &mut tour, p(50.0, -20.0), &s, s.strategy.budget),
+            0
+        );
+        assert_eq!(tour, before);
+        let edges = toward_entries(&units, &mut tour, p(50.0, -20.0), &s, 0);
+        assert_eq!(edges, 2 + 2 * 2);
+        assert_ne!(tour, before, "not vacuous: with budget left the tick turns");
+    }
+
+    #[test]
     fn fast_ignores_the_toward_rule() {
         assert_eq!(
             StrategySettings::for_strategy(CutStrategy::Fast).toward_cut_allowance_mm,
@@ -3184,7 +3309,7 @@ mod tests {
         );
         let end_of_bridge = |order: &[usize]| {
             let mut tour = placements(order);
-            toward_entries(&units, &mut tour, p(1.0, -50.0), &s);
+            toward_entries(&units, &mut tour, p(1.0, -50.0), &s, 0);
             let pl = tour.iter().find(|pl| pl.unit == 3).unwrap();
             *units[3].path(pl.candidate).last().unwrap()
         };
