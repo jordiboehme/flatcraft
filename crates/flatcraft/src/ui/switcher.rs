@@ -20,6 +20,10 @@ const LIST_WIDTH: f32 = 380.0;
 /// The height of one row of the list.
 const ROW_HEIGHT: f32 = 76.0;
 
+/// The workspace keys, in the switcher's card.
+pub const KEYS: &str =
+    "Keys: Cmd+1 Home, Cmd+2 Prepare, Cmd+3 Cut (Ctrl instead of Cmd on Windows and Linux).";
+
 /// The one sentence of what a workspace is for.
 pub fn purpose(w: Workspace) -> &'static str {
     match w {
@@ -93,9 +97,9 @@ fn switcher(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
     let current = app.ui.workspace;
     let resp = tile(ui, &t, current);
     let hint = match current {
-        Workspace::Home => "You are on Home. Pick Prepare or Cut to start working.".to_string(),
+        Workspace::Home => format!("You are on Home. Pick Prepare or Cut to start working. {KEYS}"),
         w => format!(
-            "You are in {}. Click to switch to the other workspace. Both work on the same document.",
+            "You are in {}. Click to switch to the other workspace. Both work on the same document. {KEYS}",
             w.name()
         ),
     };
@@ -367,7 +371,9 @@ fn row(ui: &mut Ui, t: &Tokens, w: Workspace, current: bool, cursor: bool) -> eg
         t.text,
     );
     if current {
-        let badge = painter.layout_no_wrap("Current".to_owned(), metrics::caption(), accent);
+        // Text in the workspace's ink, the fill in its accent.
+        let ink = w.ink(t);
+        let badge = painter.layout_no_wrap("Current".to_owned(), metrics::caption(), ink);
         let pad = Vec2::new(6.0, 1.0);
         let b = Rect::from_min_size(
             egui::pos2(
@@ -377,7 +383,7 @@ fn row(ui: &mut Ui, t: &Tokens, w: Workspace, current: bool, cursor: bool) -> eg
             badge.size() + 2.0 * pad,
         );
         painter.rect_filled(b, r, accent.gamma_multiply(0.2));
-        painter.galley(b.min + pad, badge, accent);
+        painter.galley(b.min + pad, badge, ink);
     }
     painter.text(
         egui::pos2(x, rect.top() + 31.0),

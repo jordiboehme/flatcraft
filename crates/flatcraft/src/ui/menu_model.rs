@@ -157,7 +157,7 @@ impl Cmd {
             return tools::by_id(t).map(|t| Cmd::Tool(t.id));
         }
         if let Some(w) = rest.strip_prefix("workspace.") {
-            return [Workspace::Prepare, Workspace::Cut]
+            return [Workspace::Home, Workspace::Prepare, Workspace::Cut]
                 .into_iter()
                 .find(|x| x.name() == w)
                 .map(Cmd::Workspace);
@@ -655,7 +655,7 @@ fn file_menu(inp: &MenuInput) -> Sub {
                     Cmd::SendToFile,
                     send_title,
                     inp.workspace == Workspace::Cut && inp.send_ready,
-                    None,
+                    Accel::of(help::SEND_JOB),
                 ),
             ],
         )
@@ -827,8 +827,14 @@ fn object_menu(inp: &MenuInput) -> Sub {
 
 fn view_menu(inp: &MenuInput) -> Sub {
     let workspace = |w: Workspace| {
+        let key = match w {
+            Workspace::Home => help::SHOW_HOME,
+            Workspace::Prepare => help::SHOW_PREPARE,
+            Workspace::Cut => help::SHOW_CUT,
+        };
         Entry::Item(Leaf {
             checked: Some(inp.workspace == w),
+            accel: Accel::of(key),
             ..leaf(Cmd::Workspace(w), w.name(), true)
         })
     };
@@ -838,6 +844,7 @@ fn view_menu(inp: &MenuInput) -> Sub {
             "view",
             "View",
             vec![
+                workspace(Workspace::Home),
                 workspace(Workspace::Prepare),
                 workspace(Workspace::Cut),
                 Entry::Separator,

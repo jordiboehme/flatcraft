@@ -1471,28 +1471,34 @@ pub fn send_button(
     let r = ui.add_enabled(ready, button);
     let card = match &snap.plotter {
         Some(p) => format!(
-            "{SEND_CARD} Sends to: {}.",
+            "{SEND_CARD} Sends to: {}. {SEND_KEY_NOTE}",
             transport_text(&p.transport, snap)
         ),
-        None => SEND_CARD.to_string(),
+        None => format!("{SEND_CARD} {SEND_KEY_NOTE}"),
     };
     super::groups::card(&r, &label, &card, gate.err(), false);
     settings::set_name(ui, &r, &label);
     if r.clicked() {
-        send(ui.ctx(), snap, actions);
+        send(snap, actions);
     }
     r
 }
 
-/// What the Send button, its key and the compact Send do: fold the test
-/// cut card of this material (the first Send is past the test), then send.
-pub fn send(ctx: &egui::Context, snap: &Snapshot, actions: &mut Vec<Action>) {
-    super::materials::fold_test_cut(ctx, &snap.job.material_id);
+/// What the Send button and the compact Send do: send the job to the
+/// plotter the button names (the send folds the test cut card).
+pub fn send(snap: &Snapshot, actions: &mut Vec<Action>) {
     actions.push(Action::Send {
         doc_id: snap.doc_id,
         plotter_id: snap.job.plotter_id.clone(),
     });
 }
+
+/// The Send key's line in the Send button's card.
+pub const SEND_KEY_NOTE: &str = "Key: Cmd+Enter (Ctrl+Enter on Windows and Linux).";
+
+/// Why the Send key did nothing outside Cut.
+pub const SEND_KEY_ONLY_IN_CUT: &str =
+    "Send works in Cut. Press Cmd+3 (Ctrl+3) to go there and check the job first.";
 
 /// The legend rows of the planned cut: name and hover card.
 pub const LEGEND_CUT: (&str, &str) = (

@@ -4,7 +4,7 @@
 
 use egui::{Key, KeyboardShortcut, Modifiers};
 
-use super::Action;
+use super::{Action, Workspace};
 use super::about::BUILD;
 
 pub const GUIDE_URL: &str = "https://github.com/jordiboehme/flatcraft#readme";
@@ -407,6 +407,13 @@ impl Shortcut {
     }
 }
 
+/// The rows of the workspace keys and the Send key, by what they do (the
+/// menu finds its accelerators by these words).
+pub const SHOW_HOME: &str = "Show Home";
+pub const SHOW_PREPARE: &str = "Show Prepare";
+pub const SHOW_CUT: &str = "Show Cut";
+pub const SEND_JOB: &str = "Send the job (in Cut, when Send can be pressed)";
+
 const CMD: Modifiers = Modifiers::COMMAND;
 const CMD_SHIFT: Modifiers = Modifiers {
     command: true,
@@ -487,7 +494,7 @@ const fn while_dragging(what: &'static str, action: PrepareKey) -> Shortcut {
 /// Every shortcut the app has. The key handler runs the entries with a
 /// `run`, in this order (a Shift variant before its plain key), and the
 /// Shortcuts page of Settings lists all of them.
-pub const SHORTCUTS: [Shortcut; 37] = [
+pub const SHORTCUTS: [Shortcut; 41] = [
     global(
         CMD_SHIFT,
         Key::S,
@@ -506,6 +513,28 @@ pub const SHORTCUTS: [Shortcut; 37] = [
         |_| Action::ShowSettings,
         true,
     ),
+    global(
+        CMD,
+        Key::Num1,
+        SHOW_HOME,
+        |_| Action::SetWorkspace(Workspace::Home),
+        true,
+    ),
+    global(
+        CMD,
+        Key::Num2,
+        SHOW_PREPARE,
+        |_| Action::SetWorkspace(Workspace::Prepare),
+        true,
+    ),
+    global(
+        CMD,
+        Key::Num3,
+        SHOW_CUT,
+        |_| Action::SetWorkspace(Workspace::Cut),
+        true,
+    ),
+    global(CMD, Key::Enter, SEND_JOB, Action::SendKey, true),
     global(CMD_SHIFT, Key::Z, "Redo", Action::Redo, true),
     // Not a menu key: the key handler redoes on every system.
     global(CMD, Key::Y, "Redo", Action::Redo, false),

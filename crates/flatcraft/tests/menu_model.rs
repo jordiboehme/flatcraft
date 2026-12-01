@@ -199,6 +199,7 @@ fn the_menus_and_their_items_come_in_order() {
     assert_eq!(
         titles(&menu(&m, "view").entries),
         [
+            "Home",
             "Prepare",
             "Cut",
             "-",
@@ -1172,4 +1173,26 @@ fn the_send_item_follows_the_send_buttons_gate() {
         !leaf(&model(&mut h), &Cmd::SendToFile).enabled,
         "USB: not yet"
     );
+}
+
+/// The workspaces and Send have keys: Cmd+1, Cmd+2 and Cmd+3 in the View
+/// menu, Cmd+Enter on File's Send item, all from the Shortcuts table.
+#[test]
+fn workspaces_and_send_have_keys() {
+    use flatcraft::ui::help::{SEND_JOB, SHORTCUTS, SHOW_CUT, SHOW_HOME, SHOW_PREPARE};
+    let key = |what: &str| {
+        SHORTCUTS
+            .iter()
+            .find(|s| s.what == what)
+            .and_then(|s| s.key())
+            .unwrap_or_else(|| panic!("no row {what}"))
+    };
+    assert_eq!(key(SHOW_HOME), egui::Key::Num1);
+    assert_eq!(key(SHOW_PREPARE), egui::Key::Num2);
+    assert_eq!(key(SHOW_CUT), egui::Key::Num3);
+    assert_eq!(key(SEND_JOB), egui::Key::Enter);
+    for what in [SHOW_HOME, SHOW_PREPARE, SHOW_CUT, SEND_JOB] {
+        let row = SHORTCUTS.iter().find(|s| s.what == what).unwrap();
+        assert!(row.modifiers.command && !row.modifiers.shift, "{what}");
+    }
 }

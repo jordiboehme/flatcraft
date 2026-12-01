@@ -374,6 +374,10 @@ pub enum Action {
         doc_id: u64,
         plotter_id: String,
     },
+    /// The Send key: sends the job of document `doc_id` like the Send
+    /// button, only in Cut and only when the button could be pressed;
+    /// otherwise a notice says why.
+    SendKey(u64),
     /// The person allowed the agent's pending send with this id.
     ConfirmPending(u64),
     /// The person said no to the agent's pending send with this id.
@@ -896,6 +900,27 @@ impl FlatCraftApp {
     /// like the other long commands, and it only ever simulates (it
     /// checks the plotter again when it runs). Every other send runs
     /// under the lock as before.
+    /// The Send key: in Cut, the same as the Send button when it could be
+    /// pressed; otherwise a notice with the reason the button gives.
+    fn send_key(&mut self, ctx: &egui::Context, doc_id: u64) {
+        if self.ui.workspace != Workspace::Cut {
+            self.toast(Toast::info(cut::SEND_KEY_ONLY_IN_CUT));
+            return;
+        }
+        let snap = prepare::snapshot(self, ctx);
+        if snap.doc_id != doc_id {
+            return;
+        }
+        match cut::send_gate(&self.ui.cut, &snap) {
+            Ok(()) => {
+                let mut more = Vec::new();
+                cut::send(&snap, &mut more);
+                self.apply(ctx, more);
+            }
+            Err(why) => self.toast(Toast::info(why)),
+        }
+    }
+
     fn send(&mut self, doc_id: u64, plotter_id: &str) {
         let result = {
             let mut s = lock(&self.session);
@@ -1661,7 +1686,19 @@ impl FlatCraftApp {
                     self.run_on(doc_id, "tools.test_patterns", json!({ "layout": layout }));
                 }
             }
-            Action::Send { doc_id, plotter_id } => self.send(doc_id, &plotter_id),
+            Action::Send { doc_id, plotter_id } => {
+                // The first Send folds the test cut card of the material.
+                let material = lock(&self.session)
+                    .docs
+                    .iter()
+                    .find(|d| d.id() == doc_id)
+                    .map(|d| d.document.job.material_id.clone());
+                if let Some(m) = material {
+                    materials::fold_test_cut(ctx, &m);
+                }
+                self.send(doc_id, &plotter_id);
+            }
+            Action::SendKey(doc_id) => self.send_key(ctx, doc_id),
             Action::ConfirmPending(id) => {
                 let now = (self.clock)();
                 let result = lock(&self.session).confirm_pending(id, now);

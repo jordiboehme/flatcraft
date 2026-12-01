@@ -1124,7 +1124,6 @@ fn fills_in(h: &AppHarness, rect: egui::Rect) -> Vec<(egui::Color32, egui::Rect)
 /// can be pressed, a plain dimmed button while it cannot.
 #[test]
 fn send_is_the_one_filled_button_in_cut() {
-    use flatcraft::ui::theme::Tokens;
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
@@ -1168,7 +1167,6 @@ fn send_is_the_one_filled_button_in_cut() {
 /// is no test cut card yet.
 #[test]
 fn an_empty_document_is_a_quiet_card_and_send_stays_dimmed() {
-    use flatcraft::ui::theme::Tokens;
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, s.clone(), false);
@@ -1238,4 +1236,42 @@ fn the_test_cut_card_folds_after_the_first_send() {
     assert!(h.query_by_label(TEST_CUT_TITLE).is_none());
     h.get_by_label(&test_cut_line("Copy paper"));
     h.get_by_role_and_label(Role::Button, TEST_CUT_BUTTON);
+}
+
+/// The Send key sends like the button, only in Cut and only when Send
+/// can be pressed; otherwise a notice says why. The button's card names
+/// the key.
+#[test]
+fn the_send_key_sends_like_the_button() {
+    use flatcraft::ui::Action;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, s.clone(), false);
+    let doc = s.lock().unwrap().doc().id();
+    let ctx = h.ctx.clone();
+    // Not in Cut: a notice, nothing written.
+    common::to_prepare(&mut h);
+    app_mut(&mut h).apply(&ctx, vec![Action::SendKey(doc)]);
+    h.run_plan();
+    let last = app(&h).ui.toasts.last().unwrap().text.clone();
+    assert_eq!(last, flatcraft::ui::cut::SEND_KEY_ONLY_IN_CUT);
+    // In Cut with nothing to cut: the button's reason.
+    to_cut(&mut h);
+    app_mut(&mut h).apply(&ctx, vec![Action::SendKey(doc)]);
+    h.run_plan();
+    let last = app(&h).ui.toasts.last().unwrap().text.clone();
+    assert_eq!(last, flatcraft::ui::cut::NOTHING_TO_SEND);
+    assert!(files_in(&dir.path().join("output")).is_empty());
+    // Ready: it sends.
+    import_square(&s);
+    h.run_plan();
+    app_mut(&mut h).apply(&ctx, vec![Action::SendKey(doc)]);
+    h.run_plan();
+    assert!(
+        files_in(&dir.path().join("output"))
+            .iter()
+            .any(|n| n.ends_with(".gpgl"))
+    );
+    assert!(flatcraft::ui::cut::SEND_KEY_NOTE.contains("Cmd+Enter"));
+    assert!(flatcraft::ui::switcher::KEYS.contains("Cmd+3"));
 }
