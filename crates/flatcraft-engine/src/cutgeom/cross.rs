@@ -298,7 +298,8 @@ pub(crate) fn weld(
         }
         // A neck the union made (two tails that meet, a bar between two
         // objects): cut once along its middle when a stroked path paints
-        // it, else dropped and counted, as in object outlines. A lone
+        // it, else not cut, as in object outlines, and counted as a weld
+        // neck (the person drew no sliver there). A lone
         // path's necks were split when it was painted.
         if makers.len() > 1
             && let Some(split) = super::split_necks(&shape, min_width, tol)
@@ -328,7 +329,7 @@ pub(crate) fn weld(
                 for cut in cuts {
                     match cut {
                         Some(line) => once.push(line),
-                        None => facts.slivers += 1,
+                        None => facts.weld_necks += 1,
                     }
                 }
                 kept.extend(split.wide.into_iter().flatten().filter(|c| c.len() >= 3));

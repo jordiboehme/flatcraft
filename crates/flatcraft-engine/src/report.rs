@@ -88,11 +88,15 @@ pub enum Code {
     /// (letters as separate objects, tight kerning): one hint (info) for
     /// the whole group instead of one per pair.
     GroupObjectsClose,
+    /// Parts of a merged outline that meet only along a strip thinner than
+    /// the knife's narrowest feature: the strip is not cut, so they come
+    /// out as separate pieces. Information only.
+    WeldSplit,
 }
 
 impl Code {
     /// Every code, in the order the tool description lists them.
-    pub const ALL: [Code; 25] = [
+    pub const ALL: [Code; 26] = [
         Code::OpenPaths,
         Code::Hairline,
         Code::BelowMinFeature,
@@ -118,6 +122,7 @@ impl Code {
         Code::ObjectsClose,
         Code::ObjectsOverlap,
         Code::GroupObjectsClose,
+        Code::WeldSplit,
     ];
 
     /// The code as agents see it, like `open_paths`.
@@ -148,6 +153,7 @@ impl Code {
             Code::ObjectsClose => "objects_close",
             Code::ObjectsOverlap => "objects_overlap",
             Code::GroupObjectsClose => "group_objects_close",
+            Code::WeldSplit => "weld_split",
         }
     }
 
@@ -179,6 +185,7 @@ impl Code {
             Code::ObjectsClose => "Objects nearly touching",
             Code::ObjectsOverlap => "Objects overlap",
             Code::GroupObjectsClose => "Close objects in a group",
+            Code::WeldSplit => "Merged outline in pieces",
         }
     }
 
@@ -1035,6 +1042,13 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
     if m.slivers > 0 {
         issues.push(thin_slivers(o, m.slivers, limits, Severity::Warning));
     }
+    // Made by the weld across objects, so read from the shared cut
+    // geometry (it holds the weld under its backmost object), never from
+    // a cut of this object alone.
+    let weld_necks = input.cut_geometry().facts(o.id).weld_necks;
+    if weld_necks > 0 {
+        issues.push(weld_split(o, weld_necks, limits));
+    }
     if m.cut_once > 0 {
         let threshold = mm(o.cut.threshold_or(limits.min_feature_mm));
         let (what, them) = if m.cut_once == 1 {
@@ -1215,6 +1229,32 @@ fn thin_slivers(o: &JobObject, n: usize, limits: &Limits, severity: Severity) ->
             mm(limits.min_width_mm)
         ),
         hint: THIN_SLIVERS_HINT.into(),
+        fixes: Vec::new(),
+    }
+}
+
+/// The hint of [`Code::WeldSplit`].
+pub const WELD_SPLIT_HINT: &str = "Where the shapes of a merged outline touch only along a very thin strip, the knife cannot cut that strip: both of its edges lie inside the swing of the blade tip. So the parts are cut as separate pieces, each in full. If they should stay one piece, move them so they overlap more. If separate pieces are fine, nothing needs to change.";
+
+/// The `weld_split` issue: in the merged outline of `o`, `n` places where
+/// parts meet only along a strip too thin to cut.
+fn weld_split(o: &JobObject, n: usize, limits: &Limits) -> Issue {
+    let what = if n == 1 {
+        "two parts meet only along a strip".to_string()
+    } else {
+        format!("parts meet in {n} places only along strips")
+    };
+    Issue {
+        code: Code::WeldSplit,
+        severity: Severity::Info,
+        object_ids: vec![o.id.0],
+        paths: n,
+        message: format!(
+            "The merged outline of {}: {what} thinner than {}, so they are cut as separate pieces.",
+            quoted(&o.name),
+            mm(limits.min_width_mm)
+        ),
+        hint: WELD_SPLIT_HINT.into(),
         fixes: Vec::new(),
     }
 }

@@ -119,6 +119,12 @@ pub struct PieceFacts {
     pub no_area: usize,
     /// Filled shapes dropped as slivers (see [`fill_edges`]).
     pub slivers: usize,
+    /// Necks the weld of a merged outline made: places where parts of
+    /// different paths meet only along a strip thinner than the knife's
+    /// narrowest feature, with no stroke on it. The strip is not cut, so
+    /// the parts come out as separate pieces. The person drew no sliver
+    /// there, so these are not counted in `slivers`.
+    pub weld_necks: usize,
 }
 
 /// Everything an object's own cut depends on. The geometry `Arc` is held,

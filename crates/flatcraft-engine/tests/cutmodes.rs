@@ -439,13 +439,15 @@ fn merged_t_junction_makes_one_ring() {
 /// Two squares that touch only at a corner do not weld: a person cutting
 /// vinyl gets two squares either way (a point holds nothing together),
 /// and one ring through that point would make the knife turn round on
-/// it. An overlap of 0.2 mm welds into one ring. An overlap of 0.04 mm
-/// welds too, but it is a neck narrower than the knife's narrowest
-/// feature between two wide parts: dropped as a sliver, so the weld
-/// gives two rings that close across it.
+/// it. Squares side by side that share 0.2 mm of an edge at a corner weld
+/// into one ring. Sharing 0.04 mm they weld too, but the join is a neck
+/// narrower than the knife's narrowest feature between two wide parts:
+/// not cut, so the weld gives two rings that close across it, and it is
+/// counted as a weld neck (an info note), never as a sliver the person
+/// drew.
 #[test]
 fn merged_corner_touching_squares_stay_two_rings() {
-    for (dy, rings, slivers) in [(20.0, 2, 0), (19.8, 1, 0), (19.96, 2, 1)] {
+    for (dy, rings, necks) in [(20.0, 2, 0), (19.8, 1, 0), (19.96, 2, 1)] {
         let mut doc = Document::new(job_settings());
         let a = add(
             &mut doc,
@@ -463,9 +465,82 @@ fn merged_corner_touching_squares_stay_two_rings() {
         let pieces = all_pieces(&g, &[a, b]);
         assert_eq!(pieces.len(), rings, "dy {dy}: {pieces:?}");
         assert_eq!(g.merged_into.is_empty(), dy == 20.0, "dy {dy}");
-        assert_eq!(g.facts(a).slivers + g.facts(b).slivers, slivers, "dy {dy}");
+        assert_eq!(g.facts(a).slivers + g.facts(b).slivers, 0, "dy {dy}");
+        assert_eq!(
+            g.facts(a).weld_necks + g.facts(b).weld_necks,
+            necks,
+            "dy {dy}"
+        );
         assert_eq!(flaws(&g, &[a, b]), Vec::<String>::new());
     }
+}
+
+/// Two squares side by side that share only float noise of an edge at a
+/// corner (1e-6 mm, 1e-9 mm, as an import or a move can leave), and two
+/// that overlap at a corner by that much: a person sees two squares that
+/// touch at a corner, and gets what corner-touching squares give. They do
+/// not weld (far below any shared edge or area that welds), so each
+/// square is its own full ring, with no note and no sliver: silent, and
+/// no neck is looked for. A weld that then left the join uncut would
+/// show a note about a strip nobody can see in the drawing.
+#[test]
+fn a_corner_overlap_of_float_noise_is_cut_as_two_squares() {
+    for (eps, across) in [(1e-6, 0.0), (1e-9, 0.0), (1e-6, 1e-6), (1e-9, 1e-9)] {
+        let mut doc = Document::new(job_settings());
+        let a = add(
+            &mut doc,
+            "a",
+            vec![filled(rect(0.0, 0.0, 20.0, 20.0))],
+            CutMode::MergedOutline,
+        );
+        let b = add(
+            &mut doc,
+            "b",
+            vec![filled(rect(20.0 - across, 20.0 - eps, 40.0, 40.0))],
+            CutMode::MergedOutline,
+        );
+        let g = geometry(&doc);
+        let pieces = all_pieces(&g, &[a, b]);
+        assert_eq!(pieces.len(), 2, "eps {eps}: {pieces:?}");
+        for p in &pieces {
+            assert!(closed(p));
+            assert!((p.area().abs() - 400.0).abs() < 1e-3, "{}", p.area());
+        }
+        assert!(g.merged_into.is_empty(), "eps {eps}");
+        for id in [a, b] {
+            assert_eq!(g.facts(id).slivers, 0, "eps {eps}");
+            assert_eq!(g.facts(id).weld_necks, 0, "eps {eps}");
+        }
+        assert_eq!(flaws(&g, &[a, b]), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn a_thin_corner_pinch_in_a_merged_outline_is_an_info_note() {
+    // Two squares side by side that share 0.04 mm of an edge at a corner,
+    // merged: the join is too thin to cut, so they are cut as two full
+    // squares. The person drew no sliver, so there is no sliver warning,
+    // only a note.
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let a = square(&mut s, 20.0, 20.0, 40.0, "a");
+    let b = square(&mut s, 60.0, 59.96, 40.0, "b");
+    set_mode(&mut s, &[a, b], "merged_outline");
+    let all = issues(&mut s);
+    assert!(all.iter().all(|i| i["code"] != "thin_slivers"), "{all:?}");
+    let notes: Vec<&Value> = all.iter().filter(|i| i["code"] == "weld_split").collect();
+    assert_eq!(notes.len(), 1, "{all:?}");
+    let note = notes[0];
+    assert_eq!(note["severity"], "info");
+    assert_eq!(note["object_ids"], json!([a]));
+    assert_eq!(
+        note["message"],
+        "The merged outline of 'a': two parts meet only along a strip thinner than 0.12 mm, so they are cut as separate pieces."
+    );
+    for text in [&note["message"], &note["hint"]] {
+        assert!(!text.as_str().unwrap().contains('\u{2014}'));
+    }
+    assert!(note["fixes"].as_array().unwrap().is_empty());
 }
 
 /// Corner-touching squares in one weld through a third object (a frame
@@ -782,7 +857,8 @@ fn a_neck_from_the_weld_union_is_cut_once() {
     // Two squares, each with a thin tail; the tails overlap end to end.
     // Alone each tail is a tip of its square's ring. Welded, the tails are
     // one 20 mm bar between two wide parts: a neck, cut once along its
-    // middle when stroked, dropped as a sliver when fill-only.
+    // middle when stroked, not cut when fill-only (a weld neck, never a
+    // sliver: the person drew none).
     for stroked in [true, false] {
         let mut doc = Document::new(job_settings());
         let a = add(
@@ -806,6 +882,7 @@ fn a_neck_from_the_weld_union_is_cut_once() {
             assert!((r.area().abs() - 100.0).abs() < 0.01, "{}", r.area());
         }
         let slivers = g.facts(a).slivers + g.facts(b).slivers;
+        let necks = g.facts(a).weld_necks + g.facts(b).weld_necks;
         if stroked {
             assert_eq!(open.len(), 1, "{pieces:?}");
             assert!((length(open[0]) - 20.0).abs() < 0.05, "{}", length(open[0]));
@@ -821,10 +898,10 @@ fn a_neck_from_the_weld_union_is_cut_once() {
                     .fold(f64::MAX, f64::min);
                 assert!(d <= 0.031, "{p:?}: {d}");
             }
-            assert_eq!(slivers, 0);
+            assert_eq!((slivers, necks), (0, 0));
         } else {
             assert!(open.is_empty(), "{pieces:?}");
-            assert_eq!(slivers, 1);
+            assert_eq!((slivers, necks), (0, 1));
         }
     }
 }

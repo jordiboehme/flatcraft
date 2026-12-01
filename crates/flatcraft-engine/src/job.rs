@@ -1244,7 +1244,9 @@ pub(crate) fn build_planned_with(
         }
         let before = placed.len();
         place_pieces(o.id, cut.pieces(o.id), &mut placed);
-        let PieceFacts { no_area, slivers } = cut.facts(o.id);
+        let PieceFacts {
+            no_area, slivers, ..
+        } = cut.facts(o.id);
         if slivers > 0 {
             warnings.push(cutgeom::sliver_warning(&o.name, slivers, cut.min_width_mm));
             if placed.len() > before {
