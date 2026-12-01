@@ -1560,8 +1560,8 @@ mod tests {
         let tree = build(&paths);
         let calls = even_odd_calls();
         assert!(calls <= PROBES * paths.len(), "{calls} even-odd tests");
-        for k in 0..2000 {
-            assert_eq!(tree.depth[k], 1999 - k, "concentric ring {k}");
+        for (k, &depth) in tree.depth.iter().enumerate().take(2000) {
+            assert_eq!(depth, 1999 - k, "concentric ring {k}");
         }
         assert!(tree.depth[2000..].iter().all(|&d| d == 0));
         assert_eq!(tree.roots.len(), 2001);
@@ -1619,8 +1619,8 @@ mod tests {
                 })
                 .collect();
             let tree = build(&paths);
-            for j in 0..paths.len() {
-                proptest::prop_assert_eq!(tree.parent[j], parent_by_brute_force(&paths, j), "path {}", j);
+            for (j, &parent) in tree.parent.iter().enumerate().take(paths.len()) {
+                proptest::prop_assert_eq!(parent, parent_by_brute_force(&paths, j), "path {}", j);
             }
         }
     }

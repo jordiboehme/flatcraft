@@ -14,7 +14,6 @@ toml.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 thiserror.workspace = true
-directories.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true

@@ -289,7 +289,7 @@ jobs:
           # The rust-toolchain.toml pin, so the action's container does not
           # resolve a different toolchain. Dependabot does not update this
           # value: move it together with rust-toolchain.toml.
-          rust-version: '1.99.0'
+          rust-version: '1.100.1'
           # `check` without a list runs all four: advisories, bans,
           # licenses and sources.
           command: check

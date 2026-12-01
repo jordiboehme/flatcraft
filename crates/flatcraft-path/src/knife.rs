@@ -920,8 +920,7 @@ mod tests {
         let runs = out[0].axis.clone().unwrap();
         assert_eq!(runs.len(), 1);
         let run = &runs[0];
-        for j in 1..4 {
-            let v = ring.points[j];
+        for (j, &v) in ring.points.iter().enumerate().take(4).skip(1) {
             let on: Vec<usize> = (0..run.points.len())
                 .filter(|&k| (run.points[k].distance(v) - D).abs() < 1e-9)
                 .collect();

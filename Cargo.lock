@@ -1436,7 +1436,6 @@ dependencies = [
 name = "flatcraft-device"
 version = "0.1.0"
 dependencies = [
- "directories",
  "flatcraft-core",
  "insta",
  "kurbo",
@@ -1465,7 +1464,6 @@ dependencies = [
  "kurbo",
  "pdf-writer",
  "proptest",
- "resvg",
  "schemars",
  "serde",
  "serde_json",
