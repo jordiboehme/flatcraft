@@ -1870,3 +1870,24 @@ fn job_weeding_rows_show_the_change_dot_and_reset() {
     assert_eq!(undo_len(&s), undo + 2, "one undo step");
     assert_eq!(change_dots(&h), 1);
 }
+
+#[test]
+fn job_weed_lines_choices_have_cards_like_the_cut_bar() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = window(&dir, 1400.0, |_| {});
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    h.get_by_role_and_label(Role::Button, "Weeding").click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::ComboBox, "Weed lines")
+        .click();
+    h.run_plan();
+    for (l, card) in flatcraft::ui::settings::WEED_LINES_HINTS {
+        let name = flatcraft::ui::settings::weed_lines_name(l);
+        let at = h.get_by_label(name).rect().center();
+        h.hover_at(at);
+        h.run_plan();
+        h.run_plan();
+        assert!(h.query_by_label_contains(card).is_some(), "{name}: {card}");
+    }
+}

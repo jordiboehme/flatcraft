@@ -13,11 +13,11 @@ use serde_json::{Value, json};
 use super::super::calc::{self, Number};
 use super::super::prepare::{Eleven, Override, PrepareState, Snapshot};
 use super::super::rails::Dot;
-use super::super::settings::set_name;
 use super::super::settings::{
     ELEVEN, SHEET_KEPT_NO_WEEDING, TIPS_HEADING, WEED_BOX_OFF, WEED_LINES_OFF, WEEDING_HINT,
     WEEDING_OFF, weed_lines_name,
 };
+use super::super::settings::{WEED_LINES_HINTS, set_name};
 use super::super::settings_window::strategy_name;
 use super::super::theme::Tokens;
 use super::super::tools::Setting;
@@ -135,16 +135,18 @@ fn passes_word(n: u32) -> String {
     }
 }
 
-/// A combo box `width` wide with an entry per choice (and its hint).
-/// Returns the combo and the picked value when it differs from `current`.
-/// Its text is cut short when it does not fit, so the panel never grows.
+/// A combo box `width` wide with an entry per choice. `cards[i]` is the
+/// hover card of choice `i` (titled with its name), beside the list as in
+/// the Cut bar. Returns the combo and the picked value when it differs
+/// from `current`. Its text is cut short when it does not fit, so the
+/// panel never grows.
 #[allow(clippy::too_many_arguments)]
 pub fn combo<T: Clone + PartialEq>(
     ui: &mut Ui,
     salt: &str,
     text: &str,
     choices: &[(T, String)],
-    hints: &[&str],
+    cards: &[&str],
     selected: Option<&T>,
     current: Option<&T>,
     enabled: bool,
@@ -159,9 +161,9 @@ pub fn combo<T: Clone + PartialEq>(
                 .truncate()
                 .show_ui(ui, |ui| {
                     for (i, (value, text)) in choices.iter().enumerate() {
-                        let mut r = ui.selectable_label(selected == Some(value), text.as_str());
-                        if let Some(hint) = hints.get(i) {
-                            r = r.on_hover_text(*hint);
+                        let r = ui.selectable_label(selected == Some(value), text.as_str());
+                        if let Some(card) = cards.get(i) {
+                            groups::card(&r, text, card, None, true);
                         }
                         if r.clicked() && current != Some(value) {
                             picked = Some(value.clone());
@@ -685,13 +687,7 @@ pub fn weeding_rows(
     out.add(v.map(|v| json!({ "box": v })), reset);
     weed_margin_row(ui, snap, &mut out);
     weed_per_object_row(ui, snap, &mut out);
-    let all = [
-        WeedLines::Off,
-        WeedLines::Horizontal,
-        WeedLines::Vertical,
-        WeedLines::Both,
-    ];
-    let choices = all.map(|l| (l, weed_lines_name(l).to_string()));
+    let choices = WEED_LINES_HINTS.map(|(l, _)| (l, weed_lines_name(l).to_string()));
     let mut picked = None;
     let row = blocks::row(
         ui,
@@ -704,7 +700,7 @@ pub fn weeding_rows(
                 "Weed lines",
                 weed_lines_name(w.lines),
                 &choices,
-                &[],
+                &WEED_LINES_HINTS.map(|(_, card)| card),
                 Some(&w.lines),
                 Some(&w.lines),
                 true,

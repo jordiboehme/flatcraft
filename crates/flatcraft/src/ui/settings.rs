@@ -107,6 +107,27 @@ pub fn weed_lines_name(l: WeedLines) -> &'static str {
     }
 }
 
+/// The cards of the Weed lines choices, in the order Off, Horizontal,
+/// Vertical, Both.
+pub const WEED_LINES_HINTS: [(WeedLines, &str); 4] = [
+    (
+        WeedLines::Off,
+        "No weed lines. Fine for small designs, or when the waste comes off in one piece.",
+    ),
+    (
+        WeedLines::Horizontal,
+        "Straight cuts across the mat, from side to side, so the waste comes off in strips.",
+    ),
+    (
+        WeedLines::Vertical,
+        "Straight cuts along the mat, the way it moves through the plotter, so the waste comes off in strips.",
+    ),
+    (
+        WeedLines::Both,
+        "Lines both ways, like a grid: the waste comes off in small squares. Best for big areas of waste.",
+    ),
+];
+
 /// Why per object is dimmed.
 pub const WEED_BOX_OFF: &str = "Turn on Weed box first.";
 /// Why the box margin is dimmed.

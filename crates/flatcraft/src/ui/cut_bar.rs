@@ -33,7 +33,7 @@ use super::metrics::{
     self, COMPACT_HEIGHT, CUT_ROW, CUT_TOOLS_ROW, GROUP_GAP, RIBBON_PAD, SIZE_GRID_GAP,
 };
 use super::prepare::{PrepareState, Snapshot};
-use super::settings::{set_name, weed_lines_name};
+use super::settings::{WEED_LINES_HINTS, set_name, weed_lines_name};
 use super::settings_window::strategy_name;
 use super::theme::Tokens;
 use super::tools::Setting;
@@ -876,27 +876,6 @@ fn card_with_reset(
     }
     clicked
 }
-
-/// The cards of the Weed lines choices, in the order Off, Horizontal,
-/// Vertical, Both.
-pub const WEED_LINES_HINTS: [(WeedLines, &str); 4] = [
-    (
-        WeedLines::Off,
-        "No weed lines. Fine for small designs, or when the waste comes off in one piece.",
-    ),
-    (
-        WeedLines::Horizontal,
-        "Straight cuts across the mat, from side to side, so the waste comes off in strips.",
-    ),
-    (
-        WeedLines::Vertical,
-        "Straight cuts along the mat, the way it moves through the plotter, so the waste comes off in strips.",
-    ),
-    (
-        WeedLines::Both,
-        "Lines both ways, like a grid: the waste comes off in small squares. Best for big areas of waste.",
-    ),
-];
 
 /// The text of the Weed lines combo for `l`.
 pub fn weed_lines_text(l: WeedLines) -> String {

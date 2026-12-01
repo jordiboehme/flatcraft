@@ -1131,7 +1131,7 @@ fn the_weed_lines_entries_have_cards() {
     no_tooltip_delay(&mut h);
     h.get_by_label("Weed lines").click();
     h.run_plan();
-    for (l, hint) in cut_bar::WEED_LINES_HINTS {
+    for (l, hint) in flatcraft::ui::settings::WEED_LINES_HINTS {
         let name = flatcraft::ui::settings::weed_lines_name(l);
         let at = h.get_by_label(name).rect().center();
         h.hover_at(at);
