@@ -323,27 +323,65 @@ jobs:
           annotations: true
 
   # The one check a branch protection rule requires. It always runs and
-  # passes only when every job above passed or was skipped (a
+  # passes only when every job of this run passed or was skipped (a
   # documentation-only change, or a tree without Cargo.toml). Any other
-  # result fails it: a failure, a cancellation, or a job that never got a
-  # runner ("abandoned"). It allows the good results instead of listing
-  # the bad ones, so a result GitHub adds later fails too. A job `if`
+  # result fails it: a failure, a cancellation, a timeout, or a job that
+  # never got a runner ("abandoned"). It allows the good results instead of
+  # listing the bad ones, so a result GitHub adds later fails too. A job `if`
   # without always() would skip this job when a need is skipped, and a
   # skipped required check is not a reliable signal.
+  #
+  # Why it asks the API: `needs.<job>.result` is one value for a whole
+  # matrix, and it said "success" while matrix legs were cancelled (PR #21,
+  # PR #22, run 46665450083: test (macos-latest) and clippy (macos-latest)
+  # cancelled, gate green). The jobs list of this run attempt has one entry
+  # per matrix leg, so the gate checks each leg on its own. The `needs`
+  # results are checked as well, as a second opinion.
   ci-passed:
     name: ci-passed
     timeout-minutes: 5
     needs: [changes, fmt, clippy, test, cargo-deny, workflow-lint]
     if: ${{ always() }}
     runs-on: ubuntu-latest
+    permissions:
+      actions: read # list the jobs of this run
     steps:
       - name: Every job passed or was skipped
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          echo "ci-passed: job results $RESULTS"
+          echo "ci-passed: needs results $RESULTS"
           if ! jq -e 'length > 0 and all(.[]; . == "success" or . == "skipped")' <<<"$RESULTS" >/dev/null; then
             echo "::error::at least one CI job did not pass and was not skipped"
+            exit 1
+          fi
+
+          # Every job of this attempt except this one, one entry per matrix
+          # leg. All of them are needs of this job, so they have finished;
+          # the API can lag a few seconds behind, so a job that still reads
+          # as not completed is asked for again before it counts as bad.
+          jobs=""
+          for try in 1 2 3 4 5 6; do
+            jobs=$(gh api --paginate \
+              "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
+              --jq '.jobs[] | select(.name != "ci-passed") | {name, status, conclusion}' \
+              | jq -s '.')
+            if jq -e 'all(.[]; .status == "completed")' <<<"$jobs" >/dev/null; then
+              break
+            fi
+            echo "ci-passed: try $try, a job is not completed yet, asking again"
+            sleep 10
+          done
+
+          echo "ci-passed: jobs of run $RUN_ID attempt $RUN_ATTEMPT"
+          jq -r '.[] | "  \(.conclusion // .status)  \(.name)"' <<<"$jobs"
+          # `changes` always runs, so an empty list means the query is wrong.
+          if ! jq -e 'length > 0 and all(.[]; .status == "completed" and (.conclusion == "success" or .conclusion == "skipped"))' <<<"$jobs" >/dev/null; then
+            echo "::error::at least one CI job (or matrix leg) did not pass and was not skipped"
             exit 1
           fi
