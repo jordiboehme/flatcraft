@@ -1,21 +1,25 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" role="img" aria-labelledby="t d">
   <title id="t">FlatCraft project file, 32 px</title>
-  <desc id="d">A FlatCraft project file: a page of paper whose top right corner is cut out as a quarter circle, with the cut piece lifting off it. Drawn for 32 px.</desc>
+  <desc id="d">A FlatCraft project file: a page with a folded corner. A disc lifts up from its round slot with a magenta cut line, and a dashed magenta triangle marks a cut still to come. Drawn for 32 px, without the triangle.</desc>
   <style>
     /* FlatCraft palette. Every icon source carries the same block; export.py checks that they agree. */
     svg {
-      --mat: #0E3533;          /* mat teal: the plate */
+      --mat: #0E3533;          /* mat teal: the plate and the holes */
       --mat-deep: #0A2120;     /* deep mat: plate bottom, shadows, outlines */
       --mat-line: #7FE0D2;     /* the mat's printed grid */
-      --teal: #2BB3A3;         /* second brand colour: plate rim, the document's piece */
-      --cut: #FF3D8B;          /* neon magenta: the cut line only, never an area */
-      --cut-ink: #B0145A;      /* magenta for thin lines on light grounds */
-      --paper: #F3ECDD;        /* the sheet */
-      --paper-bright: #FBF8F1; /* the lifted piece, the document page */
+      --teal: #2BB3A3;         /* second brand colour: the plate's thin rim light */
+      --cut: #FF3D8B;          /* neon magenta: thin cut lines only, never an area */
+      --cut-ink: #B0145A;      /* magenta for thin lines on light grounds (not used by the icon yet) */
+      --paper: #F3ECDD;        /* the sheet, the document page */
+      --paper-bright: #FBF8F1; /* the lifted disc, the page's folded corner */
     }
   </style>
   <defs>
   </defs>
-  <path id="page" d="M5.5 7.5H15A8.5 8.5 0 0 0 23.5 16V30.5H5.5V7.5Z" style="fill:var(--paper-bright);stroke:var(--mat-deep)" stroke-opacity="0.75" stroke-width="1" stroke-linejoin="round"/>
-  <path id="piece" d="M18 4H27V13A9 9 0 0 1 18 4Z" style="fill:var(--teal)"/>
+  <path id="page" d="M4.5 1.5H19.5L27.5 9.5V30.5H4.5Z" style="fill:var(--paper);stroke:var(--mat-deep)" stroke-opacity="0.8" stroke-width="1" stroke-linejoin="round"/>
+  <path id="fold" d="M19.5 1.5V9.5H27.5Z" style="fill:var(--paper-bright);stroke:var(--mat-deep)" stroke-opacity="0.8" stroke-width="1" stroke-linejoin="round"/>
+  <circle id="slot" cx="14" cy="21" r="7" style="fill:var(--mat)"/>
+  <circle id="cut-line" cx="14" cy="21" r="7" style="fill:none;stroke:var(--cut)" stroke-width="1"/>
+  <circle id="disc-shadow" cx="17" cy="18" r="7" style="fill:var(--mat-deep)" fill-opacity="0.55"/>
+  <circle id="disc" cx="18" cy="17" r="7" style="fill:var(--paper-bright)"/>
 </svg>

@@ -1,17 +1,17 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="t d">
   <title id="t">FlatCraft touch icon</title>
-  <desc id="d">A square sheet of paper lies on a teal cutting mat. A quarter circle has been cut out of its top right corner, and the cut piece lifts up and away from the sheet, beside its magenta cut line.</desc>
+  <desc id="d">A close-up of a sheet of paper on a teal cutting mat. A disc has been cut out and lifts up from its round slot, which has a magenta cut line. A dashed magenta triangle on the paper is a cut the blade has not made yet.</desc>
   <style>
     /* FlatCraft palette. Every icon source carries the same block; export.py checks that they agree. */
     svg {
-      --mat: #0E3533;          /* mat teal: the plate */
+      --mat: #0E3533;          /* mat teal: the plate and the holes */
       --mat-deep: #0A2120;     /* deep mat: plate bottom, shadows, outlines */
       --mat-line: #7FE0D2;     /* the mat's printed grid */
-      --teal: #2BB3A3;         /* second brand colour: plate rim, the document's piece */
-      --cut: #FF3D8B;          /* neon magenta: the cut line only, never an area */
-      --cut-ink: #B0145A;      /* magenta for thin lines on light grounds */
-      --paper: #F3ECDD;        /* the sheet */
-      --paper-bright: #FBF8F1; /* the lifted piece, the document page */
+      --teal: #2BB3A3;         /* second brand colour: the plate's thin rim light */
+      --cut: #FF3D8B;          /* neon magenta: thin cut lines only, never an area */
+      --cut-ink: #B0145A;      /* magenta for thin lines on light grounds (not used by the icon yet) */
+      --paper: #F3ECDD;        /* the sheet, the document page */
+      --paper-bright: #FBF8F1; /* the lifted disc, the page's folded corner */
     }
   </style>
   <defs>
@@ -20,36 +20,38 @@
       <stop offset="1" style="stop-color:var(--mat-deep)"/>
     </linearGradient>
     <clipPath id="plate-clip"><path d="M0 0H1024V1024H0Z"/></clipPath>
-    <filter id="lift" x="-0.4" y="-0.4" width="1.8" height="1.8" color-interpolation-filters="sRGB">
-      <feGaussianBlur in="SourceAlpha" stdDeviation="17.66"/>
-      <feOffset dx="-13.25" dy="26.5" result="b"/>
-      <feFlood style="flood-color:var(--mat-deep)" flood-opacity="0.55"/>
+    <filter id="lift" x="-0.5" y="-0.5" width="2" height="2" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="16.07"/>
+      <feOffset dx="-12.05" dy="24.1" result="b"/>
+      <feFlood style="flood-color:var(--mat-deep)" flood-opacity="0.6"/>
       <feComposite in2="b" operator="in"/>
       <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
     </filter>
     <filter id="contact" x="-0.1" y="-0.1" width="1.2" height="1.2" color-interpolation-filters="sRGB">
-      <feGaussianBlur in="SourceAlpha" stdDeviation="3.31"/>
-      <feOffset dy="4.42" result="b"/>
-      <feFlood style="flood-color:var(--mat-deep)" flood-opacity="0.45"/>
+      <feGaussianBlur in="SourceAlpha" stdDeviation="4.02"/>
+      <feOffset dy="4.82" result="b"/>
+      <feFlood style="flood-color:var(--mat-deep)" flood-opacity="0.5"/>
       <feComposite in2="b" operator="in"/>
       <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
     </filter>
   </defs>
   <path id="plate" d="M0 0H1024V1024H0Z" fill="url(#plate-fill)"/>
   <g id="mat-grid" clip-path="url(#plate-clip)" style="stroke:var(--mat-line)">
-    <path d="M52 -40V1064M-40 52H1064" stroke-opacity="0.1" stroke-width="2.76"/>
-    <path d="M144 -40V1064M-40 144H1064" stroke-opacity="0.1" stroke-width="2.76"/>
-    <path d="M236 -40V1064M-40 236H1064" stroke-opacity="0.24" stroke-width="3.86"/>
-    <path d="M328 -40V1064M-40 328H1064" stroke-opacity="0.1" stroke-width="2.76"/>
-    <path d="M420 -40V1064M-40 420H1064" stroke-opacity="0.1" stroke-width="2.76"/>
-    <path d="M512 -40V1064M-40 512H1064" stroke-opacity="0.24" stroke-width="3.86"/>
-    <path d="M604 -40V1064M-40 604H1064" stroke-opacity="0.1" stroke-width="2.76"/>
-    <path d="M696 -40V1064M-40 696H1064" stroke-opacity="0.1" stroke-width="2.76"/>
-    <path d="M788 -40V1064M-40 788H1064" stroke-opacity="0.24" stroke-width="3.86"/>
-    <path d="M880 -40V1064M-40 880H1064" stroke-opacity="0.1" stroke-width="2.76"/>
-    <path d="M972 -40V1064M-40 972H1064" stroke-opacity="0.1" stroke-width="2.76"/>
+    <path d="M85.33 0V1024M0 85.33H1024" stroke-opacity="0.1" stroke-width="2.41"/>
+    <path d="M170.67 0V1024M0 170.67H1024" stroke-opacity="0.1" stroke-width="2.41"/>
+    <path d="M256 0V1024M0 256H1024" stroke-opacity="0.24" stroke-width="3.37"/>
+    <path d="M341.33 0V1024M0 341.33H1024" stroke-opacity="0.1" stroke-width="2.41"/>
+    <path d="M426.67 0V1024M0 426.67H1024" stroke-opacity="0.1" stroke-width="2.41"/>
+    <path d="M512 0V1024M0 512H1024" stroke-opacity="0.24" stroke-width="3.37"/>
+    <path d="M597.33 0V1024M0 597.33H1024" stroke-opacity="0.1" stroke-width="2.41"/>
+    <path d="M682.67 0V1024M0 682.67H1024" stroke-opacity="0.1" stroke-width="2.41"/>
+    <path d="M768 0V1024M0 768H1024" stroke-opacity="0.24" stroke-width="3.37"/>
+    <path d="M853.33 0V1024M0 853.33H1024" stroke-opacity="0.1" stroke-width="2.41"/>
+    <path d="M938.67 0V1024M0 938.67H1024" stroke-opacity="0.1" stroke-width="2.41"/>
   </g>
-  <path id="sheet" d="M218.94 303.78H459.94A260.28 260.28 0 0 0 720.22 564.06V805.06H218.94Z" style="fill:var(--paper)" filter="url(#contact)"/>
-  <path id="cut-line" d="M459.94 303.78A260.28 260.28 0 0 0 720.22 564.06" style="fill:none;stroke:var(--cut)" stroke-width="17.35" stroke-linecap="round"/>
-  <path id="piece" d="M544.78 218.94H805.06V479.22A260.28 260.28 0 0 1 544.78 218.94Z" style="fill:var(--paper-bright)" filter="url(#lift)"/>
+  <path id="sheet" d="M937.77 512 937.68 620.42 937.4 655.02 936.95 680.15 936.31 700.56 935.48 718.03 934.48 733.45 933.28 747.31 931.9 759.95 930.34 771.6 928.58 782.4 926.63 792.49 924.49 801.94 922.16 810.83 919.63 819.22 916.9 827.16 913.96 834.67 910.82 841.8 907.47 848.56 903.9 854.99 900.11 861.1 896.1 866.91 891.86 872.43 887.38 877.67 882.65 882.65 877.67 887.38 872.43 891.86 866.91 896.1 861.1 900.11 854.99 903.9 848.56 907.47 841.8 910.82 834.67 913.96 827.16 916.9 819.22 919.63 810.83 922.16 801.94 924.49 792.49 926.63 782.4 928.58 771.6 930.34 759.95 931.9 747.31 933.28 733.45 934.48 718.03 935.48 700.56 936.31 680.15 936.95 655.02 937.4 620.42 937.68 512 937.77 403.58 937.68 368.98 937.4 343.85 936.95 323.44 936.31 305.97 935.48 290.55 934.48 276.69 933.28 264.05 931.9 252.4 930.34 241.6 928.58 231.51 926.63 222.06 924.49 213.17 922.16 204.78 919.63 196.84 916.9 189.33 913.96 182.2 910.82 175.44 907.47 169.01 903.9 162.9 900.11 157.09 896.1 151.57 891.86 146.33 887.38 141.35 882.65 136.62 877.67 132.14 872.43 127.9 866.91 123.89 861.1 120.1 854.99 116.53 848.56 113.18 841.8 110.04 834.67 107.1 827.16 104.37 819.22 101.84 810.83 99.51 801.94 97.37 792.49 95.42 782.4 93.66 771.6 92.1 759.95 90.72 747.31 89.52 733.45 88.52 718.03 87.69 700.56 87.05 680.15 86.6 655.02 86.32 620.42 86.23 512 86.32 403.58 86.6 368.98 87.05 343.85 87.69 323.44 88.52 305.97 89.52 290.55 90.72 276.69 92.1 264.05 93.66 252.4 95.42 241.6 97.37 231.51 99.51 222.06 101.84 213.17 104.37 204.78 107.1 196.84 110.04 189.33 113.18 182.2 116.53 175.44 120.1 169.01 123.89 162.9 127.9 157.09 132.14 151.57 136.62 146.33 141.35 141.35 146.33 136.62 151.57 132.14 157.09 127.9 162.9 123.89 169.01 120.1 175.44 116.53 182.2 113.18 189.33 110.04 196.84 107.1 204.78 104.37 213.17 101.84 222.06 99.51 231.51 97.37 241.6 95.42 252.4 93.66 264.05 92.1 276.69 90.72 290.55 89.52 305.97 88.52 323.44 87.69 343.85 87.05 368.98 86.6 403.58 86.32 512 86.23 620.42 86.32 655.02 86.6 680.15 87.05 700.56 87.69 718.03 88.52 733.45 89.52 747.31 90.72 759.95 92.1 771.6 93.66 782.4 95.42 792.49 97.37 801.94 99.51 810.83 101.84 819.22 104.37 827.16 107.1 834.67 110.04 841.8 113.18 848.56 116.53 854.99 120.1 861.1 123.89 866.91 127.9 872.43 132.14 877.67 136.62 882.65 141.35 887.38 146.33 891.86 151.57 896.1 157.09 900.11 162.9 903.9 169.01 907.47 175.44 910.82 182.2 913.96 189.33 916.9 196.84 919.63 204.78 922.16 213.17 924.49 222.06 926.63 231.51 928.58 241.6 930.34 252.4 931.9 264.05 933.28 276.69 934.48 290.55 935.48 305.97 936.31 323.44 936.95 343.85 937.4 368.98 937.68 403.58Z" style="fill:var(--paper)" filter="url(#contact)"/>
+  <circle id="slot" cx="512" cy="560.2" r="216.9" style="fill:var(--mat)"/>
+  <circle id="cut-line" cx="512" cy="560.2" r="216.9" style="fill:none;stroke:var(--cut)" stroke-width="16.07"/>
+  <path id="planned-cut" d="M230.83 680.7L314.32 825.3L147.35 825.3Z" style="fill:none;stroke:var(--cut)" stroke-width="16.07" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="23.38 32.28" stroke-dashoffset="11.69"/>
+  <circle id="disc" cx="696.77" cy="375.43" r="216.9" style="fill:var(--paper-bright)" filter="url(#lift)"/>
 </svg>
