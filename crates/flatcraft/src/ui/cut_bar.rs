@@ -190,6 +190,7 @@ pub fn footer_name(g: BarGroup) -> String {
 /// left.
 pub fn show(ui: &mut Ui, cx: &mut BarCx) {
     super::theme::tight(ui.style_mut());
+    super::theme::cut_selection(ui.visuals_mut());
     let t = Tokens::of(ui.visuals());
     let mut full = ui.available_rect_before_wrap();
     full.set_height(metrics::TILE_HEIGHT);
@@ -394,6 +395,18 @@ fn label(ui: &mut Ui, text: &str, card: &str, why: Option<&str>) {
     groups::card(&r, text, card, why, false);
 }
 
+/// The label of the value a group's other values follow (Material),
+/// in the heading size, a step above the bar's labels.
+fn lead_label(ui: &mut Ui, text: &str, card: &str) {
+    let color = ui.visuals().text_color();
+    let galley = ui
+        .painter()
+        .layout_no_wrap(text.to_string(), metrics::heading(), color);
+    let (rect, r) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
+    ui.painter().galley(rect.left_top(), galley, color);
+    groups::card(&r, text, card, None, false);
+}
+
 /// A column of `rows` rows of the bar, [`COMPACT_HEIGHT`] each and
 /// [`SIZE_GRID_GAP`] apart, in the middle of the bar's row (a grid does
 /// not centre itself in a row). In a list it starts at the top.
@@ -567,7 +580,8 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
     let w = combo_w(ui, mode);
     let mut picked = None;
     grid(ui, mode, "flatcraft-cut-bar-material", |ui| {
-        label(ui, "Material", &materials::picker_card(snap), None);
+        // The material leads its group: the decision the rest follows.
+        lead_label(ui, "Material", &materials::picker_card(snap));
         let r = ui
             .allocate_ui(egui::vec2(w, ui.spacing().interact_size.y), |ui| {
                 ui.set_width(w);
@@ -1061,10 +1075,11 @@ fn switch_value<'a>(cx: &'a mut BarCx, i: usize) -> &'a mut bool {
     }
 }
 
-/// Show: compact switches in two rows, with their names in Full and in a
-/// list, icon-only otherwise.
+/// Show: icon toggles in two rows, lighter than the decisions beside
+/// them (they change only the view); their names are in their cards and
+/// in the footer's list.
 fn show_switches(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
-    let labelled = matches!(mode, Mode::Full | Mode::List);
+    let labelled = mode == Mode::List;
     let weed_why = super::cut::weed_why(cx.snap, sheet_kept(cx));
     // The plan shown (the one before while a new one is built, so the
     // switches do not blink).

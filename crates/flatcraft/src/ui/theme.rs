@@ -306,6 +306,14 @@ fn install(ctx: &egui::Context, t: &Tokens) -> egui::Theme {
     theme
 }
 
+/// The Cut workspace's active states: a selected toggle, a picked list
+/// entry and a focused field take the cut magenta, not the Prepare teal.
+pub fn cut_selection(visuals: &mut Visuals) {
+    let t = Tokens::of(visuals);
+    visuals.selection.bg_fill = t.accent_cut.gamma_multiply(0.30);
+    visuals.selection.stroke = Stroke::new(1.0, t.cut_ink);
+}
+
 /// The ribbon's tighter look: small corners and less padding, so the
 /// groups use their room. Applied to the ribbon and to its lists.
 pub fn tight(style: &mut egui::Style) {

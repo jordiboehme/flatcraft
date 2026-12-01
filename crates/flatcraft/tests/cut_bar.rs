@@ -1181,3 +1181,83 @@ fn the_weed_lines_text_is_never_cut_and_never_moves() {
         assert!(rects.windows(2).all(|w| w[0] == w[1]), "{width}: {rects:?}");
     }
 }
+
+/// The texts painted in the Cut bar (above the canvas), with their colour
+/// and size.
+fn bar_texts(h: &AppHarness) -> Vec<(String, egui::Color32, f32, egui::Rect)> {
+    let top = app(h).ui.cut.canvas_rect.top();
+    common::painted(h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) if t.pos.y < top => {
+                let f = t.galley.job.sections.first()?.format.clone();
+                Some((
+                    t.galley.text().to_string(),
+                    f.color,
+                    f.font_id.size,
+                    t.visual_bounding_rect(),
+                ))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The Show group is lighter than the decisions beside it: icon toggles
+/// whose names are in their cards and in the footer's list, never
+/// written out in the bar.
+#[test]
+fn the_show_group_is_icon_toggles() {
+    let (_d, _s, h) = cut_with_square();
+    assert_eq!(cut_bar::fold_of(BarGroup::Show).icons, 1, "Show folds first");
+    let texts = bar_texts(&h);
+    for name in ["Grid", "Order numbers", "Travel", "Weed paths", "Kept and waste"] {
+        // The switch is there (its name is its accessible name) ...
+        h.get_by_role_and_label(Role::CheckBox, name);
+        // ... but its name is not painted in the bar.
+        assert!(
+            texts.iter().all(|(t, ..)| t != name),
+            "{name} is written in the bar"
+        );
+    }
+}
+
+/// Inside Cut the active states are the cut magenta, never the Prepare
+/// teal: an on toggle in the bar is outlined in the magenta ink.
+#[test]
+fn active_states_in_cut_use_the_cut_accent() {
+    let (_d, _s, h) = cut_with_square();
+    let t = app(&h).tokens;
+    let grid = h.get_by_role_and_label(Role::CheckBox, "Grid");
+    assert_eq!(grid.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    let r = grid.rect();
+    let strokes: Vec<egui::Color32> = common::painted(&h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Rect(x) if x.rect == r => Some(x.stroke.color),
+            _ => None,
+        })
+        .collect();
+    assert!(strokes.contains(&t.cut_ink), "{strokes:?}");
+    assert!(!strokes.contains(&t.prepare_ink));
+    assert!(!strokes.contains(&t.accent_prepare));
+}
+
+/// Material leads its group: its label is larger than the other labels
+/// of the bar.
+#[test]
+fn material_leads_its_group_with_the_larger_label() {
+    let (_d, _s, h) = cut_with_square();
+    let texts = bar_texts(&h);
+    let size = |name: &str| {
+        texts
+            .iter()
+            .find(|(t, ..)| t == name)
+            .map(|(_, _, s, _)| *s)
+            .unwrap_or_else(|| panic!("no {name} in {texts:?}"))
+    };
+    assert_eq!(size("Material"), flatcraft::ui::metrics::TEXT_HEADING);
+    for other in ["Plotter", "Mat", "Speed", "Force"] {
+        assert!(size(other) < size("Material"), "{other} {} {}", size(other), size("Material"));
+    }
+}

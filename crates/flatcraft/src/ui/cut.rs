@@ -524,6 +524,7 @@ pub fn send_label(snap: &Snapshot) -> String {
 /// under the canvas, and the canvas with the planned cut.
 pub fn show(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut Vec<Action>) {
     let t = app.tokens;
+    super::theme::cut_selection(ui.visuals_mut());
     if app.ui.prepare.panels.collapsed(SidePanel::Cut) {
         let dot = rails::job_dot(snap, Some(&app.ui.cut));
         let summary = rails::cut_summary(&send_label(snap), dot);
@@ -1676,7 +1677,7 @@ fn send_notes(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
     }
     sub_title(ui, "Notes", SEND_NOTES_HINT, t);
     egui::Frame::new()
-        .fill(t.accent_prepare.gamma_multiply(0.10))
+        .fill(t.surface)
         .corner_radius(t.radius)
         .inner_margin(metrics::CARD_PAD)
         .show(ui, |ui| {
