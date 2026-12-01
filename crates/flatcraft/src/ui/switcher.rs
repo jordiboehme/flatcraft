@@ -86,10 +86,52 @@ pub fn ribbon(
                         };
                         cut_bar::show(ui, &mut cx);
                     }
+                    (_, Workspace::Home) => home_band(ui, &t),
                     _ => {}
                 }
             });
         });
+}
+
+/// The first line of Home's band.
+pub const HOME_BAND_TITLE: &str = "Ready when you are";
+/// Its second line: the quickest ways in.
+pub const HOME_BAND_LINE: &str = "Drop an SVG, an image or a project anywhere on the window to get going. Cmd+2 goes to Prepare, Cmd+3 to Cut (Ctrl on Windows and Linux).";
+/// Its card.
+pub const HOME_BAND_CARD: &str = "Home is where projects start: a new one, a recent one or a sample, below. A design dropped on the window is imported into the open document, a dropped project opens. The keys switch workspaces from anywhere.";
+
+/// Home's band, beside the workspace tile where Prepare has its ribbon
+/// and Cut its bar: a panel as tall as the tile with the quickest ways in.
+fn home_band(ui: &mut Ui, t: &Tokens) {
+    let mut full = ui.available_rect_before_wrap();
+    full.set_height(metrics::TILE_HEIGHT);
+    let r = ui.allocate_rect(full, egui::Sense::hover());
+    ui.painter().rect(
+        full,
+        t.ribbon_radius,
+        t.panel,
+        egui::Stroke::new(metrics::HAIRLINE, t.border),
+        egui::StrokeKind::Inside,
+    );
+    let inner = full.shrink(metrics::SPACE_16);
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+        |ui| {
+            ui.spacing_mut().item_spacing.y = metrics::SPACE_4;
+            ui.label(egui::RichText::new(HOME_BAND_TITLE).font(metrics::heading()));
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(HOME_BAND_LINE)
+                        .font(metrics::secondary())
+                        .color(t.text_dim),
+                )
+                .wrap(),
+            );
+        },
+    );
+    groups::card(&r, HOME_BAND_TITLE, HOME_BAND_CARD, None, false);
 }
 
 fn switcher(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {

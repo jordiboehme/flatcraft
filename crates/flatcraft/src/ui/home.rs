@@ -1100,7 +1100,7 @@ fn samples(
         |ui, i, size| {
             let sample = &SAMPLES[i];
             let resp = sample_card(ui, t, sample, &thumbs[i], size);
-            groups::card(&resp, sample.title, sample.hint, None, false);
+            groups::card_inside(&resp, sample.title, sample.hint);
             if resp.clicked() {
                 actions.push(Action::OpenSample(i));
             }

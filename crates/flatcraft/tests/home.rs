@@ -597,3 +597,49 @@ fn a_hints_check_that_ends_on_home_frees_the_worker() {
     wait_until(&mut h, |a| a.ui.prepare.object_hints.busy());
     assert_eq!(app(&h).ui.workspace, Workspace::Home);
 }
+
+/// Home's band beside the workspace tile is not empty: it holds the
+/// quickest ways in, with a card.
+#[test]
+fn home_uses_its_band() {
+    use flatcraft::ui::switcher::{HOME_BAND_LINE, HOME_BAND_TITLE};
+    let dir = tempfile::tempdir().unwrap();
+    let h = common::harness(&dir, common::session(&dir), false);
+    let title = h.get_by_label(HOME_BAND_TITLE).rect();
+    h.get_by_label(HOME_BAND_LINE);
+    let tile = h.get_by_label("Workspace").rect();
+    // Beside the tile, in the band.
+    assert!(title.left() > tile.right() && title.top() < tile.bottom());
+    assert!(!HOME_BAND_LINE.contains('\u{2014}'));
+}
+
+/// A sample's card lies over that sample, never over its neighbours.
+#[test]
+fn sample_cards_do_not_cover_their_neighbours() {
+    use flatcraft::ui::home::SAMPLES;
+    use egui_kittest::kittest::Queryable as _;
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = common::harness_sized(
+        &dir,
+        common::session(&dir),
+        [1400.0, 1400.0],
+        8,
+        |a| a,
+    );
+    let rects: Vec<egui::Rect> = SAMPLES
+        .iter()
+        .map(|s| h.get_by_role_and_label(egui::accesskit::Role::Button, s.title).rect())
+        .collect();
+    for (i, s) in SAMPLES.iter().enumerate() {
+        h.get_by_role_and_label(egui::accesskit::Role::Button, s.title)
+            .hover();
+        h.run_plan();
+        h.run_plan();
+        let card = h.get_by_label(s.hint).rect();
+        for (j, r) in rects.iter().enumerate() {
+            if j != i {
+                assert!(!card.intersects(*r), "{}'s card covers {}", s.title, SAMPLES[j].title);
+            }
+        }
+    }
+}

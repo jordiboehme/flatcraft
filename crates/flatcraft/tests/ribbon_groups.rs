@@ -984,3 +984,39 @@ fn export_from_the_ribbon_opens_the_export_dialog() {
     h.run_plan();
     assert!(h.query_by_label_contains(export_dialog::TITLE).is_some());
 }
+
+/// The ribbon's labels and group footers, and the Cut bar's, are at least
+/// `TEXT_SMALL` (egui's Small style is set to it): nothing in the bars
+/// above the canvas is smaller.
+#[test]
+fn ribbon_labels_and_footers_are_at_least_text_small() {
+    use flatcraft::ui::metrics::TEXT_SMALL;
+    let dir = tempfile::tempdir().unwrap();
+    let s = common::session(&dir);
+    common::import_square(&s);
+    let mut h = common::harness(&dir, s, false);
+    for w in [flatcraft::ui::Workspace::Prepare, flatcraft::ui::Workspace::Cut] {
+        common::app_mut(&mut h).ui.workspace = w;
+        h.run_plan();
+        let a = common::app(&h);
+        let top = match w {
+            flatcraft::ui::Workspace::Cut => a.ui.cut.canvas_rect.top(),
+            _ => a.ui.prepare.canvas_rect.top(),
+        };
+        for shape in common::painted(&h) {
+            if let egui::Shape::Text(t) = shape
+                && t.pos.y < top
+                && !t.galley.text().trim().is_empty()
+            {
+                for s in &t.galley.job.sections {
+                    assert!(
+                        s.format.font_id.size >= TEXT_SMALL,
+                        "{w:?}: {:?} at {} pt",
+                        t.galley.text(),
+                        s.format.font_id.size
+                    );
+                }
+            }
+        }
+    }
+}

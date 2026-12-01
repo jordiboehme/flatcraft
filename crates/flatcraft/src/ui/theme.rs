@@ -302,6 +302,9 @@ fn install(ctx: &egui::Context, t: &Tokens) -> egui::Theme {
         style.spacing.button_padding = metrics::BUTTON_PADDING;
         style.spacing.window_margin = egui::Margin::same(metrics::WINDOW_MARGIN as i8);
         style.spacing.menu_margin = egui::Margin::same(metrics::WINDOW_MARGIN as i8);
+        style
+            .text_styles
+            .insert(egui::TextStyle::Small, metrics::small());
     });
     theme
 }

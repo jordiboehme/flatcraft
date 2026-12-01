@@ -30,7 +30,7 @@ shape of the lock or a caret) may keep a local constant next to its drawing.
 | `TEXT_SECONDARY` semibold (`subsection_title()`) | 12 pt | Titles of Advanced parts. |
 | `TEXT_SECTION` (`section_title()`) | 13 pt semibold | Section titles, hint card titles. |
 | `TEXT_HEADING` (`heading()`) | 14 pt semibold | Panel headings, the inspector title, the workspace tile, card and toast titles. |
-| `TEXT_SMALL` (`small()`, `caption()`) | 11 pt, `caption()` semibold | Badges ("Current", "Open now"), eyebrow labels ("GENERAL", "NEW"), footnotes. |
+| `TEXT_SMALL` (`small()`, `caption()`) | 11 pt, `caption()` semibold | Badges ("Current", "Open now"), eyebrow labels ("GENERAL", "NEW"), footnotes, and egui's Small style (`theme::install` sets it to `small()`): the ribbon's button labels, the group footers and the Cut bar's small texts. Nothing above the canvas is smaller (`tests/ribbon_groups.rs` `ribbon_labels_and_footers_are_at_least_text_small`). |
 | `TEXT_TITLE` (`title()`) | 16 pt semibold | Titles of windows, dialogs and Settings pages. |
 | `TEXT_DISPLAY` (`display()`) | 24 pt semibold | The one big line of a page: Home's "Start", the About name. |
 | `ICON_BAR` (`ui::ICON_SIZE`) | 18 pt | Icons beside a text in the app bar, the ribbon's lists, the Send button and the timeline. |
@@ -47,7 +47,7 @@ shape of the lock or a caret) may keep a local constant next to its drawing.
 
 - `ICON_BUTTON` 22 pt: the ribbon's compact height, so a compact button looks the same everywhere; it sits centred in a 28 pt row.
 - `TEXT_BODY` 12.5 pt: egui's Body size, which every widget uses.
-- The ribbon and the Cut bar: `TAB_ROW` 22, `RIBBON_PAD` (4, 3), `BIG_HEIGHT` 46, `BIG_PAD_Y` 3, `GROUP_FOOTER` 14, `COMPACT_HEIGHT` 22, `TILE_PAD` 14, `SPLIT_CHEVRON` 14 (the chevron part of the Auto arrange split button), `LOCK_COLUMN` 14, and egui's Small style in the footers. The Cut bar has no tab row, so its groups are `CUT_ROW` (`TAB_ROW` + `BIG_HEIGHT`, 68) tall above their footer and fill the workspace tile's height (`CUT_TOOLS_ROW` plus the padding). They were tuned by eye and still come only from `metrics`.
+- The ribbon and the Cut bar: `TAB_ROW` 22, `RIBBON_PAD` (4, 3), `BIG_HEIGHT` 46, `BIG_PAD_Y` 3, `GROUP_FOOTER` 14, `COMPACT_HEIGHT` 22, `TILE_PAD` 14, `SPLIT_CHEVRON` 14 (the chevron part of the Auto arrange split button), `LOCK_COLUMN` 14, and egui's Small style (`TEXT_SMALL`, 11 pt) in the footers. The Cut bar has no tab row, so its groups are `CUT_ROW` (`TAB_ROW` + `BIG_HEIGHT`, 68) tall above their footer and fill the workspace tile's height (`CUT_TOOLS_ROW` plus the padding). They were tuned by eye and still come only from `metrics`.
 - The inspector's scroll bar: 6 pt wide, 2 pt from the content, 4 pt from the panel's edge, so it fits the 12 pt padding.
 - `ITEM_SPACING` 6 pt rows: egui's base style for popups, menus and windows. Every list outside the panels inherits it; panels and windows set their own spacing.
 - `ICON_BAR` 18 pt: the app bar's icons, tuned by eye with the app bar.

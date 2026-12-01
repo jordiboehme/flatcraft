@@ -81,6 +81,28 @@ pub fn card(resp: &Response, title: &str, description: &str, reason: Option<&str
     }
 }
 
+/// A card laid over the widget's own top-left corner, for a large tile in
+/// a grid (Home's samples): a card above or below it would cover its
+/// neighbours.
+pub fn card_inside(resp: &Response, title: &str, description: &str) {
+    let inside = RectAlign {
+        parent: egui::Align2::LEFT_TOP,
+        child: egui::Align2::LEFT_TOP,
+    };
+    for tip in [
+        egui::Tooltip::for_enabled(resp),
+        egui::Tooltip::for_disabled(resp),
+    ] {
+        let mut tip = tip;
+        tip.popup = tip
+            .popup
+            .align(inside)
+            .align_alternatives(&[])
+            .gap(metrics::SPACE_8);
+        tip.show(|ui| card_ui(ui, title, description, None));
+    }
+}
+
 /// A card next to the pointer, for a part of a large widget (a handle on
 /// the canvas): a card placed by the widget's rect would sit far away.
 /// With `above` it opens above the pointer (at a top corner of the
