@@ -1,25 +1,28 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" role="img" aria-labelledby="t d">
-  <title id="t">FlatCraft project file, 24 px</title>
-  <desc id="d">A FlatCraft project file: a white page with a folded corner. A magenta cut runs across the page, and one corner of the cut shape peels up and shows the mat below. Drawn for 24 px on whole pixels: flat colours, a straight flap and no shadow.</desc>
+  <title id="t">FlatCraft document icon, 24 px</title>
+  <desc id="d">A white page with a folded corner. On it the FlatCraft mark: a grey-teal block letter F stands up from the page, and the hole it left leans back to the right, outlined by the magenta cut line. Drawn for 24 px on whole pixels.</desc>
   <style>
     /* FlatCraft palette. Every icon source carries the same block; export.py checks that they agree. */
     svg {
-      --mat: #0E3533;          /* mat teal: the hole under the flap, the dark vinyl sheet */
-      --mat-deep: #0A2120;     /* deep mat: bottom of the dark sheet, shadows, outlines */
+      --mat: #0E3533;          /* mat teal: the hole, the near floor of the dark icon */
+      --mat-mid: #0C2B29;      /* the middle of the dark floor */
+      --mat-deep: #0A2120;     /* deep mat: the far floor of the dark icon, outlines */
       --mat-line: #7FE0D2;     /* the mat's printed grid (social image) */
       --teal: #2BB3A3;         /* second brand colour ("Craft" on the social image) */
-      --cut: #FF3D8B;          /* neon magenta: the cut line only, never an area */
+      --cut: #FF3D8B;          /* neon magenta: the cut line and the cut edge of the F */
       --cut-ink: #B0145A;      /* magenta for thin lines on light grounds (not used by the icon yet) */
       --paper: #F3ECDD;        /* warm paper (text on the social image) */
-      --card: #FFFFFF;         /* the white card, the document page, the backing under dark vinyl */
-      --card-edge: #D9D4CA;    /* the faint edge of the card, so it holds on white */
-      --back-fold: #A9B7B4;    /* back of the card at the fold */
-      --back-mid: #D8E0DE;     /* back of the card, middle */
-      --back-tip: #F4F7F6;     /* back of the card at the tip, the page's folded corner */
-      --back-flat: #BFD3CF;    /* back of the card in the flat small drawings */
-      --vinyl-fold: #5F8A84;   /* back of the dark vinyl at the fold */
-      --vinyl-mid: #9FBDB8;    /* back of the dark vinyl, middle */
-      --vinyl-tip: #D3E2DF;    /* back of the dark vinyl at the tip */
+      --card: #FFFFFF;         /* the F, the document page, the hole of the dark icon */
+      --back-fold: #A9B7B4;    /* the far floor, the edge of the plate and of the F */
+      --floor-mid: #C7D2D0;    /* the middle of the floor */
+      --back-mid: #D8E0DE;     /* the near floor */
+      --floor-flat: #B4C2BF;   /* the floor in the flat small drawings */
+      --face-dip: #C3CFCD;     /* the F where it bends up from the floor */
+      --face-low: #E9EEED;     /* the F just above the bend */
+      --back-tip: #F4F7F6;     /* the top of the F, the page's folded corner */
+      --vinyl-fold: #5F8A84;   /* the dark F: the bend and its edge */
+      --vinyl-mid: #9FBDB8;    /* the dark F: foot and lower part */
+      --vinyl-tip: #D3E2DF;    /* the dark F: the top */
     }
   </style>
   <defs>
@@ -27,9 +30,9 @@
   </defs>
   <path id="page" d="M3.5 0.5H14.5L20.5 6.5V23.5H3.5Z" style="fill:var(--card)"/>
   <g clip-path="url(#page-clip)" shape-rendering="crispEdges">
-    <path id="hole" d="M8 11h1v1h-1zM8 12h2v1h-2zM8 13h3v1h-3zM9 14h3v1h-3zM9 15h4v1h-4zM9 16h5v1h-5zM12 17h3v1h-3z" style="fill:var(--mat)"/>
-    <path id="flap" d="M7 9h5v1h-5zM8 10h8v1h-8zM9 11h7v1h-7zM10 12h6v1h-6zM11 13h5v1h-5zM12 14h5v1h-5zM13 15h4v1h-4zM14 16h3v1h-3zM15 17h2v1h-2zM16 18h1v1h-1z" style="fill:var(--back-flat)"/>
-    <path id="cut-line" d="M5 1h1v1h-1zM5 2h1v1h-1zM5 3h1v1h-1zM5 4h1v1h-1zM5 5h1v1h-1zM6 6h1v1h-1zM6 7h1v1h-1zM6 8h1v1h-1zM6 9h1v1h-1zM7 10h1v1h-1zM7 11h1v1h-1zM7 12h1v1h-1zM7 13h1v1h-1zM8 14h1v1h-1zM8 15h1v1h-1zM8 16h1v1h-1zM8 17h4v1h-4zM12 18h4v1h-4zM16 19h4v1h-4zM20 20h4v1h-4zM24 21h1v1h-1z" style="fill:var(--cut)"/>
+    <path id="hole" d="M14 10h6v1h-6zM14 11h1v1h-1zM11 12h6v1h-6zM11 13h5v1h-5zM11 14h1v1h-1z" style="fill:var(--mat)"/>
+    <path id="cut-line" d="M14 9h6v1h-6zM20 10h1v1h-1zM15 11h5v1h-5zM17 12h1v1h-1zM16 13h1v1h-1zM12 14h4v1h-4zM6 15h1v1h-1zM11 15h1v1h-1zM7 16h4v1h-4z" style="fill:var(--cut)"/>
+    <path id="letter" d="M7 6h8v1h-8zM7 7h8v1h-8zM7 8h4v1h-4zM7 9h7v1h-7zM7 10h7v1h-7zM7 11h7v1h-7zM7 12h4v1h-4zM7 13h4v1h-4zM7 14h4v1h-4zM7 15h4v1h-4z" style="fill:var(--floor-flat)"/>
   </g>
   <path id="page-edge" d="M3.5 0.5H14.5L20.5 6.5V23.5H3.5Z" style="fill:none;stroke:var(--mat-deep)" stroke-opacity="0.8" stroke-width="1" stroke-linejoin="round"/>
   <path id="fold" d="M14.5 0.5V6.5H20.5Z" style="fill:var(--back-tip);stroke:var(--mat-deep)" stroke-opacity="0.8" stroke-width="1" stroke-linejoin="round"/>
