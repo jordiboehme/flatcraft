@@ -83,6 +83,31 @@ pub enum Target {
     File { files: Vec<PathBuf> },
     /// A plotter on USB (when USB cutting lands).
     Usb,
+    /// The developer's test machine: it cut nothing, so no material reader
+    /// counts it and nobody is asked how it went.
+    Test,
+}
+
+/// How a job ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum JobEnd {
+    Done,
+    Failed { reason: String },
+    Stopped,
+}
+
+/// One step of a logged job, with the settings it ran with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoggedStep {
+    pub name: String,
+    pub tool: flatcraft_core::document::Tool,
+    pub material_id: String,
+    pub material: String,
+    pub speed: u8,
+    pub force: u8,
+    pub passes: u32,
+    pub state: crate::jobs::StepState,
 }
 
 /// What a calibration cut tested. Such a cut is not a cut of a design:
@@ -98,6 +123,10 @@ pub enum Calibration {
 
 /// Why a calibration cut cannot be rated good or bad.
 pub const CALIBRATION_NOT_RATED: &str = "This was an offset test series, not a cut of your design, so it is not rated good or bad. Look at the tiles, pick the one that came out best and put its offset into the plotter preset in the Profiles window.";
+
+/// Why a test machine job cannot be rated good or bad.
+pub const TEST_NOT_RATED: &str =
+    "This job ran on the test machine, which cuts nothing, so it is not rated good or bad.";
 
 /// The size of a job.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -141,6 +170,18 @@ pub struct CutEntry {
     /// have none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calibration: Option<Calibration>,
+    /// The machine the job ran on (jobs sent through the job runner).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<crate::machines::MachineId>,
+    /// The machine's name then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    /// How the job ended (jobs sent through the job runner).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<JobEnd>,
+    /// The job's steps; the fields above name the first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<LoggedStep>,
     /// How it went: merged in from the outcome lines when the log is read,
     /// never written in this line.
     #[serde(skip)]
@@ -178,10 +219,16 @@ impl CutEntry {
         self.calibration.is_some()
     }
 
+    /// True for a job on the test machine, which cut nothing.
+    pub fn is_test(&self) -> bool {
+        self.target == Target::Test
+    }
+
     /// A cut of a design with this material: what the material's last
-    /// cut, last good cut and the cut to rate are taken from.
+    /// cut, last good cut and the cut to rate are taken from. Test machine
+    /// jobs never count.
     fn design_cut_with(&self, material_id: &str) -> bool {
-        self.material_id == material_id && !self.is_calibration()
+        self.material_id == material_id && !self.is_calibration() && !self.is_test()
     }
 }
 
@@ -212,10 +259,12 @@ impl CutLog {
     }
 
     /// True when the log has a cut with this material, a calibration cut
-    /// too: the material picker suggests a test cut for one that was
-    /// never cut.
+    /// too (a test machine job is none): the material picker suggests a
+    /// test cut for one that was never cut.
     pub fn has_cut(&self, material_id: &str) -> bool {
-        self.entries.iter().any(|e| e.material_id == material_id)
+        self.entries
+            .iter()
+            .any(|e| e.material_id == material_id && !e.is_test())
     }
 
     /// The design cut the Job card recalls for this material: the newest
@@ -626,7 +675,8 @@ pub(crate) fn append_outcome(
 }
 
 /// Whether the window asks "How did it go?" right after a send to
-/// `target`. Only a cut on a plotter: File Output cut nothing yet.
+/// `target`. Only a cut on a plotter: File Output cut nothing yet, and the
+/// test machine cuts nothing at all.
 pub fn asks_after(target: &Target) -> bool {
     matches!(target, Target::Usb)
 }
@@ -678,6 +728,10 @@ mod tests {
             },
             target: Target::Usb,
             calibration: None,
+            machine_id: None,
+            machine: None,
+            end: None,
+            steps: Vec::new(),
             outcome: None,
         }
     }

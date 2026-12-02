@@ -1,0 +1,221 @@
+//! Freezing a job at the click: every step planned and checked on the
+//! document as it was then, so a later change never leaks into the job.
+
+use std::sync::Arc;
+
+use flatcraft_device::gpgl::CheckedJob;
+use flatcraft_device::{Protocol, TransportError, TransportSpec};
+use flatcraft_path::Toolpath;
+use flatcraft_sim::{TimeModel, estimate_seconds};
+
+use super::state::{FrozenJob, FrozenStep, Payload, Setup, ToolLine};
+use crate::commands::{effective_media, profile_error};
+use crate::export::{ExportLayer, collect, layer_colour, layer_name, write_layers};
+use crate::job::{self, JobInput, JobResult};
+use crate::machines::{Machine, SaveTo};
+use crate::session::{CommandError, JobSummary, Origin, Session};
+use crate::unlocked::Planned;
+
+/// The larger side of a job's thumbnail, in pixels.
+pub const THUMBNAIL_PX: u32 = 160;
+
+/// A private session with a twin of the open document `doc_id`, taken at
+/// the click, for [`freeze`] on a worker: the window or an agent snapshots
+/// under the session lock and plans off it, and the document can change
+/// meanwhile without reaching the job.
+pub fn snapshot_of(s: &Session, doc_id: u64) -> Result<Session, CommandError> {
+    let index = s.doc_index(doc_id)?;
+    Ok(s.scratch_of(index))
+}
+
+/// The open document `doc_id` of `s` frozen as a job for `machine`: one
+/// [`FrozenStep`] per step of its job settings (every object in each step
+/// until the Steps feature assigns them), each planned and checked on its
+/// own, with the payload the machine's kind takes. `planned`, the plan the
+/// Cut panel shows, is used when it is the plan of the document as it is
+/// in `s` (one step, same input); otherwise the job is planned here, so
+/// call it on a snapshot ([`snapshot_of`]) off the session lock.
+///
+/// The job is named after the project file (else `flatcraft-job`) and
+/// comes from the person; a caller sets `name` and `origin` when it knows
+/// better. A machine set to ask leaves `folder` empty for the window to
+/// fill.
+pub fn freeze(
+    s: &Session,
+    doc_id: u64,
+    machine: &Machine,
+    planned: Option<Planned>,
+) -> Result<FrozenJob, CommandError> {
+    let st = &s.docs[s.doc_index(doc_id)?];
+    let profile = s
+        .profiles
+        .plotter(&machine.profile_id)
+        .map_err(profile_error)?;
+    let mut doc = st.document.clone();
+    doc.job.plotter_id = profile.id.clone();
+    let (media, _) = effective_media(&profile, &doc.job)?;
+    let (mat_id, mat) = (media.id.clone(), media.name.clone());
+    let mut page_mm = (0.0, 0.0);
+
+    let seed = st.cached_cut_geometry();
+    let mut planned = planned.filter(|_| doc.job.steps.len() == 1);
+    let mut steps = Vec::with_capacity(doc.job.steps.len());
+    let mut layers = Vec::new();
+    let mut thumbnail = None;
+    for (i, step) in doc.job.steps.iter().enumerate() {
+        let mut one = doc.clone();
+        one.job.steps = vec![step.clone()];
+        let material = s
+            .profiles
+            .material(&step.material_id)
+            .map_err(profile_error)?;
+        let input = JobInput::from_parts(&one, profile.clone(), &material).with_seed(seed.clone());
+        let material = input.material.clone();
+        let tool = ToolLine::of(step.tool, material.blade_depth_hint.as_deref());
+        let (payload, summary, estimate_s) = match &profile.protocol {
+            Protocol::Export { .. } => {
+                let export = collect(&input, None, false)?;
+                page_mm = (export.width_mm, export.height_mm);
+                let mut shapes: Vec<_> = export
+                    .objects
+                    .iter()
+                    .flat_map(|o| o.shapes.iter().cloned())
+                    .collect();
+                shapes.extend(export.weeds.iter().cloned());
+                let cut_mm = shapes
+                    .iter()
+                    .map(|sh| {
+                        let mut len: f64 = sh.points.windows(2).map(|w| w[0].distance(w[1])).sum();
+                        if sh.closed && sh.points.len() > 2 {
+                            len += sh.points[sh.points.len() - 1].distance(sh.points[0]);
+                        }
+                        len
+                    })
+                    .sum();
+                let summary = JobSummary {
+                    toolpaths: shapes.len(),
+                    cut_mm,
+                    travel_mm: 0.0,
+                    warnings: Vec::new(),
+                    speed: step.speed.unwrap_or(material.speed),
+                    force: step.force.unwrap_or(material.force),
+                    passes: step.passes.unwrap_or(material.passes),
+                };
+                layers.push(ExportLayer {
+                    name: layer_name(i + 1, &step.name),
+                    colour: layer_colour(i + 1),
+                    shapes,
+                });
+                // The file is written once, with a layer per step: the
+                // first step carries it (filled in below).
+                (Payload::Export(Vec::new()), summary, 0.0)
+            }
+            Protocol::Gpgl { .. } => {
+                let result: Arc<JobResult> = match planned.take() {
+                    Some((p, r)) if p == input => r,
+                    _ => Arc::new(job::build_input(&input)?),
+                };
+                if result.simulation_only {
+                    return Err(CommandError::Failed(job::SIMULATION_ONLY.into()));
+                }
+                let summary = job::summary(&result);
+                let estimate_s = estimate(&result);
+                let payload =
+                    if profile.transport == TransportSpec::Simulator {
+                        Payload::Simulate(Arc::clone(&result))
+                    } else {
+                        Payload::Gpgl(CheckedJob::check(result.job.clone()).map_err(|e| {
+                            CommandError::Failed(TransportError::Unsafe(e).to_string())
+                        })?)
+                    };
+                (payload, summary, estimate_s)
+            }
+        };
+        if thumbnail.is_none() {
+            thumbnail = crate::preview::render_document_png_cut(
+                &profile,
+                &one,
+                &input.cut_geometry(),
+                THUMBNAIL_PX,
+                s.prefs.mat_color_light,
+            )
+            .ok();
+        }
+        steps.push(FrozenStep {
+            step: step.clone(),
+            material: material.name.clone(),
+            speed: summary.speed,
+            force: summary.force,
+            passes: summary.passes,
+            tool,
+            payload,
+            summary,
+            estimate_s,
+        });
+    }
+    if let (Protocol::Export { format, flavour }, Some(first)) =
+        (&profile.protocol, steps.first_mut())
+    {
+        first.payload = Payload::Export(write_layers(*format, *flavour, page_mm, &layers));
+    }
+
+    let stem = st
+        .path
+        .as_ref()
+        .and_then(|p| p.file_stem())
+        .map(|n| n.to_string_lossy().into_owned());
+    let name = job::sanitize_name(stem.as_deref().unwrap_or(job::DEFAULT_NAME));
+    let r = &machine.remembered;
+    let previous = Setup {
+        tool: r.tool,
+        blade: r.blade.clone(),
+        material_id: r.material_id.clone(),
+        material: r.material_id.as_ref().map(|id| {
+            s.profiles
+                .material(id)
+                .map_or_else(|_| id.clone(), |m| m.name)
+        }),
+        mat_id: r.mat_id.clone(),
+        mat: r.mat_id.as_ref().map(|id| {
+            profile
+                .media
+                .iter()
+                .find(|m| &m.id == id)
+                .map_or_else(|| id.clone(), |m| m.name.clone())
+        }),
+    };
+    Ok(FrozenJob {
+        document: stem.unwrap_or_else(|| name.clone()),
+        name,
+        path: st.path.clone(),
+        machine: machine.id.clone(),
+        thumbnail: Arc::new(thumbnail.unwrap_or_default()),
+        mat_id,
+        mat,
+        steps,
+        origin: Origin::User,
+        folder: match &machine.save_to {
+            SaveTo::Folder(p) => Some(p.clone()),
+            SaveTo::Ask => None,
+        },
+        keep_mode: job::keep_mode_of(&doc),
+        previous,
+        profile,
+    })
+}
+
+/// The estimated time of `result` in seconds, as the Simulator says it.
+fn estimate(result: &JobResult) -> f64 {
+    let cut: Vec<Toolpath> = job::cut_mask(result)
+        .into_iter()
+        .zip(&result.plan.toolpaths)
+        .filter(|(cut, _)| *cut)
+        .map(|(_, t)| t.clone())
+        .collect();
+    estimate_seconds(
+        &cut,
+        result.plan.home,
+        result.settings.speed,
+        &TimeModel::PROVISIONAL,
+    )
+}

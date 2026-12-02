@@ -1784,6 +1784,10 @@ fn log_entry(
         },
         target: cutlog::Target::Usb,
         calibration: None,
+        machine_id: None,
+        machine: None,
+        end: None,
+        steps: Vec::new(),
         outcome: None,
     }
 }
@@ -1791,7 +1795,7 @@ fn log_entry(
 /// The keep mode of the objects a job cuts (visible, not skipped), for
 /// the cut log: its name when they all share it, "mixed" when they do
 /// not, `None` when nothing is cut.
-fn keep_mode_of(doc: &Document) -> Option<String> {
+pub(crate) fn keep_mode_of(doc: &Document) -> Option<String> {
     let mut modes = doc
         .objects
         .iter()

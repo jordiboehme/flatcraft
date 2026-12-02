@@ -697,6 +697,9 @@ pub struct Session {
     pub prefs: Preferences,
     /// The saved machines (`machines.toml`).
     pub machines: Machines,
+    /// The job runner: queues and workers per machine, outside the
+    /// session lock. Scratch sessions share it.
+    pub jobs: Arc<crate::jobs::JobRunner>,
     pub has_ui: bool,
     /// Directory of the preferences and user presets. Agents may not write here.
     pub config_dir: PathBuf,
@@ -817,6 +820,10 @@ impl Session {
             profiles,
             prefs,
             machines: Machines::load(&config_dir),
+            jobs: crate::jobs::JobRunner::with_config_dir(
+                Box::new(crate::jobs::runner::DeviceTransports),
+                config_dir.clone(),
+            ),
             has_ui,
             config_dir,
             last_agent_activity: None,
@@ -851,6 +858,7 @@ impl Session {
             profiles: self.profiles.clone(),
             prefs: self.prefs.clone(),
             machines: self.machines.clone(),
+            jobs: Arc::clone(&self.jobs),
             has_ui: self.has_ui,
             config_dir: self.config_dir.clone(),
             last_agent_activity: None,
@@ -884,6 +892,13 @@ impl Session {
         let result = self.run_command(command, serde_json::Value::Null, origin);
         self.prune_pending();
         result
+    }
+
+    /// Replaces the job runner with one that opens its transports through
+    /// `transports` (tests pass scripted ones), writing the cut log and the
+    /// machines in this session's config dir.
+    pub fn use_transports(&mut self, transports: Box<dyn crate::jobs::TransportFactory>) {
+        self.jobs = crate::jobs::JobRunner::with_config_dir(transports, self.config_dir.clone());
     }
 
     /// The gate every save of this session passes, so two saves never
@@ -1175,6 +1190,9 @@ impl Session {
             None => return Err(format!("the cut log has no cut {entry}")),
             Some(e) if e.is_calibration() => {
                 return Err(crate::cutlog::CALIBRATION_NOT_RATED.to_string());
+            }
+            Some(e) if e.is_test() => {
+                return Err(crate::cutlog::TEST_NOT_RATED.to_string());
             }
             Some(_) => {}
         }

@@ -1,0 +1,15 @@
+//! The job engine: jobs frozen at the click, run one after another on
+//! each machine, with a start check before every knife step. Shared by
+//! the window and agents, outside the session lock.
+
+pub mod check;
+pub mod freeze;
+pub mod runner;
+pub mod state;
+
+pub use freeze::{freeze, snapshot_of};
+pub use runner::{JobRunner, TransportFactory};
+pub use state::{
+    Check, CheckReason, FrozenJob, FrozenStep, JobId, JobState, JobView, Payload, Setup, StepState,
+    ToolLine,
+};

@@ -10,6 +10,7 @@ pub mod cutlog;
 pub mod export;
 pub mod gate;
 pub mod job;
+pub mod jobs;
 pub mod lasso;
 pub mod machines;
 mod memo;

@@ -1,0 +1,247 @@
+//! What a job is: frozen at the click, then a state the runner moves on.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use flatcraft_core::document::{Step, Tool};
+use flatcraft_device::PlotterProfile;
+use flatcraft_device::gpgl::CheckedJob;
+use serde::Serialize;
+
+use crate::job::JobResult;
+use crate::machines::MachineId;
+use crate::session::{JobSummary, Origin};
+
+/// A job's id, unique in the runner of one process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(transparent)]
+pub struct JobId(pub u64);
+
+/// The tool line of a start check: a blade with the setting to turn its
+/// cap to, or a pen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ToolLine {
+    Blade { setting: Option<String> },
+    Pen,
+}
+
+impl ToolLine {
+    /// The line for `tool` with the material's blade hint (like "blade 3",
+    /// read as the setting "3").
+    pub fn of(tool: Tool, blade_hint: Option<&str>) -> Self {
+        match tool {
+            Tool::Pen => Self::Pen,
+            Tool::Blade => Self::Blade {
+                setting: blade_hint.map(blade_setting),
+            },
+        }
+    }
+
+    pub fn tool(&self) -> Tool {
+        match self {
+            Self::Blade { .. } => Tool::Blade,
+            Self::Pen => Tool::Pen,
+        }
+    }
+
+    /// The blade setting, `None` for a pen or a blade without one.
+    pub fn setting(&self) -> Option<&str> {
+        match self {
+            Self::Blade { setting } => setting.as_deref(),
+            Self::Pen => None,
+        }
+    }
+}
+
+/// The setting in a material's blade hint: "blade 3" gives "3"; any other
+/// text is the setting as it is.
+pub fn blade_setting(hint: &str) -> String {
+    let t = hint.trim();
+    match t.get(..6) {
+        Some(head) if head.eq_ignore_ascii_case("blade ") => t[6..].trim().to_string(),
+        _ => t.to_string(),
+    }
+}
+
+/// Why a job waits for the start check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "reason", rename_all = "snake_case")]
+pub enum CheckReason {
+    /// The job's first step.
+    Start,
+    /// A step after the first.
+    NextStep,
+    /// The job was paused and goes on.
+    Resume,
+    /// The job before it on this machine failed, with that reason.
+    AfterFailure(String),
+}
+
+/// The start check: what the person (or an agent allowed to start cuts)
+/// confirms before the knife moves. The window and `jobs.get` show the
+/// same content.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Check {
+    pub reason: CheckReason,
+    pub job: String,
+    pub machine: String,
+    pub model: String,
+    pub connected: bool,
+    /// 0-based.
+    pub step_index: usize,
+    pub step_count: usize,
+    pub step_name: String,
+    pub mat: String,
+    /// The mat is still loaded from the step before: do not move it.
+    pub mat_stays_loaded: bool,
+    pub material: String,
+    pub speed: u8,
+    pub force: u8,
+    pub passes: u32,
+    pub tool: ToolLine,
+    /// What differs from the step before, or for the first step from the
+    /// last job on this machine, one sentence each.
+    pub changes: Vec<String>,
+    pub note: String,
+}
+
+/// Where a job is.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a few jobs at a time; the check is matched on, not boxed"
+)]
+pub enum JobState {
+    /// Planned on a worker from a snapshot taken at the click.
+    Preparing,
+    Queued,
+    /// Waits for the start check.
+    Waiting(Check),
+    Running {
+        step: usize,
+        progress: f64,
+        left_s: f64,
+    },
+    Paused {
+        step: usize,
+        progress: f64,
+    },
+    Done,
+    Failed(String),
+    Stopped,
+    /// Removed before it ran.
+    Cancelled,
+}
+
+impl JobState {
+    /// True for a job that still holds or waits for its machine.
+    pub fn is_active(&self) -> bool {
+        matches!(
+            self,
+            Self::Preparing
+                | Self::Queued
+                | Self::Waiting(_)
+                | Self::Running { .. }
+                | Self::Paused { .. }
+        )
+    }
+}
+
+/// Where a step of a job is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepState {
+    Pending,
+    Running,
+    Done,
+    Failed,
+    Stopped,
+}
+
+/// What a step sends.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Payload {
+    /// Plotter commands for a GPGL machine (File Output, the test machine,
+    /// a plotter).
+    Gpgl(CheckedJob),
+    /// The bytes of an export file. An export machine writes one file with
+    /// a layer per step: the first step carries it, later steps carry
+    /// nothing.
+    Export(Vec<u8>),
+    /// A job for the Simulator: nothing is written or cut.
+    Simulate(Arc<JobResult>),
+}
+
+/// One step, frozen at the click.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrozenStep {
+    pub step: Step,
+    /// The material's name.
+    pub material: String,
+    pub speed: u8,
+    pub force: u8,
+    pub passes: u32,
+    pub tool: ToolLine,
+    pub payload: Payload,
+    pub summary: JobSummary,
+    pub estimate_s: f64,
+}
+
+/// What was in a machine before a job: tool, blade setting, material and
+/// mat, with names, for the changes of the first step's check.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Setup {
+    pub tool: Option<Tool>,
+    pub blade: Option<String>,
+    pub material_id: Option<String>,
+    pub material: Option<String>,
+    pub mat_id: Option<String>,
+    pub mat: Option<String>,
+}
+
+/// A job, frozen at the click: everything it sends and shows. A document
+/// changed later never leaks into it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrozenJob {
+    /// The job name, sanitised: the stem of the files it writes.
+    pub name: String,
+    /// The document's name.
+    pub document: String,
+    pub path: Option<PathBuf>,
+    pub machine: MachineId,
+    /// PNG.
+    pub thumbnail: Arc<Vec<u8>>,
+    pub mat_id: String,
+    pub mat: String,
+    pub steps: Vec<FrozenStep>,
+    pub origin: Origin,
+    /// The machine's profile as it was at the click.
+    pub profile: PlotterProfile,
+    /// Where a file or export machine writes, decided at the click; `None`
+    /// for a machine that asks (the window fills it from its save dialog).
+    /// A file job without a folder fails before anything is written.
+    pub folder: Option<PathBuf>,
+    /// The keep mode of the objects the job cuts, for the cut log.
+    pub keep_mode: Option<String>,
+    /// What the machine had in it last, as remembered at the click. A job
+    /// that ran on the machine in this process since says it better.
+    pub previous: Setup,
+}
+
+/// A job as the window and agents see it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct JobView {
+    pub id: JobId,
+    pub name: String,
+    pub machine: MachineId,
+    pub machine_name: String,
+    pub state: JobState,
+    /// Each step's name and state.
+    pub steps: Vec<(String, StepState)>,
+    pub files: Vec<PathBuf>,
+    /// PNG; empty while the job is prepared.
+    #[serde(skip)]
+    pub thumbnail: Arc<Vec<u8>>,
+}
