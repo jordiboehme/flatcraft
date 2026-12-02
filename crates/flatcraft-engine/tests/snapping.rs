@@ -724,3 +724,43 @@ fn the_index_of_20000_leaves_in_nested_groups_is_built_fast_enough_for_a_drag() 
     // Once per drag, in a debug build too: a loose bound.
     assert!(took < std::time::Duration::from_secs(2), "{took:?}");
 }
+
+#[test]
+fn import_noise_still_lines_up_at_the_same_offset() {
+    // Imported edges a few millionths off the grid lines at 20 and 70
+    // are one place on screen: both show, and the object edge leads by
+    // its kind.
+    let idx = TargetIndex::new(
+        vec![cand(1, Rect::new(0.0, 20.000003, 50.0, 69.999997))],
+        None,
+    );
+    let s = snap_move(
+        Rect::new(120.0, 21.5, 170.0, 71.5),
+        &scene(&idx, Some(GRID)),
+    );
+    let y = s.y.unwrap();
+    let kinds: Vec<(Kind, f64)> = y.matches.iter().map(|m| (m.line.kind, m.line.at)).collect();
+    assert_eq!(y.matches[0].line.kind, Kind::ObjectEdge, "{kinds:?}");
+    let at = |k: Kind, v: f64| kinds.iter().any(|(kk, a)| *kk == k && (a - v).abs() < 1e-5);
+    assert!(
+        at(Kind::ObjectEdge, 70.0) && at(Kind::Grid, 70.0),
+        "{kinds:?}"
+    );
+    assert!(
+        at(Kind::ObjectEdge, 20.0) && at(Kind::Grid, 20.0),
+        "{kinds:?}"
+    );
+}
+
+#[test]
+fn places_a_device_unit_apart_are_not_one() {
+    // 0.05 mm is one unit of the Cameo: two lines that far apart are two.
+    let idx = TargetIndex::new(vec![cand(1, Rect::new(0.0, 400.0, 70.05, 410.0))], None);
+    let s = snap_point(Point::new(71.0, 500.0), &scene(&idx, Some(GRID)));
+    let x = s.x.unwrap();
+    assert!(
+        x.matches.iter().all(|m| m.line.kind == Kind::ObjectEdge),
+        "{:?}",
+        x.matches
+    );
+}

@@ -332,7 +332,7 @@ pub const CROSS_ARM: f32 = 3.0;
 /// How far outside its box a size marker sits, in points.
 pub const SIZE_OFFSET: f32 = 6.0;
 /// Two places closer than this (mm) are one, as in the core.
-const SAME_MM: f64 = 1e-6;
+const SAME_MM: f64 = snapping::SAME_PLACE_MM;
 
 /// The range of `r` on `axis`.
 fn on(axis: Axis, r: kurbo::Rect) -> (f64, f64) {
@@ -582,8 +582,8 @@ pub fn draw(
         }
     }
 
-    // Each equal gap once, with its width above it (right of it when it
-    // runs down).
+    // Each equal gap once, with its width centred on it: above a gap
+    // across, beside a gap down.
     let mut gaps: Vec<Gap> = Vec::new();
     for m in matches {
         if let Source::Gaps(gs) = &m.line.source {
@@ -611,18 +611,41 @@ pub fn draw(
         // A gap on x is marked by a line across it, so its ticks run down.
         let (tick, _) = dirs(g.axis);
         ticked(painter, a, b, tick, stroke);
+        let galley = painter.layout_no_wrap(gap_label(g.to - g.from), metrics::small(), pick);
+        let pad = metrics::SPACE_2;
+        let size = galley.size() + Vec2::splat(2.0 * pad);
         let centre = a + (b - a) / 2.0;
-        let (at, align) = match g.axis {
-            Axis::X => (
+        // Centred on the gap, just off its marker; when the gap is too
+        // narrow for it, past the boxes instead of over them.
+        let (anchor, align) = match g.axis {
+            Axis::X if size.x <= (b.x - a.x).abs() => (
                 centre - Vec2::Y * metrics::SPACE_2,
                 egui::Align2::CENTER_BOTTOM,
             ),
-            Axis::Y => (
+            Axis::X => (
+                Pos2::new(
+                    centre.x,
+                    view.mm_to_screen(point(g.axis, g.from, c0)).y - metrics::SPACE_2,
+                ),
+                egui::Align2::CENTER_BOTTOM,
+            ),
+            Axis::Y if size.y <= (b.y - a.y).abs() => (
                 centre + Vec2::X * metrics::SPACE_4,
                 egui::Align2::LEFT_CENTER,
             ),
+            Axis::Y => (
+                Pos2::new(
+                    view.mm_to_screen(point(g.axis, g.from, c1)).x + metrics::SPACE_4,
+                    centre.y,
+                ),
+                egui::Align2::LEFT_CENTER,
+            ),
         };
-        painter.text(at, align, gap_label(g.to - g.from), metrics::small(), pick);
+        // On a patch of the mat, so grid and guide lines do not run
+        // through the text.
+        let r = align.anchor_size(anchor, size);
+        painter.rect_filled(r, metrics::SPACE_2, canvas::rgb(mat_rgb));
+        painter.galley(r.min + Vec2::splat(pad), galley, pick);
     }
 
     // A size marker on the resized box and on each box of the size it

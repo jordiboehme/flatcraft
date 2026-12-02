@@ -1012,3 +1012,133 @@ fn gap_labels_have_one_decimal() {
     assert_eq!(flatcraft::ui::canvas_snap::gap_label(10.0), "10 mm");
     assert_eq!(flatcraft::ui::canvas_snap::gap_label(9.96), "10 mm");
 }
+
+/// Three squares 10 mm apart (20..190) and a fourth at 250..300, selected,
+/// with only equal spacing on, the canvas at `px_per_mm` around `x`,45.
+fn gap_row(
+    dir: &tempfile::TempDir,
+    px_per_mm: f32,
+    x: f64,
+) -> (SharedSession, u64, AppHarness, CanvasView) {
+    let s = session(dir);
+    import_square(&s);
+    square_moved(&s, 60.0, 0.0);
+    square_moved(&s, 120.0, 0.0);
+    let d = square_moved(&s, 230.0, 0.0);
+    let (mut h, _) = rig(dir, s.clone(), kurbo::Point::new(160.0, 45.0));
+    let v = set_zoom(&mut h, px_per_mm, kurbo::Point::new(x, 45.0));
+    select(&s, &[d]);
+    only(
+        &mut h,
+        Targets {
+            equal_spacing: true,
+            ..NONE
+        },
+    );
+    (s, d, h, v)
+}
+
+/// Where each "10 mm" was painted last frame.
+fn gap_label_rects(h: &AppHarness) -> Vec<egui::Rect> {
+    painted(h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) if t.galley.text() == "10 mm" => {
+                Some(t.galley.rect.translate(t.pos.to_vec2()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_gap_label_sits_centred_above_its_marker() {
+    let dir = tempfile::tempdir().unwrap();
+    // 4 pt per mm: a gap of 10 mm is 40 pt, room for its label; the row
+    // from the first square to the dragged one is still on screen.
+    let (_s, _d, mut h, v) = gap_row(&dir, 4.0, 170.0);
+    drag_to(&mut h, mm(&v, 275.0, 45.0), mm(&v, 226.5, 45.0));
+    let rects = gap_label_rects(&h);
+    assert_eq!(rects.len(), 3, "{rects:?}");
+    for (r, gap) in rects.iter().zip([75.0, 135.0, 195.0]) {
+        let c = mm(&v, gap, 45.0);
+        assert!((r.center().x - c.x).abs() < 0.5, "centred on {gap}: {r:?}");
+        assert!(
+            r.bottom() <= c.y && r.bottom() > c.y - 10.0,
+            "on the marker: {r:?}"
+        );
+    }
+}
+
+#[test]
+fn a_gap_label_wider_than_its_gap_goes_above_the_row() {
+    let dir = tempfile::tempdir().unwrap();
+    // 2 pt per mm: a gap of 10 mm is 20 pt, narrower than "10 mm".
+    let (_s, _d, mut h, v) = gap_row(&dir, 2.0, 160.0);
+    drag_to(&mut h, mm(&v, 275.0, 45.0), mm(&v, 226.5, 45.0));
+    let rects = gap_label_rects(&h);
+    assert_eq!(rects.len(), 3, "{rects:?}");
+    let top = mm(&v, 0.0, 20.0).y;
+    for (r, gap) in rects.iter().zip([75.0, 135.0, 195.0]) {
+        assert!((r.center().x - mm(&v, gap, 0.0).x).abs() < 0.5, "{r:?}");
+        assert!(
+            r.bottom() <= top,
+            "above the row, not over the boxes: {r:?}"
+        );
+    }
+}
+
+#[test]
+fn the_grid_and_an_object_edge_at_one_place_both_show() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = import_square(&s); // 20..70
+    square_moved(&s, 130.0, 50.0); // 150..200 across, 70..120 down
+    let (mut h, v) = rig(&dir, s.clone(), kurbo::Point::new(110.0, 80.0));
+    select(&s, &[id]);
+    only(
+        &mut h,
+        Targets {
+            grid: true,
+            object_edges: true,
+            ..NONE
+        },
+    );
+    // Down by 51.5: its top (71.5) goes back to 70, where the grid line
+    // and the other square's top (a few millionths off) are one place.
+    drag_to(&mut h, mm(&v, 32.0, 45.0), mm(&v, 32.0, 96.5));
+    use flatcraft_engine::snapping::{Axis, Kind};
+    let at_70 = |k: Kind| {
+        app(&h)
+            .ui
+            .prepare
+            .snap_matches
+            .iter()
+            .any(|m| m.axis == Axis::Y && m.line.kind == k && (m.line.at - 70.0).abs() < 1e-3)
+    };
+    assert!(at_70(Kind::Grid), "{:?}", app(&h).ui.prepare.snap_matches);
+    assert!(
+        at_70(Kind::ObjectEdge),
+        "{:?}",
+        app(&h).ui.prepare.snap_matches
+    );
+    // One guide out to the other square, and the brighter grid line.
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    let mat = flatcraft::ui::canvas::mat_rgb(&snap);
+    let bright =
+        flatcraft::ui::canvas::rgb(flatcraft::ui::canvas::contrast_colour(mat)).gamma_multiply(0.8);
+    let y = mm(&v, 0.0, 70.0).y;
+    let flat = |p: &[Pos2; 2]| (p[0].y - y).abs() < 0.5 && (p[1].y - y).abs() < 0.5;
+    let reach = mm(&v, 200.0, 0.0).x;
+    assert!(
+        teal_lines(&mut h)
+            .iter()
+            .any(|p| flat(p) && p[0].x.max(p[1].x) >= reach),
+        "a guide out to the other square"
+    );
+    assert!(
+        lines_in(&h, bright).iter().any(flat),
+        "the grid line, brighter"
+    );
+}

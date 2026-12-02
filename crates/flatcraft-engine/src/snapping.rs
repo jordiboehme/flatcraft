@@ -15,11 +15,11 @@
 //!   the target's kind is switched on (`Targets`).
 //! - The pair with the smallest `|distance|` wins, and its distance is the
 //!   offset of the axis. The nearest wins over the order of kinds.
-//! - A tie (within `1e-6` mm of the same `|distance|`) with the same signed
+//! - A tie (within `SAME_PLACE_MM` of the same `|distance|`) with the same signed
 //!   offset keeps both. With opposite signs the kind decides, in the order
 //!   of `Kind` (object edges, object centres, equal spacing, matching sizes,
 //!   mat edges, grid), then the smaller target coordinate (left or up).
-//! - After the winning offset, every pair whose distance is within `1e-6` of
+//! - After the winning offset, every pair whose distance is within `SAME_PLACE_MM` of
 //!   it is a match too: all lines that line up with the same move show.
 //! - Nothing is sticky: each call starts from the raw position.
 //!
@@ -54,6 +54,11 @@ use serde::{Deserialize, Serialize};
 
 /// Two values closer than this are the same.
 const EPS: f64 = 1e-6;
+
+/// Two snap offsets or lines closer than this (mm) are one place: far
+/// below one device unit (0.05 mm on the Cameo), and far above the float
+/// noise an import leaves on coordinates (an edge at 69.9999989 for 70).
+pub const SAME_PLACE_MM: f64 = 1e-4;
 
 /// A gap narrower than this is touching, not spacing.
 pub const MIN_GAP_MM: f64 = 0.01;
@@ -446,7 +451,7 @@ pub fn snap_axis(
     let nearest = pairs.iter().map(|p| p.d.abs()).min_by(f64::total_cmp)?;
     let winner = pairs
         .iter()
-        .filter(|p| p.d.abs() <= nearest + EPS)
+        .filter(|p| p.d.abs() <= nearest + SAME_PLACE_MM)
         .min_by(|a, b| {
             a.line
                 .kind
@@ -458,7 +463,7 @@ pub fn snap_axis(
 
     let mut matches: Vec<Match> = pairs
         .into_iter()
-        .filter(|p| (p.d - offset).abs() <= EPS)
+        .filter(|p| (p.d - offset).abs() <= SAME_PLACE_MM)
         .map(|p| Match {
             axis,
             moving: p.moving,
@@ -937,7 +942,7 @@ pub fn snap_resize(r: &Resize, scene: &Scene) -> Option<ResizeSnap> {
     };
     // What lines up at the new factors: the pairs that are now on a line.
     let exact = Scene {
-        tolerance_mm: EPS,
+        tolerance_mm: SAME_PLACE_MM,
         ..*scene
     };
     let mut matches: Vec<Match> = Vec::new();
@@ -952,7 +957,7 @@ pub fn snap_resize(r: &Resize, scene: &Scene) -> Option<ResizeSnap> {
             d.axis == m.axis
                 && d.moving == m.moving
                 && d.line.kind == m.line.kind
-                && (d.line.at - m.line.at).abs() <= EPS
+                && (d.line.at - m.line.at).abs() <= SAME_PLACE_MM
         })
     };
     matches.sort_by_key(|m| !first(m));
