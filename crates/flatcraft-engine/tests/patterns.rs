@@ -117,10 +117,10 @@ fn random_sets() -> Vec<BTreeSet<PatternTest>> {
 
 /// The number of items of a test.
 fn parts_of(t: PatternTest) -> u8 {
-    if matches!(t, PatternTest::Tips | PatternTest::Details) {
-        2
-    } else {
-        1
+    match t {
+        PatternTest::Tips => 4,
+        PatternTest::Details => 2,
+        _ => 1,
     }
 }
 
@@ -194,15 +194,16 @@ fn every_test_keeps_its_number_and_labels() {
         }
     }
     let ls = |t, i| labels(&item_paths(t, i, &LADDER, false));
-    let tips0 = ls(PatternTest::Tips, 0);
-    let tips1 = ls(PatternTest::Tips, 1);
-    for a in [15, 30, 45, 60] {
-        assert!(tips0.contains(&format!("6-tip-{a}")), "{tips0:?}");
-        assert!(!tips1.contains(&format!("6-tip-{a}")), "{tips1:?}");
-    }
-    for a in [90, 120, 150, 170] {
-        assert!(tips1.contains(&format!("6-tip-{a}")), "{tips1:?}");
-        assert!(!tips0.contains(&format!("6-tip-{a}")), "{tips0:?}");
+    // The tips are four items of two, in angle order.
+    for (index, pair) in [[15, 30], [45, 60], [90, 120], [150, 170]]
+        .into_iter()
+        .enumerate()
+    {
+        let tips = ls(PatternTest::Tips, index as u8);
+        let want: BTreeSet<String> = std::iter::once("6-number".to_string())
+            .chain(pair.iter().map(|a| format!("6-tip-{a}")))
+            .collect();
+        assert_eq!(tips, want, "tips item {index}");
     }
     let want = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
     assert_eq!(
@@ -219,10 +220,10 @@ fn every_test_keeps_its_number_and_labels() {
         patterns::NO_OVERCUT_LABEL,
         format!("{P}7-{}", patterns::NO_OVERCUT_PART)
     );
-    // Thirteen items at most: two for the tips and the details.
+    // Fifteen items at most: four for the tips, two for the details.
     let all: BTreeSet<PatternTest> = PatternTest::ALL.into();
     let list = items(&all, &LADDER);
-    assert_eq!(list.len(), 13);
+    assert_eq!(list.len(), 15);
     let order: Vec<(PatternTest, u8)> = list.iter().map(|i| (i.test, i.index)).collect();
     let mut sorted = order.clone();
     sorted.sort();
@@ -466,12 +467,9 @@ fn apex_angle(p: &CutPath) -> f64 {
 
 #[test]
 fn the_tips_hold_eight_angles_pointing_up() {
-    let mut paths = item_paths(PatternTest::Tips, 0, &LADDER, false).to_vec();
-    paths.extend(
-        item_paths(PatternTest::Tips, 1, &LADDER, false)
-            .iter()
-            .cloned(),
-    );
+    let paths: Vec<CutPath> = (0..4)
+        .flat_map(|i| item_paths(PatternTest::Tips, i, &LADDER, false).to_vec())
+        .collect();
     let tips: Vec<&CutPath> = paths
         .iter()
         .filter(|p| {
@@ -605,14 +603,20 @@ fn the_layout_holds_between_entries() {
 
 #[test]
 fn same_input_same_layout() {
+    // Fresh builds, past the cache, so no other test's cache use matters.
     let set = everything();
-    let a = frontier(&set, &LADDER);
-    patterns::clear_cache();
-    let b = frontier(&set, &LADDER);
-    assert!(!std::sync::Arc::ptr_eq(&a, &b), "the cache was cleared");
+    let a = patterns::build_frontier(&set, &LADDER);
+    let b = patterns::build_frontier(&set, &LADDER);
     assert_eq!(a.entries(), b.entries());
-    // The cache hands out the same table.
-    assert!(std::sync::Arc::ptr_eq(&b, &frontier(&set, &LADDER)));
+    // The cache hands out the same table, and it equals a fresh one.
+    let cached = frontier(&set, &LADDER);
+    assert!(std::sync::Arc::ptr_eq(&cached, &frontier(&set, &LADDER)));
+    assert_eq!(cached.entries(), a.entries());
+    // clear_cache makes the next call build again.
+    patterns::clear_cache();
+    let again = frontier(&set, &LADDER);
+    assert!(!std::sync::Arc::ptr_eq(&cached, &again));
+    assert_eq!(again.entries(), a.entries());
 }
 
 #[test]
@@ -648,10 +652,11 @@ fn quick_check_at_full_width_is_low() {
 
 #[test]
 fn the_table_is_fast_enough() {
+    // A fresh build past the cache, so another test filling the cache
+    // first cannot make it look faster.
     let set = everything();
-    patterns::clear_cache();
     let t = Instant::now();
-    let f = frontier(&set, &LADDER);
+    let f = patterns::build_frontier(&set, &LADDER);
     let build = t.elapsed();
     eprintln!(
         "Everything with the ladder: {} entries, built in {build:?}",
@@ -793,15 +798,18 @@ fn without_a_mat_the_strip_follows_the_cutting_area() {
     let mut s = narrow_roll_session(&dir, 500.0);
     let r = run(&mut s, "tools.test_patterns", json!({ "layout": "strip" }));
     assert_eq!(r["width_mm"].as_f64().unwrap(), 490.0, "{r}");
-    // A narrow roll: the pattern is never narrower than its widest test.
+    // A narrow roll (cutting area 140 mm): the pattern fits it, never
+    // narrower than its widest test.
     let dir = tempfile::tempdir().unwrap();
     let mut s = narrow_roll_session(&dir, 150.0);
     let r = run(&mut s, "tools.test_patterns", json!({ "layout": "strip" }));
     let min = frontier(&quick(), &LADDER).min_width();
-    assert_eq!(r["width_mm"].as_f64().unwrap(), min.max(150.0), "{r}");
+    assert!(min <= 140.0, "{min}");
+    assert_eq!(r["width_mm"].as_f64().unwrap(), 140.0, "{r}");
 }
 
 #[test]
+#[ignore = "Task 7 moves this caller: the Quick check now fits a 140 mm area, so no larger_than_area issue; Task 7 tests the new hint"]
 fn the_strip_says_it_needs_200_mm_of_cutting_width() {
     // The command and the window say it before the strip is made.
     let description = registry::get("tools.test_patterns").unwrap().description();

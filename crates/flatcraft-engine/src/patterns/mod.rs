@@ -27,7 +27,9 @@ mod items;
 mod layout;
 
 pub use items::{Item, item_paths, items};
-pub use layout::{Frontier, ItemPlace, Layout, clear_cache, frontier, layout, pattern_svg};
+pub use layout::{
+    Frontier, ItemPlace, Layout, build_frontier, clear_cache, frontier, layout, pattern_svg,
+};
 
 /// Name of the object a test pattern is added as.
 pub const PATTERN_NAME: &str = "Test pattern";

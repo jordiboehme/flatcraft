@@ -365,15 +365,12 @@ fn tip(angle: u32, ax: f64, ay: f64) -> Mark {
     polygon(&[(ax, ay), (ax + dx, ay + dy), (ax - dx, ay + dy)])
 }
 
-/// One row of V tips, [`TIP_GAP_MM`] between the bases of neighbours:
-/// the narrow half of [`TIP_ANGLES`] (`index` 0) or the wide half.
+/// One pair of V tips, [`TIP_GAP_MM`] between their bases: the angles
+/// `2 * index` and `2 * index + 1` of [`TIP_ANGLES`], so no item is wider
+/// than it must be and the pattern still fits a narrow scrap.
 fn tips(index: u8) -> Test {
-    let half = TIP_ANGLES.len() / 2;
-    let row = if index == 0 {
-        &TIP_ANGLES[..half]
-    } else {
-        &TIP_ANGLES[half..]
-    };
+    let first = 2 * usize::from(index);
+    let row = &TIP_ANGLES[first..first + 2];
     let mut parts = Vec::new();
     let mut x = 0.0;
     for angle in row {
@@ -445,7 +442,8 @@ fn force_ladder(ladder: &Ladder) -> Test {
 /// How many items `test` is packed as.
 pub(super) fn item_count(test: PatternTest) -> u8 {
     match test {
-        PatternTest::Details | PatternTest::Tips => 2,
+        PatternTest::Details => 2,
+        PatternTest::Tips => (TIP_ANGLES.len() / 2) as u8,
         _ => 1,
     }
 }

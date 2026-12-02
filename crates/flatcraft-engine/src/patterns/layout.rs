@@ -116,8 +116,10 @@ impl Frontier {
 }
 
 /// Packs the items of `tests` at every table width and keeps the
-/// frontier.
-fn build(tests: &BTreeSet<PatternTest>, ladder: &Ladder) -> Frontier {
+/// frontier, without the cache: [`frontier`] is the one to call. Public
+/// for tests that must build afresh without clearing the shared cache.
+#[doc(hidden)]
+pub fn build_frontier(tests: &BTreeSet<PatternTest>, ladder: &Ladder) -> Frontier {
     let list = items(tests, ladder);
     if list.is_empty() {
         let side = 2.0 * MARGIN_MM;
@@ -147,18 +149,9 @@ fn build(tests: &BTreeSet<PatternTest>, ladder: &Ladder) -> Frontier {
     if widths.last().is_some_and(|w| w_max - w > LOOKUP_EPS) {
         widths.push(w_max);
     }
-    let mut entries: Vec<(f64, f64, Vec<ItemPlace>)> = Vec::new();
-    for w in widths {
+    let pack_at = |w: f64| {
         let area = Rect::new(MARGIN_MM, MARGIN_MM, w - MARGIN_MM, OPEN_HEIGHT_MM);
         let packing = pack(&packed, &[], area, GAP_MM);
-        debug_assert!(packing.did_not_fit.is_empty(), "{w}: every item fits");
-        if !packing.did_not_fit.is_empty() {
-            continue;
-        }
-        let h = packing.bottom + MARGIN_MM;
-        if entries.last().is_some_and(|e| h >= e.1 - LOWER_EPS) {
-            continue;
-        }
         let mut places: Vec<ItemPlace> = packing
             .placed
             .iter()
@@ -170,7 +163,26 @@ fn build(tests: &BTreeSet<PatternTest>, ladder: &Ladder) -> Frontier {
             })
             .collect();
         places.sort_by_key(|p| (p.test, p.index));
+        (
+            packing.did_not_fit.is_empty(),
+            packing.bottom + MARGIN_MM,
+            places,
+        )
+    };
+    let mut entries: Vec<(f64, f64, Vec<ItemPlace>)> = Vec::new();
+    for w in widths {
+        let (all_fit, h, places) = pack_at(w);
+        debug_assert!(all_fit, "{w}: every item fits");
+        if !all_fit || entries.last().is_some_and(|e| h >= e.1 - LOWER_EPS) {
+            continue;
+        }
         entries.push((w, h, places));
+    }
+    if entries.is_empty() {
+        // Never happens (every item fits from `w_min` on), but a table
+        // is never empty: the one row at `w_max` is always there.
+        let (_, h, places) = pack_at(w_max);
+        entries.push((w_max, h, places));
     }
     Frontier { entries }
 }
@@ -183,7 +195,9 @@ fn frontier_cache() -> &'static Mutex<BTreeMap<FrontierKey, Arc<Frontier>>> {
 }
 
 /// The width table of `tests` with `ladder`, cached for the process (the
-/// ladder counts only when the force ladder is on).
+/// ladder counts only when the force ladder is on). The cache, like the
+/// item caches, holds one entry per distinct test set and ladder used, so
+/// it stays small.
 pub fn frontier(tests: &BTreeSet<PatternTest>, ladder: &Ladder) -> Arc<Frontier> {
     let key: FrontierKey = (tests.iter().copied().collect(), ladder_key(tests, ladder));
     if let Some(found) = frontier_cache()
@@ -194,7 +208,7 @@ pub fn frontier(tests: &BTreeSet<PatternTest>, ladder: &Ladder) -> Arc<Frontier>
         return found.clone();
     }
     // Built outside the lock, so a lookup of another table never waits.
-    let made = Arc::new(build(tests, ladder));
+    let made = Arc::new(build_frontier(tests, ladder));
     frontier_cache()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
