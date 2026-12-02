@@ -508,13 +508,6 @@ fn the_guide_has_ten_tests() {
         }
     }
     assert!(!patterns::GUIDE_INTRO.contains('\u{2014}'));
-    assert_eq!(patterns::guide_tests(&quick()), vec![1, 2, 3, 4, 5, 6]);
-    assert_eq!(
-        patterns::guide_tests(&everything()),
-        (1..=10).collect::<Vec<u8>>()
-    );
-    let rulers: BTreeSet<PatternTest> = [PatternTest::RulerX, PatternTest::RulerY].into();
-    assert_eq!(patterns::guide_tests(&rulers), vec![5]);
 }
 
 // ---------------------------------------------------------------- packing
@@ -864,8 +857,10 @@ fn test_patterns_adds_one_quick_check_at_full_width() {
         s.doc().selection.iter().map(|i| i.0).collect::<Vec<_>>(),
         vec![id]
     );
-    let notes = &s.doc().document.notes;
-    assert!(notes.contains(&patterns::guide_text(&[1, 2, 3, 4, 5, 6])));
+    assert!(
+        s.doc().document.notes.is_empty(),
+        "the notes stay as they are"
+    );
     run(&mut s, "edit.undo", json!({}));
     assert!(s.doc().document.objects.is_empty());
 }
@@ -908,9 +903,6 @@ fn test_patterns_takes_tests_and_a_height() {
     let want = frontier(&p.tests, &p.ladder).for_height(80.0).page.x;
     assert_eq!(r["width_mm"].as_f64().unwrap(), want, "{r}");
     assert_eq!(r["tests"], json!(["peel", "circles"]));
-    // The guide holds the tests that are on.
-    let notes = &s.doc().document.notes;
-    assert!(notes.contains(&patterns::guide_text(&[1, 8])), "{notes}");
     // tests wins over preset.
     let r = run(
         &mut s,
@@ -1585,7 +1577,7 @@ fn a_pattern_wider_than_a_narrow_roll_says_why_and_is_not_scaled() {
 }
 
 #[test]
-fn the_sheet_brings_its_reading_guide_into_the_notes() {
+fn a_pattern_leaves_the_project_notes_alone() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
     run(
@@ -1593,19 +1585,9 @@ fn the_sheet_brings_its_reading_guide_into_the_notes() {
         "document.append_notes",
         json!({ "text": "Blue vinyl, shiny side up." }),
     );
+    let before = s.doc().document.notes.clone();
     run(&mut s, "tools.test_patterns", json!({}));
-    let notes = s.doc().document.notes.clone();
-    assert!(notes.starts_with("Blue vinyl, shiny side up."), "{notes}");
-    assert!(notes.contains(&patterns::guide_text(&[1, 2, 3, 4, 5, 6])));
-    assert!(notes.contains(patterns::GUIDE_TITLE));
-    assert!(
-        !notes.contains("Overcut pair"),
-        "the Quick check has no test 7"
-    );
-    // Twice the same pattern: the guide is there once.
-    run(&mut s, "tools.test_patterns", json!({}));
-    assert_eq!(s.doc().document.notes, notes);
-    assert!(!notes.contains('\u{2014}'));
+    assert_eq!(s.doc().document.notes, before);
 }
 
 #[test]
@@ -1697,8 +1679,6 @@ fn the_overcut_pair_guide_holds_for_mirrored_material() {
         let sided = text.contains("left") || text.contains("right");
         assert!(!sided || text.contains("mirrored"), "{text}");
     }
-    let notes = patterns::guide_text(&[7]);
-    assert!(notes.contains(mirrored), "{notes}");
     let description = registry::get("tools.test_patterns").unwrap().description();
     assert!(description.contains("mirrored"), "{description}");
 }

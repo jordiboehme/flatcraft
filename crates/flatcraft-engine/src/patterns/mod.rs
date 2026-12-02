@@ -21,7 +21,6 @@ use std::collections::BTreeSet;
 use std::fmt::Write;
 
 use flatcraft_core::geometry::CutPath;
-use flatcraft_core::test_pattern::PatternTest;
 
 mod items;
 mod layout;
@@ -127,12 +126,6 @@ pub fn sheet_tests<'a>(geometry: impl IntoIterator<Item = &'a CutPath>) -> BTree
         .filter_map(|p| test_number(p.label.as_deref()?))
         .filter(|n| GUIDE.iter().any(|t| t.number == *n))
         .collect()
-}
-
-/// The guide numbers of `tests`, sorted, each once (both rulers are 5).
-pub fn guide_tests(tests: &BTreeSet<PatternTest>) -> Vec<u8> {
-    let numbers: BTreeSet<u8> = tests.iter().map(|t| t.number()).collect();
-    numbers.into_iter().collect()
 }
 
 // ---------------------------------------------------------------- test shape
@@ -397,15 +390,3 @@ pub const GUIDE: [GuideTest; 10] = [
         ],
     },
 ];
-
-/// The guide of the tests `numbers` as plain text, for the project notes.
-pub fn guide_text(numbers: &[u8]) -> String {
-    let mut s = format!("{GUIDE_TITLE}\n{GUIDE_INTRO}\n");
-    for t in GUIDE.iter().filter(|t| numbers.contains(&t.number)) {
-        let _ = write!(s, "\n{} {}: {}\n", t.number, t.name, t.look);
-        for l in t.lines {
-            let _ = writeln!(s, "- {}: {}.", l.seen, l.fix);
-        }
-    }
-    s
-}

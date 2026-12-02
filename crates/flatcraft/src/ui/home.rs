@@ -88,7 +88,7 @@ pub const NEW_CARDS: [NewCard; 4] = [
         icon: Icon::TestPatterns,
         title: "Test patterns",
         line: || "Check force, blade and size".into(),
-        hint: "A new project with numbered tests to cut before the real thing. It starts as a quick check across your material: switch tests on or off and drag its sides to fit any piece, even a scrap. The project notes and the Cut panel say how to read each test. Trust, but verify.",
+        hint: "A new project with numbered tests to cut before the real thing. It starts as a quick check across your material: switch tests on or off and drag its sides to fit any piece, even a scrap. The Cut panel says how to read each test. Trust, but verify.",
     },
 ];
 

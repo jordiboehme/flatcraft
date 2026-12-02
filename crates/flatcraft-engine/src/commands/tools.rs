@@ -133,7 +133,6 @@ fn run_test_patterns(
         let st = s.doc_mut();
         st.selection.clear();
         st.selection.insert(new);
-        append_guide(s, &pattern.tests)?;
         id = Some(new);
     }
     let mut out = pattern_reply(id, &pattern, layout.page);
@@ -143,27 +142,6 @@ fn run_test_patterns(
     Ok(Value::Object(out))
 }
 
-/// Adds the reading guide of `tests` to the project notes, unless the
-/// notes hold it already.
-fn append_guide(s: &mut Session, tests: &BTreeSet<PatternTest>) -> Result<(), CommandError> {
-    let guide = patterns::guide_text(&patterns::guide_tests(tests));
-    let notes = &s.doc().document.notes;
-    if notes.contains(guide.trim_end()) {
-        return Ok(());
-    }
-    let joined = if notes.trim().is_empty() {
-        guide
-    } else {
-        format!("{}\n\n{guide}", notes.trim_end())
-    };
-    if joined.chars().count() > super::notes::MAX_NOTES_CHARS {
-        // The pattern is there; only the notes have no room for the guide.
-        return Ok(());
-    }
-    s.doc_mut().document.notes = joined;
-    Ok(())
-}
-
 command!(
     ToolsTestPatterns,
     id: "tools.test_patterns",
@@ -171,7 +149,7 @@ command!(
     mutates: true,
     params: TestPatternsParams,
     run: run_test_patterns,
-    description: "Adds a test pattern, to cut on a real machine before the real job: one object named 'Test pattern' that holds numbered tests. Every test has its number cut next to it in small digits (4 mm), and the numbers never change. The tests, by key and number: peel 1 (two 20 mm squares, one with a 10 mm triangle inside, one with a 12 mm circle), offset 2 (a 30 mm square, a 25 mm circle and an 8-point star 40 mm wide), details 3 (slits and bars 0.3 to 1.5 mm, islands of 1 to 5 mm in a 15 mm frame, letters 4 to 10 mm high in IBM Plex Sans), mirror 4 (an asymmetric F, stem on the left, arms pointing right, 20 mm tall), ruler_x 5 (a 100 mm ruler across, 10 mm ticks), ruler_y 5 (a 100 mm ruler along the feed), tips 6 (V tips of 15 to 170 degrees, legs 20 mm), overcut_pair 7 (two 25 mm squares, the left one cut with no overcut whatever the material says; the right one when the material is cut mirrored), circles 8 (radius 0.5 to 25 mm), s_curve 9 (an S curve) and force_ladder 10 (small squares each cut at its own force; it needs Steps, which FlatCraft does not have yet, so it is refused for now). preset picks the tests: quick_check (default: 1, 2, 3, 4, ruler_x and 6, the usual check before a job), everything (every test, for a new machine or blade) or force_only (the peel test); tests (a list of keys) wins over preset. Size: the tests keep their size and are packed onto a page; give width_mm (the height follows: the least height for that width) or height_mm (the width follows: the least width for that height), not both. The default is the width of the cutting area. A width or height below the smallest the tests allow is refused, and the refusal names the smallest (the widest test plus a 4 mm border; the ruler across makes about 113 mm). With add_to_document (default true) the pattern is added with its page's top-left at the top-left of the cutting area, selected, and the guide to reading its tests (what to look at, which setting to change and which way) is added to the project notes. A pattern is always cut with All lines (every line on its own, so the overcut pair keeps its square without overcut), at its true size and the right way round: object.scale, object.rotate, object.mirror, object.circular_copies, object.link and linked copies refuse it, and object.set_cut_options refuses a change of its mode, strokes or threshold (its overcut can change). Change its tests, ladder or size with object.set_test_pattern. A pattern larger than the cutting area cannot be cut; it is never scaled. With svg_path the pattern is also written as an SVG file (agents may not write inside the FlatCraft config directory); the square without overcut does not travel with the file. A file with width_mm or height_mm needs no plotter. Returns {id (when added), width_mm, height_mm, tests: [key], min_width_mm, min_height_mm, svg_path (when written)}.",
+    description: "Adds a test pattern, to cut on a real machine before the real job: one object named 'Test pattern' that holds numbered tests. Every test has its number cut next to it in small digits (4 mm), and the numbers never change. The tests, by key and number: peel 1 (two 20 mm squares, one with a 10 mm triangle inside, one with a 12 mm circle), offset 2 (a 30 mm square, a 25 mm circle and an 8-point star 40 mm wide), details 3 (slits and bars 0.3 to 1.5 mm, islands of 1 to 5 mm in a 15 mm frame, letters 4 to 10 mm high in IBM Plex Sans), mirror 4 (an asymmetric F, stem on the left, arms pointing right, 20 mm tall), ruler_x 5 (a 100 mm ruler across, 10 mm ticks), ruler_y 5 (a 100 mm ruler along the feed), tips 6 (V tips of 15 to 170 degrees, legs 20 mm), overcut_pair 7 (two 25 mm squares, the left one cut with no overcut whatever the material says; the right one when the material is cut mirrored), circles 8 (radius 0.5 to 25 mm), s_curve 9 (an S curve) and force_ladder 10 (small squares each cut at its own force; it needs Steps, which FlatCraft does not have yet, so it is refused for now). preset picks the tests: quick_check (default: 1, 2, 3, 4, ruler_x and 6, the usual check before a job), everything (every test, for a new machine or blade) or force_only (the peel test); tests (a list of keys) wins over preset. Size: the tests keep their size and are packed onto a page; give width_mm (the height follows: the least height for that width) or height_mm (the width follows: the least width for that height), not both. The default is the width of the cutting area. A width or height below the smallest the tests allow is refused, and the refusal names the smallest (the widest test plus a 4 mm border; the ruler across makes about 113 mm). With add_to_document (default true) the pattern is added with its page's top-left at the top-left of the cutting area and selected. The Cut panel shows the guide to reading its tests (what to look at, which setting to change and which way); the project notes are left as they are. A pattern is always cut with All lines (every line on its own, so the overcut pair keeps its square without overcut), at its true size and the right way round: object.scale, object.rotate, object.mirror, object.circular_copies, object.link and linked copies refuse it, and object.set_cut_options refuses a change of its mode, strokes or threshold (its overcut can change). Change its tests, ladder or size with object.set_test_pattern. A pattern larger than the cutting area cannot be cut; it is never scaled. With svg_path the pattern is also written as an SVG file (agents may not write inside the FlatCraft config directory); the square without overcut does not travel with the file. A file with width_mm or height_mm needs no plotter. Returns {id (when added), width_mm, height_mm, tests: [key], min_width_mm, min_height_mm, svg_path (when written)}.",
 );
 
 // ---------------------------------------------------------------- tools.test_shape

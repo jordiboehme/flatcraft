@@ -18,7 +18,7 @@ use flatcraft_engine::session::Origin;
 use serde_json::json;
 
 /// The hover card of Home's Test patterns card (the spec's text).
-const CARD_HINT: &str = "A new project with numbered tests to cut before the real thing. It starts as a quick check across your material: switch tests on or off and drag its sides to fit any piece, even a scrap. The project notes and the Cut panel say how to read each test. Trust, but verify.";
+const CARD_HINT: &str = "A new project with numbered tests to cut before the real thing. It starts as a quick check across your material: switch tests on or off and drag its sides to fit any piece, even a scrap. The Cut panel says how to read each test. Trust, but verify.";
 
 #[test]
 fn home_test_patterns_makes_a_quick_check_at_once() {
@@ -42,7 +42,10 @@ fn home_test_patterns_makes_a_quick_check_at_once() {
         assert_eq!(objects[0].name, "Test pattern");
         let p = objects[0].test_pattern.as_ref().expect("a test pattern");
         assert_eq!(p.tests, Preset::QuickCheck.tests(LADDER_AVAILABLE));
-        assert!(st.doc().document.notes.contains(GUIDE_TITLE));
+        assert!(
+            st.doc().document.notes.is_empty(),
+            "the notes stay as they are"
+        );
     }
     assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
     assert!(app(&h).ui.toasts.is_empty(), "{:?}", app(&h).ui.toasts);
