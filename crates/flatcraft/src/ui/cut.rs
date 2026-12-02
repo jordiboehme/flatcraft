@@ -1573,9 +1573,9 @@ pub const ASKS_WHERE: &str = "Asks where to save.";
 /// a send now queues behind them.
 pub fn queued_behind(n: usize) -> String {
     if n == 1 {
-        "Queued behind 1 job.".to_string()
+        "A new send waits behind 1 job.".to_string()
     } else {
-        format!("Queued behind {n} jobs.")
+        format!("A new send waits behind {n} jobs.")
     }
 }
 
@@ -1605,7 +1605,7 @@ pub const SEND_LINES: [&str; 14] = [
 ];
 
 /// The line under a Send button that can be pressed: the queue of the
-/// machine ("Queued behind 2 jobs."), that it asks where to save, where
+/// machine ("A new send waits behind 2 jobs."), that it asks where to save, where
 /// its last file job went ("Written to <folder>."), or else what happens
 /// ([`ready_line`]).
 pub fn send_hint(snap: &Snapshot) -> String {

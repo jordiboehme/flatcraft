@@ -46,11 +46,11 @@ pub fn add_machine(
     let dir = g.config_dir.clone();
     let mut id = None;
     let (fresh, written) = Machines::update(&dir, &g.machines, |m| {
-        let new = m.add(&info);
+        let new = m.add(&info, info.id != "test-machine");
         if let Some(f) = &folder
             && let Some(m) = m.list.iter_mut().find(|m| m.id == new)
         {
-            m.save_to = SaveTo::Remember(Some(f.clone()));
+            m.save_to = Some(SaveTo::Remember(Some(f.clone())));
         }
         id = Some(new);
     });

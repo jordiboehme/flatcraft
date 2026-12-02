@@ -51,11 +51,11 @@ fn add_machine(s: &SharedSession, profile: &str, name: &str, folder: Option<Path
     let dir = g.config_dir.clone();
     let mut id = None;
     let (fresh, written) = Machines::update(&dir, &g.machines, |m| {
-        let new = m.add(&info);
+        let new = m.add(&info, info.id != "test-machine");
         if let Some(f) = &folder
             && let Some(m) = m.list.iter_mut().find(|m| m.id == new)
         {
-            m.save_to = SaveTo::Remember(Some(f.clone()));
+            m.save_to = Some(SaveTo::Remember(Some(f.clone())));
         }
         id = Some(new);
     });
@@ -676,7 +676,7 @@ fn a_folder_wait_offers_pick_a_folder() {
         let mut g = s.lock().unwrap();
         let dir = g.config_dir.clone();
         let (fresh, written) = Machines::update(&dir, &g.machines, |m| {
-            m.list.iter_mut().find(|m| m.id == spare).unwrap().save_to = SaveTo::Ask;
+            m.list.iter_mut().find(|m| m.id == spare).unwrap().save_to = Some(SaveTo::Ask);
         });
         written.unwrap();
         g.machines = fresh;
@@ -1219,4 +1219,28 @@ fn cancel_on_a_job_that_ran_a_step_asks_like_stop() {
         .click();
     h.run_plan();
     runner(&s).stop(id);
+}
+
+#[test]
+fn turning_developer_off_keeps_a_queued_test_job_in_the_jobs_list() {
+    let (_d, s, mut h, _clock, machine, _go) = held_window();
+    let running = running_job(&mut h, &s, &machine);
+    let queued = send(&s, &machine, Origin::User);
+    assert_eq!(job(&s, queued).state, JobState::Queued);
+    s.lock().unwrap().prefs.developer = false;
+    app_mut(&mut h).ui.jobs.show();
+    for _ in 0..3 {
+        h.step();
+    }
+    h.run_plan();
+    // Both jobs are not finished: they stay listed, so they can be
+    // stopped or cancelled.
+    let name = job(&s, queued).name;
+    assert_eq!(
+        h.query_all_by_label(&name).count(),
+        2,
+        "the running and the queued job"
+    );
+    runner(&s).stop(running);
+    runner(&s).cancel(queued);
 }

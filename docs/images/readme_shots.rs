@@ -196,7 +196,7 @@ fn file_output_asks(s: &SharedSession) {
     let (fresh, written) = flatcraft_engine::machines::Machines::update(&dir, &g.machines, |m| {
         for machine in &mut m.list {
             if machine.profile_id == "file-output-gpgl-cameo2" {
-                machine.save_to = SaveTo::Ask;
+                machine.save_to = Some(SaveTo::Ask);
             }
         }
     });

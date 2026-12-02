@@ -180,7 +180,7 @@ pub fn freeze(
         mat,
         steps,
         origin: Origin::User,
-        folder: match &machine.save_to {
+        folder: match &machine.saving() {
             SaveTo::Remember(p) => p.clone(),
             SaveTo::Ask => None,
         },
@@ -292,7 +292,7 @@ pub fn freeze_built(
             result: Some(result),
         }],
         origin: Origin::User,
-        folder: match &machine.save_to {
+        folder: match &machine.saving() {
             SaveTo::Remember(p) => p.clone(),
             SaveTo::Ask => None,
         },

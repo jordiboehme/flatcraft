@@ -48,9 +48,9 @@ fn add_machine(s: &SharedSession, profile: &str, name: &str, save_to: SaveTo) ->
     let dir = g.config_dir.clone();
     let mut id = None;
     let (fresh, written) = Machines::update(&dir, &g.machines, |m| {
-        let new = m.add(&info);
+        let new = m.add(&info, info.id != "test-machine");
         if let Some(m) = m.list.iter_mut().find(|m| m.id == new) {
-            m.save_to = save_to.clone();
+            m.save_to = Some(save_to.clone());
         }
         id = Some(new);
     });
@@ -380,7 +380,7 @@ fn where_to_save_switches_between_ask_and_folder() {
     h.get_by_role_and_label(Role::RadioButton, manage::ALWAYS_ASK)
         .click();
     h.run_plan();
-    assert_eq!(stored_one(&dir, &file_output).save_to, SaveTo::Ask);
+    assert_eq!(stored_one(&dir, &file_output).saving(), SaveTo::Ask);
     let radio = h.get_by_role_and_label(Role::RadioButton, manage::ALWAYS_ASK);
     assert_eq!(radio.accesskit_node().toggled(), Some(Toggled::True));
     // In this folder again: the folder it had.
@@ -388,7 +388,7 @@ fn where_to_save_switches_between_ask_and_folder() {
         .click();
     h.run_plan();
     assert_eq!(
-        stored_one(&dir, &file_output).save_to,
+        stored_one(&dir, &file_output).saving(),
         SaveTo::Remember(Some(output.clone()))
     );
     assert_eq!(
@@ -397,7 +397,7 @@ fn where_to_save_switches_between_ask_and_folder() {
             .machines
             .get(&file_output)
             .unwrap()
-            .save_to,
+            .saving(),
         SaveTo::Remember(Some(output.clone()))
     );
     // Choose... asks the system's folder picker, starting at the folder.
@@ -408,7 +408,7 @@ fn where_to_save_switches_between_ask_and_folder() {
         Some(output.clone())
     );
     assert_eq!(
-        stored_one(&dir, &file_output).save_to,
+        stored_one(&dir, &file_output).saving(),
         SaveTo::Remember(Some(elsewhere.path().to_path_buf()))
     );
     h.get_by_label(&elsewhere.path().display().to_string());
@@ -417,7 +417,7 @@ fn where_to_save_switches_between_ask_and_folder() {
     pick(&mut h, "Cricut Design Space (SVG)");
     h.get_by_label(manage::NO_FOLDER_YET);
     click(&mut h, manage::CHOOSE);
-    assert_eq!(stored_one(&dir, &cricut).save_to, SaveTo::Remember(None));
+    assert_eq!(stored_one(&dir, &cricut).saving(), SaveTo::Remember(None));
     // FlatCraft made no folder on its own.
     let made: Vec<PathBuf> = std::fs::read_dir(elsewhere.path())
         .unwrap()
@@ -470,7 +470,7 @@ fn usb_kind_is_dimmed_with_a_reason() {
     assert_eq!(list.len(), before + 1);
     assert_eq!(list[before].name, "Cricut Design Space (SVG)");
     assert_eq!(list[before].profile_id, "cricut-design-space-svg");
-    assert_eq!(list[before].save_to, SaveTo::Remember(None));
+    assert_eq!(list[before].saving(), SaveTo::Remember(None));
     assert_eq!(name_field(&h), "Cricut Design Space (SVG)");
     open_add_menu(&mut h);
     h.get_by_role_and_label(Role::Button, "File Output (GPGL Cameo 2)")
@@ -755,7 +755,7 @@ fn choosing_a_folder_in_manage_releases_waiting_jobs() {
         job(&s, id).state == JobState::Done
     });
     assert_eq!(
-        stored_one(&dir, &spare).save_to,
+        stored_one(&dir, &spare).saving(),
         SaveTo::Remember(Some(out.path().to_path_buf()))
     );
     let written: Vec<PathBuf> = std::fs::read_dir(out.path())

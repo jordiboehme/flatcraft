@@ -697,8 +697,7 @@ fn split<T>(
 /// `tools.offset_series` off the lock (`crate::calibrate`): the snapshot
 /// and the checks under the lock, the planning and the simulation of the
 /// tiles without it, then the reply and the send under it again, on the
-/// real session, so a send that waits for the person is the session's
-/// pending send. It runs on a document as it was snapshot; when the
+/// real session, so the job is queued on the session's own runner. It runs on a document as it was snapshot; when the
 /// document or the profiles changed meanwhile, it runs once more.
 fn series(
     session: &Mutex<Session>,

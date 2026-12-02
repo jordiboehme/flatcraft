@@ -3594,15 +3594,18 @@ fn machines_session(
     change: impl FnOnce(&mut flatcraft_engine::machines::Machines),
 ) -> Session {
     let mut m = flatcraft_engine::machines::Machines::seeded(Some(folder.clone()));
-    m.add(&flatcraft_device::PresetInfo {
-        id: "test-machine".into(),
-        name: "Bench".into(),
-        system: true,
-        inherits: None,
-        simulator: false,
-        developer: true,
-        import_hint: None,
-    });
+    m.add(
+        &flatcraft_device::PresetInfo {
+            id: "test-machine".into(),
+            name: "Bench".into(),
+            system: true,
+            inherits: None,
+            simulator: false,
+            developer: true,
+            import_hint: None,
+        },
+        false,
+    );
     change(&mut m);
     m.save(dir.path()).unwrap();
     let profiles = ProfileStore::load(dir.path()).unwrap();
@@ -3721,8 +3724,7 @@ fn stored_save_to(dir: &tempfile::TempDir) -> flatcraft_engine::machines::SaveTo
     flatcraft_engine::machines::Machines::read(dir.path())
         .unwrap()
         .list[0]
-        .save_to
-        .clone()
+        .saving()
 }
 
 /// Sends as an agent and checks the job waits for a folder.
@@ -3752,7 +3754,7 @@ fn an_agent_send_to_an_ask_machine_waits_for_a_folder() {
         &dir,
         out.path().to_path_buf(),
         Preferences::default(),
-        |m| m.list[0].save_to = flatcraft_engine::machines::SaveTo::Ask,
+        |m| m.list[0].save_to = Some(flatcraft_engine::machines::SaveTo::Ask),
     );
     send_waits_for_a_folder(&mut s);
     assert!(names_in(out.path()).is_empty(), "nothing was written");
@@ -3773,7 +3775,7 @@ fn an_agent_send_to_a_machine_without_a_folder_waits_for_a_folder() {
             &dir,
             out.path().to_path_buf(),
             Preferences::default(),
-            |m| m.list[0].save_to = save_to.clone(),
+            |m| m.list[0].save_to = Some(save_to.clone()),
         );
         send_waits_for_a_folder(&mut s);
         assert!(!gone.exists(), "nothing was made");
@@ -3791,7 +3793,7 @@ fn a_folder_wait_is_released_by_the_person_and_written() {
         &dir,
         out.path().to_path_buf(),
         Preferences::default(),
-        |m| m.list[0].save_to = flatcraft_engine::machines::SaveTo::Remember(None),
+        |m| m.list[0].save_to = Some(flatcraft_engine::machines::SaveTo::Remember(None)),
     );
     let id = send_waits_for_a_folder(&mut s);
     let job = flatcraft_engine::jobs::JobId(id);
@@ -3823,7 +3825,7 @@ fn jobs_start_does_not_answer_a_folder_wait() {
         ..Preferences::default()
     };
     let mut s = machines_session_with_window(&dir, out.path().to_path_buf(), prefs, |m| {
-        m.list[0].save_to = flatcraft_engine::machines::SaveTo::Ask
+        m.list[0].save_to = Some(flatcraft_engine::machines::SaveTo::Ask)
     });
     let id = send_waits_for_a_folder(&mut s);
     for origin in [Origin::Agent, Origin::User] {
@@ -3852,7 +3854,7 @@ fn an_agent_can_cancel_a_folder_wait() {
         &dir,
         out.path().to_path_buf(),
         Preferences::default(),
-        |m| m.list[0].save_to = flatcraft_engine::machines::SaveTo::Ask,
+        |m| m.list[0].save_to = Some(flatcraft_engine::machines::SaveTo::Ask),
     );
     let id = send_waits_for_a_folder(&mut s);
     s.execute("jobs.cancel", json!({ "id": id }), Origin::Agent)
@@ -3872,7 +3874,7 @@ fn machines_set_folder_sets_and_remembers() {
         &dir,
         out.path().to_path_buf(),
         Preferences::default(),
-        |m| m.list[0].save_to = flatcraft_engine::machines::SaveTo::Remember(None),
+        |m| m.list[0].save_to = Some(flatcraft_engine::machines::SaveTo::Remember(None)),
     );
     let id = machine_id(&s, "File Output");
     let cuts = out.path().join("cuts");
@@ -4193,7 +4195,7 @@ fn a_headless_send_that_needs_a_folder_is_refused() {
             &dir,
             out.path().to_path_buf(),
             Preferences::default(),
-            |m| m.list[0].save_to = save_to.clone(),
+            |m| m.list[0].save_to = Some(save_to.clone()),
         );
         let e = s
             .execute("job.send", json!({ "name": "wait" }), Origin::Agent)
@@ -4220,7 +4222,7 @@ fn machines_set_folder_refuses_an_always_ask_machine() {
         &dir,
         out.path().to_path_buf(),
         Preferences::default(),
-        |m| m.list[0].save_to = flatcraft_engine::machines::SaveTo::Ask,
+        |m| m.list[0].save_to = Some(flatcraft_engine::machines::SaveTo::Ask),
     );
     let id = machine_id(&s, "File Output");
     let e = s

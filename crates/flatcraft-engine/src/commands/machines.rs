@@ -43,7 +43,7 @@ fn run_list(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandErr
             // USB cutting is not there yet; an unknown profile cannot run.
             Some(MachineKind::Usb) | None => false,
         };
-        let (save_mode, folder) = match (&m.save_to, saves) {
+        let (save_mode, folder) = match (&m.saving(), saves) {
             (_, false) => (Value::Null, Value::Null),
             (SaveTo::Ask, true) => (json!("ask"), Value::Null),
             (SaveTo::Remember(None), true) => (json!("remember"), json!(NO_FOLDER_YET)),
@@ -127,7 +127,7 @@ fn run_set_folder(s: &mut Session, p: SetFolderParams, _: Origin) -> Result<Valu
         )));
     }
     // "Always ask" is the person's choice; an agent does not change it.
-    if machine.save_to == SaveTo::Ask {
+    if machine.saving() == SaveTo::Ask {
         return Err(CommandError::Refused(ALWAYS_ASKS.into()));
     }
     let folder = p.folder;

@@ -121,9 +121,25 @@ pub struct Machine {
     pub name: String,
     /// The plotter profile the machine uses.
     pub profile_id: String,
-    pub save_to: SaveTo,
+    /// Where a file or export machine saves; `None` for a machine that
+    /// saves no files (USB, the test machine), and then not written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_to: Option<SaveTo>,
     #[serde(default)]
     pub remembered: Remembered,
+}
+
+/// True if a machine of `profile` saves files (File Output, an export).
+pub fn saves_files(profile: &PlotterProfile) -> bool {
+    matches!(kind(profile), MachineKind::File | MachineKind::Export)
+}
+
+impl Machine {
+    /// Where the machine saves: a file machine whose file holds nothing
+    /// (or a machine that saves no files) remembers, with no folder yet.
+    pub fn saving(&self) -> SaveTo {
+        self.save_to.clone().unwrap_or(SaveTo::Remember(None))
+    }
 }
 
 /// What a machine is, by the profile it points at.
@@ -187,7 +203,7 @@ pub fn folder_gone(p: &Path) -> bool {
 
 /// The folder a machine saves into, or why it cannot.
 pub fn save_folder(machine: &Machine) -> Result<PathBuf, NeedsAsk> {
-    match &machine.save_to {
+    match &machine.saving() {
         SaveTo::Ask => Err(NeedsAsk::AlwaysAsk),
         SaveTo::Remember(None) => Err(NeedsAsk::NoFolderYet),
         SaveTo::Remember(Some(p)) if folder_gone(p) => Err(NeedsAsk::Missing(p.clone())),
@@ -230,7 +246,7 @@ impl Machines {
             id: MachineId::generate(&m.list),
             name: SEED_NAME.into(),
             profile_id: SEED_PROFILE.into(),
-            save_to: SaveTo::Remember(folder),
+            save_to: Some(SaveTo::Remember(folder)),
             remembered: Remembered::default(),
         });
         m
@@ -328,7 +344,7 @@ impl Machines {
 
     /// Adds a machine of the profile `profile`, named like the preset (with
     /// " 2", " 3" and so on when that name is taken), with no folder yet.
-    pub fn add(&mut self, profile: &PresetInfo) -> MachineId {
+    pub fn add(&mut self, profile: &PresetInfo, saves_files: bool) -> MachineId {
         let mut name = profile.name.clone();
         let mut n = 2;
         while self.name_taken(&name, None) {
@@ -340,7 +356,7 @@ impl Machines {
             id: id.clone(),
             name,
             profile_id: profile.id.clone(),
-            save_to: SaveTo::Remember(None),
+            save_to: saves_files.then_some(SaveTo::Remember(None)),
             remembered: Remembered::default(),
         });
         id
@@ -384,21 +400,6 @@ impl Machines {
         best
     }
 
-    /// The folder a send on `profile_id` writes into, as the machine
-    /// names it: `None` when the machine is set to ask or has no folder
-    /// yet. A profile without a machine of its own (a plotter preset
-    /// derived from File Output, say) uses the seeded File Output machine.
-    pub fn folder_for(&self, profile_id: &str) -> Option<PathBuf> {
-        match self
-            .for_profile(profile_id)
-            .or_else(|| self.for_profile(SEED_PROFILE))
-            .map(|m| &m.save_to)
-        {
-            Some(SaveTo::Remember(p)) => p.clone(),
-            Some(SaveTo::Ask) | None => None,
-        }
-    }
-
     /// Sets the folder of the machine `id`: it saves there from now on
     /// ("remember" with that folder), in the file and in this copy.
     pub fn set_folder(
@@ -409,7 +410,7 @@ impl Machines {
     ) -> io::Result<()> {
         let set = |m: &mut Machines| {
             if let Some(m) = m.list.iter_mut().find(|m| &m.id == id) {
-                m.save_to = SaveTo::Remember(Some(folder.to_path_buf()));
+                m.save_to = Some(SaveTo::Remember(Some(folder.to_path_buf())));
             }
         };
         let (fresh, written) = Self::update(config_dir, self, set);

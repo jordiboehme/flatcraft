@@ -57,7 +57,9 @@ fn test_machine(s: &SharedSession) -> MachineId {
     };
     let dir = g.config_dir.clone();
     let mut id = None;
-    let (fresh, written) = Machines::update(&dir, &g.machines, |m| id = Some(m.add(&info)));
+    let (fresh, written) = Machines::update(&dir, &g.machines, |m| {
+        id = Some(m.add(&info, info.id != "test-machine"))
+    });
     written.unwrap();
     g.machines = fresh;
     drop(g);

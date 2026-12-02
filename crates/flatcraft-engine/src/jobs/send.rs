@@ -100,7 +100,7 @@ fn simulator_machine(profile: &PlotterProfile) -> Machine {
         id: MachineId(profile.id.clone()),
         name: profile.name.clone(),
         profile_id: profile.id.clone(),
-        save_to: SaveTo::Ask,
+        save_to: None,
         remembered: Default::default(),
     }
 }
@@ -142,7 +142,7 @@ pub fn headless_no_folder(machine: &str) -> String {
 /// a send. An agent's folder is never inside the config dir (checked
 /// again at the write).
 fn file_folder(s: &Session, machine: &Machine, origin: Origin) -> Result<(), CommandError> {
-    if let SaveTo::Remember(Some(p)) = &machine.save_to
+    if let SaveTo::Remember(Some(p)) = &machine.saving()
         && !p.is_absolute()
     {
         return Err(CommandError::Refused(format!(
@@ -151,7 +151,7 @@ fn file_folder(s: &Session, machine: &Machine, origin: Origin) -> Result<(), Com
         )));
     }
     if !s.has_ui && machines::needs_a_pick(machine) {
-        return Err(CommandError::Refused(if machine.save_to == SaveTo::Ask {
+        return Err(CommandError::Refused(if machine.saving() == SaveTo::Ask {
             headless_asks(&machine.name)
         } else {
             headless_no_folder(&machine.name)
@@ -160,7 +160,7 @@ fn file_folder(s: &Session, machine: &Machine, origin: Origin) -> Result<(), Com
     // Also a folder that is gone: an agent's job never waits to write
     // into the config dir, or into a folder that cannot be resolved.
     if origin == Origin::Agent
-        && let SaveTo::Remember(Some(folder)) = &machine.save_to
+        && let SaveTo::Remember(Some(folder)) = &machine.saving()
     {
         job::agent_folder(folder, &s.config_dir).map_err(CommandError::Refused)?;
     }

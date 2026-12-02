@@ -382,6 +382,16 @@ impl JobRunner {
         }
     }
 
+    /// True if the machines file no longer holds machine `id` (a runner
+    /// without a config dir, or a file that cannot be read, knows nothing
+    /// removed).
+    fn removed(&self, id: &MachineId) -> bool {
+        self.config_dir
+            .as_ref()
+            .and_then(|dir| Machines::read(dir).ok())
+            .is_some_and(|m| m.get(id).is_none())
+    }
+
     /// The machine `id` as saved now.
     fn machine(&self, id: &MachineId) -> Option<Machine> {
         let dir = self.config_dir.as_ref()?;
@@ -681,9 +691,9 @@ impl JobRunner {
         {
             let (_, written) = Machines::update(dir, &current, |m| {
                 if let Some(m) = m.list.iter_mut().find(|m| &m.id == machine)
-                    && matches!(m.save_to, machines::SaveTo::Remember(_))
+                    && matches!(m.saving(), machines::SaveTo::Remember(_))
                 {
-                    m.save_to = machines::SaveTo::Remember(Some(folder.to_path_buf()));
+                    m.save_to = Some(machines::SaveTo::Remember(Some(folder.to_path_buf())));
                 }
             });
             if let Err(e) = written {
@@ -1136,84 +1146,99 @@ impl JobRunner {
         let machine = self.machine(&job.machine);
         let mut end = JobEnd::Done;
         let mut ran = false;
-        // A file machine with no folder to save into waits for the person
-        // to pick one. A stop meanwhile ends the job at its first step.
-        let folder = self.folder_now(job);
-        if let Some(e) = self.lock().entry(id) {
-            e.start_folder = folder.clone();
-        }
-        if needs_folder(job, folder.as_ref())
-            && let Ok(false) = self.wait_for_start(id, job, 0, true)
-        {
-            self.changed();
-            return;
-        }
-        for i in 0..job.steps.len() {
-            if knife {
-                match self.wait_for_start(id, job, i, false) {
-                    Ok(true) => {}
-                    Ok(false) => {
+        'steps: {
+            // A job queued for a machine that was removed meanwhile (a send
+            // that raced Manage machines) sends and writes nothing. The
+            // simulator is no saved machine.
+            let plays = matches!(
+                job.steps.first().map(|s| &s.payload),
+                Some(Payload::Simulate(_))
+            );
+            if !plays && self.removed(&job.machine) {
+                end = JobEnd::Failed {
+                    reason: MACHINE_GONE.into(),
+                };
+                break 'steps;
+            }
+            // A file machine with no folder to save into waits for the person
+            // to pick one. A stop meanwhile ends the job at its first step.
+            let folder = self.folder_now(job);
+            if let Some(e) = self.lock().entry(id) {
+                e.start_folder = folder.clone();
+            }
+            if needs_folder(job, folder.as_ref())
+                && let Ok(false) = self.wait_for_start(id, job, 0, true)
+            {
+                self.changed();
+                return;
+            }
+            for i in 0..job.steps.len() {
+                if knife {
+                    match self.wait_for_start(id, job, i, false) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            self.changed();
+                            return;
+                        }
+                        Err(()) => {
+                            end = JobEnd::Stopped;
+                            break;
+                        }
+                    }
+                }
+                {
+                    let mut g = self.lock();
+                    let Some(e) = g.entry(id) else { return };
+                    if e.state == JobState::Cancelled {
+                        drop(g);
                         self.changed();
                         return;
                     }
-                    Err(()) => {
+                    if e.stop {
                         end = JobEnd::Stopped;
                         break;
                     }
+                    e.step = i;
+                    // A pause belongs to the step it was asked in.
+                    e.pause = false;
+                    e.progress = 0.0;
+                    e.estimate_s = job.steps[i].estimate_s;
+                    e.steps[i].1 = StepState::Running;
+                    e.state = e.running();
+                    // From here the machine holds this step's tool and material.
+                    g.setups
+                        .insert(job.machine.clone(), check::setup_after(job, i));
                 }
-            }
-            {
+                self.changed();
+                ran = true;
+                let sent = catch_unwind(AssertUnwindSafe(|| {
+                    self.send_step(id, job, i, machine.as_ref())
+                }))
+                .unwrap_or_else(|_| {
+                    Err(StepEnd::Failed(
+                        "internal: the transport crashed. This is a bug, please report it.".into(),
+                    ))
+                });
                 let mut g = self.lock();
                 let Some(e) = g.entry(id) else { return };
-                if e.state == JobState::Cancelled {
-                    drop(g);
-                    self.changed();
-                    return;
-                }
-                if e.stop {
-                    end = JobEnd::Stopped;
-                    break;
-                }
-                e.step = i;
-                // A pause belongs to the step it was asked in.
-                e.pause = false;
-                e.progress = 0.0;
-                e.estimate_s = job.steps[i].estimate_s;
-                e.steps[i].1 = StepState::Running;
-                e.state = e.running();
-                // From here the machine holds this step's tool and material.
-                g.setups
-                    .insert(job.machine.clone(), check::setup_after(job, i));
-            }
-            self.changed();
-            ran = true;
-            let sent = catch_unwind(AssertUnwindSafe(|| {
-                self.send_step(id, job, i, machine.as_ref())
-            }))
-            .unwrap_or_else(|_| {
-                Err(StepEnd::Failed(
-                    "internal: the transport crashed. This is a bug, please report it.".into(),
-                ))
-            });
-            let mut g = self.lock();
-            let Some(e) = g.entry(id) else { return };
-            match sent {
-                Ok(files) => {
-                    e.steps[i].1 = StepState::Done;
-                    e.files.extend(files);
-                    // A pause asked after the step's last checkpoint ends
-                    // with the step.
-                    e.pause = false;
-                }
-                Err(StepEnd::Stopped) => {
-                    e.steps[i].1 = StepState::Stopped;
-                    end = JobEnd::Stopped;
-                    break;
-                }
-                Err(StepEnd::Failed(reason)) => {
-                    e.steps[i].1 = StepState::Failed;
-                    end = JobEnd::Failed { reason };
-                    break;
+                match sent {
+                    Ok(files) => {
+                        e.steps[i].1 = StepState::Done;
+                        e.files.extend(files);
+                        // A pause asked after the step's last checkpoint ends
+                        // with the step.
+                        e.pause = false;
+                    }
+                    Err(StepEnd::Stopped) => {
+                        e.steps[i].1 = StepState::Stopped;
+                        end = JobEnd::Stopped;
+                        break;
+                    }
+                    Err(StepEnd::Failed(reason)) => {
+                        e.steps[i].1 = StepState::Failed;
+                        end = JobEnd::Failed { reason };
+                        break;
+                    }
                 }
             }
         }
@@ -1322,7 +1347,7 @@ impl JobRunner {
             .config_dir
             .as_deref()
             .and_then(|dir| Machines::read(dir).ok())
-            .and_then(|m| m.get(&job.machine).map(|m| m.save_to.clone()));
+            .and_then(|m| m.get(&job.machine).map(machines::Machine::saving));
         match current {
             Some(machines::SaveTo::Remember(folder)) => folder,
             _ => job.folder.clone(),

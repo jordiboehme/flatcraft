@@ -516,7 +516,7 @@ fn machine_card(m: &Machine, snap: &Snapshot) -> String {
         .iter()
         .find(|p| p.id == m.profile_id)
         .map_or(m.profile_id.as_str(), |p| p.name.as_str());
-    let saves = match &m.save_to {
+    let saves = match &m.saving() {
         SaveTo::Ask => " It asks where to save at every send.".to_string(),
         SaveTo::Remember(Some(p)) => format!(" It saves into {}.", p.display()),
         SaveTo::Remember(None) => String::new(),
@@ -1526,7 +1526,7 @@ impl MachineChoice {
     /// The folder the machine saves into, as it names it; `None` when it
     /// asks.
     pub fn folder(&self) -> Option<PathBuf> {
-        match &self.machine.as_ref()?.save_to {
+        match &self.machine.as_ref()?.saving() {
             SaveTo::Remember(p) => p.clone(),
             SaveTo::Ask => None,
         }

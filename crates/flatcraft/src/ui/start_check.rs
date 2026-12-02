@@ -8,8 +8,9 @@
 //! (`JobState::Waiting` for a start, the next step, a resume or after a
 //! failure; never for a folder wait, which the folder picker answers in
 //! [`super::sends`]). One check at a time. An agent's knife job waits
-//! here too: only the person's click on the start button lets it go
-//! (`JobRunner::start` with `Origin::User`). "Not now" keeps the job
+//! here too: the person's click on the start button lets it go
+//! (`JobRunner::start` with `Origin::User`), or the agent's `jobs.start`
+//! while the person turned on "Allow agents to start cuts". "Not now" keeps the job
 //! waiting and leaves a message with a button that opens the check
 //! again. Never shown in a session without a window. Enter and Escape
 //! are "Not now"; the start button takes a click, and a check that opened
@@ -69,12 +70,12 @@ pub const NOT_NOW_HINT: &str = "Closes this check and starts nothing. The job ke
 pub const STOP_HINT: &str = "Ends the whole job here. The steps that did not run yet are dropped, and nothing more is sent for this job.";
 /// The hover card of a tick box.
 pub const TICK_HINT: &str = "Tick it once this is right on your machine. Ticking is optional: it only helps you keep track, and the start button works without it.";
-/// How long a check that opened by itself ignores clicks and keys: a
-/// click or key meant for something else never answers it.
 /// The line under the test machine's name: it moves nothing and is
 /// always ready.
 pub const TEST_MACHINE_LINE: &str = "Test machine, ready";
 
+/// How long a check that opened by itself ignores clicks and keys: a
+/// click or key meant for something else never answers it.
 pub const QUIET: std::time::Duration = std::time::Duration::from_millis(500);
 /// The largest side of the mat drawing, in points.
 pub const DRAWING: f32 = 160.0;

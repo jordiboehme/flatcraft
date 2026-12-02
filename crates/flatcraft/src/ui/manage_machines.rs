@@ -277,7 +277,7 @@ fn read(app: &FlatCraftApp) -> (Vec<Row>, Vec<Offer>, bool) {
                 (None, None) => PRESET_GONE.to_string(),
             },
             import_hint: info.and_then(|i| i.import_hint.clone()),
-            save_to: m.save_to.clone(),
+            save_to: m.saving(),
             status: machines_panel::status_of(&active, kind == Some(MachineKind::Usb)),
             busy: mine.iter().any(|j| started(j)),
         });
@@ -752,7 +752,7 @@ impl FlatCraftApp {
                     }
                     Err(why) => self.drop_typed_name(&id, &why),
                 },
-                Do::SaveTo(id, to) => self.change_machine(&id, |m| m.save_to = to),
+                Do::SaveTo(id, to) => self.change_machine(&id, |m| m.save_to = Some(to)),
                 Do::Choose(id) => self.choose_folder(&id),
                 Do::Add(preset) => self.manage_add(&preset),
                 Do::Remove(id) => self.ask_remove(&id),
@@ -834,7 +834,7 @@ impl FlatCraftApp {
             match s.machines.get(id) {
                 Some(m) => (
                     m.name.clone(),
-                    match &m.save_to {
+                    match &m.saving() {
                         SaveTo::Remember(f) => f.clone(),
                         SaveTo::Ask => self.ui.manage.folders.get(id).cloned(),
                     },
@@ -850,7 +850,9 @@ impl FlatCraftApp {
         let Some(dir) = self.files.pick_folder(&req) else {
             return;
         };
-        self.change_machine(id, |m| m.save_to = SaveTo::Remember(Some(dir.clone())));
+        self.change_machine(id, |m| {
+            m.save_to = Some(SaveTo::Remember(Some(dir.clone())))
+        });
         // Its jobs that wait for a folder go on into it, with the session
         // lock released for the runner.
         let runner = Arc::clone(&lock(&self.session).jobs);
@@ -883,10 +885,14 @@ impl FlatCraftApp {
                 .plotter(preset_id)
                 .is_ok_and(|p| machines::kind(&p) == MachineKind::Usb);
             info.filter(|_| !usb).map(|info| {
+                let saves = s
+                    .profiles
+                    .plotter(&info.id)
+                    .is_ok_and(|p| machines::saves_files(&p));
                 let mut id = None;
                 let dir = s.config_dir.clone();
                 let (fresh, written) = Machines::update(&dir, &s.machines, |m| {
-                    id = Some(m.add(&info));
+                    id = Some(m.add(&info, saves));
                 });
                 s.machines = fresh;
                 (id, written)

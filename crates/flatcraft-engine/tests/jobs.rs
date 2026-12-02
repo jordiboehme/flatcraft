@@ -190,13 +190,15 @@ fn bench_with(setup: impl FnOnce(&mut Machines), fake_transports: bool) -> Bench
     let config = tempfile::tempdir().unwrap();
     let out = tempfile::tempdir().unwrap();
     let mut m = Machines::seeded(Some(out.path().to_path_buf()));
-    let a = m.add(&preset("test-machine", "Bench"));
-    let b = m.add(&preset("test-machine", "Bench 2"));
+    let a = m.add(&preset("test-machine", "Bench"), false);
+    let b = m.add(&preset("test-machine", "Bench 2"), false);
     assert_ne!(a, b);
-    let cricut = m.add(&preset("cricut-design-space-svg", "Cricut"));
+    let cricut = m.add(&preset("cricut-design-space-svg", "Cricut"), true);
     // The export machine saves into the same folder.
     let export = m.list.iter_mut().find(|m| m.id == cricut).unwrap();
-    export.save_to = flatcraft_engine::machines::SaveTo::Remember(Some(out.path().to_path_buf()));
+    export.save_to = Some(flatcraft_engine::machines::SaveTo::Remember(Some(
+        out.path().to_path_buf(),
+    )));
     setup(&mut m);
     m.save(config.path()).unwrap();
     let profiles = ProfileStore::load(config.path()).unwrap();
@@ -837,7 +839,7 @@ fn file_output_writes_through_the_real_transport() {
 #[test]
 fn a_file_machine_that_asks_writes_nothing_without_a_folder() {
     let b = bench_with(
-        |m| m.list[0].save_to = flatcraft_engine::machines::SaveTo::Ask,
+        |m| m.list[0].save_to = Some(flatcraft_engine::machines::SaveTo::Ask),
         false,
     );
     let job = b.frozen("File Output", "tags");
@@ -1081,4 +1083,23 @@ fn a_knife_is_at_work_between_the_steps_of_a_job() {
     b.s.jobs.cancel(id);
     b.wait("nothing left", |r| !r.busy());
     assert!(!b.s.jobs.knife_at_work());
+}
+
+/// A job queued for a machine that was removed in between (an agent's
+/// send racing Manage machines) sends and writes nothing.
+#[test]
+fn a_job_for_a_removed_machine_sends_nothing() {
+    let b = bench_with(|_| {}, false);
+    let job = b.frozen("File Output", "late");
+    let id = b.machine("File Output").id;
+    let (_, written) =
+        flatcraft_engine::machines::Machines::update(b.config.path(), &b.s.machines, |m| {
+            m.remove(&id)
+        });
+    written.unwrap();
+    let job = b.s.jobs.submit(job);
+    b.wait_state(job, "failed", |s| {
+        *s == JobState::Failed(flatcraft_engine::jobs::runner::MACHINE_GONE.into())
+    });
+    assert!(std::fs::read_dir(b.out.path()).unwrap().next().is_none());
 }

@@ -38,6 +38,8 @@ pub const AUTO_RELOAD_HELP: &str = "When an imported file changes on disk, FlatC
 pub const MAT_IN_USE: &str = "This mat is in use. Pick another mat in the job first.";
 
 /// Why a field of a system preset is dimmed, on its hover card.
+/// Why an export preset's Protocol cannot be changed.
+pub const EXPORT_PROTOCOL_FIXED: &str = "An export preset always writes a file for other cutting software. To send plotter commands, pick a GPGL preset like File Output.";
 pub const SYSTEM_READ_ONLY: &str =
     "This is a system preset, so it cannot be changed. Save a user preset to change it.";
 
@@ -1197,24 +1199,39 @@ fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highligh
                 f.row(ui, "Model", "model", Setting::Model, |ui| {
                     ui.text_edit_singleline(&mut p.model)
                 });
-                f.row(ui, "Protocol", "protocol", Setting::Protocol, |ui| {
-                    let mut v = 0;
-                    combo(ui, "protocol", &mut v, &[(0, "GPGL")])
-                });
-                f.row(ui, "Dialect", "protocol", Setting::Dialect, |ui| {
-                    let Protocol::Gpgl { dialect } = &mut p.protocol else {
-                        return ui.label("Export");
+                if let Protocol::Export { format, .. } = &p.protocol {
+                    // Fixed for an export preset; the card says why.
+                    let text = match format {
+                        flatcraft_device::profile::ExportFile::Svg => "Export (SVG file)",
+                        flatcraft_device::profile::ExportFile::Dxf => "Export (DXF file)",
                     };
-                    combo(
+                    f.row_dimmed(
                         ui,
-                        "dialect",
-                        dialect,
-                        &[
-                            (GpglDialect::Cameo12, "Cameo 1 and 2"),
-                            (GpglDialect::Cameo3Plus, "Cameo 3 and later"),
-                        ],
-                    )
-                });
+                        "Protocol",
+                        "protocol",
+                        Setting::Protocol,
+                        Some(EXPORT_PROTOCOL_FIXED),
+                        |ui| ui.add_enabled(false, egui::Label::new(text)),
+                    );
+                } else {
+                    f.row(ui, "Protocol", "protocol", Setting::Protocol, |ui| {
+                        let mut v = 0;
+                        combo(ui, "protocol", &mut v, &[(0, "GPGL")])
+                    });
+                }
+                if let Protocol::Gpgl { dialect } = &mut p.protocol {
+                    f.row(ui, "Dialect", "protocol", Setting::Dialect, |ui| {
+                        combo(
+                            ui,
+                            "dialect",
+                            dialect,
+                            &[
+                                (GpglDialect::Cameo12, "Cameo 1 and 2"),
+                                (GpglDialect::Cameo3Plus, "Cameo 3 and later"),
+                            ],
+                        )
+                    });
+                }
                 let mut usb = matches!(p.transport, TransportSpec::Usb { .. });
                 f.row(ui, "Transport", "transport", Setting::Transport, |ui| {
                     combo(ui, "transport", &mut usb, &[(true, "USB"), (false, "File")])

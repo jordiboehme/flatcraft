@@ -50,7 +50,7 @@ pub enum CommandError {
 
 pub use crate::job::JobResult;
 
-/// What a job will do, for the confirmation dialog.
+/// What a job will do: its speed, force, passes and lengths.
 #[derive(Debug, Clone, PartialEq)]
 pub struct JobSummary {
     pub toolpaths: usize,

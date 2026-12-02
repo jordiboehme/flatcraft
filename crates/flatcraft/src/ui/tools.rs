@@ -1685,7 +1685,7 @@ impl Setting {
                 "The model name of this plotter, for your own reference. It does not change the cut."
             }
             Setting::Protocol => {
-                "The command language the plotter understands. GPGL is the language of Silhouette plotters, and the only one FlatCraft speaks."
+                "The command language the plotter understands. GPGL is the language of Silhouette plotters, and the only one FlatCraft speaks to a plotter. An export preset speaks none: it writes an SVG or DXF file that Cricut Design Space, Silhouette Studio or ScanNCut can open, and it cuts there."
             }
             Setting::Dialect => {
                 "Which family of GPGL this plotter speaks. FlatCraft builds jobs for Cameo 1 and 2 today; a job for Cameo 3 and later cannot be built yet."

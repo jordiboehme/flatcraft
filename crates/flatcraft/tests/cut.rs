@@ -1501,11 +1501,13 @@ fn add_machine(
     let dir = g.config_dir.clone();
     let mut id = None;
     let (fresh, written) = Machines::update(&dir, &g.machines, |m| {
-        let new = m.add(&info);
+        let new = m.add(&info, info.id != "test-machine");
         if let Some(f) = folder
             && let Some(m) = m.list.iter_mut().find(|m| m.id == new)
         {
-            m.save_to = flatcraft_engine::machines::SaveTo::Remember(Some(f.to_path_buf()));
+            m.save_to = Some(flatcraft_engine::machines::SaveTo::Remember(Some(
+                f.to_path_buf(),
+            )));
         }
         id = Some(new);
     });
@@ -1609,12 +1611,12 @@ fn a_second_send_says_queued_behind() {
     h.run_plan();
     *now.lock().unwrap() += Duration::from_secs(2);
     h.run_plan();
-    wait_for(&mut h, "Queued behind 1 job.");
+    wait_for(&mut h, "A new send waits behind 1 job.");
     h.get_by_role_and_label(Role::Button, send).click();
     h.run_plan();
     *now.lock().unwrap() += Duration::from_secs(2);
     h.run_plan();
-    wait_for(&mut h, "Queued behind 2 jobs.");
+    wait_for(&mut h, "A new send waits behind 2 jobs.");
     let g = s.lock().unwrap();
     let jobs = g.jobs.jobs();
     assert_eq!(jobs.len(), 2);
@@ -1712,7 +1714,7 @@ fn a_send_behind_a_folder_wait_does_not_block() {
     let r = agent_send(&s, &id);
     assert_eq!(r["state"], json!("waiting"), "{r}");
     h.run_plan();
-    assert!(line_shows(&h, "Queued behind 1 job."));
+    assert!(line_shows(&h, "A new send waits behind 1 job."));
     let send = "Send to Spare";
     for n in [2, 3] {
         let started = std::time::Instant::now();
@@ -1722,7 +1724,10 @@ fn a_send_behind_a_folder_wait_does_not_block() {
         assert!(!app(&h).sends.busy());
         *now.lock().unwrap() += Duration::from_secs(2);
         h.run_plan();
-        assert!(line_shows(&h, &format!("Queued behind {n} jobs.")));
+        assert!(line_shows(
+            &h,
+            &format!("A new send waits behind {n} jobs.")
+        ));
     }
     let texts: Vec<String> = app(&h).ui.toasts.iter().map(|t| t.text.clone()).collect();
     assert!(
@@ -1797,7 +1802,7 @@ fn set_save_to(s: &SharedSession, id: &MachineId, save_to: SaveTo) {
     let dir = g.config_dir.clone();
     let (fresh, written) = Machines::update(&dir, &g.machines, |m| {
         if let Some(m) = m.list.iter_mut().find(|m| &m.id == id) {
-            m.save_to = save_to.clone();
+            m.save_to = Some(save_to.clone());
         }
     });
     written.unwrap();
@@ -1902,10 +1907,10 @@ fn a_picked_folder_writes_the_file_and_is_remembered() {
             .unwrap()
             .get(&id)
             .unwrap()
-            .save_to,
+            .saving(),
         want
     );
-    assert_eq!(s.lock().unwrap().machines.get(&id).unwrap().save_to, want);
+    assert_eq!(s.lock().unwrap().machines.get(&id).unwrap().saving(), want);
     // The next send does not ask.
     step_until(&mut h, "Send rests", |h| {
         h.query_by_role_and_label(Role::Button, "Send to Spare")
@@ -1948,11 +1953,11 @@ fn an_ask_machine_asks_again_next_time() {
             .unwrap()
             .get(&id)
             .unwrap()
-            .save_to,
+            .saving(),
         SaveTo::Ask
     );
     assert_eq!(
-        s.lock().unwrap().machines.get(&id).unwrap().save_to,
+        s.lock().unwrap().machines.get(&id).unwrap().saving(),
         SaveTo::Ask
     );
 }
@@ -1983,7 +1988,7 @@ fn cancelling_the_picker_cancels_the_job() {
         before
     );
     assert_eq!(
-        s.lock().unwrap().machines.get(&id).unwrap().save_to,
+        s.lock().unwrap().machines.get(&id).unwrap().saving(),
         SaveTo::Remember(None)
     );
     let texts = toast_texts(&h);
@@ -2140,7 +2145,7 @@ fn jobs_queued_behind_a_first_pick_use_the_remembered_folder() {
     s.lock().unwrap().jobs.set_pick_hook(move |_, job| {
         let save_to = Machines::read(&config)
             .ok()
-            .and_then(|m| m.get(&machine).map(|m| m.save_to.clone()));
+            .and_then(|m| m.get(&machine).map(|m| m.saving()));
         record.lock().unwrap().push((job, save_to));
     });
     // An agent's job waits for a folder; a second agent job and the

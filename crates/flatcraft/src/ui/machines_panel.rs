@@ -220,11 +220,6 @@ impl MachinesPanel {
         self.jobs.clone()
     }
 
-    /// How many jobs the runner knows, ended ones too.
-    pub fn job_count(&self) -> usize {
-        self.jobs.len()
-    }
-
     fn thumb(&mut self, ctx: &egui::Context, job: &JobView) -> Option<egui::TextureHandle> {
         if let Some(t) = self.thumbs.get(&job.id) {
             return Some(t.clone());
@@ -464,7 +459,7 @@ fn meta(
                 .and_then(|w| ago(w, now))
                 .as_deref(),
         ),
-        MachineKind::File | MachineKind::Export => match &m.save_to {
+        MachineKind::File | MachineKind::Export => match &m.saving() {
             SaveTo::Ask => "Asks where to save each file".to_string(),
             SaveTo::Remember(None) => "Asks where to save at the first send".to_string(),
             SaveTo::Remember(Some(p)) => format!("Saves to {}", p.display()),

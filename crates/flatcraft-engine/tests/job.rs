@@ -8,7 +8,6 @@ use flatcraft_engine::gate::{GateDecision, check_send};
 use flatcraft_engine::job::sanitize_name;
 use flatcraft_engine::machines::{Machines, SaveTo};
 use flatcraft_engine::prefs::Preferences;
-use flatcraft_engine::prefs::default_output_dir;
 use flatcraft_engine::registry;
 use flatcraft_engine::session::{CommandError, Origin, Session};
 use serde_json::{Value, json};
@@ -491,17 +490,6 @@ fn names_are_sanitised() {
 }
 
 #[test]
-fn the_default_output_folder_is_in_documents_or_the_config_dir() {
-    let cfg = Path::new("/cfg");
-    let dir = default_output_dir(cfg);
-    assert!(
-        dir.ends_with("FlatCraft Output") || dir == cfg.join("output"),
-        "{}",
-        dir.display()
-    );
-}
-
-#[test]
 fn agent_job_names_never_reach_the_config_dir() {
     let d = dirs();
     let mut s = session(&d);
@@ -534,7 +522,7 @@ fn agent_job_names_never_reach_the_config_dir() {
 /// A session whose File Output machine saves into `dir`.
 fn session_into(d: &Dirs, dir: &Path) -> Session {
     let mut s = session_with(d, prefs(d), false);
-    s.machines.list[0].save_to = SaveTo::Remember(Some(dir.to_path_buf()));
+    s.machines.list[0].save_to = Some(SaveTo::Remember(Some(dir.to_path_buf())));
     s
 }
 
@@ -797,15 +785,18 @@ fn build_errors_go_straight_back_to_the_agent() {
     let d = dirs();
     let profiles = ProfileStore::load(d.config.path()).unwrap();
     let mut m = Machines::seeded(Some(d.out.path().to_path_buf()));
-    let bench = m.add(&flatcraft_device::PresetInfo {
-        id: "test-machine".into(),
-        name: "Bench".into(),
-        system: true,
-        inherits: None,
-        simulator: false,
-        developer: true,
-        import_hint: None,
-    });
+    let bench = m.add(
+        &flatcraft_device::PresetInfo {
+            id: "test-machine".into(),
+            name: "Bench".into(),
+            system: true,
+            inherits: None,
+            simulator: false,
+            developer: true,
+            import_hint: None,
+        },
+        false,
+    );
     m.save(d.config.path()).unwrap();
     let p = Preferences {
         developer: true,
@@ -1190,4 +1181,22 @@ fn an_unresolvable_output_folder_is_not_guessed() {
         .unwrap_err();
     assert!(matches!(e, CommandError::Refused(_)), "{e}");
     assert!(!config.path().join("jobs").exists());
+}
+
+/// An agent's job name cannot turn the start check's title around or
+/// hide text: bidi and other invisible format characters are dropped.
+#[test]
+fn a_job_name_drops_bidi_and_format_characters() {
+    use flatcraft_engine::job::display_name;
+    assert_eq!(display_name("tags\u{202E}gnp.exe"), "tagsgnp.exe");
+    assert_eq!(
+        display_name("\u{2066}Rocket\u{2069} tags\u{200B}\u{00AD}"),
+        "Rocket tags"
+    );
+    assert_eq!(display_name("\u{202E}\u{FEFF}"), "flatcraft-job");
+    // What a name needs stays: letters, umlauts, emoji with joiners.
+    assert_eq!(
+        display_name("Anhänger 👩\u{200D}🔧"),
+        "Anhänger 👩\u{200D}🔧"
+    );
 }

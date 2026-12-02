@@ -535,7 +535,7 @@ pub struct FlatCraftApp {
     pub tracer: import_dialog::Tracer,
     /// Shows sent files in the file manager; tests replace it.
     pub revealer: Box<dyn files::Revealer>,
-    /// The monotonic clock that pending sends, toasts, the source-check
+    /// The monotonic clock that the quiet moments of dialogs, toasts, the source-check
     /// debounce and arrow-key bursts go by; tests replace it.
     pub clock: Clock,
     /// Runs a check of linked files on a worker thread; tests replace it.
@@ -1228,10 +1228,14 @@ impl FlatCraftApp {
                 flatcraft_engine::machines::kind(&p) == flatcraft_engine::machines::MachineKind::Usb
             });
             info.filter(|_| !usb).map(|info| {
+                let saves = s
+                    .profiles
+                    .plotter(&info.id)
+                    .is_ok_and(|p| flatcraft_engine::machines::saves_files(&p));
                 let mut id = None;
                 let (fresh, written) =
                     flatcraft_engine::machines::Machines::update(&s.config_dir, &s.machines, |m| {
-                        id = Some(m.add(&info));
+                        id = Some(m.add(&info, saves));
                     });
                 s.machines = fresh;
                 (id, written)

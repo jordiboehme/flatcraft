@@ -1566,3 +1566,26 @@ fn system_presets_show_a_lock_and_the_list_short_names() {
         "{shown:?}"
     );
 }
+
+/// An export preset speaks no plotter language: its Protocol row says
+/// Export, and there is no GPGL dialect to pick.
+#[test]
+fn an_export_preset_shows_its_protocol_with_a_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, &s);
+    open(&mut h, "Plotters");
+    click(&mut h, "Cricut Design Space (SVG)");
+    assert!(
+        common::painted_texts(&h)
+            .iter()
+            .any(|t| t == "Export (SVG file)"),
+        "{:?}",
+        common::painted_texts(&h)
+    );
+    assert!(h.query_by_label("Dialect").is_none());
+    click(&mut h, "Silhouette Cameo 2");
+    assert!(h.query_by_label("Dialect").is_some());
+    let card = flatcraft::ui::tools::Setting::Protocol.card();
+    assert!(card.contains("export preset"), "{card}");
+}

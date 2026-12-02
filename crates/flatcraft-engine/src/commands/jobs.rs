@@ -197,7 +197,7 @@ command!(
     mutates: false,
     params: JobParams,
     run: run_start,
-    description: "Confirms the start check of a waiting job (read it with jobs.get first; a job waiting for a folder is answered only by the person at the window): starts the job, continues it to its next step or, for a paused job, resumes it (on a plotter a paused job shows its check again). The knife moves right after. An agent may only while the person turned on 'Allow agents to start cuts'; otherwise it is refused and the person starts it at the FlatCraft window. Returns the job as jobs.get does.",
+    description: "Confirms the start check of a waiting job (read it with jobs.get first; a job waiting for a folder is answered only by the person at the window): starts the job, continues it to its next step or, for a paused job, resumes it. A resume is one call: on a plotter it also confirms the check a resume asks for, so read the job with jobs.get and tell the person before you resume. The knife moves right after. An agent may only while the person turned on 'Allow agents to start cuts'; otherwise it is refused and the person starts it at the FlatCraft window. Returns the job as jobs.get does.",
 );
 
 command!(

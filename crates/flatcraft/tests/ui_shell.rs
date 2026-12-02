@@ -1219,3 +1219,41 @@ fn the_awake_hold_stays_at_the_resume_check() {
     assert!(w.awake.log().held, "the step is half done");
     assert_eq!(w.awake.log().releases, 0);
 }
+
+#[test]
+fn quitting_between_the_steps_of_a_job_asks_first() {
+    let mut w = held_window();
+    {
+        let mut g = w.s.lock().unwrap();
+        let job = &mut g.doc_mut().document.job;
+        let material = job.primary().material_id.clone();
+        job.steps.push(flatcraft_core::document::Step::new(
+            flatcraft_core::document::StepId(2),
+            "Draw",
+            material,
+        ));
+    }
+    held::run(
+        &w.s,
+        "project.save",
+        json!({ "path": w.dir.path().join("Square.flatcraft") }),
+    );
+    let id = w.running_job();
+    w.hold.release();
+    held::step_until(&mut w.h, "the job waits for its next step", |h| {
+        matches!(
+            held::job(&app(h).session, id).state,
+            JobState::Waiting(ref c)
+                if c.reason == flatcraft_engine::jobs::state::CheckReason::NextStep
+        )
+    });
+    ask_quit(&mut w.h);
+    w.h.get_by_label("1 job is not finished. A running cut stops, and queued jobs are dropped.");
+    let got = capture(&mut w.h, |h| {
+        h.get_by_role_and_label(Role::Button, "Quit anyway").click();
+        h.run_plan();
+        held::step_until(h, "the window closes", |h| app(h).ui.closing);
+    });
+    assert!(got.closes());
+    assert_eq!(held::job(&w.s, id).state, JobState::Stopped);
+}
