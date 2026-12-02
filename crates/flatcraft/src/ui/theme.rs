@@ -110,14 +110,14 @@ const fn rgb(c: [u8; 3]) -> Color32 {
 impl Tokens {
     pub const fn dark() -> Self {
         Self {
-            bg: Color32::from_rgb(0x13, 0x19, 0x18),
-            panel: Color32::from_rgb(0x1A, 0x21, 0x20),
-            surface: Color32::from_rgb(0x23, 0x2C, 0x2B),
-            rail: Color32::from_rgb(0x16, 0x1D, 0x1C),
-            border: Color32::from_rgb(0x2D, 0x38, 0x36),
-            field_border: Color32::from_rgb(0x4C, 0x7C, 0x76),
-            text: Color32::from_rgb(0xE6, 0xEA, 0xE9),
-            text_dim: Color32::from_rgb(0x9A, 0xA7, 0xA5),
+            bg: Color32::from_rgb(0x0A, 0x0F, 0x14),
+            panel: Color32::from_rgb(0x13, 0x18, 0x1E),
+            surface: Color32::from_rgb(0x1E, 0x23, 0x2A),
+            rail: Color32::from_rgb(0x0F, 0x13, 0x19),
+            border: Color32::from_rgb(0x27, 0x2C, 0x32),
+            field_border: Color32::from_rgb(0x6B, 0x75, 0x81),
+            text: Color32::from_rgb(0xE5, 0xE8, 0xEC),
+            text_dim: Color32::from_rgb(0xA0, 0xA5, 0xAC),
             accent_prepare: Color32::from_rgb(0x2B, 0xB3, 0xA3),
             accent_cut: Color32::from_rgb(0xFF, 0x3D, 0x8B),
             prepare_ink: Color32::from_rgb(0x2B, 0xB3, 0xA3),
@@ -128,7 +128,7 @@ impl Tokens {
             // A very light grey, a touch lighter than the dark default mat,
             // so kept paper stays apart from the mat.
             kept_paper: Color32::from_rgb(0xF6, 0xF7, 0xF9),
-            waste_hatch: Color32::from_rgba_unmultiplied_const(0x2A, 0x36, 0x34, 0x66),
+            waste_hatch: Color32::from_rgba_unmultiplied_const(0x25, 0x2B, 0x33, 0x66),
             ok: Color32::from_rgb(0x46, 0xC2, 0x7A),
             warn: Color32::from_rgb(0xE8, 0xB2, 0x3A),
             warn_text: Color32::from_rgb(0xF2, 0xB4, 0x5A),
@@ -136,10 +136,10 @@ impl Tokens {
             quality_good: Color32::from_rgb(0x3F, 0xB9, 0x50),
             quality_warn: Color32::from_rgb(0xE8, 0xB2, 0x3A),
             quality_bad: Color32::from_rgb(0xE5, 0x48, 0x4D),
-            icon_paper: Color32::from_rgb(0xF3, 0xEC, 0xDD),
+            icon_paper: Color32::from_rgb(0xED, 0xF0, 0xF4),
             icon_cut: Color32::from_rgb(0xFF, 0x3D, 0x8B),
             icon_accent: Color32::from_rgb(0x35, 0xC9, 0xB9),
-            icon_ink: Color32::from_rgb(0xD5, 0xDE, 0xDB),
+            icon_ink: Color32::from_rgb(0xD2, 0xD8, 0xDF),
             ribbon_radius: 2,
             radius: 6,
         }
@@ -147,14 +147,14 @@ impl Tokens {
 
     pub const fn light() -> Self {
         Self {
-            bg: Color32::from_rgb(0xF7, 0xF5, 0xF0),
+            bg: Color32::from_rgb(0xF0, 0xF4, 0xF8),
             panel: Color32::from_rgb(0xFF, 0xFF, 0xFF),
-            surface: Color32::from_rgb(0xEE, 0xEB, 0xE4),
-            rail: Color32::from_rgb(0xF0, 0xED, 0xE6),
-            border: Color32::from_rgb(0xDD, 0xD8, 0xCE),
-            field_border: Color32::from_rgb(0x8A, 0x7F, 0x6A),
-            text: Color32::from_rgb(0x1B, 0x1E, 0x22),
-            text_dim: Color32::from_rgb(0x5E, 0x62, 0x68),
+            surface: Color32::from_rgb(0xE9, 0xED, 0xF2),
+            rail: Color32::from_rgb(0xEC, 0xF0, 0xF6),
+            border: Color32::from_rgb(0xD8, 0xDD, 0xE3),
+            field_border: Color32::from_rgb(0x79, 0x80, 0x8A),
+            text: Color32::from_rgb(0x17, 0x1B, 0x20),
+            text_dim: Color32::from_rgb(0x56, 0x5B, 0x63),
             accent_prepare: Color32::from_rgb(0x2B, 0xB3, 0xA3),
             accent_cut: Color32::from_rgb(0xFF, 0x3D, 0x8B),
             prepare_ink: Color32::from_rgb(0x0A, 0x74, 0x68),
@@ -172,10 +172,10 @@ impl Tokens {
             quality_good: Color32::from_rgb(0x1A, 0x7F, 0x45),
             quality_warn: Color32::from_rgb(0xA8, 0x6A, 0x00),
             quality_bad: Color32::from_rgb(0xC8, 0x2E, 0x34),
-            icon_paper: Color32::from_rgb(0xFB, 0xF4, 0xE4),
+            icon_paper: Color32::from_rgb(0xF4, 0xF7, 0xFB),
             icon_cut: Color32::from_rgb(0xB0, 0x14, 0x5A),
             icon_accent: Color32::from_rgb(0x0F, 0x8A, 0x7E),
-            icon_ink: Color32::from_rgb(0x33, 0x40, 0x3D),
+            icon_ink: Color32::from_rgb(0x35, 0x3E, 0x49),
             ribbon_radius: 2,
             radius: 6,
         }
@@ -466,13 +466,13 @@ mod tests {
         }
     }
 
-    /// The icons keep their cream paper; the mat is white (light) or a dimmed
+    /// The icons keep their own cool paper white; the mat is white (light) or a dimmed
     /// grey (dark) by default, and kept paper stays apart from either.
     #[test]
     fn kept_paper_differs_from_white_mat() {
         use flatcraft_device::{DEFAULT_MAT_COLOR_DARK, DEFAULT_MAT_COLOR_LIGHT};
         let raw = |c: Color32| [c.r(), c.g(), c.b()];
-        assert_ne!(DEFAULT_MAT_COLOR_LIGHT, [0xFB, 0xF4, 0xE4]);
+        assert_ne!(DEFAULT_MAT_COLOR_LIGHT, [0xF4, 0xF7, 0xFB]);
         for (t, mat) in [
             (Tokens::light(), DEFAULT_MAT_COLOR_LIGHT),
             (Tokens::dark(), DEFAULT_MAT_COLOR_DARK),
@@ -488,7 +488,7 @@ mod tests {
         }
         assert_eq!(
             Tokens::light().icon_paper,
-            Color32::from_rgb(0xFB, 0xF4, 0xE4)
+            Color32::from_rgb(0xF4, 0xF7, 0xFB)
         );
     }
 
@@ -504,7 +504,7 @@ mod tests {
     #[test]
     fn token_values() {
         let d = Tokens::dark();
-        assert_eq!(d.bg, Color32::from_rgb(0x13, 0x19, 0x18));
+        assert_eq!(d.bg, Color32::from_rgb(0x0A, 0x0F, 0x14));
         assert_eq!(d.accent_prepare, brand::PREPARE);
         assert_eq!(d.accent_cut, brand::CUT);
         assert_eq!(Tokens::light().accent_cut, brand::CUT);
@@ -669,7 +669,6 @@ mod tests {
             rgb(flatcraft_core::colour::CUT_DEEP),
             Tokens::light().cut_ink
         );
-        assert_eq!(Tokens::dark().icon_paper, brand::PAPER);
     }
 
     /// The website uses the same brand values.
@@ -686,11 +685,18 @@ mod tests {
             ("--accent", l.prepare_ink),
             ("--accent", brand::MAT_LINE),
             ("--accent-fill", brand::PREPARE),
-            ("--mat", brand::MAT),
             ("--mat-line", brand::MAT_LINE),
-            ("--surface-alt", brand::PAPER),
-            ("--bg", brand::PAPER_BRIGHT),
-            ("--bg", brand::MAT_DEEP),
+            // The pages use the app's slate neutrals.
+            ("--bg", l.bg),
+            ("--bg", d.bg),
+            ("--surface-alt", l.surface),
+            ("--surface", d.panel),
+            ("--line", l.border),
+            ("--line", d.border),
+            ("--text", l.text),
+            ("--text", d.text),
+            ("--text-dim", l.text_dim),
+            ("--text-dim", d.text_dim),
             ("--cut-on-mat", rgb_c(flatcraft_core::colour::CUT_BRIGHT)),
             ("--border", l.field_border),
             ("--border", d.field_border),
