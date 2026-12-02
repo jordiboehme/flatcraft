@@ -466,6 +466,80 @@ fn shared(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
     (a.0.max(b.0), a.1.min(b.1))
 }
 
+/// A row member: its range on the axis, then on the other axis.
+type Member = ((f64, f64), (f64, f64));
+
+/// The row next to a box with range `span` on `axis` and `cross` on the
+/// other axis, in start order, read from `sorted` (boxes sorted by their
+/// start on `axis`). It starts at the box centre and takes the nearer
+/// member (by its centre) on either side until it holds `MAX_ROW`, so the
+/// members are still each other's neighbours and a frame does not scan
+/// every candidate. Also returns how many boxes it looked at.
+fn row_near(
+    axis: Axis,
+    span: (f64, f64),
+    cross: (f64, f64),
+    sorted: &[Rect],
+) -> (Vec<Member>, usize) {
+    let centre = (span.0 + span.1) / 2.0;
+    // Overlap by more than EPS; a zero-length box (a point) counts when it
+    // lies inside a member's range.
+    let in_row = |m: &Member| m.1.0 < cross.1 - EPS && m.1.1 > cross.0 + EPS;
+    let dist = |m: &Member| ((m.0.0 + m.0.1) / 2.0 - centre).abs();
+    let mid = sorted.partition_point(|r| ranges(axis, r).0.0 < centre);
+    let mut visited = 0;
+    // Walk down from the centre for the members before it, up for those
+    // after it, skipping boxes of other rows.
+    let mut down = mid;
+    let mut up = mid;
+    let mut next_down = |visited: &mut usize| {
+        while down > 0 {
+            down -= 1;
+            *visited += 1;
+            let m = ranges(axis, &sorted[down]);
+            if in_row(&m) {
+                return Some(m);
+            }
+        }
+        None
+    };
+    let mut left = next_down(&mut visited);
+    let mut next_up = |visited: &mut usize| {
+        while up < sorted.len() {
+            let m = ranges(axis, &sorted[up]);
+            up += 1;
+            *visited += 1;
+            if in_row(&m) {
+                return Some(m);
+            }
+        }
+        None
+    };
+    let mut right = next_up(&mut visited);
+    let mut before: Vec<Member> = Vec::new();
+    let mut after: Vec<Member> = Vec::new();
+    while before.len() + after.len() < MAX_ROW {
+        match (left, right) {
+            (Some(l), Some(r)) if dist(&l) <= dist(&r) => {
+                before.push(l);
+                left = next_down(&mut visited);
+            }
+            (Some(l), None) => {
+                before.push(l);
+                left = next_down(&mut visited);
+            }
+            (_, Some(r)) => {
+                after.push(r);
+                right = next_up(&mut visited);
+            }
+            (None, None) => break,
+        }
+    }
+    before.reverse();
+    before.extend(after);
+    (before, visited)
+}
+
 /// The equal spacing lines of one frame on `axis`, each with the moving
 /// feature it is for: `Start` after the nearest row member before the box
 /// and in the middle between two members, `End` before the nearest member
@@ -474,43 +548,19 @@ fn shared(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
 ///
 /// The row is the outermost candidates whose range on the other axis
 /// overlaps the box's by more than `1e-6` (a point counts when it lies
-/// inside that range), at most `MAX_ROW` of them, the nearest along `axis`. A gap is the space between two neighbours in start
-/// order that do not overlap; gaps under `MIN_GAP_MM` do not count, and
-/// equal gaps (within `1e-6`) are one value. The middle counts when the box
-/// fits with at least `MIN_GAP_MM` on each side, even with no such gap yet.
+/// inside that range), at most `MAX_ROW` of them, the nearest along `axis`.
+/// A gap is the space between two neighbours in start order that do not
+/// overlap; gaps under `MIN_GAP_MM` do not count, and equal gaps (within
+/// `1e-6`) are one value. The middle counts when the box fits with at least
+/// `MIN_GAP_MM` on each side, even with no such gap yet.
 pub fn spacing_lines(axis: Axis, moving: Rect, index: &TargetIndex) -> Vec<(Feature, Line)> {
     let (span, cross) = ranges(axis, &moving.abs());
     let sorted = match axis {
         Axis::X => &index.by_x0,
         Axis::Y => &index.by_y0,
     };
-    // The row, already in start order.
-    let mut row: Vec<((f64, f64), (f64, f64))> = sorted
-        .iter()
-        .map(|r| ranges(axis, r))
-        // Overlap by more than EPS; a zero-length box (a point) counts
-        // when it lies inside a member's range.
-        .filter(|(_, c)| c.0 < cross.1 - EPS && c.1 > cross.0 + EPS)
-        .collect();
+    let (row, _) = row_near(axis, span, cross, sorted);
     let centre = (span.0 + span.1) / 2.0;
-    if row.len() > MAX_ROW {
-        // A window in start order, grown towards the nearer side, so the
-        // members it keeps are still each other's neighbours.
-        let dist = |r: &((f64, f64), (f64, f64))| ((r.0.0 + r.0.1) / 2.0 - centre).abs();
-        let mid = row.partition_point(|r| r.0.0 < centre);
-        let (mut lo, mut hi) = (mid, mid);
-        while hi - lo < MAX_ROW {
-            let left = (lo > 0).then(|| dist(&row[lo - 1]));
-            let right = (hi < row.len()).then(|| dist(&row[hi]));
-            match (left, right) {
-                (Some(l), Some(r)) if l <= r => lo -= 1,
-                (Some(_), None) => lo -= 1,
-                _ => hi += 1,
-            }
-        }
-        row.truncate(hi);
-        row.drain(..lo);
-    }
 
     let mut gaps: Vec<Gap> = row
         .windows(2)
@@ -628,4 +678,27 @@ pub fn snap_move(moving: Rect, scene: &Scene) -> Snapped {
 /// Snaps a point: `snap_move` of the zero-size box at `p`.
 pub fn snap_point(p: Point, scene: &Scene) -> Snapped {
     snap_move(Rect::from_points(p, p), scene)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_row_looks_at_only_the_boxes_near_the_box() {
+        // 5000 in the row, each with a neighbour in another row.
+        let mut boxes: Vec<Rect> = (-2500..2500)
+            .flat_map(|k| {
+                let x = 30.0 * k as f64;
+                [
+                    Rect::new(x, 0.0, x + 20.0, 20.0),
+                    Rect::new(x + 5.0, 100.0, x + 25.0, 120.0),
+                ]
+            })
+            .collect();
+        boxes.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+        let (row, visited) = row_near(Axis::X, (1.5, 21.5), (0.0, 20.0), &boxes);
+        assert_eq!(row.len(), MAX_ROW);
+        assert!(visited <= 2 * MAX_ROW + 4, "{visited}");
+    }
 }

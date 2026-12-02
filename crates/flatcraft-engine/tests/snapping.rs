@@ -331,3 +331,31 @@ fn a_point_between_two_objects_snaps_to_the_middle() {
     assert_eq!(gaps.len(), 2);
     assert!(gaps.iter().all(|g| close(g.to - g.from, 25.0)));
 }
+
+#[test]
+fn equal_spacing_keeps_the_nearest_200_on_both_sides() {
+    // A row every 30 mm on both sides of the box, with another row between.
+    let mut c: Vec<Candidate> = Vec::new();
+    for k in (-500..500).filter(|k| *k != 0) {
+        let x = 30.0 * k as f64;
+        c.push(cand(c.len() as u64, Rect::new(x, 0.0, x + 20.0, 20.0)));
+        c.push(cand(c.len() as u64, Rect::new(x, 100.0, x + 20.0, 120.0)));
+    }
+    let idx = TargetIndex::new(c, None);
+    let lines = spacing_lines(Axis::X, Rect::new(1.5, 0.0, 21.5, 20.0), &idx);
+    // The middle between -30..-10 and 30..50 (a 20 mm box) is also the
+    // gap 10 after the left neighbour: one line at 0.
+    let (_, after_left) = lines
+        .iter()
+        .find(|(f, l)| *f == Feature::Start && close(l.at, 0.0))
+        .expect("a line at 0");
+    let Source::Gaps(gaps) = &after_left.source else {
+        panic!()
+    };
+    // 100 members on each side: 99 gaps each, and the two new ones.
+    assert_eq!(gaps.len(), 200);
+    let lo = gaps.iter().map(|g| g.from).fold(f64::MAX, f64::min);
+    let hi = gaps.iter().map(|g| g.to).fold(f64::MIN, f64::max);
+    assert!(close(lo, -30.0 * 99.0 - 10.0), "{lo}");
+    assert!(close(hi, 30.0 * 100.0), "{hi}");
+}
