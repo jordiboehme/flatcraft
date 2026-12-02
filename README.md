@@ -78,7 +78,7 @@ It's built in the open, one reviewed task at a time. Star the repo if you want t
 
 *Cut: one screen for the whole job. Numbers for the order, arrows for the direction, a dot where each cut starts, dotted lines for the travel, holes first. Send is the one big button.*
 
-![The Machines panel slid over the right side of the Cut workspace in the Light theme. The indicator in the app bar reads 1 cutting. The panel lists File Output, which asks where to save each file, a Cameo 2 that is not connected and was never used, a Cricut export machine, and a test machine cutting the Rocket tags job (shown as Rocket_tags) at 42 % with Pause and Stop, and a second job up next. All jobs and Manage machines sit at the bottom.](docs/images/machines.png)
+![The Machines panel slid over the right side of the Cut workspace in the Light theme. The indicator in the app bar reads 1 cutting. The panel lists File Output, which asks where to save each file, a Cameo 2 that is not connected and was never used, a Cricut export machine, and a test machine cutting the Rocket tags job at 42 % with Pause and Stop, and a second job up next. All jobs and Manage machines sit at the bottom.](docs/images/machines.png)
 
 *The Machines panel: what each machine is doing, from anywhere in the app. Pause, Resume, Stop, and the queue below. It's a print queue for knives.*
 
