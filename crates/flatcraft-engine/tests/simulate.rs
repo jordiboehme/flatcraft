@@ -1311,3 +1311,68 @@ fn firmware_jobs_compare_with_host_compensation_without_changing_anything() {
     assert_eq!(run(&mut s, "document.state", json!({})), before_doc);
     assert!(s.last_sim().is_none());
 }
+
+/// The drawn copy of FlatCraft's corrected path (the compare of a firmware
+/// plotter) follows every cut line, also with a weed box. A weed box is
+/// waste, as the grade counts it: its long distance to the design is no
+/// problem the thinning must keep, else its samples alone filled the
+/// display budget and the outlines were drawn as a few long chords.
+#[test]
+fn host_compare_display_follows_every_outline_with_a_weed_box() {
+    let d = dirs();
+    let mut s = plotter_session(&d, "fw", FIRMWARE, 0.25);
+    // One outline of long cubics around two holes, about 150 mm wide.
+    import(
+        &mut s,
+        r#"<path fill-rule="evenodd" d="M20 40 C60 5 140 15 170 60 C195 100 180 170 120 175 C70 180 25 150 22 110 C20 80 5 60 20 40 Z M60 80 C75 65 95 72 95 90 C95 108 72 108 64 98 C58 90 56 86 60 80 Z M115 120 C125 108 150 113 150 130 C150 148 125 152 117 142 C110 134 110 127 115 120 Z"/>"#,
+    );
+    run(&mut s, "job.set_weeding", json!({ "box": true }));
+    let input = simulate::snapshot(&s, None, SimGrid::Device).unwrap();
+    let run_ = simulate::compute(simulate::with_host_compensation(input)).unwrap();
+    let res = run_.result.as_ref().expect("graded");
+    let weed = run_
+        .plan_index
+        .iter()
+        .position(|&i| run_.job.plan.toolpaths[i].kind == flatcraft_path::ToolpathKind::Weed)
+        .expect("a weed box");
+    let weed_samples = res
+        .trace
+        .samples
+        .iter()
+        .filter(|x| x.down && x.toolpath == weed)
+        .count();
+    assert!(
+        weed_samples > simulate::DISPLAY_POINTS,
+        "the weed box alone is over the display budget: {weed_samples}"
+    );
+    // Every cut move a view draws is short: no chord across the design.
+    for w in run_.display.windows(2) {
+        if flatcraft_sim::is_cut_move(&w[0], &w[1]) {
+            let gap = w[0].tip.distance(w[1].tip);
+            assert!(gap < 2.0, "a {gap:.1} mm chord {:?} -> {:?}", w[0], w[1]);
+        }
+    }
+    // Every point of the cut lines lies near a drawn cut sample.
+    let drawn: Vec<Point> = run_
+        .display
+        .iter()
+        .filter(|x| x.down)
+        .map(|x| x.tip)
+        .collect();
+    for &i in &run_.plan_index {
+        let t = &run_.job.plan.toolpaths[i];
+        if t.kind != flatcraft_path::ToolpathKind::Cut {
+            continue;
+        }
+        for &p in &t.points {
+            let near = drawn
+                .iter()
+                .map(|q| q.distance(p))
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                near < 1.0,
+                "{p:?} of toolpath {i} is {near:.2} mm from the drawn path"
+            );
+        }
+    }
+}

@@ -384,7 +384,7 @@ pub(crate) fn compute_with(
                 metrics,
                 seconds: estimate_s,
             };
-            let display = decimate(&result, DISPLAY_POINTS);
+            let display = decimate(&result, &cut, DISPLAY_POINTS);
             (Some(Arc::new(result)), display)
         }
     };

@@ -178,14 +178,16 @@ pub struct JobMetrics {
     pub worst_spots: Vec<Spot>,
 }
 
+/// What a sample is to the grade: travel, waste (waste moves and every
+/// toolpath that is not a design cut, such as a weed box) or path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Class {
+pub(crate) enum Class {
     Up,
     Waste,
     Path,
 }
 
-fn class(toolpaths: &[Toolpath], x: &Sample) -> Class {
+pub(crate) fn class(toolpaths: &[Toolpath], x: &Sample) -> Class {
     if !x.down {
         Class::Up
     } else if x.seg == WASTE_SEG
