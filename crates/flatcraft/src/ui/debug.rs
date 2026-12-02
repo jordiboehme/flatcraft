@@ -403,10 +403,10 @@ mod tests {
         use flatcraft_device::bytelog::{CAPACITY, LogEntry};
         let dir = tempfile::tempdir().unwrap();
         let profiles = flatcraft_device::ProfileStore::load(dir.path()).unwrap();
-        let prefs = flatcraft_engine::prefs::Preferences {
-            output_dir: Some(dir.path().join("output")),
-            ..Default::default()
-        };
+        flatcraft_engine::machines::Machines::seeded(dir.path().join("output"))
+            .save(dir.path())
+            .unwrap();
+        let prefs = flatcraft_engine::prefs::Preferences::default();
         let session = std::sync::Arc::new(std::sync::Mutex::new(
             flatcraft_engine::session::Session::new(profiles, prefs, true, dir.path().into()),
         ));

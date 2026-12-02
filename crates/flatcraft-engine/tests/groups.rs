@@ -25,10 +25,10 @@ fn dirs() -> Dirs {
 
 fn session(d: &Dirs) -> Session {
     let profiles = ProfileStore::load(d.config.path()).unwrap();
-    let prefs = Preferences {
-        output_dir: Some(d.out.path().to_path_buf()),
-        ..Preferences::default()
-    };
+    flatcraft_engine::machines::Machines::seeded(d.out.path().to_path_buf())
+        .save(d.config.path())
+        .unwrap();
+    let prefs = Preferences::default();
     Session::new(profiles, prefs, false, d.config.path().to_path_buf())
 }
 

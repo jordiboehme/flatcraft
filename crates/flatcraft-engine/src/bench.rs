@@ -351,11 +351,13 @@ pub fn session(config_dir: &Path) -> Session {
     .expect("bench: write the plotter preset");
     let profiles =
         flatcraft_device::ProfileStore::load(config_dir).expect("bench: load the presets");
-    let prefs = Preferences {
-        output_dir: Some(config_dir.join("output")),
-        ..Preferences::default()
-    };
-    let mut s = Session::new(profiles, prefs, false, config_dir.to_path_buf());
+    let mut s = Session::new(
+        profiles,
+        Preferences::default(),
+        false,
+        config_dir.to_path_buf(),
+    );
+    s.machines = crate::machines::Machines::seeded(config_dir.join("output"));
     run(&mut s, "job.set_plotter", json!({ "id": PLOTTER_ID }));
     s
 }

@@ -23,7 +23,7 @@ use flatcraft_device::{
 use super::calc::{self, Number};
 use super::settings::set_name;
 use super::theme::Tokens;
-use super::{Action, FlatCraftApp, Toast, canvas, files, fonts, lock};
+use super::{Action, FlatCraftApp, Toast, canvas, fonts, lock};
 
 /// Help text under the Theme combo.
 #[cfg(target_os = "macos")]
@@ -181,9 +181,6 @@ pub enum Request {
         name: String,
         notes: String,
     },
-    /// Ask for the File Output folder; the answer goes into the Settings
-    /// window's staged preferences.
-    ChooseOutputFolder,
     /// Read the user preset files again (after fixing a broken one).
     ReloadPresets,
 }
@@ -2857,23 +2854,6 @@ pub fn apply(app: &mut FlatCraftApp, req: Request) {
                     app.toast(Toast::info("Presets reloaded."));
                 }
                 Err(e) => app.toast(Toast::error(format!("Cannot reload the presets: {e}"))),
-            }
-        }
-        Request::ChooseOutputFolder => {
-            let current = match &app.ui.settings.draft {
-                Some(d) => d.output_dir.clone(),
-                None => lock(&app.session).prefs.output_dir.clone(),
-            };
-            let req = files::FileRequest {
-                title: "File Output folder".into(),
-                directory: current,
-                ..Default::default()
-            };
-            // Staged: Apply or OK stores it.
-            if let Some(dir) = app.files.pick_folder(&req)
-                && let Some(d) = app.ui.settings.draft.as_mut()
-            {
-                d.output_dir = Some(dir);
             }
         }
     }

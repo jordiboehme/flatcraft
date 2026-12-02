@@ -11,6 +11,7 @@ pub mod export;
 pub mod gate;
 pub mod job;
 pub mod lasso;
+pub mod machines;
 mod memo;
 pub mod patterns;
 pub mod placement;

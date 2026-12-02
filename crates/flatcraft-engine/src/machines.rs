@@ -1,0 +1,319 @@
+//! Machines: the saved things a person sends jobs to (a plotter, File
+//! Output, an export target, the test machine), stored as `machines.toml`
+//! in the config dir. A machine points at a profile, which decides the
+//! mats and limits, and carries its own name and, for file kinds, where
+//! to save.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use flatcraft_core::document::Tool;
+use flatcraft_device::{PlotterProfile, PresetInfo, Protocol, TransportSpec};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+/// File name of the machines inside the config dir.
+pub const FILE_NAME: &str = "machines.toml";
+
+/// The profile and name of the machine a new install starts with.
+pub const SEED_PROFILE: &str = "file-output-gpgl-cameo2";
+pub const SEED_NAME: &str = "File Output";
+
+/// The folder inside Documents that file machines write to by default.
+pub const OUTPUT_FOLDER: &str = "FlatCraft Output";
+
+/// A machine's stable id, `m-<16 hex>`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct MachineId(pub String);
+
+impl MachineId {
+    /// A fresh id that no machine of `taken` has.
+    fn generate(taken: &[Machine]) -> Self {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        loop {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            let mut h = Sha256::new();
+            h.update(nanos.to_le_bytes());
+            h.update(std::process::id().to_le_bytes());
+            h.update(COUNTER.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+            let digest = h.finalize();
+            let hex: String = digest[..8].iter().map(|b| format!("{b:02x}")).collect();
+            let id = Self(format!("m-{hex}"));
+            if !taken.iter().any(|m| m.id == id) {
+                return id;
+            }
+        }
+    }
+}
+
+/// Where a file machine saves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SaveTo {
+    /// The person picks a file at every send.
+    Ask,
+    /// Always into this folder.
+    Folder(PathBuf),
+}
+
+/// What FlatCraft remembers about a machine, never as settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Remembered {
+    /// When the machine was last used, RFC 3339.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_used: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mat_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool: Option<Tool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blade: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Machine {
+    pub id: MachineId,
+    pub name: String,
+    /// The plotter profile the machine uses.
+    pub profile_id: String,
+    pub save_to: SaveTo,
+    #[serde(default)]
+    pub remembered: Remembered,
+}
+
+/// What a machine is, by the profile it points at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MachineKind {
+    /// A plotter over USB.
+    Usb,
+    /// The plotter's own commands written to a file.
+    File,
+    /// A file for another program's cutting software.
+    Export,
+    /// The developer's test machine.
+    Test,
+}
+
+impl MachineKind {
+    /// True if a job on this kind moves a knife (or pretends to), so it
+    /// shows the start check.
+    pub fn moves_a_knife(self) -> bool {
+        matches!(self, Self::Usb | Self::Test)
+    }
+}
+
+/// The kind of machine a profile makes.
+pub fn kind(profile: &PlotterProfile) -> MachineKind {
+    match (&profile.transport, &profile.protocol) {
+        (TransportSpec::Usb { .. }, _) => MachineKind::Usb,
+        (TransportSpec::Test, _) => MachineKind::Test,
+        (TransportSpec::File { .. }, Protocol::Export { .. }) => MachineKind::Export,
+        // The simulator is no machine; it counts as a file kind (no knife).
+        (TransportSpec::File { .. } | TransportSpec::Simulator, _) => MachineKind::File,
+    }
+}
+
+/// Why a machine cannot save without asking the person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NeedsAsk {
+    /// The machine is set to "Always ask".
+    AlwaysAsk,
+    /// The folder does not exist or is not a folder (an unplugged drive, a
+    /// renamed folder).
+    Missing(PathBuf),
+}
+
+/// The folder a machine saves into, or why the person has to be asked.
+pub fn save_folder(machine: &Machine) -> Result<PathBuf, NeedsAsk> {
+    match &machine.save_to {
+        SaveTo::Ask => Err(NeedsAsk::AlwaysAsk),
+        SaveTo::Folder(p) if p.is_dir() => Ok(p.clone()),
+        SaveTo::Folder(p) => Err(NeedsAsk::Missing(p.clone())),
+    }
+}
+
+/// `<Documents>/FlatCraft Output`, or `<config dir>/output` on systems
+/// without a Documents folder.
+pub fn default_output_dir(config_dir: &Path) -> PathBuf {
+    directories::UserDirs::new()
+        .and_then(|u| u.document_dir().map(|d| d.join(OUTPUT_FOLDER)))
+        .unwrap_or_else(|| config_dir.join("output"))
+}
+
+/// The machines of an installation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Machines {
+    #[serde(rename = "machine")]
+    pub list: Vec<Machine>,
+}
+
+impl Machines {
+    /// The machines of a new install: File Output saving into `folder`.
+    pub fn seeded(folder: PathBuf) -> Self {
+        let mut m = Self::default();
+        m.list.push(Machine {
+            id: MachineId::generate(&m.list),
+            name: SEED_NAME.into(),
+            profile_id: SEED_PROFILE.into(),
+            save_to: SaveTo::Folder(folder),
+            remembered: Remembered::default(),
+        });
+        m
+    }
+
+    /// Reads the file. A missing file gives the seeded list; a file that
+    /// cannot be read or parsed is an error that names it.
+    pub fn read(config_dir: &Path) -> Result<Self, String> {
+        let path = config_dir.join(FILE_NAME);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                toml::from_str(&text).map_err(|e| format!("{} is broken: {e}", path.display()))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                Ok(Self::seeded(default_output_dir(config_dir)))
+            }
+            Err(e) => Err(format!("cannot read {}: {e}", path.display())),
+        }
+    }
+
+    /// Loads the machines. A missing file seeds File Output; a broken file
+    /// does the same, with a warning on stderr.
+    pub fn load(config_dir: &Path) -> Self {
+        Self::read(config_dir).unwrap_or_else(|e| {
+            eprintln!("warning: {e}. Using the default machines.");
+            Self::seeded(default_output_dir(config_dir))
+        })
+    }
+
+    /// Writes the machines crash-safely. A file there that does not parse
+    /// is copied to `machines.toml.bak` first, so a hand edit is not lost.
+    pub fn save(&self, config_dir: &Path) -> io::Result<()> {
+        std::fs::create_dir_all(config_dir)?;
+        let path = config_dir.join(FILE_NAME);
+        if let Ok(text) = std::fs::read_to_string(&path)
+            && toml::from_str::<Machines>(&text).is_err()
+        {
+            let backup = config_dir.join(format!("{FILE_NAME}.bak"));
+            eprintln!(
+                "warning: {} was broken. FlatCraft keeps a copy as {} and writes a new one.",
+                path.display(),
+                backup.display()
+            );
+            flatcraft_device::fsio::write_atomic(&backup, text.as_bytes())?;
+        }
+        let text = toml::to_string_pretty(self).map_err(io::Error::other)?;
+        flatcraft_device::fsio::write_atomic(&path, text.as_bytes())
+    }
+
+    /// Changes only what `change` touches: re-reads the file, applies
+    /// `change`, writes it and returns the fresh copy, so a change another
+    /// FlatCraft process stored meanwhile is kept. `current` is the base
+    /// when the file is missing or broken. The returned copy holds the
+    /// change even when writing failed.
+    pub fn update(
+        config_dir: &Path,
+        current: &Machines,
+        change: impl FnOnce(&mut Machines),
+    ) -> (Machines, io::Result<()>) {
+        let stored = config_dir
+            .join(FILE_NAME)
+            .try_exists()
+            .unwrap_or(false)
+            .then(|| Self::read(config_dir).ok())
+            .flatten();
+        let mut fresh = stored.unwrap_or_else(|| current.clone());
+        change(&mut fresh);
+        let written = fresh.save(config_dir);
+        (fresh, written)
+    }
+
+    /// True if a machine other than `except` is called `name`, ignoring case.
+    fn name_taken(&self, name: &str, except: Option<&MachineId>) -> bool {
+        self.list
+            .iter()
+            .any(|m| Some(&m.id) != except && m.name.to_lowercase() == name.to_lowercase())
+    }
+
+    /// Adds a machine of the profile `profile`, named like the preset (with
+    /// " 2", " 3" and so on when that name is taken), saving into
+    /// `default_dir`.
+    pub fn add(&mut self, profile: &PresetInfo, default_dir: &Path) -> MachineId {
+        let mut name = profile.name.clone();
+        let mut n = 2;
+        while self.name_taken(&name, None) {
+            name = format!("{} {n}", profile.name);
+            n += 1;
+        }
+        let id = MachineId::generate(&self.list);
+        self.list.push(Machine {
+            id: id.clone(),
+            name,
+            profile_id: profile.id.clone(),
+            save_to: SaveTo::Folder(default_dir.to_path_buf()),
+            remembered: Remembered::default(),
+        });
+        id
+    }
+
+    /// Renames a machine. An empty name and a name another machine has (any
+    /// case) are refused.
+    pub fn rename(&mut self, id: &MachineId, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("A machine needs a name.".into());
+        }
+        if self.name_taken(name, Some(id)) {
+            return Err(format!("Another machine is already called {name}."));
+        }
+        match self.list.iter_mut().find(|m| &m.id == id) {
+            Some(m) => {
+                m.name = name.to_string();
+                Ok(())
+            }
+            None => Err("That machine is gone.".into()),
+        }
+    }
+
+    pub fn remove(&mut self, id: &MachineId) {
+        self.list.retain(|m| &m.id != id);
+    }
+
+    pub fn get(&self, id: &MachineId) -> Option<&Machine> {
+        self.list.iter().find(|m| &m.id == id)
+    }
+
+    /// The machine of `profile_id` that was used last, else the first one.
+    pub fn for_profile(&self, profile_id: &str) -> Option<&Machine> {
+        let mut best: Option<&Machine> = None;
+        for m in self.list.iter().filter(|m| m.profile_id == profile_id) {
+            if best.is_none_or(|b| m.remembered.last_used > b.remembered.last_used) {
+                best = Some(m);
+            }
+        }
+        best
+    }
+
+    /// The folder a send on `profile_id` writes into, as the machine
+    /// names it: `None` when the machine is set to ask. A profile without
+    /// a machine of its own (a plotter preset derived from File Output, say)
+    /// uses the seeded File Output machine, else the default folder.
+    pub fn folder_for(&self, profile_id: &str, config_dir: &Path) -> Option<PathBuf> {
+        match self
+            .for_profile(profile_id)
+            .or_else(|| self.for_profile(SEED_PROFILE))
+            .map(|m| &m.save_to)
+        {
+            Some(SaveTo::Folder(p)) => Some(p.clone()),
+            Some(SaveTo::Ask) => None,
+            None => Some(default_output_dir(config_dir)),
+        }
+    }
+}

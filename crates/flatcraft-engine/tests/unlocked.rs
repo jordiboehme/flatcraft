@@ -18,10 +18,10 @@ type Shared = Arc<Mutex<Session>>;
 fn session(dir: &std::path::Path) -> Session {
     let config = dir.join("config");
     let profiles = ProfileStore::load(&config).unwrap();
-    let prefs = Preferences {
-        output_dir: Some(dir.join("output")),
-        ..Preferences::default()
-    };
+    flatcraft_engine::machines::Machines::seeded(dir.join("output"))
+        .save(&config)
+        .unwrap();
+    let prefs = Preferences::default();
     Session::new(profiles, prefs, false, config)
 }
 

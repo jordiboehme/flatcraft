@@ -25,10 +25,10 @@ pub type AppHarness = Harness<'static, Option<FlatCraftApp>>;
 /// Documents folder.
 pub fn session(dir: &tempfile::TempDir) -> SharedSession {
     let profiles = ProfileStore::load(&dir.path().join("profiles")).unwrap();
-    let prefs = Preferences {
-        output_dir: Some(dir.path().join("output")),
-        ..Preferences::default()
-    };
+    flatcraft_engine::machines::Machines::seeded(dir.path().join("output"))
+        .save(dir.path())
+        .unwrap();
+    let prefs = Preferences::default();
     Arc::new(Mutex::new(Session::new(
         profiles,
         prefs,

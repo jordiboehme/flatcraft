@@ -2451,10 +2451,10 @@ mod tests {
         use crate::cutgeom::tests::CUT_BOUNDS_CALLS;
         let dir = tempfile::tempdir().unwrap();
         let profiles = flatcraft_device::ProfileStore::load(dir.path()).unwrap();
-        let prefs = crate::prefs::Preferences {
-            output_dir: Some(dir.path().join("output")),
-            ..Default::default()
-        };
+        crate::machines::Machines::seeded(dir.path().join("output"))
+            .save(dir.path())
+            .unwrap();
+        let prefs = crate::prefs::Preferences::default();
         let mut s = Session::new(profiles, prefs, false, dir.path().to_path_buf());
         let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 20 20"><rect x="2" y="2" width="5" height="5"/></svg>"#;
         let id = s

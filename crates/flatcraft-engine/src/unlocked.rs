@@ -937,10 +937,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config");
         let profiles = flatcraft_device::ProfileStore::load(&config).unwrap();
-        let prefs = crate::prefs::Preferences {
-            output_dir: Some(dir.path().join("output")),
-            ..Default::default()
-        };
+        crate::machines::Machines::seeded(dir.path().join("output"))
+            .save(&config)
+            .unwrap();
+        let prefs = crate::prefs::Preferences::default();
         let s = Arc::new(Mutex::new(Session::new(profiles, prefs, false, config)));
         let a = s
             .lock()

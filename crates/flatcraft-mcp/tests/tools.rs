@@ -26,10 +26,10 @@ async fn connect() -> Fixture {
 async fn connect_with(setup: impl FnOnce(FlatcraftMcp) -> FlatcraftMcp) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let profiles = ProfileStore::load(dir.path()).unwrap();
-    let prefs = Preferences {
-        output_dir: Some(dir.path().join("output")),
-        ..Preferences::default()
-    };
+    flatcraft_engine::machines::Machines::seeded(dir.path().join("output"))
+        .save(dir.path())
+        .unwrap();
+    let prefs = Preferences::default();
     let session: SharedSession = Arc::new(Mutex::new(Session::new(
         profiles,
         prefs,

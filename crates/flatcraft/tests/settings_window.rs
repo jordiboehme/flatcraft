@@ -48,9 +48,8 @@ fn is_open(h: &AppHarness) -> bool {
 /// The controls of every row of the window (every setting the old
 /// Settings and Profiles window had, and the new ones), by row id. The
 /// test fails when a row has no entry here, so a new setting needs one.
-const REACHABLE: [(&str, &[&str]); 27] = [
+const REACHABLE: [(&str, &[&str]); 26] = [
     ("hidden_tips", &["Show hidden tips again"]),
-    ("output_dir", &["Choose folder...", "Use the default"]),
     ("auto_reload", &["Reload changed files automatically"]),
     ("theme", &["Theme: Dark", "Theme: Light", "Theme: System"]),
     ("mat_color_light", &["Mat colour, light theme"]),
@@ -175,7 +174,10 @@ fn cancel_discards_apply_keeps_and_ok_keeps_and_closes() {
     assert!(stored(&dir).allow_agent_cuts);
     assert!(stored(&dir).auto_reload);
     // The other preferences are kept.
-    assert_eq!(stored(&dir).output_dir, Some(dir.path().join("output")));
+    assert_eq!(
+        stored(&dir).default_material,
+        Preferences::default().default_material
+    );
 }
 
 #[test]
@@ -222,7 +224,7 @@ fn restore_page_defaults_only_touches_that_page() {
     // The staged edits of the other pages are kept.
     assert!(p.auto_reload);
     assert_eq!(p.default_strategy, CutStrategy::Fast);
-    assert_eq!(p.output_dir, Some(dir.path().join("output")));
+    assert_eq!(p.default_material, Preferences::default().default_material);
 }
 
 #[test]

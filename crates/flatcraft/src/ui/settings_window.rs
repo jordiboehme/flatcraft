@@ -31,7 +31,7 @@ use flatcraft_engine::prefs::{PanelUser, Preferences, Theme, default_ribbon_pins
 
 use super::calc;
 use super::icons::{self, Icon};
-use super::profiles_window::{self, Leave, Request};
+use super::profiles_window::{self, Leave};
 use super::settings::set_name;
 use super::theme::{self, Tokens};
 use super::tools::Setting;
@@ -221,7 +221,7 @@ const fn other(
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 27] = [
+pub const ROWS: [Row; 26] = [
     pref(
         "hidden_tips",
         Page::General,
@@ -231,16 +231,6 @@ pub const ROWS: [Row; 27] = [
             "Tips you hid with the X in their corner stay hidden for every material and document. Show hidden tips again brings them all back; Apply or OK stores it.",
         ),
         "hint tip hide hidden show again dismiss test cut",
-    ),
-    pref(
-        "output_dir",
-        Page::General,
-        "Files",
-        "File Output folder",
-        Card::Text(
-            "Where File Output writes its files when the plotter preset names no folder of its own. The default is Documents/FlatCraft Output.",
-        ),
-        "export save directory path location",
     ),
     pref(
         "auto_reload",
@@ -521,7 +511,6 @@ pub fn copy_field(field: &str, from: &Preferences, to: &mut Preferences) {
         "default_plotter" => to.default_plotter.clone_from(&from.default_plotter),
         "default_material" => to.default_material.clone_from(&from.default_material),
         "theme" => to.theme = from.theme,
-        "output_dir" => to.output_dir.clone_from(&from.output_dir),
         "auto_reload" => to.auto_reload = from.auto_reload,
         "rotate_each" => to.rotate_each = from.rotate_each,
         "ribbon_pins" => to.ribbon_pins.clone_from(&from.ribbon_pins),
@@ -1185,7 +1174,7 @@ fn page_ui(
             // two rows are ROW apart, as in the side panels.
             super::inspector::blocks::panel_spacing(ui);
             match page {
-                Page::General => general(ui, &mut cx, draft, actions),
+                Page::General => general(ui, &mut cx, draft),
                 Page::Appearance => appearance(ui, &mut cx, draft),
                 Page::Layout => layout(ui, &mut cx, draft),
                 Page::Cutting => cutting(ui, &mut cx, draft, view),
@@ -1436,7 +1425,7 @@ fn segmented<T: Copy + PartialEq>(
     }
 }
 
-fn general(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences, actions: &mut Vec<Action>) {
+fn general(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
     section(ui, cx, "Tips", |ui, cx| {
         let t = *cx.t;
         row_ui(ui, cx, "hidden_tips", |ui| {
@@ -1468,42 +1457,6 @@ fn general(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences, actions: &mut Vec<
     });
     section(ui, cx, "Files", |ui, cx| {
         let t = cx.t;
-        row_ui(ui, cx, "output_dir", |ui| {
-            let shown = d.output_dir.as_ref().map_or_else(
-                || "Documents/FlatCraft Output (the default)".to_string(),
-                |p| p.display().to_string(),
-            );
-            ui.add(egui::Label::new(RichText::new(shown).monospace()).wrap());
-            ui.horizontal(|ui| {
-                let choose = ui.button("Choose folder...");
-                if choose.clicked() {
-                    actions.push(Action::Profiles(Request::ChooseOutputFolder));
-                }
-                super::groups::card(
-                    &choose,
-                    "Choose folder",
-                    "Pick the folder File Output writes to. Apply or OK stores it.",
-                    None,
-                    false,
-                );
-                let default =
-                    ui.add_enabled(d.output_dir.is_some(), egui::Button::new("Use the default"));
-                super::groups::card(
-                    &default,
-                    "Use the default",
-                    "Write to Documents/FlatCraft Output again.",
-                    d.output_dir
-                        .is_none()
-                        .then_some("FlatCraft already uses the default folder."),
-                    false,
-                );
-                if default.clicked() {
-                    d.output_dir = None;
-                }
-                Some(choose)
-            })
-            .inner
-        });
         row_ui(ui, cx, "auto_reload", |ui| {
             let r = ui.checkbox(&mut d.auto_reload, "Reload changed files automatically");
             ui.add(
@@ -1961,10 +1914,7 @@ mod tests {
     /// Every key of the preferences file, from the defaults with every
     /// optional field set.
     fn pref_keys() -> Vec<String> {
-        let p = Preferences {
-            output_dir: Some("/x".into()),
-            ..Preferences::default()
-        };
+        let p = Preferences::default();
         let table: toml::Table = toml::from_str(&toml::to_string(&p).unwrap()).unwrap();
         table.keys().cloned().collect()
     }
@@ -1979,7 +1929,11 @@ mod tests {
             // are what the cards last ran with, kept by the cards themselves.
             if matches!(
                 key.as_str(),
-                "recent_projects" | "recent_details" | "panel_sections" | "tool_cards"
+                "recent_projects"
+                    | "recent_details"
+                    | "panel_sections"
+                    | "tool_cards"
+                    | "developer"
             ) {
                 continue;
             }
@@ -2010,7 +1964,7 @@ mod tests {
             default_material: "y".into(),
             theme: Theme::Light,
             recent_projects: Vec::new(),
-            output_dir: Some("/x".into()),
+            developer: true,
             auto_reload: true,
             rotate_each: true,
             ribbon_pins: Vec::new(),

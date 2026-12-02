@@ -13,10 +13,10 @@ use serde_json::{Value, json};
 
 fn session(dir: &Path) -> Session {
     let profiles = ProfileStore::load(dir).unwrap();
-    let prefs = Preferences {
-        output_dir: Some(dir.join("output")),
-        ..Preferences::default()
-    };
+    flatcraft_engine::machines::Machines::seeded(dir.join("output"))
+        .save(dir)
+        .unwrap();
+    let prefs = Preferences::default();
     Session::new(profiles, prefs, false, dir.to_path_buf())
 }
 

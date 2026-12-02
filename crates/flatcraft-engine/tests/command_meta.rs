@@ -138,12 +138,12 @@ fn every_field_has_one_start_value() {
 fn the_registry_refuses_values_outside_the_schema_range() {
     let dir = tempfile::tempdir().unwrap();
     let profiles = flatcraft_device::ProfileStore::load(&dir.path().join("profiles")).unwrap();
+    flatcraft_engine::machines::Machines::seeded(dir.path().join("output"))
+        .save(dir.path())
+        .unwrap();
     let mut s = flatcraft_engine::Session::new(
         profiles,
-        flatcraft_engine::Preferences {
-            output_dir: Some(dir.path().join("output")),
-            ..flatcraft_engine::Preferences::default()
-        },
+        flatcraft_engine::Preferences::default(),
         true,
         dir.path().to_path_buf(),
     );

@@ -4,7 +4,7 @@
 mod common;
 use common::RunPlan;
 
-use common::{AppHarness, FakePicker, app, app_mut, harness_steps, painted, session};
+use common::{AppHarness, app, app_mut, harness_steps, painted, session};
 use egui::accesskit::{Role, Toggled};
 use egui::{Color32, Modifiers, Shape};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -182,7 +182,10 @@ fn allow_agent_cuts_persists() {
     let stored = Preferences::load(dir.path());
     assert!(stored.allow_agent_cuts);
     // Other preferences are kept.
-    assert_eq!(stored.output_dir, Some(dir.path().join("output")));
+    assert_eq!(
+        stored.default_material,
+        Preferences::default().default_material
+    );
 }
 
 #[test]
@@ -624,28 +627,6 @@ fn the_mats_page_says_what_comes_for_calibration() {
     open(&mut h, "Mats");
     h.get_by_label("The calibration wizard is coming soon.");
     assert!(h.query_by_label_contains("mat assistant").is_some());
-}
-
-#[test]
-fn output_folder_choose_persists() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    let chosen = dir.path().join("cuts");
-    let picker = FakePicker::answering([chosen.clone()]);
-    let mut h = harness_steps(&dir, s.clone(), 8, |app| app.with_file_picker(picker));
-    open(&mut h, "General");
-    click(&mut h, "Choose folder...");
-    // Staged until Apply.
-    assert_eq!(
-        s.lock().unwrap().prefs.output_dir,
-        Some(dir.path().join("output"))
-    );
-    click(&mut h, "Apply");
-    assert_eq!(
-        Preferences::load(dir.path()).output_dir,
-        Some(chosen.clone())
-    );
-    assert_eq!(s.lock().unwrap().prefs.output_dir, Some(chosen));
 }
 
 #[test]

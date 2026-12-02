@@ -77,10 +77,10 @@ fn m1_end_to_end() {
     let config = tempfile::tempdir().unwrap();
     let out = tempfile::tempdir().unwrap();
     let src = tempfile::tempdir().unwrap();
-    let prefs = Preferences {
-        output_dir: Some(out.path().to_path_buf()),
-        ..Preferences::default()
-    };
+    flatcraft_engine::machines::Machines::seeded(out.path().to_path_buf())
+        .save(config.path())
+        .unwrap();
+    let prefs = Preferences::default();
     assert_eq!(prefs.default_plotter, PLOTTER);
     let profiles = ProfileStore::load(config.path()).unwrap();
     let mut s = Session::new(profiles, prefs, false, config.path().to_path_buf());

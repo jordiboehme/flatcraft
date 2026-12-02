@@ -31,10 +31,10 @@ fn old_files_get_quality() {
 fn the_stored_strategy_round_trips_and_new_documents_use_it() {
     let dir = tempfile::tempdir().unwrap();
     let profiles = ProfileStore::load(&dir.path().join("profiles")).unwrap();
-    let prefs = Preferences {
-        output_dir: Some(dir.path().join("output")),
-        ..Preferences::default()
-    };
+    flatcraft_engine::machines::Machines::seeded(dir.path().join("output"))
+        .save(dir.path())
+        .unwrap();
+    let prefs = Preferences::default();
     let s = Arc::new(Mutex::new(Session::new(
         profiles,
         prefs,

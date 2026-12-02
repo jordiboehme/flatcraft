@@ -6,7 +6,8 @@ use std::time::Instant;
 use flatcraft_device::gpgl::check_safe;
 use flatcraft_device::{ProfileStore, TransportSpec};
 use flatcraft_engine::gate::{GateDecision, check_send};
-use flatcraft_engine::job::{output_dir, sanitize_name};
+use flatcraft_engine::job::sanitize_name;
+use flatcraft_engine::machines::{Machines, SaveTo, default_output_dir};
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::registry;
 use flatcraft_engine::session::{CommandError, Origin, Session};
@@ -25,15 +26,16 @@ fn dirs() -> Dirs {
     }
 }
 
-fn prefs(d: &Dirs) -> Preferences {
-    Preferences {
-        output_dir: Some(d.out.path().to_path_buf()),
-        ..Preferences::default()
-    }
+fn prefs(_d: &Dirs) -> Preferences {
+    Preferences::default()
 }
 
+/// A session whose machines save into the `out` folder.
 fn session_with(d: &Dirs, prefs: Preferences, has_ui: bool) -> Session {
     let profiles = ProfileStore::load(d.config.path()).unwrap();
+    Machines::seeded(d.out.path().to_path_buf())
+        .save(d.config.path())
+        .unwrap();
     Session::new(profiles, prefs, has_ui, d.config.path().to_path_buf())
 }
 
@@ -484,18 +486,14 @@ fn names_are_sanitised() {
 }
 
 #[test]
-fn output_dir_fallback_chain() {
+fn the_default_output_folder_is_in_documents_or_the_config_dir() {
     let cfg = Path::new("/cfg");
-    let p = Path::new("/profile");
-    let pref = Path::new("/pref");
-    let docs = Path::new("/docs");
-    assert_eq!(output_dir(Some(p), Some(pref), Some(docs), cfg), p);
-    assert_eq!(output_dir(None, Some(pref), Some(docs), cfg), pref);
-    assert_eq!(
-        output_dir(None, None, Some(docs), cfg),
-        docs.join("FlatCraft Output")
+    let dir = default_output_dir(cfg);
+    assert!(
+        dir.ends_with("FlatCraft Output") || dir == cfg.join("output"),
+        "{}",
+        dir.display()
     );
-    assert_eq!(output_dir(None, None, None, cfg), cfg.join("output"));
 }
 
 #[test]
@@ -513,23 +511,24 @@ fn agent_job_names_never_reach_the_config_dir() {
     }
     assert!(!d.config.path().join("mcp-token").exists());
     // Only FlatCraft's own cut log, which every completed send adds to,
-    // and its lock file.
+    // its lock file, and the machines the test saved.
     assert_eq!(
         files(d.config.path()),
         [
             flatcraft_engine::cutlog::FILE,
-            flatcraft_engine::cutlog::LOCK_FILE
+            flatcraft_engine::cutlog::LOCK_FILE,
+            flatcraft_engine::machines::FILE_NAME
         ],
         "{:?}",
         files(d.config.path())
     );
 }
 
-/// A session whose File Output folder (the preference) is `dir`.
+/// A session whose File Output machine saves into `dir`.
 fn session_into(d: &Dirs, dir: &Path) -> Session {
-    let mut p = prefs(d);
-    p.output_dir = Some(dir.to_path_buf());
-    session_with(d, p, false)
+    let mut s = session_with(d, prefs(d), false);
+    s.machines.list[0].save_to = SaveTo::Folder(dir.to_path_buf());
+    s
 }
 
 #[test]
@@ -782,14 +781,14 @@ fn no_command_changes_preferences() {
 }
 
 #[test]
-fn preferences_output_dir_roundtrips() {
+fn preferences_roundtrip() {
     let d = dirs();
-    let p = prefs(&d);
+    let p = Preferences {
+        developer: true,
+        ..prefs(&d)
+    };
     p.save(d.config.path()).unwrap();
     assert_eq!(Preferences::load(d.config.path()), p);
-    let none = Preferences::default();
-    none.save(d.config.path()).unwrap();
-    assert_eq!(Preferences::load(d.config.path()).output_dir, None);
 }
 
 // ---------------------------------------------------------------- confirmation snapshot

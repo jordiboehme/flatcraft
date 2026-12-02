@@ -70,11 +70,10 @@ pub struct Preferences {
     pub default_material: String,
     pub theme: Theme,
     pub recent_projects: Vec<PathBuf>,
-    /// Where File Output writes when the plotter profile names no directory.
-    /// `None` means `<Documents>/FlatCraft Output`.
-    /// A folder with a `..` after a folder that does not exist is refused.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub output_dir: Option<PathBuf>,
+    /// Show the developer machines (the test machine). Off by default; only
+    /// the Settings window writes it (a UI preference); no registry command
+    /// reads or changes it.
+    pub developer: bool,
     /// Reload changed linked files without asking (the GUI checks on project
     /// open and when the window gets focus). Only the `changed` ids of
     /// `document.check_sources` are reloaded, never `missing` or
@@ -301,7 +300,7 @@ impl Default for Preferences {
             default_material: "copy-paper".into(),
             theme: Theme::System,
             recent_projects: Vec::new(),
-            output_dir: None,
+            developer: false,
             auto_reload: false,
             rotate_each: false,
             ribbon_pins: default_ribbon_pins(),

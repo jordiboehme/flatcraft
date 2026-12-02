@@ -15,13 +15,12 @@
 //! current input. A plan built for an older input is never shown.
 
 use crate::ui::metrics;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use flatcraft_device::TransportSpec;
 use flatcraft_engine::CommandError;
-use flatcraft_engine::job::{BuildFailure, JobInput, JobResult, build_classified, file_output_dir};
+use flatcraft_engine::job::{BuildFailure, JobInput, JobResult, build_classified};
 use flatcraft_engine::preview::{LinePattern, PlanInk, PlanLine, PlanLook, plan_look};
 
 use super::canvas::{self, CanvasView};
@@ -543,10 +542,10 @@ impl CutState {
 /// "File Output → <dir>" or "USB 0b4d:112b".
 pub fn transport_text(transport: &TransportSpec, snap: &Snapshot) -> String {
     match transport {
-        TransportSpec::File { .. } => {
-            let dir: PathBuf = file_output_dir(None, snap.output_pref.as_deref(), &snap.config_dir);
-            format!("File Output → {}", dir.display())
-        }
+        TransportSpec::File { .. } => match &snap.output_dir {
+            Some(dir) => format!("File Output → {}", dir.display()),
+            None => "File Output → asks where to save".to_string(),
+        },
         TransportSpec::Usb { vid, pid } => format!("USB {vid:04x}:{pid:04x}"),
         TransportSpec::Simulator => "Simulator: plays the job, nothing is cut".to_string(),
         TransportSpec::Test => "Test machine: plays the job, nothing is cut".to_string(),

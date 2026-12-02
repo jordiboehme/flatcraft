@@ -1187,10 +1187,10 @@ mod tests {
 
     fn session(dir: &Path) -> Session {
         let profiles = flatcraft_device::ProfileStore::load(dir).unwrap();
-        let prefs = crate::prefs::Preferences {
-            output_dir: Some(dir.join("output")),
-            ..Default::default()
-        };
+        crate::machines::Machines::seeded(dir.join("output"))
+            .save(dir)
+            .unwrap();
+        let prefs = crate::prefs::Preferences::default();
         Session::new(profiles, prefs, false, dir.to_path_buf())
     }
 

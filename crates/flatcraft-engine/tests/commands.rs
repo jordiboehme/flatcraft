@@ -14,10 +14,10 @@ const EPS: f64 = 1e-9;
 fn session(dir: &tempfile::TempDir) -> Session {
     let profiles = ProfileStore::load(dir.path()).unwrap();
     // Never the real Documents folder.
-    let prefs = Preferences {
-        output_dir: Some(dir.path().join("output")),
-        ..Preferences::default()
-    };
+    flatcraft_engine::machines::Machines::seeded(dir.path().join("output"))
+        .save(dir.path())
+        .unwrap();
+    let prefs = Preferences::default();
     Session::new(profiles, prefs, false, dir.path().to_path_buf())
 }
 
@@ -920,10 +920,10 @@ fn agent_writes_through_folder_and_relative_links_are_refused() {
     std::fs::create_dir_all(config.join("profiles")).unwrap();
     std::fs::create_dir_all(&elsewhere).unwrap();
     let profiles = ProfileStore::load(&config).unwrap();
-    let prefs = Preferences {
-        output_dir: Some(root.path().join("output")),
-        ..Preferences::default()
-    };
+    flatcraft_engine::machines::Machines::seeded(root.path().join("output"))
+        .save(&config.clone())
+        .unwrap();
+    let prefs = Preferences::default();
     let mut s = Session::new(profiles, prefs, false, config.clone());
     let prefs_file = config.join("preferences.toml");
     std::fs::write(&prefs_file, "theme = \"Light\"\n").unwrap();
@@ -994,10 +994,10 @@ fn agent_writes_through_unresolvable_dot_dot_are_refused() {
     std::fs::create_dir_all(&config).unwrap();
     std::fs::create_dir_all(&elsewhere).unwrap();
     let profiles = ProfileStore::load(&config).unwrap();
-    let prefs = Preferences {
-        output_dir: Some(root.path().join("output")),
-        ..Preferences::default()
-    };
+    flatcraft_engine::machines::Machines::seeded(root.path().join("output"))
+        .save(&config.clone())
+        .unwrap();
+    let prefs = Preferences::default();
     let mut s = Session::new(profiles, prefs, false, config.clone());
     let prefs_file = config.join("preferences.toml");
     std::fs::write(&prefs_file, "theme = \"Light\"\n").unwrap();
@@ -2220,13 +2220,10 @@ fn a_missing_mat_falls_back_to_the_first_one_with_a_warning() {
 fn a_headless_session_rereads_changed_preferences() {
     use std::time::{Duration, Instant, SystemTime};
     let dir = tempfile::tempdir().unwrap();
-    let out = dir.path().join("output");
     let stamp = SystemTime::now() + Duration::from_secs(60);
-    // Every version keeps File Output in the tempdir.
     let write = |allow: &str, at: SystemTime| {
         let path = dir.path().join(flatcraft_engine::prefs::FILE_NAME);
-        let text = format!("output_dir = {:?}\n{allow}\n", out.to_str().unwrap());
-        std::fs::write(&path, text).unwrap();
+        std::fs::write(&path, format!("{allow}\n")).unwrap();
         std::fs::File::options()
             .write(true)
             .open(&path)
@@ -2247,7 +2244,6 @@ fn a_headless_session_rereads_changed_preferences() {
     assert!(!s.prefs.allow_agent_cuts);
     assert!(s.refresh_prefs(t0 + Duration::from_millis(1100)));
     assert!(s.prefs.allow_agent_cuts);
-    assert_eq!(s.prefs.output_dir.as_deref(), Some(out.as_path()));
     // Same time, other size (a coarse clock): still seen.
     write(
         "allow_agent_cuts = false\nauto_reload = true",

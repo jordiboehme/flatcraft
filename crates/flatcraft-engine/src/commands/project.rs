@@ -1086,10 +1086,10 @@ pub(crate) mod tests {
     #[cfg(unix)]
     fn session(config: &Path) -> Session {
         let profiles = flatcraft_device::ProfileStore::load(config).unwrap();
-        let prefs = crate::prefs::Preferences {
-            output_dir: Some(config.join("output")),
-            ..Default::default()
-        };
+        crate::machines::Machines::seeded(config.join("output"))
+            .save(config)
+            .unwrap();
+        let prefs = crate::prefs::Preferences::default();
         Session::new(profiles, prefs, false, config.to_path_buf())
     }
 
@@ -1268,7 +1268,9 @@ pub(crate) mod tests {
             let mut params = params;
             match id {
                 "tools.test_patterns" => params["svg_path"] = json!(real.join(file)),
-                "job.send" => s.prefs.output_dir = Some(real.clone()),
+                "job.send" => {
+                    s.machines = crate::machines::Machines::seeded(real.clone());
+                }
                 _ => params["path"] = json!(real.join(file)),
             }
             let r = s.execute(id, params, Origin::Agent);
@@ -1295,10 +1297,10 @@ pub(crate) mod tests {
     fn state_computes_cut_bounds_once_per_object_change() {
         let dir = tempfile::tempdir().unwrap();
         let profiles = flatcraft_device::ProfileStore::load(dir.path()).unwrap();
-        let prefs = crate::prefs::Preferences {
-            output_dir: Some(dir.path().join("output")),
-            ..Default::default()
-        };
+        crate::machines::Machines::seeded(dir.path().join("output"))
+            .save(dir.path())
+            .unwrap();
+        let prefs = crate::prefs::Preferences::default();
         let mut s = Session::new(profiles, prefs, false, dir.path().to_path_buf());
         let mut ids = Vec::new();
         for _ in 0..2 {

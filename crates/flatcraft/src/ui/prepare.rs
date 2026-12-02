@@ -1046,8 +1046,9 @@ pub struct Snapshot {
     /// What a job build reads, when the snapshot was asked for it (Cut,
     /// Debug panel). An error says why there is no job (a missing profile).
     pub job_input: Option<Result<JobInput, flatcraft_engine::CommandError>>,
-    /// The output folder of the preferences.
-    pub output_pref: Option<PathBuf>,
+    /// The folder File Output writes into for the document's plotter: the
+    /// folder of its machine. `None` when the machine asks where to save.
+    pub output_dir: Option<PathBuf>,
     pub config_dir: PathBuf,
     /// The document's project file, if it has one.
     pub project: Option<PathBuf>,
@@ -1441,7 +1442,9 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                     .shared(cut_key)),
                 _ => JobInput::of(&s),
             }),
-            output_pref: s.prefs.output_dir.clone(),
+            output_dir: plotter
+                .as_ref()
+                .and_then(|p| s.machines.folder_for(&p.id, &s.config_dir)),
             config_dir: s.config_dir.clone(),
             project: st.path.clone(),
             description: st.document.description.clone(),

@@ -22,6 +22,7 @@ use kurbo::Rect;
 use thiserror::Error;
 
 use crate::cutgeom::CutGeometry;
+use crate::machines::Machines;
 use crate::prefs::Preferences;
 use crate::registry;
 use crate::simulate::{SimRun, SimSummary};
@@ -694,6 +695,8 @@ pub struct Session {
     pub active: usize,
     pub profiles: ProfileStore,
     pub prefs: Preferences,
+    /// The saved machines (`machines.toml`).
+    pub machines: Machines,
     pub has_ui: bool,
     /// Directory of the preferences and user presets. Agents may not write here.
     pub config_dir: PathBuf,
@@ -813,6 +816,7 @@ impl Session {
             active: 0,
             profiles,
             prefs,
+            machines: Machines::load(&config_dir),
             has_ui,
             config_dir,
             last_agent_activity: None,
@@ -846,6 +850,7 @@ impl Session {
             active: 0,
             profiles: self.profiles.clone(),
             prefs: self.prefs.clone(),
+            machines: self.machines.clone(),
             has_ui: self.has_ui,
             config_dir: self.config_dir.clone(),
             last_agent_activity: None,
@@ -1279,6 +1284,7 @@ impl Session {
         let report = crate::job::deliver_built(
             self,
             &pending.transport,
+            &pending.plotter_id,
             &pending.job,
             &pending.name,
             Origin::User,
@@ -1688,10 +1694,10 @@ mod tests {
     /// document B, active.
     fn with_pending(dir: &tempfile::TempDir) -> Session {
         let profiles = flatcraft_device::ProfileStore::load(dir.path()).unwrap();
-        let prefs = Preferences {
-            output_dir: Some(dir.path().join("output")),
-            ..Preferences::default()
-        };
+        crate::machines::Machines::seeded(dir.path().join("output"))
+            .save(dir.path())
+            .unwrap();
+        let prefs = crate::prefs::Preferences::default();
         let mut s = Session::new(profiles, prefs, true, dir.path().to_path_buf());
         ok(
             &mut s,
@@ -1949,10 +1955,10 @@ mod tests {
     fn linked_copies_that_would_drift_apart_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let profiles = flatcraft_device::ProfileStore::load(dir.path()).unwrap();
-        let prefs = Preferences {
-            output_dir: Some(dir.path().join("output")),
-            ..Preferences::default()
-        };
+        crate::machines::Machines::seeded(dir.path().join("output"))
+            .save(dir.path())
+            .unwrap();
+        let prefs = crate::prefs::Preferences::default();
         let mut s = Session::new(profiles, prefs, false, dir.path().to_path_buf());
         let id = ok(
             &mut s,
@@ -2012,10 +2018,10 @@ mod tests {
     fn linked_copies_of_another_document_are_checked_too() {
         let dir = tempfile::tempdir().unwrap();
         let profiles = flatcraft_device::ProfileStore::load(dir.path()).unwrap();
-        let prefs = Preferences {
-            output_dir: Some(dir.path().join("output")),
-            ..Preferences::default()
-        };
+        crate::machines::Machines::seeded(dir.path().join("output"))
+            .save(dir.path())
+            .unwrap();
+        let prefs = crate::prefs::Preferences::default();
         let mut s = Session::new(profiles, prefs, false, dir.path().to_path_buf());
         let id = ok(
             &mut s,

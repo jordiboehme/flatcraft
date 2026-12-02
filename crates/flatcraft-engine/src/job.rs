@@ -1,6 +1,6 @@
 //! Job building: document -> cut plan -> GPGL bytes, and sending.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use flatcraft_core::document::{CutOptions, Document, GroupId, JobSettings, KeepMode, ObjectId};
@@ -36,9 +36,6 @@ pub const DEFAULT_NAME: &str = "flatcraft-job";
 
 /// Longest job name, in characters.
 pub const MAX_NAME_LEN: usize = 100;
-
-/// Sub folder of the Documents folder for File Output.
-pub const OUTPUT_FOLDER: &str = "FlatCraft Output";
 
 /// Refusal while an agent's USB send waits for the person.
 pub const WAITING: &str = "Waiting for confirmation in the FlatCraft window.";
@@ -1484,42 +1481,6 @@ pub fn sanitize_name(name: &str) -> String {
     }
 }
 
-/// Where File Output writes: the profile directory, else the preference,
-/// else `<Documents>/FlatCraft Output`, else `<config dir>/output` (for
-/// systems without a Documents folder).
-pub fn output_dir(
-    profile_dir: Option<&Path>,
-    prefs_dir: Option<&Path>,
-    documents: Option<&Path>,
-    config_dir: &Path,
-) -> PathBuf {
-    profile_dir
-        .or(prefs_dir)
-        .map(Path::to_path_buf)
-        .or_else(|| documents.map(|d| d.join(OUTPUT_FOLDER)))
-        .unwrap_or_else(|| config_dir.join("output"))
-}
-
-/// Where File Output writes for this profile folder and preference, with
-/// the platform Documents folder. The Cut workspace shows this folder.
-pub fn file_output_dir(
-    profile_dir: Option<&Path>,
-    prefs_dir: Option<&Path>,
-    config_dir: &Path,
-) -> PathBuf {
-    output_dir(
-        profile_dir,
-        prefs_dir,
-        documents_dir().as_deref(),
-        config_dir,
-    )
-}
-
-/// The platform Documents folder, if there is one.
-fn documents_dir() -> Option<PathBuf> {
-    directories::UserDirs::new().and_then(|u| u.document_dir().map(Path::to_path_buf))
-}
-
 /// True if an agent may write File Output into the folder `given`, which
 /// resolves to `target` (see `resolve_strict`): anywhere outside the config
 /// dir, and inside it only below `<config dir>/output`.
@@ -1694,7 +1655,7 @@ pub fn send_built(
         );
         return Err(CommandError::Refused(WAITING.into()));
     }
-    let report = deliver_built(s, &plotter.transport, &job, &name, origin)?;
+    let report = deliver_built(s, &plotter.transport, &plotter.id, &job, &name, origin)?;
     let mut value = sent_json(&report, &sum);
     log_sent(s, log, &plotter.transport, &report, &mut value);
     result.sent = Some(report);
@@ -1884,27 +1845,29 @@ fn checked(job: EmittedJob) -> Result<CheckedJob, CommandError> {
 pub(crate) fn deliver_built(
     s: &mut Session,
     transport: &TransportSpec,
+    plotter_id: &str,
     job: &CheckedJob,
     name: &str,
     origin: Origin,
 ) -> Result<SendReport, CommandError> {
     match transport {
         TransportSpec::File { extension } => {
-            // Machines get their own folder later: for now it is the
-            // preference or the default.
-            if let Some(dir) = s.prefs.output_dir.as_deref()
-                && !dir.is_absolute()
-            {
+            // The folder of the machine this document's plotter profile
+            // points at (the one used last), else the default folder. A
+            // machine set to ask is answered by the window before the job
+            // is sent; here it is a refusal.
+            let Some(dir) = s.machines.folder_for(plotter_id, &s.config_dir) else {
+                return Err(CommandError::Refused(
+                    "This machine asks where to save. Pick a folder for it in Manage machines."
+                        .into(),
+                ));
+            };
+            if !dir.is_absolute() {
                 return Err(CommandError::Refused(format!(
-                    "The output folder in the preferences '{}' is not an absolute path. Set a full path, like /Users/me/Cuts or C:\\Cuts.",
+                    "The save folder of the machine '{}' is not an absolute path. Set a full path, like /Users/me/Cuts or C:\\Cuts.",
                     dir.display()
                 )));
             }
-            let dir = file_output_dir(
-                None,
-                s.prefs.output_dir.as_deref(),
-                &s.config_dir,
-            );
             // Resolved once: the check and the write see the same folder, so
             // a link swapped in after the check cannot redirect the job. A
             // folder that cannot be resolved (a `..` after a folder that does
@@ -1969,6 +1932,8 @@ fn transport_error(e: TransportError) -> CommandError {
 mod tests {
     use super::*;
     use flatcraft_path::plan;
+    #[cfg(unix)]
+    use std::path::PathBuf;
 
     #[test]
     fn weed_box_warnings_read_right() {
@@ -2080,11 +2045,9 @@ mod tests {
         std::os::unix::fs::symlink(&real, &via).unwrap();
         let out = via.join("jobs");
         let profiles = flatcraft_device::ProfileStore::load(config.path()).unwrap();
-        let prefs = crate::prefs::Preferences {
-            output_dir: Some(out.clone()),
-            ..Default::default()
-        };
+        let prefs = crate::prefs::Preferences::default();
         let mut s = Session::new(profiles, prefs, false, config.path().to_path_buf());
+        s.machines = crate::machines::Machines::seeded(out.clone());
         s.execute(
             "object.import_svg",
             json!({ "svg": SQUARE, "name": "sq" }),
@@ -2133,11 +2096,9 @@ mod tests {
                 real.join(sub)
             };
             let profiles = flatcraft_device::ProfileStore::load(config.path()).unwrap();
-            let prefs = crate::prefs::Preferences {
-                output_dir: Some(out.clone()),
-                ..Default::default()
-            };
+            let prefs = crate::prefs::Preferences::default();
             let mut s = Session::new(profiles, prefs, false, config.path().to_path_buf());
+            s.machines = crate::machines::Machines::seeded(out.clone());
             s.execute(
                 "object.import_svg",
                 json!({ "svg": SQUARE, "name": "sq" }),
@@ -2189,11 +2150,9 @@ mod tests {
         let via = elsewhere.path().join("via");
         std::os::unix::fs::symlink(&real, &via).unwrap();
         let profiles = flatcraft_device::ProfileStore::load(config.path()).unwrap();
-        let prefs = crate::prefs::Preferences {
-            output_dir: Some(via.join("jobs")),
-            ..Default::default()
-        };
+        let prefs = crate::prefs::Preferences::default();
         let mut s = Session::new(profiles, prefs, false, config.path().to_path_buf());
+        s.machines = crate::machines::Machines::seeded(via.join("jobs"));
         s.execute(
             "object.import_svg",
             json!({ "svg": SQUARE, "name": "sq" }),
@@ -2218,11 +2177,9 @@ mod tests {
         std::os::unix::fs::symlink(config.path(), elsewhere.path().join("cfglink")).unwrap();
         let dir = elsewhere.path().join("cfglink/nonexist/../jobs");
         let profiles = flatcraft_device::ProfileStore::load(config.path()).unwrap();
-        let prefs = crate::prefs::Preferences {
-            output_dir: Some(dir),
-            ..Default::default()
-        };
+        let prefs = crate::prefs::Preferences::default();
         let mut s = Session::new(profiles, prefs, false, config.path().to_path_buf());
+        s.machines = crate::machines::Machines::seeded(dir);
         s.execute(
             "object.import_svg",
             json!({ "svg": SQUARE, "name": "sq" }),
