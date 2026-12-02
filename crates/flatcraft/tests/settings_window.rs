@@ -886,3 +886,58 @@ fn search_finds_the_snap_distance() {
     let hits = flatcraft::ui::settings_window::search("snap");
     assert_eq!(hits.first().map(|r| r.id), Some("snap_distance_px"));
 }
+
+#[test]
+fn cancel_drops_a_snap_distance_and_a_typed_one_out_of_range_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, &s);
+    open(&mut h, "Cutting");
+    app_mut(&mut h)
+        .ui
+        .settings
+        .draft
+        .as_mut()
+        .unwrap()
+        .snap
+        .distance_px = 12.0;
+    h.run_plan();
+    click(&mut h, "Cancel");
+    assert_eq!(stored(&dir).snap.distance_px, 8.0);
+    assert_eq!(s.lock().unwrap().prefs.snap.distance_px, 8.0);
+    assert_eq!(app(&h).ui.prepare.snapping.distance_px, 8.0);
+
+    // A value outside 2..=20 typed into the field is refused.
+    open(&mut h, "Cutting");
+    h.get_by_label("Snap distance value").click();
+    h.run_plan();
+    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
+    h.run_plan();
+    h.get_by_label("Snap distance value").type_text("99");
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    let draft = app(&h).ui.settings.draft.as_ref().unwrap().snap.distance_px;
+    assert_eq!(draft, 8.0);
+}
+
+#[test]
+fn restoring_the_cutting_page_resets_only_the_snap_distance() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    s.lock()
+        .unwrap()
+        .update_prefs(|p| {
+            p.snap.on = true;
+            p.snap.targets.grid = !p.snap.targets.grid;
+            p.snap.distance_px = 15.0;
+        })
+        .unwrap();
+    let kept = s.lock().unwrap().prefs.snap;
+    let mut h = harness(&dir, &s);
+    open(&mut h, "Cutting");
+    click(&mut h, "Restore page defaults");
+    let d = app(&h).ui.settings.draft.as_ref().unwrap().snap;
+    assert_eq!(d.distance_px, 8.0);
+    assert_eq!(d.on, kept.on);
+    assert_eq!(d.targets, kept.targets);
+}

@@ -1758,8 +1758,11 @@ fn cutting(
     section(ui, cx, "Snapping", |ui, cx| {
         row_ui(ui, cx, "snap_distance_px", |ui| {
             let setting = Setting::SnapDistance;
-            let spec = calc::Number::new(flatcraft_core::numexpr::Field::plain().range(2.0, 20.0))
-                .unit("px");
+            let spec = calc::Number::new(
+                flatcraft_core::numexpr::Field::plain()
+                    .range(*SNAP_DISTANCE_PX.start(), *SNAP_DISTANCE_PX.end()),
+            )
+            .unit("px");
             let (track, field, _) = calc::slider(
                 ui,
                 ("flatcraft-settings", "Snap distance"),
