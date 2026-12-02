@@ -168,6 +168,10 @@ struct Entry {
     go: bool,
     /// The folder the person picked for a job that waited for one.
     picked_folder: Option<PathBuf>,
+    /// The machine's folder as read once when the job started
+    /// ([`JobRunner::folder_now`]): what its folder check and its write
+    /// use, unless the person picked one.
+    start_folder: Option<PathBuf>,
     /// The running step's share done.
     progress: f64,
     /// The running step and its estimated time.
@@ -440,6 +444,7 @@ impl JobRunner {
             pause: false,
             go: false,
             picked_folder: None,
+            start_folder: None,
             progress: 0.0,
             step: 0,
             estimate_s: 0.0,
@@ -607,39 +612,49 @@ impl JobRunner {
                 folder.display()
             )));
         }
-        let machine = {
-            let mut g = self.lock();
+        let waiting = |g: &mut Inner| -> Result<MachineId, CommandError> {
             let e = g
                 .entry(id)
                 .ok_or_else(|| CommandError::NotFound(format!("job {}", id.0)))?;
             match &e.state {
-                JobState::Waiting(c) if c.reason == CheckReason::Folder => {}
-                _ => {
-                    return Err(CommandError::Refused(
-                        "This job is not waiting for a folder.".into(),
-                    ));
-                }
+                JobState::Waiting(c) if c.reason == CheckReason::Folder => Ok(e.machine.clone()),
+                _ => Err(CommandError::Refused(
+                    "This job is not waiting for a folder.".into(),
+                )),
             }
-            e.picked_folder = Some(folder.clone());
-            e.go = true;
-            e.machine.clone()
         };
+        let machine = waiting(&mut self.lock())?;
+        // The pick is written before the job goes on: the jobs queued
+        // behind it on this machine read it when they start.
+        self.remember_folder(&machine, &folder);
+        {
+            let mut g = self.lock();
+            waiting(&mut g)?;
+            let e = g.entry(id).expect("checked just now");
+            e.picked_folder = Some(folder);
+            e.go = true;
+        }
+        self.changed();
+        Ok(())
+    }
+
+    /// Keeps `folder` as the folder of `machine` in `machines.toml`, if
+    /// the machine remembers its folder.
+    fn remember_folder(&self, machine: &MachineId, folder: &Path) {
         if let Some(dir) = &self.config_dir
             && let Ok(current) = Machines::read(dir)
         {
             let (_, written) = Machines::update(dir, &current, |m| {
-                if let Some(m) = m.list.iter_mut().find(|m| m.id == machine)
+                if let Some(m) = m.list.iter_mut().find(|m| &m.id == machine)
                     && matches!(m.save_to, machines::SaveTo::Remember(_))
                 {
-                    m.save_to = machines::SaveTo::Remember(Some(folder.clone()));
+                    m.save_to = machines::SaveTo::Remember(Some(folder.to_path_buf()));
                 }
             });
             if let Err(e) = written {
                 eprintln!("warning: cannot remember the folder: {e}");
             }
         }
-        self.changed();
-        Ok(())
     }
 
     /// Pauses a running job at the transport's next checkpoint.
@@ -1033,7 +1048,11 @@ impl JobRunner {
         let mut ran = false;
         // A file machine with no folder to save into waits for the person
         // to pick one. A stop meanwhile ends the job at its first step.
-        if needs_folder(job, self.folder_now(job).as_ref())
+        let folder = self.folder_now(job);
+        if let Some(e) = self.lock().entry(id) {
+            e.start_folder = folder.clone();
+        }
+        if needs_folder(job, folder.as_ref())
             && let Ok(false) = self.wait_for_start(id, job, 0, true)
         {
             self.changed();
@@ -1193,12 +1212,17 @@ impl JobRunner {
         }
     }
 
-    /// The folder a file job writes into, read when it gets there: on a
+    /// The folder a file job writes into, read when it starts: on a
     /// machine that remembers its folder, the folder `machines.toml` holds
     /// now (a pick for a job ahead of it counts); else the folder frozen
     /// at the click. Without the machines file (or the machine), the
-    /// frozen folder.
-    fn folder_now(&self, job: &FrozenJob) -> Option<PathBuf> {
+    /// frozen folder. A job that does not write files never reads the
+    /// machines file. The window asks it too, so its folder picker sees
+    /// the folder the runner saw.
+    pub fn folder_now(&self, job: &FrozenJob) -> Option<PathBuf> {
+        if !matches!(job.profile.transport, TransportSpec::File { .. }) {
+            return job.folder.clone();
+        }
         let current = self
             .config_dir
             .as_deref()
@@ -1212,18 +1236,18 @@ impl JobRunner {
 
     /// The folder of a file job, resolved, checked and opened once
     /// ([`OutputFolder`]): the one the person picked for it, else the
-    /// machine's as it is now ([`Self::folder_now`]). A folder from an
+    /// machine's as read when the job started ([`Self::folder_now`]). A folder from an
     /// agent's job is held to the config-dir rule here, at the write; a
     /// folder the person picked is theirs.
     fn open_folder(&self, id: JobId, job: &FrozenJob) -> Result<OutputFolder, String> {
-        let picked = self.lock().entry(id).and_then(|e| e.picked_folder.clone());
+        let (picked, start) = self
+            .lock()
+            .entry(id)
+            .map(|e| (e.picked_folder.clone(), e.start_folder.clone()))
+            .unwrap_or_default();
         let (dir, origin) = match picked {
             Some(p) => (p, Origin::User),
-            None => (
-                self.folder_now(job)
-                    .ok_or_else(|| NEEDS_FOLDER.to_string())?,
-                job.origin,
-            ),
+            None => (start.ok_or_else(|| NEEDS_FOLDER.to_string())?, job.origin),
         };
         let dir = &dir;
         let agent = match origin {

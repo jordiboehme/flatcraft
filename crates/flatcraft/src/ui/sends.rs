@@ -206,13 +206,6 @@ impl Sends {
         self.asks.push_front(id);
     }
 
-    /// Asks for a folder for job `id` again, after the others.
-    pub fn ask_again(&mut self, id: JobId) {
-        if !self.asks.contains(&id) {
-            self.asks.push_back(id);
-        }
-    }
-
     /// The next job to ask a folder for, if any.
     pub fn next_ask(&mut self) -> Option<JobId> {
         self.asks.pop_front()
@@ -235,6 +228,9 @@ impl Sends {
             .collect();
         let waiting: HashSet<JobId> = waits.iter().map(|j| j.id).collect();
         self.seen.retain(|id| waiting.contains(id));
+        // A send whose job ended another way (stopped, or cancelled by an
+        // agent) waits for nothing any more.
+        self.parked.retain(|p| waiting.contains(&p.id));
         self.picked
             .retain(|id| waiting.contains(id) || self.pending.iter().any(|p| p.id == *id));
         let mut agents = Vec::new();
@@ -285,7 +281,9 @@ impl super::FlatCraftApp {
         if self.sends.picked.contains(&id) {
             return;
         }
-        let folder = runner.frozen(id).and_then(|j| j.folder.clone());
+        // The machine's folder as the runner sees it now, not as it was at
+        // the click: the folder it found gone is the one to name.
+        let folder = runner.frozen(id).and_then(|j| runner.folder_now(&j));
         // Gone the same way the runner sees it: only "not found" counts.
         let gone = folder.clone().filter(
             |f| matches!(std::fs::metadata(f), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
@@ -307,10 +305,10 @@ impl super::FlatCraftApp {
                         self.toast(Toast::info(folder_gone(&gone)));
                     }
                 }
-                Err(e) => {
-                    self.toast(Toast::error(super::person_text(&e)));
-                    self.sends.ask_again(id);
-                }
+                // Not asked again on its own: the toast's button asks.
+                Err(e) => self.toast(
+                    Toast::error(super::person_text(&e)).with_action(ToastAction::PickFolder(id)),
+                ),
             },
             None => {
                 runner.cancel(id);

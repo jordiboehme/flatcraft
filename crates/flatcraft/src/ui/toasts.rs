@@ -10,7 +10,8 @@
 //! (a saved project, a written job) shows that file in Finder or Explorer
 //! when clicked. A toast that asks the person to do something (an
 //! agent's job waits for a folder) has a button for it and stays until
-//! it is answered or closed. With reduced motion the ring is not drawn;
+//! it is answered or closed, at the bottom of the stack, below newer
+//! toasts. With reduced motion the ring is not drawn;
 //! the lifetime stays the same.
 
 use crate::ui::metrics;
@@ -358,7 +359,12 @@ pub fn show(
             f32::INFINITY,
         ),
     };
+    let screen = ctx.content_rect().height();
     let area = area.order(egui::Order::Foreground).show(ctx, |ui| {
+        // An area lays out in the size it had last frame: without room
+        // to grow, a stack that got a toast would keep its old height and
+        // scroll for good. The scroll area below caps the height.
+        ui.set_max_height(screen);
         if folded {
             let label = folded_label(toasts.len());
             let b = ui.button(&label);
@@ -383,7 +389,11 @@ pub fn show(
             .stick_to_bottom(true)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = metrics::SPACE_8;
-                for toast in toasts.iter_mut() {
+                // A toast with a button stays at the bottom, in view, below
+                // newer toasts without one.
+                let (plain, asking): (Vec<_>, Vec<_>) =
+                    toasts.iter_mut().partition(|t| t.action.is_none());
+                for toast in plain.into_iter().chain(asking) {
                     let (event, hovered) = card(ui, toast, t, now, reduce_motion, width);
                     toast.set_hovered(hovered, now);
                     events.extend(event);

@@ -2118,6 +2118,19 @@ fn jobs_queued_behind_a_first_pick_use_the_remembered_folder() {
     let requests = picker.requests.clone();
     let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(picker));
     to_cut(&mut h);
+    // What machines.toml holds when the worker takes each job: the pick
+    // is written before the first job goes on, so every job behind it
+    // reads it, however the threads run.
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let config = dir.path().to_path_buf();
+    let machine = id.clone();
+    s.lock().unwrap().jobs.set_pick_hook(move |_, job| {
+        let save_to = Machines::read(&config)
+            .ok()
+            .and_then(|m| m.get(&machine).map(|m| m.save_to.clone()));
+        record.lock().unwrap().push((job, save_to));
+    });
     // An agent's job waits for a folder; a second agent job and the
     // person's own send queue behind it.
     let r = agent_send(&s, &id);
@@ -2131,9 +2144,6 @@ fn jobs_queued_behind_a_first_pick_use_the_remembered_folder() {
         h.query_by_role_and_label(Role::Button, flatcraft::ui::toasts::PICK_FOLDER)
             .is_some()
     });
-    // Only the agent's toast: in the short stack over the canvas the
-    // "Queued" toast below it would scroll its button out of reach.
-    app_mut(&mut h).ui.toasts.retain(|t| t.action.is_some());
     h.run_plan();
     h.get_by_role_and_label(Role::Button, flatcraft::ui::toasts::PICK_FOLDER)
         .click();
@@ -2144,6 +2154,11 @@ fn jobs_queued_behind_a_first_pick_use_the_remembered_folder() {
     h.run_plan();
     // One pick, three files, no second wait.
     assert_eq!(requests.lock().unwrap().len(), 1);
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    for (_, save_to) in &seen[1..] {
+        assert_eq!(save_to, &Some(SaveTo::Remember(Some(picked.clone()))));
+    }
     assert_eq!(gpgl_count(&picked), 3, "{:?}", files_in(&picked));
     assert!(
         !toast_texts(&h)
@@ -2152,4 +2167,139 @@ fn jobs_queued_behind_a_first_pick_use_the_remembered_folder() {
         "{:?}",
         toast_texts(&h)
     );
+}
+
+/// The folder a remember machine holds can change after the click (an
+/// agent sets it, then it goes away): the picker names and starts from
+/// the folder the runner found gone, not the one of the click.
+#[test]
+fn a_remembered_folder_gone_after_the_click_says_why_and_starts_in_its_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let id = add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    let picked = dir.path().join("picked");
+    std::fs::create_dir_all(&picked).unwrap();
+    let picker = FakePicker::answering([picked.clone()]);
+    let requests = picker.requests.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(picker));
+    to_cut(&mut h);
+    // An agent's job holds the queue; the person's send is frozen behind
+    // it with no folder.
+    let agent = agent_send(&s, &id);
+    assert_eq!(agent["state"], json!("waiting"), "{agent}");
+    send_to(&mut h, "Spare");
+    common::wait_until(&mut h, |a| a.sends.busy());
+    // Meanwhile the machine gets a folder that is gone by the time the
+    // person's job starts.
+    let old = dir.path().join("old");
+    std::fs::create_dir_all(&old).unwrap();
+    let gone = old.join("unplugged");
+    set_save_to(&s, &id, SaveTo::Remember(Some(gone.clone())));
+    let runner = s.lock().unwrap().jobs.clone();
+    runner.cancel(flatcraft_engine::jobs::JobId(
+        agent["job_id"].as_u64().unwrap(),
+    ));
+    step_until(&mut h, "the person's file", |_| gpgl_in(&picked));
+    common::wait_until(&mut h, |a| a.sends.busy());
+    let req = requests.lock().unwrap()[0].clone();
+    assert_eq!(req.directory.as_deref(), Some(old.as_path()));
+    let texts = toast_texts(&h);
+    assert!(
+        texts.contains(&flatcraft::ui::sends::folder_gone(&gone)),
+        "{texts:?}"
+    );
+    assert!(!gone.exists());
+}
+
+/// The "Pick a folder" button of an agent's job stays in view and works
+/// with newer toasts in the stack.
+#[test]
+fn the_pick_a_folder_button_stays_reachable_under_other_toasts() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let id = add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    let picked = dir.path().join("picked");
+    std::fs::create_dir_all(&picked).unwrap();
+    let picker = FakePicker::answering([picked.clone()]);
+    let requests = picker.requests.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(picker));
+    to_cut(&mut h);
+    let r = agent_send(&s, &id);
+    assert_eq!(r["state"], json!("waiting"), "{r}");
+    step_until(&mut h, "the agent's toast", |h| {
+        h.query_by_role_and_label(Role::Button, flatcraft::ui::toasts::PICK_FOLDER)
+            .is_some()
+    });
+    for text in [
+        "Saved.",
+        "Copied.",
+        "Queued. The job waits its turn on its machine.",
+    ] {
+        app_mut(&mut h).toast(flatcraft::ui::toasts::Toast::info(text));
+    }
+    h.run_plan();
+    // All four fit: there is room over the canvas.
+    let stack = flatcraft::ui::toasts::stack_rect(&h.ctx).unwrap();
+    let button = h
+        .get_by_role_and_label(Role::Button, flatcraft::ui::toasts::PICK_FOLDER)
+        .rect();
+    assert!(stack.contains_rect(button), "{button:?} outside {stack:?}");
+    assert_eq!(app(&h).ui.toasts.len(), 4);
+    for text in toast_texts(&h) {
+        let at = h.get_by_label(&text).rect();
+        assert!(stack.contains_rect(at), "{text}: {at:?} outside {stack:?}");
+    }
+    h.get_by_role_and_label(Role::Button, flatcraft::ui::toasts::PICK_FOLDER)
+        .click();
+    h.run_plan();
+    step_until(&mut h, "the agent's file", |_| gpgl_in(&picked));
+    assert_eq!(requests.lock().unwrap().len(), 1);
+}
+
+/// A pick the runner refuses (the folder went away in between) does not
+/// open the picker again on its own: the error toast's button does.
+#[test]
+fn a_failed_pick_does_not_reopen_the_picker_in_a_loop() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    let vanished = dir.path().join("vanished");
+    let picked = dir.path().join("picked");
+    std::fs::create_dir_all(&picked).unwrap();
+    let picker = FakePicker::answering([vanished, picked.clone()]);
+    let requests = picker.requests.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(picker));
+    to_cut(&mut h);
+    send_to(&mut h, "Spare");
+    for _ in 0..30 {
+        h.step();
+    }
+    h.run_plan();
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    assert!(
+        jobs(&s).iter().all(|j| matches!(
+            &j.state,
+            JobState::Waiting(c) if c.reason == flatcraft_engine::jobs::state::CheckReason::Folder
+        )),
+        "{:?}",
+        jobs(&s)
+    );
+    let error = app(&h)
+        .ui
+        .toasts
+        .iter()
+        .find(|t| t.action.is_some())
+        .cloned()
+        .expect("an error toast with a button");
+    assert_eq!(error.kind, flatcraft::ui::toasts::ToastKind::Error);
+    assert!(error.text.contains("is not a folder"), "{}", error.text);
+    h.get_by_role_and_label(Role::Button, flatcraft::ui::toasts::PICK_FOLDER)
+        .click();
+    h.run_plan();
+    common::wait_until(&mut h, |a| a.sends.busy());
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    assert!(gpgl_in(&picked), "{:?}", files_in(&picked));
 }
