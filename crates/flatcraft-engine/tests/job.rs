@@ -525,27 +525,18 @@ fn agent_job_names_never_reach_the_config_dir() {
     );
 }
 
-/// A user plotter preset that writes File Output into `dir`.
-fn file_plotter_into(config: &Path, dir: &Path, ext: &str) {
-    let plotters = config.join("plotters");
-    std::fs::create_dir_all(&plotters).unwrap();
-    std::fs::write(
-        plotters.join("into-config.toml"),
-        format!(
-            "id = \"into-config\"\nname = \"Into config\"\ninherits = \"silhouette-cameo-2\"\ntransport = {{ File = {{ directory = {:?}, extension = \"{ext}\" }} }}\n",
-            dir.to_str().unwrap()
-        ),
-    )
-    .unwrap();
+/// A session whose File Output folder (the preference) is `dir`.
+fn session_into(d: &Dirs, dir: &Path) -> Session {
+    let mut p = prefs(d);
+    p.output_dir = Some(dir.to_path_buf());
+    session_with(d, p, false)
 }
 
 #[test]
 fn agent_file_output_into_config_dir_is_refused() {
     let d = dirs();
-    file_plotter_into(d.config.path(), d.config.path(), "toml");
-    let mut s = session(&d);
+    let mut s = session_into(&d, d.config.path());
     import_square(&mut s, "square");
-    run(&mut s, "job.set_plotter", json!({ "id": "into-config" }));
     let before = files(d.config.path());
     let e = s
         .execute("job.send", json!({ "name": "preferences" }), Origin::Agent)
@@ -561,10 +552,8 @@ fn agent_file_output_into_config_dir_is_refused() {
 fn agent_may_use_the_config_output_fallback() {
     let d = dirs();
     let out = d.config.path().join("output");
-    file_plotter_into(d.config.path(), &out, "gpgl");
-    let mut s = session(&d);
+    let mut s = session_into(&d, &out);
     import_square(&mut s, "square");
-    run(&mut s, "job.set_plotter", json!({ "id": "into-config" }));
     let r = s
         .execute("job.send", json!({ "name": "job" }), Origin::Agent)
         .unwrap();
@@ -595,7 +584,6 @@ fn usb() -> TransportSpec {
 
 fn file() -> TransportSpec {
     TransportSpec::File {
-        directory: None,
         extension: "gpgl".into(),
     }
 }
@@ -950,25 +938,6 @@ fn user_plotter(config: &Path, body: &str) {
 }
 
 #[test]
-fn relative_output_directory_is_refused() {
-    let d = dirs();
-    user_plotter(
-        d.config.path(),
-        "transport = { File = { directory = \"relative/out\", extension = \"gpgl\" } }\n",
-    );
-    let mut s = session(&d);
-    import_square(&mut s, "square");
-    run(&mut s, "job.set_plotter", json!({ "id": "custom" }));
-    let e = s.execute("job.send", json!({}), Origin::User).unwrap_err();
-    let CommandError::Refused(msg) = &e else {
-        panic!("{e}")
-    };
-    assert!(msg.contains("relative/out"), "{msg}");
-    assert!(msg.contains("absolute"), "{msg}");
-    assert!(!Path::new("relative").exists());
-}
-
-#[test]
 fn invalid_pipeline_settings_are_refused() {
     let d = dirs();
     user_plotter(d.config.path(), "flatten_tolerance_mm = 0.0\n");
@@ -982,35 +951,18 @@ fn invalid_pipeline_settings_are_refused() {
 }
 
 #[test]
-fn only_the_picked_output_folder_must_be_absolute() {
+fn a_relative_output_folder_is_refused() {
     let d = dirs();
-    let profile_out = d.out.path().join("from-profile");
-    user_plotter(
-        d.config.path(),
-        &format!(
-            "transport = {{ File = {{ directory = {:?}, extension = \"gpgl\" }} }}\n",
-            profile_out.to_str().unwrap()
-        ),
-    );
-    let mut p = prefs(&d);
-    p.output_dir = Some(PathBuf::from("relative/prefs"));
-    let mut s = session_with(&d, p, false);
+    let mut s = session_into(&d, Path::new("relative/prefs"));
     import_square(&mut s, "square");
-
-    // The default plotter uses the relative preference: refused.
     let e = s.execute("job.send", json!({}), Origin::User).unwrap_err();
     let CommandError::Refused(msg) = &e else {
         panic!("{e}")
     };
     assert!(
-        msg.contains("relative/prefs") && msg.contains("preferences"),
+        msg.contains("relative/prefs") && msg.contains("absolute"),
         "{msg}"
     );
-
-    // An absolute profile folder wins over the relative preference.
-    run(&mut s, "job.set_plotter", json!({ "id": "custom" }));
-    let r = run(&mut s, "job.send", json!({ "name": "ok" }));
-    assert_eq!(sent_paths(&r)[0], profile_out.join("ok.gpgl"));
     assert!(!Path::new("relative").exists());
 }
 

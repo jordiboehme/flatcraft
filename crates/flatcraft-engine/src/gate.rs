@@ -28,7 +28,9 @@ pub fn check_send(
     has_ui: bool,
 ) -> GateDecision {
     match transport {
-        TransportSpec::File { .. } | TransportSpec::Simulator => GateDecision::Allow,
+        TransportSpec::File { .. } | TransportSpec::Simulator | TransportSpec::Test => {
+            GateDecision::Allow
+        }
         TransportSpec::Usb { .. } => match origin {
             Origin::User => GateDecision::Allow,
             Origin::Agent if prefs.allow_agent_cuts => GateDecision::Allow,

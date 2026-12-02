@@ -103,7 +103,7 @@ pub fn plotter_short(p: &flatcraft_device::PlotterProfile) -> Option<String> {
     let model = p.model.trim();
     match p.transport {
         TransportSpec::File { .. } => Some(FILE_SHORT.to_string()),
-        TransportSpec::Simulator => Some(SIMULATOR_SHORT.to_string()),
+        TransportSpec::Simulator | TransportSpec::Test => Some(SIMULATOR_SHORT.to_string()),
         TransportSpec::Usb { .. } => {
             (!model.is_empty() && model.len() < p.name.len()).then(|| model.to_string())
         }

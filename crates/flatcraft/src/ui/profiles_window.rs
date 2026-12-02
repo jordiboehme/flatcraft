@@ -1205,7 +1205,9 @@ fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highligh
                     combo(ui, "protocol", &mut v, &[(0, "GPGL")])
                 });
                 f.row(ui, "Dialect", "protocol", Setting::Dialect, |ui| {
-                    let Protocol::Gpgl { dialect } = &mut p.protocol;
+                    let Protocol::Gpgl { dialect } = &mut p.protocol else {
+                        return ui.label("Export");
+                    };
                     combo(
                         ui,
                         "dialect",
@@ -1237,33 +1239,7 @@ fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highligh
                             |ui| hex_id(ui, pid),
                         );
                     }
-                    (
-                        TransportSpec::File {
-                            directory,
-                            extension,
-                        },
-                        false,
-                    ) => {
-                        f.row(
-                            ui,
-                            "Output folder",
-                            "transport",
-                            Setting::OutputFolder,
-                            |ui| {
-                                let mut text = directory
-                                    .as_ref()
-                                    .map(|d| d.display().to_string())
-                                    .unwrap_or_default();
-                                let r = ui.add(
-                                    egui::TextEdit::singleline(&mut text)
-                                        .hint_text("The General page's folder"),
-                                );
-                                if r.changed() {
-                                    *directory = (!text.trim().is_empty()).then(|| text.into());
-                                }
-                                r
-                            },
-                        );
+                    (TransportSpec::File { extension }, false) => {
                         f.row(
                             ui,
                             "File extension",
@@ -1272,6 +1248,8 @@ fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highligh
                             |ui| ui.text_edit_singleline(extension),
                         );
                     }
+                    // The test machine keeps its transport.
+                    (TransportSpec::Test, _) => {}
                     (_, true) => {
                         p.transport = TransportSpec::Usb {
                             vid: 0x0b4d,
@@ -1280,7 +1258,6 @@ fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highligh
                     }
                     (_, false) => {
                         p.transport = TransportSpec::File {
-                            directory: None,
                             extension: "gpgl".into(),
                         }
                     }

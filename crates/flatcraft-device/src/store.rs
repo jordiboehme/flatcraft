@@ -88,6 +88,12 @@ pub struct PresetInfo {
     /// [`crate::profile::simulator_id`]): not a preset, never saved,
     /// edited or deleted. Lists of presets to edit leave it out.
     pub simulator: bool,
+    /// A developer-only preset (the test machine): lists leave it out
+    /// unless the developer switch is on.
+    pub developer: bool,
+    /// How to bring an exported file into the other program (export
+    /// presets).
+    pub import_hint: Option<String>,
 }
 
 /// The dotted key of `k` below `prefix` (the top level: an empty prefix).
@@ -752,21 +758,33 @@ impl ProfileStore {
         let mut v: Vec<PresetInfo> = self
             .map(kind)
             .iter()
-            .map(|(id, e)| PresetInfo {
-                id: id.clone(),
-                name: e
-                    .table
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or(id)
-                    .to_string(),
-                system: e.system,
-                inherits: e
-                    .table
-                    .get("inherits")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                simulator: false,
+            .map(|(id, e)| {
+                // Inherited values count: a copy of the test machine is
+                // still a developer preset.
+                let resolved = (kind == Kind::Plotter)
+                    .then(|| self.resolve_table(kind, id, &mut Vec::new()).ok())
+                    .flatten();
+                let from_resolved = |key: &str| resolved.as_ref().and_then(|t| t.get(key));
+                PresetInfo {
+                    id: id.clone(),
+                    name: e
+                        .table
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or(id)
+                        .to_string(),
+                    system: e.system,
+                    inherits: e
+                        .table
+                        .get("inherits")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    simulator: false,
+                    developer: from_resolved("transport").and_then(Value::as_str) == Some("Test"),
+                    import_hint: from_resolved("import_hint")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                }
             })
             .collect();
         // System presets first, each part by name as the lists show them.
@@ -799,6 +817,8 @@ impl ProfileStore {
                     system: info.system,
                     inherits: None,
                     simulator: true,
+                    developer: false,
+                    import_hint: None,
                 });
             out.push(info);
             out.extend(sim);

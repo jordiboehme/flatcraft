@@ -357,6 +357,7 @@ fn emit_error(e: EmitError) -> CommandError {
             CommandError::Refused(format!("{text}. {fix}"))
         }
         EmitError::DialectNotSupported
+        | EmitError::NotGpgl
         | EmitError::EmptyDraw
         | EmitError::InvalidProfile { .. } => CommandError::Failed(text),
     }
@@ -1854,7 +1855,7 @@ pub(crate) fn log_sent(
         },
         TransportSpec::Usb { .. } => cutlog::Target::Usb,
         // `send_built` answers a simulator send before anything is logged.
-        TransportSpec::Simulator => return,
+        TransportSpec::Simulator | TransportSpec::Test => return,
     };
     match s.log_cut(&entry) {
         Ok(()) => value["cut_log_entry"] = entry.id.into(),
@@ -1881,12 +1882,12 @@ pub(crate) fn deliver_built(
     origin: Origin,
 ) -> Result<SendReport, CommandError> {
     match transport {
-        TransportSpec::File {
-            directory,
-            extension,
-        } => {
+        TransportSpec::File { extension } => {
+            // The profile no longer names a folder (machines get theirs
+            // later), so the folder is the preference or the default.
+            let directory: Option<&Path> = None;
             // Only the folder that is actually used must be absolute.
-            let picked = match (directory.as_deref(), s.prefs.output_dir.as_deref()) {
+            let picked = match (directory, s.prefs.output_dir.as_deref()) {
                 (Some(d), _) => Some(("The plotter profile's output folder", d)),
                 (None, Some(d)) => Some(("The output folder in the preferences", d)),
                 (None, None) => None,
@@ -1900,7 +1901,7 @@ pub(crate) fn deliver_built(
                 )));
             }
             let dir = file_output_dir(
-                directory.as_deref(),
+                directory,
                 s.prefs.output_dir.as_deref(),
                 &s.config_dir,
             );
@@ -1949,7 +1950,8 @@ pub(crate) fn deliver_built(
         }
         TransportSpec::Usb { .. } => Err(TransportError::NotAvailable(USB_NOT_AVAILABLE.into())),
         // `send_built` answers a simulator send itself: nothing is delivered.
-        TransportSpec::Simulator => return Err(internal_error("job.send")),
+        // The test machine is wired up with the machines.
+        TransportSpec::Simulator | TransportSpec::Test => return Err(internal_error("job.send")),
     }
     .map_err(transport_error)
 }

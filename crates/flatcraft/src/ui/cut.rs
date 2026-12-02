@@ -543,16 +543,13 @@ impl CutState {
 /// "File Output → <dir>" or "USB 0b4d:112b".
 pub fn transport_text(transport: &TransportSpec, snap: &Snapshot) -> String {
     match transport {
-        TransportSpec::File { directory, .. } => {
-            let dir: PathBuf = file_output_dir(
-                directory.as_deref(),
-                snap.output_pref.as_deref(),
-                &snap.config_dir,
-            );
+        TransportSpec::File { .. } => {
+            let dir: PathBuf = file_output_dir(None, snap.output_pref.as_deref(), &snap.config_dir);
             format!("File Output → {}", dir.display())
         }
         TransportSpec::Usb { vid, pid } => format!("USB {vid:04x}:{pid:04x}"),
         TransportSpec::Simulator => "Simulator: plays the job, nothing is cut".to_string(),
+        TransportSpec::Test => "Test machine: plays the job, nothing is cut".to_string(),
     }
 }
 

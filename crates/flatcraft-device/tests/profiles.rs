@@ -19,7 +19,7 @@ fn store() -> (tempfile::TempDir, ProfileStore) {
 #[test]
 fn system_presets_load() {
     let (_d, s) = store();
-    assert_eq!(s.plotters().len(), 3);
+    assert_eq!(s.plotters().len(), 8);
     assert_eq!(
         s.materials().len(),
         flatcraft_device::presets::MATERIALS.len()
@@ -35,13 +35,7 @@ fn file_output_inherits_cameo() {
     assert_eq!(p.knife_compensation, KnifeCompensation::Firmware { fc: 18 });
     assert_eq!(p.name, "File Output (GPGL Cameo 2)");
     assert_eq!(p.inherits.as_deref(), Some("silhouette-cameo-2"));
-    assert!(matches!(
-        p.transport,
-        TransportSpec::File {
-            directory: None,
-            ..
-        }
-    ));
+    assert!(matches!(p.transport, TransportSpec::File { .. }));
 }
 
 #[test]
@@ -173,7 +167,6 @@ fn override_enum_replaces_variant() {
     assert_eq!(
         p.transport,
         TransportSpec::File {
-            directory: None,
             extension: "gpgl".into()
         }
     );
@@ -334,7 +327,7 @@ fn save_material_and_reject_system_id() {
 fn missing_user_dir_is_fine() {
     let d = tempdir().unwrap();
     let s = ProfileStore::load(&d.path().join("nope")).unwrap();
-    assert_eq!(s.plotters().len(), 3);
+    assert_eq!(s.plotters().len(), 8);
 }
 
 #[test]
@@ -1310,14 +1303,19 @@ fn simulator_entries_follow_real_plotters_in_the_list() {
     assert_eq!(
         ids,
         [
+            "brother-scanncut-svg",
+            "cricut-design-space-svg",
             "file-output-gpgl-cameo2",
             "silhouette-cameo-2",
             "simulator:silhouette-cameo-2",
+            "silhouette-studio-basic-dxf",
+            "silhouette-studio-designer-svg",
+            "test-machine",
             "mine",
             "simulator:mine",
         ]
     );
-    let sim = &list[2];
+    let sim = &list[4];
     assert_eq!(sim.name, "Simulator (Silhouette Cameo 2)");
     assert!(sim.system && sim.simulator);
     assert!(
