@@ -82,6 +82,10 @@ pub struct PipelineSettings {
     /// The overcut of each object with an overcut of its own, mm.
     /// Objects not listed take [`PipelineSettings::overcut_mm`].
     pub overcuts: std::collections::BTreeMap<ObjectId, f64>,
+    /// The overcut of single cut pieces, by object and piece index (the
+    /// [`PathRef`] of the piece), mm. A piece listed here takes this
+    /// value whatever its object's overcut is.
+    pub piece_overcuts: std::collections::BTreeMap<(ObjectId, usize), f64>,
 }
 
 /// The default flatten and join tolerance, in millimetres.
@@ -102,6 +106,16 @@ impl PipelineSettings {
     /// The overcut of object `o` ([`PipelineSettings::overcuts`]), mm.
     pub fn overcut_of(&self, o: ObjectId) -> f64 {
         self.overcuts.get(&o).copied().unwrap_or(self.overcut_mm)
+    }
+
+    /// The overcut of the path `r`: its own
+    /// ([`PipelineSettings::piece_overcuts`]), else its object's
+    /// ([`PipelineSettings::overcut_of`]), mm.
+    pub fn overcut_of_path(&self, r: PathRef) -> f64 {
+        self.piece_overcuts
+            .get(&(r.object, r.path_index))
+            .copied()
+            .unwrap_or_else(|| self.overcut_of(r.object))
     }
 
     /// The spec defaults for `cutting_area` with travel from `home`: 0.01 mm
@@ -131,6 +145,7 @@ impl PipelineSettings {
             weed_units: Default::default(),
             keep_modes: Default::default(),
             overcuts: Default::default(),
+            piece_overcuts: Default::default(),
         }
     }
 }
@@ -361,7 +376,10 @@ fn validate(s: &PipelineSettings) -> Result<(), PlanError> {
             return bad(field, v);
         }
     }
-    for overcut in std::iter::once(s.overcut_mm).chain(s.overcuts.values().copied()) {
+    for overcut in std::iter::once(s.overcut_mm)
+        .chain(s.overcuts.values().copied())
+        .chain(s.piece_overcuts.values().copied())
+    {
         if !(0.0..=MAX_OVERCUT_MM).contains(&overcut) {
             return bad(F::Overcut, overcut);
         }
@@ -637,11 +655,11 @@ pub fn plan_with_regions(
     let toolpaths = weed::sequence(toolpaths, &weeds, s);
     let mut toolpaths = if s.chain_closed_passes {
         passes::chain_with(toolpaths, s.passes, s.reverse_alternate_passes, |t| {
-            s.overcut_of(t.source.object)
+            s.overcut_of_path(t.source)
         })
     } else {
         passes::separate_with(toolpaths, s.passes, s.reverse_alternate_passes, |t| {
-            s.overcut_of(t.source.object)
+            s.overcut_of_path(t.source)
         })
     };
 

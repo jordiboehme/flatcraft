@@ -169,7 +169,7 @@ impl Unit {
                     let (exit, exit_heading) = if back_to_start {
                         (at, -tangent)
                     } else {
-                        rings::exit_state(&ring, c.index, s.overcut_of(t.source.object))
+                        rings::exit_state(&ring, c.index, s.overcut_of_path(t.source))
                     };
                     Entry {
                         index: c.index,
@@ -2414,7 +2414,7 @@ mod tests {
         ]);
         for t in &paths {
             let u = Unit::new(t, &s);
-            let overcut = s.overcut_of(t.source.object);
+            let overcut = s.overcut_of_path(t.source);
             assert!(!u.candidates.is_empty());
             for e in &u.candidates {
                 let want = rings::exit_state(&u.points, e.index, overcut);

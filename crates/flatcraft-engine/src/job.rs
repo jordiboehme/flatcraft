@@ -537,6 +537,10 @@ pub struct JobObject {
     /// What it counts as for the weed box per object: its top-level group
     /// (see [`flatcraft_core::nodes`]), or itself.
     pub unit: ObjectId,
+    /// True for a test pattern
+    /// ([`flatcraft_core::document::Object::test_pattern`]): its square
+    /// without overcut is cut without overcut ([`JobInput::piece_overcuts`]).
+    pub test_pattern: bool,
 }
 
 /// Two inputs are equal when the same geometry `Arc` is placed the same
@@ -555,6 +559,7 @@ impl PartialEq for JobObject {
             && Arc::ptr_eq(&self.geometry, &other.geometry)
             && self.link_group == other.link_group
             && self.unit == other.unit
+            && self.test_pattern == other.test_pattern
     }
 }
 
@@ -954,6 +959,7 @@ impl JobInput {
                 geometry: o.geometry.clone(),
                 link_group: o.link_group,
                 unit: tops.get(&o.id).copied().unwrap_or(o.id),
+                test_pattern: o.test_pattern.is_some(),
             })
             .collect()
     }
@@ -985,6 +991,30 @@ impl JobInput {
             .iter()
             .filter_map(|o| Some((o.id, o.cut.overcut_mm?)))
             .collect()
+    }
+
+    /// The overcut of single cut pieces, by object and piece index: 0 for
+    /// every cut piece of a test pattern labelled
+    /// [`crate::patterns::NO_OVERCUT_LABEL`], whatever the material's or
+    /// the object's overcut is. Reads the cut geometry only when there is
+    /// a test pattern.
+    pub fn piece_overcuts(&self) -> std::collections::BTreeMap<(ObjectId, usize), f64> {
+        let mut out = std::collections::BTreeMap::new();
+        if !self.objects.iter().any(|o| o.test_pattern) {
+            return out;
+        }
+        let cut = self.cut_geometry();
+        for o in self.objects.iter().filter(|o| o.test_pattern) {
+            let Some(pieces) = cut.per_object.get(&o.id) else {
+                continue;
+            };
+            for (i, p) in pieces.iter().enumerate() {
+                if p.label.as_deref() == Some(crate::patterns::NO_OVERCUT_LABEL) {
+                    out.insert((o.id, i), 0.0);
+                }
+            }
+        }
+        out
     }
 
     /// The active document's objects, job settings and profiles, with
@@ -1159,6 +1189,7 @@ pub(crate) fn pipeline_settings(
         weed_units: input.weed_units(),
         keep_modes: input.keep_modes(),
         overcuts: input.overcuts(),
+        piece_overcuts: input.piece_overcuts(),
         ..PipelineSettings::with_defaults(area, plotter.home_mm(media))
     })
 }

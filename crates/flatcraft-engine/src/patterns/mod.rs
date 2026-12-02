@@ -25,6 +25,7 @@ use flatcraft_core::test_pattern::PatternTest;
 
 mod items;
 mod layout;
+pub mod object;
 
 pub use items::{Item, item_paths, items};
 pub use layout::{
