@@ -40,7 +40,7 @@
   --surface: #FFFFFF;
   --surface-alt: #F3ECDD; /* paper */
   --line: #E6DDCB;        /* decorative hairlines */
-  --border: #8A7F6A;      /* control borders, 3:1 */
+  --border: #79808A;      /* control borders, 3:1 */
   --text: #1B1E22;
   --text-dim: #555C63;
   --accent: #0A7468;      /* teal ink, text and links */
@@ -75,7 +75,7 @@
   --surface: #0F2E2C;
   --surface-alt: #133A37;
   --line: #1E4743;
-  --border: #4C7C76;
+  --border: #6B7581;
   --text: #F3ECDD;
   --text-dim: #A8C2BC;
   --accent: #7FE0D2;      /* mat line, teal text and links */
@@ -101,7 +101,7 @@
     --surface: #0F2E2C;
     --surface-alt: #133A37;
     --line: #1E4743;
-    --border: #4C7C76;
+    --border: #6B7581;
     --text: #F3ECDD;
     --text-dim: #A8C2BC;
     --accent: #7FE0D2;      /* mat line, teal text and links */

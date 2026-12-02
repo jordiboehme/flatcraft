@@ -38,19 +38,20 @@ The same in both themes and everywhere (`theme::brand`).
 
 ## App
 
-The app's two themes (`theme::Tokens::dark()` and `light()`). The dark theme carries a faint
-mat tint, the light one is a warm paper white. A value with eight digits carries its alpha.
+The app's two themes (`theme::Tokens::dark()` and `light()`). Both are built on cool slate neutrals
+(OKLCH hue 255): the dark theme is a deep ink blue, the light one a cool white. The neutrals
+carry no green and no cream, so the teal and the magenta stand out. A value with eight digits carries its alpha.
 
 | App token | Dark | Light | Use |
 |---|---|---|---|
-| `bg` | #131918 | #F7F5F0 | Window background, the canvas. |
-| `panel` | #1A2120 | #FFFFFF | App bar, ribbon, side panels, dialogs. |
-| `surface` | #232C2B | #EEEBE4 | Cards, buttons and fields on a panel. |
-| `rail` | #161D1C | #F0EDE6 | Collapsed panels' rails, the title bar, the tab bar. |
-| `border` | #2D3836 | #DDD8CE | Decorative lines: separators, the ribbon's frame. |
-| `field_border` | #4C7C76 | #8A7F6A | Control edges, 3:1 on the panel. |
-| `text` | #E6EAE9 | #1B1E22 | Body text. |
-| `text_dim` | #9AA7A5 | #5E6268 | Secondary text, 4.5:1 on the panels. |
+| `bg` | #0A0F14 | #F0F4F8 | Window background, the canvas. |
+| `panel` | #13181E | #FFFFFF | App bar, ribbon, side panels, dialogs. |
+| `surface` | #1E232A | #E9EDF2 | Cards, buttons and fields on a panel. |
+| `rail` | #0F1319 | #ECF0F6 | Collapsed panels' rails, the title bar, the tab bar. |
+| `border` | #272C32 | #D8DDE3 | Decorative lines: separators, the ribbon's frame. |
+| `field_border` | #6B7581 | #79808A | Control edges, 3:1 on the panel. |
+| `text` | #E5E8EC | #171B20 | Body text. |
+| `text_dim` | #A0A5AC | #565B63 | Secondary text, 4.5:1 on the panels. |
 | `accent_prepare` | #2BB3A3 | #2BB3A3 | Prepare teal: fills, bars, icons. |
 | `accent_cut` | #FF3D8B | #FF3D8B | Cut magenta: fills, bars, icons, the Send button. |
 | `prepare_ink` | #2BB3A3 | #0A7468 | Teal text and thin lines: links, badges. |
@@ -59,7 +60,7 @@ mat tint, the light one is a warm paper white. A value with eight digits carries
 | `danger` | #E5484D | #C82E34 | Errors. |
 | `weed_path` | #4A86E8 | #2563EB | Weed paths: a blue, apart from teal and magenta. |
 | `kept_paper` | #F6F7F9 | #EEF0F3 | Kept material on the canvas. |
-| `waste_hatch` | #2A363466 | #4A525C80 | The hatch over waste. |
+| `waste_hatch` | #252B3366 | #4A525C80 | The hatch over waste. |
 | `ok` | #46C27A | #2F9E5B | A job that is ready. |
 | `warn` | #E8B23A | #D99A1E | Warning dots, icons and lines. |
 | `warn_text` | #F2B45A | #945200 | Warning text, 4.5:1. |
@@ -67,10 +68,10 @@ mat tint, the light one is a warm paper white. A value with eight digits carries
 | `quality_good` | #3FB950 | #1A7F45 | Simulation grade: within the limit. |
 | `quality_warn` | #E8B23A | #A86A00 | Simulation grade: within twice the limit. |
 | `quality_bad` | #E5484D | #C82E34 | Simulation grade: beyond. |
-| `icon_paper` | #F3ECDD | #FBF4E4 | Icons: the paper shapes. |
+| `icon_paper` | #EDF0F4 | #F4F7FB | Icons: the paper shapes. |
 | `icon_cut` | #FF3D8B | #B0145A | Icons: the cut line around the paper. |
 | `icon_accent` | #35C9B9 | #0F8A7E | Icons: the part that tells what happens. |
-| `icon_ink` | #D5DEDB | #33403D | Icons: the rest. |
+| `icon_ink` | #D2D8DF | #353E49 | Icons: the rest. |
 
 ## Website
 
@@ -79,4 +80,4 @@ own: a paper-bright page in light, a mat-deep page in dark. Its links are `prepa
 (#0A7468) and `mat-line` in dark, its magenta text is `cut_ink` (#B0145A light, #FF8DBB dark),
 text on a magenta fill is `on_cut` (#2B0616). Two values are the website's own: its dark page's
 mat illustration (#061716, deeper than `mat` so it stands out on the mat-deep page) and its
-control border (#8A7F6A light, #4C7C76 dark), which the app's `field_border` shares.
+control border (#79808A light, #6B7581 dark), which the app's `field_border` shares.
