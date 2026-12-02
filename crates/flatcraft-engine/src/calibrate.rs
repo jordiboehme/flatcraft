@@ -576,10 +576,8 @@ pub fn finish(
 ) -> Result<(Value, Option<crate::jobs::send::Ready>), CommandError> {
     let out = report_json(&run);
     let ready = if send {
-        let doc_id = s.doc().id();
-        let target = crate::jobs::send::Target::default();
         let click =
-            crate::jobs::send::click(s, doc_id, None, Some(SERIES_NAME.into()), origin, &target)?;
+            crate::jobs::send::click(s, s.doc().id(), None, Some(SERIES_NAME.into()), origin)?;
         Some(click.freeze_built(Arc::new(run.series.job))?)
     } else {
         None

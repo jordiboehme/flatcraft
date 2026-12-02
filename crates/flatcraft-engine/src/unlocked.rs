@@ -415,15 +415,7 @@ fn queue_send(
     begin(&mut s, origin);
     let p: crate::commands::job::SendParams = crate::commands::parse(params)?;
     let doc_id = s.docs[index].id();
-    let target = p.target();
-    let click = crate::jobs::send::click(
-        &mut s,
-        doc_id,
-        p.machine_id.as_deref(),
-        p.name,
-        origin,
-        &target,
-    )?;
+    let click = crate::jobs::send::click(&s, doc_id, p.machine_id.as_deref(), p.name, origin)?;
     let hook = s.unlocked_hook.clone();
     drop(s);
     let sent = compute("job.send", hook, || click.freeze(None)?.send())?;
@@ -434,15 +426,13 @@ fn queue_send(
 /// `value` is ready, under the held lock `s`): the job also goes through
 /// the runner, off the lock, and the reply gains its `job_id`.
 fn played(
-    mut s: std::sync::MutexGuard<'_, Session>,
+    s: std::sync::MutexGuard<'_, Session>,
     index: usize,
     mut value: Value,
     run: &crate::simulate::SimRun,
     origin: Origin,
 ) -> Result<Value, CommandError> {
-    let doc_id = s.docs[index].id();
-    let target = crate::jobs::send::Target::default();
-    let click = crate::jobs::send::click(&mut s, doc_id, None, None, origin, &target)?;
+    let click = crate::jobs::send::click(&s, s.docs[index].id(), None, None, origin)?;
     drop(s);
     let sent = click
         .freeze_built(std::sync::Arc::new(run.job.clone()))?
@@ -496,8 +486,7 @@ pub fn send_planned(
             return Err(CommandError::Refused(PLOTTER_CHANGED.into()));
         }
         begin(&mut s, origin);
-        let target = crate::jobs::send::Target::default();
-        let click = crate::jobs::send::click(&mut s, doc_id, None, None, origin, &target)?;
+        let click = crate::jobs::send::click(&s, doc_id, None, None, origin)?;
         if click.simulates() {
             return Err(internal_error(id));
         }

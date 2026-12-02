@@ -169,6 +169,9 @@ pub enum NeedsAsk {
     /// The remembered folder does not exist or is not a folder (an
     /// unplugged drive, a renamed folder).
     Missing(PathBuf),
+    /// The remembered folder cannot be checked (no permission, say): the
+    /// reason. It is not missing, and nothing makes it.
+    Unreadable(PathBuf, String),
 }
 
 /// The folder a machine saves into, or why the person has to be asked.
@@ -176,8 +179,12 @@ pub fn save_folder(machine: &Machine) -> Result<PathBuf, NeedsAsk> {
     match &machine.save_to {
         SaveTo::Ask => Err(NeedsAsk::AlwaysAsk),
         SaveTo::Remember(None) => Err(NeedsAsk::NoFolderYet),
-        SaveTo::Remember(Some(p)) if p.is_dir() => Ok(p.clone()),
-        SaveTo::Remember(Some(p)) => Err(NeedsAsk::Missing(p.clone())),
+        SaveTo::Remember(Some(p)) => match std::fs::metadata(p) {
+            Ok(m) if m.is_dir() => Ok(p.clone()),
+            Ok(_) => Err(NeedsAsk::Missing(p.clone())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Err(NeedsAsk::Missing(p.clone())),
+            Err(e) => Err(NeedsAsk::Unreadable(p.clone(), e.to_string())),
+        },
     }
 }
 
@@ -360,20 +367,21 @@ impl Machines {
         }
     }
 
-    /// Remembers `folder` as the folder of the machine `id` when it is set
-    /// to remember one, in the file and in this copy.
-    pub fn remember_folder(&mut self, config_dir: &Path, id: &MachineId, folder: &Path) {
+    /// Sets the folder of the machine `id`: it saves there from now on
+    /// ("remember" with that folder), in the file and in this copy.
+    pub fn set_folder(
+        &mut self,
+        config_dir: &Path,
+        id: &MachineId,
+        folder: &Path,
+    ) -> io::Result<()> {
         let set = |m: &mut Machines| {
-            if let Some(m) = m.list.iter_mut().find(|m| &m.id == id)
-                && matches!(m.save_to, SaveTo::Remember(_))
-            {
+            if let Some(m) = m.list.iter_mut().find(|m| &m.id == id) {
                 m.save_to = SaveTo::Remember(Some(folder.to_path_buf()));
             }
         };
         let (fresh, written) = Self::update(config_dir, self, set);
-        if let Err(e) = written {
-            eprintln!("warning: cannot write {FILE_NAME}: {e}");
-        }
         *self = fresh;
+        written
     }
 }

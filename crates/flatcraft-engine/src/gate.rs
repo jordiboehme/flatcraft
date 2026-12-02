@@ -12,7 +12,7 @@ pub enum GateDecision {
 }
 
 /// Text of the headless refusal.
-pub const HEADLESS_REFUSAL: &str = "Agents may not start USB cuts in a headless session. Turn on 'Allow agents to start cuts' in the preferences.";
+pub const HEADLESS_REFUSAL: &str = "Agents may not start a job on a machine that moves a knife (a plotter or the test machine) in a headless session. Turn on 'Allow agents to start cuts' in the preferences.";
 
 /// File Output, export machines and the simulator are always allowed:
 /// nothing moves a knife. A job for a knife machine (a plotter over USB,

@@ -1048,7 +1048,9 @@ impl FlatCraftApp {
     /// Runs a command on the document `doc_id`, under one lock, only while
     /// it is still the active document. Errors become toasts.
     fn run_on(&mut self, doc_id: u64, command: &'static str, params: Value) -> Option<Value> {
-        if flatcraft_engine::unlocked::runs_unlocked(command) {
+        // Also job.send and the job controls: the runner never runs under
+        // the session lock.
+        if flatcraft_engine::unlocked::may_run_unlocked(command) {
             // Off the session lock on a worker; its result is taken in
             // `finish_long`, in this frame when it is quick.
             self.run_long(long::LongJob {

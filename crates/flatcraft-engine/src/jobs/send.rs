@@ -17,7 +17,7 @@
 //! [`Session::execute`] runs all four steps under it, for tests and
 //! callers without listeners that lock the session.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use flatcraft_device::{PlotterProfile, TransportSpec};
@@ -28,14 +28,9 @@ use super::state::{FrozenJob, JobState, JobView, Payload};
 use crate::commands::profile_error;
 use crate::gate::{self, GateDecision};
 use crate::job::{self, JobResult};
-use crate::machines::{self, Machine, MachineId, MachineKind, NeedsAsk, SEED_PROFILE, SaveTo};
+use crate::machines::{self, Machine, MachineId, MachineKind, SEED_PROFILE, SaveTo};
 use crate::session::{CommandError, Origin, Session};
 use crate::unlocked::Planned;
-
-/// Refusal of the person's send to a machine set to "Always ask", until
-/// the window asks at the click.
-pub const ASKS_WHERE_TO_SAVE: &str =
-    "This machine asks where to save. Pick a folder for it in Manage machines.";
 
 /// Failure of an instant job that was stopped or cancelled before it
 /// ended.
@@ -124,138 +119,41 @@ pub fn folder_missing(dir: &Path) -> String {
     )
 }
 
-/// Refusal of an agent's send to a machine with no folder yet.
-pub fn agent_no_folder_yet(machine: &str) -> String {
-    format!(
-        "{machine} has no folder yet. Ask the person for a folder and send again with `folder`."
-    )
-}
-
-/// Refusal of an agent's send to a machine set to "Always ask".
-pub fn agent_asks(machine: &str) -> String {
-    format!(
-        "{machine} asks where to save each file. Ask the person for a folder and send again with `folder`."
-    )
-}
-
-/// Refusal of an agent's send to a folder that is not there.
-pub fn agent_folder_missing(dir: &Path) -> String {
-    format!(
-        "The folder {} does not exist. Send again with `folder`, and with `create_folder: true` if the person agreed to create it.",
-        dir.display()
-    )
-}
-
-/// Where a send saves, when the sender names it (`job.send`'s `folder`
-/// and `create_folder`). Only file and export machines save.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Target {
-    /// The folder to save into, absolute.
-    pub folder: Option<PathBuf>,
-    /// Make `folder` and its missing parents at the write.
-    pub create_folder: bool,
-}
-
-/// Where a file machine saves, decided at the click.
-struct Folder {
-    path: PathBuf,
-    create: bool,
-    /// The sender named it: a "remember" machine keeps it.
-    named: bool,
-}
-
-/// The folder of a file machine's send, or why it is refused.
-///
-/// - `folder` given: used if it is a folder; if nothing is there and
-///   `create_folder` is set, it is made at the write; else refused.
-/// - else the machine's: its remembered folder if it is there. "Always
-///   ask", no folder yet and a missing folder are refused (the window
-///   asks the person at the click in a later step).
-///
-/// An agent's folder is never inside the config dir, also with
-/// `create_folder` (checked again at the write).
-fn file_folder(
-    s: &Session,
-    machine: &Machine,
-    origin: Origin,
-    target: &Target,
-) -> Result<Folder, CommandError> {
-    let refuse = |text: String| Err(CommandError::Refused(text));
-    let folder = match &target.folder {
-        Some(dir) => {
-            if !dir.is_absolute() {
-                return refuse(format!(
-                    "The folder {} is not an absolute path. Send again with a full path, like /Users/me/Cuts or C:\\Cuts.",
-                    dir.display()
-                ));
-            }
-            let create = match std::fs::symlink_metadata(dir) {
-                Ok(_) if dir.is_dir() => false,
-                Ok(_) => return refuse(format!("{} is not a folder.", dir.display())),
-                Err(_) if target.create_folder => true,
-                Err(_) => return refuse(agent_folder_missing(dir)),
-            };
-            Folder {
-                path: dir.clone(),
-                create,
-                named: true,
-            }
-        }
-        None => {
-            if let SaveTo::Remember(Some(p)) = &machine.save_to
-                && !p.is_absolute()
-            {
-                return refuse(format!(
-                    "The save folder of the machine '{}' is not an absolute path. Set a full path, like /Users/me/Cuts or C:\\Cuts.",
-                    p.display()
-                ));
-            }
-            let path = match (origin, machines::save_folder(machine)) {
-                (_, Ok(p)) => p,
-                (Origin::Agent, Err(NeedsAsk::AlwaysAsk)) => {
-                    return refuse(agent_asks(&machine.name));
-                }
-                (Origin::Agent, Err(NeedsAsk::NoFolderYet)) => {
-                    return refuse(agent_no_folder_yet(&machine.name));
-                }
-                (Origin::Agent, Err(NeedsAsk::Missing(p))) => {
-                    return refuse(agent_folder_missing(&p));
-                }
-                (Origin::User, Err(NeedsAsk::AlwaysAsk)) => {
-                    return refuse(ASKS_WHERE_TO_SAVE.into());
-                }
-                (Origin::User, Err(NeedsAsk::NoFolderYet)) => {
-                    return refuse(format!(
-                        "{} has no folder yet. Pick one in Manage machines.",
-                        machine.name
-                    ));
-                }
-                (Origin::User, Err(NeedsAsk::Missing(p))) => return refuse(folder_missing(&p)),
-            };
-            Folder {
-                path,
-                create: false,
-                named: false,
-            }
-        }
-    };
-    if origin == Origin::Agent {
-        job::agent_folder(&folder.path, &s.config_dir).map_err(CommandError::Refused)?;
+/// Checks the folder of a file machine's send at the click. A machine
+/// with no folder to save into (it asks at every send, has no folder yet,
+/// or its folder is gone) is not refused: its job waits for the person to
+/// pick one (`CheckReason::Folder`). FlatCraft never makes the folder at
+/// a send. An agent's folder is never inside the config dir (checked
+/// again at the write).
+fn file_folder(s: &Session, machine: &Machine, origin: Origin) -> Result<(), CommandError> {
+    if let SaveTo::Remember(Some(p)) = &machine.save_to
+        && !p.is_absolute()
+    {
+        return Err(CommandError::Refused(format!(
+            "The save folder of the machine '{}' is not an absolute path. Set a full path, like /Users/me/Cuts or C:\\Cuts.",
+            p.display()
+        )));
     }
-    Ok(folder)
+    // Also a folder that is gone: an agent's job never waits to write
+    // into the config dir, or into a folder that cannot be resolved.
+    if origin == Origin::Agent
+        && let SaveTo::Remember(Some(folder)) = &machine.save_to
+    {
+        job::agent_folder(folder, &s.config_dir).map_err(CommandError::Refused)?;
+    }
+    Ok(())
 }
 
 /// What may not be sent, at the click, in this order: the gate (an
 /// agent's knife job without the person), USB (not there yet), a preset
 /// without a machine, and where a file machine saves ([`file_folder`]).
-/// Returns the machine and, for a file machine, its folder.
+/// Returns the machine.
 fn refusals(
     s: &Session,
     machine: Option<Machine>,
     profile: &PlotterProfile,
     origin: Origin,
-    target: &Target,
-) -> Result<(Machine, Option<Folder>), CommandError> {
+) -> Result<Machine, CommandError> {
     if let GateDecision::Refuse(reason) =
         gate::check_send(origin, &profile.transport, &s.prefs, s.has_ui)
     {
@@ -266,12 +164,10 @@ fn refusals(
     }
     let machine = machine.ok_or_else(|| no_machine(profile))?;
     match &profile.transport {
-        TransportSpec::Usb { .. } | TransportSpec::Simulator | TransportSpec::Test => {
-            Ok((machine, None))
-        }
+        TransportSpec::Usb { .. } | TransportSpec::Simulator | TransportSpec::Test => Ok(machine),
         TransportSpec::File { .. } => {
-            let folder = file_folder(s, &machine, origin, target)?;
-            Ok((machine, Some(folder)))
+            file_folder(s, &machine, origin)?;
+            Ok(machine)
         }
     }
 }
@@ -284,8 +180,6 @@ pub struct Click {
     profile: PlotterProfile,
     name: Option<String>,
     origin: Origin,
-    /// Where a file machine saves, and whether to make that folder.
-    folder: Option<(PathBuf, bool)>,
     runner: Arc<JobRunner>,
     snapshot: Session,
 }
@@ -293,36 +187,24 @@ pub struct Click {
 /// Step 1 of a send of the open document `doc_id`, under the session
 /// lock: the machine ([`pick`]) and the refusals at the click, then a
 /// snapshot of the document as it is now. `name` names the job (else the
-/// project file does); `target` is where the sender asked a file machine
-/// to save. A folder the sender named becomes the remembered folder of a
-/// machine set to remember one, like a person's pick.
+/// project file does).
 pub fn click(
-    s: &mut Session,
+    s: &Session,
     doc_id: u64,
     machine_id: Option<&str>,
     name: Option<String>,
     origin: Origin,
-    target: &Target,
 ) -> Result<Click, CommandError> {
     let index = s.doc_index(doc_id)?;
     let plotter_id = s.docs[index].document.job.plotter_id.clone();
     let (machine, profile) = pick(s, &plotter_id, machine_id)?;
-    let (machine, folder) = refusals(s, machine, &profile, origin, target)?;
-    if let Some(f) = &folder
-        && f.named
-        && s.machines.get(&machine.id).is_some()
-    {
-        let config_dir = s.config_dir.clone();
-        s.machines
-            .remember_folder(&config_dir, &machine.id, &f.path);
-    }
+    let machine = refusals(s, machine, &profile, origin)?;
     Ok(Click {
         doc_id,
         machine,
         profile,
         name: name.map(|n| job::sanitize_name(&n)),
         origin,
-        folder: folder.map(|f| (f.path, f.create)),
         runner: Arc::clone(&s.jobs),
         snapshot: super::snapshot_of(s, doc_id)?,
     })
@@ -374,10 +256,6 @@ impl Click {
             job.name.clone_from(name);
         }
         job.origin = self.origin;
-        if let Some((folder, create)) = &self.folder {
-            job.folder = Some(folder.clone());
-            job.create_folder = *create;
-        }
     }
 }
 
@@ -427,7 +305,15 @@ impl Ready {
                 doc_id,
             });
         }
-        let view = runner.wait_finished(id).ok_or_else(lost)?;
+        let view = runner.wait_settled(id).ok_or_else(lost)?;
+        // No folder to save into: the job waits for the person to pick one.
+        if matches!(view.state, JobState::Waiting(_)) {
+            return Ok(Sent {
+                value: placed_json(&view),
+                last,
+                doc_id,
+            });
+        }
         let mut value = match &view.state {
             JobState::Done => numbers,
             JobState::Failed(reason) => return Err(CommandError::Failed(reason.clone())),
@@ -518,8 +404,16 @@ fn placed_json(view: &JobView) -> Value {
     let mut v = json!({ "job_id": view.id, "state": state_name(&view.state) });
     if let JobState::Waiting(check) = &view.state {
         v["check"] = serde_json::to_value(check).unwrap_or(Value::Null);
+        folder_message(&mut v, check);
     }
     v
+}
+
+/// A job that waits for a folder says so.
+fn folder_message(v: &mut Value, check: &super::state::Check) {
+    if check.reason == super::state::CheckReason::Folder {
+        v["message"] = json!(super::state::WAITING_FOR_FOLDER);
+    }
 }
 
 /// A job as agents see it (`jobs.get`, `jobs.list`): `id`, `name`,
@@ -544,6 +438,7 @@ pub fn job_json(view: &JobView) -> Value {
     match &view.state {
         JobState::Waiting(check) => {
             v["check"] = serde_json::to_value(check).unwrap_or(Value::Null);
+            folder_message(&mut v, check);
         }
         JobState::Running {
             step,

@@ -843,7 +843,14 @@ fn a_file_machine_that_asks_writes_nothing_without_a_folder() {
     let job = b.frozen("File Output", "tags");
     assert_eq!(job.folder, None);
     let id = b.s.jobs.submit(job);
-    b.wait_state(id, "failed", |s| matches!(s, JobState::Failed(_)));
+    // It waits for the person to pick a folder.
+    b.wait_state(
+        id,
+        "waiting for a folder",
+        |s| matches!(s, JobState::Waiting(c) if c.reason == CheckReason::Folder),
+    );
+    b.s.jobs.cancel(id);
+    b.wait_state(id, "cancelled", |s| matches!(s, JobState::Cancelled));
     assert!(std::fs::read_dir(b.out.path()).unwrap().next().is_none());
 }
 

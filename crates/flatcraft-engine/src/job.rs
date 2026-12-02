@@ -21,7 +21,7 @@ use flatcraft_path::{
 use serde_json::{Value, json};
 
 use crate::commands::profile_error;
-use crate::commands::project::{in_config, lexical, resolve_strict, resolved};
+use crate::commands::project::{in_config, resolve_strict};
 use crate::cutgeom::{self, CutGeometry, CutPiece, PieceFacts};
 use crate::cutlog;
 use crate::gate::{self, GateDecision};
@@ -1478,16 +1478,11 @@ pub fn sanitize_name(name: &str) -> String {
     }
 }
 
-/// True if an agent may write File Output into the folder `given`, which
-/// resolves to `target` (see `resolve_strict`): anywhere outside the config
-/// dir, and inside it only below `<config dir>/output`.
+/// True if an agent may write into the folder `given`, which resolves
+/// to `target` (see `resolve_strict`): anywhere outside the config dir,
+/// never inside it.
 fn agent_may_write(target: &Path, given: &Path, config_dir: &Path) -> bool {
-    if !in_config(target, given, config_dir) {
-        return true;
-    }
-    let cfg = std::path::absolute(config_dir).unwrap_or_else(|_| config_dir.to_path_buf());
-    target.starts_with(resolved(&cfg).join("output"))
-        && lexical(given).starts_with(lexical(&cfg).join("output"))
+    !in_config(target, given, config_dir)
 }
 
 /// The folder `dir` an agent's job writes into, resolved: refused (with
@@ -1536,16 +1531,15 @@ pub fn summary(result: &JobResult) -> JobSummary {
 /// Sends the active document's job as `job.send` (see
 /// [`crate::jobs::send`]), all under the session lock: to `machine_id`,
 /// else the document's machine, named `name`, else after the project
-/// file, into the folder of `target` when it names one.
+/// file.
 pub(crate) fn send(
     s: &mut Session,
     name: Option<String>,
     machine_id: Option<String>,
-    target: &crate::jobs::send::Target,
     origin: Origin,
 ) -> Result<Value, CommandError> {
     let doc_id = s.doc().id();
-    let click = crate::jobs::send::click(s, doc_id, machine_id.as_deref(), name, origin, target)?;
+    let click = crate::jobs::send::click(s, doc_id, machine_id.as_deref(), name, origin)?;
     if click.simulates() {
         let plotter = s
             .profiles

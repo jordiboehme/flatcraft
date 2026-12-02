@@ -1,10 +1,14 @@
-//! The machines, for agents: read only. Machines are the person's, like
-//! the preferences: no command adds, changes or removes one.
+//! The machines, for agents. Machines are the person's: no command adds
+//! or removes one. An agent may only set the folder a file machine saves
+//! into (`machines.set_folder`), with a folder the person gave it.
 
+use std::path::PathBuf;
+
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{NoParams, command};
-use crate::machines::{self, MachineKind, SaveTo};
+use crate::machines::{self, MachineId, MachineKind, SaveTo};
 use crate::session::{CommandError, Origin, Session};
 
 /// The name of a machine kind: usb, file, export or test.
@@ -72,5 +76,109 @@ command!(
     mutates: false,
     params: NoParams,
     run: run_list,
-    description: "The machines jobs are sent to (job.send machine_id). Read only: the person sets machines up in the window. Returns {machines: [{id, name, kind (usb: a plotter over USB; file: plotter commands written to a file; export: an SVG or DXF file for other cutting software; test: the developer's test machine, listed only while the developer preference is on; unknown: its plotter preset is missing), profile_id (its plotter preset, see profiles.get), ready (a job sent now runs without a folder from you: a file or export machine whose remembered folder exists, the test machine; USB cutting is not there yet), save_mode (file and export machines: \"remember\", it saves into the folder used last, or \"ask\", it asks where to save each file; null for the others), folder (file and export machines that remember: the folder, which may no longer exist, or \"no folder yet\"; null otherwise; a send to a machine that is not ready needs job.send folder, a folder the person gave you), queue (its jobs that are not finished)}]}.",
+    description: "The machines jobs are sent to (job.send machine_id). The person adds and removes machines in the window; an agent may only set a file machine's folder (machines.set_folder). Returns {machines: [{id, name, kind (usb: a plotter over USB; file: plotter commands written to a file; export: an SVG or DXF file for other cutting software; test: the developer's test machine, listed only while the developer preference is on; unknown: its plotter preset is missing), profile_id (its plotter preset, see profiles.get), ready (a job sent now runs without a folder from you: a file or export machine whose remembered folder exists, the test machine; USB cutting is not there yet), save_mode (file and export machines: \"remember\", it saves into the folder used last, or \"ask\", it asks where to save each file; null for the others), folder (file and export machines that remember: the folder, which may no longer exist, or \"no folder yet\"; null otherwise; set one the person gave you with machines.set_folder), queue (its jobs that are not finished)}]}.",
+);
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetFolderParams {
+    /// The machine (an id from machines.list). Only File Output and export machines save files.
+    pub machine_id: String,
+    /// The folder to save into from now on: an absolute path the person gave you.
+    pub folder: PathBuf,
+    /// Make the folder (with its missing parent folders) when it does not exist. Only set it when the person agreed to create it. Default: false.
+    #[serde(default)]
+    pub create_folder: bool,
+}
+
+/// Refusal of a folder that is not there.
+pub fn folder_does_not_exist(dir: &std::path::Path) -> String {
+    format!(
+        "The folder {} does not exist. Run machines.set_folder again with create_folder: true if the person agreed to create it.",
+        dir.display()
+    )
+}
+
+fn run_set_folder(s: &mut Session, p: SetFolderParams, _: Origin) -> Result<Value, CommandError> {
+    let unknown = || {
+        CommandError::NotFound(format!(
+            "There is no machine with the id '{}'. machines.list names them.",
+            p.machine_id
+        ))
+    };
+    let id = MachineId(p.machine_id.clone());
+    let machine = s.machines.get(&id).ok_or_else(unknown)?.clone();
+    let kind = s
+        .profiles
+        .plotter(&machine.profile_id)
+        .ok()
+        .map(|p| machines::kind(&p));
+    if kind == Some(MachineKind::Test) && !s.prefs.developer {
+        return Err(unknown());
+    }
+    if !matches!(kind, Some(MachineKind::File | MachineKind::Export)) {
+        return Err(CommandError::Refused(format!(
+            "{} does not save files, so it has no folder.",
+            machine.name
+        )));
+    }
+    let folder = p.folder;
+    if !folder.is_absolute() {
+        return Err(CommandError::Refused(format!(
+            "The folder {} is not an absolute path. Use a full path, like /Users/me/Cuts or C:\\Cuts.",
+            folder.display()
+        )));
+    }
+    // Never inside the config dir, also when it is made now; the runner
+    // checks again when a job writes.
+    let target = crate::job::agent_folder(&folder, &s.config_dir).map_err(CommandError::Refused)?;
+    let created = match std::fs::symlink_metadata(&folder) {
+        Ok(_) if folder.is_dir() => false,
+        Ok(_) => {
+            return Err(CommandError::Refused(format!(
+                "{} is not a folder.",
+                folder.display()
+            )));
+        }
+        // Only a folder that is not there is missing; any other error is
+        // refused with its reason and never leads to making a folder.
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(CommandError::Refused(format!(
+                "FlatCraft cannot check the folder {}: {e}.",
+                folder.display()
+            )));
+        }
+        Err(_) if p.create_folder => {
+            // Made along the checked path without following links.
+            flatcraft_core::fsio::Dir::open_deepest(&target)
+                .and_then(|(base, missing)| base.create_dirs(&missing))
+                .map_err(|e| {
+                    CommandError::Failed(format!("cannot create {}: {e}", folder.display()))
+                })?;
+            true
+        }
+        Err(_) => return Err(CommandError::Refused(folder_does_not_exist(&folder))),
+    };
+    let config_dir = s.config_dir.clone();
+    s.machines
+        .set_folder(&config_dir, &id, &folder)
+        .map_err(|e| CommandError::Failed(format!("cannot save the machines: {e}")))?;
+    Ok(json!({
+        "machine_id": id,
+        "name": machine.name,
+        "save_mode": "remember",
+        "folder": folder.display().to_string(),
+        "created": created,
+    }))
+}
+
+command!(
+    MachinesSetFolder,
+    id: "machines.set_folder",
+    title: "Set machine folder",
+    mutates: false,
+    session: true,
+    params: SetFolderParams,
+    run: run_set_folder,
+    description: "Sets the folder a File Output or export machine saves into: from now on job.send on that machine writes there (save_mode becomes remember). Use a folder the person gave you, as an absolute path. A folder that does not exist is refused, unless create_folder is true: set it only when the person agreed, and FlatCraft makes the folder with its missing parent folders. A folder inside the FlatCraft config directory is always refused. Machines that do not save files (a plotter, the test machine) are refused. Returns {machine_id, name, save_mode, folder, created}.",
 );

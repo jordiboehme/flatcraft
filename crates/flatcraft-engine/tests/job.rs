@@ -554,18 +554,20 @@ fn agent_file_output_into_config_dir_is_refused() {
         .unwrap();
 }
 
+/// `<config dir>/output` is inside the config dir: no exception for
+/// agents.
 #[test]
-fn agent_may_use_the_config_output_fallback() {
+fn agent_may_not_use_the_config_output_folder() {
     let d = dirs();
     let out = d.config.path().join("output");
-    // An agent never sends to a folder that is missing: it would ask.
     std::fs::create_dir(&out).unwrap();
     let mut s = session_into(&d, &out);
     import_square(&mut s, "square");
-    let r = s
+    let e = s
         .execute("job.send", json!({ "name": "job" }), Origin::Agent)
-        .unwrap();
-    assert_eq!(sent_paths(&r)[0], out.join("job.gpgl"));
+        .unwrap_err();
+    assert!(e.to_string().contains("config directory"), "{e}");
+    assert!(files(&out).is_empty());
 }
 
 #[test]
@@ -608,7 +610,7 @@ fn agent_headless_usb_refused() {
     assert_eq!(
         check_send(Origin::Agent, &usb(), &Preferences::default(), false),
         GateDecision::Refuse(
-            "Agents may not start USB cuts in a headless session. Turn on 'Allow agents to start cuts' in the preferences.".into()
+            "Agents may not start a job on a machine that moves a knife (a plotter or the test machine) in a headless session. Turn on 'Allow agents to start cuts' in the preferences.".into()
         )
     );
 }

@@ -361,7 +361,7 @@ fn agent_usb_offset_series_headless_is_refused() {
     let e =
         unlocked::execute(&s, "tools.offset_series", params.clone(), Origin::Agent).unwrap_err();
     let refusal = CommandError::Refused(
-        "Agents may not start USB cuts in a headless session. Turn on 'Allow agents to start cuts' in the preferences.".into(),
+        "Agents may not start a job on a machine that moves a knife (a plotter or the test machine) in a headless session. Turn on 'Allow agents to start cuts' in the preferences.".into(),
     );
     assert_eq!(e, refusal);
     let mut s = s.lock().unwrap();

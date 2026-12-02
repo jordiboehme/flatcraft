@@ -31,6 +31,13 @@ pub const AGENT_START_REFUSAL: &str = "The person has to start this at the FlatC
 /// Refusal of a start of a job that does not wait for one.
 pub const NOT_WAITING: &str = "This job is not waiting for a start.";
 
+/// `jobs.start` on a job that waits for a folder.
+pub const FOLDER_WAIT_START: &str =
+    "This job waits for a folder. The person picks one at the FlatCraft window.";
+
+/// [`JobRunner::set_folder`] from an agent.
+pub const ONLY_THE_PERSON_PICKS: &str = "Only the person picks a folder for a job, at the FlatCraft window. An agent can set a machine's folder with machines.set_folder before it sends.";
+
 /// Failure of a file job without a folder: the machine asks where to save
 /// and nobody answered.
 pub const NEEDS_FOLDER: &str = "This machine asks where to save each file, and nobody picked a place, so nothing was written. Send it again from the FlatCraft window.";
@@ -64,18 +71,15 @@ pub trait TransportFactory: Send + Sync {
 pub struct OutputFolder {
     /// The folder as the machine names it, for reports and errors.
     pub shown: PathBuf,
-    /// The deepest folder of the path that exists, opened.
-    pub base: flatcraft_device::fsio::Dir,
-    /// The folders still missing below `base`, made when written: only
-    /// for a job sent with `create_folder` (empty otherwise).
-    pub missing: Vec<std::ffi::OsString>,
+    /// The folder, opened. A send never makes it: a folder that is not
+    /// there fails the job.
+    pub dir: flatcraft_device::fsio::Dir,
 }
 
 impl std::fmt::Debug for OutputFolder {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OutputFolder")
             .field("shown", &self.shown)
-            .field("missing", &self.missing)
             .finish_non_exhaustive()
     }
 }
@@ -106,7 +110,7 @@ impl TransportFactory for DeviceTransports {
             TransportSpec::File { extension } => {
                 let f = folder.ok_or_else(|| TransportError::Io(NEEDS_FOLDER.into()))?;
                 Ok(Box::new(
-                    FileTransport::in_checked_dir(f.base, f.missing, extension.clone())
+                    FileTransport::in_checked_dir(f.dir, Vec::new(), extension.clone())
                         .with_shown_dir(f.shown),
                 ))
             }
@@ -162,6 +166,8 @@ struct Entry {
     pause: bool,
     /// The start check that waits now was confirmed.
     go: bool,
+    /// The folder the person picked for a job that waited for one.
+    picked_folder: Option<PathBuf>,
     /// The running step's share done.
     progress: f64,
     /// The running step and its estimated time.
@@ -417,6 +423,7 @@ impl JobRunner {
             stop: false,
             pause: false,
             go: false,
+            picked_folder: None,
             progress: 0.0,
             step: 0,
             estimate_s: 0.0,
@@ -548,6 +555,9 @@ impl JobRunner {
             let JobState::Waiting(check) = &e.state else {
                 return Err(CommandError::Refused(NOT_WAITING.into()));
             };
+            if check.reason == CheckReason::Folder {
+                return Err(CommandError::Refused(FOLDER_WAIT_START.into()));
+            }
             if origin == Origin::Agent && !allow_agent_cuts {
                 return Err(CommandError::Refused(AGENT_START_REFUSAL.into()));
             }
@@ -556,6 +566,60 @@ impl JobRunner {
                 e.state = e.running();
             } else {
                 e.go = true;
+            }
+        }
+        self.changed();
+        Ok(())
+    }
+
+    /// The person's answer to a job that waits for a folder: the job saves
+    /// into `folder` and goes on. On a machine that remembers its folder,
+    /// `folder` becomes that folder (the job is frozen already). Only the
+    /// person picks (the window's save dialog); an agent is refused.
+    pub fn set_folder(
+        &self,
+        id: JobId,
+        folder: PathBuf,
+        origin: Origin,
+    ) -> Result<(), CommandError> {
+        if origin == Origin::Agent {
+            return Err(CommandError::Refused(ONLY_THE_PERSON_PICKS.into()));
+        }
+        if !folder.is_dir() {
+            return Err(CommandError::Refused(format!(
+                "{} is not a folder.",
+                folder.display()
+            )));
+        }
+        let machine = {
+            let mut g = self.lock();
+            let e = g
+                .entry(id)
+                .ok_or_else(|| CommandError::NotFound(format!("job {}", id.0)))?;
+            match &e.state {
+                JobState::Waiting(c) if c.reason == CheckReason::Folder => {}
+                _ => {
+                    return Err(CommandError::Refused(
+                        "This job is not waiting for a folder.".into(),
+                    ));
+                }
+            }
+            e.picked_folder = Some(folder.clone());
+            e.go = true;
+            e.machine.clone()
+        };
+        if let Some(dir) = &self.config_dir
+            && let Ok(current) = Machines::read(dir)
+        {
+            let (_, written) = Machines::update(dir, &current, |m| {
+                if let Some(m) = m.list.iter_mut().find(|m| m.id == machine)
+                    && matches!(m.save_to, machines::SaveTo::Remember(_))
+                {
+                    m.save_to = machines::SaveTo::Remember(Some(folder.clone()));
+                }
+            });
+            if let Err(e) = written {
+                eprintln!("warning: cannot remember the folder: {e}");
             }
         }
         self.changed();
@@ -700,6 +764,22 @@ impl JobRunner {
     /// Waits until job `id` has ended (done, failed, stopped or
     /// cancelled) and returns it; `None` for an unknown job. Never call it
     /// while holding the session lock: a listener may need that lock.
+    /// Waits until job `id` has ended or waits for the person to pick a
+    /// folder, and returns it; `None` for an unknown job. Never call it
+    /// while holding the session lock.
+    pub fn wait_settled(&self, id: JobId) -> Option<JobView> {
+        let mut g = self.lock();
+        loop {
+            let e = g.jobs.iter().find(|e| e.id == id)?;
+            let folder =
+                matches!(&e.state, JobState::Waiting(c) if c.reason == CheckReason::Folder);
+            if !e.state.is_active() || folder {
+                return Some(e.view());
+            }
+            g = self.wait(g);
+        }
+    }
+
     pub fn wait_finished(&self, id: JobId) -> Option<JobView> {
         let mut g = self.lock();
         loop {
@@ -826,12 +906,21 @@ impl JobRunner {
         }
     }
 
-    /// Waits for the start check of step `i` of job `id`. `Ok(true)`: go;
+    /// Waits for the start check of step `i` of job `id`, or with
+    /// `folder` for the person to pick a folder. `Ok(true)`: go;
     /// `Ok(false)`: the job was cancelled; `Err`: it was stopped.
-    fn wait_for_start(&self, id: JobId, job: &FrozenJob, i: usize) -> Result<bool, ()> {
+    fn wait_for_start(
+        &self,
+        id: JobId,
+        job: &FrozenJob,
+        i: usize,
+        folder: bool,
+    ) -> Result<bool, ()> {
         {
             let mut g = self.lock();
-            let reason = if i == 0 {
+            let reason = if folder {
+                CheckReason::Folder
+            } else if i == 0 {
                 g.after_failure
                     .remove(&job.machine)
                     .map_or(CheckReason::Start, CheckReason::AfterFailure)
@@ -885,9 +974,17 @@ impl JobRunner {
         let machine = self.machine(&job.machine);
         let mut end = JobEnd::Done;
         let mut ran = false;
+        // A file machine with no folder to save into waits for the person
+        // to pick one. A stop meanwhile ends the job at its first step.
+        if needs_folder(job)
+            && let Ok(false) = self.wait_for_start(id, job, 0, true)
+        {
+            self.changed();
+            return;
+        }
         for i in 0..job.steps.len() {
             if knife {
-                match self.wait_for_start(id, job, i) {
+                match self.wait_for_start(id, job, i, false) {
                     Ok(true) => {}
                     Ok(false) => {
                         self.changed();
@@ -1003,7 +1100,7 @@ impl JobRunner {
                         "internal: an export machine without a file transport".into(),
                     ));
                 };
-                let folder = self.open_folder(job).map_err(StepEnd::Failed)?;
+                let folder = self.open_folder(id, job).map_err(StepEnd::Failed)?;
                 let path = write_export(folder, &job.name, extension, bytes)
                     .map_err(|e| StepEnd::Failed(e.to_string()))?;
                 Ok(vec![path])
@@ -1012,7 +1109,7 @@ impl JobRunner {
                 let machine = machine.ok_or_else(|| StepEnd::Failed(MACHINE_GONE.into()))?;
                 let folder = match job.profile.transport {
                     TransportSpec::File { .. } => {
-                        Some(self.open_folder(job).map_err(StepEnd::Failed)?)
+                        Some(self.open_folder(id, job).map_err(StepEnd::Failed)?)
                     }
                     _ => None,
                 };
@@ -1040,14 +1137,20 @@ impl JobRunner {
     }
 
     /// The folder of a file job, resolved, checked and opened once
-    /// ([`OutputFolder`]). An agent's job is held to the config-dir rule
-    /// here, at the write.
-    fn open_folder(&self, job: &FrozenJob) -> Result<OutputFolder, String> {
-        let dir = job
-            .folder
-            .as_ref()
-            .ok_or_else(|| NEEDS_FOLDER.to_string())?;
-        let agent = match job.origin {
+    /// ([`OutputFolder`]): the one the person picked for it, else the
+    /// machine's. A folder from an agent's job is held to the config-dir
+    /// rule here, at the write; a folder the person picked is theirs.
+    fn open_folder(&self, id: JobId, job: &FrozenJob) -> Result<OutputFolder, String> {
+        let picked = self.lock().entry(id).and_then(|e| e.picked_folder.clone());
+        let (dir, origin) = match picked {
+            Some(p) => (p, Origin::User),
+            None => (
+                job.folder.clone().ok_or_else(|| NEEDS_FOLDER.to_string())?,
+                job.origin,
+            ),
+        };
+        let dir = &dir;
+        let agent = match origin {
             Origin::Agent => Some(self.config_dir.as_deref().ok_or_else(|| {
                 "internal: an agent's job needs the config dir to check its folder".to_string()
             })?),
@@ -1057,16 +1160,15 @@ impl JobRunner {
         self.folder_hook(FolderStage::Checked);
         let (base, missing) = flatcraft_device::fsio::Dir::open_deepest(&target)
             .map_err(|e| format!("cannot open {}: {e}", dir.display()))?;
-        // FlatCraft makes no folder on its own: a folder that is not there
-        // fails the job, unless the agent's send asked to create it.
-        if !missing.is_empty() && !job.create_folder {
+        // FlatCraft makes no folder at a send: one that is not there fails
+        // the job.
+        if !missing.is_empty() {
             return Err(super::send::folder_missing(dir));
         }
         self.folder_hook(FolderStage::Opened);
         Ok(OutputFolder {
             shown: dir.clone(),
-            base,
-            missing,
+            dir: base,
         })
     }
 
@@ -1203,9 +1305,23 @@ fn step_file_name(job: &FrozenJob, i: usize) -> String {
     }
 }
 
+/// True if `job` writes files and has no folder to write into: none
+/// (its machine asks, or has no folder yet), one that is gone (only "not
+/// found" counts). A folder that cannot be checked (no permission) or a
+/// file in its place is not waited for: the write fails with its reason.
+fn needs_folder(job: &FrozenJob) -> bool {
+    let simulated = matches!(
+        job.steps.first().map(|s| &s.payload),
+        Some(Payload::Simulate(_))
+    );
+    let gone = |f: &PathBuf| matches!(std::fs::metadata(f), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+    matches!(job.profile.transport, TransportSpec::File { .. })
+        && !simulated
+        && job.folder.as_ref().is_none_or(gone)
+}
+
 /// Writes an export file `<name>.<ext>` (`<name>-2.<ext>` and so on when
-/// taken) into `folder` (its missing folders made only for a job sent
-/// with `create_folder`). The name is taken with an
+/// taken) into `folder`. The name is taken with an
 /// empty placeholder first and filled through a temp file, so no file is
 /// ever replaced and a half-written file never shows under its name.
 fn write_export(
@@ -1214,12 +1330,7 @@ fn write_export(
     ext: &str,
     bytes: &[u8],
 ) -> std::io::Result<PathBuf> {
-    let OutputFolder {
-        shown: folder,
-        base,
-        missing,
-    } = folder;
-    let dir = base.create_dirs(&missing)?;
+    let OutputFolder { shown: folder, dir } = folder;
     for n in 1..=MAX_SUFFIX {
         let file = if n == 1 {
             format!("{name}.{ext}")

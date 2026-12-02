@@ -90,7 +90,16 @@ fn a_completed_send_appends_an_entry() {
         "File Output cut nothing yet"
     );
 
-    // An agent's send is a completed send too.
+    // An agent's send is a completed send too. Agents never write into
+    // the config dir, so the machine gets a folder outside it.
+    let out = tempfile::tempdir().unwrap();
+    let id = s.machines.list[0].id.0.clone();
+    s.execute(
+        "machines.set_folder",
+        json!({ "machine_id": id, "folder": out.path() }),
+        Origin::Agent,
+    )
+    .unwrap();
     s.execute("job.send", json!({}), Origin::Agent).unwrap();
     assert_eq!(cutlog::read(dir.path()).entries.len(), 2);
     assert_eq!(s.cut_log().entries.len(), 2, "the cached log follows");

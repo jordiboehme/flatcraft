@@ -628,8 +628,10 @@ fn the_mcp_instructions_say_to_read_the_check_first() {
     assert!(get < start, "jobs.get comes first: {text}");
     assert!(text.contains("check"), "{text}");
     assert!(text.contains("machines.list"), "{text}");
+    assert!(text.contains("machines.set_folder"), "{text}");
     assert!(text.contains("create_folder"), "{text}");
     assert!(text.contains("no folder yet"), "{text}");
+    assert!(text.contains("pick a folder"), "{text}");
     assert!(
         !text.contains("with a window open the person confirms it"),
         "{text}"

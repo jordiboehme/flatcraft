@@ -54,7 +54,8 @@ fn the_seed_is_written_once_and_its_id_is_stable() {
     Machines::seed_if_missing(other.path()).unwrap();
     let mut m = Machines::load(other.path());
     let id = m.list[0].id.clone();
-    m.remember_folder(other.path(), &id, std::path::Path::new("/docs/out"));
+    m.set_folder(other.path(), &id, std::path::Path::new("/docs/out"))
+        .unwrap();
     Machines::seed_if_missing(other.path()).unwrap();
     assert_eq!(
         Machines::load(other.path()).list[0].save_to,
@@ -136,13 +137,15 @@ fn a_missing_folder_needs_asking() {
 }
 
 #[test]
-fn an_ask_machine_does_not_remember_a_folder() {
+fn set_folder_switches_an_ask_machine_to_remember() {
     let dir = tempfile::tempdir().unwrap();
     let mut m = Machines::seeded(None);
     m.list[0].save_to = SaveTo::Ask;
     let id = m.list[0].id.clone();
-    m.remember_folder(dir.path(), &id, std::path::Path::new("/picked"));
-    assert_eq!(m.list[0].save_to, SaveTo::Ask);
+    m.set_folder(dir.path(), &id, std::path::Path::new("/picked"))
+        .unwrap();
+    assert_eq!(m.list[0].save_to, SaveTo::Remember(Some("/picked".into())));
+    assert_eq!(Machines::read(dir.path()).unwrap(), m);
 }
 
 #[test]
