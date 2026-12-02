@@ -781,6 +781,64 @@ fn a_simulator_send_that_lands_in_another_tab_names_it() {
             .any(|t| *t == flatcraft::ui::simulated_in(&name)),
         "{texts:?}"
     );
+    // Its toast comes at once: nothing plays in the tab that is active.
+    let app = common::app(&h);
+    assert!(!app.ui.cut.sim_view);
+    assert!(!app.ui.cut.sim.clock.sending());
+}
+
+/// A send to the simulator that lands in the active tab plays like a
+/// window send: Simulate opens, the cut plays from 0, and the toast
+/// comes at the end.
+#[test]
+fn a_simulator_send_that_lands_in_the_active_tab_plays() {
+    use flatcraft::ui::Action;
+    let dir = tempfile::tempdir().unwrap();
+    let s = common::session(&dir);
+    let mut h = common::harness(&dir, s.clone(), true);
+    common::import_square(&s);
+    s.lock()
+        .unwrap()
+        .execute(
+            "job.set_plotter",
+            json!({ "id": "simulator:silhouette-cameo-2" }),
+            Origin::User,
+        )
+        .unwrap();
+    common::settle(&mut h);
+    let doc_id = s.lock().unwrap().doc().id();
+    let ctx = h.ctx.clone();
+    common::app_mut(&mut h).apply(
+        &ctx,
+        vec![Action::Send {
+            doc_id,
+            plotter_id: "simulator:silhouette-cameo-2".into(),
+        }],
+    );
+    let simulated = |h: &common::AppHarness| {
+        common::app(h)
+            .ui
+            .toasts
+            .iter()
+            .filter(|t| t.text == flatcraft::ui::SIMULATED)
+            .count()
+    };
+    let start = std::time::Instant::now();
+    loop {
+        h.step();
+        let app = common::app(&h);
+        if !app.long.busy() && app.ui.cut.sim.clock.playing.is_some() {
+            break;
+        }
+        assert!(start.elapsed() < WORKER_TIMEOUT, "it never played");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    let clock = common::app(&h).ui.cut.sim.clock;
+    assert!(common::app(&h).ui.cut.sim_view);
+    assert_eq!(clock.playing.map(|p| p.1), Some(0.0));
+    assert_eq!(simulated(&h), 0);
+    common::settle(&mut h);
+    assert_eq!(simulated(&h), 1);
 }
 
 /// The Send button names the plotter of the frame it was drawn in. When

@@ -951,7 +951,7 @@ fn the_cut_panel_scrolls_long_content() {
 }
 
 /// Sending to the simulator runs off the session lock on a worker and
-/// writes nothing; the toast says so.
+/// writes nothing; the toast says so once the cut has played to its end.
 #[test]
 fn send_to_the_simulator_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -995,6 +995,9 @@ fn send_to_the_simulator_writes_nothing() {
             .map(|t| &t.text)
             .collect::<Vec<_>>()
     );
+    // The toast came when the playback reached the end.
+    let clock = app(&h).ui.cut.sim.clock;
+    assert!(clock.playing.is_none() && clock.t_mm == clock.total_mm);
     assert!(files_in(&dir.path().join("output")).is_empty());
     let g = s.lock().unwrap();
     assert!(g.doc().last_sent().is_none());
@@ -1161,8 +1164,10 @@ fn a_simulator_send_leaves_the_test_cut_card_whole() {
     h.get_by_label(TEST_CUT_TITLE);
     h.get_by_role_and_label(Role::Button, "Send to Simulator (Silhouette Cameo 2)")
         .click();
+    // The send plays the cut; its toast comes at the end.
     common::wait_for_long(&mut h);
     h.run_plan();
+    assert!(app(&h).ui.cut.sim.clock.playing.is_none());
     assert!(
         app(&h)
             .ui
@@ -1286,7 +1291,8 @@ fn a_double_click_on_send_sends_once() {
     assert_eq!(gpgl, 1);
 }
 
-/// A double click on "Send to Simulator" queues one simulation, not two.
+/// A double click on "Send to Simulator" queues one simulation, not two:
+/// one playback, one toast at its end.
 #[test]
 fn a_double_click_on_send_to_the_simulator_simulates_once() {
     let dir = tempfile::tempdir().unwrap();

@@ -893,16 +893,11 @@ fn a_simulator_send_asks_nothing_and_logs_nothing() {
     app_mut(&mut h).ui.workspace = Workspace::Cut;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, SEND_TO_SIM).click();
+    // Played to the end: the toast says it was only the holodeck.
     wait_for_send(&mut h);
     assert!(app(&h).ui.cut.sim_view);
     assert!(app(&h).ui.outcome.is_none(), "no outcome dialog");
-    assert!(
-        app(&h)
-            .ui
-            .toasts
-            .iter()
-            .any(|t| t.text == flatcraft::ui::SIMULATED)
-    );
+    assert_eq!(simulated_toasts(&h), 1);
     let g = s.lock().unwrap();
     assert!(g.cut_log().entries.is_empty());
     assert!(g.doc().last_sent().is_none());
@@ -911,6 +906,135 @@ fn a_simulator_send_asks_nothing_and_logs_nothing() {
         .map(|r| r.flatten().collect())
         .unwrap_or_default();
     assert!(written.is_empty(), "{written:?}");
+}
+
+/// How many toasts say the simulator send is done.
+fn simulated_toasts(h: &AppHarness) -> usize {
+    app(h)
+        .ui
+        .toasts
+        .iter()
+        .filter(|t| t.text == flatcraft::ui::SIMULATED)
+        .count()
+}
+
+/// Steps frame by frame until the send that was clicked landed and its
+/// playback runs (`wait_for_send` would play it to the end).
+fn until_the_send_plays(h: &mut AppHarness) {
+    let start = Instant::now();
+    loop {
+        h.step();
+        if !app(h).long.busy() && app(h).ui.cut.sim.clock.playing.is_some() {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "the send did not start playing"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// A send to the simulator plays the cut like a plotter would: Simulate
+/// opens, the clock starts at 0 and plays, and the toast comes only at
+/// the end, once.
+#[test]
+fn a_simulator_send_plays_the_cut_and_toasts_at_the_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = simulator_session(&dir, HOST);
+    common::import_square(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, SEND_TO_SIM).click();
+    until_the_send_plays(&mut h);
+    assert!(app(&h).ui.cut.sim_view);
+    let clock = app(&h).ui.cut.sim.clock;
+    assert_eq!(clock.playing.map(|p| p.1), Some(0.0), "from the start");
+    assert!(clock.t_mm < clock.total_mm);
+    assert!(clock.sending());
+    assert_eq!(simulated_toasts(&h), 0, "no toast at the start");
+    h.step();
+    assert!(
+        h.query_by_label(flatcraft::ui::timeline::HOLODECK)
+            .is_some()
+    );
+    // The clock reads in the plotter's time: the whole run is its estimate.
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    let run = app(&h)
+        .ui
+        .cut
+        .sim
+        .current(&snap)
+        .cloned()
+        .unwrap()
+        .unwrap()
+        .run;
+    assert!(run.estimate_s > 0.0);
+    assert!((app(&h).ui.cut.sim.clock.total_s() - run.estimate_s).abs() < 1e-6);
+    // Played to the end: one toast, and the note is gone.
+    wait_for_send(&mut h);
+    let clock = app(&h).ui.cut.sim.clock;
+    assert!(clock.playing.is_none());
+    assert_eq!(clock.t_mm, clock.total_mm);
+    assert_eq!(simulated_toasts(&h), 1);
+    assert!(
+        h.query_by_label(flatcraft::ui::timeline::HOLODECK)
+            .is_none()
+    );
+    for _ in 0..20 {
+        h.step();
+    }
+    assert_eq!(simulated_toasts(&h), 1, "once");
+}
+
+/// Stop during a send's playback drops its toast quietly, also when the
+/// time goes on past the end and the person plays it again.
+#[test]
+fn stop_drops_the_simulator_sends_toast() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = simulator_session(&dir, HOST);
+    common::import_square(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, SEND_TO_SIM).click();
+    until_the_send_plays(&mut h);
+    h.get_by_label("Stop").click();
+    h.step();
+    h.step();
+    assert!(app(&h).ui.cut.sim.clock.playing.is_none());
+    assert!(!app(&h).ui.cut.sim.clock.sending());
+    let total_s = app(&h).ui.cut.sim.clock.total_s();
+    // Far past the end of the run (kittest steps 0.25 s).
+    for _ in 0..(total_s * 4.0) as usize + 40 {
+        h.step();
+    }
+    assert_eq!(simulated_toasts(&h), 0);
+    h.get_by_label("Play").click();
+    h.run_plan();
+    let clock = app(&h).ui.cut.sim.clock;
+    assert_eq!(clock.t_mm, clock.total_mm);
+    assert_eq!(simulated_toasts(&h), 0, "Play is no send");
+}
+
+/// Leaving the simulation view during a send's playback drops its toast.
+#[test]
+fn leaving_the_view_drops_the_simulator_sends_toast() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = simulator_session(&dir, HOST);
+    common::import_square(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, SEND_TO_SIM).click();
+    until_the_send_plays(&mut h);
+    h.get_by_label(flatcraft::ui::cut::BACK_TO_JOB).click();
+    h.run_plan();
+    assert!(!app(&h).ui.cut.sim_view);
+    assert!(!app(&h).ui.cut.sim.clock.sending());
+    assert_eq!(simulated_toasts(&h), 0);
 }
 
 #[test]

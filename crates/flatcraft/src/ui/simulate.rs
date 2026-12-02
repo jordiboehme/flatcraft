@@ -26,7 +26,7 @@ use flatcraft_sim::{DisplaySample, END_TO_END_LIMIT_MM, Grade, is_cut_move};
 use super::canvas::{self, CanvasView};
 use super::prepare::Snapshot;
 use super::theme::Tokens;
-use super::timeline::SimClock;
+use super::timeline::{SendPlay, SimClock};
 use super::{Action, fonts, lock};
 
 /// The note on the canvas and in the panel while a simulation runs.
@@ -381,8 +381,10 @@ impl SimState {
 
     /// Makes `run` the simulation of `key`.
     fn take(&mut self, key: SimKey, run: Result<Arc<SimRun>, CommandError>) {
-        let total = run.as_ref().map_or(0.0, |r| total_mm(r));
-        self.clock.reset(total);
+        let (total, estimate) = run
+            .as_ref()
+            .map_or((0.0, 0.0), |r| (total_mm(r), r.estimate_s));
+        self.clock.reset(total, estimate);
         // A queued copy of the same state would only run again for nothing.
         if self.queued.as_ref().is_some_and(|q| q.key == key) {
             self.queued = None;
@@ -435,6 +437,11 @@ impl SimState {
                 self.previous = Some(c.run);
             }
             self.clock.playing = None;
+            // A send's playback ends with the state it played; a send
+            // that waits for its run keeps waiting.
+            if self.clock.send == Some(SendPlay::Playing) {
+                self.clock.send = None;
+            }
         }
         // Another document: its runs are never drawn, not even faded.
         if self
@@ -508,8 +515,13 @@ impl SimState {
                 _ => None,
             });
             if let Some(run) = run {
-                self.clock.reset(total_mm(&run));
+                self.clock.reset(total_mm(&run), run.estimate_s);
             }
+        }
+        // A send whose run cannot be simulated has nothing to play.
+        if self.clock.send == Some(SendPlay::Waiting) && matches!(self.current(snap), Some(Err(_)))
+        {
+            self.clock.send = None;
         }
     }
 

@@ -82,15 +82,13 @@ pub const PUNCH_IT_ODDS: usize = 5;
 /// The toast of a send queued behind another job of its machine.
 pub const QUEUED: &str = "Queued. The job waits its turn on its machine.";
 
-/// The toast of a send to the simulator: nothing was written or cut.
-pub const SIMULATED: &str =
-    "Simulated. Nothing was cut and no file was written - it all happened on the holodeck.";
+/// The toast of a send to the simulator once its playback reached the end:
+/// nothing was written or cut.
+pub const SIMULATED: &str = "Holodeck cut complete. No real material was harmed.";
 
 /// [`SIMULATED`] for a send that finished while another tab was active.
 pub fn simulated_in(name: &str) -> String {
-    format!(
-        "Simulated {name}. Nothing was cut and no file was written - it all happened on the holodeck."
-    )
+    format!("Holodeck cut of {name} complete. No real material was harmed.")
 }
 
 /// File extension of FlatCraft projects.
@@ -2673,10 +2671,11 @@ impl FlatCraftApp {
             self.ui.sent_materials.push(m);
         }
         // A send to the simulator writes and cuts nothing: it opens the
-        // simulation view, which plays the run the send stored.
+        // simulation view, which plays the run the send stored from 0 at
+        // the plotter's speed. The toast comes when it reaches the end.
         if result["simulated"].as_bool() == Some(true) {
-            self.toast(Toast::info(SIMULATED));
             self.show_simulation();
+            self.ui.cut.sim.clock.play_send();
             return;
         }
         if let Some(e) = result["cut_log_error"].as_str() {
@@ -3188,6 +3187,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             .cut
             .sim
             .update(&ctx, &app.session, snap, deadline, active, view);
+        // A send's playback reached its end: now it is done.
+        if app.ui.cut.sim.clock.take_send_done() {
+            app.toast(Toast::info(SIMULATED));
+        }
         app.ui.prepare.sheet_kept = cut::sheet_kept_now(&app.ui.cut, snap);
         // The object inspector's hints follow the document and the
         // selection, checked on a worker; not while a drag or a nudge

@@ -2,8 +2,9 @@
 //! Only the toolpaths up to the index are drawn. Prepare folds it away.
 //!
 //! In Simulate the timeline runs over the simulation instead: a slider
-//! over the head's travel in mm ([`SimClock`]), played at
-//! [`SIM_RATE_MM_S`] times the chosen speed.
+//! over the head's travel in mm ([`SimClock`]). At 1x it plays the job in
+//! its estimated time on the plotter (or at [`SIM_RATE_MM_S`] without an
+//! estimate), times the chosen speed.
 
 use egui::Ui;
 
@@ -117,25 +118,50 @@ pub const PLAN_PLAY_CARD: &str = "Plays the cut order: the paths show one after 
 /// Why Play under the cut plan is dimmed.
 pub const PLAN_NOTHING: &str = "Nothing to play yet: there is no path to cut.";
 
-/// Head travel per second of playback at 1x, mm.
+/// Head travel per second of playback at 1x when the run has no usable
+/// time estimate, mm.
 pub const SIM_RATE_MM_S: f64 = 50.0;
 
 /// The playback speeds of the simulation.
 pub const SIM_SPEEDS: [f64; 3] = [0.25, 1.0, 4.0];
 
 /// The hover card of the simulation time slider.
-pub const SIM_SLIDER_CARD: &str = "Drag to move the head along the job. Everything up to this point is drawn: the head's path in thin grey and the blade tip in green, amber or red. The number is how far the head has travelled, in mm.";
+pub const SIM_SLIDER_CARD: &str = "Drag to move the head along the job. Everything up to this point is drawn: the head's path in thin grey and the blade tip in green, amber or red. The clock beside it says how far into the job that is.";
 /// The hover card of the speed buttons.
-pub const SIM_SPEED_CARD: &str = "How fast Play runs. At 1x the head moves 50 mm per second on screen, about the speed of a real cut. Slow it to 0.25x to watch a corner, speed it up to 4x for a big job.";
+pub const SIM_SPEED_CARD: &str = "How fast Play runs. At 1x the job plays at about the real speed of the plotter: a minute here is about a minute of cutting. That speed is an estimate until the plotter is measured. Slow it to 0.25x to watch a corner, speed it up to 4x for a big job.";
 /// The hover card of Play in Simulate.
 pub const SIM_PLAY_CARD: &str = "Plays the cut from the start, the head and the blade tip as they move. It starts over when it is at the end.";
 /// The hover card of the time slider in firmware mode, where the sent
 /// path plays.
-pub const SENT_SLIDER_CARD: &str = "Drag to move the head along the path the plotter is sent. Everything up to this point is drawn: the cuts, and dotted the travel where the knife is up. The number is how far the head has travelled, in mm.";
+pub const SENT_SLIDER_CARD: &str = "Drag to move the head along the path the plotter is sent. Everything up to this point is drawn: the cuts, and dotted the travel where the knife is up. The clock beside it says how far into the job that is.";
 /// The hover card of Play in firmware mode.
 pub const SENT_PLAY_CARD: &str = "Plays the path the plotter is sent, from the start: the cut order, the travel and each time the knife goes up and down. It starts over when it is at the end.";
+/// The title of the clock beside the time slider.
+pub const CLOCK_TITLE: &str = "Job time (estimate)";
+/// The hover card of the clock beside the time slider.
+pub const CLOCK_CARD: &str = "How far into the job the head is, and how long the whole job takes on the plotter, in minutes and seconds. It is an estimate from a rough speed model until the plotter is measured, so a real cut can be a bit faster or slower.";
+/// The note while a send to the simulator plays.
+pub const HOLODECK: &str = "Cutting on the holodeck...";
+/// The hover card of [`HOLODECK`].
+pub const HOLODECK_CARD: &str = "Your send to the Simulator is playing at about the real speed of the plotter. Nothing is cut, no material is used. When it reaches the end, a note says it is done. Stop or a drag on the time slider ends it quietly. The time is an estimate.";
+/// Room for the clock beside the time slider, points.
+const CLOCK_ROOM: f32 = 200.0;
+/// More room while the holodeck note shows, points.
+const HOLODECK_ROOM: f32 = 190.0;
+
 /// Why the simulation timeline is dimmed.
 pub const SIM_NOTHING: &str = "Nothing to play yet: the simulation has not finished.";
+
+/// Where a send to the simulator stands in its playback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendPlay {
+    /// The send landed; its run plays from 0 once it shows.
+    Waiting,
+    /// The run plays for the send.
+    Playing,
+    /// It played to the end: the toast is due.
+    Done,
+}
 
 /// Where the simulation timeline stands.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -144,10 +170,15 @@ pub struct SimClock {
     pub t_mm: f64,
     /// Head travel of the whole job, mm.
     pub total_mm: f64,
+    /// The estimated time of the whole job on the plotter, seconds: 1x
+    /// plays the job in this time.
+    pub estimate_s: f64,
     /// The playback speed, one of [`SIM_SPEEDS`].
     pub speed: f64,
     /// While playing: the frame time and travel playback started at.
     pub playing: Option<(f64, f64)>,
+    /// The playback of a send to the simulator, if one runs.
+    pub send: Option<SendPlay>,
 }
 
 impl Default for SimClock {
@@ -155,21 +186,53 @@ impl Default for SimClock {
         Self {
             t_mm: 0.0,
             total_mm: 0.0,
+            estimate_s: 0.0,
             speed: 1.0,
             playing: None,
+            send: None,
         }
     }
 }
 
 impl SimClock {
-    /// A new simulation: show all of it and stop playing. The speed stays.
-    pub fn reset(&mut self, total_mm: f64) {
+    /// A new simulation of `total_mm` head travel that takes `estimate_s`
+    /// seconds on the plotter: show all of it and stop playing. The speed
+    /// stays, and so does a send that waits for its run; a send that
+    /// played is replaced and says nothing.
+    pub fn reset(&mut self, total_mm: f64, estimate_s: f64) {
+        let send = match self.send {
+            Some(SendPlay::Playing) => None,
+            s => s,
+        };
         *self = Self {
             t_mm: total_mm,
             total_mm,
+            estimate_s,
             speed: self.speed,
             playing: None,
+            send,
         };
+    }
+
+    /// Head travel per second at 1x: the whole job in its estimated time,
+    /// or [`SIM_RATE_MM_S`] without a usable estimate.
+    pub fn rate(&self) -> f64 {
+        let rate = self.total_mm / self.estimate_s;
+        if self.estimate_s.is_finite() && self.estimate_s > 0.0 && rate.is_finite() && rate > 0.0 {
+            rate
+        } else {
+            SIM_RATE_MM_S
+        }
+    }
+
+    /// The plotter's time up to the head's place, seconds.
+    pub fn elapsed_s(&self) -> f64 {
+        self.t_mm.min(self.total_mm).max(0.0) / self.rate()
+    }
+
+    /// The plotter's time of the whole job, seconds.
+    pub fn total_s(&self) -> f64 {
+        self.total_mm.max(0.0) / self.rate()
     }
 
     /// Starts playing at `now` (seconds); from the start if at the end.
@@ -178,6 +241,50 @@ impl SimClock {
             self.t_mm = 0.0;
         }
         self.playing = Some((now, self.t_mm));
+    }
+
+    /// Stops where it is; a send's playback ends quietly.
+    pub fn stop(&mut self) {
+        self.playing = None;
+        self.drop_send();
+    }
+
+    /// A send to the simulator landed: its run plays from 0 as soon as it
+    /// shows ([`Self::start_send`]), also when one plays already.
+    pub fn play_send(&mut self) {
+        self.send = Some(SendPlay::Waiting);
+    }
+
+    /// Starts the playback of a waiting send at `now`, from 0.
+    pub fn start_send(&mut self, now: f64) {
+        if self.send == Some(SendPlay::Waiting) {
+            self.t_mm = 0.0;
+            self.playing = Some((now, 0.0));
+            self.send = Some(SendPlay::Playing);
+        }
+    }
+
+    /// Forgets a send that waits or plays: its toast never comes. A
+    /// finished one stays until it is taken.
+    pub fn drop_send(&mut self) {
+        if matches!(self.send, Some(SendPlay::Waiting | SendPlay::Playing)) {
+            self.send = None;
+        }
+    }
+
+    /// True while a send waits for its run or plays it.
+    pub fn sending(&self) -> bool {
+        matches!(self.send, Some(SendPlay::Waiting | SendPlay::Playing))
+    }
+
+    /// True once, when a send's playback reached the end by itself.
+    pub fn take_send_done(&mut self) -> bool {
+        if self.send == Some(SendPlay::Done) {
+            self.send = None;
+            true
+        } else {
+            false
+        }
     }
 
     /// A new speed; playback goes on from where it is.
@@ -193,12 +300,30 @@ impl SimClock {
         let Some((start, from)) = self.playing else {
             return false;
         };
-        let t = from + (now - start).max(0.0) * SIM_RATE_MM_S * self.speed;
+        let t = from + (now - start).max(0.0) * self.rate() * self.speed;
         self.t_mm = t.min(self.total_mm);
         if self.t_mm >= self.total_mm {
             self.playing = None;
+            if self.send == Some(SendPlay::Playing) {
+                self.send = Some(SendPlay::Done);
+            }
         }
         self.playing.is_some()
+    }
+}
+
+/// A time as a clock reads it: "0:42", "2:10", or "1:02:03" past an hour.
+pub fn clock_text(seconds: f64) -> String {
+    let s = if seconds.is_finite() {
+        seconds.max(0.0).round() as u64
+    } else {
+        0
+    };
+    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{s:02}")
+    } else {
+        format!("{m}:{s:02}")
     }
 }
 
@@ -208,10 +333,14 @@ pub fn speed_label(speed: f64) -> String {
 }
 
 /// The timeline row of the Simulate stage. `has` is false while there is
-/// nothing to play; `sent` plays the sent path (firmware mode).
+/// nothing to play; `sent` plays the sent path (firmware mode). A send
+/// that waits for its run starts playing here, from 0, once it shows.
 pub fn show_sim(ui: &mut Ui, clock: &mut SimClock, has: bool, sent: bool, t: &Tokens) {
     let now = ui.input(|i| i.time);
-    if clock.tick(now) {
+    if has && clock.send == Some(SendPlay::Waiting) {
+        clock.start_send(now);
+    }
+    if clock.tick(now) || clock.send == Some(SendPlay::Done) {
         ui.ctx().request_repaint();
     }
     let why = (!has).then_some(SIM_NOTHING);
@@ -219,7 +348,7 @@ pub fn show_sim(ui: &mut Ui, clock: &mut SimClock, has: bool, sent: bool, t: &To
         if clock.playing.is_some() {
             let r = icon_button(ui, Icon::Close, IconLook::Boxed, "Stop", STOP_CARD, None);
             if r.clicked() {
-                clock.playing = None;
+                clock.stop();
             }
         } else {
             let card = if sent { SENT_PLAY_CARD } else { SIM_PLAY_CARD };
@@ -241,8 +370,10 @@ pub fn show_sim(ui: &mut Ui, clock: &mut SimClock, has: bool, sent: bool, t: &To
                 clock.set_speed(speed, now);
             }
         }
+        let holodeck = has && clock.send == Some(SendPlay::Playing);
+        let room = CLOCK_ROOM + if holodeck { HOLODECK_ROOM } else { 0.0 };
         let mut at = clock.t_mm.min(clock.total_mm);
-        ui.spacing_mut().slider_width = (ui.available_width() - 200.0).max(120.0);
+        ui.spacing_mut().slider_width = (ui.available_width() - room).max(120.0);
         let resp = ui.add_enabled(
             has,
             egui::Slider::new(&mut at, 0.0..=clock.total_mm.max(1.0)).show_value(false),
@@ -257,17 +388,30 @@ pub fn show_sim(ui: &mut Ui, clock: &mut SimClock, has: bool, sent: bool, t: &To
         if resp.changed() {
             clock.t_mm = at.min(clock.total_mm);
             clock.playing = None;
+            clock.drop_send();
         }
         let text = if has {
             format!(
-                "{:.0} of {:.0} mm",
-                clock.t_mm.min(clock.total_mm),
-                clock.total_mm
+                "{} of {}",
+                clock_text(clock.elapsed_s()),
+                clock_text(clock.total_s())
             )
         } else {
             "Nothing to play".to_string()
         };
-        ui.label(egui::RichText::new(text).color(t.text_dim));
+        let r = ui.add(
+            egui::Label::new(egui::RichText::new(text).color(t.text_dim))
+                .sense(egui::Sense::hover()),
+        );
+        super::groups::card(&r, CLOCK_TITLE, CLOCK_CARD, why, false);
+        if holodeck {
+            let r = ui.add(
+                egui::Label::new(egui::RichText::new(HOLODECK).color(t.text_dim))
+                    .sense(egui::Sense::hover()),
+            );
+            super::groups::card(&r, HOLODECK, HOLODECK_CARD, None, false);
+            set_name(ui, &r, HOLODECK);
+        }
     });
 }
 
@@ -276,9 +420,116 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sim_clock_plays_a_run_in_its_estimated_time() {
+        let mut c = SimClock::default();
+        c.reset(500.0, 10.0);
+        c.play(0.0);
+        assert!(c.tick(5.0));
+        assert!((c.t_mm - 250.0).abs() < 1e-9);
+        assert!(c.tick(9.9));
+        assert!(!c.tick(10.0));
+        assert_eq!(c.t_mm, 500.0);
+        // 2x plays it in half the time.
+        c.set_speed(2.0, 0.0);
+        c.play(0.0);
+        assert!(c.tick(4.9));
+        assert!(!c.tick(5.0));
+        assert_eq!(c.t_mm, 500.0);
+        // The clock reads in the plotter's time.
+        c.t_mm = 210.0;
+        assert!((c.elapsed_s() - 4.2).abs() < 1e-9);
+        assert!((c.total_s() - 10.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn sim_clock_without_an_estimate_plays_at_50_mm_per_second() {
+        for estimate in [0.0, -3.0, f64::NAN, f64::INFINITY] {
+            let mut c = SimClock::default();
+            c.reset(500.0, estimate);
+            c.play(0.0);
+            assert!(c.tick(1.0), "{estimate}");
+            assert!((c.t_mm - SIM_RATE_MM_S).abs() < 1e-9, "{estimate}");
+            assert!((c.total_s() - 10.0).abs() < 1e-9, "{estimate}");
+        }
+        // Nothing to play: no division by zero.
+        let mut c = SimClock::default();
+        c.reset(0.0, 0.0);
+        assert_eq!((c.elapsed_s(), c.total_s()), (0.0, 0.0));
+    }
+
+    #[test]
+    fn clock_text_reads_like_a_clock() {
+        assert_eq!(clock_text(0.0), "0:00");
+        assert_eq!(clock_text(42.0), "0:42");
+        assert_eq!(clock_text(130.0), "2:10");
+        assert_eq!(clock_text(3723.0), "1:02:03");
+        assert_eq!(clock_text(41.6), "0:42");
+        assert_eq!(clock_text(f64::NAN), "0:00");
+    }
+
+    #[test]
+    fn a_send_plays_from_the_start_once_its_run_is_there() {
+        let mut c = SimClock::default();
+        c.reset(100.0, 10.0);
+        c.play(0.0);
+        assert!(c.tick(5.0));
+        // The send asks for its playback; the run lands a frame later.
+        c.play_send();
+        c.reset(500.0, 10.0);
+        assert_eq!(c.send, Some(SendPlay::Waiting));
+        assert!(c.sending());
+        c.start_send(20.0);
+        assert_eq!(c.playing, Some((20.0, 0.0)));
+        assert_eq!(c.t_mm, 0.0);
+        assert_eq!(c.send, Some(SendPlay::Playing));
+        assert!(!c.take_send_done());
+        // A new speed keeps it going.
+        c.set_speed(4.0, 21.0);
+        assert!(c.tick(22.0));
+        assert!(!c.take_send_done());
+        assert!(!c.tick(40.0));
+        assert!(!c.sending());
+        assert!(c.take_send_done());
+        assert!(!c.take_send_done(), "once");
+    }
+
+    #[test]
+    fn a_send_restarts_from_zero() {
+        let mut c = SimClock::default();
+        c.reset(500.0, 10.0);
+        c.play_send();
+        c.start_send(0.0);
+        assert!(c.tick(5.0));
+        c.play_send();
+        c.start_send(6.0);
+        assert_eq!((c.t_mm, c.playing), (0.0, Some((6.0, 0.0))));
+    }
+
+    #[test]
+    fn a_send_playback_that_is_left_drops_its_end() {
+        // Stopped, dragged, or a new run replaces it: no end to report.
+        for how in 0..3 {
+            let mut c = SimClock::default();
+            c.reset(500.0, 10.0);
+            c.play_send();
+            c.start_send(0.0);
+            assert!(c.tick(1.0));
+            match how {
+                0 => c.stop(),
+                1 => c.drop_send(),
+                _ => c.reset(500.0, 10.0),
+            }
+            assert_eq!(c.send, None, "{how}");
+            c.play(2.0);
+            assert!(!c.tick(100.0));
+            assert!(!c.take_send_done(), "{how}");
+        }
+    }
+
+    #[test]
     fn sim_clock_plays_at_50_mm_per_second_times_the_speed() {
         let mut c = SimClock::default();
-        c.reset(200.0);
+        c.reset(200.0, 0.0);
         assert_eq!(c.t_mm, 200.0);
         c.play(10.0);
         assert_eq!(c.t_mm, 0.0);
@@ -293,7 +544,7 @@ mod tests {
         assert!(!c.tick(100.0));
         assert_eq!(c.t_mm, 200.0);
         // A new simulation keeps the speed.
-        c.reset(10.0);
+        c.reset(10.0, 0.0);
         assert_eq!((c.t_mm, c.speed), (10.0, 0.25));
     }
 
