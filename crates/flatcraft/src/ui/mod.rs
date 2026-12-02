@@ -25,6 +25,7 @@ pub mod inspector;
 pub mod keep_pick;
 pub mod kept;
 pub mod long;
+pub mod machines_panel;
 pub mod materials;
 #[cfg(target_os = "macos")]
 pub mod menu;
@@ -210,6 +211,8 @@ pub struct UiState {
     pub outcome: Option<outcome::OutcomeDialog>,
     /// The start check before a knife moves, and the ones put off.
     pub start_check: start_check::StartChecks,
+    /// The Machines panel and its indicator.
+    pub machines: machines_panel::MachinesPanel,
     /// The "It didn't cut right..." helper.
     pub troubleshoot: troubleshoot::TroubleshootState,
 }
@@ -264,6 +267,8 @@ impl UiState {
 /// lock is never held while a widget draws.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
+    /// Open or close the Machines panel (the indicator in the app bar).
+    ToggleMachines,
     /// A registry command, as `Origin::User`, on the document it was made
     /// for. If another document became active meanwhile (an agent opened
     /// one), it is not run.
@@ -1089,8 +1094,25 @@ impl FlatCraftApp {
                 {
                     self.sends.park(pending);
                 }
+                // Queued behind another job: nothing went out yet. The
+                // toast, the last sent job and the outcome question come
+                // when it is done (`take_finished`).
+                Ok(sent) if sent.value["state"].as_str() == Some("queued") => {
+                    self.ui.cut.sent_at = Some((pending.doc_id, (self.clock)()));
+                    self.sent(&sent.value, None);
+                    self.sends.later(pending);
+                }
                 Ok(sent) => {
                     self.ui.cut.sent_at = Some((pending.doc_id, (self.clock)()));
+                    let v = sent.land(&mut lock(&self.session));
+                    self.sent(&v, pending.material);
+                }
+                Err(e) => self.toast(Toast::error(person_text(&e))),
+            }
+        }
+        for (pending, reply) in self.sends.take_finished(&runner) {
+            match reply {
+                Ok(sent) => {
                     let v = sent.land(&mut lock(&self.session));
                     self.sent(&v, pending.material);
                 }
@@ -1963,6 +1985,7 @@ impl FlatCraftApp {
                 }
             }
             Action::ShowSettings => self.ui.show_settings = true,
+            Action::ToggleMachines => self.ui.machines.open = !self.ui.machines.open,
             Action::RememberEach(each) => {
                 let result = lock(&self.session).update_prefs(|p| p.rotate_each = each);
                 if let Err(e) = result {
@@ -2829,6 +2852,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.frame_deadline = Some(Instant::now() + long::LONG_WAIT);
     app.pump_long();
     app.pump_sends(&ctx);
+    app.pump_machines();
     app.pump_start_checks(&ctx);
     // A simulator send ends on a worker: its fold comes here.
     app.fold_sent(&ctx);
@@ -2853,6 +2877,16 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // A dialog keeps the keys: Escape closes or cancels it, and Delete or
     // Cmd+Z must not change the document behind it.
     let modal = modal_open(app);
+    // Escape closes the Machines panel first, unless a text field, a
+    // list or a menu has it.
+    if app.ui.machines.open
+        && !modal
+        && !ctx.egui_wants_keyboard_input()
+        && !egui::Popup::is_any_open(&ctx)
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        app.ui.machines.open = false;
+    }
     if !modal {
         shortcuts(&ctx, active, &mut actions);
     }
@@ -3054,6 +3088,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                 .show(ui, |ui| home::show(ui, app, &mut actions));
         }
     }
+    app.machines_panel(&ctx);
     if app.ui.show_debug && workspace != Workspace::Home {
         debug::show(&ctx, app, &mut actions);
     }
@@ -3075,6 +3110,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         None => app.ui.export = None,
     }
     outcome::show(&ctx, &mut app.ui.outcome, &t, &mut actions);
+    app.stop_question(&ctx);
     app.start_check_dialog(&ctx);
     app.tell_agent_gone();
     app.skip_settled_quit_question(&ctx);
@@ -3132,6 +3168,14 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         }),
         Workspace::Home => None,
     };
+    // The Machines panel covers the right side of the canvas: the
+    // notices stay left of it.
+    let place = place.map(|mut p| {
+        if let Some(panel) = app.ui.machines.rect {
+            p.canvas.max.x = p.canvas.max.x.min(panel.left()).max(p.canvas.min.x);
+        }
+        p
+    });
     let events = toasts::show(&ctx, &mut app.ui.toasts, &t, now, reduce, place);
     // Repaint often only while a countdown ring moves; otherwise when the
     // next toast expires.
@@ -3207,6 +3251,7 @@ pub(crate) fn other_modal_open(ui: &UiState) -> bool {
         || ui.export.is_some()
         || ui.troubleshoot.open
         || ui.outcome.is_some()
+        || ui.machines.stop.is_some()
 }
 
 /// Keeps the window open while documents have unsaved changes: a close

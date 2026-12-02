@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
 use flatcraft_engine::CommandError;
-use flatcraft_engine::jobs::send::{Sent, prepared_reply};
+use flatcraft_engine::jobs::send::{Sent, finished_reply, prepared_reply};
 use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView};
 use flatcraft_engine::jobs::{JobId, JobRunner};
 use flatcraft_engine::session::Origin;
@@ -102,6 +102,10 @@ pub struct Sends {
     asks: VecDeque<JobId>,
     /// The runner's revision at the last look for folder waits.
     scanned: Option<u64>,
+    /// Sends whose job was queued behind another job: their reply came
+    /// at once ("queued"), and the toast, the last sent job and the
+    /// outcome question follow when the job is done.
+    later: Vec<Pending>,
 }
 
 /// What a look at the runner found (see [`Sends::scan`]).
@@ -119,6 +123,7 @@ impl std::fmt::Debug for Sends {
             .field("pending", &self.pending)
             .field("parked", &self.parked)
             .field("asks", &self.asks)
+            .field("later", &self.later)
             .finish_non_exhaustive()
     }
 }
@@ -177,6 +182,38 @@ impl Sends {
             }
         });
         ready
+    }
+
+    /// Keeps `pending`, whose job was queued behind another job, until it
+    /// ends: [`Sends::take_finished`] hands it back then.
+    pub fn later(&mut self, pending: Pending) {
+        self.later.push(pending);
+    }
+
+    /// The queued sends whose job ended done or failed, with their
+    /// reply (the error of a failed job). A job that was stopped or
+    /// cancelled is dropped without a reply. Never call it while holding
+    /// the session lock.
+    pub fn take_finished(
+        &mut self,
+        runner: &JobRunner,
+    ) -> Vec<(Pending, Result<Sent, CommandError>)> {
+        let mut out = Vec::new();
+        self.later.retain(|p| {
+            let Some(view) = runner.get(p.id) else {
+                return false;
+            };
+            match view.state {
+                JobState::Done | JobState::Failed(_) => {
+                    if let Some(reply) = finished_reply(runner, p.id, p.doc_id) {
+                        out.push((p.clone(), reply));
+                    }
+                    false
+                }
+                ref s => s.is_active(),
+            }
+        });
+        out
     }
 
     /// Keeps `pending`, whose job waits for a folder, until one is picked.
@@ -321,7 +358,7 @@ impl super::FlatCraftApp {
     /// Reads `machines.toml` again into the session: the runner may have
     /// kept a picked folder there, which the Cut bar and the next send
     /// must see.
-    fn reload_machines(&mut self) {
+    pub(crate) fn reload_machines(&mut self) {
         let dir = super::lock(&self.session).config_dir.clone();
         match flatcraft_engine::machines::Machines::read(&dir) {
             Ok(m) => super::lock(&self.session).machines = m,

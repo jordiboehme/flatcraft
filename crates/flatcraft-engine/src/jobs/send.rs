@@ -430,6 +430,27 @@ pub fn prepared_reply(
     Some(reply(instant, numbers(&job), last_of(&job), &view, doc_id))
 }
 
+/// The reply of a job that ended later than its first reply (one that was
+/// queued behind another job): like the reply of an instant send, with
+/// the files written, the numbers, `cut_log_entry` and the job the
+/// document sent last, for a knife job too. `None` while the job is not
+/// done yet; a failed job is the error. Never call it while holding the
+/// session lock.
+pub fn finished_reply(
+    runner: &JobRunner,
+    id: JobId,
+    doc_id: u64,
+) -> Option<Result<Sent, CommandError>> {
+    let view = runner.get(id)?;
+    if view.state.is_active() {
+        return None;
+    }
+    let Some(job) = runner.frozen(id) else {
+        return Some(Err(CommandError::Failed(NOT_FINISHED.into())));
+    };
+    Some(reply(true, numbers(&job), last_of(&job), &view, doc_id))
+}
+
 impl Sent {
     /// Step 4, under the lock: the job is the document's last sent one
     /// while the document is open. Returns the reply.

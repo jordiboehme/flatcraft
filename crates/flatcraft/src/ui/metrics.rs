@@ -63,6 +63,8 @@ pub const INDENT: f32 = SPACE_16;
 /// The width a side panel opens with.
 pub const RIGHT_PANEL_W: f32 = 296.0;
 pub const LEFT_PANEL_W: f32 = 224.0;
+/// The width of the Machines panel that slides over the right side.
+pub const MACHINES_PANEL_W: f32 = 340.0;
 
 /// The most of the window's height the fields of a tool card take; more
 /// fields scroll inside the card, so its title and buttons stay in sight.
@@ -273,6 +275,7 @@ mod tests {
             INDENT,
             RIGHT_PANEL_W,
             LEFT_PANEL_W,
+            MACHINES_PANEL_W,
         ] {
             assert_eq!(v % GRID, 0.0, "{v}");
         }
