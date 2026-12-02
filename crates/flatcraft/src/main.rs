@@ -33,6 +33,13 @@ fn main() -> anyhow::Result<()> {
 fn load_session(config_dir: PathBuf, has_ui: bool) -> anyhow::Result<SharedSession> {
     let profiles = ProfileStore::load(&config_dir.join("profiles"))
         .context("cannot load the plotter and material profiles")?;
+    // The first launch saves File Output into Documents; library code never
+    // looks that folder up itself.
+    flatcraft_engine::machines::Machines::seed_if_missing(
+        &config_dir,
+        &prefs::default_output_dir(&config_dir),
+    )
+    .map_err(|e| anyhow::anyhow!("cannot write the machines: {e}"))?;
     let (prefs, warning) = Preferences::load_reporting(&config_dir);
     let mut session = Session::new(profiles, prefs, has_ui, config_dir);
     if let Some(w) = warning {

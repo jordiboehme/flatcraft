@@ -4,8 +4,7 @@ use std::path::Path;
 
 use flatcraft_device::{PresetInfo, ProfileStore};
 use flatcraft_engine::machines::{
-    FILE_NAME, MachineId, MachineKind, Machines, NeedsAsk, SaveTo, default_output_dir, kind,
-    save_folder,
+    FILE_NAME, MachineId, MachineKind, Machines, NeedsAsk, SaveTo, kind, save_folder,
 };
 use flatcraft_engine::prefs::Preferences;
 
@@ -22,24 +21,37 @@ fn preset(id: &str, name: &str) -> PresetInfo {
 }
 
 #[test]
-fn a_new_config_dir_has_file_output_saving_to_documents() {
+fn a_new_config_dir_has_file_output_saving_to_its_output_folder() {
     let dir = tempfile::tempdir().unwrap();
     let m = Machines::load(dir.path());
     assert_eq!(m.list.len(), 1);
     let first = &m.list[0];
     assert_eq!(first.name, "File Output");
     assert_eq!(first.profile_id, "file-output-gpgl-cameo2");
-    assert_eq!(
-        first.save_to,
-        SaveTo::Folder(default_output_dir(dir.path()))
-    );
+    // Library code never looks up the real Documents folder.
+    assert_eq!(first.save_to, SaveTo::Folder(dir.path().join("output")));
     assert!(
         first.id.0.starts_with("m-") && first.id.0.len() == 18,
         "{:?}",
         first.id
     );
-    // Loading never writes.
-    assert!(!dir.path().join(FILE_NAME).exists());
+}
+
+#[test]
+fn the_seed_is_written_once_and_its_id_is_stable() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = Machines::load(dir.path());
+    assert!(dir.path().join(FILE_NAME).exists());
+    let second = Machines::load(dir.path());
+    assert_eq!(first.list[0].id, second.list[0].id);
+    assert_eq!(first, second);
+    // A seed made with another folder (main's) is kept by later loads.
+    let other = tempfile::tempdir().unwrap();
+    Machines::seed_if_missing(other.path(), Path::new("/docs/out")).unwrap();
+    assert_eq!(
+        Machines::load(other.path()).list[0].save_to,
+        SaveTo::Folder("/docs/out".into())
+    );
 }
 
 #[test]

@@ -19,9 +19,6 @@ pub const FILE_NAME: &str = "machines.toml";
 pub const SEED_PROFILE: &str = "file-output-gpgl-cameo2";
 pub const SEED_NAME: &str = "File Output";
 
-/// The folder inside Documents that file machines write to by default.
-pub const OUTPUT_FOLDER: &str = "FlatCraft Output";
-
 /// A machine's stable id, `m-<16 hex>`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -139,12 +136,12 @@ pub fn save_folder(machine: &Machine) -> Result<PathBuf, NeedsAsk> {
     }
 }
 
-/// `<Documents>/FlatCraft Output`, or `<config dir>/output` on systems
-/// without a Documents folder.
-pub fn default_output_dir(config_dir: &Path) -> PathBuf {
-    directories::UserDirs::new()
-        .and_then(|u| u.document_dir().map(|d| d.join(OUTPUT_FOLDER)))
-        .unwrap_or_else(|| config_dir.join("output"))
+/// The folder a machine saves into when nothing else says: `<config
+/// dir>/output`. Library code never looks up the real Documents folder;
+/// `main` passes it to [`Machines::seed_if_missing`] (see
+/// `prefs::default_output_dir`).
+fn fallback_output_dir(config_dir: &Path) -> PathBuf {
+    config_dir.join("output")
 }
 
 /// The machines of an installation.
@@ -169,27 +166,39 @@ impl Machines {
         m
     }
 
-    /// Reads the file. A missing file gives the seeded list; a file that
-    /// cannot be read or parsed is an error that names it.
+    /// Reads the file. A missing file is an error of kind `NotFound` inside
+    /// the text, so callers use [`Machines::load`]; a file that cannot be
+    /// read or parsed is an error that names it.
     pub fn read(config_dir: &Path) -> Result<Self, String> {
         let path = config_dir.join(FILE_NAME);
-        match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                toml::from_str(&text).map_err(|e| format!("{} is broken: {e}", path.display()))
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                Ok(Self::seeded(default_output_dir(config_dir)))
-            }
-            Err(e) => Err(format!("cannot read {}: {e}", path.display())),
-        }
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        toml::from_str(&text).map_err(|e| format!("{} is broken: {e}", path.display()))
     }
 
-    /// Loads the machines. A missing file seeds File Output; a broken file
-    /// does the same, with a warning on stderr.
+    /// Writes the seeded list (File Output saving into `folder`) when there
+    /// is no machines file yet, so every process sees the same ids. A file
+    /// another process wrote first is kept.
+    pub fn seed_if_missing(config_dir: &Path, folder: &Path) -> io::Result<()> {
+        if config_dir.join(FILE_NAME).try_exists()? {
+            return Ok(());
+        }
+        let (_, written) = Self::update(config_dir, &Self::seeded(folder.to_path_buf()), |_| {});
+        written
+    }
+
+    /// Loads the machines. A missing file is seeded first (File Output
+    /// saving into `<config dir>/output` unless `main` seeded it with the
+    /// Documents folder), so the ids are stable across processes. A broken
+    /// file gives the seeded list in memory, with a warning on stderr.
     pub fn load(config_dir: &Path) -> Self {
+        let fallback = fallback_output_dir(config_dir);
+        if let Err(e) = Self::seed_if_missing(config_dir, &fallback) {
+            eprintln!("warning: cannot write {FILE_NAME}: {e}");
+        }
         Self::read(config_dir).unwrap_or_else(|e| {
             eprintln!("warning: {e}. Using the default machines.");
-            Self::seeded(default_output_dir(config_dir))
+            Self::seeded(fallback)
         })
     }
 
@@ -313,7 +322,7 @@ impl Machines {
         {
             Some(SaveTo::Folder(p)) => Some(p.clone()),
             Some(SaveTo::Ask) => None,
-            None => Some(default_output_dir(config_dir)),
+            None => Some(fallback_output_dir(config_dir)),
         }
     }
 }

@@ -1411,7 +1411,6 @@ pub enum Setting {
     Transport,
     UsbVendorId,
     UsbProductId,
-    OutputFolder,
     FileExtension,
     UnitsPerMm,
     ScaleX,
@@ -1452,7 +1451,7 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 88] = [
+    pub const ALL: [Setting; 87] = [
         Setting::PositionX,
         Setting::PositionY,
         Setting::Width,
@@ -1503,7 +1502,6 @@ impl Setting {
         Setting::Transport,
         Setting::UsbVendorId,
         Setting::UsbProductId,
-        Setting::OutputFolder,
         Setting::FileExtension,
         Setting::UnitsPerMm,
         Setting::ScaleX,
@@ -1700,9 +1698,6 @@ impl Setting {
             }
             Setting::UsbProductId => {
                 "The number a USB device uses to say which model it is (the product id), in hex. The Cameo 2 uses 0x112B. Change it only for another plotter model."
-            }
-            Setting::OutputFolder => {
-                "The folder File Output writes its files into. Leave it empty to use the folder of the machine, which is Documents/FlatCraft Output until you change it."
             }
             Setting::FileExtension => {
                 "The ending of the job file names File Output writes, for example gpgl. The readable listing gets .txt added after it."
