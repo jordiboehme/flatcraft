@@ -1006,13 +1006,25 @@ type Shared = (Arc<Vec<CutPath>>, Rect, Rect);
 
 /// Rebuilds the geometry of `o` from its embedded source. A failure is a
 /// warning and `None`: the object opens without shapes. A test pattern is
-/// made again from its pattern, never from the saved bytes, and its
-/// source bytes are replaced by the pattern's SVG.
+/// made again from its pattern, never from the saved bytes: its source
+/// bytes are replaced by the pattern's SVG, and its cut mode, strokes,
+/// threshold, scale, rotation, mirror and link group are set back to what
+/// a pattern always is.
 fn rebuild_shared(o: &mut Object, blade: f64, warnings: &mut Vec<String>) -> Option<Shared> {
     if let Some(p) = &o.test_pattern {
         let mut built = o.clone();
         crate::patterns::object::build(&mut built, p.clone());
         o.source = built.source;
+        // What a pattern always is, whatever the file says. The caller
+        // anchors the page with this transform.
+        o.cut.mode = built.cut.mode;
+        o.cut.strokes = built.cut.strokes;
+        o.cut.auto_threshold_mm = built.cut.auto_threshold_mm;
+        o.transform.scale_x = built.transform.scale_x;
+        o.transform.scale_y = built.transform.scale_y;
+        o.transform.rotation_deg = built.transform.rotation_deg;
+        o.transform.mirror = built.transform.mirror;
+        o.link_group = None;
         return Some((built.geometry, built.local_bounds, built.frame));
     }
     let (svg, bytes) = match &o.source {

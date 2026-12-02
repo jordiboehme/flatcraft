@@ -369,3 +369,67 @@ fn document_state_lists_a_pattern() {
         })
     );
 }
+
+#[test]
+fn open_puts_back_what_a_pattern_always_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    material_overcut(&mut s, 1.0);
+    let id = add_pattern(
+        &mut s,
+        pattern([PatternTest::OvercutPair], PatternSize::Width(100.0)),
+        Point::new(20.0, 20.0),
+    );
+    {
+        let o = s.doc_mut().document.get_mut(ObjectId(id)).unwrap();
+        o.cut.mode = CutMode::MergedOutline;
+        o.cut.strokes = StrokeMode::Outline;
+        o.cut.auto_threshold_mm = Some(1.0);
+        o.transform.scale_x = 1.5;
+        o.transform.scale_y = 0.75;
+        o.transform.rotation_deg = 30.0;
+        o.transform.mirror = true;
+        o.link_group = Some(flatcraft_core::document::GroupId(7));
+    }
+    let path = dir.path().join("out").join("p.flatcraft");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    run(&mut s, "project.save", json!({ "path": path }));
+
+    let mut s2 = session(&dir);
+    material_overcut(&mut s2, 1.0);
+    run(&mut s2, "project.open", json!({ "path": path }));
+    run(&mut s2, "job.set_material", json!({ "id": "overcut-test" }));
+    let o = s2.doc().document.get(ObjectId(id)).unwrap();
+    assert_eq!(o.cut.mode, CutMode::AllLines);
+    assert_eq!(o.cut.strokes, StrokeMode::Auto);
+    assert_eq!(o.cut.auto_threshold_mm, None);
+    assert_eq!(
+        (
+            o.transform.scale_x,
+            o.transform.scale_y,
+            o.transform.rotation_deg,
+            o.transform.mirror
+        ),
+        (1.0, 1.0, 0.0, false)
+    );
+    assert_eq!(o.link_group, None);
+    assert!(o.placement_is_valid());
+    let zero = cut_length(&s2, id, NO_OVERCUT_LABEL);
+    assert!((zero - 100.0).abs() < 0.05, "{zero}");
+    let with = cut_length(&s2, id, MATERIAL_LABEL);
+    assert!((with - 101.0).abs() < 0.05, "{with}");
+}
+
+#[test]
+fn a_document_without_a_pattern_has_no_piece_overcuts() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><g id="flatcraft-sheet-7-overcut-0"><rect x="20" y="20" width="25" height="25"/></g></svg>"#;
+    run(
+        &mut s,
+        "object.import_svg",
+        json!({ "svg": svg, "name": "a" }),
+    );
+    let input = JobInput::of(&s).unwrap();
+    assert!(input.piece_overcuts().is_empty());
+}

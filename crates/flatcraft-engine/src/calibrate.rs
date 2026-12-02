@@ -370,9 +370,6 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
             weed: WeedSettings::default(),
             weed_units: Default::default(),
             keep_modes: Default::default(),
-            // The document's pieces are keyed by its own object ids,
-            // which the tiles reuse.
-            piece_overcuts: Default::default(),
             ..base.clone()
         };
         let p = plan(&placed, &settings).map_err(|e| CommandError::Refused(e.to_string()))?;

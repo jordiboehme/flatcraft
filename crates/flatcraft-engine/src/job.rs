@@ -1143,7 +1143,9 @@ pub fn build_input(input: &JobInput) -> Result<JobResult, CommandError> {
 /// The pipeline settings of `input` on `media`, whose cutting area is
 /// `area`: the material values for this plotter, then the job overrides.
 /// The job build and the offset series (`crate::calibrate`) both start
-/// from it. Refused when the passes do not fit the plotter.
+/// from it. Refused when the passes do not fit the plotter. The overcut of
+/// single pieces ([`JobInput::piece_overcuts`]) is left empty: the job
+/// build adds it, and the series' tiles have no pieces of the document.
 pub(crate) fn pipeline_settings(
     input: &JobInput,
     media: &flatcraft_device::Media,
@@ -1189,7 +1191,6 @@ pub(crate) fn pipeline_settings(
         weed_units: input.weed_units(),
         keep_modes: input.keep_modes(),
         overcuts: input.overcuts(),
-        piece_overcuts: input.piece_overcuts(),
         ..PipelineSettings::with_defaults(area, plotter.home_mm(media))
     })
 }
@@ -1345,6 +1346,7 @@ pub(crate) fn build_planned_with(
     }
 
     let mut pipeline = pipeline_settings(input, media, area)?;
+    pipeline.piece_overcuts = input.piece_overcuts();
     if let (PlanUnits::Float, Compensation::Host(h)) = (units, &mut pipeline.compensation) {
         h.device_grid = None;
     }
