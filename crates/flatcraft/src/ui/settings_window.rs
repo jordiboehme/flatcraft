@@ -354,9 +354,9 @@ pub const ROWS: [Row; 26] = [
         "Agent cuts",
         "Agent cuts",
         Card::Text(
-            "With this on, an agent can start a USB cut without asking you first. Turn it on only when the mat is loaded and you trust the agent. File Output never needs it.",
+            "Lets agents start a cut, continue a job to its next step and resume a paused job, without you at the window. Agents can always pause, stop and cancel.",
         ),
-        "ai mcp usb allow permission ask confirm",
+        "ai mcp usb allow permission ask confirm start resume step trust",
     ),
     other(
         "mcp",

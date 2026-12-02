@@ -29,4 +29,4 @@ pub mod unlocked;
 pub use job::JobResult;
 pub use prefs::Preferences;
 pub use registry::Command;
-pub use session::{CommandError, DocState, JobSummary, Origin, PendingSend, Session};
+pub use session::{CommandError, DocState, JobSummary, Origin, Session};

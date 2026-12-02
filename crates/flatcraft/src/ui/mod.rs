@@ -56,7 +56,7 @@ use std::sync::{MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use flatcraft_engine::prefs::Theme;
-use flatcraft_engine::session::{CommandError, JobSummary, Origin, PENDING_TTL, Session};
+use flatcraft_engine::session::{CommandError, Origin, Session};
 use flatcraft_mcp::SharedSession;
 use serde_json::{Value, json};
 
@@ -222,8 +222,6 @@ pub enum Unsaved {
     },
     /// Closing this document with unsaved changes.
     Close(u64),
-    /// Quitting while an agent waits for the person's OK to send a cut.
-    PendingSend,
     /// Quitting while a long command of the window (an import, a trace,
     /// an export) still runs, with the documents this Quit round answered
     /// already (as in `Quit`).
@@ -405,10 +403,6 @@ pub enum Action {
     /// button, only in Cut and only when the button could be pressed;
     /// otherwise a notice says why.
     SendKey(u64),
-    /// The person allowed the agent's pending send with this id.
-    ConfirmPending(u64),
-    /// The person said no to the agent's pending send with this id.
-    DenyPending(u64),
     /// Show this file in the file manager.
     Reveal(PathBuf),
     /// Copy this path to the clipboard.
@@ -491,9 +485,6 @@ pub struct FlatCraftApp {
     pub agent: bool,
     /// The notice that the agent disconnected was shown.
     agent_gone_told: bool,
-    /// The agent's pending send that shows, and when it first showed
-    /// (by the window's clock): Allow waits [`ALLOW_ARM`] after that.
-    pending_seen: Option<(u64, Instant)>,
     /// File dialogs; tests replace them.
     pub files: Box<dyn files::FilePicker>,
     /// Traces the Trace dialog's previews; tests replace it.
@@ -581,7 +572,6 @@ impl FlatCraftApp {
             follows_system: theme == Theme::System,
             agent: false,
             agent_gone_told: false,
-            pending_seen: None,
             files: Box::new(files::NativePicker),
             tracer: std::sync::Arc::new(flatcraft_import::trace::trace),
             revealer: Box::new(files::NativeRevealer::default()),
@@ -1800,30 +1790,6 @@ impl FlatCraftApp {
                 self.fold_sent(ctx);
             }
             Action::SendKey(doc_id) => self.send_key(ctx, doc_id),
-            Action::ConfirmPending(id) => {
-                let now = (self.clock)();
-                let result = lock(&self.session).confirm_pending(id, now);
-                match result {
-                    // The material of the confirmed cut is the one its
-                    // cut log entry names.
-                    Ok(v) => {
-                        let material = v["cut_log_entry"].as_str().and_then(|e| {
-                            lock(&self.session)
-                                .cut_log()
-                                .get(e)
-                                .map(|e| e.material_id.clone())
-                        });
-                        self.sent(&v, material);
-                        self.fold_sent(ctx);
-                    }
-                    Err(e) => self.toast(Toast::error(person_text(&e))),
-                }
-            }
-            Action::DenyPending(id) => {
-                if lock(&self.session).deny_pending(id) {
-                    self.toast(Toast::info("Cut request denied. Nothing was sent."));
-                }
-            }
             Action::AskOutcome(entry) => {
                 let log = lock(&self.session).cut_log();
                 match log.get(&entry) {
@@ -1968,8 +1934,6 @@ impl FlatCraftApp {
                     self.ui.unsaved = Some(Unsaved::Busy {
                         answered: Vec::new(),
                     });
-                } else if self.send_waiting() {
-                    self.ui.unsaved = Some(Unsaved::PendingSend);
                 } else {
                     self.close_window(ctx);
                 }
@@ -2053,11 +2017,6 @@ impl FlatCraftApp {
         s.docs.iter().filter(|d| d.dirty).map(|d| d.id()).collect()
     }
 
-    /// An agent waits for the person's OK to send a cut.
-    fn send_waiting(&self) -> bool {
-        lock(&self.session).pending_send().is_some()
-    }
-
     /// Closes the window without asking again.
     fn close_window(&mut self, ctx: &egui::Context) {
         self.ui.closing = true;
@@ -2075,7 +2034,7 @@ impl FlatCraftApp {
         let closing = matches!(asked, Unsaved::Close(_));
         match (asked, choice) {
             (_, UnsavedChoice::Cancel) => self.ui.close_queue.clear(),
-            (Unsaved::PendingSend | Unsaved::Busy { .. }, _) => self.close_window(ctx),
+            (Unsaved::Busy { .. }, _) => self.close_window(ctx),
             (Unsaved::Close(doc_id), UnsavedChoice::Discard) => {
                 self.execute(
                     "document.close",
@@ -2141,8 +2100,6 @@ impl FlatCraftApp {
             // Never quit straight away while a long command still runs:
             // ask first. A document it changes is asked about after it.
             None if self.long.busy() => self.ui.unsaved = Some(Unsaved::Busy { answered }),
-            // As the plain Quit does: a waiting agent is asked about last.
-            None if self.send_waiting() => self.ui.unsaved = Some(Unsaved::PendingSend),
             None => self.close_window(ctx),
         }
     }
@@ -2984,7 +2941,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         None => app.ui.export = None,
     }
     outcome::show(&ctx, &mut app.ui.outcome, &t, &mut actions);
-    pending_modal(&ctx, app, &mut actions);
+    app.tell_agent_gone();
     app.skip_settled_quit_question(&ctx);
     unsaved_modal(&ctx, app, &mut actions);
     test_choice_modal(&ctx, app, &mut actions);
@@ -3089,7 +3046,7 @@ impl FlatCraftApp {
 }
 
 /// A dialog that owns the keyboard is open: About, Settings, Trace, Rename, Export, unsaved changes,
-/// the "How did it go?" question or the agent's pending send. The tool cards are not dialogs:
+/// or the "How did it go?" question. The tool cards are not dialogs:
 /// the document stays usable behind them.
 pub fn modal_open(app: &FlatCraftApp) -> bool {
     app.ui.about.open
@@ -3101,7 +3058,6 @@ pub fn modal_open(app: &FlatCraftApp) -> bool {
         || app.ui.export.is_some()
         || app.ui.troubleshoot.open
         || app.ui.outcome.is_some()
-        || lock(&app.session).pending_send().is_some()
 }
 
 /// Keeps the window open while documents have unsaved changes: a close
@@ -3114,20 +3070,15 @@ pub fn guard_close(ctx: &egui::Context, app: &mut FlatCraftApp) {
         return;
     }
     let dirty = app.dirty_docs();
-    let waiting = app.send_waiting();
     let busy = app.long.busy();
-    if dirty.is_empty() && !waiting && !busy {
+    if dirty.is_empty() && !busy {
         return;
     }
     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
     if dirty.is_empty() {
         if app.ui.unsaved.is_none() {
-            app.ui.unsaved = Some(if busy {
-                Unsaved::Busy {
-                    answered: Vec::new(),
-                }
-            } else {
-                Unsaved::PendingSend
+            app.ui.unsaved = Some(Unsaved::Busy {
+                answered: Vec::new(),
             });
         }
     } else if !matches!(app.ui.unsaved, Some(Unsaved::Quit { .. })) {
@@ -3147,13 +3098,6 @@ pub const KEEP_OPEN_HINT: &str = "Stop here and keep the document open with its 
 pub const QUIT_BUSY_HINT: &str =
     "Quit FlatCraft now. The import, trace or export that runs is lost.";
 pub const STAY_BUSY_HINT: &str = "Keep FlatCraft open and go on working. Nothing quits.";
-/// The cards of "Quit while an agent waits?".
-pub const QUIT_ANYWAY_HINT: &str =
-    "Quit FlatCraft and drop the agent's cut request. Nothing is sent.";
-pub const STAY_WAITING_HINT: &str = "Stay in FlatCraft. The agent's request keeps waiting for you.";
-/// The cards of the agent's cut request.
-pub const ALLOW_HINT: &str = "Send this cut to the plotter now. Check the mat and the blade first.";
-pub const DENY_HINT: &str = "Say no. Nothing is sent and the request is dropped.";
 
 /// The question of Home's Test patterns card: Strip (the primary, Enter)
 /// or Square sheet. Cancel makes nothing.
@@ -3173,8 +3117,7 @@ fn test_choice_modal(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut 
 
 /// The unsaved-changes dialog: "Save changes to <name>?" with Don't
 /// Save, Cancel and Save, for closing a document and, one document after
-/// the other, for quitting. Quitting while an agent waits for a send asks
-/// about that.
+/// the other, for quitting.
 fn unsaved_modal(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Action>) {
     let Some(asked) = app.ui.unsaved.clone() else {
         return;
@@ -3195,14 +3138,6 @@ fn unsaved_modal(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<
 pub fn unsaved_dialog(app: &FlatCraftApp, asked: &Unsaved) -> dialog::Dialog {
     use dialog::{Dialog, Kind};
     let doc = match asked {
-        Unsaved::PendingSend => {
-            return Dialog::new("unsaved", Kind::Warning, "Quit while an agent waits?")
-                .body("An agent is waiting for your OK to send a cut.")
-                .body("If you quit, the request is dropped and nothing is sent.")
-                .secondary("Quit anyway", false)
-                .secondary_hint(QUIT_ANYWAY_HINT)
-                .cancel_hint(STAY_WAITING_HINT);
-        }
         Unsaved::Busy { .. } => {
             let note = app.long.note().unwrap_or_else(|| "Working...".into());
             return Dialog::new(
@@ -3231,28 +3166,16 @@ pub fn unsaved_dialog(app: &FlatCraftApp, asked: &Unsaved) -> dialog::Dialog {
         .primary_hint(SAVE_HINT)
         .cancel_hint(KEEP_OPEN_HINT);
     if let Unsaved::Quit { asking, answered } = asked {
-        // One more line at most: how many follow, and the waiting agent.
+        // One more line at most: how many follow.
         let more = app
             .dirty_docs()
             .into_iter()
             .filter(|d| d != asking && !app.still_answered(answered, *d))
             .count();
-        let waiting = app.send_waiting();
-        let count = match more {
+        let line = match more {
             0 => None,
-            1 => Some("1 more document has unsaved changes".to_string()),
-            n => Some(format!("{n} more documents have unsaved changes")),
-        };
-        let line = match (count, waiting) {
-            (Some(c), true) => Some(format!(
-                "{c}, and quitting drops the agent's waiting cut request."
-            )),
-            (Some(c), false) => Some(format!("{c}.")),
-            (None, true) => Some(
-                "An agent is also waiting for your OK to send a cut. Quitting drops that request."
-                    .to_string(),
-            ),
-            (None, false) => None,
+            1 => Some("1 more document has unsaved changes.".to_string()),
+            n => Some(format!("{n} more documents have unsaved changes.")),
         };
         if let Some(line) = line {
             d = d.body(line);
@@ -3474,123 +3397,6 @@ fn text_focus_outside(ctx: &egui::Context, panel: Option<egui::Rect>) -> bool {
         .and_then(|id| ctx.read_response(id))
         .map(|r| r.rect);
     !matches!((panel, rect), (Some(p), Some(r)) if p.contains_rect(r))
-}
-
-/// What the confirmation dialog shows of an agent's pending send.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PendingView {
-    pub id: u64,
-    pub plotter: String,
-    pub summary: JobSummary,
-    /// Time left until it expires.
-    pub left: Duration,
-}
-
-/// Expires an old pending send and copies what the dialog shows, under
-/// one lock. Only the summary is copied, never the job bytes.
-fn pending_view(app: &mut FlatCraftApp) -> Option<PendingView> {
-    app.tell_agent_gone();
-    let now = (app.clock)();
-    let (expired, view) = {
-        let mut s = lock(&app.session);
-        let expired = s.expire_pending(now);
-        let view = s.pending_send().map(|p| PendingView {
-            id: p.id,
-            plotter: s
-                .profiles
-                .plotter(&p.plotter_id)
-                .map_or_else(|_| p.plotter_id.clone(), |pr| pr.name),
-            summary: p.summary.clone(),
-            left: PENDING_TTL.saturating_sub(now.saturating_duration_since(p.requested_at)),
-        });
-        (expired, view)
-    };
-    if expired {
-        app.toast(Toast::warning(
-            "The agent's cut request expired after 5 minutes. Nothing was sent.",
-        ));
-    }
-    view
-}
-
-/// "Allow the agent to cut on <plotter>?" in every workspace, on the
-/// shared dialog, safety first: Deny is the Cancel button and the default,
-/// Allow is the left action with no key. Enter, Escape, × and a click
-/// outside all deny; only a click on Allow allows. Allow confirms exactly
-/// the request shown (its id).
-fn pending_modal(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Action>) {
-    let Some(p) = pending_view(app) else {
-        app.pending_seen = None;
-        return;
-    };
-    ctx.request_repaint_after(p.left);
-    // Allow waits a moment after the request first shows: the agent picks
-    // when it appears, and a click the person meant for the window must
-    // not land on it.
-    let now = (app.clock)();
-    let seen = match app.pending_seen {
-        Some((id, at)) if id == p.id => at,
-        _ => {
-            app.pending_seen = Some((p.id, now));
-            now
-        }
-    };
-    let waited = now.saturating_duration_since(seen);
-    let arming = waited < ALLOW_ARM;
-    if arming {
-        ctx.request_repaint_after(ALLOW_ARM - waited);
-    }
-    let t = app.tokens;
-    let d = pending_dialog(&p).secondary_blocked(arming.then(|| ALLOW_WAIT.to_string()));
-    let answer = d.show(ctx, &t, |ui| {
-        for w in &p.summary.warnings {
-            ui.add(egui::Label::new(egui::RichText::new(w).color(t.warn_text)).wrap());
-        }
-    });
-    match answer {
-        Some(dialog::Answer::Secondary) => actions.push(Action::ConfirmPending(p.id)),
-        Some(_) => actions.push(Action::DenyPending(p.id)),
-        None => {}
-    }
-}
-
-/// How long Allow stays dimmed after an agent's request first shows.
-pub const ALLOW_ARM: Duration = Duration::from_secs(1);
-
-/// Why Allow is dimmed for [`ALLOW_ARM`].
-pub const ALLOW_WAIT: &str =
-    "Allow is ready in a second, so a click you meant for something else cannot start a cut.";
-
-/// The dialog of an agent's pending send.
-pub fn pending_dialog(p: &PendingView) -> dialog::Dialog {
-    let s = &p.summary;
-    let paths = if s.toolpaths == 1 {
-        "1 path".to_string()
-    } else {
-        format!("{} paths", s.toolpaths)
-    };
-    let passes = if s.passes == 1 {
-        "1 pass".to_string()
-    } else {
-        format!("{} passes", s.passes)
-    };
-    dialog::Dialog::new(
-        "agent-send",
-        dialog::Kind::Warning,
-        format!("Allow the agent to cut on {}?", p.plotter),
-    )
-    .about(p.id)
-    .body(format!(
-        "{paths}, {} cut, speed {}, force {}, {passes}.",
-        cut::mm_text(s.cut_mm),
-        s.speed,
-        s.force
-    ))
-    .body("Check the mat and the blade first. The request expires after 5 minutes.")
-    .secondary("Allow", false)
-    .secondary_hint(ALLOW_HINT)
-    .cancel("Deny")
-    .cancel_hint(DENY_HINT)
 }
 
 impl eframe::App for FlatCraftApp {

@@ -3,8 +3,8 @@
 mod common;
 use common::RunPlan;
 
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use common::{
     AppHarness, FakePicker, FakeRevealer, app, app_mut, harness, harness_with, import_square,
@@ -501,128 +501,6 @@ fn the_machine_list_shows_the_transport() {
         h.query_by_role_and_label(Role::Button, "Send to Cameo 2")
             .is_some()
     );
-}
-
-/// The USB plotter, a square, and an agent's send waiting for the person.
-fn agent_request(s: &SharedSession) -> u64 {
-    import_square(s);
-    run(s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
-    let mut g = s.lock().unwrap();
-    let e = g.execute("job.send", json!({}), Origin::Agent).unwrap_err();
-    assert!(e.to_string().contains("Waiting for confirmation"), "{e}");
-    g.pending_send().unwrap().id
-}
-
-const QUESTION: &str = "Allow the agent to cut on Silhouette Cameo 2?";
-
-#[test]
-fn agent_confirmation_dialog_allows() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    agent_request(&s);
-    let (mut h, clock) = common::agent_harness_with_clock(&dir, s.clone());
-    // The dialog shows in every workspace, Home included.
-    assert!(h.query_by_label(QUESTION).is_some());
-    // Allow is dimmed for its first second: a click meant for the window
-    // allows nothing.
-    let allow = h.get_by_role_and_label(Role::Button, "Allow");
-    assert!(allow.accesskit_node().is_disabled());
-    allow.click();
-    h.run_plan();
-    assert!(s.lock().unwrap().pending_send().is_some());
-    common::allow_ready(&mut h, &clock);
-    h.get_by_role_and_label(Role::Button, "Allow").click();
-    h.run_plan();
-    assert!(s.lock().unwrap().pending_send().is_none());
-    assert!(h.query_by_label(QUESTION).is_none());
-    let toast = app(&h).ui.toasts.last().cloned().unwrap();
-    assert_eq!(toast.text, flatcraft_engine::job::USB_NOT_AVAILABLE);
-}
-
-#[test]
-fn agent_confirmation_dialog_denies() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    agent_request(&s);
-    let mut h = harness(&dir, s.clone(), true);
-    to_cut(&mut h);
-    h.get_by_role_and_label(Role::Button, "Deny").click();
-    h.run_plan();
-    assert!(s.lock().unwrap().pending_send().is_none());
-    assert!(h.query_by_label(QUESTION).is_none());
-    assert!(files_in(&dir.path().join("output")).is_empty());
-}
-
-#[test]
-fn allow_sends_the_snapshot_not_the_current_document() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    let id = agent_request(&s);
-    let snapshot = s.lock().unwrap().pending_send().cloned().unwrap();
-    // An independent build of the document as the agent asked.
-    let built = flatcraft_engine::job::build(&s.lock().unwrap()).unwrap();
-    assert_eq!(built.job.bytes, snapshot.job.bytes);
-    // The agent empties the document and raises the force after asking.
-    let ids: Vec<u64> = {
-        let g = s.lock().unwrap();
-        g.doc().document.objects.iter().map(|o| o.id.0).collect()
-    };
-    s.lock()
-        .unwrap()
-        .execute("object.delete", json!({ "ids": ids }), Origin::Agent)
-        .unwrap();
-    s.lock()
-        .unwrap()
-        .execute("job.set_overrides", json!({ "force": 30 }), Origin::Agent)
-        .unwrap();
-    let (mut h, clock) = common::agent_harness_with_clock(&dir, s.clone());
-    // The dialog shows the snapshot, not the empty document.
-    let line = format!("1 path, {} cut,", mm_text(snapshot.summary.cut_mm));
-    assert!(h.query_by_label_contains(&line).is_some(), "{line}");
-    assert!(h.query_by_label_contains("force 20").is_none());
-    {
-        let g = s.lock().unwrap();
-        let p = g.pending_send().unwrap();
-        assert_eq!(p.id, id);
-        assert_eq!(p.job.bytes, built.job.bytes);
-        // The document now builds to something else (here: nothing).
-        assert!(flatcraft_engine::job::build(&g).is_err());
-    }
-    common::allow_ready(&mut h, &clock);
-    h.get_by_role_and_label(Role::Button, "Allow").click();
-    h.run_plan();
-    // A rebuild would say "Nothing to cut"; the snapshot reaches the USB
-    // transport, which does not exist yet.
-    let toast = app(&h).ui.toasts.last().cloned().unwrap();
-    assert_eq!(toast.text, flatcraft_engine::job::USB_NOT_AVAILABLE);
-    assert!(s.lock().unwrap().pending_send().is_none());
-    assert!(files_in(&dir.path().join("output")).is_empty());
-}
-
-#[test]
-fn agent_request_expires_after_five_minutes() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    agent_request(&s);
-    let asked = s.lock().unwrap().pending_send().unwrap().requested_at;
-    let now = Arc::new(Mutex::new(asked + Duration::from_secs(299)));
-    let clock = now.clone();
-    let mut h = harness_with(&dir, s.clone(), move |a| {
-        a.with_clock(move || *clock.lock().unwrap())
-    });
-    assert!(h.query_by_label(QUESTION).is_some());
-    *now.lock().unwrap() = asked + Duration::from_secs(300);
-    h.run_plan();
-    assert!(h.query_by_label(QUESTION).is_none());
-    assert!(s.lock().unwrap().pending_send().is_none());
-    let toast = app(&h).ui.toasts.last().cloned().unwrap();
-    assert!(
-        toast.text.contains("expired after 5 minutes"),
-        "{}",
-        toast.text
-    );
-    // The real clock is monotonic.
-    assert!(Instant::now() >= asked);
 }
 
 #[test]

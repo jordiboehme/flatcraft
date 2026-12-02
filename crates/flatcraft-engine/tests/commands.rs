@@ -3582,3 +3582,240 @@ fn a_change_during_an_unlocked_save_keeps_the_document_dirty() {
     flatcraft_engine::commands::project::save_unlocked(&session, json!({}), Origin::User).unwrap();
     assert!(!session.lock().unwrap().doc().dirty);
 }
+
+// ------------------------------------------------- machines and jobs
+
+/// A session whose machines are File Output (saving into `folder`) and
+/// "Bench", the developer's test machine, with a square on the mat.
+fn machines_session(
+    dir: &tempfile::TempDir,
+    folder: std::path::PathBuf,
+    prefs: Preferences,
+    change: impl FnOnce(&mut flatcraft_engine::machines::Machines),
+) -> Session {
+    let mut m = flatcraft_engine::machines::Machines::seeded(folder.clone());
+    m.add(
+        &flatcraft_device::PresetInfo {
+            id: "test-machine".into(),
+            name: "Bench".into(),
+            system: true,
+            inherits: None,
+            simulator: false,
+            developer: true,
+            import_hint: None,
+        },
+        &folder,
+    );
+    change(&mut m);
+    m.save(dir.path()).unwrap();
+    let profiles = ProfileStore::load(dir.path()).unwrap();
+    let mut s = Session::new(profiles, prefs, false, dir.path().to_path_buf());
+    import(&mut s, 30.0, 30.0);
+    s
+}
+
+fn developer() -> Preferences {
+    Preferences {
+        developer: true,
+        ..Preferences::default()
+    }
+}
+
+fn machine_id(s: &Session, name: &str) -> String {
+    s.machines
+        .list
+        .iter()
+        .find(|m| m.name == name)
+        .unwrap_or_else(|| panic!("no machine {name}"))
+        .id
+        .0
+        .clone()
+}
+
+/// Polls `jobs.get` until the job is in `state`.
+fn wait_job(s: &mut Session, id: u64, state: &str) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let v = s
+            .execute("jobs.get", json!({ "id": id }), Origin::Agent)
+            .unwrap();
+        if v["state"] == state {
+            return v;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {state}: {v}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn job_send_to_file_output_returns_the_files_and_a_job_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let mut s = machines_session(
+        &dir,
+        out.path().to_path_buf(),
+        Preferences::default(),
+        |_| {},
+    );
+    let r = s
+        .execute("job.send", json!({ "name": "part" }), Origin::Agent)
+        .unwrap();
+    let id = r["job_id"].as_u64().unwrap_or_else(|| panic!("{r}"));
+    let files = r["files"].as_array().unwrap();
+    assert_eq!(files.len(), 3, "{r}");
+    let gpgl = std::path::PathBuf::from(files[0].as_str().unwrap());
+    assert_eq!(gpgl, out.path().join("part.gpgl"));
+    assert!(gpgl.is_file());
+    assert!(r["bytes_sent"].as_u64().unwrap() > 0, "{r}");
+    assert!(r["toolpaths"].as_u64().unwrap() > 0, "{r}");
+    assert!(r["cut_log_entry"].is_string(), "{r}");
+    let v = s
+        .execute("jobs.get", json!({ "id": id }), Origin::Agent)
+        .unwrap();
+    assert_eq!(v["state"], "done", "{v}");
+    assert_eq!(v["machine"], "File Output", "{v}");
+}
+
+#[test]
+fn job_send_to_the_test_machine_returns_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let mut s = machines_session(&dir, out.path().to_path_buf(), developer(), |_| {});
+    let bench = machine_id(&s, "Bench");
+    let r = s
+        .execute("job.send", json!({ "machine_id": bench }), Origin::User)
+        .unwrap();
+    assert!(r["job_id"].is_u64(), "{r}");
+    assert_eq!(r["state"], "waiting", "{r}");
+    assert_eq!(r["check"]["machine"], "Bench", "{r}");
+    assert!(r.get("files").is_none(), "a knife job returns at once: {r}");
+}
+
+const ASK_REFUSAL: &str = "This machine asks where to save each file, and an agent cannot answer a save dialog. Use document.export with a path, or set a folder for the machine.";
+
+#[test]
+fn an_agent_send_to_an_ask_machine_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let mut s = machines_session(
+        &dir,
+        out.path().to_path_buf(),
+        Preferences::default(),
+        |m| {
+            m.list[0].save_to = flatcraft_engine::machines::SaveTo::Ask;
+        },
+    );
+    let e = s.execute("job.send", json!({}), Origin::Agent).unwrap_err();
+    assert_eq!(e, CommandError::Refused(ASK_REFUSAL.into()));
+    let jobs = s.execute("jobs.list", json!({}), Origin::Agent).unwrap();
+    assert_eq!(jobs["queue"], json!([]), "nothing was queued: {jobs}");
+    assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
+}
+
+/// Review Focus 2: a folder deleted or unplugged after setup asks like
+/// "Always ask", so an agent is refused with the same words.
+#[test]
+fn an_agent_send_to_a_missing_folder_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let gone = out.path().join("unplugged");
+    let mut s = machines_session(&dir, gone.clone(), Preferences::default(), |_| {});
+    let e = s.execute("job.send", json!({}), Origin::Agent).unwrap_err();
+    assert_eq!(e, CommandError::Refused(ASK_REFUSAL.into()));
+    assert!(!gone.exists(), "nothing was made");
+}
+
+#[test]
+fn jobs_get_returns_the_check_with_tool_mat_material_and_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let mut s = machines_session(&dir, out.path().to_path_buf(), developer(), |_| {});
+    s.doc_mut().document.job.steps[0].note = "Tape the corners.".into();
+    let bench = machine_id(&s, "Bench");
+    let r = s
+        .execute("job.send", json!({ "machine_id": bench }), Origin::User)
+        .unwrap();
+    let id = r["job_id"].as_u64().unwrap();
+    let v = wait_job(&mut s, id, "waiting");
+    let c = &v["check"];
+    assert_eq!(c["reason"]["kind"], "start", "{v}");
+    assert_eq!(c["machine"], "Bench", "{v}");
+    assert_eq!(c["model"], "Cameo 2", "the model it imitates: {v}");
+    assert!(c["mat"].as_str().is_some_and(|m| !m.is_empty()), "{v}");
+    assert!(c["material"].as_str().is_some_and(|m| !m.is_empty()), "{v}");
+    assert_eq!(c["tool"]["kind"], "blade", "{v}");
+    assert_eq!(c["note"], "Tape the corners.", "{v}");
+    assert!(c["changes"].is_array(), "{v}");
+    assert!(
+        c["speed"].is_u64() && c["force"].is_u64() && c["passes"].is_u64(),
+        "{v}"
+    );
+    assert_eq!(v["steps"][0]["state"], "pending", "{v}");
+}
+
+#[test]
+fn jobs_start_is_refused_without_the_preference() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let mut s = machines_session(&dir, out.path().to_path_buf(), developer(), |_| {});
+    let bench = machine_id(&s, "Bench");
+    let r = s
+        .execute("job.send", json!({ "machine_id": bench }), Origin::User)
+        .unwrap();
+    let id = r["job_id"].as_u64().unwrap();
+    wait_job(&mut s, id, "waiting");
+    let e = s
+        .execute("jobs.start", json!({ "id": id }), Origin::Agent)
+        .unwrap_err();
+    assert_eq!(
+        e,
+        CommandError::Refused(flatcraft_engine::jobs::runner::AGENT_START_REFUSAL.into())
+    );
+    // Stopping is the safe direction: always allowed.
+    s.execute("jobs.cancel", json!({ "id": id }), Origin::Agent)
+        .unwrap();
+    wait_job(&mut s, id, "cancelled");
+}
+
+#[test]
+fn machines_list_hides_test_machines_without_developer() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let mut s = machines_session(
+        &dir,
+        out.path().to_path_buf(),
+        Preferences::default(),
+        |_| {},
+    );
+    let v = s
+        .execute("machines.list", json!({}), Origin::Agent)
+        .unwrap();
+    let names: Vec<&str> = v["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["File Output"], "{v}");
+    let m = &v["machines"][0];
+    assert_eq!(m["kind"], "file", "{v}");
+    assert_eq!(m["profile_id"], "file-output-gpgl-cameo2", "{v}");
+    assert_eq!(m["saves_to"], out.path().display().to_string(), "{v}");
+    assert_eq!(m["ready"], true, "{v}");
+    assert_eq!(m["queue"], 0, "{v}");
+
+    s.prefs.developer = true;
+    let v = s
+        .execute("machines.list", json!({}), Origin::Agent)
+        .unwrap();
+    let bench = v["machines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "Bench")
+        .unwrap_or_else(|| panic!("{v}"));
+    assert_eq!(bench["kind"], "test", "{v}");
+}

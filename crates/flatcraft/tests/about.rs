@@ -640,45 +640,6 @@ fn keys_do_not_reach_prepare_under_the_unsaved_dialog() {
 }
 
 #[test]
-fn keys_do_not_reach_prepare_under_the_pending_send_dialog() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    let id = import_square(&s);
-    let other = import_square(&s);
-    {
-        let mut g = s.lock().unwrap();
-        g.execute(
-            "object.select",
-            serde_json::json!({ "ids": [id] }),
-            flatcraft_engine::session::Origin::User,
-        )
-        .unwrap();
-        g.execute(
-            "job.set_plotter",
-            serde_json::json!({ "id": "silhouette-cameo-2" }),
-            flatcraft_engine::session::Origin::User,
-        )
-        .unwrap();
-        g.execute(
-            "job.send",
-            serde_json::json!({}),
-            flatcraft_engine::session::Origin::Agent,
-        )
-        .unwrap_err();
-        assert!(g.pending_send().is_some());
-    }
-    let _ = other;
-    let mut h = harness(&dir, s.clone(), true);
-    to_prepare(&mut h);
-    h.key_press(egui::Key::Delete);
-    h.run_plan();
-    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
-    h.run_plan();
-    assert_eq!((objects(&s), selection(&s)), (2, 1));
-    assert!(s.lock().unwrap().pending_send().is_some());
-}
-
-#[test]
 fn eleven_shows_when_the_material_speed_is_already_the_maximum() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);

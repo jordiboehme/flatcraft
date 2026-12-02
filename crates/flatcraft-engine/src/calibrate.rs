@@ -14,8 +14,8 @@
 //! 2. [`compute`], without the lock: the tiles are planned, the series is
 //!    emitted through [`job::emit_plan`] and every tile is simulated.
 //! 3. [`finish`], under the lock again: the reply, and with `send` the job
-//!    goes through [`job::send_built`] (the gate, the safety check and the
-//!    pending confirmation of every send).
+//!    passes the refusals of every send at the click and is frozen
+//!    ([`crate::jobs::send`]); the caller queues it off the lock.
 
 use std::fmt::Write;
 use std::sync::Arc;
@@ -560,36 +560,27 @@ pub fn report_json(run: &SeriesRun) -> Value {
         "passes": sum.passes,
         "warnings": sum.warnings,
         "sent": null,
-        "waiting_for_confirmation": false,
     })
 }
 
 /// Step 3, under the lock: the reply for the active document, and with
-/// `send` the series goes through [`job::send_built`] for the document's
-/// plotter as it is now (a series built for other settings is never
-/// sent).
+/// `send` the series frozen as a job for the document's machine as it is
+/// now (a series built for other settings is never sent), ready to be
+/// queued off the lock ([`crate::jobs::send::Ready::send`]); its reply
+/// goes into `sent`.
 pub fn finish(
     s: &mut Session,
     run: SeriesRun,
     send: bool,
     origin: Origin,
-) -> Result<Value, CommandError> {
-    let mut out = report_json(&run);
-    if send {
-        let plotter = s
-            .profiles
-            .plotter(&s.doc().document.job.plotter_id)
-            .map_err(crate::commands::profile_error)?;
-        match job::send_built(s, &plotter, run.series.job, SERIES_NAME.into(), origin) {
-            Ok(sent) => out["sent"] = sent,
-            // The send waits for the person in the window: the ranking
-            // still comes back, with the wait as a field.
-            Err(CommandError::Refused(text)) if text == job::WAITING => {
-                out["waiting_for_confirmation"] = true.into();
-                out["note"] = text.into();
-            }
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(crate::commands::landed(s, out))
+) -> Result<(Value, Option<crate::jobs::send::Ready>), CommandError> {
+    let out = report_json(&run);
+    let ready = if send {
+        let click =
+            crate::jobs::send::click(s, s.doc().id(), None, Some(SERIES_NAME.into()), origin)?;
+        Some(click.freeze_built(Arc::new(run.series.job))?)
+    } else {
+        None
+    };
+    Ok((crate::commands::landed(s, out), ready))
 }

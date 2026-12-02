@@ -579,32 +579,47 @@ fn no_user_facing_text_says_device_step() {
 /// A job is only sent with the plotter profile it was built for, with the
 /// same settings.
 #[test]
-fn send_built_refuses_a_job_built_for_another_plotter() {
+fn a_built_job_is_only_frozen_for_the_plotter_it_was_built_for() {
+    use flatcraft_engine::jobs::freeze::freeze_built;
     let d = dirs();
     let mut s = session(&d);
     import(&mut s, SQUARE, "square");
     let result = job::build(&s).unwrap();
-    let mut changed = result.built_for.clone();
-    changed.blade_offset_mm = 0.3;
-    let other = s.profiles.plotter("silhouette-cameo-2").unwrap();
-    for plotter in [changed, other] {
-        let e = job::send_built(&mut s, &plotter, result.clone(), "x".into(), Origin::User)
-            .unwrap_err();
+    let doc_id = s.doc().id();
+    let mut machine = s
+        .machines
+        .for_profile(&result.built_for.id)
+        .or_else(|| s.machines.list.first())
+        .unwrap()
+        .clone();
+    machine.profile_id = result.built_for.id.clone();
+    // Built for other settings of the same preset, or for another one.
+    let mut other_settings = result.clone();
+    other_settings.built_for.blade_offset_mm = 0.3;
+    let mut other_machine = machine.clone();
+    other_machine.profile_id = "silhouette-cameo-2".into();
+    for (m, r) in [(&machine, other_settings), (&other_machine, result.clone())] {
+        let e = freeze_built(&s, doc_id, m, std::sync::Arc::new(r), None).unwrap_err();
         assert_eq!(
             e,
             CommandError::Failed(job::BUILT_FOR_OTHER_PLOTTER.into()),
             "{}",
-            plotter.id
+            m.profile_id
         );
     }
-    assert_eq!(
-        std::fs::read_dir(d.out.path()).unwrap().count(),
-        0,
-        "nothing sent"
-    );
-    let plotter = result.built_for.clone();
-    let r = job::send_built(&mut s, &plotter, result, "ok".into(), Origin::User).unwrap();
-    assert_eq!(r["files"].as_array().unwrap().len(), 3, "{r}");
+    let job = freeze_built(
+        &s,
+        doc_id,
+        &machine,
+        std::sync::Arc::new(result),
+        Some("ok".into()),
+    )
+    .unwrap();
+    let id = s.jobs.submit(job);
+    let view = s.jobs.wait_finished(id).unwrap();
+    assert_eq!(view.state, flatcraft_engine::jobs::JobState::Done);
+    assert_eq!(view.files.len(), 3, "{view:?}");
+    assert!(view.files[0].ends_with("ok.gpgl"));
 }
 
 /// A tile with four corners rounded with the blade's own radius warns

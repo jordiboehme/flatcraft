@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use flatcraft_device::gpgl::CheckedJob;
-use flatcraft_device::{Protocol, TransportError, TransportSpec};
+use flatcraft_device::{PlotterProfile, Protocol, TransportError, TransportSpec};
 use flatcraft_path::Toolpath;
 use flatcraft_sim::{TimeModel, estimate_seconds};
 
@@ -72,6 +72,7 @@ pub fn freeze(
         let input = JobInput::from_parts(&one, profile.clone(), &material).with_seed(seed.clone());
         let material = input.material.clone();
         let tool = ToolLine::of(step.tool, material.blade_depth_hint.as_deref());
+        let mut built = None;
         let (payload, summary, estimate_s) = match &profile.protocol {
             Protocol::Export { .. } => {
                 let export = collect(&input, None, false)?;
@@ -120,6 +121,7 @@ pub fn freeze(
                 }
                 let summary = job::summary(&result);
                 let estimate_s = estimate(&result);
+                built = Some(Arc::clone(&result));
                 let payload =
                     if profile.transport == TransportSpec::Simulator {
                         Payload::Simulate(Arc::clone(&result))
@@ -151,6 +153,7 @@ pub fn freeze(
             payload,
             summary,
             estimate_s,
+            result: built,
         });
     }
     if let (Protocol::Export { format, flavour }, Some(first)) =
@@ -165,25 +168,7 @@ pub fn freeze(
         .and_then(|p| p.file_stem())
         .map(|n| n.to_string_lossy().into_owned());
     let name = job::sanitize_name(stem.as_deref().unwrap_or(job::DEFAULT_NAME));
-    let r = &machine.remembered;
-    let previous = Setup {
-        tool: r.tool,
-        blade: r.blade.clone(),
-        material_id: r.material_id.clone(),
-        material: r.material_id.as_ref().map(|id| {
-            s.profiles
-                .material(id)
-                .map_or_else(|_| id.clone(), |m| m.name)
-        }),
-        mat_id: r.mat_id.clone(),
-        mat: r.mat_id.as_ref().map(|id| {
-            profile
-                .media
-                .iter()
-                .find(|m| &m.id == id)
-                .map_or_else(|| id.clone(), |m| m.name.clone())
-        }),
-    };
+    let previous = previous_setup(s, machine, &profile);
     Ok(FrozenJob {
         document: stem.unwrap_or_else(|| name.clone()),
         name,
@@ -200,6 +185,118 @@ pub fn freeze(
         },
         keep_mode: job::keep_mode_of(&doc),
         previous,
+        profile,
+    })
+}
+
+/// What `machine` remembers having in it, with names.
+fn previous_setup(s: &Session, machine: &Machine, profile: &PlotterProfile) -> Setup {
+    let r = &machine.remembered;
+    Setup {
+        tool: r.tool,
+        blade: r.blade.clone(),
+        material_id: r.material_id.clone(),
+        material: r.material_id.as_ref().map(|id| {
+            s.profiles
+                .material(id)
+                .map_or_else(|_| id.clone(), |m| m.name)
+        }),
+        mat_id: r.mat_id.clone(),
+        mat: r.mat_id.as_ref().map(|id| {
+            profile
+                .media
+                .iter()
+                .find(|m| &m.id == id)
+                .map_or_else(|| id.clone(), |m| m.name.clone())
+        }),
+    }
+}
+
+/// A job already built (`result`: an offset series, or the job the
+/// Simulator just played) frozen as a job of one step for `machine`, in
+/// the open document `doc_id`, named `name` (else after the project
+/// file). It sends exactly `result`:
+/// the simulator gets it to play, every other machine its checked bytes.
+/// `result` must be built for the machine's profile as it is now; anything
+/// else is an internal failure and nothing is queued.
+pub fn freeze_built(
+    s: &Session,
+    doc_id: u64,
+    machine: &Machine,
+    result: Arc<JobResult>,
+    name: Option<String>,
+) -> Result<FrozenJob, CommandError> {
+    let st = &s.docs[s.doc_index(doc_id)?];
+    let profile = s
+        .profiles
+        .plotter(&machine.profile_id)
+        .map_err(profile_error)?;
+    if result.simulation_only {
+        return Err(CommandError::Failed(job::SIMULATION_ONLY.into()));
+    }
+    if result.built_for != profile {
+        return Err(CommandError::Failed(job::BUILT_FOR_OTHER_PLOTTER.into()));
+    }
+    let mut doc = st.document.clone();
+    doc.job.plotter_id = profile.id.clone();
+    let (media, _) = effective_media(&profile, &doc.job)?;
+    let mut step = doc.job.primary().clone();
+    // The step cuts what the job was built with.
+    step.strategy = result.strategy;
+    let material = s
+        .profiles
+        .material(&step.material_id)
+        .map_err(profile_error)?;
+    let summary = job::summary(&result);
+    let payload = if profile.transport == TransportSpec::Simulator {
+        Payload::Simulate(Arc::clone(&result))
+    } else {
+        Payload::Gpgl(
+            CheckedJob::check(result.job.clone())
+                .map_err(|e| CommandError::Failed(TransportError::Unsafe(e).to_string()))?,
+        )
+    };
+    let keep_mode = if result.calibration.is_some() {
+        // A calibration row cuts only pieces (its tiles), never the
+        // document's keep modes.
+        Some(flatcraft_core::document::KeepMode::Pieces.key().to_string())
+    } else {
+        job::keep_mode_of(&doc)
+    };
+    let stem = st
+        .path
+        .as_ref()
+        .and_then(|p| p.file_stem())
+        .map(|n| n.to_string_lossy().into_owned());
+    let name =
+        name.unwrap_or_else(|| job::sanitize_name(stem.as_deref().unwrap_or(job::DEFAULT_NAME)));
+    Ok(FrozenJob {
+        document: stem.unwrap_or_else(|| name.clone()),
+        name,
+        path: st.path.clone(),
+        machine: machine.id.clone(),
+        thumbnail: Arc::default(),
+        mat_id: media.id.clone(),
+        mat: media.name.clone(),
+        steps: vec![FrozenStep {
+            tool: ToolLine::of(step.tool, material.blade_depth_hint.as_deref()),
+            material: material.name.clone(),
+            speed: summary.speed,
+            force: summary.force,
+            passes: summary.passes,
+            step,
+            payload,
+            estimate_s: estimate(&result),
+            summary,
+            result: Some(result),
+        }],
+        origin: Origin::User,
+        folder: match &machine.save_to {
+            SaveTo::Folder(p) => Some(p.clone()),
+            SaveTo::Ask => None,
+        },
+        keep_mode,
+        previous: previous_setup(s, machine, &profile),
         profile,
     })
 }

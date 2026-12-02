@@ -84,11 +84,13 @@ pub fn runs_unlocked(id: &str) -> bool {
 }
 
 /// True if [`execute`] may run `id` off the session lock: the commands of
-/// [`runs_unlocked`], and `job.send`, which plans and simulates off the
-/// lock when the plotter is a simulator and runs under it otherwise. A
-/// caller that does not hold the lock sends these through [`execute`].
+/// [`runs_unlocked`], `job.send` (planned and queued off the lock) and the
+/// job controls `jobs.start`, `jobs.pause`, `jobs.stop` and
+/// `jobs.cancel`, which call the job runner, whose listeners may take the
+/// session lock. A caller that does not hold the lock sends these through
+/// [`execute`].
 pub fn may_run_unlocked(id: &str) -> bool {
-    runs_unlocked(id) || id == "job.send"
+    runs_unlocked(id) || id == "job.send" || crate::commands::jobs::controls(id)
 }
 
 /// The error of a command whose document changed on both tries.
@@ -231,6 +233,14 @@ fn execute_on(
     if id == "job.send" {
         return send(session, doc, params, origin, None);
     }
+    if crate::commands::jobs::controls(id) {
+        let (runner, allow) = {
+            let mut s = lock(session);
+            begin(&mut s, origin);
+            (std::sync::Arc::clone(&s.jobs), s.prefs.allow_agent_cuts)
+        };
+        return crate::commands::jobs::control(&runner, id, params, origin, allow);
+    }
     let Some(what) = stale_policy(id) else {
         return locked(session, doc, id, params, origin);
     };
@@ -322,10 +332,11 @@ pub fn send_to_simulator(
 /// `job.send`: to a simulator the job is planned and simulated off the
 /// lock (`job::simulator_prepare`, `simulate::compute`, then
 /// `job::simulator_finish` under the lock again, while the document and
-/// the profiles are as they were); every other send runs under the lock
-/// ([`locked`]), since it writes files or waits for the person. With
-/// `simulator_only` (the plotter id the person sent to) that other send,
-/// or a send to another plotter, is refused instead.
+/// the profiles are as they were) and then played on the runner; every
+/// other send passes the click under the lock and is planned and queued
+/// off it ([`queue_send`]). With `simulator_only` (the plotter id the
+/// person sent to) that other send, or a send to another plotter, is
+/// refused instead.
 fn send(
     session: &Mutex<Session>,
     doc: Option<u64>,
@@ -342,17 +353,18 @@ fn send(
             if simulator_only.is_some_and(|want| want != current) {
                 return Err(CommandError::Refused(PLOTTER_CHANGED.into()));
             }
+            let to_machine = params.get("machine_id").is_some_and(|m| !m.is_null());
             let plotter = s
                 .profiles
                 .plotter(current)
                 .ok()
-                .filter(|p| p.transport == flatcraft_device::TransportSpec::Simulator);
+                .filter(|p| p.transport == flatcraft_device::TransportSpec::Simulator)
+                .filter(|_| !to_machine);
             let Some(plotter) = plotter else {
                 if simulator_only.is_some() {
                     return Err(CommandError::Refused(PLOTTER_CHANGED.into()));
                 }
-                drop(s);
-                return locked(session, doc, id, params, origin);
+                return queue_send(session, s, index, params, origin);
             };
             begin(&mut s, origin);
             let _: crate::commands::job::SendParams = crate::commands::parse(params.clone())?;
@@ -361,7 +373,8 @@ fn send(
             s.active = active;
             match prepared? {
                 crate::job::SimulatorSend::Ready(run) => {
-                    return finish_send(&mut s, index, run, origin);
+                    let value = finish_send(&mut s, index, std::sync::Arc::clone(&run), origin)?;
+                    return played(s, index, value, &run, origin);
                 }
                 crate::job::SimulatorSend::Compute(input) => {
                     (input, Key::of(&s, index), s.unlocked_hook.clone())
@@ -371,7 +384,6 @@ fn send(
         let run = compute(id, hook, || crate::simulate::compute(input.without_hook()));
         let mut s = lock(session);
         let Ok(index) = s.doc_index(key.doc_id) else {
-            s.prune_pending();
             if doc.is_some() {
                 return Err(closed(id));
             }
@@ -380,12 +392,53 @@ fn send(
         // An agent's command reads the active document: another one
         // active now is a change too.
         if Key::of(&s, index) != key || (doc.is_none() && index != s.active) {
-            s.prune_pending();
             continue;
         }
-        return finish_send(&mut s, index, std::sync::Arc::new(run?), origin);
+        let run = std::sync::Arc::new(run?);
+        let value = finish_send(&mut s, index, std::sync::Arc::clone(&run), origin)?;
+        return played(s, index, value, &run, origin);
     }
     Err(changed_error("the job was simulated"))
+}
+
+/// A send that is not simulated, from the held lock `s` on: the click in
+/// the document at `index` (the machine, the refusals, a snapshot), then
+/// the job planned and queued off the lock ([`crate::jobs::send`]), and
+/// kept as the document's last sent job under the lock again.
+fn queue_send(
+    session: &Mutex<Session>,
+    mut s: std::sync::MutexGuard<'_, Session>,
+    index: usize,
+    params: Value,
+    origin: Origin,
+) -> Result<Value, CommandError> {
+    begin(&mut s, origin);
+    let p: crate::commands::job::SendParams = crate::commands::parse(params)?;
+    let doc_id = s.docs[index].id();
+    let click = crate::jobs::send::click(&s, doc_id, p.machine_id.as_deref(), p.name, origin)?;
+    let hook = s.unlocked_hook.clone();
+    drop(s);
+    let sent = compute("job.send", hook, || click.freeze(None)?.send())?;
+    Ok(sent.land(&mut lock(session)))
+}
+
+/// The simulator played `run` in the document at `index` (the reply
+/// `value` is ready, under the held lock `s`): the job also goes through
+/// the runner, off the lock, and the reply gains its `job_id`.
+fn played(
+    s: std::sync::MutexGuard<'_, Session>,
+    index: usize,
+    mut value: Value,
+    run: &crate::simulate::SimRun,
+    origin: Origin,
+) -> Result<Value, CommandError> {
+    let click = crate::jobs::send::click(&s, s.docs[index].id(), None, None, origin)?;
+    drop(s);
+    let sent = click
+        .freeze_built(std::sync::Arc::new(run.job.clone()))?
+        .send()?;
+    value["job_id"] = sent.value["job_id"].clone();
+    Ok(value)
 }
 
 /// A job the window shows: the input it was built from and the built job.
@@ -398,20 +451,22 @@ pub fn job_changed() -> CommandError {
 }
 
 /// The window's Send to a plotter that is not a simulator (File Output,
-/// USB): `job.send` of the document `doc_id`, clicked for `plotter_id`,
-/// as the person. It sends `planned`, the job the window planned and
-/// showed, when it is the job of the document as it is now, so a click
-/// does not plan again under the lock. Otherwise, with `plan`, the job
-/// is planned off the lock and sent while the document is still as it
-/// was; without `plan` it fails with [`job_changed`] and nothing is sent
-/// (the caller then runs it with `plan` on a worker).
+/// USB, an export, the test machine): `job.send` of the document
+/// `doc_id`, clicked for `plotter_id`, as the person, on the document's
+/// machine. It freezes `planned`, the job the window planned and showed,
+/// when it is the job of the document as it is now, so a click does not
+/// plan again. Otherwise, with `plan`, the job is planned off the lock on
+/// a snapshot taken at the click; without `plan` it fails with
+/// [`job_changed`] and nothing is sent (the caller then runs it with
+/// `plan` on a worker).
 ///
 /// Every rule of a send holds: nothing goes when the document is no
-/// longer active ([`SEND_NOT_ACTIVE`]) or closed, or the plotter is no longer
-/// the clicked one ([`PLOTTER_CHANGED`]); the preferences are read fresh
-/// and the gate refuses before anything is planned; the send runs with
-/// the bookkeeping of a command (a panic rolls back) through
-/// `job::send_built`, which checks the job against the plotter.
+/// longer active ([`SEND_NOT_ACTIVE`]) or closed, or the plotter is no
+/// longer the clicked one ([`PLOTTER_CHANGED`]); the preferences are read
+/// fresh and the refusals of the click come before anything is planned
+/// ([`crate::jobs::send::click`]). The job is queued on the runner off the
+/// lock; an instant machine is waited for, a knife machine answers at
+/// once with the job id and its state.
 pub fn send_planned(
     session: &Mutex<Session>,
     doc_id: u64,
@@ -421,88 +476,33 @@ pub fn send_planned(
 ) -> Result<Value, CommandError> {
     let id = "job.send";
     let origin = Origin::User;
-    let mut planned = planned;
-    for _ in 0..=TRIES {
-        let (input, hook) = {
-            let mut s = lock(session);
-            let index = s.doc_index(doc_id).map_err(|_| closed(id))?;
-            if index != s.active {
-                return Err(CommandError::Refused(SEND_NOT_ACTIVE.into()));
-            }
-            let current = s.docs[index].document.job.plotter_id.clone();
-            if current != plotter_id {
-                return Err(CommandError::Refused(PLOTTER_CHANGED.into()));
-            }
-            begin(&mut s, origin);
-            let plotter = s
-                .profiles
-                .plotter(&current)
-                .map_err(crate::commands::profile_error)?;
-            if plotter.transport == flatcraft_device::TransportSpec::Simulator {
-                return Err(internal_error(id));
-            }
-            if let crate::gate::GateDecision::Refuse(reason) =
-                crate::gate::check_send(origin, &plotter.transport, &s.prefs, s.has_ui)
-            {
-                return Err(CommandError::Refused(reason));
-            }
-            let now = crate::job::JobInput::unbuilt(&s)?;
-            if let Some((input, job)) = planned.take()
-                && input == now
-            {
-                let finish = FinishPlannedSend {
-                    job: Mutex::new(Some((input, job))),
-                };
-                let result = s.run_prepared(&finish, origin);
-                s.drop_stale_sims();
-                return result;
-            }
-            if !plan {
-                return Err(job_changed());
-            }
-            (now, s.unlocked_hook.clone())
+    let (click, planned, hook) = {
+        let mut s = lock(session);
+        let index = s.doc_index(doc_id).map_err(|_| closed(id))?;
+        if index != s.active {
+            return Err(CommandError::Refused(SEND_NOT_ACTIVE.into()));
+        }
+        if s.docs[index].document.job.plotter_id != plotter_id {
+            return Err(CommandError::Refused(PLOTTER_CHANGED.into()));
+        }
+        begin(&mut s, origin);
+        let click = crate::jobs::send::click(&s, doc_id, None, None, origin)?;
+        if click.simulates() {
+            return Err(internal_error(id));
+        }
+        let now = crate::job::JobInput::unbuilt(&s)?;
+        let planned = match planned {
+            Some((input, job)) if input == now => Some((input, job)),
+            _ if !plan => return Err(job_changed()),
+            _ => None,
         };
-        let built = compute(id, hook, || crate::job::build_input(&input))?;
-        planned = Some((input, std::sync::Arc::new(built)));
-    }
-    Err(changed_error("the job was planned"))
-}
-
-/// Sends a job planned off the lock ([`send_planned`]) under the lock,
-/// with the bookkeeping of a command.
-struct FinishPlannedSend {
-    job: Mutex<Option<Planned>>,
-}
-
-impl Command for FinishPlannedSend {
-    fn id(&self) -> &'static str {
-        "job.send"
-    }
-    fn title(&self) -> &'static str {
-        "Send job"
-    }
-    fn description(&self) -> &'static str {
-        "Sends a job the window planned off the session lock."
-    }
-    fn params_schema(&self) -> schemars::Schema {
-        schemars::schema_for!(crate::commands::NoParams)
-    }
-    fn mutates_document(&self) -> bool {
-        false
-    }
-    fn changes_session(&self) -> bool {
-        true
-    }
-    fn run(&self, s: &mut Session, _: Value, origin: Origin) -> Result<Value, CommandError> {
-        let (input, job) = self
-            .job
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take()
-            .ok_or_else(|| internal_error("job.send"))?;
-        let job = std::sync::Arc::unwrap_or_clone(job);
-        crate::job::send_planned(s, &input, job, origin)
-    }
+        (click, planned, s.unlocked_hook.clone())
+    };
+    let sent = match planned {
+        Some(planned) => click.freeze(Some(planned))?.send()?,
+        None => compute(id, hook, || click.freeze(None)?.send())?,
+    };
+    Ok(sent.land(&mut lock(session)))
 }
 
 /// The reply of a send to the simulator in the document at `index`, with
@@ -581,17 +581,14 @@ fn rebase(
             .pop()
             .expect("a scratch session has one document");
         let Ok(index) = s.doc_index(key.doc_id) else {
-            s.prune_pending();
             return Err(closed(id));
         };
         if Key::of(&s, index) == key {
             s.docs[index].adopt(&base, twin);
-            s.prune_pending();
             return result;
         }
         let Some(memo) = memo else {
             // The snapshot run panicked: its error stands.
-            s.prune_pending();
             return result;
         };
         // Apply on the document as it is now, with the cut pieces the
@@ -613,10 +610,8 @@ fn rebase(
                 .pop()
                 .expect("a scratch session has one document");
             s.docs[index].adopt(&current_base, twin);
-            s.prune_pending();
             return applied;
         }
-        s.prune_pending();
     }
     Err(changed_error(what))
 }
@@ -664,7 +659,6 @@ fn split<T>(
         {
             let mut s = lock(session);
             let Ok(index) = s.doc_index(key.doc_id) else {
-                s.prune_pending();
                 if doc.is_some() {
                     return Err(closed(id));
                 }
@@ -680,7 +674,6 @@ fn split<T>(
                     .expect("a scratch session has one document");
                 s.docs[index].adopt(&base, twin);
             }
-            s.prune_pending();
             if !fresh {
                 continue;
             }
@@ -720,7 +713,6 @@ fn series(
         let run = compute(id, hook, || crate::calibrate::compute(input));
         let mut s = lock(session);
         let Ok(index) = s.doc_index(key.doc_id) else {
-            s.prune_pending();
             if doc.is_some() {
                 return Err(closed(id));
             }
@@ -729,17 +721,30 @@ fn series(
         // An agent's command reads the active document: another one
         // active now is a change too.
         if Key::of(&s, index) != key || (doc.is_none() && index != s.active) {
-            s.prune_pending();
             continue;
         }
         let finish = FinishSeries {
             run: Mutex::new(Some(run?)),
             send,
+            ready: Mutex::default(),
         };
         let active = std::mem::replace(&mut s.active, index);
         let result = s.run_prepared(&finish, origin);
         s.active = active.min(s.docs.len().saturating_sub(1));
-        return result;
+        let ready = finish
+            .ready
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some(ready) = ready else {
+            return result;
+        };
+        let mut out = result?;
+        // The series is queued off the lock.
+        drop(s);
+        let sent = ready.send()?;
+        out["sent"] = sent.land(&mut lock(session));
+        return Ok(out);
     }
     Err(changed_error(what))
 }
@@ -750,6 +755,8 @@ fn series(
 struct FinishSeries {
     run: Mutex<Option<crate::calibrate::SeriesRun>>,
     send: bool,
+    /// With `send`: the frozen series, queued after the lock is let go.
+    ready: Mutex<Option<crate::jobs::send::Ready>>,
 }
 
 impl Command for FinishSeries {
@@ -778,7 +785,9 @@ impl Command for FinishSeries {
             .unwrap_or_else(PoisonError::into_inner)
             .take()
             .ok_or_else(|| internal_error("tools.offset_series"))?;
-        crate::calibrate::finish(s, run, self.send, origin)
+        let (out, ready) = crate::calibrate::finish(s, run, self.send, origin)?;
+        *self.ready.lock().unwrap_or_else(PoisonError::into_inner) = ready;
+        Ok(out)
     }
 }
 
@@ -852,13 +861,11 @@ fn open(
         // offset of its traces). A sample built into the window opens
         // anyway: it is never stale, the person asked for that sample.
         if matches!(load, Load::File(_)) && s.profiles.revision() != profiles.revision() {
-            s.prune_pending();
             continue;
         }
         let (document, warnings) = match loaded {
             Ok(l) => l,
             Err(e) => {
-                s.prune_pending();
                 return Err(e);
             }
         };

@@ -187,6 +187,10 @@ pub struct FrozenStep {
     pub payload: Payload,
     pub summary: JobSummary,
     pub estimate_s: f64,
+    /// The built job of a GPGL step (File Output, the test machine, a
+    /// plotter, the Simulator): the document's last sent job, and the
+    /// calibration a series tested.
+    pub result: Option<Arc<JobResult>>,
 }
 
 /// What was in a machine before a job: tool, blade setting, material and
@@ -247,4 +251,10 @@ pub struct JobView {
     /// PNG; empty while the job is prepared.
     #[serde(skip)]
     pub thumbnail: Arc<Vec<u8>>,
+    /// The id of the job's cut log entry, once a job that ran ended.
+    pub cut_log_entry: Option<String>,
+    /// Why the cut log entry of a job that ran could not be written.
+    pub cut_log_error: Option<String>,
+    /// When the job ended, RFC 3339 UTC.
+    pub ended_at: Option<String>,
 }

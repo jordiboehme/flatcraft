@@ -617,24 +617,3 @@ impl RunPlan for AppHarness {
         wait_until(self, landing);
     }
 }
-
-/// A window with an agent whose clock is in the test's hand: an agent's
-/// cut request's Allow is dimmed for its first second
-/// ([`flatcraft::ui::ALLOW_ARM`]), and [`allow_ready`] moves past that.
-pub fn agent_harness_with_clock(
-    dir: &tempfile::TempDir,
-    s: SharedSession,
-) -> (AppHarness, Arc<Mutex<std::time::Instant>>) {
-    let now = Arc::new(Mutex::new(std::time::Instant::now()));
-    let c = now.clone();
-    let h = harness_with(dir, s, move |a| {
-        a.with_agent().with_clock(move || *c.lock().unwrap())
-    });
-    (h, now)
-}
-
-/// Moves the window's clock past Allow's first second and draws.
-pub fn allow_ready(h: &mut AppHarness, clock: &Arc<Mutex<std::time::Instant>>) {
-    *clock.lock().unwrap() += flatcraft::ui::ALLOW_ARM;
-    h.run_plan();
-}

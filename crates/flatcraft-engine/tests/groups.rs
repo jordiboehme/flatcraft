@@ -822,7 +822,8 @@ fn every_command_that_takes_object_ids_takes_a_group_id() {
         let takes = ["ids", "id", "follow"]
             .iter()
             .any(|k| props.get(*k).is_some_and(int));
-        if !takes || one_object.contains(&c.id()) {
+        // The jobs commands take a job's id, not an object's.
+        if !takes || one_object.contains(&c.id()) || c.id().starts_with("jobs.") {
             continue;
         }
         let mut s = session(&d);

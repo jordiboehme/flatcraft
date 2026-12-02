@@ -45,20 +45,52 @@ const MAX_SUFFIX: u32 = 10_000;
 /// is its own complete run.
 pub trait TransportFactory: Send + Sync {
     /// The transport of `machine` with the profile `profile`. `folder` is
-    /// where a file machine writes; `estimate_s` the step's estimated time
-    /// (the test machine runs for it).
+    /// where a file machine writes, already resolved, checked and opened by
+    /// the runner ([`OutputFolder`]); `estimate_s` the step's estimated
+    /// time (the test machine runs for it).
     fn open(
         &self,
         machine: &Machine,
         profile: &PlotterProfile,
-        folder: Option<PathBuf>,
+        folder: Option<OutputFolder>,
         estimate_s: f64,
     ) -> Result<Box<dyn Transport + Send>, TransportError>;
 }
 
-/// The real transports: File Output into the job's folder (resolved and
-/// opened once, so a link swapped in later cannot redirect it), the test
-/// machine on the wall clock. USB is not there yet.
+/// The folder a file step writes into: resolved once, checked (for an
+/// agent's job: never inside the config dir) and opened along that same
+/// resolved path without following links, so a link swapped in after the
+/// check cannot redirect the write.
+pub struct OutputFolder {
+    /// The folder as the machine names it, for reports and errors.
+    pub shown: PathBuf,
+    /// The deepest folder of the path that exists, opened.
+    pub base: flatcraft_device::fsio::Dir,
+    /// The folders still missing below `base`, made when written.
+    pub missing: Vec<std::ffi::OsString>,
+}
+
+impl std::fmt::Debug for OutputFolder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OutputFolder")
+            .field("shown", &self.shown)
+            .field("missing", &self.missing)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where a test hook runs while the runner opens a step's folder (see
+/// [`JobRunner::set_folder_hook`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderStage {
+    /// The folder was resolved and checked, not yet opened.
+    Checked,
+    /// The folder was opened, nothing is written yet.
+    Opened,
+}
+
+/// The real transports: File Output into the job's folder (opened by the
+/// runner), the test machine on the wall clock. USB is not there yet.
 pub struct DeviceTransports;
 
 impl TransportFactory for DeviceTransports {
@@ -66,16 +98,15 @@ impl TransportFactory for DeviceTransports {
         &self,
         _machine: &Machine,
         profile: &PlotterProfile,
-        folder: Option<PathBuf>,
+        folder: Option<OutputFolder>,
         estimate_s: f64,
     ) -> Result<Box<dyn Transport + Send>, TransportError> {
         match &profile.transport {
             TransportSpec::File { extension } => {
-                let dir = folder.ok_or_else(|| TransportError::Io(NEEDS_FOLDER.into()))?;
-                let (base, missing) = checked_folder(&dir)?;
+                let f = folder.ok_or_else(|| TransportError::Io(NEEDS_FOLDER.into()))?;
                 Ok(Box::new(
-                    FileTransport::in_checked_dir(base, missing, extension.clone())
-                        .with_shown_dir(dir),
+                    FileTransport::in_checked_dir(f.base, f.missing, extension.clone())
+                        .with_shown_dir(f.shown),
                 ))
             }
             TransportSpec::Test => Ok(Box::new(TestTransport::new(
@@ -92,21 +123,23 @@ impl TransportFactory for DeviceTransports {
     }
 }
 
-/// The folder `dir` opened along its resolved path without following
-/// links, with the folders still missing below it.
-fn checked_folder(
-    dir: &Path,
-) -> Result<(flatcraft_device::fsio::Dir, Vec<std::ffi::OsString>), TransportError> {
+/// The resolved path of the folder `dir` a step writes into. For an
+/// agent's job (`agent_config_dir` is the config dir) the folder must stay
+/// outside the config dir ([`crate::job::agent_folder`]); this runs at
+/// the write, not only at the click, since a folder can be swapped for a
+/// link in between.
+fn resolve_folder(dir: &Path, agent_config_dir: Option<&Path>) -> Result<PathBuf, String> {
     if !dir.is_absolute() {
-        return Err(TransportError::Io(format!(
+        return Err(format!(
             "The save folder '{}' is not an absolute path. Set a full path, like /Users/me/Cuts or C:\\Cuts.",
             dir.display()
-        )));
+        ));
     }
-    let target = crate::commands::project::resolve_strict(dir, usize::MAX)
-        .map_err(|e| TransportError::Io(format!("cannot use the folder {}: {e}", dir.display())))?;
-    flatcraft_device::fsio::Dir::open_deepest(&target)
-        .map_err(|e| TransportError::Io(format!("cannot create {}: {e}", dir.display())))
+    match agent_config_dir {
+        Some(config_dir) => crate::job::agent_folder(dir, config_dir),
+        None => crate::commands::project::resolve_strict(dir, usize::MAX)
+            .map_err(|e| format!("cannot use the folder {}: {e}", dir.display())),
+    }
 }
 
 /// One job in the runner.
@@ -133,6 +166,12 @@ struct Entry {
     /// The running step and its estimated time.
     step: usize,
     estimate_s: f64,
+    /// The id of the cut log entry of a job that ran, or why it could not
+    /// be written.
+    cut_log_entry: Option<String>,
+    cut_log_error: Option<String>,
+    /// When the job ended, RFC 3339 UTC.
+    ended_at: Option<String>,
 }
 
 impl Entry {
@@ -147,6 +186,9 @@ impl Entry {
             files: self.files.clone(),
             origin: self.job.as_ref().map_or(self.origin, |j| j.origin),
             thumbnail: Arc::clone(&self.thumbnail),
+            cut_log_entry: self.cut_log_entry.clone(),
+            cut_log_error: self.cut_log_error.clone(),
+            ended_at: self.ended_at.clone(),
         }
     }
 
@@ -188,6 +230,8 @@ pub struct JobRunner {
     /// Tests only: runs on a worker right after it picked a job, before
     /// the job starts, without the state lock.
     pick_hook: Mutex<Option<PickHook>>,
+    /// Tests only: runs on a worker while it opens a step's folder.
+    folder_hook: Mutex<Option<FolderHook>>,
     /// Where the cut log and the machines are; `None`: neither is written.
     config_dir: Option<PathBuf>,
     /// The bytes the steps sent.
@@ -205,6 +249,9 @@ impl std::fmt::Debug for JobRunner {
 
 /// A test hook (see [`JobRunner::set_pick_hook`]).
 type PickHook = Arc<dyn Fn(&JobRunner, JobId) + Send + Sync>;
+
+/// A test hook (see [`JobRunner::set_folder_hook`]).
+type FolderHook = Arc<dyn Fn(FolderStage) + Send + Sync>;
 
 /// Gives a machine back when its worker thread ends by a panic, so the
 /// next job starts a new worker. A worker that ends normally gave the
@@ -270,6 +317,7 @@ impl JobRunner {
             transports,
             listeners: Mutex::default(),
             pick_hook: Mutex::default(),
+            folder_hook: Mutex::default(),
             config_dir,
             byte_log: Mutex::default(),
             me: me.clone(),
@@ -371,6 +419,9 @@ impl JobRunner {
             progress: 0.0,
             step: 0,
             estimate_s: 0.0,
+            cut_log_entry: None,
+            cut_log_error: None,
+            ended_at: None,
         }
     }
 
@@ -450,6 +501,7 @@ impl JobRunner {
                         "internal: the job was planned for another machine, so nothing was sent."
                             .into(),
                     );
+                    e.ended_at = Some(cutlog::now());
                 }
                 Ok(mut job) => {
                     // The job keeps who asked for it at the click.
@@ -469,7 +521,10 @@ impl JobRunner {
                     let m = e.machine.clone();
                     self.ensure_worker(&mut g, &m);
                 }
-                Err(err) => e.state = JobState::Failed(plain(&err)),
+                Err(err) => {
+                    e.state = JobState::Failed(plain(&err));
+                    e.ended_at = Some(cutlog::now());
+                }
             }
         }
         self.changed();
@@ -558,7 +613,10 @@ impl JobRunner {
             let mut g = self.lock();
             let Some(e) = g.entry(id) else { return };
             match e.state {
-                JobState::Preparing | JobState::Queued => e.state = JobState::Cancelled,
+                JobState::Preparing | JobState::Queued => {
+                    e.state = JobState::Cancelled;
+                    e.ended_at = Some(cutlog::now());
+                }
                 JobState::Waiting(_) | JobState::Running { .. } | JobState::Paused { .. } => {
                     e.stop = true;
                 }
@@ -576,10 +634,14 @@ impl JobRunner {
             let mut g = self.lock();
             let Some(e) = g.entry(id) else { return };
             match e.state {
-                JobState::Preparing | JobState::Queued => e.state = JobState::Cancelled,
+                JobState::Preparing | JobState::Queued => {
+                    e.state = JobState::Cancelled;
+                    e.ended_at = Some(cutlog::now());
+                }
                 JobState::Waiting(_) => {
                     if e.steps.iter().all(|(_, s)| *s == StepState::Pending) {
                         e.state = JobState::Cancelled;
+                        e.ended_at = Some(cutlog::now());
                     } else {
                         e.stop = true;
                     }
@@ -613,6 +675,64 @@ impl JobRunner {
             .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(f));
     }
 
+    /// Tests only: `f` runs on a worker while it opens the folder of a
+    /// file step, once the folder is checked and once it is opened.
+    #[doc(hidden)]
+    pub fn set_folder_hook(&self, f: impl Fn(FolderStage) + Send + Sync + 'static) {
+        *self
+            .folder_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(f));
+    }
+
+    fn folder_hook(&self, stage: FolderStage) {
+        let hook = self
+            .folder_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(hook) = hook {
+            hook(stage);
+        }
+    }
+
+    /// Waits until job `id` has ended (done, failed, stopped or
+    /// cancelled) and returns it; `None` for an unknown job. Never call it
+    /// while holding the session lock: a listener may need that lock.
+    pub fn wait_finished(&self, id: JobId) -> Option<JobView> {
+        let mut g = self.lock();
+        loop {
+            let e = g.jobs.iter().find(|e| e.id == id)?;
+            if !e.state.is_active() {
+                return Some(e.view());
+            }
+            g = self.wait(g);
+        }
+    }
+
+    /// Waits until job `id` has found its place: planned, and either
+    /// behind another job of its machine or past being queued (waiting
+    /// for its check, running, ended). Returns it; `None` for an unknown
+    /// job. Never call it while holding the session lock.
+    pub fn wait_placed(&self, id: JobId) -> Option<JobView> {
+        let mut g = self.lock();
+        loop {
+            let at = g.jobs.iter().position(|e| e.id == id)?;
+            let e = &g.jobs[at];
+            let placed = match e.state {
+                JobState::Preparing => false,
+                JobState::Queued => g.jobs[..at]
+                    .iter()
+                    .any(|o| o.machine == e.machine && o.state.is_active()),
+                _ => true,
+            };
+            if placed {
+                return Some(e.view());
+            }
+            g = self.wait(g);
+        }
+    }
+
     /// Calls `f` after every change of a job, on the thread that changed
     /// it, without any lock of the runner held.
     pub fn on_change(&self, f: Box<dyn Fn() + Send + Sync>) {
@@ -633,6 +753,20 @@ impl JobRunner {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Runs `f` on the bytes the steps sent, without a copy.
+    pub fn with_byte_log<R>(&self, f: impl FnOnce(&ByteLog) -> R) -> R {
+        f(&self.byte_log.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Adds an entry to the byte log, as a transport does (tests).
+    #[doc(hidden)]
+    pub fn push_byte_log_entry(&self, entry: flatcraft_device::bytelog::LogEntry) {
+        self.byte_log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push_entry(entry);
     }
 
     /// The worker of `machine`: runs its jobs in order until none is left.
@@ -682,6 +816,7 @@ impl JobRunner {
                                 "internal: the job crashed. This is a bug, please report it."
                                     .into(),
                             );
+                            e.ended_at = Some(cutlog::now());
                         }
                     }
                     self.changed();
@@ -841,6 +976,7 @@ impl JobRunner {
                     JobEnd::Stopped => JobState::Stopped,
                 };
                 e.pause = false;
+                e.ended_at = Some(cutlog::now());
             }
         }
         self.changed();
@@ -861,15 +997,12 @@ impl JobRunner {
             // The first step wrote the one file with a layer per step.
             Payload::Export(_) if i > 0 => Ok(Vec::new()),
             Payload::Export(bytes) => {
-                let folder = job
-                    .folder
-                    .as_ref()
-                    .ok_or_else(|| StepEnd::Failed(NEEDS_FOLDER.into()))?;
                 let TransportSpec::File { extension } = &job.profile.transport else {
                     return Err(StepEnd::Failed(
                         "internal: an export machine without a file transport".into(),
                     ));
                 };
+                let folder = self.open_folder(job).map_err(StepEnd::Failed)?;
                 let path = write_export(folder, &job.name, extension, bytes)
                     .map_err(|e| StepEnd::Failed(e.to_string()))?;
                 Ok(vec![path])
@@ -877,11 +1010,9 @@ impl JobRunner {
             Payload::Gpgl(checked) => {
                 let machine = machine.ok_or_else(|| StepEnd::Failed(MACHINE_GONE.into()))?;
                 let folder = match job.profile.transport {
-                    TransportSpec::File { .. } => Some(
-                        job.folder
-                            .clone()
-                            .ok_or_else(|| StepEnd::Failed(NEEDS_FOLDER.into()))?,
-                    ),
+                    TransportSpec::File { .. } => {
+                        Some(self.open_folder(job).map_err(StepEnd::Failed)?)
+                    }
                     _ => None,
                 };
                 let mut transport = self
@@ -905,6 +1036,32 @@ impl JobRunner {
                 }
             }
         }
+    }
+
+    /// The folder of a file job, resolved, checked and opened once
+    /// ([`OutputFolder`]). An agent's job is held to the config-dir rule
+    /// here, at the write.
+    fn open_folder(&self, job: &FrozenJob) -> Result<OutputFolder, String> {
+        let dir = job
+            .folder
+            .as_ref()
+            .ok_or_else(|| NEEDS_FOLDER.to_string())?;
+        let agent = match job.origin {
+            Origin::Agent => Some(self.config_dir.as_deref().ok_or_else(|| {
+                "internal: an agent's job needs the config dir to check its folder".to_string()
+            })?),
+            Origin::User => None,
+        };
+        let target = resolve_folder(dir, agent)?;
+        self.folder_hook(FolderStage::Checked);
+        let (base, missing) = flatcraft_device::fsio::Dir::open_deepest(&target)
+            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        self.folder_hook(FolderStage::Opened);
+        Ok(OutputFolder {
+            shown: dir.clone(),
+            base,
+            missing,
+        })
     }
 
     /// The cut log entry of a job that ran, and what its machine now
@@ -955,7 +1112,9 @@ impl JobRunner {
                 MachineKind::Usb => Target::Usb,
                 MachineKind::File | MachineKind::Export => Target::File { files },
             },
-            calibration: None,
+            // A calibration series tested blade offsets: never a cut of
+            // the material.
+            calibration: first.result.as_ref().and_then(|r| r.calibration.clone()),
             machine_id: Some(job.machine.clone()),
             machine: Some(machine_name),
             end: Some(end.clone()),
@@ -984,8 +1143,20 @@ impl JobRunner {
                 Err(e) => eprintln!("warning: cannot store the job's picture: {e}"),
             }
         }
-        if let Err(e) = cutlog::append(dir, &entry) {
-            eprintln!("warning: the job ran, but the cut log could not be written: {e}");
+        let logged = match cutlog::append(dir, &entry) {
+            Ok(()) => Ok(entry.id.clone()),
+            Err(e) => {
+                eprintln!("warning: the job ran, but the cut log could not be written: {e}");
+                Err(format!(
+                    "The job was sent, but the cut log could not be written: {e}"
+                ))
+            }
+        };
+        if let Some(e) = self.lock().entry(id) {
+            match logged {
+                Ok(entry) => e.cut_log_entry = Some(entry),
+                Err(text) => e.cut_log_error = Some(text),
+            }
         }
         // The last step that ran is what the machine holds now.
         let last = steps
@@ -1030,8 +1201,17 @@ fn step_file_name(job: &FrozenJob, i: usize) -> String {
 /// taken) into `folder`, made when missing. The name is taken with an
 /// empty placeholder first and filled through a temp file, so no file is
 /// ever replaced and a half-written file never shows under its name.
-fn write_export(folder: &Path, name: &str, ext: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
-    let (base, missing) = checked_folder(folder).map_err(std::io::Error::other)?;
+fn write_export(
+    folder: OutputFolder,
+    name: &str,
+    ext: &str,
+    bytes: &[u8],
+) -> std::io::Result<PathBuf> {
+    let OutputFolder {
+        shown: folder,
+        base,
+        missing,
+    } = folder;
     let dir = base.create_dirs(&missing)?;
     for n in 1..=MAX_SUFFIX {
         let file = if n == 1 {

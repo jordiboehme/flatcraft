@@ -14,6 +14,7 @@ use flatcraft_device::{
     TransportError,
 };
 use flatcraft_engine::cutlog::{self, JobEnd, Target, Verdict};
+use flatcraft_engine::jobs::runner::OutputFolder;
 use flatcraft_engine::jobs::{
     CheckReason, FrozenJob, JobId, JobRunner, JobState, Payload, StepState, TransportFactory,
     freeze, snapshot_of,
@@ -140,13 +141,13 @@ impl TransportFactory for Fake {
         &self,
         machine: &Machine,
         _profile: &PlotterProfile,
-        folder: Option<PathBuf>,
+        folder: Option<OutputFolder>,
         _estimate_s: f64,
     ) -> Result<Box<dyn Transport + Send>, TransportError> {
         Ok(Box::new(FakeTransport {
             script: Arc::clone(&self.0),
             machine: machine.name.clone(),
-            folder,
+            folder: folder.map(|f| f.shown),
         }))
     }
 }

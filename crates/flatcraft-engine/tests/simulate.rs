@@ -933,7 +933,7 @@ fn float_simulation_plans_in_floats() {
 }
 
 /// A float run's job is planned in exact numbers the plotter cannot take:
-/// it has no bytes and `send_built` refuses it before the gate, while the
+/// it has no bytes and `freeze_built` refuses it before it is queued, while the
 /// device run's job is a real one.
 #[test]
 fn a_float_run_job_is_never_sent() {
@@ -944,12 +944,14 @@ fn a_float_run_job_is_never_sent() {
     let float = simulate::compute(simulate::snapshot(&s, None, SimGrid::Float).unwrap()).unwrap();
     assert!(float.job.simulation_only);
     assert!(float.job.job.bytes.is_empty());
-    let err = flatcraft_engine::job::send_built(
-        &mut s,
-        &plotter,
-        float.job.clone(),
-        "float".into(),
-        Origin::User,
+    let mut machine = s.machines.list[0].clone();
+    machine.profile_id = plotter.id.clone();
+    let err = flatcraft_engine::jobs::freeze::freeze_built(
+        &s,
+        s.doc().id(),
+        &machine,
+        std::sync::Arc::new(float.job.clone()),
+        Some("float".into()),
     )
     .unwrap_err();
     assert_eq!(

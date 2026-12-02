@@ -5,6 +5,7 @@
 pub mod check;
 pub mod freeze;
 pub mod runner;
+pub mod send;
 pub mod state;
 
 pub use freeze::{freeze, snapshot_of};

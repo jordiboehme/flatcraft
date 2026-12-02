@@ -670,7 +670,6 @@ pub fn save_unlocked(
             job = Some(begin_save(s, p, origin)?);
             Ok(Value::Null)
         });
-        s.prune_pending();
         begun?;
     }
     let job = job.expect("begun");
@@ -679,15 +678,13 @@ pub fn save_unlocked(
     let mut s = lock();
     let mut job = Some(job);
     let mut written = Some(written);
-    let result = caught(&mut s, &mut |s| {
+    caught(&mut s, &mut |s| {
         finish_save(
             s,
             job.take().expect("runs once"),
             written.take().expect("runs once"),
         )
-    });
-    s.prune_pending();
-    result
+    })
 }
 
 /// The picture a project file carries (`thumbnail.png`): the canvas view
@@ -1253,7 +1250,6 @@ pub(crate) mod tests {
                 "x.dxf",
                 json!({ "format": "dxf", "scope": "all" }),
             ),
-            ("job.send", "", json!({ "name": "swap" })),
         ];
         for (n, (id, file, params)) in cases.into_iter().enumerate() {
             let before = listing(config.path());
@@ -1268,9 +1264,6 @@ pub(crate) mod tests {
             let mut params = params;
             match id {
                 "tools.test_patterns" => params["svg_path"] = json!(real.join(file)),
-                "job.send" => {
-                    s.machines = crate::machines::Machines::seeded(real.clone());
-                }
                 _ => params["path"] = json!(real.join(file)),
             }
             let r = s.execute(id, params, Origin::Agent);

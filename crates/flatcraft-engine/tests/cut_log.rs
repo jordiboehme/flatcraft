@@ -10,8 +10,9 @@ use serde_json::{Value, json};
 
 fn session(dir: &tempfile::TempDir) -> Session {
     let profiles = ProfileStore::load(dir.path()).unwrap();
-    flatcraft_engine::machines::Machines::seeded(dir.path().join("output"))
-        .save(dir.path())
+    // Seeded once: a second session on the same folder (another window)
+    // sees the same machines.
+    flatcraft_engine::machines::Machines::seed_if_missing(dir.path(), &dir.path().join("output"))
         .unwrap();
     let prefs = Preferences::default();
     Session::new(profiles, prefs, false, dir.path().to_path_buf())

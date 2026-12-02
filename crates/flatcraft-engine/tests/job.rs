@@ -1,7 +1,6 @@
 //! Job building, File Output and the send gate.
 
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use flatcraft_device::gpgl::check_safe;
 use flatcraft_device::{ProfileStore, TransportSpec};
@@ -102,8 +101,13 @@ fn send_square_to_file_output_end_to_end() {
     let note = format!("object {id} 'square', path 0, pass 1");
     assert!(txt.lines().any(|l| l.ends_with(&note)), "{txt}");
 
-    // The session byte log has the job, and last_job remembers the send.
-    let logged: Vec<u8> = s.byte_log.entries().flat_map(|e| e.bytes.clone()).collect();
+    // The runner's byte log has the job, and last_job remembers the send.
+    let logged: Vec<u8> = s
+        .jobs
+        .byte_log()
+        .entries()
+        .flat_map(|e| e.bytes.clone())
+        .collect();
     assert_eq!(logged, bytes);
     let last = s.doc().last_job().unwrap();
     assert_eq!(last.job.bytes, bytes);
@@ -223,7 +227,7 @@ fn send_empty_document_is_refused_and_writes_nothing() {
         CommandError::Refused("Nothing to cut: no visible object has cut paths.".into())
     );
     assert!(files(d.out.path()).is_empty());
-    assert!(s.byte_log.is_empty());
+    assert!(s.jobs.byte_log().is_empty());
 
     // Only hidden objects: the same.
     let id = import_square(&mut s, "square");
@@ -512,10 +516,12 @@ fn agent_job_names_never_reach_the_config_dir() {
     }
     assert!(!d.config.path().join("mcp-token").exists());
     // Only FlatCraft's own cut log, which every completed send adds to,
-    // its lock file, and the machines the test saved.
+    // with its lock file and the job pictures, and the machines the test
+    // saved.
     assert_eq!(
         files(d.config.path()),
         [
+            flatcraft_engine::cutlog::THUMBNAIL_DIR,
             flatcraft_engine::cutlog::FILE,
             flatcraft_engine::cutlog::LOCK_FILE,
             flatcraft_engine::machines::FILE_NAME
@@ -552,6 +558,8 @@ fn agent_file_output_into_config_dir_is_refused() {
 fn agent_may_use_the_config_output_fallback() {
     let d = dirs();
     let out = d.config.path().join("output");
+    // An agent never sends to a folder that is missing: it would ask.
+    std::fs::create_dir(&out).unwrap();
     let mut s = session_into(&d, &out);
     import_square(&mut s, "square");
     let r = s
@@ -605,11 +613,25 @@ fn agent_headless_usb_refused() {
     );
 }
 
+/// With a window, an agent's knife job is queued and waits at its start
+/// check for the person.
 #[test]
-fn agent_ui_usb_needs_confirmation() {
-    assert_eq!(
-        check_send(Origin::Agent, &usb(), &Preferences::default(), true),
-        GateDecision::NeedsConfirmation
+fn agent_ui_usb_waits_at_its_check() {
+    for knife in [usb(), TransportSpec::Test] {
+        assert_eq!(
+            check_send(Origin::Agent, &knife, &Preferences::default(), true),
+            GateDecision::Allow
+        );
+    }
+    assert_ne!(
+        check_send(
+            Origin::Agent,
+            &TransportSpec::Test,
+            &Preferences::default(),
+            false
+        ),
+        GateDecision::Allow,
+        "headless, the test machine is a knife machine too"
     );
 }
 
@@ -663,7 +685,7 @@ fn usb_send_reports_not_available_in_m1() {
         CommandError::Refused(flatcraft_engine::job::USB_NOT_AVAILABLE.into())
     );
     assert!(files(d.out.path()).is_empty());
-    assert!(s.byte_log.is_empty());
+    assert!(s.jobs.byte_log().is_empty());
 }
 
 #[test]
@@ -681,7 +703,6 @@ fn agent_headless_usb_send_is_refused_by_the_gate() {
         panic!("{e}")
     };
     assert!(msg.contains("headless"), "{msg}");
-    assert!(s.pending_send().is_none());
 }
 
 #[test]
@@ -701,7 +722,6 @@ fn agent_with_pref_reaches_the_usb_transport() {
         e,
         CommandError::Refused(flatcraft_engine::job::USB_NOT_AVAILABLE.into())
     );
-    assert!(s.pending_send().is_none());
 }
 
 #[test]
@@ -719,47 +739,23 @@ fn agent_cannot_self_confirm() {
         .unwrap_err();
     assert!(matches!(e, CommandError::InvalidParams(_)), "{e}");
     assert!(e.to_string().contains("confirmed"), "{e}");
-    assert!(s.pending_send().is_none());
-    assert!(s.byte_log.is_empty());
+    assert!(s.jobs.byte_log().is_empty());
     assert!(files(d.out.path()).is_empty());
 
-    // Without it, the send waits for the person.
+    // Without it, nothing reaches a device that is not there yet.
     let e = s
         .execute("job.send", json!({ "name": "wait" }), Origin::Agent)
         .unwrap_err();
     assert_eq!(
         e,
-        CommandError::Refused("Waiting for confirmation in the FlatCraft window.".into())
-    );
-    let pending = s.pending_send().cloned().unwrap();
-    assert_eq!(pending.name, "wait");
-    assert!(s.byte_log.is_empty());
-    assert!(files(d.out.path()).is_empty());
-
-    // Sending again replaces the pending request; it never sends.
-    s.execute("job.send", json!({ "name": "again" }), Origin::Agent)
-        .unwrap_err();
-    let newer = s.pending_send().cloned().unwrap();
-    assert_ne!(newer.id, pending.id);
-    assert_eq!(newer.name, "again");
-
-    // No registry command confirms.
-    assert!(registry::all().iter().all(|c| !c.id().contains("confirm")));
-
-    // A wrong id changes nothing.
-    let e = s.confirm_pending(pending.id, Instant::now()).unwrap_err();
-    assert!(matches!(e, CommandError::NotFound(_)), "{e}");
-    assert_eq!(s.pending_send(), Some(&newer));
-
-    // The GUI confirms: it runs as the user and reaches the USB transport.
-    let e = s.confirm_pending(newer.id, Instant::now()).unwrap_err();
-    assert_eq!(
-        e,
         CommandError::Refused(flatcraft_engine::job::USB_NOT_AVAILABLE.into())
     );
-    assert!(s.pending_send().is_none());
-    let e = s.confirm_pending(newer.id, Instant::now()).unwrap_err();
-    assert!(matches!(e, CommandError::NotFound(_)), "{e}");
+    assert!(s.jobs.byte_log().is_empty());
+    assert!(files(d.out.path()).is_empty());
+
+    // No registry command confirms; jobs.start is refused for an agent
+    // without the preference (see the commands tests).
+    assert!(registry::all().iter().all(|c| !c.id().contains("confirm")));
 }
 
 // ---------------------------------------------------------------- preferences
@@ -792,121 +788,39 @@ fn preferences_roundtrip() {
     assert_eq!(Preferences::load(d.config.path()), p);
 }
 
-// ---------------------------------------------------------------- confirmation snapshot
-
-fn bytes_have(bytes: &[u8], needle: &[u8]) -> bool {
-    bytes.windows(needle.len()).any(|w| w == needle)
-}
-
-/// A session with a window, the USB plotter, a square and speed 3, force 20.
-fn usb_ui_session(d: &Dirs) -> Session {
-    let mut s = session_with(d, prefs(d), true);
-    import_square(&mut s, "square");
-    run(
-        &mut s,
-        "job.set_plotter",
-        json!({ "id": "silhouette-cameo-2" }),
-    );
-    run(
-        &mut s,
-        "job.set_overrides",
-        json!({ "speed": 3, "force": 20 }),
-    );
-    s
-}
-
-fn request(s: &mut Session) -> u64 {
-    let e = s
-        .execute("job.send", json!({ "name": "snap" }), Origin::Agent)
-        .unwrap_err();
-    assert_eq!(
-        e,
-        CommandError::Refused("Waiting for confirmation in the FlatCraft window.".into())
-    );
-    s.pending_send().unwrap().id
-}
-
-#[test]
-fn confirm_sends_the_snapshot_not_the_current_document() {
-    let d = dirs();
-    let mut s = usb_ui_session(&d);
-    let id = request(&mut s);
-    let snapshot = s.pending_send().cloned().unwrap();
-    assert!(bytes_have(&snapshot.job.bytes, b"!3\x03"));
-    assert!(bytes_have(&snapshot.job.bytes, b"FX20\x03"));
-    check_safe(&snapshot.job.bytes).unwrap();
-    assert_eq!(snapshot.plotter_id, "silhouette-cameo-2");
-    assert!(matches!(snapshot.transport, TransportSpec::Usb { .. }));
-    assert_eq!(snapshot.doc, s.doc().id());
-    assert_eq!(snapshot.summary.toolpaths, 1);
-    assert_eq!((snapshot.summary.speed, snapshot.summary.force), (3, 20));
-    assert_eq!(snapshot.summary.passes, 1);
-    assert!(snapshot.summary.cut_mm > 119.0);
-
-    // The agent raises the force and empties the document after asking.
-    run(&mut s, "job.set_overrides", json!({ "force": 30 }));
-    let ids: Vec<u64> = s.doc().document.objects.iter().map(|o| o.id.0).collect();
-    run(&mut s, "object.delete", json!({ "ids": ids }));
-    assert!(s.doc().document.objects.is_empty());
-    assert_eq!(s.pending_send().unwrap().job.bytes, snapshot.job.bytes);
-
-    // Confirming sends the snapshot: it reaches the USB transport and never rebuilds.
-    let e = s.confirm_pending(id, Instant::now()).unwrap_err();
-    assert_eq!(
-        e,
-        CommandError::Refused(flatcraft_engine::job::USB_NOT_AVAILABLE.into())
-    );
-    assert!(s.pending_send().is_none());
-    assert!(files(d.out.path()).is_empty());
-}
-
+/// A knife job that cannot be planned never queues: the agent gets the
+/// reason at once.
 #[test]
 fn build_errors_go_straight_back_to_the_agent() {
     let d = dirs();
-    let mut s = session_with(&d, prefs(&d), true);
-    run(
-        &mut s,
-        "job.set_plotter",
-        json!({ "id": "silhouette-cameo-2" }),
+    let profiles = ProfileStore::load(d.config.path()).unwrap();
+    let mut m = Machines::seeded(d.out.path().to_path_buf());
+    let bench = m.add(
+        &flatcraft_device::PresetInfo {
+            id: "test-machine".into(),
+            name: "Bench".into(),
+            system: true,
+            inherits: None,
+            simulator: false,
+            developer: true,
+            import_hint: None,
+        },
+        d.out.path(),
     );
-    let e = s.execute("job.send", json!({}), Origin::Agent).unwrap_err();
+    m.save(d.config.path()).unwrap();
+    let p = Preferences {
+        developer: true,
+        ..prefs(&d)
+    };
+    let mut s = Session::new(profiles, p, true, d.config.path().to_path_buf());
+    let e = s
+        .execute("job.send", json!({ "machine_id": bench.0 }), Origin::Agent)
+        .unwrap_err();
     assert_eq!(
         e,
         CommandError::Refused("Nothing to cut: no visible object has cut paths.".into())
     );
-    assert!(s.pending_send().is_none());
-}
-
-#[test]
-fn closing_the_requesting_document_drops_the_pending_send() {
-    let d = dirs();
-    let mut s = usb_ui_session(&d);
-    request(&mut s);
-    run(&mut s, "document.new", json!({}));
-    assert!(s.pending_send().is_some());
-    run(
-        &mut s,
-        "document.close",
-        json!({ "index": 0, "discard_changes": true }),
-    );
-    assert!(s.pending_send().is_none());
-}
-
-#[test]
-fn switching_documents_keeps_the_snapshot() {
-    let d = dirs();
-    let mut s = usb_ui_session(&d);
-    let id = request(&mut s);
-    let bytes = s.pending_send().unwrap().job.bytes.clone();
-    run(&mut s, "document.new", json!({}));
-    assert_eq!(s.active, 1);
-    assert!(s.doc().document.objects.is_empty());
-    assert_eq!(s.pending_send().unwrap().job.bytes, bytes);
-    let e = s.confirm_pending(id, Instant::now()).unwrap_err();
-    assert_eq!(
-        e,
-        CommandError::Refused(flatcraft_engine::job::USB_NOT_AVAILABLE.into())
-    );
+    assert!(s.jobs.jobs().is_empty(), "nothing was queued");
 }
 
 #[test]
@@ -967,83 +881,13 @@ fn a_relative_output_folder_is_refused() {
 }
 
 #[test]
-fn a_cloned_document_gets_a_new_id_and_drops_the_pending_send() {
+fn a_cloned_document_gets_a_new_id() {
     let d = dirs();
-    let mut s = usb_ui_session(&d);
-    request(&mut s);
+    let mut s = session(&d);
+    import_square(&mut s, "square");
     let original = s.doc().id();
     let copy = s.doc().clone();
     assert_ne!(copy.id(), original);
-    // Replacing the document with its clone ends the pending send.
-    s.docs[0] = copy;
-    run(&mut s, "document.state", json!({}));
-    assert!(s.pending_send().is_none());
-}
-
-/// The pending send is stamped by the session clock (the window's clock
-/// in the app), not by the real one.
-#[test]
-fn a_pending_send_is_stamped_by_the_session_clock() {
-    let d = dirs();
-    let mut s = usb_ui_session(&d);
-    let fixed = std::time::Instant::now() + std::time::Duration::from_secs(3600);
-    s.clock = flatcraft_engine::session::AgentClock(std::sync::Arc::new(move || fixed));
-    request(&mut s);
-    assert_eq!(s.pending_send().unwrap().requested_at, fixed);
-}
-
-#[test]
-fn a_pending_send_expires_after_five_minutes() {
-    use flatcraft_engine::session::PENDING_TTL;
-    let d = dirs();
-    let mut s = usb_ui_session(&d);
-    request(&mut s);
-    let asked = s.pending_send().unwrap().requested_at;
-    assert_eq!(PENDING_TTL, std::time::Duration::from_secs(300));
-    assert!(!s.expire_pending(asked + PENDING_TTL - std::time::Duration::from_millis(1)));
-    assert!(s.pending_send().is_some());
-    assert!(s.expire_pending(asked + PENDING_TTL));
-    assert!(s.pending_send().is_none());
-    assert!(!s.expire_pending(asked + PENDING_TTL));
-}
-
-#[test]
-fn deny_drops_only_the_named_request() {
-    let d = dirs();
-    let mut s = usb_ui_session(&d);
-    let id = request(&mut s);
-    assert!(!s.deny_pending(id + 1));
-    assert!(s.pending_send().is_some());
-    assert!(s.deny_pending(id));
-    assert!(s.pending_send().is_none());
-    let e = s.confirm_pending(id, Instant::now()).unwrap_err();
-    assert!(matches!(e, CommandError::NotFound(_)), "{e}");
-}
-
-#[test]
-fn confirm_uses_the_clock_it_is_given() {
-    use flatcraft_engine::session::{PENDING_EXPIRED, PENDING_TTL};
-    let d = dirs();
-    let mut s = usb_ui_session(&d);
-    let id = request(&mut s);
-    let asked = s.pending_send().unwrap().requested_at;
-    // Just in time: the request reaches the (missing) USB transport.
-    let e = s
-        .confirm_pending(
-            id,
-            asked + PENDING_TTL - std::time::Duration::from_millis(1),
-        )
-        .unwrap_err();
-    assert_eq!(
-        e,
-        CommandError::Refused(flatcraft_engine::job::USB_NOT_AVAILABLE.into())
-    );
-    // Too late by the caller's clock: refused and dropped.
-    let id = request(&mut s);
-    let asked = s.pending_send().unwrap().requested_at;
-    let e = s.confirm_pending(id, asked + PENDING_TTL).unwrap_err();
-    assert_eq!(e, CommandError::Refused(PENDING_EXPIRED.into()));
-    assert!(s.pending_send().is_none());
 }
 
 #[test]
@@ -1157,4 +1001,194 @@ fn no_mat_media_turns_it_on() {
         no_mat[0] < no_mat[1],
         "no mat cuts in feed bands: {no_mat:?}"
     );
+}
+
+// ------------------------------------------------- folders at the write
+
+/// A session on `config` whose File Output machine saves into `folder`,
+/// with a square.
+#[cfg(unix)]
+fn saving_into(config: &Path, folder: PathBuf) -> Session {
+    let profiles = ProfileStore::load(config).unwrap();
+    Machines::seeded(folder).save(config).unwrap();
+    let mut s = Session::new(
+        profiles,
+        Preferences::default(),
+        false,
+        config.to_path_buf(),
+    );
+    import_square(&mut s, "sq");
+    s
+}
+
+/// The files in `dir` but the cut log the send adds there.
+#[cfg(unix)]
+fn listing(dir: &Path) -> Vec<String> {
+    files(dir)
+        .into_iter()
+        .filter(|n| {
+            !n.starts_with("cut-log")
+                && n != flatcraft_engine::machines::FILE_NAME
+                && !n.starts_with("machines.toml")
+        })
+        .collect()
+}
+
+/// Carry from the click to the write: an agent's folder that is fine at
+/// the click and is swapped for a link into the config dir before the
+/// runner writes. The runner checks the folder again at the write, so
+/// nothing lands in the config dir and the job fails with the reason.
+#[cfg(unix)]
+#[test]
+fn an_agent_folder_swapped_for_a_link_after_the_click_is_refused_at_the_write() {
+    let config = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let out = elsewhere.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let mut s = saving_into(config.path(), out.clone());
+    let before = listing(config.path());
+    let (from, cfg) = (out.clone(), config.path().to_path_buf());
+    s.jobs.set_pick_hook(move |_, _| {
+        std::fs::remove_dir(&from).unwrap();
+        std::os::unix::fs::symlink(&cfg, &from).unwrap();
+    });
+    let e = s
+        .execute("job.send", json!({ "name": "swap" }), Origin::Agent)
+        .unwrap_err();
+    let CommandError::Failed(text) = &e else {
+        panic!("{e}")
+    };
+    assert!(
+        text.contains("agents may not write into the FlatCraft config directory"),
+        "{text}"
+    );
+    assert_eq!(
+        listing(config.path()),
+        before,
+        "nothing went into the config dir"
+    );
+}
+
+/// A link in the output folder's path re-pointed into the config dir
+/// after the runner checked and opened the folder: the job still goes to
+/// the folder that was checked, and the reply names the folder as given.
+#[cfg(unix)]
+#[test]
+fn a_link_re_pointed_after_the_check_does_not_redirect_file_output() {
+    let config = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let real = elsewhere.path().join("real");
+    std::fs::create_dir_all(real.join("jobs")).unwrap();
+    let via = elsewhere.path().join("via");
+    std::os::unix::fs::symlink(&real, &via).unwrap();
+    let out = via.join("jobs");
+    let mut s = saving_into(config.path(), out.clone());
+    let cfg = config.path().to_path_buf();
+    std::fs::create_dir(cfg.join("jobs")).unwrap();
+    let link = via.clone();
+    s.jobs.set_folder_hook(move |stage| {
+        if stage == flatcraft_engine::jobs::runner::FolderStage::Opened {
+            std::fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(&cfg, &link).unwrap();
+        }
+    });
+    let r = s
+        .execute("job.send", json!({ "name": "swap" }), Origin::Agent)
+        .unwrap();
+    assert!(
+        !config.path().join("jobs/swap.gpgl").exists(),
+        "the job went through the re-pointed link"
+    );
+    assert!(real.join("jobs/swap.gpgl").exists());
+    assert_eq!(
+        sent_paths(&r)[0],
+        out.join("swap.gpgl"),
+        "the folder as given"
+    );
+}
+
+/// A real output folder, moved away and replaced by a link to the config
+/// dir after the runner opened it, does not redirect File Output: the
+/// files land in the folder that was opened. Swapped after the check and
+/// before the open, the open does not follow the link and the job fails.
+#[cfg(unix)]
+#[test]
+fn a_folder_swapped_for_a_link_does_not_redirect_file_output() {
+    use flatcraft_engine::jobs::runner::FolderStage;
+    for stage in [FolderStage::Opened, FolderStage::Checked] {
+        let config = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let real = elsewhere.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let mut s = saving_into(config.path(), real.clone());
+        let before = listing(config.path());
+        let moved = elsewhere.path().join("moved");
+        let (from, to, cfg) = (real.clone(), moved.clone(), config.path().to_path_buf());
+        s.jobs.set_folder_hook(move |at| {
+            if at == stage {
+                std::fs::rename(&from, &to).unwrap();
+                std::os::unix::fs::symlink(&cfg, &from).unwrap();
+            }
+        });
+        let r = s.execute("job.send", json!({ "name": "swap" }), Origin::Agent);
+        assert_eq!(
+            listing(config.path()),
+            before,
+            "{stage:?}: the job went into the config dir"
+        );
+        match stage {
+            FolderStage::Opened => {
+                let r = r.unwrap();
+                assert!(moved.join("swap.gpgl").is_file());
+                assert_eq!(
+                    sent_paths(&r)[0],
+                    real.join("swap.gpgl"),
+                    "the folder as given"
+                );
+            }
+            FolderStage::Checked => {
+                assert!(r.is_err(), "{r:?}");
+                assert!(!moved.join("swap.gpgl").exists());
+            }
+        }
+    }
+}
+
+/// Errors name the output folder as the person set it, not the folder
+/// it resolves to.
+#[cfg(unix)]
+#[test]
+fn file_output_errors_name_the_folder_as_given() {
+    let config = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let real = elsewhere.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    // A file where the job folder should be: creating it fails.
+    std::fs::write(real.join("jobs"), "not a folder").unwrap();
+    let via = elsewhere.path().join("via");
+    std::os::unix::fs::symlink(&real, &via).unwrap();
+    let mut s = saving_into(config.path(), via.join("jobs"));
+    let e = s
+        .execute("job.send", json!({ "name": "named" }), Origin::User)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains(&via.join("jobs").display().to_string()), "{e}");
+    assert!(!e.contains("real"), "{e}");
+}
+
+/// An output folder an agent names with a `..` after a folder that does
+/// not exist is refused, not guessed.
+#[cfg(unix)]
+#[test]
+fn an_unresolvable_output_folder_is_not_guessed() {
+    let config = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(config.path(), elsewhere.path().join("cfglink")).unwrap();
+    let dir = elsewhere.path().join("cfglink/nonexist/../jobs");
+    let mut s = saving_into(config.path(), dir);
+    let e = s
+        .execute("job.send", json!({ "name": "dots" }), Origin::Agent)
+        .unwrap_err();
+    assert!(matches!(e, CommandError::Refused(_)), "{e}");
+    assert!(!config.path().join("jobs").exists());
 }

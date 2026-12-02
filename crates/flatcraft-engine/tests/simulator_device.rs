@@ -78,8 +78,7 @@ fn sending_to_the_simulator_writes_nothing() {
     assert!(files(d.out.path()).is_empty());
     assert_eq!(s.cut_log().entries.len(), log_before);
     assert!(s.doc().last_sent().is_none());
-    assert!(s.byte_log.is_empty());
-    assert!(s.pending_send().is_none());
+    assert!(s.jobs.byte_log().is_empty());
 }
 
 #[test]
@@ -93,7 +92,6 @@ fn an_agent_may_send_to_the_simulator_without_confirmation() {
         .execute("job.send", json!({}), Origin::Agent)
         .unwrap_or_else(|e| panic!("{e}"));
     assert_eq!(r["simulated"], json!(true), "{r}");
-    assert!(s.pending_send().is_none());
     assert!(files(d.out.path()).is_empty());
 }
 
@@ -295,7 +293,6 @@ fn a_host_simulator_send_simulates_off_the_lock() {
         "the run is kept as the last simulation"
     );
     assert!(s.doc().last_sent().is_none());
-    assert!(s.pending_send().is_none());
     assert!(files(d.out.path()).is_empty());
     assert_eq!(
         r["toolpaths"].as_u64().unwrap() as usize,
@@ -341,8 +338,7 @@ fn the_simulator_only_send_refuses_a_real_plotter() {
         let s = shared.lock().unwrap();
         assert!(files(d.out.path()).is_empty(), "{real}");
         assert!(s.cut_log().entries.is_empty());
-        assert!(s.pending_send().is_none());
-        assert!(s.byte_log.is_empty());
+        assert!(s.jobs.byte_log().is_empty());
     }
     // On a simulator it simulates, in a tab that is not active too.
     let d = dirs();

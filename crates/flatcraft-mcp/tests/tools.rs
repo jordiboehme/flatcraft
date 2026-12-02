@@ -614,3 +614,21 @@ async fn agent_writes_into_the_config_dir_are_refused() {
     assert!(text(&r).contains("config directory"), "{}", text(&r));
     assert!(!svg.exists());
 }
+
+/// Agents read a job's start check (jobs.get) before they confirm it
+/// (jobs.start), and the old "the person confirms the send" wording is
+/// gone: an agent's knife job waits for the person at its check.
+#[test]
+fn the_mcp_instructions_say_to_read_the_check_first() {
+    let text = flatcraft_mcp::server::INSTRUCTIONS;
+    let get = text.find("jobs.get").expect("names jobs.get");
+    let start = text.find("jobs.start").expect("names jobs.start");
+    assert!(get < start, "jobs.get comes first: {text}");
+    assert!(text.contains("check"), "{text}");
+    assert!(text.contains("machines.list"), "{text}");
+    assert!(
+        !text.contains("with a window open the person confirms it"),
+        "{text}"
+    );
+    assert!(!text.contains('\u{2014}'), "no em-dash");
+}
