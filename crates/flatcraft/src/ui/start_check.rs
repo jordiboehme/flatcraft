@@ -25,7 +25,9 @@ use std::sync::Arc;
 use egui::{RichText, Ui};
 use flatcraft_engine::jobs::JobId;
 use flatcraft_engine::jobs::JobRunner;
+use flatcraft_engine::jobs::runner::OTHER_CHECK;
 use flatcraft_engine::jobs::state::{Check, CheckReason, JobState, ToolLine};
+use flatcraft_engine::session::CommandError;
 use flatcraft_engine::session::Origin;
 
 use super::dialog::{Answer, Dialog, Kind};
@@ -252,6 +254,9 @@ pub struct StartChecks {
     dismissed: HashSet<Key>,
     /// The job whose check the person asked for (a message's button).
     asked: Option<JobId>,
+    /// The job whose check stepped aside for another dialog: it comes
+    /// back first once that dialog is closed.
+    aside: Option<JobId>,
     /// The runner's revision at the last look.
     scanned: Option<u64>,
     /// The jobs waiting at a start check, in the runner's order.
@@ -417,8 +422,9 @@ pub fn show(
 impl super::FlatCraftApp {
     /// Opens the start check of the first job that waits at one, keeps
     /// the open one current, and drops it when its job no longer waits.
-    /// No new check opens while another dialog is open. Never call it
-    /// while holding the session lock.
+    /// One dialog at a time: while another dialog is open, the open check
+    /// steps aside (the job keeps waiting) and comes back after it, and no
+    /// new check opens. Never call it while holding the session lock.
     pub(crate) fn pump_start_checks(&mut self, ctx: &egui::Context) {
         let (runner, has_ui) = {
             let s = super::lock(&self.session);
@@ -463,12 +469,21 @@ impl super::FlatCraftApp {
                 _ => true,
             });
         }
-        if self.ui.start_check.open.is_some() || super::other_modal_open(&self.ui) {
+        if super::other_modal_open(&self.ui) {
+            let sc = &mut self.ui.start_check;
+            if let Some(open) = sc.open.take() {
+                sc.aside = Some(open.job);
+            }
+            return;
+        }
+        if self.ui.start_check.open.is_some() {
             return;
         }
         let sc = &mut self.ui.start_check;
         let asked = sc.asked.take();
+        let aside = sc.aside.take();
         let next = asked
+            .or(aside)
             .and_then(|a| sc.waits.iter().find(|(id, _)| *id == a))
             .or_else(|| {
                 sc.waits
@@ -506,8 +521,21 @@ impl super::FlatCraftApp {
         let runner: Arc<JobRunner> = Arc::clone(&super::lock(&self.session).jobs);
         match answer {
             Answer::Primary => {
-                if let Err(e) = runner.start(open.job, Origin::User, false) {
-                    self.toast(Toast::error(super::person_text(&e)));
+                let c = &open.check;
+                match runner.start_if(open.job, c.step_index, &c.reason, Origin::User, false) {
+                    Ok(()) => {}
+                    // The job waits at another check than the one shown:
+                    // show that one, with its quiet moment.
+                    Err(CommandError::Refused(why)) if why == OTHER_CHECK => {
+                        if let Some(JobState::Waiting(c)) = runner.get(open.job).map(|j| j.state)
+                            && is_start_check(&c)
+                        {
+                            let drawing = runner.frozen(open.job).map(|j| Arc::clone(&j.thumbnail));
+                            self.ui.start_check.open =
+                                Some(StartCheck::new(open.job, c, drawing).opened_by_itself(now));
+                        }
+                    }
+                    Err(e) => self.toast(Toast::error(super::person_text(&e))),
                 }
             }
             Answer::Secondary => runner.stop(open.job),

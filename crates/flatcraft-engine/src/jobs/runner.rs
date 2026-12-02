@@ -31,6 +31,11 @@ pub const AGENT_START_REFUSAL: &str = "The person has to start this at the FlatC
 /// Refusal of a start of a job that does not wait for one.
 pub const NOT_WAITING: &str = "This job is not waiting for a start.";
 
+/// Refusal of [`JobRunner::start_if`] when the job waits at another check
+/// than the one that was shown.
+pub const OTHER_CHECK: &str =
+    "This job now waits at another check. Look at it again before you start.";
+
 /// `jobs.start` on a job that waits for a folder.
 pub const FOLDER_WAIT_START: &str =
     "This job waits for a folder. The person picks one at the FlatCraft window.";
@@ -568,6 +573,31 @@ impl JobRunner {
         origin: Origin,
         allow_agent_cuts: bool,
     ) -> Result<(), CommandError> {
+        self.start_checked(id, None, origin, allow_agent_cuts)
+    }
+
+    /// [`Self::start`], only while job `id` still waits at the check of
+    /// step `step` (0-based) for `reason`: the check that was shown. A job
+    /// that waits at another check is refused with [`OTHER_CHECK`], so a
+    /// click on a check that is out of date never starts the next step.
+    pub fn start_if(
+        &self,
+        id: JobId,
+        step: usize,
+        reason: &CheckReason,
+        origin: Origin,
+        allow_agent_cuts: bool,
+    ) -> Result<(), CommandError> {
+        self.start_checked(id, Some((step, reason)), origin, allow_agent_cuts)
+    }
+
+    fn start_checked(
+        &self,
+        id: JobId,
+        shown: Option<(usize, &CheckReason)>,
+        origin: Origin,
+        allow_agent_cuts: bool,
+    ) -> Result<(), CommandError> {
         {
             let mut g = self.lock();
             let e = g
@@ -576,6 +606,11 @@ impl JobRunner {
             let JobState::Waiting(check) = &e.state else {
                 return Err(CommandError::Refused(NOT_WAITING.into()));
             };
+            if let Some((step, reason)) = shown
+                && (check.step_index != step || check.reason != *reason)
+            {
+                return Err(CommandError::Refused(OTHER_CHECK.into()));
+            }
             if check.reason == CheckReason::Folder {
                 return Err(CommandError::Refused(FOLDER_WAIT_START.into()));
             }

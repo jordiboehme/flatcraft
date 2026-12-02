@@ -2432,9 +2432,6 @@ impl FlatCraftApp {
         self.ui.cut.sim_view = true;
     }
 
-    /// The toast of a finished send: the written files and a link that
-    /// shows them in the file manager.
-    /// `material` is the material of the send: its test cut card folds.
     /// True when the queued job of the send reply `result` has an
     /// unfinished job ahead of it on its machine. Never call it while
     /// holding the session lock.
@@ -2451,6 +2448,9 @@ impl FlatCraftApp {
             .any(|j| j.machine == me.machine && j.id < me.id && j.state.is_active())
     }
 
+    /// The toast of a finished send: the written files and a link that
+    /// shows them in the file manager.
+    /// `material` is the material of the send: its test cut card folds.
     fn sent(&mut self, result: &Value, material: Option<String>) {
         // Behind another job of its machine: nothing went out yet. A job
         // with nothing ahead of it waits for the person at its start

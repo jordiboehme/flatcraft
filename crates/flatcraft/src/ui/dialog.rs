@@ -111,7 +111,7 @@ pub struct Dialog {
     /// What Cancel does, for its hover card.
     pub cancel_hint: String,
     /// Enter answers Cancel, never the primary action, and the primary
-    /// button never keeps the keyboard focus: it needs a click. For an
+    /// button cannot take the keyboard focus: it needs a click. For an
     /// action that must never run by accident (the start check, before a
     /// knife moves).
     pub safe_default: bool,
@@ -382,16 +382,16 @@ impl Dialog {
                                 // Right to left: the primary action is last.
                                 let primary = self.primary.as_ref();
                                 if let Some(label) = primary {
-                                    let b =
+                                    let mut b =
                                         egui::Button::new(RichText::new(label).color(ink).strong())
                                             .fill(fill);
-                                    let r = ui.add_enabled(primary_blocked.is_none(), b);
-                                    if self.safe_default && r.has_focus() {
-                                        // Enter or Space on a focused
-                                        // button would run it: it takes
-                                        // a click.
-                                        r.surrender_focus();
+                                    if self.safe_default {
+                                        // Never focusable: Tab never
+                                        // reaches it, so Enter or Space
+                                        // cannot run it. It takes a click.
+                                        b = b.sense(egui::Sense::CLICK);
                                     }
+                                    let r = ui.add_enabled(primary_blocked.is_none(), b);
                                     card(
                                         &r,
                                         label,

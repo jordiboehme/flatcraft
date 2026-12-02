@@ -530,3 +530,287 @@ fn a_check_that_opens_by_itself_ignores_a_click_in_the_first_moment() {
         runner.stop(j.id);
     }
 }
+
+// ------------------------------------------------------- fix round 1
+
+/// Puts `events` into the next frame together and runs that one frame.
+fn one_frame(h: &mut AppHarness, keys: &[Key]) {
+    for key in keys {
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::Key {
+                key: *key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            });
+        }
+    }
+    h.step();
+}
+
+/// Opens the check again from its message when it is closed.
+fn reopen(h: &mut AppHarness, title: &str) {
+    if h.query_by_label(title).is_none() {
+        h.get_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
+            .click();
+        h.run_plan();
+    }
+    h.get_by_label(title);
+}
+
+/// Tab and then `key` in one frame, after `before` Tabs on their own, for
+/// every place the focus can be: the start button is never pressed.
+fn tab_and(key: Key) {
+    let (_d, s, mut h) = waiting_check();
+    let title = title_of(&h);
+    for before in 0..10 {
+        reopen(&mut h, &title);
+        for _ in 0..before {
+            one_frame(&mut h, &[Key::Tab]);
+        }
+        one_frame(&mut h, &[Key::Tab, key]);
+        h.run_plan();
+        assert!(waiting(&s), "{key:?} after {before} tabs");
+    }
+}
+
+#[test]
+fn tab_and_enter_in_one_frame_do_not_start_the_knife() {
+    tab_and(Key::Enter);
+}
+
+#[test]
+fn tab_and_space_in_one_frame_do_not_start_the_knife() {
+    tab_and(Key::Space);
+}
+
+#[test]
+fn no_other_dialog_opens_over_a_start_check() {
+    let (_d, s, mut h, clock) = fresh_check();
+    past_quiet(&mut h, &clock);
+    let title = title_of(&h);
+    // Quit goes through the menu while a dialog is open; it asks about
+    // the unsaved document.
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::Quit]);
+    h.run_plan();
+    assert!(app(&h).ui.unsaved.is_some());
+    // The check stepped aside: one dialog at a time, the job still waits.
+    assert!(app(&h).ui.start_check.open.is_none());
+    assert!(h.query_by_label(&title).is_none());
+    assert!(waiting(&s));
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_plan();
+    assert!(app(&h).ui.unsaved.is_none());
+    // Back after it, with its quiet moment.
+    h.get_by_label(&title);
+    let back = app(&h).ui.start_check.open.as_ref().unwrap();
+    assert!(back.opened_by_itself.is_some());
+    // While the check is open, the outcome question waits too.
+    app_mut(&mut h).ui.outcome = Some(flatcraft::ui::outcome::OutcomeDialog {
+        entry: "x".into(),
+        about: "A cut".into(),
+        verdict: None,
+        note: String::new(),
+        calibration: false,
+    });
+    h.run_plan();
+    assert!(app(&h).ui.start_check.open.is_none());
+    assert!(h.query_by_label(&title).is_none());
+    assert!(waiting(&s));
+}
+
+#[test]
+fn a_click_on_a_stale_check_does_not_start_the_next_step() {
+    let (_d, s, mut h, clock) = fresh_check();
+    past_quiet(&mut h, &clock);
+    // The check shown is out of date: it says step 2, the job waits at
+    // its first start.
+    {
+        let open = app_mut(&mut h).ui.start_check.open.as_mut().unwrap();
+        open.check.reason = CheckReason::NextStep;
+        open.check.step_index = 1;
+        open.check.step_count = 2;
+    }
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Start step 2")
+        .click();
+    h.run_plan();
+    assert!(waiting(&s));
+    // The check the job waits at is shown again, quietly.
+    let open = app(&h).ui.start_check.open.as_ref().unwrap();
+    assert_eq!(open.check.reason, CheckReason::Start);
+    assert_eq!(open.check.step_index, 0);
+    assert!(open.opened_by_itself.is_some());
+    h.get_by_role_and_label(Role::Button, "Start cutting")
+        .click();
+    h.run_plan();
+    assert!(waiting(&s), "the quiet moment of the rebuilt check");
+}
+
+#[test]
+fn an_open_check_closes_when_its_job_is_cancelled() {
+    let (_d, s, mut h) = waiting_check();
+    let title = title_of(&h);
+    let id = app(&h).ui.start_check.open.as_ref().unwrap().job;
+    let runner = s.lock().unwrap().jobs.clone();
+    runner.cancel(id);
+    step_until(&mut h, "the check closes", |h| {
+        app(h).ui.start_check.open.is_none()
+    });
+    assert!(h.query_by_label(&title).is_none());
+    assert_eq!(runner.get(id).unwrap().state, JobState::Cancelled);
+    // No message offers it again.
+    assert!(
+        h.query_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
+            .is_none()
+    );
+}
+
+/// A transport that finishes every step at once.
+struct Instantly;
+
+struct InstantTransport;
+
+impl flatcraft_device::Transport for InstantTransport {
+    fn send_job(
+        &mut self,
+        job: &flatcraft_device::gpgl::CheckedJob,
+        _name: &str,
+        _log: &mut flatcraft_device::bytelog::ByteLog,
+        ctl: &mut dyn flatcraft_device::RunControl,
+    ) -> Result<flatcraft_device::SendReport, flatcraft_device::TransportError> {
+        ctl.progress(1.0);
+        Ok(flatcraft_device::SendReport {
+            files: Vec::new(),
+            bytes_sent: job.bytes.len(),
+        })
+    }
+}
+
+impl flatcraft_engine::jobs::TransportFactory for Instantly {
+    fn open(
+        &self,
+        _machine: &flatcraft_engine::machines::Machine,
+        _profile: &flatcraft_device::PlotterProfile,
+        _folder: Option<flatcraft_engine::jobs::runner::OutputFolder>,
+        _estimate_s: f64,
+    ) -> Result<Box<dyn flatcraft_device::Transport + Send>, flatcraft_device::TransportError> {
+        Ok(Box::new(InstantTransport))
+    }
+}
+
+#[test]
+fn a_check_is_rebuilt_quietly_for_the_next_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    test_machine(&s);
+    {
+        let mut g = s.lock().unwrap();
+        g.use_transports(Box::new(Instantly));
+        let job = &mut g.doc_mut().document.job;
+        let material = job.primary().material_id.clone();
+        let mut step = flatcraft_core::document::Step::new(
+            flatcraft_core::document::StepId(2),
+            "Draw",
+            material,
+        );
+        step.note = "Leave the mat in.".into();
+        job.steps.push(step);
+    }
+    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
+    let c = clock.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| {
+        a.with_clock(move || *c.lock().unwrap())
+    });
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Send to Workbench test")
+        .click();
+    h.run_plan();
+    step_until(&mut h, "the first check", |h| {
+        app(h).ui.start_check.open.is_some()
+    });
+    past_quiet(&mut h, &clock);
+    h.get_by_role_and_label(Role::Button, "Start cutting")
+        .click();
+    // The first step runs at once; the check of the second opens by
+    // itself.
+    let next = "Step 2 of 2 on Workbench test: Draw";
+    step_until(&mut h, "the next step's check", |h| {
+        h.query_by_label(next).is_some()
+    });
+    let open = app(&h).ui.start_check.open.as_ref().unwrap();
+    assert_eq!(open.check.reason, CheckReason::NextStep);
+    assert!(open.opened_by_itself.is_some());
+    h.get_by_label("Leave the mat in.");
+    // A click in its first moment does not start step 2.
+    h.get_by_role_and_label(Role::Button, "Start step 2")
+        .click();
+    h.run_plan();
+    let at_step_2 = |s: &SharedSession| {
+        jobs(s)
+            .iter()
+            .any(|j| matches!(&j.state, JobState::Waiting(c) if c.reason == CheckReason::NextStep))
+    };
+    assert!(at_step_2(&s));
+    past_quiet(&mut h, &clock);
+    h.get_by_role_and_label(Role::Button, "Start step 2")
+        .click();
+    h.run_plan();
+    step_until(&mut h, "the job is done", |_| {
+        jobs(&s).iter().all(|j| j.state == JobState::Done)
+    });
+}
+
+#[test]
+fn no_check_opens_for_a_folder_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let machine = {
+        let mut g = s.lock().unwrap();
+        let info = PresetInfo {
+            id: "file-output-gpgl-cameo2".into(),
+            name: "Spare".into(),
+            system: true,
+            inherits: None,
+            simulator: false,
+            developer: false,
+            import_hint: None,
+        };
+        let dir = g.config_dir.clone();
+        let mut id = None;
+        let (fresh, written) = Machines::update(&dir, &g.machines, |m| id = Some(m.add(&info)));
+        written.unwrap();
+        g.machines = fresh;
+        id.unwrap()
+    };
+    let mut h = harness(&dir, s.clone(), false);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    let s2 = s.clone();
+    let r = std::thread::spawn(move || {
+        flatcraft_engine::unlocked::execute(
+            &s2,
+            "job.send",
+            json!({ "machine_id": machine.0 }),
+            Origin::Agent,
+        )
+    })
+    .join()
+    .unwrap()
+    .unwrap();
+    assert_eq!(r["state"], json!("waiting"), "{r}");
+    step_until(&mut h, "the folder message", |h| {
+        h.query_by_role_and_label(Role::Button, flatcraft::ui::toasts::PICK_FOLDER)
+            .is_some()
+    });
+    for _ in 0..5 {
+        h.step();
+    }
+    assert!(app(&h).ui.start_check.open.is_none());
+    assert!(!flatcraft::ui::modal_open(app(&h)));
+}
