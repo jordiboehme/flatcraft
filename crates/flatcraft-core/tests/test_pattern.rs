@@ -209,19 +209,20 @@ fn a_project_with_a_broken_pattern_is_refused() {
     let archive = project::to_archive(&doc, None).unwrap();
     // As saved, it opens.
     project::load_report_bytes(&archive.to_bytes().unwrap()).unwrap();
-    let broken = |edit: &dyn Fn(&mut serde_json::Value)| {
+    type Edit = fn(&mut serde_json::Value);
+    let broken = |edit: Edit| {
         let mut a = project::to_archive(&doc, None).unwrap();
         edit(&mut a.project["objects"][0]["test_pattern"]);
         project::load_report_bytes(&a.to_bytes().unwrap()).unwrap_err()
     };
-    let cases: [(&dyn Fn(&mut serde_json::Value), &str); 4] = [
-        (&|p| p["tests"] = serde_json::json!([]), "holds no tests"),
+    let cases: [(Edit, &str); 4] = [
+        (|p| p["tests"] = serde_json::json!([]), "holds no tests"),
         (
-            &|p| p["tests"] = serde_json::json!(["peel", "force_ladder"]),
+            |p| p["tests"] = serde_json::json!(["peel", "force_ladder"]),
             "force ladder",
         ),
-        (&|p| p["ladder"]["count"] = 9.into(), "2 to 7"),
-        (&|p| p["ladder"]["step"] = 0.into(), "1 to 10"),
+        (|p| p["ladder"]["count"] = 9.into(), "2 to 7"),
+        (|p| p["ladder"]["step"] = 0.into(), "1 to 10"),
     ];
     for (edit, says) in cases {
         let e = broken(edit);
