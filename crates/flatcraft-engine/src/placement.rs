@@ -415,24 +415,89 @@ fn snapped(v: f64) -> i64 {
     (v / SNAP_MM).round() as i64
 }
 
+/// One box to pack. `turned` is its size when turned 90 degrees
+/// clockwise; `None` means it may not turn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PackItem<K> {
+    pub key: K,
+    pub bounds: Rect,
+    pub turned: Option<Vec2>,
+}
+
+/// Where [`pack`] put one item. `delta` moves the item's unturned box
+/// top-left to its spot; when `turned`, the turned shape's top-left lands
+/// at `bounds.origin() + delta`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placed<K> {
+    pub key: K,
+    pub delta: Vec2,
+    pub turned: bool,
+}
+
+/// The result of [`pack`]. `bottom` and `right` are the extent of the
+/// placed boxes without spacing (`area.y0` and `area.x0` when nothing is
+/// placed).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Packing<K> {
+    pub placed: Vec<Placed<K>>,
+    pub did_not_fit: Vec<K>,
+    pub bottom: f64,
+    pub right: f64,
+}
+
+/// The orders [`pack`] tries the items in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackOrder {
+    /// Height, largest first.
+    Tallest,
+    /// Width, largest first.
+    Widest,
+    /// Area, largest first.
+    Largest,
+    /// The longer side, largest first.
+    Longest,
+}
+
+/// Every [`PackOrder`], in the order ties are settled.
+pub const PACK_ORDERS: [PackOrder; 4] = [
+    PackOrder::Tallest,
+    PackOrder::Widest,
+    PackOrder::Largest,
+    PackOrder::Longest,
+];
+
+impl PackOrder {
+    /// The sort key of an unturned box, largest first.
+    fn key(self, b: Rect) -> i64 {
+        match self {
+            PackOrder::Tallest => snapped(b.height()),
+            PackOrder::Widest => snapped(b.width()),
+            PackOrder::Largest => snapped(b.width() * b.height()),
+            PackOrder::Longest => snapped(b.width().max(b.height())),
+        }
+    }
+}
+
 /// Packs `items` into `area` around the fixed `obstacles`: a max-rects
-/// packer on bounding boxes, tallest first (heights equal on the
-/// [`SNAP_MM`] grid go in key order), each one at the free spot nearest
-/// the top of the area, then nearest its left (compared on the same
-/// grid; of equal spots the first free rect wins). Packed boxes keep `spacing` mm from each other and
-/// from every obstacle; rotation and size never change. Returns the move
-/// of each box that is placed, and the keys of those that do not fit, in
-/// that order.
+/// packer on bounding boxes. It packs in each of the [`PACK_ORDERS`]
+/// (ties by key) and keeps the run with the fewest items left over, then
+/// the lowest bottom, then the smallest right, then the earliest order
+/// (all compared on the [`SNAP_MM`] grid). Each item goes to the free spot
+/// nearest the top of the area, then nearest its left (of equal spots the
+/// first free rect wins). An item that may turn is tried both ways; the
+/// turned shape wins only when its spot is strictly nearer the top, or as
+/// high and strictly nearer the left. Packed boxes keep `spacing` mm from
+/// each other and from every obstacle; size never changes.
 ///
 /// The spacing is added to the right and bottom of every box (packed or
 /// obstacle) and of the area, so two boxes that touch after that are
 /// exactly `spacing` apart, and a box may still touch the area's edge.
-pub fn pack_around<K: Copy + Ord>(
-    items: &[(K, Rect)],
+pub fn pack<K: Copy + Ord>(
+    items: &[PackItem<K>],
     obstacles: &[Rect],
     area: Rect,
     spacing: f64,
-) -> (Vec<(K, Vec2)>, Vec<K>) {
+) -> Packing<K> {
     let grow = |x0: f64, y0: f64, w: f64, h: f64| {
         Rect::new(
             x0,
@@ -442,38 +507,108 @@ pub fn pack_around<K: Copy + Ord>(
         )
     };
     let bin = Rect::new(area.x0, area.y0, area.x1 + spacing, area.y1 + spacing);
-    let mut free = vec![bin];
+    let mut start = vec![bin];
     for o in obstacles {
         let g = grow(o.x0, o.y0, o.width(), o.height());
         if overlaps(g, bin) {
-            take(&mut free, g);
+            take(&mut start, g);
         }
     }
-    let mut items: Vec<(K, Rect)> = items.to_vec();
-    items.sort_by(|a, b| {
-        snapped(b.1.height())
-            .cmp(&snapped(a.1.height()))
-            .then(a.0.cmp(&b.0))
-    });
-    let mut placed = Vec::new();
-    let mut did_not_fit = Vec::new();
-    for (key, b) in items {
-        let size = grow(0.0, 0.0, b.width(), b.height());
-        let (w, h) = (size.width(), size.height());
-        let spot = free
-            .iter()
-            .filter(|f| f.width() + FIT_EPS >= w && f.height() + FIT_EPS >= h)
-            .map(|f| Point::new(f.x0, f.y0))
-            .min_by_key(|p| (snapped(p.y), snapped(p.x)));
-        match spot {
-            Some(p) => {
-                take(&mut free, Rect::new(p.x, p.y, p.x + w, p.y + h));
-                placed.push((key, p - Point::new(b.x0, b.y0)));
+    let mut best: Option<((usize, i64, i64), Packing<K>)> = None;
+    for order in PACK_ORDERS {
+        let mut sorted: Vec<PackItem<K>> = items.to_vec();
+        sorted.sort_by(|a, b| {
+            order
+                .key(b.bounds)
+                .cmp(&order.key(a.bounds))
+                .then(a.key.cmp(&b.key))
+        });
+        let mut free = start.clone();
+        let mut run = Packing {
+            placed: Vec::new(),
+            did_not_fit: Vec::new(),
+            bottom: area.y0,
+            right: area.x0,
+        };
+        for item in sorted {
+            let b = item.bounds;
+            let spot_for = |w: f64, h: f64| {
+                let size = grow(0.0, 0.0, w, h);
+                let (gw, gh) = (size.width(), size.height());
+                free.iter()
+                    .filter(|f| f.width() + FIT_EPS >= gw && f.height() + FIT_EPS >= gh)
+                    .map(|f| Point::new(f.x0, f.y0))
+                    .min_by_key(|p| (snapped(p.y), snapped(p.x)))
+                    .map(|p| (p, w, h))
+            };
+            let plain = spot_for(b.width(), b.height());
+            let turned = item.turned.and_then(|t| spot_for(t.x, t.y));
+            let (choice, is_turned) = match (plain, turned) {
+                (Some(p), Some(t)) => {
+                    let key = |s: &(Point, f64, f64)| (snapped(s.0.y), snapped(s.0.x));
+                    if key(&t) < key(&p) {
+                        (Some(t), true)
+                    } else {
+                        (Some(p), false)
+                    }
+                }
+                (Some(p), None) => (Some(p), false),
+                (None, Some(t)) => (Some(t), true),
+                (None, None) => (None, false),
+            };
+            match choice {
+                Some((p, w, h)) => {
+                    let size = grow(0.0, 0.0, w, h);
+                    take(
+                        &mut free,
+                        Rect::new(p.x, p.y, p.x + size.width(), p.y + size.height()),
+                    );
+                    run.bottom = run.bottom.max(p.y + h);
+                    run.right = run.right.max(p.x + w);
+                    run.placed.push(Placed {
+                        key: item.key,
+                        delta: p - Point::new(b.x0, b.y0),
+                        turned: is_turned,
+                    });
+                }
+                None => run.did_not_fit.push(item.key),
             }
-            None => did_not_fit.push(key),
+        }
+        let score = (
+            run.did_not_fit.len(),
+            snapped(run.bottom),
+            snapped(run.right),
+        );
+        // Strictly better only, so of equal runs the earliest order stays.
+        if best.as_ref().is_none_or(|(s, _)| score < *s) {
+            best = Some((score, run));
         }
     }
-    (placed, did_not_fit)
+    best.expect("PACK_ORDERS is not empty").1
+}
+
+/// [`pack`] for items that may not turn: the move of each box that is
+/// placed, and the keys of those that do not fit, in that order. See
+/// [`pack`] for how the boxes are placed.
+pub fn pack_around<K: Copy + Ord>(
+    items: &[(K, Rect)],
+    obstacles: &[Rect],
+    area: Rect,
+    spacing: f64,
+) -> (Vec<(K, Vec2)>, Vec<K>) {
+    let items: Vec<PackItem<K>> = items
+        .iter()
+        .map(|&(key, bounds)| PackItem {
+            key,
+            bounds,
+            turned: None,
+        })
+        .collect();
+    let packing = pack(&items, obstacles, area, spacing);
+    (
+        packing.placed.iter().map(|p| (p.key, p.delta)).collect(),
+        packing.did_not_fit,
+    )
 }
 
 /// How much closer than the gap [`free_spot`] still counts as the gap, mm

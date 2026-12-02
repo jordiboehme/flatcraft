@@ -532,3 +532,131 @@ fn a_chosen_object_without_a_box_does_not_fit() {
     // Without a box there is nothing to keep clear of.
     assert!(plan.fixed.is_empty());
 }
+
+fn item(key: u32, w: f64, h: f64, turned: Option<Vec2>) -> placement::PackItem<u32> {
+    placement::PackItem {
+        key,
+        bounds: Rect::new(0.0, 0.0, w, h),
+        turned,
+    }
+}
+
+/// The bottom tallest first alone gives, through `pack`.
+fn tallest_only_bottom(items: &[placement::PackItem<u32>], area: Rect, spacing: f64) -> f64 {
+    // One item per `pack` call, taller ones first, the earlier ones as
+    // obstacles: what a single tallest-first run does.
+    let mut sorted = items.to_vec();
+    sorted.sort_by(|a, b| b.bounds.height().total_cmp(&a.bounds.height()));
+    let mut taken: Vec<Rect> = Vec::new();
+    let mut bottom = area.y0;
+    for it in sorted {
+        let p = placement::pack(&[it], &taken, area, spacing);
+        let d = p.placed[0].delta;
+        let r = it.bounds + d;
+        taken.push(r);
+        bottom = bottom.max(r.y1);
+    }
+    bottom
+}
+
+#[test]
+fn pack_keeps_today_when_tallest_first_is_best() {
+    // The scene of the first test: tallest first (60, 50, 30) wins.
+    let items = [
+        (0u32, Rect::new(0.0, 0.0, 50.0, 30.0)),
+        (1u32, Rect::new(0.0, 0.0, 40.0, 60.0)),
+        (2u32, Rect::new(0.0, 0.0, 70.0, 20.0)),
+    ];
+    let (moves, missed) = placement::pack_around(&items, &[], AREA, 5.0);
+    assert!(missed.is_empty());
+    assert_eq!(
+        moves,
+        vec![
+            (1, Vec2::new(5.0, 5.0)),
+            (0, Vec2::new(50.0, 5.0)),
+            (2, Vec2::new(105.0, 5.0)),
+        ]
+    );
+}
+
+#[test]
+fn pack_tries_other_orders() {
+    let area = Rect::new(0.0, 0.0, 100.0, 1000.0);
+    // The brief's 60x10 / 40x30 / 40x30 / 100x5 set gives 45 in every
+    // order, so this set (found by search) is used: tallest first ends at
+    // 70, another order at 55.
+    let items = [
+        item(0, 20.0, 35.0, None),
+        item(1, 80.0, 15.0, None),
+        item(2, 50.0, 20.0, None),
+        item(3, 40.0, 35.0, None),
+    ];
+    let tallest = tallest_only_bottom(&items, area, 0.0);
+    assert_eq!(tallest, 70.0);
+    let packing = placement::pack(&items, &[], area, 0.0);
+    assert!(packing.bottom < tallest, "{} vs {tallest}", packing.bottom);
+    assert_eq!(packing.bottom, 55.0);
+}
+
+#[test]
+fn pack_is_deterministic_under_shuffle() {
+    let base: Vec<placement::PackItem<u32>> = (0..12)
+        .map(|k| {
+            item(
+                k,
+                10.0 + (k * 7 % 13) as f64,
+                8.0 + (k * 5 % 11) as f64,
+                None,
+            )
+        })
+        .collect();
+    let want = placement::pack(&base, &[], AREA, 2.0);
+    let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for _ in 0..50 {
+        let mut v = base.clone();
+        for i in (1..v.len()).rev() {
+            v.swap(i, (next() % (i as u64 + 1)) as usize);
+        }
+        assert_eq!(placement::pack(&v, &[], AREA, 2.0), want);
+    }
+}
+
+#[test]
+fn an_item_that_may_not_turn_never_turns() {
+    let area = Rect::new(0.0, 0.0, 20.0, 200.0);
+    let p = placement::pack(&[item(0, 90.0, 10.0, None)], &[], area, 0.0);
+    assert!(p.placed.is_empty());
+    assert_eq!(p.did_not_fit, vec![0]);
+}
+
+#[test]
+fn a_long_item_turns_when_that_fits() {
+    let area = Rect::new(0.0, 0.0, 20.0, 200.0);
+    let p = placement::pack(
+        &[item(0, 90.0, 10.0, Some(Vec2::new(10.0, 90.0)))],
+        &[],
+        area,
+        0.0,
+    );
+    assert!(p.did_not_fit.is_empty());
+    assert!(p.placed[0].turned);
+    assert_eq!(p.bottom, 90.0);
+    assert_eq!(p.right, 10.0);
+}
+
+#[test]
+fn equal_spots_keep_the_item_as_it_is() {
+    let p = placement::pack(
+        &[item(0, 10.0, 10.0, Some(Vec2::new(10.0, 10.0)))],
+        &[],
+        AREA,
+        0.0,
+    );
+    assert!(!p.placed[0].turned);
+}
