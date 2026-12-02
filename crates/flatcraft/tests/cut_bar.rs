@@ -1050,6 +1050,8 @@ fn cut_texts_have_no_em_dash() {
         cut_bar::EXPORT_CARD,
         cut::ASKS_WHERE,
         cut::NO_MACHINE,
+        cut::EXPORT_NO_PLAN,
+        cut::EXPORT_TITLE,
         cut_bar::BLADE_CARD,
         cut_bar::PICK_FIRST,
         cut_bar::SENDS_TO_CARD,

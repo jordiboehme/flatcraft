@@ -1236,6 +1236,7 @@ fn show_switches(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
             0 => None,
             _ if sim => Some(IN_SIMULATION),
             _ if !planned && cx.cut.planning() => Some(super::cut::PLANNING_SEND),
+            _ if !planned && cx.cut.export_only() => Some(super::cut::EXPORT_NO_PLAN),
             _ if !planned => Some(NO_PLAN),
             3 => weed_why,
             _ => None,

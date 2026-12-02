@@ -503,6 +503,14 @@ impl CutState {
     /// The job shown for the document `doc_id`, with the input it was
     /// planned from, while its plan worked: what Send sends without
     /// planning again ([`flatcraft_engine::unlocked::send_planned`]).
+    /// True when the plan stops only because the machine writes a file
+    /// for other cutting software (an export machine): the design itself
+    /// is fine, there are just no plotter commands to plan. Send goes
+    /// ahead and the job is frozen on the runner as an export file.
+    pub fn export_only(&self) -> bool {
+        export_only(shown_plan(self))
+    }
+
     pub fn planned(&self, doc_id: u64) -> Option<flatcraft_engine::unlocked::Planned> {
         match (&self.plan_key, &self.plan) {
             (Some((d, input)), Some(Ok(job))) if *d == doc_id => Some((input.clone(), job.clone())),
@@ -1049,6 +1057,64 @@ fn cut_panel(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut
     });
 }
 
+/// True for a plan that failed only because the machine has no plotter
+/// commands (an export machine), see [`CutState::export_only`].
+pub fn export_only(plan: Option<&Plan>) -> bool {
+    matches!(plan, Some(Err(CommandError::Refused(m))) if m == flatcraft_engine::job::NO_PLOTTER_COMMANDS)
+}
+
+/// Why the plotter-only parts of the Cut panel (the plan's numbers, the
+/// order and the simulation) are dimmed for an export machine.
+pub const EXPORT_NO_PLAN: &str = "This machine writes a file for other cutting software. That software plans the cut, the order and the knife moves itself, so FlatCraft has no plotter plan to show here.";
+
+/// The title of the card that says what an export machine writes.
+pub const EXPORT_TITLE: &str = "Written as a file";
+
+/// What an export machine's Send writes: the format, and one layer per
+/// step, named "<n> <step name>".
+pub fn export_text(snap: &Snapshot) -> String {
+    use flatcraft_device::profile::{ExportFile, Protocol};
+    let format = match snap.plotter.as_ref().map(|p| &p.protocol) {
+        Some(Protocol::Export {
+            format: ExportFile::Dxf,
+            ..
+        }) => "a DXF file",
+        _ => "an SVG file",
+    };
+    let software = snap
+        .plotter
+        .as_ref()
+        .and_then(|p| super::cut_bar::export_software(&p.vendor))
+        .unwrap_or("your cutting software");
+    let layers: Vec<String> = snap
+        .job
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| format!("{} {}", i + 1, s.name))
+        .collect();
+    let layer_word = if layers.len() == 1 { "layer" } else { "layers" };
+    format!(
+        "Send writes {format} for {software}, with one {layer_word} per step: {}. Open it there to cut.",
+        layers.join(", ")
+    )
+}
+
+/// The card for an export machine, in place of a plan.
+fn export_card(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
+    blocks::tone_card(
+        ui,
+        t,
+        None,
+        Some((EXPORT_TITLE, EXPORT_NO_PLAN)),
+        &export_text(snap),
+        &[],
+        None,
+        blocks::Tone::Info,
+        &[],
+    );
+}
+
 /// The plan the panel's hint cards come from: the current plan, or while
 /// the plan of the latest change is built, the plan before (so the cards
 /// do not blink).
@@ -1066,6 +1132,10 @@ fn cut_body(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
     let t = app.tokens;
     let st = &app.ui.cut;
     match shown_plan(st) {
+        Some(Err(_)) if st.export_only() => {
+            export_card(ui, snap, &t);
+            ui.add_space(metrics::SPACE_8);
+        }
         Some(Err(e)) => {
             problem(ui, st, e, snap.doc_id, &t, actions);
             ui.add_space(metrics::SPACE_8);
@@ -1265,9 +1335,11 @@ fn details_section(
 ) {
     let planning = st.planning() && st.plan.is_none();
     let job = st.job();
+    let export = st.export_only();
     let mut summary = match &job {
         _ if planning => PLANNING.to_string(),
         Some(job) => plan_summary(job),
+        None if export => "written as a file".to_string(),
         None => "not planned".to_string(),
     };
     // The project's notes are in here: the folded section says so.
@@ -1288,6 +1360,12 @@ fn details_section(
             match &job {
                 Some(job) => plan_rows(ui, job, snap),
                 None if planning => planning_rows(ui),
+                // An export machine: the rows stay, dimmed, with why.
+                None if export => {
+                    for (i, name) in PLAN_ROWS.into_iter().enumerate() {
+                        blocks::data_row(ui, name, PLAN_ROW_CARDS[i], "-", Some(EXPORT_NO_PLAN));
+                    }
+                }
                 None => {
                     let r = blocks::note(ui, NO_PLAN, t.text_dim);
                     super::groups::card(&r, "Details", NO_PLAN_CARD, None, false);
@@ -1345,6 +1423,7 @@ fn sim_body(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
     blocks::heading(ui, SIMULATION_TITLE, &status, SIMULATION_CARD);
     let cut = &mut app.ui.cut;
     match (&cut.plan, cut.sim.current(snap).cloned()) {
+        (Some(Err(_)), _) if cut.export_only() => export_card(ui, snap, &t),
         (Some(Err(e)), _) => problem(ui, cut, e, snap.doc_id, &t, actions),
         (_, Some(Ok(cur))) => {
             if let Some(at) = super::simulate::panel(ui, &mut cut.sim, &cur, snap, &t, actions) {
@@ -1373,6 +1452,7 @@ pub fn sim_status_line(st: &CutState, snap: &Snapshot) -> String {
     }
     match shown_plan(st) {
         Some(Err(_)) if st.nothing_to_cut => return "Nothing to cut".into(),
+        Some(Err(_)) if st.export_only() => return "Not for an export".into(),
         Some(Err(_)) => return "Needs a fix".into(),
         _ => {}
     }
@@ -1443,6 +1523,8 @@ pub fn send_gate(st: &CutState, snap: &Snapshot) -> Result<(), &'static str> {
     }
     match &st.plan {
         Some(Err(_)) if st.nothing_to_cut => return Err(NOTHING_TO_SEND),
+        // An export machine has no plotter plan: its file is written.
+        Some(Err(_)) if st.export_only() => {}
         Some(Err(_)) => return Err(FIX_FIRST),
         None => return Err(PLANNING_SEND),
         Some(Ok(_)) => {}

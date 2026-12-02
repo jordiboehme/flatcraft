@@ -1608,3 +1608,72 @@ fn a_second_send_says_queued_behind() {
     assert_eq!(jobs.len(), 2);
     assert!(jobs.iter().all(|j| j.machine_name == "Workbench test"));
 }
+
+/// A Cricut export machine saving into `folder`, picked for the document.
+fn export_machine(s: &SharedSession, folder: &std::path::Path) {
+    add_machine(s, "cricut-design-space-svg", "Cricut", Some(folder));
+    run(
+        s,
+        "job.set_plotter",
+        json!({ "id": "cricut-design-space-svg" }),
+    );
+}
+
+#[test]
+fn an_export_machine_send_is_not_dimmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let out = dir.path().join("cricut");
+    std::fs::create_dir_all(&out).unwrap();
+    export_machine(&s, &out);
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    let b = h.get_by_role_and_label(Role::Button, "Send to Cricut");
+    assert!(!b.accesskit_node().is_disabled());
+    assert_eq!(send_line(&mut h), flatcraft::ui::cut::READY_FILE);
+    // What applies shows instead of the plan's error; the plotter-only
+    // parts stay dimmed with why.
+    let texts = painted_texts(&h);
+    assert!(
+        texts.iter().any(|t| t == flatcraft::ui::cut::EXPORT_TITLE),
+        "{texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t.contains("no plotter commands")),
+        "{texts:?}"
+    );
+    assert!(
+        flatcraft::ui::cut::export_text(&{
+            let ctx = h.ctx.clone();
+            flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx)
+        })
+        .contains("Cricut Design Space")
+    );
+    assert!(
+        h.get_by_label("Order numbers")
+            .accesskit_node()
+            .is_disabled()
+    );
+}
+
+#[test]
+fn an_export_machine_send_writes_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let out = dir.path().join("cricut");
+    std::fs::create_dir_all(&out).unwrap();
+    export_machine(&s, &out);
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    h.get_by_role_and_label(Role::Button, "Send to Cricut")
+        .click();
+    h.run_plan();
+    common::wait_until(&mut h, |a| a.sends.busy());
+    let names = files_in(&out);
+    assert!(names.iter().any(|n| n.ends_with(".svg")), "{names:?}");
+    assert!(files_in(&dir.path().join("output")).is_empty());
+    let texts: Vec<String> = app(&h).ui.toasts.iter().map(|t| t.text.clone()).collect();
+    assert!(texts.iter().any(|t| t.starts_with("Sent")), "{texts:?}");
+}
