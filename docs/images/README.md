@@ -1,24 +1,30 @@
-# README screenshots
+# README and website screenshots
 
-The pictures in this folder are the screenshots in the main README. They are rendered from the real
-app, headless, so they can be made again whenever the UI changes:
+The pictures in this folder are the screenshots in the main README, and the ones in
+`site/assets/shots/` are the website's. They are rendered from the real app, headless, so they can
+be made again whenever the UI changes:
 
 ```sh
 cargo xtask readme-shots
 ```
 
-This writes every PNG in this folder again. Then make them small (256 colours, no dithering; the
+This writes every PNG in this folder and in `site/assets/shots/` again. Then make them small (256 colours, no dithering; the
 app's flat colours keep their look) and look at each one before you commit it:
 
 ```sh
 python3 -c 'import sys; from PIL import Image
-for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.Dither.NONE).save(f, optimize=True)' docs/images/*.png
+for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.Dither.NONE).save(f, optimize=True)' docs/images/*.png site/assets/shots/*.png
 ```
 
 ## How it works
 
 - `readme_shots.rs` is a window test like the ones in `crates/flatcraft/tests`. It builds the whole
-  app with `egui_kittest` at 1440 x 900 points, brings it into each state and renders a frame.
+  app with `egui_kittest` at 1440 x 900 points, brings it into each state and renders a frame. Its
+  test `readme_shots` writes this folder, `site_shots` the website's slots. They run one after the
+  other (`--test-threads=1`).
+- A frame is saved only when the window settled and a frame a few steps later looks the same, so a
+  result that lands a frame late (the waste hatching in Cut) is always in the picture. Two runs give
+  the same pixels.
 - Rendering needs the `wgpu` feature of `egui_kittest`. The workspace does not switch it on, so the
   test is not built with the workspace. The xtask copies the file into `crates/flatcraft/tests/`,
   runs it with `--features egui_kittest/wgpu` and removes the copy again. No Cargo file changes.
@@ -31,6 +37,11 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
   preferences. The project is the bundled `gift-tags` sample with a traced rocket (a PNG drawn by
   the test, imported, then unlinked so no file path shows), saved as `Rocket tags` in the temp dir.
   The simulation shot uses a File Output preset with host knife compensation, "Host steering", so it has a grade.
+- The clock stands still (`with_clock`), so the time left and every "ago" stay the same.
+- The Machines and start check shots turn on the Developer switch in their own temp config and use
+  the test machine, its steps held at 42 % until the shot is done (`tests/common/held.rs`). They add a
+  Cameo 2 (not connected) and a Cricut export machine; File Output asks where to save, so no temp
+  folder shows.
 
 ## The shots
 
@@ -41,6 +52,31 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
 | `simulation.png` | Cut with the simulation open: the grade, the numbers and the three cut orders |
 | `home.png` | Home with the samples |
 | `cut-dark.png` | Cut in the Dark theme |
+| `machines.png` | The Machines panel over Cut: the test machine at 42 % with a job queued, a Cameo 2 that is not connected, File Output and a Cricut export machine |
+| `start-check.png` | The start check of a job on the test machine |
 
 To add a shot, add a function to `readme_shots.rs`, call it from `readme_shots()` and add it to the
 README and to this table.
+
+## The website's shots
+
+`site_shots` writes `site/assets/shots/<slot>-light.png` and `<slot>-dark.png` (1440 x 900) for
+`site/index.html`:
+
+| Slot | What it shows |
+|---|---|
+| `hero` | Prepare with the gift tags and the traced rocket |
+| `cut` | Cut with the cut order and the travel |
+| `machines` | The Machines panel, as `machines.png` |
+| `trace` | The Trace dialog on the rocket with its preview |
+| `weeding` | The iron-on shirt sample in Cut with a weed box and weed lines |
+| `materials` | The Materials page of Settings |
+| `test-strip` | The test strip in Cut, up close, without the Cut panel |
+| `test-guide` | The test strip in Cut with the reading guide in the Cut panel |
+| `sample-gift-tags`, `sample-iron-on-shirt`, `sample-stencil` | The samples in Prepare |
+
+These slots are still placeholder SVGs, because their features are not built yet: `offset`, `text`,
+`steps`, `auto-bridges` and `mat` (snapping on the mat grid). The task that builds one of these
+features adds its shot to `site_shots`, writes the PNGs, switches the slot in `site/index.html` from
+`.svg` to `.png` with an alt text that says what the picture shows, deletes the placeholder SVGs and
+moves the slot into the table above.

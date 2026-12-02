@@ -1,4 +1,5 @@
-//! The README screenshots in `docs/images/`. Not built with the workspace:
+//! The README screenshots in `docs/images/` and the website's in
+//! `site/assets/shots/`. Not built with the workspace:
 //! `cargo xtask readme-shots` copies this file into `crates/flatcraft/tests/`,
 //! runs it with the `wgpu` feature of egui_kittest switched on from the
 //! command line (no Cargo file changes) and removes the copy again. See
@@ -6,8 +7,14 @@
 
 mod common;
 
-use common::{AppHarness, app_mut, harness_sized, session, settle, wait_until};
-use flatcraft::ui::{Action, Workspace};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use common::held::{self, Hold, LetGo};
+use common::{AppHarness, app, app_mut, harness_sized, session, settle, wait_until};
+use flatcraft::ui::{Action, Workspace, start_check};
+use flatcraft_engine::jobs::state::JobState;
+use flatcraft_engine::machines::SaveTo;
 use flatcraft_engine::prefs::Theme;
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
@@ -36,6 +43,10 @@ const ROCKET_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="840" 
 
 fn out_dir() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/images")
+}
+
+fn site_dir() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../site/assets/shots")
 }
 
 fn run(s: &SharedSession, id: &str, params: Value) -> Value {
@@ -82,23 +93,64 @@ fn add_rocket(dir: &tempfile::TempDir, s: &SharedSession, x: f64, y: f64) {
     run(s, "object.select", json!({ "ids": [] }));
 }
 
+/// The window's clock, fixed: the time left and every "ago" stay the same
+/// from run to run.
+type Clock = Arc<Mutex<Instant>>;
+
 fn harness(dir: &tempfile::TempDir, s: SharedSession) -> AppHarness {
+    harness_clocked(dir, s, &Arc::new(Mutex::new(Instant::now())))
+}
+
+fn harness_clocked(dir: &tempfile::TempDir, s: SharedSession, clock: &Clock) -> AppHarness {
     let size = [
         WINDOW[0] + 2.0 * MARGIN as f32,
         WINDOW[1] + 2.0 * MARGIN as f32,
     ];
-    harness_sized(dir, s, size, 8, |a| a)
+    let c = clock.clone();
+    harness_sized(dir, s, size, 8, move |a| {
+        a.with_clock(move || *c.lock().unwrap())
+    })
+}
+
+/// A frame once the window settled and a later frame shows the same: a
+/// result that lands a frame after the window looked settled (the waste
+/// hatching of the kept mask, say) is in the picture.
+fn steady(h: &mut AppHarness) -> (u32, u32, Vec<u8>) {
+    let mut last = None;
+    for _ in 0..10 {
+        settle(h);
+        let img = h
+            .render()
+            .expect("rendering needs the wgpu feature: run `cargo xtask readme-shots`");
+        let img = (img.width(), img.height(), img.into_raw());
+        if last.as_ref() == Some(&img) {
+            return img;
+        }
+        last = Some(img);
+        for _ in 0..3 {
+            h.step();
+        }
+    }
+    panic!("the window never held still");
 }
 
 /// Renders the window without the harness margin to `docs/images/<name>.png`.
 fn save(h: &mut AppHarness, name: &str) {
-    settle(h);
-    let img = h
-        .render()
-        .expect("rendering needs the wgpu feature: run `cargo xtask readme-shots`");
-    let (w, ht) = (img.width(), img.height());
+    save_to(h, &out_dir(), name);
+}
+
+/// Renders the window to `site/assets/shots/<name>-<theme>.png`.
+fn save_site(h: &mut AppHarness, name: &str, theme: Theme) {
+    let theme = match theme {
+        Theme::Dark => "dark",
+        _ => "light",
+    };
+    save_to(h, &site_dir(), &format!("{name}-{theme}"));
+}
+
+fn save_to(h: &mut AppHarness, dir: &std::path::Path, name: &str) {
+    let (w, ht, raw) = steady(h);
     let (cw, ch) = (w - 2 * MARGIN, ht - 2 * MARGIN);
-    let raw = img.as_raw();
     let mut data = Vec::with_capacity((cw * ch * 4) as usize);
     for y in MARGIN..ht - MARGIN {
         let start = ((y * w + MARGIN) * 4) as usize;
@@ -106,10 +158,8 @@ fn save(h: &mut AppHarness, name: &str) {
     }
     let size = tiny_skia::IntSize::from_wh(cw, ch).unwrap();
     let pixmap = tiny_skia::Pixmap::from_vec(data, size).unwrap();
-    std::fs::create_dir_all(out_dir()).unwrap();
-    pixmap
-        .save_png(out_dir().join(format!("{name}.png")))
-        .unwrap();
+    std::fs::create_dir_all(dir).unwrap();
+    pixmap.save_png(dir.join(format!("{name}.png"))).unwrap();
 }
 
 /// The gift tags sample with a traced rocket in the middle, on `plotter`
@@ -125,24 +175,53 @@ fn rocket_tags(dir: &tempfile::TempDir, s: &SharedSession, plotter: Option<&str>
     run(s, "project.save", json!({ "path": path }));
 }
 
+/// Where a shot goes: a README picture, or a website slot in a theme.
+#[derive(Clone, Copy)]
+enum Out {
+    Readme(&'static str),
+    Site(&'static str),
+}
+
+fn put(h: &mut AppHarness, out: Out, theme: Theme) {
+    match out {
+        Out::Readme(name) => save(h, name),
+        Out::Site(name) => save_site(h, name, theme),
+    }
+}
+
+/// File Output asks where to save in the shots, so no temp folder shows.
+fn file_output_asks(s: &SharedSession) {
+    let mut g = s.lock().unwrap();
+    let dir = g.config_dir.clone();
+    let (fresh, written) = flatcraft_engine::machines::Machines::update(&dir, &g.machines, |m| {
+        for machine in &mut m.list {
+            if machine.profile_id == "file-output-gpgl-cameo2" {
+                machine.save_to = SaveTo::Ask;
+            }
+        }
+    });
+    written.unwrap();
+    g.machines = fresh;
+}
+
 /// Prepare: the gift tags and a traced rocket on the mat.
-fn prepare(theme: Theme, name: &str) {
+fn prepare(theme: Theme, out: Out) {
     let dir = tempfile::tempdir().unwrap();
     let s = shot_session(&dir, theme);
     rocket_tags(&dir, &s, None);
     let mut h = harness(&dir, s);
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
-    save(&mut h, name);
+    put(&mut h, out, theme);
 }
 
 /// Cut: the same job with its planned path, order numbers and travel.
-fn cut(theme: Theme, name: &str) {
+fn cut(theme: Theme, out: Out) {
     let dir = tempfile::tempdir().unwrap();
     let s = shot_session(&dir, theme);
     rocket_tags(&dir, &s, None);
     let mut h = harness(&dir, s);
     app_mut(&mut h).ui.workspace = Workspace::Cut;
-    save(&mut h, name);
+    put(&mut h, out, theme);
 }
 
 /// The simulation on the host plotter: the grade, the worst spots and the
@@ -171,12 +250,245 @@ fn home(theme: Theme, name: &str) {
     save(&mut h, name);
 }
 
+/// A window with the test machine held at 42%: the developer switch is on
+/// in the shot's own temp config, the steps never end until the shot is
+/// done, and the clock stands still.
+struct Workshop {
+    _dir: tempfile::TempDir,
+    s: SharedSession,
+    h: AppHarness,
+    clock: Clock,
+    machine: flatcraft_engine::machines::MachineId,
+    _go: LetGo,
+}
+
+fn workshop(theme: Theme) -> Workshop {
+    let dir = tempfile::tempdir().unwrap();
+    let s = shot_session(&dir, theme);
+    rocket_tags(&dir, &s, None);
+    file_output_asks(&s);
+    held::add_machine(&s, "silhouette-cameo-2", "Cameo 2", None);
+    held::add_machine(&s, "cricut-design-space-svg", "Cricut", None);
+    let machine = held::test_machine(&s);
+    let path = dir.path().join("Rocket tags.flatcraft");
+    run(&s, "project.save", json!({ "path": path }));
+    let hold = Hold::default();
+    s.lock().unwrap().use_transports(Box::new(hold.clone()));
+    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
+    let mut h = harness_clocked(&dir, s.clone(), &clock);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    settle(&mut h);
+    Workshop {
+        _dir: dir,
+        s,
+        h,
+        clock,
+        machine,
+        _go: LetGo(hold),
+    }
+}
+
+impl Workshop {
+    /// Steps past the start check's quiet moment.
+    fn past_quiet(&mut self) {
+        *self.clock.lock().unwrap() += start_check::QUIET + Duration::from_millis(1);
+        settle(&mut self.h);
+    }
+}
+
+/// The Machines panel: the test machine cutting at 42% with a job queued
+/// behind it, a Cameo 2 that is not connected, File Output and a Cricut
+/// export machine.
+fn machines(theme: Theme, out: Out) {
+    let mut w = workshop(theme);
+    let id = held::send(&w.s, &w.machine);
+    held::step_until(&mut w.h, "the start check opens", |h| {
+        app(h).ui.start_check.open.is_some()
+    });
+    w.past_quiet();
+    held::runner(&w.s).start(id, Origin::User, false).unwrap();
+    let s = w.s.clone();
+    held::step_until(
+        &mut w.h,
+        "the job runs at 42%",
+        |_| matches!(held::job(&s, id).state, JobState::Running { progress, .. } if progress > 0.4),
+    );
+    held::send(&w.s, &w.machine);
+    settle(&mut w.h);
+    app_mut(&mut w.h).ui.machines.open = true;
+    put(&mut w.h, out, theme);
+}
+
+/// The start check of a job on the test machine.
+fn start_check_shot(theme: Theme, out: Out) {
+    let mut w = workshop(theme);
+    held::send(&w.s, &w.machine);
+    held::step_until(&mut w.h, "the start check opens", |h| {
+        app(h).ui.start_check.open.is_some()
+    });
+    w.past_quiet();
+    put(&mut w.h, out, theme);
+}
+
+/// A bundled sample, saved under its title in the temp dir so the tab
+/// has its name.
+fn saved_sample(dir: &tempfile::TempDir, s: &SharedSession, id: &str) {
+    open_sample(s, id);
+    let title = flatcraft::ui::home::SAMPLES
+        .iter()
+        .find(|x| x.id == id)
+        .unwrap()
+        .title;
+    run(s, "object.select", json!({ "ids": [] }));
+    let path = dir.path().join(format!("{title}.flatcraft"));
+    run(s, "project.save", json!({ "path": path }));
+}
+
+/// A bundled sample on the mat in Prepare.
+fn sample(theme: Theme, id: &str, out: Out) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = shot_session(&dir, theme);
+    saved_sample(&dir, &s, id);
+    let mut h = harness(&dir, s);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    put(&mut h, out, theme);
+}
+
+/// The iron-on sample in Cut, with a weed box and weed lines.
+fn weeding(theme: Theme, out: Out) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = shot_session(&dir, theme);
+    open_sample(&s, "iron-on-shirt");
+    run(
+        &s,
+        "job.set_weeding",
+        json!({ "box": true, "margin_mm": 4, "lines": "both", "spacing_mm": 20 }),
+    );
+    let path = dir.path().join("Iron-on shirt motif.flatcraft");
+    run(&s, "project.save", json!({ "path": path }));
+    let mut h = harness(&dir, s);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    put(&mut h, out, theme);
+}
+
+/// The Trace dialog on the rocket, with its preview.
+fn trace(theme: Theme, out: Out) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = shot_session(&dir, theme);
+    rocket_tags(&dir, &s, None);
+    let (doc_id, id) = {
+        let g = s.lock().unwrap();
+        let doc = g.doc();
+        let id = doc
+            .document
+            .objects
+            .iter()
+            .find(|o| matches!(o.source, flatcraft_core::document::Source::Raster { .. }))
+            .map(|o| o.id.0)
+            .expect("the traced rocket");
+        (doc.id(), id)
+    };
+    run(&s, "object.select", json!({ "ids": [id] }));
+    let mut h = harness(&dir, s);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    settle(&mut h);
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![Action::TraceDialog { doc_id, id }]);
+    let start = Instant::now();
+    while !app(&h)
+        .ui
+        .trace
+        .as_ref()
+        .is_some_and(|d| d.preview.is_some() && !d.busy())
+    {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "no trace preview"
+        );
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    put(&mut h, out, theme);
+}
+
+/// The material database: the Materials page of Settings over Prepare.
+fn materials(theme: Theme, out: Out) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = shot_session(&dir, theme);
+    rocket_tags(&dir, &s, None);
+    let mut h = harness(&dir, s);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    settle(&mut h);
+    app_mut(&mut h).ui.settings.page = flatcraft::ui::settings_window::Page::Materials;
+    app_mut(&mut h).ui.show_settings = true;
+    put(&mut h, out, theme);
+}
+
+/// The test strip in Cut: with `guide` the reading guide in the Cut panel,
+/// else the strip up close with every test's number.
+fn test_strip(theme: Theme, out: Out, guide: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = shot_session(&dir, theme);
+    run(&s, "tools.test_patterns", json!({ "layout": "strip" }));
+    let path = dir.path().join("Test strip.flatcraft");
+    run(&s, "project.save", json!({ "path": path }));
+    let mut h = harness(&dir, s);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    settle(&mut h);
+    if !guide {
+        // The strip up close, without the panel: every test and its number.
+        app_mut(&mut h)
+            .ui
+            .prepare
+            .panels
+            .set_collapsed(flatcraft::ui::rails::SidePanel::Cut, true);
+        settle(&mut h);
+        let at = egui::pos2(MARGIN as f32 + 600.0, MARGIN as f32 + 200.0);
+        h.event(egui::Event::PointerMoved(at));
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, 3.4),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        settle(&mut h);
+        // The pointer leaves, so no hover card shows.
+        h.event(egui::Event::PointerGone);
+        settle(&mut h);
+    }
+    put(&mut h, out, theme);
+}
+
 #[test]
 #[ignore = "renders the README screenshots: cargo xtask readme-shots"]
 fn readme_shots() {
-    prepare(Theme::Light, "prepare");
-    cut(Theme::Light, "cut");
+    prepare(Theme::Light, Out::Readme("prepare"));
+    cut(Theme::Light, Out::Readme("cut"));
     simulation(Theme::Light, "simulation");
     home(Theme::Light, "home");
-    cut(Theme::Dark, "cut-dark");
+    cut(Theme::Dark, Out::Readme("cut-dark"));
+    machines(Theme::Light, Out::Readme("machines"));
+    start_check_shot(Theme::Light, Out::Readme("start-check"));
+}
+
+/// The website's slots, light and dark. The slots of features that are
+/// not built yet (offset, text, steps, auto-bridges, mat snapping) keep
+/// their placeholder SVG; see `docs/images/README.md`.
+#[test]
+#[ignore = "renders the website screenshots: cargo xtask readme-shots"]
+fn site_shots() {
+    for theme in [Theme::Light, Theme::Dark] {
+        prepare(theme, Out::Site("hero"));
+        cut(theme, Out::Site("cut"));
+        machines(theme, Out::Site("machines"));
+        trace(theme, Out::Site("trace"));
+        weeding(theme, Out::Site("weeding"));
+        materials(theme, Out::Site("materials"));
+        test_strip(theme, Out::Site("test-strip"), false);
+        test_strip(theme, Out::Site("test-guide"), true);
+        sample(theme, "gift-tags", Out::Site("sample-gift-tags"));
+        sample(theme, "iron-on-shirt", Out::Site("sample-iron-on-shirt"));
+        sample(theme, "stencil", Out::Site("sample-stencil"));
+    }
 }
