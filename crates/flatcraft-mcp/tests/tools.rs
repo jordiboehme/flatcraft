@@ -26,10 +26,12 @@ async fn connect() -> Fixture {
 async fn connect_with(setup: impl FnOnce(FlatcraftMcp) -> FlatcraftMcp) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let profiles = ProfileStore::load(dir.path()).unwrap();
-    let prefs = Preferences {
-        output_dir: Some(dir.path().join("output")),
-        ..Preferences::default()
-    };
+    // A send never makes the folder: it is there.
+    std::fs::create_dir_all(dir.path().join("output")).unwrap();
+    flatcraft_engine::machines::Machines::seeded(Some(dir.path().join("output")))
+        .save(dir.path())
+        .unwrap();
+    let prefs = Preferences::default();
     let session: SharedSession = Arc::new(Mutex::new(Session::new(
         profiles,
         prefs,
@@ -465,7 +467,7 @@ async fn an_agent_troubleshoots_like_the_window() {
         checklist(
             &input,
             Symptom::NotThrough,
-            log.last_good(&input.job.material_id),
+            log.last_good(&input.job.primary().material_id),
         )
     };
     assert_eq!(c, serde_json::to_value(&want).unwrap());
@@ -613,4 +615,26 @@ async fn agent_writes_into_the_config_dir_are_refused() {
     assert_eq!(r.is_error, Some(true), "{}", text(&r));
     assert!(text(&r).contains("config directory"), "{}", text(&r));
     assert!(!svg.exists());
+}
+
+/// Agents read a job's start check (jobs.get) before they confirm it
+/// (jobs.start), and the old "the person confirms the send" wording is
+/// gone: an agent's knife job waits for the person at its check.
+#[test]
+fn the_mcp_instructions_say_to_read_the_check_first() {
+    let text = flatcraft_mcp::server::INSTRUCTIONS;
+    let get = text.find("jobs.get").expect("names jobs.get");
+    let start = text.find("jobs.start").expect("names jobs.start");
+    assert!(get < start, "jobs.get comes first: {text}");
+    assert!(text.contains("check"), "{text}");
+    assert!(text.contains("machines.list"), "{text}");
+    assert!(text.contains("machines.set_folder"), "{text}");
+    assert!(text.contains("create_folder"), "{text}");
+    assert!(text.contains("no folder yet"), "{text}");
+    assert!(text.contains("pick a folder"), "{text}");
+    assert!(
+        !text.contains("with a window open the person confirms it"),
+        "{text}"
+    );
+    assert!(!text.contains('\u{2014}'), "no em-dash");
 }

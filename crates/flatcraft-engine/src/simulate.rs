@@ -213,12 +213,12 @@ pub fn snapshot(
         .map_err(crate::commands::profile_error)?;
     let material = s
         .profiles
-        .material(&doc.job.material_id)
+        .material(&doc.job.primary().material_id)
         .map_err(crate::commands::profile_error)?;
     let mut input =
         JobInput::from_parts(doc, plotter, &material).with_seed(st.cached_cut_geometry());
-    let strategy = strategy.unwrap_or(doc.job.strategy);
-    input.job.strategy = strategy;
+    let strategy = strategy.unwrap_or(doc.job.primary().strategy);
+    input.job.primary_mut().strategy = strategy;
     Ok(SimInput {
         mode: SimMode::of(&input.plotter),
         strategy,
@@ -484,7 +484,7 @@ pub fn compare(s: &mut Session) -> Result<Vec<Arc<SimRun>>, CommandError> {
         .iter()
         .map(|&st| snapshot(s, Some(st), SimGrid::Device))
         .collect::<Result<Vec<_>, _>>()?;
-    let own = s.doc().document.job.strategy;
+    let own = s.doc().document.job.primary().strategy;
     let runs: Vec<Result<Arc<SimRun>, CommandError>> = std::thread::scope(|scope| {
         let handles: Vec<_> = inputs
             .into_iter()

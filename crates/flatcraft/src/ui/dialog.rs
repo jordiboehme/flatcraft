@@ -8,7 +8,12 @@
 //! Escape and the × cancel, and Cmd+D (Ctrl+D elsewhere) runs the
 //! secondary action when the dialog says so ("Don't Save"). Escape never
 //! runs anything destructive. At most one answer comes back per frame: a
-//! button that has the keyboard focus wins over Enter.
+//! button that has the keyboard focus wins over Enter. A dialog with a
+//! safe default ([`Dialog::safe_default`]) answers Enter with Cancel, and
+//! its primary action takes a click; a dialog that opens by itself can
+//! ignore clicks and keys for a moment ([`Dialog::quiet`]). The start
+//! check can let Tab reach its primary button anyway, when the person
+//! asked for it ([`Dialog::keyboard_primary`]).
 //!
 //! Error dialogs start their title with "Great Scott!", unless the error
 //! is a problem on the machine (a stopped cut, a failed write to the
@@ -107,6 +112,26 @@ pub struct Dialog {
     pub secondary_blocked: Option<String>,
     /// What Cancel does, for its hover card.
     pub cancel_hint: String,
+    /// Enter answers Cancel, never the primary action, and the primary
+    /// button cannot take the keyboard focus: it needs a click. For an
+    /// action that must never run by accident (the start check, before a
+    /// knife moves).
+    pub safe_default: bool,
+    /// Clicks and keys are ignored in this frame: a dialog that opened by
+    /// itself a moment ago is not answered by a click or key meant for
+    /// something else.
+    pub quiet: bool,
+    /// With [`Dialog::safe_default`]: the primary button takes the keyboard
+    /// focus after all (Tab reaches it) and Enter or Space presses it.
+    /// Enter and Escape on their own still cancel. A key press counts only
+    /// when it is a fresh press (never the auto-repeat of a held key), the
+    /// dialog is armed, the button had the focus in the frame before, no
+    /// key moved the focus in this frame (Tab, Shift+Tab, an arrow) and the
+    /// question did not just change, so Tab and Enter arriving together
+    /// never run it; while the dialog is quiet the
+    /// button lets go of the focus. The person's choice
+    /// ("Reach the start button with the keyboard").
+    pub keyboard_primary: bool,
 }
 
 /// The card of Cancel when the dialog says nothing else.
@@ -132,6 +157,9 @@ impl Dialog {
             secondary_hint: String::new(),
             secondary_blocked: None,
             cancel_hint: CANCEL_HINT.into(),
+            safe_default: false,
+            quiet: false,
+            keyboard_primary: false,
         }
     }
 
@@ -199,6 +227,26 @@ impl Dialog {
         self
     }
 
+    /// Enter answers Cancel and the primary action needs a click (see
+    /// [`Dialog::safe_default`]).
+    pub fn safe_default(mut self) -> Self {
+        self.safe_default = true;
+        self
+    }
+
+    /// Lets Tab reach the primary button of a safe-default dialog (see
+    /// [`Dialog::keyboard_primary`]).
+    pub fn keyboard_primary(mut self, on: bool) -> Self {
+        self.keyboard_primary = on;
+        self
+    }
+
+    /// Ignores clicks and keys in this frame (see [`Dialog::quiet`]).
+    pub fn quiet(mut self, quiet: bool) -> Self {
+        self.quiet = quiet;
+        self
+    }
+
     pub fn cancel(mut self, label: impl Into<String>) -> Self {
         self.cancel = label.into();
         self
@@ -232,6 +280,17 @@ impl Dialog {
         // answer before never answers this one.
         let armed_id =
             egui::Id::unique(("flatcraft-dialog-armed", self.id, self.subject, &self.title));
+        // A dialog that was not shown in the frame before appears anew
+        // (opened again after Not now): it arms again, and no focus is
+        // kept from its last showing.
+        let shown_id = egui::Id::unique(("flatcraft-dialog-shown", self.id));
+        let pass = ctx.cumulative_pass_nr();
+        let shown_before: Option<u64> = ctx.data(|d| d.get_temp(shown_id));
+        let reappears = shown_before.is_none_or(|p| p + 1 < pass);
+        ctx.data_mut(|d| d.insert_temp(shown_id, pass));
+        if reappears {
+            ctx.data_mut(|d| d.remove::<bool>(armed_id));
+        }
         let armed = ctx.data(|d| d.get_temp::<bool>(armed_id)).unwrap_or(false);
         let keys_up = ctx.input(|i| i.keys_down.is_empty());
         if !armed && keys_up {
@@ -240,7 +299,10 @@ impl Dialog {
         // The previous question's arming is gone once another title shows.
         let last_id = egui::Id::unique(("flatcraft-dialog-last", self.id));
         let last: Option<egui::Id> = ctx.data(|d| d.get_temp(last_id));
-        if last != Some(armed_id) {
+        // Another question than in the frame before: a focus the primary
+        // button had belongs to the old one.
+        let new_question = last != Some(armed_id) || reappears;
+        if new_question {
             if let Some(old) = last {
                 ctx.data_mut(|d| d.remove::<bool>(old));
             }
@@ -355,10 +417,40 @@ impl Dialog {
                                 // Right to left: the primary action is last.
                                 let primary = self.primary.as_ref();
                                 if let Some(label) = primary {
-                                    let b =
+                                    let mut b =
                                         egui::Button::new(RichText::new(label).color(ink).strong())
                                             .fill(fill);
+                                    let keyboard = self.safe_default && self.keyboard_primary;
+                                    if self.safe_default && !keyboard {
+                                        // Never focusable: Tab never
+                                        // reaches it, so Enter or Space
+                                        // cannot run it. It takes a click.
+                                        b = b.sense(egui::Sense::CLICK);
+                                    }
                                     let r = ui.add_enabled(primary_blocked.is_none(), b);
+                                    // A key press on it counts only when
+                                    // it is a fresh press (no auto-repeat
+                                    // of a held key), the dialog is armed,
+                                    // the button had the focus before this
+                                    // frame, no key moved the focus now
+                                    // (Tab, Shift+Tab, the arrows) and the
+                                    // question is the one it had focus in.
+                                    let ignored = keyboard && {
+                                        let keys = key_presses(ctx);
+                                        let had = ctx.memory(|m| m.had_focus_last_frame(r.id));
+                                        keys.enter_or_space
+                                            && !(keys.fresh
+                                                && armed
+                                                && had
+                                                && !keys.moved
+                                                && !new_question)
+                                    };
+                                    if keyboard && (self.quiet || new_question) {
+                                        // Not reached during the quiet
+                                        // moment, nor kept from the
+                                        // question before.
+                                        ctx.memory_mut(|m| m.surrender_focus(r.id));
+                                    }
                                     card(
                                         &r,
                                         label,
@@ -366,7 +458,7 @@ impl Dialog {
                                         primary_blocked.as_deref(),
                                         false,
                                     );
-                                    if r.clicked() {
+                                    if r.clicked() && !ignored {
                                         out = Some(Answer::Primary);
                                     }
                                 }
@@ -414,6 +506,10 @@ impl Dialog {
                 ui.painter()
                     .hline(max.x_range(), line_y, egui::Stroke::new(1.0, t.border));
             });
+        if self.quiet {
+            // Too soon: what came in was meant for something else.
+            return None;
+        }
         if clicked.is_some() {
             return clicked;
         }
@@ -439,6 +535,7 @@ impl Dialog {
         let enter = ctx.input(|i| i.key_pressed(Key::Enter));
         if enter {
             return match &self.primary {
+                _ if self.safe_default => Some(Answer::Cancel),
                 Some(_) if primary_blocked.is_none() => Some(Answer::Primary),
                 Some(_) => None,
                 None => Some(Answer::Cancel),
@@ -446,6 +543,48 @@ impl Dialog {
         }
         None
     }
+}
+
+/// The key presses of this frame that matter to a focused primary button.
+struct KeyPresses {
+    /// Enter or Space came in, a fresh press or an auto-repeat.
+    enter_or_space: bool,
+    /// One of them was a fresh press, not an auto-repeat.
+    fresh: bool,
+    /// A key that moves the focus came in: Tab (with or without Shift) or
+    /// an arrow.
+    moved: bool,
+}
+
+fn key_presses(ctx: &egui::Context) -> KeyPresses {
+    ctx.input(|i| {
+        let mut k = KeyPresses {
+            enter_or_space: false,
+            fresh: false,
+            moved: false,
+        };
+        for e in &i.events {
+            if let egui::Event::Key {
+                key,
+                pressed: true,
+                repeat,
+                ..
+            } = e
+            {
+                match key {
+                    Key::Enter | Key::Space => {
+                        k.enter_or_space = true;
+                        k.fresh |= !repeat;
+                    }
+                    Key::Tab | Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight => {
+                        k.moved = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        k
+    })
 }
 
 /// Takes a press of `key` with `modifiers` that is not a key repeat out of

@@ -73,16 +73,7 @@ mod tests {
     #[test]
     fn a_broken_embedded_picture_is_not_used() {
         use flatcraft_core::document::{Document, JobSettings, Source};
-        let mut doc = Document::new(JobSettings {
-            plotter_id: "cameo2".into(),
-            material_id: "cardstock".into(),
-            media_id: "a4".into(),
-            speed: None,
-            force: None,
-            passes: None,
-            strategy: Default::default(),
-            weed: Default::default(),
-        });
+        let mut doc = Document::new(JobSettings::single("cameo2", "cardstock", "a4"));
         doc.add(
             "x".into(),
             Source::Svg {

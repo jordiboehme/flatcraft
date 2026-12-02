@@ -139,6 +139,8 @@ pub enum Icon {
     /// The buttons that fold a side panel into its rail.
     PanelRightClose,
     PanelLeftClose,
+    /// The Machines indicator in the app bar.
+    Machines,
 }
 
 macro_rules! svg {
@@ -148,7 +150,7 @@ macro_rules! svg {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 97] = [
+    pub const ALL: [Icon; 98] = [
         Icon::Import,
         Icon::Trace,
         Icon::Duplicate,
@@ -246,6 +248,7 @@ impl Icon {
         Icon::PanelLeftClose,
         Icon::Export,
         Icon::WeedBox,
+        Icon::Machines,
     ];
 
     /// The plain icon a framed "to the cutting area" icon is made from.
@@ -309,6 +312,7 @@ impl Icon {
             Icon::FileX => svg!("file-x"),
             Icon::PanelRightClose => svg!("panel-right-close"),
             Icon::PanelLeftClose => svg!("panel-left-close"),
+            Icon::Machines => svg!("printer"),
             Icon::RotateLeft => svg!("rotate-ccw"),
             Icon::ZoomActual => svg!("percent"),
             Icon::Copies => svg!("copy-plus"),

@@ -33,6 +33,10 @@ fn main() -> anyhow::Result<()> {
 fn load_session(config_dir: PathBuf, has_ui: bool) -> anyhow::Result<SharedSession> {
     let profiles = ProfileStore::load(&config_dir.join("profiles"))
         .context("cannot load the plotter and material profiles")?;
+    // The first launch seeds File Output with no folder yet: its first
+    // send picks one. FlatCraft never makes a folder on its own.
+    flatcraft_engine::machines::Machines::seed_if_missing(&config_dir)
+        .map_err(|e| anyhow::anyhow!("cannot write the machines: {e}"))?;
     let (prefs, warning) = Preferences::load_reporting(&config_dir);
     let mut session = Session::new(profiles, prefs, has_ui, config_dir);
     if let Some(w) = warning {
@@ -105,9 +109,31 @@ fn run_window(
         options,
         Box::new(move |cc| {
             let mut app = FlatCraftApp::new(&cc.egui_ctx, session, config_dir)
-                .with_seed(flatcraft::ui::rng::XorShift::clock_seed());
+                .with_seed(flatcraft::ui::rng::XorShift::clock_seed())
+                // The computer stays awake while a knife moves.
+                .with_awake(flatcraft::awake::system());
+            // The folder picker of a machine without a folder starts here.
+            if let Some(documents) = flatcraft_engine::prefs::documents_dir() {
+                app = app.with_documents_dir(documents);
+            }
             #[cfg(target_os = "macos")]
             app.install_menu(&cc.egui_ctx);
+            // A quit from the Dock, a logout or a shutdown asks first too.
+            #[cfg(not(target_os = "windows"))]
+            flatcraft::os_quit::install(&cc.egui_ctx);
+            #[cfg(target_os = "windows")]
+            {
+                use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+                match cc.window_handle().map(|h| h.as_raw()) {
+                    Ok(RawWindowHandle::Win32(h)) => {
+                        flatcraft::os_quit::install(&cc.egui_ctx, h.hwnd.get());
+                    }
+                    _ => eprintln!(
+                        "warning: a logout or shutdown will not ask first: no window handle"
+                    ),
+                }
+            }
+            app = app.with_os_quit(&flatcraft::os_quit::SYSTEM);
             if let Some(slot) = agent {
                 *slot
                     .lock()

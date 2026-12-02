@@ -1,0 +1,12 @@
+id = "cricut-design-space-svg"
+name = "Cricut Design Space (SVG)"
+vendor = "Cricut"
+model = "Design Space"
+protocol = { Export = { format = "Svg", flavour = "FilledShapes" } }
+transport = { File = { extension = "svg" } }
+ring_direction = "ccw"
+import_hint = "In Design Space, choose Upload, then pick this SVG. It keeps the sizes in mm."
+media = [
+  { id = "mat-12x12", name = "Mat 12x12", kind = "Mat", width_mm = 304.8, height_mm = 330.2, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 304.8, height_mm = 304.8 } },
+  { id = "mat-12x24", name = "Mat 12x24", kind = "Mat", width_mm = 304.8, height_mm = 635.0, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 304.8, height_mm = 609.6 } },
+]

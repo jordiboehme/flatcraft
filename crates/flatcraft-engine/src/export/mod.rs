@@ -166,7 +166,7 @@ fn weed_shapes(
                 _ => None,
             },
         ),
-        &input.job.weed,
+        &input.job.primary().weed,
     );
     let lines = weeds.lines.iter().map(|l| ExportShape {
         points: l.to_vec(),
@@ -295,6 +295,49 @@ fn count(n: usize) -> String {
     } else {
         format!("{n} objects are")
     }
+}
+
+/// The colours of the step layers: step 1 to 4, then repeating.
+pub const LAYER_COLOURS: [[u8; 3]; 4] = [
+    [0x25, 0x63, 0xEB],
+    [0xB0, 0x14, 0x5A],
+    [0x0A, 0x74, 0x68],
+    [0x94, 0x52, 0x00],
+];
+
+/// The colour of the layer of step number `n` (1-based).
+pub fn layer_colour(n: usize) -> [u8; 3] {
+    LAYER_COLOURS[n.saturating_sub(1) % LAYER_COLOURS.len()]
+}
+
+/// The name of the layer of step number `n` (1-based): `"<n> <step name>"`.
+pub fn layer_name(n: usize, step_name: &str) -> String {
+    format!("{n} {step_name}")
+}
+
+/// One layer of a layered export: the shapes of one step, in the step's
+/// colour.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExportLayer {
+    pub name: String,
+    pub colour: [u8; 3],
+    pub shapes: Vec<ExportShape>,
+}
+
+/// The bytes of one SVG or DXF file with a layer per entry of `layers`,
+/// on a page of `page_mm`. `FilledShapes` fills the closed shapes of SVG
+/// in the layer colour (DXF has no fill and is unaffected).
+pub fn write_layers(
+    file: flatcraft_device::profile::ExportFile,
+    flavour: flatcraft_device::profile::ExportFlavour,
+    page_mm: (f64, f64),
+    layers: &[ExportLayer],
+) -> Vec<u8> {
+    match file {
+        flatcraft_device::profile::ExportFile::Svg => svg::write_layers(flavour, page_mm, layers),
+        flatcraft_device::profile::ExportFile::Dxf => dxf::write_layers(page_mm, layers),
+    }
+    .into_bytes()
 }
 
 /// The bytes of `doc` in `format`.

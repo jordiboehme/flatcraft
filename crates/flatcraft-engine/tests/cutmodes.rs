@@ -23,16 +23,7 @@ fn min_width() -> f64 {
 }
 
 fn job_settings() -> JobSettings {
-    JobSettings {
-        plotter_id: "cameo2".into(),
-        material_id: "cardstock".into(),
-        media_id: "a4".into(),
-        speed: None,
-        force: None,
-        passes: None,
-        strategy: Default::default(),
-        weed: Default::default(),
-    }
+    JobSettings::single("cameo2", "cardstock", "a4")
 }
 
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> BezPath {
@@ -1516,10 +1507,12 @@ proptest! {
 
 fn session(dir: &tempfile::TempDir) -> Session {
     let profiles = ProfileStore::load(dir.path()).unwrap();
-    let prefs = Preferences {
-        output_dir: Some(dir.path().join("output")),
-        ..Preferences::default()
-    };
+    // A send never makes the folder: it is there.
+    std::fs::create_dir_all(dir.path().join("output")).unwrap();
+    flatcraft_engine::machines::Machines::seeded(Some(dir.path().join("output")))
+        .save(dir.path())
+        .unwrap();
+    let prefs = Preferences::default();
     Session::new(profiles, prefs, false, dir.path().to_path_buf())
 }
 

@@ -23,7 +23,7 @@ use flatcraft_device::{
 use super::calc::{self, Number};
 use super::settings::set_name;
 use super::theme::Tokens;
-use super::{Action, FlatCraftApp, Toast, canvas, files, fonts, lock};
+use super::{Action, FlatCraftApp, Toast, canvas, fonts, lock};
 
 /// Help text under the Theme combo.
 #[cfg(target_os = "macos")]
@@ -38,6 +38,8 @@ pub const AUTO_RELOAD_HELP: &str = "When an imported file changes on disk, FlatC
 pub const MAT_IN_USE: &str = "This mat is in use. Pick another mat in the job first.";
 
 /// Why a field of a system preset is dimmed, on its hover card.
+/// Why an export preset's Protocol cannot be changed.
+pub const EXPORT_PROTOCOL_FIXED: &str = "An export preset always writes a file for other cutting software. To send plotter commands, pick a GPGL preset like File Output.";
 pub const SYSTEM_READ_ONLY: &str =
     "This is a system preset, so it cannot be changed. Save a user preset to change it.";
 
@@ -181,9 +183,6 @@ pub enum Request {
         name: String,
         notes: String,
     },
-    /// Ask for the File Output folder; the answer goes into the Settings
-    /// window's staged preferences.
-    ChooseOutputFolder,
     /// Read the user preset files again (after fixing a broken one).
     ReloadPresets,
 }
@@ -491,7 +490,7 @@ pub(crate) fn load(app: &mut FlatCraftApp) -> View {
         st.want_plotter = Some(job.plotter_id.clone());
     }
     if st.material.is_none() && st.want_material.is_none() {
-        st.want_material = Some(job.material_id.clone());
+        st.want_material = Some(job.primary().material_id.clone());
     }
     // The simulator entries are not presets: nothing to edit.
     let plotters: Vec<_> = s
@@ -1200,22 +1199,39 @@ fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highligh
                 f.row(ui, "Model", "model", Setting::Model, |ui| {
                     ui.text_edit_singleline(&mut p.model)
                 });
-                f.row(ui, "Protocol", "protocol", Setting::Protocol, |ui| {
-                    let mut v = 0;
-                    combo(ui, "protocol", &mut v, &[(0, "GPGL")])
-                });
-                f.row(ui, "Dialect", "protocol", Setting::Dialect, |ui| {
-                    let Protocol::Gpgl { dialect } = &mut p.protocol;
-                    combo(
+                if let Protocol::Export { format, .. } = &p.protocol {
+                    // Fixed for an export preset; the card says why.
+                    let text = match format {
+                        flatcraft_device::profile::ExportFile::Svg => "Export (SVG file)",
+                        flatcraft_device::profile::ExportFile::Dxf => "Export (DXF file)",
+                    };
+                    f.row_dimmed(
                         ui,
-                        "dialect",
-                        dialect,
-                        &[
-                            (GpglDialect::Cameo12, "Cameo 1 and 2"),
-                            (GpglDialect::Cameo3Plus, "Cameo 3 and later"),
-                        ],
-                    )
-                });
+                        "Protocol",
+                        "protocol",
+                        Setting::Protocol,
+                        Some(EXPORT_PROTOCOL_FIXED),
+                        |ui| ui.add_enabled(false, egui::Label::new(text)),
+                    );
+                } else {
+                    f.row(ui, "Protocol", "protocol", Setting::Protocol, |ui| {
+                        let mut v = 0;
+                        combo(ui, "protocol", &mut v, &[(0, "GPGL")])
+                    });
+                }
+                if let Protocol::Gpgl { dialect } = &mut p.protocol {
+                    f.row(ui, "Dialect", "protocol", Setting::Dialect, |ui| {
+                        combo(
+                            ui,
+                            "dialect",
+                            dialect,
+                            &[
+                                (GpglDialect::Cameo12, "Cameo 1 and 2"),
+                                (GpglDialect::Cameo3Plus, "Cameo 3 and later"),
+                            ],
+                        )
+                    });
+                }
                 let mut usb = matches!(p.transport, TransportSpec::Usb { .. });
                 f.row(ui, "Transport", "transport", Setting::Transport, |ui| {
                     combo(ui, "transport", &mut usb, &[(true, "USB"), (false, "File")])
@@ -1237,33 +1253,7 @@ fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highligh
                             |ui| hex_id(ui, pid),
                         );
                     }
-                    (
-                        TransportSpec::File {
-                            directory,
-                            extension,
-                        },
-                        false,
-                    ) => {
-                        f.row(
-                            ui,
-                            "Output folder",
-                            "transport",
-                            Setting::OutputFolder,
-                            |ui| {
-                                let mut text = directory
-                                    .as_ref()
-                                    .map(|d| d.display().to_string())
-                                    .unwrap_or_default();
-                                let r = ui.add(
-                                    egui::TextEdit::singleline(&mut text)
-                                        .hint_text("The General page's folder"),
-                                );
-                                if r.changed() {
-                                    *directory = (!text.trim().is_empty()).then(|| text.into());
-                                }
-                                r
-                            },
-                        );
+                    (TransportSpec::File { extension }, false) => {
                         f.row(
                             ui,
                             "File extension",
@@ -1272,6 +1262,8 @@ fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highligh
                             |ui| ui.text_edit_singleline(extension),
                         );
                     }
+                    // The test machine keeps its transport.
+                    (TransportSpec::Test, _) => {}
                     (_, true) => {
                         p.transport = TransportSpec::Usb {
                             vid: 0x0b4d,
@@ -1280,7 +1272,6 @@ fn plotter_form(ui: &mut Ui, d: &mut Draft<PlotterProfile>, highlight: &Highligh
                     }
                     (_, false) => {
                         p.transport = TransportSpec::File {
-                            directory: None,
                             extension: "gpgl".into(),
                         }
                     }
@@ -2882,23 +2873,6 @@ pub fn apply(app: &mut FlatCraftApp, req: Request) {
                 Err(e) => app.toast(Toast::error(format!("Cannot reload the presets: {e}"))),
             }
         }
-        Request::ChooseOutputFolder => {
-            let current = match &app.ui.settings.draft {
-                Some(d) => d.output_dir.clone(),
-                None => lock(&app.session).prefs.output_dir.clone(),
-            };
-            let req = files::FileRequest {
-                title: "File Output folder".into(),
-                directory: current,
-                ..Default::default()
-            };
-            // Staged: Apply or OK stores it.
-            if let Some(dir) = app.files.pick_folder(&req)
-                && let Some(d) = app.ui.settings.draft.as_mut()
-            {
-                d.output_dir = Some(dir);
-            }
-        }
     }
 }
 
@@ -2929,7 +2903,7 @@ fn delete(app: &mut FlatCraftApp, kind: Kind, id: &str) {
             let job = &d.document.job;
             match kind {
                 Kind::Plotter => flatcraft_device::imitated_or_self(&job.plotter_id) == id,
-                Kind::Material => job.material_id == id,
+                Kind::Material => job.primary().material_id == id,
             }
         }) || match kind {
             Kind::Plotter => flatcraft_device::imitated_or_self(&s.prefs.default_plotter) == id,

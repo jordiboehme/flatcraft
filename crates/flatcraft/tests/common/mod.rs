@@ -5,6 +5,7 @@
     reason = "each test binary that includes this module uses only some of it"
 )]
 
+pub mod held;
 pub mod prepare;
 
 use std::path::PathBuf;
@@ -25,10 +26,12 @@ pub type AppHarness = Harness<'static, Option<FlatCraftApp>>;
 /// Documents folder.
 pub fn session(dir: &tempfile::TempDir) -> SharedSession {
     let profiles = ProfileStore::load(&dir.path().join("profiles")).unwrap();
-    let prefs = Preferences {
-        output_dir: Some(dir.path().join("output")),
-        ..Preferences::default()
-    };
+    // A send never makes the folder: it is there.
+    std::fs::create_dir_all(dir.path().join("output")).unwrap();
+    flatcraft_engine::machines::Machines::seeded(Some(dir.path().join("output")))
+        .save(dir.path())
+        .unwrap();
+    let prefs = Preferences::default();
     Arc::new(Mutex::new(Session::new(
         profiles,
         prefs,
@@ -89,7 +92,11 @@ pub fn harness_sized(
     // Home's pictures are drawn within the frame: a worker that finishes
     // at a random frame would make every test that starts on Home racy.
     // The Home tests that check the worker turn this off.
-    let mut app = FlatCraftApp::new(&ctx, s, dir.path().to_path_buf()).with_inline_pictures(true);
+    // No test ever opens a real dialog: one that is not answered by the
+    // test's own picker is cancelled.
+    let mut app = FlatCraftApp::new(&ctx, s, dir.path().to_path_buf())
+        .with_inline_pictures(true)
+        .with_file_picker(FakePicker::default());
     if !worker_delay().is_zero() {
         let repaint = ctx.clone();
         app = app.with_source_check(move |session| {
@@ -171,6 +178,7 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
         ("simulation", app.ui.cut.sim.busy()),
         ("kept", app.ui.cut.kept.pending()),
         ("long command", app.long.busy()),
+        ("send", app.sends.busy()),
         ("hints", app.ui.prepare.object_hints.busy()),
         ("cut geometry", app.ui.prepare.cut_view.busy()),
         ("stencil check", app.ui.prepare.stencil_check.busy()),
@@ -190,6 +198,7 @@ pub fn landing(app: &FlatCraftApp) -> bool {
         || app.ui.cut.sim.busy()
         || app.ui.cut.kept.pending()
         || app.long.busy()
+        || app.sends.busy()
         || app.ui.prepare.object_hints.busy()
         || app.ui.prepare.cut_view.busy()
         || app.ui.prepare.stencil_check.busy()
@@ -289,6 +298,9 @@ pub fn import_square(s: &SharedSession) -> u64 {
 pub struct FakePicker {
     pub answers: Arc<Mutex<Vec<PathBuf>>>,
     pub requests: Arc<Mutex<Vec<FileRequest>>>,
+    /// Which dialog each request opened: "pick_file", "save_file" or
+    /// "pick_folder".
+    pub kinds: Arc<Mutex<Vec<&'static str>>>,
 }
 
 impl FakePicker {
@@ -298,7 +310,8 @@ impl FakePicker {
         p
     }
 
-    fn next(&self, req: &FileRequest) -> Option<PathBuf> {
+    fn next(&self, kind: &'static str, req: &FileRequest) -> Option<PathBuf> {
+        self.kinds.lock().unwrap().push(kind);
         self.requests.lock().unwrap().push(req.clone());
         let mut a = self.answers.lock().unwrap();
         (!a.is_empty()).then(|| a.remove(0))
@@ -307,15 +320,15 @@ impl FakePicker {
 
 impl FilePicker for FakePicker {
     fn pick_file(&mut self, req: &FileRequest) -> Option<PathBuf> {
-        self.next(req)
+        self.next("pick_file", req)
     }
 
     fn save_file(&mut self, req: &FileRequest) -> Option<PathBuf> {
-        self.next(req)
+        self.next("save_file", req)
     }
 
     fn pick_folder(&mut self, req: &FileRequest) -> Option<PathBuf> {
-        self.next(req)
+        self.next("pick_folder", req)
     }
 }
 
@@ -616,25 +629,4 @@ impl RunPlan for AppHarness {
     fn run_plan(&mut self) {
         wait_until(self, landing);
     }
-}
-
-/// A window with an agent whose clock is in the test's hand: an agent's
-/// cut request's Allow is dimmed for its first second
-/// ([`flatcraft::ui::ALLOW_ARM`]), and [`allow_ready`] moves past that.
-pub fn agent_harness_with_clock(
-    dir: &tempfile::TempDir,
-    s: SharedSession,
-) -> (AppHarness, Arc<Mutex<std::time::Instant>>) {
-    let now = Arc::new(Mutex::new(std::time::Instant::now()));
-    let c = now.clone();
-    let h = harness_with(dir, s, move |a| {
-        a.with_agent().with_clock(move || *c.lock().unwrap())
-    });
-    (h, now)
-}
-
-/// Moves the window's clock past Allow's first second and draws.
-pub fn allow_ready(h: &mut AppHarness, clock: &Arc<Mutex<std::time::Instant>>) {
-    *clock.lock().unwrap() += flatcraft::ui::ALLOW_ARM;
-    h.run_plan();
 }

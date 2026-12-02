@@ -1,0 +1,1246 @@
+//! The Machines panel and its indicator in the app bar: what each machine
+//! is doing, its job and queue, and the way back to a job that waits for
+//! the person.
+
+mod common;
+use common::RunPlan;
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use common::{
+    AppHarness, FakePicker, FakeRevealer, app, app_mut, harness_with, import_square, painted,
+    session,
+};
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable as _;
+use flatcraft::ui::machines_panel as panel;
+use flatcraft::ui::{Workspace, metrics, start_check, toasts};
+use flatcraft_device::PresetInfo;
+use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView};
+use flatcraft_engine::jobs::{JobId, JobRunner};
+use flatcraft_engine::machines::{MachineId, Machines, SaveTo};
+use flatcraft_engine::session::Origin;
+use flatcraft_mcp::SharedSession;
+use serde_json::{Value, json};
+
+// ---------------------------------------------------------------- helpers
+
+fn run(s: &SharedSession, cmd: &str, params: Value) -> Value {
+    s.lock()
+        .unwrap()
+        .execute(cmd, params, Origin::User)
+        .unwrap()
+}
+
+/// Adds a machine of the preset `profile` named `name`, saving into
+/// `folder` (a file machine) or with no folder yet.
+fn add_machine(s: &SharedSession, profile: &str, name: &str, folder: Option<PathBuf>) -> MachineId {
+    let mut g = s.lock().unwrap();
+    let info = PresetInfo {
+        id: profile.into(),
+        name: name.into(),
+        system: true,
+        inherits: None,
+        simulator: false,
+        developer: false,
+        import_hint: None,
+    };
+    let dir = g.config_dir.clone();
+    let mut id = None;
+    let (fresh, written) = Machines::update(&dir, &g.machines, |m| {
+        let new = m.add(&info, info.id != "test-machine");
+        if let Some(f) = &folder
+            && let Some(m) = m.list.iter_mut().find(|m| m.id == new)
+        {
+            m.save_to = Some(SaveTo::Remember(Some(f.clone())));
+        }
+        id = Some(new);
+    });
+    written.unwrap();
+    g.machines = fresh;
+    id.unwrap()
+}
+
+/// The test machine "Workbench test", with the developer switch on and
+/// the document on its preset (cardstock).
+fn test_machine(s: &SharedSession) -> MachineId {
+    s.lock().unwrap().prefs.developer = true;
+    let id = add_machine(s, "test-machine", "Workbench test", None);
+    run(s, "job.set_plotter", json!({ "id": "test-machine" }));
+    run(s, "job.set_material", json!({ "id": "cardstock" }));
+    id
+}
+
+fn runner(s: &SharedSession) -> Arc<JobRunner> {
+    s.lock().unwrap().jobs.clone()
+}
+
+fn jobs(s: &SharedSession) -> Vec<JobView> {
+    runner(s).jobs()
+}
+
+fn job(s: &SharedSession, id: JobId) -> JobView {
+    runner(s).get(id).unwrap()
+}
+
+/// A send of `origin` to `machine`, as an agent or the person's own
+/// command would make it. Returns the job.
+fn send(s: &SharedSession, machine: &MachineId, origin: Origin) -> JobId {
+    let s2 = s.clone();
+    let m = machine.0.clone();
+    let r = std::thread::spawn(move || {
+        flatcraft_engine::unlocked::execute(&s2, "job.send", json!({ "machine_id": m }), origin)
+    })
+    .join()
+    .unwrap()
+    .unwrap();
+    JobId(r["job_id"].as_u64().unwrap())
+}
+
+/// Steps frames until `done` holds; fails after 10 s.
+fn step_until(h: &mut AppHarness, what: &str, done: impl Fn(&AppHarness) -> bool) {
+    let start = Instant::now();
+    while !done(h) {
+        assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The window's clock, moved by hand.
+type Clock = Arc<Mutex<Instant>>;
+
+fn past_quiet(h: &mut AppHarness, clock: &Clock) {
+    *clock.lock().unwrap() += start_check::QUIET + Duration::from_millis(1);
+    h.run_plan();
+}
+
+/// Holds every test machine step at 42% until it is let go, honouring
+/// pause and stop like a plotter between commands. Other machines run
+/// as usual.
+#[derive(Clone, Default)]
+struct Hold(Arc<AtomicBool>, Arc<AtomicBool>);
+
+impl Hold {
+    fn release(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    /// The next steps fail, as a jammed plotter would.
+    fn jam(&self) {
+        self.1.store(true, Ordering::SeqCst);
+    }
+}
+
+struct HeldTransport(Arc<AtomicBool>, Arc<AtomicBool>);
+
+/// The reason a jammed step fails with.
+const JAMMED: &str = "The carriage jammed.";
+
+impl flatcraft_device::Transport for HeldTransport {
+    fn send_job(
+        &mut self,
+        job: &flatcraft_device::gpgl::CheckedJob,
+        _name: &str,
+        _log: &mut flatcraft_device::bytelog::ByteLog,
+        ctl: &mut dyn flatcraft_device::RunControl,
+    ) -> Result<flatcraft_device::SendReport, flatcraft_device::TransportError> {
+        ctl.progress(0.42);
+        if self.1.load(Ordering::SeqCst) {
+            return Err(flatcraft_device::TransportError::Io(JAMMED.into()));
+        }
+        while !self.0.load(Ordering::SeqCst) {
+            if ctl.checkpoint() == flatcraft_device::Checkpoint::Stop {
+                return Err(flatcraft_device::TransportError::Stopped);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        ctl.progress(1.0);
+        Ok(flatcraft_device::SendReport {
+            files: Vec::new(),
+            bytes_sent: job.bytes.len(),
+        })
+    }
+}
+
+impl flatcraft_engine::jobs::TransportFactory for Hold {
+    fn open(
+        &self,
+        machine: &flatcraft_engine::machines::Machine,
+        profile: &flatcraft_device::PlotterProfile,
+        folder: Option<flatcraft_engine::jobs::runner::OutputFolder>,
+        estimate_s: f64,
+    ) -> Result<Box<dyn flatcraft_device::Transport + Send>, flatcraft_device::TransportError> {
+        if profile.transport == flatcraft_device::TransportSpec::Test {
+            return Ok(Box::new(HeldTransport(self.0.clone(), self.1.clone())));
+        }
+        flatcraft_engine::jobs::runner::DeviceTransports.open(machine, profile, folder, estimate_s)
+    }
+}
+
+/// Lets the held steps go when a test ends, so no worker outlives it.
+struct LetGo(Hold);
+
+impl Drop for LetGo {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+/// A window with a square on the test machine, its steps held at 42%.
+fn held_window() -> (
+    tempfile::TempDir,
+    SharedSession,
+    AppHarness,
+    Clock,
+    MachineId,
+    LetGo,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let machine = test_machine(&s);
+    let hold = Hold::default();
+    s.lock().unwrap().use_transports(Box::new(hold.clone()));
+    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
+    let c = clock.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| {
+        a.with_clock(move || *c.lock().unwrap())
+    });
+    h.run_plan();
+    (dir, s, h, clock, machine, LetGo(hold))
+}
+
+/// The person's job on the test machine, started and held at 42%.
+fn running_job(h: &mut AppHarness, s: &SharedSession, machine: &MachineId) -> JobId {
+    let id = send(s, machine, Origin::User);
+    runner(s).start(id, Origin::User, false).unwrap();
+    step_until(
+        h,
+        "the job runs at 42%",
+        |_| matches!(job(s, id).state, JobState::Running { progress, .. } if progress > 0.4),
+    );
+    h.run_plan();
+    id
+}
+
+fn indicator(h: &AppHarness) -> String {
+    let t = panel::indicator_label(&app(h).ui.machines.counts());
+    t.to_string()
+}
+
+fn open_panel(h: &mut AppHarness) {
+    let label = indicator(h);
+    h.get_by_role_and_label(Role::Button, &label).click();
+    h.run_plan();
+    assert!(app(h).ui.machines.open, "the panel opens");
+    h.get_by_role_and_label(Role::Button, panel::CLOSE_NAME);
+}
+
+fn panel_shown(h: &AppHarness) -> bool {
+    h.query_by_role_and_label(Role::Button, panel::CLOSE_NAME)
+        .is_some()
+}
+
+/// Every painted text with its colour and whether it is struck through.
+fn texts(h: &AppHarness) -> Vec<(String, egui::Color32, bool)> {
+    let mut out = Vec::new();
+    for shape in painted(h) {
+        if let egui::Shape::Text(t) = shape {
+            for section in &t.galley.job.sections {
+                let text = t.galley.job.text[section.byte_range.start.0..section.byte_range.end.0]
+                    .to_string();
+                let color = t.override_text_color.unwrap_or(section.format.color);
+                out.push((text, color, section.format.strikethrough.width > 0.0));
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- tests
+
+#[test]
+fn the_indicator_counts_running_and_waiting_jobs() {
+    let (_d, s, mut h, _clock, machine, _go) = held_window();
+    // Nothing going on: the icon alone, named Machines.
+    h.get_by_role_and_label(Role::Button, panel::TITLE);
+    assert!(!texts(&h).iter().any(|(t, _, _)| t.contains("cutting")));
+    running_job(&mut h, &s, &machine);
+    // An agent's job on a file machine without a folder waits for the
+    // person.
+    let spare = add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    let waiting = send(&s, &spare, Origin::Agent);
+    assert!(
+        matches!(&job(&s, waiting).state, JobState::Waiting(c) if c.reason == CheckReason::Folder)
+    );
+    h.run_plan();
+    let label = format!("1 cutting{}", panel::waiting_part(1));
+    assert_eq!(label, "1 cutting \u{b7} 1 waiting for you");
+    h.get_by_role_and_label(Role::Button, &label);
+    // "1 cutting" in the bar's text colour, the waiting part in amber.
+    let t = app(&h).tokens;
+    let shown = texts(&h);
+    assert!(
+        shown
+            .iter()
+            .any(|(text, c, _)| text == "1 cutting" && *c != t.warn_text),
+        "{shown:?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|(text, c, _)| text == &panel::waiting_part(1) && *c == t.warn_text),
+        "{shown:?}"
+    );
+    // Its hover card says what it is.
+    assert!(panel::INDICATOR_HINT.starts_with("See what each machine is doing"));
+    h.get_by_role_and_label(Role::Button, &label).hover();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains("See what each machine is doing")
+            .next()
+            .is_some(),
+        "the indicator's hover card shows"
+    );
+    // A click opens the panel, another closes it.
+    h.get_by_role_and_label(Role::Button, &label).click();
+    h.run_plan();
+    assert!(panel_shown(&h));
+    h.get_by_role_and_label(Role::Button, &label).click();
+    h.run_plan();
+    assert!(!panel_shown(&h));
+    runner(&s).cancel(waiting);
+}
+
+#[test]
+fn the_panel_opens_and_closes_without_moving_the_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    let send = "Send to File Output";
+    let before = (
+        h.get_by_role_and_label(Role::Button, send).rect(),
+        app(&h).ui.cut.canvas_rect,
+    );
+    open_panel(&mut h);
+    let after = (
+        h.get_by_role_and_label(Role::Button, send).rect(),
+        app(&h).ui.cut.canvas_rect,
+    );
+    assert_eq!(before, after, "nothing in the layout moves");
+    // It slides over the right side, under the app bar, at its width.
+    let rect = app(&h).ui.machines.rect.expect("the panel's rect");
+    let screen = h.ctx.content_rect();
+    assert!(
+        (rect.width() - metrics::MACHINES_PANEL_W).abs() < 0.5,
+        "{rect:?}"
+    );
+    assert!((rect.right() - screen.right()).abs() < 0.5, "{rect:?}");
+    assert!(
+        rect.top() >= flatcraft::ui::app_bar::BAR_HEIGHT - 0.5,
+        "{rect:?}"
+    );
+    // One card per machine, and the footer.
+    h.get_by_label("File Output");
+    h.get_by_role_and_label(Role::Button, &panel::all_jobs(0));
+    h.get_by_role_and_label(Role::Button, panel::MANAGE);
+    // The x closes it.
+    h.get_by_role_and_label(Role::Button, panel::CLOSE_NAME)
+        .click();
+    h.run_plan();
+    assert!(!panel_shown(&h));
+    // Escape closes it, and does nothing else (Cut keeps its job view).
+    open_panel(&mut h);
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert!(!panel_shown(&h));
+    assert_eq!(app(&h).ui.workspace, Workspace::Cut);
+    // The indicator closes it.
+    open_panel(&mut h);
+    h.get_by_role_and_label(Role::Button, panel::TITLE).click();
+    h.run_plan();
+    assert!(!panel_shown(&h));
+    let closed = (
+        h.get_by_role_and_label(Role::Button, send).rect(),
+        app(&h).ui.cut.canvas_rect,
+    );
+    assert_eq!(before, closed);
+}
+
+#[test]
+fn a_not_connected_machine_shows_greyed_with_last_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let cameo = add_machine(&s, "silhouette-cameo-2", "Cameo in the attic", None);
+    {
+        let mut g = s.lock().unwrap();
+        let dir = g.config_dir.clone();
+        let (fresh, written) = Machines::update(&dir, &g.machines, |m| {
+            let m = m.list.iter_mut().find(|m| m.id == cameo).unwrap();
+            m.remembered.last_used = Some("2026-11-30T12:00:00Z".into());
+        });
+        written.unwrap();
+        g.machines = fresh;
+    }
+    let now = "2026-12-02T12:00:00Z".parse::<jiff::Timestamp>().unwrap();
+    let wall = std::time::SystemTime::try_from(now).unwrap();
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_wall_clock(move || wall));
+    open_panel(&mut h);
+    let meta = panel::not_connected(Some("2 days ago"));
+    assert_eq!(meta, "Not connected, last used 2 days ago");
+    h.get_by_label(&meta);
+    assert_eq!(panel::not_connected(None), "Not connected, never used");
+    // Greyed: its name and its tag in the dimmed text colour.
+    let t = app(&h).tokens;
+    let shown = texts(&h);
+    for want in ["Cameo in the attic", "Cameo 2"] {
+        assert!(
+            shown
+                .iter()
+                .any(|(text, c, _)| text == want && *c == t.text_dim),
+            "{want} greyed: {shown:?}"
+        );
+    }
+    // File Output is not greyed.
+    assert!(
+        shown
+            .iter()
+            .any(|(text, c, _)| text == "File Output" && *c == t.text),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn a_multi_step_job_lists_its_steps() {
+    let (_d, s, mut h, clock, machine, go) = held_window();
+    {
+        let mut g = s.lock().unwrap();
+        let job = &mut g.doc_mut().document.job;
+        let material = job.primary().material_id.clone();
+        job.steps.push(flatcraft_core::document::Step::new(
+            flatcraft_core::document::StepId(2),
+            "Draw",
+            material,
+        ));
+    }
+    let id = running_job(&mut h, &s, &machine);
+    open_panel(&mut h);
+    let first = job(&s, id).steps[0].0.clone();
+    h.get_by_label(&first);
+    h.get_by_label("Draw");
+    let line = panel::step_line(0, 2, 0.42);
+    assert_eq!(line, "step 1 of 2 \u{b7} 42%");
+    h.get_by_label(&line);
+    // Step 1 ends: the job waits between its steps, and step 1 is struck
+    // through.
+    go.0.release();
+    step_until(
+        &mut h,
+        "the job waits for step 2",
+        |_| matches!(&job(&s, id).state, JobState::Waiting(c) if c.reason == CheckReason::NextStep),
+    );
+    past_quiet(&mut h, &clock);
+    // The start check of step 2 opened by itself; put it off.
+    if app(&h).ui.start_check.open.is_some() {
+        h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
+            .click();
+        h.run_plan();
+    }
+    let shown = texts(&h);
+    assert!(
+        shown
+            .iter()
+            .any(|(text, _, struck)| text == &first && *struck),
+        "{shown:?}"
+    );
+    assert!(
+        shown
+            .iter()
+            .any(|(text, _, struck)| text == "Draw" && !*struck),
+        "{shown:?}"
+    );
+    runner(&s).stop(id);
+}
+
+#[test]
+fn stop_asks_first() {
+    let (_d, s, mut h, _clock, machine, _go) = held_window();
+    let id = running_job(&mut h, &s, &machine);
+    open_panel(&mut h);
+    let name = job(&s, id).name.clone();
+    h.get_by_role_and_label(Role::Button, panel::STOP).click();
+    h.run_plan();
+    let title = panel::stop_title(&name);
+    assert_eq!(title, format!("Stop {name}?"));
+    h.get_by_label(&title);
+    h.get_by_label(panel::STOP_BODY);
+    assert_eq!(panel::STOP_BODY, "The cut stays unfinished.");
+    // A dialog: it owns the keys, and nothing stopped yet.
+    assert!(flatcraft::ui::modal_open(app(&h)));
+    assert!(matches!(job(&s, id).state, JobState::Running { .. }));
+    // Keep going: the job goes on.
+    h.get_by_role_and_label(Role::Button, panel::KEEP_GOING)
+        .click();
+    h.run_plan();
+    assert!(h.query_by_label(&title).is_none());
+    assert!(matches!(job(&s, id).state, JobState::Running { .. }));
+    // Asked again and confirmed: the job stops.
+    h.get_by_role_and_label(Role::Button, panel::STOP).click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, panel::STOP_CONFIRM)
+        .click();
+    h.run_plan();
+    step_until(&mut h, "the job stops", |_| {
+        job(&s, id).state == JobState::Stopped
+    });
+}
+
+#[test]
+fn pause_and_resume_on_a_knife_machine_lead_to_the_start_check() {
+    let (_d, s, mut h, _clock, machine, _go) = held_window();
+    let id = running_job(&mut h, &s, &machine);
+    open_panel(&mut h);
+    h.get_by_role_and_label(Role::Button, panel::PAUSE).click();
+    h.run_plan();
+    assert!(matches!(job(&s, id).state, JobState::Paused { .. }));
+    h.get_by_role_and_label(Role::Button, panel::RESUME).click();
+    h.run_plan();
+    assert!(matches!(&job(&s, id).state, JobState::Waiting(c) if c.reason == CheckReason::Resume));
+    // The person's own click: the check opens at once, without the quiet
+    // moment.
+    step_until(&mut h, "the resume check", |h| {
+        app(h).ui.start_check.open.is_some()
+    });
+    let open = app(&h).ui.start_check.open.as_ref().unwrap();
+    assert_eq!(open.check.reason, CheckReason::Resume);
+    assert!(open.opened_by_itself.is_none());
+    runner(&s).stop(id);
+}
+
+#[test]
+fn a_done_file_job_offers_show_in_finder() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let revealed = FakeRevealer::default();
+    let r = revealed.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_revealer(r));
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Send to File Output")
+        .click();
+    h.run_plan();
+    step_until(&mut h, "the file is written", |_| {
+        jobs(&s).iter().any(|j| j.state == JobState::Done)
+    });
+    h.run_plan();
+    let file = jobs(&s)[0].files[0].clone();
+    // The send's toast has a link of its own; this is about the panel's.
+    app_mut(&mut h).ui.toasts.clear();
+    h.run_plan();
+    open_panel(&mut h);
+    let label = flatcraft::ui::files::show_in_label();
+    if cfg!(target_os = "macos") {
+        assert_eq!(label, "Show in Finder");
+    } else if cfg!(target_os = "windows") {
+        assert_eq!(label, "Show in Explorer");
+    } else {
+        assert_eq!(label, "Show in folder");
+    }
+    h.get_by_role_and_label(Role::Button, label).click();
+    h.run_plan();
+    assert_eq!(revealed.0.lock().unwrap().as_slice(), [file]);
+}
+
+#[test]
+fn turning_developer_off_keeps_a_running_test_job_counted() {
+    let (_d, s, mut h, _clock, machine, _go) = held_window();
+    let id = running_job(&mut h, &s, &machine);
+    // The developer pref goes off while the test machine cuts.
+    s.lock().unwrap().prefs.developer = false;
+    for _ in 0..3 {
+        h.step();
+    }
+    h.run_plan();
+    assert!(matches!(job(&s, id).state, JobState::Running { .. }));
+    h.get_by_role_and_label(Role::Button, "1 cutting");
+    // The panel still shows its machine while the job is not finished,
+    // so it can be stopped.
+    open_panel(&mut h);
+    h.get_by_label("Workbench test");
+    h.get_by_role_and_label(Role::Button, panel::STOP);
+    runner(&s).stop(id);
+    step_until(&mut h, "the job stops", |_| {
+        job(&s, id).state == JobState::Stopped
+    });
+    h.run_plan();
+    // Once it ended, the hidden machine leaves the panel and the count.
+    assert!(h.query_by_label("Workbench test").is_none());
+    h.get_by_role_and_label(Role::Button, panel::TITLE);
+}
+
+#[test]
+fn a_waiting_knife_job_offers_the_start_check() {
+    let (_d, s, mut h, clock, machine, _go) = held_window();
+    let id = send(&s, &machine, Origin::User);
+    step_until(&mut h, "the start check", |h| {
+        app(h).ui.start_check.open.is_some()
+    });
+    past_quiet(&mut h, &clock);
+    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
+        .click();
+    h.run_plan();
+    // The person closes the message that offers the check again.
+    h.get_by_role_and_label(Role::Button, toasts::CLOSE_NAME)
+        .click();
+    h.run_plan();
+    assert!(
+        h.query_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
+            .is_none()
+    );
+    // The panel is the way back.
+    open_panel(&mut h);
+    h.get_by_label(panel::WAITING_CHECK);
+    h.get_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
+        .click();
+    h.run_plan();
+    step_until(&mut h, "the start check again", |h| {
+        app(h).ui.start_check.open.is_some()
+    });
+    let open = app(&h).ui.start_check.open.as_ref().unwrap();
+    assert_eq!(open.job, id);
+    assert!(open.opened_by_itself.is_none(), "no quiet moment");
+    runner(&s).cancel(id);
+}
+
+#[test]
+fn a_folder_wait_offers_pick_a_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let spare = add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    let out = dir.path().join("picked");
+    std::fs::create_dir_all(&out).unwrap();
+    // The person's own pick fails first (no folder), then works.
+    let picker = FakePicker::answering([dir.path().join("not-there"), out.clone()]);
+    let p = picker.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(p));
+    h.run_plan();
+    // An agent's job: a message offers the picker; the person closes it.
+    let agents = send(&s, &spare, Origin::Agent);
+    step_until(&mut h, "the folder message", |h| {
+        h.query_by_role_and_label(Role::Button, toasts::PICK_FOLDER)
+            .is_some()
+    });
+    h.get_by_role_and_label(Role::Button, toasts::CLOSE_NAME)
+        .click();
+    h.run_plan();
+    assert!(
+        h.query_by_role_and_label(Role::Button, toasts::PICK_FOLDER)
+            .is_none()
+    );
+    open_panel(&mut h);
+    h.get_by_label(panel::WAITING_FOLDER);
+    h.get_by_role_and_label(Role::Button, toasts::PICK_FOLDER)
+        .click();
+    h.run_plan();
+    // The picker answered a folder that is not there: the job still
+    // waits, and the panel still offers the picker.
+    step_until(&mut h, "the failed pick", |_| {
+        picker.kinds.lock().unwrap().len() == 1
+    });
+    h.run_plan();
+    assert!(
+        matches!(&job(&s, agents).state, JobState::Waiting(c) if c.reason == CheckReason::Folder)
+    );
+    app_mut(&mut h).ui.toasts.clear();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, toasts::PICK_FOLDER)
+        .click();
+    h.run_plan();
+    step_until(&mut h, "the agent's job is written", |_| {
+        job(&s, agents).state == JobState::Done
+    });
+    assert!(job(&s, agents).files[0].starts_with(&out));
+    // The person's own job on a machine that always asks: the picker
+    // opens at once; a failed pick leaves it waiting, and the panel
+    // offers the picker again.
+    {
+        let mut g = s.lock().unwrap();
+        let dir = g.config_dir.clone();
+        let (fresh, written) = Machines::update(&dir, &g.machines, |m| {
+            m.list.iter_mut().find(|m| m.id == spare).unwrap().save_to = Some(SaveTo::Ask);
+        });
+        written.unwrap();
+        g.machines = fresh;
+    }
+    picker
+        .answers
+        .lock()
+        .unwrap()
+        .extend([dir.path().join("not-there"), out.clone()]);
+    let mine = send(&s, &spare, Origin::User);
+    step_until(&mut h, "the person's first pick", |_| {
+        picker.kinds.lock().unwrap().len() == 3
+    });
+    h.run_plan();
+    assert!(
+        matches!(&job(&s, mine).state, JobState::Waiting(c) if c.reason == CheckReason::Folder)
+    );
+    app_mut(&mut h).ui.toasts.clear();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, toasts::PICK_FOLDER)
+        .click();
+    h.run_plan();
+    step_until(&mut h, "the person's job is written", |_| {
+        job(&s, mine).state == JobState::Done
+    });
+}
+
+#[test]
+fn a_queued_job_that_finishes_later_says_sent() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let spare = add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    let out = dir.path().join("picked");
+    std::fs::create_dir_all(&out).unwrap();
+    let picker = FakePicker::answering([out.clone()]);
+    let p = picker.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(p));
+    // An agent's job waits for a folder on Spare.
+    let agents = send(&s, &spare, Origin::Agent);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    let doc = s.lock().unwrap().doc().id();
+    app_mut(&mut h)
+        .ui
+        .cut
+        .machine_pick
+        .insert(doc, spare.clone());
+    h.run_plan();
+    // The agent's send was the document's last sent job so far.
+    let rev = s.lock().unwrap().doc().last_sent_rev();
+    // The person's send queues behind it.
+    h.get_by_role_and_label(Role::Button, "Send to Spare")
+        .click();
+    h.run_plan();
+    step_until(&mut h, "the send is queued", |h| {
+        h.query_by_label(flatcraft::ui::QUEUED).is_some()
+    });
+    let mine = jobs(&s).into_iter().find(|j| j.id != agents).unwrap().id;
+    assert_eq!(job(&s, mine).state, JobState::Queued);
+    // Nothing went out yet: it is not the last sent job.
+    assert_eq!(s.lock().unwrap().doc().last_sent_rev(), rev);
+    app_mut(&mut h).ui.toasts.clear();
+    // The agent's job gets its folder: both jobs are written.
+    app_mut(&mut h).sends.ask_first(agents);
+    h.run_plan();
+    step_until(&mut h, "both jobs are written", |_| {
+        jobs(&s).iter().all(|j| j.state == JobState::Done)
+    });
+    // The person's send says so, as an instant send does: the toast with
+    // its file, and the document's last sent job.
+    step_until(&mut h, "the Sent toast", |h| {
+        app(h).ui.toasts.iter().any(|t| t.text.starts_with("Sent"))
+    });
+    let file = job(&s, mine).files[0].clone();
+    let toast = app(&h)
+        .ui
+        .toasts
+        .iter()
+        .find(|t| t.text.starts_with("Sent"))
+        .unwrap()
+        .clone();
+    assert_eq!(toast.reveal.as_ref(), Some(&file));
+    let last = s.lock().unwrap().doc().last_sent().cloned().unwrap();
+    assert_eq!(
+        last.sent.as_ref().and_then(|r| r.files.first().cloned()),
+        Some(file)
+    );
+    assert_eq!(s.lock().unwrap().doc().last_sent_rev(), rev + 1);
+    // Once.
+    for _ in 0..3 {
+        h.step();
+    }
+    let sent = app(&h)
+        .ui
+        .toasts
+        .iter()
+        .filter(|t| t.text.starts_with("Sent"))
+        .count();
+    assert_eq!(sent, 1);
+}
+
+#[test]
+fn the_panel_reads_what_the_runner_wrote_about_a_machine() {
+    let (_d, s, mut h, _clock, machine, go) = held_window();
+    let id = running_job(&mut h, &s, &machine);
+    open_panel(&mut h);
+    h.get_by_label("Pretends to cut and writes nothing");
+    go.0.release();
+    step_until(&mut h, "the job is done", |_| {
+        job(&s, id).state == JobState::Done
+    });
+    h.run_plan();
+    // The runner kept the machine's last use in machines.toml; the window
+    // read it again.
+    let remembered = {
+        let g = s.lock().unwrap();
+        g.machines.get(&machine).unwrap().remembered.clone()
+    };
+    assert!(remembered.last_used.is_some());
+    assert_eq!(remembered.material_id.as_deref(), Some("cardstock"));
+    assert!(
+        h.query_all_by_label_contains("Last: Cardstock")
+            .next()
+            .is_some(),
+        "the card names the last material"
+    );
+}
+
+// ---------------------------------------------------------------- fix round 1
+
+fn toasts_like(h: &AppHarness, f: impl Fn(&toasts::Toast) -> bool) -> usize {
+    app(h).ui.toasts.iter().filter(|t| f(t)).count()
+}
+
+fn sent_toasts(h: &AppHarness) -> usize {
+    toasts_like(h, |t| {
+        t.text.starts_with("Sent") || t.text == flatcraft::ui::PUNCH_IT
+    })
+}
+
+fn error_toasts(h: &AppHarness) -> usize {
+    toasts_like(h, |t| t.kind == toasts::ToastKind::Error)
+}
+
+/// The person's Send of the document to the test machine, from Cut.
+fn send_from_window(h: &mut AppHarness) {
+    app_mut(h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Send to Workbench test")
+        .click();
+    h.run_plan();
+}
+
+/// Waits for the start check that opened by itself and moves past its
+/// quiet moment.
+fn check_shown(h: &mut AppHarness, clock: &Clock) {
+    step_until(h, "the start check", |h| {
+        app(h).ui.start_check.open.is_some()
+    });
+    past_quiet(h, clock);
+}
+
+fn an_outcome() -> flatcraft::ui::outcome::OutcomeDialog {
+    flatcraft::ui::outcome::OutcomeDialog {
+        entry: "x".into(),
+        about: "A cut".into(),
+        verdict: None,
+        note: String::new(),
+        calibration: false,
+    }
+}
+
+/// Makes the cut log's newest entry a cut on a USB plotter, the only
+/// kind that asks "How did it go?" (USB sends are refused at the click
+/// for now, so a test machine's entry stands in for one).
+fn as_usb_cut(s: &SharedSession) {
+    let path = flatcraft_engine::cutlog::path(&s.lock().unwrap().config_dir);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let last = lines.last_mut().unwrap();
+    assert!(last.contains(r#""kind":"test""#), "{last}");
+    *last = last.replace(r#""kind":"test""#, r#""kind":"usb""#);
+    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+}
+
+#[test]
+fn the_outcome_question_waits_for_the_stop_question() {
+    let (_d, s, mut h, _clock, machine, _go) = held_window();
+    let id = running_job(&mut h, &s, &machine);
+    open_panel(&mut h);
+    h.get_by_role_and_label(Role::Button, panel::STOP).click();
+    h.run_plan();
+    let title = panel::stop_title(&job(&s, id).name);
+    h.get_by_label(&title);
+    // A cut ends meanwhile: its question waits for Stop's.
+    app_mut(&mut h).ui.outcome_next.push_back(an_outcome());
+    for _ in 0..3 {
+        h.step();
+    }
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_none());
+    h.get_by_label(&title);
+    h.get_by_role_and_label(Role::Button, panel::KEEP_GOING)
+        .click();
+    h.run_plan();
+    assert!(
+        app(&h).ui.outcome.is_some(),
+        "asked once Stop's question closed"
+    );
+    assert!(h.query_by_label(&title).is_none());
+    // And Stop's question waits while the outcome question is open.
+    app_mut(&mut h).ui.machines.stop = Some(panel::StopAsk {
+        job: id,
+        name: job(&s, id).name,
+    });
+    h.run_plan();
+    assert!(h.query_by_label(&title).is_none());
+    app_mut(&mut h).ui.outcome = None;
+    h.run_plan();
+    h.get_by_label(&title);
+    assert!(matches!(job(&s, id).state, JobState::Running { .. }));
+    runner(&s).stop(id);
+}
+
+#[test]
+fn enter_does_not_stop_the_job() {
+    let (_d, s, mut h, _clock, machine, _go) = held_window();
+    let id = running_job(&mut h, &s, &machine);
+    open_panel(&mut h);
+    let title = panel::stop_title(&job(&s, id).name);
+    for key in [egui::Key::Enter, egui::Key::Escape] {
+        h.get_by_role_and_label(Role::Button, panel::STOP).click();
+        h.run_plan();
+        h.get_by_label(&title);
+        h.key_press(key);
+        h.run_plan();
+        assert!(h.query_by_label(&title).is_none(), "{key:?} keeps going");
+        // A stop would end the held step at its next checkpoint, within
+        // a few milliseconds.
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            matches!(job(&s, id).state, JobState::Running { .. }),
+            "{key:?} stopped the job"
+        );
+    }
+    runner(&s).stop(id);
+}
+
+#[test]
+fn a_knife_job_at_its_start_check_says_nothing_until_done() {
+    let (_d, s, mut h, clock, machine, go) = held_window();
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    let rev = s.lock().unwrap().doc().last_sent_rev();
+    // The window's Send, as `FlatCraftApp::send` makes it, with the job
+    // at its start check before the window takes the reply: the reply
+    // says "waiting", not "queued".
+    let doc_id = s.lock().unwrap().doc().id();
+    let id = flatcraft_engine::unlocked::queue_window_send(
+        &s,
+        doc_id,
+        "test-machine",
+        Some(machine.0.as_str()),
+        None,
+    )
+    .unwrap();
+    app_mut(&mut h).sends.watch(flatcraft::ui::sends::Pending {
+        id,
+        doc_id,
+        material: None,
+    });
+    let start = Instant::now();
+    while !matches!(job(&s, id).state, JobState::Waiting(_)) {
+        assert!(start.elapsed() < Duration::from_secs(10), "the job waits");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    h.step();
+    assert_eq!(sent_toasts(&h), 0, "nothing went out yet");
+    assert_eq!(s.lock().unwrap().doc().last_sent_rev(), rev);
+    check_shown(&mut h, &clock);
+    assert_eq!(sent_toasts(&h), 0, "nothing went out yet");
+    assert_eq!(s.lock().unwrap().doc().last_sent_rev(), rev);
+    h.get_by_role_and_label(Role::Button, "Start cutting")
+        .click();
+    h.run_plan();
+    step_until(&mut h, "the job runs", |_| {
+        matches!(job(&s, id).state, JobState::Running { .. })
+    });
+    assert_eq!(sent_toasts(&h), 0);
+    go.0.release();
+    step_until(&mut h, "the Sent toast", |h| sent_toasts(h) == 1);
+    assert_eq!(job(&s, id).state, JobState::Done);
+    assert_eq!(s.lock().unwrap().doc().last_sent_rev(), rev + 1);
+    for _ in 0..3 {
+        h.step();
+    }
+    assert_eq!(sent_toasts(&h), 1, "once");
+}
+
+#[test]
+fn two_held_back_questions_are_both_asked() {
+    let (_d, s, mut h, _clock, machine, _go) = held_window();
+    let id = running_job(&mut h, &s, &machine);
+    open_panel(&mut h);
+    h.get_by_role_and_label(Role::Button, panel::STOP).click();
+    h.run_plan();
+    // Two cuts end while Stop's question is open.
+    let mut first = an_outcome();
+    first.entry = "first".into();
+    let mut second = an_outcome();
+    second.entry = "second".into();
+    app_mut(&mut h).ui.outcome_next.extend([first, second]);
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_none());
+    h.get_by_role_and_label(Role::Button, panel::KEEP_GOING)
+        .click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.outcome.as_ref().unwrap().entry, "first");
+    // The first is answered: the second follows.
+    app_mut(&mut h).ui.outcome = None;
+    h.run_plan();
+    assert_eq!(app(&h).ui.outcome.as_ref().unwrap().entry, "second");
+    app_mut(&mut h).ui.outcome = None;
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_none());
+    assert!(app(&h).ui.outcome_next.is_empty());
+    runner(&s).stop(id);
+}
+
+#[test]
+fn a_queued_knife_job_asks_how_it_went_once() {
+    let (_d, s, mut h, clock, machine, go) = held_window();
+    go.0.release();
+    send_from_window(&mut h);
+    check_shown(&mut h, &clock);
+    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
+        .click();
+    h.run_plan();
+    // Send rests a moment after a send.
+    *clock.lock().unwrap() += Duration::from_secs(2);
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Send to Workbench test")
+        .click();
+    h.run_plan();
+    step_until(&mut h, "two jobs", |_| jobs(&s).len() == 2);
+    let (first, second) = (jobs(&s)[0].id, jobs(&s)[1].id);
+    step_until(&mut h, "the second is queued", |_| {
+        job(&s, second).state == JobState::Queued
+    });
+    // The first runs and ends; the second reaches its check.
+    runner(&s).start(first, Origin::User, false).unwrap();
+    runner(&s).wait_finished(first);
+    step_until(&mut h, "the second waits", |_| {
+        matches!(job(&s, second).state, JobState::Waiting(_))
+    });
+    // The second runs while the window is not drawn; its cut stands in
+    // for a cut on a plotter.
+    runner(&s).start(second, Origin::User, false).unwrap();
+    runner(&s).wait_finished(second);
+    as_usb_cut(&s);
+    step_until(&mut h, "How did it go?", |h| app(h).ui.outcome.is_some());
+    let entry = job(&s, second).cut_log_entry.unwrap();
+    assert_eq!(app(&h).ui.outcome.as_ref().unwrap().entry, entry);
+    // Once: answered (closed), it does not come back.
+    app_mut(&mut h).ui.outcome = None;
+    for _ in 0..5 {
+        h.step();
+    }
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_none());
+    assert!(app(&h).ui.outcome_next.is_empty());
+    // An agent's job never gets the person's question.
+    let agents = send(&s, &machine, Origin::Agent);
+    runner(&s).start(agents, Origin::User, false).unwrap();
+    runner(&s).wait_finished(agents);
+    as_usb_cut(&s);
+    for _ in 0..5 {
+        h.step();
+    }
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_none());
+    assert!(app(&h).ui.outcome_next.is_empty());
+}
+
+#[test]
+fn a_queued_job_that_fails_gives_one_error_toast() {
+    let (_d, s, mut h, clock, _machine, go) = held_window();
+    go.0.jam();
+    send_from_window(&mut h);
+    check_shown(&mut h, &clock);
+    h.get_by_role_and_label(Role::Button, "Start cutting")
+        .click();
+    h.run_plan();
+    step_until(&mut h, "the job fails", |_| {
+        matches!(jobs(&s)[0].state, JobState::Failed(_))
+    });
+    step_until(&mut h, "the error toast", |h| error_toasts(h) == 1);
+    assert!(
+        app(&h).ui.toasts.iter().any(|t| t.text.contains(JAMMED)),
+        "{:?}",
+        app(&h).ui.toasts
+    );
+    for _ in 0..5 {
+        h.step();
+    }
+    assert_eq!(error_toasts(&h), 1, "once");
+    assert_eq!(sent_toasts(&h), 0);
+}
+
+#[test]
+fn a_queued_job_that_is_stopped_or_cancelled_stays_silent() {
+    let (_d, s, mut h, clock, _machine, _go) = held_window();
+    // Cancelled at its start check.
+    send_from_window(&mut h);
+    check_shown(&mut h, &clock);
+    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
+        .click();
+    h.run_plan();
+    let first = jobs(&s)[0].id;
+    runner(&s).cancel(first);
+    for _ in 0..5 {
+        h.step();
+    }
+    h.run_plan();
+    assert_eq!(job(&s, first).state, JobState::Cancelled);
+    // Stopped while it runs.
+    *clock.lock().unwrap() += Duration::from_secs(2);
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Send to Workbench test")
+        .click();
+    h.run_plan();
+    check_shown(&mut h, &clock);
+    h.get_by_role_and_label(Role::Button, "Start cutting")
+        .click();
+    h.run_plan();
+    let second = jobs(&s)[1].id;
+    step_until(&mut h, "the job runs", |_| {
+        matches!(job(&s, second).state, JobState::Running { .. })
+    });
+    runner(&s).stop(second);
+    step_until(&mut h, "the job stops", |_| {
+        job(&s, second).state == JobState::Stopped
+    });
+    for _ in 0..5 {
+        h.step();
+    }
+    h.run_plan();
+    assert_eq!(sent_toasts(&h), 0, "{:?}", app(&h).ui.toasts);
+    assert_eq!(error_toasts(&h), 0, "{:?}", app(&h).ui.toasts);
+    assert!(app(&h).ui.outcome.is_none() && app(&h).ui.outcome_next.is_empty());
+}
+
+#[test]
+fn escape_in_a_text_field_does_not_close_the_panel() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    open_panel(&mut h);
+    // The panel has no text field; one in the ribbon has the keyboard.
+    h.get_by_role_and_label(Role::TextInput, "X (mm)").click();
+    h.run_plan();
+    assert!(h.ctx.egui_wants_keyboard_input());
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert!(panel_shown(&h), "Escape only left the field");
+    // The next Escape closes the panel.
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert!(!panel_shown(&h));
+}
+
+#[test]
+fn a_job_whose_machine_is_gone_keeps_a_card() {
+    let (_d, s, mut h, _clock, machine, _go) = held_window();
+    let id = running_job(&mut h, &s, &machine);
+    {
+        let mut g = s.lock().unwrap();
+        let dir = g.config_dir.clone();
+        let (fresh, written) = Machines::update(&dir, &g.machines, |m| m.remove(&machine));
+        written.unwrap();
+        g.machines = fresh;
+    }
+    open_panel(&mut h);
+    h.get_by_label(panel::GONE);
+    h.get_by_label("Workbench test");
+    h.get_by_role_and_label(Role::Button, panel::STOP).click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, panel::STOP_CONFIRM)
+        .click();
+    h.run_plan();
+    step_until(&mut h, "the job stops", |_| {
+        job(&s, id).state == JobState::Stopped
+    });
+}
+
+#[test]
+fn cancel_on_a_job_that_ran_a_step_asks_like_stop() {
+    let (_d, s, mut h, clock, _machine, go) = held_window();
+    {
+        let mut g = s.lock().unwrap();
+        let job = &mut g.doc_mut().document.job;
+        let material = job.primary().material_id.clone();
+        job.steps.push(flatcraft_core::document::Step::new(
+            flatcraft_core::document::StepId(2),
+            "Draw",
+            material,
+        ));
+    }
+    go.0.release();
+    send_from_window(&mut h);
+    check_shown(&mut h, &clock);
+    h.get_by_role_and_label(Role::Button, "Start cutting")
+        .click();
+    h.run_plan();
+    let id = jobs(&s)[0].id;
+    step_until(
+        &mut h,
+        "between the steps",
+        |_| matches!(&job(&s, id).state, JobState::Waiting(c) if c.reason == CheckReason::NextStep),
+    );
+    check_shown(&mut h, &clock);
+    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
+        .click();
+    h.run_plan();
+    open_panel(&mut h);
+    // A job that ran a step offers Stop, which asks.
+    assert!(
+        h.query_by_role_and_label(Role::Button, panel::CANCEL)
+            .is_none()
+    );
+    h.get_by_role_and_label(Role::Button, panel::STOP).click();
+    h.run_plan();
+    h.get_by_label(&panel::stop_title(&job(&s, id).name));
+    assert!(matches!(job(&s, id).state, JobState::Waiting(_)));
+    h.get_by_role_and_label(Role::Button, panel::KEEP_GOING)
+        .click();
+    h.run_plan();
+    runner(&s).stop(id);
+}
+
+#[test]
+fn turning_developer_off_keeps_a_queued_test_job_in_the_jobs_list() {
+    let (_d, s, mut h, _clock, machine, _go) = held_window();
+    let running = running_job(&mut h, &s, &machine);
+    let queued = send(&s, &machine, Origin::User);
+    assert_eq!(job(&s, queued).state, JobState::Queued);
+    s.lock().unwrap().prefs.developer = false;
+    app_mut(&mut h).ui.jobs.show();
+    for _ in 0..3 {
+        h.step();
+    }
+    h.run_plan();
+    // Both jobs are not finished: they stay listed, so they can be
+    // stopped or cancelled.
+    let name = job(&s, queued).name;
+    assert_eq!(
+        h.query_all_by_label(&name).count(),
+        2,
+        "the running and the queued job"
+    );
+    runner(&s).stop(running);
+    runner(&s).cancel(queued);
+}

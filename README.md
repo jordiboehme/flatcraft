@@ -42,7 +42,7 @@ One Rust app. No account, no cloud, no subscription. Where we're going, we don't
 
 Early. Nothing to download yet, but you can build it.
 
-FlatCraft already prepares every job up to the blade: import, arrange, pick plotter and material, check the cut and watch a knife simulator cut it first (graded with Host knife compensation, or as a what-if on a firmware plotter). The jobs land in File Output for now, byte for byte what the plotter would get. Cutting over USB is the next big step.
+FlatCraft already prepares every job up to the blade: import, arrange, pick plotter and material, check the cut and watch a knife simulator cut it first (graded with Host knife compensation, or as a what-if on a firmware plotter). The jobs land in File Output, byte for byte what the plotter would get, or as a file for your machine's own cutting software. Cutting over USB is the next big step.
 
 It's built in the open, one reviewed task at a time. Star the repo if you want to see it cut. Don't stop believin'.
 
@@ -58,8 +58,11 @@ It's built in the open, one reviewed task at a time. Star the repo if you want t
 - **Arrange like a slicer:** move, scale, rotate, mirror, align, distribute, group, copy in rows or in a circle, and auto-arrange on the mat. No vector editor, no node fiddling: bring it in, place it, cut it.
 - **Mats that know their grid:** every mat has a printed grid with an origin you can calibrate, and a colour you can pick. FlatCraft's 0,0 is the 0,0 printed on your mat, so what you see on the canvas is where the blade goes.
 - **Linked source files:** FlatCraft remembers where a design came from. Changed it in another app? Reload. Moved it? Reconnect. Done with it? Unlink. The project keeps its own copy, so a missing file never breaks a project.
-- **Three workspaces:** Home to start a project, open one or try a sample. Prepare to place and size your design. Cut to pick plotter and material, see the cut order, play the job and send it, all on one screen: the Cut bar holds Machine, Material, Cut order, Weeding and Show, and Send is the one big pink button. In a narrow window a compact Send stays in reach.
-- **File Output:** the exact bytes the plotter would get, plus a readable listing that names the object, path and pass of every command. Think G-code for your plotter. It's the default device, so nothing moves by accident. The files land in `<Documents>/FlatCraft Output`; pick another folder in Settings > General.
+- **Three workspaces:** Home to start a project, open one or try a sample. Prepare to place and size your design. Cut to pick the machine and material, see the cut order, play the job and send it, all on one screen: the Cut bar holds Machine, Material, Cut order, Weeding and Show, and Send is the one big pink button. The Machine list has your machines, a Simulator for each plotter model among them, and an Add entry for each kind you do not have yet. Sends queue up on their machine, and the line under Send says when a job waits its turn. In a narrow window a compact Send stays in reach.
+- **Machines and jobs:** every plotter, File Output and export target is a machine with its own queue, like printers. Send a job and keep working. The Machines panel slides in from the app bar in every workspace: what each machine is doing, the running job with its progress and time left, Pause, Resume and Stop, and the jobs waiting their turn. The indicator says "1 cutting" or "1 waiting for you" at a glance. "All jobs" opens the jobs list, with the queue on top and the history below, where you rate a cut or find a written file again. Manage machines adds, renames and removes them.
+- **A check before the knife moves:** when a cut reaches the front of its queue, the start check shows the machine, the mat with your design on it, the material with speed, force and passes, and the blade setting. Enter and Escape mean "Not now", so the knife waits for your click on Start cutting, or for an agent when you allowed agents to start cuts. If you want, a setting lets the keyboard reach the start button too.
+- **Your plotter, even if FlatCraft can't drive it:** export machines write a file your machine's own software opens: Cricut Design Space (SVG), Silhouette Studio Basic (DXF), Silhouette Studio Designer (SVG) and Brother ScanNCut (SVG).
+- **File Output:** the exact bytes the plotter would get, plus a readable listing that names the object, path and pass of every command. Think G-code for your plotter. It's the default device, so nothing moves by accident. The first time you send, FlatCraft asks for a folder and remembers it for next time. You can also set the machine to ask every time. The folder belongs to the machine, not to the app preferences. FlatCraft never makes a folder on its own; you can make a new one in the folder picker.
 - **One app, many plotters:** every machine gets a profile: the language it speaks, how it connects and what it can do. A new plotter is a new profile, not a new app.
 - **Profiles, PrusaSlicer style:** plotter, material and mat presets with inheritance, and common materials ready out of the box. Speed, force, passes and overcut per material, plus Steady feed and how the blade takes a corner: Turn in place, or Lift and overshoot with Cut past corners. And a quick override per job.
 - **Agents welcome, blade stays yours:** an agent can prepare jobs and send them to File Output. A USB cut started by an agent waits for your click in the window, or for a setting you turned on yourself.
@@ -74,6 +77,14 @@ It's built in the open, one reviewed task at a time. Star the repo if you want t
 ![FlatCraft's Cut workspace in the Light theme. The Cut bar on top has the groups Machine, Material, Cut order, Weeding and Show. On the mat every cut has its order number, a dot where it starts and an arrow for its direction, and dotted lines show the travel. The Cut panel on the right shows the details of the plan and the pink Send to File Output button. A playback bar runs along the bottom.](docs/images/cut.png)
 
 *Cut: one screen for the whole job. Numbers for the order, arrows for the direction, a dot where each cut starts, dotted lines for the travel, holes first. Send is the one big button.*
+
+![The Machines panel slid over the right side of the Cut workspace in the Light theme. The indicator in the app bar reads 1 cutting. The panel lists File Output, which asks where to save each file, a Cameo 2 that is not connected and was never used, a Cricut export machine, and a test machine cutting the Rocket tags job at 42 % with Pause and Stop, and a second job up next. All jobs and Manage machines sit at the bottom.](docs/images/machines.png)
+
+*The Machines panel: what each machine is doing, from anywhere in the app. Pause, Resume, Stop, and the queue below. It's a print queue for knives.*
+
+![The start check over the Cut workspace in the Light theme. It asks whether to start the Rocket tags job on the test machine and lists Machine, Mat with a drawing of the mat and the design on it, Material with speed, force and passes, and the Blade setting, each with an optional tick box. The buttons are Not now and Start cutting.](docs/images/start-check.png)
+
+*The start check: machine, mat, material and blade on one card before the knife moves. Trust, but verify.*
 
 <table>
   <tr>
@@ -92,8 +103,6 @@ It's built in the open, one reviewed task at a time. Star the repo if you want t
 
 - **Cutting over USB** on a real plotter, the Silhouette Cameo 2 first, plus a calibration and mat assistant that measures your mat's grid for you.
 - **Know your blade:** a test cut assistant that finds your blade's real offset, and a short alignment stroke before each job, so the first cut starts as clean as the last.
-- **Several machines at once:** queue jobs like on a printer, see what's cutting from anywhere in the app, pause, resume or stop.
-- **Your plotter, even if FlatCraft can't drive it:** export the prepared job as a file that your machine's own software can open, for example Cricut Design Space or Silhouette Studio.
 - **Wi-Fi for USB plotters:** a small ESP32 board with FlatCraft firmware plugs into your plotter's USB port and lets FlatCraft cut over Wi-Fi.
 - **Easy install:** a signed app, Homebrew and updates from inside the app.
 
@@ -139,7 +148,7 @@ For Claude Desktop, add it to `claude_desktop_config.json` (Settings > Developer
 }
 ```
 
-With `--window` the app opens and you watch the agent work. When the agent goes away, the window stays open with your work in it and says "Agent disconnected"; you close it when you are done. Without `--window` FlatCraft runs headless, which is fine for File Output, and it ends with the agent.
+With `--window` the app opens and you watch the agent work. When the agent goes away, the window stays open with your work in it and says "Agent disconnected"; you close it when you are done. Without `--window` FlatCraft runs headless, which is fine for File Output once the machine has a folder, and it ends with the agent.
 
 Everything a person can do, an agent can do too, from the same command list: import, trace, arrange, pick plotter, material and mat, simulate the knife, compare the cut orders, preview and send to File Output. The server has six tools:
 
@@ -163,6 +172,8 @@ A cutting plotter has a blade, and a blade has no undo button. FlatCraft follows
 - **No calibration writes:** FlatCraft can't send the commands that change a plotter's factory calibration. A last check on every byte refuses anything it doesn't know.
 - **No half jobs:** a job that was sent completely ends with "home". If a write fails halfway, FlatCraft sends nothing more. Don't panic: use the stop button on the machine.
 - **People confirm real cuts:** an agent can prepare a cut, but a USB cut needs your click or a setting you turned on yourself.
+- **A check before every cut:** the start check shows machine, mat, material and blade before the knife moves. The cut starts with your click, or with a setting you turned on yourself.
+- **No quitting by accident:** while jobs are not finished, every way out asks first, and "Keep working" is the default. That includes Quit in the Dock and a logout or shutdown on macOS and Windows. Only a force quit (or "Shut down anyway" on Windows) cannot be stopped. While a knife is cutting, FlatCraft keeps the computer and its display awake. No agent can quit the app.
 - **No double knife correction:** the blade offset is corrected in exactly one place, on the plotter or in FlatCraft, never both.
 
 With great power comes great responsibility. With great force comes a cut mat.

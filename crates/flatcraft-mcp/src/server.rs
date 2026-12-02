@@ -21,8 +21,17 @@ Every length is in millimetres. The origin 0,0 is the 0,0 of the grid printed on
 Objects must stay inside the cutting area, which the document tool (document.state) reports as cutting_area_mm. \
 Use list_commands to find commands, describe_command for the parameters of one, execute to run it, \
 document to read the state and preview to see the result as a PNG. \
-A USB cut started by an agent goes ahead only if the person turned on 'Allow agents to start cuts'. \
-Otherwise, with a window open the person confirms it; without a window it is refused. File Output is always allowed. \
+job.send sends the active document to a machine (machines.list names them; the default is the document's machine). \
+File Output and export machines write their files at once and the call returns them. \
+A machine saves into its own folder: machines.list shows each machine's save_mode (remember or ask) and its folder (or \"no folder yet\"). \
+To set a machine's folder, ask the person for one and run machines.set_folder; add create_folder: true only when the person agreed to create a folder that does not exist. \
+A machine set to ask on every send keeps that: it is the person's choice, and machines.set_folder refuses it. \
+A send to a machine with no usable folder (it asks on every send, has no folder yet, or its folder is gone) is queued and waits for the person to pick a folder at the window \
+(jobs.get shows state waiting and \"Waiting for you: pick a folder\"); jobs.start does not answer it, but you may cancel it. \
+Without a window nobody can pick, so such a send is refused: set a folder with machines.set_folder first. \
+A job on a plotter or the test machine waits at its start check. Read the check first with jobs.get (machine, mat, material, tool and blade setting, what changes, the step's note), tell the person what it says, \
+and only then confirm it with jobs.start. jobs.start works only if the person turned on 'Allow agents to start cuts'; otherwise the person starts the job at the FlatCraft window, \
+and without a window the send is refused. You may always pause, stop or cancel a job (jobs.pause, jobs.stop, jobs.cancel). jobs.list shows the queue and the history. \
 Problems come as issues you can act on: object.import and object.import_svg return report.issues, document.check checks objects again, \
 and job.preview returns issues (with ready false instead of an error) when nothing can be cut or objects are off the mat. \
 Each issue has a stable code, a severity (info, warning or error), object_ids, paths, message (the text the person sees), hint, \
@@ -33,7 +42,7 @@ about close objects, never blocking, with \"Ignore for this object pair\" (docum
 empty_document, hidden, skipped, too_small (job.preview, nothing to cut). describe_command document.check explains each code. \
 When a cut went wrong, run job.troubleshoot {symptom: not_through, tore_or_dragged, pieces_moved or wrong_place_or_size}: it returns the checklist \
 the window's \"It didn't cut right...\" helper shows, in order, so give the same advice in the same order. Its items have fixes in the same shape; \
-speed, force and passes fixes change only this job's overrides, never the presets. Propose them to the person: you may run them, but you cannot confirm a USB cut.";
+speed, force and passes fixes change only this job's overrides, never the presets. Propose them to the person: you may run them, but the person decides when a cut starts.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ListArgs {
@@ -215,7 +224,7 @@ impl FlatcraftMcp {
                 json!({
                     "version": env!("CARGO_PKG_VERSION"),
                     "plotter": job.plotter_id,
-                    "material": job.material_id,
+                    "material": job.primary().material_id,
                     "window_open": s.has_ui,
                 })
             })

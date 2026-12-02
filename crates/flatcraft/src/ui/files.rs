@@ -70,6 +70,19 @@ pub fn reveal_label() -> &'static str {
     }
 }
 
+/// The button that shows a job's file in the file manager: "Show in
+/// Finder" on macOS, "Show in Explorer" on Windows, "Show in folder"
+/// elsewhere.
+pub fn show_in_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Show in Finder"
+    } else if cfg!(target_os = "windows") {
+        "Show in Explorer"
+    } else {
+        "Show in folder"
+    }
+}
+
 /// The menu item that shows a file in the file manager: "Reveal in
 /// Finder" on macOS, "Show in Explorer" on Windows, "Show in folder"
 /// elsewhere (Linux opens the folder that holds it).

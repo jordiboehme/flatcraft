@@ -1,7 +1,6 @@
 //! Plotter and material profile types.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 
 use flatcraft_core::geometry::RingDirection;
 use kurbo::{Point, Rect};
@@ -15,22 +14,47 @@ pub enum GpglDialect {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Protocol {
-    Gpgl { dialect: GpglDialect },
+    Gpgl {
+        dialect: GpglDialect,
+    },
+    /// A file for another program's cutting software (SVG or DXF), not a
+    /// plotter language.
+    Export {
+        format: ExportFile,
+        flavour: ExportFlavour,
+    },
 }
 
-/// How jobs reach the plotter. A `File` transport without a directory writes
-/// to `<Documents>/FlatCraft Output`.
+/// The file format an export machine writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExportFile {
+    Svg,
+    Dxf,
+}
+
+/// What the exported shapes are: thin outlines to cut along, or filled
+/// shapes (Cricut Design Space cuts the edge of a filled shape).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExportFlavour {
+    Outlines,
+    FilledShapes,
+}
+
+/// How jobs reach the plotter. A `File` transport writes to the output
+/// folder of the preferences.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub enum TransportSpec {
     Usb {
         vid: u16,
         pid: u16,
     },
     File {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        directory: Option<PathBuf>,
         extension: String,
     },
+    /// The test machine: a developer-only machine that plays the job
+    /// without writing or cutting anything. Shipped in `test-machine.toml`.
+    Test,
     /// The simulator: the job is planned and simulated, never written or
     /// cut. Only the synthetic `simulator:<id>` profiles of the store have
     /// it ([`simulator_id`]); a preset file that sets it is refused and it
@@ -62,7 +86,7 @@ pub fn imitated_or_self(id: &str) -> &str {
     imitated(id).unwrap_or(id)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 pub enum KnifeCompensation {
     Firmware {
         fc: u16,
@@ -71,6 +95,7 @@ pub enum KnifeCompensation {
         offset_mm: f64,
         pivot_threshold_deg: f64,
     },
+    #[default]
     None,
 }
 
@@ -340,13 +365,13 @@ impl TryFrom<MediaFile> for Media {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct AxisMapping {
     pub mirror_x: bool,
     pub mirror_y: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Capabilities {
     pub track_enhancing: bool,
     pub registration_marks: bool,
@@ -364,25 +389,58 @@ pub struct PlotterProfile {
     pub protocol: Protocol,
     pub transport: TransportSpec,
     pub media: Vec<Media>,
+    // The plotter-language fields below only matter for a GPGL machine; an
+    // export preset leaves them out.
+    #[serde(default = "one")]
     pub units_per_mm: f64,
+    #[serde(default)]
     pub axis: AxisMapping,
+    #[serde(default = "one")]
     pub scale_x: f64,
+    #[serde(default = "one")]
     pub scale_y: f64,
+    #[serde(default)]
     pub knife_compensation: KnifeCompensation,
     /// The direction closed shapes are cut in.
     pub ring_direction: RingDirection,
+    #[serde(default)]
     pub blade_offset_mm: f64,
+    #[serde(default = "default_speed_range")]
     pub speed_range: [u8; 2],
+    #[serde(default = "default_force_range")]
     pub force_range: [u8; 2],
     /// The pass counts a job may use.
+    #[serde(default = "default_passes_range")]
     pub passes_range: [u32; 2],
+    #[serde(default)]
     pub capabilities: Capabilities,
+    #[serde(default = "default_flatten_tolerance")]
     pub flatten_tolerance_mm: f64,
+    /// How to bring an exported file into the other program: one sentence,
+    /// shown after an export. Export machines only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_hint: Option<String>,
     /// The person's notes on this plotter. Never inherited. A system
     /// preset gets them from the user-side annotation file
     /// ([`crate::store::PRESET_NOTES_FILE`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
+}
+
+fn one() -> f64 {
+    1.0
+}
+fn default_speed_range() -> [u8; 2] {
+    [1, 10]
+}
+fn default_force_range() -> [u8; 2] {
+    [1, 33]
+}
+fn default_passes_range() -> [u32; 2] {
+    [1, 20]
+}
+fn default_flatten_tolerance() -> f64 {
+    0.01
 }
 
 impl PlotterProfile {
@@ -394,6 +452,16 @@ impl PlotterProfile {
     /// [`SCALE_RANGE`]: flatcraft_core::limits::SCALE_RANGE
     pub fn validate_values(&self) -> Result<(), String> {
         use flatcraft_core::limits::*;
+        if !(MIN_TOLERANCE_MM..=MAX_TOLERANCE_MM).contains(&self.flatten_tolerance_mm) {
+            return Err(format!(
+                "the flatten tolerance must be {MIN_TOLERANCE_MM} to {MAX_TOLERANCE_MM} mm (got {})",
+                self.flatten_tolerance_mm
+            ));
+        }
+        // The rest is plotter language: an export machine has none of it.
+        if !matches!(self.protocol, Protocol::Gpgl { .. }) {
+            return Ok(());
+        }
         if !(self.units_per_mm.is_finite() && self.units_per_mm > 0.0) {
             return Err(format!(
                 "the device units per mm must be a number above 0 (got {})",
@@ -408,12 +476,6 @@ impl PlotterProfile {
                     SCALE_RANGE.end()
                 ));
             }
-        }
-        if !(MIN_TOLERANCE_MM..=MAX_TOLERANCE_MM).contains(&self.flatten_tolerance_mm) {
-            return Err(format!(
-                "the flatten tolerance must be {MIN_TOLERANCE_MM} to {MAX_TOLERANCE_MM} mm (got {})",
-                self.flatten_tolerance_mm
-            ));
         }
         self.knife_compensation.validate()
     }
