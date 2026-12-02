@@ -2,7 +2,8 @@
 //! Prepare ribbon (groups with footers, folding Full -> Icons -> Tile) in
 //! the place the ribbon takes in Prepare.
 //!
-//! - Machine: the plotter and the mat.
+//! - Machine: the machine the job goes to (yours, a Simulator, or a kind
+//!   to add) and the mat.
 //! - Material: the material, its speed, force and passes (with the change
 //!   dot against the material and a reset in the field's card), and the
 //!   blade depth for plotters whose blade is set by hand.
@@ -113,7 +114,7 @@ impl BarGroup {
     pub fn card(self) -> &'static str {
         match self {
             BarGroup::Machine => {
-                "The plotter that cuts this job and the mat the material sits on. Click for where the job goes."
+                "The machine this job goes to and the mat the material sits on. Click for where the job goes."
             }
             BarGroup::Material => {
                 "What you cut and how hard: the material, its speed, force and passes. Click for the material's other values (blade depth, overcut, track enhancing, corner mode), its tips and your last cut with it."
@@ -1272,8 +1273,7 @@ fn show_switches(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
 // ---------------------------------------------------------------- lists
 
 /// The card of the Sends to line.
-pub const SENDS_TO_CARD: &str =
-    "Where the job goes: over USB to the plotter, as a file into this folder, or to the simulator.";
+pub const SENDS_TO_CARD: &str = "Where the job goes: over USB to the plotter, as a file into the machine's folder, or to the simulator.";
 
 /// What a group's footer opens.
 fn footer_list(ui: &mut Ui, g: BarGroup, cx: &mut BarCx) {

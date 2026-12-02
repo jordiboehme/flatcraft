@@ -545,12 +545,17 @@ impl CutState {
     }
 }
 
-/// "File Output → <dir>" or "USB 0b4d:112b".
+/// "<machine> → <dir>" for a file or export machine, or "USB 0b4d:112b".
 pub fn transport_text(transport: &TransportSpec, snap: &Snapshot) -> String {
+    let name = snap
+        .choice
+        .machine
+        .as_ref()
+        .map_or("File Output", |m| m.name.as_str());
     match transport {
         TransportSpec::File { .. } => match &snap.output_dir {
-            Some(dir) => format!("File Output → {}", dir.display()),
-            None => "File Output → asks where to save".to_string(),
+            Some(dir) if !snap.choice.asks => format!("{name} → {}", dir.display()),
+            _ => format!("{name} → asks where to save"),
         },
         TransportSpec::Usb { vid, pid } => format!("USB {vid:04x}:{pid:04x}"),
         TransportSpec::Simulator => "Simulator: plays the job, nothing is cut".to_string(),
@@ -1398,7 +1403,7 @@ pub fn sim_status_line(st: &CutState, snap: &Snapshot) -> String {
 // ---------------------------------------------------------------- send
 
 /// The card of the Send button.
-pub const SEND_CARD: &str = "Sends this job to the plotter named on the button. With File Output it writes the job as a file instead, and with a Simulator it only plays it: nothing is cut then.";
+pub const SEND_CARD: &str = "Sends this job to the machine named on the button. A plotter cuts it, File Output and the export machines write it as a file, and a Simulator only plays it: nothing is cut then. When the machine is busy, the job waits its turn in the machine's queue.";
 
 /// Why Send is dimmed for a plotter on USB.
 pub use flatcraft_engine::job::USB_NOT_AVAILABLE as USB_SOON;
