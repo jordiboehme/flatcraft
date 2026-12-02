@@ -534,3 +534,60 @@ fn a_resize_builds_its_own_targets_without_the_linked_copies() {
     );
     assert!(has(&resized, other));
 }
+
+#[test]
+fn a_drag_that_picks_keeps_the_targets_of_its_first_frame() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _id, mut h, v) = square(&dir);
+    common::select_none(&s);
+    snapping_on(&mut h);
+    // The press picks the square (`object.select`), then the drag goes on.
+    // A selection is no change of the document: the revision stays.
+    let from = mm(&v, 45.0, 45.0);
+    h.hover_at(from);
+    h.run_plan();
+    h.drag_at(from);
+    h.run_plan();
+    let mut seen: Vec<std::sync::Arc<flatcraft::ui::canvas_snap::SnapCache>> = Vec::new();
+    for t in [0.25, 0.5, 0.75, 1.0] {
+        h.hover_at(from + Vec2::new(43.0, 0.0) * t);
+        h.run_plan();
+        seen.extend(app(&h).ui.prepare.snap_cache.clone());
+    }
+    assert_eq!(seen.len(), 4, "a cache on every frame of the drag");
+    assert!(
+        seen.iter().all(|c| std::sync::Arc::ptr_eq(c, &seen[0])),
+        "built once: {:?}",
+        seen.iter().map(|c| c.doc_rev).collect::<Vec<_>>()
+    );
+    drop_at(&mut h, from + Vec2::new(43.0, 0.0));
+}
+
+#[test]
+fn what_lies_under_the_rulers_is_not_on_screen() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let dragged = import_square(&s); // 20..70
+    let under = square_moved(&s, 100.0, 0.0); // 120..170
+    let (mut h, _) = rig(&dir, s, kurbo::Point::new(45.0, 45.0));
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    let mut st = app(&h).ui.prepare.clone();
+    // 1 mm = 0.1 pt, the second square's 50 mm in the ruler's 18 pt strip.
+    let rect = st.canvas_rect;
+    st.view = CanvasView {
+        offset: rect.min.to_vec2() + Vec2::new(1.0 - 12.0, 0.0),
+        px_per_mm: 0.1,
+    };
+    let has = |st: &mut flatcraft::ui::prepare::PrepareState| {
+        st.snap_cache = None;
+        flatcraft::ui::canvas_snap::index(&snap, st, &[dragged], false)
+            .index
+            .candidates()
+            .iter()
+            .any(|c| c.id == under)
+    };
+    assert!(!has(&mut st), "under the ruler");
+    st.show_rulers = false;
+    assert!(has(&mut st), "no ruler: on screen");
+}

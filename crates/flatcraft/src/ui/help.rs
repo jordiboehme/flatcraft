@@ -267,7 +267,7 @@ fn drag_key(os: Os, action: PrepareKey) -> String {
 pub fn suspend_sentence(os: Os) -> String {
     let key = drag_key(os, PrepareKey::SuspendSnap);
     format!(
-        "Hold {key} while you drag to place freely, without snapping. Let go of it mid-drag and snapping is back. Rotating never snaps."
+        "Hold {key} while you drag to place freely, without snapping. Let go of it mid-drag and snapping is back. A turn never lines up with other things."
     )
 }
 

@@ -9,7 +9,7 @@ use flatcraft_core::document::ObjectId;
 use flatcraft_engine::prefs::SnapPrefs;
 use flatcraft_engine::snapping::{self, Grid, Match, Scene, TargetIndex};
 
-use super::canvas::{self, GRID_MM};
+use super::canvas::{self, GRID_MM, RULER};
 use super::help::{self, PrepareKey};
 use super::prepare::{Drag, ObjView, PrepareState, Snapshot};
 
@@ -78,7 +78,11 @@ pub fn index(
         .filter(|o| !o.link_group.is_some_and(|g| links.contains(&g)))
         .filter_map(|o| Some((ObjectId(o.id), target_box(o)?)))
         .collect();
-    let r = st.canvas_rect;
+    // What lies under the rulers is not on screen.
+    let mut r = st.canvas_rect;
+    if st.show_rulers {
+        r.min += egui::vec2(RULER, RULER);
+    }
     let screen = r.is_positive().then(|| {
         kurbo::Rect::from_points(st.view.screen_to_mm(r.min), st.view.screen_to_mm(r.max))
     });
