@@ -20,15 +20,11 @@ fn square(s: f64) -> CutPath {
 }
 
 fn job() -> JobSettings {
-    JobSettings {
-        plotter_id: "cameo2".into(),
-        material_id: "cardstock".into(),
-        media_id: "a4".into(),
-        speed: Some(5),
-        force: None,
-        passes: Some(2),
-        strategy: Default::default(),
-        weed: Default::default(),
+    {
+        let mut j = JobSettings::single("cameo2", "cardstock", "a4");
+        j.primary_mut().speed = Some(5);
+        j.primary_mut().passes = Some(2);
+        j
     }
 }
 
@@ -264,12 +260,12 @@ fn old_project_without_strategy_loads_quality_and_strategy_roundtrips() {
     let path = dir.path().join("old.flatcraft");
     write_project(&path, &project_with(OLD_OBJECT));
     let mut doc = project::load(&path).unwrap();
-    assert_eq!(doc.job.strategy, CutStrategy::Quality);
-    doc.job.strategy = CutStrategy::OutlinesLast;
+    assert_eq!(doc.job.primary().strategy, CutStrategy::Quality);
+    doc.job.primary_mut().strategy = CutStrategy::OutlinesLast;
     project::save(&doc, &path).unwrap();
     assert!(project_text(&path).contains(r#""outlines_last""#));
     assert_eq!(
-        project::load(&path).unwrap().job.strategy,
+        project::load(&path).unwrap().job.primary().strategy,
         CutStrategy::OutlinesLast
     );
 }
@@ -309,7 +305,7 @@ fn project_text(path: &std::path::Path) -> String {
 
 fn project_with(object: &str) -> String {
     format!(
-        r#"{{"format_version":1,"objects":[{object}],"job":{{"plotter_id":"cameo2","material_id":"cardstock","media_id":"a4","speed":null,"force":null,"passes":null}},"next_id":2}}"#
+        r#"{{"format_version":1,"objects":[{object}],"job":{{"plotter_id":"cameo2","media_id":"a4","steps":[{{"id":1,"name":"Step 1","material_id":"cardstock","speed":null,"force":null,"passes":null}}]}},"next_id":2}}"#
     )
 }
 
@@ -502,7 +498,7 @@ fn empty_notes_are_not_written_and_old_files_load_without_them() {
 
     write_project(
         &path,
-        r#"{"format_version":1,"objects":[],"job":{"plotter_id":"cameo2","material_id":"cardstock","media_id":"a4","speed":null,"force":null,"passes":null},"next_id":1}"#,
+        r#"{"format_version":1,"objects":[],"job":{"plotter_id":"cameo2","media_id":"a4","steps":[{"id":1,"name":"Step 1","material_id":"cardstock","speed":null,"force":null,"passes":null}]},"next_id":1}"#,
     );
     let loaded = project::load(&path).unwrap();
     assert_eq!(loaded.description, "");

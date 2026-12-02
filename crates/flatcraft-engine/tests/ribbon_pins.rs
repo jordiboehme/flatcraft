@@ -59,10 +59,7 @@ fn a_new_install_pins_what_the_ribbon_showed() {
 #[test]
 fn pin_and_unpin_round_trip() {
     let dir = tempfile::tempdir().unwrap();
-    let current = Preferences {
-        output_dir: Some(dir.path().join("output")),
-        ..Preferences::default()
-    };
+    let current = Preferences::default();
     let (p, written) = Preferences::update(dir.path(), &current, |p| {
         p.ribbon_pins.push("align.left.area".into());
         p.ribbon_pins.retain(|id| id != "view.grid");
@@ -118,10 +115,7 @@ fn unknown_ids_and_repeats_are_dropped() {
 #[test]
 fn the_tool_card_values_round_trip() {
     let dir = tempfile::tempdir().unwrap();
-    let current = Preferences {
-        output_dir: Some(dir.path().join("output")),
-        ..Preferences::default()
-    };
+    let current = Preferences::default();
     let (_, written) = Preferences::update(dir.path(), &current, |p| {
         p.tool_cards
             .insert("arrange.auto spacing_mm".into(), "2.5".into());

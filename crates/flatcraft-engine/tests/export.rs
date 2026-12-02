@@ -553,3 +553,208 @@ fn an_object_past_the_grid_is_exported_with_a_warning() {
     );
     assert!(!w.contains('\u{2014}'));
 }
+
+// ------------------------------------------------- layers per step
+
+mod layers {
+    use flatcraft_device::profile::{ExportFile, ExportFlavour};
+    use flatcraft_engine::export::{
+        self, ExportDoc, ExportLayer, ExportShape, layer_colour, layer_name,
+    };
+    use kurbo::Point;
+
+    fn closed() -> ExportShape {
+        ExportShape {
+            points: vec![
+                Point::new(1.0, 1.0),
+                Point::new(5.0, 1.0),
+                Point::new(5.0, 4.0),
+            ],
+            closed: true,
+        }
+    }
+
+    fn open() -> ExportShape {
+        ExportShape {
+            points: vec![Point::new(10.0, 10.0), Point::new(20.0, 12.0)],
+            closed: false,
+        }
+    }
+
+    fn two() -> Vec<ExportLayer> {
+        vec![
+            ExportLayer {
+                name: layer_name(1, "Cut"),
+                colour: layer_colour(1),
+                shapes: vec![closed(), open()],
+            },
+            ExportLayer {
+                name: layer_name(2, "Draw"),
+                colour: layer_colour(2),
+                shapes: vec![closed()],
+            },
+        ]
+    }
+
+    fn text(file: ExportFile, flavour: ExportFlavour) -> String {
+        String::from_utf8(export::write_layers(file, flavour, (100.0, 80.0), &two())).unwrap()
+    }
+
+    #[test]
+    fn layer_names_and_colours_repeat_after_four() {
+        assert_eq!(layer_name(3, "Score"), "3 Score");
+        assert_eq!(layer_colour(1), [0x25, 0x63, 0xEB]);
+        assert_eq!(layer_colour(4), [0x94, 0x52, 0x00]);
+        assert_eq!(layer_colour(5), layer_colour(1));
+    }
+
+    #[test]
+    fn two_steps_export_as_two_svg_layers() {
+        let t = text(ExportFile::Svg, ExportFlavour::Outlines);
+        assert_eq!(t.matches("<g ").count(), 2, "{t}");
+        assert!(
+            t.contains(r##"<g id="1 Cut" fill="none" stroke="#2563EB""##),
+            "{t}"
+        );
+        assert!(
+            t.contains(r##"<g id="2 Draw" fill="none" stroke="#B0145A""##),
+            "{t}"
+        );
+        assert!(!t.contains("inkscape:label"));
+        assert_eq!(t.matches("<path ").count(), 3);
+    }
+
+    #[test]
+    fn two_steps_export_as_two_dxf_layers() {
+        let t = text(ExportFile::Dxf, ExportFlavour::Outlines);
+        assert!(t.contains("  2\nLAYER\n 70\n2\n"), "{t}");
+        assert!(t.contains("  0\nLAYER\n  2\n1_CUT\n"), "{t}");
+        assert!(t.contains("  0\nLAYER\n  2\n2_DRAW\n"), "{t}");
+        assert_eq!(t.matches("  0\nPOLYLINE\n  8\n1_CUT\n").count(), 2, "{t}");
+        assert_eq!(t.matches("  0\nPOLYLINE\n  8\n2_DRAW\n").count(), 1, "{t}");
+    }
+
+    #[test]
+    fn cricut_flavour_fills_closed_shapes_only() {
+        let t = text(ExportFile::Svg, ExportFlavour::FilledShapes);
+        assert_eq!(
+            t.matches(r##"fill="#2563EB" fill-rule="evenodd""##).count(),
+            1,
+            "{t}"
+        );
+        assert_eq!(
+            t.matches(r##"fill="#B0145A" fill-rule="evenodd""##).count(),
+            1,
+            "{t}"
+        );
+        // The open line carries no fill of its own.
+        assert!(t.contains(r#"<path d="M10 10 L20 12"/>"#), "{t}");
+    }
+
+    #[test]
+    fn outlines_flavour_has_no_fill() {
+        let t = text(ExportFile::Svg, ExportFlavour::Outlines);
+        assert!(!t.contains("fill-rule"), "{t}");
+        assert!(!t.contains("fill=\"#"), "{t}");
+    }
+
+    fn square(x: f64, y: f64, size: f64) -> ExportShape {
+        ExportShape {
+            points: vec![
+                Point::new(x, y),
+                Point::new(x + size, y),
+                Point::new(x + size, y + size),
+                Point::new(x, y + size),
+            ],
+            closed: true,
+        }
+    }
+
+    fn filled(shapes: Vec<ExportShape>) -> String {
+        let layers = vec![ExportLayer {
+            name: layer_name(1, "Cut"),
+            colour: layer_colour(1),
+            shapes,
+        }];
+        String::from_utf8(export::write_layers(
+            ExportFile::Svg,
+            ExportFlavour::FilledShapes,
+            (100.0, 80.0),
+            &layers,
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_ring_with_a_hole_is_one_path_with_two_subpaths() {
+        let t = filled(vec![square(0.0, 0.0, 20.0), square(5.0, 5.0, 10.0)]);
+        assert_eq!(t.matches("<path ").count(), 1, "{t}");
+        assert!(
+            t.contains(r##"d="M0 0 L20 0 L20 20 L0 20 Z M5 5 L15 5 L15 15 L5 15 Z" fill="#2563EB" fill-rule="evenodd""##),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn an_island_in_a_hole_stays_in_the_same_path() {
+        let t = filled(vec![
+            square(0.0, 0.0, 30.0),
+            square(5.0, 5.0, 20.0),
+            square(10.0, 10.0, 10.0),
+        ]);
+        assert_eq!(t.matches("<path ").count(), 1, "{t}");
+        assert_eq!(t.matches(" Z").count(), 3, "{t}");
+    }
+
+    #[test]
+    fn two_separate_squares_stay_two_paths() {
+        let t = filled(vec![square(0.0, 0.0, 10.0), square(30.0, 0.0, 10.0)]);
+        assert_eq!(t.matches("<path ").count(), 2, "{t}");
+        assert_eq!(t.matches("fill-rule=\"evenodd\"").count(), 2, "{t}");
+    }
+
+    #[test]
+    fn identical_squares_are_both_written() {
+        let t = filled(vec![square(0.0, 0.0, 10.0), square(0.0, 0.0, 10.0)]);
+        assert_eq!(t.matches(" Z").count(), 2, "{t}");
+    }
+
+    #[test]
+    fn hundreds_of_rings_in_one_ring_are_one_path() {
+        let mut shapes = vec![square(0.0, 0.0, 1000.0)];
+        for k in 0..300 {
+            shapes.push(square(
+                2.0 + (k % 20) as f64 * 40.0,
+                2.0 + (k / 20) as f64 * 40.0,
+                5.0,
+            ));
+        }
+        let t = filled(shapes);
+        assert_eq!(t.matches("<path ").count(), 1);
+        assert_eq!(t.matches(" Z").count(), 301);
+    }
+
+    #[test]
+    fn file_export_output_is_the_per_object_writer_with_no_fill() {
+        // File > Export still writes through the per-object writers.
+        let doc = ExportDoc {
+            width_mm: 100.0,
+            height_mm: 80.0,
+            objects: vec![],
+            weeds: vec![],
+        };
+        let t = String::from_utf8(export::write(&doc, export::ExportFormat::Svg)).unwrap();
+        assert!(!t.contains("fill-rule"));
+        // A single layer writes one group and one path per shape.
+        let one = &two()[..1];
+        let t = String::from_utf8(export::write_layers(
+            ExportFile::Svg,
+            ExportFlavour::Outlines,
+            (100.0, 80.0),
+            one,
+        ))
+        .unwrap();
+        assert_eq!(t.matches("<g ").count(), 1);
+        assert_eq!(t.matches("<path ").count(), 2);
+    }
+}

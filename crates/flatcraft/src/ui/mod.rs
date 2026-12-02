@@ -22,9 +22,12 @@ pub mod home;
 pub mod icons;
 pub mod import_dialog;
 pub mod inspector;
+pub mod jobs_window;
 pub mod keep_pick;
 pub mod kept;
 pub mod long;
+pub mod machines_panel;
+pub mod manage_machines;
 pub mod materials;
 #[cfg(target_os = "macos")]
 pub mod menu;
@@ -38,9 +41,11 @@ pub mod rails;
 pub mod report;
 pub mod ribbon;
 pub mod rng;
+pub mod sends;
 pub mod settings;
 pub mod settings_window;
 pub mod simulate;
+pub mod start_check;
 pub mod stencil_check;
 pub mod switcher;
 pub mod theme;
@@ -56,7 +61,7 @@ use std::sync::{MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use flatcraft_engine::prefs::Theme;
-use flatcraft_engine::session::{CommandError, JobSummary, Origin, PENDING_TTL, Session};
+use flatcraft_engine::session::{CommandError, Origin, Session};
 use flatcraft_mcp::SharedSession;
 use serde_json::{Value, json};
 
@@ -73,6 +78,9 @@ pub const NOTHING_TO_REDO: &str = "No fate. Nothing to redo.";
 /// The toast of about one successful send in [`PUNCH_IT_ODDS`].
 pub const PUNCH_IT: &str = "Punch it.";
 pub const PUNCH_IT_ODDS: usize = 5;
+
+/// The toast of a send queued behind another job of its machine.
+pub const QUEUED: &str = "Queued. The job waits its turn on its machine.";
 
 /// The toast of a send to the simulator: nothing was written or cut.
 pub const SIMULATED: &str =
@@ -196,6 +204,16 @@ pub struct UiState {
     /// The person chose to quit (nothing unsaved, saved or discarded): the
     /// window closes and is not asked again.
     pub closing: bool,
+    /// "Quit anyway" stopped the jobs: the window closes once the running
+    /// steps stopped, or at this moment at the latest.
+    pub quit_after_stop: Option<Instant>,
+    /// The jobs "Quit FlatCraft?" watches: every job that was active while
+    /// it was open.
+    pub quit_jobs: Vec<flatcraft_engine::jobs::JobId>,
+    /// When "Quit FlatCraft?" opened by itself (after another answer), by
+    /// the window's clock: it ignores clicks and keys for
+    /// [`start_check::QUIET`] from then.
+    pub jobs_question_since: Option<Instant>,
     pub about: about::AboutState,
     pub home: home::HomeState,
     /// Documents "Close other tabs" still has to ask about, after the one
@@ -203,6 +221,18 @@ pub struct UiState {
     pub close_queue: Vec<u64>,
     /// The open "How did it go?" question about a cut.
     pub outcome: Option<outcome::OutcomeDialog>,
+    /// The "How did it go?" questions of cuts that just ended, oldest
+    /// first: each opens once no other dialog is open (one dialog at a
+    /// time), one after another.
+    pub outcome_next: std::collections::VecDeque<outcome::OutcomeDialog>,
+    /// The start check before a knife moves, and the ones put off.
+    pub start_check: start_check::StartChecks,
+    /// The Machines panel and its indicator.
+    pub machines: machines_panel::MachinesPanel,
+    /// The Manage machines dialog.
+    pub manage: manage_machines::ManageState,
+    /// The jobs list window.
+    pub jobs: jobs_window::JobsWindow,
     /// The "It didn't cut right..." helper.
     pub troubleshoot: troubleshoot::TroubleshootState,
 }
@@ -222,12 +252,14 @@ pub enum Unsaved {
     },
     /// Closing this document with unsaved changes.
     Close(u64),
-    /// Quitting while an agent waits for the person's OK to send a cut.
-    PendingSend,
     /// Quitting while a long command of the window (an import, a trace,
     /// an export) still runs, with the documents this Quit round answered
     /// already (as in `Quit`).
     Busy { answered: Vec<(u64, u64)> },
+    /// Quitting while jobs are not finished (preparing, queued, waiting,
+    /// running or paused), with the documents this Quit round answered
+    /// already (as in `Quit`).
+    Jobs { answered: Vec<(u64, u64)> },
 }
 
 /// The answer in the unsaved-changes dialog.
@@ -259,6 +291,8 @@ impl UiState {
 /// lock is never held while a widget draws.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
+    /// Open or close the Machines panel (the indicator in the app bar).
+    ToggleMachines,
     /// A registry command, as `Origin::User`, on the document it was made
     /// for. If another document became active meanwhile (an agent opened
     /// one), it is not run.
@@ -402,14 +436,16 @@ pub enum Action {
         doc_id: u64,
         plotter_id: String,
     },
+    /// The Cut bar's Add: adds a machine of the plotter preset `preset_id`
+    /// (`Machines::add`), saves it and picks it for the document `doc_id`.
+    AddMachine {
+        doc_id: u64,
+        preset_id: String,
+    },
     /// The Send key: sends the job of document `doc_id` like the Send
     /// button, only in Cut and only when the button could be pressed;
     /// otherwise a notice says why.
     SendKey(u64),
-    /// The person allowed the agent's pending send with this id.
-    ConfirmPending(u64),
-    /// The person said no to the agent's pending send with this id.
-    DenyPending(u64),
     /// Show this file in the file manager.
     Reveal(PathBuf),
     /// Copy this path to the clipboard.
@@ -434,6 +470,8 @@ pub enum Action {
     OpenCapture,
     /// Open the Settings window (Settings button, Settings menu item, Cmd+,).
     ShowSettings,
+    /// Open Manage machines (the Machines row in Settings).
+    ManageMachines,
     /// A preset save or delete, or a folder pick, from the Settings window.
     Profiles(profiles_window::Request),
     /// Open the About dialog (Help menu, macOS app menu).
@@ -492,16 +530,13 @@ pub struct FlatCraftApp {
     pub agent: bool,
     /// The notice that the agent disconnected was shown.
     agent_gone_told: bool,
-    /// The agent's pending send that shows, and when it first showed
-    /// (by the window's clock): Allow waits [`ALLOW_ARM`] after that.
-    pending_seen: Option<(u64, Instant)>,
     /// File dialogs; tests replace them.
     pub files: Box<dyn files::FilePicker>,
     /// Traces the Trace dialog's previews; tests replace it.
     pub tracer: import_dialog::Tracer,
     /// Shows sent files in the file manager; tests replace it.
     pub revealer: Box<dyn files::Revealer>,
-    /// The monotonic clock that pending sends, toasts, the source-check
+    /// The monotonic clock that the quiet moments of dialogs, toasts, the source-check
     /// debounce and arrow-key bursts go by; tests replace it.
     pub clock: Clock,
     /// Runs a check of linked files on a worker thread; tests replace it.
@@ -511,6 +546,12 @@ pub struct FlatCraftApp {
     /// The window's long commands (import, trace, reload, relink, open,
     /// export), run off the session lock on a worker, one at a time.
     pub long: long::LongJobs,
+    /// The sends the job runner still prepares, waiting for their reply.
+    pub sends: sends::Sends,
+    /// The person's Documents folder, where the folder picker of a
+    /// machine without a folder starts. Handed in by `main`
+    /// ([`Self::with_documents_dir`]); `None` lets the system choose.
+    pub documents_dir: Option<PathBuf>,
     /// The wait budget of the frame being drawn (see
     /// [`FlatCraftApp::frame_deadline`]); `None` between frames.
     pub frame_deadline: Option<Instant>,
@@ -542,6 +583,13 @@ pub struct FlatCraftApp {
     /// Whether the system asks for reduced motion (the toasts then draw
     /// no countdown ring); tests replace it.
     pub reduce_motion: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+    /// Keeps the computer awake while a knife moves; `main` gives it the
+    /// platform's hold ([`Self::with_awake`]), tests a fake.
+    pub awake: crate::awake::KeepAwake,
+    /// What a quit from the system (the Dock, a logout, a shutdown) reads
+    /// to know whether the window asks first; `main` gives it
+    /// [`crate::os_quit::SYSTEM`] (see [`Self::pump_os_quit`]).
+    pub os_quit: Option<&'static crate::os_quit::OsQuit>,
     /// The macOS menu bar; it must live as long as the app.
     #[cfg(target_os = "macos")]
     menu: Option<menu::AppMenu>,
@@ -582,7 +630,6 @@ impl FlatCraftApp {
             follows_system: theme == Theme::System,
             agent: false,
             agent_gone_told: false,
-            pending_seen: None,
             files: Box::new(files::NativePicker),
             tracer: std::sync::Arc::new(flatcraft_import::trace::trace),
             revealer: Box::new(files::NativeRevealer::default()),
@@ -590,6 +637,8 @@ impl FlatCraftApp {
             source_check: std::sync::Arc::new(flatcraft_engine::commands::sources::check_unlocked),
             source_check_job: None,
             long: long::LongJobs::new(ctx),
+            sends: sends::Sends::default(),
+            documents_dir: None,
             frame_deadline: None,
             rng: rng::XorShift::default(),
             injected: Vec::new(),
@@ -599,6 +648,8 @@ impl FlatCraftApp {
             wall_clock: std::sync::Arc::new(std::time::SystemTime::now),
             thumbnailer: std::sync::Arc::new(home::render_project),
             inline_pictures: false,
+            awake: crate::awake::KeepAwake::default(),
+            os_quit: None,
             #[cfg(target_os = "macos")]
             menu: None,
         }
@@ -705,9 +756,61 @@ impl FlatCraftApp {
         self
     }
 
+    /// Holds the computer awake with `platform` while a knife moves
+    /// (see [`crate::awake`]). Without it nothing is held.
+    pub fn with_awake(mut self, platform: Box<dyn crate::awake::Awake>) -> Self {
+        self.awake = crate::awake::KeepAwake::new(platform);
+        self
+    }
+
+    /// Answers quits from the system from `q` (see [`Self::pump_os_quit`]).
+    pub fn with_os_quit(mut self, q: &'static crate::os_quit::OsQuit) -> Self {
+        self.os_quit = Some(q);
+        self
+    }
+
+    /// Each frame: a quit from the system that was refused asks the quit
+    /// question now, as the Quit menu item would; and the system learns
+    /// whether a quit would ask first (a job not finished, work still
+    /// running, unsaved changes). Never while the window closes.
+    pub fn pump_os_quit(&mut self, ctx: &egui::Context) {
+        let Some(q) = self.os_quit else {
+            return;
+        };
+        if q.take_asked() && !self.ui.closing && self.ui.unsaved.is_none() {
+            self.apply(ctx, vec![Action::Quit]);
+        }
+        let ask = !self.ui.closing
+            && (self.long.busy() || self.unfinished_jobs() > 0 || !self.dirty_docs().is_empty());
+        q.set_ask_first(ask);
+    }
+
+    /// Holds the computer awake while a job runs or is paused on a
+    /// machine that moves a knife, and lets go when none is left. Runs on
+    /// the window's thread in every frame (also while it is hidden); the
+    /// platform is called only when that changes.
+    pub fn pump_awake(&mut self) {
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        self.awake.set(runner.knife_at_work());
+    }
+
+    /// How many jobs are not finished (preparing, queued, waiting,
+    /// running or paused), read off the session lock.
+    pub fn unfinished_jobs(&self) -> usize {
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        runner.unfinished()
+    }
+
     /// Seeds the random rolls of the easter eggs.
     pub fn with_seed(mut self, seed: u64) -> Self {
         self.rng = rng::XorShift::new(seed);
+        self
+    }
+
+    /// The Documents folder, where the folder picker of a machine without
+    /// a folder starts. Only `main` looks it up.
+    pub fn with_documents_dir(mut self, dir: PathBuf) -> Self {
+        self.documents_dir = Some(dir);
         self
     }
 
@@ -968,10 +1071,11 @@ impl FlatCraftApp {
     /// moment it ends, so the button comes back by itself.
     pub fn send_rest(&self, ctx: &egui::Context, doc_id: u64) -> Option<&'static str> {
         let now = (self.clock)();
-        let why = self
-            .ui
-            .cut
-            .send_rest(doc_id, self.long.sending(doc_id), now);
+        let why = self.ui.cut.send_rest(
+            doc_id,
+            self.long.sending(doc_id) || self.sends.sending(doc_id),
+            now,
+        );
         if why == Some(cut::SENT_JUST_NOW)
             && let Some((_, at)) = self.ui.cut.sent_at
         {
@@ -992,11 +1096,12 @@ impl FlatCraftApp {
     /// A send to the simulator plans and simulates off the session lock
     /// on a worker, like the other long commands, and it only ever
     /// simulates (it checks the plotter again when it runs). Every other
-    /// send sends the job the Cut panel planned and shows, without
-    /// planning again under the lock; when the document changed since
-    /// (an agent, or a value committed by the click itself), it is planned
-    /// again on a worker ([`long::Work::Send`]), so the window never
-    /// freezes on Send.
+    /// send goes to the machine picked in the Cut bar (else the
+    /// document's machine) and sends the job the Cut panel planned and
+    /// shows, without planning again under the lock; when the document
+    /// changed since (an agent, or a value committed by the click itself),
+    /// it is queued at once as Preparing and planned on the runner
+    /// ([`sends`]), so the window never freezes on Send.
     fn send(&mut self, ctx: &egui::Context, doc_id: u64, plotter_id: &str) {
         if self.send_rest(ctx, doc_id).is_some() {
             return;
@@ -1005,7 +1110,7 @@ impl FlatCraftApp {
             .docs
             .iter()
             .find(|d| d.id() == doc_id)
-            .map(|d| d.document.job.material_id.clone());
+            .map(|d| d.document.job.primary().material_id.clone());
         let then = long::Then::Command {
             doc_id: Some(doc_id),
         };
@@ -1030,36 +1135,146 @@ impl FlatCraftApp {
             return;
         }
         let planned = self.ui.cut.planned(doc_id);
-        let result = flatcraft_engine::unlocked::send_planned(
+        let machine = self.ui.cut.machine_pick.get(&doc_id).map(|m| m.0.clone());
+        // The window never waits on the runner: the job is queued (planned
+        // there first when the plan shown is not the document's now) and
+        // its reply comes in `pump_sends`. Send rests while it is out
+        // (`Sends::sending`), and a moment after it went through.
+        match flatcraft_engine::unlocked::queue_window_send(
             &self.session,
             doc_id,
             plotter_id,
+            machine.as_deref(),
             planned,
-            false,
-        );
-        match result {
-            Err(e) if e == flatcraft_engine::unlocked::job_changed() => {
-                self.run_long(long::LongJob {
-                    work: long::Work::Send {
-                        doc_id,
-                        plotter_id: plotter_id.to_string(),
-                        material,
-                    },
-                    then,
+        ) {
+            Ok(id) => {
+                self.sends.watch(sends::Pending {
+                    id,
+                    doc_id,
+                    material,
                 });
+                self.pump_sends(ctx);
             }
             Err(e) => self.toast(Toast::error(person_text(&e))),
-            Ok(v) => {
-                self.ui.cut.sent_at = Some((doc_id, (self.clock)()));
-                self.sent(&v, material);
+        }
+    }
+
+    /// Takes the replies of the sends the runner prepared (see [`sends`])
+    /// and listens to the runner for repaints. Every frame calls it.
+    pub fn pump_sends(&mut self, ctx: &egui::Context) {
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        self.sends.listen(&runner, ctx);
+        for (pending, reply) in self.sends.take_ready(&runner) {
+            match reply {
+                // The job waits for a folder: the picker asks for it
+                // (`pump_folder_waits`), and the send's reply comes once
+                // the file is written.
+                Ok(sent)
+                    if sent.value["message"].as_str()
+                        == Some(flatcraft_engine::jobs::state::WAITING_FOR_FOLDER) =>
+                {
+                    self.sends.park(pending);
+                }
+                // Not done yet: queued behind another job, or a knife job
+                // at its start check. Nothing went out yet. The toast, the
+                // last sent job and the outcome question come once, when
+                // it is done (`take_finished`). A file job queued behind
+                // another says "Queued." now; a knife job says nothing,
+                // its start check speaks for it.
+                Ok(sent) if sent.value["state"].as_str() != Some("done") => {
+                    self.ui.cut.sent_at = Some((pending.doc_id, (self.clock)()));
+                    let knife = runner.frozen(pending.id).is_some_and(|j| {
+                        flatcraft_engine::machines::kind(&j.profile).moves_a_knife()
+                    });
+                    if !knife && sent.value["state"].as_str() == Some("queued") {
+                        self.sent(&sent.value, None);
+                    }
+                    self.sends.later(pending);
+                }
+                Ok(sent) => {
+                    self.ui.cut.sent_at = Some((pending.doc_id, (self.clock)()));
+                    let v = sent.land(&mut lock(&self.session));
+                    self.sent(&v, pending.material);
+                }
+                Err(e) => self.toast(Toast::error(person_text(&e))),
             }
+        }
+        for (pending, reply) in self.sends.take_finished(&runner) {
+            match reply {
+                Ok(sent) => {
+                    let v = sent.land(&mut lock(&self.session));
+                    self.sent(&v, pending.material);
+                }
+                Err(e) => self.toast(Toast::error(person_text(&e))),
+            }
+        }
+        self.pump_folder_waits(ctx, &runner);
+    }
+
+    /// The Cut bar's Add: a machine of the preset `preset_id`, saved with
+    /// the machines another FlatCraft may have stored meanwhile, and
+    /// picked for the document `doc_id` (its plotter preset becomes the
+    /// machine's, one undo step).
+    fn add_machine(&mut self, doc_id: u64, preset_id: &str) {
+        let added = {
+            let mut s = lock(&self.session);
+            let info = s
+                .profiles
+                .plotters()
+                .into_iter()
+                .chain(s.profiles.developer_plotters())
+                .find(|p| p.id == preset_id && !p.simulator);
+            // Plotters over USB wait for USB support.
+            let usb = s.profiles.plotter(preset_id).is_ok_and(|p| {
+                flatcraft_engine::machines::kind(&p) == flatcraft_engine::machines::MachineKind::Usb
+            });
+            info.filter(|_| !usb).map(|info| {
+                let saves = s
+                    .profiles
+                    .plotter(&info.id)
+                    .is_ok_and(|p| flatcraft_engine::machines::saves_files(&p));
+                let mut id = None;
+                let (fresh, written) =
+                    flatcraft_engine::machines::Machines::update(&s.config_dir, &s.machines, |m| {
+                        id = Some(m.add(&info, saves));
+                    });
+                s.machines = fresh;
+                (id, written)
+            })
+        };
+        let Some((Some(id), written)) = added else {
+            self.toast(Toast::error(format!(
+                "The plotter preset '{preset_id}' is gone, so no machine was added."
+            )));
+            return;
+        };
+        if let Err(e) = written {
+            self.toast(Toast::error(format!(
+                "The new machine works for now, but FlatCraft could not save it: {e}"
+            )));
+        }
+        self.ui.cut.machine_pick.insert(doc_id, id);
+        let current = {
+            let s = lock(&self.session);
+            s.doc_index(doc_id)
+                .ok()
+                .map(|i| s.docs[i].document.job.plotter_id.clone())
+        };
+        if current.is_some_and(|c| c != preset_id) {
+            self.run_on(
+                doc_id,
+                "job.set_plotter",
+                serde_json::json!({ "id": preset_id }),
+            );
         }
     }
 
     /// Runs a command on the document `doc_id`, under one lock, only while
     /// it is still the active document. Errors become toasts.
     fn run_on(&mut self, doc_id: u64, command: &'static str, params: Value) -> Option<Value> {
-        if flatcraft_engine::unlocked::runs_unlocked(command) {
+        // Also job.send and the job controls: the runner never runs under
+        // the session lock.
+        if flatcraft_engine::unlocked::may_run_unlocked(command) {
             // Off the session lock on a worker; its result is taken in
             // `finish_long`, in this frame when it is quick.
             self.run_long(long::LongJob {
@@ -1144,11 +1359,8 @@ impl FlatCraftApp {
         };
         // The test cut card of a send's material folds once it went
         // through, also when it landed in another tab.
-        if let Some((doc_id, material)) = job.work.send() {
+        if let Some(doc_id) = job.work.send() {
             self.ui.cut.sent_at = Some((doc_id, (self.clock)()));
-            if let Some(m) = material {
-                self.ui.sent_materials.push(m.to_string());
-            }
         }
         // The document the result landed in (the engine says so), which
         // is not the active one when the person switched tabs meanwhile.
@@ -1310,12 +1522,12 @@ impl FlatCraftApp {
             let job = &st.document.job;
             match (
                 s.profiles.plotter(&job.plotter_id),
-                s.profiles.material(&job.material_id),
+                s.profiles.material(&job.primary().material_id),
             ) {
                 (Ok(p), Ok(m)) => Some(stencil_check::StencilAsk {
                     doc_id,
                     revision: st.revision(),
-                    material: job.material_id.clone(),
+                    material: job.primary().material_id.clone(),
                     input: flatcraft_engine::job::JobInput::from_parts(&st.document, p, &m)
                         .with_seed(st.cached_cut_geometry()),
                 }),
@@ -1793,6 +2005,7 @@ impl FlatCraftApp {
                     self.run_on(doc_id, "tools.test_patterns", layout.params());
                 }
             }
+            Action::AddMachine { doc_id, preset_id } => self.add_machine(doc_id, &preset_id),
             Action::Send { doc_id, plotter_id } => {
                 // The first send that goes through folds the test cut card
                 // of its material (in `sent`), never a failed one and never
@@ -1801,30 +2014,6 @@ impl FlatCraftApp {
                 self.fold_sent(ctx);
             }
             Action::SendKey(doc_id) => self.send_key(ctx, doc_id),
-            Action::ConfirmPending(id) => {
-                let now = (self.clock)();
-                let result = lock(&self.session).confirm_pending(id, now);
-                match result {
-                    // The material of the confirmed cut is the one its
-                    // cut log entry names.
-                    Ok(v) => {
-                        let material = v["cut_log_entry"].as_str().and_then(|e| {
-                            lock(&self.session)
-                                .cut_log()
-                                .get(e)
-                                .map(|e| e.material_id.clone())
-                        });
-                        self.sent(&v, material);
-                        self.fold_sent(ctx);
-                    }
-                    Err(e) => self.toast(Toast::error(person_text(&e))),
-                }
-            }
-            Action::DenyPending(id) => {
-                if lock(&self.session).deny_pending(id) {
-                    self.toast(Toast::info("Cut request denied. Nothing was sent."));
-                }
-            }
             Action::AskOutcome(entry) => {
                 let log = lock(&self.session).cut_log();
                 match log.get(&entry) {
@@ -1893,6 +2082,8 @@ impl FlatCraftApp {
                 }
             }
             Action::ShowSettings => self.ui.show_settings = true,
+            Action::ManageMachines => self.ui.manage.show(),
+            Action::ToggleMachines => self.ui.machines.open = !self.ui.machines.open,
             Action::RememberEach(each) => {
                 let result = lock(&self.session).update_prefs(|p| p.rotate_each = each);
                 if let Err(e) = result {
@@ -1958,6 +2149,8 @@ impl FlatCraftApp {
                 self.ui.troubleshoot.open();
             }
             Action::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
+            // The jobs are stopping for a quit: it goes on by itself.
+            Action::Quit if self.ui.quit_after_stop.is_some() => {}
             Action::Quit => {
                 let dirty = self.dirty_docs();
                 if !dirty.is_empty() {
@@ -1969,8 +2162,8 @@ impl FlatCraftApp {
                     self.ui.unsaved = Some(Unsaved::Busy {
                         answered: Vec::new(),
                     });
-                } else if self.send_waiting() {
-                    self.ui.unsaved = Some(Unsaved::PendingSend);
+                } else if self.unfinished_jobs() > 0 {
+                    self.ask_about_jobs(Vec::new(), false);
                 } else {
                     self.close_window(ctx);
                 }
@@ -2054,11 +2247,6 @@ impl FlatCraftApp {
         s.docs.iter().filter(|d| d.dirty).map(|d| d.id()).collect()
     }
 
-    /// An agent waits for the person's OK to send a cut.
-    fn send_waiting(&self) -> bool {
-        lock(&self.session).pending_send().is_some()
-    }
-
     /// Closes the window without asking again.
     fn close_window(&mut self, ctx: &egui::Context) {
         self.ui.closing = true;
@@ -2076,7 +2264,17 @@ impl FlatCraftApp {
         let closing = matches!(asked, Unsaved::Close(_));
         match (asked, choice) {
             (_, UnsavedChoice::Cancel) => self.ui.close_queue.clear(),
-            (Unsaved::PendingSend | Unsaved::Busy { .. }, _) => self.close_window(ctx),
+            // Quitting loses the long work; jobs that are not finished are
+            // asked about next.
+            (Unsaved::Busy { answered }, _) => {
+                if self.unfinished_jobs() > 0 {
+                    self.ask_about_jobs(answered, true);
+                } else {
+                    self.close_window(ctx);
+                }
+            }
+            // "Quit anyway": the jobs stop, then the window closes.
+            (Unsaved::Jobs { .. }, _) => self.stop_jobs_and_quit(),
             (Unsaved::Close(doc_id), UnsavedChoice::Discard) => {
                 self.execute(
                     "document.close",
@@ -2142,9 +2340,83 @@ impl FlatCraftApp {
             // Never quit straight away while a long command still runs:
             // ask first. A document it changes is asked about after it.
             None if self.long.busy() => self.ui.unsaved = Some(Unsaved::Busy { answered }),
-            // As the plain Quit does: a waiting agent is asked about last.
-            None if self.send_waiting() => self.ui.unsaved = Some(Unsaved::PendingSend),
+            None if self.unfinished_jobs() > 0 => self.ask_about_jobs(answered, true),
             None => self.close_window(ctx),
+        }
+    }
+
+    /// Asks "Quit FlatCraft?" about the jobs that are not finished now,
+    /// remembering them (see [`UiState::quit_jobs`]). `by_itself`: it
+    /// follows another answer, so it ignores clicks and keys for a moment
+    /// (a second click meant for the dialog before), like the start check.
+    fn ask_about_jobs(&mut self, answered: Vec<(u64, u64)>, by_itself: bool) {
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        self.ui.quit_jobs = runner
+            .jobs()
+            .into_iter()
+            .filter(|j| j.state.is_active())
+            .map(|j| j.id)
+            .collect();
+        self.ui.jobs_question_since = by_itself.then(|| (self.clock)());
+        self.ui.unsaved = Some(Unsaved::Jobs { answered });
+    }
+
+    /// Adds the jobs active now to the ones "Quit FlatCraft?" watches.
+    fn note_quit_jobs(&mut self) {
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        for j in runner.jobs() {
+            if j.state.is_active() && !self.ui.quit_jobs.contains(&j.id) {
+                self.ui.quit_jobs.push(j.id);
+            }
+        }
+    }
+
+    /// The jobs the quit question asked about have all ended: the quit
+    /// goes on only when every one of them is done. One that failed or
+    /// stopped closes the question instead, so the person sees what went
+    /// wrong (its card, "How did it go?") and FlatCraft stays open.
+    fn jobs_question_settled(&mut self, ctx: &egui::Context, answered: Vec<(u64, u64)>) {
+        self.ui.unsaved = None;
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        let all_done = self.ui.quit_jobs.iter().all(|id| {
+            runner
+                .get(*id)
+                .is_none_or(|j| j.state == flatcraft_engine::jobs::JobState::Done)
+        });
+        self.ui.quit_jobs.clear();
+        if all_done {
+            self.ask_next_or_quit(ctx, answered);
+        } else {
+            self.toast(Toast::warning(QUIT_HELD_BACK));
+        }
+    }
+
+    /// "Quit anyway" with jobs: every job stops at once (the queued ones
+    /// are dropped, a running step stops at its next checkpoint, off the
+    /// session lock), and the window closes once nothing runs any more
+    /// ([`Self::quit_when_stopped`]). Nothing is sent after a stop.
+    fn stop_jobs_and_quit(&mut self) {
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        runner.stop_all();
+        self.ui.quit_after_stop = Some(Instant::now() + QUIT_STOP_WAIT);
+        if runner.busy() {
+            self.toast(Toast::info(QUIT_STOPPING));
+        }
+    }
+
+    /// Closes the window once the jobs "Quit anyway" stopped have ended,
+    /// or after [`QUIT_STOP_WAIT`] (a plotter that never answers must not
+    /// keep the window open). Never waits in the frame.
+    pub fn quit_when_stopped(&mut self, ctx: &egui::Context) {
+        let Some(deadline) = self.ui.quit_after_stop else {
+            return;
+        };
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        if !runner.busy() || Instant::now() >= deadline {
+            self.ui.quit_after_stop = None;
+            self.close_window(ctx);
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(50));
         }
     }
 
@@ -2371,10 +2643,35 @@ impl FlatCraftApp {
         self.ui.cut.sim_view = true;
     }
 
+    /// True when the queued job of the send reply `result` has an
+    /// unfinished job ahead of it on its machine. Never call it while
+    /// holding the session lock.
+    fn waits_its_turn(&self, result: &Value) -> bool {
+        let Some(id) = result["job_id"].as_u64() else {
+            return true;
+        };
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        let jobs = runner.jobs();
+        let Some(me) = jobs.iter().find(|j| j.id.0 == id) else {
+            return true;
+        };
+        jobs.iter()
+            .any(|j| j.machine == me.machine && j.id < me.id && j.state.is_active())
+    }
+
     /// The toast of a finished send: the written files and a link that
     /// shows them in the file manager.
     /// `material` is the material of the send: its test cut card folds.
     fn sent(&mut self, result: &Value, material: Option<String>) {
+        // Behind another job of its machine: nothing went out yet. A job
+        // with nothing ahead of it waits for the person at its start
+        // check, not for its turn: the check says so.
+        if result["state"].as_str() == Some("queued") {
+            if self.waits_its_turn(result) {
+                self.toast(Toast::info(QUEUED));
+            }
+            return;
+        }
         if let Some(m) = material {
             self.ui.sent_materials.push(m);
         }
@@ -2393,7 +2690,8 @@ impl FlatCraftApp {
         if let Some(id) = result["cut_log_entry"].as_str() {
             let log = lock(&self.session).cut_log();
             if let Some(d) = log.get(id).and_then(outcome::after_send) {
-                self.ui.outcome = Some(d);
+                // Asked once no other dialog is open (`ask_outcome`).
+                self.ui.outcome_next.push_back(d);
             }
         }
         let files: Vec<PathBuf> = result["files"]
@@ -2735,11 +3033,24 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         (s.doc().id(), open)
     };
     app.ui.number_documents(&open);
+    // A closed document's machine pick goes with it.
+    app.ui.cut.machine_pick.retain(|d, _| open.contains(d));
     guard_close(&ctx, app);
     refresh_prefs(&ctx, app);
     // One wait budget for the whole frame (long commands and the plan).
     app.frame_deadline = Some(Instant::now() + long::LONG_WAIT);
     app.pump_long();
+    app.pump_sends(&ctx);
+    app.pump_machines();
+    app.pump_jobs_list();
+    // A cut's "How did it go?" waits until no other dialog is open (the
+    // jobs list is a window it may show over); held-back questions come
+    // one after another.
+    if !app.ui.outcome_next.is_empty() && !dialog_open(app) {
+        app.ui.outcome = app.ui.outcome_next.pop_front();
+        ctx.request_repaint();
+    }
+    app.pump_start_checks(&ctx);
     // A simulator send ends on a worker: its fold comes here.
     app.fold_sent(&ctx);
     // An import report that waited for its tab shows now that it is open.
@@ -2751,18 +3062,43 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             p.report = Some(card);
         }
     }
-    // A quit that waited for a long command goes on once it is done.
-    if let Some(Unsaved::Busy { answered }) = &app.ui.unsaved
-        && !app.long.busy()
-    {
-        let answered = answered.clone();
-        app.ui.unsaved = None;
-        app.ask_next_or_quit(&ctx, answered);
+    // A quit that waited for a long command or for jobs goes on once
+    // they are done.
+    match &app.ui.unsaved {
+        Some(Unsaved::Busy { answered }) if !app.long.busy() => {
+            let answered = answered.clone();
+            app.ui.unsaved = None;
+            app.ask_next_or_quit(&ctx, answered);
+        }
+        Some(Unsaved::Jobs { answered }) => {
+            let answered = answered.clone();
+            // A job that comes in while the question is open (an agent's,
+            // say) counts too.
+            app.note_quit_jobs();
+            if app.unfinished_jobs() == 0 {
+                app.jobs_question_settled(&ctx, answered);
+            }
+        }
+        _ => {}
     }
+    app.quit_when_stopped(&ctx);
+    app.pump_awake();
+    app.pump_os_quit(&ctx);
     app.ui.prepare.panels.window_w = ctx.content_rect().width();
     // A dialog keeps the keys: Escape closes or cancels it, and Delete or
     // Cmd+Z must not change the document behind it.
     let modal = modal_open(app);
+    // Escape closes the Machines panel first, unless a text field, a
+    // list or a menu has it.
+    if app.ui.machines.open
+        && !modal
+        && !app.ui.machines.keys_taken
+        && !ctx.egui_wants_keyboard_input()
+        && !egui::Popup::is_any_open(&ctx)
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        app.ui.machines.open = false;
+    }
     if !modal {
         shortcuts(&ctx, active, &mut actions);
     }
@@ -2964,12 +3300,18 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                 .show(ui, |ui| home::show(ui, app, &mut actions));
         }
     }
+    app.machines_panel(&ctx);
     if app.ui.show_debug && workspace != Workspace::Home {
         debug::show(&ctx, app, &mut actions);
     }
     if app.ui.show_settings {
         settings_window::show(&ctx, app, &mut actions);
     }
+    // Over the Settings window when it opened from there.
+    app.manage_machines(&ctx);
+    // Under the dialogs it opens: the Stop question, "How did it go?"
+    // and the start check.
+    app.jobs_window(&ctx);
     let now = (app.clock)();
     let t = app.tokens;
     if app.ui.about.open {
@@ -2985,7 +3327,9 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         None => app.ui.export = None,
     }
     outcome::show(&ctx, &mut app.ui.outcome, &t, &mut actions);
-    pending_modal(&ctx, app, &mut actions);
+    app.stop_question(&ctx);
+    app.start_check_dialog(&ctx);
+    app.tell_agent_gone();
     app.skip_settled_quit_question(&ctx);
     unsaved_modal(&ctx, app, &mut actions);
     test_choice_modal(&ctx, app, &mut actions);
@@ -3039,8 +3383,27 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             // The compact Send of a narrow window, bottom right.
             bar: app.ui.cut.compact_send_rect,
         }),
-        Workspace::Home => None,
+        // Home has no canvas: the bottom-right corner, unless the
+        // Machines panel covers it (its footer holds Manage machines...);
+        // then the room left of the panel.
+        Workspace::Home => app.ui.machines.rect.map(|panel| toasts::Place {
+            canvas: egui::Rect::from_min_max(
+                egui::pos2(ctx.content_rect().left(), panel.top()),
+                egui::pos2(panel.left(), panel.bottom()),
+            ),
+            report: None,
+            pills: None,
+            bar: None,
+        }),
     };
+    // The Machines panel covers the right side of the canvas: the
+    // notices stay left of it.
+    let place = place.map(|mut p| {
+        if let Some(panel) = app.ui.machines.rect {
+            p.canvas.max.x = p.canvas.max.x.min(panel.left()).max(p.canvas.min.x);
+        }
+        p
+    });
     let events = toasts::show(&ctx, &mut app.ui.toasts, &t, now, reduce, place);
     // Repaint often only while a countdown ring moves; otherwise when the
     // next toast expires.
@@ -3053,8 +3416,17 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         match e {
             toasts::Event::Reveal(file) => app.apply(&ctx, vec![Action::Reveal(file)]),
             toasts::Event::Close(id) => app.ui.toasts.retain(|t| t.id != id),
+            toasts::Event::Action(_, toasts::ToastAction::PickFolder(job)) => {
+                app.sends.ask_first(job);
+                ctx.request_repaint();
+            }
+            toasts::Event::Action(_, toasts::ToastAction::StartCheck(job)) => {
+                app.ui.start_check.ask(job);
+                ctx.request_repaint();
+            }
         }
     }
+    app.ui.machines.keys_taken = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(&ctx);
     if app.agent {
         // Keeps the agent pill current.
         ctx.request_repaint_after(Duration::from_secs(1));
@@ -3090,46 +3462,67 @@ impl FlatCraftApp {
 }
 
 /// A dialog that owns the keyboard is open: About, Settings, Trace, Rename, Export, unsaved changes,
-/// the "How did it go?" question or the agent's pending send. The tool cards are not dialogs:
-/// the document stays usable behind them.
+/// the "How did it go?" question, the start check or the jobs list. The
+/// tool cards are not dialogs: the document stays usable behind them.
 pub fn modal_open(app: &FlatCraftApp) -> bool {
-    app.ui.about.open
-        || app.ui.show_settings
-        || app.ui.trace.is_some()
-        || app.ui.prepare.rename.is_some()
-        || app.ui.unsaved.is_some()
-        || app.ui.test_choice
-        || app.ui.export.is_some()
-        || app.ui.troubleshoot.open
-        || app.ui.outcome.is_some()
-        || lock(&app.session).pending_send().is_some()
+    dialog_open(app) || app.ui.jobs.open
 }
 
-/// Keeps the window open while documents have unsaved changes: a close
-/// request (the window's close button, Cmd+Q) is cancelled and the
-/// unsaved-changes dialog asks. Once the person chose to quit
+/// [`modal_open`] without the jobs list: the dialogs the jobs list opens
+/// (the Stop question, "How did it go?", the start check) show over it,
+/// one at a time.
+pub(crate) fn dialog_open(app: &FlatCraftApp) -> bool {
+    other_modal_open(&app.ui) || app.ui.start_check.open.is_some()
+}
+
+/// [`modal_open`] without the start check: a new start check waits until
+/// these are closed.
+pub(crate) fn other_modal_open(ui: &UiState) -> bool {
+    ui.about.open
+        || ui.show_settings
+        || ui.trace.is_some()
+        || ui.prepare.rename.is_some()
+        || ui.unsaved.is_some()
+        || ui.test_choice
+        || ui.export.is_some()
+        || ui.troubleshoot.open
+        || ui.outcome.is_some()
+        || ui.machines.stop.is_some()
+        || ui.manage.open
+        || ui.manage.remove.is_some()
+}
+
+/// Keeps the window open while documents have unsaved changes, a long
+/// command runs or jobs are not finished: a close request (the window's
+/// close button, Alt+F4) is cancelled
+/// and the window asks. Once the person chose to quit
 /// (`UiState::closing`), the close goes ahead. Runs in `logic` (also while
 /// the window is hidden) and in [`shell`].
 pub fn guard_close(ctx: &egui::Context, app: &mut FlatCraftApp) {
     if app.ui.closing || !ctx.input(|i| i.viewport().close_requested()) {
         return;
     }
+    // The jobs are stopping for a quit: the window closes by itself.
+    if app.ui.quit_after_stop.is_some() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        return;
+    }
     let dirty = app.dirty_docs();
-    let waiting = app.send_waiting();
     let busy = app.long.busy();
-    if dirty.is_empty() && !waiting && !busy {
+    let jobs = app.unfinished_jobs() > 0;
+    if dirty.is_empty() && !busy && !jobs {
         return;
     }
     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
     if dirty.is_empty() {
         if app.ui.unsaved.is_none() {
-            app.ui.unsaved = Some(if busy {
-                Unsaved::Busy {
+            if busy {
+                app.ui.unsaved = Some(Unsaved::Busy {
                     answered: Vec::new(),
-                }
+                });
             } else {
-                Unsaved::PendingSend
-            });
+                app.ask_about_jobs(Vec::new(), false);
+            }
         }
     } else if !matches!(app.ui.unsaved, Some(Unsaved::Quit { .. })) {
         app.ui.unsaved = Some(Unsaved::Quit {
@@ -3148,13 +3541,33 @@ pub const KEEP_OPEN_HINT: &str = "Stop here and keep the document open with its 
 pub const QUIT_BUSY_HINT: &str =
     "Quit FlatCraft now. The import, trace or export that runs is lost.";
 pub const STAY_BUSY_HINT: &str = "Keep FlatCraft open and go on working. Nothing quits.";
-/// The cards of "Quit while an agent waits?".
-pub const QUIT_ANYWAY_HINT: &str =
-    "Quit FlatCraft and drop the agent's cut request. Nothing is sent.";
-pub const STAY_WAITING_HINT: &str = "Stay in FlatCraft. The agent's request keeps waiting for you.";
-/// The cards of the agent's cut request.
-pub const ALLOW_HINT: &str = "Send this cut to the plotter now. Check the mat and the blade first.";
-pub const DENY_HINT: &str = "Say no. Nothing is sent and the request is dropped.";
+/// The title of the question before quitting with jobs that are not
+/// finished.
+pub const QUIT_JOBS_TITLE: &str = "Quit FlatCraft?";
+/// The cards of "Quit FlatCraft?" with jobs.
+pub const QUIT_JOBS_HINT: &str =
+    "Stop the running cut where it is, drop the queued jobs and quit FlatCraft.";
+pub const KEEP_WORKING_HINT: &str = "Keep FlatCraft open. The jobs go on, and nothing is stopped.";
+/// How long "Quit anyway" waits for a running step to stop before the
+/// window closes anyway.
+pub const QUIT_STOP_WAIT: Duration = Duration::from_secs(5);
+
+/// The notice while "Quit anyway" waits for the running step to stop.
+pub const QUIT_STOPPING: &str =
+    "Stopping... FlatCraft quits once the machine has stopped, in 5 seconds at most.";
+/// The notice when a job failed or stopped while "Quit FlatCraft?" was
+/// open: the quit does not go on by itself.
+pub const QUIT_HELD_BACK: &str =
+    "A job did not finish, so FlatCraft stays open. Have a look before you quit.";
+
+/// The line of "Quit FlatCraft?" for `n` jobs that are not finished.
+pub fn quit_jobs_line(n: usize) -> String {
+    let jobs = match n {
+        1 => "1 job is".to_string(),
+        n => format!("{n} jobs are"),
+    };
+    format!("{jobs} not finished. A running cut stops, and queued jobs are dropped.")
+}
 
 // Task 8: bridge, the Strip or Square choice goes away with the dialog.
 /// The answer of Home's Test patterns question.
@@ -3194,13 +3607,16 @@ fn test_choice_modal(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut 
 
 /// The unsaved-changes dialog: "Save changes to <name>?" with Don't
 /// Save, Cancel and Save, for closing a document and, one document after
-/// the other, for quitting. Quitting while an agent waits for a send asks
-/// about that.
+/// the other, for quitting.
 fn unsaved_modal(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Action>) {
     let Some(asked) = app.ui.unsaved.clone() else {
         return;
     };
     let d = unsaved_dialog(app, &asked);
+    if d.quiet {
+        // Its quiet moment ends by the clock, not by an event.
+        ctx.request_repaint_after(Duration::from_millis(50));
+    }
     let t = app.tokens;
     if let Some(answer) = d.show(ctx, &t, |_| {}) {
         let choice = match answer {
@@ -3216,14 +3632,6 @@ fn unsaved_modal(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<
 pub fn unsaved_dialog(app: &FlatCraftApp, asked: &Unsaved) -> dialog::Dialog {
     use dialog::{Dialog, Kind};
     let doc = match asked {
-        Unsaved::PendingSend => {
-            return Dialog::new("unsaved", Kind::Warning, "Quit while an agent waits?")
-                .body("An agent is waiting for your OK to send a cut.")
-                .body("If you quit, the request is dropped and nothing is sent.")
-                .secondary("Quit anyway", false)
-                .secondary_hint(QUIT_ANYWAY_HINT)
-                .cancel_hint(STAY_WAITING_HINT);
-        }
         Unsaved::Busy { .. } => {
             let note = app.long.note().unwrap_or_else(|| "Working...".into());
             return Dialog::new(
@@ -3236,6 +3644,26 @@ pub fn unsaved_dialog(app: &FlatCraftApp, asked: &Unsaved) -> dialog::Dialog {
             .secondary("Quit anyway", false)
             .secondary_hint(QUIT_BUSY_HINT)
             .cancel_hint(STAY_BUSY_HINT);
+        }
+        Unsaved::Jobs { .. } => {
+            // "Keep working" is the default: Enter, Escape and a click
+            // outside keep the app open, and "Quit anyway" takes the focus
+            // never, only a click. The keyboard preference of the start
+            // check does not apply here.
+            let quiet = app.ui.jobs_question_since.and_then(|at| {
+                start_check::QUIET
+                    .checked_sub((app.clock)().saturating_duration_since(at))
+                    .filter(|d| !d.is_zero())
+            });
+            return Dialog::new("unsaved", Kind::Warning, QUIT_JOBS_TITLE)
+                .quiet(quiet.is_some())
+                .body(quit_jobs_line(app.unfinished_jobs()))
+                .body("If they all finish well, FlatCraft quits by itself.")
+                .primary("Quit anyway")
+                .primary_hint(QUIT_JOBS_HINT)
+                .cancel("Keep working")
+                .cancel_hint(KEEP_WORKING_HINT)
+                .safe_default();
         }
         Unsaved::Close(doc_id) => *doc_id,
         Unsaved::Quit { asking, .. } => *asking,
@@ -3252,28 +3680,16 @@ pub fn unsaved_dialog(app: &FlatCraftApp, asked: &Unsaved) -> dialog::Dialog {
         .primary_hint(SAVE_HINT)
         .cancel_hint(KEEP_OPEN_HINT);
     if let Unsaved::Quit { asking, answered } = asked {
-        // One more line at most: how many follow, and the waiting agent.
+        // One more line at most: how many follow.
         let more = app
             .dirty_docs()
             .into_iter()
             .filter(|d| d != asking && !app.still_answered(answered, *d))
             .count();
-        let waiting = app.send_waiting();
-        let count = match more {
+        let line = match more {
             0 => None,
-            1 => Some("1 more document has unsaved changes".to_string()),
-            n => Some(format!("{n} more documents have unsaved changes")),
-        };
-        let line = match (count, waiting) {
-            (Some(c), true) => Some(format!(
-                "{c}, and quitting drops the agent's waiting cut request."
-            )),
-            (Some(c), false) => Some(format!("{c}.")),
-            (None, true) => Some(
-                "An agent is also waiting for your OK to send a cut. Quitting drops that request."
-                    .to_string(),
-            ),
-            (None, false) => None,
+            1 => Some("1 more document has unsaved changes.".to_string()),
+            n => Some(format!("{n} more documents have unsaved changes.")),
         };
         if let Some(line) = line {
             d = d.body(line);
@@ -3497,123 +3913,6 @@ fn text_focus_outside(ctx: &egui::Context, panel: Option<egui::Rect>) -> bool {
     !matches!((panel, rect), (Some(p), Some(r)) if p.contains_rect(r))
 }
 
-/// What the confirmation dialog shows of an agent's pending send.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PendingView {
-    pub id: u64,
-    pub plotter: String,
-    pub summary: JobSummary,
-    /// Time left until it expires.
-    pub left: Duration,
-}
-
-/// Expires an old pending send and copies what the dialog shows, under
-/// one lock. Only the summary is copied, never the job bytes.
-fn pending_view(app: &mut FlatCraftApp) -> Option<PendingView> {
-    app.tell_agent_gone();
-    let now = (app.clock)();
-    let (expired, view) = {
-        let mut s = lock(&app.session);
-        let expired = s.expire_pending(now);
-        let view = s.pending_send().map(|p| PendingView {
-            id: p.id,
-            plotter: s
-                .profiles
-                .plotter(&p.plotter_id)
-                .map_or_else(|_| p.plotter_id.clone(), |pr| pr.name),
-            summary: p.summary.clone(),
-            left: PENDING_TTL.saturating_sub(now.saturating_duration_since(p.requested_at)),
-        });
-        (expired, view)
-    };
-    if expired {
-        app.toast(Toast::warning(
-            "The agent's cut request expired after 5 minutes. Nothing was sent.",
-        ));
-    }
-    view
-}
-
-/// "Allow the agent to cut on <plotter>?" in every workspace, on the
-/// shared dialog, safety first: Deny is the Cancel button and the default,
-/// Allow is the left action with no key. Enter, Escape, × and a click
-/// outside all deny; only a click on Allow allows. Allow confirms exactly
-/// the request shown (its id).
-fn pending_modal(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Action>) {
-    let Some(p) = pending_view(app) else {
-        app.pending_seen = None;
-        return;
-    };
-    ctx.request_repaint_after(p.left);
-    // Allow waits a moment after the request first shows: the agent picks
-    // when it appears, and a click the person meant for the window must
-    // not land on it.
-    let now = (app.clock)();
-    let seen = match app.pending_seen {
-        Some((id, at)) if id == p.id => at,
-        _ => {
-            app.pending_seen = Some((p.id, now));
-            now
-        }
-    };
-    let waited = now.saturating_duration_since(seen);
-    let arming = waited < ALLOW_ARM;
-    if arming {
-        ctx.request_repaint_after(ALLOW_ARM - waited);
-    }
-    let t = app.tokens;
-    let d = pending_dialog(&p).secondary_blocked(arming.then(|| ALLOW_WAIT.to_string()));
-    let answer = d.show(ctx, &t, |ui| {
-        for w in &p.summary.warnings {
-            ui.add(egui::Label::new(egui::RichText::new(w).color(t.warn_text)).wrap());
-        }
-    });
-    match answer {
-        Some(dialog::Answer::Secondary) => actions.push(Action::ConfirmPending(p.id)),
-        Some(_) => actions.push(Action::DenyPending(p.id)),
-        None => {}
-    }
-}
-
-/// How long Allow stays dimmed after an agent's request first shows.
-pub const ALLOW_ARM: Duration = Duration::from_secs(1);
-
-/// Why Allow is dimmed for [`ALLOW_ARM`].
-pub const ALLOW_WAIT: &str =
-    "Allow is ready in a second, so a click you meant for something else cannot start a cut.";
-
-/// The dialog of an agent's pending send.
-pub fn pending_dialog(p: &PendingView) -> dialog::Dialog {
-    let s = &p.summary;
-    let paths = if s.toolpaths == 1 {
-        "1 path".to_string()
-    } else {
-        format!("{} paths", s.toolpaths)
-    };
-    let passes = if s.passes == 1 {
-        "1 pass".to_string()
-    } else {
-        format!("{} passes", s.passes)
-    };
-    dialog::Dialog::new(
-        "agent-send",
-        dialog::Kind::Warning,
-        format!("Allow the agent to cut on {}?", p.plotter),
-    )
-    .about(p.id)
-    .body(format!(
-        "{paths}, {} cut, speed {}, force {}, {passes}.",
-        cut::mm_text(s.cut_mm),
-        s.speed,
-        s.force
-    ))
-    .body("Check the mat and the blade first. The request expires after 5 minutes.")
-    .secondary("Allow", false)
-    .secondary_hint(ALLOW_HINT)
-    .cancel("Deny")
-    .cancel_hint(DENY_HINT)
-}
-
 impl eframe::App for FlatCraftApp {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(target_os = "macos")]
@@ -3626,6 +3925,9 @@ impl eframe::App for FlatCraftApp {
             }
         }
         guard_close(ctx, self);
+        self.quit_when_stopped(ctx);
+        self.pump_awake();
+        self.pump_os_quit(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

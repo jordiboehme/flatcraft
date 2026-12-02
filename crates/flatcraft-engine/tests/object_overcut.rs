@@ -10,10 +10,10 @@ use serde_json::{Value, json};
 
 fn session(dir: &tempfile::TempDir) -> Session {
     let profiles = ProfileStore::load(dir.path()).unwrap();
-    let prefs = Preferences {
-        output_dir: Some(dir.path().join("output")),
-        ..Preferences::default()
-    };
+    flatcraft_engine::machines::Machines::seeded(Some(dir.path().join("output")))
+        .save(dir.path())
+        .unwrap();
+    let prefs = Preferences::default();
     Session::new(profiles, prefs, false, dir.path().to_path_buf())
 }
 
@@ -58,7 +58,7 @@ fn an_object_cuts_with_its_own_overcut() {
     let b = square(&mut s, 100.0, "b");
     let material = s
         .profiles
-        .material(&s.doc().document.job.material_id)
+        .material(&s.doc().document.job.primary().material_id)
         .unwrap();
     let overcut = material.overcut_mm;
     assert!(overcut > 0.0);

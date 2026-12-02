@@ -4,7 +4,7 @@
 mod common;
 use common::RunPlan;
 
-use common::{AppHarness, FakePicker, app, app_mut, harness_steps, painted, session};
+use common::{AppHarness, app, app_mut, harness_steps, painted, session};
 use egui::accesskit::{Role, Toggled};
 use egui::{Color32, Modifiers, Shape};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
@@ -182,7 +182,10 @@ fn allow_agent_cuts_persists() {
     let stored = Preferences::load(dir.path());
     assert!(stored.allow_agent_cuts);
     // Other preferences are kept.
-    assert_eq!(stored.output_dir, Some(dir.path().join("output")));
+    assert_eq!(
+        stored.default_material,
+        Preferences::default().default_material
+    );
 }
 
 #[test]
@@ -480,7 +483,7 @@ fn default_material_persists_and_new_documents_use_it() {
     session
         .execute("document.new", serde_json::json!({}), Origin::User)
         .unwrap();
-    assert_eq!(session.doc().document.job.material_id, "vinyl");
+    assert_eq!(session.doc().document.job.primary().material_id, "vinyl");
 }
 
 #[test]
@@ -553,7 +556,13 @@ fn an_out_of_range_preset_can_be_fixed_in_the_window() {
     .unwrap();
     let s = session(&dir);
     // A document already on it shows why instead of a blank canvas.
-    s.lock().unwrap().doc_mut().document.job.material_id = "wild-vinyl".into();
+    s.lock()
+        .unwrap()
+        .doc_mut()
+        .document
+        .job
+        .primary_mut()
+        .material_id = "wild-vinyl".into();
     let mut h = harness(&dir, &s);
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();
@@ -621,28 +630,6 @@ fn the_mats_page_says_what_comes_for_calibration() {
 }
 
 #[test]
-fn output_folder_choose_persists() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    let chosen = dir.path().join("cuts");
-    let picker = FakePicker::answering([chosen.clone()]);
-    let mut h = harness_steps(&dir, s.clone(), 8, |app| app.with_file_picker(picker));
-    open(&mut h, "General");
-    click(&mut h, "Choose folder...");
-    // Staged until Apply.
-    assert_eq!(
-        s.lock().unwrap().prefs.output_dir,
-        Some(dir.path().join("output"))
-    );
-    click(&mut h, "Apply");
-    assert_eq!(
-        Preferences::load(dir.path()).output_dir,
-        Some(chosen.clone())
-    );
-    assert_eq!(s.lock().unwrap().prefs.output_dir, Some(chosen));
-}
-
-#[test]
 fn save_as_a_taken_name_gets_the_next_id() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
@@ -651,7 +638,7 @@ fn save_as_a_taken_name_gets_the_next_id() {
     click(&mut h, "Save as user preset...");
     type_into(&mut h, "Preset name", "My Cameo");
     assert!(store(&s).plotter("user-my-cameo-2").is_ok());
-    assert_eq!(presets(&s), 4);
+    assert_eq!(presets(&s), 8);
 }
 
 #[test]
@@ -692,7 +679,7 @@ fn invalid_field_blocks_save_and_save_as() {
     assert!(disabled(&h, "Save preset"));
     assert!(disabled(&h, "Save as user preset..."));
     assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
-    assert_eq!(presets(&s), 3);
+    assert_eq!(presets(&s), 7);
 }
 
 #[test]
@@ -1578,4 +1565,27 @@ fn system_presets_show_a_lock_and_the_list_short_names() {
             .any(|(s, c)| s.starts_with("heavy") && *c == t.text_dim),
         "{shown:?}"
     );
+}
+
+/// An export preset speaks no plotter language: its Protocol row says
+/// Export, and there is no GPGL dialect to pick.
+#[test]
+fn an_export_preset_shows_its_protocol_with_a_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, &s);
+    open(&mut h, "Plotters");
+    click(&mut h, "Cricut Design Space (SVG)");
+    assert!(
+        common::painted_texts(&h)
+            .iter()
+            .any(|t| t == "Export (SVG file)"),
+        "{:?}",
+        common::painted_texts(&h)
+    );
+    assert!(h.query_by_label("Dialect").is_none());
+    click(&mut h, "Silhouette Cameo 2");
+    assert!(h.query_by_label("Dialect").is_some());
+    let card = flatcraft::ui::tools::Setting::Protocol.card();
+    assert!(card.contains("export preset"), "{card}");
 }

@@ -6,7 +6,8 @@
 
 use std::fmt::Write;
 
-use super::{ExportDoc, ExportShape, num};
+use super::{ExportDoc, ExportLayer, ExportShape, num};
+use flatcraft_device::profile::ExportFlavour;
 
 /// Stroke width of the paths, mm: thin, but visible in a viewer.
 pub const STROKE_MM: f64 = 0.1;
@@ -48,6 +49,111 @@ pub fn write(doc: &ExportDoc) -> String {
     }
     out.push_str("</svg>\n");
     out
+}
+
+/// The SVG text of `layers` on a page of `page_mm`: one `<g id>` per layer,
+/// stroked in the layer colour. With `FilledShapes` the closed shapes are
+/// also filled in that colour (`evenodd`); open shapes never are.
+pub fn write_layers(flavour: ExportFlavour, page_mm: (f64, f64), layers: &[ExportLayer]) -> String {
+    let (w, h) = (num(page_mm.0), num(page_mm.1));
+    let mut out = String::new();
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    let _ = writeln!(
+        out,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\" width=\"{w}mm\" height=\"{h}mm\" viewBox=\"0 0 {w} {h}\">"
+    );
+    out.push_str("<title>FlatCraft cut paths</title>\n");
+    for layer in layers {
+        let c = hex(layer.colour);
+        let _ = writeln!(
+            out,
+            "<g id=\"{}\" fill=\"none\" stroke=\"{c}\" stroke-width=\"{}\" stroke-linejoin=\"round\" stroke-linecap=\"round\">",
+            escape(&layer.name),
+            num(STROKE_MM)
+        );
+        if flavour == ExportFlavour::FilledShapes {
+            let roots = outermost(&layer.shapes);
+            for (i, shape) in layer.shapes.iter().enumerate() {
+                if !shape.closed {
+                    let _ = writeln!(out, "<path d=\"{}\"/>", path_data(shape));
+                } else if roots[i] == i {
+                    let d = std::iter::once(i)
+                        .chain((0..roots.len()).filter(|&j| j != i && roots[j] == i))
+                        .map(|j| path_data(&layer.shapes[j]))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let _ = writeln!(out, "<path d=\"{d}\" fill=\"{c}\" fill-rule=\"evenodd\"/>");
+                }
+            }
+        } else {
+            for shape in &layer.shapes {
+                let _ = writeln!(out, "<path d=\"{}\"/>", path_data(shape));
+            }
+        }
+        out.push_str("</g>\n");
+    }
+    out.push_str("</svg>\n");
+    out
+}
+
+/// For each shape, the index of the outermost closed shape it lies in
+/// (itself when it lies in none, and for open shapes). A shape's parent is
+/// the smallest closed shape that contains its first point and ranks above
+/// it (larger area, ties by lower index), so the relation is acyclic and
+/// every closed shape ends up with exactly one root. `evenodd` then makes
+/// the nested rings of one root holes, and islands in them fill again.
+fn outermost(shapes: &[ExportShape]) -> Vec<usize> {
+    let area: Vec<f64> = shapes
+        .iter()
+        .map(|s| if s.closed { ring_area(&s.points) } else { 0.0 })
+        .collect();
+    let above = |k: usize, j: usize| area[k] > area[j] || (area[k] == area[j] && k < j);
+    let parent: Vec<Option<usize>> = (0..shapes.len())
+        .map(|j| {
+            let first = shapes[j].points.first().filter(|_| shapes[j].closed)?;
+            (0..shapes.len())
+                .filter(|&k| k != j && shapes[k].closed && above(k, j))
+                .filter(|&k| contains(&shapes[k].points, *first))
+                .min_by(|&x, &y| area[x].total_cmp(&area[y]).then(x.cmp(&y)))
+        })
+        .collect();
+    (0..shapes.len())
+        .map(|mut j| {
+            while let Some(p) = parent[j] {
+                j = p;
+            }
+            j
+        })
+        .collect()
+}
+
+/// The absolute area of the polygon `ring`.
+fn ring_area(ring: &[kurbo::Point]) -> f64 {
+    let n = ring.len();
+    let twice: f64 = (0..n)
+        .map(|k| {
+            let (a, b) = (ring[k], ring[(k + 1) % n]);
+            a.x * b.y - b.x * a.y
+        })
+        .sum();
+    twice.abs() / 2.0
+}
+
+/// Whether `p` lies inside the polygon `ring` (even-odd ray casting).
+fn contains(ring: &[kurbo::Point], p: kurbo::Point) -> bool {
+    let mut inside = false;
+    let n = ring.len();
+    for k in 0..n {
+        let (a, b) = (ring[k], ring[(k + 1) % n]);
+        if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+fn hex(c: [u8; 3]) -> String {
+    format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
 }
 
 /// The `d` attribute of one shape.

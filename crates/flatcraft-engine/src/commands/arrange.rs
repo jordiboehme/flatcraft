@@ -416,16 +416,11 @@ mod tests {
 
     #[test]
     fn an_object_that_does_not_fit_keeps_its_exact_centre() {
-        let mut doc = Document::new(JobSettings {
-            plotter_id: String::new(),
-            material_id: String::new(),
-            media_id: String::new(),
-            speed: None,
-            force: None,
-            passes: None,
-            strategy: Default::default(),
-            weed: Default::default(),
-        });
+        let mut doc = Document::new(JobSettings::single(
+            String::new(),
+            String::new(),
+            String::new(),
+        ));
         let path = kurbo::BezPath::from_vec(vec![
             kurbo::PathEl::MoveTo(Point::new(0.0, 0.0)),
             kurbo::PathEl::LineTo(Point::new(1.0, 1.0)),

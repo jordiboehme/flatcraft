@@ -14,16 +14,7 @@ use serde_json::{Value, json};
 const TOL: f64 = 0.01;
 
 fn job() -> JobSettings {
-    JobSettings {
-        plotter_id: "cameo2".into(),
-        material_id: "cardstock".into(),
-        media_id: "a4".into(),
-        speed: None,
-        force: None,
-        passes: None,
-        strategy: Default::default(),
-        weed: Default::default(),
-    }
+    JobSettings::single("cameo2", "cardstock", "a4")
 }
 
 fn polyline(points: &[(f64, f64)], closed: bool) -> BezPath {
@@ -391,10 +382,10 @@ fn object_scale_scales_the_stroke() {
 
 fn session(dir: &tempfile::TempDir) -> Session {
     let profiles = ProfileStore::load(dir.path()).unwrap();
-    let prefs = Preferences {
-        output_dir: Some(dir.path().join("output")),
-        ..Preferences::default()
-    };
+    flatcraft_engine::machines::Machines::seeded(Some(dir.path().join("output")))
+        .save(dir.path())
+        .unwrap();
+    let prefs = Preferences::default();
     Session::new(profiles, prefs, false, dir.path().to_path_buf())
 }
 

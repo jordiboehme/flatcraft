@@ -495,12 +495,32 @@ pub enum CutStrategy {
     OutlinesLast,
 }
 
-/// Job settings; `None` options mean the material value.
+/// The name of the first step of a new job.
+pub const FIRST_STEP_NAME: &str = "Step 1";
+
+/// Names a step inside its job. Ids are never reused within a job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct StepId(pub u32);
+
+/// What a step puts in the machine's tool holder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tool {
+    #[default]
+    Blade,
+    Pen,
+}
+
+/// One run of a job: its tool, material and cut settings. `None` options
+/// mean the material value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct JobSettings {
-    pub plotter_id: String,
+pub struct Step {
+    pub id: StepId,
+    pub name: String,
+    #[serde(default)]
+    pub tool: Tool,
     pub material_id: String,
-    pub media_id: String,
     pub speed: Option<u8>,
     pub force: Option<u8>,
     pub passes: Option<u32>,
@@ -511,6 +531,69 @@ pub struct JobSettings {
     /// the person turns them on; not written while off.
     #[serde(default, skip_serializing_if = "WeedSettings::is_default")]
     pub weed: WeedSettings,
+    /// A line for the person, shown before the step starts.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub note: String,
+    /// The mat stays loaded after this step, so the next one cuts in place.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub mat_stays_loaded: bool,
+}
+
+impl Step {
+    /// A blade step with the material's own settings.
+    pub fn new(id: StepId, name: impl Into<String>, material_id: impl Into<String>) -> Self {
+        Self {
+            id,
+            name: name.into(),
+            tool: Tool::Blade,
+            material_id: material_id.into(),
+            speed: None,
+            force: None,
+            passes: None,
+            strategy: CutStrategy::default(),
+            weed: WeedSettings::default(),
+            note: String::new(),
+            mat_stays_loaded: true,
+        }
+    }
+}
+
+/// Job settings: the machine and the mat, and the steps run on them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct JobSettings {
+    pub plotter_id: String,
+    pub media_id: String,
+    /// At least one.
+    pub steps: Vec<Step>,
+}
+
+impl JobSettings {
+    /// A job with one blade step named [`FIRST_STEP_NAME`].
+    pub fn single(
+        plotter_id: impl Into<String>,
+        material_id: impl Into<String>,
+        media_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            plotter_id: plotter_id.into(),
+            media_id: media_id.into(),
+            steps: vec![Step::new(StepId(1), FIRST_STEP_NAME, material_id)],
+        }
+    }
+
+    /// The first step: the only step until the Steps feature lands.
+    pub fn primary(&self) -> &Step {
+        &self.steps[0]
+    }
+
+    /// [`primary`](Self::primary), to change.
+    pub fn primary_mut(&mut self) -> &mut Step {
+        &mut self.steps[0]
+    }
+
+    pub fn step(&self, id: StepId) -> Option<&Step> {
+        self.steps.iter().find(|s| s.id == id)
+    }
 }
 
 /// Which weed lines a job cuts.

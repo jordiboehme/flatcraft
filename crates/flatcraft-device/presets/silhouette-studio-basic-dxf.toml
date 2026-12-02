@@ -1,0 +1,12 @@
+id = "silhouette-studio-basic-dxf"
+name = "Silhouette Studio Basic (DXF)"
+vendor = "Silhouette"
+model = "Studio Basic"
+protocol = { Export = { format = "Dxf", flavour = "Outlines" } }
+transport = { File = { extension = "dxf" } }
+ring_direction = "ccw"
+import_hint = "In Silhouette Studio, choose File, Open and pick this DXF. Choose mm when it asks for units."
+media = [
+  { id = "mat-12x12", name = "Mat 12x12", kind = "Mat", width_mm = 304.8, height_mm = 330.2, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 304.8, height_mm = 304.8 } },
+  { id = "mat-12x24", name = "Mat 12x24", kind = "Mat", width_mm = 304.8, height_mm = 635.0, calibrated = false, grid = { origin_x_mm = 0.0, origin_y_mm = 0.0, width_mm = 304.8, height_mm = 609.6 } },
+]

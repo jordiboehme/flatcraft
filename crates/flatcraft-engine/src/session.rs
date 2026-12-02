@@ -16,12 +16,12 @@ use flatcraft_core::document::{CutOptions, Document, JobSettings, Object, Object
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::transform::Transform;
 use flatcraft_core::undo::UndoStack;
-use flatcraft_device::gpgl::CheckedJob;
-use flatcraft_device::{ByteLog, ProfileStore, TransportSpec};
+use flatcraft_device::ProfileStore;
 use kurbo::Rect;
 use thiserror::Error;
 
 use crate::cutgeom::CutGeometry;
+use crate::machines::Machines;
 use crate::prefs::Preferences;
 use crate::registry;
 use crate::simulate::{SimRun, SimSummary};
@@ -50,7 +50,7 @@ pub enum CommandError {
 
 pub use crate::job::JobResult;
 
-/// What a job will do, for the confirmation dialog.
+/// What a job will do: its speed, force, passes and lengths.
 #[derive(Debug, Clone, PartialEq)]
 pub struct JobSummary {
     pub toolpaths: usize,
@@ -61,42 +61,6 @@ pub struct JobSummary {
     pub force: u8,
     /// The highest pass number: a ring of chained laps counts each lap.
     pub passes: u32,
-}
-
-/// An agent's USB send that waits for the person at the FlatCraft window.
-/// It is a snapshot: confirming sends exactly these bytes through this
-/// transport, whatever happened to the document since.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PendingSend {
-    pub id: u64,
-    /// The sanitised job name.
-    pub name: String,
-    pub requested_at: Instant,
-    /// `DocState::id` of the document the job was built from.
-    pub doc: u64,
-    pub plotter_id: String,
-    pub transport: TransportSpec,
-    /// Checked when the agent asked, so only safe bytes ever wait.
-    pub job: CheckedJob,
-    pub summary: JobSummary,
-    /// The cut log entry, made when the agent asked; a confirmed send logs
-    /// it with the time and the target of the send.
-    pub log: crate::cutlog::CutEntry,
-}
-
-/// A send that waits for confirmation expires after this long.
-pub const PENDING_TTL: Duration = Duration::from_secs(5 * 60);
-
-/// Refusal of a confirmation that came too late.
-pub const PENDING_EXPIRED: &str =
-    "This cut request expired after 5 minutes. Ask the agent to send it again.";
-
-impl PendingSend {
-    /// True once [`PENDING_TTL`] has passed since the agent asked. `now`
-    /// comes from the monotonic clock (`Instant`).
-    pub fn expired(&self, now: Instant) -> bool {
-        now.saturating_duration_since(self.requested_at) >= PENDING_TTL
-    }
 }
 
 /// What the cached cut log was read at: this session's revision, and the
@@ -219,8 +183,7 @@ fn next_doc_id() -> u64 {
     NEXT_ID.fetch_add(1, Ordering::Relaxed)
 }
 
-/// A clone is a new document: it gets its own id, so it never keeps a
-/// pending send of the original alive.
+/// A clone is a new document: it gets its own id.
 impl Clone for DocState {
     fn clone(&self) -> Self {
         Self {
@@ -449,8 +412,7 @@ impl DocState {
     }
 
     /// A sent job: the last job and the last sent one.
-    pub(crate) fn set_last_sent(&mut self, job: JobResult) {
-        let job = Arc::new(job);
+    pub(crate) fn set_last_sent(&mut self, job: Arc<JobResult>) {
         self.last_job = Some(job.clone());
         self.last_sent = Some(job);
         self.last_sent_rev += 1;
@@ -679,12 +641,10 @@ struct DocSnapshot {
     last_sent_rev: u64,
 }
 
-/// The open documents, the active one and the send that waits for
-/// confirmation, before a command.
+/// The open documents and the active one, before a command.
 pub(crate) struct SessionSnapshot {
     docs: Vec<DocSnapshot>,
     active: usize,
-    pending_send: Option<PendingSend>,
 }
 
 /// The engine state shared by the GUI, the MCP server and tests.
@@ -694,6 +654,11 @@ pub struct Session {
     pub active: usize,
     pub profiles: ProfileStore,
     pub prefs: Preferences,
+    /// The saved machines (`machines.toml`).
+    pub machines: Machines,
+    /// The job runner: queues and workers per machine, outside the
+    /// session lock. Scratch sessions share it.
+    pub jobs: Arc<crate::jobs::JobRunner>,
     pub has_ui: bool,
     /// Directory of the preferences and user presets. Agents may not write here.
     pub config_dir: PathBuf,
@@ -708,11 +673,6 @@ pub struct Session {
     /// its own clock here, so its agent pill and the stamps agree; tests
     /// move it without sleeping.
     pub clock: AgentClock,
-    /// Bytes sent to and read from plotters in this session.
-    pub byte_log: ByteLog,
-    /// A send that waits for confirmation in the GUI (see `confirm_pending`).
-    pub(crate) pending_send: Option<PendingSend>,
-    next_pending_id: u64,
     /// Set by a mutating command that ended up changing nothing the user
     /// would undo (see `mark_no_user_change`). Reset before every command.
     no_user_change: bool,
@@ -742,8 +702,7 @@ pub struct Session {
     pub unlocked_hook: Option<UnlockedHook>,
 }
 
-/// A monotonic clock (see [`Session::clock`]): agent activity and the
-/// time a pending send was asked for go by it.
+/// A monotonic clock (see [`Session::clock`]): agent activity goes by it.
 #[derive(Clone)]
 pub struct AgentClock(pub Arc<dyn Fn() -> Instant + Send + Sync>);
 
@@ -813,14 +772,16 @@ impl Session {
             active: 0,
             profiles,
             prefs,
+            machines: Machines::load(&config_dir),
+            jobs: crate::jobs::JobRunner::with_config_dir(
+                Box::new(crate::jobs::runner::DeviceTransports),
+                config_dir.clone(),
+            ),
             has_ui,
             config_dir,
             last_agent_activity: None,
             agent_disconnected: false,
             clock: AgentClock::default(),
-            byte_log: ByteLog::new(),
-            pending_send: None,
-            next_pending_id: 1,
             no_user_change: false,
             coalesce: None,
             prefs_watch: None,
@@ -846,14 +807,13 @@ impl Session {
             active: 0,
             profiles: self.profiles.clone(),
             prefs: self.prefs.clone(),
+            machines: self.machines.clone(),
+            jobs: Arc::clone(&self.jobs),
             has_ui: self.has_ui,
             config_dir: self.config_dir.clone(),
             last_agent_activity: None,
             agent_disconnected: false,
             clock: self.clock.clone(),
-            byte_log: ByteLog::new(),
-            pending_send: None,
-            next_pending_id: 1,
             no_user_change: false,
             coalesce: None,
             prefs_watch: None,
@@ -876,9 +836,14 @@ impl Session {
         command: &dyn registry::Command,
         origin: Origin,
     ) -> Result<serde_json::Value, CommandError> {
-        let result = self.run_command(command, serde_json::Value::Null, origin);
-        self.prune_pending();
-        result
+        self.run_command(command, serde_json::Value::Null, origin)
+    }
+
+    /// Replaces the job runner with one that opens its transports through
+    /// `transports` (tests pass scripted ones), writing the cut log and the
+    /// machines in this session's config dir.
+    pub fn use_transports(&mut self, transports: Box<dyn crate::jobs::TransportFactory>) {
+        self.jobs = crate::jobs::JobRunner::with_config_dir(transports, self.config_dir.clone());
     }
 
     /// The gate every save of this session passes, so two saves never
@@ -906,15 +871,14 @@ impl Session {
 
     /// A fresh, empty document with the default job settings.
     pub fn new_doc_state(&self) -> DocState {
-        DocState::new(Document::new(JobSettings {
-            plotter_id: self.prefs.default_plotter.clone(),
-            material_id: self.prefs.default_material.clone(),
-            media_id: self.default_media(&self.prefs.default_plotter),
-            speed: None,
-            force: None,
-            passes: None,
-            strategy: self.prefs.default_strategy,
-            weed: Default::default(),
+        DocState::new(Document::new({
+            let mut j = JobSettings::single(
+                self.prefs.default_plotter.clone(),
+                self.prefs.default_material.clone(),
+                self.default_media(&self.prefs.default_plotter),
+            );
+            j.primary_mut().strategy = self.prefs.default_strategy;
+            j
         }))
     }
 
@@ -968,7 +932,7 @@ impl Session {
         let (key, geometry) = st.cut_cache_entry()?;
         let job = &st.document.job;
         let plotter = self.profiles.plotter(&job.plotter_id).ok()?;
-        let material = self.profiles.material(&job.material_id).ok()?;
+        let material = self.profiles.material(&job.primary().material_id).ok()?;
         let now = self.cut_key_for(st, &plotter, &material.for_plotter(&plotter.id).id);
         (key == now).then_some(geometry)
     }
@@ -1149,13 +1113,6 @@ impl Session {
         log
     }
 
-    /// Appends a completed send to the cut log.
-    pub(crate) fn log_cut(&mut self, entry: &crate::cutlog::CutEntry) -> std::io::Result<()> {
-        let result = crate::cutlog::append(&self.config_dir, entry);
-        self.cut_log_rev += 1;
-        result
-    }
-
     /// The person said how the cut `entry` went: appends it to the cut
     /// log. GUI only, not a registry command: agents read the log
     /// (`job.history`) but never write it. An entry that is not in the
@@ -1172,6 +1129,9 @@ impl Session {
             Some(e) if e.is_calibration() => {
                 return Err(crate::cutlog::CALIBRATION_NOT_RATED.to_string());
             }
+            Some(e) if e.is_test() => {
+                return Err(crate::cutlog::TEST_NOT_RATED.to_string());
+            }
             Some(_) => {}
         }
         let outcome = crate::cutlog::Outcome {
@@ -1182,111 +1142,6 @@ impl Session {
         let result = crate::cutlog::append_outcome(&self.config_dir, entry, &outcome);
         self.cut_log_rev += 1;
         result.map_err(|e| format!("the cut log could not be written: {e}"))
-    }
-
-    /// The send that waits for confirmation in the GUI, if any.
-    pub fn pending_send(&self) -> Option<&PendingSend> {
-        self.pending_send.as_ref()
-    }
-
-    /// Stores a send that waits for confirmation in the GUI and returns its
-    /// id. It replaces an older pending send.
-    pub(crate) fn request_confirmation(
-        &mut self,
-        name: String,
-        plotter_id: String,
-        transport: TransportSpec,
-        job: CheckedJob,
-        summary: JobSummary,
-        log: crate::cutlog::CutEntry,
-    ) -> u64 {
-        let id = self.next_pending_id;
-        self.next_pending_id += 1;
-        self.pending_send = Some(PendingSend {
-            id,
-            name,
-            requested_at: (self.clock.0)(),
-            doc: self.doc().id(),
-            plotter_id,
-            transport,
-            job,
-            summary,
-            log,
-        });
-        id
-    }
-
-    /// Drops the pending send when its document is no longer open (closed,
-    /// or replaced by another document in its slot).
-    pub(crate) fn prune_pending(&mut self) {
-        if let Some(p) = &self.pending_send
-            && !self.docs.iter().any(|d| d.id() == p.doc)
-        {
-            self.pending_send = None;
-        }
-    }
-
-    /// Drops the pending send if it is older than [`PENDING_TTL`] at
-    /// `now`. Returns true if it dropped one. GUI only, not a command.
-    pub fn expire_pending(&mut self, now: Instant) -> bool {
-        if self.pending_send.as_ref().is_some_and(|p| p.expired(now)) {
-            self.pending_send = None;
-            return true;
-        }
-        false
-    }
-
-    /// The person said no: drops the pending send with this id. Returns
-    /// false (and keeps it) for any other id. GUI only, not a command.
-    pub fn deny_pending(&mut self, id: u64) -> bool {
-        if self.pending_send.as_ref().is_some_and(|p| p.id == id) {
-            self.pending_send = None;
-            return true;
-        }
-        false
-    }
-
-    /// Sends the pending job after the person confirmed it in the GUI. It
-    /// runs as `Origin::User` and sends exactly the snapshot taken when the
-    /// agent asked: the same bytes through the same transport. The document
-    /// is not looked at again. This is not a registry command, so agents
-    /// cannot reach it. A wrong id leaves the pending send in place.
-    /// A request older than [`PENDING_TTL`] at `now` is dropped and
-    /// refused. `now` comes from the caller's monotonic clock, the same one
-    /// it passes to [`Session::expire_pending`], so both agree.
-    pub fn confirm_pending(
-        &mut self,
-        id: u64,
-        now: Instant,
-    ) -> Result<serde_json::Value, CommandError> {
-        self.prune_pending();
-        if self.pending_send.as_ref().is_some_and(|p| p.id == id) && self.expire_pending(now) {
-            return Err(CommandError::Refused(PENDING_EXPIRED.into()));
-        }
-        let pending = match &self.pending_send {
-            Some(p) if p.id == id => p,
-            _ => {
-                return Err(CommandError::NotFound(format!(
-                    "no send with id {id} is waiting for confirmation"
-                )));
-            }
-        };
-        if !matches!(pending.transport, TransportSpec::Usb { .. }) {
-            return Err(CommandError::Refused(
-                "only USB sends wait for confirmation".into(),
-            ));
-        }
-        let pending = self.pending_send.take().expect("checked above");
-        let report = crate::job::deliver_built(
-            self,
-            &pending.transport,
-            &pending.job,
-            &pending.name,
-            Origin::User,
-        )?;
-        let mut value = crate::job::sent_json(&report, &pending.summary);
-        crate::job::log_sent(self, pending.log, &pending.transport, &report, &mut value);
-        Ok(value)
     }
 
     /// Notes that an agent is active now, by [`Session::clock`].
@@ -1310,7 +1165,6 @@ impl Session {
         let command =
             registry::get(id).ok_or_else(|| CommandError::UnknownCommand(id.to_string()))?;
         let result = self.run_command(command, params, origin);
-        self.prune_pending();
         self.drop_stale_sims();
         result
     }
@@ -1564,13 +1418,12 @@ impl Session {
                 })
                 .collect(),
             active: self.active,
-            pending_send: self.pending_send.clone(),
         }
     }
 
     /// Puts the open documents back as `snapshot` saw them, after a command
     /// panicked half way. A document that is still open gets its contents
-    /// back in place, so its id, its caches and a pending send on it stay;
+    /// back in place, so its id and its caches stay;
     /// one the command removed or replaced comes back with its old id;
     /// documents the command added are dropped. Every restored document
     /// gets a new revision, so work started on any state meanwhile is not
@@ -1610,8 +1463,6 @@ impl Session {
         }
         // What is left in `current` was added by the command.
         self.active = snapshot.active.min(self.docs.len().saturating_sub(1));
-        // A send the failed command asked for never waits.
-        self.pending_send = snapshot.pending_send;
     }
 }
 
@@ -1684,34 +1535,22 @@ mod tests {
             .unwrap_or_else(|e| panic!("{id}: {e}"))
     }
 
-    /// A window session on the Cameo 2 (USB) with one square in document
-    /// A and an agent's cut waiting for confirmation, and a pristine
+    /// A window session with one square in document A and a pristine
     /// document B, active.
-    fn with_pending(dir: &tempfile::TempDir) -> Session {
+    fn two_documents(dir: &tempfile::TempDir) -> Session {
         let profiles = flatcraft_device::ProfileStore::load(dir.path()).unwrap();
-        let prefs = Preferences {
-            output_dir: Some(dir.path().join("output")),
-            ..Preferences::default()
-        };
+        // A send never makes the folder: it is there.
+        std::fs::create_dir_all(dir.path().join("output")).unwrap();
+        crate::machines::Machines::seeded(Some(dir.path().join("output")))
+            .save(dir.path())
+            .unwrap();
+        let prefs = crate::prefs::Preferences::default();
         let mut s = Session::new(profiles, prefs, true, dir.path().to_path_buf());
         ok(
             &mut s,
             "object.import_svg",
             serde_json::json!({ "svg": SQUARE, "name": "sq" }),
         );
-        ok(
-            &mut s,
-            "job.set_plotter",
-            serde_json::json!({ "id": "silhouette-cameo-2" }),
-        );
-        let e = s
-            .execute(
-                "job.send",
-                serde_json::json!({ "name": "wait" }),
-                Origin::Agent,
-            )
-            .unwrap_err();
-        assert!(e.to_string().contains("Waiting for confirmation"), "{e}");
         ok(&mut s, "document.new", serde_json::json!({}));
         s
     }
@@ -1721,12 +1560,11 @@ mod tests {
     }
 
     #[test]
-    fn panicking_open_keeps_doc_ids_and_pending_send() {
+    fn panicking_open_keeps_doc_ids() {
         let dir = tempfile::tempdir().unwrap();
-        let mut s = with_pending(&dir);
+        let mut s = two_documents(&dir);
         let file = dir.path().join("p.flatcraft");
         flatcraft_core::project::save(&s.docs[0].document, &file).unwrap();
-        let pending = s.pending_send().unwrap().id;
         let before = ids(&s);
         let revision = s.docs[1].revision();
         // B is pristine: open replaces it in its slot, then panics.
@@ -1736,7 +1574,6 @@ mod tests {
         assert_eq!(s.active, 1);
         assert!(s.doc().is_pristine());
         assert!(s.doc().revision() > revision, "a restored document is news");
-        assert_eq!(s.pending_send().map(|p| p.id), Some(pending));
         // A is active and not pristine: open pushes a document, then panics.
         ok(&mut s, "document.switch", serde_json::json!({ "index": 0 }));
         let a = s.docs[0].document.clone();
@@ -1744,14 +1581,12 @@ mod tests {
         assert_eq!(ids(&s), before, "the pushed document is gone");
         assert_eq!(s.active, 0);
         assert!(same_document(&s.docs[0].document, &a));
-        assert_eq!(s.pending_send().map(|p| p.id), Some(pending));
     }
 
     #[test]
     fn panicking_close_and_undo_put_the_documents_back() {
         let dir = tempfile::tempdir().unwrap();
-        let mut s = with_pending(&dir);
-        let pending = s.pending_send().unwrap().id;
+        let mut s = two_documents(&dir);
         let before = ids(&s);
         let a = s.docs[0].document.clone();
         let revision = s.docs[0].revision();
@@ -1767,7 +1602,6 @@ mod tests {
         assert!(same_document(&st.document, &a));
         assert!(st.dirty && st.undo.can_undo());
         assert!(st.revision() > revision);
-        assert_eq!(s.pending_send().map(|p| p.id), Some(pending));
         // Undo in A, by id, from B.
         let id = before[0];
         let revision = s.docs[0].revision();
@@ -1777,28 +1611,6 @@ mod tests {
         assert!(st.undo.can_undo() && !st.undo.can_redo());
         assert!(st.revision() > revision);
         assert_eq!(ids(&s), before);
-        assert_eq!(s.pending_send().map(|p| p.id), Some(pending));
-    }
-
-    /// A job.send that panics after it stored a pending send leaves no
-    /// pending send behind: nothing waits for a request that failed.
-    #[test]
-    fn a_panicking_send_leaves_no_pending_send() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut s = with_pending(&dir);
-        ok(&mut s, "document.switch", serde_json::json!({ "index": 0 }));
-        s.deny_pending(s.pending_send().unwrap().id);
-        PANIC_AFTER.with(|p| p.set(Some("job.send")));
-        let e = s
-            .execute(
-                "job.send",
-                serde_json::json!({ "name": "boom" }),
-                Origin::Agent,
-            )
-            .unwrap_err();
-        PANIC_AFTER.with(|p| p.set(None));
-        assert!(e.to_string().contains("internal error"), "{e}");
-        assert!(s.pending_send().is_none(), "{:?}", s.pending_send());
     }
 
     /// A panic after a command wrote a file does not claim that nothing
@@ -1806,7 +1618,7 @@ mod tests {
     #[test]
     fn a_panic_after_a_write_says_the_file_may_be_written() {
         let dir = tempfile::tempdir().unwrap();
-        let mut s = with_pending(&dir);
+        let mut s = two_documents(&dir);
         let file = dir.path().join("p.flatcraft");
         PANIC_AFTER.with(|p| p.set(Some("project.save")));
         let e = s
@@ -1849,6 +1661,14 @@ mod tests {
                 "job.compare_strategies",
                 "job.history",
                 "job.troubleshoot",
+                // The jobs live in the runner, outside the session.
+                "machines.list",
+                "jobs.list",
+                "jobs.get",
+                "jobs.start",
+                "jobs.pause",
+                "jobs.stop",
+                "jobs.cancel",
                 "document.preview",
                 "document.export",
             ]
@@ -1950,10 +1770,12 @@ mod tests {
     fn linked_copies_that_would_drift_apart_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let profiles = flatcraft_device::ProfileStore::load(dir.path()).unwrap();
-        let prefs = Preferences {
-            output_dir: Some(dir.path().join("output")),
-            ..Preferences::default()
-        };
+        // A send never makes the folder: it is there.
+        std::fs::create_dir_all(dir.path().join("output")).unwrap();
+        crate::machines::Machines::seeded(Some(dir.path().join("output")))
+            .save(dir.path())
+            .unwrap();
+        let prefs = crate::prefs::Preferences::default();
         let mut s = Session::new(profiles, prefs, false, dir.path().to_path_buf());
         let id = ok(
             &mut s,
@@ -2013,10 +1835,12 @@ mod tests {
     fn linked_copies_of_another_document_are_checked_too() {
         let dir = tempfile::tempdir().unwrap();
         let profiles = flatcraft_device::ProfileStore::load(dir.path()).unwrap();
-        let prefs = Preferences {
-            output_dir: Some(dir.path().join("output")),
-            ..Preferences::default()
-        };
+        // A send never makes the folder: it is there.
+        std::fs::create_dir_all(dir.path().join("output")).unwrap();
+        crate::machines::Machines::seeded(Some(dir.path().join("output")))
+            .save(dir.path())
+            .unwrap();
+        let prefs = crate::prefs::Preferences::default();
         let mut s = Session::new(profiles, prefs, false, dir.path().to_path_buf());
         let id = ok(
             &mut s,
@@ -2042,16 +1866,7 @@ mod tests {
 
     #[test]
     fn a_change_of_the_link_group_alone_is_a_change() {
-        let mut a = Document::new(JobSettings {
-            plotter_id: "p".into(),
-            material_id: "m".into(),
-            media_id: "x".into(),
-            speed: None,
-            force: None,
-            passes: None,
-            strategy: Default::default(),
-            weed: Default::default(),
-        });
+        let mut a = Document::new(JobSettings::single("p", "m", "x"));
         a.add(
             "a".into(),
             Source::Svg {
@@ -2068,16 +1883,7 @@ mod tests {
 
     #[test]
     fn documents_differ_by_cheap_fields_before_any_bytes_are_compared() {
-        let mut a = Document::new(JobSettings {
-            plotter_id: "p".into(),
-            material_id: "m".into(),
-            media_id: "x".into(),
-            speed: None,
-            force: None,
-            passes: None,
-            strategy: Default::default(),
-            weed: Default::default(),
-        });
+        let mut a = Document::new(JobSettings::single("p", "m", "x"));
         for name in ["one", "two"] {
             a.add(
                 name.into(),

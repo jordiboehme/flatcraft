@@ -1,0 +1,927 @@
+//! The jobs list window: every job of this run and the cut log's
+//! history in one table, with filters and the row actions.
+
+mod common;
+use common::RunPlan;
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use common::{AppHarness, FakeRevealer, app, app_mut, harness_with, import_square, session};
+use egui::accesskit::Role;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use flatcraft::ui::jobs_window as jw;
+use flatcraft::ui::machines_panel as panel;
+use flatcraft::ui::start_check;
+use flatcraft_core::document::CutStrategy;
+use flatcraft_device::PresetInfo;
+use flatcraft_engine::cutlog::{self, CutEntry, JobEnd, JobSize, Target, Verdict};
+use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView};
+use flatcraft_engine::jobs::{JobId, JobRunner};
+use flatcraft_engine::machines::{MachineId, Machines};
+use flatcraft_engine::session::Origin;
+use flatcraft_mcp::SharedSession;
+use serde_json::{Value, json};
+
+// ---------------------------------------------------------------- helpers
+
+fn run(s: &SharedSession, cmd: &str, params: Value) -> Value {
+    s.lock()
+        .unwrap()
+        .execute(cmd, params, Origin::User)
+        .unwrap()
+}
+
+fn runner(s: &SharedSession) -> Arc<JobRunner> {
+    s.lock().unwrap().jobs.clone()
+}
+
+fn job(s: &SharedSession, id: JobId) -> JobView {
+    runner(s).get(id).unwrap()
+}
+
+/// The test machine "Workbench test", with the developer switch on and
+/// the document on its preset.
+fn test_machine(s: &SharedSession) -> MachineId {
+    let mut g = s.lock().unwrap();
+    g.prefs.developer = true;
+    let info = PresetInfo {
+        id: "test-machine".into(),
+        name: "Workbench test".into(),
+        system: true,
+        inherits: None,
+        simulator: false,
+        developer: false,
+        import_hint: None,
+    };
+    let dir = g.config_dir.clone();
+    let mut id = None;
+    let (fresh, written) = Machines::update(&dir, &g.machines, |m| {
+        id = Some(m.add(&info, info.id != "test-machine"))
+    });
+    written.unwrap();
+    g.machines = fresh;
+    drop(g);
+    run(s, "job.set_plotter", json!({ "id": "test-machine" }));
+    run(s, "job.set_material", json!({ "id": "cardstock" }));
+    id.unwrap()
+}
+
+/// A send of the person to `machine`. Returns the job.
+fn send(s: &SharedSession, machine: &MachineId) -> JobId {
+    let s2 = s.clone();
+    let m = machine.0.clone();
+    let r = std::thread::spawn(move || {
+        flatcraft_engine::unlocked::execute(
+            &s2,
+            "job.send",
+            json!({ "machine_id": m }),
+            Origin::User,
+        )
+    })
+    .join()
+    .unwrap()
+    .unwrap();
+    JobId(r["job_id"].as_u64().unwrap())
+}
+
+/// Steps frames until `done` holds; fails after 10 s.
+fn step_until(h: &mut AppHarness, what: &str, done: impl Fn(&AppHarness) -> bool) {
+    let start = Instant::now();
+    while !done(h) {
+        assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Holds every test machine step at 42% until it is let go, honouring
+/// pause and stop like a plotter between commands.
+#[derive(Clone, Default)]
+struct Hold(Arc<AtomicBool>, Arc<AtomicU64>);
+
+impl Hold {
+    /// The held step reports one more point of progress.
+    fn tick(&self) {
+        self.1.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+struct HeldTransport(Arc<AtomicBool>, Arc<AtomicU64>);
+
+impl flatcraft_device::Transport for HeldTransport {
+    fn send_job(
+        &mut self,
+        job: &flatcraft_device::gpgl::CheckedJob,
+        _name: &str,
+        _log: &mut flatcraft_device::bytelog::ByteLog,
+        ctl: &mut dyn flatcraft_device::RunControl,
+    ) -> Result<flatcraft_device::SendReport, flatcraft_device::TransportError> {
+        ctl.progress(0.42);
+        let mut ticked = 0;
+        while !self.0.load(Ordering::SeqCst) {
+            let ticks = self.1.load(Ordering::SeqCst);
+            if ticks != ticked {
+                ticked = ticks;
+                ctl.progress((42.5 + ticks as f64) / 100.0);
+            }
+            if ctl.checkpoint() == flatcraft_device::Checkpoint::Stop {
+                return Err(flatcraft_device::TransportError::Stopped);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        ctl.progress(1.0);
+        Ok(flatcraft_device::SendReport {
+            files: Vec::new(),
+            bytes_sent: job.bytes.len(),
+        })
+    }
+}
+
+impl flatcraft_engine::jobs::TransportFactory for Hold {
+    fn open(
+        &self,
+        machine: &flatcraft_engine::machines::Machine,
+        profile: &flatcraft_device::PlotterProfile,
+        folder: Option<flatcraft_engine::jobs::runner::OutputFolder>,
+        estimate_s: f64,
+    ) -> Result<Box<dyn flatcraft_device::Transport + Send>, flatcraft_device::TransportError> {
+        if profile.transport == flatcraft_device::TransportSpec::Test {
+            return Ok(Box::new(HeldTransport(self.0.clone(), self.1.clone())));
+        }
+        flatcraft_engine::jobs::runner::DeviceTransports.open(machine, profile, folder, estimate_s)
+    }
+}
+
+/// Lets the held steps go when a test ends, so no worker outlives it.
+struct LetGo(Hold);
+
+impl Drop for LetGo {
+    fn drop(&mut self) {
+        self.0.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// A window with a square on the test machine, its steps held at 42%,
+/// and a running job of the person on it.
+fn running_window() -> (
+    tempfile::TempDir,
+    SharedSession,
+    AppHarness,
+    MachineId,
+    JobId,
+    LetGo,
+) {
+    let (dir, s, h, machine, id, go, _clock) = running_window_sized([1400.0, 900.0]);
+    (dir, s, h, machine, id, go)
+}
+
+/// The window's clock, moved by hand.
+type Clock = Arc<Mutex<Instant>>;
+
+/// [`running_window`] in a window of `size`, with its clock.
+fn running_window_sized(
+    size: [f32; 2],
+) -> (
+    tempfile::TempDir,
+    SharedSession,
+    AppHarness,
+    MachineId,
+    JobId,
+    LetGo,
+    Clock,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let machine = test_machine(&s);
+    let hold = Hold::default();
+    s.lock().unwrap().use_transports(Box::new(hold.clone()));
+    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
+    let c = clock.clone();
+    let mut h = common::harness_sized(&dir, s.clone(), size, 4, move |a| {
+        a.with_clock(move || *c.lock().unwrap())
+    });
+    h.run_plan();
+    let id = send(&s, &machine);
+    runner(&s).start(id, Origin::User, false).unwrap();
+    step_until(
+        &mut h,
+        "the job runs at 42%",
+        |_| matches!(job(&s, id).state, JobState::Running { progress, .. } if progress > 0.4),
+    );
+    h.run_plan();
+    (dir, s, h, machine, id, LetGo(hold), clock)
+}
+
+/// A cut log entry named `document`, ended `end`, on `target`, at
+/// `date`.
+fn entry(id: &str, document: &str, target: Target, end: JobEnd, date: &str) -> CutEntry {
+    CutEntry {
+        id: id.into(),
+        date: date.into(),
+        document: document.into(),
+        path: None,
+        plotter_id: "silhouette-cameo-2".into(),
+        plotter: "Silhouette Cameo 2".into(),
+        material_id: "vinyl".into(),
+        material: "Adhesive vinyl".into(),
+        mat_id: "standard".into(),
+        mat: "Standard mat".into(),
+        speed: 5,
+        force: 10,
+        passes: 1,
+        strategy: CutStrategy::default(),
+        keep_mode: None,
+        size: JobSize {
+            bytes: 10,
+            toolpaths: 1,
+            cut_mm: 10.0,
+            travel_mm: 5.0,
+        },
+        target,
+        calibration: None,
+        machine_id: None,
+        machine: Some("Cameo in the attic".into()),
+        end: Some(end),
+        steps: Vec::new(),
+        thumbnail: None,
+        outcome: None,
+    }
+}
+
+fn log(dir: &tempfile::TempDir, e: &CutEntry) {
+    cutlog::append(dir.path(), e).unwrap();
+}
+
+/// A window on a session without jobs of this run.
+fn plain_window(
+    dir: &tempfile::TempDir,
+    setup: impl FnOnce(flatcraft::ui::FlatCraftApp) -> flatcraft::ui::FlatCraftApp,
+) -> (SharedSession, AppHarness) {
+    let s = session(dir);
+    let mut h = harness_with(dir, s.clone(), setup);
+    h.run_plan();
+    (s, h)
+}
+
+/// Opens the jobs list from the Machines panel's footer.
+fn open_from_panel(h: &mut AppHarness) {
+    let label = panel::indicator_label(&app(h).ui.machines.counts());
+    h.get_by_role_and_label(Role::Button, &label).click();
+    h.run_plan();
+    let all = h
+        .root()
+        .children_recursive()
+        .find(|n| {
+            n.accesskit_node().role() == Role::Button
+                && n.accesskit_node()
+                    .label()
+                    .is_some_and(|l| l.starts_with("All jobs ("))
+        })
+        .expect("the panel's All jobs button");
+    assert!(
+        !all.accesskit_node().is_disabled(),
+        "All jobs is not dimmed"
+    );
+    all.click();
+    h.run_plan();
+    assert!(app(h).ui.jobs.open, "the jobs list opens");
+    assert!(!app(h).ui.machines.open, "the panel makes room");
+}
+
+/// The window's rect, as drawn last.
+fn window_rect(h: &AppHarness) -> egui::Rect {
+    app(h).ui.jobs.rect.expect("the jobs list is drawn")
+}
+
+/// The nodes labelled `label` inside the jobs window, top to bottom.
+fn in_window<'a>(
+    h: &'a AppHarness,
+    role: Option<Role>,
+    label: &str,
+) -> Vec<egui_kittest::Node<'a>> {
+    let rect = window_rect(h);
+    let mut found: Vec<_> = h
+        .root()
+        .children_recursive()
+        .filter(|n| {
+            let r = n.accesskit_node().role();
+            r != Role::TextRun && role.is_none_or(|want| r == want)
+        })
+        .filter(|n| {
+            let a = n.accesskit_node();
+            a.label().or_else(|| a.value()).is_some_and(|l| l == label)
+        })
+        .filter(|n| rect.contains(n.rect().center()))
+        .collect();
+    found.sort_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+    found
+}
+
+fn shown(h: &AppHarness, label: &str) -> bool {
+    !in_window(h, None, label).is_empty()
+}
+
+fn top_of(h: &AppHarness, label: &str) -> f32 {
+    in_window(h, None, label)
+        .first()
+        .unwrap_or_else(|| panic!("{label} is in the list"))
+        .rect()
+        .top()
+}
+
+fn chip(h: &mut AppHarness, label: &str) {
+    in_window(h, Some(Role::Button), label)
+        .first()
+        .unwrap_or_else(|| panic!("the {label} filter"))
+        .click();
+    h.run_plan();
+}
+
+// ---------------------------------------------------------------- tests
+
+#[test]
+fn the_list_shows_queue_rows_above_history() {
+    let (dir, s, mut h, machine, running, _go) = running_window();
+    // A second job waits behind the running one.
+    let queued = send(&s, &machine);
+    // History, newer than both: still below them.
+    log(
+        &dir,
+        &entry(
+            "h1",
+            "Old birthday card",
+            Target::File {
+                files: vec![dir.path().join("output/card.gpgl")],
+            },
+            JobEnd::Done,
+            "2099-01-01T00:00:00Z",
+        ),
+    );
+    h.run_plan();
+    open_from_panel(&mut h);
+    let name = job(&s, running).name;
+    assert_eq!(
+        job(&s, queued).name,
+        name,
+        "both jobs carry the document's name"
+    );
+    let rows = in_window(&h, None, &name);
+    assert_eq!(rows.len(), 2, "the running and the queued job");
+    let history = top_of(&h, "Old birthday card");
+    assert!(
+        rows.iter().all(|r| r.rect().top() < history),
+        "the queue rows sit above the history"
+    );
+    // The table's columns, and the row's machine and state.
+    for head in [
+        jw::COL_JOB,
+        jw::COL_MACHINE,
+        jw::COL_STATE,
+        jw::COL_WHEN,
+        jw::COL_RATING,
+    ] {
+        assert!(shown(&h, head), "column {head}");
+    }
+    assert!(shown(&h, "Workbench test"));
+    assert!(shown(&h, "Cameo in the attic"));
+    assert!(shown(&h, "Done"));
+    // The running row has Pause and Stop, the queued one Cancel.
+    assert_eq!(in_window(&h, Some(Role::Button), panel::PAUSE).len(), 1);
+    assert_eq!(in_window(&h, Some(Role::Button), panel::STOP).len(), 1);
+    assert_eq!(in_window(&h, Some(Role::Button), panel::CANCEL).len(), 1);
+    // Cancel takes the queued job out; its row goes.
+    in_window(&h, Some(Role::Button), panel::CANCEL)[0].click();
+    h.run_plan();
+    assert_eq!(job(&s, queued).state, JobState::Cancelled);
+    assert!(job(&s, running).state.is_active());
+    assert_eq!(in_window(&h, None, &name).len(), 1);
+    runner(&s).stop(running);
+}
+
+#[test]
+fn filters_narrow_the_rows() {
+    let (dir, s, mut h, _machine, running, _go) = running_window();
+    let file = |n: &str| Target::File {
+        files: vec![dir.path().join("output").join(n)],
+    };
+    log(
+        &dir,
+        &entry(
+            "d1",
+            "Done sticker",
+            file("a.gpgl"),
+            JobEnd::Done,
+            "2026-11-01T10:00:00Z",
+        ),
+    );
+    log(
+        &dir,
+        &entry(
+            "f1",
+            "Failed sticker",
+            file("b.gpgl"),
+            JobEnd::Failed {
+                reason: "The disk is full.".into(),
+            },
+            "2026-11-02T10:00:00Z",
+        ),
+    );
+    log(
+        &dir,
+        &entry(
+            "s1",
+            "Stopped sticker",
+            Target::Usb,
+            JobEnd::Stopped,
+            "2026-11-03T10:00:00Z",
+        ),
+    );
+    h.run_plan();
+    open_from_panel(&mut h);
+    let name = job(&s, running).name;
+    let all = [
+        "Done sticker",
+        "Failed sticker",
+        "Stopped sticker",
+        name.as_str(),
+    ];
+    for n in all {
+        assert!(shown(&h, n), "{n} under All");
+    }
+    assert_eq!(app(&h).ui.jobs.filter, jw::Filter::All);
+    let only = |h: &AppHarness, want: &[&str]| {
+        for n in all {
+            assert_eq!(shown(h, n), want.contains(&n), "{n}");
+        }
+    };
+    chip(&mut h, jw::RUNNING);
+    only(&h, &[name.as_str()]);
+    chip(&mut h, jw::DONE);
+    only(&h, &["Done sticker"]);
+    chip(&mut h, jw::FAILED);
+    only(&h, &["Failed sticker", "Stopped sticker"]);
+    chip(&mut h, jw::ALL);
+    only(&h, &all);
+    runner(&s).stop(running);
+}
+
+#[test]
+fn show_in_finder_is_dimmed_for_a_missing_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let there = dir.path().join("output/there.gpgl");
+    let gone = dir.path().join("output/gone.gpgl");
+    let revealed = FakeRevealer::default();
+    let r = revealed.clone();
+    let (_s, mut h) = plain_window(&dir, move |a| a.with_revealer(r));
+    std::fs::write(&there, b"H").unwrap();
+    log(
+        &dir,
+        &entry(
+            "e1",
+            "Kept sticker",
+            Target::File {
+                files: vec![there.clone()],
+            },
+            JobEnd::Done,
+            "2026-11-01T10:00:00Z",
+        ),
+    );
+    log(
+        &dir,
+        &entry(
+            "e2",
+            "Lost sticker",
+            Target::File { files: vec![gone] },
+            JobEnd::Done,
+            "2026-11-02T10:00:00Z",
+        ),
+    );
+    open_from_panel(&mut h);
+    let label = flatcraft::ui::files::show_in_label();
+    let buttons = in_window(&h, Some(Role::Button), label);
+    assert_eq!(buttons.len(), 2, "one per done file job");
+    // Newest first: the lost one on top, dimmed; the kept one below.
+    assert!(top_of(&h, "Lost sticker") < top_of(&h, "Kept sticker"));
+    assert!(
+        buttons[0].accesskit_node().is_disabled(),
+        "the gone file's button is dimmed"
+    );
+    assert!(!buttons[1].accesskit_node().is_disabled());
+    buttons[0].hover();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(jw::MISSING).next().is_some(),
+        "its card says why"
+    );
+    assert_eq!(jw::MISSING, "The file was moved or deleted.");
+    in_window(&h, Some(Role::Button), label)[1].click();
+    h.run_plan();
+    assert_eq!(
+        revealed.0.lock().unwrap().as_slice(),
+        std::slice::from_ref(&there)
+    );
+    // The check is not made again every frame: a file that comes back
+    // shows only at the next opening.
+    std::fs::remove_file(&there).unwrap();
+    h.run_plan();
+    assert!(
+        !in_window(&h, Some(Role::Button), label)[1]
+            .accesskit_node()
+            .is_disabled()
+    );
+}
+
+#[test]
+fn rate_opens_the_outcome_dialog_for_that_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = plain_window(&dir, |a| a);
+    log(
+        &dir,
+        &entry(
+            "u1",
+            "First cut",
+            Target::Usb,
+            JobEnd::Done,
+            "2026-11-01T10:00:00Z",
+        ),
+    );
+    log(
+        &dir,
+        &entry(
+            "u2",
+            "Second cut",
+            Target::Usb,
+            JobEnd::Done,
+            "2026-11-02T10:00:00Z",
+        ),
+    );
+    // A rated cut, a failed cut and a file job offer no Rate.
+    log(
+        &dir,
+        &entry(
+            "u3",
+            "Rated cut",
+            Target::Usb,
+            JobEnd::Done,
+            "2026-11-03T10:00:00Z",
+        ),
+    );
+    s.lock()
+        .unwrap()
+        .record_outcome("u3", Verdict::Good, "clean")
+        .unwrap();
+    log(
+        &dir,
+        &entry(
+            "u4",
+            "Torn cut",
+            Target::Usb,
+            JobEnd::Failed {
+                reason: "Jam.".into(),
+            },
+            "2026-11-04T10:00:00Z",
+        ),
+    );
+    log(
+        &dir,
+        &entry(
+            "u5",
+            "File job",
+            Target::File {
+                files: vec![dir.path().join("output/x.gpgl")],
+            },
+            JobEnd::Done,
+            "2026-11-05T10:00:00Z",
+        ),
+    );
+    h.run_plan();
+    app_mut(&mut h).ui.jobs.show();
+    h.run_plan();
+    let rate = in_window(&h, Some(Role::Button), jw::RATE);
+    assert_eq!(rate.len(), 2, "only the two unrated done cuts");
+    // Newest first: Second cut, then First cut. The lower one is First.
+    assert!(top_of(&h, "Second cut") < top_of(&h, "First cut"));
+    assert!((rate[1].rect().center().y - top_of(&h, "First cut")).abs() < jw::ROW_H);
+    // The rated one shows its verdict.
+    assert!(shown(&h, "Good"));
+    rate[1].click();
+    h.run_plan();
+    let open = app(&h).ui.outcome.as_ref().expect("How did it go? opens");
+    assert_eq!(open.entry, "u1");
+    h.get_by_role_and_label(Role::Button, "It went well");
+    // The jobs list stays open below it.
+    assert!(app(&h).ui.jobs.open);
+    // Escape closes the question, not the list.
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_none());
+    assert!(app(&h).ui.jobs.open);
+    // Saving a rating takes the Rate button away.
+    in_window(&h, Some(Role::Button), jw::RATE)[0].click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.outcome.as_ref().unwrap().entry, "u2");
+    h.get_by_role_and_label(Role::Button, "It went well")
+        .click();
+    h.run_plan();
+    h.root()
+        .children_recursive()
+        .filter(|n| n.accesskit_node().role() == Role::Dialog)
+        .find(|d| d.query_by_label("It went well").is_some())
+        .expect("the question is open")
+        .get_by_role_and_label(Role::Button, "Save")
+        .click();
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_none());
+    assert_eq!(in_window(&h, Some(Role::Button), jw::RATE).len(), 1);
+    // A Rate click never opens over another dialog.
+    app_mut(&mut h).ui.machines.stop = Some(panel::StopAsk {
+        job: JobId(999),
+        name: "Elsewhere".into(),
+    });
+    in_window(&h, Some(Role::Button), jw::RATE)[0].click();
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_none(), "not over another dialog");
+    app_mut(&mut h).ui.machines.stop = None;
+    h.run_plan();
+}
+
+#[test]
+fn test_jobs_have_no_rate() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = plain_window(&dir, |a| a);
+    s.lock().unwrap().prefs.developer = true;
+    let mut fake = entry(
+        "t1",
+        "Pretend cut",
+        Target::Test,
+        JobEnd::Done,
+        "2026-11-01T10:00:00Z",
+    );
+    fake.machine = Some("Workbench test".into());
+    log(&dir, &fake);
+    log(
+        &dir,
+        &entry(
+            "u1",
+            "Real cut",
+            Target::Usb,
+            JobEnd::Done,
+            "2026-11-02T10:00:00Z",
+        ),
+    );
+    app_mut(&mut h).ui.jobs.show();
+    h.run_plan();
+    assert!(
+        shown(&h, "Pretend cut"),
+        "shown with the developer switch on"
+    );
+    let rate = in_window(&h, Some(Role::Button), jw::RATE);
+    assert_eq!(rate.len(), 1, "only the real cut");
+    assert!((rate[0].rect().center().y - top_of(&h, "Real cut")).abs() < jw::ROW_H);
+    // Its rating cell says why it is not rated.
+    let cell = in_window(&h, None, jw::NOT_RATED);
+    assert_eq!(cell.len(), 1);
+    cell[0].hover();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(cutlog::TEST_NOT_RATED)
+            .next()
+            .is_some(),
+        "the card says why"
+    );
+    // With the switch off, finished test jobs leave the list.
+    s.lock().unwrap().prefs.developer = false;
+    h.run_plan();
+    assert!(!shown(&h, "Pretend cut"));
+    assert!(shown(&h, "Real cut"));
+}
+
+#[test]
+fn stop_in_a_row_asks_over_the_list() {
+    let (_dir, s, mut h, _machine, running, _go) = running_window();
+    open_from_panel(&mut h);
+    in_window(&h, Some(Role::Button), panel::STOP)[0].click();
+    h.run_plan();
+    let name = job(&s, running).name;
+    h.get_by_label(&panel::stop_title(&name));
+    // Escape answers the question with Keep going; the list stays.
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert!(app(&h).ui.machines.stop.is_none());
+    assert!(app(&h).ui.jobs.open, "Escape went to the question");
+    assert!(job(&s, running).state.is_active());
+    // Asked again, a click stops it.
+    in_window(&h, Some(Role::Button), panel::STOP)[0].click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, panel::STOP_CONFIRM)
+        .click();
+    h.run_plan();
+    step_until(&mut h, "the job stops", |_| {
+        job(&s, running).state == JobState::Stopped
+    });
+    h.run_plan();
+    // Escape closes the list once nothing else has the keys.
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert!(!app(&h).ui.jobs.open);
+}
+
+#[test]
+fn a_row_acts_only_on_the_state_it_showed() {
+    let (_dir, s, mut h, machine, running, _go) = running_window();
+    let next = send(&s, &machine);
+    // The row showed the job queued.
+    let seen = job(&s, next);
+    assert_eq!(seen.state, JobState::Queued);
+    // Meanwhile it moved on: the job before it stopped, and it started.
+    runner(&s).stop(running);
+    step_until(&mut h, "the next job waits at its check", |_| {
+        matches!(job(&s, next).state, JobState::Waiting(_))
+    });
+    runner(&s).start(next, Origin::User, false).unwrap();
+    step_until(&mut h, "the next job runs", |_| {
+        matches!(job(&s, next).state, JobState::Running { .. })
+    });
+    // The row's Cancel lands now: it does nothing, it does not ask to
+    // stop a job that runs.
+    app_mut(&mut h).act_on_job(panel::JobAsk::new(panel::JobVerb::Cancel, &seen));
+    assert!(app(&h).ui.machines.stop.is_none());
+    assert!(matches!(job(&s, next).state, JobState::Running { .. }));
+    // Stop of a job that ended meanwhile asks nothing either.
+    let shown = job(&s, next);
+    runner(&s).stop(next);
+    step_until(&mut h, "it stops", |_| !job(&s, next).state.is_active());
+    app_mut(&mut h).act_on_job(panel::JobAsk::new(panel::JobVerb::Stop, &shown));
+    assert!(app(&h).ui.machines.stop.is_none());
+}
+
+#[test]
+fn resume_in_a_row_opens_the_start_check_over_the_list() {
+    let (_dir, s, mut h, _machine, running, _go) = running_window();
+    open_from_panel(&mut h);
+    in_window(&h, Some(Role::Button), panel::PAUSE)[0].click();
+    h.run_plan();
+    step_until(&mut h, "the job pauses", |_| {
+        matches!(job(&s, running).state, JobState::Paused { .. })
+    });
+    h.run_plan();
+    in_window(&h, Some(Role::Button), panel::RESUME)[0].click();
+    h.run_plan();
+    let open = app(&h)
+        .ui
+        .start_check
+        .open
+        .as_ref()
+        .expect("the start check opens");
+    assert_eq!(open.check.reason, CheckReason::Resume);
+    assert!(app(&h).ui.jobs.open, "the list stays below it");
+    // The check is on top: its start button takes the click.
+    let start = start_check::start_label(&open.check);
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, &start).click();
+    h.run_plan();
+    step_until(&mut h, "the job runs again", |_| {
+        matches!(job(&s, running).state, JobState::Running { .. })
+    });
+    assert!(app(&h).ui.start_check.open.is_none());
+    assert!(app(&h).ui.jobs.open);
+    runner(&s).stop(running);
+}
+
+#[test]
+fn a_narrow_window_keeps_the_row_buttons_whole() {
+    let (_dir, s, mut h, machine, running, _go, clock) = running_window_sized([900.0, 600.0]);
+    // The next job waits at its start check, which the person put off.
+    let next = send(&s, &machine);
+    runner(&s).stop(running);
+    step_until(&mut h, "the start check opens", |h| {
+        app(h)
+            .ui
+            .start_check
+            .open
+            .as_ref()
+            .is_some_and(|o| o.job == next)
+    });
+    *clock.lock().unwrap() += start_check::QUIET + Duration::from_millis(1);
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
+        .click();
+    h.run_plan();
+    assert!(app(&h).ui.start_check.open.is_none());
+    app_mut(&mut h).ui.toasts.clear();
+    open_from_panel(&mut h);
+    let window = window_rect(&h);
+    for label in [start_check::OPEN_AGAIN, panel::CANCEL] {
+        let b = in_window(&h, Some(Role::Button), label);
+        assert_eq!(b.len(), 1, "{label}");
+        let r = b[0].rect();
+        assert!(
+            window.contains(r.min) && window.contains(r.max),
+            "{label} is whole: {r:?} in {window:?}"
+        );
+    }
+    // The way back works from the list: the check opens over it.
+    in_window(&h, Some(Role::Button), start_check::OPEN_AGAIN)[0].click();
+    h.run_plan();
+    assert_eq!(
+        app(&h).ui.start_check.open.as_ref().map(|o| o.job),
+        Some(next)
+    );
+    assert!(app(&h).ui.jobs.open);
+    runner(&s).stop(next);
+}
+
+#[test]
+fn progress_ticks_do_not_rebuild_the_rows() {
+    let (_dir, s, mut h, _machine, running, go) = running_window();
+    open_from_panel(&mut h);
+    h.run_plan();
+    let builds = app(&h).ui.jobs.builds();
+    assert!(shown(&h, "Cutting 42%"));
+    for n in 1..=5u64 {
+        let before = runner(&s).revision();
+        go.0.tick();
+        step_until(&mut h, "the tick lands", |_| {
+            runner(&s).revision() != before
+        });
+        h.run_plan();
+        let want = format!("Cutting {}%", 42 + n);
+        assert!(shown(&h, &want), "the row shows {want}");
+    }
+    assert_eq!(
+        app(&h).ui.jobs.builds(),
+        builds,
+        "progress alone builds nothing"
+    );
+    // A change of state does build them again.
+    runner(&s).pause(running);
+    h.run_plan();
+    assert!(app(&h).ui.jobs.builds() > builds);
+    runner(&s).stop(running);
+}
+
+/// A "How did it go?" question about a cut on a plotter.
+fn question(dir: &tempfile::TempDir) -> flatcraft::ui::outcome::OutcomeDialog {
+    let e = entry(
+        "q1",
+        "Held back cut",
+        Target::Usb,
+        JobEnd::Done,
+        "2026-11-01T10:00:00Z",
+    );
+    log(dir, &e);
+    flatcraft::ui::outcome::OutcomeDialog::about(&e)
+}
+
+#[test]
+fn a_held_back_question_opens_over_the_jobs_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = plain_window(&dir, |a| a);
+    app_mut(&mut h).ui.jobs.show();
+    h.run_plan();
+    let q = question(&dir);
+    app_mut(&mut h).ui.outcome_next.push_back(q);
+    h.run_plan();
+    assert_eq!(
+        app(&h).ui.outcome.as_ref().map(|o| o.entry.as_str()),
+        Some("q1"),
+        "the question opens with the list open"
+    );
+    assert!(app(&h).ui.jobs.open);
+    h.get_by_role_and_label(Role::Button, "It went well");
+}
+
+#[test]
+fn a_held_back_question_waits_for_manage_or_stop_with_the_list_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = plain_window(&dir, |a| a);
+    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.manage.show();
+    h.run_plan();
+    let q = question(&dir);
+    app_mut(&mut h).ui.outcome_next.push_back(q.clone());
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_none(), "not over Manage machines");
+    app_mut(&mut h).ui.manage.open = false;
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_some(), "once Manage closed");
+    app_mut(&mut h).ui.outcome = None;
+    // The same with Stop's question.
+    app_mut(&mut h).ui.machines.stop = Some(panel::StopAsk {
+        job: JobId(999),
+        name: "Elsewhere".into(),
+    });
+    app_mut(&mut h).ui.outcome_next.push_back(q);
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_none(), "not over the Stop question");
+    app_mut(&mut h).ui.machines.stop = None;
+    h.run_plan();
+    assert!(
+        app(&h).ui.outcome.is_some(),
+        "once the Stop question closed"
+    );
+    assert!(app(&h).ui.jobs.open);
+}

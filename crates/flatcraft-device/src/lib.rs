@@ -22,4 +22,7 @@ pub use profile::{
     imitated_or_self, parse_hex_colour, simulator_id,
 };
 pub use store::{PRESET_NOTES_FILE, PresetDiagnostic, PresetInfo, ProfileError, ProfileStore};
-pub use transport::{FileTransport, SendReport, Transport, TransportError};
+pub use transport::{
+    Checkpoint, Clock, FileTransport, NoControl, RealClock, RunControl, SendReport, TestTransport,
+    Transport, TransportError,
+};

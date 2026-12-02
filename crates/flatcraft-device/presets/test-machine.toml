@@ -1,0 +1,4 @@
+id = "test-machine"
+name = "Test machine"
+inherits = "silhouette-cameo-2"
+transport = "Test"

@@ -9,6 +9,23 @@ pub const PLOTTERS: &[(&str, &str)] = &[
         "file-output-gpgl-cameo2",
         include_str!("../presets/file-output-gpgl-cameo2.toml"),
     ),
+    (
+        "cricut-design-space-svg",
+        include_str!("../presets/cricut-design-space-svg.toml"),
+    ),
+    (
+        "silhouette-studio-basic-dxf",
+        include_str!("../presets/silhouette-studio-basic-dxf.toml"),
+    ),
+    (
+        "silhouette-studio-designer-svg",
+        include_str!("../presets/silhouette-studio-designer-svg.toml"),
+    ),
+    (
+        "brother-scanncut-svg",
+        include_str!("../presets/brother-scanncut-svg.toml"),
+    ),
+    ("test-machine", include_str!("../presets/test-machine.toml")),
 ];
 
 /// The built-in materials, in the order the material picker lists them

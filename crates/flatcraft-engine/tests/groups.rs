@@ -25,10 +25,10 @@ fn dirs() -> Dirs {
 
 fn session(d: &Dirs) -> Session {
     let profiles = ProfileStore::load(d.config.path()).unwrap();
-    let prefs = Preferences {
-        output_dir: Some(d.out.path().to_path_buf()),
-        ..Preferences::default()
-    };
+    flatcraft_engine::machines::Machines::seeded(Some(d.out.path().to_path_buf()))
+        .save(d.config.path())
+        .unwrap();
+    let prefs = Preferences::default();
     Session::new(profiles, prefs, false, d.config.path().to_path_buf())
 }
 
@@ -550,16 +550,9 @@ fn move_to_group_takes_objects_in_and_out() {
 
 #[test]
 fn a_broken_group_tree_in_a_file_is_mended() {
-    let mut doc = flatcraft_core::document::Document::new(flatcraft_core::document::JobSettings {
-        plotter_id: String::new(),
-        material_id: String::new(),
-        media_id: String::new(),
-        speed: None,
-        force: None,
-        passes: None,
-        strategy: Default::default(),
-        weed: Default::default(),
-    });
+    let mut doc = flatcraft_core::document::Document::new(
+        flatcraft_core::document::JobSettings::single(String::new(), String::new(), String::new()),
+    );
     let src = || flatcraft_core::document::Source::Svg {
         name: "x".into(),
         bytes: Vec::new().into(),
@@ -829,7 +822,8 @@ fn every_command_that_takes_object_ids_takes_a_group_id() {
         let takes = ["ids", "id", "follow"]
             .iter()
             .any(|k| props.get(*k).is_some_and(int));
-        if !takes || one_object.contains(&c.id()) {
+        // The jobs commands take a job's id, not an object's.
+        if !takes || one_object.contains(&c.id()) || c.id().starts_with("jobs.") {
             continue;
         }
         let mut s = session(&d);

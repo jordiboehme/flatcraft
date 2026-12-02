@@ -1,0 +1,595 @@
+//! Sending: every send (the window's Send, an agent's `job.send`, an
+//! offset series) picks a machine, passes the refusals at the click, is
+//! frozen on the document as it was then and queued on the runner.
+//!
+//! 1. Under the session lock: [`click`] picks the machine and refuses
+//!    what may not be sent, and takes a snapshot of the document.
+//! 2. Off the lock: [`Click::freeze`] plans the job on the snapshot.
+//! 3. Off the lock: [`Ready::send`] queues it. An instant machine (File
+//!    Output, an export, the Simulator) is waited for and answers with
+//!    what it wrote; a knife machine (a plotter, the test machine)
+//!    answers at once with the job id and its state.
+//! 4. Under the lock again: [`Sent::land`] keeps the job as the
+//!    document's last sent one.
+//!
+//! Runner calls never happen under the session lock in the window or the
+//! MCP server (`crate::unlocked`): a runner listener may take that lock.
+//! [`Session::execute`] runs all four steps under it, for tests and
+//! callers without listeners that lock the session.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use flatcraft_device::{PlotterProfile, TransportSpec};
+use serde_json::{Value, json};
+
+use super::runner::JobRunner;
+use super::state::{CheckReason, FrozenJob, JobId, JobState, JobView, Payload};
+use crate::commands::profile_error;
+use crate::gate::{self, GateDecision};
+use crate::job::{self, JobResult};
+use crate::machines::{self, Machine, MachineId, MachineKind, SEED_PROFILE, SaveTo};
+use crate::session::{CommandError, Origin, Session};
+use crate::unlocked::Planned;
+
+/// Failure of an instant job that was stopped or cancelled before it
+/// ended.
+pub const NOT_FINISHED: &str = "The job was stopped before it finished.";
+
+/// Refusal of a send to a machine id nobody has.
+fn unknown_machine(id: &str) -> CommandError {
+    CommandError::NotFound(format!(
+        "There is no machine with the id '{id}'. machines.list names them."
+    ))
+}
+
+/// Refusal of a send on a plotter preset no machine uses.
+fn no_machine(profile: &PlotterProfile) -> CommandError {
+    CommandError::Refused(format!(
+        "No machine uses the plotter preset '{}'. Add a machine for it in Manage machines, or send to another machine.",
+        profile.name
+    ))
+}
+
+/// The machine a send goes to, with the profile it plans with.
+///
+/// - `machine_id` given: that machine (a test machine only while the
+///   developer preference is on), with its own profile.
+/// - else the document's machine: the one of its plotter preset that was
+///   used last. A Simulator preset is no machine: the job runs on a
+///   machine of its own that is never saved. A file preset without a
+///   machine of its own (a preset derived from File Output) runs on the
+///   File Output machine, with its folder, but keeps its own profile.
+///   Any other preset without a machine has none (`None`).
+fn pick(
+    s: &Session,
+    plotter_id: &str,
+    machine_id: Option<&str>,
+) -> Result<(Option<Machine>, PlotterProfile), CommandError> {
+    if let Some(id) = machine_id {
+        let m = s
+            .machines
+            .get(&MachineId(id.to_string()))
+            .ok_or_else(|| unknown_machine(id))?;
+        let profile = s.profiles.plotter(&m.profile_id).map_err(profile_error)?;
+        if machines::kind(&profile) == MachineKind::Test && !s.prefs.developer {
+            return Err(unknown_machine(id));
+        }
+        return Ok((Some(m.clone()), profile));
+    }
+    let profile = s.profiles.plotter(plotter_id).map_err(profile_error)?;
+    if let Some(m) = s.machines.for_profile(plotter_id) {
+        return Ok((Some(m.clone()), profile));
+    }
+    if profile.transport == TransportSpec::Simulator {
+        return Ok((Some(simulator_machine(&profile)), profile));
+    }
+    if matches!(profile.transport, TransportSpec::File { .. })
+        && let Some(m) = s.machines.for_profile(SEED_PROFILE)
+    {
+        let mut m = m.clone();
+        m.profile_id = profile.id.clone();
+        return Ok((Some(m), profile));
+    }
+    Ok((None, profile))
+}
+
+/// The machine a Simulator preset plays on: never saved, never asks.
+fn simulator_machine(profile: &PlotterProfile) -> Machine {
+    Machine {
+        id: MachineId(profile.id.clone()),
+        name: profile.name.clone(),
+        profile_id: profile.id.clone(),
+        save_to: None,
+        remembered: Default::default(),
+    }
+}
+
+/// True if a job on `profile` is waited for: nothing moves a knife.
+fn instant(profile: &PlotterProfile) -> bool {
+    !machines::kind(profile).moves_a_knife()
+}
+
+/// A save folder that is not there (an unplugged drive, a removed or
+/// renamed folder). A send never makes it on its own.
+pub fn folder_missing(dir: &Path) -> String {
+    format!(
+        "The save folder {} is not there, so nothing was written. Plug in its drive, or pick another folder in Manage machines.",
+        dir.display()
+    )
+}
+
+/// Without a window: a send to an "Always ask" machine.
+pub fn headless_asks(machine: &str) -> String {
+    format!(
+        "The machine '{machine}' asks where to save each file, and there is no FlatCraft window to ask in. Send from the window, or pick another machine."
+    )
+}
+
+/// Without a window: a send to a machine with no folder yet, or whose
+/// folder is gone.
+pub fn headless_no_folder(machine: &str) -> String {
+    format!(
+        "The machine '{machine}' has no folder to save into, and there is no FlatCraft window to pick one. Set a folder the person gave you with machines.set_folder, then send again."
+    )
+}
+
+/// Checks the folder of a file machine's send at the click. With a
+/// window, a machine with no folder to save into (it asks at every send,
+/// has no folder yet, or its folder is gone) is not refused: its job
+/// waits for the person to pick one (`CheckReason::Folder`). Without a
+/// window nobody could pick, so the send is refused. FlatCraft never makes the folder at
+/// a send. An agent's folder is never inside the config dir (checked
+/// again at the write).
+fn file_folder(s: &Session, machine: &Machine, origin: Origin) -> Result<(), CommandError> {
+    if let SaveTo::Remember(Some(p)) = &machine.saving()
+        && !p.is_absolute()
+    {
+        return Err(CommandError::Refused(format!(
+            "The save folder of the machine '{}' is not an absolute path. Set a full path, like /Users/me/Cuts or C:\\Cuts.",
+            p.display()
+        )));
+    }
+    if !s.has_ui && machines::needs_a_pick(machine) {
+        return Err(CommandError::Refused(if machine.saving() == SaveTo::Ask {
+            headless_asks(&machine.name)
+        } else {
+            headless_no_folder(&machine.name)
+        }));
+    }
+    // Also a folder that is gone: an agent's job never waits to write
+    // into the config dir, or into a folder that cannot be resolved.
+    if origin == Origin::Agent
+        && let SaveTo::Remember(Some(folder)) = &machine.saving()
+    {
+        job::agent_folder(folder, &s.config_dir).map_err(CommandError::Refused)?;
+    }
+    Ok(())
+}
+
+/// What may not be sent, at the click, in this order: the gate (an
+/// agent's knife job without the person), USB (not there yet), a preset
+/// without a machine, and where a file machine saves ([`file_folder`]).
+/// Returns the machine.
+fn refusals(
+    s: &Session,
+    machine: Option<Machine>,
+    profile: &PlotterProfile,
+    origin: Origin,
+) -> Result<Machine, CommandError> {
+    if let GateDecision::Refuse(reason) =
+        gate::check_send(origin, &profile.transport, &s.prefs, s.has_ui)
+    {
+        return Err(CommandError::Refused(reason));
+    }
+    if matches!(profile.transport, TransportSpec::Usb { .. }) {
+        return Err(CommandError::Refused(job::USB_NOT_AVAILABLE.into()));
+    }
+    let machine = machine.ok_or_else(|| no_machine(profile))?;
+    match &profile.transport {
+        TransportSpec::Usb { .. } | TransportSpec::Simulator | TransportSpec::Test => Ok(machine),
+        TransportSpec::File { .. } => {
+            file_folder(s, &machine, origin)?;
+            Ok(machine)
+        }
+    }
+}
+
+/// A send that passed the click: the machine, and a snapshot of the
+/// document to plan on.
+pub struct Click {
+    doc_id: u64,
+    machine: Machine,
+    profile: PlotterProfile,
+    name: Option<String>,
+    origin: Origin,
+    runner: Arc<JobRunner>,
+    snapshot: Session,
+}
+
+/// Step 1 of a send of the open document `doc_id`, under the session
+/// lock: the machine ([`pick`]) and the refusals at the click, then a
+/// snapshot of the document as it is now. `name` names the job (else the
+/// project file does).
+pub fn click(
+    s: &Session,
+    doc_id: u64,
+    machine_id: Option<&str>,
+    name: Option<String>,
+    origin: Origin,
+) -> Result<Click, CommandError> {
+    let index = s.doc_index(doc_id)?;
+    let plotter_id = s.docs[index].document.job.plotter_id.clone();
+    let (machine, profile) = pick(s, &plotter_id, machine_id)?;
+    let machine = refusals(s, machine, &profile, origin)?;
+    Ok(Click {
+        doc_id,
+        machine,
+        profile,
+        name: name.map(|n| job::display_name(&n)),
+        origin,
+        runner: Arc::clone(&s.jobs),
+        snapshot: super::snapshot_of(s, doc_id)?,
+    })
+}
+
+impl Click {
+    /// True if the send goes to the Simulator, which plays the job (see
+    /// `job::simulator_prepare`) instead of planning it here.
+    pub fn simulates(&self) -> bool {
+        self.profile.transport == TransportSpec::Simulator
+    }
+
+    pub fn machine(&self) -> &Machine {
+        &self.machine
+    }
+
+    /// Step 2, off the lock: the job planned on the snapshot (`planned`,
+    /// the plan the Cut panel shows, is used when it still fits).
+    pub fn freeze(self, planned: Option<Planned>) -> Result<Ready, CommandError> {
+        let mut job = super::freeze(&self.snapshot, self.doc_id, &self.machine, planned)?;
+        self.ready(&mut job);
+        Ok(Ready {
+            runner: self.runner,
+            job,
+            doc_id: self.doc_id,
+        })
+    }
+
+    /// Step 2 for a job built already (an offset series, the job the
+    /// Simulator played): exactly `result` is sent.
+    pub fn freeze_built(self, result: Arc<JobResult>) -> Result<Ready, CommandError> {
+        let mut job = super::freeze::freeze_built(
+            &self.snapshot,
+            self.doc_id,
+            &self.machine,
+            result,
+            self.name.clone(),
+        )?;
+        self.ready(&mut job);
+        Ok(Ready {
+            runner: self.runner,
+            job,
+            doc_id: self.doc_id,
+        })
+    }
+
+    /// Steps 2 and 3 for a job that still has to be planned: it is queued
+    /// at once as Preparing on its machine, holding its place, and planned
+    /// on the snapshot on a thread of its own
+    /// ([`JobRunner::submit_preparing`]). [`prepared_reply`] gives the
+    /// reply once it is placed.
+    pub fn queue_preparing(self) -> JobId {
+        let runner = Arc::clone(&self.runner);
+        // Named as the frozen job will be, so its row does not change name.
+        let name = self.name.clone().unwrap_or_else(|| {
+            let stem = self
+                .snapshot
+                .doc_index(self.doc_id)
+                .ok()
+                .and_then(|i| self.snapshot.docs[i].path.as_ref())
+                .and_then(|p| p.file_stem())
+                .map(|n| n.to_string_lossy().into_owned());
+            job::display_name(stem.as_deref().unwrap_or(job::DEFAULT_NAME))
+        });
+        let machine = self.machine.id.clone();
+        let origin = self.origin;
+        runner.submit_preparing(
+            name,
+            machine,
+            origin,
+            Box::new(move || self.freeze(None).map(|r| r.job)),
+        )
+    }
+
+    fn ready(&self, job: &mut FrozenJob) {
+        if let Some(name) = &self.name {
+            job.name.clone_from(name);
+        }
+        job.origin = self.origin;
+    }
+}
+
+/// A frozen job, still to be queued.
+pub struct Ready {
+    runner: Arc<JobRunner>,
+    job: FrozenJob,
+    doc_id: u64,
+}
+
+/// A job that was queued (or ran), with the reply.
+pub struct Sent {
+    pub value: Value,
+    /// The job the document sent last, once it is queued.
+    last: Option<Arc<JobResult>>,
+    doc_id: u64,
+}
+
+impl Ready {
+    /// Step 3 without waiting: queues the job and returns its id. The
+    /// window takes the reply later with [`prepared_reply`], so it never
+    /// waits on the runner.
+    pub fn submit(self) -> JobId {
+        self.runner.submit(self.job)
+    }
+
+    /// Step 3, off the session lock: queues the job. An instant machine is
+    /// waited for: its reply has the files written, `bytes_sent`, the
+    /// numbers and warnings of the job, `cut_log_entry` (or
+    /// `cut_log_error`), `job_id` and `state`; a job that fails is the
+    /// error. A knife machine answers once the job has its place, with
+    /// `job_id`, `state` and, while it waits, `check`. An instant job that
+    /// waits for a folder, or is queued behind a job of its machine that
+    /// waits for the person, answers at once with `job_id` and `state`
+    /// (it would wait for as long as the person takes).
+    pub fn send(self) -> Result<Sent, CommandError> {
+        let Ready {
+            runner,
+            job,
+            doc_id,
+        } = self;
+        let instant = instant(&job.profile);
+        let last = last_of(&job);
+        let numbers = numbers(&job);
+        let id = runner.submit(job);
+        let lost = || CommandError::Failed(format!("internal: job {} is gone", id.0));
+        let view = if instant {
+            runner.wait_settled(id)
+        } else {
+            runner.wait_placed(id)
+        }
+        .ok_or_else(lost)?;
+        reply(instant, numbers, last, &view, doc_id)
+    }
+}
+
+/// The job a send keeps as the document's last sent one: the built job
+/// of its first step. The Simulator only plays a job: it is never the
+/// last sent one.
+fn last_of(job: &FrozenJob) -> Option<Arc<JobResult>> {
+    job.steps
+        .first()
+        .filter(|s| !matches!(s.payload, Payload::Simulate(_)))
+        .and_then(|s| s.result.clone())
+}
+
+/// The reply of a send whose job `view` has found its place (a knife
+/// machine) or has settled (an instant machine): see [`Ready::send`].
+fn reply(
+    instant: bool,
+    numbers: Value,
+    last: Option<Arc<JobResult>>,
+    view: &JobView,
+    doc_id: u64,
+) -> Result<Sent, CommandError> {
+    // A knife job answers once placed; a file job without a folder to
+    // save into waits for the person to pick one, and one queued behind
+    // such a job answers with its place in the queue.
+    if !instant || matches!(view.state, JobState::Waiting(_) | JobState::Queued) {
+        return Ok(Sent {
+            value: placed_json(view),
+            last,
+            doc_id,
+        });
+    }
+    let mut value = match &view.state {
+        JobState::Done => numbers,
+        JobState::Failed(reason) => return Err(CommandError::Failed(reason.clone())),
+        _ => return Err(CommandError::Failed(NOT_FINISHED.into())),
+    };
+    // The last sent job says what it wrote.
+    let last = last.map(|r| {
+        let mut r = Arc::unwrap_or_clone(r);
+        r.sent = Some(flatcraft_device::SendReport {
+            files: view.files.clone(),
+            bytes_sent: value["bytes_sent"].as_u64().unwrap_or(0) as usize,
+        });
+        Arc::new(r)
+    });
+    value["files"] = json!(view.files);
+    value["job_id"] = json!(view.id);
+    value["state"] = json!(state_name(&view.state));
+    if let Some(entry) = &view.cut_log_entry {
+        value["cut_log_entry"] = json!(entry);
+    }
+    if let Some(error) = &view.cut_log_error {
+        value["cut_log_error"] = json!(error);
+    }
+    Ok(Sent {
+        value,
+        last,
+        doc_id,
+    })
+}
+
+/// The reply of a job queued with [`Click::queue_preparing`], once it is
+/// as far as [`Ready::send`] waits for: `None` while it is still prepared
+/// (or, on an instant machine, still runs). A plan that failed is the
+/// error. Never call it while holding the session lock.
+pub fn prepared_reply(
+    runner: &JobRunner,
+    id: JobId,
+    doc_id: u64,
+) -> Option<Result<Sent, CommandError>> {
+    let Some(view) = runner.get(id) else {
+        return Some(Err(CommandError::Failed(format!(
+            "internal: job {} is gone",
+            id.0
+        ))));
+    };
+    let job = match (&view.state, runner.frozen(id)) {
+        (JobState::Preparing, _) => return None,
+        (JobState::Failed(reason), None) => {
+            return Some(Err(CommandError::Failed(reason.clone())));
+        }
+        (_, Some(job)) => job,
+        (_, None) => return Some(Err(CommandError::Failed(NOT_FINISHED.into()))),
+    };
+    let instant = instant(&job.profile);
+    let folder = matches!(&view.state, JobState::Waiting(c) if c.reason == CheckReason::Folder);
+    if instant && view.state.is_active() && !folder && !runner.waits_behind_person(id) {
+        return None;
+    }
+    Some(reply(instant, numbers(&job), last_of(&job), &view, doc_id))
+}
+
+/// The reply of a job that ended later than its first reply (one that was
+/// queued behind another job): like the reply of an instant send, with
+/// the files written, the numbers, `cut_log_entry` and the job the
+/// document sent last, for a knife job too. `None` while the job is not
+/// done yet; a failed job is the error. Never call it while holding the
+/// session lock.
+pub fn finished_reply(
+    runner: &JobRunner,
+    id: JobId,
+    doc_id: u64,
+) -> Option<Result<Sent, CommandError>> {
+    let view = runner.get(id)?;
+    if view.state.is_active() {
+        return None;
+    }
+    let Some(job) = runner.frozen(id) else {
+        return Some(Err(CommandError::Failed(NOT_FINISHED.into())));
+    };
+    Some(reply(true, numbers(&job), last_of(&job), &view, doc_id))
+}
+
+impl Sent {
+    /// Step 4, under the lock: the job is the document's last sent one
+    /// while the document is open. Returns the reply.
+    pub fn land(self, s: &mut Session) -> Value {
+        if let (Some(last), Ok(index)) = (self.last, s.doc_index(self.doc_id)) {
+            s.docs[index].set_last_sent(last);
+        }
+        self.value
+    }
+}
+
+/// What a job sends, summed over its steps: `bytes_sent`, `toolpaths`,
+/// `cut_mm`, `travel_mm` and `warnings`.
+fn numbers(job: &FrozenJob) -> Value {
+    let mut bytes = 0;
+    let (mut toolpaths, mut cut_mm, mut travel_mm) = (0, 0.0, 0.0);
+    let mut warnings = Vec::new();
+    for s in &job.steps {
+        bytes += match &s.payload {
+            Payload::Gpgl(c) => c.bytes.len(),
+            Payload::Export(b) => b.len(),
+            Payload::Simulate(_) => 0,
+        };
+        toolpaths += s.summary.toolpaths;
+        cut_mm += s.summary.cut_mm;
+        travel_mm += s.summary.travel_mm;
+        warnings.extend(s.summary.warnings.iter().cloned());
+    }
+    json!({
+        "bytes_sent": bytes,
+        "toolpaths": toolpaths,
+        "cut_mm": cut_mm,
+        "travel_mm": travel_mm,
+        "warnings": warnings,
+    })
+}
+
+/// The name of a job state: preparing, queued, waiting, running, paused,
+/// done, failed, stopped or cancelled.
+pub fn state_name(state: &JobState) -> &'static str {
+    match state {
+        JobState::Preparing => "preparing",
+        JobState::Queued => "queued",
+        JobState::Waiting(_) => "waiting",
+        JobState::Running { .. } => "running",
+        JobState::Paused { .. } => "paused",
+        JobState::Done => "done",
+        JobState::Failed(_) => "failed",
+        JobState::Stopped => "stopped",
+        JobState::Cancelled => "cancelled",
+    }
+}
+
+/// The reply of a knife job that found its place: `job_id`, `state`, and
+/// the start check while it waits.
+fn placed_json(view: &JobView) -> Value {
+    let mut v = json!({ "job_id": view.id, "state": state_name(&view.state) });
+    if let JobState::Waiting(check) = &view.state {
+        v["check"] = serde_json::to_value(check).unwrap_or(Value::Null);
+        folder_message(&mut v, check);
+    }
+    v
+}
+
+/// A job that waits for a folder says so.
+fn folder_message(v: &mut Value, check: &super::state::Check) {
+    if check.reason == super::state::CheckReason::Folder {
+        v["message"] = json!(super::state::WAITING_FOR_FOLDER);
+    }
+}
+
+/// A job as agents see it (`jobs.get`, `jobs.list`): `id`, `name`,
+/// `machine_id`, `machine`, `state`, `steps: [{name, state}]`, `files`,
+/// and by state: `check` (waiting), `step`, `progress` and `left_s`
+/// (running), `step` and `progress` (paused), `reason` (failed); a job
+/// that ended has `ended_at` and, when it ran, `cut_log_entry`.
+pub fn job_json(view: &JobView) -> Value {
+    let mut v = json!({
+        "id": view.id,
+        "name": view.name,
+        "machine_id": view.machine,
+        "machine": view.machine_name,
+        "state": state_name(&view.state),
+        "steps": view
+            .steps
+            .iter()
+            .map(|(name, state)| json!({ "name": name, "state": state }))
+            .collect::<Vec<_>>(),
+        "files": view.files,
+    });
+    match &view.state {
+        JobState::Waiting(check) => {
+            v["check"] = serde_json::to_value(check).unwrap_or(Value::Null);
+            folder_message(&mut v, check);
+        }
+        JobState::Running {
+            step,
+            progress,
+            left_s,
+        } => {
+            v["step"] = json!(step);
+            v["progress"] = json!(progress);
+            v["left_s"] = json!(left_s);
+        }
+        JobState::Paused { step, progress } => {
+            v["step"] = json!(step);
+            v["progress"] = json!(progress);
+        }
+        JobState::Failed(reason) => v["reason"] = json!(reason),
+        _ => {}
+    }
+    if let Some(at) = &view.ended_at {
+        v["ended_at"] = json!(at);
+    }
+    if let Some(entry) = &view.cut_log_entry {
+        v["cut_log_entry"] = json!(entry);
+    }
+    v
+}

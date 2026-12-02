@@ -117,6 +117,10 @@ pub enum EmitError {
         "this GPGL dialect is not supported yet, FlatCraft only speaks the Cameo 1 and 2 dialect"
     )]
     DialectNotSupported,
+    /// An export machine reached the GPGL emitter. Internal: export jobs
+    /// never go through it.
+    #[error("internal error: this machine writes a file for other software, not GPGL")]
+    NotGpgl,
     #[error("media '{id}' is not part of this plotter profile")]
     UnknownMedia { id: String },
     #[error("the job has no path with at least 2 points, there is nothing to cut")]

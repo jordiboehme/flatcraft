@@ -16,10 +16,12 @@ use serde_json::{Value, json};
 
 fn session(dir: &tempfile::TempDir) -> Session {
     let profiles = ProfileStore::load(dir.path()).unwrap();
-    let prefs = Preferences {
-        output_dir: Some(dir.path().join("output")),
-        ..Preferences::default()
-    };
+    // A send never makes the folder: it is there.
+    std::fs::create_dir_all(dir.path().join("output")).unwrap();
+    flatcraft_engine::machines::Machines::seeded(Some(dir.path().join("output")))
+        .save(dir.path())
+        .unwrap();
+    let prefs = Preferences::default();
     Session::new(profiles, prefs, false, dir.path().to_path_buf())
 }
 
@@ -250,7 +252,11 @@ fn the_last_good_cut_skips_bad_and_unrated_cuts() {
     assert_eq!(s.doc().undo.undo_len(), before + 1);
     let job = &s.doc().document.job;
     assert_eq!(
-        (job.speed, job.force, job.passes),
+        (
+            job.primary().speed,
+            job.primary().force,
+            job.primary().passes
+        ),
         (Some(5), Some(12), Some(1))
     );
     // Now the job cuts with them: the button says so instead.
@@ -298,7 +304,11 @@ fn override_fixes_change_the_job_not_the_preset_in_one_undo_step() {
         run(&mut s, "edit.undo", json!({}));
         let job = &s.doc().document.job;
         assert_eq!(
-            (job.speed, job.force, job.passes),
+            (
+                job.primary().speed,
+                job.primary().force,
+                job.primary().passes
+            ),
             (None, None, None),
             "{label}"
         );
@@ -567,7 +577,7 @@ fn the_cut_order_fix_sets_outlines_last_in_one_step() {
     apply(&mut s, &c, Check::CutOrder, "Cut outlines last");
     assert_eq!(s.doc().undo.undo_len(), before + 1);
     assert_eq!(
-        s.doc().document.job.strategy,
+        s.doc().document.job.primary().strategy,
         flatcraft_core::document::CutStrategy::OutlinesLast
     );
     let c = list(&mut s, Symptom::PiecesMoved);
@@ -582,7 +592,7 @@ fn the_cut_order_fix_sets_outlines_last_in_one_step() {
     assert_eq!(s.doc().undo.undo_len(), before + 1);
     run(&mut s, "edit.undo", json!({}));
     assert_eq!(
-        s.doc().document.job.strategy,
+        s.doc().document.job.primary().strategy,
         flatcraft_core::document::CutStrategy::Quality
     );
     assert!(matches!(

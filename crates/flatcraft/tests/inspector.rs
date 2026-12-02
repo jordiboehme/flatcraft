@@ -186,7 +186,15 @@ fn changed_force_shows_dot_and_reset_is_one_undo_step() {
     assert_eq!(change_dots(&h), 0);
     assert!(!has(&h, "Force (modified)"));
     assert!(!has(&h, "Reset force"));
-    let material = s.lock().unwrap().doc().document.job.material_id.clone();
+    let material = s
+        .lock()
+        .unwrap()
+        .doc()
+        .document
+        .job
+        .primary()
+        .material_id
+        .clone();
     let base = snap(&mut h).material.unwrap().force;
     let other = if base == 10 { 12 } else { 10 };
     run(&s, "job.set_overrides", json!({ "force": other }));
@@ -207,8 +215,8 @@ fn changed_force_shows_dot_and_reset_is_one_undo_step() {
     h.run_plan();
     assert_eq!(undo_len(&s), undo + 1, "one undo step");
     let job = s.lock().unwrap().doc().document.job.clone();
-    assert_eq!(job.force, None, "the material value again");
-    assert_eq!(job.material_id, material);
+    assert_eq!(job.primary().force, None, "the material value again");
+    assert_eq!(job.primary().material_id, material);
     assert!(!has(&h, "Force (modified)"));
     assert!(!has(&h, "Reset force"));
     assert_eq!(change_dots(&h), 0);
@@ -1438,7 +1446,13 @@ fn hints_say_when_there_is_nothing_to_check_with_and_count_the_rest() {
     // No material: nothing to check with, and never "good to go".
     let (s, mut h) = window(&dir, 1400.0, |s| {
         let id = selection_all(s)[0];
-        s.lock().unwrap().doc_mut().document.job.material_id = "gone".into();
+        s.lock()
+            .unwrap()
+            .doc_mut()
+            .document
+            .job
+            .primary_mut()
+            .material_id = "gone".into();
         run(s, "object.select", json!({ "ids": [id] }));
     });
     assert!(snap(&mut h).material.is_none());
@@ -1927,13 +1941,23 @@ fn job_weeding_rows_show_the_change_dot_and_reset() {
     assert_eq!(undo_len(&s), undo + 1, "one undo step");
     let d = flatcraft_core::document::WeedSettings::default();
     assert_eq!(
-        s.lock().unwrap().doc().document.job.weed.margin_mm,
+        s.lock()
+            .unwrap()
+            .doc()
+            .document
+            .job
+            .primary()
+            .weed
+            .margin_mm,
         d.margin_mm
     );
     h.get_by_role_and_label(Role::Button, "Reset weed lines")
         .click();
     h.run_plan();
-    assert_eq!(s.lock().unwrap().doc().document.job.weed.lines, d.lines);
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.primary().weed.lines,
+        d.lines
+    );
     assert_eq!(undo_len(&s), undo + 2, "one undo step");
     assert_eq!(change_dots(&h), 1);
 }

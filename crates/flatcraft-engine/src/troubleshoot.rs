@@ -330,9 +330,9 @@ pub fn settings(input: &JobInput) -> Settings {
         material: m.name.clone(),
         plotter_id: p.id.clone(),
         plotter: p.name.clone(),
-        speed: u32::from(job.speed.unwrap_or(m.speed)),
-        force: u32::from(job.force.unwrap_or(m.force)),
-        passes: job.passes.unwrap_or(m.passes),
+        speed: u32::from(job.primary().speed.unwrap_or(m.speed)),
+        force: u32::from(job.primary().force.unwrap_or(m.force)),
+        passes: job.primary().passes.unwrap_or(m.passes),
         material_speed: u32::from(m.speed),
         material_force: u32::from(m.force),
         material_passes: m.passes,
@@ -806,7 +806,7 @@ fn tiny_details(input: &JobInput) -> Item {
 }
 
 fn cut_order(input: &JobInput) -> Item {
-    let strategy = input.job.strategy;
+    let strategy = input.job.primary().strategy;
     let mut message = format!(
         "FlatCraft cuts the holes and inner pieces of a shape before its outline, so a piece is still held while its inside is cut. This document cuts with the strategy {}.",
         strategy_name(strategy)

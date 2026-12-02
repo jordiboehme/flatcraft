@@ -10,8 +10,8 @@ use flatcraft_device::gpgl::{
     CheckedJob, CutSettings, EmitError, EmitPath, EmittedJob, GeometryKind, emit_job,
 };
 use flatcraft_device::{
-    CornerModeSpec, FileTransport, KnifeCompensation, MaterialProfile, MediaKind, PlotterProfile,
-    SendReport, Transport, TransportError, TransportSpec,
+    CornerModeSpec, KnifeCompensation, MaterialProfile, MediaKind, PlotterProfile, SendReport,
+    TransportError,
 };
 use flatcraft_path::{
     AppliedCompensation, Compensation, CornerMode, CutPlan, HostSettings, PathRef,
@@ -21,12 +21,12 @@ use flatcraft_path::{
 use serde_json::{Value, json};
 
 use crate::commands::profile_error;
-use crate::commands::project::{in_config, lexical, resolve_strict, resolved};
+use crate::commands::project::{in_config, resolve_strict};
 use crate::cutgeom::{self, CutGeometry, CutPiece, PieceFacts};
 use crate::cutlog;
 use crate::gate::{self, GateDecision};
 use crate::report::{self, BuildFacts, Issue};
-use crate::session::{CommandError, JobSummary, Origin, Session, internal_error};
+use crate::session::{CommandError, JobSummary, Origin, Session};
 
 /// Join tolerance of the pipeline: path ends closer than this are joined.
 pub const JOIN_TOLERANCE_MM: f64 = 0.01;
@@ -36,12 +36,6 @@ pub const DEFAULT_NAME: &str = "flatcraft-job";
 
 /// Longest job name, in characters.
 pub const MAX_NAME_LEN: usize = 100;
-
-/// Sub folder of the Documents folder for File Output.
-pub const OUTPUT_FOLDER: &str = "FlatCraft Output";
-
-/// Refusal while an agent's USB send waits for the person.
-pub const WAITING: &str = "Waiting for confirmation in the FlatCraft window.";
 
 /// Refusal of every USB send: cutting over USB does not exist yet.
 pub const USB_NOT_AVAILABLE: &str =
@@ -336,10 +330,17 @@ fn corner_mode(spec: CornerModeSpec) -> CornerMode {
     }
 }
 
+/// An export machine writes a file for other cutting software: its job
+/// has no plotter commands to build or show.
+pub const NO_PLOTTER_COMMANDS: &str = "This machine writes a file for other cutting software, so its job has no plotter commands. Send the job to write the file.";
+
 /// Problems the person can fix (settings, placement, media, a plan made
 /// for another knife compensation) are refusals; broken profiles and
 /// internal errors are failures.
 fn emit_error(e: EmitError) -> CommandError {
+    if matches!(e, EmitError::NotGpgl) {
+        return CommandError::Refused(NO_PLOTTER_COMMANDS.into());
+    }
     let text = format!("cannot build the GPGL job: {e}");
     match e {
         EmitError::OutOfRange { .. }
@@ -357,6 +358,7 @@ fn emit_error(e: EmitError) -> CommandError {
             CommandError::Refused(format!("{text}. {fix}"))
         }
         EmitError::DialectNotSupported
+        | EmitError::NotGpgl
         | EmitError::EmptyDraw
         | EmitError::InvalidProfile { .. } => CommandError::Failed(text),
     }
@@ -1040,7 +1042,7 @@ impl JobInput {
             .map_err(profile_error)?;
         let material = session
             .profiles
-            .material(&job.material_id)
+            .material(&job.primary().material_id)
             .map_err(profile_error)?;
         Ok(Self::from_parts(doc, plotter, &material).with_seed(st.cached_cut_geometry()))
     }
@@ -1158,10 +1160,10 @@ pub(crate) fn pipeline_settings(
         material,
         ..
     } = input;
-    let passes = job.passes.unwrap_or(material.passes);
+    let passes = job.primary().passes.unwrap_or(material.passes);
     let [lo, hi] = plotter.passes_range;
     if passes < lo.max(1) || passes > hi {
-        let from = if job.passes.is_some() {
+        let from = if job.primary().passes.is_some() {
             "The pass override"
         } else {
             "The material"
@@ -1171,7 +1173,7 @@ pub(crate) fn pipeline_settings(
             lo.max(1)
         )));
     }
-    let strategy = StrategySettings::for_strategy(job.strategy);
+    let strategy = StrategySettings::for_strategy(job.primary().strategy);
     Ok(PipelineSettings {
         flatten_tolerance_mm: plotter.flatten_tolerance_mm,
         join_tolerance_mm: JOIN_TOLERANCE_MM,
@@ -1188,7 +1190,7 @@ pub(crate) fn pipeline_settings(
         monotonic_feed: media.kind == MediaKind::NoMat,
         // Half a plotter step: anything shorter moves no motor at all.
         min_cut_mm: 0.5 / plotter.units_per_mm,
-        weed: job.weed,
+        weed: job.primary().weed,
         weed_units: input.weed_units(),
         keep_modes: input.keep_modes(),
         overcuts: input.overcuts(),
@@ -1206,8 +1208,8 @@ pub(crate) fn cut_settings(input: &JobInput) -> CutSettings {
         ..
     } = input;
     CutSettings {
-        speed: job.speed.unwrap_or(material.speed),
-        force: job.force.unwrap_or(material.force),
+        speed: job.primary().speed.unwrap_or(material.speed),
+        force: job.primary().force.unwrap_or(material.force),
         track_enhancing: material.track_enhancing && plotter.capabilities.track_enhancing,
     }
 }
@@ -1414,7 +1416,7 @@ pub(crate) fn build_planned_with(
             CommandError::Refused(other.to_string()).into()
         }
     })?;
-    warnings.extend(plan_warnings(&cut_plan, job.weed.per_object));
+    warnings.extend(plan_warnings(&cut_plan, job.primary().weed.per_object));
 
     let settings = cut_settings(input);
     let mut emitted = emit_plan(&cut_plan, objects, &cut, plotter, &media_id, &settings)?;
@@ -1456,7 +1458,7 @@ pub(crate) fn build_planned_with(
         sent: None,
         built_for: plotter.clone(),
         calibration: None,
-        strategy: job.strategy,
+        strategy: job.primary().strategy,
         simulation_only,
     })
 }
@@ -1485,6 +1487,60 @@ fn short_paths(n: usize) -> String {
     }
 }
 
+/// True for an invisible format character (Unicode category Cf) that
+/// could change how a name reads: the bidi controls (an agent's name must
+/// not turn the start check's title around), soft hyphens, invisible
+/// separators, tags. The zero-width joiner and non-joiner stay: emoji and
+/// some scripts need them, and they move nothing.
+fn is_format(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{180E}'
+            | '\u{200B}'
+            | '\u{200E}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{110BD}'
+            | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
+            | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+    )
+}
+
+/// The name a job shows everywhere (the window, the cut log, agents):
+/// `name` as the person wrote it, without control and format characters
+/// (see [`is_format`]) and spaces at the ends, at most 100 characters;
+/// empty gives `flatcraft-job`. Only the files a job writes use
+/// [`sanitize_name`].
+pub fn display_name(name: &str) -> String {
+    let kept: String = name
+        .chars()
+        .filter(|c| !c.is_control() && !is_format(*c))
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(MAX_NAME_LEN)
+        .collect();
+    if kept.is_empty() {
+        DEFAULT_NAME.to_string()
+    } else {
+        kept
+    }
+}
+
 /// `name` reduced to `[A-Za-z0-9._-]` (other characters become `_`),
 /// without leading dots, at most 100 characters; empty gives `flatcraft-job`.
 pub fn sanitize_name(name: &str) -> String {
@@ -1510,75 +1566,37 @@ pub fn sanitize_name(name: &str) -> String {
     }
 }
 
-/// Where File Output writes: the profile directory, else the preference,
-/// else `<Documents>/FlatCraft Output`, else `<config dir>/output` (for
-/// systems without a Documents folder).
-pub fn output_dir(
-    profile_dir: Option<&Path>,
-    prefs_dir: Option<&Path>,
-    documents: Option<&Path>,
-    config_dir: &Path,
-) -> PathBuf {
-    profile_dir
-        .or(prefs_dir)
-        .map(Path::to_path_buf)
-        .or_else(|| documents.map(|d| d.join(OUTPUT_FOLDER)))
-        .unwrap_or_else(|| config_dir.join("output"))
-}
-
-/// Where File Output writes for this profile folder and preference, with
-/// the platform Documents folder. The Cut workspace shows this folder.
-pub fn file_output_dir(
-    profile_dir: Option<&Path>,
-    prefs_dir: Option<&Path>,
-    config_dir: &Path,
-) -> PathBuf {
-    output_dir(
-        profile_dir,
-        prefs_dir,
-        documents_dir().as_deref(),
-        config_dir,
-    )
-}
-
-/// The platform Documents folder, if there is one.
-fn documents_dir() -> Option<PathBuf> {
-    directories::UserDirs::new().and_then(|u| u.document_dir().map(Path::to_path_buf))
-}
-
-/// True if an agent may write File Output into the folder `given`, which
-/// resolves to `target` (see `resolve_strict`): anywhere outside the config
-/// dir, and inside it only below `<config dir>/output`.
+/// True if an agent may write into the folder `given`, which resolves
+/// to `target` (see `resolve_strict`): anywhere outside the config dir,
+/// never inside it.
 fn agent_may_write(target: &Path, given: &Path, config_dir: &Path) -> bool {
-    if !in_config(target, given, config_dir) {
-        return true;
+    !in_config(target, given, config_dir)
+}
+
+/// The folder `dir` an agent's job writes into, resolved: refused (with
+/// the text why) inside the config dir ([`agent_may_write`]), and when it
+/// cannot be resolved (a `..` after a folder that does not exist), which
+/// is never guessed. The click checks it, and the runner again right
+/// before it writes, along the path it returns.
+pub(crate) fn agent_folder(dir: &Path, config_dir: &Path) -> Result<PathBuf, String> {
+    let target = resolve_strict(dir, usize::MAX).map_err(|_| {
+        format!(
+            "agents may not write into the FlatCraft config directory ({}), and the output folder {} cannot be resolved",
+            config_dir.display(),
+            dir.display()
+        )
+    })?;
+    if !agent_may_write(&target, dir, config_dir) {
+        return Err(format!(
+            "agents may not write into the FlatCraft config directory ({})",
+            config_dir.display()
+        ));
     }
-    let cfg = std::path::absolute(config_dir).unwrap_or_else(|_| config_dir.to_path_buf());
-    target.starts_with(resolved(&cfg).join("output"))
-        && lexical(given).starts_with(lexical(&cfg).join("output"))
+    Ok(target)
 }
 
-/// The job name: the given one, else the project file stem, else
-/// `flatcraft-job`; always sanitised.
-fn job_name(s: &Session, name: Option<String>) -> String {
-    let raw = name.or_else(|| {
-        s.doc()
-            .path
-            .as_ref()
-            .and_then(|p| p.file_stem())
-            .map(|n| n.to_string_lossy().into_owned())
-    });
-    sanitize_name(raw.as_deref().unwrap_or(DEFAULT_NAME))
-}
-
-fn plotter(s: &Session) -> Result<PlotterProfile, CommandError> {
-    s.profiles
-        .plotter(&s.doc().document.job.plotter_id)
-        .map_err(profile_error)
-}
-
-/// The summary of a built job, for the confirmation dialog and the Cut
-/// workspace.
+/// The summary of a built job, for the start check, the cut log and the
+/// Cut workspace.
 pub fn summary(result: &JobResult) -> JobSummary {
     JobSummary {
         toolpaths: result.toolpaths_cut(),
@@ -1598,134 +1616,30 @@ pub fn summary(result: &JobResult) -> JobSummary {
     }
 }
 
-/// The reply of a successful send.
-pub(crate) fn sent_json(report: &SendReport, summary: &JobSummary) -> Value {
-    json!({
-        "files": report.files,
-        "bytes_sent": report.bytes_sent,
-        "toolpaths": summary.toolpaths,
-        "cut_mm": summary.cut_mm,
-        "travel_mm": summary.travel_mm,
-        "warnings": summary.warnings,
-    })
-}
-
-/// Builds the active document's job and sends it ([`send_built`]).
+/// Sends the active document's job as `job.send` (see
+/// [`crate::jobs::send`]), all under the session lock: to `machine_id`,
+/// else the document's machine, named `name`, else after the project
+/// file.
 pub(crate) fn send(
     s: &mut Session,
     name: Option<String>,
+    machine_id: Option<String>,
     origin: Origin,
 ) -> Result<Value, CommandError> {
-    let plotter = plotter(s)?;
-    if plotter.transport == TransportSpec::Simulator {
-        return send_to_simulator(s, &plotter, origin);
+    let doc_id = s.doc().id();
+    let click = crate::jobs::send::click(s, doc_id, machine_id.as_deref(), name, origin)?;
+    if click.simulates() {
+        let plotter = s
+            .profiles
+            .plotter(&click.machine().profile_id)
+            .map_err(profile_error)?;
+        let (mut value, run) = send_to_simulator(s, &plotter, origin)?;
+        let sent = click.freeze_built(Arc::new(run.job.clone()))?.send()?;
+        value["job_id"] = sent.value["job_id"].clone();
+        return Ok(value);
     }
-    let name = job_name(s, name);
-    // A send the gate refuses says so before any build error.
-    if let GateDecision::Refuse(reason) =
-        gate::check_send(origin, &plotter.transport, &s.prefs, s.has_ui)
-    {
-        return Err(CommandError::Refused(reason));
-    }
-    let result = build(s)?;
-    send_built(s, &plotter, result, name, origin)
-}
-
-/// The refusal of a send whose job was planned for the document as it was
-/// before a change: the window plans it again and sends that
-/// ([`crate::unlocked::send_planned`]).
-pub const JOB_CHANGED: &str = "The job changed before it was sent, so nothing was sent.";
-
-/// Sends `result`, the job built (off the lock) from `input`, the input
-/// of the active document. Everything [`send`] checks holds: the gate
-/// first, then the job must be the one of the document as it is now (its
-/// input equal to `input`, else [`JOB_CHANGED`] and nothing is sent), and
-/// [`send_built`] checks the rest. Never for a simulator, which only
-/// [`send_to_simulator`] plays.
-pub(crate) fn send_planned(
-    s: &mut Session,
-    input: &JobInput,
-    result: JobResult,
-    origin: Origin,
-) -> Result<Value, CommandError> {
-    let plotter = plotter(s)?;
-    if plotter.transport == TransportSpec::Simulator {
-        return Err(internal_error("job.send"));
-    }
-    let name = job_name(s, None);
-    if let GateDecision::Refuse(reason) =
-        gate::check_send(origin, &plotter.transport, &s.prefs, s.has_ui)
-    {
-        return Err(CommandError::Refused(reason));
-    }
-    if JobInput::unbuilt(s)? != *input {
-        return Err(CommandError::Refused(JOB_CHANGED.into()));
-    }
-    send_built(s, &plotter, result, name, origin)
-}
-
-/// Sends a built job of the active document: the one way a job leaves
-/// FlatCraft. It runs the send gate, then the safety check before anything
-/// waits or goes out. When the person has to confirm, the checked job is
-/// stored as the pending send (a snapshot: confirming sends exactly these
-/// bytes) and nothing is sent. Otherwise it is delivered through the
-/// plotter's transport, logged and kept as the document's last sent job.
-/// `result` must be built for `plotter` with its current settings (id and
-/// every value): anything else is an internal failure and nothing is sent.
-pub fn send_built(
-    s: &mut Session,
-    plotter: &PlotterProfile,
-    mut result: JobResult,
-    name: String,
-    origin: Origin,
-) -> Result<Value, CommandError> {
-    if result.simulation_only {
-        return Err(CommandError::Failed(SIMULATION_ONLY.into()));
-    }
-    if result.built_for != *plotter {
-        return Err(CommandError::Failed(BUILT_FOR_OTHER_PLOTTER.into()));
-    }
-    let decision = gate::check_send(origin, &plotter.transport, &s.prefs, s.has_ui);
-    if let GateDecision::Refuse(reason) = decision {
-        return Err(CommandError::Refused(reason));
-    }
-    // Only a checked job can be sent or wait for confirmation.
-    let job = checked(result.job.clone())?;
-    let sum = summary(&result);
-    // A job built elsewhere (a calibration series) never goes to the
-    // simulator: it only plays the document's own job, through
-    // `send_to_simulator`. `calibrate::prepare` refuses this earlier.
-    if plotter.transport == TransportSpec::Simulator {
-        return Err(CommandError::Refused(
-            crate::calibrate::SERIES_TO_SIMULATOR.into(),
-        ));
-    }
-    let mut log = log_entry(s, &sum, result.job.bytes.len(), plotter, &name);
-    // The entry names what the job really cut: its own strategy, and for
-    // a calibration row only pieces (its tiles), never the document's
-    // keep modes.
-    log.strategy = result.strategy;
-    if result.calibration.is_some() {
-        log.keep_mode = Some(KeepMode::Pieces.key().to_string());
-    }
-    log.calibration = result.calibration.clone();
-    if decision == GateDecision::NeedsConfirmation {
-        s.request_confirmation(
-            name,
-            plotter.id.clone(),
-            plotter.transport.clone(),
-            job,
-            sum,
-            log,
-        );
-        return Err(CommandError::Refused(WAITING.into()));
-    }
-    let report = deliver_built(s, &plotter.transport, &job, &name, origin)?;
-    let mut value = sent_json(&report, &sum);
-    log_sent(s, log, &plotter.transport, &report, &mut value);
-    result.sent = Some(report);
-    s.doc_mut().set_last_sent(result);
-    Ok(value)
+    let sent = click.freeze(None)?.send()?;
+    Ok(sent.land(s))
 }
 
 /// The reply of a send to the simulator: nothing is written, cut, logged
@@ -1791,72 +1705,25 @@ pub(crate) fn simulator_finish(
 }
 
 /// A send of the active document to the simulator, all under the lock
-/// (a caller that holds it, like [`Session::execute`]). The window and the
-/// MCP server plan and simulate off the lock (`crate::unlocked`).
+/// (a caller that holds it, like [`Session::execute`]): the reply and the
+/// run. The window and the MCP server plan and simulate off the lock
+/// (`crate::unlocked`).
 fn send_to_simulator(
     s: &mut Session,
     plotter: &PlotterProfile,
     origin: Origin,
-) -> Result<Value, CommandError> {
+) -> Result<(Value, Arc<crate::simulate::SimRun>), CommandError> {
     let run = match simulator_prepare(s, plotter, origin)? {
         SimulatorSend::Ready(run) => run,
         SimulatorSend::Compute(input) => Arc::new(crate::simulate::compute(*input)?),
     };
-    simulator_finish(s, run)
-}
-
-/// The cut log entry of the active document's job, without its id, time
-/// and target, which [`log_sent`] fills in once the job went out.
-fn log_entry(
-    s: &Session,
-    summary: &JobSummary,
-    bytes: usize,
-    plotter: &PlotterProfile,
-    name: &str,
-) -> cutlog::CutEntry {
-    let st = s.doc();
-    let job = &st.document.job;
-    let material = s.profiles.material(&job.material_id).ok();
-    let mat = crate::commands::effective_media(plotter, job)
-        .ok()
-        .map(|(m, _)| (m.id.clone(), m.name.clone()));
-    let (mat_id, mat) = mat.unwrap_or_else(|| (job.media_id.clone(), job.media_id.clone()));
-    cutlog::CutEntry {
-        id: String::new(),
-        date: String::new(),
-        document: st
-            .path
-            .as_ref()
-            .and_then(|p| p.file_stem())
-            .map_or_else(|| name.to_string(), |n| n.to_string_lossy().into_owned()),
-        path: st.path.clone(),
-        plotter_id: plotter.id.clone(),
-        plotter: plotter.name.clone(),
-        material_id: job.material_id.clone(),
-        material: material.map_or_else(|| job.material_id.clone(), |m| m.name),
-        mat_id,
-        mat,
-        speed: summary.speed,
-        force: summary.force,
-        passes: summary.passes,
-        strategy: job.strategy,
-        keep_mode: keep_mode_of(&st.document),
-        size: cutlog::JobSize {
-            bytes,
-            toolpaths: summary.toolpaths,
-            cut_mm: summary.cut_mm,
-            travel_mm: summary.travel_mm,
-        },
-        target: cutlog::Target::Usb,
-        calibration: None,
-        outcome: None,
-    }
+    Ok((simulator_finish(s, Arc::clone(&run))?, run))
 }
 
 /// The keep mode of the objects a job cuts (visible, not skipped), for
 /// the cut log: its name when they all share it, "mixed" when they do
 /// not, `None` when nothing is cut.
-fn keep_mode_of(doc: &Document) -> Option<String> {
+pub(crate) fn keep_mode_of(doc: &Document) -> Option<String> {
     let mut modes = doc
         .objects
         .iter()
@@ -1870,130 +1737,10 @@ fn keep_mode_of(doc: &Document) -> Option<String> {
     })
 }
 
-/// Appends a completed send to the cut log and says so in the reply
-/// (`cut_log_entry`). A log that cannot be written never fails the send:
-/// the reply says why instead (`cut_log_error`).
-pub(crate) fn log_sent(
-    s: &mut Session,
-    mut entry: cutlog::CutEntry,
-    transport: &TransportSpec,
-    report: &SendReport,
-    value: &mut Value,
-) {
-    entry.id = cutlog::new_id();
-    entry.date = cutlog::now();
-    entry.target = match transport {
-        TransportSpec::File { .. } => cutlog::Target::File {
-            files: report.files.clone(),
-        },
-        TransportSpec::Usb { .. } => cutlog::Target::Usb,
-        // `send_built` answers a simulator send before anything is logged.
-        TransportSpec::Simulator => return,
-    };
-    match s.log_cut(&entry) {
-        Ok(()) => value["cut_log_entry"] = entry.id.into(),
-        Err(e) => {
-            value["cut_log_error"] =
-                format!("The job was sent, but the cut log could not be written: {e}").into();
-        }
-    }
-}
-
-/// Runs the safety check. Only a checked job can be sent or wait for
-/// confirmation, so an unsafe job is refused at once and nothing is sent.
+/// Runs the safety check. Only a checked job can be sent, so an unsafe
+/// job is refused at once and nothing is sent.
 fn checked(job: EmittedJob) -> Result<CheckedJob, CommandError> {
     CheckedJob::check(job).map_err(|e| CommandError::Failed(TransportError::Unsafe(e).to_string()))
-}
-
-/// Sends an already built job through `transport`. The gate must have
-/// allowed it, or the person confirmed it (`confirm_pending`).
-pub(crate) fn deliver_built(
-    s: &mut Session,
-    transport: &TransportSpec,
-    job: &CheckedJob,
-    name: &str,
-    origin: Origin,
-) -> Result<SendReport, CommandError> {
-    match transport {
-        TransportSpec::File {
-            directory,
-            extension,
-        } => {
-            // Only the folder that is actually used must be absolute.
-            let picked = match (directory.as_deref(), s.prefs.output_dir.as_deref()) {
-                (Some(d), _) => Some(("The plotter profile's output folder", d)),
-                (None, Some(d)) => Some(("The output folder in the preferences", d)),
-                (None, None) => None,
-            };
-            if let Some((what, dir)) = picked
-                && !dir.is_absolute()
-            {
-                return Err(CommandError::Refused(format!(
-                    "{what} '{}' is not an absolute path. Set a full path, like /Users/me/Cuts or C:\\Cuts.",
-                    dir.display()
-                )));
-            }
-            let dir = file_output_dir(
-                directory.as_deref(),
-                s.prefs.output_dir.as_deref(),
-                &s.config_dir,
-            );
-            // Resolved once: the check and the write see the same folder, so
-            // a link swapped in after the check cannot redirect the job. A
-            // folder that cannot be resolved (a `..` after a folder that does
-            // not exist) is never guessed: agents are refused, people get an
-            // error.
-            let target = match resolve_strict(&dir, usize::MAX) {
-                Ok(target) => target,
-                Err(_) if origin == Origin::Agent => {
-                    return Err(CommandError::Refused(format!(
-                        "agents may not write into the FlatCraft config directory ({}), and the output folder {} cannot be resolved",
-                        s.config_dir.display(),
-                        dir.display()
-                    )));
-                }
-                Err(e) => {
-                    return Err(CommandError::Failed(format!(
-                        "cannot use the output folder {}: {e}",
-                        dir.display()
-                    )));
-                }
-            };
-            if origin == Origin::Agent && !agent_may_write(&target, &dir, &s.config_dir) {
-                return Err(CommandError::Refused(format!(
-                    "agents may not write into the FlatCraft config directory ({})",
-                    s.config_dir.display()
-                )));
-            }
-            // Opened along the checked path without following links: the
-            // handle is the folder that was checked, or the open fails. The
-            // folders still missing below it are made through it.
-            #[cfg(test)]
-            crate::commands::project::tests::between_check_and_open();
-            let (base, missing) = flatcraft_device::fsio::Dir::open_deepest(&target)
-                .map_err(|e| {
-                    CommandError::Failed(format!("cannot create {}: {e}", dir.display()))
-                })?;
-            #[cfg(test)]
-            crate::commands::project::tests::between_check_and_write();
-            // Reports and errors name the folder as the person gave it.
-            FileTransport::in_checked_dir(base, missing, extension.clone())
-                .with_shown_dir(dir)
-                .send_job(job, name, &mut s.byte_log)
-        }
-        TransportSpec::Usb { .. } => Err(TransportError::NotAvailable(USB_NOT_AVAILABLE.into())),
-        // `send_built` answers a simulator send itself: nothing is delivered.
-        TransportSpec::Simulator => return Err(internal_error("job.send")),
-    }
-    .map_err(transport_error)
-}
-
-fn transport_error(e: TransportError) -> CommandError {
-    match e {
-        TransportError::NotAvailable(msg) => CommandError::Refused(msg),
-        e @ TransportError::Unsafe(_) => CommandError::Failed(e.to_string()),
-        TransportError::Io(msg) => CommandError::Failed(msg),
-    }
 }
 
 #[cfg(test)]
@@ -2094,179 +1841,6 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
-    const SQUARE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="20" y="20" width="30" height="30"/></svg>"#;
-
-    /// A link in the output folder's path re-pointed into the config dir
-    /// between the agent check and the write: the job still goes to the
-    /// folder that was checked, and the report names the folder as given.
-    #[cfg(unix)]
-    #[test]
-    fn a_link_re_pointed_after_the_check_does_not_redirect_file_output() {
-        let config = tempfile::tempdir().unwrap();
-        let elsewhere = tempfile::tempdir().unwrap();
-        let real = elsewhere.path().join("real");
-        std::fs::create_dir_all(real.join("jobs")).unwrap();
-        let via = elsewhere.path().join("via");
-        std::os::unix::fs::symlink(&real, &via).unwrap();
-        let out = via.join("jobs");
-        let profiles = flatcraft_device::ProfileStore::load(config.path()).unwrap();
-        let prefs = crate::prefs::Preferences {
-            output_dir: Some(out.clone()),
-            ..Default::default()
-        };
-        let mut s = Session::new(profiles, prefs, false, config.path().to_path_buf());
-        s.execute(
-            "object.import_svg",
-            json!({ "svg": SQUARE, "name": "sq" }),
-            Origin::User,
-        )
-        .unwrap();
-        let cfg = config.path().to_path_buf();
-        std::fs::create_dir(cfg.join("jobs")).unwrap();
-        let link = via.clone();
-        crate::commands::project::tests::set_between(move || {
-            std::fs::remove_file(&link).unwrap();
-            std::os::unix::fs::symlink(&cfg, &link).unwrap();
-        });
-        let r = s
-            .execute("job.send", json!({ "name": "swap" }), Origin::Agent)
-            .unwrap();
-        assert!(
-            !config.path().join("jobs/swap.gpgl").exists(),
-            "the job went through the re-pointed link"
-        );
-        assert!(real.join("jobs/swap.gpgl").exists());
-        let files: Vec<PathBuf> = r["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|f| PathBuf::from(f.as_str().unwrap()))
-            .collect();
-        assert_eq!(files[0], out.join("swap.gpgl"), "the folder as given");
-    }
-
-    /// A real output folder on the resolved path, moved away and replaced
-    /// by a link to the config dir after the check, does not redirect File
-    /// Output: the files land in the folder that was checked, also in a
-    /// subfolder that is made only after the check.
-    #[cfg(unix)]
-    #[test]
-    fn a_folder_swapped_for_a_link_after_the_check_does_not_redirect_file_output() {
-        for sub in ["", "new/jobs"] {
-            let config = tempfile::tempdir().unwrap();
-            let elsewhere = tempfile::tempdir().unwrap();
-            let real = elsewhere.path().join("real");
-            std::fs::create_dir(&real).unwrap();
-            let out = if sub.is_empty() {
-                real.clone()
-            } else {
-                real.join(sub)
-            };
-            let profiles = flatcraft_device::ProfileStore::load(config.path()).unwrap();
-            let prefs = crate::prefs::Preferences {
-                output_dir: Some(out.clone()),
-                ..Default::default()
-            };
-            let mut s = Session::new(profiles, prefs, false, config.path().to_path_buf());
-            s.execute(
-                "object.import_svg",
-                json!({ "svg": SQUARE, "name": "sq" }),
-                Origin::User,
-            )
-            .unwrap();
-            // The send's own cut log line is the one thing it adds there.
-            let listing = |d: &Path| {
-                let mut v: Vec<_> = std::fs::read_dir(d)
-                    .unwrap()
-                    .map(|e| e.unwrap().file_name())
-                    .filter(|n| n != crate::cutlog::FILE && n != crate::cutlog::LOCK_FILE)
-                    .collect();
-                v.sort();
-                v
-            };
-            let before = listing(config.path());
-            let moved = elsewhere.path().join("moved");
-            let (from, to, cfg) = (real.clone(), moved.clone(), config.path().to_path_buf());
-            crate::commands::project::tests::set_between(move || {
-                std::fs::rename(&from, &to).unwrap();
-                std::os::unix::fs::symlink(&cfg, &from).unwrap();
-            });
-            let r = s
-                .execute("job.send", json!({ "name": "swap" }), Origin::Agent)
-                .unwrap();
-            assert_eq!(
-                listing(config.path()),
-                before,
-                "{sub:?}: the job went into the config dir"
-            );
-            assert!(moved.join(sub).join("swap.gpgl").is_file(), "{sub:?}");
-            let first = PathBuf::from(r["files"][0].as_str().unwrap());
-            assert_eq!(first, out.join("swap.gpgl"), "the folder as given");
-        }
-    }
-
-    /// Errors name the output folder as the person set it, not the folder
-    /// it resolves to.
-    #[cfg(unix)]
-    #[test]
-    fn file_output_errors_name_the_folder_as_given() {
-        let config = tempfile::tempdir().unwrap();
-        let elsewhere = tempfile::tempdir().unwrap();
-        let real = elsewhere.path().join("real");
-        std::fs::create_dir(&real).unwrap();
-        // A file where the job folder should be: creating it fails.
-        std::fs::write(real.join("jobs"), "not a folder").unwrap();
-        let via = elsewhere.path().join("via");
-        std::os::unix::fs::symlink(&real, &via).unwrap();
-        let profiles = flatcraft_device::ProfileStore::load(config.path()).unwrap();
-        let prefs = crate::prefs::Preferences {
-            output_dir: Some(via.join("jobs")),
-            ..Default::default()
-        };
-        let mut s = Session::new(profiles, prefs, false, config.path().to_path_buf());
-        s.execute(
-            "object.import_svg",
-            json!({ "svg": SQUARE, "name": "sq" }),
-            Origin::User,
-        )
-        .unwrap();
-        let e = s
-            .execute("job.send", json!({ "name": "named" }), Origin::User)
-            .unwrap_err()
-            .to_string();
-        assert!(e.contains(&via.join("jobs").display().to_string()), "{e}");
-        assert!(!e.contains("real"), "{e}");
-    }
-
-    /// An output folder an agent names with a `..` after a folder that does
-    /// not exist is refused, not guessed.
-    #[cfg(unix)]
-    #[test]
-    fn an_unresolvable_output_folder_is_not_guessed() {
-        let config = tempfile::tempdir().unwrap();
-        let elsewhere = tempfile::tempdir().unwrap();
-        std::os::unix::fs::symlink(config.path(), elsewhere.path().join("cfglink")).unwrap();
-        let dir = elsewhere.path().join("cfglink/nonexist/../jobs");
-        let profiles = flatcraft_device::ProfileStore::load(config.path()).unwrap();
-        let prefs = crate::prefs::Preferences {
-            output_dir: Some(dir),
-            ..Default::default()
-        };
-        let mut s = Session::new(profiles, prefs, false, config.path().to_path_buf());
-        s.execute(
-            "object.import_svg",
-            json!({ "svg": SQUARE, "name": "sq" }),
-            Origin::User,
-        )
-        .unwrap();
-        let e = s
-            .execute("job.send", json!({ "name": "dots" }), Origin::Agent)
-            .unwrap_err();
-        assert!(matches!(e, CommandError::Refused(_)), "{e}");
-        assert!(!config.path().join("jobs").exists());
-    }
-
     #[test]
     fn user_fixable_emit_errors_are_refusals() {
         let refused = [
@@ -2363,7 +1937,7 @@ mod tests {
     }
 
     #[test]
-    fn unsafe_bytes_never_wait_for_confirmation() {
+    fn unsafe_bytes_are_never_sent() {
         let bad = EmittedJob {
             bytes: b"FB1\x03H\x03".to_vec(),
             listing: vec![],
@@ -2384,14 +1958,5 @@ mod tests {
             collapsed: vec![],
         };
         checked(good).unwrap();
-    }
-
-    #[test]
-    fn unsafe_bytes_keep_the_transport_text() {
-        let e = TransportError::Unsafe(flatcraft_device::gpgl::SafetyError::NotTerminated);
-        assert_eq!(
-            transport_error(e.clone()),
-            CommandError::Failed(e.to_string())
-        );
     }
 }

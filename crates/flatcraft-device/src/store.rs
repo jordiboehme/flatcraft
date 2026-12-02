@@ -88,6 +88,12 @@ pub struct PresetInfo {
     /// [`crate::profile::simulator_id`]): not a preset, never saved,
     /// edited or deleted. Lists of presets to edit leave it out.
     pub simulator: bool,
+    /// A developer-only preset (the test machine): lists leave it out
+    /// unless the developer switch is on.
+    pub developer: bool,
+    /// How to bring an exported file into the other program (export
+    /// presets).
+    pub import_hint: Option<String>,
 }
 
 /// The dotted key of `k` below `prefix` (the top level: an empty prefix).
@@ -290,6 +296,38 @@ fn no_simulator_transport(p: &PlotterProfile) -> Result<(), ProfileError> {
     Ok(())
 }
 
+/// Plotter-language values a GPGL machine must have (own or inherited).
+/// Export machines may leave them out.
+const GPGL_REQUIRED_KEYS: &[&str] = &[
+    "units_per_mm",
+    "axis",
+    "scale_x",
+    "scale_y",
+    "knife_compensation",
+    "blade_offset_mm",
+    "speed_range",
+    "force_range",
+    "passes_range",
+    "capabilities",
+    "flatten_tolerance_mm",
+];
+
+fn require_gpgl_keys(id: &str, t: &Table) -> Result<(), ProfileError> {
+    let is_gpgl = t
+        .get("protocol")
+        .and_then(Value::as_table)
+        .is_some_and(|p| p.contains_key("Gpgl"));
+    if is_gpgl && let Some(k) = GPGL_REQUIRED_KEYS.iter().find(|k| !t.contains_key(**k)) {
+        return Err(invalid(
+            id,
+            format!(
+                "a GPGL machine needs '{k}' (set it here or inherit it from a preset that has it)"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Ids are kebab-case: `^[a-z0-9]+(-[a-z0-9]+)*$`.
 fn validate_id(id: &str) -> Result<(), ProfileError> {
     let ok = !id.is_empty()
@@ -391,6 +429,7 @@ struct Resolved {
     plotters: HashMap<String, PlotterProfile>,
     materials: HashMap<String, MaterialProfile>,
     plotter_list: Option<Vec<PresetInfo>>,
+    developer_list: Option<Vec<PresetInfo>>,
 }
 
 impl Clone for ProfileStore {
@@ -752,21 +791,33 @@ impl ProfileStore {
         let mut v: Vec<PresetInfo> = self
             .map(kind)
             .iter()
-            .map(|(id, e)| PresetInfo {
-                id: id.clone(),
-                name: e
-                    .table
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or(id)
-                    .to_string(),
-                system: e.system,
-                inherits: e
-                    .table
-                    .get("inherits")
-                    .and_then(Value::as_str)
-                    .map(str::to_string),
-                simulator: false,
+            .map(|(id, e)| {
+                // Inherited values count: a copy of the test machine is
+                // still a developer preset.
+                let resolved = (kind == Kind::Plotter)
+                    .then(|| self.resolve_table(kind, id, &mut Vec::new()).ok())
+                    .flatten();
+                let from_resolved = |key: &str| resolved.as_ref().and_then(|t| t.get(key));
+                PresetInfo {
+                    id: id.clone(),
+                    name: e
+                        .table
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or(id)
+                        .to_string(),
+                    system: e.system,
+                    inherits: e
+                        .table
+                        .get("inherits")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    simulator: false,
+                    developer: from_resolved("transport").and_then(Value::as_str) == Some("Test"),
+                    import_hint: from_resolved("import_hint")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                }
             })
             .collect();
         // System presets first, each part by name as the lists show them.
@@ -779,6 +830,22 @@ impl ProfileStore {
         v
     }
 
+    /// The developer presets (the test machine and its copies), which
+    /// [`ProfileStore::plotters`] leaves out: the window offers them only
+    /// while the developer switch is on. Cached like that list.
+    pub fn developer_plotters(&self) -> Vec<PresetInfo> {
+        if let Some(list) = &self.resolved().developer_list {
+            return list.clone();
+        }
+        let out: Vec<PresetInfo> = self
+            .infos(Kind::Plotter)
+            .into_iter()
+            .filter(|i| i.developer)
+            .collect();
+        self.resolved().developer_list = Some(out.clone());
+        out
+    }
+
     /// The plotter presets, system ones first, each followed by its
     /// simulator entry when it is a real plotter (not File Output) that
     /// resolves: id `simulator:<id>`, named "Simulator (<name>)",
@@ -789,7 +856,13 @@ impl ProfileStore {
             return list.clone();
         }
         let mut out = Vec::new();
-        for info in self.infos(Kind::Plotter) {
+        // Developer presets (the test machine) are hidden: the developer
+        // switch does not exist yet, so it counts as off.
+        for info in self
+            .infos(Kind::Plotter)
+            .into_iter()
+            .filter(|i| !i.developer)
+        {
             let sim = self
                 .simulator(&simulator_id(&info.id))
                 .ok()
@@ -799,6 +872,8 @@ impl ProfileStore {
                     system: info.system,
                     inherits: None,
                     simulator: true,
+                    developer: false,
+                    import_hint: None,
                 });
             out.push(info);
             out.extend(sim);
@@ -876,6 +951,9 @@ impl ProfileStore {
                 Some(n) => table.insert(NOTES_KEY.into(), Value::String(n.clone())),
                 None => table.remove(NOTES_KEY),
             };
+        }
+        if kind == Kind::Plotter {
+            require_gpgl_keys(id, &table)?;
         }
         table
             .try_into()

@@ -1,5 +1,6 @@
 //! The window's long commands (import, trace, reload, relink, open,
-//! export, a send that has to be planned first) on a worker thread, through the engine's unlocked path
+//! export, a send to the Simulator) on a worker thread, through the
+//! engine's unlocked path
 //! (`flatcraft_engine::unlocked`): the session lock is held only for the
 //! snapshot and the store, so the window keeps drawing and an agent keeps
 //! working. One runs at a time, in the order they were asked for, so a
@@ -51,28 +52,15 @@ pub enum Work {
     /// sent ([`flatcraft_engine::unlocked::send_to_simulator`]). A
     /// simulation is no test cut: it folds no test cut card.
     SimulatorSend { doc_id: u64, plotter_id: String },
-    /// Send of the document `doc_id` to the plotter `plotter_id` (not a
-    /// simulator) when the job the window showed is no longer the one of
-    /// the document: it is planned again off the lock and sent while the
-    /// document stays as it was ([`flatcraft_engine::unlocked::send_planned`]).
-    /// `material` is the document's material at the click: its test cut
-    /// card folds when the send went through.
-    Send {
-        doc_id: u64,
-        plotter_id: String,
-        material: Option<String>,
-    },
 }
 
 impl Work {
-    /// The document of a send, and the material whose test cut card
-    /// folds when it went through; `None` for other work.
-    pub fn send(&self) -> Option<(u64, Option<&str>)> {
+    /// The document of a send to the Simulator; `None` for other work.
+    /// (A send to a machine is the runner's job, see
+    /// `FlatCraftApp::send`.)
+    pub fn send(&self) -> Option<u64> {
         match self {
-            Work::SimulatorSend { doc_id, .. } => Some((*doc_id, None)),
-            Work::Send {
-                doc_id, material, ..
-            } => Some((*doc_id, material.as_deref())),
+            Work::SimulatorSend { doc_id, .. } => Some(*doc_id),
             _ => None,
         }
     }
@@ -110,7 +98,7 @@ impl LongJob {
         match &self.work {
             Work::Command { command, .. } => command,
             Work::Open(_) | Work::Sample { .. } => "project.open",
-            Work::SimulatorSend { .. } | Work::Send { .. } => "job.send",
+            Work::SimulatorSend { .. } => "job.send",
         }
     }
 
@@ -227,7 +215,7 @@ impl LongJobs {
             .iter()
             .map(|(j, _)| j)
             .chain(self.queue.iter())
-            .any(|j| j.work.send().is_some_and(|(d, _)| d == doc_id))
+            .any(|j| j.work.send() == Some(doc_id))
     }
 
     /// Queues `job`.
@@ -313,8 +301,5 @@ pub fn run(session: &SharedSession, work: Work) -> Result<Value, CommandError> {
         Work::SimulatorSend {
             doc_id, plotter_id, ..
         } => unlocked::send_to_simulator(session, doc_id, &plotter_id, Origin::User),
-        Work::Send {
-            doc_id, plotter_id, ..
-        } => unlocked::send_planned(session, doc_id, &plotter_id, None, true),
     }
 }

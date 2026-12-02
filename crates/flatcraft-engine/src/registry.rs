@@ -1,8 +1,8 @@
 //! Command registry. The GUI, the MCP server and tests call the same commands.
 
 use crate::commands::{
-    arrange, check, edit, export, group, job, notes, object, profiles, project, selection, sources,
-    tools,
+    arrange, check, edit, export, group, job, jobs, machines, notes, object, profiles, project,
+    selection, sources, tools,
 };
 use crate::session::{CommandError, Origin, Session};
 
@@ -95,6 +95,14 @@ static ALL: &[&dyn Command] = &[
     &job::JobSend,
     &job::JobHistory,
     &job::JobTroubleshoot,
+    &machines::MachinesList,
+    &machines::MachinesSetFolder,
+    &jobs::JobsList,
+    &jobs::JobsGet,
+    &jobs::JobsStart,
+    &jobs::JobsPause,
+    &jobs::JobsStop,
+    &jobs::JobsCancel,
     &tools::ToolsTestPatterns,
     &tools::ToolsTestShape,
     &tools::ToolsOffsetSeries,

@@ -70,11 +70,16 @@ pub struct Preferences {
     pub default_material: String,
     pub theme: Theme,
     pub recent_projects: Vec<PathBuf>,
-    /// Where File Output writes when the plotter profile names no directory.
-    /// `None` means `<Documents>/FlatCraft Output`.
-    /// A folder with a `..` after a folder that does not exist is refused.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub output_dir: Option<PathBuf>,
+    /// Show the developer machines (the test machine). Off by default; only
+    /// the Settings window writes it (a UI preference); no registry command
+    /// reads or changes it.
+    pub developer: bool,
+    /// "Reach the start button with the keyboard": the start check's start
+    /// button takes the keyboard focus (Tab) and Enter or Space presses
+    /// it. Off by default: only a click starts the knife. Only the
+    /// Settings window writes it (a UI preference); no registry command
+    /// reads or changes it.
+    pub keyboard_start: bool,
     /// Reload changed linked files without asking (the GUI checks on project
     /// open and when the window gets focus). Only the `changed` ids of
     /// `document.check_sources` are reloaded, never `missing` or
@@ -301,7 +306,8 @@ impl Default for Preferences {
             default_material: "copy-paper".into(),
             theme: Theme::System,
             recent_projects: Vec::new(),
-            output_dir: None,
+            developer: false,
+            keyboard_start: false,
             auto_reload: false,
             rotate_each: false,
             ribbon_pins: default_ribbon_pins(),
@@ -463,6 +469,13 @@ fn back_up(config_dir: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     Err(io::Error::other(
         "no free name for a copy of the broken preferences",
     ))
+}
+
+/// The person's Documents folder, if the system has one: where the folder
+/// picker of a machine without a folder starts. Only `main` calls this
+/// and hands it to the window; library code and tests get a path.
+pub fn documents_dir() -> Option<PathBuf> {
+    directories::UserDirs::new().and_then(|u| u.document_dir().map(Path::to_path_buf))
 }
 
 /// The config dir: `FLATCRAFT_CONFIG_DIR` if set, else the platform config dir

@@ -1,0 +1,1105 @@
+//! The job runner: queues per machine, steps, the start check, stop and
+//! failures, with scripted transports.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use flatcraft_core::document::{Step, StepId, Tool};
+use flatcraft_device::bytelog::ByteLog;
+use flatcraft_device::gpgl::CheckedJob;
+use flatcraft_device::{
+    Checkpoint, PlotterProfile, PresetInfo, ProfileStore, RunControl, SendReport, Transport,
+    TransportError,
+};
+use flatcraft_engine::cutlog::{self, JobEnd, Target, Verdict};
+use flatcraft_engine::jobs::runner::OutputFolder;
+use flatcraft_engine::jobs::{
+    CheckReason, FrozenJob, JobId, JobRunner, JobState, Payload, StepState, TransportFactory,
+    freeze, snapshot_of,
+};
+use flatcraft_engine::machines::{Machine, Machines};
+use flatcraft_engine::prefs::Preferences;
+use flatcraft_engine::session::{CommandError, Origin, Session};
+use serde_json::json;
+
+// ------------------------------------------------------------ the fake
+
+/// What the scripted transports share with the test.
+#[derive(Default)]
+struct Script {
+    state: Mutex<ScriptState>,
+    cv: Condvar,
+}
+
+#[derive(Default)]
+struct ScriptState {
+    /// Every send that started: machine name, job name, bytes.
+    sent: Vec<(String, String, Vec<u8>)>,
+    /// Machines whose transports wait for a permit before each unit.
+    gated: HashMap<String, usize>,
+    /// Machines whose transport waits for a permit right now, with the
+    /// unit it waits to do (1-based).
+    blocked: HashMap<String, usize>,
+    /// Machines whose next send fails after its first unit, with this text.
+    fail: HashMap<String, String>,
+}
+
+#[derive(Clone, Default)]
+struct Fake(Arc<Script>);
+
+impl Fake {
+    fn sent(&self) -> Vec<(String, String, Vec<u8>)> {
+        self.0.state.lock().unwrap().sent.clone()
+    }
+    fn gate(&self, machine: &str) {
+        self.0.state.lock().unwrap().gated.insert(machine.into(), 0);
+    }
+    fn release(&self, machine: &str, n: usize) {
+        let mut st = self.0.state.lock().unwrap();
+        *st.gated.get_mut(machine).unwrap() += n;
+        self.0.cv.notify_all();
+    }
+    /// Waits until the transport of `machine` waits for the permit of
+    /// unit `unit`.
+    fn wait_blocked(&self, machine: &str, unit: usize) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut st = self.0.state.lock().unwrap();
+        while st.blocked.get(machine) != Some(&unit) {
+            let now = Instant::now();
+            assert!(now < deadline, "{machine} never waited for unit {unit}");
+            st = self.0.cv.wait_timeout(st, deadline - now).unwrap().0;
+        }
+    }
+
+    fn fail_next(&self, machine: &str, why: &str) {
+        let mut st = self.0.state.lock().unwrap();
+        st.fail.insert(machine.into(), why.into());
+    }
+}
+
+/// Units of work per send: a checkpoint before each.
+const UNITS: usize = 2;
+
+struct FakeTransport {
+    script: Arc<Script>,
+    machine: String,
+    folder: Option<PathBuf>,
+}
+
+impl Transport for FakeTransport {
+    fn send_job(
+        &mut self,
+        job: &CheckedJob,
+        name: &str,
+        _log: &mut ByteLog,
+        ctl: &mut dyn RunControl,
+    ) -> Result<SendReport, TransportError> {
+        let fail = {
+            let mut st = self.script.state.lock().unwrap();
+            st.sent
+                .push((self.machine.clone(), name.to_string(), job.bytes.clone()));
+            st.fail.remove(&self.machine)
+        };
+        // Says it started, so a waiting test wakes up.
+        ctl.progress(0.0);
+        for k in 1..=UNITS {
+            if ctl.checkpoint() == Checkpoint::Stop {
+                return Err(TransportError::Stopped);
+            }
+            {
+                let mut st = self.script.state.lock().unwrap();
+                while st.gated.get(&self.machine) == Some(&0) {
+                    st.blocked.insert(self.machine.clone(), k);
+                    self.script.cv.notify_all();
+                    st = self.script.cv.wait(st).unwrap();
+                }
+                st.blocked.remove(&self.machine);
+                if let Some(n) = st.gated.get_mut(&self.machine) {
+                    *n -= 1;
+                }
+            }
+            if let Some(why) = &fail {
+                return Err(TransportError::Io(why.clone()));
+            }
+            ctl.progress(k as f64 / UNITS as f64);
+        }
+        Ok(SendReport {
+            files: self
+                .folder
+                .iter()
+                .map(|f| f.join(format!("{name}.gpgl")))
+                .collect(),
+            bytes_sent: job.bytes.len(),
+        })
+    }
+}
+
+impl TransportFactory for Fake {
+    fn open(
+        &self,
+        machine: &Machine,
+        _profile: &PlotterProfile,
+        folder: Option<OutputFolder>,
+        _estimate_s: f64,
+    ) -> Result<Box<dyn Transport + Send>, TransportError> {
+        Ok(Box::new(FakeTransport {
+            script: Arc::clone(&self.0),
+            machine: machine.name.clone(),
+            folder: folder.map(|f| f.shown),
+        }))
+    }
+}
+
+// ------------------------------------------------------------ setup
+
+struct Bench {
+    config: tempfile::TempDir,
+    out: tempfile::TempDir,
+    s: Session,
+    fake: Fake,
+    changed: Arc<(Mutex<u64>, Condvar)>,
+}
+
+fn preset(id: &str, name: &str) -> PresetInfo {
+    PresetInfo {
+        id: id.into(),
+        name: name.into(),
+        system: true,
+        inherits: None,
+        simulator: false,
+        developer: id == "test-machine",
+        import_hint: None,
+    }
+}
+
+const SQUARE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="20" y="20" width="30" height="30"/></svg>"#;
+const SMALL: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="60" y="60" width="10" height="10"/></svg>"#;
+
+/// A session whose machines are File Output, "Bench" and "Bench 2" (test
+/// machines) and "Cricut" (an export machine), with the scripted
+/// transports and a square on the mat.
+fn bench() -> Bench {
+    bench_with(|_| {}, true)
+}
+
+/// [`bench`] with the machines changed by `setup` before the session
+/// loads them, on the scripted transports when `fake`, else the real ones.
+fn bench_with(setup: impl FnOnce(&mut Machines), fake_transports: bool) -> Bench {
+    let config = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let mut m = Machines::seeded(Some(out.path().to_path_buf()));
+    let a = m.add(&preset("test-machine", "Bench"), false);
+    let b = m.add(&preset("test-machine", "Bench 2"), false);
+    assert_ne!(a, b);
+    let cricut = m.add(&preset("cricut-design-space-svg", "Cricut"), true);
+    // The export machine saves into the same folder.
+    let export = m.list.iter_mut().find(|m| m.id == cricut).unwrap();
+    export.save_to = Some(flatcraft_engine::machines::SaveTo::Remember(Some(
+        out.path().to_path_buf(),
+    )));
+    setup(&mut m);
+    m.save(config.path()).unwrap();
+    let profiles = ProfileStore::load(config.path()).unwrap();
+    let prefs = Preferences {
+        developer: true,
+        ..Preferences::default()
+    };
+    let mut s = Session::new(profiles, prefs, false, config.path().to_path_buf());
+    let fake = Fake::default();
+    if fake_transports {
+        s.use_transports(Box::new(fake.clone()));
+    }
+    let changed = Arc::new((Mutex::new(0u64), Condvar::new()));
+    let c = Arc::clone(&changed);
+    s.jobs.on_change(Box::new(move || {
+        *c.0.lock().unwrap() += 1;
+        c.1.notify_all();
+    }));
+    s.execute(
+        "object.import_svg",
+        json!({ "svg": SQUARE, "name": "square" }),
+        Origin::User,
+    )
+    .unwrap();
+    Bench {
+        config,
+        out,
+        s,
+        fake,
+        changed,
+    }
+}
+
+impl Bench {
+    fn machine(&self, name: &str) -> Machine {
+        self.s
+            .machines
+            .list
+            .iter()
+            .find(|m| m.name == name)
+            .unwrap_or_else(|| panic!("no machine {name}"))
+            .clone()
+    }
+
+    fn doc_id(&self) -> u64 {
+        self.s.doc().id()
+    }
+
+    /// The active document's job frozen for `machine`, named `name`.
+    fn frozen(&self, machine: &str, name: &str) -> FrozenJob {
+        let mut job = freeze(&self.s, self.doc_id(), &self.machine(machine), None)
+            .unwrap_or_else(|e| panic!("freeze failed: {e}"));
+        job.name = name.into();
+        job
+    }
+
+    fn submit(&self, machine: &str, name: &str) -> JobId {
+        self.s.jobs.submit(self.frozen(machine, name))
+    }
+
+    /// Adds a step after the first: `name`, with `tool`.
+    fn add_step(&mut self, name: &str, tool: Tool) {
+        let job = &mut self.s.doc_mut().document.job;
+        let material = job.primary().material_id.clone();
+        let mut step = Step::new(StepId(2), name, material);
+        step.tool = tool;
+        step.note = "Leave the mat in.".into();
+        job.steps.push(step);
+    }
+
+    fn state(&self, id: JobId) -> JobState {
+        self.s.jobs.get(id).expect("job is listed").state
+    }
+
+    /// Waits until `f` holds, woken by the runner's `on_change`.
+    fn wait(&self, what: &str, f: impl Fn(&JobRunner) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let (m, cv) = &*self.changed;
+        let mut seen = m.lock().unwrap();
+        loop {
+            if f(&self.s.jobs) {
+                return;
+            }
+            let now = Instant::now();
+            assert!(
+                now < deadline,
+                "timed out waiting for {what}: {:#?}",
+                self.s.jobs.jobs()
+            );
+            seen = cv.wait_timeout(seen, deadline - now).unwrap().0;
+        }
+    }
+
+    fn wait_state(&self, id: JobId, what: &str, f: impl Fn(&JobState) -> bool) {
+        self.wait(what, |r| r.get(id).is_some_and(|v| f(&v.state)));
+    }
+
+    /// Waits for the start check of step 0.
+    fn wait_waiting(&self, id: JobId) -> flatcraft_engine::jobs::Check {
+        self.wait_check(id, 0)
+    }
+
+    /// Waits for the start check of step `step` (0-based).
+    fn wait_check(&self, id: JobId, step: usize) -> flatcraft_engine::jobs::Check {
+        self.wait_state(
+            id,
+            "the start check",
+            |s| matches!(s, JobState::Waiting(c) if c.step_index == step),
+        );
+        match self.state(id) {
+            JobState::Waiting(c) => c,
+            other => panic!("not waiting: {other:?}"),
+        }
+    }
+
+    fn wait_done(&self, id: JobId) {
+        self.wait_state(id, "done", |s| *s == JobState::Done);
+    }
+
+    fn log(&self) -> cutlog::CutLog {
+        cutlog::read(self.config.path())
+    }
+}
+
+fn steps(r: &JobRunner, id: JobId) -> Vec<StepState> {
+    r.get(id).unwrap().steps.iter().map(|(_, s)| *s).collect()
+}
+
+// ------------------------------------------------------------ tests
+
+#[test]
+fn a_file_job_runs_without_a_check_and_lands_in_the_cut_log() {
+    let b = bench();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (r, s2) = (Arc::clone(&b.s.jobs), Arc::clone(&seen));
+    b.s.jobs.on_change(Box::new(move || {
+        for v in r.jobs() {
+            s2.lock().unwrap().push(v.state);
+        }
+    }));
+    let file = b.machine("File Output");
+    let id = b.submit("File Output", "tags");
+    b.wait_done(id);
+    assert!(
+        !seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|s| matches!(s, JobState::Waiting(_))),
+        "a file job never waits for a check"
+    );
+    assert_eq!(b.fake.sent().len(), 1);
+    let view = b.s.jobs.get(id).unwrap();
+    assert_eq!(view.machine, file.id);
+    assert_eq!(view.machine_name, "File Output");
+    assert_eq!(view.files.len(), 1);
+    assert!(!b.s.jobs.busy());
+
+    let log = b.log();
+    assert_eq!(log.entries.len(), 1);
+    let e = &log.entries[0];
+    assert_eq!(e.machine_id.as_ref(), Some(&file.id));
+    assert_eq!(e.machine.as_deref(), Some("File Output"));
+    assert_eq!(e.end, Some(JobEnd::Done));
+    assert_eq!(e.steps.len(), 1);
+    assert_eq!(e.steps[0].state, StepState::Done);
+    assert_eq!(e.steps[0].tool, Tool::Blade);
+    assert_eq!(
+        e.target,
+        Target::File {
+            files: view.files.clone()
+        }
+    );
+    // The machine remembers what it was used with.
+    let m = Machines::read(b.config.path()).unwrap();
+    let r = &m.get(&file.id).unwrap().remembered;
+    assert!(r.last_used.is_some());
+    assert_eq!(r.material_id.as_deref(), Some(e.material_id.as_str()));
+    assert_eq!(r.mat_id.as_deref(), Some(e.mat_id.as_str()));
+    assert_eq!(r.tool, Some(Tool::Blade));
+}
+
+#[test]
+fn a_knife_job_waits_for_the_start_check() {
+    let b = bench();
+    let id = b.submit("Bench", "rocket");
+    let check = b.wait_waiting(id);
+    assert_eq!(check.reason, CheckReason::Start);
+    assert_eq!(check.job, "rocket");
+    assert_eq!(check.machine, "Bench");
+    assert!(check.connected);
+    assert_eq!((check.step_index, check.step_count), (0, 1));
+    assert!(b.s.jobs.busy());
+    assert!(b.fake.sent().is_empty(), "nothing moves before the check");
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_done(id);
+    assert_eq!(b.fake.sent().len(), 1);
+}
+
+#[test]
+fn two_steps_wait_between_steps_and_hold_the_machine() {
+    let mut b = bench();
+    b.add_step("Draw", Tool::Blade);
+    let first = b.submit("Bench", "two-steps");
+    let check = b.wait_waiting(first);
+    assert_eq!((check.step_index, check.step_count), (0, 2));
+    // A second job on the same machine waits behind both steps.
+    b.s.doc_mut().document.job.steps.truncate(1);
+    let second = b.submit("Bench", "after");
+    b.s.jobs.start(first, Origin::User, false).unwrap();
+    let check = b.wait_check(first, 1);
+    assert_eq!(check.reason, CheckReason::NextStep);
+    assert_eq!((check.step_index, check.step_name.as_str()), (1, "Draw"));
+    assert_eq!(check.note, "Leave the mat in.");
+    assert!(check.mat_stays_loaded);
+    assert_eq!(b.state(second), JobState::Queued);
+    assert_eq!(b.fake.sent().len(), 1);
+    assert_eq!(
+        steps(&b.s.jobs, first),
+        [StepState::Done, StepState::Pending]
+    );
+
+    b.s.jobs.start(first, Origin::User, false).unwrap();
+    b.wait_done(first);
+    let check = b.wait_waiting(second);
+    assert_eq!(check.reason, CheckReason::Start);
+    let sent = b.fake.sent();
+    assert_eq!(
+        sent.len(),
+        2,
+        "both steps of the first job ran before the second job"
+    );
+    // Each step is its own run, named after the job and the step.
+    assert_eq!(sent[0].1, "two-steps-1-Step_1");
+    assert_eq!(sent[1].1, "two-steps-2-Draw");
+}
+
+#[test]
+fn two_machines_run_in_parallel() {
+    let b = bench();
+    b.fake.gate("Bench");
+    b.fake.gate("Bench 2");
+    let one = b.submit("Bench", "one");
+    let two = b.submit("Bench 2", "two");
+    b.wait_waiting(one);
+    b.wait_waiting(two);
+    b.s.jobs.start(one, Origin::User, false).unwrap();
+    b.s.jobs.start(two, Origin::User, false).unwrap();
+    // Both machines are sending at once: neither finished its first unit.
+    b.wait("both sending", |_| b.fake.sent().len() == 2);
+    for id in [one, two] {
+        assert!(matches!(b.state(id), JobState::Running { .. }));
+    }
+    b.fake.release("Bench", UNITS);
+    b.fake.release("Bench 2", UNITS);
+    b.wait_done(one);
+    b.wait_done(two);
+}
+
+#[test]
+fn the_check_names_the_pen_to_blade_change() {
+    let mut b = bench();
+    b.s.doc_mut().document.job.primary_mut().tool = Tool::Pen;
+    b.add_step("Cut", Tool::Blade);
+    let id = b.submit("Bench", "card");
+    let check = b.wait_waiting(id);
+    assert_eq!(check.tool, flatcraft_engine::jobs::ToolLine::Pen);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    let check = b.wait_check(id, 1);
+    let setting = check
+        .tool
+        .setting()
+        .expect("the blade has a setting")
+        .to_string();
+    assert!(
+        check.changes.contains(&format!(
+            "The pen comes out, the blade goes in (set to {setting})."
+        )),
+        "{:?}",
+        check.changes
+    );
+}
+
+const AGENT_REFUSAL: &str = "The person has to start this at the FlatCraft window. They can turn on 'Allow agents to start cuts' in the preferences.";
+
+#[test]
+fn an_agent_cannot_start_without_the_preference() {
+    let b = bench();
+    let id = b.submit("Bench", "rocket");
+    b.wait_waiting(id);
+    assert_eq!(
+        b.s.jobs.start(id, Origin::Agent, false),
+        Err(CommandError::Refused(AGENT_REFUSAL.into()))
+    );
+    assert!(matches!(b.state(id), JobState::Waiting(_)));
+    assert!(b.fake.sent().is_empty());
+}
+
+#[test]
+fn an_agent_can_start_and_continue_with_the_preference() {
+    let mut b = bench();
+    b.add_step("Draw", Tool::Blade);
+    let id = b.submit("Bench", "rocket");
+    b.wait_waiting(id);
+    b.s.jobs.start(id, Origin::Agent, true).unwrap();
+    let check = b.wait_check(id, 1);
+    assert_eq!(check.reason, CheckReason::NextStep);
+    assert_eq!(
+        b.s.jobs.start(id, Origin::Agent, false),
+        Err(CommandError::Refused(AGENT_REFUSAL.into())),
+        "continuing is a start too"
+    );
+    b.s.jobs.start(id, Origin::Agent, true).unwrap();
+    b.wait_done(id);
+    assert_eq!(b.fake.sent().len(), 2);
+}
+
+#[test]
+fn stop_drops_the_remaining_steps() {
+    let mut b = bench();
+    b.add_step("Draw", Tool::Blade);
+    b.fake.gate("Bench");
+    let id = b.submit("Bench", "rocket");
+    b.wait_waiting(id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_state(id, "running", |s| matches!(s, JobState::Running { .. }));
+    b.s.jobs.stop(id);
+    // The transport finishes its unit and stops at the next checkpoint.
+    b.fake.release("Bench", 1);
+    b.wait_state(id, "stopped", |s| *s == JobState::Stopped);
+    assert_eq!(
+        steps(&b.s.jobs, id),
+        [StepState::Stopped, StepState::Pending]
+    );
+    assert_eq!(b.fake.sent().len(), 1, "the second step never runs");
+    assert!(!b.s.jobs.busy());
+    let log = b.log();
+    assert_eq!(log.entries.len(), 1);
+    assert_eq!(log.entries[0].end, Some(JobEnd::Stopped));
+    // A stop is no failure: the next job waits with a plain start.
+    b.s.doc_mut().document.job.steps.truncate(1);
+    let next = b.submit("Bench", "next");
+    assert_eq!(b.wait_waiting(next).reason, CheckReason::Start);
+}
+
+#[test]
+fn stop_between_steps_ends_the_job() {
+    let mut b = bench();
+    b.add_step("Draw", Tool::Blade);
+    let id = b.submit("Bench", "rocket");
+    b.wait_waiting(id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    assert_eq!(b.wait_check(id, 1).reason, CheckReason::NextStep);
+    b.s.jobs.stop(id);
+    b.wait_state(id, "stopped", |s| *s == JobState::Stopped);
+    assert_eq!(steps(&b.s.jobs, id), [StepState::Done, StepState::Pending]);
+    assert_eq!(b.fake.sent().len(), 1);
+}
+
+#[test]
+fn pause_and_resume_on_a_knife_machine_asks_again() {
+    let b = bench();
+    b.fake.gate("Bench");
+    let id = b.submit("Bench", "rocket");
+    b.wait_waiting(id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_state(id, "running", |s| matches!(s, JobState::Running { .. }));
+    b.s.jobs.pause(id);
+    assert!(matches!(b.state(id), JobState::Paused { .. }));
+    b.fake.release("Bench", 1);
+    b.s.jobs.resume(id);
+    let check = b.wait_waiting(id);
+    assert_eq!(check.reason, CheckReason::Resume);
+    assert_eq!(
+        b.s.jobs.start(id, Origin::Agent, false),
+        Err(CommandError::Refused(AGENT_REFUSAL.into()))
+    );
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.fake.release("Bench", 1);
+    b.wait_done(id);
+    assert_eq!(
+        b.fake.sent().len(),
+        1,
+        "a resume goes on, it does not send again"
+    );
+}
+
+#[test]
+fn cancel_removes_a_queued_job() {
+    let b = bench();
+    let first = b.submit("Bench", "first");
+    let second = b.submit("Bench", "second");
+    b.wait_waiting(first);
+    b.s.jobs.cancel(second);
+    assert_eq!(b.state(second), JobState::Cancelled);
+    b.s.jobs.cancel(first);
+    assert_eq!(b.state(first), JobState::Cancelled);
+    assert!(!b.s.jobs.busy());
+    assert!(b.fake.sent().is_empty());
+    assert!(b.log().entries.is_empty(), "a cancelled job never ran");
+}
+
+#[test]
+fn a_failed_knife_job_makes_the_next_job_wait_with_the_reason() {
+    let b = bench();
+    b.fake.fail_next("Bench", "The cable came loose.");
+    let first = b.submit("Bench", "first");
+    b.wait_waiting(first);
+    b.s.jobs.start(first, Origin::User, false).unwrap();
+    b.wait_state(first, "failed", |s| matches!(s, JobState::Failed(_)));
+    assert_eq!(
+        b.state(first),
+        JobState::Failed("The cable came loose.".into())
+    );
+    assert_eq!(steps(&b.s.jobs, first), [StepState::Failed]);
+    let second = b.submit("Bench", "second");
+    let check = b.wait_waiting(second);
+    assert_eq!(
+        check.reason,
+        CheckReason::AfterFailure("The cable came loose.".into())
+    );
+    let log = b.log();
+    assert_eq!(
+        log.entries[0].end,
+        Some(JobEnd::Failed {
+            reason: "The cable came loose.".into()
+        })
+    );
+}
+
+#[test]
+fn a_failed_file_job_does_not_block_the_next() {
+    let b = bench();
+    b.fake.fail_next("File Output", "The disk is full.");
+    let first = b.submit("File Output", "first");
+    let second = b.submit("File Output", "second");
+    b.wait_state(first, "failed", |s| matches!(s, JobState::Failed(_)));
+    b.wait_done(second);
+    assert_eq!(b.fake.sent().len(), 2);
+}
+
+#[test]
+fn a_failed_plan_fails_the_job_and_sends_nothing() {
+    let mut b = bench();
+    // A document with nothing to cut cannot be planned.
+    let doc = b.doc_id();
+    let objects: Vec<u64> = b.s.doc().document.objects.iter().map(|o| o.id.0).collect();
+    b.s.execute("object.delete", json!({ "ids": objects }), Origin::User)
+        .unwrap();
+    let machine = b.machine("File Output");
+    let snap = snapshot_of(&b.s, doc).unwrap();
+    let m = machine.clone();
+    let id = b.s.jobs.submit_preparing(
+        "empty".into(),
+        machine.id.clone(),
+        Origin::User,
+        Box::new(move || freeze(&snap, doc, &m, None)),
+    );
+    b.wait_state(id, "failed", |s| matches!(s, JobState::Failed(_)));
+    assert!(b.fake.sent().is_empty());
+    assert!(b.log().entries.is_empty());
+}
+
+#[test]
+fn the_job_sends_the_revision_seen_at_the_click() {
+    let mut b = bench();
+    let doc = b.doc_id();
+    let machine = b.machine("File Output");
+    let at_click = b.frozen("File Output", "click");
+    // The click: a snapshot; the plan runs later, on a worker.
+    let snap = snapshot_of(&b.s, doc).unwrap();
+    // The document changes before the plan runs.
+    b.s.execute(
+        "object.import_svg",
+        json!({ "svg": SMALL, "name": "late" }),
+        Origin::User,
+    )
+    .unwrap();
+    let later = b.frozen("File Output", "later");
+    let m = machine.clone();
+    let id = b.s.jobs.submit_preparing(
+        "click".into(),
+        machine.id.clone(),
+        Origin::User,
+        Box::new(move || freeze(&snap, doc, &m, None)),
+    );
+    b.wait_done(id);
+    let bytes = |j: &FrozenJob| match &j.steps[0].payload {
+        Payload::Gpgl(c) => c.bytes.clone(),
+        other => panic!("not GPGL: {other:?}"),
+    };
+    let sent = b.fake.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        sent[0].2,
+        bytes(&at_click),
+        "the job is the one of the click"
+    );
+    assert_ne!(sent[0].2, bytes(&later));
+}
+
+#[test]
+fn test_machine_cuts_are_never_last_good_or_asked_about() {
+    let mut b = bench();
+    let id = b.submit("Bench", "rocket");
+    b.wait_waiting(id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_done(id);
+    let log = b.log();
+    assert_eq!(log.entries.len(), 1);
+    let e = log.entries[0].clone();
+    assert_eq!(e.target, Target::Test);
+    assert!(!cutlog::asks_after(&e.target));
+    assert!(log.to_rate(&e.material_id).is_none());
+    assert!(!log.has_cut(&e.material_id));
+    assert!(log.last_time(&e.material_id).is_none());
+    // It cannot be rated either, so it never becomes the last good cut.
+    assert!(b.s.record_outcome(&e.id, Verdict::Good, "").is_err());
+    assert!(b.log().last_good(&e.material_id).is_none());
+}
+
+#[test]
+fn the_first_check_compares_with_what_the_machine_remembers() {
+    let mut b = bench_with(
+        |m| {
+            let bench = m.list.iter_mut().find(|m| m.name == "Bench").unwrap();
+            let r = &mut bench.remembered;
+            r.tool = Some(Tool::Pen);
+            r.material_id = Some("vinyl".into());
+            r.mat_id = Some("mat-12x24".into());
+        },
+        true,
+    );
+    b.s.doc_mut().document.job.primary_mut().material_id = "copy-paper".into();
+    let vinyl = b.s.profiles.material("vinyl").unwrap().name;
+    let paper = b.s.profiles.material("copy-paper").unwrap().name;
+    let id = b.submit("Bench", "rocket");
+    let check = b.wait_waiting(id);
+    let to = check.mat.clone();
+    assert_eq!(
+        check.changes,
+        [
+            "The pen comes out, the blade goes in (set to 2).".to_string(),
+            format!("The material changes from {vinyl} to {paper}."),
+            format!("The mat changes from Mat 12x24 to {to}."),
+        ]
+    );
+    // After the job, the machine remembers this one, and the next job
+    // with the same setup has nothing to change.
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.wait_done(id);
+    let next = b.submit("Bench", "again");
+    assert!(b.wait_waiting(next).changes.is_empty());
+    let r = Machines::read(b.config.path()).unwrap();
+    let r = &r
+        .list
+        .iter()
+        .find(|m| m.name == "Bench")
+        .unwrap()
+        .remembered;
+    assert_eq!(r.blade.as_deref(), Some("2"));
+    assert_eq!(r.material_id.as_deref(), Some("copy-paper"));
+}
+
+#[test]
+fn a_blade_setting_change_is_named() {
+    let mut b = bench_with(
+        |m| {
+            let bench = m.list.iter_mut().find(|m| m.name == "Bench").unwrap();
+            bench.remembered.tool = Some(Tool::Blade);
+            bench.remembered.blade = Some("1".into());
+        },
+        true,
+    );
+    b.s.doc_mut().document.job.primary_mut().tool = Tool::Blade;
+    let id = b.submit("Bench", "rocket");
+    let check = b.wait_waiting(id);
+    assert_eq!(
+        check.changes,
+        ["The blade setting changes from 1 to 2.".to_string()]
+    );
+    let mut b2 = bench();
+    b2.s.doc_mut().document.job.primary_mut().tool = Tool::Blade;
+    b2.add_step("Draw", Tool::Pen);
+    let id = b2.submit("Bench", "card");
+    b2.wait_waiting(id);
+    b2.s.jobs.start(id, Origin::User, false).unwrap();
+    let check = b2.wait_check(id, 1);
+    assert_eq!(
+        check.changes,
+        ["The blade comes out, the pen goes in.".to_string()]
+    );
+    assert_eq!(check.tool, flatcraft_engine::jobs::ToolLine::Pen);
+}
+
+#[test]
+fn an_export_job_writes_one_file_without_a_check() {
+    let b = bench_with(|_| {}, false);
+    let id = b.submit("Cricut", "tags");
+    b.wait_done(id);
+    let view = b.s.jobs.get(id).unwrap();
+    assert_eq!(view.files, [b.out.path().join("tags.svg")]);
+    let svg = std::fs::read_to_string(&view.files[0]).unwrap();
+    assert!(svg.contains("<svg"), "{svg}");
+    assert!(
+        svg.contains("1 Step 1"),
+        "the layer is named after the step"
+    );
+    // A second send never replaces the first file.
+    let again = b.submit("Cricut", "tags");
+    b.wait_done(again);
+    assert_eq!(
+        b.s.jobs.get(again).unwrap().files,
+        [b.out.path().join("tags-2.svg")]
+    );
+    let log = b.log();
+    assert_eq!(log.entries.len(), 2);
+    assert_eq!(
+        log.entries[0].target,
+        Target::File {
+            files: view.files.clone()
+        }
+    );
+}
+
+#[test]
+fn file_output_writes_through_the_real_transport() {
+    let b = bench_with(|_| {}, false);
+    let id = b.submit("File Output", "tags");
+    b.wait_done(id);
+    let files = b.s.jobs.get(id).unwrap().files;
+    assert_eq!(files[0], b.out.path().join("tags.gpgl"));
+    let bytes = std::fs::read(&files[0]).unwrap();
+    assert!(bytes.ends_with(b"H\x03"), "a complete job ends with H");
+    flatcraft_device::gpgl::check_safe(&bytes).unwrap();
+}
+
+#[test]
+fn a_file_machine_that_asks_writes_nothing_without_a_folder() {
+    let b = bench_with(
+        |m| m.list[0].save_to = Some(flatcraft_engine::machines::SaveTo::Ask),
+        false,
+    );
+    let job = b.frozen("File Output", "tags");
+    assert_eq!(job.folder, None);
+    let id = b.s.jobs.submit(job);
+    // It waits for the person to pick a folder.
+    b.wait_state(
+        id,
+        "waiting for a folder",
+        |s| matches!(s, JobState::Waiting(c) if c.reason == CheckReason::Folder),
+    );
+    b.s.jobs.cancel(id);
+    b.wait_state(id, "cancelled", |s| matches!(s, JobState::Cancelled));
+    assert!(std::fs::read_dir(b.out.path()).unwrap().next().is_none());
+}
+
+#[test]
+fn every_job_state_serializes_for_agents() {
+    let b = bench();
+    b.fake.fail_next("File Output", "The disk is full.");
+    let failed = b.submit("File Output", "first");
+    b.wait_state(failed, "failed", |s| matches!(s, JobState::Failed(_)));
+    let waiting = b.submit("Bench", "rocket");
+    b.wait_waiting(waiting);
+    let v = serde_json::to_value(b.s.jobs.get(failed).unwrap()).unwrap();
+    assert_eq!(
+        v["state"],
+        json!({ "state": "failed", "detail": "The disk is full." })
+    );
+    let v = serde_json::to_value(b.s.jobs.get(waiting).unwrap()).unwrap();
+    assert_eq!(v["state"]["state"], "waiting");
+    assert_eq!(v["state"]["detail"]["reason"], json!({ "kind": "start" }));
+    assert_eq!(v["state"]["detail"]["tool"]["kind"], "blade");
+    assert_eq!(v["steps"], json!([["Step 1", "pending"]]));
+    serde_json::to_value(b.s.jobs.jobs()).unwrap();
+}
+
+#[test]
+fn a_preparing_job_keeps_the_origin_of_the_click() {
+    let b = bench();
+    let doc = b.doc_id();
+    let machine = b.machine("File Output");
+    let snap = snapshot_of(&b.s, doc).unwrap();
+    let m = machine.clone();
+    let id = b.s.jobs.submit_preparing(
+        "agent".into(),
+        machine.id.clone(),
+        Origin::Agent,
+        Box::new(move || freeze(&snap, doc, &m, None)),
+    );
+    b.wait_done(id);
+    assert_eq!(b.s.jobs.get(id).unwrap().origin, Origin::Agent);
+    let own = b.submit("File Output", "mine");
+    b.wait_done(own);
+    assert_eq!(b.s.jobs.get(own).unwrap().origin, Origin::User);
+}
+
+#[test]
+fn a_pause_after_the_last_checkpoint_ends_with_its_step() {
+    let mut b = bench();
+    b.add_step("Draw", Tool::Blade);
+    b.fake.gate("Bench");
+    let id = b.submit("Bench", "rocket");
+    b.wait_waiting(id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    // The last unit of step 1 is under way: its checkpoint has passed.
+    b.fake.release("Bench", 1);
+    b.fake.wait_blocked("Bench", UNITS);
+    b.s.jobs.pause(id);
+    assert!(matches!(b.state(id), JobState::Paused { .. }));
+    b.fake.release("Bench", 1);
+    // Step 1 finishes; step 2 waits for its check and then runs.
+    b.wait_check(id, 1);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.fake.release("Bench", UNITS);
+    b.wait_done(id);
+    assert_eq!(steps(&b.s.jobs, id), [StepState::Done, StepState::Done]);
+}
+
+#[test]
+fn a_cancel_right_after_the_pick_is_not_lost() {
+    let b = bench();
+    let once = std::sync::atomic::AtomicBool::new(true);
+    b.s.jobs.set_pick_hook(move |r, id| {
+        if once.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            r.cancel(id);
+        }
+    });
+    let first = b.submit("Bench", "first");
+    let second = b.submit("Bench", "second");
+    // The worker moved on to the second job, so it is done with the first.
+    b.wait_waiting(second);
+    assert_eq!(b.state(first), JobState::Cancelled);
+    assert!(b.fake.sent().is_empty());
+}
+
+#[test]
+fn a_panicking_listener_does_not_block_the_machine() {
+    let b = bench();
+    b.s.jobs.on_change(Box::new(|| {
+        if std::thread::current()
+            .name()
+            .is_some_and(|n| n.starts_with("jobs "))
+        {
+            panic!("a broken listener");
+        }
+    }));
+    let first = b.submit("File Output", "first");
+    b.wait_done(first);
+    let second = b.submit("File Output", "second");
+    b.wait_done(second);
+    assert_eq!(b.fake.sent().len(), 2);
+}
+
+#[test]
+fn the_cut_log_entry_names_the_job_picture() {
+    let b = bench();
+    let id = b.submit("File Output", "tags");
+    b.wait_done(id);
+    let log = b.log();
+    let e = &log.entries[0];
+    assert!(e.thumbnail.is_some(), "{e:?}");
+    let file = cutlog::thumbnail_path(b.config.path(), e).unwrap();
+    assert!(file.starts_with(b.config.path().join(cutlog::THUMBNAIL_DIR)));
+    let png = std::fs::read(&file).unwrap();
+    assert!(png.starts_with(b"\x89PNG"), "the picture is a PNG");
+    assert_eq!(png, *b.s.jobs.get(id).unwrap().thumbnail);
+}
+
+#[test]
+fn stop_all_stops_the_running_step_and_drops_the_queue() {
+    let b = bench();
+    b.fake.gate("Bench");
+    let running = b.submit("Bench", "rocket");
+    let queued = b.submit("Bench", "behind");
+    b.wait_waiting(running);
+    b.s.jobs.start(running, Origin::User, false).unwrap();
+    b.fake.wait_blocked("Bench", 1);
+    assert!(b.s.jobs.busy());
+    assert_eq!(b.s.jobs.unfinished(), 2);
+    b.s.jobs.stop_all();
+    // The queued job is dropped at once; the running step stops at its
+    // next checkpoint.
+    assert_eq!(b.state(queued), JobState::Cancelled);
+    b.fake.release("Bench", 1);
+    b.wait_state(running, "stopped", |s| *s == JobState::Stopped);
+    b.wait("nothing left", |r| !r.busy());
+    assert_eq!(b.s.jobs.unfinished(), 0);
+    let sent: Vec<String> = b.fake.sent().into_iter().map(|(_, n, _)| n).collect();
+    assert!(!sent.contains(&"behind".to_string()), "{sent:?}");
+}
+
+#[test]
+fn a_knife_is_at_work_only_while_a_knife_job_runs_or_pauses() {
+    let b = bench();
+    assert!(!b.s.jobs.knife_at_work());
+    b.fake.gate("Bench");
+    let id = b.submit("Bench", "rocket");
+    b.wait_waiting(id);
+    // Waiting at its check: the knife does not move yet.
+    assert!(!b.s.jobs.knife_at_work());
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.fake.wait_blocked("Bench", 1);
+    assert!(b.s.jobs.knife_at_work());
+    b.s.jobs.pause(id);
+    b.wait_state(id, "paused", |s| matches!(s, JobState::Paused { .. }));
+    assert!(b.s.jobs.knife_at_work());
+    // Resume on a plotter shows its check again: the step is half done,
+    // so the hold stays.
+    b.s.jobs.resume(id);
+    b.wait_state(
+        id,
+        "at its resume check",
+        |s| matches!(s, JobState::Waiting(c) if c.reason == CheckReason::Resume),
+    );
+    assert!(b.s.jobs.knife_at_work(), "a half-done step holds");
+    b.s.jobs.stop(id);
+    b.fake.release("Bench", UNITS);
+    b.wait("nothing left", |r| !r.busy());
+    assert!(!b.s.jobs.knife_at_work());
+    // A file job never counts.
+    b.fake.gate("Cricut");
+    let export = b.submit("Cricut", "export");
+    b.wait_state(export, "running", |s| matches!(s, JobState::Running { .. }));
+    assert!(!b.s.jobs.knife_at_work());
+    b.fake.release("Cricut", UNITS);
+    b.wait_done(export);
+}
+
+#[test]
+fn no_agent_command_quits_the_app() {
+    for c in flatcraft_engine::registry::all() {
+        let id = c.id();
+        assert!(
+            !["quit", "exit", "shutdown", "terminate", "app."]
+                .iter()
+                .any(|w| id.contains(w)),
+            "{id} could quit the app"
+        );
+    }
+}
+
+#[test]
+fn a_job_keeps_its_display_name_with_spaces_and_umlauts() {
+    let mut b = bench_with(|_| {}, false);
+    let project = b
+        .config
+        .path()
+        .join("Geschenkanhänger Rocket tags.flatcraft");
+    b.s.execute("project.save", json!({ "path": project }), Origin::User)
+        .unwrap();
+    let job = freeze(&b.s, b.doc_id(), &b.machine("File Output"), None).unwrap();
+    assert_eq!(job.name, "Geschenkanhänger Rocket tags");
+    let id = b.s.jobs.submit(job);
+    b.wait_done(id);
+    let view = b.s.jobs.get(id).unwrap();
+    // Every text shows the name as it is; only the file name is made safe.
+    assert_eq!(view.name, "Geschenkanhänger Rocket tags");
+    assert_eq!(
+        view.files[0],
+        b.out.path().join("Geschenkanh_nger_Rocket_tags.gpgl")
+    );
+    let reply =
+        b.s.execute("jobs.get", json!({ "id": id.0 }), Origin::Agent)
+            .unwrap();
+    assert_eq!(reply["name"], "Geschenkanhänger Rocket tags");
+}
+
+#[test]
+fn a_knife_is_at_work_between_the_steps_of_a_job() {
+    let mut b = bench();
+    b.add_step("Draw", Tool::Blade);
+    let id = b.submit("Bench", "two-steps");
+    b.wait_waiting(id);
+    assert!(!b.s.jobs.knife_at_work(), "nothing has moved yet");
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    let check = b.wait_check(id, 1);
+    assert_eq!(check.reason, CheckReason::NextStep);
+    // The material is in the machine: the computer stays awake.
+    assert!(b.s.jobs.knife_at_work());
+    b.s.jobs.cancel(id);
+    b.wait("nothing left", |r| !r.busy());
+    assert!(!b.s.jobs.knife_at_work());
+}
+
+/// A job queued for a machine that was removed in between (an agent's
+/// send racing Manage machines) sends and writes nothing.
+#[test]
+fn a_job_for_a_removed_machine_sends_nothing() {
+    let b = bench_with(|_| {}, false);
+    let job = b.frozen("File Output", "late");
+    let id = b.machine("File Output").id;
+    let (_, written) =
+        flatcraft_engine::machines::Machines::update(b.config.path(), &b.s.machines, |m| {
+            m.remove(&id)
+        });
+    written.unwrap();
+    let job = b.s.jobs.submit(job);
+    b.wait_state(job, "failed", |s| {
+        *s == JobState::Failed(flatcraft_engine::jobs::runner::MACHINE_GONE.into())
+    });
+    assert!(std::fs::read_dir(b.out.path()).unwrap().next().is_none());
+}

@@ -2501,16 +2501,11 @@ pub(crate) mod tests {
     fn sheet(n: usize) -> JobInput {
         use flatcraft_core::document::{Document, JobSettings, Source};
         use flatcraft_core::geometry::CutPath;
-        let mut doc = Document::new(JobSettings {
-            plotter_id: "file-output-gpgl-cameo2".into(),
-            material_id: "copy-paper".into(),
-            media_id: "mat-12x12".into(),
-            speed: None,
-            force: None,
-            passes: None,
-            strategy: Default::default(),
-            weed: Default::default(),
-        });
+        let mut doc = Document::new(JobSettings::single(
+            "file-output-gpgl-cameo2",
+            "copy-paper",
+            "mat-12x12",
+        ));
         for k in 0..n {
             let (x, y) = (5.0 + (k % 25) as f64 * 9.2, 5.0 + (k / 25) as f64 * 9.2);
             let path = match k % 4 {

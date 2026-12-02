@@ -87,17 +87,29 @@ fn run_set_plotter(s: &mut Session, p: IdParams, _: Origin) -> Result<Value, Com
     }
     let mut cleared = Vec::new();
     let in_range = |v: u8, r: [u8; 2]| v >= r[0] && v <= r[1];
-    if job.speed.is_some_and(|v| !in_range(v, plotter.speed_range)) {
-        job.speed = None;
+    if job
+        .primary()
+        .speed
+        .is_some_and(|v| !in_range(v, plotter.speed_range))
+    {
+        job.primary_mut().speed = None;
         cleared.push("speed");
     }
-    if job.force.is_some_and(|v| !in_range(v, plotter.force_range)) {
-        job.force = None;
+    if job
+        .primary()
+        .force
+        .is_some_and(|v| !in_range(v, plotter.force_range))
+    {
+        job.primary_mut().force = None;
         cleared.push("force");
     }
     let [lo, hi] = plotter.passes_range;
-    if job.passes.is_some_and(|v| v < lo.max(1) || v > hi) {
-        job.passes = None;
+    if job
+        .primary()
+        .passes
+        .is_some_and(|v| v < lo.max(1) || v > hi)
+    {
+        job.primary_mut().passes = None;
         cleared.push("passes");
     }
     job.plotter_id = plotter.id.clone();
@@ -121,8 +133,8 @@ command!(
 fn run_set_material(s: &mut Session, p: IdParams, _: Origin) -> Result<Value, CommandError> {
     let material = s.profiles.material(&p.id).map_err(profile_error)?;
     let job = &mut s.doc_mut().document.job;
-    job.material_id = material.id.clone();
-    Ok(json!({ "material_id": job.material_id }))
+    job.primary_mut().material_id = material.id.clone();
+    Ok(json!({ "material_id": job.primary().material_id }))
 }
 
 command!(
@@ -236,20 +248,22 @@ fn run_set_overrides(
     }
     let job = &mut s.doc_mut().document.job;
     if p.clear {
-        job.speed = None;
-        job.force = None;
-        job.passes = None;
+        job.primary_mut().speed = None;
+        job.primary_mut().force = None;
+        job.primary_mut().passes = None;
     }
     if let Some(v) = speed {
-        job.speed = v;
+        job.primary_mut().speed = v;
     }
     if let Some(v) = force {
-        job.force = v;
+        job.primary_mut().force = v;
     }
     if let Some(v) = p.passes {
-        job.passes = v;
+        job.primary_mut().passes = v;
     }
-    Ok(json!({ "speed": job.speed, "force": job.force, "passes": job.passes }))
+    Ok(
+        json!({ "speed": job.primary().speed, "force": job.primary().force, "passes": job.primary().passes }),
+    )
 }
 
 command!(
@@ -293,8 +307,8 @@ pub struct StrategyParams {
 }
 
 fn run_set_strategy(s: &mut Session, p: StrategyParams, _: Origin) -> Result<Value, CommandError> {
-    s.doc_mut().document.job.strategy = p.strategy.into();
-    Ok(json!({ "strategy": s.doc().document.job.strategy }))
+    s.doc_mut().document.job.primary_mut().strategy = p.strategy.into();
+    Ok(json!({ "strategy": s.doc().document.job.primary().strategy }))
 }
 
 command!(
@@ -380,7 +394,7 @@ fn run_set_weeding(s: &mut Session, p: WeedingParams, _: Origin) -> Result<Value
         .spacing_mm
         .map(|v| check_mm("spacing_mm", v, MIN_WEED_SPACING_MM, MAX_WEED_SPACING_MM))
         .transpose()?;
-    let w = &mut s.doc_mut().document.job.weed;
+    let w = &mut s.doc_mut().document.job.primary_mut().weed;
     if let Some(v) = p.weed_box {
         w.weed_box = v;
     }
@@ -396,7 +410,7 @@ fn run_set_weeding(s: &mut Session, p: WeedingParams, _: Origin) -> Result<Value
     if let Some(v) = spacing {
         w.spacing_mm = v;
     }
-    Ok(weed_json(&s.doc().document.job.weed))
+    Ok(weed_json(&s.doc().document.job.primary().weed))
 }
 
 command!(

@@ -1415,7 +1415,6 @@ pub enum Setting {
     Transport,
     UsbVendorId,
     UsbProductId,
-    OutputFolder,
     FileExtension,
     UnitsPerMm,
     ScaleX,
@@ -1456,7 +1455,7 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 88] = [
+    pub const ALL: [Setting; 87] = [
         Setting::PositionX,
         Setting::PositionY,
         Setting::Width,
@@ -1507,7 +1506,6 @@ impl Setting {
         Setting::Transport,
         Setting::UsbVendorId,
         Setting::UsbProductId,
-        Setting::OutputFolder,
         Setting::FileExtension,
         Setting::UnitsPerMm,
         Setting::ScaleX,
@@ -1691,7 +1689,7 @@ impl Setting {
                 "The model name of this plotter, for your own reference. It does not change the cut."
             }
             Setting::Protocol => {
-                "The command language the plotter understands. GPGL is the language of Silhouette plotters, and the only one FlatCraft speaks."
+                "The command language the plotter understands. GPGL is the language of Silhouette plotters, and the only one FlatCraft speaks to a plotter. An export preset speaks none: it writes an SVG or DXF file that Cricut Design Space, Silhouette Studio or ScanNCut can open, and it cuts there."
             }
             Setting::Dialect => {
                 "Which family of GPGL this plotter speaks. FlatCraft builds jobs for Cameo 1 and 2 today; a job for Cameo 3 and later cannot be built yet."
@@ -1704,9 +1702,6 @@ impl Setting {
             }
             Setting::UsbProductId => {
                 "The number a USB device uses to say which model it is (the product id), in hex. The Cameo 2 uses 0x112B. Change it only for another plotter model."
-            }
-            Setting::OutputFolder => {
-                "The folder File Output writes its files into. Leave it empty to use the output folder from the General page, or Documents/FlatCraft Output when that is empty too."
             }
             Setting::FileExtension => {
                 "The ending of the job file names File Output writes, for example gpgl. The readable listing gets .txt added after it."

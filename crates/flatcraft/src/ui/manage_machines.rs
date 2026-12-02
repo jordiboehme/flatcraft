@@ -1,0 +1,1021 @@
+//! Manage machines: a dialog with your machines on the left (status dot,
+//! name, kind line) and the one picked on the right: its name, its kind
+//! as text, where a file or export machine saves ("Always ask" or "In
+//! this folder" with Choose...), the import hint of an export preset.
+//! "Add machine" opens a menu grouped by kind (plotters over USB dimmed
+//! until USB support comes, the developer's kinds only with the Developer
+//! switch on); "Remove" asks first when the machine has queued jobs and
+//! cancels them, and is dimmed while a job runs on it.
+//!
+//! It opens from the Machines panel's footer and from the Machines row
+//! in Settings (over the Settings window). It counts as a dialog for the
+//! one-dialog rule, and so does its Remove question. Every change is
+//! stored at once through [`Machines::update`] under the session lock
+//! (the session lock first, then the machines' write lock); the runner
+//! is only called with the session lock released. FlatCraft never makes
+//! a folder here: Choose... opens the system's folder picker, where new
+//! folders are made.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use egui::{Align, Layout, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
+use flatcraft_device::PresetInfo;
+use flatcraft_engine::jobs::JobId;
+use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView, StepState};
+use flatcraft_engine::machines::{self, MachineId, MachineKind, Machines, SaveTo};
+use flatcraft_engine::session::Origin;
+
+use super::dialog::{Answer, Dialog, Kind};
+use super::files::FileRequest;
+use super::groups::card;
+use super::icons::Icon;
+use super::machines_panel::{self, Status};
+use super::metrics;
+use super::settings::set_name;
+use super::theme::Tokens;
+use super::{FlatCraftApp, IconLook, Toast, icon_button, lock};
+
+// ---------------------------------------------------------------- texts
+
+/// The dialog's title.
+pub const TITLE: &str = "Manage machines";
+/// The button that opens it (the Machines panel's footer, Settings).
+pub const OPEN: &str = "Manage machines...";
+/// What it is for, in the cards of the buttons that open it.
+pub const OPEN_HINT: &str = "Opens your machines: rename one, choose where a file machine saves, add a machine or remove one.";
+/// The accessible name of the × at the top right.
+pub const CLOSE_NAME: &str = "Close Manage machines";
+const CLOSE_HINT: &str = "Closes this window. Your changes are already stored.";
+/// The name field.
+pub const NAME: &str = "Name";
+const NAME_HINT: &str = "What FlatCraft calls this machine, in the Machine list of the Cut bar and in the Machines panel. Press Enter to keep a new name. Two machines cannot share a name.";
+/// "Where to save" and its choices.
+pub const WHERE: &str = "Where to save";
+pub const ALWAYS_ASK: &str = "Always ask";
+const ALWAYS_ASK_HINT: &str =
+    "Every send asks where to save its file. Handy when each job goes somewhere else.";
+pub const IN_FOLDER: &str = "In this folder";
+const IN_FOLDER_HINT: &str =
+    "Every send saves into the folder below without asking. One click, one file.";
+pub const CHOOSE: &str = "Choose...";
+const CHOOSE_HINT: &str = "Opens your computer's folder picker to pick the folder this machine saves into. You can make a new folder there too.";
+/// A machine that remembers its folder but has none yet.
+pub const NO_FOLDER_YET: &str = "No folder yet. FlatCraft asks the first time you send.";
+/// Under "Where to save".
+pub const MISSING_NOTE: &str = "When the folder is missing, FlatCraft asks where to save.";
+/// The Add machine menu and its groups.
+pub const ADD: &str = "Add machine";
+pub const ADD_HINT: &str = "Adds a machine of the kind you pick, named after it. You can rename it right away. A kind you have already can be added again, for a second plotter or another folder.";
+pub const USB: &str = "PLOTTER OVER USB";
+pub const FILE: &str = "FILE";
+pub const EXPORT: &str = "EXPORT FOR ANOTHER PLOTTER";
+pub const DEVELOPER: &str = "DEVELOPER";
+/// Why a plotter over USB cannot be added yet.
+pub const USB_WHY: &str = "Needs USB support, which comes after 0.1.0.";
+/// Remove and why it is dimmed.
+pub const REMOVE: &str = "Remove";
+pub const REMOVE_HINT: &str = "Takes this machine out of your list. Its finished jobs stay in the cut log. When it has jobs waiting, FlatCraft asks first and cancels them.";
+pub const RUNNING_WHY: &str = "Stop the running job first.";
+const PICK_ONE: &str = "Pick a machine in the list first.";
+/// The button of the Remove question that removes.
+pub const REMOVE_CONFIRM: &str = "Remove machine";
+const REMOVE_CONFIRM_HINT: &str = "Cancels its queued jobs and takes the machine out of your list.";
+const KEEP_IT: &str = "Keep it";
+const KEEP_IT_HINT: &str = "Keeps the machine and its jobs as they are.";
+/// The button that closes the dialog.
+pub const DONE: &str = "Done";
+const DONE_HINT: &str = "Closes this window. Every change is stored already.";
+/// The Developer switch in Settings, and its card.
+pub const DEVELOPER_SWITCH: &str = "Show developer machines";
+pub const DEVELOPER_CARD: &str = "Shows the test machine. It pretends to cut, with real timing, and writes nothing. For developers and screenshots.";
+/// The details of a test machine.
+const TEST_NOTE: &str =
+    "Pretends to cut, with real timing, and writes nothing. No knife moves, no file appears.";
+/// The kind line of a machine whose preset is gone.
+const PRESET_GONE: &str = "Its plotter preset is missing";
+
+/// The message when a typed name was refused and dropped.
+pub fn kept_name(why: &str, old: &str) -> String {
+    format!("{why} The name stays {old}.")
+}
+
+/// The title of the Remove question.
+pub fn remove_title(name: &str) -> String {
+    format!("Remove {name}?")
+}
+
+/// The body of the Remove question about `n` queued jobs.
+pub fn remove_body(n: usize) -> String {
+    match n {
+        1 => "Its 1 queued job is cancelled.".to_string(),
+        n => format!("Its {n} queued jobs are cancelled."),
+    }
+}
+
+/// The name of a kind's group, in a sentence.
+fn group_name(kind: MachineKind) -> &'static str {
+    match kind {
+        MachineKind::Usb => "Plotter over USB",
+        MachineKind::File => "File",
+        MachineKind::Export => "Export for another plotter",
+        MachineKind::Test => "Developer",
+    }
+}
+
+/// The heading of a kind's group in the Add machine menu.
+fn group_heading(kind: MachineKind) -> &'static str {
+    match kind {
+        MachineKind::Usb => USB,
+        MachineKind::File => FILE,
+        MachineKind::Export => EXPORT,
+        MachineKind::Test => DEVELOPER,
+    }
+}
+
+/// The card of a group heading.
+fn group_card(kind: MachineKind) -> &'static str {
+    match kind {
+        MachineKind::Usb => "A plotter on a USB cable. FlatCraft drives its knife itself.",
+        MachineKind::File => {
+            "The plotter's own commands written to a file, to send later or to look at."
+        }
+        MachineKind::Export => {
+            "A file for another plotter's own software, with a hint on how to bring it in there."
+        }
+        MachineKind::Test => DEVELOPER_CARD,
+    }
+}
+
+// ---------------------------------------------------------------- state
+
+/// The dialog's state in the window.
+#[derive(Debug, Default)]
+pub struct ManageState {
+    /// The dialog is open.
+    pub open: bool,
+    /// The machine shown on the right.
+    pub selected: Option<MachineId>,
+    /// The name field's text, and the machine it belongs to.
+    name: String,
+    name_of: Option<MachineId>,
+    /// Why the name typed and stored with Enter was refused. It shows
+    /// under the field while the field has the keys.
+    pub error: Option<String>,
+    /// Give the name field the keys again in the next frame.
+    refocus: bool,
+    /// The open Remove question.
+    pub remove: Option<RemoveAsk>,
+    /// The folder each machine had before "Always ask", so "In this
+    /// folder" brings it back.
+    folders: HashMap<MachineId, PathBuf>,
+    /// At the end of the last frame a text field or a menu had the keys:
+    /// egui drops that focus on Escape before the next frame runs, so that
+    /// Escape was theirs.
+    keys_taken: bool,
+}
+
+impl ManageState {
+    /// Opens the dialog.
+    pub fn show(&mut self) {
+        self.open = true;
+    }
+
+    /// Closes the dialog. The folders kept for "In this folder" stay
+    /// for this run of FlatCraft.
+    fn close(&mut self) {
+        let folders = std::mem::take(&mut self.folders);
+        *self = Self {
+            folders,
+            ..Self::default()
+        };
+    }
+}
+
+/// The Remove question about a machine with queued jobs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoveAsk {
+    pub machine: MachineId,
+    pub name: String,
+    pub queued: usize,
+}
+
+/// What the person asked for in a frame.
+enum Do {
+    Close,
+    Select(MachineId),
+    /// The name typed for a machine; `true` when Enter stored it.
+    Rename(MachineId, String, bool),
+    SaveTo(MachineId, SaveTo),
+    Choose(MachineId),
+    Add(String),
+    Remove(MachineId),
+}
+
+/// One machine as the dialog shows it.
+struct Row {
+    id: MachineId,
+    name: String,
+    kind: Option<MachineKind>,
+    /// The preset's name, or why there is none.
+    preset: String,
+    import_hint: Option<String>,
+    save_to: SaveTo,
+    status: Status,
+    /// A job runs on it, is paused, or ran a step: Remove waits.
+    busy: bool,
+}
+
+/// A kind the Add machine menu offers.
+struct Offer {
+    kind: MachineKind,
+    preset: PresetInfo,
+}
+
+/// Whether job `j` started on its machine: it runs, is paused, or ran a
+/// step already.
+fn started(j: &JobView) -> bool {
+    matches!(j.state, JobState::Running { .. } | JobState::Paused { .. })
+        || (j.state.is_active() && j.steps.iter().any(|(_, s)| *s != StepState::Pending))
+}
+
+/// The rows and the Add machine offers, read under the session lock.
+fn read(app: &FlatCraftApp) -> (Vec<Row>, Vec<Offer>, bool) {
+    let jobs = app.ui.machines.jobs();
+    let s = lock(&app.session);
+    let developer = s.prefs.developer;
+    let infos: Vec<PresetInfo> = s
+        .profiles
+        .plotters()
+        .into_iter()
+        .chain(s.profiles.developer_plotters())
+        .filter(|p| !p.simulator)
+        .collect();
+    let mut rows = Vec::new();
+    for m in &s.machines.list {
+        let profile = s.profiles.plotter(&m.profile_id).ok();
+        let kind = profile.as_ref().map(machines::kind);
+        let mine: Vec<&JobView> = jobs
+            .iter()
+            .filter(|j| j.machine == m.id && j.state.is_active())
+            .collect();
+        // The test machine is the developer's: hidden while the switch is
+        // off, unless it has a job to deal with.
+        if kind == Some(MachineKind::Test) && !developer && mine.is_empty() {
+            continue;
+        }
+        let info = infos.iter().find(|p| p.id == m.profile_id);
+        let active: Vec<JobView> = mine.iter().map(|j| (*j).clone()).collect();
+        rows.push(Row {
+            id: m.id.clone(),
+            name: m.name.clone(),
+            kind,
+            preset: match (&profile, info) {
+                (_, Some(i)) => i.name.clone(),
+                (Some(p), None) => p.name.clone(),
+                (None, None) => PRESET_GONE.to_string(),
+            },
+            import_hint: info.and_then(|i| i.import_hint.clone()),
+            save_to: m.saving(),
+            status: machines_panel::status_of(&active, kind == Some(MachineKind::Usb)),
+            busy: mine.iter().any(|j| started(j)),
+        });
+    }
+    let mut offers = Vec::new();
+    for p in infos {
+        if p.developer && !developer {
+            continue;
+        }
+        if let Ok(profile) = s.profiles.plotter(&p.id) {
+            offers.push(Offer {
+                kind: machines::kind(&profile),
+                preset: p,
+            });
+        }
+    }
+    (rows, offers, developer)
+}
+
+// ---------------------------------------------------------------- sizes
+
+/// The dialog's size on a large screen (a fixed size, see
+/// docs/design/ui-rules.md).
+const SIZE: Vec2 = vec2(720.0, 480.0);
+/// The machine list on the left (a fixed size, see docs/design/ui-rules.md).
+const LIST_W: f32 = 240.0;
+/// The label column of the details.
+const LABEL_W: f32 = metrics::LABEL_MAX;
+const PAD: f32 = metrics::WINDOW_PAD;
+const BAR: f32 = metrics::WINDOW_BAR;
+/// Room between the dialog and the screen's edge.
+const MARGIN: f32 = metrics::SPACE_16;
+
+/// The dialog's size on a screen of `screen`.
+pub fn window_size(screen: Vec2) -> Vec2 {
+    SIZE.min(screen - vec2(2.0 * MARGIN, 2.0 * MARGIN))
+}
+
+// ---------------------------------------------------------------- drawing
+
+/// Draws the dialog and returns what the person asked for.
+fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
+    let mut out = Vec::new();
+    let (rows, offers, developer) = read(app);
+    let t = app.tokens;
+    let st = &mut app.ui.manage;
+    // The picked machine: the first one when none is picked (or it left).
+    if !st
+        .selected
+        .as_ref()
+        .is_some_and(|id| rows.iter().any(|r| &r.id == id))
+    {
+        st.selected = rows.first().map(|r| r.id.clone());
+    }
+    let name_id = egui::Id::unique("flatcraft-manage-machines-name");
+    let typing = ctx.memory(|m| m.has_focus(name_id));
+    if let Some(row) = st
+        .selected
+        .as_ref()
+        .and_then(|id| rows.iter().find(|r| &r.id == id))
+        && (st.name_of.as_ref() != Some(&row.id) || (!typing && st.error.is_none()))
+    {
+        if st.name_of.as_ref() != Some(&row.id) {
+            st.error = None;
+        }
+        st.name.clone_from(&row.name);
+        st.name_of = Some(row.id.clone());
+    }
+    // Escape closes the dialog, unless a text field or a menu had it.
+    let idle = !st.keys_taken && !ctx.egui_wants_keyboard_input() && !egui::Popup::is_any_open(ctx);
+    let size = window_size(ctx.content_rect().size());
+    let frame = egui::Frame::new()
+        .fill(t.panel)
+        .stroke(egui::Stroke::new(metrics::HAIRLINE, t.border))
+        .corner_radius(t.ribbon_radius * 3)
+        .inner_margin(0);
+    let modal = egui::Modal::new(egui::Id::unique("flatcraft-manage-machines"))
+        .frame(frame)
+        .show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            let header = Rect::from_min_size(rect.min, vec2(size.x, BAR));
+            let foot = Rect::from_min_max(pos2(rect.left(), rect.bottom() - BAR), rect.max);
+            let list = Rect::from_min_max(
+                pos2(rect.left(), header.bottom()),
+                pos2(rect.left() + LIST_W, foot.top()),
+            );
+            let details = Rect::from_min_max(
+                pos2(list.right(), header.bottom()),
+                pos2(rect.right(), foot.top()),
+            );
+            let stroke = egui::Stroke::new(metrics::HAIRLINE, t.border);
+            let p = ui.painter();
+            p.rect_filled(list, 0.0, t.rail);
+            p.hline(rect.x_range(), header.bottom(), stroke);
+            p.hline(rect.x_range(), foot.top(), stroke);
+            p.vline(list.right(), list.y_range(), stroke);
+            // Header: the title and the ×.
+            ui.painter().text(
+                pos2(header.left() + PAD, header.center().y),
+                egui::Align2::LEFT_CENTER,
+                TITLE,
+                metrics::title(),
+                t.text,
+            );
+            let title = ui.interact(
+                header,
+                egui::Id::unique("flatcraft-manage-title"),
+                Sense::hover(),
+            );
+            title.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, TITLE));
+            let x_rect = Rect::from_center_size(
+                pos2(
+                    header.right() - metrics::CLOSE_INSET - metrics::CLOSE_BUTTON / 2.0,
+                    header.center().y,
+                ),
+                Vec2::splat(metrics::CLOSE_BUTTON),
+            );
+            ui.scope_builder(egui::UiBuilder::new().max_rect(x_rect), |ui| {
+                let x = icon_button(
+                    ui,
+                    Icon::Close,
+                    IconLook::Flat,
+                    CLOSE_NAME,
+                    CLOSE_HINT,
+                    None,
+                );
+                if x.clicked() {
+                    out.push(Do::Close);
+                }
+            });
+            // The list.
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(list.shrink(metrics::SPACE_8))
+                    .layout(Layout::top_down(Align::Min)),
+                |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("flatcraft-manage-list")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = metrics::SPACE_2;
+                            for r in &rows {
+                                let on = st.selected.as_ref() == Some(&r.id);
+                                if list_row(ui, &t, r, on) && !on {
+                                    out.push(Do::Select(r.id.clone()));
+                                }
+                            }
+                        });
+                },
+            );
+            // The details.
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(details.shrink2(vec2(PAD, metrics::SPACE_12)))
+                    .layout(Layout::top_down(Align::Min)),
+                |ui| {
+                    ui.set_clip_rect(details);
+                    let row = st
+                        .selected
+                        .as_ref()
+                        .and_then(|id| rows.iter().find(|r| &r.id == id));
+                    match row {
+                        Some(row) => details_ui(ui, &t, st, row, name_id, &mut out),
+                        None => {
+                            ui.label(
+                                RichText::new("No machines yet. Add one below.").color(t.text_dim),
+                            );
+                        }
+                    }
+                },
+            );
+            // The footer: Add machine and Remove on the left, Done on the
+            // right.
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(foot.shrink2(vec2(PAD, 0.0)))
+                    .layout(Layout::left_to_right(Align::Center)),
+                |ui| {
+                    add_menu(ui, &t, &offers, developer, &mut out);
+                    let row = st
+                        .selected
+                        .as_ref()
+                        .and_then(|id| rows.iter().find(|r| &r.id == id));
+                    let why = match row {
+                        None => Some(PICK_ONE),
+                        Some(r) if r.busy => Some(RUNNING_WHY),
+                        Some(_) => None,
+                    };
+                    let b = egui::Button::new(RichText::new(REMOVE).color(t.danger));
+                    let r = ui.add_enabled(why.is_none(), b);
+                    card(&r, REMOVE, REMOVE_HINT, why, false);
+                    if r.clicked()
+                        && let Some(row) = row
+                    {
+                        out.push(Do::Remove(row.id.clone()));
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let (fill, ink) = t.prepare_button();
+                        let b = egui::Button::new(RichText::new(DONE).color(ink).strong())
+                            .fill(fill)
+                            .min_size(vec2(metrics::BUTTON_MIN_W, 0.0));
+                        let r = ui.add(b);
+                        card(&r, DONE, DONE_HINT, None, false);
+                        if r.clicked() {
+                            out.push(Do::Close);
+                        }
+                    });
+                },
+            );
+        });
+    if idle
+        && st.remove.is_none()
+        && modal.is_top_modal
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        out.push(Do::Close);
+    }
+    st.keys_taken = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx);
+    out
+}
+
+/// One machine in the list: its status dot, its name and its kind line.
+/// Returns true when it was clicked.
+fn list_row(ui: &mut Ui, t: &Tokens, r: &Row, on: bool) -> bool {
+    let bg = ui.painter().add(egui::Shape::Noop);
+    let inner = ui.horizontal_top(|ui| {
+        ui.set_width(ui.available_width());
+        machines_panel::dot(ui, t, r.status);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.label(RichText::new(&r.name).color(t.text));
+            ui.label(
+                RichText::new(&r.preset)
+                    .font(metrics::secondary())
+                    .color(t.text_dim),
+            );
+        });
+    });
+    let rect = inner.response.rect.expand(metrics::SPACE_4);
+    let resp = ui.interact(
+        rect,
+        egui::Id::unique(("flatcraft-manage-row", &r.id.0)),
+        Sense::click(),
+    );
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &r.name));
+    let fill = if on {
+        t.accent_prepare.gamma_multiply(0.25)
+    } else if resp.hovered() {
+        t.surface
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    ui.painter()
+        .set(bg, egui::Shape::rect_filled(rect, t.radius, fill));
+    let kind = r.kind.map_or(PRESET_GONE, group_name);
+    card(
+        &resp,
+        &r.name,
+        &format!(
+            "{kind}: {}. Click to see and change it on the right.",
+            r.preset
+        ),
+        None,
+        true,
+    );
+    resp.clicked()
+}
+
+/// A label in the details' label column.
+fn label(ui: &mut Ui, t: &Tokens, text: &str) {
+    let (rect, _) = ui.allocate_exact_size(vec2(LABEL_W, metrics::CONTROL), Sense::hover());
+    ui.painter().text(
+        rect.left_center(),
+        egui::Align2::LEFT_CENTER,
+        text,
+        metrics::body(),
+        t.text_dim,
+    );
+}
+
+/// The picked machine: name, kind, where to save, the import hint.
+fn details_ui(
+    ui: &mut Ui,
+    t: &Tokens,
+    st: &mut ManageState,
+    row: &Row,
+    name_id: egui::Id,
+    out: &mut Vec<Do>,
+) {
+    ui.spacing_mut().item_spacing.y = metrics::ROW_GAP;
+    // Name.
+    ui.horizontal_top(|ui| {
+        label(ui, t, NAME);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = metrics::SPACE_2;
+            if std::mem::take(&mut st.refocus) {
+                // A refused name: the field keeps the keys for a fix.
+                ui.memory_mut(|m| m.request_focus(name_id));
+            }
+            let r = ui.add(
+                egui::TextEdit::singleline(&mut st.name)
+                    .id(name_id)
+                    .desired_width(metrics::SETTINGS_COMBO_WIDTH),
+            );
+            set_name(ui, &r, NAME);
+            card(&r, NAME, NAME_HINT, None, false);
+            if r.lost_focus() {
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    // Escape puts the stored name back.
+                    st.name.clone_from(&row.name);
+                    st.error = None;
+                } else if st.name != row.name {
+                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    out.push(Do::Rename(row.id.clone(), st.name.clone(), enter));
+                }
+            }
+            if let Some(e) = &st.error {
+                ui.add(egui::Label::new(RichText::new(e).color(t.warn_text)).wrap());
+            }
+        });
+    });
+    // Kind.
+    ui.horizontal_top(|ui| {
+        label(ui, t, "Kind");
+        let kind = match row.kind {
+            Some(k) => format!("{}: {}", group_name(k), row.preset),
+            None => row.preset.clone(),
+        };
+        ui.add(egui::Label::new(RichText::new(kind).color(t.text)).wrap());
+    });
+    match row.kind {
+        Some(MachineKind::File | MachineKind::Export) => where_to_save(ui, t, st, row, out),
+        Some(MachineKind::Test) => {
+            ui.horizontal_top(|ui| {
+                label(ui, t, "");
+                ui.add(egui::Label::new(RichText::new(TEST_NOTE).color(t.text_dim)).wrap());
+            });
+        }
+        _ => {}
+    }
+    if let Some(hint) = &row.import_hint {
+        ui.horizontal_top(|ui| {
+            label(ui, t, "Import");
+            ui.add(egui::Label::new(RichText::new(hint).color(t.text_dim)).wrap());
+        });
+    }
+}
+
+/// "Where to save" of a file or export machine.
+fn where_to_save(ui: &mut Ui, t: &Tokens, st: &mut ManageState, row: &Row, out: &mut Vec<Do>) {
+    ui.horizontal_top(|ui| {
+        label(ui, t, WHERE);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = metrics::SPACE_2;
+            let asks = row.save_to == SaveTo::Ask;
+            let r = ui.radio(asks, ALWAYS_ASK);
+            card(&r, ALWAYS_ASK, ALWAYS_ASK_HINT, None, false);
+            if r.clicked() && !asks {
+                if let SaveTo::Remember(Some(p)) = &row.save_to {
+                    st.folders.insert(row.id.clone(), p.clone());
+                }
+                out.push(Do::SaveTo(row.id.clone(), SaveTo::Ask));
+            }
+            let r = ui.radio(!asks, IN_FOLDER);
+            card(&r, IN_FOLDER, IN_FOLDER_HINT, None, false);
+            if r.clicked() && asks {
+                let folder = st.folders.get(&row.id).cloned();
+                out.push(Do::SaveTo(row.id.clone(), SaveTo::Remember(folder)));
+            }
+            if let SaveTo::Remember(folder) = &row.save_to {
+                let text = folder
+                    .as_ref()
+                    .map_or_else(|| NO_FOLDER_YET.to_string(), |p| p.display().to_string());
+                let ink = if folder.is_some() { t.text } else { t.text_dim };
+                ui.add(egui::Label::new(RichText::new(text).color(ink)).wrap());
+            }
+            let r = ui.button(CHOOSE);
+            card(&r, CHOOSE, CHOOSE_HINT, None, false);
+            if r.clicked() {
+                out.push(Do::Choose(row.id.clone()));
+            }
+            ui.add(
+                egui::Label::new(
+                    RichText::new(MISSING_NOTE)
+                        .font(metrics::secondary())
+                        .color(t.text_dim),
+                )
+                .wrap(),
+            );
+        });
+    });
+}
+
+/// The Add machine menu, grouped by kind.
+fn add_menu(ui: &mut Ui, t: &Tokens, offers: &[Offer], developer: bool, out: &mut Vec<Do>) {
+    let r = ui.menu_button(ADD, |ui| {
+        let mut kinds = vec![MachineKind::Usb, MachineKind::File, MachineKind::Export];
+        if developer {
+            kinds.push(MachineKind::Test);
+        }
+        for (i, kind) in kinds.into_iter().enumerate() {
+            let mine: Vec<&Offer> = offers.iter().filter(|o| o.kind == kind).collect();
+            if mine.is_empty() {
+                continue;
+            }
+            if i > 0 {
+                ui.separator();
+            }
+            let h = ui.label(
+                RichText::new(group_heading(kind))
+                    .font(metrics::caption())
+                    .color(t.text_dim),
+            );
+            card(&h, group_name(kind), group_card(kind), None, true);
+            for o in mine {
+                let why = (kind == MachineKind::Usb).then_some(USB_WHY);
+                let b = ui.add_enabled(
+                    why.is_none(),
+                    egui::Button::new(&o.preset.name).frame(false),
+                );
+                card(
+                    &b,
+                    &o.preset.name,
+                    &format!(
+                        "Adds a machine called {}. You can rename it.",
+                        o.preset.name
+                    ),
+                    why,
+                    true,
+                );
+                if b.clicked() && why.is_none() {
+                    out.push(Do::Add(o.preset.id.clone()));
+                }
+            }
+        }
+    });
+    card(&r.response, ADD, ADD_HINT, None, false);
+}
+
+// ---------------------------------------------------------------- app
+
+impl FlatCraftApp {
+    /// Draws Manage machines while it is open, and its Remove question,
+    /// and does what the person asked for. Never call it while holding
+    /// the session lock.
+    pub(crate) fn manage_machines(&mut self, ctx: &egui::Context) {
+        if !self.ui.manage.open {
+            return;
+        }
+        let asked = draw(ctx, self);
+        for a in asked {
+            match a {
+                // A name typed and not stored yet is stored first; a
+                // refused one is dropped (the machine keeps its name) and
+                // a message says why.
+                Do::Close => {
+                    self.store_typed_name();
+                    self.ui.manage.close();
+                    return;
+                }
+                Do::Select(id) => {
+                    self.store_typed_name();
+                    self.ui.manage.selected = Some(id);
+                }
+                Do::Rename(id, name, enter) => match self.rename_machine(&id, &name) {
+                    Ok(()) => self.ui.manage.error = None,
+                    // Enter: the reason under the field, which keeps the
+                    // keys for a fix.
+                    Err(why) if enter => {
+                        self.ui.manage.error = Some(why);
+                        self.ui.manage.refocus = true;
+                    }
+                    Err(why) => self.drop_typed_name(&id, &why),
+                },
+                Do::SaveTo(id, to) => self.change_machine(&id, |m| m.save_to = Some(to)),
+                Do::Choose(id) => self.choose_folder(&id),
+                Do::Add(preset) => self.manage_add(&preset),
+                Do::Remove(id) => self.ask_remove(&id),
+            }
+            ctx.request_repaint();
+        }
+        self.remove_question(ctx);
+    }
+
+    /// Stores `change` to machine `id`, as [`Machines::update`] does, and
+    /// takes the fresh machines into the session. A failed write is a
+    /// toast; the change still holds in this window.
+    fn change_machine(&mut self, id: &MachineId, change: impl FnOnce(&mut machines::Machine)) {
+        let written = {
+            let mut s = lock(&self.session);
+            let dir = s.config_dir.clone();
+            let (fresh, written) = Machines::update(&dir, &s.machines, |m| {
+                if let Some(m) = m.list.iter_mut().find(|m| &m.id == id) {
+                    change(m);
+                }
+            });
+            s.machines = fresh;
+            written
+        };
+        if let Err(e) = written {
+            self.toast(Toast::error(format!(
+                "The change holds for now, but FlatCraft could not store your machines: {e}"
+            )));
+        }
+    }
+
+    /// Stores the name typed into the field when it differs from the
+    /// machine's. A refused one is dropped, with a message.
+    fn store_typed_name(&mut self) {
+        let Some(id) = self.ui.manage.name_of.clone() else {
+            return;
+        };
+        let typed = self.ui.manage.name.clone();
+        match self.rename_machine(&id, &typed) {
+            Ok(()) => self.ui.manage.error = None,
+            Err(why) => self.drop_typed_name(&id, &why),
+        }
+    }
+
+    /// Drops a refused name: the field shows the machine's name again and
+    /// a message says why.
+    fn drop_typed_name(&mut self, id: &MachineId, why: &str) {
+        let old = lock(&self.session).machines.get(id).map(|m| m.name.clone());
+        let m = &mut self.ui.manage;
+        m.error = None;
+        m.refocus = false;
+        // The field takes the stored name in the next frame.
+        m.name_of = None;
+        if let Some(old) = old {
+            self.toast(Toast::info(kept_name(why, &old)));
+        }
+    }
+
+    /// Renames machine `id`, unless another machine has that name or it is
+    /// empty: then nothing is stored and the reason comes back. The same
+    /// name stores nothing.
+    fn rename_machine(&mut self, id: &MachineId, name: &str) -> Result<(), String> {
+        {
+            let s = lock(&self.session);
+            if s.machines.get(id).is_none_or(|m| m.name == name.trim()) {
+                return Ok(());
+            }
+            s.machines.clone().rename(id, name)?;
+        }
+        let name = name.trim().to_string();
+        self.change_machine(id, |m| m.name = name);
+        Ok(())
+    }
+
+    /// Choose...: the system's folder picker, then the machine saves there.
+    fn choose_folder(&mut self, id: &MachineId) {
+        let (name, folder) = {
+            let s = lock(&self.session);
+            match s.machines.get(id) {
+                Some(m) => (
+                    m.name.clone(),
+                    match &m.saving() {
+                        SaveTo::Remember(f) => f.clone(),
+                        SaveTo::Ask => self.ui.manage.folders.get(id).cloned(),
+                    },
+                ),
+                None => return,
+            }
+        };
+        let req = FileRequest {
+            title: format!("Where should {name} save its files?"),
+            directory: super::sends::start_dir(folder.as_deref(), self.documents_dir.as_deref()),
+            ..FileRequest::default()
+        };
+        let Some(dir) = self.files.pick_folder(&req) else {
+            return;
+        };
+        self.change_machine(id, |m| {
+            m.save_to = Some(SaveTo::Remember(Some(dir.clone())))
+        });
+        // Its jobs that wait for a folder go on into it, with the session
+        // lock released for the runner.
+        let runner = Arc::clone(&lock(&self.session).jobs);
+        for j in runner.jobs() {
+            if &j.machine == id
+                && matches!(&j.state, JobState::Waiting(c) if c.reason == CheckReason::Folder)
+            {
+                match runner.set_folder(j.id, dir.clone(), Origin::User) {
+                    Ok(()) => self.sends.resume(j.id),
+                    Err(e) => self.toast(Toast::error(super::person_text(&e))),
+                }
+            }
+        }
+        self.reload_machines();
+    }
+
+    /// Add machine: a machine of preset `preset_id`, picked at once.
+    fn manage_add(&mut self, preset_id: &str) {
+        let added = {
+            let mut s = lock(&self.session);
+            let developer = s.prefs.developer;
+            let info = s
+                .profiles
+                .plotters()
+                .into_iter()
+                .chain(s.profiles.developer_plotters())
+                .find(|p| p.id == preset_id && !p.simulator && (developer || !p.developer));
+            let usb = s
+                .profiles
+                .plotter(preset_id)
+                .is_ok_and(|p| machines::kind(&p) == MachineKind::Usb);
+            info.filter(|_| !usb).map(|info| {
+                let saves = s
+                    .profiles
+                    .plotter(&info.id)
+                    .is_ok_and(|p| machines::saves_files(&p));
+                let mut id = None;
+                let dir = s.config_dir.clone();
+                let (fresh, written) = Machines::update(&dir, &s.machines, |m| {
+                    id = Some(m.add(&info, saves));
+                });
+                s.machines = fresh;
+                (id, written)
+            })
+        };
+        let Some((Some(id), written)) = added else {
+            return;
+        };
+        if let Err(e) = written {
+            self.toast(Toast::error(format!(
+                "The new machine works for now, but FlatCraft could not save it: {e}"
+            )));
+        }
+        self.ui.manage.selected = Some(id);
+        self.ui.manage.name_of = None;
+    }
+
+    /// Remove: asks first when the machine has queued jobs, else removes
+    /// it at once. Nothing while a job runs on it.
+    fn ask_remove(&mut self, id: &MachineId) {
+        // Read from the runner now, with the session lock released: a job
+        // sent since this frame's read must not be removed unasked.
+        let runner = Arc::clone(&lock(&self.session).jobs);
+        let jobs = runner.jobs();
+        let mine: Vec<&JobView> = jobs
+            .iter()
+            .filter(|j| &j.machine == id && j.state.is_active())
+            .collect();
+        if mine.iter().any(|j| started(j)) {
+            return;
+        }
+        if mine.is_empty() {
+            self.remove_machine(id);
+            return;
+        }
+        let name = lock(&self.session)
+            .machines
+            .get(id)
+            .map_or_else(String::new, |m| m.name.clone());
+        self.ui.manage.remove = Some(RemoveAsk {
+            machine: id.clone(),
+            name,
+            queued: mine.len(),
+        });
+    }
+
+    /// The Remove question: Enter and Escape keep the machine, only a
+    /// click removes it and cancels its queued jobs.
+    fn remove_question(&mut self, ctx: &egui::Context) {
+        let Some(ask) = self.ui.manage.remove.clone() else {
+            return;
+        };
+        let t = self.tokens;
+        let answer = Dialog::new(
+            "flatcraft-remove-machine",
+            Kind::Warning,
+            remove_title(&ask.name),
+        )
+        .body(remove_body(ask.queued))
+        .safe_default()
+        .primary(REMOVE_CONFIRM)
+        .primary_hint(REMOVE_CONFIRM_HINT)
+        .cancel(KEEP_IT)
+        .cancel_hint(KEEP_IT_HINT)
+        .show(ctx, &t, |_| {});
+        let Some(answer) = answer else { return };
+        self.ui.manage.remove = None;
+        if answer == Answer::Primary {
+            self.cancel_and_remove(&ask.machine);
+        }
+        ctx.request_repaint();
+    }
+
+    /// Cancels the jobs of machine `id` that did not start, then removes
+    /// it, with the session lock released for the runner. A job that
+    /// started meanwhile keeps the machine.
+    fn cancel_and_remove(&mut self, id: &MachineId) {
+        let runner = Arc::clone(&lock(&self.session).jobs);
+        for j in runner.jobs() {
+            if &j.machine == id && j.state.is_active() && !started(&j) {
+                runner.cancel(j.id);
+                if runner
+                    .get(j.id)
+                    .is_some_and(|v| v.state == JobState::Cancelled)
+                {
+                    self.sends.forget(j.id);
+                }
+            }
+        }
+        let left: Vec<JobId> = runner
+            .jobs()
+            .into_iter()
+            .filter(|j| &j.machine == id && j.state.is_active())
+            .map(|j| j.id)
+            .collect();
+        if !left.is_empty() {
+            self.toast(Toast::warning(format!(
+                "A job started on this machine meanwhile, so it stays. {RUNNING_WHY}"
+            )));
+            return;
+        }
+        self.remove_machine(id);
+    }
+
+    /// Takes machine `id` out of the list, the file and the Cut bar's
+    /// picks.
+    fn remove_machine(&mut self, id: &MachineId) {
+        let written = {
+            let mut s = lock(&self.session);
+            let dir = s.config_dir.clone();
+            let (fresh, written) = Machines::update(&dir, &s.machines, |m| m.remove(id));
+            s.machines = fresh;
+            written
+        };
+        self.ui.cut.machine_pick.retain(|_, m| m != id);
+        if self.ui.manage.selected.as_ref() == Some(id) {
+            self.ui.manage.selected = None;
+            self.ui.manage.name_of = None;
+        }
+        if let Err(e) = written {
+            self.toast(Toast::error(format!(
+                "The machine is gone for now, but FlatCraft could not store your machines: {e}"
+            )));
+        }
+    }
+}

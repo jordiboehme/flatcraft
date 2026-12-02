@@ -1,0 +1,246 @@
+//! The jobs of the job runner, for agents: the queue and the history,
+//! one job with its start check, and the controls.
+//!
+//! The controls (`jobs.start`, `jobs.pause`, `jobs.stop`, `jobs.cancel`)
+//! call the runner, whose listeners may take the session lock: the MCP
+//! server and the window run them through `crate::unlocked`, which calls
+//! [`control`] off the lock. [`crate::session::Session::execute`] runs
+//! them under it.
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::command;
+use crate::jobs::send::{job_json, state_name};
+use crate::jobs::{JobId, JobRunner, JobState, JobView};
+use crate::session::{CommandError, Origin, Session};
+
+/// Most history rows `jobs.list` returns.
+pub const HISTORY_MAX: usize = 100;
+
+/// True for the commands that control a job (see the module docs).
+pub fn controls(id: &str) -> bool {
+    matches!(
+        id,
+        "jobs.start" | "jobs.pause" | "jobs.stop" | "jobs.cancel"
+    )
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct JobParams {
+    /// The job's id (job_id of job.send, id in jobs.list).
+    pub id: u64,
+}
+
+fn not_found(id: JobId) -> CommandError {
+    CommandError::NotFound(format!(
+        "There is no job {} in this session. jobs.list names them.",
+        id.0
+    ))
+}
+
+fn view(runner: &JobRunner, id: JobId) -> Result<JobView, CommandError> {
+    runner.get(id).ok_or_else(|| not_found(id))
+}
+
+/// Runs the control `command` (see [`controls`]) on the job in `params`
+/// and returns the job as `jobs.get` does. `allow_agent_cuts` is the
+/// preference as it is now. Call it without the session lock.
+pub fn control(
+    runner: &JobRunner,
+    command: &str,
+    params: Value,
+    origin: Origin,
+    allow_agent_cuts: bool,
+) -> Result<Value, CommandError> {
+    let p: JobParams = super::parse(params)?;
+    let id = JobId(p.id);
+    let job = view(runner, id)?;
+    match command {
+        "jobs.start" => {
+            // A paused job goes on through its start check: on a knife
+            // machine it asks again, since the mat may have been touched.
+            if let JobState::Paused { .. } = job.state {
+                if origin == Origin::Agent && !allow_agent_cuts {
+                    return Err(CommandError::Refused(
+                        crate::jobs::runner::AGENT_START_REFUSAL.into(),
+                    ));
+                }
+                runner.resume(id);
+                if matches!(view(runner, id)?.state, JobState::Waiting(_)) {
+                    runner.start(id, origin, allow_agent_cuts)?;
+                }
+            } else {
+                runner.start(id, origin, allow_agent_cuts)?;
+            }
+        }
+        "jobs.pause" => runner.pause(id),
+        "jobs.stop" => runner.stop(id),
+        "jobs.cancel" => runner.cancel(id),
+        other => return Err(CommandError::UnknownCommand(other.to_string())),
+    }
+    Ok(job_json(&view(runner, id)?))
+}
+
+fn run_get(s: &mut Session, p: JobParams, _: Origin) -> Result<Value, CommandError> {
+    Ok(job_json(&view(&s.jobs, JobId(p.id))?))
+}
+
+command!(
+    JobsGet,
+    id: "jobs.get",
+    title: "Job",
+    mutates: false,
+    params: JobParams,
+    run: run_get,
+    description: "One job of this session's job runner, with everything the window shows. Returns {id, name, machine_id, machine (its name), state (preparing, queued, waiting, running, paused, done, failed, stopped or cancelled), steps: [{name, state (pending, running, done, failed or stopped)}], files (written so far), and by state: check (waiting: the start check the person sees, see below), step (0-based), progress (0 to 1) and left_s (running; step and progress while paused), reason (failed), ended_at and cut_log_entry (a job that ran; see job.history)}. A job on a file or export machine with no usable folder waits with check.reason.kind folder and message \"Waiting for you: pick a folder\": the person picks the folder at the window, jobs.start does not answer it, jobs.cancel removes it. check is {reason: {kind: start, next_step, resume, after_failure (with reason: why the job before it on this machine failed) or folder}, job, machine, model, connected, step_index (0-based), step_count, step_name, mat, mat_stays_loaded (the mat is still in from the step before: do not move it), material, speed, force, passes, tool: {kind: blade (with setting, the number to turn the blade cap to, or null) or pen}, changes: [text] (what differs from the step before, or for the first step from the last job on this machine), note (the step's note)}. Read the check, and tell the person what it says, before you run jobs.start.",
+);
+
+fn run_list(s: &mut Session, _: super::NoParams, _: Origin) -> Result<Value, CommandError> {
+    let jobs = s.jobs.jobs();
+    let queue: Vec<Value> = jobs
+        .iter()
+        .filter(|j| j.state.is_active())
+        .map(job_json)
+        .collect();
+    // The history: the cut log (jobs that ran, also in other sessions),
+    // and the jobs of this session that ended without running, which
+    // the cut log does not have.
+    let mut rows: Vec<(String, Value)> = Vec::new();
+    let log = crate::cutlog::read(&s.config_dir);
+    for e in log.entries.iter().rev().take(HISTORY_MAX) {
+        let mut v = serde_json::to_value(super::job::names_only(e)).unwrap_or(Value::Null);
+        if let Some(job) = jobs
+            .iter()
+            .find(|j| j.cut_log_entry.as_deref() == Some(e.id.as_str()))
+        {
+            v["job_id"] = json!(job.id);
+        }
+        rows.push((e.date.clone(), json!({ "kind": "cut_log", "entry": v })));
+    }
+    for j in jobs
+        .iter()
+        .filter(|j| !j.state.is_active() && j.cut_log_entry.is_none())
+    {
+        let mut v = json!({
+            "job_id": j.id,
+            "name": j.name,
+            "machine_id": j.machine,
+            "machine": j.machine_name,
+            "state": state_name(&j.state),
+            "date": j.ended_at,
+        });
+        if let JobState::Failed(reason) = &j.state {
+            v["reason"] = json!(reason);
+        }
+        rows.push((
+            j.ended_at.clone().unwrap_or_default(),
+            json!({ "kind": "ended", "job": v }),
+        ));
+    }
+    // Newest first; RFC 3339 UTC times sort as text.
+    rows.sort_by(|a, b| b.0.cmp(&a.0));
+    let history: Vec<Value> = rows.into_iter().take(HISTORY_MAX).map(|(_, v)| v).collect();
+    Ok(json!({
+        "queue": queue,
+        "history": history,
+        "diagnostics": log.plain_diagnostics,
+    }))
+}
+
+command!(
+    JobsList,
+    id: "jobs.list",
+    title: "Jobs",
+    mutates: false,
+    params: super::NoParams,
+    run: run_list,
+    description: "The job queue and the job history. Returns {queue: [job] (the jobs of this session that are preparing, queued, waiting, running or paused, oldest first, each as jobs.get returns it), history: [row] (newest first, at most 100: {kind: cut_log, entry} for a job that ran, entry as in job.history with job_id when it ran in this session, or {kind: ended, job: {job_id, name, machine_id, machine, state (cancelled or failed), reason (failed), date}} for a job of this session that ended before anything was sent), diagnostics: [text] (cut log lines that could not be read)}.",
+);
+
+fn run_control(
+    s: &mut Session,
+    command: &str,
+    p: JobParams,
+    origin: Origin,
+) -> Result<Value, CommandError> {
+    control(
+        &s.jobs,
+        command,
+        json!({ "id": p.id }),
+        origin,
+        s.prefs.allow_agent_cuts,
+    )
+}
+
+fn run_start(s: &mut Session, p: JobParams, origin: Origin) -> Result<Value, CommandError> {
+    run_control(s, "jobs.start", p, origin)
+}
+
+fn run_pause(s: &mut Session, p: JobParams, origin: Origin) -> Result<Value, CommandError> {
+    run_control(s, "jobs.pause", p, origin)
+}
+
+fn run_stop(s: &mut Session, p: JobParams, origin: Origin) -> Result<Value, CommandError> {
+    run_control(s, "jobs.stop", p, origin)
+}
+
+fn run_cancel(s: &mut Session, p: JobParams, origin: Origin) -> Result<Value, CommandError> {
+    run_control(s, "jobs.cancel", p, origin)
+}
+
+command!(
+    JobsStart,
+    id: "jobs.start",
+    title: "Start job",
+    mutates: false,
+    params: JobParams,
+    run: run_start,
+    description: "Confirms the start check of a waiting job (read it with jobs.get first; a job waiting for a folder is answered only by the person at the window): starts the job, continues it to its next step or, for a paused job, resumes it. A resume is one call: on a plotter it also confirms the check a resume asks for, so read the job with jobs.get and tell the person before you resume. The knife moves right after. An agent may only while the person turned on 'Allow agents to start cuts'; otherwise it is refused and the person starts it at the FlatCraft window. Returns the job as jobs.get does.",
+);
+
+command!(
+    JobsPause,
+    id: "jobs.pause",
+    title: "Pause job",
+    mutates: false,
+    params: JobParams,
+    run: run_pause,
+    description: "Pauses a running job at its next safe point. Always allowed. Continue it with jobs.start. Returns the job as jobs.get does.",
+);
+
+command!(
+    JobsStop,
+    id: "jobs.stop",
+    title: "Stop job",
+    mutates: false,
+    params: JobParams,
+    run: run_stop,
+    description: "Stops a job: a running step stops at its next safe point and the steps not run are dropped; a job that has not started is cancelled. Always allowed. Returns the job as jobs.get does.",
+);
+
+command!(
+    JobsCancel,
+    id: "jobs.cancel",
+    title: "Cancel job",
+    mutates: false,
+    params: JobParams,
+    run: run_cancel,
+    description: "Removes a job that is preparing, queued or waiting for its first start. A job that waits between steps or to go on after a pause has run already, so it is stopped instead. Always allowed. Returns the job as jobs.get does.",
+);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_controls_are_controls() {
+        for id in ["jobs.start", "jobs.pause", "jobs.stop", "jobs.cancel"] {
+            assert!(controls(id), "{id}");
+        }
+        for id in ["jobs.get", "jobs.list", "job.send"] {
+            assert!(!controls(id), "{id}");
+        }
+    }
+}
