@@ -480,16 +480,23 @@ fn each_system_has_its_own_drag_modifiers() {
     );
     assert!(
         help::handle_card(Os::MacOs)
-            .contains("Hold Cmd while you drag to place freely, without snapping.")
+            .contains("To place freely, without snapping, start the drag and then press Cmd.")
     );
     assert!(
         help::select_card(Os::Windows)
-            .contains("Hold Ctrl while you drag to place freely, without snapping.")
+            .contains("To place freely, without snapping, start the drag and then press Ctrl.")
     );
     // The key counts at once, and a turn never snaps.
     assert!(help::handle_card(Os::Linux).contains(
-        "Let go of it mid-drag and snapping is back. A turn never lines up with other things."
+        "Let go of it mid-drag and snapping is back. Held before you press, Ctrl picks inside a group or turns on a corner instead. A turn never lines up with other things."
     ));
+    // The Snap card, the handle card and the Select card say the same.
+    for os in Os::ALL {
+        let suspend = help::suspend_sentence(os);
+        assert!(help::snap_card(os).contains(&suspend), "{os:?}");
+        assert!(help::handle_card(os).contains(&suspend), "{os:?}");
+        assert!(help::select_card(os).contains(&suspend), "{os:?}");
+    }
     assert!(help::drag_modifiers(Os::MacOs, RotateOnCorner).mac_cmd);
     assert!(help::drag_modifiers(Os::Windows, RotateOnCorner).ctrl);
     assert!(help::drag_modifiers(Os::Linux, RotateOnCorner).ctrl);

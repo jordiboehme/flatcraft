@@ -263,19 +263,21 @@ fn drag_key(os: Os, action: PrepareKey) -> String {
     modifier_names(drag_modifiers(os, action), os)
 }
 
-/// The sentence that tells how to drag without snapping on `os`.
+/// The sentences that tell how to drag without snapping on `os`. The key
+/// counts once the drag has started: held at the press it picks inside a
+/// group, or turns on a corner.
 pub fn suspend_sentence(os: Os) -> String {
     let key = drag_key(os, PrepareKey::SuspendSnap);
     format!(
-        "Hold {key} while you drag to place freely, without snapping. Let go of it mid-drag and snapping is back. A turn never lines up with other things."
+        "To place freely, without snapping, start the drag and then press {key}. Let go of it mid-drag and snapping is back. Held before you press, {key} picks inside a group or turns on a corner instead. A turn never lines up with other things."
     )
 }
 
 /// The hover card of the ribbon's Snap switch on `os`.
 pub fn snap_card(os: Os) -> String {
-    let key = drag_key(os, PrepareKey::SuspendSnap);
     format!(
-        "Snap pulls what you drag onto the grid and lines it up with other objects: their edges, their centres, equal gaps and equal sizes, and the edges of the cutting area. A thin line shows what it lined up with. Hold {key} while you drag to place freely for that drag. Pick what it snaps to with the arrow beside it. Click, like a LEGO brick."
+        "Snap pulls what you drag onto the grid and lines it up with other objects: their edges, their centres, equal gaps and equal sizes, and the edges of the cutting area. A thin line shows what it lined up with. {suspend} Pick what it snaps to with the arrow beside it. Click, like a LEGO brick.",
+        suspend = suspend_sentence(os)
     )
 }
 
