@@ -22,6 +22,7 @@ pub mod home;
 pub mod icons;
 pub mod import_dialog;
 pub mod inspector;
+pub mod jobs_window;
 pub mod keep_pick;
 pub mod kept;
 pub mod long;
@@ -220,6 +221,8 @@ pub struct UiState {
     pub machines: machines_panel::MachinesPanel,
     /// The Manage machines dialog.
     pub manage: manage_machines::ManageState,
+    /// The jobs list window.
+    pub jobs: jobs_window::JobsWindow,
     /// The "It didn't cut right..." helper.
     pub troubleshoot: troubleshoot::TroubleshootState,
 }
@@ -2876,9 +2879,11 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.pump_long();
     app.pump_sends(&ctx);
     app.pump_machines();
-    // A cut's "How did it go?" waits until no other dialog is open;
-    // held-back questions come one after another.
-    if !app.ui.outcome_next.is_empty() && !modal_open(app) {
+    app.pump_jobs_list();
+    // A cut's "How did it go?" waits until no other dialog is open (the
+    // jobs list is a window it may show over); held-back questions come
+    // one after another.
+    if !app.ui.outcome_next.is_empty() && !dialog_open(app) {
         app.ui.outcome = app.ui.outcome_next.pop_front();
         ctx.request_repaint();
     }
@@ -3127,6 +3132,9 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     }
     // Over the Settings window when it opened from there.
     app.manage_machines(&ctx);
+    // Under the dialogs it opens: the Stop question, "How did it go?"
+    // and the start check.
+    app.jobs_window(&ctx);
     let now = (app.clock)();
     let t = app.tokens;
     if app.ui.about.open {
@@ -3277,9 +3285,16 @@ impl FlatCraftApp {
 }
 
 /// A dialog that owns the keyboard is open: About, Settings, Trace, Rename, Export, unsaved changes,
-/// the "How did it go?" question or the start check. The tool cards are
-/// not dialogs: the document stays usable behind them.
+/// the "How did it go?" question, the start check or the jobs list. The
+/// tool cards are not dialogs: the document stays usable behind them.
 pub fn modal_open(app: &FlatCraftApp) -> bool {
+    dialog_open(app) || app.ui.jobs.open
+}
+
+/// [`modal_open`] without the jobs list: the dialogs the jobs list opens
+/// (the Stop question, "How did it go?", the start check) show over it,
+/// one at a time.
+pub(crate) fn dialog_open(app: &FlatCraftApp) -> bool {
     other_modal_open(&app.ui) || app.ui.start_check.open.is_some()
 }
 

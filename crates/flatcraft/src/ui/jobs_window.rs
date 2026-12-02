@@ -1,0 +1,792 @@
+//! The jobs list: one window with every job, the ones of this run on top
+//! (running, paused, waiting for you, in line) and the cut log's history
+//! below, newest first, so it survives a restart. A table: thumbnail,
+//! Job, Machine, State, When and Rating, with the filters All, Running
+//! (every job that is not finished), Done and Failed (failed or stopped).
+//!
+//! Row actions are the Machines panel's ([`super::machines_panel::JobAsk`]):
+//! Pause, Resume, Stop (asks first), Cancel, the way back to a job that
+//! waits for you; after a done file job the button that shows the file
+//! (dimmed when it is gone); "Rate..." for a done cut on a plotter that
+//! nobody rated, which opens "How did it go?" ([`super::outcome`]).
+//!
+//! It opens from the panel's "All jobs" and counts as a window for the
+//! document's keys and the menus. The dialogs it opens itself (the Stop
+//! question, the start check, "How did it go?") show over it; Escape
+//! closes it only when none of them, no text field and no menu has the
+//! keys. Rows are built again only when the runner, the cut log or the
+//! Developer switch changed; thumbnails are decoded and files looked for
+//! once per row and opening. The runner is only called with the session
+//! lock released.
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use egui::{Align, Layout, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
+use flatcraft_engine::cutlog::{self, CutEntry, JobEnd, Outcome, Target};
+use flatcraft_engine::jobs::JobId;
+use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView};
+use flatcraft_engine::machines::{self, MachineId, MachineKind};
+
+use super::groups::card;
+use super::icons::Icon;
+use super::machines_panel::{self, JobAsk};
+use super::metrics;
+use super::outcome;
+use super::theme::Tokens;
+use super::{Action, FlatCraftApp, IconLook, icon_button, lock};
+
+// ---------------------------------------------------------------- texts
+
+/// The window's title.
+pub const TITLE: &str = "Jobs";
+/// The accessible name of the ×.
+pub const CLOSE_NAME: &str = "Close Jobs";
+const CLOSE_HINT: &str = "Closes the jobs list. Escape closes it too. Your jobs go on.";
+/// The filters.
+pub const ALL: &str = "All";
+const ALL_HINT: &str = "Shows every job: the ones going on now and the ones that ended, also after a restart of FlatCraft.";
+pub const RUNNING: &str = "Running";
+const RUNNING_HINT: &str =
+    "Shows the jobs that are not finished: cutting, paused, waiting for you or in line.";
+pub const DONE: &str = "Done";
+const DONE_HINT: &str = "Shows the jobs that went through to the end.";
+pub const FAILED: &str = "Failed";
+const FAILED_HINT: &str =
+    "Shows the jobs that did not finish: a send that failed, or a job you stopped.";
+/// The column heads.
+pub const COL_JOB: &str = "Job";
+pub const COL_MACHINE: &str = "Machine";
+pub const COL_STATE: &str = "State";
+pub const COL_WHEN: &str = "When";
+pub const COL_RATING: &str = "Rating";
+/// "Rate..." and its card.
+pub const RATE: &str = "Rate...";
+const RATE_HINT: &str = "Opens \"How did it go?\" for this cut: thumbs up or down and a few words. Next time you pick this material, the job settings remind you.";
+/// The rating cell of a cut that cannot be rated.
+pub const NOT_RATED: &str = "Not rated";
+/// Why the button that shows a file is dimmed.
+pub const MISSING: &str = "The file was moved or deleted.";
+const SHOW_HINT: &str = "Opens the folder of the file this job wrote, with the file selected.";
+/// The When of a job that is going on.
+pub const NOW: &str = "Now";
+const STOPPED: &str = "Stopped";
+const NO_JOBS: &str = "No jobs yet. Send one from Cut, and it shows up here.";
+const NONE_HERE: &str = "No jobs here. Pick All to see every job.";
+const PICTURE_NAME: &str = "Job picture";
+
+// ---------------------------------------------------------------- sizes
+
+/// The window's size on a large screen (a fixed size, see
+/// docs/design/ui-rules.md).
+const SIZE: Vec2 = vec2(1040.0, 600.0);
+/// The height of a row.
+pub const ROW_H: f32 = metrics::ROW + metrics::SPACE_8;
+/// The thumbnail, a square.
+const THUMB: f32 = metrics::ROW;
+/// The columns (fixed sizes, see docs/design/ui-rules.md); the actions
+/// take the rest.
+const JOB_W: f32 = 184.0;
+const MACHINE_W: f32 = 152.0;
+const STATE_W: f32 = 180.0;
+const WHEN_W: f32 = 112.0;
+const RATING_W: f32 = 88.0;
+const PAD: f32 = metrics::WINDOW_PAD;
+const BAR: f32 = metrics::WINDOW_BAR;
+const MARGIN: f32 = metrics::SPACE_16;
+
+/// The window's size on a screen of `screen`.
+pub fn window_size(screen: Vec2) -> Vec2 {
+    SIZE.min(screen - vec2(2.0 * MARGIN, 2.0 * MARGIN))
+}
+
+// ---------------------------------------------------------------- state
+
+/// Which rows show.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Filter {
+    #[default]
+    All,
+    /// Every job that is not finished.
+    Running,
+    Done,
+    /// Failed or stopped.
+    Failed,
+}
+
+impl Filter {
+    const EVERY: [Filter; 4] = [Filter::All, Filter::Running, Filter::Done, Filter::Failed];
+
+    fn label(self) -> &'static str {
+        match self {
+            Filter::All => ALL,
+            Filter::Running => RUNNING,
+            Filter::Done => DONE,
+            Filter::Failed => FAILED,
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            Filter::All => ALL_HINT,
+            Filter::Running => RUNNING_HINT,
+            Filter::Done => DONE_HINT,
+            Filter::Failed => FAILED_HINT,
+        }
+    }
+
+    fn holds(self, end: &End) -> bool {
+        match self {
+            Filter::All => true,
+            Filter::Running => *end == End::Active,
+            Filter::Done => *end == End::Done,
+            Filter::Failed => matches!(end, End::Failed(_) | End::Stopped),
+        }
+    }
+}
+
+/// Where a row's job is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum End {
+    /// Not finished: the live job says more.
+    Active,
+    Done,
+    Failed(String),
+    Stopped,
+}
+
+/// What a row is about.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum RowKey {
+    Job(JobId),
+    Entry(String),
+}
+
+/// Where a row's picture comes from.
+#[derive(Debug, Clone)]
+enum Thumb {
+    None,
+    Png(Arc<Vec<u8>>),
+    File(PathBuf),
+}
+
+/// One row of the table.
+#[derive(Debug, Clone)]
+struct Row {
+    key: RowKey,
+    name: String,
+    machine: String,
+    /// The job of this run that is not finished.
+    live: Option<JobView>,
+    end: End,
+    /// When it ended, RFC 3339 UTC.
+    when: Option<String>,
+    /// The file a done file job wrote.
+    file: Option<PathBuf>,
+    outcome: Option<Outcome>,
+    /// The cut log entry "Rate..." asks about.
+    rate: Option<String>,
+    /// Why a done cut is not rated.
+    not_rated: Option<&'static str>,
+    thumb: Thumb,
+}
+
+/// The jobs list's state in the window.
+#[derive(Default)]
+pub struct JobsWindow {
+    pub open: bool,
+    pub filter: Filter,
+    /// Where the window was drawn last frame.
+    pub rect: Option<Rect>,
+    /// At the end of the last frame a text field or a menu had the keys:
+    /// that Escape was theirs.
+    keys_taken: bool,
+    /// The runner (address and revision), the cut log (address) and the
+    /// Developer switch the rows were built from.
+    built: Option<(usize, u64, usize, bool)>,
+    rows: Vec<Row>,
+    /// The decoded thumbnails, by row; `None` when there is none.
+    thumbs: HashMap<RowKey, Option<egui::TextureHandle>>,
+    /// Whether each file shown is still there, checked once per opening.
+    exists: HashMap<PathBuf, bool>,
+}
+
+impl std::fmt::Debug for JobsWindow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JobsWindow")
+            .field("open", &self.open)
+            .field("filter", &self.filter)
+            .field("rows", &self.rows.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl JobsWindow {
+    /// Opens the window. Files and pictures are looked at again.
+    pub fn show(&mut self) {
+        self.open = true;
+        self.exists.clear();
+        self.thumbs.clear();
+        self.built = None;
+    }
+
+    fn close(&mut self) {
+        self.open = false;
+        self.rect = None;
+        self.keys_taken = false;
+        self.exists.clear();
+        self.thumbs.clear();
+    }
+
+    /// How many rows the All filter shows: the panel's "All jobs (n)".
+    pub fn count(&self) -> usize {
+        self.rows.len()
+    }
+
+    fn thumb(&mut self, ctx: &egui::Context, row: &Row) -> Option<egui::TextureHandle> {
+        if let Some(t) = self.thumbs.get(&row.key) {
+            return t.clone();
+        }
+        let bytes = match &row.thumb {
+            Thumb::None => None,
+            Thumb::Png(b) => (!b.is_empty()).then(|| b.as_ref().clone()),
+            Thumb::File(p) => std::fs::read(p).ok(),
+        };
+        let tex = bytes
+            .and_then(|b| tiny_skia::Pixmap::decode_png(&b).ok())
+            .map(|p| {
+                let image = egui::ColorImage::from_rgba_premultiplied(
+                    [p.width() as usize, p.height() as usize],
+                    p.data(),
+                );
+                let name = match &row.key {
+                    RowKey::Job(id) => format!("flatcraft-jobs-job-{}", id.0),
+                    RowKey::Entry(e) => format!("flatcraft-jobs-entry-{e}"),
+                };
+                ctx.load_texture(name, image, egui::TextureOptions::LINEAR)
+            });
+        self.thumbs.insert(row.key.clone(), tex.clone());
+        tex
+    }
+
+    fn there(&mut self, file: &std::path::Path) -> bool {
+        *self
+            .exists
+            .entry(file.to_path_buf())
+            .or_insert_with(|| file.exists())
+    }
+}
+
+/// Whether a cut log entry offers "Rate...": [`outcome::can_rate`].
+fn rate_of(e: &CutEntry) -> Option<String> {
+    outcome::can_rate(e).then(|| e.id.clone())
+}
+
+/// Why a done cut of `e` is not rated, for its rating cell.
+fn not_rated(e: &CutEntry) -> Option<&'static str> {
+    if e.outcome.is_some() || !matches!(e.end, None | Some(JobEnd::Done)) {
+        return None;
+    }
+    if e.is_test() {
+        Some(cutlog::TEST_NOT_RATED)
+    } else if e.is_calibration() && cutlog::asks_after(&e.target) {
+        Some(cutlog::CALIBRATION_NOT_RATED)
+    } else {
+        None
+    }
+}
+
+fn entry_row(e: &CutEntry, config_dir: &std::path::Path) -> Row {
+    let end = match &e.end {
+        None | Some(JobEnd::Done) => End::Done,
+        Some(JobEnd::Failed { reason }) => End::Failed(reason.clone()),
+        Some(JobEnd::Stopped) => End::Stopped,
+    };
+    let file = match (&end, &e.target) {
+        (End::Done, Target::File { files }) => files.first().cloned(),
+        _ => None,
+    };
+    Row {
+        key: RowKey::Entry(e.id.clone()),
+        name: e.document.clone(),
+        machine: e.machine.clone().unwrap_or_else(|| e.plotter.clone()),
+        live: None,
+        end,
+        when: Some(e.date.clone()),
+        file,
+        outcome: e.outcome.clone(),
+        rate: rate_of(e),
+        not_rated: not_rated(e),
+        thumb: cutlog::thumbnail_path(config_dir, e).map_or(Thumb::None, Thumb::File),
+    }
+}
+
+fn job_row(j: JobView) -> Row {
+    let end = match &j.state {
+        JobState::Done => End::Done,
+        JobState::Failed(why) => End::Failed(why.clone()),
+        JobState::Stopped | JobState::Cancelled => End::Stopped,
+        _ => End::Active,
+    };
+    let file = (end == End::Done)
+        .then(|| j.files.first().cloned())
+        .flatten();
+    Row {
+        key: RowKey::Job(j.id),
+        name: j.name.clone(),
+        machine: j.machine_name.clone(),
+        when: j.ended_at.clone(),
+        end,
+        file,
+        outcome: None,
+        rate: None,
+        not_rated: None,
+        thumb: Thumb::Png(Arc::clone(&j.thumbnail)),
+        live: j.state.is_active().then_some(j),
+    }
+}
+
+/// A time of the log as seconds, for sorting; 0 when it is not one.
+fn seconds(when: Option<&str>) -> i64 {
+    when.and_then(|w| w.parse::<jiff::Timestamp>().ok())
+        .map_or(0, jiff::Timestamp::as_second)
+}
+
+/// The rows: the jobs of this run that are not finished on top, oldest
+/// first, then the ended ones, newest first: the cut log's entries and
+/// the jobs that ended without one (a plan that failed, a log that could
+/// not be written). Cancelled jobs never ran and are left out; ended test
+/// machine jobs show only with the Developer switch on.
+fn build(
+    jobs: Vec<JobView>,
+    log: &cutlog::CutLog,
+    developer: bool,
+    tests: &HashSet<MachineId>,
+    config_dir: &std::path::Path,
+) -> Vec<Row> {
+    let in_log: HashSet<&str> = log.entries.iter().map(|e| e.id.as_str()).collect();
+    let mut active = Vec::new();
+    let mut ended = Vec::new();
+    for j in jobs {
+        if j.state.is_active() {
+            active.push(job_row(j));
+            continue;
+        }
+        let logged = j
+            .cut_log_entry
+            .as_deref()
+            .is_some_and(|e| in_log.contains(e));
+        if j.state == JobState::Cancelled || logged || (tests.contains(&j.machine) && !developer) {
+            continue;
+        }
+        ended.push(job_row(j));
+    }
+    for e in log.entries.iter().rev() {
+        if e.is_test() && !developer {
+            continue;
+        }
+        ended.push(entry_row(e, config_dir));
+    }
+    ended.sort_by_key(|r| std::cmp::Reverse(seconds(r.when.as_deref())));
+    active.extend(ended);
+    active
+}
+
+// ---------------------------------------------------------------- texts of a row
+
+/// The state line of a live job, and whether it waits for the person.
+fn live_state(j: &JobView) -> (String, bool) {
+    let count = j.steps.len();
+    let at = |step: usize, progress: f64| {
+        if count > 1 {
+            machines_panel::step_line(step, count, progress)
+        } else {
+            machines_panel::percent(progress)
+        }
+    };
+    match &j.state {
+        JobState::Running { step, progress, .. } => {
+            (format!("Cutting {}", at(*step, *progress)), false)
+        }
+        JobState::Paused { step, progress } => {
+            (format!("Paused at {}", at(*step, *progress)), true)
+        }
+        JobState::Waiting(c) => (
+            match c.reason {
+                CheckReason::Folder => machines_panel::WAITING_FOLDER,
+                CheckReason::NextStep => machines_panel::WAITING_STEP,
+                _ => machines_panel::WAITING_CHECK,
+            }
+            .to_string(),
+            true,
+        ),
+        JobState::Preparing => (machines_panel::PREPARING.to_string(), false),
+        _ => (machines_panel::QUEUED.to_string(), false),
+    }
+}
+
+/// What the person asked for in the window this frame.
+enum Do {
+    Close,
+    Filter(Filter),
+    Job(JobAsk),
+    Reveal(PathBuf),
+    Rate(String),
+}
+
+// ---------------------------------------------------------------- drawing
+
+/// A cell of `w` points in a row.
+fn cell<R>(ui: &mut Ui, w: f32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.allocate_ui_with_layout(vec2(w, ROW_H), Layout::left_to_right(Align::Center), |ui| {
+        ui.set_width(w);
+        ui.set_clip_rect(ui.max_rect().intersect(ui.clip_rect()));
+        add(ui)
+    })
+    .inner
+}
+
+/// A text in a cell, cut short with "..." when it is too long.
+fn text(ui: &mut Ui, text: RichText) -> egui::Response {
+    ui.add(egui::Label::new(text).truncate())
+}
+
+fn picture(ui: &mut Ui, t: &Tokens, tex: Option<egui::TextureHandle>) {
+    let size = Vec2::splat(THUMB);
+    let r = match tex {
+        Some(tex) => ui.add(
+            egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), size))
+                .fit_to_exact_size(size)
+                .corner_radius(t.radius),
+        ),
+        None => {
+            let (rect, r) = ui.allocate_exact_size(size, Sense::hover());
+            ui.painter().rect_filled(rect, t.radius, t.surface);
+            r
+        }
+    };
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, PICTURE_NAME));
+}
+
+/// A small text button with its card and an optional reason that dims
+/// it.
+fn button(ui: &mut Ui, label: &str, hint: &str, why: Option<&str>) -> bool {
+    let r = ui.add_enabled(why.is_none(), egui::Button::new(label));
+    card(&r, label, hint, why, false);
+    r.clicked()
+}
+
+fn row_ui(ui: &mut Ui, t: &Tokens, st: &mut JobsWindow, row: &Row, now: u64, out: &mut Vec<Do>) {
+    ui.horizontal(|ui| {
+        ui.set_height(ROW_H);
+        let tex = st.thumb(ui.ctx(), row);
+        cell(ui, THUMB, |ui| picture(ui, t, tex));
+        cell(ui, JOB_W, |ui| {
+            text(ui, RichText::new(&row.name).color(t.text).strong());
+        });
+        cell(ui, MACHINE_W, |ui| {
+            text(ui, RichText::new(&row.machine).color(t.text_dim));
+        });
+        cell(ui, STATE_W, |ui| match (&row.live, &row.end) {
+            (Some(j), _) => {
+                let (line, waits) = live_state(j);
+                let ink = if waits { t.warn_text } else { t.text };
+                text(ui, RichText::new(line).color(ink));
+            }
+            (None, End::Failed(why)) => {
+                let r = text(ui, RichText::new(FAILED).color(t.warn_text));
+                card(&r, FAILED, why, None, false);
+            }
+            (None, End::Stopped) => {
+                text(ui, RichText::new(STOPPED).color(t.text_dim));
+            }
+            (None, _) => {
+                text(ui, RichText::new(DONE).color(t.text));
+            }
+        });
+        cell(ui, WHEN_W, |ui| {
+            let when = match (&row.live, &row.when) {
+                (Some(_), _) => NOW.to_string(),
+                (None, Some(w)) => {
+                    let then = w
+                        .parse::<jiff::Timestamp>()
+                        .ok()
+                        .and_then(|ts| u64::try_from(ts.as_second()).ok())
+                        .unwrap_or(0);
+                    super::home::ago(now, then)
+                }
+                (None, None) => String::new(),
+            };
+            text(ui, RichText::new(when).color(t.text_dim));
+        });
+        cell(ui, RATING_W, |ui| {
+            if let Some(o) = &row.outcome {
+                let word = match o.verdict {
+                    cutlog::Verdict::Good => "Good",
+                    cutlog::Verdict::Bad => "Bad",
+                };
+                let r = text(ui, RichText::new(word).color(t.text));
+                if !o.note.is_empty() {
+                    card(&r, word, &o.note, None, false);
+                }
+            } else if let Some(why) = row.not_rated {
+                let r = text(ui, RichText::new(NOT_RATED).color(t.text_dim));
+                card(&r, NOT_RATED, why, None, false);
+            }
+        });
+        // The actions take the rest.
+        ui.horizontal(|ui| {
+            if let Some(j) = &row.live {
+                for ask in machines_panel::job_buttons(ui, j) {
+                    out.push(Do::Job(ask));
+                }
+                return;
+            }
+            if let Some(file) = &row.file {
+                let why = (!st.there(file)).then_some(MISSING);
+                if button(ui, super::files::show_in_label(), SHOW_HINT, why) {
+                    out.push(Do::Reveal(file.clone()));
+                }
+            }
+            if let Some(entry) = &row.rate
+                && button(ui, RATE, RATE_HINT, None)
+            {
+                out.push(Do::Rate(entry.clone()));
+            }
+        });
+    });
+}
+
+/// Draws the window and returns what the person asked for.
+fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
+    let mut out = Vec::new();
+    let t = app.tokens;
+    let now = (app.wall_clock)()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    // Escape closes the window, unless a text field, a menu or a dialog
+    // it opened has it.
+    let others = super::dialog_open(app);
+    let st = &mut app.ui.jobs;
+    let idle = !st.keys_taken && !ctx.egui_wants_keyboard_input() && !egui::Popup::is_any_open(ctx);
+    let size = window_size(ctx.content_rect().size());
+    let rows: Vec<Row> = st
+        .rows
+        .iter()
+        .filter(|r| st.filter.holds(&r.end))
+        .cloned()
+        .collect();
+    let frame = egui::Frame::new()
+        .fill(t.panel)
+        .stroke(egui::Stroke::new(metrics::HAIRLINE, t.border))
+        .corner_radius(t.ribbon_radius * 3)
+        .inner_margin(0);
+    let modal = egui::Modal::new(egui::Id::unique("flatcraft-jobs-window"))
+        .frame(frame)
+        .show(ctx, |ui| {
+            let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+            st.rect = Some(rect);
+            let header = Rect::from_min_size(rect.min, vec2(size.x, BAR));
+            let body = Rect::from_min_max(pos2(rect.left(), header.bottom()), rect.max);
+            let stroke = egui::Stroke::new(metrics::HAIRLINE, t.border);
+            ui.painter().hline(rect.x_range(), header.bottom(), stroke);
+            ui.painter().text(
+                pos2(header.left() + PAD, header.center().y),
+                egui::Align2::LEFT_CENTER,
+                TITLE,
+                metrics::title(),
+                t.text,
+            );
+            let title = ui.interact(
+                header,
+                egui::Id::unique("flatcraft-jobs-title"),
+                Sense::hover(),
+            );
+            title.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, TITLE));
+            let x_rect = Rect::from_center_size(
+                pos2(
+                    header.right() - metrics::CLOSE_INSET - metrics::CLOSE_BUTTON / 2.0,
+                    header.center().y,
+                ),
+                Vec2::splat(metrics::CLOSE_BUTTON),
+            );
+            ui.scope_builder(egui::UiBuilder::new().max_rect(x_rect), |ui| {
+                let x = icon_button(
+                    ui,
+                    Icon::Close,
+                    IconLook::Flat,
+                    CLOSE_NAME,
+                    CLOSE_HINT,
+                    None,
+                );
+                if x.clicked() {
+                    out.push(Do::Close);
+                }
+            });
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(body.shrink2(vec2(PAD, metrics::SPACE_12)))
+                    .layout(Layout::top_down(Align::Min)),
+                |ui| {
+                    ui.set_clip_rect(body);
+                    // The filters.
+                    ui.horizontal(|ui| {
+                        for f in Filter::EVERY {
+                            let on = st.filter == f;
+                            let r = ui.add(egui::Button::new(f.label()).selected(on));
+                            card(&r, f.label(), f.hint(), None, false);
+                            if r.clicked() && !on {
+                                out.push(Do::Filter(f));
+                            }
+                        }
+                    });
+                    ui.add_space(metrics::SPACE_8);
+                    // The column heads.
+                    ui.horizontal(|ui| {
+                        cell(ui, THUMB, |_| {});
+                        for (head, w) in [
+                            (COL_JOB, JOB_W),
+                            (COL_MACHINE, MACHINE_W),
+                            (COL_STATE, STATE_W),
+                            (COL_WHEN, WHEN_W),
+                            (COL_RATING, RATING_W),
+                        ] {
+                            cell(ui, w, |ui| {
+                                text(
+                                    ui,
+                                    RichText::new(head)
+                                        .font(metrics::caption())
+                                        .color(t.text_dim),
+                                );
+                            });
+                        }
+                    });
+                    let line = ui.cursor().top();
+                    ui.painter().hline(ui.max_rect().x_range(), line, stroke);
+                    if rows.is_empty() {
+                        ui.add_space(metrics::SPACE_8);
+                        let empty = if st.rows.is_empty() {
+                            NO_JOBS
+                        } else {
+                            NONE_HERE
+                        };
+                        ui.label(RichText::new(empty).color(t.text_dim));
+                        return;
+                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt("flatcraft-jobs-rows")
+                        .auto_shrink([false, false])
+                        .show_rows(ui, ROW_H, rows.len(), |ui, range| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            for row in &rows[range] {
+                                ui.push_id(&row.key, |ui| row_ui(ui, &t, st, row, now, &mut out));
+                            }
+                        });
+                },
+            );
+        });
+    if idle
+        && !others
+        && modal.is_top_modal
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+    {
+        out.push(Do::Close);
+    }
+    st.keys_taken = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx);
+    // Forget the pictures of rows no longer listed.
+    let keys: HashSet<&RowKey> = st.rows.iter().map(|r| &r.key).collect();
+    st.thumbs.retain(|k, _| keys.contains(k));
+    out
+}
+
+// ---------------------------------------------------------------- app
+
+impl FlatCraftApp {
+    /// Builds the rows again when the runner, the cut log or the
+    /// Developer switch changed, while the window or the Machines panel
+    /// (its "All jobs (n)") is open. Never call it while holding the
+    /// session lock.
+    pub(crate) fn pump_jobs_list(&mut self) {
+        if !self.ui.jobs.open && !self.ui.machines.open {
+            return;
+        }
+        let (runner, log, developer) = {
+            let s = lock(&self.session);
+            (Arc::clone(&s.jobs), s.cut_log(), s.prefs.developer)
+        };
+        let key = (
+            Arc::as_ptr(&runner) as usize,
+            runner.revision(),
+            Arc::as_ptr(&log) as usize,
+            developer,
+        );
+        if self.ui.jobs.built == Some(key) {
+            return;
+        }
+        let (mut tests, config_dir) = {
+            let s = lock(&self.session);
+            let tests: HashSet<MachineId> = s
+                .machines
+                .list
+                .iter()
+                .filter(|m| {
+                    s.profiles
+                        .plotter(&m.profile_id)
+                        .is_ok_and(|p| machines::kind(&p) == MachineKind::Test)
+                })
+                .map(|m| m.id.clone())
+                .collect();
+            (tests, s.config_dir.clone())
+        };
+        let jobs = runner.jobs();
+        // A job whose machine left the list says its kind itself.
+        for j in &jobs {
+            if !tests.contains(&j.machine)
+                && runner
+                    .frozen(j.id)
+                    .is_some_and(|f| machines::kind(&f.profile) == MachineKind::Test)
+            {
+                tests.insert(j.machine.clone());
+            }
+        }
+        let w = &mut self.ui.jobs;
+        w.rows = build(jobs, &log, developer, &tests, &config_dir);
+        w.built = Some(key);
+    }
+
+    /// Draws the jobs list while it is open and does what the person
+    /// asked for, with the session lock released.
+    pub(crate) fn jobs_window(&mut self, ctx: &egui::Context) {
+        if !self.ui.jobs.open {
+            return;
+        }
+        let asked = draw(ctx, self);
+        for a in asked {
+            match a {
+                Do::Close => {
+                    self.ui.jobs.close();
+                    return;
+                }
+                Do::Filter(f) => self.ui.jobs.filter = f,
+                Do::Job(ask) => self.act_on_job(ask),
+                Do::Reveal(file) => self.apply(ctx, vec![Action::Reveal(file)]),
+                Do::Rate(entry) => self.rate(&entry),
+            }
+            ctx.request_repaint();
+        }
+    }
+
+    /// "Rate..." of a row: opens "How did it go?" for the cut log entry
+    /// `entry`, read again, when it can still be rated and no other dialog
+    /// is open.
+    fn rate(&mut self, entry: &str) {
+        if super::dialog_open(self) {
+            return;
+        }
+        let log = lock(&self.session).cut_log();
+        if let Some(e) = log.get(entry).filter(|e| outcome::can_rate(e)) {
+            self.ui.outcome = Some(outcome::OutcomeDialog::about(e));
+        }
+    }
+}

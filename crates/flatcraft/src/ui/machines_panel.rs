@@ -51,10 +51,7 @@ const CLOSE_HINT: &str =
     "Closes this panel. Escape or the Machines button in the bar close it too. Your jobs go on.";
 pub const MANAGE: &str = super::manage_machines::OPEN;
 const MANAGE_HINT: &str = super::manage_machines::OPEN_HINT;
-const ALL_JOBS_HINT: &str =
-    "The list of every job, also the ones that ended, with their files and ratings.";
-/// Why "All jobs" is dimmed.
-pub const ALL_JOBS_WHY: &str = "The full jobs list is not ready yet. The cards above show what each machine does now and what waits.";
+const ALL_JOBS_HINT: &str = "Opens the list of every job, also the ones that ended before this start of FlatCraft, with their files and ratings.";
 pub const PAUSE: &str = "Pause";
 const PAUSE_HINT: &str = "Holds the job at the next safe point, between two commands. The machine keeps the mat. Resume goes on from there.";
 pub const RESUME: &str = "Resume";
@@ -79,14 +76,14 @@ pub const WAITING_CHECK: &str = "Waiting for you: the start check";
 pub const WAITING_STEP: &str = "Waiting for you: the next step";
 /// A job that waits for a folder.
 pub const WAITING_FOLDER: &str = flatcraft_engine::jobs::state::WAITING_FOR_FOLDER;
-const PREPARING: &str = "Getting ready...";
-const QUEUED: &str = "Next in line";
+pub(crate) const PREPARING: &str = "Getting ready...";
+pub(crate) const QUEUED: &str = "Next in line";
 /// The heading of a machine's queue.
 pub const QUEUE: &str = "Up next";
 const NO_JOB: &str = "Nothing to do. Send a job from Cut.";
 const SHOW_HINT: &str =
     "Opens the folder of the file this machine wrote last, with the file selected.";
-const SHOWS_WHY: &str = "The file was moved or deleted.";
+const SHOWS_WHY: &str = super::jobs_window::MISSING;
 /// The meta line of a job's machine that is no longer in the list.
 pub const GONE: &str = "This machine is no longer in your list. Its job can still be stopped.";
 const DOT_HINT: &str =
@@ -131,7 +128,7 @@ pub fn step_line(step: usize, count: usize, progress: f64) -> String {
     format!("step {} of {count} \u{b7} {}", step + 1, percent(progress))
 }
 
-fn percent(progress: f64) -> String {
+pub(crate) fn percent(progress: f64) -> String {
     format!("{:.0}%", (progress.clamp(0.0, 1.0) * 100.0).floor())
 }
 
@@ -254,14 +251,66 @@ impl MachinesPanel {
 #[derive(Debug, Clone, PartialEq)]
 enum Do {
     Close,
-    Pause(JobId),
-    Resume(JobId),
-    AskStop(JobId, String),
-    Cancel(JobId),
-    OpenCheck(JobId),
-    PickFolder(JobId),
+    Job(JobAsk),
     Reveal(PathBuf),
     Manage,
+    AllJobs,
+}
+
+/// What a button of a job asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobVerb {
+    Pause,
+    Resume,
+    /// Asks first.
+    Stop,
+    /// A job that ran a step already goes through Stop's question.
+    Cancel,
+    /// The start check, or the check before the next step.
+    OpenCheck,
+    PickFolder,
+}
+
+/// What a job's state looked like when its button was drawn: the state,
+/// the reason of a wait, and whether a step ran.
+#[derive(Debug, Clone, PartialEq)]
+struct Seen(std::mem::Discriminant<JobState>, Option<CheckReason>, bool);
+
+impl Seen {
+    fn of(j: &JobView) -> Self {
+        let reason = match &j.state {
+            JobState::Waiting(c) => Some(c.reason.clone()),
+            _ => None,
+        };
+        Self(std::mem::discriminant(&j.state), reason, ran(j))
+    }
+}
+
+/// Whether job `j` ran a step already.
+fn ran(j: &JobView) -> bool {
+    j.steps.iter().any(|(_, s)| *s != StepState::Pending)
+}
+
+/// A click on a job's button, with the job as the button showed it: it
+/// acts only while the job is still there ([`FlatCraftApp::act_on_job`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct JobAsk {
+    pub verb: JobVerb,
+    pub job: JobId,
+    pub name: String,
+    seen: Seen,
+}
+
+impl JobAsk {
+    /// `verb` on the job `j` as it is shown now.
+    pub fn new(verb: JobVerb, j: &JobView) -> Self {
+        Self {
+            verb,
+            job: j.id,
+            name: j.name.clone(),
+            seen: Seen::of(j),
+        }
+    }
 }
 
 // ---------------------------------------------------------------- cards
@@ -520,7 +569,6 @@ fn current(
         thumb(ui, t, tex);
         ui.label(RichText::new(&j.name).color(t.text).strong());
     });
-    let ran = j.steps.iter().any(|(_, s)| *s != StepState::Pending);
     let count = j.steps.len();
     let progress = match j.state {
         JobState::Running { progress, .. } | JobState::Paused { progress, .. } => Some(progress),
@@ -576,21 +624,34 @@ fn current(
     if count > 1 {
         steps(ui, t, j);
     }
+    for ask in job_buttons(ui, j) {
+        out.push(Do::Job(ask));
+    }
+}
+
+/// The buttons of a job that is not finished, in a row: Pause or Resume
+/// and Stop while it runs; the way back to a wait (the start check, the
+/// next step's check, the folder picker) with Stop or Cancel; Cancel
+/// while it is in line. Returns what was clicked. The Machines panel and
+/// the jobs list share them.
+pub(crate) fn job_buttons(ui: &mut Ui, j: &JobView) -> Vec<JobAsk> {
+    let mut out = Vec::new();
+    let mut ask = |verb| out.push(JobAsk::new(verb, j));
     ui.horizontal(|ui| match &j.state {
         JobState::Running { .. } => {
             if button(ui, PAUSE, PAUSE_HINT, None) {
-                out.push(Do::Pause(j.id));
+                ask(JobVerb::Pause);
             }
             if button(ui, STOP, STOP_HINT, None) {
-                out.push(Do::AskStop(j.id, j.name.clone()));
+                ask(JobVerb::Stop);
             }
         }
         JobState::Paused { .. } => {
             if button(ui, RESUME, RESUME_HINT, None) {
-                out.push(Do::Resume(j.id));
+                ask(JobVerb::Resume);
             }
             if button(ui, STOP, STOP_HINT, None) {
-                out.push(Do::AskStop(j.id, j.name.clone()));
+                ask(JobVerb::Stop);
             }
         }
         JobState::Waiting(c) => {
@@ -602,12 +663,12 @@ fn current(
                         super::toasts::PICK_FOLDER_CARD,
                         None,
                     ) {
-                        out.push(Do::PickFolder(j.id));
+                        ask(JobVerb::PickFolder);
                     }
                 }
                 CheckReason::NextStep => {
                     if button(ui, CONTINUE, CONTINUE_HINT, None) {
-                        out.push(Do::OpenCheck(j.id));
+                        ask(JobVerb::OpenCheck);
                     }
                 }
                 _ => {
@@ -617,23 +678,24 @@ fn current(
                         super::start_check::OPEN_AGAIN_CARD,
                         None,
                     ) {
-                        out.push(Do::OpenCheck(j.id));
+                        ask(JobVerb::OpenCheck);
                     }
                 }
             }
-            if ran {
+            if ran(j) {
                 if button(ui, STOP, STOP_HINT, None) {
-                    out.push(Do::AskStop(j.id, j.name.clone()));
+                    ask(JobVerb::Stop);
                 }
             } else if button(ui, CANCEL, CANCEL_HINT, None) {
-                out.push(Do::Cancel(j.id));
+                ask(JobVerb::Cancel);
             }
         }
         JobState::Preparing | JobState::Queued if button(ui, CANCEL, CANCEL_HINT, None) => {
-            out.push(Do::Cancel(j.id));
+            ask(JobVerb::Cancel);
         }
         _ => {}
     });
+    out
 }
 
 /// The steps of a job with several: done ones struck through, the
@@ -670,7 +732,7 @@ fn queued(
         if hovered {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if button(ui, CANCEL, CANCEL_HINT, None) {
-                    out.push(Do::Cancel(j.id));
+                    out.push(Do::Job(JobAsk::new(JobVerb::Cancel, j)));
                 }
             });
         }
@@ -773,8 +835,8 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
         egui::vec2(w, (screen.bottom() - top).max(0.0)),
     );
     app.ui.machines.rect = Some(rect);
+    let count = app.ui.jobs.count();
     let panel = &mut app.ui.machines;
-    let count = panel.job_count();
     egui::Area::new(id)
         .order(egui::Order::Middle)
         .fixed_pos(rect.min)
@@ -825,10 +887,9 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
                         });
                     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                         ui.horizontal(|ui| {
-                            let all = all_jobs(count);
-                            let r = ui.add_enabled(false, egui::Button::new(&all));
-                            card(&r, &all, ALL_JOBS_HINT, Some(ALL_JOBS_WHY), false);
-                            set_name(ui, &r, &all);
+                            if button(ui, &all_jobs(count), ALL_JOBS_HINT, None) {
+                                out.push(Do::AllJobs);
+                            }
                             if button(ui, MANAGE, MANAGE_HINT, None) {
                                 out.push(Do::Manage);
                             }
@@ -893,56 +954,72 @@ impl FlatCraftApp {
         if asked.is_empty() {
             return;
         }
-        let runner = Arc::clone(&lock(&self.session).jobs);
         for a in asked {
             match a {
                 Do::Close => self.ui.machines.open = false,
-                Do::Pause(id) => runner.pause(id),
-                Do::Resume(id) => {
-                    runner.resume(id);
-                    // The person's own click: on a knife machine the
-                    // start check opens at once.
-                    self.ui.start_check.ask(id);
-                }
-                Do::AskStop(job, name) => {
-                    if !super::modal_open(self) {
-                        self.ui.machines.stop = Some(StopAsk { job, name });
-                    }
-                }
-                Do::Cancel(id) => {
-                    // A job that already ran a step is stopped, not
-                    // cancelled: that goes through Stop's question.
-                    let view = runner.get(id);
-                    let ran = view
-                        .as_ref()
-                        .is_some_and(|v| v.steps.iter().any(|(_, s)| *s != StepState::Pending));
-                    match view {
-                        Some(v) if ran && v.state.is_active() => {
-                            if !super::modal_open(self) {
-                                self.ui.machines.stop = Some(StopAsk {
-                                    job: id,
-                                    name: v.name,
-                                });
-                            }
-                        }
-                        _ => {
-                            runner.cancel(id);
-                            if runner
-                                .get(id)
-                                .is_some_and(|v| v.state == JobState::Cancelled)
-                            {
-                                self.sends.forget(id);
-                            }
-                        }
-                    }
-                }
-                Do::OpenCheck(id) => self.ui.start_check.ask(id),
-                Do::PickFolder(id) => self.sends.ask_first(id),
+                Do::Job(ask) => self.act_on_job(ask),
                 Do::Reveal(file) => self.apply(ctx, vec![Action::Reveal(file)]),
                 Do::Manage => self.ui.manage.show(),
+                // The list covers the panel: it closes, and nothing of
+                // it shows through.
+                Do::AllJobs => {
+                    self.ui.machines.open = false;
+                    self.ui.jobs.show();
+                }
             }
         }
         ctx.request_repaint();
+    }
+
+    /// Does what a job's button asked for, in the Machines panel or the
+    /// jobs list. The job is read again first (the session lock only to
+    /// reach the runner): when it moved on since the button was drawn,
+    /// nothing happens and the next frame shows its new buttons. Stop
+    /// asks first, and so does Cancel of a job that ran a step; a
+    /// question never opens over another dialog. Resume opens the start
+    /// check at once on a knife machine. Cancel forgets a watched send
+    /// only when the job really ended Cancelled.
+    pub fn act_on_job(&mut self, ask: JobAsk) {
+        let runner = Arc::clone(&lock(&self.session).jobs);
+        let Some(now) = runner.get(ask.job) else {
+            return;
+        };
+        if !now.state.is_active() || Seen::of(&now) != ask.seen {
+            return;
+        }
+        let id = ask.job;
+        let ask_stop = |app: &mut Self| {
+            if !super::dialog_open(app) {
+                app.ui.machines.stop = Some(StopAsk {
+                    job: id,
+                    name: now.name.clone(),
+                });
+            }
+        };
+        match ask.verb {
+            JobVerb::Pause => runner.pause(id),
+            JobVerb::Resume => {
+                runner.resume(id);
+                // The person's own click: on a knife machine the start
+                // check opens at once.
+                self.ui.start_check.ask(id);
+            }
+            JobVerb::Stop => ask_stop(self),
+            // A job that already ran a step is stopped, not cancelled:
+            // that goes through Stop's question.
+            JobVerb::Cancel if ran(&now) => ask_stop(self),
+            JobVerb::Cancel => {
+                runner.cancel(id);
+                if runner
+                    .get(id)
+                    .is_some_and(|v| v.state == JobState::Cancelled)
+                {
+                    self.sends.forget(id);
+                }
+            }
+            JobVerb::OpenCheck => self.ui.start_check.ask(id),
+            JobVerb::PickFolder => self.sends.ask_first(id),
+        }
     }
 
     /// Shows Stop's question while it is open, and stops the job when the
