@@ -340,6 +340,12 @@ impl PlanKey {
                     bounds: o.arrange_bounds(),
                     // Task 6: false for a test pattern, as `arrange.auto`.
                     may_turn: true,
+                    // As `arrange.auto`: only when turning is allowed.
+                    turned_bounds: if allow_turning {
+                        o.turned_arrange_bounds()
+                    } else {
+                        None
+                    },
                 };
                 (key.0, item)
             })
@@ -588,12 +594,8 @@ pub fn auto_ghosts(snap: &Snapshot, plan: &placement::AutoPlan<u64>) -> Vec<(u64
             .filter_map(|l| snap.object(*l))
             .collect();
         let centres: Vec<Point> = leaves.iter().map(|o| o.transform.center_mm).collect();
-        let turn = plan.turned.iter().position(|t| *t == id);
-        let (centres, deg) = match turn {
-            Some(k) => (
-                placement::auto_turn(plan.turn_centres[k], &centres),
-                placement::AUTO_TURN_DEG,
-            ),
+        let (centres, deg) = match plan.turn_of(&id) {
+            Some(c) => (placement::auto_turn(c, &centres), placement::AUTO_TURN_DEG),
             None => (centres, 0.0),
         };
         for (o, c) in leaves.iter().zip(centres) {

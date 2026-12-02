@@ -917,7 +917,7 @@ fn the_auto_arrange_preview_matches_the_command_with_turning() {
             .map(|v| v.as_u64().unwrap())
             .collect();
         said.sort_unstable();
-        let mut planned = plan.turned.clone();
+        let mut planned: Vec<u64> = plan.turned.iter().map(|(k, _)| *k).collect();
         planned.sort_unstable();
         assert_eq!(planned, said, "scene {scene}: {r}");
         if !said.is_empty() {
@@ -959,6 +959,154 @@ fn the_auto_arrange_preview_matches_the_command_with_turning() {
         }
     }
     assert!(turned_any >= 3, "only {turned_any} scenes turned something");
+}
+
+/// The Auto arrange box of `id` in the session, as `arrange.auto` has it.
+fn arrange_box(s: &SharedSession, id: u64) -> kurbo::Rect {
+    let g = s.lock().unwrap();
+    let knife = flatcraft_engine::commands::knife_of(&g);
+    let o = g.doc().document.get(ObjectId(id)).unwrap();
+    flatcraft_engine::commands::arrange_bounds(o, knife).unwrap()
+}
+
+/// An SVG shape `body`, its box moved to start at `at`.
+fn import_shape(s: &SharedSession, body: &str, at: kurbo::Point) -> u64 {
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="400mm" height="400mm" viewBox="0 0 400 400">{body}</svg>"#
+    );
+    let id = s
+        .lock()
+        .unwrap()
+        .execute(
+            "object.import_svg",
+            json!({ "svg": svg, "name": "shape" }),
+            Origin::User,
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let b = arrange_box(s, id);
+    s.lock()
+        .unwrap()
+        .execute(
+            "object.move",
+            json!({ "ids": [id], "dx_mm": at.x - b.x0, "dy_mm": at.y - b.y0 }),
+            Origin::User,
+        )
+        .unwrap();
+    id
+}
+
+#[test]
+fn a_turned_curved_shape_flush_with_its_neighbours_previews_where_it_lands() {
+    let shapes = [
+        (
+            r#"<ellipse cx="200" cy="200" rx="123.37" ry="9.71"/>"#,
+            None,
+        ),
+        (
+            r#"<rect x="10" y="10" width="243.3" height="17.9" rx="6.1"/>"#,
+            Some(5.0),
+        ),
+        (
+            r#"<path d="M10 10 C 90 -20, 170 40, 251 12" fill="none" stroke="black" stroke-width="3.1"/>"#,
+            Some(2.0),
+        ),
+    ];
+    for (k, (body, overcut)) in shapes.into_iter().enumerate() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        // The true turned size, from a turn by object.rotate, undone.
+        let id = import_shape(&s, body, kurbo::Point::new(30.0, 120.0));
+        if let Some(o) = overcut {
+            s.lock()
+                .unwrap()
+                .execute(
+                    "object.set_cut_options",
+                    json!({ "ids": [id], "overcut_mm": o }),
+                    Origin::User,
+                )
+                .unwrap();
+        }
+        let turned = {
+            let mut g = s.lock().unwrap();
+            g.execute(
+                "object.rotate",
+                json!({ "ids": [id], "degrees": 90.0 }),
+                Origin::User,
+            )
+            .unwrap();
+            drop(g);
+            let t = arrange_box(&s, id).size();
+            s.lock()
+                .unwrap()
+                .execute("edit.undo", json!({}), Origin::User)
+                .unwrap();
+            t
+        };
+        // A wall to the right and a floor below, each exactly the 5 mm
+        // spacing from the turned piece at the top-left of the area.
+        let (x0, y0) = (5.0, 5.0);
+        let wall = import_rect(&s, 60.0, 280.0);
+        let floor = import_rect(&s, 60.0, 10.0);
+        for (o, at) in [
+            (wall, kurbo::Point::new(x0 + turned.width + 5.0, 5.0)),
+            (floor, kurbo::Point::new(5.0, y0 + turned.height + 5.0)),
+        ] {
+            let b = arrange_box(&s, o);
+            s.lock()
+                .unwrap()
+                .execute(
+                    "object.move",
+                    json!({ "ids": [o], "dx_mm": at.x - b.x0, "dy_mm": at.y - b.y0 }),
+                    Origin::User,
+                )
+                .unwrap();
+        }
+        select(&s, &[id]);
+        let mut h = rig(&dir, s.clone());
+        wait_for_workers(&mut h);
+        let ctx = h.ctx.clone();
+        let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+        let plan = flatcraft::ui::arrange::auto_arrange_plan(&snap, 5.0, true).unwrap();
+        let ghosts = flatcraft::ui::arrange::auto_ghosts(&snap, &plan);
+        let r = s
+            .lock()
+            .unwrap()
+            .execute(
+                "arrange.auto",
+                json!({ "ids": [id], "spacing_mm": 5.0, "allow_turning": true }),
+                Origin::User,
+            )
+            .unwrap();
+        assert_eq!(r["placed"], json!([id]), "shape {k}: {r}");
+        assert_eq!(r["turned"], json!([id]), "shape {k}: {r}");
+        assert_eq!(plan.turned.len(), 1, "shape {k}");
+        assert_eq!(plan.turned[0].0, id);
+        let at = centres(&s).into_iter().find(|(i, _)| *i == id).unwrap().1;
+        assert_eq!(ghosts.len(), 1);
+        assert_eq!(
+            at,
+            ghosts[0].1 * kurbo::Point::ZERO,
+            "shape {k}: to the last bit"
+        );
+        let b = arrange_box(&s, id);
+        let area = snap.area.unwrap();
+        assert!(
+            b.x0 >= area.x0 - 1e-6
+                && b.y0 >= area.y0 - 1e-6
+                && b.x1 <= area.x1 + 1e-6
+                && b.y1 <= area.y1 + 1e-6,
+            "shape {k}: {b:?}"
+        );
+        for o in [wall, floor] {
+            let ob = arrange_box(&s, o);
+            let gap = (ob.x0 - b.x1)
+                .max(b.x0 - ob.x1)
+                .max((ob.y0 - b.y1).max(b.y0 - ob.y1));
+            assert!(gap >= 5.0 - 1e-6, "shape {k}: {b:?} near {ob:?}");
+        }
+    }
 }
 
 #[test]

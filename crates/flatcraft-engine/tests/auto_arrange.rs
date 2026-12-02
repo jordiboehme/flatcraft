@@ -355,7 +355,7 @@ proptest! {
         let objects: Vec<AutoObject<usize>> = boxes
             .iter()
             .enumerate()
-            .map(|(k, b)| AutoObject { key: k, visible: flags[k].0, bounds: Some(*b), may_turn: true })
+            .map(|(k, b)| AutoObject { key: k, visible: flags[k].0, bounds: Some(*b), may_turn: true, turned_bounds: None })
             .collect();
         let chosen: Vec<usize> = (0..boxes.len()).filter(|k| flags[*k].1).collect();
         let plan = placement::auto_arrange(&objects, &chosen, AREA, 5.0, false);
@@ -515,18 +515,21 @@ fn a_chosen_object_without_a_box_does_not_fit() {
             visible: true,
             bounds: None,
             may_turn: true,
+            turned_bounds: None,
         },
         AutoObject {
             key: 2,
             visible: true,
             bounds: Some(Rect::new(0.0, 0.0, 10.0, 10.0)),
             may_turn: true,
+            turned_bounds: None,
         },
         AutoObject {
             key: 3,
             visible: true,
             bounds: None,
             may_turn: true,
+            turned_bounds: None,
         },
     ];
     let plan = placement::auto_arrange(&objects, &[1, 2], AREA, 5.0, false);
@@ -841,6 +844,7 @@ fn a_group_holding_a_test_pattern_never_turns() {
                 visible: true,
                 bounds: Some(Rect::new(0.0, 0.0, 60.0, 40.0)),
                 may_turn: false,
+                turned_bounds: Some(swapped(Rect::new(0.0, 0.0, 60.0, 40.0))),
             },
         ),
         (
@@ -850,6 +854,7 @@ fn a_group_holding_a_test_pattern_never_turns() {
                 visible: true,
                 bounds: Some(Rect::new(0.0, 50.0, 250.0, 60.0)),
                 may_turn: true,
+                turned_bounds: Some(swapped(Rect::new(0.0, 50.0, 250.0, 60.0))),
             },
         ),
     ];
@@ -878,5 +883,131 @@ fn a_group_holding_a_test_pattern_never_turns() {
         })
         .collect();
     let plan = placement::auto_arrange(&placement::auto_units(&free), &[], area, 5.0, true);
-    assert_eq!(plan.turned, vec![7]);
+    let unit = placement::auto_units(&free)[0].bounds.unwrap();
+    assert_eq!(plan.turned, vec![(7, unit.center())]);
+    // The group's turned box is the members' turned boxes about the
+    // group's centre: the swapped group box.
+    let tb = placement::auto_units(&free)[0].turned_bounds.unwrap();
+    let want = swapped(unit);
+    for (a, b) in [
+        (tb.x0, want.x0),
+        (tb.y0, want.y0),
+        (tb.x1, want.x1),
+        (tb.y1, want.y1),
+    ] {
+        assert!((a - b).abs() < 1e-9, "{tb:?} vs {want:?}");
+    }
+}
+
+/// `b` turned a quarter turn about its centre, for rectangles.
+fn swapped(b: Rect) -> Rect {
+    Rect::from_center_size(b.center(), (b.height(), b.width()))
+}
+
+/// An SVG shape `body` on a 400 mm page, moved so its box starts at `at`.
+fn shape_at(s: &mut Session, body: &str, at: Point) -> u64 {
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="400mm" height="400mm" viewBox="0 0 400 400">{body}</svg>"#
+    );
+    let id = run(
+        s,
+        "object.import_svg",
+        json!({ "svg": svg, "name": "shape" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let b = boxed(s, id);
+    run(
+        s,
+        "object.move",
+        json!({ "ids": [id], "dx_mm": at.x - b.x0, "dy_mm": at.y - b.y0 }),
+    );
+    id
+}
+
+/// The curved and overcut shapes of the flush tests, each a long piece
+/// that only fits turned.
+fn flush_shapes() -> Vec<(&'static str, Option<f64>)> {
+    vec![
+        (
+            r#"<ellipse cx="200" cy="200" rx="123.37" ry="9.71"/>"#,
+            None,
+        ),
+        (
+            r#"<rect x="10" y="10" width="243.3" height="17.9" rx="6.1"/>"#,
+            Some(5.0),
+        ),
+        (
+            r#"<path d="M10 10 C 90 -20, 170 40, 251 12 L 248 31 C 170 52, 90 2, 12 29 Z"/>"#,
+            None,
+        ),
+        (
+            r#"<ellipse cx="200" cy="200" rx="120.3" ry="8.7" fill="none" stroke="black" stroke-width="2.3"/>"#,
+            None,
+        ),
+        (
+            r#"<path d="M10 10 C 90 -20, 170 40, 251 12" fill="none" stroke="black" stroke-width="3.1" stroke-linejoin="miter"/>"#,
+            Some(2.0),
+        ),
+        (
+            r#"<path d="M 10 10 L 200 10 C 220 10, 240 -5, 262 20 C 240 0.05, 220 30, 200 30 L 10 30 Z"/>"#,
+            None,
+        ),
+    ]
+}
+
+#[test]
+fn a_turned_curved_shape_flush_with_its_neighbours_keeps_the_spacing() {
+    for (k, (body, overcut)) in flush_shapes().into_iter().enumerate() {
+        let dir = tempfile::tempdir().unwrap();
+        // The true turned box, from a turn by object.rotate elsewhere.
+        let turned_size = {
+            let mut probe = session(&dir);
+            let id = shape_at(&mut probe, body, Point::new(10.0, 120.0));
+            if let Some(o) = overcut {
+                run(
+                    &mut probe,
+                    "object.set_cut_options",
+                    json!({ "ids": [id], "overcut_mm": o }),
+                );
+            }
+            run(
+                &mut probe,
+                "object.rotate",
+                json!({ "ids": [id], "degrees": 90.0 }),
+            );
+            boxed(&probe, id).size()
+        };
+        let mut s = session(&dir);
+        // A wall right of the piece and a floor under it, each exactly the
+        // spacing away from the true turned box at the top-left corner.
+        let right = AREA.x0 + turned_size.width + 5.0;
+        let bottom = AREA.y0 + turned_size.height + 5.0;
+        let wall = rect_at(&mut s, 60.0, 280.0, Point::new(right, 5.0));
+        let floor = rect_at(&mut s, 60.0, 10.0, Point::new(5.0, bottom));
+        let id = shape_at(&mut s, body, Point::new(30.0, 120.0));
+        if let Some(o) = overcut {
+            run(
+                &mut s,
+                "object.set_cut_options",
+                json!({ "ids": [id], "overcut_mm": o }),
+            );
+        }
+        let plan_turned = {
+            let r = run(
+                &mut s,
+                "arrange.auto",
+                json!({ "ids": [id], "allow_turning": true }),
+            );
+            assert_eq!(ids(&r["placed"]), vec![id], "shape {k}: {r}");
+            assert_eq!(ids(&r["turned"]), vec![id], "shape {k}: {r}");
+            r
+        };
+        let b = boxed(&s, id);
+        assert!(within(b, AREA), "shape {k}: {b:?} {plan_turned}");
+        for other in [wall, floor] {
+            let o = boxed(&s, other);
+            assert!(gap(b, o) >= 5.0 - 1e-6, "shape {k}: {b:?} near {o:?}");
+        }
+    }
 }

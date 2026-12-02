@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 
 use super::object::turn_groups;
 use super::{
-    arrange_bounds, command, common_box, cutting_area, ids_json, inside, knife_of, normalize_deg,
-    object_mut, resolve_ids, translate, unit_leaves, units_of,
+    arrange_bounds, centred_turned_arrange_bounds, command, common_box, cutting_area, ids_json,
+    inside, knife_of, normalize_deg, object_mut, resolve_ids, translate, unit_leaves, units_of,
 };
 use crate::placement;
 use crate::session::{CommandError, Origin, Session};
@@ -252,13 +252,20 @@ struct Saved {
 }
 
 impl Saved {
-    fn of(doc: &flatcraft_core::document::Document, leaves: &[ObjectId]) -> Self {
+    fn of(doc: &flatcraft_core::document::Document, unit: ObjectId) -> Self {
+        let tree = doc.tree();
         Self {
-            objects: leaves
+            objects: unit_leaves(doc, unit)
                 .iter()
                 .filter_map(|id| doc.get(*id).map(|o| (*id, o.transform)))
                 .collect(),
-            groups: doc.groups.iter().map(|g| (g.id, g.rotation_deg)).collect(),
+            // Only the groups the turn changes: the unit and those in it.
+            groups: doc
+                .groups
+                .iter()
+                .filter(|g| tree.within(g.id, unit))
+                .map(|g| (g.id, g.rotation_deg))
+                .collect(),
         }
     }
 
@@ -300,6 +307,14 @@ fn turn_unit(
     Ok(())
 }
 
+/// The true box of `o` on the mat after Auto arrange turns it about the
+/// centre of its box ([`placement::turned_box`]), `None` without a box.
+fn turned_arrange_bounds(o: &Object, mw: crate::cutgeom::Knife) -> Option<Rect> {
+    let b = arrange_bounds(o, mw)?;
+    let centred = centred_turned_arrange_bounds(o, mw)?;
+    Some(placement::turned_box(b, o.transform.center_mm, centred))
+}
+
 fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandError> {
     // The range of spacing_mm is the schema's (checked by the registry).
     // JSON has no NaN or infinity; this guards a caller that builds the
@@ -335,6 +350,12 @@ fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandE
                 bounds: arrange_bounds(o, mw),
                 // Task 6: false for a test pattern (`test_pattern.is_some()`).
                 may_turn: true,
+                // The true turned box, only when turning is allowed.
+                turned_bounds: if p.allow_turning {
+                    turned_arrange_bounds(o, mw)
+                } else {
+                    None
+                },
             };
             (key, item)
         })
@@ -342,16 +363,11 @@ fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandE
     let objects = placement::auto_units(&leaves);
     let plan =
         placement::auto_arrange(&objects, &chosen_units, area, p.spacing_mm, p.allow_turning);
-    let mut did_not_fit = plan.did_not_fit;
+    let mut did_not_fit = plan.did_not_fit.clone();
     let mut placed = Vec::new();
     let mut turned = Vec::new();
-    for (id, d) in plan.moves {
-        let turn = plan
-            .turned
-            .iter()
-            .position(|t| *t == id)
-            .map(|k| plan.turn_centres[k]);
-        let Some(centre) = turn else {
+    for &(id, d) in &plan.moves {
+        let Some(centre) = plan.turn_of(&id) else {
             // Never report an object as placed unless it really is inside.
             if place_unit(doc, id, d, area, mw)? {
                 placed.push(id);
@@ -362,7 +378,7 @@ fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandE
         };
         // The turn, then the move, in this one undo step; when the unit is
         // not inside after all, both are taken back exactly.
-        let saved = Saved::of(doc, &unit_leaves(doc, id));
+        let saved = Saved::of(doc, id);
         turn_unit(doc, id, centre)?;
         if place_unit(doc, id, d, area, mw)? {
             placed.push(id);

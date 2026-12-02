@@ -532,6 +532,9 @@ pub struct Shape {
     /// an untraced picture its image): the engine's
     /// `centred_arrange_bounds`, so the preview matches the command.
     pub arrange: Option<kurbo::Rect>,
+    /// The same box after Auto arrange's quarter turn, minus the centre:
+    /// the engine's `centred_turned_arrange_bounds`.
+    pub turned_arrange: Option<kurbo::Rect>,
 }
 
 /// Everything a cached shape depends on, except the centre.
@@ -927,6 +930,10 @@ pub fn build_shape(input: &ShapeInput) -> Shape {
         lines,
         bounds: placed_bounds(&o, input.min_width),
         arrange: flatcraft_engine::commands::centred_arrange_bounds(&o, input.min_width),
+        turned_arrange: flatcraft_engine::commands::centred_turned_arrange_bounds(
+            &o,
+            input.min_width,
+        ),
     }
 }
 
@@ -984,6 +991,17 @@ impl ObjView {
         self.shape
             .arrange
             .map(|b| b + self.transform.center_mm.to_vec2())
+    }
+
+    /// Its true box after Auto arrange turns it about the centre of its
+    /// box, built as `arrange.auto` builds it
+    /// (`placement::turned_box`). `None` while the shape is being built.
+    pub fn turned_arrange_bounds(&self) -> Option<kurbo::Rect> {
+        Some(flatcraft_engine::placement::turned_box(
+            self.arrange_bounds()?,
+            self.transform.center_mm,
+            self.shape.turned_arrange?,
+        ))
     }
 }
 

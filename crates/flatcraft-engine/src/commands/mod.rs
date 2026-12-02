@@ -296,6 +296,20 @@ pub fn centred_arrange_bounds(o: &Object, knife: Knife) -> Option<Rect> {
     placed_bounds(o, knife).or_else(|| placed_frame(o))
 }
 
+/// [`centred_arrange_bounds`] of `o` turned by a further
+/// [`crate::placement::AUTO_TURN_DEG`], as Auto arrange's turn leaves it:
+/// the true box of the turned cut (its curves, strokes and the pieces it
+/// keeps), not the swapped box. Its centre is set to 0,0 here.
+/// `arrange.auto` and the window's shape cache both use it.
+pub fn centred_turned_arrange_bounds(o: &Object, knife: Knife) -> Option<Rect> {
+    let mut turned = Object::shape_only(o.geometry.clone(), o.local_bounds, o.transform, o.cut);
+    turned.frame = o.frame;
+    turned.transform.center_mm = Point::ORIGIN;
+    turned.transform.rotation_deg =
+        normalize_deg(o.transform.rotation_deg + crate::placement::AUTO_TURN_DEG);
+    centred_arrange_bounds(&turned, knife)
+}
+
 /// Bounding box of the placed geometry, or the transform centre as a point
 /// when the object has no geometry.
 pub(crate) fn placed_bounds_or_center(o: &Object, knife: Knife) -> Rect {

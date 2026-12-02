@@ -222,6 +222,11 @@ pub struct AutoObject<K> {
     /// Whether Auto arrange may turn it by 90 degrees (not a test
     /// pattern, nor a group holding one).
     pub may_turn: bool,
+    /// Its true box on the mat after a turn by [`AUTO_TURN_DEG`] about the
+    /// centre of `bounds` (see [`turned_box`]), `None` when it has no box
+    /// or the caller does not turn. The packer reserves this box, not the
+    /// swapped one.
+    pub turned_bounds: Option<Rect>,
 }
 
 /// What Auto arrange does: the move of each packed object, the objects
@@ -230,7 +235,7 @@ pub struct AutoObject<K> {
 /// the chosen objects that stay because they are hidden (`hidden`).
 ///
 /// `turned` are the packed objects that first turn by 90 degrees
-/// clockwise about the centre of their box, each with that centre (see
+/// clockwise, each with the centre of its box that it turns about (see
 /// [`auto_turn`]); their move in `moves` applies after the turn.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AutoPlan<K> {
@@ -238,9 +243,14 @@ pub struct AutoPlan<K> {
     pub did_not_fit: Vec<K>,
     pub fixed: Vec<K>,
     pub hidden: Vec<K>,
-    pub turned: Vec<K>,
-    /// The centre each of `turned` turns about, in the same order.
-    pub turn_centres: Vec<Point>,
+    pub turned: Vec<(K, Point)>,
+}
+
+impl<K: PartialEq> AutoPlan<K> {
+    /// The centre `key` turns about, `None` when it does not turn.
+    pub fn turn_of(&self, key: &K) -> Option<Point> {
+        self.turned.iter().find(|(k, _)| k == key).map(|(_, c)| *c)
+    }
 }
 
 /// The quarter turn of Auto arrange, degrees clockwise on screen.
@@ -258,6 +268,22 @@ pub fn auto_turn(centre: Point, members: &[Point]) -> Vec<Point> {
     rotated_units(&[unit], AUTO_TURN_DEG, false).remove(0)
 }
 
+/// The true box on the mat of an object with box `bounds` and centre
+/// `centre` after Auto arrange turns it about the centre of `bounds`:
+/// `centred_turned`, its turned box with its centre at 0,0, moved to
+/// where [`auto_turn`] takes the centre.
+pub fn turned_box(bounds: Rect, centre: Point, centred_turned: Rect) -> Rect {
+    centred_turned + auto_turn(bounds.center(), &[centre])[0].to_vec2()
+}
+
+/// `turned` (a box turned about `from`) as turned about `to` instead: the
+/// two turns differ by a move of `(to - from) - R(to - from)`.
+fn repivot(turned: Rect, from: Point, to: Point) -> Rect {
+    let v = to - from;
+    let r = rotate_about(v.to_point(), Point::ORIGIN, AUTO_TURN_DEG).to_vec2();
+    turned + (v - r)
+}
+
 /// Auto arrange: which objects are packed and where they go. The command
 /// and the window's preview both use it, so they cannot differ.
 ///
@@ -268,9 +294,9 @@ pub fn auto_turn(centre: Point, members: &[Point]) -> Vec<Point> {
 /// object without a box cannot be placed and is listed in `did_not_fit`.
 ///
 /// With `allow_turning`, an object that may turn (see
-/// [`AutoObject::may_turn`]) is also tried turned by 90 degrees clockwise
-/// about its box centre, which maps its box onto the swapped box (see
-/// [`pack`] for when the turn wins).
+/// [`AutoObject::may_turn`]) and has a turned box is also tried turned by
+/// 90 degrees clockwise about its box centre, taking the room of its true
+/// turned box (see [`pack`] for when the turn wins).
 ///
 /// This is the one place that decides what is packed as one item.
 pub fn auto_arrange<K: Copy + Ord>(
@@ -281,6 +307,8 @@ pub fn auto_arrange<K: Copy + Ord>(
     allow_turning: bool,
 ) -> AutoPlan<K> {
     let mut items = Vec::new();
+    // The true turned box of each item that may turn.
+    let mut turned_boxes: Vec<(K, Rect)> = Vec::new();
     let mut obstacles = Vec::new();
     let mut fixed = Vec::new();
     let mut no_box = Vec::new();
@@ -294,11 +322,17 @@ pub fn auto_arrange<K: Copy + Ord>(
             continue;
         }
         match (packed, o.bounds) {
-            (true, Some(b)) => items.push(PackItem {
-                key: o.key,
-                bounds: b,
-                turned: (allow_turning && o.may_turn).then(|| Vec2::new(b.height(), b.width())),
-            }),
+            (true, Some(b)) => {
+                let tb = o.turned_bounds.filter(|_| allow_turning && o.may_turn);
+                if let Some(tb) = tb {
+                    turned_boxes.push((o.key, tb));
+                }
+                items.push(PackItem {
+                    key: o.key,
+                    bounds: b,
+                    turned: tb.map(|tb| tb.size().to_vec2()),
+                });
+            }
             (true, None) => no_box.push(o.key),
             (false, Some(b)) => {
                 obstacles.push(b);
@@ -311,21 +345,21 @@ pub fn auto_arrange<K: Copy + Ord>(
     let mut packing = pack(&items, &obstacles, area, spacing);
     let mut moves = Vec::with_capacity(packing.placed.len());
     let mut turned = Vec::new();
-    let mut turn_centres = Vec::new();
     for p in &packing.placed {
         let Some(b) = items.iter().find(|i| i.key == p.key).map(|i| i.bounds) else {
             continue;
         };
-        if p.turned {
-            // The turn keeps the box centre and swaps its sides; the move
-            // takes the turned box's top-left to the spot.
-            let c = b.center();
-            let turned_origin = Point::new(c.x - b.height() / 2.0, c.y - b.width() / 2.0);
-            moves.push((p.key, (b.origin() + p.delta) - turned_origin));
-            turned.push(p.key);
-            turn_centres.push(c);
-        } else {
-            moves.push((p.key, p.delta));
+        let tb = turned_boxes
+            .iter()
+            .find(|(k, _)| *k == p.key)
+            .map(|(_, tb)| *tb);
+        match tb.filter(|_| p.turned) {
+            // The move takes the true turned box's top-left to the spot.
+            Some(tb) => {
+                moves.push((p.key, (b.origin() + p.delta) - tb.origin()));
+                turned.push((p.key, b.center()));
+            }
+            None => moves.push((p.key, p.delta)),
         }
     }
     no_box.append(&mut packing.did_not_fit);
@@ -335,7 +369,6 @@ pub fn auto_arrange<K: Copy + Ord>(
         fixed,
         hidden,
         turned,
-        turn_centres,
     }
 }
 
@@ -391,17 +424,29 @@ pub fn auto_units<K: Copy + Ord>(leaves: &[(K, AutoObject<K>)]) -> Vec<AutoObjec
                 .collect();
             let visible = members.iter().any(|o| o.visible);
             // The members that count: the visible ones, or all when none is.
-            let boxes = members.iter().filter(|o| o.visible || !visible);
-            let bounds = boxes
+            let counted: Vec<&&AutoObject<K>> =
+                members.iter().filter(|o| o.visible || !visible).collect();
+            let bounds = counted
+                .iter()
                 .map(|o| o.bounds)
                 .reduce(|a, b| a.zip(b).map(|(a, b)| a.union(b)))
                 .flatten();
+            // Each member's turned box, turned about the unit's box centre
+            // instead of its own.
+            let turned_bounds = bounds.and_then(|u| {
+                counted
+                    .iter()
+                    .map(|o| Some(repivot(o.turned_bounds?, o.bounds?.center(), u.center())))
+                    .reduce(|a, b| a.zip(b).map(|(a, b)| a.union(b)))
+                    .flatten()
+            });
             AutoObject {
                 key: unit,
                 visible,
                 bounds,
                 // A group turns only when every member may.
                 may_turn: members.iter().all(|o| o.may_turn),
+                turned_bounds,
             }
         })
         .collect()
