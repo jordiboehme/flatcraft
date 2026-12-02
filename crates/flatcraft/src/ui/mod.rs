@@ -207,6 +207,12 @@ pub struct UiState {
     /// "Quit anyway" stopped the jobs: the window closes once the running
     /// steps stopped, or at this moment at the latest.
     pub quit_after_stop: Option<Instant>,
+    /// The jobs "Quit FlatCraft?" asks about, as they were when it opened.
+    pub quit_jobs: Vec<flatcraft_engine::jobs::JobId>,
+    /// When "Quit FlatCraft?" opened by itself (after another answer), by
+    /// the window's clock: it ignores clicks and keys for
+    /// [`start_check::QUIET`] from then.
+    pub jobs_question_since: Option<Instant>,
     pub about: about::AboutState,
     pub home: home::HomeState,
     /// Documents "Close other tabs" still has to ask about, after the one
@@ -2124,9 +2130,7 @@ impl FlatCraftApp {
                         answered: Vec::new(),
                     });
                 } else if self.unfinished_jobs() > 0 {
-                    self.ui.unsaved = Some(Unsaved::Jobs {
-                        answered: Vec::new(),
-                    });
+                    self.ask_about_jobs(Vec::new(), false);
                 } else {
                     self.close_window(ctx);
                 }
@@ -2231,7 +2235,7 @@ impl FlatCraftApp {
             // asked about next.
             (Unsaved::Busy { answered }, _) => {
                 if self.unfinished_jobs() > 0 {
-                    self.ui.unsaved = Some(Unsaved::Jobs { answered });
+                    self.ask_about_jobs(answered, true);
                 } else {
                     self.close_window(ctx);
                 }
@@ -2303,10 +2307,44 @@ impl FlatCraftApp {
             // Never quit straight away while a long command still runs:
             // ask first. A document it changes is asked about after it.
             None if self.long.busy() => self.ui.unsaved = Some(Unsaved::Busy { answered }),
-            None if self.unfinished_jobs() > 0 => {
-                self.ui.unsaved = Some(Unsaved::Jobs { answered });
-            }
+            None if self.unfinished_jobs() > 0 => self.ask_about_jobs(answered, true),
             None => self.close_window(ctx),
+        }
+    }
+
+    /// Asks "Quit FlatCraft?" about the jobs that are not finished now,
+    /// remembering them (see [`UiState::quit_jobs`]). `by_itself`: it
+    /// follows another answer, so it ignores clicks and keys for a moment
+    /// (a second click meant for the dialog before), like the start check.
+    fn ask_about_jobs(&mut self, answered: Vec<(u64, u64)>, by_itself: bool) {
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        self.ui.quit_jobs = runner
+            .jobs()
+            .into_iter()
+            .filter(|j| j.state.is_active())
+            .map(|j| j.id)
+            .collect();
+        self.ui.jobs_question_since = by_itself.then(|| (self.clock)());
+        self.ui.unsaved = Some(Unsaved::Jobs { answered });
+    }
+
+    /// The jobs the quit question asked about have all ended: the quit
+    /// goes on only when every one of them is done. One that failed or
+    /// stopped closes the question instead, so the person sees what went
+    /// wrong (its card, "How did it go?") and FlatCraft stays open.
+    fn jobs_question_settled(&mut self, ctx: &egui::Context, answered: Vec<(u64, u64)>) {
+        self.ui.unsaved = None;
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        let all_done = self.ui.quit_jobs.iter().all(|id| {
+            runner
+                .get(*id)
+                .is_none_or(|j| j.state == flatcraft_engine::jobs::JobState::Done)
+        });
+        self.ui.quit_jobs.clear();
+        if all_done {
+            self.ask_next_or_quit(ctx, answered);
+        } else {
+            self.toast(Toast::warning(QUIT_HELD_BACK));
         }
     }
 
@@ -2318,6 +2356,9 @@ impl FlatCraftApp {
         let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
         runner.stop_all();
         self.ui.quit_after_stop = Some(Instant::now() + QUIT_STOP_WAIT);
+        if runner.busy() {
+            self.toast(Toast::info(QUIT_STOPPING));
+        }
     }
 
     /// Closes the window once the jobs "Quit anyway" stopped have ended,
@@ -2988,8 +3029,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         }
         Some(Unsaved::Jobs { answered }) if app.unfinished_jobs() == 0 => {
             let answered = answered.clone();
-            app.ui.unsaved = None;
-            app.ask_next_or_quit(&ctx, answered);
+            app.jobs_question_settled(&ctx, answered);
         }
         _ => {}
     }
@@ -3427,15 +3467,13 @@ pub fn guard_close(ctx: &egui::Context, app: &mut FlatCraftApp) {
     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
     if dirty.is_empty() {
         if app.ui.unsaved.is_none() {
-            app.ui.unsaved = Some(if busy {
-                Unsaved::Busy {
+            if busy {
+                app.ui.unsaved = Some(Unsaved::Busy {
                     answered: Vec::new(),
-                }
+                });
             } else {
-                Unsaved::Jobs {
-                    answered: Vec::new(),
-                }
-            });
+                app.ask_about_jobs(Vec::new(), false);
+            }
         }
     } else if !matches!(app.ui.unsaved, Some(Unsaved::Quit { .. })) {
         app.ui.unsaved = Some(Unsaved::Quit {
@@ -3464,6 +3502,14 @@ pub const KEEP_WORKING_HINT: &str = "Keep FlatCraft open. The jobs go on, and no
 /// How long "Quit anyway" waits for a running step to stop before the
 /// window closes anyway.
 pub const QUIT_STOP_WAIT: Duration = Duration::from_secs(5);
+
+/// The notice while "Quit anyway" waits for the running step to stop.
+pub const QUIT_STOPPING: &str =
+    "Stopping... FlatCraft quits once the machine has stopped, in 5 seconds at most.";
+/// The notice when a job failed or stopped while "Quit FlatCraft?" was
+/// open: the quit does not go on by itself.
+pub const QUIT_HELD_BACK: &str =
+    "A job did not finish, so FlatCraft stays open. Have a look before you quit.";
 
 /// The line of "Quit FlatCraft?" for `n` jobs that are not finished.
 pub fn quit_jobs_line(n: usize) -> String {
@@ -3498,6 +3544,10 @@ fn unsaved_modal(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<
         return;
     };
     let d = unsaved_dialog(app, &asked);
+    if d.quiet {
+        // Its quiet moment ends by the clock, not by an event.
+        ctx.request_repaint_after(Duration::from_millis(50));
+    }
     let t = app.tokens;
     if let Some(answer) = d.show(ctx, &t, |_| {}) {
         let choice = match answer {
@@ -3531,9 +3581,15 @@ pub fn unsaved_dialog(app: &FlatCraftApp, asked: &Unsaved) -> dialog::Dialog {
             // outside keep the app open, and "Quit anyway" takes the focus
             // never, only a click. The keyboard preference of the start
             // check does not apply here.
+            let quiet = app.ui.jobs_question_since.and_then(|at| {
+                start_check::QUIET
+                    .checked_sub((app.clock)().saturating_duration_since(at))
+                    .filter(|d| !d.is_zero())
+            });
             return Dialog::new("unsaved", Kind::Warning, QUIT_JOBS_TITLE)
+                .quiet(quiet.is_some())
                 .body(quit_jobs_line(app.unfinished_jobs()))
-                .body("FlatCraft quits by itself when they are done.")
+                .body("If they all finish well, FlatCraft quits by itself.")
                 .primary("Quit anyway")
                 .primary_hint(QUIT_JOBS_HINT)
                 .cancel("Keep working")

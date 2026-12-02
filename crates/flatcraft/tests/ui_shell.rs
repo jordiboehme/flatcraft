@@ -1030,9 +1030,21 @@ fn quit_anyway_while_working_still_asks_about_the_jobs() {
     });
     assert!(!got.closes(), "the jobs are asked about next");
     assert!(quit_asked(&w.h));
+    // It opened by itself: a second click meant for the dialog before is
+    // ignored for a moment.
+    w.h.get_by_role_and_label(Role::Button, "Quit anyway")
+        .click();
+    w.h.step();
+    w.h.step();
+    assert!(quit_asked(&w.h), "a click in the quiet moment does nothing");
+    assert!(app(&w.h).ui.quit_after_stop.is_none());
+    *w.clock.lock().unwrap() += start_check::QUIET + std::time::Duration::from_millis(1);
+    w.h.step();
     w.h.get_by_role_and_label(Role::Button, "Keep working")
         .click();
     w.h.step();
+    w.h.step();
+    assert!(!quit_asked(&w.h));
     assert!(!app(&w.h).ui.closing);
     release.send(()).unwrap();
 }
@@ -1083,4 +1095,42 @@ fn the_awake_hold_ends_when_the_job_ends() {
     let a = w.awake.clone();
     held::step_until(&mut w.h, "the hold ends", |_| !a.log().held);
     assert_eq!((w.awake.log().holds, w.awake.log().releases), (1, 1));
+}
+
+#[test]
+fn a_failed_job_during_the_quit_question_does_not_quit() {
+    let mut w = held_window();
+    let id = w.running_job();
+    ask_quit(&mut w.h);
+    let hold = w.hold.clone();
+    let got = capture(&mut w.h, |h| {
+        hold.jam();
+        held::step_until(h, "the job fails", |h| {
+            matches!(held::job(&app(h).session, id).state, JobState::Failed(_))
+        });
+        h.run_plan();
+    });
+    assert!(!got.closes(), "a failed job keeps FlatCraft open");
+    assert!(!app(&w.h).ui.closing);
+    assert!(!quit_asked(&w.h), "the question gives way to the failure");
+}
+
+#[test]
+fn quit_anyway_says_it_is_stopping() {
+    let mut w = held_window();
+    w.running_job();
+    ask_quit(&mut w.h);
+    w.h.get_by_role_and_label(Role::Button, "Quit anyway")
+        .click();
+    w.h.step();
+    assert!(
+        app(&w.h)
+            .ui
+            .toasts
+            .iter()
+            .any(|t| t.text.starts_with("Stopping...")),
+        "{:?}",
+        app(&w.h).ui.toasts
+    );
+    held::step_until(&mut w.h, "the window closes", |h| app(h).ui.closing);
 }

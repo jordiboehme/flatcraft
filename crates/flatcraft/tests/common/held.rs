@@ -109,15 +109,23 @@ pub fn step_until(h: &mut AppHarness, what: &str, done: impl Fn(&AppHarness) -> 
 /// pause and stop like a plotter between commands. Other machines run
 /// as usual.
 #[derive(Clone, Default)]
-pub struct Hold(Arc<AtomicBool>);
+pub struct Hold(Arc<AtomicBool>, Arc<AtomicBool>);
+
+/// The reason a jammed step fails with.
+pub const JAMMED: &str = "The carriage jammed.";
 
 impl Hold {
     pub fn release(&self) {
         self.0.store(true, Ordering::SeqCst);
     }
+
+    /// The held steps fail, as a jammed plotter would.
+    pub fn jam(&self) {
+        self.1.store(true, Ordering::SeqCst);
+    }
 }
 
-struct HeldTransport(Arc<AtomicBool>);
+struct HeldTransport(Arc<AtomicBool>, Arc<AtomicBool>);
 
 impl flatcraft_device::Transport for HeldTransport {
     fn send_job(
@@ -129,6 +137,9 @@ impl flatcraft_device::Transport for HeldTransport {
     ) -> Result<flatcraft_device::SendReport, flatcraft_device::TransportError> {
         ctl.progress(0.42);
         while !self.0.load(Ordering::SeqCst) {
+            if self.1.load(Ordering::SeqCst) {
+                return Err(flatcraft_device::TransportError::Io(JAMMED.into()));
+            }
             if ctl.checkpoint() == flatcraft_device::Checkpoint::Stop {
                 return Err(flatcraft_device::TransportError::Stopped);
             }
@@ -151,7 +162,7 @@ impl flatcraft_engine::jobs::TransportFactory for Hold {
         estimate_s: f64,
     ) -> Result<Box<dyn flatcraft_device::Transport + Send>, flatcraft_device::TransportError> {
         if profile.transport == flatcraft_device::TransportSpec::Test {
-            return Ok(Box::new(HeldTransport(self.0.clone())));
+            return Ok(Box::new(HeldTransport(self.0.clone(), self.1.clone())));
         }
         flatcraft_engine::jobs::runner::DeviceTransports.open(machine, profile, folder, estimate_s)
     }
@@ -185,10 +196,11 @@ impl FakeAwake {
 }
 
 impl Awake for FakeAwake {
-    fn hold(&mut self) {
+    fn hold(&mut self) -> bool {
         let mut g = self.0.lock().unwrap();
         g.held = true;
         g.holds += 1;
+        true
     }
     fn release(&mut self) {
         let mut g = self.0.lock().unwrap();

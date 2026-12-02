@@ -16,7 +16,10 @@
 /// One platform's way to keep the computer awake.
 pub trait Awake: Send {
     /// Keeps the computer from idle sleep and the display from sleeping.
-    fn hold(&mut self);
+    /// Takes only what it does not hold yet; false when a part of the hold
+    /// could not be taken (it says why on stderr), so it can be tried
+    /// again.
+    fn hold(&mut self) -> bool;
     /// Lets the computer sleep again.
     fn release(&mut self);
 }
@@ -27,15 +30,25 @@ pub trait Awake: Send {
 pub struct Nothing;
 
 impl Awake for Nothing {
-    fn hold(&mut self) {}
+    fn hold(&mut self) -> bool {
+        true
+    }
     fn release(&mut self) {}
 }
 
-/// The hold of the window: calls the platform only when the wish changes,
-/// so a frame never takes a second hold, and lets go when it is dropped.
+/// How often a hold that was only partly taken is tried again.
+pub const HOLD_TRIES: u32 = 3;
+
+/// The hold of the window: calls the platform only when the wish changes
+/// (or to finish a hold that was only partly taken, at most
+/// [`HOLD_TRIES`] times), so a frame never takes a second hold, and lets
+/// go when it is dropped.
 pub struct KeepAwake {
     platform: Box<dyn Awake>,
     held: bool,
+    /// The platform took the whole hold.
+    full: bool,
+    tries: u32,
 }
 
 impl KeepAwake {
@@ -43,20 +56,26 @@ impl KeepAwake {
         Self {
             platform,
             held: false,
+            full: false,
+            tries: 0,
         }
     }
 
     /// Holds the computer awake while `on`, and lets go once it is not.
     pub fn set(&mut self, on: bool) {
-        if on == self.held {
-            return;
-        }
         if on {
-            self.platform.hold();
-        } else {
+            if self.held && (self.full || self.tries >= HOLD_TRIES) {
+                return;
+            }
+            self.full = self.platform.hold();
+            self.tries += 1;
+            self.held = true;
+        } else if self.held {
             self.platform.release();
+            self.held = false;
+            self.full = false;
+            self.tries = 0;
         }
-        self.held = on;
     }
 
     /// The computer is held awake now.
@@ -126,18 +145,18 @@ mod mac {
         fn IOPMAssertionRelease(id: AssertionId) -> i32;
     }
 
-    /// The assertions this process holds now.
+    /// The assertions this process holds now, one place per kind.
     #[derive(Default)]
-    pub struct Assertions(Vec<AssertionId>);
+    pub struct Assertions([Option<AssertionId>; 2]);
 
     impl super::Awake for Assertions {
-        fn hold(&mut self) {
-            if !self.0.is_empty() {
-                return;
-            }
+        fn hold(&mut self) -> bool {
             let name = NSString::from_str(super::REASON);
-            for kind in KINDS {
-                let kind = NSString::from_str(kind);
+            for (slot, kind_name) in self.0.iter_mut().zip(KINDS) {
+                if slot.is_some() {
+                    continue;
+                }
+                let kind = NSString::from_str(kind_name);
                 let mut id: AssertionId = 0;
                 // SAFETY: NSString is toll-free bridged to CFString; both
                 // strings live until the call returns, and `id` is a valid
@@ -151,13 +170,18 @@ mod mac {
                     )
                 };
                 if r == SUCCESS {
-                    self.0.push(id);
+                    *slot = Some(id);
+                } else {
+                    eprintln!(
+                        "warning: cannot keep the computer awake ({kind_name}): IOKit error {r:#x}"
+                    );
                 }
             }
+            self.0.iter().all(Option::is_some)
         }
 
         fn release(&mut self) {
-            for id in self.0.drain(..) {
+            for id in self.0.iter_mut().filter_map(Option::take) {
                 // SAFETY: `id` came from IOPMAssertionCreateWithName and is
                 // released once.
                 unsafe {
@@ -185,12 +209,19 @@ mod win {
     pub struct ExecutionState;
 
     impl super::Awake for ExecutionState {
-        fn hold(&mut self) {
+        fn hold(&mut self) -> bool {
             // SAFETY: a plain call with flags; it only changes this
             // thread's execution state.
-            unsafe {
-                SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
+            let before = unsafe {
+                SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
+            };
+            // It returns the state before, or 0 when it failed.
+            if before == 0 {
+                eprintln!(
+                    "warning: cannot keep the computer awake: SetThreadExecutionState failed"
+                );
             }
+            before != 0
         }
 
         fn release(&mut self) {
@@ -211,8 +242,9 @@ mod tests {
     struct Count(Arc<Mutex<(u32, u32)>>);
 
     impl Awake for Count {
-        fn hold(&mut self) {
+        fn hold(&mut self) -> bool {
             self.0.lock().unwrap().0 += 1;
+            true
         }
         fn release(&mut self) {
             self.0.lock().unwrap().1 += 1;
@@ -233,6 +265,46 @@ mod tests {
         k.set(true);
         drop(k);
         assert_eq!(*count.0.lock().unwrap(), (2, 2), "dropping lets go");
+    }
+
+    /// Takes the whole hold only from try `at` on; counts the tries.
+    struct Stubborn {
+        tries: Arc<Mutex<u32>>,
+        at: u32,
+    }
+
+    impl Awake for Stubborn {
+        fn hold(&mut self) -> bool {
+            let mut n = self.tries.lock().unwrap();
+            *n += 1;
+            *n >= self.at
+        }
+        fn release(&mut self) {}
+    }
+
+    #[test]
+    fn a_partial_hold_is_tried_again_a_few_times() {
+        let tries = Arc::new(Mutex::new(0));
+        let mut k = KeepAwake::new(Box::new(Stubborn {
+            tries: tries.clone(),
+            at: 2,
+        }));
+        for _ in 0..10 {
+            k.set(true);
+        }
+        assert_eq!(*tries.lock().unwrap(), 2, "tried again until it held");
+        // One that never holds fully is tried HOLD_TRIES times, not every
+        // frame.
+        let tries = Arc::new(Mutex::new(0));
+        let mut k = KeepAwake::new(Box::new(Stubborn {
+            tries: tries.clone(),
+            at: u32::MAX,
+        }));
+        for _ in 0..10 {
+            k.set(true);
+        }
+        assert_eq!(*tries.lock().unwrap(), HOLD_TRIES);
+        assert!(k.held());
     }
 
     #[test]
