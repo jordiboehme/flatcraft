@@ -2,7 +2,7 @@
 //! job's estimated time, one toolpath at a time, so queue, progress, Pause,
 //! Resume and Stop can be used and tested without a machine.
 
-use super::{Checkpoint, RunControl, SendReport, Transport, TransportError};
+use super::{Checkpoint, RunControl, SendReport, Transport, TransportError, split_commands};
 use crate::bytelog::ByteLog;
 use crate::gpgl::CheckedJob;
 
@@ -36,30 +36,60 @@ impl TestTransport {
     }
 }
 
-/// The length of every toolpath in device units: the listing is split at
-/// each move (`M`, pen up) and the moves and draws after it are summed.
+/// Longest stretch slept without a checkpoint, so Pause and Stop answer
+/// within this time.
+const SLICE_S: f64 = 0.2;
+
+/// Integers of `M<y>,<x>` or `D<y>,<x>,...` argument text, exactly: signs,
+/// digits and commas only, an even count. `None` for anything else.
+fn point_args(rest: &[u8]) -> Option<Vec<f64>> {
+    if rest.is_empty()
+        || !rest
+            .iter()
+            .all(|b| b.is_ascii_digit() || matches!(b, b',' | b'-'))
+    {
+        return None;
+    }
+    let text = std::str::from_utf8(rest).ok()?;
+    let nums: Option<Vec<f64>> = text
+        .split(',')
+        .map(|n| n.parse::<i64>().ok().map(|v| v as f64))
+        .collect();
+    nums.filter(|n| n.len() % 2 == 0)
+}
+
+/// The length of every toolpath in device units. The job is split at each
+/// move `M` (pen up); the draws `D` after it are summed. Commands are
+/// matched exactly, so any other command adds no length and starts no path.
 fn path_lengths(job: &CheckedJob) -> Vec<f64> {
     let mut lengths: Vec<f64> = Vec::new();
     let mut last: Option<(f64, f64)> = None;
-    for line in &job.listing {
-        let cmd = line.command.as_str();
-        let Some(kind @ ('M' | 'D')) = cmd.chars().next() else {
+    for cmd in split_commands(&job.bytes) {
+        let Some(body) = cmd.strip_suffix(&[0x03]) else {
             continue;
         };
-        let nums: Vec<f64> = cmd[1..]
-            .split(',')
-            .filter_map(|n| n.trim().parse().ok())
-            .collect();
-        if kind == 'M' {
-            lengths.push(0.0);
-            last = nums.get(..2).map(|p| (p[0], p[1]));
-        } else if let Some(total) = lengths.last_mut() {
-            for p in nums.as_chunks::<2>().0 {
-                if let Some((y, x)) = last {
-                    *total += (p[0] - y).hypot(p[1] - x);
-                }
-                last = Some((p[0], p[1]));
+        let Some((&kind, rest)) = body.split_first() else {
+            continue;
+        };
+        let Some(nums) = point_args(rest) else {
+            continue;
+        };
+        match kind {
+            b'M' if nums.len() == 2 => {
+                lengths.push(0.0);
+                last = Some((nums[0], nums[1]));
             }
+            b'D' => {
+                if let Some(total) = lengths.last_mut() {
+                    for p in nums.as_chunks::<2>().0 {
+                        if let Some((y, x)) = last {
+                            *total += (p[0] - y).hypot(p[1] - x);
+                        }
+                        last = Some((p[0], p[1]));
+                    }
+                }
+            }
+            _ => {}
         }
     }
     lengths
@@ -86,9 +116,22 @@ impl Transport for TestTransport {
             } else {
                 1.0 / n as f64
             };
-            self.clock.sleep(self.estimate_s * share);
+            let secs = (self.estimate_s * share).max(0.0);
+            let slices = ((secs / SLICE_S).ceil() as usize).max(1);
+            let slice_s = secs / slices as f64;
+            for k in 1..=slices {
+                if k > 1 && ctl.checkpoint() == Checkpoint::Stop {
+                    return Err(TransportError::Stopped);
+                }
+                self.clock.sleep(slice_s);
+                let at = done + share * k as f64 / slices as f64;
+                ctl.progress(if i + 1 == n && k == slices {
+                    1.0
+                } else {
+                    at.min(1.0)
+                });
+            }
             done += share;
-            ctl.progress(if i + 1 == n { 1.0 } else { done.min(1.0) });
         }
         if n == 0 {
             ctl.progress(1.0);
