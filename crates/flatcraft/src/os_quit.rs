@@ -322,7 +322,8 @@ mod tests {
     /// version is the one checked.
     #[test]
     fn winit_is_the_version_whose_delegate_was_checked() {
-        let lock = include_str!("../../../Cargo.lock");
+        // A Windows checkout may turn the file's line ends into CRLF.
+        let lock = include_str!("../../../Cargo.lock").replace("\r\n", "\n");
         assert!(
             lock.contains("name = \"winit\"\nversion = \"0.30.13\""),
             "winit changed: check that its application delegate is still \
