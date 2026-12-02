@@ -123,9 +123,8 @@ fn run_readme_shots() -> Result<()> {
         bail!("the screenshot test failed");
     }
     println!(
-        "wrote the screenshots to {} and {}",
-        root.join("docs/images").display(),
-        root.join("site/assets/shots").display()
+        "wrote the screenshots to {} and the website's next to its page",
+        root.join("docs/images").display()
     );
     Ok(())
 }
