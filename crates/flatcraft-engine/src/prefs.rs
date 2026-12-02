@@ -146,6 +146,46 @@ pub struct Preferences {
         deserialize_with = "hex_colour::lenient::<_, true>"
     )]
     pub mat_color_dark: [u8; 3],
+    /// Only the window writes it (a UI preference); no registry command reads
+    /// or changes it.
+    pub snap: SnapPrefs,
+}
+
+/// The range of the snap distance, in screen pixels.
+pub const SNAP_DISTANCE_PX: std::ops::RangeInclusive<f64> = 2.0..=20.0;
+
+/// Whether dragging snaps, to what, and from how far away.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SnapPrefs {
+    /// The master switch. Off keeps the other choices.
+    pub on: bool,
+    pub targets: crate::snapping::Targets,
+    /// How close, in screen pixels, a target must be to pull.
+    pub distance_px: f64,
+}
+
+impl Default for SnapPrefs {
+    fn default() -> Self {
+        Self {
+            on: true,
+            targets: crate::snapping::Targets::default(),
+            distance_px: 8.0,
+        }
+    }
+}
+
+impl SnapPrefs {
+    /// The snap distance in pixels, held inside `SNAP_DISTANCE_PX`. A value
+    /// that is not a number gives the default.
+    pub fn distance(&self) -> f64 {
+        if self.distance_px.is_finite() {
+            self.distance_px
+                .clamp(*SNAP_DISTANCE_PX.start(), *SNAP_DISTANCE_PX.end())
+        } else {
+            8.0
+        }
+    }
 }
 
 /// The colour a mat shows on the canvas: its own when it has one, else the
@@ -321,6 +361,7 @@ impl Default for Preferences {
             hidden_tips: std::collections::BTreeSet::new(),
             mat_color_light: flatcraft_device::DEFAULT_MAT_COLOR_LIGHT,
             mat_color_dark: flatcraft_device::DEFAULT_MAT_COLOR_DARK,
+            snap: SnapPrefs::default(),
         }
     }
 }

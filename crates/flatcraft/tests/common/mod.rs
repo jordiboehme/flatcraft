@@ -15,7 +15,7 @@ use egui_kittest::Harness;
 use flatcraft::ui::files::{FilePicker, FileRequest};
 use flatcraft::ui::{self, FlatCraftApp, fonts};
 use flatcraft_device::ProfileStore;
-use flatcraft_engine::prefs::Preferences;
+use flatcraft_engine::prefs::{Preferences, SnapPrefs};
 use flatcraft_engine::session::{Origin, Session};
 use flatcraft_mcp::SharedSession;
 use serde_json::json;
@@ -31,7 +31,15 @@ pub fn session(dir: &tempfile::TempDir) -> SharedSession {
     flatcraft_engine::machines::Machines::seeded(Some(dir.path().join("output")))
         .save(dir.path())
         .unwrap();
-    let prefs = Preferences::default();
+    // Window tests drag to exact numbers, so snapping starts off; the
+    // snapping tests switch it on.
+    let prefs = Preferences {
+        snap: SnapPrefs {
+            on: false,
+            ..SnapPrefs::default()
+        },
+        ..Preferences::default()
+    };
     Arc::new(Mutex::new(Session::new(
         profiles,
         prefs,

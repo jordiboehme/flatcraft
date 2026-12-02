@@ -1982,10 +1982,11 @@ mod tests {
             // The recent projects list and its details are history, not
             // settings; the open panel sections are where the person left
             // the panels, changed by a click on them; the tool card values
-            // are what the cards last ran with, kept by the cards themselves.
+            // are what the cards last ran with, kept by the cards themselves;
+            // the snapping switches are kept by the ribbon.
             if matches!(
                 key.as_str(),
-                "recent_projects" | "recent_details" | "panel_sections" | "tool_cards"
+                "recent_projects" | "recent_details" | "panel_sections" | "tool_cards" | "snap"
             ) {
                 continue;
             }
@@ -2031,6 +2032,7 @@ mod tests {
             hidden_tips: ["x".to_string()].into(),
             mat_color_light: [1, 2, 3],
             mat_color_dark: [4, 5, 6],
+            snap: Default::default(),
         };
         for f in fields() {
             assert!(differs(f, &other, &def), "{f} is not copied");
