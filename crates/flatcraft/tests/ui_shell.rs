@@ -1176,6 +1176,14 @@ fn a_job_added_during_the_quit_question_that_fails_does_not_quit() {
         held::job(&app(h).session, first).state == JobState::Done
     });
     assert!(quit_asked(&w.h), "the second job is not finished");
+    // The runner moves the second job to its check on its own thread;
+    // a slow machine gets there after the first job is done.
+    held::step_until(&mut w.h, "the second job waits at its check", |h| {
+        matches!(
+            held::job(&app(h).session, second).state,
+            JobState::Waiting(_)
+        )
+    });
     hold.hold_again();
     hold.jam();
     let got = capture(&mut w.h, |h| {
