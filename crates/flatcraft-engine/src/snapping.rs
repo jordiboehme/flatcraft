@@ -801,6 +801,9 @@ pub fn size_lines(
         Axis::X => &index.widths,
         Axis::Y => &index.heights,
     };
+    // A reach below 0 would put `hi` before `lo`. The tolerance never is:
+    // `SnapPrefs::distance` is at least 2 px, and the zoom is above 0.
+    debug_assert!(reach >= 0.0, "reach {reach}");
     let lo = sizes.partition_point(|s| s.value * k < span - reach);
     let hi = sizes.partition_point(|s| s.value * k <= span + reach);
     sizes[lo..hi]

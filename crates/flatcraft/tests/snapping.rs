@@ -746,3 +746,57 @@ fn a_test_patterns_side_with_the_key_held_does_not_snap() {
     let after = page_of(&s, id);
     assert!(near(after.x1, line + 1.5), "{line} {after:?}");
 }
+
+#[test]
+fn a_resize_with_the_key_held_does_not_snap() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id, mut h, v) = square(&dir);
+    snapping_on(&mut h);
+    set_keep(&mut h, false);
+    // A side handle: Cmd on a corner turns the selection instead.
+    drag(&mut h, mm(&v, 70.0, 45.0), mm(&v, 91.5, 45.0), cmd());
+    let b = bounds(&s, id);
+    assert!(near(b.x1, 91.5) && near(b.y1, 70.0), "{b:?}");
+}
+
+/// Guard: a side drag without Keep aspect changes the width only, even
+/// at the frame where its factors are equal (the pointer exactly on the
+/// grip, fx == fy == 1) and a target is in reach of the bottom edge.
+/// Equal factors are not the Keep rule. Driven without the window, which
+/// cannot put the pointer exactly on the grip.
+#[test]
+fn a_side_drag_with_equal_factors_keeps_the_height() {
+    use flatcraft::ui::prepare::Drag;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = import_square(&s); // 20..70
+    square_moved(&s, 130.0, 51.0); // 150..200 across, its top edge at 71
+    let (mut h, _v) = rig(&dir, s.clone(), kurbo::Point::new(80.0, 60.0));
+    select(&s, &[id]);
+    h.run_plan();
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    let start = flatcraft::ui::canvas::selection_box(&snap).unwrap();
+    let mut st = app(&h).ui.prepare.clone();
+    st.snapping.on = true;
+    st.snapping.targets = Targets {
+        object_edges: true,
+        ..NONE
+    };
+    st.drag = Some(Drag::Scale {
+        doc_id: snap.doc_id,
+        ids: vec![id],
+        handle: 5,
+        start,
+        current: kurbo::Point::new(start.x1, start.center().y),
+        keep: false,
+        free: true,
+        flip: false,
+        centre: false,
+        snapped: None,
+    });
+    flatcraft::ui::canvas_snap::snap_scale_drag(&snap, &mut st, Modifiers::NONE);
+    let b = flatcraft::ui::canvas::live_box(&snap, &st).unwrap();
+    assert!(near(b.height(), start.height()), "{start:?} {b:?}");
+    assert!(near(b.width(), start.width()), "{start:?} {b:?}");
+}
