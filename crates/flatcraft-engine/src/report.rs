@@ -1355,7 +1355,10 @@ pub const FIT_PATTERN_WIDTH: &str = "Fit the width";
 
 /// "Fit the width" for the test pattern `o` on `area`: offered only when
 /// the pattern's smallest width fits the area and, packed that wide, it
-/// is not higher than the area, so the fix always clears the issue.
+/// is not higher than the area. Then the pattern is no longer larger than
+/// the area; it keeps its place, so a page whose left edge is right of the
+/// area's left edge can still stick out, and that is the plain "outside
+/// the cutting area" issue after the fix.
 fn fit_pattern_width(o: &JobObject, area: Rect) -> Option<Fix> {
     // The slack `object.set_test_pattern` allows below the smallest.
     const EPS: f64 = 1e-6;

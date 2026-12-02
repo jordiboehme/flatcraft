@@ -188,3 +188,50 @@ fn keys_and_ladder_round_trip_in_json() {
     );
     assert_eq!(serde_json::from_value::<Ladder>(v).unwrap(), l);
 }
+
+#[test]
+fn a_project_with_a_broken_pattern_is_refused() {
+    use flatcraft_core::project::{self, ProjectError};
+    let mut doc = Document::new(JobSettings::single("cameo2", "cardstock", "a4"));
+    let id = doc.add(
+        "Test pattern".into(),
+        Source::Svg {
+            name: "test-pattern.svg".into(),
+            bytes: std::sync::Arc::from(b"<svg/>".to_vec()),
+        },
+        Vec::new(),
+    );
+    doc.get_mut(id).unwrap().test_pattern = Some(TestPattern {
+        tests: Preset::QuickCheck.tests(false),
+        size: PatternSize::Width(294.8),
+        ladder: Ladder::default_for(10, [1, 33]),
+    });
+    let archive = project::to_archive(&doc, None).unwrap();
+    // As saved, it opens.
+    project::load_report_bytes(&archive.to_bytes().unwrap()).unwrap();
+    let broken = |edit: &dyn Fn(&mut serde_json::Value)| {
+        let mut a = project::to_archive(&doc, None).unwrap();
+        edit(&mut a.project["objects"][0]["test_pattern"]);
+        project::load_report_bytes(&a.to_bytes().unwrap()).unwrap_err()
+    };
+    let cases: [(&dyn Fn(&mut serde_json::Value), &str); 4] = [
+        (&|p| p["tests"] = serde_json::json!([]), "holds no tests"),
+        (
+            &|p| p["tests"] = serde_json::json!(["peel", "force_ladder"]),
+            "force ladder",
+        ),
+        (&|p| p["ladder"]["count"] = 9.into(), "2 to 7"),
+        (&|p| p["ladder"]["step"] = 0.into(), "1 to 10"),
+    ];
+    for (edit, says) in cases {
+        let e = broken(edit);
+        assert!(matches!(e, ProjectError::BadPattern { .. }), "{e:?}");
+        let text = e.to_string();
+        assert!(
+            text.starts_with("The project file is not valid: the test pattern 'Test pattern'"),
+            "{text}"
+        );
+        assert!(text.contains(says), "{text}");
+        assert!(!text.contains('\u{2014}'), "{text}");
+    }
+}
