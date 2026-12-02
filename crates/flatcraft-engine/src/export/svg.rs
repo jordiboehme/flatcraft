@@ -6,7 +6,8 @@
 
 use std::fmt::Write;
 
-use super::{ExportDoc, ExportShape, num};
+use super::{ExportDoc, ExportLayer, ExportShape, num};
+use flatcraft_device::profile::ExportFlavour;
 
 /// Stroke width of the paths, mm: thin, but visible in a viewer.
 pub const STROKE_MM: f64 = 0.1;
@@ -48,6 +49,47 @@ pub fn write(doc: &ExportDoc) -> String {
     }
     out.push_str("</svg>\n");
     out
+}
+
+/// The SVG text of `layers` on a page of `page_mm`: one `<g id>` per layer,
+/// stroked in the layer colour. With `FilledShapes` the closed shapes are
+/// also filled in that colour (`evenodd`); open shapes never are.
+pub fn write_layers(flavour: ExportFlavour, page_mm: (f64, f64), layers: &[ExportLayer]) -> String {
+    let (w, h) = (num(page_mm.0), num(page_mm.1));
+    let mut out = String::new();
+    out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    let _ = writeln!(
+        out,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\" width=\"{w}mm\" height=\"{h}mm\" viewBox=\"0 0 {w} {h}\">"
+    );
+    out.push_str("<title>FlatCraft cut paths</title>\n");
+    for layer in layers {
+        let c = hex(layer.colour);
+        let _ = writeln!(
+            out,
+            "<g id=\"{}\" fill=\"none\" stroke=\"{c}\" stroke-width=\"{}\" stroke-linejoin=\"round\" stroke-linecap=\"round\">",
+            escape(&layer.name),
+            num(STROKE_MM)
+        );
+        for shape in &layer.shapes {
+            if shape.closed && flavour == ExportFlavour::FilledShapes {
+                let _ = writeln!(
+                    out,
+                    "<path d=\"{}\" fill=\"{c}\" fill-rule=\"evenodd\"/>",
+                    path_data(shape)
+                );
+            } else {
+                let _ = writeln!(out, "<path d=\"{}\"/>", path_data(shape));
+            }
+        }
+        out.push_str("</g>\n");
+    }
+    out.push_str("</svg>\n");
+    out
+}
+
+fn hex(c: [u8; 3]) -> String {
+    format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2])
 }
 
 /// The `d` attribute of one shape.
