@@ -48,8 +48,12 @@ fn is_open(h: &AppHarness) -> bool {
 /// The controls of every row of the window (every setting the old
 /// Settings and Profiles window had, and the new ones), by row id. The
 /// test fails when a row has no entry here, so a new setting needs one.
-const REACHABLE: [(&str, &[&str]); 29] = [
+const REACHABLE: [(&str, &[&str]); 30] = [
     ("hidden_tips", &["Show hidden tips again"]),
+    (
+        "snap_distance_px",
+        &["Snap distance", "Snap distance value"],
+    ),
     ("auto_reload", &["Reload changed files automatically"]),
     (
         "developer",
@@ -844,4 +848,41 @@ fn the_keyboard_start_preference_is_off_by_default() {
     click(&mut h, "OK");
     assert!(stored(&dir).keyboard_start);
     assert!(s.lock().unwrap().prefs.keyboard_start);
+}
+
+#[test]
+fn the_snap_distance_is_a_setting_and_takes_effect_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, &s);
+    open(&mut h, "Cutting");
+    // The ribbon turns Snap on while Settings is open: it writes the
+    // switch the way its action does.
+    assert!(!s.lock().unwrap().prefs.snap.on);
+    s.lock()
+        .unwrap()
+        .update_prefs(|p| p.snap.on = true)
+        .unwrap();
+    assert!(stored(&dir).snap.on);
+    app_mut(&mut h)
+        .ui
+        .settings
+        .draft
+        .as_mut()
+        .unwrap()
+        .snap
+        .distance_px = 12.0;
+    h.run_plan();
+    click(&mut h, "OK");
+    assert_eq!(stored(&dir).snap.distance_px, 12.0);
+    assert_eq!(app(&h).ui.prepare.snapping.distance_px, 12.0);
+    // The master switch, written by the ribbon meanwhile, is kept.
+    assert!(stored(&dir).snap.on);
+    assert!(app(&h).ui.prepare.snapping.on);
+}
+
+#[test]
+fn search_finds_the_snap_distance() {
+    let hits = flatcraft::ui::settings_window::search("snap");
+    assert_eq!(hits.first().map(|r| r.id), Some("snap_distance_px"));
 }

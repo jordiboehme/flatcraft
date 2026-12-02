@@ -27,7 +27,9 @@ use egui::{
     Align, Color32, Key, Layout, Modifiers, Rect, Response, RichText, Sense, Ui, Vec2, pos2, vec2,
 };
 use flatcraft_core::document::CutStrategy;
-use flatcraft_engine::prefs::{PanelUser, Preferences, Theme, default_ribbon_pins};
+use flatcraft_engine::prefs::{
+    PanelUser, Preferences, SNAP_DISTANCE_PX, Theme, default_ribbon_pins,
+};
 
 use super::calc;
 use super::icons::{self, Icon};
@@ -136,7 +138,7 @@ impl Page {
             }
             Page::Layout => "Which side panels stay open and which actions sit on the ribbon.",
             Page::Cutting => {
-                "What new documents start with, how arranging treats a selection, and how a cut starts."
+                "What new documents start with, how arranging treats a selection, how dragging snaps, and how a cut starts."
             }
             Page::Agents => {
                 "Let an AI agent drive FlatCraft over MCP, and decide how far it may go."
@@ -205,6 +207,21 @@ const fn pref(
     }
 }
 
+/// The snap distance row: its id is the control's name, its preference is
+/// `snap`, of which the window edits only the distance (the ribbon keeps
+/// the switch and the targets).
+const fn snap_distance_row() -> Row {
+    Row {
+        id: "snap_distance_px",
+        page: Page::Cutting,
+        section: "Snapping",
+        label: "Snap distance",
+        card: Card::Setting(Setting::SnapDistance),
+        words: "snap magnet grid guide distance pixel tolerance spacing size",
+        field: Some("snap"),
+    }
+}
+
 const fn other(
     id: &'static str,
     page: Page,
@@ -226,7 +243,7 @@ const fn other(
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 29] = [
+pub const ROWS: [Row; 30] = [
     pref(
         "hidden_tips",
         Page::General,
@@ -361,6 +378,7 @@ pub const ROWS: [Row; 29] = [
         Card::Setting(Setting::EachObject),
         "rotate mirror scale own centre center",
     ),
+    snap_distance_row(),
     other(
         "machines",
         Page::Cutting,
@@ -554,6 +572,7 @@ pub fn copy_field(field: &str, from: &Preferences, to: &mut Preferences) {
         "hidden_tips" => to.hidden_tips.clone_from(&from.hidden_tips),
         "mat_color_light" => to.mat_color_light = from.mat_color_light,
         "mat_color_dark" => to.mat_color_dark = from.mat_color_dark,
+        "snap" => to.snap.distance_px = from.snap.distance_px,
         _ => {}
     }
 }
@@ -1736,6 +1755,25 @@ fn cutting(
             ))
         });
     });
+    section(ui, cx, "Snapping", |ui, cx| {
+        row_ui(ui, cx, "snap_distance_px", |ui| {
+            let setting = Setting::SnapDistance;
+            let spec = calc::Number::new(flatcraft_core::numexpr::Field::plain().range(2.0, 20.0))
+                .unit("px");
+            let (track, field, _) = calc::slider(
+                ui,
+                ("flatcraft-settings", "Snap distance"),
+                true,
+                &mut d.snap.distance_px,
+                SNAP_DISTANCE_PX,
+                &spec,
+            );
+            set_name(ui, &track, "Snap distance");
+            set_name(ui, &field, "Snap distance value");
+            super::groups::card(&track, "Snap distance", setting.card(), None, false);
+            Some(field)
+        });
+    });
     section(ui, cx, "Machines", |ui, cx| {
         row_ui(ui, cx, "machines", |ui| {
             let r = ui.button(super::manage_machines::OPEN);
@@ -1987,7 +2025,7 @@ mod tests {
             // the snapping switches are kept by the ribbon.
             if matches!(
                 key.as_str(),
-                "recent_projects" | "recent_details" | "panel_sections" | "tool_cards" | "snap"
+                "recent_projects" | "recent_details" | "panel_sections" | "tool_cards"
             ) {
                 continue;
             }
@@ -2033,7 +2071,10 @@ mod tests {
             hidden_tips: ["x".to_string()].into(),
             mat_color_light: [1, 2, 3],
             mat_color_dark: [4, 5, 6],
-            snap: Default::default(),
+            snap: flatcraft_engine::prefs::SnapPrefs {
+                distance_px: 12.0,
+                ..Default::default()
+            },
         };
         for f in fields() {
             assert!(differs(f, &other, &def), "{f} is not copied");
