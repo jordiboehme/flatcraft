@@ -1,8 +1,8 @@
 /* FlatCraft website. Plain CSS, no build step.
-   The colours: a teal cutting mat, warm paper, the Prepare teal and a neon
+   The colours: cool slate neutrals like the app, the Prepare teal and a neon
    magenta for the cut line. Magenta is kept for the wordmark's "Craft" and three things: the
    primary button, the cut-line motif (the dashed lines) and the accent in the
-   big headline. Light is "paper on the desk", dark is "the mat at night". */
+   big headline. Light is a cool white, dark a deep ink blue. */
 
 /* IBM Plex, OFL-1.1 (see assets/fonts/OFL.txt). IBM's own split woff2 files, unchanged. */
 @font-face { font-family: "IBM Plex Sans"; font-style: normal; font-weight: 400; font-display: swap;
@@ -36,13 +36,13 @@
    lines use the darker or lighter inks below, each at least 4.5:1 on its ground. */
 :root {
   color-scheme: light;
-  --bg: #FBF8F1;          /* paper-bright */
+  --bg: #F0F4F8;          /* the app's bg */
   --surface: #FFFFFF;
-  --surface-alt: #F3ECDD; /* paper */
-  --line: #E6DDCB;        /* decorative hairlines */
+  --surface-alt: #E9EDF2; /* the app's surface */
+  --line: #D8DDE3;        /* decorative hairlines */
   --border: #79808A;      /* control borders, 3:1 */
-  --text: #1B1E22;
-  --text-dim: #555C63;
+  --text: #171B20;
+  --text-dim: #565B63;
   --accent: #0A7468;      /* teal ink, text and links */
   --accent-fill: #2BB3A3; /* teal, fills only */
   --cut: #FF3D8B;         /* magenta, fills only */
@@ -51,13 +51,13 @@
   --cut-line: #B0145A;    /* magenta thin lines */
   --wordmark: #B0145A;    /* "Craft" in the wordmark */
   --focus: #0A7468;
-  --mat: #0E3533;         /* the cutting mat */
+  --mat: #13181E;         /* dark panels: code, terminal, quote */
   --mat-line: #7FE0D2;
-  --mat-text: #F3ECDD;
-  --mat-dim: #C9DCD7;     /* secondary text on the mat */
+  --mat-text: #E5E8EC;
+  --mat-dim: #A0A5AC;     /* secondary text on the dark panels */
   --cut-on-mat: #FF7AB0;  /* magenta text and lines on the mat */
-  --band: #0E3533;
-  --band-edge: #0E3533;
+  --band: #13181E;
+  --band-edge: #13181E;
   --grid: rgba(10, 116, 104, 0.07);
   --grid-major: rgba(10, 116, 104, 0.13);
   --shadow: 0 1px 2px rgba(27, 30, 34, 0.06), 0 8px 24px rgba(27, 30, 34, 0.08);
@@ -71,13 +71,13 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #0A2120;          /* mat-deep */
-  --surface: #0F2E2C;
-  --surface-alt: #133A37;
-  --line: #1E4743;
+  --bg: #0A0F14;          /* deep ink slate */
+  --surface: #13181E;
+  --surface-alt: #10151B;
+  --line: #272C32;
   --border: #6B7581;
-  --text: #F3ECDD;
-  --text-dim: #A8C2BC;
+  --text: #E5E8EC;
+  --text-dim: #A0A5AC;
   --accent: #7FE0D2;      /* mat line, teal text and links */
   --accent-fill: #2BB3A3;
   --cut: #FF3D8B;
@@ -86,9 +86,9 @@
   --cut-line: #FF8DBB;    /* magenta thin lines */
   --wordmark: #FF3D8B;    /* 19.2px bold is large text; 5.0:1 on the page */
   --focus: #7FE0D2;
-  --mat: #061716;
-  --band: #0E3533;        /* the agents band, one step above the page */
-  --band-edge: #2A5E58;
+  --mat: #06090D;
+  --band: #13181E;        /* the agents band, one step above the page */
+  --band-edge: #272C32;
   --grid: rgba(127, 224, 210, 0.05);
   --grid-major: rgba(127, 224, 210, 0.1);
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 10px 30px rgba(0, 0, 0, 0.35);
@@ -97,13 +97,13 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --bg: #0A2120;          /* mat-deep */
-    --surface: #0F2E2C;
-    --surface-alt: #133A37;
-    --line: #1E4743;
+    --bg: #0A0F14;          /* deep ink slate */
+    --surface: #13181E;
+    --surface-alt: #10151B;
+    --line: #272C32;
     --border: #6B7581;
-    --text: #F3ECDD;
-    --text-dim: #A8C2BC;
+    --text: #E5E8EC;
+    --text-dim: #A0A5AC;
     --accent: #7FE0D2;      /* mat line, teal text and links */
     --accent-fill: #2BB3A3;
     --cut: #FF3D8B;
@@ -112,9 +112,9 @@
     --cut-line: #FF8DBB;    /* magenta thin lines */
     --wordmark: #FF3D8B;    /* 19.2px bold is large text; 5.0:1 on the page */
     --focus: #7FE0D2;
-    --mat: #061716;
-    --band: #0E3533;        /* the agents band, one step above the page */
-    --band-edge: #2A5E58;
+    --mat: #06090D;
+    --band: #13181E;        /* the agents band, one step above the page */
+    --band-edge: #272C32;
     --grid: rgba(127, 224, 210, 0.05);
     --grid-major: rgba(127, 224, 210, 0.1);
     --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 10px 30px rgba(0, 0, 0, 0.35);
@@ -143,7 +143,7 @@ h3 { font-size: 1.15rem; }
 p { margin: 0 0 1em; }
 p, li, figcaption, td { text-wrap: pretty; }
 .nw { white-space: nowrap; }
-::selection { background: var(--accent-fill); color: #0A2120; }
+::selection { background: var(--accent-fill); color: #0A0F14; }
 code, pre, kbd { font-family: var(--mono); font-size: 0.9em; }
 :not(pre) > code { background: var(--surface-alt); padding: 0.1em 0.35em; border-radius: 4px; }
 .icon { width: 1.25em; height: 1.25em; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -290,25 +290,25 @@ section { padding: 88px 0; }
 .agents .lead, .agents p { color: var(--mat-dim); }
 .agents a { color: var(--mat-line); }
 .agents :focus-visible { outline-color: var(--mat-line); }
-.agents :not(pre) > code { background: #133A37; color: #F3ECDD; }
+.agents :not(pre) > code { background: #1E232A; color: #E5E8EC; }
 .agents-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 48px; align-items: start; }
-.terminal { background: #061716; border: 1px solid #1E4743; border-radius: var(--radius); overflow: hidden; }
+.terminal { background: #06090D; border: 1px solid #272C32; border-radius: var(--radius); overflow: hidden; }
 .terminal + .terminal { margin-top: 14px; }
-.terminal-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 44px; padding: 0 6px 0 16px; border-bottom: 1px solid #1E4743; }
+.terminal-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 44px; padding: 0 6px 0 16px; border-bottom: 1px solid #272C32; }
 .terminal-title { font-family: var(--mono); font-size: 0.8rem; color: #8FB3AC; }
-.terminal .copy-btn { width: 36px; height: 36px; border-color: #1E4743; color: var(--mat-text); }
-.terminal .copy-btn:hover { background: #133A37; }
+.terminal .copy-btn { width: 36px; height: 36px; border-color: #272C32; color: var(--mat-text); }
+.terminal .copy-btn:hover { background: #1E232A; }
 .terminal .copy-btn.copied .icon-done { color: var(--mat-line); }
 /* Long paths wrap instead of scrolling sideways on a phone. */
-.terminal pre { margin: 0; padding: 16px 18px; color: #F3ECDD; font-size: 0.88rem; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
-.os-pick { display: inline-flex; gap: 4px; padding: 4px; margin-bottom: 14px; border: 1px solid #2A5E58; border-radius: var(--radius-s); }
+.terminal pre { margin: 0; padding: 16px 18px; color: #E5E8EC; font-size: 0.88rem; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.os-pick { display: inline-flex; gap: 4px; padding: 4px; margin-bottom: 14px; border: 1px solid #272C32; border-radius: var(--radius-s); }
 .os-pick[hidden] { display: none; }
 .os-pick button {
   min-height: 36px; padding: 0 14px; border: 0; border-radius: 4px; background: transparent;
   color: var(--mat-dim); font: 600 0.9rem/1 var(--font); cursor: pointer;
 }
 .os-pick button:hover { color: var(--mat-text); }
-.os-pick button[aria-pressed="true"] { background: #133A37; color: var(--mat-text); box-shadow: inset 0 0 0 1px var(--mat-line); }
+.os-pick button[aria-pressed="true"] { background: #1E232A; color: var(--mat-text); box-shadow: inset 0 0 0 1px var(--mat-line); }
 .mcp-note { margin: 12px 0 0; font-size: 0.92rem; }
 .terminal .c { color: #8FB3AC; }
 .terminal .p { color: #8FB3AC; }
@@ -335,7 +335,7 @@ section { padding: 88px 0; }
 .substeps p { margin: 0; color: var(--text-dim); }
 
 /* ---------- Agents extras ---------- */
-.btn-ghost { border-color: #4C7C76; color: var(--mat-text); }
+.btn-ghost { border-color: #6B7581; color: var(--mat-text); }
 .btn-ghost:hover { border-color: var(--mat-line); }
 .agents .btn-row { margin-top: 20px; }
 .agent-verbs { list-style: none; padding: 0; margin: 20px 0 0; display: grid; grid-template-columns: 1fr 1fr; gap: 10px 20px; }

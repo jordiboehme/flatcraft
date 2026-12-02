@@ -27,10 +27,10 @@ The same in both themes and everywhere (`theme::brand`).
 | Brand token | Value | Use |
 |---|---|---|
 | `mat` | #0E3533 | The cutting mat. |
-| `mat-deep` | #0A2120 | The mat in its shadow: the website's dark page. |
+| `mat-deep` | #0A2120 | The mat in its shadow. |
 | `mat-line` | #7FE0D2 | The mat's printed grid. |
 | `paper` | #F3ECDD | Paper on the mat. |
-| `paper-bright` | #FBF8F1 | Bright paper: the website's light page. |
+| `paper-bright` | #FBF8F1 | Bright paper. |
 | `cut` | #FF3D8B | Neon magenta: the cut, the main button, "Craft". |
 | `prepare` | #2BB3A3 | Teal: Prepare. |
 | `cut-on-mat` | #FF7AB0 | Magenta text and lines on a dark mat (`colour::CUT_BRIGHT`). |
@@ -75,9 +75,11 @@ carry no green and no cream, so the teal and the magenta stand out. A value with
 
 ## Website
 
-The website (`site/assets/css/site.css`) uses the brand values above with page tokens of its
-own: a paper-bright page in light, a mat-deep page in dark. Its links are `prepare_ink` in light
-(#0A7468) and `mat-line` in dark, its magenta text is `cut_ink` (#B0145A light, #FF8DBB dark),
-text on a magenta fill is `on_cut` (#2B0616). Two values are the website's own: its dark page's
-mat illustration (#061716, deeper than `mat` so it stands out on the mat-deep page) and its
-control border (#79808A light, #6B7581 dark), which the app's `field_border` shares.
+The website (`site/assets/css/site.css`) uses the app's slate neutrals for its pages: in light the
+page is `bg` (#F0F4F8) with `surface` (#E9EDF2) for the alternate sections, in dark the page is
+`bg` (#0A0F14) and the cards are `panel` (#13181E). Text, secondary text and hairlines are the
+app's `text`, `text_dim` and `border`. Its links are `prepare_ink` in light (#0A7468) and `mat-line`
+in dark, its magenta text is `cut_ink` (#B0145A light, #FF8DBB dark), text on a magenta fill is
+`on_cut` (#2B0616), and its control border is the app's `field_border` (#79808A light, #6B7581
+dark). The dark panels for code, the terminal and the quote are a deeper slate (#13181E in light,
+#06090D in dark). The green mat stays in the app icon, the favicon and the About banner.
