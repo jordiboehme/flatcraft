@@ -879,7 +879,7 @@ fn the_ladder_starts_from_the_material_force() {
     let plotter = s.profiles.plotter(&job.plotter_id).unwrap();
     let material = s
         .profiles
-        .material(&job.material_id)
+        .material(&job.primary().material_id)
         .unwrap()
         .for_plotter(&plotter.id);
     assert_eq!(

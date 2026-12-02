@@ -107,16 +107,7 @@ fn default_ladder_stays_inside() {
 
 #[test]
 fn pattern_round_trips_in_project_json() {
-    let mut doc = Document::new(JobSettings {
-        plotter_id: "cameo2".into(),
-        material_id: "cardstock".into(),
-        media_id: "a4".into(),
-        speed: Some(5),
-        force: None,
-        passes: Some(1),
-        strategy: Default::default(),
-        weed: Default::default(),
-    });
+    let mut doc = Document::new(JobSettings::single("cameo2", "cardstock", "a4"));
     let id = doc.add(
         "Test pattern".into(),
         Source::Svg {

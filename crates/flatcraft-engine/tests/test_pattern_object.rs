@@ -17,11 +17,15 @@ use serde_json::{Value, json};
 
 fn session(dir: &tempfile::TempDir) -> Session {
     let profiles = ProfileStore::load(dir.path()).unwrap();
-    let prefs = Preferences {
-        output_dir: Some(dir.path().join("output")),
-        ..Preferences::default()
-    };
-    Session::new(profiles, prefs, false, dir.path().to_path_buf())
+    flatcraft_engine::machines::Machines::seeded(Some(dir.path().join("output")))
+        .save(dir.path())
+        .unwrap();
+    Session::new(
+        profiles,
+        Preferences::default(),
+        false,
+        dir.path().to_path_buf(),
+    )
 }
 
 fn run(s: &mut Session, id: &str, params: Value) -> Value {
@@ -72,7 +76,7 @@ fn page_top_left(s: &Session, id: u64) -> Point {
 fn material_overcut(s: &mut Session, overcut: f64) {
     let mut m = s
         .profiles
-        .material(&s.doc().document.job.material_id)
+        .material(&s.doc().document.job.primary().material_id)
         .unwrap();
     let parent = m.id.clone();
     m.id = "overcut-test".into();

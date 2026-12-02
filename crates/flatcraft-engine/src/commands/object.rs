@@ -2724,7 +2724,7 @@ pub(crate) fn default_ladder(s: &Session) -> Ladder {
     };
     let force = s
         .profiles
-        .material(&job.material_id)
+        .material(&job.primary().material_id)
         .map(|m| m.for_plotter(&plotter.id).force)
         .unwrap_or(16);
     Ladder::default_for(force, plotter.force_range)
