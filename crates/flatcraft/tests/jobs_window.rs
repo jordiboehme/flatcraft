@@ -13,10 +13,11 @@ use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::jobs_window as jw;
 use flatcraft::ui::machines_panel as panel;
+use flatcraft::ui::start_check;
 use flatcraft_core::document::CutStrategy;
 use flatcraft_device::PresetInfo;
 use flatcraft_engine::cutlog::{self, CutEntry, JobEnd, JobSize, Target, Verdict};
-use flatcraft_engine::jobs::state::{JobState, JobView};
+use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView};
 use flatcraft_engine::jobs::{JobId, JobRunner};
 use flatcraft_engine::machines::{MachineId, Machines};
 use flatcraft_engine::session::Origin;
@@ -157,15 +158,34 @@ fn running_window() -> (
     JobId,
     LetGo,
 ) {
+    let (dir, s, h, machine, id, go, _clock) = running_window_sized([1400.0, 900.0]);
+    (dir, s, h, machine, id, go)
+}
+
+/// The window's clock, moved by hand.
+type Clock = Arc<Mutex<Instant>>;
+
+/// [`running_window`] in a window of `size`, with its clock.
+fn running_window_sized(
+    size: [f32; 2],
+) -> (
+    tempfile::TempDir,
+    SharedSession,
+    AppHarness,
+    MachineId,
+    JobId,
+    LetGo,
+    Clock,
+) {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
     let machine = test_machine(&s);
     let hold = Hold::default();
     s.lock().unwrap().use_transports(Box::new(hold.clone()));
-    let clock = Arc::new(Mutex::new(Instant::now()));
+    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
     let c = clock.clone();
-    let mut h = harness_with(&dir, s.clone(), move |a| {
+    let mut h = common::harness_sized(&dir, s.clone(), size, 4, move |a| {
         a.with_clock(move || *c.lock().unwrap())
     });
     h.run_plan();
@@ -177,7 +197,7 @@ fn running_window() -> (
         |_| matches!(job(&s, id).state, JobState::Running { progress, .. } if progress > 0.4),
     );
     h.run_plan();
-    (dir, s, h, machine, id, LetGo(hold))
+    (dir, s, h, machine, id, LetGo(hold), clock)
 }
 
 /// A cut log entry named `document`, ended `end`, on `target`, at
@@ -721,4 +741,80 @@ fn a_row_acts_only_on_the_state_it_showed() {
     step_until(&mut h, "it stops", |_| !job(&s, next).state.is_active());
     app_mut(&mut h).act_on_job(panel::JobAsk::new(panel::JobVerb::Stop, &shown));
     assert!(app(&h).ui.machines.stop.is_none());
+}
+
+#[test]
+fn resume_in_a_row_opens_the_start_check_over_the_list() {
+    let (_dir, s, mut h, _machine, running, _go) = running_window();
+    open_from_panel(&mut h);
+    in_window(&h, Some(Role::Button), panel::PAUSE)[0].click();
+    h.run_plan();
+    step_until(&mut h, "the job pauses", |_| {
+        matches!(job(&s, running).state, JobState::Paused { .. })
+    });
+    h.run_plan();
+    in_window(&h, Some(Role::Button), panel::RESUME)[0].click();
+    h.run_plan();
+    let open = app(&h)
+        .ui
+        .start_check
+        .open
+        .as_ref()
+        .expect("the start check opens");
+    assert_eq!(open.check.reason, CheckReason::Resume);
+    assert!(app(&h).ui.jobs.open, "the list stays below it");
+    // The check is on top: its start button takes the click.
+    let start = start_check::start_label(&open.check);
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, &start).click();
+    h.run_plan();
+    step_until(&mut h, "the job runs again", |_| {
+        matches!(job(&s, running).state, JobState::Running { .. })
+    });
+    assert!(app(&h).ui.start_check.open.is_none());
+    assert!(app(&h).ui.jobs.open);
+    runner(&s).stop(running);
+}
+
+#[test]
+fn a_narrow_window_keeps_the_row_buttons_whole() {
+    let (_dir, s, mut h, machine, running, _go, clock) = running_window_sized([900.0, 600.0]);
+    // The next job waits at its start check, which the person put off.
+    let next = send(&s, &machine);
+    runner(&s).stop(running);
+    step_until(&mut h, "the start check opens", |h| {
+        app(h)
+            .ui
+            .start_check
+            .open
+            .as_ref()
+            .is_some_and(|o| o.job == next)
+    });
+    *clock.lock().unwrap() += start_check::QUIET + Duration::from_millis(1);
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
+        .click();
+    h.run_plan();
+    assert!(app(&h).ui.start_check.open.is_none());
+    app_mut(&mut h).ui.toasts.clear();
+    open_from_panel(&mut h);
+    let window = window_rect(&h);
+    for label in [start_check::OPEN_AGAIN, panel::CANCEL] {
+        let b = in_window(&h, Some(Role::Button), label);
+        assert_eq!(b.len(), 1, "{label}");
+        let r = b[0].rect();
+        assert!(
+            window.contains(r.min) && window.contains(r.max),
+            "{label} is whole: {r:?} in {window:?}"
+        );
+    }
+    // The way back works from the list: the check opens over it.
+    in_window(&h, Some(Role::Button), start_check::OPEN_AGAIN)[0].click();
+    h.run_plan();
+    assert_eq!(
+        app(&h).ui.start_check.open.as_ref().map(|o| o.job),
+        Some(next)
+    );
+    assert!(app(&h).ui.jobs.open);
+    runner(&s).stop(next);
 }

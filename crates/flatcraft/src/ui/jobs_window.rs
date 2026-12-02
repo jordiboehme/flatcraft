@@ -96,6 +96,31 @@ const PAD: f32 = metrics::WINDOW_PAD;
 const BAR: f32 = metrics::WINDOW_BAR;
 const MARGIN: f32 = metrics::SPACE_16;
 
+/// Room the actions keep in a narrow window: "Open the start check"
+/// and Cancel side by side.
+const ACTIONS_W: f32 = 216.0;
+
+/// The widths of the columns that give way in a narrow window.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Cols {
+    job: f32,
+    machine: f32,
+    state: f32,
+}
+
+/// The columns in a table `width` wide: Job, Machine and State at their
+/// size, or narrower together so the actions keep [`ACTIONS_W`].
+fn columns(width: f32, gap: f32) -> Cols {
+    let fixed = THUMB + WHEN_W + RATING_W + 6.0 * gap;
+    let flex = JOB_W + MACHINE_W + STATE_W;
+    let share = ((width - fixed - ACTIONS_W) / flex).clamp(0.0, 1.0);
+    Cols {
+        job: JOB_W * share,
+        machine: MACHINE_W * share,
+        state: STATE_W * share,
+    }
+}
+
 /// The window's size on a screen of `screen`.
 pub fn window_size(screen: Vec2) -> Vec2 {
     SIZE.min(screen - vec2(2.0 * MARGIN, 2.0 * MARGIN))
@@ -206,6 +231,12 @@ pub struct JobsWindow {
     /// Developer switch the rows were built from.
     built: Option<(usize, u64, usize, bool)>,
     rows: Vec<Row>,
+    cache: Cache,
+}
+
+/// What the rows look up once per opening.
+#[derive(Default)]
+struct Cache {
     /// The decoded thumbnails, by row; `None` when there is none.
     thumbs: HashMap<RowKey, Option<egui::TextureHandle>>,
     /// Whether each file shown is still there, checked once per opening.
@@ -226,8 +257,7 @@ impl JobsWindow {
     /// Opens the window. Files and pictures are looked at again.
     pub fn show(&mut self) {
         self.open = true;
-        self.exists.clear();
-        self.thumbs.clear();
+        self.cache = Cache::default();
         self.built = None;
     }
 
@@ -235,22 +265,28 @@ impl JobsWindow {
         self.open = false;
         self.rect = None;
         self.keys_taken = false;
-        self.exists.clear();
-        self.thumbs.clear();
+        self.cache = Cache::default();
     }
 
     /// How many rows the All filter shows: the panel's "All jobs (n)".
     pub fn count(&self) -> usize {
         self.rows.len()
     }
+}
 
+impl Cache {
     fn thumb(&mut self, ctx: &egui::Context, row: &Row) -> Option<egui::TextureHandle> {
         if let Some(t) = self.thumbs.get(&row.key) {
             return t.clone();
         }
+        // A job that is still prepared has no picture yet: not kept, so
+        // it shows once the job is planned.
+        if matches!(&row.thumb, Thumb::Png(b) if b.is_empty()) {
+            return None;
+        }
         let bytes = match &row.thumb {
             Thumb::None => None,
-            Thumb::Png(b) => (!b.is_empty()).then(|| b.as_ref().clone()),
+            Thumb::Png(b) => Some(b.as_ref().clone()),
             Thumb::File(p) => std::fs::read(p).ok(),
         };
         let tex = bytes
@@ -477,18 +513,26 @@ fn button(ui: &mut Ui, label: &str, hint: &str, why: Option<&str>) -> bool {
     r.clicked()
 }
 
-fn row_ui(ui: &mut Ui, t: &Tokens, st: &mut JobsWindow, row: &Row, now: u64, out: &mut Vec<Do>) {
+fn row_ui(
+    ui: &mut Ui,
+    t: &Tokens,
+    st: &mut Cache,
+    row: &Row,
+    cols: Cols,
+    now: u64,
+    out: &mut Vec<Do>,
+) {
     ui.horizontal(|ui| {
         ui.set_height(ROW_H);
         let tex = st.thumb(ui.ctx(), row);
         cell(ui, THUMB, |ui| picture(ui, t, tex));
-        cell(ui, JOB_W, |ui| {
+        cell(ui, cols.job, |ui| {
             text(ui, RichText::new(&row.name).color(t.text).strong());
         });
-        cell(ui, MACHINE_W, |ui| {
+        cell(ui, cols.machine, |ui| {
             text(ui, RichText::new(&row.machine).color(t.text_dim));
         });
-        cell(ui, STATE_W, |ui| match (&row.live, &row.end) {
+        cell(ui, cols.state, |ui| match (&row.live, &row.end) {
             (Some(j), _) => {
                 let (line, waits) = live_state(j);
                 let ink = if waits { t.warn_text } else { t.text };
@@ -571,11 +615,12 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
     let st = &mut app.ui.jobs;
     let idle = !st.keys_taken && !ctx.egui_wants_keyboard_input() && !egui::Popup::is_any_open(ctx);
     let size = window_size(ctx.content_rect().size());
-    let rows: Vec<Row> = st
+    let shown: Vec<usize> = st
         .rows
         .iter()
-        .filter(|r| st.filter.holds(&r.end))
-        .cloned()
+        .enumerate()
+        .filter(|(_, r)| st.filter.holds(&r.end))
+        .map(|(i, _)| i)
         .collect();
     let frame = egui::Frame::new()
         .fill(t.panel)
@@ -630,6 +675,7 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
                     .layout(Layout::top_down(Align::Min)),
                 |ui| {
                     ui.set_clip_rect(body);
+                    let cols = columns(ui.available_width(), ui.spacing().item_spacing.x);
                     // The filters.
                     ui.horizontal(|ui| {
                         for f in Filter::EVERY {
@@ -646,9 +692,9 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
                     ui.horizontal(|ui| {
                         cell(ui, THUMB, |_| {});
                         for (head, w) in [
-                            (COL_JOB, JOB_W),
-                            (COL_MACHINE, MACHINE_W),
-                            (COL_STATE, STATE_W),
+                            (COL_JOB, cols.job),
+                            (COL_MACHINE, cols.machine),
+                            (COL_STATE, cols.state),
                             (COL_WHEN, WHEN_W),
                             (COL_RATING, RATING_W),
                         ] {
@@ -664,7 +710,7 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
                     });
                     let line = ui.cursor().top();
                     ui.painter().hline(ui.max_rect().x_range(), line, stroke);
-                    if rows.is_empty() {
+                    if shown.is_empty() {
                         ui.add_space(metrics::SPACE_8);
                         let empty = if st.rows.is_empty() {
                             NO_JOBS
@@ -677,10 +723,13 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
                     egui::ScrollArea::vertical()
                         .id_salt("flatcraft-jobs-rows")
                         .auto_shrink([false, false])
-                        .show_rows(ui, ROW_H, rows.len(), |ui, range| {
+                        .show_rows(ui, ROW_H, shown.len(), |ui, range| {
                             ui.spacing_mut().item_spacing.y = 0.0;
-                            for row in &rows[range] {
-                                ui.push_id(&row.key, |ui| row_ui(ui, &t, st, row, now, &mut out));
+                            for &i in &shown[range] {
+                                let row = &st.rows[i];
+                                ui.push_id(&row.key, |ui| {
+                                    row_ui(ui, &t, &mut st.cache, row, cols, now, &mut out);
+                                });
                             }
                         });
                 },
@@ -696,7 +745,7 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
     st.keys_taken = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx);
     // Forget the pictures of rows no longer listed.
     let keys: HashSet<&RowKey> = st.rows.iter().map(|r| &r.key).collect();
-    st.thumbs.retain(|k, _| keys.contains(k));
+    st.cache.thumbs.retain(|k, _| keys.contains(k));
     out
 }
 
