@@ -22,6 +22,7 @@ pub mod registry;
 pub mod report;
 pub mod session;
 pub mod simulate;
+pub mod snapping;
 pub mod thumbnails;
 pub mod troubleshoot;
 pub mod unlocked;
