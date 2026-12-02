@@ -2,37 +2,37 @@
 
 ## The app icon
 
-The whole icon is one white card lying on the teal cutting mat. A big hexagon is cut through the
-card; the magenta line is the cut the blade made. The hexagon is so big that its edges run off
-the icon, so you see only one of its corners, low on the left. That corner peels up and to the
-right, like a piece you weed off the backing: the flap shows the grey-teal back of the card, and
-the hole under it shows the mat. No letter, no tool.
+The material is a floor that runs back to the horizon. A big block letter F was cut out of it and
+now stands up almost straight. Its foot still lies on the floor and curls up into the letter. The
+hole it left is drawn like a slanted drop shadow: it leans back and to the right from the foot,
+the magenta line around it is the cut the blade made, and it runs off the right edge. The F fills
+most of the plate. No tool, no other shape.
 
-There is one app icon, used everywhere: dock, taskbar, the app's own bar, this README, the
-banner and the website. The `.flatcraft` project files get a document icon with the same mark:
-a white page with a folded corner, the cut running across it and the corner peeling up.
+There is one app icon, used everywhere: dock, taskbar, the app's own bar, this README and the
+website. The `.flatcraft` project files get a document icon with the same mark: a white page with
+a folded corner and the F standing up from it. On the white page the F takes the grey-teal of the
+floor, so it does not get lost.
 
-The dark appearance (`app-dark.svg`) is the same drawing in dark vinyl: the sheet is mat teal,
-the hole shows the white backing, and the flap is a lighter teal. It is meant for the dark
-variant of the Icon Composer icon (see the release work below).
+The dark appearance (`app-dark.svg`) is the same drawing in dark vinyl: the floor is mat teal, the
+F is a light teal and the hole shows the white backing. It is meant for the dark variant of the
+Icon Composer icon (see the release work below).
 
 ### Small sizes
 
-Each small size (16, 24, 32, 48 and 64 px) is its own flat drawing on whole pixels: no gradient, no
-shadow, the flap in one solid colour (`--back-flat`) and with straight edges. The cut lines are
-pixel stairs that follow the hexagon's 15 degree edges (one step every three or four pixels), so
-they stay sharp and full magenta instead of a blurred pink. The fold is an exact 45 degree
-diagonal and the flap is the hole mirrored over it, cell by cell.
+Each small size (16, 24, 32, 48 and 64 px) is its own flat drawing on whole pixels: no gradient,
+no shadow, no curl. The F stands upright with every edge on a whole pixel, white on the flat
+floor (`--floor-flat`). The hole is the F squashed to 0.6 of its height and leaned back at
+exactly 45 degrees, so its edges are clean pixel stairs. The cut line is the ring of pixels around
+the hole, one pixel wide at every size, so it stays sharp and full magenta instead of a blurred
+pink. From 24 px up one pixel of magenta also shows right of the stem, the cut edge of the F.
 
-| Size | Cut line | Card edge |
+| Size | Cut line | Plate edge |
 |---|---|---|
-| 128 px and up | The full drawing: soft flap shadow, gradient, curled flap edges | 6 units on 1024 |
-| 64 px, 48 px | 2 px stairs | 1 px |
-| 32 px, 24 px, 16 px | 1 px stairs | 1 px |
+| 128 px and up | The full drawing: perspective, curl, gradients | 6 units on 1024 |
+| 16 to 64 px | 1 px stairs at 45 degrees | 1 px |
 
-The faint card edge (`--card-edge`) keeps the white card visible on a white dock or page. The
-16 and 24 px document icons use the app's 16 and 24 px drawings, moved onto the page, so their
-hole stays big enough to read.
+The plate edge (`--back-fold`) keeps the plate visible on a white dock or page. The small
+document icons use the same pixel drawing, moved onto the page, with the F in `--floor-flat`.
 
 macOS (checked on macOS 27) shows a plain `.icns` at 16 and 32 px on a grey backing plate, with
 the icon shrunk inside it, whatever the small drawings look like; at 64 px and up it shows the
@@ -42,6 +42,12 @@ below.
 ## Sources
 
 All sources are plain SVG files in [`icon/`](icon). Open them in a browser or in any SVG editor.
+They are made by `icon/draw.py`, so do not edit them by hand: change the script, run it, then
+export (see below).
+
+```sh
+python3 assets/branding/icon/draw.py
+```
 
 | File | What it is | Used for |
 |---|---|---|
@@ -50,16 +56,21 @@ All sources are plain SVG files in [`icon/`](icon). Open them in a browser or in
 | `app-dark.svg` | The dark appearance in dark vinyl, edge to edge like `app.svg` | `io.github.jordiboehme.flatcraft-dark-1024.png`, later the Icon Composer dark variant |
 | `app-16.svg`, `app-24.svg`, `app-32.svg`, `app-48.svg`, `app-64.svg` | Flat drawings for small sizes on the edge-to-edge plate, see the table above | `.ico` and hicolor at those sizes, the favicon (16) and the website mark (32) |
 | `app-macos-16.svg`, `app-macos-32.svg`, `app-macos-64.svg` | The same small drawings on Apple's grid | `.icns` at 16, 32 and 64 (32 also serves 16@2x, 64 serves 32@2x) |
-| `app-touch.svg` | Full-bleed square card, no rounded corners (iOS adds its own mask) | the 180 px `apple-touch-icon.png` |
+| `app-touch.svg` | Full-bleed square plate, no rounded corners (iOS adds its own mask) | the 180 px `apple-touch-icon.png` |
 | `document.svg` | The `.flatcraft` document icon | `.icns`, `.ico` and hicolor from 64 px up |
 | `document-16.svg` ... `document-48.svg` | Small flat drawings of the document icon | 16, 24, 32 and 48 px |
-| `../og-image.html` | The website's social image (1200 x 630): the wordmark and the app icon on the mat | `site/assets/img/og-image.png` |
+| `../og-image.html` | The website's social image (1200 x 630): the wordmark and the app icon (`app.svg` itself) on the mat | `site/assets/img/og-image.png` |
 
-The geometry of the mark, on the 1024 grid with the plate at 30 to 994: a regular hexagon with a
-radius of 760 whose corner sits at (330, 694) and points up and to the right at 45 degrees. The
-corner folds back along a line 175 units from it, so the fold runs from (239.41, 355.93) to
-(668.07, 784.59) and the tip of the flap lands at (577.49, 446.51). The cut line is 18 units wide.
-The other masters use the same drawing, scaled onto their plate.
+The geometry of the mark lives in `draw.py`. The big drawing comes from a small perspective
+camera: height 1.2, distance 3.6, pitch 10 degrees, yaw -5 degrees, focal length 3000, centred at
+(516, 395) on the 1024 grid. The F is a block letter one unit high (stem 0.30, top bar 0.70 wide
+and 0.22 high, middle arm 0.60 wide from 0.50 to 0.70), centred across. It stands at 82 degrees;
+its first 0.05 lie flat on the floor, then it bends up around a radius of 0.16. Its back is 0.04
+behind the face and shows as the magenta cut edge. The hole is the outline of the F, moved back
+to the right by 0.55 and squashed to 0.6 for every unit of height above the foot. The cut line is
+14 units wide, the edge of the F 3 units. `app.svg` has the plate at 30 to 994; the other masters
+use the same drawing, scaled onto their plate (824/964 for macOS, 1024/964 for the touch icon,
+0.6 on the page of the document icon).
 
 The plate is a superellipse (`|x|^5 + |y|^5 = 1`). It has continuous curvature like Apple's
 icon shape, not circular corner arcs. `icon/squircle.py X Y SIZE [STEPS]` prints its path, for
@@ -72,24 +83,25 @@ the exact values when you have Apple's template at hand.
 
 ## Colours
 
-Every source starts with the same `<style>` block of CSS custom properties. To change a colour,
-change it in every source (a search and replace over `icon/*.svg` and `og-image.html`), then
-export again. The export stops if the SVG sources do not agree.
+Every source starts with the same `<style>` block of CSS custom properties. It comes from
+`PALETTE` in `icon/draw.py`. To change a colour, change it there and in the `:root` block of
+`og-image.html`, run `draw.py`, then export again. The export stops if the sources do not agree.
 
 | Variable | Value | Role |
 |---|---|---|
-| `--mat` | `#0E3533` | mat teal: the hole under the flap, the top of the dark vinyl sheet |
-| `--mat-deep` | `#0A2120` | the bottom of the dark sheet, shadows, the document's outline |
+| `--mat` | `#0E3533` | mat teal: the hole, the near floor of the dark icon |
+| `--mat-mid` | `#0C2B29` | the middle of the dark floor |
+| `--mat-deep` | `#0A2120` | the far floor of the dark icon, its plate edge, the document's outline |
 | `--mat-line` | `#7FE0D2` | the mat's printed grid and small text on the social image |
 | `--teal` | `#2BB3A3` | second brand colour: "Craft" on the social image |
-| `--cut` | `#FF3D8B` | neon magenta: the cut line only, never an area |
+| `--cut` | `#FF3D8B` | neon magenta: the cut line and the thin cut edge of the F, never a big area |
 | `--cut-ink` | `#B0145A` | magenta for thin lines on light grounds; defined for the shared scheme, not used by the icon yet |
 | `--paper` | `#F3ECDD` | warm paper: the text on the social image |
-| `--card` | `#FFFFFF` | the white card, the document page, the backing under dark vinyl |
-| `--card-edge` | `#D9D4CA` | the faint edge of the card |
-| `--back-fold`, `--back-mid`, `--back-tip` | `#A9B7B4`, `#D8E0DE`, `#F4F7F6` | the back of the card on the flap, from the fold to the tip; the tip colour also fills the page's folded corner |
-| `--back-flat` | `#BFD3CF` | the flap in the flat small drawings |
-| `--vinyl-fold`, `--vinyl-mid`, `--vinyl-tip` | `#5F8A84`, `#9FBDB8`, `#D3E2DF` | the back of the dark vinyl on the flap (dark appearance) |
+| `--card` | `#FFFFFF` | the F at its foot, the small F, the document page, the hole of the dark icon |
+| `--back-fold`, `--floor-mid`, `--back-mid` | `#A9B7B4`, `#C7D2D0`, `#D8E0DE` | the floor, from far (top) to near (bottom); `--back-fold` also draws the plate edge and the edge of the F |
+| `--floor-flat` | `#B4C2BF` | the floor in the flat small drawings, the F on the small document icons |
+| `--face-dip`, `--face-low`, `--back-tip` | `#C3CFCD`, `#E9EEED`, `#F4F7F6` | the face of the F: the dip where it bends up, just above the bend, the top; the tip colour also fills the page's folded corner |
+| `--vinyl-fold`, `--vinyl-mid`, `--vinyl-tip` | `#5F8A84`, `#9FBDB8`, `#D3E2DF` | the F of the dark appearance: the bend and its edge, foot and lower part, the top |
 
 ## Export
 
@@ -131,8 +143,8 @@ python3 -c "from PIL import Image; im = Image.open('assets/branding/icon/export/
 
 - macOS: put `io.github.jordiboehme.flatcraft.icns` in the bundle (`CFBundleIconFile`) and
   declare the `.flatcraft` type with `application-x-flatcraft.icns`. To avoid the grey plate at
-  small sizes, build an Icon Composer icon from the same layers (white card, hexagon cut line,
-  hole, flap) into the app's asset catalog, with `app-dark.svg` as its dark variant.
+  small sizes, build an Icon Composer icon from the same layers (floor, hole with its cut line,
+  the F) into the app's asset catalog, with `app-dark.svg` as its dark variant.
 - Windows: embed the `.ico` as the exe's icon resource.
 - Linux: install the hicolor folders, a `.desktop` file with `Icon=io.github.jordiboehme.flatcraft`,
   and a shared-mime-info file for `application/x-flatcraft` with the glob `*.flatcraft`.
