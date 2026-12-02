@@ -543,6 +543,9 @@ pub struct FlatCraftApp {
     pub long: long::LongJobs,
     /// The sends the job runner still prepares, waiting for their reply.
     pub sends: sends::Sends,
+    /// The count of the newest send to the simulator the window has seen
+    /// (`Session::last_simulator_send`): a higher one is new.
+    simulator_sends_seen: u64,
     /// The person's Documents folder, where the folder picker of a
     /// machine without a folder starts. Handed in by `main`
     /// ([`Self::with_documents_dir`]); `None` lets the system choose.
@@ -593,7 +596,7 @@ pub struct FlatCraftApp {
 impl FlatCraftApp {
     /// Installs the fonts and the theme of the preferences on `ctx`.
     pub fn new(ctx: &egui::Context, session: SharedSession, config_dir: PathBuf) -> Self {
-        let (theme, rotate_each, cards, panels, sections, tips) = {
+        let (theme, rotate_each, cards, panels, sections, tips, seen) = {
             let s = lock(&session);
             (
                 s.prefs.theme,
@@ -602,6 +605,7 @@ impl FlatCraftApp {
                 rails::Panels::from_prefs(&s.prefs),
                 s.prefs.panel_sections.clone(),
                 s.prefs.hidden_tips.clone(),
+                s.last_simulator_send().map_or(0, |n| n.count),
             )
         };
         inspector::blocks::seed(ctx, sections);
@@ -633,6 +637,7 @@ impl FlatCraftApp {
             source_check_job: None,
             long: long::LongJobs::new(ctx),
             sends: sends::Sends::default(),
+            simulator_sends_seen: seen,
             documents_dir: None,
             frame_deadline: None,
             rng: rng::XorShift::default(),
@@ -1050,6 +1055,31 @@ impl FlatCraftApp {
                 self.apply(ctx, more);
             }
             Err(why) => self.toast(Toast::info(why)),
+        }
+    }
+
+    /// A send to the simulator the window did not start itself (an
+    /// agent's): in the active tab it plays like a window send, in
+    /// another tab a toast names its document at once. The window's own
+    /// sends play from their reply (`sent`, `landed_elsewhere`).
+    fn pump_simulator_sends(&mut self) {
+        let (note, active) = {
+            let s = lock(&self.session);
+            (s.last_simulator_send(), s.doc().id())
+        };
+        let Some(note) = note.filter(|n| n.count > self.simulator_sends_seen) else {
+            return;
+        };
+        self.simulator_sends_seen = note.count;
+        if note.origin == flatcraft_engine::session::Origin::User {
+            return;
+        }
+        if note.doc_id == active {
+            self.show_simulation();
+            self.ui.cut.sim.clock.play_send();
+        } else {
+            let name = self.doc_name(note.doc_id);
+            self.toast(Toast::info(simulated_in(&name)));
         }
     }
 
@@ -3037,6 +3067,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.frame_deadline = Some(Instant::now() + long::LONG_WAIT);
     app.pump_long();
     app.pump_sends(&ctx);
+    app.pump_simulator_sends();
     app.pump_machines();
     app.pump_jobs_list();
     // A cut's "How did it go?" waits until no other dialog is open (the

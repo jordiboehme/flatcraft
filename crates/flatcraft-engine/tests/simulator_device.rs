@@ -95,6 +95,43 @@ fn an_agent_may_send_to_the_simulator_without_confirmation() {
     assert!(files(d.out.path()).is_empty());
 }
 
+/// Every finished send to the simulator is noted with its document and
+/// who sent it, so a window can play an agent's send; under the lock and
+/// off it.
+#[test]
+fn a_simulator_send_is_noted_with_its_document_and_origin() {
+    use flatcraft_engine::session::SimulatorSendNote;
+    use std::sync::{Arc, Mutex};
+    let d = dirs();
+    let mut s = session_with(&d, true);
+    assert_eq!(s.last_simulator_send(), None);
+    with_square(&mut s);
+    run(&mut s, "job.set_plotter", json!({ "id": SIM }));
+    let doc_id = s.doc().id();
+    run(&mut s, "job.send", json!({}));
+    assert_eq!(
+        s.last_simulator_send(),
+        Some(SimulatorSendNote {
+            count: 1,
+            doc_id,
+            origin: Origin::User
+        })
+    );
+    // A send that is refused notes nothing; a preview notes nothing.
+    run(&mut s, "job.preview", json!({}));
+    assert_eq!(s.last_simulator_send().unwrap().count, 1);
+    let shared = Arc::new(Mutex::new(s));
+    flatcraft_engine::unlocked::execute(&shared, "job.send", json!({}), Origin::Agent).unwrap();
+    assert_eq!(
+        shared.lock().unwrap().last_simulator_send(),
+        Some(SimulatorSendNote {
+            count: 2,
+            doc_id,
+            origin: Origin::Agent
+        })
+    );
+}
+
 #[test]
 fn the_gate_always_allows_the_simulator() {
     for origin in [Origin::User, Origin::Agent] {

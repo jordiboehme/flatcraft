@@ -1691,15 +1691,19 @@ pub(crate) fn simulator_prepare(
 /// the planned and simulated job of the active document. The job the
 /// simulation ran on is the one checked and summed up, so the reply is
 /// exactly what the imitated plotter would get. The run is kept as the
-/// document's last simulation while it is valid; nothing else is stored.
+/// document's last simulation while it is valid, and the send is noted
+/// with `origin` ([`Session::last_simulator_send`]); nothing else is
+/// stored.
 pub(crate) fn simulator_finish(
     s: &mut Session,
     run: Arc<crate::simulate::SimRun>,
+    origin: Origin,
 ) -> Result<Value, CommandError> {
     checked(run.job.job.clone())?;
     let sum = summary(&run.job);
     let mut value = simulator_reply(&run.job.built_for.id, &sum);
     value["simulation"] = run.report_json();
+    s.note_simulator_send(run.key.doc_id, origin);
     crate::simulate::store(s, run);
     Ok(crate::commands::landed(s, value))
 }
@@ -1717,7 +1721,7 @@ fn send_to_simulator(
         SimulatorSend::Ready(run) => run,
         SimulatorSend::Compute(input) => Arc::new(crate::simulate::compute(*input)?),
     };
-    Ok((simulator_finish(s, Arc::clone(&run))?, run))
+    Ok((simulator_finish(s, Arc::clone(&run), origin)?, run))
 }
 
 /// The keep mode of the objects a job cuts (visible, not skipped), for

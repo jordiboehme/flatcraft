@@ -33,6 +33,18 @@ pub enum Origin {
     Agent,
 }
 
+/// A finished send to the simulator (see [`Session::last_simulator_send`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SimulatorSendNote {
+    /// How many sends to the simulator this session finished, this one
+    /// included: a new send has a higher count.
+    pub count: u64,
+    /// The document that was sent (`DocState::id`).
+    pub doc_id: u64,
+    /// Who sent it.
+    pub origin: Origin,
+}
+
 /// Errors of a registry command. The texts are read by people and agents.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum CommandError {
@@ -688,6 +700,8 @@ pub struct Session {
     save_gate: Arc<Mutex<()>>,
     /// Counts the lines this session added to the cut log.
     cut_log_rev: u64,
+    /// The newest finished send to the simulator.
+    simulator_send: Option<SimulatorSendNote>,
     /// The cut log as read at a revision and file stamp (see
     /// [`Session::cut_log`]).
     cut_log_cache: Mutex<Option<(CutLogKey, Arc<crate::cutlog::CutLog>)>>,
@@ -788,6 +802,7 @@ impl Session {
             prefs_warning: None,
             save_gate: Arc::default(),
             cut_log_rev: 0,
+            simulator_send: None,
             cut_log_cache: Mutex::default(),
             save_write_hook: None,
             unlocked_hook: None,
@@ -820,6 +835,7 @@ impl Session {
             prefs_warning: None,
             save_gate: Arc::default(),
             cut_log_rev: self.cut_log_rev,
+            simulator_send: self.simulator_send,
             cut_log_cache: Mutex::default(),
             save_write_hook: None,
             unlocked_hook: None,
@@ -1142,6 +1158,22 @@ impl Session {
         let result = crate::cutlog::append_outcome(&self.config_dir, entry, &outcome);
         self.cut_log_rev += 1;
         result.map_err(|e| format!("the cut log could not be written: {e}"))
+    }
+
+    /// The newest send to the simulator this session finished: a window
+    /// watches it to play a send it did not start itself (an agent's).
+    pub fn last_simulator_send(&self) -> Option<SimulatorSendNote> {
+        self.simulator_send
+    }
+
+    /// Notes a finished send of the document `doc_id` to the simulator.
+    pub(crate) fn note_simulator_send(&mut self, doc_id: u64, origin: Origin) {
+        let count = self.simulator_send.map_or(0, |n| n.count) + 1;
+        self.simulator_send = Some(SimulatorSendNote {
+            count,
+            doc_id,
+            origin,
+        });
     }
 
     /// Notes that an agent is active now, by [`Session::clock`].

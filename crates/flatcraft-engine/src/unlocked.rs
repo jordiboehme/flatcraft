@@ -825,14 +825,14 @@ impl Command for FinishSimulatorSend {
     fn changes_session(&self) -> bool {
         true
     }
-    fn run(&self, s: &mut Session, _: Value, _: Origin) -> Result<Value, CommandError> {
+    fn run(&self, s: &mut Session, _: Value, origin: Origin) -> Result<Value, CommandError> {
         let run = self
             .run
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
             .ok_or_else(|| internal_error("job.send"))?;
-        crate::job::simulator_finish(s, run)
+        crate::job::simulator_finish(s, run, origin)
     }
 }
 

@@ -841,6 +841,143 @@ fn a_simulator_send_that_lands_in_the_active_tab_plays() {
     assert_eq!(simulated(&h), 1);
 }
 
+/// Steps until the agent's send to the simulator plays in the window.
+fn until_it_plays(h: &mut common::AppHarness) {
+    let start = std::time::Instant::now();
+    loop {
+        h.step();
+        if common::app(h).ui.cut.sim.clock.playing.is_some() {
+            return;
+        }
+        assert!(start.elapsed() < WORKER_TIMEOUT, "it never played");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// How many toasts say a send to the simulator of the active tab is done.
+fn simulated_toasts(h: &common::AppHarness) -> usize {
+    common::app(h)
+        .ui
+        .toasts
+        .iter()
+        .filter(|t| t.text == flatcraft::ui::SIMULATED)
+        .count()
+}
+
+/// An agent's `job.send` to the simulator (through the MCP server's path)
+/// plays in the window when its document is the active tab: Simulate
+/// opens, the cut plays from 0, the toast comes at the end, once.
+#[test]
+fn an_agents_simulator_send_plays_in_the_active_tab() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = common::session(&dir);
+    let mut h = common::harness(&dir, s.clone(), true);
+    common::import_square(&s);
+    s.lock()
+        .unwrap()
+        .execute(
+            "job.set_plotter",
+            json!({ "id": "simulator:silhouette-cameo-2" }),
+            Origin::User,
+        )
+        .unwrap();
+    common::settle(&mut h);
+    assert!(!common::app(&h).ui.cut.sim_view);
+    let r = agent(&s, "job.send", json!({})).join().unwrap().unwrap();
+    assert_eq!(r["simulated"], json!(true), "{r}");
+    until_it_plays(&mut h);
+    let app = common::app(&h);
+    assert_eq!(app.ui.workspace, flatcraft::ui::Workspace::Cut);
+    assert!(app.ui.cut.sim_view);
+    assert_eq!(app.ui.cut.sim.clock.playing.map(|p| p.1), Some(0.0));
+    assert_eq!(simulated_toasts(&h), 0);
+    common::settle(&mut h);
+    assert_eq!(simulated_toasts(&h), 1);
+    for _ in 0..10 {
+        h.step();
+    }
+    assert_eq!(simulated_toasts(&h), 1, "once");
+}
+
+/// An agent's send to the simulator whose tab is no longer active when
+/// the window sees it (the agent opened another document right after)
+/// says so at once, naming its document; nothing plays.
+#[test]
+fn an_agents_simulator_send_into_another_tab_names_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = common::session(&dir);
+    let mut h = common::harness(&dir, s.clone(), true);
+    common::import_square(&s);
+    s.lock()
+        .unwrap()
+        .execute(
+            "job.set_plotter",
+            json!({ "id": "simulator:silhouette-cameo-2" }),
+            Origin::User,
+        )
+        .unwrap();
+    common::settle(&mut h);
+    let doc_id = s.lock().unwrap().doc().id();
+    let name = common::app(&h).doc_name(doc_id);
+    // No frame runs between the two agent calls.
+    let r = agent(&s, "job.send", json!({})).join().unwrap().unwrap();
+    assert_eq!(r["simulated"], json!(true), "{r}");
+    agent(&s, "document.new", json!({}))
+        .join()
+        .unwrap()
+        .unwrap();
+    assert_ne!(s.lock().unwrap().doc().id(), doc_id);
+    common::settle(&mut h);
+    let app = common::app(&h);
+    let texts: Vec<&String> = app.ui.toasts.iter().map(|t| &t.text).collect();
+    let named = flatcraft::ui::simulated_in(&name);
+    assert_eq!(
+        texts.iter().filter(|t| ***t == named).count(),
+        1,
+        "{texts:?}"
+    );
+    assert!(!app.ui.cut.sim_view);
+    assert!(!app.ui.cut.sim.clock.sending());
+}
+
+/// A window send to the simulator plays once and toasts once: the
+/// window does not take its own send for an agent's.
+#[test]
+fn a_window_simulator_send_plays_once() {
+    use flatcraft::ui::Action;
+    let dir = tempfile::tempdir().unwrap();
+    let s = common::session(&dir);
+    let mut h = common::harness(&dir, s.clone(), true);
+    common::import_square(&s);
+    s.lock()
+        .unwrap()
+        .execute(
+            "job.set_plotter",
+            json!({ "id": "simulator:silhouette-cameo-2" }),
+            Origin::User,
+        )
+        .unwrap();
+    common::settle(&mut h);
+    let doc_id = s.lock().unwrap().doc().id();
+    let ctx = h.ctx.clone();
+    common::app_mut(&mut h).apply(
+        &ctx,
+        vec![Action::Send {
+            doc_id,
+            plotter_id: "simulator:silhouette-cameo-2".into(),
+        }],
+    );
+    until_it_plays(&mut h);
+    let started = common::app(&h).ui.cut.sim.clock.playing;
+    // Later frames never restart it.
+    for _ in 0..6 {
+        h.step();
+        assert_eq!(common::app(&h).ui.cut.sim.clock.playing, started);
+    }
+    common::settle(&mut h);
+    assert_eq!(simulated_toasts(&h), 1);
+}
+
 /// The Send button names the plotter of the frame it was drawn in. When
 /// an agent picks another plotter before the click is applied, nothing
 /// is sent: not to the new plotter, not to a simulator.
