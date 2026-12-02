@@ -16,8 +16,9 @@ use crate::machines::{Machine, SaveTo};
 use crate::session::{CommandError, JobSummary, Origin, Session};
 use crate::unlocked::Planned;
 
-/// The larger side of a job's thumbnail, in pixels.
-pub const THUMBNAIL_PX: u32 = 160;
+/// The larger side of a job's thumbnail, in pixels: the start check
+/// draws it at 160 points, sharp on a screen with two pixels per point.
+pub const THUMBNAIL_PX: u32 = 320;
 
 /// A private session with a twin of the open document `doc_id`, taken at
 /// the click, for [`freeze`] on a worker: the window or an agent snapshots

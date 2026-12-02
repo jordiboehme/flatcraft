@@ -42,6 +42,7 @@ pub mod sends;
 pub mod settings;
 pub mod settings_window;
 pub mod simulate;
+pub mod start_check;
 pub mod stencil_check;
 pub mod switcher;
 pub mod theme;
@@ -207,6 +208,8 @@ pub struct UiState {
     pub close_queue: Vec<u64>,
     /// The open "How did it go?" question about a cut.
     pub outcome: Option<outcome::OutcomeDialog>,
+    /// The start check before a knife moves, and the ones put off.
+    pub start_check: start_check::StartChecks,
     /// The "It didn't cut right..." helper.
     pub troubleshoot: troubleshoot::TroubleshootState,
 }
@@ -2806,6 +2809,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.frame_deadline = Some(Instant::now() + long::LONG_WAIT);
     app.pump_long();
     app.pump_sends(&ctx);
+    app.pump_start_checks(&ctx);
     // A simulator send ends on a worker: its fold comes here.
     app.fold_sent(&ctx);
     // An import report that waited for its tab shows now that it is open.
@@ -3051,6 +3055,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         None => app.ui.export = None,
     }
     outcome::show(&ctx, &mut app.ui.outcome, &t, &mut actions);
+    app.start_check_dialog(&ctx);
     app.tell_agent_gone();
     app.skip_settled_quit_question(&ctx);
     unsaved_modal(&ctx, app, &mut actions);
@@ -3123,6 +3128,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                 app.sends.ask_first(job);
                 ctx.request_repaint();
             }
+            toasts::Event::Action(_, toasts::ToastAction::StartCheck(job)) => {
+                app.ui.start_check.ask(job);
+                ctx.request_repaint();
+            }
         }
     }
     if app.agent {
@@ -3160,18 +3169,24 @@ impl FlatCraftApp {
 }
 
 /// A dialog that owns the keyboard is open: About, Settings, Trace, Rename, Export, unsaved changes,
-/// or the "How did it go?" question. The tool cards are not dialogs:
-/// the document stays usable behind them.
+/// the "How did it go?" question or the start check. The tool cards are
+/// not dialogs: the document stays usable behind them.
 pub fn modal_open(app: &FlatCraftApp) -> bool {
-    app.ui.about.open
-        || app.ui.show_settings
-        || app.ui.trace.is_some()
-        || app.ui.prepare.rename.is_some()
-        || app.ui.unsaved.is_some()
-        || app.ui.test_choice
-        || app.ui.export.is_some()
-        || app.ui.troubleshoot.open
-        || app.ui.outcome.is_some()
+    other_modal_open(&app.ui) || app.ui.start_check.open.is_some()
+}
+
+/// [`modal_open`] without the start check: a new start check waits until
+/// these are closed.
+pub(crate) fn other_modal_open(ui: &UiState) -> bool {
+    ui.about.open
+        || ui.show_settings
+        || ui.trace.is_some()
+        || ui.prepare.rename.is_some()
+        || ui.unsaved.is_some()
+        || ui.test_choice
+        || ui.export.is_some()
+        || ui.troubleshoot.open
+        || ui.outcome.is_some()
 }
 
 /// Keeps the window open while documents have unsaved changes: a close

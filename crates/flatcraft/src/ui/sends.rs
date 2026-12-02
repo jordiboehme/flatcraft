@@ -257,7 +257,7 @@ impl super::FlatCraftApp {
             // its toast with it.
             self.ui.toasts.retain(|t| match &t.action {
                 Some(ToastAction::PickFolder(id)) => scan.waiting.contains(id),
-                None => true,
+                _ => true,
             });
             for job in scan.agents {
                 self.toast(

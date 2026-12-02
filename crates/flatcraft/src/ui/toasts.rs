@@ -44,6 +44,8 @@ pub const PICK_FOLDER_CARD: &str = "Opens the folder picker. The job saves its f
 pub enum ToastAction {
     /// Opens the folder picker for this job, which waits for a folder.
     PickFolder(flatcraft_engine::jobs::JobId),
+    /// Opens the start check of this job again, put off with "Not now".
+    StartCheck(flatcraft_engine::jobs::JobId),
 }
 
 impl ToastAction {
@@ -51,6 +53,7 @@ impl ToastAction {
     pub fn label(&self) -> &'static str {
         match self {
             Self::PickFolder(_) => PICK_FOLDER,
+            Self::StartCheck(_) => super::start_check::OPEN_AGAIN,
         }
     }
 
@@ -58,6 +61,7 @@ impl ToastAction {
     pub fn card(&self) -> &'static str {
         match self {
             Self::PickFolder(_) => PICK_FOLDER_CARD,
+            Self::StartCheck(_) => super::start_check::OPEN_AGAIN_CARD,
         }
     }
 }

@@ -1595,6 +1595,16 @@ fn a_second_send_says_queued_behind() {
     // The test machine waits at its start check: a second send queues.
     h.get_by_role_and_label(Role::Button, send).click();
     h.run_plan();
+    // The check keeps the keys and the clicks: put it off first.
+    let start = std::time::Instant::now();
+    while app(&h).ui.start_check.open.is_none() {
+        assert!(start.elapsed() < Duration::from_secs(10), "the start check");
+        h.step();
+    }
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, flatcraft::ui::start_check::NOT_NOW)
+        .click();
+    h.run_plan();
     *now.lock().unwrap() += Duration::from_secs(2);
     h.run_plan();
     wait_for(&mut h, "Queued behind 1 job.");
