@@ -40,7 +40,15 @@
 //! nearer axis decides the factor of both. When both edges of an axis move
 //! (about the centre), the nearer one decides and the other mirrors it. A
 //! snap that would need a factor below the minimum is not taken.
+//!
+//! The candidates come from the object tree (see `candidates`): every leaf
+//! that is not dragged, and every group without a dragged member, with the
+//! box of its target leaves. Those on screen when the drag starts count.
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use flatcraft_core::document::ObjectId;
+use flatcraft_core::nodes::Tree;
 use kurbo::{Point, Rect, Vec2};
 use serde::{Deserialize, Serialize};
 
@@ -943,6 +951,84 @@ pub fn snap_resize(r: &Resize, scene: &Scene) -> Option<ResizeSnap> {
     };
     matches.sort_by_key(|m| !first(m));
     Some(ResizeSnap { fx, fy, matches })
+}
+
+/// The candidates of a drag, from the object tree: one per leaf in `boxes`
+/// that is not dragged, and one per group (at any depth) that has a leaf in
+/// `boxes` and no dragged leaf, with the box of its leaves in `boxes`.
+///
+/// `boxes` holds every leaf that counts as a target, on screen or not: a
+/// group's box is built from all of them, so a group that is partly off
+/// screen keeps its true edges and centre. Only then are the candidates
+/// whose box does not touch `screen` dropped (`None` keeps them all).
+/// Never filter `boxes` by the screen before: that shrinks group boxes.
+///
+/// `dragged` may name objects or groups. A candidate is outermost when no
+/// group above it is a kept candidate. Leaves come first, in the order of
+/// `boxes`, then groups in the tree's order.
+pub fn candidates(
+    tree: &Tree,
+    boxes: &[(ObjectId, Rect)],
+    dragged: &[ObjectId],
+    screen: Option<Rect>,
+) -> Vec<Candidate> {
+    let mut dragged_leaves: BTreeSet<ObjectId> = BTreeSet::new();
+    // Groups that hold a dragged object, or are dragged themselves.
+    let mut holds_dragged: BTreeSet<ObjectId> = BTreeSet::new();
+    for &d in dragged {
+        dragged_leaves.insert(d);
+        if tree.is_group(d) {
+            holds_dragged.insert(d);
+        }
+        holds_dragged.extend(tree.ancestors(d));
+        for leaf in tree.leaves_of(d) {
+            dragged_leaves.insert(leaf);
+            holds_dragged.extend(tree.ancestors(leaf));
+        }
+    }
+
+    let mut leaves: Vec<(ObjectId, Rect)> = Vec::new();
+    let mut groups: BTreeMap<ObjectId, Rect> = BTreeMap::new();
+    for &(id, r) in boxes {
+        if dragged_leaves.contains(&id) {
+            continue;
+        }
+        let r = r.abs();
+        leaves.push((id, r));
+        for g in tree.ancestors(id) {
+            if !holds_dragged.contains(&g) {
+                groups.entry(g).and_modify(|b| *b = b.union(r)).or_insert(r);
+            }
+        }
+    }
+
+    let touches = |r: &Rect| {
+        screen.is_none_or(|s| {
+            let s = s.abs();
+            r.x0 <= s.x1 && r.x1 >= s.x0 && r.y0 <= s.y1 && r.y1 >= s.y0
+        })
+    };
+    let kept_groups: BTreeSet<ObjectId> = groups
+        .iter()
+        .filter(|(_, r)| touches(r))
+        .map(|(g, _)| *g)
+        .collect();
+    let outermost = |id: ObjectId| !tree.ancestors(id).iter().any(|g| kept_groups.contains(g));
+    let group_order = tree.groups().iter().map(|g| g.id);
+    leaves
+        .into_iter()
+        .filter(|(_, r)| touches(r))
+        .chain(
+            group_order
+                .filter(|g| kept_groups.contains(g))
+                .map(|g| (g, groups[&g])),
+        )
+        .map(|(id, bounds)| Candidate {
+            id: id.0,
+            bounds,
+            outermost: outermost(id),
+        })
+        .collect()
 }
 
 #[cfg(test)]

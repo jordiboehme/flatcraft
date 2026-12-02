@@ -1,3 +1,5 @@
+use flatcraft_core::document::ObjectId;
+use flatcraft_core::nodes::{GroupNode, Tree};
 use flatcraft_engine::snapping::*;
 use kurbo::{Point, Rect};
 
@@ -532,4 +534,159 @@ fn a_kept_side_handle_matches_the_height_about_its_middle() {
     let s = snap_resize(&r, &scene(&idx, None)).unwrap();
     assert!(close(s.fx, 1.2) && close(s.fy, 1.2), "{} {}", s.fx, s.fy);
     assert!(matches!(&s.matches[0].line.source, Source::Size { value, .. } if close(*value, 60.0)));
+}
+
+fn group(id: u64, parent: Option<u64>) -> GroupNode {
+    GroupNode {
+        id: ObjectId(id),
+        name: String::new(),
+        parent: parent.map(ObjectId),
+        rotation_deg: 0.0,
+    }
+}
+
+#[test]
+fn a_member_never_snaps_to_its_own_group() {
+    // Group 10 holds 1 and 2; 1 is dragged.
+    let tree = Tree::new(
+        vec![group(10, None)],
+        vec![
+            (ObjectId(1), Some(ObjectId(10))),
+            (ObjectId(2), Some(ObjectId(10))),
+        ],
+    );
+    let boxes = [
+        (ObjectId(1), Rect::new(0.0, 0.0, 10.0, 10.0)),
+        (ObjectId(2), Rect::new(20.0, 0.0, 30.0, 10.0)),
+    ];
+    let c = candidates(&tree, &boxes, &[ObjectId(1)], None);
+    let ids: Vec<u64> = c.iter().map(|c| c.id).collect();
+    assert_eq!(ids, vec![2]);
+    assert!(c[0].outermost);
+}
+
+#[test]
+fn a_group_inside_a_group_gives_two_boxes() {
+    // 20 holds 11 and 3; 11 holds 1 and 2. Nothing dragged among them.
+    let tree = Tree::new(
+        vec![group(20, None), group(11, Some(20))],
+        vec![
+            (ObjectId(1), Some(ObjectId(11))),
+            (ObjectId(2), Some(ObjectId(11))),
+            (ObjectId(3), Some(ObjectId(20))),
+            (ObjectId(9), None),
+        ],
+    );
+    let boxes = [
+        (ObjectId(1), Rect::new(0.0, 0.0, 10.0, 10.0)),
+        (ObjectId(2), Rect::new(20.0, 0.0, 30.0, 10.0)),
+        (ObjectId(3), Rect::new(0.0, 40.0, 10.0, 50.0)),
+        (ObjectId(9), Rect::new(100.0, 0.0, 110.0, 10.0)),
+    ];
+    let c = candidates(&tree, &boxes, &[ObjectId(9)], None);
+    let get = |id: u64| c.iter().find(|c| c.id == id).unwrap();
+    assert_eq!(get(11).bounds, Rect::new(0.0, 0.0, 30.0, 10.0));
+    assert_eq!(get(20).bounds, Rect::new(0.0, 0.0, 30.0, 50.0));
+    assert!(get(20).outermost && !get(11).outermost && !get(1).outermost);
+    assert!(c.iter().all(|c| c.id != 9));
+}
+
+#[test]
+fn a_group_without_target_leaves_gives_no_box() {
+    let tree = Tree::new(
+        vec![group(10, None)],
+        vec![(ObjectId(1), Some(ObjectId(10)))],
+    );
+    assert!(candidates(&tree, &[], &[], None).is_empty());
+}
+
+#[test]
+fn a_group_partly_off_screen_keeps_its_whole_box() {
+    // Group 10 holds 1 (on screen) and 2 (off screen, right of it). The
+    // group's box is still both leaves: its right edge and its centre come
+    // from 2. Only 2 itself drops out.
+    let tree = Tree::new(
+        vec![group(10, None)],
+        vec![
+            (ObjectId(1), Some(ObjectId(10))),
+            (ObjectId(2), Some(ObjectId(10))),
+            (ObjectId(3), None),
+        ],
+    );
+    let boxes = [
+        (ObjectId(1), Rect::new(0.0, 0.0, 10.0, 10.0)),
+        (ObjectId(2), Rect::new(200.0, 0.0, 210.0, 10.0)),
+        (ObjectId(3), Rect::new(300.0, 0.0, 310.0, 10.0)),
+    ];
+    let screen = Rect::new(-5.0, -5.0, 100.0, 100.0);
+    let c = candidates(&tree, &boxes, &[], Some(screen));
+    let ids: Vec<u64> = c.iter().map(|c| c.id).collect();
+    assert_eq!(ids, vec![1, 10]);
+    let g = c.iter().find(|c| c.id == 10).unwrap();
+    assert_eq!(g.bounds, Rect::new(0.0, 0.0, 210.0, 10.0));
+    assert!(close(g.bounds.center().x, 105.0));
+    assert!(g.outermost);
+    assert!(!c[0].outermost);
+}
+
+#[test]
+fn a_box_that_touches_the_screen_edge_counts() {
+    let tree = Tree::new(vec![], vec![(ObjectId(1), None), (ObjectId(2), None)]);
+    let boxes = [
+        (ObjectId(1), Rect::new(100.0, 0.0, 110.0, 10.0)),
+        (ObjectId(2), Rect::new(100.1, 0.0, 110.0, 10.0)),
+    ];
+    let c = candidates(&tree, &boxes, &[], Some(Rect::new(0.0, 0.0, 100.0, 100.0)));
+    let ids: Vec<u64> = c.iter().map(|c| c.id).collect();
+    assert_eq!(ids, vec![1]);
+}
+
+#[test]
+fn a_dragged_group_and_every_group_around_it_give_no_box() {
+    // 20 holds 11 and 3; 11 holds 1 and 2. The whole group 11 is dragged.
+    let tree = Tree::new(
+        vec![group(20, None), group(11, Some(20))],
+        vec![
+            (ObjectId(1), Some(ObjectId(11))),
+            (ObjectId(2), Some(ObjectId(11))),
+            (ObjectId(3), Some(ObjectId(20))),
+        ],
+    );
+    let boxes = [
+        (ObjectId(1), Rect::new(0.0, 0.0, 10.0, 10.0)),
+        (ObjectId(2), Rect::new(20.0, 0.0, 30.0, 10.0)),
+        (ObjectId(3), Rect::new(0.0, 40.0, 10.0, 50.0)),
+    ];
+    let c = candidates(&tree, &boxes, &[ObjectId(11)], None);
+    let ids: Vec<u64> = c.iter().map(|c| c.id).collect();
+    assert_eq!(ids, vec![3]);
+    assert!(c[0].outermost);
+}
+
+proptest::proptest! {
+    #[test]
+    fn the_index_finds_what_a_brute_force_pass_finds(
+        boxes in proptest::collection::vec(
+            (0.0f64..300.0, 0.0f64..300.0, 1.0f64..50.0, 1.0f64..50.0),
+            0..300,
+        ),
+        at in 0.0f64..300.0,
+        reach in 0.0f64..20.0,
+    ) {
+        let c: Vec<Candidate> = boxes
+            .iter()
+            .enumerate()
+            .map(|(i, (x, y, w, h))| cand(i as u64, Rect::new(*x, *y, x + w, y + h)))
+            .collect();
+        let idx = TargetIndex::new(c.clone(), None);
+        let mut got: Vec<f64> = idx.lines_near(Axis::X, at, reach).iter().map(|l| l.at).collect();
+        let mut want: Vec<f64> = c
+            .iter()
+            .flat_map(|c| [c.bounds.x0, c.bounds.center().x, c.bounds.x1])
+            .filter(|v| (v - at).abs() <= reach)
+            .collect();
+        got.sort_by(f64::total_cmp);
+        want.sort_by(f64::total_cmp);
+        proptest::prop_assert_eq!(got, want);
+    }
 }
