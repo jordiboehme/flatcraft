@@ -1890,13 +1890,8 @@ pub fn show(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
             let p = &mut app.ui.prepare;
             if let Some(pick) = &mut p.keep_pick {
                 let elsewhere = job.as_ref().is_some_and(|j| pick.sheet_kept_elsewhere(j));
-                match pick.bar(ui, rect, snap, job.is_some(), elsewhere, &t) {
-                    Some(super::keep_pick::Outcome::Done) => {
-                        actions.extend(pick.done_action(snap));
-                        p.keep_pick = None;
-                    }
-                    Some(super::keep_pick::Outcome::Cancel) => p.keep_pick = None,
-                    None => {}
+                if pick.bar(ui, rect, snap, job.is_some(), elsewhere, &t) {
+                    p.keep_pick = None;
                 }
             }
             let p = &mut app.ui.prepare;

@@ -1,5 +1,6 @@
-//! "Pick what stays" (Task 59): the keep picker on the Prepare canvas sets
-//! the keep mode from the part people click as staying.
+//! "Pick what stays" (Task 59): the keep picker on the Prepare canvas shows
+//! what a click would keep and sets the keep mode with one click on the
+//! part that stays.
 
 mod common;
 use common::RunPlan;
@@ -12,6 +13,7 @@ use egui::{Event, Modifiers, PointerButton, Pos2};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::Workspace;
 use flatcraft::ui::context_menu::Item;
+use flatcraft::ui::help::Os;
 use flatcraft::ui::keep_pick::{self, KeepPick};
 use flatcraft::ui::kept::Mask;
 use flatcraft_core::document::{KeepMode, ObjectId};
@@ -113,7 +115,14 @@ fn wait_for_masks(h: &mut AppHarness) {
 }
 
 fn hover(h: &mut AppHarness, p: kurbo::Point) {
+    hover_with(h, p, Modifiers::NONE);
+}
+
+/// The pointer at `p` (mat mm) with the keys `m` held; they stay held
+/// until the next hover or click.
+fn hover_with(h: &mut AppHarness, p: kurbo::Point, m: Modifiers) {
     let at = screen(h, p);
+    h.event(Event::ModifiersChanged(m));
     h.event(Event::PointerMoved(at));
     wait_for_masks(h);
 }
@@ -121,7 +130,13 @@ fn hover(h: &mut AppHarness, p: kurbo::Point) {
 /// A left click at `p` (mat mm), one frame for the press and one for the
 /// release.
 fn click(h: &mut AppHarness, p: kurbo::Point) {
+    click_with(h, p, Modifiers::NONE);
+}
+
+/// A left click at `p` (mat mm) with the keys `m` held, then let go.
+fn click_with(h: &mut AppHarness, p: kurbo::Point, m: Modifiers) {
     let at = screen(h, p);
+    h.event(Event::ModifiersChanged(m));
     h.event(Event::PointerMoved(at));
     h.run_plan();
     for pressed in [true, false] {
@@ -129,11 +144,28 @@ fn click(h: &mut AppHarness, p: kurbo::Point) {
             pos: at,
             button: PointerButton::Primary,
             pressed,
-            modifiers: Modifiers::NONE,
+            modifiers: m,
         });
         h.step();
     }
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_plan();
+    wait_for_workers(h);
     wait_for_masks(h);
+}
+
+fn selection(s: &SharedSession) -> Vec<u64> {
+    s.lock()
+        .unwrap()
+        .doc()
+        .selection
+        .iter()
+        .map(|i| i.0)
+        .collect()
+}
+
+fn set_keep(s: &SharedSession, ids: &[u64], mode: &str) {
+    run(s, "object.set_keep", json!({ "ids": ids, "keep": mode }));
 }
 
 /// True when the text was painted last frame.
@@ -169,59 +201,96 @@ fn picking(dir: &tempfile::TempDir, s: &SharedSession, ids: &[u64]) -> AppHarnes
 }
 
 #[test]
-fn each_mark_gives_its_mode_and_nothing_marked_dims_done() {
+fn a_click_on_the_shape_sets_pieces_and_ends_picking_in_one_undo_step() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let o = letter_o(&s, 20.0);
+    set_keep(&s, &[o], "stencil");
     let p = o_points(bounds(&s, o));
     let mut h = picking(&dir, &s, &[o]);
-    // Nothing marked yet: Done is dimmed and the bar says what to do.
-    assert!(drawn(&h, keep_pick::NOTHING_MARKED));
-    assert!(h.get_by_label("Done").accesskit_node().is_disabled());
-    let steps = [
-        (p.stroke, Some(KeepMode::Pieces)),
-        (p.sheet, Some(KeepMode::Both)),
-        (p.stroke, Some(KeepMode::Stencil)),
-        (p.sheet, None),
-    ];
-    for (at, want) in steps {
-        click(&mut h, at);
-        assert_eq!(pick(&h).result(), want, "after a click at {at:?}");
-        assert!(drawn(&h, keep_pick::result_text(want)), "{want:?}");
-        assert_eq!(
-            !h.get_by_label("Done").accesskit_node().is_disabled(),
-            want.is_some()
-        );
-    }
-    // Nothing was set while picking.
+    // Off every part the bar says what to do.
+    assert!(drawn(&h, keep_pick::POINT_AND_CLICK));
+    // Hovering sets nothing.
+    hover(&mut h, p.stroke);
+    assert_eq!(keep(&s, o), KeepMode::Stencil);
+    let before = undo_len(&s);
+    click(&mut h, p.stroke);
+    assert!(
+        app(&h).ui.prepare.keep_pick.is_none(),
+        "one click ends picking"
+    );
     assert_eq!(keep(&s, o), KeepMode::Pieces);
-    // The middle of the O is part of the sheet.
-    click(&mut h, p.middle);
-    assert_eq!(pick(&h).result(), Some(KeepMode::Stencil));
+    assert_eq!(undo_len(&s), before + 1, "one undo step");
+    assert_eq!(selection(&s), vec![o]);
+    run(&s, "edit.undo", json!({}));
+    assert_eq!(keep(&s, o), KeepMode::Stencil);
 }
 
 #[test]
-fn done_sets_the_mode_in_one_undo_step_and_cancel_changes_nothing() {
+fn a_click_on_the_sheet_or_the_middle_of_a_letter_sets_stencil() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let o = letter_o(&s, 20.0);
     let p = o_points(bounds(&s, o));
     let mut h = picking(&dir, &s, &[o]);
-    click(&mut h, p.sheet);
     let before = undo_len(&s);
-    h.get_by_label("Done").click();
+    click(&mut h, p.sheet);
+    assert!(app(&h).ui.prepare.keep_pick.is_none());
+    assert_eq!((keep(&s, o), undo_len(&s)), (KeepMode::Stencil, before + 1));
+    // The middle of the O counts as sheet.
+    set_keep(&s, &[o], "pieces");
     h.run_plan();
-    wait_for_workers(&mut h);
-    assert!(app(&h).ui.prepare.keep_pick.is_none(), "Done ends picking");
-    assert_eq!(keep(&s, o), KeepMode::Stencil);
-    assert_eq!(undo_len(&s), before + 1, "one undo step");
-    run(&s, "edit.undo", json!({}));
-    assert_eq!(keep(&s, o), KeepMode::Pieces);
-
-    // Cancel: nothing changes.
     h.get_by_label(keep_pick::BUTTON).click();
     wait_for_masks(&mut h);
-    click(&mut h, p.sheet);
+    click(&mut h, p.middle);
+    assert!(app(&h).ui.prepare.keep_pick.is_none());
+    assert_eq!(keep(&s, o), KeepMode::Stencil);
+}
+
+#[test]
+fn a_shift_click_or_a_command_click_on_either_part_sets_both() {
+    for m in [Modifiers::SHIFT, Modifiers::COMMAND] {
+        for part in 0..3 {
+            let dir = tempfile::tempdir().unwrap();
+            let s = session(&dir);
+            let o = letter_o(&s, 20.0);
+            let p = o_points(bounds(&s, o));
+            let at = [p.stroke, p.sheet, p.middle][part];
+            let mut h = picking(&dir, &s, &[o]);
+            let before = undo_len(&s);
+            click_with(&mut h, at, m);
+            assert!(app(&h).ui.prepare.keep_pick.is_none(), "{m:?} at {at:?}");
+            assert_eq!(
+                (keep(&s, o), undo_len(&s)),
+                (KeepMode::Both, before + 1),
+                "{m:?} at {at:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_click_on_a_part_with_that_mode_already_adds_no_undo_step_and_ends_picking() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let o = letter_o(&s, 20.0);
+    let p = o_points(bounds(&s, o));
+    assert_eq!(keep(&s, o), KeepMode::Pieces);
+    let mut h = picking(&dir, &s, &[o]);
+    let before = undo_len(&s);
+    click(&mut h, p.stroke);
+    assert!(app(&h).ui.prepare.keep_pick.is_none());
+    assert_eq!((keep(&s, o), undo_len(&s)), (KeepMode::Pieces, before));
+}
+
+#[test]
+fn cancel_and_escape_change_nothing_and_keep_the_selection() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let o = letter_o(&s, 20.0);
+    let p = o_points(bounds(&s, o));
+    let mut h = picking(&dir, &s, &[o]);
+    hover(&mut h, p.sheet);
     let before = undo_len(&s);
     h.get_by_label_contains("Cancel").click();
     h.run_plan();
@@ -231,21 +300,12 @@ fn done_sets_the_mode_in_one_undo_step_and_cancel_changes_nothing() {
     // Escape cancels too, and keeps the selection.
     h.get_by_label(keep_pick::BUTTON).click();
     wait_for_masks(&mut h);
-    click(&mut h, p.stroke);
+    hover_with(&mut h, p.sheet, Modifiers::SHIFT);
     h.key_press(egui::Key::Escape);
     h.run_plan();
     assert!(app(&h).ui.prepare.keep_pick.is_none());
     assert_eq!((keep(&s, o), undo_len(&s)), (KeepMode::Pieces, before));
-    assert_eq!(
-        s.lock()
-            .unwrap()
-            .doc()
-            .selection
-            .iter()
-            .map(|i| i.0)
-            .collect::<Vec<_>>(),
-        vec![o]
-    );
+    assert_eq!(selection(&s), vec![o]);
 }
 
 #[test]
@@ -256,42 +316,37 @@ fn another_selection_or_workspace_cancels_and_clicks_select_nothing() {
     let other = square(&s, 120.0);
     let p = o_points(bounds(&s, o));
     let mut h = picking(&dir, &s, &[o]);
-    // A click on the other object marks the sheet and selects nothing.
+    // A click on the other object is the sheet and selects nothing.
     click(&mut h, bounds(&s, other).center());
-    assert_eq!(pick(&h).result(), Some(KeepMode::Stencil));
-    assert_eq!(
-        s.lock()
-            .unwrap()
-            .doc()
-            .selection
-            .iter()
-            .map(|i| i.0)
-            .collect::<Vec<_>>(),
-        vec![o]
-    );
-    // A click on the bar itself marks nothing.
+    assert_eq!(keep(&s, o), KeepMode::Stencil);
+    assert_eq!(keep(&s, other), KeepMode::Pieces);
+    assert_eq!(selection(&s), vec![o]);
+    // A click on the bar itself sets nothing and keeps picking.
+    h.get_by_label(keep_pick::BUTTON).click();
+    wait_for_masks(&mut h);
+    let before = undo_len(&s);
     let bar = h.get_by_label(keep_pick::TITLE).rect();
-    let before = (pick(&h).shape, pick(&h).sheet);
     h.event(Event::PointerMoved(bar.center()));
     h.run_plan();
+    assert!(pick(&h).hover.is_none(), "the bar hides the canvas");
     h.get_by_label(keep_pick::TITLE).click();
     h.run_plan();
-    assert_eq!((pick(&h).shape, pick(&h).sheet), before);
+    assert!(app(&h).ui.prepare.keep_pick.is_some(), "still picking");
+    assert_eq!((keep(&s, o), undo_len(&s)), (KeepMode::Stencil, before));
     // Another selection (an agent) cancels.
     run(&s, "object.select", json!({ "ids": [other] }));
     h.run_plan();
     assert!(app(&h).ui.prepare.keep_pick.is_none());
-    assert_eq!(keep(&s, o), KeepMode::Pieces);
     // Leaving the workspace cancels.
     run(&s, "object.select", json!({ "ids": [o] }));
     h.run_plan();
     h.get_by_label(keep_pick::BUTTON).click();
     wait_for_masks(&mut h);
-    click(&mut h, p.stroke);
+    hover(&mut h, p.stroke);
     app_mut(&mut h).ui.workspace = Workspace::Cut;
     h.run_plan();
     assert!(app(&h).ui.prepare.keep_pick.is_none());
-    assert_eq!(keep(&s, o), KeepMode::Pieces);
+    assert_eq!((keep(&s, o), undo_len(&s)), (KeepMode::Stencil, before));
 }
 
 #[test]
@@ -310,7 +365,10 @@ fn hovering_tells_the_shape_from_the_sheet_and_a_letter_with_a_hole_explains_its
             (flatcraft_path::Region::Sheet, false)
         );
         assert!(!pick(&h).hole_seen);
-        assert!(drawn(&h, &keep_pick::hover_text(Some(hit), false)));
+        assert!(drawn(
+            &h,
+            &keep_pick::hover_text(Some(hit), false, Os::CURRENT)
+        ));
         hover(&mut h, p.middle);
         let hit = pick(&h).hover.expect("the middle");
         assert_eq!(
@@ -318,24 +376,36 @@ fn hovering_tells_the_shape_from_the_sheet_and_a_letter_with_a_hole_explains_its
             (flatcraft_path::Region::Sheet, true)
         );
         assert!(pick(&h).hole_seen, "the bar explains the middle");
-        assert!(drawn(&h, keep_pick::hole_text(None, backing)), "{material}");
-        hover(&mut h, p.stroke);
-        let hit = pick(&h).hover.expect("the shape");
-        assert_eq!(hit.region, flatcraft_path::Region::Shape);
-        // The text follows the mode the marks give.
-        for (at, mode) in [(p.stroke, KeepMode::Pieces), (p.stroke, KeepMode::Stencil)] {
-            if mode == KeepMode::Stencil {
-                click(&mut h, at);
-                click(&mut h, p.sheet);
-            } else {
-                click(&mut h, at);
-            }
+        assert!(drawn(
+            &h,
+            &keep_pick::hover_text(Some(hit), false, Os::CURRENT)
+        ));
+        // The text follows the mode a click there gives.
+        for (at, m, mode) in [
+            (p.middle, Modifiers::NONE, KeepMode::Stencil),
+            (p.stroke, Modifiers::NONE, KeepMode::Pieces),
+            (p.stroke, Modifiers::SHIFT, KeepMode::Both),
+        ] {
+            hover_with(&mut h, at, m);
             assert_eq!(pick(&h).result(), Some(mode));
             assert!(
                 drawn(&h, keep_pick::hole_text(Some(mode), backing)),
-                "{mode:?}"
+                "{material} {mode:?}"
             );
         }
+        let hit = pick(&h).hover.expect("the shape");
+        assert_eq!(hit.region, flatcraft_path::Region::Shape);
+        assert!(drawn(
+            &h,
+            &keep_pick::hover_text(Some(hit), true, Os::CURRENT)
+        ));
+        // Off every part: the general line.
+        h.event(Event::ModifiersChanged(Modifiers::NONE));
+        h.event(Event::PointerGone);
+        wait_for_masks(&mut h);
+        assert_eq!(pick(&h).result(), None);
+        assert!(drawn(&h, keep_pick::hole_text(None, backing)), "{material}");
+        assert!(drawn(&h, keep_pick::POINT_AND_CLICK));
         // On paper the stencil hint is the report's.
         if !backing {
             assert_eq!(
@@ -354,7 +424,7 @@ fn hovering_tells_the_shape_from_the_sheet_and_a_letter_with_a_hole_explains_its
 }
 
 #[test]
-fn the_overlay_follows_the_marks_from_masks_the_worker_built() {
+fn the_overlay_shows_what_the_hovered_click_keeps_from_masks_the_worker_built() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let o = letter_o(&s, 20.0);
@@ -368,18 +438,33 @@ fn the_overlay_follows_the_marks_from_masks_the_worker_built() {
         .unwrap();
     let p = o_points(bounds(&s, o));
     let mut h = picking(&dir, &s, &[o]);
-    for (clicks, mode) in [
-        (vec![p.stroke], KeepMode::Pieces),
-        (vec![p.sheet], KeepMode::Both),
-        (vec![p.stroke], KeepMode::Stencil),
+    // Off every part: the plan's own overlay.
+    h.event(Event::PointerGone);
+    wait_for_masks(&mut h);
+    h.run_plan();
+    assert_eq!(pick(&h).result(), None);
+    let own = app(&h)
+        .ui
+        .cut
+        .kept
+        .texture_id()
+        .expect("the plan's overlay");
+    assert!(textures(&h).contains(&own));
+    for (at, m, mode) in [
+        (p.stroke, Modifiers::NONE, KeepMode::Pieces),
+        (p.sheet, Modifiers::NONE, KeepMode::Stencil),
+        (p.middle, Modifiers::NONE, KeepMode::Stencil),
+        // Holding the key previews Both, on either part.
+        (p.stroke, Modifiers::SHIFT, KeepMode::Both),
+        (p.sheet, Modifiers::COMMAND, KeepMode::Both),
+        // Letting go shows the plain click again.
+        (p.sheet, Modifiers::NONE, KeepMode::Stencil),
     ] {
-        for at in clicks {
-            click(&mut h, at);
-        }
-        wait_for_masks(&mut h);
+        hover_with(&mut h, at, m);
         h.run_plan();
         let pk = pick(&h);
-        assert_eq!(pk.result(), Some(mode));
+        assert_eq!(pk.result(), Some(mode), "{m:?} at {at:?}");
+        assert!(drawn(&h, keep_pick::result_text(Some(mode))), "{mode:?}");
         let cache = pk.preview(mode);
         assert_eq!(cache.built_on.as_deref(), Some(flatcraft::ui::kept::WORKER));
         let tex = cache.texture_id().expect("drawn");
@@ -388,10 +473,10 @@ fn the_overlay_follows_the_marks_from_masks_the_worker_built() {
             "{mode:?}: its overlay is drawn"
         );
     }
-    // Every mask was built once: switching marks reuses them.
+    // Every mask was built once: moving the pointer reuses them.
     let made: Vec<usize> = pick(&h).previews.iter().map(|c| c.made).collect();
     assert_eq!(made, vec![1, 1, 1]);
-    // The preview equals the plan's own overlay after Done.
+    // The preview equals the plan's own overlay after the click.
     let ctx = h.ctx.clone();
     let job = app(&h).ui.cut.job().unwrap();
     let area = job.plan.kept.sheet();
@@ -405,9 +490,7 @@ fn the_overlay_follows_the_marks_from_masks_the_worker_built() {
         .previews[1]
         .mask_of(&ctx, &job, area, &v)
         .unwrap();
-    h.get_by_label("Done").click();
-    h.run_plan();
-    wait_for_workers(&mut h);
+    click(&mut h, p.sheet);
     assert_eq!(
         (keep(&s, o), keep(&s, copy)),
         (KeepMode::Stencil, KeepMode::Stencil)
@@ -415,18 +498,20 @@ fn the_overlay_follows_the_marks_from_masks_the_worker_built() {
     let after = app(&h).ui.cut.job().unwrap();
     assert!(!std::sync::Arc::ptr_eq(&job, &after), "a new plan");
     let done = Mask::of(&after.plan.kept, area, flatcraft::ui::kept::MAX_TEXELS).unwrap();
-    assert_eq!(*preview, done, "the preview was what Done keeps");
+    assert_eq!(*preview, done, "the preview was what the click keeps");
 }
 
 #[test]
 fn the_window_and_an_agent_pick_the_same_mode_for_the_same_points() {
-    let marks = |p: &OPoints| {
+    // A click, with or without the Both key, and the points an agent
+    // gives for it.
+    let cases = |p: &OPoints| {
         [
-            vec![p.stroke],
-            vec![p.middle],
-            vec![p.sheet],
-            vec![p.stroke, p.sheet],
-            vec![p.middle, p.stroke],
+            (p.stroke, Modifiers::NONE, vec![p.stroke]),
+            (p.middle, Modifiers::NONE, vec![p.middle]),
+            (p.sheet, Modifiers::NONE, vec![p.sheet]),
+            (p.stroke, Modifiers::SHIFT, vec![p.stroke, p.sheet]),
+            (p.middle, Modifiers::COMMAND, vec![p.middle, p.stroke]),
         ]
     };
     for k in 0..5 {
@@ -435,14 +520,10 @@ fn the_window_and_an_agent_pick_the_same_mode_for_the_same_points() {
         let s = session(&dir);
         let o = letter_o(&s, 20.0);
         let p = o_points(bounds(&s, o));
-        let points = marks(&p)[k].clone();
+        let (at, m, points) = cases(&p)[k].clone();
         let mut h = picking(&dir, &s, &[o]);
-        for at in &points {
-            click(&mut h, *at);
-        }
-        h.get_by_label("Done").click();
-        h.run_plan();
-        wait_for_workers(&mut h);
+        click_with(&mut h, at, m);
+        assert!(app(&h).ui.prepare.keep_pick.is_none());
         let window = keep(&s, o);
         // An agent, on a fresh copy of the document.
         let dir2 = tempfile::tempdir().unwrap();
@@ -475,6 +556,7 @@ fn a_group_picks_its_members_and_the_context_menu_starts_picking() {
     let g = run(&s, "object.group", json!({ "ids": [a, b] }))["group_id"]
         .as_u64()
         .unwrap();
+    set_keep(&s, &[a, b], "stencil");
     run(&s, "object.select", json!({ "ids": [g] }));
     let mut h = harness(&dir, s.clone(), false);
     to_prepare(&mut h);
@@ -497,22 +579,16 @@ fn a_group_picks_its_members_and_the_context_menu_starts_picking() {
     wait_for_masks(&mut h);
     let ids: Vec<u64> = pick(&h).ids.iter().copied().collect();
     assert_eq!(ids, vec![a, b]);
-    // Inside b is the shape of the group.
-    click(&mut h, bounds(&s, b).center());
+    // Inside a is the shape of the group too.
+    hover(&mut h, bounds(&s, a).center());
     assert_eq!(pick(&h).result(), Some(KeepMode::Pieces));
-    click(&mut h, bounds(&s, a).center());
+    // One click inside b sets every member.
+    let before = undo_len(&s);
+    click(&mut h, bounds(&s, b).center());
+    assert!(app(&h).ui.prepare.keep_pick.is_none());
     assert_eq!(
-        pick(&h).result(),
-        None,
-        "a is the same shape: unmarked again"
-    );
-    click(&mut h, kurbo::Point::new(bounds(&s, b).x1 + 20.0, 30.0));
-    h.get_by_label("Done").click();
-    h.run_plan();
-    wait_for_workers(&mut h);
-    assert_eq!(
-        (keep(&s, a), keep(&s, b)),
-        (KeepMode::Stencil, KeepMode::Stencil)
+        (keep(&s, a), keep(&s, b), undo_len(&s)),
+        (KeepMode::Pieces, KeepMode::Pieces, before + 1)
     );
 }
 
@@ -567,8 +643,50 @@ fn the_button_is_dimmed_with_a_reason_and_the_cards_say_what_it_does() {
         keep_pick::NOT_CUT.to_string(),
         keep_pick::NO_PLAN.to_string(),
         keep_pick::CANCEL_HINT.to_string(),
-        keep_pick::POINT_AT.to_string(),
     ];
+    use flatcraft_path::{Region, RegionHit};
+    let hits = [
+        None,
+        Some(RegionHit {
+            region: Region::Shape,
+            object: Some(ObjectId(o)),
+            hole: false,
+        }),
+        Some(RegionHit {
+            region: Region::Sheet,
+            object: None,
+            hole: false,
+        }),
+        Some(RegionHit {
+            region: Region::Sheet,
+            object: Some(ObjectId(o)),
+            hole: true,
+        }),
+    ];
+    for os in Os::ALL {
+        let key = if os == Os::MacOs {
+            "Cmd-click"
+        } else {
+            "Ctrl-click"
+        };
+        for hit in hits {
+            for both in [false, true] {
+                let text = keep_pick::hover_text(hit, both, os);
+                if hit.is_none() || !both {
+                    assert!(text.contains(key) && text.contains("Shift-click"), "{text}");
+                }
+                texts.push(text);
+            }
+        }
+    }
+    // The button's card names this system's key.
+    let key = if cfg!(target_os = "macos") {
+        "Cmd-click"
+    } else {
+        "Ctrl-click"
+    };
+    assert!(keep_pick::HINT.contains(key) && keep_pick::HINT.contains("Shift-click"));
+    assert!(keep_pick::HINT.contains("One click"));
     for m in [
         None,
         Some(KeepMode::Pieces),
@@ -629,19 +747,15 @@ fn the_bar_says_when_another_object_keeps_the_sheet() {
     let p = o_points(bounds(&s, o));
     // Without a stencil on the mat: no note.
     let mut h = picking(&dir, &s, &[o]);
-    click(&mut h, p.stroke);
+    hover(&mut h, p.stroke);
     assert_eq!(pick(&h).result(), Some(KeepMode::Pieces));
     assert!(!drawn(&h, keep_pick::SHEET_KEPT_ELSEWHERE));
     drop(h);
     // A stencil square elsewhere keeps the sheet: the bar says so.
     let frame = square(&s, 140.0);
-    run(
-        &s,
-        "object.set_keep",
-        json!({ "ids": [frame], "keep": "stencil" }),
-    );
+    set_keep(&s, &[frame], "stencil");
     let mut h = picking(&dir, &s, &[o]);
-    click(&mut h, p.stroke);
+    hover(&mut h, p.stroke);
     assert_eq!(pick(&h).result(), Some(KeepMode::Pieces));
     assert!(drawn(&h, keep_pick::result_text(Some(KeepMode::Pieces))));
     assert!(drawn(&h, keep_pick::SHEET_KEPT_ELSEWHERE));
@@ -662,11 +776,7 @@ fn a_linked_copy_of_the_selection_is_the_shape_too() {
     )["ids"][0]
         .as_u64()
         .unwrap();
-    run(
-        &s,
-        "object.set_keep",
-        json!({ "ids": [o], "keep": "stencil" }),
-    );
+    set_keep(&s, &[o], "stencil");
     let c = o_points(bounds(&s, copy));
     let mut h = picking(&dir, &s, &[o]);
     // The copy's stroke is the shape, its middle a hole.
@@ -681,10 +791,7 @@ fn a_linked_copy_of_the_selection_is_the_shape_too() {
     assert_eq!(hit.region, flatcraft_path::Region::Shape);
     assert_eq!(hit.object, Some(ObjectId(copy)));
     click(&mut h, c.stroke);
-    assert_eq!(pick(&h).result(), Some(KeepMode::Pieces));
-    h.get_by_label("Done").click();
-    h.run_plan();
-    wait_for_workers(&mut h);
+    assert!(app(&h).ui.prepare.keep_pick.is_none());
     assert_eq!(
         (keep(&s, o), keep(&s, copy)),
         (KeepMode::Pieces, KeepMode::Pieces)
@@ -713,9 +820,13 @@ fn an_undo_while_picking_refreshes_the_linked_copies() {
         pick(&h).reach().iter().copied().collect::<Vec<_>>(),
         vec![ObjectId(a)]
     );
-    // b is no longer the shape: a click on it is the sheet.
+    // b is no longer the shape: a click on it is the sheet, and b stays
+    // as it was.
     click(&mut h, o_points(bounds(&s, b)).stroke);
-    assert_eq!(pick(&h).result(), Some(KeepMode::Stencil));
+    assert_eq!(
+        (keep(&s, a), keep(&s, b)),
+        (KeepMode::Stencil, KeepMode::Pieces)
+    );
 }
 
 #[test]
@@ -859,7 +970,7 @@ fn notices_leave_the_pick_bar_free() {
         .bar_rect()
         .unwrap();
     assert!(!stack.intersects(bar), "{stack:?} over {bar:?}");
-    // The bar's buttons still take a click.
+    // The bar's Cancel still takes a click.
     h.get_by_label_contains("Cancel").click();
     common::settle(&mut h);
     assert!(app(&h).ui.prepare.keep_pick.is_none());

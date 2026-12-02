@@ -2,15 +2,17 @@
 //! part goes", not in mode names. The picker shows the kept and waste
 //! overlay on the Prepare canvas, highlights the region under the pointer
 //! (the shape of the selection or the sheet around it, by the same
-//! even-odd rule as the planner: [`KeptMaterial::region_at`]) and lets a
-//! click mark it as "stays". The marks give the keep mode
-//! ([`flatcraft_path::keep_for`]); Done sets it with `object.set_keep` in
-//! one undo step, Cancel and Escape change nothing.
+//! even-odd rule as the planner: [`KeptMaterial::region_at`]) and shows
+//! what a click there would keep. One click sets the keep mode
+//! ([`flatcraft_path::keep_for`]) with `object.set_keep` in one undo step
+//! and ends picking: the shape gives Pieces, the sheet Stencil, and with
+//! Shift or Cmd (Ctrl on Windows and Linux) held either gives Both.
+//! Cancel and Escape change nothing.
 //!
-//! The overlay of every mode Done can give is built on the kept and waste
-//! worker ([`super::kept::WORKER`]) from the plan's own rings, one mask per
-//! mode, so a click only switches between finished masks and the frame
-//! never builds one.
+//! The overlay of every mode a click can give is built on the kept and
+//! waste worker ([`super::kept::WORKER`]) from the plan's own rings, one
+//! mask per mode, so moving the pointer only switches between finished
+//! masks and the frame never builds one.
 
 use crate::ui::metrics;
 use std::collections::BTreeSet;
@@ -25,17 +27,32 @@ use serde_json::json;
 use super::Action;
 use super::canvas::CanvasView;
 use super::groups::card;
+use super::help::{Os, modifier_names};
 use super::kept::{KeptCache, Variant};
 use super::prepare::Snapshot;
-use super::settings::keep_name;
 use super::theme::Tokens;
 
 /// The button next to the Keep combo.
 pub const BUTTON: &str = "Pick on the mat...";
 /// The item of the object context menu.
 pub const MENU_ITEM: &str = "Pick what stays...";
+/// The hover card of the button and the menu item, with the name of the
+/// Both key on this system.
+macro_rules! hint {
+    ($key:literal) => {
+        concat!(
+            "Not sure which Keep mode you need? Point at the part that stays after cutting, right on the mat, and the mat shows what stays and what goes. One click sets Keep: the shape gives Pieces, the sheet around it gives Stencil. Shift-click or ",
+            $key,
+            "-click keeps the shape and the sheet: Both. Esc leaves everything as it was."
+        )
+    };
+}
 /// What the button and the menu item do, for their hover cards.
-pub const HINT: &str = "Not sure which Keep mode you need? Click the part that stays after cutting, right on the mat: the shape, the sheet around it, or both. FlatCraft sets Keep for you (Pieces, Stencil or Both) and shows kept and waste while you pick. Done sets it, Cancel or Esc leaves everything as it was.";
+pub const HINT: &str = if cfg!(target_os = "macos") {
+    hint!("Cmd")
+} else {
+    hint!("Ctrl")
+};
 /// Why the button and the menu item are dimmed without a selection.
 pub const NOTHING_SELECTED: &str = "Select an object first.";
 /// Why they are dimmed when the selection is not cut.
@@ -43,8 +60,8 @@ pub const NOT_CUT: &str = "Hidden and skipped objects are not cut, so nothing of
 
 /// The heading of the floating bar.
 pub const TITLE: &str = "Pick what stays";
-/// The bar before anything is marked, and why Done is dimmed then.
-pub const NOTHING_MARKED: &str = "Click the part you want to keep.";
+/// The bar while the pointer is on no part.
+pub const POINT_AND_CLICK: &str = "Point at the part that stays and click.";
 /// The bar when the job cannot be planned.
 pub const NO_PLAN: &str =
     "Picking needs a job that can be planned. The Cut workspace says what to fix.";
@@ -54,13 +71,26 @@ pub const CANCEL_HINT: &str = "Leave Keep as it was. Esc does the same.";
 /// keeps the shared sheet (Stencil or Both).
 pub const SHEET_KEPT_ELSEWHERE: &str =
     "Another object keeps the sheet on this mat, so the sheet stays anyway.";
-/// The pointer is on a cut line or off the cutting area.
-pub const POINT_AT: &str = "Point at the shape or at the sheet around it.";
+/// The keep mode a click on `region` gives, with Shift or Cmd (Ctrl)
+/// held (`both`) or without. The same rule as the agent's
+/// `object.keep_at`: the region clicked stays, and the modifier keeps the
+/// other one too.
+pub fn mode_for(region: Region, both: bool) -> KeepMode {
+    let shape = both || region == Region::Shape;
+    let sheet = both || region == Region::Sheet;
+    keep_for(shape, sheet).expect("a click marks a region")
+}
 
-/// The bar's sentence for the mode the marks give.
+/// True when `m` holds the key that keeps both: Shift, or Cmd (Ctrl on
+/// Windows and Linux).
+pub fn wants_both(m: egui::Modifiers) -> bool {
+    m.shift || m.command
+}
+
+/// The bar's sentence for the mode a click under the pointer gives.
 pub fn result_text(mode: Option<KeepMode>) -> &'static str {
     match mode {
-        None => NOTHING_MARKED,
+        None => POINT_AND_CLICK,
         Some(KeepMode::Pieces) => {
             "The shapes stay, the sheet around them is waste: Pieces, like stickers."
         }
@@ -73,8 +103,8 @@ pub fn result_text(mode: Option<KeepMode>) -> &'static str {
     }
 }
 
-/// What happens to the middle of a letter like O, for the mode the marks
-/// give (`None`: nothing marked yet) on a material with or without a
+/// What happens to the middle of a letter like O, for the mode a click
+/// gives (`None`: the pointer is on no part) on a material with or without a
 /// backing sheet. It follows the planner's rule (`KeptMaterial::kept_by`):
 /// Pieces wastes the middle; Stencil keeps it on the sheet, where a
 /// backing holds it and paper lets it fall out; Both keeps it, like
@@ -103,18 +133,31 @@ pub fn hole_text(mode: Option<KeepMode>, backing: bool) -> &'static str {
     }
 }
 
-/// The bar's line about the region under the pointer.
-pub fn hover_text(hit: Option<RegionHit>, marked: bool) -> String {
+/// The bar's line about the region under the pointer and what a click
+/// there does, with the Both key held (`both`) or not, naming the key as
+/// `os` does (Cmd on macOS, Ctrl elsewhere).
+pub fn hover_text(hit: Option<RegionHit>, both: bool, os: Os) -> String {
+    let key = modifier_names(egui::Modifiers::COMMAND, os);
     let Some(hit) = hit else {
-        return POINT_AT.to_string();
+        return format!(
+            "The shape gives Pieces, the sheet around it Stencil. Shift-click or {key}-click keeps both."
+        );
     };
     let what = match (hit.region, hit.hole) {
         (Region::Shape, _) => "the shape",
         (Region::Sheet, true) => "the middle of a letter, which counts as sheet",
         (Region::Sheet, false) => "the sheet around it",
     };
-    let verb = if marked { "let it go" } else { "keep it" };
-    format!("Under the pointer: {what}. Click to {verb}.")
+    if both {
+        return format!("Under the pointer: {what}. Click to keep the shape and the sheet: Both.");
+    }
+    let (mode, other) = match hit.region {
+        Region::Shape => ("Pieces", "the sheet"),
+        Region::Sheet => ("Stencil", "the shape"),
+    };
+    format!(
+        "Under the pointer: {what}. Click to keep it: {mode}. Shift-click or {key}-click keeps {other} too: Both."
+    )
 }
 
 /// Why picking cannot start on the selection, if it cannot.
@@ -126,35 +169,26 @@ pub fn why_not(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
     (!objs.iter().any(|o| o.visible && o.cut_enabled)).then_some(NOT_CUT)
 }
 
-/// What the floating bar asks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
-    Done,
-    Cancel,
-}
-
 /// The keep picker of the Prepare canvas, while it is on.
 #[derive(Clone)]
 pub struct KeepPick {
     pub doc_id: u64,
-    /// The selection when picking started: what Done sets.
+    /// The selection when picking started: what a click sets.
     pub ids: BTreeSet<u64>,
-    /// The objects Done changes: the selection and its linked copies.
+    /// The objects a click changes: the selection and its linked copies.
     /// Their shape is "the shape", so a click on a linked copy of the
     /// selection means its shape too.
     reach: Arc<BTreeSet<ObjectId>>,
-    /// The shape is marked as staying.
-    pub shape: bool,
-    /// The sheet around it is marked as staying.
-    pub sheet: bool,
     /// The region under the pointer, last frame.
     pub hover: Option<RegionHit>,
+    /// Shift or Cmd (Ctrl) was held last frame: a click keeps both.
+    pub both: bool,
     /// A letter with a hole was hovered: the bar explains its middle.
     pub hole_seen: bool,
     /// Which objects of `reach` have a hole, found on a worker once per
     /// plan.
     holes: HoleCache,
-    /// The overlay of each mode Done can give: Pieces, Stencil, Both.
+    /// The overlay of each mode a click can give: Pieces, Stencil, Both.
     pub previews: [KeptCache; 3],
     /// The shape of the selection, for the highlight.
     pub shapes: KeptCache,
@@ -167,9 +201,8 @@ impl std::fmt::Debug for KeepPick {
         f.debug_struct("KeepPick")
             .field("doc_id", &self.doc_id)
             .field("ids", &self.ids)
-            .field("shape", &self.shape)
-            .field("sheet", &self.sheet)
             .field("hover", &self.hover)
+            .field("both", &self.both)
             .finish_non_exhaustive()
     }
 }
@@ -184,7 +217,7 @@ fn slot(mode: KeepMode) -> usize {
 }
 
 impl KeepPick {
-    /// The picker for the objects `ids` (the selection), nothing marked.
+    /// The picker for the objects `ids` (the selection).
     /// `None` when they cannot be picked ([`why_not`]).
     pub fn start(snap: &Snapshot, ids: &[u64]) -> Option<Self> {
         if why_not(snap, ids).is_some() {
@@ -196,9 +229,8 @@ impl KeepPick {
             doc_id: snap.doc_id,
             ids,
             reach: Arc::new(reach),
-            shape: false,
-            sheet: false,
             hover: None,
+            both: false,
             hole_seen: false,
             holes: HoleCache::default(),
             previews: Default::default(),
@@ -207,9 +239,10 @@ impl KeepPick {
         })
     }
 
-    /// The keep mode the marks give, `None` with nothing marked.
+    /// The keep mode a click under the pointer gives (the overlay shows
+    /// it), `None` while the pointer is on no part.
     pub fn result(&self) -> Option<KeepMode> {
-        keep_for(self.shape, self.sheet)
+        self.hover.map(|h| mode_for(h.region, self.both))
     }
 
     /// True while the picker still belongs to what is shown: the same
@@ -220,7 +253,7 @@ impl KeepPick {
 
     /// Takes the linked copies of the selection again (an undo or an agent
     /// may have linked or unlinked them while picking): the previews, the
-    /// hit test and Done follow.
+    /// hit test and the click follow.
     pub fn refresh(&mut self, snap: &Snapshot) {
         let reach = reach_of(snap, &self.ids);
         if *self.reach != reach {
@@ -228,33 +261,17 @@ impl KeepPick {
         }
     }
 
-    /// The objects Done changes: the selection and its linked copies.
+    /// The objects a click changes: the selection and its linked copies.
     pub fn reach(&self) -> &BTreeSet<ObjectId> {
         &self.reach
     }
 
     /// True when an object outside the picker keeps the sheet (Stencil or
-    /// Both): the sheet around the shape stays whatever the marks say.
+    /// Both): the sheet around the shape stays whatever the click says.
     pub fn sheet_kept_elsewhere(&self, job: &JobResult) -> bool {
         job.plan
             .kept
             .sheet_kept_besides(|o| self.reach.contains(&o))
-    }
-
-    /// Marks `region` as staying, or unmarks it.
-    pub fn toggle(&mut self, region: Region) {
-        match region {
-            Region::Shape => self.shape = !self.shape,
-            Region::Sheet => self.sheet = !self.sheet,
-        }
-    }
-
-    /// True when `region` is marked.
-    pub fn marked(&self, region: Region) -> bool {
-        match region {
-            Region::Shape => self.shape,
-            Region::Sheet => self.sheet,
-        }
     }
 
     /// The variant of the plan the overlay shows for `mode`.
@@ -295,17 +312,20 @@ impl KeepPick {
         hit.object.is_some_and(|o| holes.contains(&o))
     }
 
-    /// The pointer on the canvas: what lies under it, and a click marks or
-    /// unmarks it. `hover` is the pointer in screen points while it is
-    /// over the canvas.
+    /// The pointer on the canvas: what lies under it, and the keep mode a
+    /// click there sets, if one was clicked. `hover` is the pointer in
+    /// screen points while it is over the canvas, `modifiers` the keys
+    /// held ([`wants_both`]).
     pub fn pointer(
         &mut self,
         ctx: &egui::Context,
         job: Option<&Arc<JobResult>>,
         view: &CanvasView,
         hover: Option<egui::Pos2>,
+        modifiers: egui::Modifiers,
         clicked: bool,
-    ) {
+    ) -> Option<KeepMode> {
+        self.both = wants_both(modifiers);
         let hover = hover.filter(|at| !self.on_bar(*at));
         self.hover = match (job, hover) {
             (Some(job), Some(at)) => self.region_at(&job.plan.kept, view.screen_to_mm(at)),
@@ -316,15 +336,13 @@ impl KeepPick {
         {
             self.hole_seen = true;
         }
-        if clicked && let Some(hit) = self.hover {
-            self.toggle(hit.region);
-        }
+        if clicked { self.result() } else { None }
     }
 
-    /// Draws the overlay of what Done would keep (the plan's own while
-    /// nothing is marked), then the highlight of the region under the
-    /// pointer. Every mask is asked for each frame, so all three modes
-    /// are ready before the first click.
+    /// Draws the overlay of what a click under the pointer would keep (the
+    /// plan's own while the pointer is on no part), then the highlight of
+    /// the region under the pointer. Every mask is asked for each frame,
+    /// so all three modes are ready before the pointer gets there.
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
@@ -363,10 +381,10 @@ impl KeepPick {
         }
     }
 
-    /// The action of Done: `object.set_keep` on the selection, `None`
-    /// with nothing marked or when every object has the mode already.
-    pub fn done_action(&self, snap: &Snapshot) -> Option<Action> {
-        let mode = self.result()?;
+    /// The action of a click: `object.set_keep` with `mode` on the
+    /// selection, one undo step, `None` when every object has the mode
+    /// already.
+    pub fn set_keep_action(&self, snap: &Snapshot, mode: KeepMode) -> Option<Action> {
         let same = self
             .reach
             .iter()
@@ -382,9 +400,10 @@ impl KeepPick {
         })
     }
 
-    /// The floating bar at the bottom right of the canvas `rect`: what the marks
-    /// give in plain words, what lies under the pointer, the middle of a
-    /// letter once one was hovered, and Done and Cancel.
+    /// The floating bar at the bottom right of the canvas `rect`: what a
+    /// click under the pointer gives in plain words, what lies under it,
+    /// the middle of a letter once one was hovered, and Cancel. True when
+    /// Cancel was clicked.
     pub fn bar(
         &mut self,
         ui: &mut Ui,
@@ -393,8 +412,8 @@ impl KeepPick {
         planned: bool,
         sheet_kept_elsewhere: bool,
         t: &Tokens,
-    ) -> Option<Outcome> {
-        let mut outcome = None;
+    ) -> bool {
+        let mut cancel = false;
         let width = BAR_WIDTH
             .min(rect.width() - 2.0 * metrics::SPACE_8)
             .max(160.0);
@@ -423,31 +442,12 @@ impl KeepPick {
                         ui.set_width(width - 2.0 * metrics::CARD_PAD);
                         // Bottom up: the last line first.
                         ui.horizontal(|ui| {
-                            let why = match (planned, mode) {
-                                (false, _) => Some(NO_PLAN),
-                                (true, None) => Some(NOTHING_MARKED),
-                                (true, Some(_)) => None,
-                            };
-                            let r = ui.add_enabled(why.is_none(), egui::Button::new("Done"));
-                            let what = match mode {
-                                Some(m) => format!(
-                                    "Set Keep to {} for the selection, in one step you can undo.",
-                                    keep_name(m)
-                                ),
-                                None => "Set Keep to what you picked.".to_string(),
-                            };
-                            card(&r, "Done", &what, why, false);
-                            if r.clicked() {
-                                outcome = Some(Outcome::Done);
-                            }
-                            let cancel = egui::Button::new("Cancel").shortcut_text(
+                            let button = egui::Button::new("Cancel").shortcut_text(
                                 super::help::hint(super::help::PrepareKey::ClearSelection),
                             );
-                            let r = ui.add(cancel);
+                            let r = ui.add(button);
                             card(&r, "Cancel", CANCEL_HINT, None, false);
-                            if r.clicked() {
-                                outcome = Some(Outcome::Cancel);
-                            }
+                            cancel = r.clicked();
                         });
                         ui.add_space(metrics::SPACE_4);
                         if !planned {
@@ -456,9 +456,9 @@ impl KeepPick {
                             if self.hole_seen {
                                 ui.label(hole_text(mode, backing));
                             }
-                            let marked = self.hover.is_some_and(|h| self.marked(h.region));
                             ui.label(
-                                RichText::new(hover_text(self.hover, marked)).color(t.text_dim),
+                                RichText::new(hover_text(self.hover, self.both, Os::CURRENT))
+                                    .color(t.text_dim),
                             );
                             if sheet_kept_elsewhere && mode == Some(KeepMode::Pieces) {
                                 ui.label(SHEET_KEPT_ELSEWHERE);
@@ -472,7 +472,7 @@ impl KeepPick {
             },
         );
         self.bar_rect = Some(shown.inner);
-        outcome
+        cancel
     }
 
     /// The floating bar's rect of the last frame (notices stay above it).
@@ -481,7 +481,7 @@ impl KeepPick {
     }
 
     /// True when `at` (screen) is on the floating bar of the last frame:
-    /// the canvas below it neither highlights nor marks there.
+    /// the canvas below it neither highlights nor takes a click there.
     pub fn on_bar(&self, at: egui::Pos2) -> bool {
         self.bar_rect.is_some_and(|r| r.contains(at))
     }
