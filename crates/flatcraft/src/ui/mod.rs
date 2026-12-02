@@ -209,9 +209,10 @@ pub struct UiState {
     pub close_queue: Vec<u64>,
     /// The open "How did it go?" question about a cut.
     pub outcome: Option<outcome::OutcomeDialog>,
-    /// The "How did it go?" question of a cut that just ended: it opens
-    /// once no other dialog is open (one dialog at a time).
-    pub outcome_next: Option<outcome::OutcomeDialog>,
+    /// The "How did it go?" questions of cuts that just ended, oldest
+    /// first: each opens once no other dialog is open (one dialog at a
+    /// time), one after another.
+    pub outcome_next: std::collections::VecDeque<outcome::OutcomeDialog>,
     /// The start check before a knife moves, and the ones put off.
     pub start_check: start_check::StartChecks,
     /// The Machines panel and its indicator.
@@ -2514,7 +2515,7 @@ impl FlatCraftApp {
             let log = lock(&self.session).cut_log();
             if let Some(d) = log.get(id).and_then(outcome::after_send) {
                 // Asked once no other dialog is open (`ask_outcome`).
-                self.ui.outcome_next = Some(d);
+                self.ui.outcome_next.push_back(d);
             }
         }
         let files: Vec<PathBuf> = result["files"]
@@ -2865,9 +2866,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.pump_long();
     app.pump_sends(&ctx);
     app.pump_machines();
-    // A cut's "How did it go?" waits until no other dialog is open.
-    if app.ui.outcome_next.is_some() && !modal_open(app) {
-        app.ui.outcome = app.ui.outcome_next.take();
+    // A cut's "How did it go?" waits until no other dialog is open;
+    // held-back questions come one after another.
+    if !app.ui.outcome_next.is_empty() && !modal_open(app) {
+        app.ui.outcome = app.ui.outcome_next.pop_front();
         ctx.request_repaint();
     }
     app.pump_start_checks(&ctx);

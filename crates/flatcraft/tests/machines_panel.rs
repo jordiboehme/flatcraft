@@ -873,7 +873,7 @@ fn the_outcome_question_waits_for_the_stop_question() {
     let title = panel::stop_title(&job(&s, id).name);
     h.get_by_label(&title);
     // A cut ends meanwhile: its question waits for Stop's.
-    app_mut(&mut h).ui.outcome_next = Some(an_outcome());
+    app_mut(&mut h).ui.outcome_next.push_back(an_outcome());
     for _ in 0..3 {
         h.step();
     }
@@ -928,16 +928,41 @@ fn enter_does_not_stop_the_job() {
 
 #[test]
 fn a_knife_job_at_its_start_check_says_nothing_until_done() {
-    let (_d, s, mut h, clock, _machine, go) = held_window();
+    let (_d, s, mut h, clock, machine, go) = held_window();
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
     let rev = s.lock().unwrap().doc().last_sent_rev();
-    send_from_window(&mut h);
+    // The window's Send, as `FlatCraftApp::send` makes it, with the job
+    // at its start check before the window takes the reply: the reply
+    // says "waiting", not "queued".
+    let doc_id = s.lock().unwrap().doc().id();
+    let id = flatcraft_engine::unlocked::queue_window_send(
+        &s,
+        doc_id,
+        "test-machine",
+        Some(machine.0.as_str()),
+        None,
+    )
+    .unwrap();
+    app_mut(&mut h).sends.watch(flatcraft::ui::sends::Pending {
+        id,
+        doc_id,
+        material: None,
+    });
+    let start = Instant::now();
+    while !matches!(job(&s, id).state, JobState::Waiting(_)) {
+        assert!(start.elapsed() < Duration::from_secs(10), "the job waits");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    h.step();
+    assert_eq!(sent_toasts(&h), 0, "nothing went out yet");
+    assert_eq!(s.lock().unwrap().doc().last_sent_rev(), rev);
     check_shown(&mut h, &clock);
     assert_eq!(sent_toasts(&h), 0, "nothing went out yet");
     assert_eq!(s.lock().unwrap().doc().last_sent_rev(), rev);
     h.get_by_role_and_label(Role::Button, "Start cutting")
         .click();
     h.run_plan();
-    let id = jobs(&s)[0].id;
     step_until(&mut h, "the job runs", |_| {
         matches!(job(&s, id).state, JobState::Running { .. })
     });
@@ -950,6 +975,36 @@ fn a_knife_job_at_its_start_check_says_nothing_until_done() {
         h.step();
     }
     assert_eq!(sent_toasts(&h), 1, "once");
+}
+
+#[test]
+fn two_held_back_questions_are_both_asked() {
+    let (_d, s, mut h, _clock, machine, _go) = held_window();
+    let id = running_job(&mut h, &s, &machine);
+    open_panel(&mut h);
+    h.get_by_role_and_label(Role::Button, panel::STOP).click();
+    h.run_plan();
+    // Two cuts end while Stop's question is open.
+    let mut first = an_outcome();
+    first.entry = "first".into();
+    let mut second = an_outcome();
+    second.entry = "second".into();
+    app_mut(&mut h).ui.outcome_next.extend([first, second]);
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_none());
+    h.get_by_role_and_label(Role::Button, panel::KEEP_GOING)
+        .click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.outcome.as_ref().unwrap().entry, "first");
+    // The first is answered: the second follows.
+    app_mut(&mut h).ui.outcome = None;
+    h.run_plan();
+    assert_eq!(app(&h).ui.outcome.as_ref().unwrap().entry, "second");
+    app_mut(&mut h).ui.outcome = None;
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_none());
+    assert!(app(&h).ui.outcome_next.is_empty());
+    runner(&s).stop(id);
 }
 
 #[test]
@@ -993,7 +1048,7 @@ fn a_queued_knife_job_asks_how_it_went_once() {
     }
     h.run_plan();
     assert!(app(&h).ui.outcome.is_none());
-    assert!(app(&h).ui.outcome_next.is_none());
+    assert!(app(&h).ui.outcome_next.is_empty());
     // An agent's job never gets the person's question.
     let agents = send(&s, &machine, Origin::Agent);
     runner(&s).start(agents, Origin::User, false).unwrap();
@@ -1004,7 +1059,7 @@ fn a_queued_knife_job_asks_how_it_went_once() {
     }
     h.run_plan();
     assert!(app(&h).ui.outcome.is_none());
-    assert!(app(&h).ui.outcome_next.is_none());
+    assert!(app(&h).ui.outcome_next.is_empty());
 }
 
 #[test]
@@ -1072,7 +1127,7 @@ fn a_queued_job_that_is_stopped_or_cancelled_stays_silent() {
     h.run_plan();
     assert_eq!(sent_toasts(&h), 0, "{:?}", app(&h).ui.toasts);
     assert_eq!(error_toasts(&h), 0, "{:?}", app(&h).ui.toasts);
-    assert!(app(&h).ui.outcome.is_none() && app(&h).ui.outcome_next.is_none());
+    assert!(app(&h).ui.outcome.is_none() && app(&h).ui.outcome_next.is_empty());
 }
 
 #[test]
