@@ -1,6 +1,6 @@
 //! Snapping: where a dragged box (or a point) lands next to the grid, other
-//! objects, the mat edges, equal gaps in a row or column and, later,
-//! matching sizes.
+//! objects, the mat edges, equal gaps in a row or column and, for a
+//! resize, the sizes of other objects.
 //!
 //! The core is pure: kurbo boxes and millimetres in, offsets and the matches
 //! to draw out. It knows nothing of egui or of the window's `Snapshot`, so
@@ -31,6 +31,15 @@
 //! The gaps between neighbours there give target lines after the nearest
 //! member on one side, before the nearest on the other side, and in the
 //! middle between the two (see `spacing_lines`).
+//!
+//! A resize (see `snap_resize`) snaps only the edges that move: on an axis
+//! whose factor can change, the edges not at the anchor. They snap to the
+//! same lines as a move, plus matching sizes: for each width (x) or height
+//! (y) of a candidate, the place where the edge gives the box that size.
+//! Each axis snaps on its own, unless the stretch keeps the shape: then the
+//! nearer axis decides the factor of both. When both edges of an axis move
+//! (about the centre), the nearer one decides and the other mirrors it. A
+//! snap that would need a factor below the minimum is not taken.
 
 use kurbo::{Point, Rect, Vec2};
 use serde::{Deserialize, Serialize};
@@ -203,7 +212,9 @@ impl Snapped {
 /// The target lines that do not change during a drag: the edges and
 /// centres of the candidates and the mat edges, sorted per axis. It also
 /// keeps the outermost candidates' boxes sorted by `x0` and by `y0`, so a
-/// frame reads a row or a column for equal spacing without sorting.
+/// frame reads a row or a column for equal spacing without sorting, and
+/// the candidates' widths and heights sorted and unique, so a frame finds
+/// the matching sizes near an edge with a binary search.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TargetIndex {
     candidates: Vec<Candidate>,
@@ -211,6 +222,39 @@ pub struct TargetIndex {
     ys: Vec<Line>,
     by_x0: Vec<Rect>,
     by_y0: Vec<Rect>,
+    widths: Vec<Size>,
+    heights: Vec<Size>,
+}
+
+/// One size of the index and every candidate that has it.
+#[derive(Debug, Clone, PartialEq)]
+struct Size {
+    value: f64,
+    ids: Vec<u64>,
+}
+
+/// The sizes, sorted, with values within `EPS` as one (the first). A size of
+/// about 0 is left out: it could only be reached with a factor of 0.
+fn unique_sizes(mut sizes: Vec<(f64, u64)>) -> Vec<Size> {
+    sizes.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut out: Vec<Size> = Vec::new();
+    for (value, id) in sizes.into_iter().filter(|s| s.0 > EPS) {
+        match out.last_mut() {
+            Some(last) if value - last.value <= EPS => {
+                if !last.ids.contains(&id) {
+                    last.ids.push(id);
+                }
+            }
+            _ => out.push(Size {
+                value,
+                ids: vec![id],
+            }),
+        }
+    }
+    for s in &mut out {
+        s.ids.sort_unstable();
+    }
+    out
 }
 
 impl TargetIndex {
@@ -272,12 +316,24 @@ impl TargetIndex {
         by_x0.sort_by(|a, b| a.x0.total_cmp(&b.x0));
         let mut by_y0 = outer;
         by_y0.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+        let size = |f: fn(&Rect) -> f64| {
+            unique_sizes(
+                candidates
+                    .iter()
+                    .map(|c| (f(&c.bounds.abs()), c.id))
+                    .collect(),
+            )
+        };
+        let widths = size(Rect::width);
+        let heights = size(Rect::height);
         Self {
             candidates,
             xs,
             ys,
             by_x0,
             by_y0,
+            widths,
+            heights,
         }
     }
 
@@ -678,6 +734,215 @@ pub fn snap_move(moving: Rect, scene: &Scene) -> Snapped {
 /// Snaps a point: `snap_move` of the zero-size box at `p`.
 pub fn snap_point(p: Point, scene: &Scene) -> Snapped {
     snap_move(Rect::from_points(p, p), scene)
+}
+
+/// A handle drag as `canvas::stretch` gives it, before the snap: the box at
+/// the press, the fixed point, the raw factors, and which axes the handle
+/// changes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Resize {
+    pub start: Rect,
+    pub anchor: Point,
+    pub fx: f64,
+    pub fy: f64,
+    /// The stretch keeps the shape: the drag's Keep rule (Keep aspect,
+    /// flipped by Shift, or a turn that is not a multiple of 90 degrees).
+    /// Not `fx == fy`, which a side drag without Keep can also give.
+    pub uniform: bool,
+    /// The box scales about its centre (Option or Alt).
+    pub centre: bool,
+    pub moves_x: bool,
+    pub moves_y: bool,
+    /// The smallest factor a drag may give.
+    pub min_factor: f64,
+}
+
+/// The snapped factors and what lines up at them, x first; the match that
+/// decided comes first.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResizeSnap {
+    pub fx: f64,
+    pub fy: f64,
+    pub matches: Vec<Match>,
+}
+
+/// The matching size lines for a moving edge at `edge` of an axis whose
+/// fixed point is `anchor`: one line per width (x) or height (y) of the
+/// candidates, at `anchor + sign(edge - anchor) * S`, or `* S / 2` when the
+/// box scales about its centre on this axis. Only the sizes whose line is
+/// within `reach` of `edge` are read (a binary search in the sorted sizes).
+/// Each line names every candidate of its size.
+pub fn size_lines(
+    axis: Axis,
+    edge: f64,
+    anchor: f64,
+    centre: bool,
+    reach: f64,
+    index: &TargetIndex,
+) -> Vec<Line> {
+    let span = (edge - anchor).abs();
+    if span <= 1e-9 {
+        return Vec::new();
+    }
+    let sign = (edge - anchor).signum();
+    let k = if centre { 0.5 } else { 1.0 };
+    let sizes = match axis {
+        Axis::X => &index.widths,
+        Axis::Y => &index.heights,
+    };
+    let lo = sizes.partition_point(|s| s.value * k < span - reach);
+    let hi = sizes.partition_point(|s| s.value * k <= span + reach);
+    sizes[lo..hi.max(lo)]
+        .iter()
+        .map(|s| Line {
+            at: anchor + sign * s.value * k,
+            kind: Kind::MatchingSize,
+            source: Source::Size {
+                value: s.value,
+                ids: s.ids.clone(),
+            },
+        })
+        .collect()
+}
+
+/// One axis of a resize.
+struct ResizeAxis {
+    axis: Axis,
+    anchor: f64,
+    /// The edges at the press.
+    start: (f64, f64),
+    factor: f64,
+    /// Both edges move about the middle (centre scaling, or the other axis
+    /// of a side handle that keeps the shape).
+    centre: bool,
+}
+
+impl ResizeAxis {
+    fn new(axis: Axis, r: &Resize, start: &Rect) -> Self {
+        let ((lo, hi), anchor, factor) = match axis {
+            Axis::X => ((start.x0, start.x1), r.anchor.x, r.fx),
+            Axis::Y => ((start.y0, start.y1), r.anchor.y, r.fy),
+        };
+        let centre = r.centre || (anchor - (lo + hi) / 2.0).abs() <= 1e-9;
+        Self {
+            axis,
+            anchor,
+            start: (lo, hi),
+            factor,
+            centre,
+        }
+    }
+
+    /// The edges at `factor` that are not at the anchor.
+    fn moving(&self, factor: f64) -> Vec<Moving> {
+        let a = self.anchor;
+        [(Feature::Start, self.start.0), (Feature::End, self.start.1)]
+            .into_iter()
+            .map(|(feature, e)| Moving {
+                feature,
+                at: a + factor * (e - a),
+            })
+            .filter(|m| (m.at - a).abs() > 1e-9)
+            .collect()
+    }
+
+    /// Snaps the moving edges at `factor` against `scene`.
+    fn snap(&self, factor: f64, scene: &Scene) -> Option<AxisSnap> {
+        let moving = self.moving(factor);
+        if moving.is_empty() {
+            return None;
+        }
+        let extra: Vec<(Feature, Line)> = if scene.targets.matching_sizes {
+            moving
+                .iter()
+                .flat_map(|m| {
+                    size_lines(
+                        self.axis,
+                        m.at,
+                        self.anchor,
+                        self.centre,
+                        scene.tolerance_mm,
+                        scene.index,
+                    )
+                    .into_iter()
+                    .map(|l| (m.feature, l))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        snap_axis(self.axis, &moving, &extra, scene)
+    }
+
+    /// The factor that puts the winning edge on its line, and how far it
+    /// moved; `None` when nothing is near or the factor would be too small.
+    fn best(&self, scene: &Scene, min_factor: f64) -> Option<(f64, f64, Match)> {
+        let snap = self.snap(self.factor, scene)?;
+        let winner = snap.matches.first()?.clone();
+        let e0 = match winner.moving {
+            Feature::Start => self.start.0,
+            _ => self.start.1,
+        };
+        let factor = (winner.line.at - self.anchor) / (e0 - self.anchor);
+        (factor.is_finite() && factor >= min_factor).then_some((factor, snap.offset.abs(), winner))
+    }
+}
+
+/// Snaps a handle drag: the moving edges to the lines of a move (without
+/// equal spacing) and to matching sizes. Free, each axis on its own; with
+/// `uniform`, the nearer axis decides the factor of both, and the other
+/// shows its matches only when it then lies on a line. When both edges of
+/// an axis move, the nearer decides and the other mirrors it. A snap that
+/// needs a factor below `min_factor` is not taken. `None` when nothing
+/// snaps.
+pub fn snap_resize(r: &Resize, scene: &Scene) -> Option<ResizeSnap> {
+    let start = r.start.abs();
+    let x = ResizeAxis::new(Axis::X, r, &start);
+    let y = ResizeAxis::new(Axis::Y, r, &start);
+    let bx = r.moves_x.then(|| x.best(scene, r.min_factor)).flatten();
+    let by = r.moves_y.then(|| y.best(scene, r.min_factor)).flatten();
+    let (fx, fy, decided) = if r.uniform {
+        let won = match (bx, by) {
+            (Some(a), Some(b)) => {
+                if b.1 < a.1 {
+                    b
+                } else {
+                    a
+                }
+            }
+            (a, b) => a.or(b)?,
+        };
+        (won.0, won.0, vec![won.2])
+    } else {
+        if bx.is_none() && by.is_none() {
+            return None;
+        }
+        let fx = bx.as_ref().map_or(r.fx, |b| b.0);
+        let fy = by.as_ref().map_or(r.fy, |b| b.0);
+        (fx, fy, bx.into_iter().chain(by).map(|b| b.2).collect())
+    };
+    // What lines up at the new factors: the pairs that are now on a line.
+    let exact = Scene {
+        tolerance_mm: EPS,
+        ..*scene
+    };
+    let mut matches: Vec<Match> = Vec::new();
+    for (ax, f, moves) in [(&x, fx, r.moves_x), (&y, fy, r.moves_y)] {
+        if let Some(s) = moves.then(|| ax.snap(f, &exact)).flatten() {
+            matches.extend(s.matches);
+        }
+    }
+    // The match that decided comes first.
+    let first = |m: &Match| {
+        decided.iter().any(|d| {
+            d.axis == m.axis
+                && d.moving == m.moving
+                && d.line.kind == m.line.kind
+                && (d.line.at - m.line.at).abs() <= EPS
+        })
+    };
+    matches.sort_by_key(|m| !first(m));
+    Some(ResizeSnap { fx, fy, matches })
 }
 
 #[cfg(test)]

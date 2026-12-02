@@ -359,3 +359,177 @@ fn equal_spacing_keeps_the_nearest_200_on_both_sides() {
     assert!(close(lo, -30.0 * 99.0 - 10.0), "{lo}");
     assert!(close(hi, 30.0 * 100.0), "{hi}");
 }
+
+fn resize(start: Rect, anchor: Point, fx: f64, fy: f64) -> Resize {
+    Resize {
+        start,
+        anchor,
+        fx,
+        fy,
+        uniform: false,
+        centre: false,
+        moves_x: true,
+        moves_y: true,
+        min_factor: 0.01,
+    }
+}
+
+#[test]
+fn a_free_corner_snaps_each_axis() {
+    let idx = TargetIndex::new(vec![], None);
+    let r = resize(
+        Rect::new(20.0, 20.0, 70.0, 70.0),
+        Point::new(20.0, 20.0),
+        1.43,
+        1.0,
+    );
+    let s = snap_resize(&r, &scene(&idx, Some(GRID))).unwrap();
+    assert!(close(s.fx, 1.4), "{}", s.fx);
+    assert!(close(s.fy, 1.0));
+}
+
+#[test]
+fn a_uniform_corner_follows_the_nearer_axis() {
+    let idx = TargetIndex::new(vec![], None);
+    let mut r = resize(
+        Rect::new(20.0, 20.0, 70.0, 80.0),
+        Point::new(20.0, 20.0),
+        1.45,
+        1.45,
+    );
+    r.uniform = true;
+    let s = snap_resize(&r, &scene(&idx, Some(GRID))).unwrap();
+    assert!(close(s.fx, 1.4) && close(s.fy, 1.4));
+    assert!(s.matches.iter().all(|m| m.axis == Axis::X));
+}
+
+#[test]
+fn a_side_handle_snaps_only_its_axis() {
+    let idx = TargetIndex::new(vec![], None);
+    let mut r = resize(
+        Rect::new(20.0, 21.0, 70.0, 71.0),
+        Point::new(20.0, 46.0),
+        1.43,
+        1.0,
+    );
+    r.moves_y = false;
+    let s = snap_resize(&r, &scene(&idx, Some(GRID))).unwrap();
+    assert!(close(s.fx, 1.4) && close(s.fy, 1.0));
+    assert!(s.matches.iter().all(|m| m.axis == Axis::X));
+}
+
+#[test]
+fn centre_scaling_mirrors_the_nearer_edge() {
+    let idx = TargetIndex::new(vec![], None);
+    let mut r = resize(
+        Rect::new(22.0, 20.0, 72.0, 70.0),
+        Point::new(47.0, 45.0),
+        1.14,
+        1.0,
+    );
+    r.centre = true;
+    r.moves_y = false;
+    let s = snap_resize(&r, &scene(&idx, Some(GRID))).unwrap();
+    assert!(close(s.fx, 1.08), "{}", s.fx);
+}
+
+#[test]
+fn the_width_matches_another_objects_width() {
+    let idx = TargetIndex::new(vec![cand(7, Rect::new(200.0, 200.0, 280.0, 250.0))], None);
+    let mut r = resize(
+        Rect::new(20.0, 20.0, 70.0, 70.0),
+        Point::new(20.0, 20.0),
+        1.57,
+        1.0,
+    );
+    r.moves_y = false;
+    let s = snap_resize(&r, &scene(&idx, None)).unwrap();
+    assert!(close(s.fx, 1.6), "{}", s.fx);
+    let m = &s.matches[0];
+    assert_eq!(m.line.kind, Kind::MatchingSize);
+    assert!(
+        matches!(&m.line.source, Source::Size { value, ids } if close(*value, 80.0) && ids == &vec![7])
+    );
+}
+
+#[test]
+fn a_matching_size_with_centre_scaling() {
+    let idx = TargetIndex::new(vec![cand(7, Rect::new(200.0, 200.0, 280.0, 250.0))], None);
+    let mut r = resize(
+        Rect::new(20.0, 20.0, 70.0, 70.0),
+        Point::new(45.0, 45.0),
+        1.57,
+        1.0,
+    );
+    r.centre = true;
+    r.moves_y = false;
+    let s = snap_resize(&r, &scene(&idx, None)).unwrap();
+    assert!(close(s.fx, 1.6), "{}", s.fx);
+}
+
+#[test]
+fn two_objects_of_one_size_are_one_target_and_both_show() {
+    let idx = TargetIndex::new(
+        vec![
+            cand(7, Rect::new(200.0, 200.0, 280.0, 250.0)),
+            cand(8, Rect::new(200.0, 260.0, 280.0, 290.0)),
+        ],
+        None,
+    );
+    let lines = size_lines(Axis::X, 98.5, 20.0, false, 4.0, &idx);
+    let at_100: Vec<_> = lines.iter().filter(|l| close(l.at, 100.0)).collect();
+    assert_eq!(at_100.len(), 1);
+    assert!(matches!(&at_100[0].source, Source::Size { ids, .. } if ids == &vec![7, 8]));
+}
+
+#[test]
+fn a_snap_below_the_minimum_factor_is_not_taken() {
+    let idx = TargetIndex::new(vec![], None);
+    let mut r = resize(
+        Rect::new(20.0, 20.0, 70.0, 70.0),
+        Point::new(20.0, 20.0),
+        0.03,
+        1.0,
+    );
+    r.min_factor = 0.05; // the line at 20 would need a factor of 0
+    r.moves_y = false;
+    let s = snap_resize(&r, &scene(&idx, Some(GRID)));
+    assert!(s.is_none_or(|s| s.fx >= 0.05));
+}
+
+#[test]
+fn a_uniform_corner_shows_the_other_axis_when_it_lines_up_too() {
+    let idx = TargetIndex::new(vec![], None);
+    // 60 x 40 at 20,20 at 1.48: x1 = 108.8 is 1.2 from a grid line, y1 =
+    // 79.2 only 0.8, so y decides: 1.5. Then x1 = 110 is on a line too.
+    let mut r = resize(
+        Rect::new(20.0, 20.0, 80.0, 60.0),
+        Point::new(20.0, 20.0),
+        1.48,
+        1.48,
+    );
+    r.uniform = true;
+    let s = snap_resize(&r, &scene(&idx, Some(GRID))).unwrap();
+    assert!(close(s.fx, 1.5) && close(s.fy, 1.5), "{} {}", s.fx, s.fy);
+    assert!(s.matches.iter().any(|m| m.axis == Axis::X));
+    assert!(s.matches.iter().any(|m| m.axis == Axis::Y));
+}
+
+#[test]
+fn a_kept_side_handle_matches_the_height_about_its_middle() {
+    // The right side handle with Keep aspect: x grows from the left side, y
+    // about the middle (the anchor is the left side's midpoint). Only the
+    // height of the other object is near: 50 x 50 at 1.18 is 59 high, the
+    // other is 60 high, so y snaps to 60 and x follows.
+    let idx = TargetIndex::new(vec![cand(7, Rect::new(300.0, 300.0, 500.0, 360.0))], None);
+    let mut r = resize(
+        Rect::new(20.0, 20.0, 70.0, 70.0),
+        Point::new(20.0, 45.0),
+        1.18,
+        1.18,
+    );
+    r.uniform = true;
+    let s = snap_resize(&r, &scene(&idx, None)).unwrap();
+    assert!(close(s.fx, 1.2) && close(s.fy, 1.2), "{} {}", s.fx, s.fy);
+    assert!(matches!(&s.matches[0].line.source, Source::Size { value, .. } if close(*value, 60.0)));
+}
