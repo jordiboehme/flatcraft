@@ -321,10 +321,10 @@ impl super::FlatCraftApp {
         // The machine's folder as the runner sees it now, not as it was at
         // the click: the folder it found gone is the one to name.
         let folder = runner.frozen(id).and_then(|j| runner.folder_now(&j));
-        // Gone the same way the runner sees it: only "not found" counts.
-        let gone = folder.clone().filter(
-            |f| matches!(std::fs::metadata(f), Err(e) if e.kind() == std::io::ErrorKind::NotFound),
-        );
+        // Gone the same way the runner sees it.
+        let gone = folder
+            .clone()
+            .filter(|f| flatcraft_engine::machines::folder_gone(f));
         let req = FileRequest {
             title: picker_title(&view.name, &view.machine_name),
             directory: start_dir(folder.as_deref(), self.documents_dir.as_deref()),

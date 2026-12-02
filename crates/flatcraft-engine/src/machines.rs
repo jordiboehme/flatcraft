@@ -166,26 +166,47 @@ pub enum NeedsAsk {
     /// The machine remembers a folder, but none was picked yet (a new
     /// machine before its first send).
     NoFolderYet,
-    /// The remembered folder does not exist or is not a folder (an
-    /// unplugged drive, a renamed folder).
+    /// The remembered folder is gone (an unplugged drive, a renamed
+    /// folder; see [`folder_gone`]).
     Missing(PathBuf),
+    /// A file sits where the remembered folder should be. Nobody is
+    /// asked: a write fails with its reason.
+    NotAFolder(PathBuf),
     /// The remembered folder cannot be checked (no permission, say): the
     /// reason. It is not missing, and nothing makes it.
     Unreadable(PathBuf, String),
 }
 
-/// The folder a machine saves into, or why the person has to be asked.
+/// True if the folder `p` is gone: only "not found" counts. A folder that
+/// cannot be checked (no permission) or a file in its place is not gone:
+/// a write there fails with its reason. The one test the Send line,
+/// `machines.list`, the runner and the folder picker share.
+pub fn folder_gone(p: &Path) -> bool {
+    matches!(std::fs::metadata(p), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
+/// The folder a machine saves into, or why it cannot.
 pub fn save_folder(machine: &Machine) -> Result<PathBuf, NeedsAsk> {
     match &machine.save_to {
         SaveTo::Ask => Err(NeedsAsk::AlwaysAsk),
         SaveTo::Remember(None) => Err(NeedsAsk::NoFolderYet),
+        SaveTo::Remember(Some(p)) if folder_gone(p) => Err(NeedsAsk::Missing(p.clone())),
         SaveTo::Remember(Some(p)) => match std::fs::metadata(p) {
             Ok(m) if m.is_dir() => Ok(p.clone()),
-            Ok(_) => Err(NeedsAsk::Missing(p.clone())),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Err(NeedsAsk::Missing(p.clone())),
+            Ok(_) => Err(NeedsAsk::NotAFolder(p.clone())),
             Err(e) => Err(NeedsAsk::Unreadable(p.clone(), e.to_string())),
         },
     }
+}
+
+/// True if a send to the file machine `machine` waits for the person to
+/// pick a folder: it asks at every send, has no folder yet, or its folder
+/// is gone.
+pub fn needs_a_pick(machine: &Machine) -> bool {
+    matches!(
+        save_folder(machine),
+        Err(NeedsAsk::AlwaysAsk | NeedsAsk::NoFolderYet | NeedsAsk::Missing(_))
+    )
 }
 
 /// Held for each read-modify-write of `machines.toml` in this process

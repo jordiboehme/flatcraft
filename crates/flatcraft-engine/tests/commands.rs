@@ -3611,6 +3611,18 @@ fn machines_session(
     s
 }
 
+/// [`machines_session`] with a window (somebody can pick a folder).
+fn machines_session_with_window(
+    dir: &tempfile::TempDir,
+    folder: std::path::PathBuf,
+    prefs: Preferences,
+    change: impl FnOnce(&mut flatcraft_engine::machines::Machines),
+) -> Session {
+    let mut s = machines_session(dir, folder, prefs, change);
+    s.has_ui = true;
+    s
+}
+
 fn developer() -> Preferences {
     Preferences {
         developer: true,
@@ -3736,7 +3748,7 @@ fn send_waits_for_a_folder(s: &mut Session) -> u64 {
 fn an_agent_send_to_an_ask_machine_waits_for_a_folder() {
     let dir = tempfile::tempdir().unwrap();
     let out = tempfile::tempdir().unwrap();
-    let mut s = machines_session(
+    let mut s = machines_session_with_window(
         &dir,
         out.path().to_path_buf(),
         Preferences::default(),
@@ -3757,7 +3769,7 @@ fn an_agent_send_to_a_machine_without_a_folder_waits_for_a_folder() {
         flatcraft_engine::machines::SaveTo::Remember(Some(gone.clone())),
     ] {
         let dir = tempfile::tempdir().unwrap();
-        let mut s = machines_session(
+        let mut s = machines_session_with_window(
             &dir,
             out.path().to_path_buf(),
             Preferences::default(),
@@ -3775,7 +3787,7 @@ fn an_agent_send_to_a_machine_without_a_folder_waits_for_a_folder() {
 fn a_folder_wait_is_released_by_the_person_and_written() {
     let dir = tempfile::tempdir().unwrap();
     let out = tempfile::tempdir().unwrap();
-    let mut s = machines_session(
+    let mut s = machines_session_with_window(
         &dir,
         out.path().to_path_buf(),
         Preferences::default(),
@@ -3810,7 +3822,7 @@ fn jobs_start_does_not_answer_a_folder_wait() {
         allow_agent_cuts: true,
         ..Preferences::default()
     };
-    let mut s = machines_session(&dir, out.path().to_path_buf(), prefs, |m| {
+    let mut s = machines_session_with_window(&dir, out.path().to_path_buf(), prefs, |m| {
         m.list[0].save_to = flatcraft_engine::machines::SaveTo::Ask
     });
     let id = send_waits_for_a_folder(&mut s);
@@ -3836,7 +3848,7 @@ fn jobs_start_does_not_answer_a_folder_wait() {
 fn an_agent_can_cancel_a_folder_wait() {
     let dir = tempfile::tempdir().unwrap();
     let out = tempfile::tempdir().unwrap();
-    let mut s = machines_session(
+    let mut s = machines_session_with_window(
         &dir,
         out.path().to_path_buf(),
         Preferences::default(),
@@ -3850,8 +3862,8 @@ fn an_agent_can_cancel_a_folder_wait() {
     assert!(names_in(out.path()).is_empty());
 }
 
-/// machines.set_folder sets a machine's folder (switching it to
-/// "remember"); the next send needs no pick.
+/// machines.set_folder sets a machine's folder; the next send needs no
+/// pick.
 #[test]
 fn machines_set_folder_sets_and_remembers() {
     let dir = tempfile::tempdir().unwrap();
@@ -3860,7 +3872,7 @@ fn machines_set_folder_sets_and_remembers() {
         &dir,
         out.path().to_path_buf(),
         Preferences::default(),
-        |m| m.list[0].save_to = flatcraft_engine::machines::SaveTo::Ask,
+        |m| m.list[0].save_to = flatcraft_engine::machines::SaveTo::Remember(None),
     );
     let id = machine_id(&s, "File Output");
     let cuts = out.path().join("cuts");
@@ -4163,4 +4175,70 @@ fn machines_list_hides_test_machines_without_developer() {
         .find(|m| m["name"] == "Bench")
         .unwrap_or_else(|| panic!("{v}"));
     assert_eq!(bench["kind"], "test", "{v}");
+}
+
+/// Without a window nobody can pick a folder: a send that would wait for
+/// one is refused, not queued, and says what to do instead.
+#[test]
+fn a_headless_send_that_needs_a_folder_is_refused() {
+    let out = tempfile::tempdir().unwrap();
+    let gone = out.path().join("unplugged");
+    for save_to in [
+        flatcraft_engine::machines::SaveTo::Remember(None),
+        flatcraft_engine::machines::SaveTo::Remember(Some(gone.clone())),
+        flatcraft_engine::machines::SaveTo::Ask,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = machines_session(
+            &dir,
+            out.path().to_path_buf(),
+            Preferences::default(),
+            |m| m.list[0].save_to = save_to.clone(),
+        );
+        let e = s
+            .execute("job.send", json!({ "name": "wait" }), Origin::Agent)
+            .unwrap_err();
+        assert!(matches!(e, CommandError::Refused(_)), "{e}");
+        let text = e.to_string();
+        if save_to == flatcraft_engine::machines::SaveTo::Ask {
+            assert!(text.contains("asks where to save"), "{text}");
+        } else {
+            assert!(text.contains("machines.set_folder"), "{text}");
+        }
+        assert!(s.jobs.jobs().is_empty(), "nothing was queued");
+        assert!(names_in(out.path()).is_empty());
+    }
+}
+
+/// "Always ask" is the person's choice (Manage machines): an agent does
+/// not turn it into a remembered folder.
+#[test]
+fn machines_set_folder_refuses_an_always_ask_machine() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let mut s = machines_session(
+        &dir,
+        out.path().to_path_buf(),
+        Preferences::default(),
+        |m| m.list[0].save_to = flatcraft_engine::machines::SaveTo::Ask,
+    );
+    let id = machine_id(&s, "File Output");
+    let e = s
+        .execute(
+            "machines.set_folder",
+            json!({ "machine_id": id, "folder": out.path() }),
+            Origin::Agent,
+        )
+        .unwrap_err();
+    assert_eq!(
+        e,
+        CommandError::Refused(
+            "This machine asks where to save each file. The person chose that in Manage machines."
+                .into()
+        )
+    );
+    assert_eq!(
+        stored_save_to(&dir),
+        flatcraft_engine::machines::SaveTo::Ask
+    );
 }

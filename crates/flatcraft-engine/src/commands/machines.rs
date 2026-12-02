@@ -76,7 +76,7 @@ command!(
     mutates: false,
     params: NoParams,
     run: run_list,
-    description: "The machines jobs are sent to (job.send machine_id). The person adds and removes machines in the window; an agent may only set a file machine's folder (machines.set_folder). Returns {machines: [{id, name, kind (usb: a plotter over USB; file: plotter commands written to a file; export: an SVG or DXF file for other cutting software; test: the developer's test machine, listed only while the developer preference is on; unknown: its plotter preset is missing), profile_id (its plotter preset, see profiles.get), ready (a job sent now runs without a folder from you: a file or export machine whose remembered folder exists, the test machine; USB cutting is not there yet), save_mode (file and export machines: \"remember\", it saves into the folder used last, or \"ask\", it asks where to save each file; null for the others), folder (file and export machines that remember: the folder, which may no longer exist, or \"no folder yet\"; null otherwise; set one the person gave you with machines.set_folder), queue (its jobs that are not finished)}]}.",
+    description: "The machines jobs are sent to (job.send machine_id). The person adds and removes machines in the window; an agent may only set the folder of a file machine that remembers its folder (machines.set_folder). Returns {machines: [{id, name, kind (usb: a plotter over USB; file: plotter commands written to a file; export: an SVG or DXF file for other cutting software; test: the developer's test machine, listed only while the developer preference is on; unknown: its plotter preset is missing), profile_id (its plotter preset, see profiles.get), ready (a job sent now runs without a folder from you: a file or export machine whose remembered folder exists, the test machine; USB cutting is not there yet), save_mode (file and export machines: \"remember\", it saves into the folder used last, or \"ask\", it asks where to save each file; null for the others), folder (file and export machines that remember: the folder, which may no longer exist, or \"no folder yet\"; null otherwise; set one the person gave you with machines.set_folder), queue (its jobs that are not finished)}]}.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -90,6 +90,10 @@ pub struct SetFolderParams {
     #[serde(default)]
     pub create_folder: bool,
 }
+
+/// Refusal of `machines.set_folder` on an "Always ask" machine.
+pub const ALWAYS_ASKS: &str =
+    "This machine asks where to save each file. The person chose that in Manage machines.";
 
 /// Refusal of a folder that is not there.
 pub fn folder_does_not_exist(dir: &std::path::Path) -> String {
@@ -121,6 +125,10 @@ fn run_set_folder(s: &mut Session, p: SetFolderParams, _: Origin) -> Result<Valu
             "{} does not save files, so it has no folder.",
             machine.name
         )));
+    }
+    // "Always ask" is the person's choice; an agent does not change it.
+    if machine.save_to == SaveTo::Ask {
+        return Err(CommandError::Refused(ALWAYS_ASKS.into()));
     }
     let folder = p.folder;
     if !folder.is_absolute() {
@@ -180,5 +188,5 @@ command!(
     session: true,
     params: SetFolderParams,
     run: run_set_folder,
-    description: "Sets the folder a File Output or export machine saves into: from now on job.send on that machine writes there (save_mode becomes remember). Use a folder the person gave you, as an absolute path. A folder that does not exist is refused, unless create_folder is true: set it only when the person agreed, and FlatCraft makes the folder with its missing parent folders. A folder inside the FlatCraft config directory is always refused. Machines that do not save files (a plotter, the test machine) are refused. Returns {machine_id, name, save_mode, folder, created}.",
+    description: "Sets the folder a File Output or export machine saves into: from now on job.send on that machine writes there. A machine set to ask where to save each file (save_mode ask) is refused: that is the person's choice in Manage machines. Use a folder the person gave you, as an absolute path. A folder that does not exist is refused, unless create_folder is true: set it only when the person agreed, and FlatCraft makes the folder with its missing parent folders. A folder inside the FlatCraft config directory is always refused. Machines that do not save files (a plotter, the test machine) are refused. Returns {machine_id, name, save_mode, folder, created}.",
 );

@@ -1501,10 +1501,9 @@ fn needs_folder(job: &FrozenJob, folder: Option<&PathBuf>) -> bool {
         job.steps.first().map(|s| &s.payload),
         Some(Payload::Simulate(_))
     );
-    let gone = |f: &PathBuf| matches!(std::fs::metadata(f), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
     matches!(job.profile.transport, TransportSpec::File { .. })
         && !simulated
-        && folder.is_none_or(gone)
+        && folder.is_none_or(|f| crate::machines::folder_gone(f))
 }
 
 /// Writes an export file `<name>.<ext>` (`<name>-2.<ext>` and so on when

@@ -119,10 +119,26 @@ pub fn folder_missing(dir: &Path) -> String {
     )
 }
 
-/// Checks the folder of a file machine's send at the click. A machine
-/// with no folder to save into (it asks at every send, has no folder yet,
-/// or its folder is gone) is not refused: its job waits for the person to
-/// pick one (`CheckReason::Folder`). FlatCraft never makes the folder at
+/// Without a window: a send to an "Always ask" machine.
+pub fn headless_asks(machine: &str) -> String {
+    format!(
+        "The machine '{machine}' asks where to save each file, and there is no FlatCraft window to ask in. Send from the window, or pick another machine."
+    )
+}
+
+/// Without a window: a send to a machine with no folder yet, or whose
+/// folder is gone.
+pub fn headless_no_folder(machine: &str) -> String {
+    format!(
+        "The machine '{machine}' has no folder to save into, and there is no FlatCraft window to pick one. Set a folder the person gave you with machines.set_folder, then send again."
+    )
+}
+
+/// Checks the folder of a file machine's send at the click. With a
+/// window, a machine with no folder to save into (it asks at every send,
+/// has no folder yet, or its folder is gone) is not refused: its job
+/// waits for the person to pick one (`CheckReason::Folder`). Without a
+/// window nobody could pick, so the send is refused. FlatCraft never makes the folder at
 /// a send. An agent's folder is never inside the config dir (checked
 /// again at the write).
 fn file_folder(s: &Session, machine: &Machine, origin: Origin) -> Result<(), CommandError> {
@@ -133,6 +149,13 @@ fn file_folder(s: &Session, machine: &Machine, origin: Origin) -> Result<(), Com
             "The save folder of the machine '{}' is not an absolute path. Set a full path, like /Users/me/Cuts or C:\\Cuts.",
             p.display()
         )));
+    }
+    if !s.has_ui && machines::needs_a_pick(machine) {
+        return Err(CommandError::Refused(if machine.save_to == SaveTo::Ask {
+            headless_asks(&machine.name)
+        } else {
+            headless_no_folder(&machine.name)
+        }));
     }
     // Also a folder that is gone: an agent's job never waits to write
     // into the config dir, or into a folder that cannot be resolved.

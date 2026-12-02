@@ -1445,7 +1445,7 @@ impl MachineChoice {
             .collect();
         let asks = machine.as_ref().is_some_and(|m| {
             plotter.is_some_and(|p| matches!(p.transport, TransportSpec::File { .. }))
-                && machines::save_folder(m).is_err()
+                && machines::needs_a_pick(m)
         });
         Self {
             machines,

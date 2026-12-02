@@ -126,14 +126,23 @@ fn a_missing_folder_needs_asking() {
     let gone = dir.path().join("gone");
     m.list[0].save_to = SaveTo::Remember(Some(gone.clone()));
     assert_eq!(save_folder(&m.list[0]), Err(NeedsAsk::Missing(gone)));
-    // A file is not a folder.
+    assert!(flatcraft_engine::machines::needs_a_pick(&m.list[0]));
+    // A file is not a folder: it cannot be saved into, but nobody is
+    // asked either; the write fails with its reason (one predicate for
+    // the Send line, machines.list and the runner).
     let file = dir.path().join("file");
     std::fs::write(&file, "x").unwrap();
     m.list[0].save_to = SaveTo::Remember(Some(file.clone()));
-    assert_eq!(save_folder(&m.list[0]), Err(NeedsAsk::Missing(file)));
+    assert_eq!(
+        save_folder(&m.list[0]),
+        Err(NeedsAsk::NotAFolder(file.clone()))
+    );
+    assert!(!flatcraft_engine::machines::needs_a_pick(&m.list[0]));
+    assert!(!flatcraft_engine::machines::folder_gone(&file));
     // No folder yet.
     m.list[0].save_to = SaveTo::Remember(None);
     assert_eq!(save_folder(&m.list[0]), Err(NeedsAsk::NoFolderYet));
+    assert!(flatcraft_engine::machines::needs_a_pick(&m.list[0]));
 }
 
 #[test]
