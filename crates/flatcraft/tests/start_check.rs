@@ -149,7 +149,9 @@ fn the_check_lists_machine_mat_material_and_blade() {
     assert!(!open.mat.is_empty());
     // Each line: its value, then a dimmed line under it, right of its box.
     beside(&h, "Machine", "Workbench test");
-    beside(&h, "Machine", &format!("{}, connected", open.model));
+    // The test machine says what it is, not the model it imitates.
+    assert!(open.test_machine);
+    beside(&h, "Machine", "Test machine, ready");
     beside(&h, "Mat", &open.mat);
     beside(&h, "Material", &open.material);
     beside(
@@ -203,6 +205,7 @@ fn check(reason: CheckReason, tool: ToolLine) -> Check {
         machine: "Workbench test".into(),
         model: "Test machine".into(),
         connected: true,
+        test_machine: true,
         step_index: 0,
         step_count: 1,
         step_name: "Cut".into(),

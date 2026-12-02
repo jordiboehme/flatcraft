@@ -71,6 +71,10 @@ pub const STOP_HINT: &str = "Ends the whole job here. The steps that did not run
 pub const TICK_HINT: &str = "Tick it once this is right on your machine. Ticking is optional: it only helps you keep track, and the start button works without it.";
 /// How long a check that opened by itself ignores clicks and keys: a
 /// click or key meant for something else never answers it.
+/// The line under the test machine's name: it moves nothing and is
+/// always ready.
+pub const TEST_MACHINE_LINE: &str = "Test machine, ready";
+
 pub const QUIET: std::time::Duration = std::time::Duration::from_millis(500);
 /// The largest side of the mat drawing, in points.
 pub const DRAWING: f32 = 160.0;
@@ -365,7 +369,9 @@ pub fn show(
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = metrics::SPACE_8;
             {
-                let connected = if c.connected {
+                let connected = if c.test_machine {
+                    TEST_MACHINE_LINE.to_string()
+                } else if c.connected {
                     format!("{}, connected", c.model)
                 } else {
                     format!("{}, not connected", c.model)

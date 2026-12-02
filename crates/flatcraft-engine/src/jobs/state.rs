@@ -94,8 +94,12 @@ pub struct Check {
     pub reason: CheckReason,
     pub job: String,
     pub machine: String,
+    /// The plotter model the machine is (the test machine names the model
+    /// it imitates).
     pub model: String,
     pub connected: bool,
+    /// The developer's test machine: it moves nothing and is always ready.
+    pub test_machine: bool,
     /// 0-based.
     pub step_index: usize,
     pub step_count: usize,

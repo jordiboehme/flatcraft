@@ -81,6 +81,7 @@ pub fn build(
         machine: machine.to_string(),
         model: job.profile.model.clone(),
         connected,
+        test_machine: job.profile.transport == flatcraft_device::TransportSpec::Test,
         step_index: i,
         step_count: job.steps.len(),
         step_name: step.step.name.clone(),
