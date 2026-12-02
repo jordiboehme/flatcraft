@@ -1946,7 +1946,7 @@ pub(crate) fn deliver_built(
             // Reports and errors name the folder as the person gave it.
             FileTransport::in_checked_dir(base, missing, extension.clone())
                 .with_shown_dir(dir)
-                .send_job(job, name, &mut s.byte_log)
+                .send_job(job, name, &mut s.byte_log, &mut flatcraft_device::NoControl)
         }
         TransportSpec::Usb { .. } => Err(TransportError::NotAvailable(USB_NOT_AVAILABLE.into())),
         // `send_built` answers a simulator send itself: nothing is delivered.
@@ -1961,6 +1961,7 @@ fn transport_error(e: TransportError) -> CommandError {
         TransportError::NotAvailable(msg) => CommandError::Refused(msg),
         e @ TransportError::Unsafe(_) => CommandError::Failed(e.to_string()),
         TransportError::Io(msg) => CommandError::Failed(msg),
+        e @ TransportError::Stopped => CommandError::Failed(e.to_string()),
     }
 }
 
