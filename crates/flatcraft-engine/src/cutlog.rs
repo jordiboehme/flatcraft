@@ -182,6 +182,10 @@ pub struct CutEntry {
     /// The job's steps; the fields above name the first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<LoggedStep>,
+    /// The job's picture: a PNG file name in [`THUMBNAIL_DIR`] (see
+    /// [`thumbnail_path`]), for the jobs list after a restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thumbnail: Option<String>,
     /// How it went: merged in from the outcome lines when the log is read,
     /// never written in this line.
     #[serde(skip)]
@@ -321,6 +325,31 @@ fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
 /// The log file in `config_dir`.
 pub fn path(config_dir: &Path) -> PathBuf {
     config_dir.join(FILE)
+}
+
+/// The folder beside the log that holds the job pictures.
+pub const THUMBNAIL_DIR: &str = "cut-log-thumbnails";
+
+/// The picture file of `entry`, when it has one. A name that is not a
+/// plain file name is ignored.
+pub fn thumbnail_path(config_dir: &Path, entry: &CutEntry) -> Option<PathBuf> {
+    let name = entry.thumbnail.as_deref()?;
+    let plain = !name.is_empty()
+        && !name.starts_with('.')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+    plain.then(|| config_dir.join(THUMBNAIL_DIR).join(name))
+}
+
+/// Stores `png` as the picture of the entry with id `entry_id` and returns
+/// its file name for [`CutEntry::thumbnail`].
+pub fn write_thumbnail(config_dir: &Path, entry_id: &str, png: &[u8]) -> std::io::Result<String> {
+    let dir = config_dir.join(THUMBNAIL_DIR);
+    std::fs::create_dir_all(&dir)?;
+    let name = format!("{entry_id}.png");
+    flatcraft_device::fsio::write_atomic(&dir.join(&name), png)?;
+    Ok(name)
 }
 
 /// Now, RFC 3339 UTC.
@@ -732,6 +761,7 @@ mod tests {
             machine: None,
             end: None,
             steps: Vec::new(),
+            thumbnail: None,
             outcome: None,
         }
     }

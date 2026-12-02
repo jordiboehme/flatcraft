@@ -1788,6 +1788,7 @@ fn log_entry(
         machine: None,
         end: None,
         steps: Vec::new(),
+        thumbnail: None,
         outcome: None,
     }
 }

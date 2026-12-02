@@ -38,6 +38,9 @@ struct ScriptState {
     sent: Vec<(String, String, Vec<u8>)>,
     /// Machines whose transports wait for a permit before each unit.
     gated: HashMap<String, usize>,
+    /// Machines whose transport waits for a permit right now, with the
+    /// unit it waits to do (1-based).
+    blocked: HashMap<String, usize>,
     /// Machines whose next send fails after its first unit, with this text.
     fail: HashMap<String, String>,
 }
@@ -57,6 +60,18 @@ impl Fake {
         *st.gated.get_mut(machine).unwrap() += n;
         self.0.cv.notify_all();
     }
+    /// Waits until the transport of `machine` waits for the permit of
+    /// unit `unit`.
+    fn wait_blocked(&self, machine: &str, unit: usize) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut st = self.0.state.lock().unwrap();
+        while st.blocked.get(machine) != Some(&unit) {
+            let now = Instant::now();
+            assert!(now < deadline, "{machine} never waited for unit {unit}");
+            st = self.0.cv.wait_timeout(st, deadline - now).unwrap().0;
+        }
+    }
+
     fn fail_next(&self, machine: &str, why: &str) {
         let mut st = self.0.state.lock().unwrap();
         st.fail.insert(machine.into(), why.into());
@@ -95,8 +110,11 @@ impl Transport for FakeTransport {
             {
                 let mut st = self.script.state.lock().unwrap();
                 while st.gated.get(&self.machine) == Some(&0) {
+                    st.blocked.insert(self.machine.clone(), k);
+                    self.script.cv.notify_all();
                     st = self.script.cv.wait(st).unwrap();
                 }
+                st.blocked.remove(&self.machine);
                 if let Some(n) = st.gated.get_mut(&self.machine) {
                     *n -= 1;
                 }
@@ -864,4 +882,76 @@ fn a_preparing_job_keeps_the_origin_of_the_click() {
     let own = b.submit("File Output", "mine");
     b.wait_done(own);
     assert_eq!(b.s.jobs.get(own).unwrap().origin, Origin::User);
+}
+
+#[test]
+fn a_pause_after_the_last_checkpoint_ends_with_its_step() {
+    let mut b = bench();
+    b.add_step("Draw", Tool::Blade);
+    b.fake.gate("Bench");
+    let id = b.submit("Bench", "rocket");
+    b.wait_waiting(id);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    // The last unit of step 1 is under way: its checkpoint has passed.
+    b.fake.release("Bench", 1);
+    b.fake.wait_blocked("Bench", UNITS);
+    b.s.jobs.pause(id);
+    assert!(matches!(b.state(id), JobState::Paused { .. }));
+    b.fake.release("Bench", 1);
+    // Step 1 finishes; step 2 waits for its check and then runs.
+    b.wait_check(id, 1);
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.fake.release("Bench", UNITS);
+    b.wait_done(id);
+    assert_eq!(steps(&b.s.jobs, id), [StepState::Done, StepState::Done]);
+}
+
+#[test]
+fn a_cancel_right_after_the_pick_is_not_lost() {
+    let b = bench();
+    let once = std::sync::atomic::AtomicBool::new(true);
+    b.s.jobs.set_pick_hook(move |r, id| {
+        if once.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            r.cancel(id);
+        }
+    });
+    let first = b.submit("Bench", "first");
+    let second = b.submit("Bench", "second");
+    // The worker moved on to the second job, so it is done with the first.
+    b.wait_waiting(second);
+    assert_eq!(b.state(first), JobState::Cancelled);
+    assert!(b.fake.sent().is_empty());
+}
+
+#[test]
+fn a_panicking_listener_does_not_block_the_machine() {
+    let b = bench();
+    b.s.jobs.on_change(Box::new(|| {
+        if std::thread::current()
+            .name()
+            .is_some_and(|n| n.starts_with("jobs "))
+        {
+            panic!("a broken listener");
+        }
+    }));
+    let first = b.submit("File Output", "first");
+    b.wait_done(first);
+    let second = b.submit("File Output", "second");
+    b.wait_done(second);
+    assert_eq!(b.fake.sent().len(), 2);
+}
+
+#[test]
+fn the_cut_log_entry_names_the_job_picture() {
+    let b = bench();
+    let id = b.submit("File Output", "tags");
+    b.wait_done(id);
+    let log = b.log();
+    let e = &log.entries[0];
+    assert!(e.thumbnail.is_some(), "{e:?}");
+    let file = cutlog::thumbnail_path(b.config.path(), e).unwrap();
+    assert!(file.starts_with(b.config.path().join(cutlog::THUMBNAIL_DIR)));
+    let png = std::fs::read(&file).unwrap();
+    assert!(png.starts_with(b"\x89PNG"), "the picture is a PNG");
+    assert_eq!(png, *b.s.jobs.get(id).unwrap().thumbnail);
 }

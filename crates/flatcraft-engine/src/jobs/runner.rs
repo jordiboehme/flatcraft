@@ -185,6 +185,9 @@ pub struct JobRunner {
     cv: Condvar,
     transports: Box<dyn TransportFactory>,
     listeners: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
+    /// Tests only: runs on a worker right after it picked a job, before
+    /// the job starts, without the state lock.
+    pick_hook: Mutex<Option<PickHook>>,
     /// Where the cut log and the machines are; `None`: neither is written.
     config_dir: Option<PathBuf>,
     /// The bytes the steps sent.
@@ -197,6 +200,33 @@ impl std::fmt::Debug for JobRunner {
         f.debug_struct("JobRunner")
             .field("config_dir", &self.config_dir)
             .finish_non_exhaustive()
+    }
+}
+
+/// A test hook (see [`JobRunner::set_pick_hook`]).
+type PickHook = Arc<dyn Fn(&JobRunner, JobId) + Send + Sync>;
+
+/// Gives a machine back when its worker thread ends by a panic, so the
+/// next job starts a new worker. A worker that ends normally gave the
+/// machine back under the lock already.
+struct WorkerGuard<'a> {
+    runner: &'a JobRunner,
+    machine: MachineId,
+}
+
+impl Drop for WorkerGuard<'_> {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        let mut g = self.runner.lock();
+        g.workers.remove(&self.machine);
+        let waiting = g.jobs.iter().any(|e| {
+            e.machine == self.machine && matches!(e.state, JobState::Preparing | JobState::Queued)
+        });
+        if waiting {
+            self.runner.ensure_worker(&mut g, &self.machine);
+        }
     }
 }
 
@@ -239,6 +269,7 @@ impl JobRunner {
             cv: Condvar::new(),
             transports,
             listeners: Mutex::default(),
+            pick_hook: Mutex::default(),
             config_dir,
             byte_log: Mutex::default(),
             me: me.clone(),
@@ -263,7 +294,11 @@ impl JobRunner {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         for f in listeners {
-            f();
+            // A listener that panics is reported and skipped: it must never
+            // take a worker down with it.
+            if catch_unwind(AssertUnwindSafe(|| f())).is_err() {
+                eprintln!("warning: a job listener panicked");
+            }
         }
     }
 
@@ -568,6 +603,16 @@ impl JobRunner {
             .map(Entry::view)
     }
 
+    /// Tests only: `f` runs on a worker right after it picked job `id` from
+    /// its queue and let go of the state lock, before the job starts.
+    #[doc(hidden)]
+    pub fn set_pick_hook(&self, f: impl Fn(&JobRunner, JobId) + Send + Sync + 'static) {
+        *self
+            .pick_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(f));
+    }
+
     /// Calls `f` after every change of a job, on the thread that changed
     /// it, without any lock of the runner held.
     pub fn on_change(&self, f: Box<dyn Fn() + Send + Sync>) {
@@ -592,6 +637,10 @@ impl JobRunner {
 
     /// The worker of `machine`: runs its jobs in order until none is left.
     fn work(&self, machine: MachineId) {
+        let _guard = WorkerGuard {
+            runner: self,
+            machine: machine.clone(),
+        };
         loop {
             let next = {
                 let mut g = self.lock();
@@ -615,6 +664,14 @@ impl JobRunner {
                     }
                 }
             };
+            let hook = self
+                .pick_hook
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            if let Some(hook) = hook {
+                hook(self, next.0);
+            }
             if let (id, Some(job)) = next {
                 let run = catch_unwind(AssertUnwindSafe(|| self.run(id, &job)));
                 if run.is_err() {
@@ -653,6 +710,13 @@ impl JobRunner {
             let Some(e) = g.entry(id) else {
                 return Ok(false);
             };
+            // A cancel or stop since the job was picked wins.
+            if e.state == JobState::Cancelled {
+                return Ok(false);
+            }
+            if e.stop {
+                return Err(());
+            }
             let connected = machines::kind(&job.profile) == MachineKind::Test;
             let c = check::build(reason, job, &e.machine_name, connected, i, &before);
             e.go = false;
@@ -712,6 +776,8 @@ impl JobRunner {
                     break;
                 }
                 e.step = i;
+                // A pause belongs to the step it was asked in.
+                e.pause = false;
                 e.progress = 0.0;
                 e.estimate_s = job.steps[i].estimate_s;
                 e.steps[i].1 = StepState::Running;
@@ -736,6 +802,9 @@ impl JobRunner {
                 Ok(files) => {
                     e.steps[i].1 = StepState::Done;
                     e.files.extend(files);
+                    // A pause asked after the step's last checkpoint ends
+                    // with the step.
+                    e.pause = false;
                 }
                 Err(StepEnd::Stopped) => {
                     e.steps[i].1 = StepState::Stopped;
@@ -905,8 +974,16 @@ impl JobRunner {
                     state: *state,
                 })
                 .collect(),
+            thumbnail: None,
             outcome: None,
         };
+        let mut entry = entry;
+        if !job.thumbnail.is_empty() {
+            match cutlog::write_thumbnail(dir, &entry.id, &job.thumbnail) {
+                Ok(name) => entry.thumbnail = Some(name),
+                Err(e) => eprintln!("warning: cannot store the job's picture: {e}"),
+            }
+        }
         if let Err(e) = cutlog::append(dir, &entry) {
             eprintln!("warning: the job ran, but the cut log could not be written: {e}");
         }
