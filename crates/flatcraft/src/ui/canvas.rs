@@ -286,8 +286,7 @@ pub fn pattern_drag_layout(
     let Drag::PatternSize { handle, start, .. } = d else {
         return None;
     };
-    let (tp, size) = pattern_drag_size(snap, d)?;
-    let f = flatcraft_engine::patterns::frontier(&tp.tests, &tp.ladder);
+    let (f, size) = pattern_drag_size(snap, d)?;
     let layout = match size {
         PatternSize::Width(w) => f.for_width(w),
         PatternSize::Height(h) => f.for_height(h),
@@ -303,13 +302,16 @@ pub fn pattern_drag_layout(
     Some((page, layout))
 }
 
-/// The pattern a [`Drag::PatternSize`] sizes and the size it sets now:
-/// the pointer's width or height, held at the smallest the tests allow
-/// and the most the command takes.
-fn pattern_drag_size<'a>(
-    snap: &'a Snapshot,
+/// The width table of the pattern a [`Drag::PatternSize`] sizes (one
+/// cache lookup) and the size it sets now: the pointer's width or height,
+/// held at the smallest the tests allow and the most the command takes.
+fn pattern_drag_size(
+    snap: &Snapshot,
     d: &Drag,
-) -> Option<(&'a flatcraft_core::test_pattern::TestPattern, PatternSize)> {
+) -> Option<(
+    std::sync::Arc<flatcraft_engine::patterns::Frontier>,
+    PatternSize,
+)> {
     let Drag::PatternSize {
         id,
         handle,
@@ -334,7 +336,7 @@ fn pattern_drag_size<'a>(
         .max(min)
         .min(flatcraft_engine::patterns::OPEN_HEIGHT_MM.max(min));
     Some((
-        tp,
+        f,
         if handle % 2 == 1 {
             PatternSize::Width(v)
         } else {
