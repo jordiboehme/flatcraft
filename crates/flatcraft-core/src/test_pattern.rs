@@ -212,10 +212,19 @@ impl Ladder {
     }
 
     /// Five squares, two apart, starting 4 below the material's force, held
-    /// so the top stays inside `force_range`.
+    /// so the top stays inside `force_range`. When the range is too narrow
+    /// the step shrinks to 1, then the count down to 2. If even that does not
+    /// fit (`hi == lo`), the result is `{lo, 1, 2}` and `check` refuses it
+    /// with the message that the ladder would pass the highest force.
     pub fn default_for(material_force: u8, force_range: [u8; 2]) -> Ladder {
-        let (step, count) = (2u8, 5u8);
         let [lo, hi] = force_range;
+        let fits = |step: u8, count: u8| {
+            u32::from(lo) + u32::from(step) * u32::from(count - 1) <= u32::from(hi)
+        };
+        let (step, count) = [(2u8, 5u8), (1, 5), (1, 4), (1, 3), (1, 2)]
+            .into_iter()
+            .find(|&(step, count)| fits(step, count))
+            .unwrap_or((1, 2));
         let span = step * (count - 1);
         let highest_start = hi.saturating_sub(span).max(lo);
         Ladder {

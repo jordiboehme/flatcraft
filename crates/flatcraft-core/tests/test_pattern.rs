@@ -144,3 +144,56 @@ fn pattern_round_trips_in_project_json() {
     let json = serde_json::to_value(&plain).unwrap();
     assert!(json.get("test_pattern").is_none());
 }
+
+fn lad(start_force: u8, step: u8, count: u8) -> Ladder {
+    Ladder {
+        start_force,
+        step,
+        count,
+    }
+}
+
+#[test]
+fn ladder_edges_are_refused_or_accepted() {
+    assert!(lad(0, 1, 2).check([1, 33]).is_err());
+    assert!(lad(34, 1, 2).check([1, 33]).is_err());
+    assert!(lad(25, 2, 5).check([1, 33]).is_ok());
+    assert!(lad(26, 2, 5).check([1, 33]).is_err());
+    assert!(lad(5, 1, 0).check([1, 33]).is_err());
+}
+
+#[test]
+fn default_ladder_always_passes_check() {
+    for lo in 1..=40u8 {
+        for hi in (lo + 1)..=40u8 {
+            for material in lo..=hi {
+                let l = Ladder::default_for(material, [lo, hi]);
+                assert_eq!(
+                    l.check([lo, hi]),
+                    Ok(()),
+                    "{lo}..{hi} material {material}: {l:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn keys_and_ladder_round_trip_in_json() {
+    assert_eq!(
+        serde_json::to_value(SCurve).unwrap(),
+        serde_json::json!("s_curve")
+    );
+    for t in PatternTest::ALL {
+        assert_eq!(serde_json::to_value(t).unwrap(), serde_json::json!(t.key()));
+        let back: PatternTest = serde_json::from_value(serde_json::json!(t.key())).unwrap();
+        assert_eq!(back, t);
+    }
+    let l = lad(12, 2, 5);
+    let v = serde_json::to_value(l).unwrap();
+    assert_eq!(
+        v,
+        serde_json::json!({"start_force": 12, "step": 2, "count": 5})
+    );
+    assert_eq!(serde_json::from_value::<Ladder>(v).unwrap(), l);
+}
