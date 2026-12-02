@@ -1363,3 +1363,70 @@ fn the_position_fields_of_a_pattern_are_its_page() {
         "{before:?} {after:?}"
     );
 }
+
+#[test]
+fn a_tiny_pattern_on_screen_still_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = pattern_window(&dir, |_, _| {});
+    let before = page_of(&s, id);
+    // Zoomed far out: the page is smaller on screen than the side
+    // handles' pick areas need, so its middle is no handle.
+    let rect = app(&h).ui.prepare.canvas_rect;
+    let px = (2.0 * canvas::HANDLE_PICK) / before.width() as f32;
+    let c = before.center();
+    let v = CanvasView {
+        offset: rect.center().to_vec2() - egui::vec2(c.x as f32, c.y as f32) * px,
+        px_per_mm: px,
+    };
+    {
+        let p = &mut app_mut(&mut h).ui.prepare;
+        p.view = v;
+        p.fit_pending = false;
+    }
+    h.run_plan();
+    let undo = common::undo_len(&s);
+    let from = v.mm_to_screen(c);
+    let to = from + egui::vec2(20.0, 0.0);
+    common::prepare::drag(&mut h, from, to);
+    h.run_plan();
+    let after = page_of(&s, id);
+    assert!(
+        (after.width() - before.width()).abs() < 1e-9,
+        "{before:?} {after:?}"
+    );
+    assert!(after.x0 - before.x0 > 1.0, "it moved: {before:?} {after:?}");
+    assert_eq!(common::undo_len(&s), undo + 1);
+}
+
+#[test]
+fn a_group_holding_a_pattern_has_no_handles() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = pattern_window(&dir, |_, _| {});
+    let square = import_square(&s);
+    let g = run(&s, "object.group", json!({ "ids": [id, square] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    run(&s, "object.select", json!({ "ids": [g] }));
+    h.run_plan();
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    let b = canvas::selection_box(&snap).unwrap();
+    let v = view_around(&mut h, b);
+    for i in 0..8 {
+        h.hover_at(grip(&v, b, i));
+        h.run_plan();
+        h.run_plan();
+        assert!(
+            !matches!(
+                cursor(&h),
+                egui::CursorIcon::ResizeNwSe
+                    | egui::CursorIcon::ResizeNeSw
+                    | egui::CursorIcon::ResizeHorizontal
+                    | egui::CursorIcon::ResizeVertical
+            ),
+            "handle {i}: {:?}",
+            cursor(&h)
+        );
+        assert!(app(&h).ui.prepare.rotate_cursor.is_none(), "handle {i}");
+    }
+}

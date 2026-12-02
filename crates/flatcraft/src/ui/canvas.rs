@@ -397,8 +397,19 @@ fn grips(snap: &Snapshot) -> Grips {
     }
 }
 
-/// Whether handle `i` is shown and grabbed for a box of `screen` size. A
-/// pattern's sides always show: it has no corners to crowd.
+/// Whether handle `i` grabs the pointer for a box of `screen` size. A
+/// pattern's side on a box too small on screen (the rule of
+/// [`handle_shown`]) is drawn but not grabbed, so the tiny box still
+/// moves instead of being all handles.
+fn grip_picked(grips: Grips, i: usize, screen: Rect) -> bool {
+    match grips {
+        Grips::Sides => i >= 4 && handle_shown(i, screen),
+        _ => grip_shown(grips, i, screen),
+    }
+}
+
+/// Whether handle `i` is shown for a box of `screen` size. A pattern's
+/// sides always show: it has no corners to crowd.
 fn grip_shown(grips: Grips, i: usize, screen: Rect) -> bool {
     match grips {
         Grips::All => handle_shown(i, screen),
@@ -852,7 +863,7 @@ fn hit_test(snap: &Snapshot, view: &CanvasView, at: Pos2) -> Hit {
         let grips = grips(snap);
         // The corners first: they win where handles overlap.
         for (i, c) in handle_points(b).into_iter().enumerate() {
-            if grip_shown(grips, i, screen) && view.mm_to_screen(c).distance(at) <= HANDLE_PICK {
+            if grip_picked(grips, i, screen) && view.mm_to_screen(c).distance(at) <= HANDLE_PICK {
                 return Hit::Handle(i);
             }
         }
