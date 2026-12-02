@@ -909,14 +909,10 @@ pub fn row_dimmed(
 /// label column. The switch is a [`metrics::ICON_COMPACT`] box with a tick
 /// while it is on, centred in a [`metrics::CONTROL`] square. It reads as
 /// a checkbox named `label`, with its state, to a screen reader. With
-/// `why` it is dimmed and takes no click, and its hover card ends with
-/// `why`. Returns the row; a click on it means "switch it".
+/// `why` it is dimmed and takes no click, and its hover card says `why`
+/// first, as every dimmed row's does. Returns the row; a click on it means "switch it".
 pub fn switch_row(ui: &mut Ui, label: &str, card: &str, on: bool, why: Option<&str>) -> Response {
     let enabled = why.is_none();
-    let text = match why {
-        Some(why) => format!("{card} {why}"),
-        None => card.to_string(),
-    };
     let resp = ui
         .add_enabled_ui(enabled, |ui| {
             let w = ui.available_width();
@@ -972,7 +968,7 @@ pub fn switch_row(ui: &mut Ui, label: &str, card: &str, on: bool, why: Option<&s
     } else {
         resp
     };
-    groups::card(&resp, label, &text, None, false);
+    groups::card(&resp, label, card, why, false);
     resp
 }
 

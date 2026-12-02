@@ -8,6 +8,10 @@ use egui::Ui;
 use flatcraft_core::numexpr::{Field, Kind};
 use flatcraft_core::test_pattern::{LADDER_AVAILABLE, Ladder, PatternTest, Preset, TestPattern};
 use flatcraft_engine::patterns::{self, OPEN_HEIGHT_MM};
+
+/// The largest width or height a field takes: the most
+/// `object.set_test_pattern` accepts (a pattern on a long roll).
+const MAX_SIDE_MM: f64 = OPEN_HEIGHT_MM;
 use serde_json::{Value, json};
 
 use super::super::calc::{self, Number};
@@ -180,6 +184,11 @@ fn body(
     actions: &mut Vec<Action>,
 ) {
     let doc_id = snap.doc_id;
+    // The fields' edits are kept per document and object: an edit begun
+    // on one pattern never lands on another after the selection or the
+    // document changed (its field is then not drawn, so the edit ends
+    // with nothing sent).
+    let key = (doc_id, id);
     let set = |mut params: Value| {
         params["id"] = json!(id);
         Action::run(doc_id, "object.set_test_pattern", params)
@@ -212,10 +221,10 @@ fn body(
         smallest(f.min_height()),
         calc::hint(Kind::Length)
     );
-    if let Some(v) = mm_row(ui, "Width", &width_card, "width", w) {
+    if let Some(v) = mm_row(ui, "Width", &width_card, (key, "width"), w) {
         actions.push(set(json!({ "width_mm": v })));
     }
-    if let Some(v) = mm_row(ui, "Height", &height_card, "height", h) {
+    if let Some(v) = mm_row(ui, "Height", &height_card, (key, "height"), h) {
         actions.push(set(json!({ "height_mm": v })));
     }
 
@@ -229,7 +238,7 @@ fn body(
         }
         if t == PatternTest::ForceLadder {
             let range = snap.plotter.as_ref().map_or([1, 33], |p| p.force_range);
-            if let Some(l) = ladder_rows(ui, &tp.ladder, on, range) {
+            if let Some(l) = ladder_rows(ui, key, &tp.ladder, on, range) {
                 actions.push(set(json!({
                     "ladder": {
                         "start_force": l.start_force,
@@ -244,12 +253,18 @@ fn body(
 
 /// A row with a millimetre field named `label`, showing `value`; the
 /// typed value when it changed.
-fn mm_row(ui: &mut Ui, label: &str, card: &str, salt: &str, value: f64) -> Option<f64> {
+fn mm_row(
+    ui: &mut Ui,
+    label: &str,
+    card: &str,
+    salt: ((u64, u64), &str),
+    value: f64,
+) -> Option<f64> {
     let mut v = value;
     let mut typed = false;
     blocks::row(ui, label, card, None, |ui| {
         let w = ui.available_width() - unit_width(ui, "mm") - ui.spacing().item_spacing.x;
-        let spec = Number::new(Field::length().positive().range(0.0, OPEN_HEIGHT_MM))
+        let spec = Number::new(Field::length().positive().range(0.0, MAX_SIDE_MM))
             .decimals(0, 2)
             .unit("mm")
             .width(w);
@@ -273,7 +288,13 @@ fn unit_width(ui: &Ui, unit: &str) -> f32 {
 /// The force ladder's rows under its switch: Start force, Step, Squares
 /// and the forces they give. Dimmed while the ladder waits for Steps or
 /// is off. Returns the new ladder when a value was typed.
-fn ladder_rows(ui: &mut Ui, ladder: &Ladder, on: bool, range: [u8; 2]) -> Option<Ladder> {
+fn ladder_rows(
+    ui: &mut Ui,
+    key: (u64, u64),
+    ladder: &Ladder,
+    on: bool,
+    range: [u8; 2],
+) -> Option<Ladder> {
     let why = if !LADDER_AVAILABLE {
         Some(LADDER_WAITS)
     } else if !on {
@@ -313,7 +334,7 @@ fn ladder_rows(ui: &mut Ui, ladder: &Ladder, on: bool, range: [u8; 2]) -> Option
                 .width(ui.available_width());
             let (r, typed) = calc::number(
                 ui,
-                ("flatcraft-pattern-ladder", salt),
+                ("flatcraft-pattern-ladder", key, salt),
                 enabled,
                 value,
                 &spec,

@@ -622,10 +622,76 @@ fn typing_a_width_repacks() {
         (p["width_mm"].as_f64().unwrap() - want).abs() < 1e-9,
         "{p} {want}"
     );
-    // Below the smallest is refused and says the smallest.
+    // Below the smallest is refused, and the message names the smallest.
     type_in_field(&mut h, "Width", "20");
     let p2 = pattern_state(&s, id);
     assert_eq!(p2["width_mm"], p["width_mm"]);
+    let smallest = format!(
+        "The narrowest this test pattern can be is {:.1} mm",
+        (f.min_width() * 10.0 - 1e-6).ceil() / 10.0
+    );
+    let toasts: Vec<String> = app(&h).ui.toasts.iter().map(|t| t.text.clone()).collect();
+    assert!(
+        toasts.iter().any(|t| t.contains(&smallest)),
+        "{smallest} in {toasts:?}"
+    );
+}
+
+#[test]
+fn a_width_typed_for_one_pattern_never_lands_on_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, first) = pattern_window(&dir, |_, _| {});
+    let second = run(&s, "tools.test_patterns", json!({}))["id"]
+        .as_u64()
+        .unwrap();
+    run(&s, "object.select", json!({ "ids": [first] }));
+    h.run_plan();
+    let before = [pattern_state(&s, first), pattern_state(&s, second)];
+    // Typing begins in the first pattern's Width...
+    h.get_by_role_and_label(Role::TextInput, "Width").click();
+    h.run_plan();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_plan();
+    h.get_by_role_and_label(Role::TextInput, "Width")
+        .type_text("150");
+    h.run_plan();
+    // ...then an agent selects the other pattern, and Enter is pressed.
+    run(&s, "object.select", json!({ "ids": [second] }));
+    h.run_plan();
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    h.run_plan();
+    let after = [pattern_state(&s, first), pattern_state(&s, second)];
+    assert_eq!(after[1], before[1], "the other pattern is untouched");
+    // The first gets the width typed for it, or nothing.
+    assert!(
+        after[0] == before[0] || after[0]["width_mm"].as_f64() == Some(150.0),
+        "{:?}",
+        after[0]
+    );
+    // The same in another document: a new one, then back.
+    run(&s, "object.select", json!({ "ids": [first] }));
+    h.run_plan();
+    h.get_by_role_and_label(Role::TextInput, "Width").click();
+    h.run_plan();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_plan();
+    h.get_by_role_and_label(Role::TextInput, "Width")
+        .type_text("160");
+    h.run_plan();
+    run(&s, "document.new", json!({}));
+    let other = run(&s, "tools.test_patterns", json!({}))["id"]
+        .as_u64()
+        .unwrap();
+    h.run_plan();
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    h.run_plan();
+    assert_eq!(
+        pattern_state(&s, other)["width_mm"].as_f64(),
+        before[0]["width_mm"].as_f64(),
+        "the pattern of the new document keeps its width"
+    );
 }
 
 #[test]
