@@ -2,9 +2,10 @@
 //! image has no use for millions of samples, but it must never lose the
 //! places worth a look.
 
-use flatcraft_path::WASTE_SEG;
+use flatcraft_path::Toolpath;
 use kurbo::Point;
 
+use crate::metrics::{Class, class};
 use crate::{END_TO_END_LIMIT_MM, SimResult};
 
 /// One sample as a view draws it.
@@ -23,8 +24,9 @@ pub struct DisplaySample {
     pub toolpath: usize,
     /// The run of that toolpath.
     pub run: usize,
-    /// A blade-down waste move: a swivel, a lead-in, an overshoot or the
-    /// drop point.
+    /// A blade-down waste move: a swivel, a lead-in, an overshoot, the
+    /// drop point or a toolpath that is no design cut (a weed box or line,
+    /// the alignment stroke).
     pub waste: bool,
     /// The move into this sample pushes the blade from behind.
     pub pushed: bool,
@@ -43,7 +45,8 @@ pub fn is_cut_move(a: &DisplaySample, b: &DisplaySample) -> bool {
 /// one straight move, so a sample between them is not a vertex.
 const STRAIGHT: f64 = 1e-9;
 
-/// At most about `max_points` samples of `r`, for drawing.
+/// At most about `max_points` samples of `r`, the run of `toolpaths`, for
+/// drawing.
 ///
 /// Kept always, whatever `max_points` says, are only the real problems: a
 /// path sample farther than [`END_TO_END_LIMIT_MM`] from its line, a
@@ -60,14 +63,16 @@ const STRAIGHT: f64 = 1e-9;
 /// 3. every other sample.
 ///
 /// A waste move's deviation (its distance to the nearest line) is not a
-/// problem by itself: it lies in waste on purpose.
-pub fn decimate(r: &SimResult, max_points: usize) -> Vec<DisplaySample> {
+/// problem by itself: it lies in waste on purpose. Waste is what the grade
+/// counts as waste, so a weed box far from the design is no problem
+/// either.
+pub fn decimate(r: &SimResult, toolpaths: &[Toolpath], max_points: usize) -> Vec<DisplaySample> {
     let samples = &r.trace.samples;
     let n = samples.len();
     if n == 0 {
         return Vec::new();
     }
-    let waste = |i: usize| samples[i].down && samples[i].seg == WASTE_SEG;
+    let waste = |i: usize| class(toolpaths, &samples[i]) == Class::Waste;
     let deviation = |i: usize| r.deviation_mm.get(i).copied().unwrap_or(f32::NAN);
     let spots: Vec<Point> = r.metrics.worst_spots.iter().map(|s| s.at).collect();
     // 0: must keep, 1 to 3: the groups of the doc comment.
@@ -144,7 +149,7 @@ pub fn decimate(r: &SimResult, max_points: usize) -> Vec<DisplaySample> {
 mod tests {
     use super::*;
     use crate::{SimSettings, TimeModel, run};
-    use flatcraft_path::{PathRef, Toolpath};
+    use flatcraft_path::{PathRef, WASTE_SEG};
 
     const SOURCE: PathRef = PathRef {
         object: flatcraft_core::document::ObjectId(1),
@@ -209,7 +214,7 @@ mod tests {
         assert!(all_pushed > 0, "the line that doubles back pushes");
         // The uncompensated corners give about 1250 bad samples: a
         // budget above that keeps the vertices too.
-        let shown = decimate(&r, 2000);
+        let shown = decimate(&r, &paths, 2000);
         assert!(shown.len() < n, "{} of {n}", shown.len());
         assert_eq!(shown.iter().filter(|s| bad(s)).count(), all_bad);
         assert_eq!(shown.iter().filter(|s| s.pushed).count(), all_pushed);
@@ -227,7 +232,7 @@ mod tests {
         // the t_mm order is the trace order
         assert!(shown.windows(2).all(|w| w[0].t_mm <= w[1].t_mm));
         // a large budget keeps everything
-        assert_eq!(decimate(&r, n + 10).len(), n);
+        assert_eq!(decimate(&r, &paths, n + 10).len(), n);
     }
 
     /// More than 10 000 runs, thinned far below their boundaries: no move
@@ -245,7 +250,7 @@ mod tests {
         };
         let r = run(&paths, Point::ZERO, &coarse, 5, &TimeModel::PROVISIONAL).unwrap();
         let runs = paths.len();
-        let shown = decimate(&r, 5_000);
+        let shown = decimate(&r, &paths, 5_000);
         assert!(shown.len() < 2 * runs, "the run boundaries were thinned");
         let travel_t: Vec<f64> = r
             .trace
@@ -282,7 +287,7 @@ mod tests {
             &TimeModel::PROVISIONAL,
         )
         .unwrap();
-        let shown = decimate(&r, 1);
+        let shown = decimate(&r, &paths, 1);
         let all_bad = path_bad(&r);
         let bad = shown
             .iter()
@@ -298,6 +303,7 @@ mod tests {
                     metrics: r.metrics.clone(),
                     seconds: 0.0,
                 },
+                &paths,
                 10
             )
             .is_empty()
