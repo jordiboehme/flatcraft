@@ -308,6 +308,10 @@ pub struct Object {
     /// objects together, each with its own source and settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<ObjectId>,
+    /// The tests, size and ladder when this object is a test pattern. Its
+    /// source and geometry are made again from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test_pattern: Option<crate::test_pattern::TestPattern>,
 }
 
 impl Object {
@@ -338,6 +342,7 @@ impl Object {
             frame: Rect::ZERO,
             link_group: None,
             parent: None,
+            test_pattern: None,
         }
     }
 
@@ -399,6 +404,7 @@ impl Object {
             && self.cut == other.cut
             && self.keep == other.keep
             && self.link == other.link
+            && self.test_pattern == other.test_pattern
             && self.local_bounds == other.local_bounds
             && self.frame == other.frame
             && self.transform.scale_x == other.transform.scale_x
@@ -413,6 +419,7 @@ impl Object {
             && self.cut == other.cut
             && self.keep == other.keep
             && self.link == other.link
+            && self.test_pattern == other.test_pattern
             && self.local_bounds == other.local_bounds
             && self.frame == other.frame
             && self.transform.scale_x == other.transform.scale_x
@@ -434,6 +441,7 @@ impl Object {
         self.cut = from.cut;
         self.keep = from.keep;
         self.link = from.link.clone();
+        self.test_pattern = from.test_pattern.clone();
         self.transform.scale_x = from.transform.scale_x;
         self.transform.scale_y = from.transform.scale_y;
     }
@@ -692,6 +700,7 @@ impl Document {
             frame: Rect::ZERO,
             link_group: None,
             parent: None,
+            test_pattern: None,
         };
         object.local_bounds = bounds(&geometry).unwrap_or(Rect::ZERO);
         object.geometry = geometry;
