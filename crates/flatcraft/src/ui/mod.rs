@@ -1152,7 +1152,11 @@ impl FlatCraftApp {
                 .into_iter()
                 .chain(s.profiles.developer_plotters())
                 .find(|p| p.id == preset_id && !p.simulator);
-            info.map(|info| {
+            // Plotters over USB wait for USB support.
+            let usb = s.profiles.plotter(preset_id).is_ok_and(|p| {
+                flatcraft_engine::machines::kind(&p) == flatcraft_engine::machines::MachineKind::Usb
+            });
+            info.filter(|_| !usb).map(|info| {
                 let mut id = None;
                 let (fresh, written) =
                     flatcraft_engine::machines::Machines::update(&s.config_dir, &s.machines, |m| {
@@ -3194,7 +3198,18 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             // The compact Send of a narrow window, bottom right.
             bar: app.ui.cut.compact_send_rect,
         }),
-        Workspace::Home => None,
+        // Home has no canvas: the bottom-right corner, unless the
+        // Machines panel covers it (its footer holds Manage machines...);
+        // then the room left of the panel.
+        Workspace::Home => app.ui.machines.rect.map(|panel| toasts::Place {
+            canvas: egui::Rect::from_min_max(
+                egui::pos2(ctx.content_rect().left(), panel.top()),
+                egui::pos2(panel.left(), panel.bottom()),
+            ),
+            report: None,
+            pills: None,
+            bar: None,
+        }),
     };
     // The Machines panel covers the right side of the canvas: the
     // notices stay left of it.

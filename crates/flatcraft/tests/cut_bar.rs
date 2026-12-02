@@ -1535,3 +1535,49 @@ fn a_closed_document_forgets_its_machine_pick() {
     h.run_plan();
     assert!(!app(&h).ui.cut.machine_pick.contains_key(&doc));
 }
+
+#[test]
+fn the_cut_bar_add_dims_usb_kinds() {
+    let (dir, s, mut h) = cut_with_square();
+    no_tooltip_delay(&mut h);
+    open_machines(&mut h);
+    assert!(
+        h.get_by_label("Add Silhouette Cameo 2")
+            .accesskit_node()
+            .is_disabled()
+    );
+    // The list scrolls: bring the entry into view before pointing at it.
+    h.get_by_label("Add Silhouette Cameo 2").scroll_to_me();
+    h.run_plan();
+    h.get_by_label("Add Silhouette Cameo 2").hover();
+    wait(&mut h, "its card says why", |h| {
+        h.query_all_by_label_contains(flatcraft::ui::manage_machines::USB_WHY)
+            .next()
+            .is_some()
+    });
+    h.get_by_role_and_label(Role::Button, "Add Silhouette Cameo 2")
+        .click();
+    h.run_plan();
+    h.run_plan();
+    // Nothing added, the document keeps its plotter.
+    assert!(
+        !Machines::read(dir.path())
+            .unwrap()
+            .list
+            .iter()
+            .any(|m| m.profile_id == "silhouette-cameo-2")
+    );
+    assert_ne!(
+        s.lock().unwrap().doc().document.job.plotter_id,
+        "silhouette-cameo-2"
+    );
+    // The other kinds can still be added.
+    if h.query_by_label("Add Cricut Design Space (SVG)").is_none() {
+        open_machines(&mut h);
+    }
+    assert!(
+        !h.get_by_label("Add Cricut Design Space (SVG)")
+            .accesskit_node()
+            .is_disabled()
+    );
+}

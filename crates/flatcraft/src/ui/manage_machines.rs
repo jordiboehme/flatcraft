@@ -23,8 +23,9 @@ use std::sync::Arc;
 use egui::{Align, Layout, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
 use flatcraft_device::PresetInfo;
 use flatcraft_engine::jobs::JobId;
-use flatcraft_engine::jobs::state::{JobState, JobView, StepState};
+use flatcraft_engine::jobs::state::{CheckReason, JobState, JobView, StepState};
 use flatcraft_engine::machines::{self, MachineId, MachineKind, Machines, SaveTo};
+use flatcraft_engine::session::Origin;
 
 use super::dialog::{Answer, Dialog, Kind};
 use super::files::FileRequest;
@@ -95,6 +96,11 @@ const TEST_NOTE: &str =
 /// The kind line of a machine whose preset is gone.
 const PRESET_GONE: &str = "Its plotter preset is missing";
 
+/// The message when a typed name was refused and dropped.
+pub fn kept_name(why: &str, old: &str) -> String {
+    format!("{why} The name stays {old}.")
+}
+
 /// The title of the Remove question.
 pub fn remove_title(name: &str) -> String {
     format!("Remove {name}?")
@@ -154,8 +160,11 @@ pub struct ManageState {
     /// The name field's text, and the machine it belongs to.
     name: String,
     name_of: Option<MachineId>,
-    /// Why the last name was refused.
+    /// Why the name typed and stored with Enter was refused. It shows
+    /// under the field while the field has the keys.
     pub error: Option<String>,
+    /// Give the name field the keys again in the next frame.
+    refocus: bool,
     /// The open Remove question.
     pub remove: Option<RemoveAsk>,
     /// The folder each machine had before "Always ask", so "In this
@@ -196,7 +205,8 @@ pub struct RemoveAsk {
 enum Do {
     Close,
     Select(MachineId),
-    Rename(MachineId, String),
+    /// The name typed for a machine; `true` when Enter stored it.
+    Rename(MachineId, String, bool),
     SaveTo(MachineId, SaveTo),
     Choose(MachineId),
     Add(String),
@@ -563,6 +573,10 @@ fn details_ui(
         label(ui, t, NAME);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = metrics::SPACE_2;
+            if std::mem::take(&mut st.refocus) {
+                // A refused name: the field keeps the keys for a fix.
+                ui.memory_mut(|m| m.request_focus(name_id));
+            }
             let r = ui.add(
                 egui::TextEdit::singleline(&mut st.name)
                     .id(name_id)
@@ -576,7 +590,8 @@ fn details_ui(
                     st.name.clone_from(&row.name);
                     st.error = None;
                 } else if st.name != row.name {
-                    out.push(Do::Rename(row.id.clone(), st.name.clone()));
+                    let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    out.push(Do::Rename(row.id.clone(), st.name.clone(), enter));
                 }
             }
             if let Some(e) = &st.error {
@@ -716,20 +731,27 @@ impl FlatCraftApp {
         for a in asked {
             match a {
                 // A name typed and not stored yet is stored first; a
-                // refused one keeps the window and the machine, with the
-                // reason under the field.
+                // refused one is dropped (the machine keeps its name) and
+                // a message says why.
                 Do::Close => {
-                    if self.store_typed_name() {
-                        self.ui.manage.close();
-                        return;
-                    }
+                    self.store_typed_name();
+                    self.ui.manage.close();
+                    return;
                 }
                 Do::Select(id) => {
-                    if self.store_typed_name() {
-                        self.ui.manage.selected = Some(id);
-                    }
+                    self.store_typed_name();
+                    self.ui.manage.selected = Some(id);
                 }
-                Do::Rename(id, name) => self.rename_machine(&id, &name),
+                Do::Rename(id, name, enter) => match self.rename_machine(&id, &name) {
+                    Ok(()) => self.ui.manage.error = None,
+                    // Enter: the reason under the field, which keeps the
+                    // keys for a fix.
+                    Err(why) if enter => {
+                        self.ui.manage.error = Some(why);
+                        self.ui.manage.refocus = true;
+                    }
+                    Err(why) => self.drop_typed_name(&id, &why),
+                },
                 Do::SaveTo(id, to) => self.change_machine(&id, |m| m.save_to = to),
                 Do::Choose(id) => self.choose_folder(&id),
                 Do::Add(preset) => self.manage_add(&preset),
@@ -763,37 +785,46 @@ impl FlatCraftApp {
     }
 
     /// Stores the name typed into the field when it differs from the
-    /// machine's. False when it was refused (the field says why).
-    fn store_typed_name(&mut self) -> bool {
+    /// machine's. A refused one is dropped, with a message.
+    fn store_typed_name(&mut self) {
         let Some(id) = self.ui.manage.name_of.clone() else {
-            return true;
+            return;
         };
         let typed = self.ui.manage.name.clone();
-        self.rename_machine(&id, &typed);
-        self.ui.manage.error.is_none()
+        match self.rename_machine(&id, &typed) {
+            Ok(()) => self.ui.manage.error = None,
+            Err(why) => self.drop_typed_name(&id, &why),
+        }
+    }
+
+    /// Drops a refused name: the field shows the machine's name again and
+    /// a message says why.
+    fn drop_typed_name(&mut self, id: &MachineId, why: &str) {
+        let old = lock(&self.session).machines.get(id).map(|m| m.name.clone());
+        let m = &mut self.ui.manage;
+        m.error = None;
+        m.refocus = false;
+        // The field takes the stored name in the next frame.
+        m.name_of = None;
+        if let Some(old) = old {
+            self.toast(Toast::info(kept_name(why, &old)));
+        }
     }
 
     /// Renames machine `id`, unless another machine has that name or it is
-    /// empty: then the field says why and nothing is stored. The same
+    /// empty: then nothing is stored and the reason comes back. The same
     /// name stores nothing.
-    fn rename_machine(&mut self, id: &MachineId, name: &str) {
-        let check = {
+    fn rename_machine(&mut self, id: &MachineId, name: &str) -> Result<(), String> {
+        {
             let s = lock(&self.session);
             if s.machines.get(id).is_none_or(|m| m.name == name.trim()) {
-                drop(s);
-                self.ui.manage.error = None;
-                return;
+                return Ok(());
             }
-            let mut copy = s.machines.clone();
-            copy.rename(id, name)
-        };
-        if let Err(why) = check {
-            self.ui.manage.error = Some(why);
-            return;
+            s.machines.clone().rename(id, name)?;
         }
         let name = name.trim().to_string();
         self.change_machine(id, |m| m.name = name);
-        self.ui.manage.error = None;
+        Ok(())
     }
 
     /// Choose...: the system's folder picker, then the machine saves there.
@@ -816,9 +847,24 @@ impl FlatCraftApp {
             directory: super::sends::start_dir(folder.as_deref(), self.documents_dir.as_deref()),
             ..FileRequest::default()
         };
-        if let Some(dir) = self.files.pick_folder(&req) {
-            self.change_machine(id, |m| m.save_to = SaveTo::Remember(Some(dir)));
+        let Some(dir) = self.files.pick_folder(&req) else {
+            return;
+        };
+        self.change_machine(id, |m| m.save_to = SaveTo::Remember(Some(dir.clone())));
+        // Its jobs that wait for a folder go on into it, with the session
+        // lock released for the runner.
+        let runner = Arc::clone(&lock(&self.session).jobs);
+        for j in runner.jobs() {
+            if &j.machine == id
+                && matches!(&j.state, JobState::Waiting(c) if c.reason == CheckReason::Folder)
+            {
+                match runner.set_folder(j.id, dir.clone(), Origin::User) {
+                    Ok(()) => self.sends.resume(j.id),
+                    Err(e) => self.toast(Toast::error(super::person_text(&e))),
+                }
+            }
         }
+        self.reload_machines();
     }
 
     /// Add machine: a machine of preset `preset_id`, picked at once.
@@ -861,7 +907,10 @@ impl FlatCraftApp {
     /// Remove: asks first when the machine has queued jobs, else removes
     /// it at once. Nothing while a job runs on it.
     fn ask_remove(&mut self, id: &MachineId) {
-        let jobs = self.ui.machines.jobs();
+        // Read from the runner now, with the session lock released: a job
+        // sent since this frame's read must not be removed unasked.
+        let runner = Arc::clone(&lock(&self.session).jobs);
+        let jobs = runner.jobs();
         let mine: Vec<&JobView> = jobs
             .iter()
             .filter(|j| &j.machine == id && j.state.is_active())

@@ -321,6 +321,12 @@ fn renaming_to_a_used_name_is_refused() {
     rename(&mut h, "file output");
     assert_eq!(stored_one(&dir, &cricut).name, "Cricut Design Space (SVG)");
     h.get_by_label("Another machine is already called file output.");
+    // The field keeps the keys for a fix while the reason shows.
+    assert!(
+        h.get_by_role_and_label(Role::TextInput, manage::NAME)
+            .accesskit_node()
+            .is_focused()
+    );
     // An empty name too.
     rename(&mut h, "  ");
     assert_eq!(stored_one(&dir, &cricut).name, "Cricut Design Space (SVG)");
@@ -683,11 +689,78 @@ fn a_typed_name_is_kept_when_the_person_moves_on() {
     h.run_plan();
     assert!(!shown(&h));
     assert_eq!(stored_one(&dir, &file_output).name, "Office files");
-    // A refused name keeps the window open with the reason.
+    // A refused name is dropped when the window closes: the machine keeps
+    // its name and a message says why.
     open_from_panel(&mut h);
     type_name(&mut h, "garage cricut");
     click(&mut h, manage::DONE);
-    assert!(shown(&h));
-    h.get_by_label("Another machine is already called garage cricut.");
+    assert!(!shown(&h));
     assert_eq!(stored_one(&dir, &file_output).name, "Office files");
+    let why = manage::kept_name(
+        "Another machine is already called garage cricut.",
+        "Office files",
+    );
+    assert!(app(&h).ui.toasts.iter().any(|t| t.text == why), "{why}");
+    // Leaving the field for another machine drops it too.
+    open_from_panel(&mut h);
+    rename(&mut h, "garage cricut");
+    h.get_by_label("Another machine is already called garage cricut.");
+    pick(&mut h, "Garage Cricut");
+    assert!(
+        h.query_by_label("Another machine is already called garage cricut.")
+            .is_none()
+    );
+    assert_eq!(stored_one(&dir, &file_output).name, "Office files");
+    pick(&mut h, "Office files");
+    assert_eq!(name_field(&h), "Office files");
+}
+
+#[test]
+fn choosing_a_folder_in_manage_releases_waiting_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let spare = add_machine(
+        &s,
+        "file-output-gpgl-cameo2",
+        "Spare",
+        SaveTo::Remember(None),
+    );
+    let out = tempfile::tempdir().unwrap();
+    let picker = FakePicker::answering([out.path().to_path_buf()]);
+    let p = picker.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(p));
+    // An agent's send waits for a folder (an agent cannot pick one).
+    let s2 = s.clone();
+    let m = spare.0.clone();
+    let r = std::thread::spawn(move || {
+        flatcraft_engine::unlocked::execute(
+            &s2,
+            "job.send",
+            json!({ "machine_id": m }),
+            Origin::Agent,
+        )
+    })
+    .join()
+    .unwrap()
+    .unwrap();
+    assert_eq!(r["state"], json!("waiting"), "{r}");
+    let id = JobId(r["job_id"].as_u64().unwrap());
+    h.run_plan();
+    // The person picks the folder in Manage machines: the job goes on.
+    open_from_panel(&mut h);
+    pick(&mut h, "Spare");
+    click(&mut h, manage::CHOOSE);
+    step_until(&mut h, "the job is done", |_| {
+        job(&s, id).state == JobState::Done
+    });
+    assert_eq!(
+        stored_one(&dir, &spare).save_to,
+        SaveTo::Remember(Some(out.path().to_path_buf()))
+    );
+    let written: Vec<PathBuf> = std::fs::read_dir(out.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert!(!written.is_empty(), "the job wrote into the folder");
 }

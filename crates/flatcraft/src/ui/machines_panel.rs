@@ -218,12 +218,12 @@ impl MachinesPanel {
         c
     }
 
-    /// How many jobs the runner knows, ended ones too.
     /// Every job of the runner, oldest first, as last read.
     pub(crate) fn jobs(&self) -> Vec<JobView> {
         self.jobs.clone()
     }
 
+    /// How many jobs the runner knows, ended ones too.
     pub fn job_count(&self) -> usize {
         self.jobs.len()
     }

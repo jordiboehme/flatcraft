@@ -595,17 +595,18 @@ fn machine_combo(ui: &mut Ui, snap: &Snapshot, w: f32) -> Option<Picked> {
                 ui.separator();
                 heading(ui, ADD_HEADING, ADD_CARD);
                 for p in &choice.add {
-                    let r = ui.selectable_label(false, &p.name);
+                    let usb = choice.add_usb.contains(&p.id);
+                    let r = ui.add_enabled(!usb, egui::Button::selectable(false, &p.name));
                     let add = format!("Add {}", p.name);
                     set_name(ui, &r, &add);
                     groups::card(
                         &r,
                         &add,
                         &format!("Adds a machine called {} and sends this job there. {ADD_CARD}", p.name),
-                        None,
+                        usb.then_some(super::manage_machines::USB_WHY),
                         true,
                     );
-                    if r.clicked() {
+                    if r.clicked() && !usb {
                         picked = Some(Picked::Add(p.id.clone()));
                     }
                 }
@@ -1354,6 +1355,9 @@ pub struct MachineChoice {
     pub simulators: Vec<PresetInfo>,
     /// The kinds you have no machine of, to add one.
     pub add: Vec<PresetInfo>,
+    /// The ids in `add` of plotters over USB: listed, dimmed, never added
+    /// until USB support comes.
+    pub add_usb: Vec<String>,
     /// How many jobs of the machine are not finished: a send now queues
     /// behind them.
     pub ahead: usize,
@@ -1423,12 +1427,21 @@ impl MachineChoice {
             }
         }
         let have = |id: &str| s.machines.list.iter().any(|m| m.profile_id == id);
-        let add = plotters
+        let add: Vec<PresetInfo> = plotters
             .iter()
             .filter(|p| !p.simulator)
             .chain(developer_presets.iter().filter(|_| developer))
             .filter(|p| !have(&p.id))
             .cloned()
+            .collect();
+        let add_usb = add
+            .iter()
+            .filter(|p| {
+                s.profiles
+                    .plotter(&p.id)
+                    .is_ok_and(|x| machines::kind(&x) == machines::MachineKind::Usb)
+            })
+            .map(|p| p.id.clone())
             .collect();
         let asks = machine.as_ref().is_some_and(|m| {
             plotter.is_some_and(|p| matches!(p.transport, TransportSpec::File { .. }))
@@ -1439,6 +1452,7 @@ impl MachineChoice {
             machine,
             simulators,
             add,
+            add_usb,
             ahead: 0,
             written: None,
             asks,
