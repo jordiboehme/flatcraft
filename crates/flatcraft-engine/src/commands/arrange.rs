@@ -5,9 +5,10 @@ use kurbo::{Rect, Vec2};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::object::turn_groups;
 use super::{
-    arrange_bounds, command, common_box, cutting_area, ids_json, inside, knife_of, object_mut,
-    resolve_ids, translate, unit_leaves, units_of,
+    arrange_bounds, centred_turned_arrange_bounds, command, common_box, cutting_area, ids_json,
+    inside, knife_of, normalize_deg, object_mut, resolve_ids, translate, unit_leaves, units_of,
 };
 use crate::placement;
 use crate::session::{CommandError, Origin, Session};
@@ -236,6 +237,82 @@ pub struct AutoParams {
     #[serde(default = "default_spacing")]
     #[schemars(range(min = 0, max = 100))]
     pub spacing_mm: f64,
+    /// Lets objects turn by 90 degrees clockwise when that packs them
+    /// better (default false). Leave it off for material with a direction.
+    #[serde(default)]
+    pub allow_turning: bool,
+}
+
+/// What a turn and a move of a unit change, to put back exactly when the
+/// unit does not fit after all: each object's transform and each group's
+/// own angle.
+struct Saved {
+    objects: Vec<(ObjectId, flatcraft_core::transform::Transform)>,
+    groups: Vec<(ObjectId, f64)>,
+}
+
+impl Saved {
+    fn of(doc: &flatcraft_core::document::Document, unit: ObjectId) -> Self {
+        let tree = doc.tree();
+        Self {
+            objects: unit_leaves(doc, unit)
+                .iter()
+                .filter_map(|id| doc.get(*id).map(|o| (*id, o.transform)))
+                .collect(),
+            // Only the groups the turn changes: the unit and those in it.
+            groups: doc
+                .groups
+                .iter()
+                .filter(|g| tree.within(g.id, unit))
+                .map(|g| (g.id, g.rotation_deg))
+                .collect(),
+        }
+    }
+
+    fn restore(self, doc: &mut flatcraft_core::document::Document) -> Result<(), CommandError> {
+        for (id, t) in self.objects {
+            object_mut(doc, id)?.transform = t;
+        }
+        for (id, deg) in self.groups {
+            if let Some(g) = doc.group_node_mut(id) {
+                g.rotation_deg = deg;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Turns `unit` by [`placement::AUTO_TURN_DEG`] about `centre`, the
+/// centre of its box, as `object.rotate` turns one unit: every object's
+/// centre turns about it and its rotation grows by the angle, and a
+/// group's own angle with it.
+fn turn_unit(
+    doc: &mut flatcraft_core::document::Document,
+    unit: ObjectId,
+    centre: kurbo::Point,
+) -> Result<(), CommandError> {
+    let leaves = unit_leaves(doc, unit);
+    let members: Vec<kurbo::Point> = leaves
+        .iter()
+        .filter_map(|id| doc.get(*id))
+        .map(|o| o.transform.center_mm)
+        .collect();
+    let moved = placement::auto_turn(centre, &members);
+    for (id, c) in leaves.into_iter().zip(moved) {
+        let t = &mut object_mut(doc, id)?.transform;
+        t.center_mm = c;
+        t.rotation_deg = normalize_deg(t.rotation_deg + placement::AUTO_TURN_DEG);
+    }
+    turn_groups(doc, unit, placement::AUTO_TURN_DEG);
+    Ok(())
+}
+
+/// The true box of `o` on the mat after Auto arrange turns it about the
+/// centre of its box ([`placement::turned_box`]), `None` without a box.
+fn turned_arrange_bounds(o: &Object, mw: crate::cutgeom::Knife) -> Option<Rect> {
+    let b = arrange_bounds(o, mw)?;
+    let centred = centred_turned_arrange_bounds(o, mw)?;
+    Some(placement::turned_box(b, o.transform.center_mm, centred))
 }
 
 fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandError> {
@@ -271,19 +348,43 @@ fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandE
                 // An untraced picture by its image; nothing at all (an
                 // empty object without a frame) cannot be placed.
                 bounds: arrange_bounds(o, mw),
+                // A test pattern is always cut the right way round.
+                may_turn: o.test_pattern.is_none(),
+                // The true turned box, only when turning is allowed.
+                turned_bounds: if p.allow_turning {
+                    turned_arrange_bounds(o, mw)
+                } else {
+                    None
+                },
             };
             (key, item)
         })
         .collect();
     let objects = placement::auto_units(&leaves);
-    let plan = placement::auto_arrange(&objects, &chosen_units, area, p.spacing_mm);
-    let mut did_not_fit = plan.did_not_fit;
+    let plan =
+        placement::auto_arrange(&objects, &chosen_units, area, p.spacing_mm, p.allow_turning);
+    let mut did_not_fit = plan.did_not_fit.clone();
     let mut placed = Vec::new();
-    for (id, d) in plan.moves {
-        // Never report an object as placed unless it really is inside.
+    let mut turned = Vec::new();
+    for &(id, d) in &plan.moves {
+        let Some(centre) = plan.turn_of(&id) else {
+            // Never report an object as placed unless it really is inside.
+            if place_unit(doc, id, d, area, mw)? {
+                placed.push(id);
+            } else {
+                did_not_fit.push(id);
+            }
+            continue;
+        };
+        // The turn, then the move, in this one undo step; when the unit is
+        // not inside after all, both are taken back exactly.
+        let saved = Saved::of(doc, id);
+        turn_unit(doc, id, centre)?;
         if place_unit(doc, id, d, area, mw)? {
             placed.push(id);
+            turned.push(id);
         } else {
+            saved.restore(doc)?;
             did_not_fit.push(id);
         }
     }
@@ -292,6 +393,7 @@ fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandE
         "did_not_fit": ids_json(&did_not_fit),
         "fixed": ids_json(&plan.fixed),
         "hidden": ids_json(&plan.hidden),
+        "turned": ids_json(&turned),
     }))
 }
 
@@ -302,7 +404,7 @@ command!(
     mutates: true,
     params: AutoParams,
     run: run_auto,
-    description: "Packs objects into the cutting area, keeping rotation and size, in one undo step. ids are the objects to pack; an empty list means the current selection, and with nothing selected every visible object. Hidden objects are never packed and never obstacles; hidden objects among the ones to pack stay where they are and are listed in hidden. A picture that is not traced yet counts by its image. A whole group packs as one item with the common box of its visible members, and its members keep their places in it; the group's id is listed in the results. Members picked inside a group (some, not all of it) pack on their own, and the rest of their group stays where it is as one obstacle. Groups that are not chosen are obstacles as a whole. Every other visible object stays exactly where it is and is an obstacle: the packed objects fit around it, spacing_mm (default 5) away from it, and never overlap it. Packing works on bounding boxes: tallest first (equal heights in id order), each one at the free spot nearest the top of the cutting area, then nearest its left, with spacing_mm between packed objects. The same input always gives the same result. Objects that do not fit, or have nothing to place at all, keep their position and are listed in did_not_fit; they may overlap other objects. Origin the 0,0 of the grid printed on the mat, y down, units mm. Returns {placed: [id], did_not_fit: [id], fixed: [id] (the obstacles), hidden: [id]}.",
+    description: "Packs objects into the cutting area, keeping size, in one undo step. ids are the objects to pack; an empty list means the current selection, and with nothing selected every visible object. Hidden objects are never packed and never obstacles; hidden objects among the ones to pack stay where they are and are listed in hidden. A picture that is not traced yet counts by its image. A whole group packs as one item with the common box of its visible members, and its members keep their places in it; the group's id is listed in the results. Members picked inside a group (some, not all of it) pack on their own, and the rest of their group stays where it is as one obstacle. Groups that are not chosen are obstacles as a whole. Every other visible object stays exactly where it is and is an obstacle: the packed objects fit around it, spacing_mm (default 5) away from it, and never overlap it. Packing works on bounding boxes: it tries a few orders (tallest, widest, largest and longest first; equal ones in id order) and keeps the one that places the most objects, then ends highest, then narrowest. Each object goes to the free spot nearest the top of the cutting area, then nearest its left, with spacing_mm between packed objects. Rotation stays as it is unless allow_turning is true (default false): then an object may also turn by 90 degrees clockwise about the centre of its box (a whole group turns as one piece, its members with it, as object.rotate does), and it turns only when it fits only turned, or when its turned spot is strictly nearer the top, or as high and strictly nearer the left. Leave allow_turning off for material with a direction (wood grain, glitter, brushed metal, patterned or printed vinyl). The turn and the move are part of the one undo step. The same input always gives the same result. Objects that do not fit, or have nothing to place at all, keep their position and rotation and are listed in did_not_fit; they may overlap other objects. Origin the 0,0 of the grid printed on the mat, y down, units mm. Returns {placed: [id], did_not_fit: [id], fixed: [id] (the obstacles), hidden: [id], turned: [id] (the placed ones that turned)}.",
 );
 
 #[cfg(test)]

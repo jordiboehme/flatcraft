@@ -456,7 +456,7 @@ fn set_strategy_is_undoable_and_saved() {
 /// Task 10's check through the engine: host mode plans on the plotter's
 /// device grid, the emitted M and D points are exactly the planned points,
 /// and the device simulation of those points never pushes the blade. The
-/// test sheet of `tools.test_patterns`, on a calibrated, mirrored plotter
+/// test pattern of `tools.test_patterns` with every test, on a calibrated, mirrored plotter
 /// with a grid origin off the unit lattice.
 #[test]
 fn host_engine_job_sends_the_planned_device_grid() {
@@ -464,9 +464,13 @@ fn host_engine_job_sends_the_planned_device_grid() {
     let calibrated = "scale_x = 1.002\nscale_y = 0.998\nmedia = [{ id = \"mat-12x12\", name = \"Mat 12x12\", kind = \"Mat\", color = \"#FBF4E4\", width_mm = 304.8, height_mm = 330.2, calibrated = false, grid = { origin_x_mm = 0.37, origin_y_mm = 0.013, width_mm = 300.0, height_mm = 300.0 } }]\n[axis]\nmirror_x = true\nmirror_y = false\n";
     for (name, blade) in [("sheet-25", 0.25), ("sheet-30", 0.3)] {
         let mut s = host_session(&d, name, blade, blade, calibrated);
-        // The real test sheet: V tips 15 to 170 deg, circles r 0.5 to 25,
+        // The real test pattern: V tips 15 to 170 deg, circles r 0.5 to 25,
         // squares, a round hole, an S curve, the F and the rulers.
-        run(&mut s, "tools.test_patterns", json!({}));
+        run(
+            &mut s,
+            "tools.test_patterns",
+            json!({ "preset": "everything", "width_mm": 280 }),
+        );
         let input = JobInput::of(&s).unwrap();
         assert!(input.plotter.axis.mirror_x);
         let result = job::build_input(&input).unwrap();

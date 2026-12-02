@@ -71,8 +71,8 @@ README and to this table.
 | `trace` | The Trace dialog on the rocket with its preview |
 | `weeding` | The iron-on shirt sample in Cut with a weed box and weed lines |
 | `materials` | The Materials page of Settings |
-| `test-strip` | The test strip in Cut, up close, without the Cut panel |
-| `test-guide` | The test strip in Cut with the reading guide in the Cut panel |
+| `test-strip` | A test pattern in Cut, up close, without the Cut panel |
+| `test-guide` | A test pattern in Cut with the reading guide in the Cut panel |
 | `sample-gift-tags`, `sample-iron-on-shirt`, `sample-stencil` | The samples in Prepare |
 
 These slots are still placeholder SVGs, because their features are not built yet: `offset`, `text`,

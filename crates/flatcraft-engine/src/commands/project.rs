@@ -6,6 +6,7 @@ use std::sync::Arc;
 use flatcraft_core::document::{CutOptions, GroupId, Object, Source};
 use flatcraft_core::geometry::{CutPath, bounds};
 use flatcraft_core::project::{self, ProjectError};
+use flatcraft_core::test_pattern::TestPattern;
 use flatcraft_device::MediaKind;
 use kurbo::Rect;
 use serde::Deserialize;
@@ -19,12 +20,13 @@ use crate::session::{CommandError, DocState, Origin, Session};
 // ---------------------------------------------------------------- document.state
 
 fn object_json(o: &Object, bounds: Option<Rect>) -> Value {
-    let kind = match o.source {
-        Source::Svg { .. } => "svg",
-        Source::Raster { .. } => "raster",
+    let kind = match (&o.test_pattern, &o.source) {
+        (Some(_), _) => "test_pattern",
+        (None, Source::Svg { .. }) => "svg",
+        (None, Source::Raster { .. }) => "raster",
     };
     let t = &o.transform;
-    json!({
+    let mut v = json!({
         "id": o.id.0,
         "name": o.name,
         "kind": kind,
@@ -43,6 +45,25 @@ fn object_json(o: &Object, bounds: Option<Rect>) -> Value {
         "link": o.link.as_ref().map(|l| json!({ "path": l.path, "relative": l.relative })),
         "link_group": o.link_group.map(|g| g.0),
         "group": o.parent.map(|g| g.0),
+    });
+    if let Some(p) = &o.test_pattern {
+        v["test_pattern"] = test_pattern_json(o, p);
+    }
+    v
+}
+
+/// The pattern of a test pattern object for `document.state`: its tests,
+/// the side that was set, its page and the smallest page its tests allow.
+fn test_pattern_json(o: &Object, p: &TestPattern) -> Value {
+    let f = crate::patterns::frontier(&p.tests, &p.ladder);
+    json!({
+        "tests": p.tests,
+        "size": p.size,
+        "width_mm": o.frame.width(),
+        "height_mm": o.frame.height(),
+        "min_width_mm": f.min_width(),
+        "min_height_mm": f.min_height(),
+        "ladder": p.ladder,
     })
 }
 
@@ -885,8 +906,11 @@ fn rebuild_loaded(
     // members share the geometry `Arc`.
     let mut groups: Vec<(GroupId, Option<Shared>)> = Vec::new();
     for o in &mut document.objects {
+        // A test pattern is always made from its own tests, never from a
+        // group's geometry.
         let known = o
             .link_group
+            .filter(|_| o.test_pattern.is_none())
             .and_then(|g| groups.iter().find(|(id, _)| *id == g).cloned());
         // Members after the first say nothing the first did not say.
         let first = known.is_none();
@@ -925,8 +949,9 @@ fn rebuild_loaded(
             match anchored {
                 Some(a) => {
                     // Text in an SVG is set with the fonts of this
-                    // computer; other fonts give other shapes.
-                    let svg = matches!(o.source, Source::Svg { .. });
+                    // computer; other fonts give other shapes. A test
+                    // pattern is made of paths only, from its tests.
+                    let svg = matches!(o.source, Source::Svg { .. }) && o.test_pattern.is_none();
                     // A member unlinked on load was edited by hand; its
                     // saved bounds may belong to another source.
                     if first
@@ -980,8 +1005,28 @@ fn rebuild_loaded(
 type Shared = (Arc<Vec<CutPath>>, Rect, Rect);
 
 /// Rebuilds the geometry of `o` from its embedded source. A failure is a
-/// warning and `None`: the object opens without shapes.
-fn rebuild_shared(o: &Object, blade: f64, warnings: &mut Vec<String>) -> Option<Shared> {
+/// warning and `None`: the object opens without shapes. A test pattern is
+/// made again from its pattern, never from the saved bytes: its source
+/// bytes are replaced by the pattern's SVG, and its cut mode, strokes,
+/// threshold, scale, rotation, mirror and link group are set back to what
+/// a pattern always is.
+fn rebuild_shared(o: &mut Object, blade: f64, warnings: &mut Vec<String>) -> Option<Shared> {
+    if let Some(p) = &o.test_pattern {
+        let mut built = o.clone();
+        crate::patterns::object::build(&mut built, p.clone());
+        o.source = built.source;
+        // What a pattern always is, whatever the file says. The caller
+        // anchors the page with this transform.
+        o.cut.mode = built.cut.mode;
+        o.cut.strokes = built.cut.strokes;
+        o.cut.auto_threshold_mm = built.cut.auto_threshold_mm;
+        o.transform.scale_x = built.transform.scale_x;
+        o.transform.scale_y = built.transform.scale_y;
+        o.transform.rotation_deg = built.transform.rotation_deg;
+        o.transform.mirror = built.transform.mirror;
+        o.link_group = None;
+        return Some((built.geometry, built.local_bounds, built.frame));
+    }
     let (svg, bytes) = match &o.source {
         Source::Svg { bytes, .. } => (true, bytes),
         Source::Raster { bytes, .. } => (false, bytes),

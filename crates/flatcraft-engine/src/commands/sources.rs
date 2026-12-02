@@ -592,6 +592,19 @@ pub struct ReloadParams {
     pub ids: Vec<u64>,
 }
 
+/// Refuses a test pattern among `ids`: it is made from its tests, never
+/// from a file.
+fn refuse_pattern_file(s: &Session, ids: &[ObjectId]) -> Result<(), CommandError> {
+    let doc = &s.doc().document;
+    if ids
+        .iter()
+        .any(|id| doc.get(*id).is_some_and(|o| o.test_pattern.is_some()))
+    {
+        return Err(CommandError::Refused(super::object::PATTERN_NO_FILE.into()));
+    }
+    Ok(())
+}
+
 fn run_reload(s: &mut Session, p: ReloadParams, origin: Origin) -> Result<Value, CommandError> {
     run_reload_here(s, p, origin).map(|v| super::landed(s, v))
 }
@@ -599,14 +612,17 @@ fn run_reload(s: &mut Session, p: ReloadParams, origin: Origin) -> Result<Value,
 fn run_reload_here(s: &mut Session, p: ReloadParams, _: Origin) -> Result<Value, CommandError> {
     let ids: Vec<ObjectId> = if p.ids.is_empty() {
         let doc = &s.doc().document;
+        // A test pattern is made from its tests, never from a file.
         doc.objects
             .iter()
-            .filter(|o| o.link.is_some())
+            .filter(|o| o.link.is_some() && o.test_pattern.is_none())
             .map(|o| o.id)
             .collect()
     } else {
         // A group id reloads every object of the group.
-        expand_ids(&s.doc().document, &p.ids)?
+        let ids = expand_ids(&s.doc().document, &p.ids)?;
+        refuse_pattern_file(s, &ids)?;
+        ids
     };
     let (mut reloaded, mut unchanged, mut missing, mut failed) = (vec![], vec![], vec![], vec![]);
     let mut warnings = Vec::new();
@@ -689,6 +705,7 @@ fn relink_one(
     found: &mut Vec<Issue>,
 ) -> Result<bool, CommandError> {
     check_exists(&s.doc().document, id)?;
+    refuse_pattern_file(s, &[id])?;
     let kind = file_kind(path)?;
     let path = absolute(path);
     let o = s.doc().document.get(id).expect("checked above");

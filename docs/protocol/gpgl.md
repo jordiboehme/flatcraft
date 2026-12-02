@@ -270,6 +270,7 @@ test cut with half units. [1] U
 | 19 | What is the real blade offset? | `blade_offset_mm = 0.25` (0.3 in the host preset) | `tools.offset_series` on the target material: the tile with the cleanest corners and circles names the offset |
 | 20 | Does the time model hold? | `TimeModel::PROVISIONAL`: 10 mm/s per speed step on the longer axis, 0.15 s per lift | Time real jobs on the test sheet at speed 1, 5 and 10 and compare with `estimate_s` |
 | 21 | Where does the alignment stroke go, and how long is it? | No stroke; the first heading is assumed to be +x | Test cuts with strokes of 2, 3 and 5 mm outside the grid, then the first path's corners measured |
+| 22 | Does the Cameo 2 apply a new `FX` in the middle of a job? | Unknown. If yes, a force ladder is one job with an `FX` before each force group; if no, one job per step | A capture of a Studio job with two shapes on two forces, then a FlatCraft test cut of one job with an `FX` before each group, compared with two separate jobs |
 
 ## 9. M1 job sequence, exact bytes
 

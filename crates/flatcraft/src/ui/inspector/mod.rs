@@ -13,6 +13,7 @@
 pub mod blocks;
 pub mod job;
 pub mod object;
+pub mod pattern;
 pub mod tool_card;
 
 use egui::Ui;

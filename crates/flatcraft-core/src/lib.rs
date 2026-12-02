@@ -9,6 +9,7 @@ pub mod limits;
 pub mod nodes;
 pub mod numexpr;
 pub mod project;
+pub mod test_pattern;
 pub mod transform;
 pub mod undo;
 pub mod units;

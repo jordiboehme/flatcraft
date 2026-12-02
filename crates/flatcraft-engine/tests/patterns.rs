@@ -1,19 +1,25 @@
-//! Test pattern sheet and preview rendering.
+//! The test pattern: its tests as items, the width table, the SVG, the
+//! guide, and preview rendering.
 
+use std::collections::BTreeSet;
+use std::time::Instant;
+
+use flatcraft_core::document::ObjectId;
 use flatcraft_core::geometry::{CutPath, bounds};
+use flatcraft_core::test_pattern::{Ladder, PatternSize, PatternTest, Preset, TestPattern};
 use flatcraft_device::ProfileStore;
 use flatcraft_device::gpgl::quantize::to_device;
 use flatcraft_engine::job;
 use flatcraft_engine::patterns::{
-    self, NUMBER_MM, SHEET_MM, STRIP_MAX_HEIGHT_MM, STRIP_MIN_MM, STRIP_TIP_ANGLES, SheetLayout,
-    TIP_ANGLES, sheet, sheet_svg, strip_width,
+    self, GAP_MM, Item, Layout, MARGIN_MM, NUMBER_MM, TIP_ANGLES, frontier, item_paths, items,
+    layout, pattern_svg,
 };
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::preview::{PreviewKind, render_png};
 use flatcraft_engine::registry;
 use flatcraft_engine::session::{CommandError, Origin, Session};
 use flatcraft_import::svg::import_svg;
-use kurbo::{PathEl, Point, Rect, Shape};
+use kurbo::{PathEl, Point, Rect, Shape, Vec2};
 use serde_json::{Value, json};
 
 fn session(dir: &tempfile::TempDir) -> Session {
@@ -28,24 +34,6 @@ fn session(dir: &tempfile::TempDir) -> Session {
 fn run(s: &mut Session, id: &str, params: Value) -> Value {
     s.execute(id, params, Origin::User)
         .unwrap_or_else(|e| panic!("{id} failed: {e}"))
-}
-
-fn paths_of(svg: &str) -> Vec<CutPath> {
-    // The sheet's numbers and letters are outlines, so no fonts are needed.
-    import_svg(
-        svg.as_bytes(),
-        std::sync::Arc::new(usvg::fontdb::Database::new()),
-    )
-    .unwrap()
-    .paths
-}
-
-fn sheet_paths() -> Vec<CutPath> {
-    paths_of(&sheet_svg(SheetLayout::Square, SHEET_MM))
-}
-
-fn strip_paths(width: f64) -> Vec<CutPath> {
-    paths_of(&sheet_svg(SheetLayout::Strip, width))
 }
 
 const P: &str = "flatcraft-sheet-";
@@ -63,70 +51,289 @@ fn bounds_of(paths: &[&CutPath]) -> Rect {
     bounds(&owned).expect("paths have bounds")
 }
 
-/// The box of each test with its number, by test number.
-fn test_boxes(paths: &[CutPath]) -> std::collections::BTreeMap<u8, Rect> {
-    let mut out: std::collections::BTreeMap<u8, Rect> = Default::default();
-    for p in paths {
-        let n = patterns::test_number(p.label.as_deref().unwrap()).unwrap();
-        let b = p.path.bounding_box();
-        out.entry(n).and_modify(|r| *r = r.union(b)).or_insert(b);
-    }
-    out
-}
-
-/// The boxes of the units of the square sheet: each test with its
-/// number; the two rulers are one test but two units.
-fn units(paths: &[CutPath]) -> Vec<(String, Rect)> {
-    let mut out: Vec<(String, Rect)> = Vec::new();
-    for (n, b) in test_boxes(paths) {
-        if n != 5 {
-            out.push((n.to_string(), b));
-        }
-    }
-    let number = bounds_of(&labelled(paths, "5-number"));
-    let rx = bounds_of(&labelled(paths, "5-ruler-x"));
-    let ry = bounds_of(&labelled(paths, "5-ruler-y"));
-    // Each ruler has its own number: the one left of it.
-    let numbers = labelled(paths, "5-number");
-    assert_eq!(numbers.len(), 2, "both rulers are numbered");
-    let _ = number;
-    for (name, r) in [("ruler-x", rx), ("ruler-y", ry)] {
-        let mut b = r;
-        for n in &numbers {
-            let nb = n.path.bounding_box();
-            if (nb.y0 - r.y0).abs() < 1e-6 {
-                b = b.union(nb);
-            }
-        }
-        out.push((name.into(), b));
-    }
-    out
-}
-
 fn gap(a: &Rect, b: &Rect) -> f64 {
     let dx = (a.x0 - b.x1).max(b.x0 - a.x1);
     let dy = (a.y0 - b.y1).max(b.y0 - a.y1);
     dx.max(dy)
 }
 
+/// The labels of `paths` without the common prefix.
+fn labels(paths: &[CutPath]) -> BTreeSet<String> {
+    paths
+        .iter()
+        .map(|p| {
+            p.label
+                .as_deref()
+                .unwrap()
+                .strip_prefix(P)
+                .unwrap()
+                .to_string()
+        })
+        .collect()
+}
+
+const LADDER: Ladder = Ladder {
+    start_force: 12,
+    step: 2,
+    count: 5,
+};
+
+fn quick() -> BTreeSet<PatternTest> {
+    Preset::QuickCheck.tests(false)
+}
+
+/// Every test, the force ladder included.
+fn everything() -> BTreeSet<PatternTest> {
+    Preset::Everything.tests(true)
+}
+
+/// Three seeded random sets of at least two tests (xorshift, so the sets
+/// are the same on every run).
+fn random_sets() -> Vec<BTreeSet<PatternTest>> {
+    let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        x
+    };
+    (0..3)
+        .map(|_| {
+            loop {
+                let bits = next();
+                let set: BTreeSet<PatternTest> = PatternTest::ALL
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| (bits >> i) & 1 == 1)
+                    .map(|(_, t)| *t)
+                    .collect();
+                if set.len() >= 2 {
+                    break set;
+                }
+            }
+        })
+        .collect()
+}
+
+/// The number of items of a test.
+fn parts_of(t: PatternTest) -> u8 {
+    match t {
+        PatternTest::Tips => 4,
+        PatternTest::Details => 2,
+        _ => 1,
+    }
+}
+
+/// The item of `(test, index)` in `list`.
+fn item_of(list: &[Item], test: PatternTest, index: u8) -> Item {
+    *list
+        .iter()
+        .find(|i| i.test == test && i.index == index)
+        .unwrap_or_else(|| panic!("no item {test:?} {index}"))
+}
+
+/// The box each place of `l` takes on the page.
+fn boxes(list: &[Item], l: &Layout) -> Vec<(PatternTest, u8, Rect)> {
+    l.places
+        .iter()
+        .map(|p| {
+            let item = item_of(list, p.test, p.index);
+            let size = if p.turned {
+                item.turned_size.expect("turned only when it may turn")
+            } else {
+                item.size
+            };
+            (
+                p.test,
+                p.index,
+                Rect::from_origin_size(p.origin, size.to_size()),
+            )
+        })
+        .collect()
+}
+
+/// For each set: every layout from the smallest width to 300 mm more in
+/// 7 mm steps, and the layout of each frontier entry's height.
+fn all_layouts() -> Vec<(BTreeSet<PatternTest>, Layout)> {
+    let mut sets = vec![quick(), everything()];
+    sets.extend(random_sets());
+    let mut out = Vec::new();
+    for set in sets {
+        let f = frontier(&set, &LADDER);
+        let mut w = f.min_width();
+        while w <= f.min_width() + 300.0 {
+            out.push((set.clone(), f.for_width(w)));
+            w += 7.0;
+        }
+        for (_, h, _) in f.entries() {
+            out.push((set.clone(), f.for_height(*h)));
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------- items
+
 #[test]
-fn sheet_imports_at_true_size() {
-    let paths = sheet_paths();
-    let rx = bounds_of(&labelled(&paths, "5-ruler-x"));
+fn every_test_keeps_its_number_and_labels() {
+    for t in PatternTest::ALL {
+        for index in 0..parts_of(t) {
+            for turned in [false, true] {
+                if turned && !t.may_turn() {
+                    continue;
+                }
+                let paths = item_paths(t, index, &LADDER, turned);
+                assert!(!paths.is_empty(), "{t:?} {index}");
+                for p in paths.iter() {
+                    let l = p.label.as_deref().unwrap();
+                    assert_eq!(patterns::test_number(l), Some(t.number()), "{l}");
+                }
+                let ls = labels(&paths);
+                assert!(ls.contains(&format!("{}-number", t.number())), "{ls:?}");
+            }
+        }
+    }
+    let ls = |t, i| labels(&item_paths(t, i, &LADDER, false));
+    // The tips are four items of two, in angle order.
+    for (index, pair) in [[15, 30], [45, 60], [90, 120], [150, 170]]
+        .into_iter()
+        .enumerate()
+    {
+        let tips = ls(PatternTest::Tips, index as u8);
+        let want: BTreeSet<String> = std::iter::once("6-number".to_string())
+            .chain(pair.iter().map(|a| format!("6-tip-{a}")))
+            .collect();
+        assert_eq!(tips, want, "tips item {index}");
+    }
+    let want = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
+    assert_eq!(
+        ls(PatternTest::Details, 0),
+        want(&["3-number", "3-slits", "3-bars"])
+    );
+    assert_eq!(
+        ls(PatternTest::Details, 1),
+        want(&["3-number", "3-islands", "3-letters"])
+    );
+    let pair = ls(PatternTest::OvercutPair, 0);
+    assert!(pair.contains("7-overcut-0") && pair.contains("7-overcut-material"));
+    assert_eq!(
+        patterns::NO_OVERCUT_LABEL,
+        format!("{P}7-{}", patterns::NO_OVERCUT_PART)
+    );
+    // Fifteen items at most: four for the tips, two for the details.
+    let all: BTreeSet<PatternTest> = PatternTest::ALL.into();
+    let list = items(&all, &LADDER);
+    assert_eq!(list.len(), 15);
+    let order: Vec<(PatternTest, u8)> = list.iter().map(|i| (i.test, i.index)).collect();
+    let mut sorted = order.clone();
+    sorted.sort();
+    assert_eq!(order, sorted, "items come in PatternTest order, then index");
+    for i in &list {
+        assert_eq!(i.turned_size.is_some(), i.test.may_turn(), "{:?}", i.test);
+    }
+}
+
+#[test]
+fn item_paths_fill_their_item_box() {
+    // The packed box is the real geometry: what the window draws and what
+    // is cut lies exactly in it.
+    let all: BTreeSet<PatternTest> = PatternTest::ALL.into();
+    for item in items(&all, &LADDER) {
+        for (turned, size) in [(false, Some(item.size)), (true, item.turned_size)] {
+            let Some(size) = size else { continue };
+            let b = bounds(&item_paths(item.test, item.index, &LADDER, turned)).unwrap();
+            assert!(
+                b.x0.abs() < 1e-3
+                    && b.y0.abs() < 1e-3
+                    && (b.width() - size.x).abs() < 1e-3
+                    && (b.height() - size.y).abs() < 1e-3,
+                "{:?} {} turned {turned}: {b:?} vs {size:?}",
+                item.test,
+                item.index
+            );
+        }
+    }
+}
+
+#[test]
+fn numbers_stay_upright_when_a_test_turns() {
+    let plain = item_paths(PatternTest::Peel, 0, &LADDER, false);
+    let turned = item_paths(PatternTest::Peel, 0, &LADDER, true);
+    let size = |paths: &[CutPath], l: &str| {
+        let b = bounds_of(&labelled(paths, l));
+        Vec2::new(b.width(), b.height())
+    };
+    // (The importer works in f32: 1e-4 mm is far below a blade's width.)
+    let (a, b) = (size(&plain, "1-number"), size(&turned, "1-number"));
+    assert!((a - b).hypot() < 1e-4, "{a:?} {b:?}");
+    let (a, b) = (size(&plain, "1-peel"), size(&turned, "1-peel"));
+    assert!(
+        (a.x - b.y).abs() < 1e-4 && (a.y - b.x).abs() < 1e-4,
+        "{a:?} {b:?}"
+    );
+    // The number stays left of the test, at its top.
+    let nb = bounds_of(&labelled(&turned, "1-number"));
+    let tb = bounds_of(&labelled(&turned, "1-peel"));
+    assert!(
+        nb.x1 < tb.x0 && (nb.y0 - tb.y0).abs() < 1e-4,
+        "{nb:?} {tb:?}"
+    );
+    // A quarter turn clockwise: the first square (the one with the
+    // triangle) ends up on top, the one with the circle below it.
+    let inner = |size: f64| {
+        labelled(&turned, "1-peel")
+            .into_iter()
+            .map(|p| p.path.bounding_box())
+            .find(|r| (r.width() - size).abs() < 1e-3)
+            .unwrap()
+    };
+    let (triangle, circle) = (inner(10.0), inner(12.0));
+    assert!(triangle.center().y < circle.center().y);
+    assert!((triangle.center().x - circle.center().x).abs() < 1e-3);
+}
+
+#[test]
+fn ladder_squares_carry_their_force() {
+    let paths = item_paths(PatternTest::ForceLadder, 0, &LADDER, false);
+    let ls = labels(&paths);
+    for force in [12, 14, 16, 18, 20] {
+        assert!(ls.contains(&format!("10-ladder-{force}")), "{ls:?}");
+        assert!(ls.contains(&format!("10-ladder-{force}-value")), "{ls:?}");
+        let sq = bounds_of(&labelled(&paths, &format!("10-ladder-{force}")));
+        assert!((sq.width() - 10.0).abs() < 1e-3 && (sq.height() - 10.0).abs() < 1e-3);
+        // The value is cut under its square, about 4 mm high, 2 mm below.
+        let v = bounds_of(&labelled(&paths, &format!("10-ladder-{force}-value")));
+        assert!((v.y0 - sq.y1 - 2.0).abs() < 1e-3, "{v:?} {sq:?}");
+        assert!((v.height() - NUMBER_MM).abs() < 0.3, "{v:?}");
+        assert!(v.x0 >= sq.x0 && v.x1 <= sq.x1, "{v:?} {sq:?}");
+    }
+    assert!(!ls.contains("10-ladder-22"));
+    assert!(ls.contains("10-ladder-12-value"));
+    // The squares are 5 mm apart in one row.
+    let a = bounds_of(&labelled(&paths, "10-ladder-12"));
+    let b = bounds_of(&labelled(&paths, "10-ladder-14"));
+    assert!((b.x0 - a.x1 - 5.0).abs() < 1e-3 && (a.y0 - b.y0).abs() < 1e-6);
+}
+
+#[test]
+fn tests_keep_their_true_size() {
+    let one = |t| item_paths(t, 0, &LADDER, false);
+    let rx = bounds_of(&labelled(&one(PatternTest::RulerX), "5-ruler-x"));
     assert!((rx.width() - 100.0).abs() < 1e-3, "{rx:?}");
-    let ry = bounds_of(&labelled(&paths, "5-ruler-y"));
+    let ry = bounds_of(&labelled(&one(PatternTest::RulerY), "5-ruler-y"));
     assert!((ry.height() - 100.0).abs() < 1e-3, "{ry:?}");
-    let f = bounds_of(&labelled(&paths, "4-f"));
+    let f = bounds_of(&labelled(&one(PatternTest::Mirror), "4-f"));
     assert!((f.height() - 20.0).abs() < 1e-3, "{f:?}");
-    let mut overcut = labelled(&paths, "7-overcut-0");
-    overcut.extend(labelled(&paths, "7-overcut-material"));
+    let pair = one(PatternTest::OvercutPair);
+    let mut overcut = labelled(&pair, "7-overcut-0");
+    overcut.extend(labelled(&pair, "7-overcut-material"));
     assert_eq!(overcut.len(), 2);
     for sq in overcut {
         let b = sq.path.bounding_box();
         assert!((b.width() - 25.0).abs() < 1e-3 && (b.height() - 25.0).abs() < 1e-3);
     }
-    let offset = labelled(&paths, "2-offset");
-    let mut widths: Vec<f64> = offset
+    let offset = one(PatternTest::Offset);
+    let mut widths: Vec<f64> = labelled(&offset, "2-offset")
         .iter()
         .map(|p| p.path.bounding_box().width())
         .collect();
@@ -135,14 +342,8 @@ fn sheet_imports_at_true_size() {
     for (w, want) in widths.iter().zip([25.0, 30.0, 40.0]) {
         assert!((w - want).abs() < 1e-3, "{widths:?}");
     }
-    let page = sheet(SheetLayout::Square, 0.0);
-    assert_eq!((page.width_mm, page.height_mm), (SHEET_MM, SHEET_MM));
-}
-
-#[test]
-fn circles_have_the_listed_radii() {
-    let paths = sheet_paths();
-    let mut diameters: Vec<f64> = labelled(&paths, "8-circles")
+    let circles = one(PatternTest::Circles);
+    let mut diameters: Vec<f64> = labelled(&circles, "8-circles")
         .iter()
         .map(|p| p.path.bounding_box().width())
         .collect();
@@ -155,179 +356,391 @@ fn circles_have_the_listed_radii() {
 }
 
 #[test]
-fn square_sheet_keeps_ten_mm_between_tests() {
-    let paths = sheet_paths();
-    let units = units(&paths);
-    assert_eq!(units.len(), 10, "{units:?}");
-    for (name, r) in &units {
+fn every_item_has_its_number_left_of_it() {
+    let all: BTreeSet<PatternTest> = PatternTest::ALL.into();
+    for item in items(&all, &LADDER) {
+        let paths = item_paths(item.test, item.index, &LADDER, false);
+        let n = item.test.number();
+        let number = labelled(&paths, &format!("{n}-number"));
+        assert!(!number.is_empty(), "{:?}: no number", item.test);
+        // Small digits, about 4 mm high.
+        let nb = bounds_of(&number);
         assert!(
-            r.x0 >= 10.0 - 1e-6
-                && r.y0 >= 10.0 - 1e-6
-                && r.x1 <= 270.0 + 1e-6
-                && r.y1 <= 270.0 + 1e-6,
-            "{name} too close to the border: {r:?}"
+            (nb.height() - NUMBER_MM).abs() < 0.3,
+            "{:?}: {nb:?}",
+            item.test
+        );
+        // Left of its test, 2 mm away, at its top.
+        let test: Vec<&CutPath> = paths
+            .iter()
+            .filter(|p| !p.label.as_deref().unwrap().ends_with("-number"))
+            .collect();
+        let tb = bounds_of(&test);
+        assert!(
+            nb.x1 <= tb.x0 && (tb.x0 - nb.x1 - 2.0).abs() < 1e-3 && (nb.y0 - tb.y0).abs() < 1e-3,
+            "{:?}: number {nb:?}, test {tb:?}",
+            item.test
         );
     }
-    for (i, (an, a)) in units.iter().enumerate() {
-        for (bn, b) in &units[i + 1..] {
-            assert!(
-                gap(a, b) >= 10.0 - 1e-3,
-                "{an} and {bn} are closer than 10 mm"
-            );
-        }
-    }
-}
-
-#[test]
-fn every_test_has_its_number() {
-    for (layout, paths) in [
-        (SheetLayout::Square, sheet_paths()),
-        (SheetLayout::Strip, strip_paths(200.0)),
-        (SheetLayout::Strip, strip_paths(600.0)),
-    ] {
-        let tests = patterns::sheet_tests(&paths);
-        assert_eq!(
-            tests.iter().copied().collect::<Vec<_>>(),
-            layout.tests(),
-            "{layout:?}"
-        );
-        for n in layout.tests() {
-            let number = labelled(&paths, &format!("{n}-number"));
-            assert!(!number.is_empty(), "{layout:?}: test {n} has no number");
-            // Small digits, about 4 mm high (the rulers have one each).
-            let tallest = number
-                .iter()
-                .map(|p| p.path.bounding_box().height())
-                .fold(0.0, f64::max);
-            assert!(
-                (tallest - NUMBER_MM).abs() < 0.3,
-                "{layout:?} {n}: {tallest}"
-            );
-            let nb = number[0].path.bounding_box();
-            // Next to its test: left of it, within a few mm, at its top.
-            let test: Vec<&CutPath> = paths
-                .iter()
-                .filter(|p| {
-                    let l = p.label.as_deref().unwrap();
-                    patterns::test_number(l) == Some(*n) && !l.ends_with("-number")
-                })
-                .collect();
-            let tb = bounds_of(&test);
-            assert!(
-                nb.x1 <= tb.x0 && tb.x0 - nb.x1 < 3.0 && (nb.y0 - tb.y0).abs() < 1e-3 || *n == 5,
-                "{layout:?} {n}: number {nb:?}, test {tb:?}"
-            );
-        }
-        // The digits are the right ones: "1" is one ring, "6" has a hole.
-        let rings = |label: &str| {
-            labelled(&paths, label)
-                .iter()
-                .flat_map(|p| p.path.elements().iter())
-                .filter(|e| matches!(e, PathEl::MoveTo(_)))
-                .count()
-        };
-        assert_eq!(rings("1-number"), 1, "{layout:?}");
-        assert_eq!(rings("6-number"), 2, "{layout:?}");
-    }
-    // The number of every test lies next to that test, and is cut: the
-    // sheet carries no SVG text.
-    for svg in [
-        sheet_svg(SheetLayout::Square, SHEET_MM),
-        sheet_svg(SheetLayout::Strip, 300.0),
-    ] {
-        assert!(!svg.contains("text"), "the sheet must need no fonts");
-    }
-}
-
-#[test]
-fn strip_never_scales_a_test() {
-    let narrow = strip_paths(200.0);
-    let wide = strip_paths(500.0);
-    assert_eq!(narrow.len(), wide.len());
-    let size = |paths: &[CutPath], label: &str| {
-        let b = bounds_of(
-            &paths
-                .iter()
-                .filter(|p| p.label.as_deref() == Some(label))
-                .collect::<Vec<_>>(),
-        );
-        (b.width(), b.height())
+    // The digits are the right ones: "1" is one ring, "6" has a hole.
+    let rings = |t: PatternTest| {
+        let paths = item_paths(t, 0, &LADDER, false);
+        labelled(&paths, &format!("{}-number", t.number()))
+            .iter()
+            .flat_map(|p| p.path.elements().iter())
+            .filter(|e| matches!(e, PathEl::MoveTo(_)))
+            .count()
     };
-    let mut labels: Vec<String> = narrow.iter().filter_map(|p| p.label.clone()).collect();
-    labels.dedup();
-    for l in &labels {
-        let (a, b) = (size(&narrow, l), size(&wide, l));
-        assert!(
-            (a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3,
-            "{l}: {a:?} vs {b:?}"
-        );
-    }
-    // The same tests as the square sheet keep the same size there too.
-    let square = sheet_paths();
-    for l in [
-        "flatcraft-sheet-1-peel",
-        "flatcraft-sheet-2-offset",
-        "flatcraft-sheet-4-f",
-        "flatcraft-sheet-5-ruler-x",
-    ] {
-        let (a, b) = (size(&narrow, l), size(&square, l));
-        assert!((a.0 - b.0).abs() < 1e-3 && (a.1 - b.1).abs() < 1e-3, "{l}");
-    }
-    // The room grows: the rightmost test moves with the width.
-    let right = |paths: &[CutPath]| bounds(paths).unwrap().x1;
-    assert!(right(&wide) > right(&narrow) + 250.0);
-    // The strip holds four V tips: 30, 60, 90 and 120 degrees.
-    for a in STRIP_TIP_ANGLES {
-        assert_eq!(labelled(&narrow, &format!("6-tip-{a}")).len(), 1);
-    }
-    assert_eq!(labelled(&narrow, "5-ruler-y").len(), 0, "one ruler");
+    assert_eq!(rings(PatternTest::Peel), 1);
+    assert_eq!(rings(PatternTest::Tips), 2);
 }
 
 #[test]
-fn strip_fits_the_material_width_and_is_short() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut s = session(&dir);
-    let r = run(&mut s, "tools.test_patterns", json!({ "layout": "strip" }));
-    let state = run(&mut s, "document.state", json!({}));
-    let area = &state["cutting_area_mm"];
-    let (ax0, ay0, ax1) = (
-        area["x0"].as_f64().unwrap(),
-        area["y0"].as_f64().unwrap(),
-        area["x1"].as_f64().unwrap(),
-    );
-    let width = ax1 - ax0;
-    assert!(width >= STRIP_MIN_MM);
-    assert_eq!(r["width_mm"].as_f64().unwrap(), width, "{r}");
-    let h = r["height_mm"].as_f64().unwrap();
-    assert!((60.0..=STRIP_MAX_HEIGHT_MM).contains(&h), "{r}");
-    let doc = &s.doc().document;
-    assert_eq!(doc.objects.len(), 1);
-    let o = &doc.objects[0];
-    assert_eq!(o.name, "Test strip");
-    let b = bounds(&o.placed_paths()).unwrap();
-    // Inside the cutting area, spanning it from left to right, at its top.
-    assert!(b.x0 >= ax0 && b.x1 <= ax1 && b.y0 >= ay0, "{b:?}");
-    assert!(b.x0 - ax0 < 10.0 && ax1 - b.x1 < 10.0, "{b:?} in {width}");
-    assert!(b.y1 - ay0 <= STRIP_MAX_HEIGHT_MM, "{b:?}");
-    // Its tests keep 5 mm between them.
-    let paths = o.placed_paths();
-    let boxes = test_boxes(&paths);
-    let list: Vec<(u8, Rect)> = boxes.into_iter().collect();
-    for (i, (an, a)) in list.iter().enumerate() {
-        for (bn, b) in &list[i + 1..] {
-            assert!(gap(a, b) >= 5.0 - 1e-3, "{an} and {bn}");
+fn rulers_are_twelve_separate_paths_with_10_mm_ticks() {
+    for (test, label, along_x) in [
+        (PatternTest::RulerX, "5-ruler-x", true),
+        (PatternTest::RulerY, "5-ruler-y", false),
+    ] {
+        let paths = item_paths(test, 0, &LADDER, false);
+        let rs = labelled(&paths, label);
+        assert_eq!(rs.len(), 12, "{label}: 1 line + 11 ticks");
+        for r in &rs {
+            let subpaths = r
+                .path
+                .elements()
+                .iter()
+                .filter(|e| matches!(e, PathEl::MoveTo(_)))
+                .count();
+            assert_eq!(subpaths, 1, "{label}: one stroke per path");
+        }
+        let rects: Vec<Rect> = rs.iter().map(|r| r.path.bounding_box()).collect();
+        let long = |r: &Rect| if along_x { r.width() } else { r.height() };
+        let (lines, ticks): (Vec<_>, Vec<_>) = rects.iter().partition(|r| long(r) > 50.0);
+        assert_eq!(lines.len(), 1);
+        assert!((long(lines[0]) - 100.0).abs() < 1e-3);
+        assert_eq!(ticks.len(), 11);
+        let mut pos: Vec<f64> = ticks
+            .iter()
+            .map(|r| if along_x { r.x0 } else { r.y0 })
+            .collect();
+        pos.sort_by(f64::total_cmp);
+        for w in pos.windows(2) {
+            assert!((w[1] - w[0] - 10.0).abs() < 1e-3, "{label}: tick spacing");
+        }
+        for t in &ticks {
+            assert!((if along_x { t.height() } else { t.width() } - 5.0).abs() < 1e-3);
         }
     }
-    // A wider cutting area makes a wider strip, a narrow one never
-    // narrower than 200 mm.
-    assert_eq!(strip_width(150.0), STRIP_MIN_MM);
-    assert_eq!(strip_width(400.0), 400.0);
-    let wide = sheet(SheetLayout::Strip, 400.0);
-    assert_eq!(wide.width_mm, 400.0);
-    assert!(wide.height_mm <= STRIP_MAX_HEIGHT_MM);
-    let small = sheet(SheetLayout::Strip, 120.0);
-    assert_eq!(small.width_mm, STRIP_MIN_MM);
 }
+
+/// Angle at the apex (the point with the smallest y) of a closed triangle, deg.
+fn apex_angle(p: &CutPath) -> f64 {
+    let pts: Vec<Point> = p
+        .path
+        .elements()
+        .iter()
+        .filter_map(|e| match e {
+            PathEl::MoveTo(q) | PathEl::LineTo(q) => Some(*q),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        p.path
+            .elements()
+            .iter()
+            .any(|e| matches!(e, PathEl::ClosePath)),
+        "a tip must be closed"
+    );
+    let mut distinct: Vec<Point> = Vec::new();
+    for q in pts {
+        if !distinct.iter().any(|d| d.distance(q) < 1e-6) {
+            distinct.push(q);
+        }
+    }
+    assert_eq!(distinct.len(), 3, "a tip is a triangle");
+    let apex = *distinct.iter().min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
+    let others: Vec<Point> = distinct.into_iter().filter(|q| *q != apex).collect();
+    let (a, b) = (others[0] - apex, others[1] - apex);
+    assert!((a.hypot() - 20.0).abs() < 1e-3 && (b.hypot() - 20.0).abs() < 1e-3);
+    (a.dot(b) / (a.hypot() * b.hypot())).acos().to_degrees()
+}
+
+#[test]
+fn the_tips_hold_eight_angles_pointing_up() {
+    let paths: Vec<CutPath> = (0..4)
+        .flat_map(|i| item_paths(PatternTest::Tips, i, &LADDER, false).to_vec())
+        .collect();
+    let tips: Vec<&CutPath> = paths
+        .iter()
+        .filter(|p| {
+            p.label
+                .as_deref()
+                .is_some_and(|l| l.starts_with("flatcraft-sheet-6-tip-"))
+        })
+        .collect();
+    assert_eq!(tips.len(), 8);
+    for want in TIP_ANGLES {
+        let label = format!("6-tip-{want}");
+        let tip = labelled(&paths, &label);
+        assert_eq!(tip.len(), 1, "{label}");
+        let got = apex_angle(tip[0]);
+        assert!((got - f64::from(want)).abs() < 0.01, "{label}: {got}");
+    }
+}
+
+// ---------------------------------------------------------------- guide
+
+#[test]
+fn the_guide_has_ten_tests() {
+    assert_eq!(patterns::GUIDE.len(), 10);
+    let ladder = &patterns::GUIDE[9];
+    assert_eq!(ladder.number, 10);
+    assert_eq!(ladder.name, "Force ladder");
+    assert!(!ladder.lines.is_empty());
+    for l in ladder.lines {
+        assert_eq!(l.setting, patterns::GuideSetting::Force);
+    }
+    assert!(patterns::GUIDE_INTRO.contains("Cut the pattern"));
+    for t in &patterns::GUIDE {
+        assert!(!t.look.contains('\u{2014}') && !t.name.contains('\u{2014}'));
+        for l in t.lines {
+            assert!(!l.seen.contains('\u{2014}') && !l.fix.contains('\u{2014}'));
+        }
+    }
+    assert!(!patterns::GUIDE_INTRO.contains('\u{2014}'));
+    assert_eq!(patterns::guide_tests(&quick()), vec![1, 2, 3, 4, 5, 6]);
+    assert_eq!(
+        patterns::guide_tests(&everything()),
+        (1..=10).collect::<Vec<u8>>()
+    );
+    let rulers: BTreeSet<PatternTest> = [PatternTest::RulerX, PatternTest::RulerY].into();
+    assert_eq!(patterns::guide_tests(&rulers), vec![5]);
+}
+
+// ---------------------------------------------------------------- packing
+
+#[test]
+fn layouts_never_overlap_and_keep_the_gap() {
+    for (set, l) in all_layouts() {
+        let list = items(&set, &LADDER);
+        assert_eq!(l.places.len(), list.len(), "{set:?}: every item is placed");
+        let b = boxes(&list, &l);
+        for (t, i, r) in &b {
+            assert!(
+                r.x0 >= MARGIN_MM - 1e-6
+                    && r.y0 >= MARGIN_MM - 1e-6
+                    && r.x1 <= l.page.x - MARGIN_MM + 1e-6
+                    && r.y1 <= l.page.y - MARGIN_MM + 1e-6,
+                "{set:?}: {t:?} {i} at {r:?} on a page {:?}",
+                l.page
+            );
+        }
+        for (k, (ta, ia, a)) in b.iter().enumerate() {
+            for (tb, ib, bb) in &b[k + 1..] {
+                assert!(
+                    gap(a, bb) >= GAP_MM - 1e-6,
+                    "{set:?}: {ta:?} {ia} and {tb:?} {ib} are {} apart",
+                    gap(a, bb)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn turning_tests_only_turn_when_allowed() {
+    let mut turned = 0;
+    for (set, l) in all_layouts() {
+        for p in &l.places {
+            if p.turned {
+                turned += 1;
+                assert!(p.test.may_turn(), "{set:?}: {:?} turned", p.test);
+            }
+        }
+    }
+    eprintln!("turned items over all layouts: {turned}");
+}
+
+#[test]
+fn the_frontier_falls() {
+    let mut sets = vec![quick(), everything()];
+    sets.extend(random_sets());
+    for set in sets {
+        let f = frontier(&set, &LADDER);
+        let e = f.entries();
+        assert!(!e.is_empty());
+        assert_eq!(f.min_width(), e[0].0);
+        assert_eq!(f.min_height(), e[e.len() - 1].1);
+        for w in e.windows(2) {
+            assert!(w[1].0 > w[0].0, "{set:?}: width grows");
+            assert!(w[1].1 < w[0].1, "{set:?}: height falls");
+        }
+    }
+}
+
+#[test]
+fn the_layout_holds_between_entries() {
+    for set in [quick(), everything()] {
+        let f = frontier(&set, &LADDER);
+        let e = f.entries();
+        for k in 0..e.len() {
+            let a = e[k].0;
+            let next = e.get(k + 1).map_or(a + 200.0, |n| n.0);
+            let want = f.for_width(a).places;
+            for b in [a + 1e-3, (a + next) / 2.0, next - 1e-3] {
+                assert_eq!(f.for_width(b).places, want, "{set:?}: {a} vs {b}");
+            }
+            // The page is the width that was set, as high as the entry.
+            let l = f.for_width((a + next) / 2.0);
+            assert_eq!(l.page, Vec2::new((a + next) / 2.0, e[k].1));
+        }
+        // Below the smallest: the smallest layout.
+        let small = f.for_width(f.min_width() - 50.0);
+        assert_eq!(small.places, e[0].2);
+        assert_eq!(small.page, Vec2::new(e[0].0, e[0].1));
+    }
+}
+
+#[test]
+fn same_input_same_layout() {
+    // Fresh builds, past the cache, so no other test's cache use matters.
+    let set = everything();
+    let a = patterns::build_frontier(&set, &LADDER);
+    let b = patterns::build_frontier(&set, &LADDER);
+    assert_eq!(a.entries(), b.entries());
+    // The cache hands out the same table, and it equals a fresh one.
+    let cached = frontier(&set, &LADDER);
+    assert!(std::sync::Arc::ptr_eq(&cached, &frontier(&set, &LADDER)));
+    assert_eq!(cached.entries(), a.entries());
+    // clear_cache makes the next call build again.
+    patterns::clear_cache();
+    let again = frontier(&set, &LADDER);
+    assert!(!std::sync::Arc::ptr_eq(&cached, &again));
+    assert_eq!(again.entries(), a.entries());
+}
+
+#[test]
+fn height_gives_the_narrowest_width() {
+    for set in [quick(), everything()] {
+        let f = frontier(&set, &LADDER);
+        for (w, h, places) in f.entries() {
+            let l = f.for_height(*h);
+            assert_eq!(l.page, Vec2::new(*w, *h));
+            assert_eq!(&l.places, places);
+            assert!(f.for_height(h + 0.3).page.x <= *w);
+        }
+        // Below the smallest: the smallest layout.
+        let low = f.for_height(f.min_height() - 10.0);
+        assert_eq!(low.page.y, f.min_height());
+    }
+}
+
+#[test]
+fn quick_check_at_full_width_is_low() {
+    let p = TestPattern {
+        tests: quick(),
+        size: PatternSize::Width(294.8),
+        ladder: LADDER,
+    };
+    let l = layout(&p);
+    eprintln!("Quick check at 294.8 mm: {} mm high", l.page.y);
+    assert_eq!(l.page.x, 294.8);
+    // A guard against a packer regression. Measured 2026-12-02: 66.97 mm
+    // (the plan's first guess was 110 mm).
+    assert!(l.page.y <= 70.0, "{}", l.page.y);
+}
+
+#[test]
+fn the_table_is_fast_enough() {
+    // A fresh build past the cache, so another test filling the cache
+    // first cannot make it look faster.
+    let set = everything();
+    let t = Instant::now();
+    let f = patterns::build_frontier(&set, &LADDER);
+    let build = t.elapsed();
+    eprintln!(
+        "Everything with the ladder: {} entries, built in {build:?}",
+        f.entries().len()
+    );
+    assert!(build.as_secs_f64() < 5.0, "{build:?}");
+    let (w0, h1) = (f.min_width(), f.min_height());
+    let h0 = f.entries()[0].1;
+    let t = Instant::now();
+    let mut sum = 0.0;
+    for k in 0..5_000 {
+        let v = f64::from(k) / 5_000.0;
+        sum += f.for_width(w0 + v * 600.0).page.y;
+        sum += f.for_height(h1 + v * (h0 - h1)).page.x;
+    }
+    let lookups = t.elapsed();
+    eprintln!("10 000 lookups in {lookups:?} ({sum})");
+    assert!(lookups.as_secs_f64() < 0.1, "{lookups:?}");
+}
+
+#[test]
+fn pattern_svg_paths_match_the_layout() {
+    let some: BTreeSet<PatternTest> = [PatternTest::Peel, PatternTest::Circles].into();
+    for p in [
+        TestPattern {
+            tests: quick(),
+            size: PatternSize::Width(294.8),
+            ladder: LADDER,
+        },
+        TestPattern {
+            tests: everything(),
+            size: PatternSize::Height(150.0),
+            ladder: LADDER,
+        },
+        TestPattern {
+            tests: some,
+            size: PatternSize::Width(60.0),
+            ladder: LADDER,
+        },
+    ] {
+        let (svg, l) = pattern_svg(&p);
+        assert_eq!(l, layout(&p));
+        assert!(!svg.contains("text"), "the pattern must need no fonts");
+        let import = import_svg(
+            svg.as_bytes(),
+            std::sync::Arc::new(usvg::fontdb::Database::new()),
+        )
+        .unwrap();
+        let page = import.page_frame_mm;
+        assert!(
+            (page.width() - l.page.x).abs() < 1e-3 && (page.height() - l.page.y).abs() < 1e-3,
+            "{page:?} vs {:?}",
+            l.page
+        );
+        // The same paths, in the same order, as the items moved to their
+        // places: what the window draws is what is cut.
+        let mut want: Vec<CutPath> = Vec::new();
+        for place in &l.places {
+            for path in item_paths(place.test, place.index, &p.ladder, place.turned).iter() {
+                let mut moved = path.clone();
+                moved
+                    .path
+                    .apply_affine(kurbo::Affine::translate(place.origin.to_vec2()));
+                want.push(moved);
+            }
+        }
+        assert_eq!(labels(&import.paths), labels(&want));
+        assert_eq!(import.paths.len(), want.len());
+        for (a, b) in import.paths.iter().zip(&want) {
+            assert_eq!(a.label, b.label);
+            let (ra, rb) = (a.path.bounding_box(), b.path.bounding_box());
+            assert!(
+                (ra.x0 - rb.x0).abs() < 1e-3
+                    && (ra.y0 - rb.y0).abs() < 1e-3
+                    && (ra.x1 - rb.x1).abs() < 1e-3
+                    && (ra.y1 - rb.y1).abs() < 1e-3,
+                "{:?}: {ra:?} vs {rb:?}",
+                a.label
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------- commands
 
 /// A session whose plotter is the Cameo 2 with one more medium: a roll
 /// fed without a mat, `width` mm wide, selected.
@@ -350,44 +763,815 @@ fn narrow_roll_session(dir: &tempfile::TempDir, width: f64) -> Session {
     s
 }
 
+/// The cutting area of the active document, as `document.state` says.
+fn area_of(s: &mut Session) -> Rect {
+    let state = run(s, "document.state", json!({}));
+    let a = &state["cutting_area_mm"];
+    let v = |k: &str| a[k].as_f64().unwrap();
+    Rect::new(v("x0"), v("y0"), v("x1"), v("y1"))
+}
+
+/// The top-left of the page of object `id` on the mat.
+fn page_top_left(s: &Session, id: u64) -> Point {
+    let o = s.doc().document.get(ObjectId(id)).unwrap();
+    o.transform.affine(o.local_bounds) * o.frame.origin()
+}
+
+/// The pattern of object `id`.
+fn pattern_of(s: &Session, id: u64) -> TestPattern {
+    s.doc()
+        .document
+        .get(ObjectId(id))
+        .unwrap()
+        .test_pattern
+        .clone()
+        .expect("a test pattern")
+}
+
+/// The error text of a command that must fail.
+fn refused(s: &mut Session, id: &str, params: Value) -> String {
+    match s.execute(id, params.clone(), Origin::User) {
+        Ok(r) => panic!("{id} {params} must fail, gave {r}"),
+        Err(e) => e.to_string(),
+    }
+}
+
+/// Adds the default pattern (Quick check, full width) and returns its id.
+fn add_quick(s: &mut Session) -> u64 {
+    run(s, "tools.test_patterns", json!({}))["id"]
+        .as_u64()
+        .unwrap()
+}
+
+/// A plain square object, `side` mm, at the top-left of the SVG page.
+fn add_square(s: &mut Session, side: f64) -> u64 {
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{side}mm" height="{side}mm" viewBox="0 0 {side} {side}"><rect x="0" y="0" width="{side}" height="{side}"/></svg>"#
+    );
+    run(
+        s,
+        "object.import_svg",
+        json!({ "svg": svg, "name": "square" }),
+    )["id"]
+        .as_u64()
+        .unwrap()
+}
+
+/// What a refused command must leave as it was: the document as saved,
+/// and every object's geometry.
+fn doc_key(s: &Session) -> (Value, Vec<Vec<CutPath>>) {
+    let doc = &s.doc().document;
+    (
+        serde_json::to_value(doc).unwrap(),
+        doc.objects.iter().map(|o| (*o.geometry).clone()).collect(),
+    )
+}
+
+/// The smallest size a refusal names: rounded up to 0.1 mm, so typing it
+/// is accepted.
+fn smallest_text(v: f64) -> String {
+    format!("{:.1} mm", (v * 10.0).ceil() / 10.0)
+}
+
 #[test]
-fn without_a_mat_the_strip_follows_the_cutting_area() {
-    // The preset roll without a mat: the strip is as wide as its cutting
+fn test_patterns_adds_one_quick_check_at_full_width() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let area = area_of(&mut s);
+    let r = run(&mut s, "tools.test_patterns", json!({}));
+    let id = r["id"].as_u64().unwrap();
+    assert!(r.get("svg_path").is_none());
+    let doc = &s.doc().document;
+    assert_eq!(doc.objects.len(), 1);
+    let o = &doc.objects[0];
+    assert_eq!(o.id.0, id);
+    assert_eq!(o.name, "Test pattern");
+    let p = o.test_pattern.clone().unwrap();
+    assert_eq!(p.tests, quick());
+    assert_eq!(p.size, PatternSize::Width(area.width()));
+    assert_eq!(r["width_mm"].as_f64().unwrap(), area.width(), "{r}");
+    assert_eq!(o.frame.width(), area.width());
+    assert_eq!(r["height_mm"].as_f64().unwrap(), o.frame.height(), "{r}");
+    let keys: Vec<&str> = quick().iter().map(|t| t.key()).collect();
+    assert_eq!(r["tests"], json!(keys));
+    let f = frontier(&p.tests, &p.ladder);
+    assert_eq!(r["min_width_mm"].as_f64().unwrap(), f.min_width());
+    assert_eq!(r["min_height_mm"].as_f64().unwrap(), f.min_height());
+    // The page's top-left is the cutting area's top-left.
+    let at = page_top_left(&s, id);
+    assert!((at - area.origin()).hypot() < 1e-9, "{at:?} {area:?}");
+    assert_eq!(
+        s.doc().selection.iter().map(|i| i.0).collect::<Vec<_>>(),
+        vec![id]
+    );
+    let notes = &s.doc().document.notes;
+    assert!(notes.contains(&patterns::guide_text(&[1, 2, 3, 4, 5, 6])));
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.doc().document.objects.is_empty());
+}
+
+#[test]
+fn the_ladder_starts_from_the_material_force() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = add_quick(&mut s);
+    let job = &s.doc().document.job;
+    let plotter = s.profiles.plotter(&job.plotter_id).unwrap();
+    let material = s
+        .profiles
+        .material(&job.primary().material_id)
+        .unwrap()
+        .for_plotter(&plotter.id);
+    assert_eq!(
+        pattern_of(&s, id).ladder,
+        Ladder::default_for(material.force, plotter.force_range)
+    );
+}
+
+#[test]
+fn test_patterns_takes_tests_and_a_height() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let r = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "tests": ["peel", "circles"], "height_mm": 80 }),
+    );
+    let id = r["id"].as_u64().unwrap();
+    let p = pattern_of(&s, id);
+    assert_eq!(
+        p.tests,
+        BTreeSet::from([PatternTest::Peel, PatternTest::Circles])
+    );
+    assert_eq!(p.size, PatternSize::Height(80.0));
+    assert_eq!(r["height_mm"].as_f64().unwrap(), 80.0, "{r}");
+    let want = frontier(&p.tests, &p.ladder).for_height(80.0).page.x;
+    assert_eq!(r["width_mm"].as_f64().unwrap(), want, "{r}");
+    assert_eq!(r["tests"], json!(["peel", "circles"]));
+    // The guide holds the tests that are on.
+    let notes = &s.doc().document.notes;
+    assert!(notes.contains(&patterns::guide_text(&[1, 8])), "{notes}");
+    // tests wins over preset.
+    let r = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "preset": "everything", "tests": ["mirror"] }),
+    );
+    assert_eq!(r["tests"], json!(["mirror"]));
+}
+
+#[test]
+fn test_patterns_takes_a_preset() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    for (preset, want) in [
+        ("quick_check", Preset::QuickCheck),
+        ("everything", Preset::Everything),
+        ("force_only", Preset::ForceOnly),
+    ] {
+        let r = run(&mut s, "tools.test_patterns", json!({ "preset": preset }));
+        let p = pattern_of(&s, r["id"].as_u64().unwrap());
+        assert_eq!(p.tests, want.tests(false), "{preset}");
+    }
+    let e = s
+        .execute(
+            "tools.test_patterns",
+            json!({ "preset": "round" }),
+            Origin::User,
+        )
+        .unwrap_err();
+    assert!(matches!(e, CommandError::InvalidParams(_)), "{e}");
+    let e = s
+        .execute(
+            "tools.test_patterns",
+            json!({ "layout": "strip" }),
+            Origin::User,
+        )
+        .unwrap_err();
+    assert!(matches!(e, CommandError::InvalidParams(_)), "{e}");
+    // The schema names the presets.
+    let schema = registry::get("tools.test_patterns")
+        .unwrap()
+        .params_schema();
+    let text = serde_json::to_string(&schema).unwrap();
+    for word in ["quick_check", "everything", "force_only"] {
+        assert!(text.contains(word), "{word}: {text}");
+    }
+}
+
+#[test]
+fn width_and_height_together_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let both = json!({ "width_mm": 200, "height_mm": 100 });
+    let e = refused(&mut s, "tools.test_patterns", both.clone());
+    assert!(e.contains("width_mm") && e.contains("height_mm"), "{e}");
+    assert!(s.doc().document.objects.is_empty());
+    let id = add_quick(&mut s);
+    let before = pattern_of(&s, id);
+    let mut params = both;
+    params["id"] = json!(id);
+    let e = refused(&mut s, "object.set_test_pattern", params);
+    assert!(e.contains("width_mm") && e.contains("height_mm"), "{e}");
+    assert_eq!(pattern_of(&s, id), before);
+    // At least one field.
+    let e = refused(&mut s, "object.set_test_pattern", json!({ "id": id }));
+    assert!(e.contains("at least one"), "{e}");
+}
+
+#[test]
+fn an_unknown_test_key_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let e = refused(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "tests": ["peel", "wobble"] }),
+    );
+    assert!(e.contains("wobble"), "{e}");
+    for t in PatternTest::ALL {
+        assert!(e.contains(t.key()), "{e} lists {}", t.key());
+    }
+    assert!(s.doc().document.objects.is_empty());
+    let id = add_quick(&mut s);
+    for field in ["enable", "disable"] {
+        let e = refused(
+            &mut s,
+            "object.set_test_pattern",
+            json!({ "id": id, field: ["wobble"] }),
+        );
+        assert!(e.contains("wobble") && e.contains("s_curve"), "{e}");
+    }
+    // An empty list is no pattern.
+    let e = refused(&mut s, "tools.test_patterns", json!({ "tests": [] }));
+    assert!(e.contains("at least one test"), "{e}");
+}
+
+#[test]
+fn a_size_below_the_smallest_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let f = frontier(&quick(), &LADDER);
+    let e = refused(&mut s, "tools.test_patterns", json!({ "width_mm": 50 }));
+    assert!(e.contains(&smallest_text(f.min_width())), "{e}");
+    let e = refused(&mut s, "tools.test_patterns", json!({ "height_mm": 5 }));
+    assert!(e.contains(&smallest_text(f.min_height())), "{e}");
+    assert!(s.doc().document.objects.is_empty());
+    let id = add_quick(&mut s);
+    let before = pattern_of(&s, id);
+    let e = refused(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "width_mm": 50 }),
+    );
+    assert!(e.contains(&smallest_text(f.min_width())), "{e}");
+    assert_eq!(pattern_of(&s, id), before);
+    // The size the refusal names is accepted.
+    let named = (f.min_width() * 10.0).ceil() / 10.0;
+    let r = run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "width_mm": named }),
+    );
+    assert_eq!(r["width_mm"].as_f64().unwrap(), named, "{r}");
+    // A size that is no number of mm is refused too.
+    for bad in [json!(0), json!(-10)] {
+        refused(
+            &mut s,
+            "object.set_test_pattern",
+            json!({ "id": id, "height_mm": bad }),
+        );
+    }
+}
+
+#[test]
+fn a_default_width_below_the_smallest_is_held_at_the_smallest() {
+    // A roll narrower than the smallest Quick check: the width was not set
+    // on purpose, so it is not refused; the page is the smallest, and the
+    // report says it does not fit.
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = narrow_roll_session(&dir, 100.0);
+    let r = run(&mut s, "tools.test_patterns", json!({}));
+    let min = frontier(&quick(), &LADDER).min_width();
+    assert!(min > 90.0);
+    assert_eq!(r["width_mm"].as_f64().unwrap(), min, "{r}");
+}
+
+#[test]
+fn the_force_ladder_waits_for_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let text = "The force ladder needs Steps, which FlatCraft does not have yet.";
+    let id = add_quick(&mut s);
+    let before = pattern_of(&s, id);
+    let e = refused(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "enable": ["force_ladder"] }),
+    );
+    assert!(e.contains(text), "{e}");
+    assert_eq!(pattern_of(&s, id), before);
+    let e = refused(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "tests": ["peel", "force_ladder"] }),
+    );
+    assert!(e.contains(text), "{e}");
+    // The presets leave it out until then.
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "preset": "force_only" }),
+    );
+    assert_eq!(
+        pattern_of(&s, id).tests,
+        BTreeSet::from([PatternTest::Peel])
+    );
+}
+
+#[test]
+fn the_last_test_cannot_be_switched_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let r = run(&mut s, "tools.test_patterns", json!({ "tests": ["peel"] }));
+    let id = r["id"].as_u64().unwrap();
+    let before = pattern_of(&s, id);
+    let e = refused(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "disable": ["peel"] }),
+    );
+    assert!(
+        e.contains("A test pattern needs at least one test. Delete the object if you want none."),
+        "{e}"
+    );
+    assert_eq!(pattern_of(&s, id), before);
+}
+
+#[test]
+fn set_test_pattern_refuses_an_object_that_is_no_pattern() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = add_square(&mut s, 20.0);
+    let e = refused(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "preset": "everything" }),
+    );
+    assert!(e.contains("not a test pattern"), "{e}");
+}
+
+#[test]
+fn set_test_pattern_order_is_preset_enable_disable_ladder_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = add_quick(&mut s);
+    let r = run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "preset": "everything", "disable": ["ruler_y"], "width_mm": 200 }),
+    );
+    let mut want = Preset::Everything.tests(false);
+    want.remove(&PatternTest::RulerY);
+    let p = pattern_of(&s, id);
+    assert_eq!(p.tests, want);
+    assert_eq!(p.size, PatternSize::Width(200.0));
+    assert_eq!(r["width_mm"].as_f64().unwrap(), 200.0, "{r}");
+    assert_eq!(r["id"].as_u64().unwrap(), id);
+    // enable comes after the preset, disable after enable.
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "preset": "quick_check", "enable": ["circles", "s_curve"], "disable": ["s_curve"] }),
+    );
+    let mut want = quick();
+    want.insert(PatternTest::Circles);
+    assert_eq!(pattern_of(&s, id).tests, want);
+    // The ladder is set too, and stays inside the plotter's forces.
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "ladder": { "start_force": 10, "step": 3, "count": 4 } }),
+    );
+    assert_eq!(
+        pattern_of(&s, id).ladder,
+        Ladder {
+            start_force: 10,
+            step: 3,
+            count: 4
+        }
+    );
+    // The size switches sides.
+    let r = run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "height_mm": 150 }),
+    );
+    assert_eq!(pattern_of(&s, id).size, PatternSize::Height(150.0));
+    assert_eq!(r["height_mm"].as_f64().unwrap(), 150.0, "{r}");
+}
+
+#[test]
+fn one_undo_puts_the_pattern_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = add_quick(&mut s);
+    // Not at the area's corner, so the anchor is seen.
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [id], "dx_mm": 12.5, "dy_mm": 30.0 }),
+    );
+    let snapshot = |s: &Session| {
+        let o = s.doc().document.get(ObjectId(id)).unwrap();
+        (
+            o.test_pattern.clone().unwrap(),
+            (*o.geometry).clone(),
+            page_top_left(s, id),
+        )
+    };
+    let first = snapshot(&s);
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "preset": "everything" }),
+    );
+    let second = snapshot(&s);
+    assert_ne!(second.0, first.0);
+    // The page keeps its top-left.
+    assert!((second.2 - first.2).hypot() < 1e-9);
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "width_mm": 200 }),
+    );
+    assert!((snapshot(&s).2 - first.2).hypot() < 1e-9);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(snapshot(&s), second);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(snapshot(&s), first);
+}
+
+#[test]
+fn ladder_values_are_checked_against_the_plotter() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = add_quick(&mut s);
+    let before = pattern_of(&s, id);
+    let e = refused(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "ladder": { "start_force": 30, "step": 2, "count": 5 } }),
+    );
+    assert!(e.contains("38") && e.contains("33"), "{e}");
+    for bad in [
+        json!({ "start_force": 10, "step": 2, "count": 9 }),
+        json!({ "start_force": 10, "step": 0, "count": 5 }),
+        json!({ "start_force": 0, "step": 2, "count": 5 }),
+    ] {
+        refused(
+            &mut s,
+            "object.set_test_pattern",
+            json!({ "id": id, "ladder": bad }),
+        );
+    }
+    assert_eq!(pattern_of(&s, id), before);
+}
+
+#[test]
+fn transform_commands_refuse_a_test_pattern() {
+    use flatcraft_engine::commands::object::{PATTERN_IN_MIXED, PATTERN_LOCKED};
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = add_quick(&mut s);
+    let other = add_square(&mut s, 20.0);
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [other], "dy_mm": 150 }),
+    );
+    let calls = |ids: Value| {
+        [
+            ("object.scale", json!({ "ids": ids, "factor": 2 })),
+            ("object.scale", json!({ "ids": ids, "factor": 1 })),
+            ("object.rotate", json!({ "ids": ids, "degrees": 90 })),
+            ("object.rotate", json!({ "ids": ids, "angle_deg": 0 })),
+            ("object.mirror", json!({ "ids": ids, "axis": "horizontal" })),
+            ("object.circular_copies", json!({ "ids": ids, "count": 4 })),
+            ("object.link", json!({ "ids": ids })),
+        ]
+    };
+    let before = doc_key(&s);
+    for (ids, reason) in [
+        (json!([id]), PATTERN_LOCKED),
+        (json!([id, other]), PATTERN_IN_MIXED),
+        (json!([other, id]), PATTERN_IN_MIXED),
+    ] {
+        for (cmd, params) in calls(ids.clone()) {
+            let e = s.execute(cmd, params.clone(), Origin::User).unwrap_err();
+            assert!(matches!(e, CommandError::Refused(_)), "{cmd} {params}: {e}");
+            assert!(e.to_string().contains(reason), "{cmd} {params}: {e}");
+            assert_eq!(doc_key(&s), before, "{cmd} {params}");
+        }
+    }
+    // A group holding the pattern, and the selection, count too.
+    let g = run(&mut s, "object.group", json!({ "ids": [id, other] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let e = refused(
+        &mut s,
+        "object.rotate",
+        json!({ "ids": [g], "degrees": 90 }),
+    );
+    assert!(e.contains(PATTERN_IN_MIXED), "{e}");
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "object.select", json!({ "ids": [id] }));
+    let e = refused(&mut s, "object.mirror", json!({ "axis": "vertical" }));
+    assert!(e.contains(PATTERN_LOCKED), "{e}");
+    // mirror's follow list counts too.
+    let e = refused(
+        &mut s,
+        "object.mirror",
+        json!({ "ids": [other], "axis": "horizontal", "mirrored": true, "follow": [id] }),
+    );
+    assert!(e.contains(PATTERN_IN_MIXED), "{e}");
+    // The texts are plain words.
+    for t in [PATTERN_LOCKED, PATTERN_IN_MIXED] {
+        assert!(!t.contains('\u{2014}'), "{t}");
+    }
+    // Moving works.
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [id], "dx_mm": 1, "dy_mm": 1 }),
+    );
+}
+
+#[test]
+fn cut_mode_is_fixed_but_overcut_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = add_quick(&mut s);
+    let other = add_square(&mut s, 20.0);
+    let before = doc_key(&s);
+    for params in [
+        json!({ "ids": [id], "mode": "merged_outline" }),
+        json!({ "ids": [id], "strokes": "outline" }),
+        json!({ "ids": [id], "auto_threshold_mm": 2 }),
+        json!({ "ids": [other, id], "mode": "visible_outline", "overcut_mm": 1 }),
+    ] {
+        let e = refused(&mut s, "object.set_cut_options", params.clone());
+        assert!(e.contains("All lines"), "{params}: {e}");
+        assert_eq!(doc_key(&s), before, "{params}");
+    }
+    // What the pattern has already is no change.
+    run(
+        &mut s,
+        "object.set_cut_options",
+        json!({ "ids": [id], "mode": "all_lines", "strokes": "auto", "auto_threshold_mm": "blade" }),
+    );
+    run(
+        &mut s,
+        "object.set_cut_options",
+        json!({ "ids": [id], "overcut_mm": 1 }),
+    );
+    let o = s.doc().document.get(ObjectId(id)).unwrap();
+    assert_eq!(o.cut.overcut_mm, Some(1.0));
+    assert_eq!(o.cut.mode, flatcraft_core::document::CutMode::AllLines);
+}
+
+#[test]
+fn duplicate_makes_an_independent_pattern() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = add_quick(&mut s);
+    let r = run(&mut s, "object.duplicate", json!({ "ids": [id] }));
+    let copy = r["ids"][0].as_u64().unwrap();
+    assert_eq!(pattern_of(&s, copy), pattern_of(&s, id));
+    assert_eq!(
+        s.doc().document.get(ObjectId(copy)).unwrap().link_group,
+        None
+    );
+    let original = s.doc().document.get(ObjectId(id)).unwrap().clone();
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": copy, "preset": "everything" }),
+    );
+    let now = s.doc().document.get(ObjectId(id)).unwrap();
+    assert_eq!(now.test_pattern, original.test_pattern);
+    assert_eq!(*now.geometry, *original.geometry);
+    assert_eq!(pattern_of(&s, copy).tests, Preset::Everything.tests(false));
+    // object.copies without linked makes independent copies too.
+    let r = run(&mut s, "object.copies", json!({ "id": id, "count": 1 }));
+    let copy = r["ids"][0].as_u64().unwrap();
+    assert_eq!(
+        s.doc().document.get(ObjectId(copy)).unwrap().link_group,
+        None
+    );
+    assert_eq!(pattern_of(&s, copy), pattern_of(&s, id));
+}
+
+#[test]
+fn linked_copies_of_a_pattern_are_refused() {
+    use flatcraft_engine::commands::object::PATTERN_LOCKED;
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = add_quick(&mut s);
+    let before = doc_key(&s);
+    for (cmd, params) in [
+        (
+            "object.copies",
+            json!({ "id": id, "count": 2, "linked": true }),
+        ),
+        (
+            "object.circular_copies",
+            json!({ "ids": [id], "count": 3, "linked": true }),
+        ),
+    ] {
+        let e = refused(&mut s, cmd, params);
+        assert!(e.contains(PATTERN_LOCKED), "{cmd}: {e}");
+        assert_eq!(doc_key(&s), before, "{cmd}");
+    }
+    // object.duplicate has no linked copies at all: a copy of an object
+    // that is no linked copy is independent, so linked is no field there.
+    let e = s
+        .execute(
+            "object.duplicate",
+            json!({ "ids": [id], "linked": true }),
+            Origin::User,
+        )
+        .unwrap_err();
+    assert!(matches!(e, CommandError::InvalidParams(_)), "{e}");
+    assert_eq!(doc_key(&s), before);
+}
+
+#[test]
+fn file_commands_refuse_a_test_pattern() {
+    use flatcraft_engine::commands::object::PATTERN_NO_FILE;
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = add_quick(&mut s);
+    let other = add_square(&mut s, 20.0);
+    let file = dir.path().join("other.svg");
+    std::fs::write(
+        &file,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 20 20"><rect width="20" height="20"/></svg>"#,
+    )
+    .unwrap();
+    let before = doc_key(&s);
+    let e = refused(&mut s, "object.relink", json!({ "id": id, "path": file }));
+    assert!(e.contains(PATTERN_NO_FILE), "{e}");
+    assert_eq!(doc_key(&s), before);
+    // Only traced images are retraced.
+    let e = refused(
+        &mut s,
+        "object.retrace",
+        json!({ "id": id, "settings": {} }),
+    );
+    assert!(e.contains("not a raster image"), "{e}");
+    assert_eq!(doc_key(&s), before);
+    // A pattern with a link (a hand-edited file) is never reloaded.
+    run(
+        &mut s,
+        "object.relink",
+        json!({ "id": other, "path": file }),
+    );
+    s.doc_mut().document.get_mut(ObjectId(id)).unwrap().link =
+        s.doc().document.get(ObjectId(other)).unwrap().link.clone();
+    let before = doc_key(&s);
+    let e = refused(&mut s, "object.reload", json!({ "ids": [id] }));
+    assert!(e.contains(PATTERN_NO_FILE), "{e}");
+    assert_eq!(doc_key(&s), before);
+    // Reloading every linked object passes it by.
+    let r = run(&mut s, "object.reload", json!({}));
+    assert!(!r.to_string().contains(&format!("\"id\":{id}")), "{r}");
+    for list in ["reloaded", "unchanged", "missing", "failed"] {
+        assert!(
+            !r[list].as_array().unwrap().contains(&json!(id)),
+            "{list}: {r}"
+        );
+    }
+    assert_eq!(doc_key(&s).1, before.1);
+    assert!(!PATTERN_NO_FILE.contains('\u{2014}'));
+}
+
+#[test]
+fn linked_copies_of_a_group_with_a_pattern_are_refused() {
+    use flatcraft_engine::commands::object::PATTERN_NO_LINKED_COPIES;
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = add_quick(&mut s);
+    let other = add_square(&mut s, 20.0);
+    let g = run(&mut s, "object.group", json!({ "ids": [id, other] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let before = doc_key(&s);
+    let e = refused(
+        &mut s,
+        "object.copies",
+        json!({ "id": g, "count": 1, "linked": true }),
+    );
+    assert!(e.contains(PATTERN_NO_LINKED_COPIES), "{e}");
+    assert_eq!(doc_key(&s), before);
+    assert!(!PATTERN_NO_LINKED_COPIES.contains('\u{2014}'));
+}
+
+#[test]
+fn a_set_test_pattern_that_changes_nothing_makes_no_undo_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = add_quick(&mut s);
+    let before = doc_key(&s);
+    let r = run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "preset": "quick_check" }),
+    );
+    assert_eq!(r["width_mm"], json!(pattern_width(&s, id)), "{r}");
+    assert_eq!(doc_key(&s), before);
+    // One undo takes the pattern away: no step was added.
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.doc().document.objects.is_empty());
+}
+
+fn pattern_width(s: &Session, id: u64) -> f64 {
+    s.doc().document.get(ObjectId(id)).unwrap().frame.width()
+}
+
+#[test]
+fn document_state_lists_the_pattern() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let r = run(&mut s, "tools.test_patterns", json!({ "width_mm": 250 }));
+    let state = run(&mut s, "document.state", json!({}));
+    let o = state["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == r["id"])
+        .unwrap();
+    assert_eq!(o["kind"], "test_pattern");
+    assert_eq!(o["test_pattern"]["size"], json!({ "width_mm": 250.0 }));
+    assert_eq!(o["test_pattern"]["width_mm"], r["width_mm"]);
+    assert_eq!(o["test_pattern"]["height_mm"], r["height_mm"]);
+    assert_eq!(o["test_pattern"]["min_width_mm"], r["min_width_mm"]);
+    assert_eq!(o["test_pattern"]["tests"], r["tests"]);
+}
+
+#[test]
+fn test_patterns_writes_no_preferences() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let prefs = s.prefs.clone();
+    let id = add_quick(&mut s);
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "preset": "everything" }),
+    );
+    assert_eq!(s.prefs, prefs);
+}
+
+#[test]
+fn without_a_mat_the_pattern_follows_the_cutting_area() {
+    // The preset roll without a mat: the pattern is as wide as its cutting
     // area.
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
     run(&mut s, "job.set_media", json!({ "id": "no-mat" }));
     let state = run(&mut s, "document.state", json!({}));
     assert_eq!(state["mat"]["kind"], "no_mat");
-    let area = &state["cutting_area_mm"];
-    let width = area["x1"].as_f64().unwrap() - area["x0"].as_f64().unwrap();
-    let r = run(&mut s, "tools.test_patterns", json!({ "layout": "strip" }));
+    let width = area_of(&mut s).width();
+    let r = run(&mut s, "tools.test_patterns", json!({}));
     assert_eq!(r["width_mm"].as_f64().unwrap(), width, "{r}");
-    // A wider roll, a wider strip.
+    // A wider roll, a wider pattern.
     let dir = tempfile::tempdir().unwrap();
     let mut s = narrow_roll_session(&dir, 500.0);
-    let r = run(&mut s, "tools.test_patterns", json!({ "layout": "strip" }));
+    let r = run(&mut s, "tools.test_patterns", json!({}));
     assert_eq!(r["width_mm"].as_f64().unwrap(), 490.0, "{r}");
-    // A roll narrower than 200 mm: the strip is never under 200 mm.
+    // A narrow roll (cutting area 140 mm): the pattern fits it, never
+    // narrower than its widest test.
     let dir = tempfile::tempdir().unwrap();
     let mut s = narrow_roll_session(&dir, 150.0);
-    let r = run(&mut s, "tools.test_patterns", json!({ "layout": "strip" }));
-    assert_eq!(r["width_mm"].as_f64().unwrap(), STRIP_MIN_MM, "{r}");
+    let r = run(&mut s, "tools.test_patterns", json!({}));
+    let min = frontier(&quick(), &LADDER).min_width();
+    assert!(min <= 140.0, "{min}");
+    assert_eq!(r["width_mm"].as_f64().unwrap(), 140.0, "{r}");
 }
 
 #[test]
-fn the_strip_says_it_needs_200_mm_of_cutting_width() {
-    // The command and the window say it before the strip is made.
-    let description = registry::get("tools.test_patterns").unwrap().description();
-    assert!(
-        description.contains("at least 200 mm of cutting width"),
-        "{description}"
-    );
-    // On a narrower roll the strip keeps its size, and the refusal says
-    // why instead of offering to scale the tests.
+fn a_pattern_wider_than_a_narrow_roll_says_why_and_is_not_scaled() {
+    // Below the Quick check's smallest width (the ruler across), the
+    // pattern keeps its size, and the refusal says why instead of
+    // offering to scale the tests or to fit a width it cannot reach.
     let dir = tempfile::tempdir().unwrap();
-    let mut s = narrow_roll_session(&dir, 150.0);
-    run(&mut s, "tools.test_patterns", json!({ "layout": "strip" }));
+    let mut s = narrow_roll_session(&dir, 100.0);
+    let r = run(&mut s, "tools.test_patterns", json!({}));
+    assert!(
+        r["min_width_mm"].as_f64().unwrap() > area_of(&mut s).width(),
+        "{r}"
+    );
     let r = run(&mut s, "job.preview", json!({}));
     assert_eq!(r["ready"], false, "{r}");
     let issue = r["issues"]
@@ -396,51 +1580,8 @@ fn the_strip_says_it_needs_200_mm_of_cutting_width() {
         .iter()
         .find(|i| i["code"] == "larger_than_area")
         .unwrap_or_else(|| panic!("{r}"));
-    let hint = issue["hint"].as_str().unwrap();
-    assert!(
-        hint.contains("test strip") && hint.contains("200 mm"),
-        "{hint}"
-    );
+    assert_eq!(issue["hint"], flatcraft_engine::report::PATTERN_LARGER_HINT);
     assert!(issue["fixes"].as_array().unwrap().is_empty(), "{issue}");
-}
-
-#[test]
-fn tools_test_patterns_takes_a_layout() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut s = session(&dir);
-    let out = tempfile::tempdir().unwrap();
-    for (layout, name) in [("strip", "strip.svg"), ("square", "square.svg")] {
-        let path = out.path().join(name);
-        let r = run(
-            &mut s,
-            "tools.test_patterns",
-            json!({ "layout": layout, "add_to_document": false, "svg_path": path }),
-        );
-        assert_eq!(r["layout"], json!(layout));
-        let want = match layout {
-            "strip" => sheet_svg(SheetLayout::Strip, r["width_mm"].as_f64().unwrap()),
-            _ => sheet_svg(SheetLayout::Square, SHEET_MM),
-        };
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), want);
-    }
-    // The default is the square sheet.
-    let r = run(&mut s, "tools.test_patterns", json!({}));
-    assert_eq!(r["layout"], json!("square"));
-    assert_eq!(r["width_mm"], json!(SHEET_MM));
-    let e = s
-        .execute(
-            "tools.test_patterns",
-            json!({ "layout": "round" }),
-            Origin::User,
-        )
-        .unwrap_err();
-    assert!(matches!(e, CommandError::InvalidParams(_)), "{e}");
-    // The schema names both layouts.
-    let schema = registry::get("tools.test_patterns")
-        .unwrap()
-        .params_schema();
-    let text = serde_json::to_string(&schema).unwrap();
-    assert!(text.contains("strip") && text.contains("square"), "{text}");
 }
 
 #[test]
@@ -452,16 +1593,41 @@ fn the_sheet_brings_its_reading_guide_into_the_notes() {
         "document.append_notes",
         json!({ "text": "Blue vinyl, shiny side up." }),
     );
-    run(&mut s, "tools.test_patterns", json!({ "layout": "strip" }));
+    run(&mut s, "tools.test_patterns", json!({}));
     let notes = s.doc().document.notes.clone();
     assert!(notes.starts_with("Blue vinyl, shiny side up."), "{notes}");
-    assert!(notes.contains(&patterns::guide_text(SheetLayout::Strip.tests())));
+    assert!(notes.contains(&patterns::guide_text(&[1, 2, 3, 4, 5, 6])));
     assert!(notes.contains(patterns::GUIDE_TITLE));
-    assert!(!notes.contains("Overcut pair"), "the strip has no test 7");
-    // Twice the same sheet: the guide is there once.
-    run(&mut s, "tools.test_patterns", json!({ "layout": "strip" }));
+    assert!(
+        !notes.contains("Overcut pair"),
+        "the Quick check has no test 7"
+    );
+    // Twice the same pattern: the guide is there once.
+    run(&mut s, "tools.test_patterns", json!({}));
     assert_eq!(s.doc().document.notes, notes);
     assert!(!notes.contains('\u{2014}'));
+}
+
+#[test]
+fn the_description_names_presets_sizes_and_refusals() {
+    let description = registry::get("tools.test_patterns").unwrap().description();
+    for word in [
+        "quick_check",
+        "everything",
+        "force_only",
+        "width_mm",
+        "height_mm",
+        "All lines",
+        "object.set_test_pattern",
+        "Steps",
+    ] {
+        assert!(description.contains(word), "{word}: {description}");
+    }
+    let set = registry::get("object.set_test_pattern").unwrap();
+    assert!(set.mutates_document());
+    for d in [description, set.description()] {
+        assert!(!d.contains('\u{2014}'), "{d}");
+    }
 }
 
 #[test]
@@ -469,8 +1635,11 @@ fn each_guide_line_names_a_setting() {
     for t in &patterns::GUIDE {
         assert!(!t.lines.is_empty(), "test {}", t.number);
         for l in t.lines {
+            // The ladder's own setting is its start force: "start the
+            // ladder lower" names the ladder, not the material's force.
+            let names_the_ladder = t.number == 10 && l.fix.contains("ladder");
             assert!(
-                l.fix.to_lowercase().contains(l.setting.name()),
+                names_the_ladder || l.fix.to_lowercase().contains(l.setting.name()),
                 "test {}: {:?} does not name {}",
                 t.number,
                 l.fix,
@@ -481,7 +1650,7 @@ fn each_guide_line_names_a_setting() {
         assert!(!t.look.contains('\u{2014}'));
     }
     let numbers: Vec<u8> = patterns::GUIDE.iter().map(|t| t.number).collect();
-    assert_eq!(numbers, SheetLayout::Square.tests());
+    assert_eq!(numbers, (1..=10).collect::<Vec<u8>>());
     // Force and speed live in the material, offset in the plotter.
     use patterns::GuideSetting as G;
     assert!(G::Force.in_material() && G::Speed.in_material() && G::Overcut.in_material());
@@ -489,34 +1658,26 @@ fn each_guide_line_names_a_setting() {
 }
 
 #[test]
-fn the_overcut_pair_cuts_one_square_without_overcut() {
+fn the_overcut_pair_is_one_object() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
-    let r = run(&mut s, "tools.test_patterns", json!({}));
-    let main = r["id"].as_u64().unwrap();
-    let zero = r["no_overcut_id"].as_u64().unwrap();
+    let r = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "preset": "everything" }),
+    );
+    let id = r["id"].as_u64().unwrap();
     let doc = &s.doc().document;
-    assert_eq!(doc.objects.len(), 2);
-    let z = doc.get(flatcraft_core::document::ObjectId(zero)).unwrap();
-    assert_eq!(z.name, patterns::NO_OVERCUT_NAME);
-    assert_eq!(z.cut.overcut_mm, Some(0.0));
-    let m = doc.get(flatcraft_core::document::ObjectId(main)).unwrap();
-    assert_eq!(m.cut.overcut_mm, None);
-    // Both lie where they lie on the sheet: the pair side by side.
-    let zb = bounds(&z.placed_paths()).unwrap();
-    let ob = bounds_of(
-        &m.placed_paths()
-            .iter()
-            .filter(|p| p.label.as_deref() == Some("flatcraft-sheet-7-overcut-material"))
-            .collect::<Vec<_>>(),
-    );
-    assert!((ob.x0 - zb.x1 - 10.0).abs() < 1e-3 && (ob.y0 - zb.y0).abs() < 1e-3);
-    // The two are one group, and one undo step.
-    let group = r["group_id"].as_u64().unwrap();
-    assert!(
-        doc.tree()
-            .is_group(flatcraft_core::document::ObjectId(group))
-    );
+    // No second object for the square without overcut, and no group: the
+    // job cuts that square without overcut inside the one object.
+    assert_eq!(doc.objects.len(), 1);
+    assert!(doc.groups.is_empty());
+    let o = &doc.objects[0];
+    assert_eq!(o.id.0, id);
+    assert_eq!(o.cut.overcut_mm, None);
+    for label in ["7-overcut-0", "7-overcut-material"] {
+        assert!(!labelled(&o.geometry, label).is_empty(), "{label}");
+    }
     run(&mut s, "edit.undo", json!({}));
     assert!(s.doc().document.objects.is_empty());
 }
@@ -574,8 +1735,11 @@ fn the_test_shape_is_the_peel_test() {
         .filter(|e| matches!(e, PathEl::LineTo(_) | PathEl::MoveTo(_)))
         .count();
     assert!((3..=4).contains(&corners));
-    // The sheet's peel test is the same shape.
-    let peel = bounds_of(&labelled(&sheet_paths(), "1-peel"));
+    // The pattern's peel test is the same shape.
+    let peel = bounds_of(&labelled(
+        &item_paths(PatternTest::Peel, 0, &LADDER, false),
+        "1-peel",
+    ));
     let shape = bounds(&o.geometry).unwrap();
     assert!(
         (peel.width() - shape.width()).abs() < 1e-3
@@ -584,46 +1748,6 @@ fn the_test_shape_is_the_peel_test() {
     // It is told apart from the sheet: the sheet is no test shape, and the
     // test shape has no sheet tests.
     assert!(patterns::sheet_tests(o.geometry.iter()).is_empty());
-}
-
-#[test]
-fn rulers_are_twelve_separate_paths_with_10_mm_ticks() {
-    let paths = sheet_paths();
-    let strip = strip_paths(200.0);
-    for (paths, label, along_x) in [
-        (&paths, "5-ruler-x", true),
-        (&paths, "5-ruler-y", false),
-        (&strip, "5-ruler-x", true),
-    ] {
-        let rs = labelled(paths, label);
-        assert_eq!(rs.len(), 12, "{label}: 1 line + 11 ticks");
-        for r in &rs {
-            let subpaths = r
-                .path
-                .elements()
-                .iter()
-                .filter(|e| matches!(e, PathEl::MoveTo(_)))
-                .count();
-            assert_eq!(subpaths, 1, "{label}: one stroke per path");
-        }
-        let rects: Vec<Rect> = rs.iter().map(|r| r.path.bounding_box()).collect();
-        let long = |r: &Rect| if along_x { r.width() } else { r.height() };
-        let (lines, ticks): (Vec<_>, Vec<_>) = rects.iter().partition(|r| long(r) > 50.0);
-        assert_eq!(lines.len(), 1);
-        assert!((long(lines[0]) - 100.0).abs() < 1e-3);
-        assert_eq!(ticks.len(), 11);
-        let mut pos: Vec<f64> = ticks
-            .iter()
-            .map(|r| if along_x { r.x0 } else { r.y0 })
-            .collect();
-        pos.sort_by(f64::total_cmp);
-        for w in pos.windows(2) {
-            assert!((w[1] - w[0] - 10.0).abs() < 1e-3, "{label}: tick spacing");
-        }
-        for t in &ticks {
-            assert!((if along_x { t.height() } else { t.width() } - 5.0).abs() < 1e-3);
-        }
-    }
 }
 
 #[test]
@@ -641,94 +1765,34 @@ fn the_sheet_cuts_inner_shapes_before_their_square() {
         .collect();
     assert_eq!(peel.len(), 4);
     let result = job::build(&s).unwrap();
-    // (position in the cut order, width, left) of the peel toolpaths.
-    let rings: Vec<(usize, f64, f64)> = result
+    // (position in the cut order, box) of the peel toolpaths. The peel
+    // test may lie turned, so the pairs are found by their boxes.
+    let rings: Vec<(usize, Rect)> = result
         .plan
         .toolpaths
         .iter()
         .enumerate()
         .filter(|(_, t)| t.source.object == o.id && peel.contains(&t.source.path_index))
         .map(|(k, t)| {
-            let xs = t.points.iter().map(|p| p.x);
-            let x0 = xs.clone().fold(f64::MAX, f64::min);
-            (k, xs.fold(f64::MIN, f64::max) - x0, x0)
+            let r = t
+                .points
+                .iter()
+                .fold(Rect::from_points(t.points[0], t.points[0]), |r, p| {
+                    r.union_pt(*p)
+                });
+            (k, r)
         })
         .collect();
     assert_eq!(rings.len(), 4, "{rings:?}");
-    let left = rings.iter().map(|r| r.2).fold(f64::MAX, f64::min);
-    for half in [left, left + 25.0] {
-        let pair: Vec<_> = rings
+    type Ring = (usize, Rect);
+    let (inner, outer): (Vec<&Ring>, Vec<&Ring>) = rings.iter().partition(|r| r.1.width() < 15.0);
+    assert_eq!((inner.len(), outer.len()), (2, 2), "{rings:?}");
+    for i in &inner {
+        let o = outer
             .iter()
-            .filter(|r| r.2 >= half - 1.0 && r.2 < half + 21.0)
-            .collect();
-        assert_eq!(pair.len(), 2, "{rings:?}");
-        let inner = pair.iter().min_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
-        let outer = pair.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap();
-        assert!(
-            inner.0 < outer.0,
-            "the inner shape must be cut first: {rings:?}"
-        );
-    }
-}
-
-/// Angle at the apex (the point with the smallest y) of a closed triangle, deg.
-fn apex_angle(p: &CutPath) -> f64 {
-    let pts: Vec<Point> = p
-        .path
-        .elements()
-        .iter()
-        .filter_map(|e| match e {
-            PathEl::MoveTo(q) | PathEl::LineTo(q) => Some(*q),
-            _ => None,
-        })
-        .collect();
-    assert!(
-        p.path
-            .elements()
-            .iter()
-            .any(|e| matches!(e, PathEl::ClosePath)),
-        "a tip must be closed"
-    );
-    let mut distinct: Vec<Point> = Vec::new();
-    for q in pts {
-        if !distinct.iter().any(|d| d.distance(q) < 1e-6) {
-            distinct.push(q);
-        }
-    }
-    assert_eq!(distinct.len(), 3, "a tip is a triangle");
-    let apex = *distinct.iter().min_by(|a, b| a.y.total_cmp(&b.y)).unwrap();
-    let others: Vec<Point> = distinct.into_iter().filter(|q| *q != apex).collect();
-    let (a, b) = (others[0] - apex, others[1] - apex);
-    assert!((a.hypot() - 20.0).abs() < 1e-3 && (b.hypot() - 20.0).abs() < 1e-3);
-    (a.dot(b) / (a.hypot() * b.hypot())).acos().to_degrees()
-}
-
-#[test]
-fn the_square_sheet_has_eight_tips() {
-    let paths = sheet_paths();
-    let tips: Vec<&CutPath> = paths
-        .iter()
-        .filter(|p| {
-            p.label
-                .as_deref()
-                .is_some_and(|l| l.starts_with("flatcraft-sheet-6-tip-"))
-        })
-        .collect();
-    assert_eq!(tips.len(), 8);
-    let mut boxes = Vec::new();
-    for want in TIP_ANGLES {
-        let label = format!("6-tip-{want}");
-        let tip = labelled(&paths, &label);
-        assert_eq!(tip.len(), 1, "{label}");
-        let got = apex_angle(tip[0]);
-        assert!((got - f64::from(want)).abs() < 0.01, "{label}: {got}");
-        boxes.push(tip[0].path.bounding_box());
-    }
-    // Neighbours keep 10 mm.
-    for (i, a) in boxes.iter().enumerate() {
-        for b in &boxes[i + 1..] {
-            assert!(gap(a, b) >= 10.0 - 1e-3, "{a:?} {b:?}");
-        }
+            .find(|o| o.1.contains(i.1.center()))
+            .unwrap_or_else(|| panic!("{rings:?}"));
+        assert!(i.0 < o.0, "the inner shape must be cut first: {rings:?}");
     }
 }
 
@@ -1014,29 +2078,6 @@ fn preview_command_checks_max_px() {
 }
 
 #[test]
-fn test_patterns_adds_a_centred_object() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut s = session(&dir);
-    let r = run(&mut s, "tools.test_patterns", json!({}));
-    let id = r["id"].as_u64().unwrap();
-    assert!(r.get("svg_path").is_none());
-    let doc = &s.doc().document;
-    // The sheet, and its square cut without overcut.
-    assert_eq!(doc.objects.len(), 2);
-    let o = &doc.objects[0];
-    assert_eq!(o.id.0, id);
-    assert_eq!(o.name, "Test patterns");
-    // The 280 mm sheet page is centred in the cutting area (5..299.8).
-    let b = o.placed_paths();
-    let b = bounds(&b).unwrap();
-    // Geometry spans 10..270 on the page, so on the mat 10 mm inside the centred page.
-    let page_x0 = (5.0 + 299.8) / 2.0 - 140.0;
-    assert!((b.x0 - (page_x0 + 10.0)).abs() < 1e-3, "{b:?}");
-    assert!((b.y0 - (page_x0 + 10.0)).abs() < 1e-3, "{b:?}");
-    assert!(s.doc().undo.can_undo());
-}
-
-#[test]
 fn test_patterns_writes_the_svg_atomically() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
@@ -1049,9 +2090,17 @@ fn test_patterns_writes_the_svg_atomically() {
     );
     assert!(r.get("id").is_none());
     assert_eq!(r["svg_path"].as_str().unwrap(), path.to_str().unwrap());
+    // The Quick check as wide as the cutting area.
+    let area = area_of(&mut s);
+    assert_eq!(r["width_mm"].as_f64().unwrap(), area.width(), "{r}");
+    let want = TestPattern {
+        tests: quick(),
+        size: PatternSize::Width(area.width()),
+        ladder: LADDER,
+    };
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
-        sheet_svg(SheetLayout::Square, SHEET_MM)
+        pattern_svg(&want).0
     );
     assert!(s.doc().document.objects.is_empty());
     // Only a file was written: the document is unchanged.
@@ -1062,14 +2111,14 @@ fn test_patterns_writes_the_svg_atomically() {
 }
 
 #[test]
-fn test_patterns_refuses_agent_writes_into_the_config_dir() {
+fn agent_svg_path_in_config_dir_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
     let path = dir.path().join("sheet.svg");
     let e = s
         .execute(
             "tools.test_patterns",
-            json!({ "add_to_document": false, "svg_path": path }),
+            json!({ "preset": "everything", "width_mm": 280, "add_to_document": false, "svg_path": path }),
             Origin::Agent,
         )
         .unwrap_err();
@@ -1079,7 +2128,7 @@ fn test_patterns_refuses_agent_writes_into_the_config_dir() {
     run(
         &mut s,
         "tools.test_patterns",
-        json!({ "add_to_document": false, "svg_path": path }),
+        json!({ "preset": "everything", "width_mm": 280, "add_to_document": false, "svg_path": path }),
     );
     assert!(path.exists());
 }
@@ -1147,7 +2196,7 @@ fn preview_draws_a_skipped_object_dimmed() {
 }
 
 #[test]
-fn the_square_sheet_as_a_file_needs_no_cutting_area() {
+fn a_sized_pattern_as_a_file_needs_no_cutting_area() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
     // The plotter is gone: there is no cutting area.
@@ -1157,19 +2206,77 @@ fn the_square_sheet_as_a_file_needs_no_cutting_area() {
     run(
         &mut s,
         "tools.test_patterns",
-        json!({ "add_to_document": false, "svg_path": path }),
+        json!({ "preset": "everything", "width_mm": 280, "add_to_document": false, "svg_path": path }),
     );
+    let want = TestPattern {
+        tests: Preset::Everything.tests(false),
+        size: PatternSize::Width(280.0),
+        ladder: LADDER,
+    };
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
-        sheet_svg(SheetLayout::Square, SHEET_MM)
+        pattern_svg(&want).0
     );
-    // The strip takes its width from the cutting area, so it needs one.
+    // Without a size the pattern takes the cutting width, so it needs one.
     assert!(
         s.execute(
             "tools.test_patterns",
-            json!({ "layout": "strip", "add_to_document": false, "svg_path": path }),
+            json!({ "add_to_document": false, "svg_path": path }),
             Origin::User,
         )
         .is_err()
+    );
+}
+
+/// The page of object `id` on the mat.
+fn page_of(s: &Session, id: u64) -> Rect {
+    flatcraft_engine::commands::placed_frame(s.doc().document.get(ObjectId(id)).unwrap()).unwrap()
+}
+
+#[test]
+fn an_anchor_keeps_that_corner_of_the_page() {
+    // The canvas's left and top handles keep the opposite side: the right
+    // edge for a width, the bottom edge for a height. One undo step each.
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = add_quick(&mut s);
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    let before = page_of(&s, id);
+    let undo = s.doc().undo.undo_len();
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "width_mm": 200, "anchor": "top_right" }),
+    );
+    let after = page_of(&s, id);
+    assert!(near(after.width(), 200.0), "{after:?}");
+    assert!(near(after.x1, before.x1), "{before:?} {after:?}");
+    assert!(near(after.y0, before.y0), "{before:?} {after:?}");
+    assert_eq!(s.doc().undo.undo_len(), undo + 1);
+    let before = after;
+    let h = before.height() + 30.0;
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "height_mm": h, "anchor": "bottom_left" }),
+    );
+    let after = page_of(&s, id);
+    assert!(near(after.height(), h), "{after:?}");
+    assert!(near(after.y1, before.y1), "{before:?} {after:?}");
+    assert!(near(after.x0, before.x0), "{before:?} {after:?}");
+    // Without one, the top-left stays.
+    let before = after;
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "width_mm": 250 }),
+    );
+    let after = page_of(&s, id);
+    assert!(near(after.x0, before.x0) && near(after.y0, before.y0));
+    // An anchor alone changes nothing and is refused like an empty call.
+    refused(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "anchor": "top_right" }),
     );
 }

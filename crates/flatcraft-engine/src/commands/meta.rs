@@ -159,6 +159,7 @@ pub const PARAMS: &[ParamMeta] = &[
         Unit::None,
     ),
     p("arrange.auto", "spacing_mm", "Spacing", Unit::Mm),
+    p("arrange.auto", "allow_turning", "Allow turning", Unit::None),
 ];
 
 /// The label and unit of `path` of `command`.

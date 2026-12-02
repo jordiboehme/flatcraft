@@ -1,5 +1,5 @@
-//! Task 16: the golden quality suite. The test sheet of
-//! `tools.test_patterns`, cut by a host compensated plotter (the File
+//! Task 16: the golden quality suite. The test pattern of
+//! `tools.test_patterns` with every test, 280 mm wide, cut by a host compensated plotter (the File
 //! Output preset with `Host { offset_mm = 0.3, pivot_threshold_deg = 0 }`
 //! and a 0.3 mm blade), simulated through the engine's own three steps
 //! (`simulate::snapshot`, `compute`) in float and on the device grid, and
@@ -73,7 +73,11 @@ fn sheet(knife: &str, blade: f64) -> Sheet {
     let prefs = Preferences::default();
     let mut session = Session::new(profiles, prefs, false, config.path().to_path_buf());
     run(&mut session, "job.set_plotter", json!({ "id": "golden" }));
-    run(&mut session, "tools.test_patterns", json!({}));
+    run(
+        &mut session,
+        "tools.test_patterns",
+        json!({ "preset": "everything", "width_mm": 280 }),
+    );
     Sheet {
         _config: config,
         _out: out,
@@ -285,18 +289,30 @@ fn check_groups(what: &str, g: &Golden, limit: f64) -> Vec<String> {
     fails
 }
 
-/// The square sheet's groups (`patterns::sheet_svg`): the numbers of the
-/// nine tests (both rulers share one), peel, offset, slits, bars,
-/// islands, letters, f, ruler-x, ruler-y, the two overcut squares,
-/// circles, s-curve and one per V tip.
-const GROUPS: usize = 9 + 13 + flatcraft_engine::patterns::TIP_ANGLES.len();
+/// The pattern's groups: the distinct `<g id>` labels of its SVG
+/// (`patterns::pattern_svg`), one per test part and one per number.
+fn groups(s: &Session) -> usize {
+    let p = s
+        .doc()
+        .document
+        .objects
+        .iter()
+        .find_map(|o| o.test_pattern.clone())
+        .expect("a test pattern");
+    let (svg, _) = flatcraft_engine::patterns::pattern_svg(&p);
+    svg.split(r#"<g id=""#)
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+}
 
 #[test]
 fn test_sheet_meets_algorithm_limit() {
     let s = sheet(HOST, 0.3);
     let g = simulate_sheet(&s.session, None, SimGrid::Float);
     assert_eq!(g.run.mode, SimMode::Host);
-    assert_eq!(g.source.len(), GROUPS, "{:?}", g.source.keys());
+    assert_eq!(g.source.len(), groups(&s.session), "{:?}", g.source.keys());
     // The float run plans in floats: points off the device grid, so it
     // measures the algorithm and not the rounding.
     let media = s
@@ -324,7 +340,7 @@ fn test_sheet_meets_algorithm_limit() {
 fn test_sheet_meets_device_limit() {
     let s = sheet(HOST, 0.3);
     let g = simulate_sheet(&s.session, None, SimGrid::Device);
-    assert_eq!(g.source.len(), GROUPS);
+    assert_eq!(g.source.len(), groups(&s.session));
     let fails = check_groups("device", &g, DEVICE_LIMIT_MM);
     assert!(fails.is_empty(), "STOP: {fails:#?}");
 }
@@ -622,6 +638,11 @@ fn no_cross_object_result_has_zero_area_spurs() {
     let mut fails = Vec::new();
     for mode in ["merged_outline", "visible_outline"] {
         let mut s = sheet(HOST, 0.3);
+        // A test pattern is always cut with All lines: its paths as a plain
+        // object, so the weld sees the same shapes.
+        for o in &mut s.session.doc_mut().document.objects {
+            o.test_pattern = None;
+        }
         for f in cross_object_flaws(&mut s.session, mode) {
             fails.push(format!("test sheet, {mode}: {f}"));
         }

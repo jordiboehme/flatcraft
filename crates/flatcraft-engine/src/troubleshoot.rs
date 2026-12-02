@@ -517,7 +517,7 @@ fn make(
         Check::Mirror => mirror(input),
         Check::Scale => scale(input),
         Check::Position => position(input),
-        Check::TestShape => test_shape(input),
+        Check::TestShape => test_shape(input)?,
     })
 }
 
@@ -841,11 +841,17 @@ fn cut_order(input: &JobInput) -> Item {
 }
 
 fn mirror(input: &JobInput) -> Item {
-    // The test shape is the same either way round: it never counts.
+    // The test shape is the same either way round, and a test pattern is
+    // always cut the right way round: neither counts.
     let cut: Vec<_> = input
         .objects
         .iter()
-        .filter(|o| o.visible && o.cut_enabled && !is_test_shape(&o.name, &o.geometry))
+        .filter(|o| {
+            o.visible
+                && o.cut_enabled
+                && o.test_pattern.is_none()
+                && !is_test_shape(&o.name, &o.geometry)
+        })
         .collect();
     let n = cut.len();
     let mirrored: Vec<u64> = cut
@@ -937,18 +943,22 @@ fn mirror(input: &JobInput) -> Item {
     // Iron-on vinyl is turned over as a whole sheet, so the whole layout
     // flips as one rigid group: every visible object, skipped ones too
     // (they are cut once Skip is off), and the test shape, which is
-    // symmetric and follows whatever its own flag. Nothing can land on
-    // another object. The state (none, all or mixed) counts the visible
-    // design objects only; a mixed layout gets a hint instead of a button.
+    // symmetric and follows whatever its own flag. The group's box stays
+    // where it was, so nothing lands outside it. The state (none, all or
+    // mixed) counts the visible design objects only; a mixed layout gets a
+    // hint instead of a button. A test pattern never mirrors
+    // (object.mirror refuses it): it stays out of the group and in place.
+    // Not checked: a pattern inside the design's combined box may be
+    // covered by the flipped design.
     let design: Vec<&JobObject> = input
         .objects
         .iter()
-        .filter(|o| o.visible && !is_test_shape(&o.name, &o.geometry))
+        .filter(|o| o.visible && o.test_pattern.is_none() && !is_test_shape(&o.name, &o.geometry))
         .collect();
     let shapes: Vec<&JobObject> = input
         .objects
         .iter()
-        .filter(|o| o.visible && is_test_shape(&o.name, &o.geometry))
+        .filter(|o| o.visible && o.test_pattern.is_none() && is_test_shape(&o.name, &o.geometry))
         .collect();
     let design_ids: Vec<u64> = design.iter().map(|o| o.id.0).collect();
     let follow: Vec<u64> = shapes.iter().map(|o| o.id.0).collect();
@@ -1058,7 +1068,7 @@ fn scale(input: &JobInput) -> Item {
             p.name, p.scale_x, p.scale_y
         ));
     }
-    message.push_str(" For an exact check, cut the square test sheet (Home, Test patterns, Square sheet) and measure its two 100 mm rulers: 1 mm off there is 1 % off. If the plotter cuts a little too long or too short, change Scale x or Scale y of the plotter in Settings (save it as your own preset first).");
+    message.push_str(" For an exact check, make a test pattern (Home, Test patterns), pick Everything in its Test pattern section so it holds both 100 mm rulers, cut it and measure them: 1 mm off there is 1 % off. If the plotter cuts a little too long or too short, change Scale x or Scale y of the plotter in Settings (save it as your own preset first).");
     item(
         Check::Scale,
         "Size",
@@ -1091,7 +1101,16 @@ fn position(input: &JobInput) -> Item {
     }
 }
 
-fn test_shape(input: &JobInput) -> Item {
+/// The test shape item; none while a test pattern on the mat already
+/// holds the peel test.
+fn test_shape(input: &JobInput) -> Option<Item> {
+    if input
+        .objects
+        .iter()
+        .any(|o| crate::patterns::brings_peel(o.visible, o.cut_enabled, o.test_pattern.as_ref()))
+    {
+        return None;
+    }
     let mut it = item(
         Check::TestShape,
         "Cut a test shape first",
@@ -1165,5 +1184,5 @@ fn test_shape(input: &JobInput) -> Item {
             });
         }
     }
-    it
+    Some(it)
 }

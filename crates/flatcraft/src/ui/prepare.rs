@@ -114,6 +114,19 @@ pub enum Drag {
         /// Shift is held: 15 degree steps.
         snap: bool,
     },
+    /// A side handle of one test pattern selected on its own: the width
+    /// (left, right) or the height (top, bottom) of its page, the
+    /// opposite side fixed. The tests repack live; the release sends one
+    /// `object.set_test_pattern`. See `canvas::pattern_drag_layout`.
+    PatternSize {
+        doc_id: u64,
+        id: u64,
+        /// 4..8, the middles of the sides (top, right, bottom, left).
+        handle: usize,
+        /// The page on the mat (mm) when the drag began.
+        start: kurbo::Rect,
+        current: kurbo::Point,
+    },
     /// A selection box or lasso drawn from the empty canvas (see
     /// `flatcraft_engine::lasso`). On release the box selects the shown
     /// objects fully inside it, the lasso every one its line touches or
@@ -221,6 +234,9 @@ pub struct FieldEdit {
     /// The value it showed, unrounded, for a relative edit (`+=10`);
     /// `None` when there was no single value (Mixed).
     pub value: Option<f64>,
+    /// The test pattern selected on its own, if it is one: W and H then
+    /// set its page (`object.set_test_pattern`).
+    pub pattern: Option<u64>,
 }
 
 /// Edit buffers of the Position and size fields (the ribbon's and the
@@ -533,6 +549,9 @@ pub struct Shape {
     /// an untraced picture its image): the engine's
     /// `centred_arrange_bounds`, so the preview matches the command.
     pub arrange: Option<kurbo::Rect>,
+    /// The same box after Auto arrange's quarter turn, minus the centre:
+    /// the engine's `centred_turned_arrange_bounds`.
+    pub turned_arrange: Option<kurbo::Rect>,
 }
 
 /// Everything a cached shape depends on, except the centre.
@@ -928,6 +947,10 @@ pub fn build_shape(input: &ShapeInput) -> Shape {
         lines,
         bounds: placed_bounds(&o, input.min_width),
         arrange: flatcraft_engine::commands::centred_arrange_bounds(&o, input.min_width),
+        turned_arrange: flatcraft_engine::commands::centred_turned_arrange_bounds(
+            &o,
+            input.min_width,
+        ),
     }
 }
 
@@ -961,9 +984,20 @@ pub struct ObjView {
     pub geometry: Arc<Vec<CutPath>>,
     /// Its geometry's box in local mm (`Object::local_bounds`).
     pub local_bounds: kurbo::Rect,
+    /// The tests, size and ladder when it is a test pattern.
+    pub test_pattern: Option<flatcraft_core::test_pattern::TestPattern>,
+    /// A test pattern's page on the mat (mm): the tests plus the border,
+    /// the box the person sizes. `None` for any other object.
+    pub page: Option<kurbo::Rect>,
 }
 
 impl ObjView {
+    /// True for a test pattern: it keeps its true size and its direction,
+    /// so it never turns, scales, mirrors or links.
+    pub fn is_pattern(&self) -> bool {
+        self.test_pattern.is_some()
+    }
+
     /// Same source, as `object.link` compares: the same allocation, else
     /// the same length and bytes (copies, and two imports of one file).
     pub fn same_source(&self, other: &ObjView) -> bool {
@@ -985,6 +1019,17 @@ impl ObjView {
         self.shape
             .arrange
             .map(|b| b + self.transform.center_mm.to_vec2())
+    }
+
+    /// Its true box after Auto arrange turns it about the centre of its
+    /// box, built as `arrange.auto` builds it
+    /// (`placement::turned_box`). `None` while the shape is being built.
+    pub fn turned_arrange_bounds(&self) -> Option<kurbo::Rect> {
+        Some(flatcraft_engine::placement::turned_box(
+            self.arrange_bounds()?,
+            self.transform.center_mm,
+            self.shape.turned_arrange?,
+        ))
     }
 }
 
@@ -1040,6 +1085,8 @@ pub struct Snapshot {
     pub ribbon_pins: Vec<String>,
     /// The spacing of the one-click Auto arrange, in mm (preferences).
     pub auto_spacing_mm: f64,
+    /// Whether the one-click Auto arrange may turn objects (preferences).
+    pub auto_turning: bool,
     /// The image or the trace settings of the Trace dialog's object
     /// changed since the dialog opened (an agent retraced or reloaded it).
     pub trace_source_changed: bool,
@@ -1096,6 +1143,33 @@ impl Snapshot {
 
     pub fn object(&self, id: u64) -> Option<&ObjView> {
         self.objects.iter().find(|o| o.id == id)
+    }
+
+    /// The test pattern `ids` are, when they are one test pattern on its
+    /// own: its W and H set the pattern's page.
+    pub fn lone_pattern(&self, ids: &[u64]) -> Option<u64> {
+        match ids {
+            [id] if self.object(*id).is_some_and(ObjView::is_pattern) => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// Why the objects `ids` cannot be scaled, turned, mirrored or linked
+    /// because a test pattern is among them, as the engine says it: one
+    /// pattern alone, or a pattern with others. `None` without a pattern.
+    pub fn pattern_why(&self, ids: &[u64]) -> Option<&'static str> {
+        use flatcraft_engine::commands::object::{PATTERN_IN_MIXED, PATTERN_LOCKED};
+        if !ids
+            .iter()
+            .any(|id| self.object(*id).is_some_and(ObjView::is_pattern))
+        {
+            return None;
+        }
+        Some(if ids.len() == 1 {
+            PATTERN_LOCKED
+        } else {
+            PATTERN_IN_MIXED
+        })
     }
 
     /// What moves as one in the selection: whole groups, and objects
@@ -1373,6 +1447,11 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 shape,
                 geometry: o.geometry.clone(),
                 local_bounds: o.local_bounds,
+                test_pattern: o.test_pattern.clone(),
+                page: o
+                    .test_pattern
+                    .as_ref()
+                    .and_then(|_| flatcraft_engine::commands::placed_frame(o)),
             });
         }
         // The cut geometry the canvas draws: the document's cache when it
@@ -1453,6 +1532,9 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             auto_spacing_mm: arrange::remembered_spacing(&arrange::memory_from_prefs(
                 &s.prefs.tool_cards,
             )),
+            auto_turning: arrange::remembered_turning(&arrange::memory_from_prefs(
+                &s.prefs.tool_cards,
+            )),
             trace_source_changed,
             job_input: want_job.then(|| match (&plotter, &material) {
                 // The document's cached cut geometry seeds the build,
@@ -1515,7 +1597,11 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     // The test cut's room, from the cut-aware box each shape holds: no cut
     // geometry is built in the frame. While shapes are still built on the
     // worker, their boxes may be old, so the answer is not kept.
-    if wants_test_cut {
+    // A test pattern with the peel test already is the test cut.
+    let peel_on_mat = snap.objects.iter().any(|o| {
+        flatcraft_engine::patterns::brings_peel(o.visible, o.cut_enabled, o.test_pattern.as_ref())
+    });
+    if wants_test_cut && !peel_on_mat {
         let measure = || match &snap.plotter {
             Some(p) if snap.material.is_some() => {
                 let taken: Vec<kurbo::Rect> = snap

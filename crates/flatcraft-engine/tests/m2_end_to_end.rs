@@ -1,5 +1,5 @@
 //! End to end, the way an agent drives it over MCP: a fresh config dir with
-//! a host compensated plotter, the test strip, a traced PNG and two
+//! a host compensated plotter, the Quick check, a traced PNG and two
 //! overlapping SVG objects in visible outline, auto-arrange, then the knife
 //! simulator, the strategy compare and File Output.
 
@@ -62,9 +62,9 @@ fn m2_end_to_end() {
     let state = run(&mut s, "document.state", json!({}));
     assert_eq!(state["job"]["plotter_id"], "host", "{state}");
 
-    // 2. The test strip, a traced PNG and two overlapping SVG objects in
+    // 2. The Quick check, a traced PNG and two overlapping SVG objects in
     //    visible outline, grouped so arrange keeps them overlapping.
-    let r = run(&mut s, "tools.test_patterns", json!({ "layout": "strip" }));
+    let r = run(&mut s, "tools.test_patterns", json!({}));
     let sheet = r["id"].as_u64().unwrap();
     let png = src.path().join("ring.png");
     ring_png(&png);

@@ -1346,6 +1346,41 @@ fn fill_ignored(
     }
 }
 
+/// The hint of a test pattern larger than the cutting area.
+pub const PATTERN_LARGER_HINT: &str = "Test patterns must be cut at their true size, so they are never scaled. Make the test pattern narrower in its panel, switch tests off, or pick a bigger mat or a wider material.";
+
+/// The label of the fix that packs a test pattern as wide as the cutting
+/// area.
+pub const FIT_PATTERN_WIDTH: &str = "Fit the width";
+
+/// "Fit the width" for the test pattern `o` on `area`: offered only when
+/// the pattern's smallest width fits the area and, packed that wide, it
+/// is not higher than the area. Then the pattern is no longer larger than
+/// the area; it keeps its place, so a page whose left edge is right of the
+/// area's left edge can still stick out, and that is the plain "outside
+/// the cutting area" issue after the fix.
+fn fit_pattern_width(o: &JobObject, area: Rect) -> Option<Fix> {
+    // The slack `object.set_test_pattern` allows below the smallest.
+    const EPS: f64 = 1e-6;
+    let p = o.test_pattern.as_ref()?;
+    let f = crate::patterns::frontier(&p.tests, &p.ladder);
+    let width = area.width();
+    // The frontier's widest entry is also its lowest (the height falls as
+    // the width grows), so the height at the area's width is the lowest
+    // the pattern can be there: one height check is enough.
+    if f.min_width() > width + EPS
+        || f.for_width(width).page.y > area.height() + crate::commands::AREA_SLACK_MM
+    {
+        return None;
+    }
+    Some(Fix {
+        label: FIT_PATTERN_WIDTH.into(),
+        description: "Packs the tests onto a page as wide as the cutting area. The tests keep their size, so the pattern gets taller.".into(),
+        command: "object.set_test_pattern".into(),
+        args: json!({ "id": o.id.0, "width_mm": width }),
+    })
+}
+
 /// The issue of an object with bounds `b` that is larger than `area` or
 /// does not lie inside it.
 fn area_issue(o: &JobObject, b: Rect, area: Rect, shared: &[u64]) -> Option<Issue> {
@@ -1364,7 +1399,8 @@ fn area_issue(o: &JobObject, b: Rect, area: Rect, shared: &[u64]) -> Option<Issu
             mm(area.height())
         );
         // Test patterns only tell the truth at their true size: no
-        // scaling for them, the mat or material must be big enough.
+        // scaling for them. A pattern object can be packed narrower; tests
+        // brought in from a file cannot.
         if !crate::patterns::sheet_tests(o.geometry.iter()).is_empty() {
             return Some(Issue {
                 code: Code::LargerThanArea,
@@ -1372,13 +1408,8 @@ fn area_issue(o: &JobObject, b: Rect, area: Rect, shared: &[u64]) -> Option<Issu
                 object_ids: shared.to_vec(),
                 paths: 0,
                 message,
-                hint: format!(
-                    "Test patterns must be cut at their true size, so they are never scaled. Pick a bigger mat or a wider material: the test strip needs at least {} mm of cutting width, the square sheet {} x {} mm.",
-                    crate::patterns::STRIP_MIN_MM,
-                    crate::patterns::SHEET_MM,
-                    crate::patterns::SHEET_MM
-                ),
-                fixes: Vec::new(),
+                hint: PATTERN_LARGER_HINT.into(),
+                fixes: fit_pattern_width(o, area).into_iter().collect(),
             });
         }
         let wf = (area.width() - FIT_MARGIN_MM) / b.width();

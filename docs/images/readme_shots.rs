@@ -424,19 +424,19 @@ fn materials(theme: Theme, out: Out) {
     put(&mut h, out, theme);
 }
 
-/// The test strip in Cut: with `guide` the reading guide in the Cut panel,
-/// else the strip up close with every test's number.
+/// The test pattern in Cut: with `guide` the reading guide in the Cut panel,
+/// else the pattern up close with every test's number.
 fn test_strip(theme: Theme, out: Out, guide: bool) {
     let dir = tempfile::tempdir().unwrap();
     let s = shot_session(&dir, theme);
-    run(&s, "tools.test_patterns", json!({ "layout": "strip" }));
-    let path = dir.path().join("Test strip.flatcraft");
+    run(&s, "tools.test_patterns", json!({ "preset": "quick_check", "width_mm": 130.0 }));
+    let path = dir.path().join("Test pattern.flatcraft");
     run(&s, "project.save", json!({ "path": path }));
     let mut h = harness(&dir, s);
     app_mut(&mut h).ui.workspace = Workspace::Cut;
     settle(&mut h);
     if !guide {
-        // The strip up close, without the panel: every test and its number.
+        // The pattern up close, without the panel: every test and its number.
         app_mut(&mut h)
             .ui
             .prepare

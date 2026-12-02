@@ -16,7 +16,7 @@ and host compensation (FlatCraft steers the blade around every corner), on
 the 12 x 12 inch mat, and simulated on the plotter's own grid of 20 steps
 per mm, so the numbers include the rounding the plotter really gets.
 
-- **test-sheet**: the built-in square test sheet (Home, Test patterns, Square sheet in the app).
+- **test-sheet**: the built-in test pattern with every test switched on, 280 mm wide.
 - **small-text**: block letters 4.8 mm high, drawn as filled shapes.
 - **stickers-with-holes**: six stickers with windows; the donut has an
   island in its hole.
@@ -113,12 +113,12 @@ run took on your machine.
 
 | variant | score | grade | deviation | start | closure gap | into kept | uncut | pushed | travel mm | crossings | entry turn deg | segments | lifts | time s |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| quality | 99.76 | good | 0.0400 | 0.0366 | 0.0203 | 0.0000 | 0.0000 | 0 | 1738.7 | 26 | 3309 | 6902 | 101 | 110.2 |
-| fast | 99.76 | good | 0.0423 | 0.0423 | 0.0224 | 0.0000 | 0.0000 | 0 | 1702.3 | 25 | 5988 | 7131 | 101 | 109.7 |
-| outlines_last | 99.76 | good | 0.0400 | 0.0348 | 0.0154 | 0.0000 | 0.0000 | 0 | 2280.6 | 35 | 2683 | 6829 | 101 | 122.1 |
-| baseline | 99.76 | good | 0.0411 | 0.0411 | 0.0248 | 0.0000 | 0.0000 | 0 | 1640.6 | 37 | 5949 | 7169 | 101 | 110.6 |
-| passes_chained | 99.76 | good | 0.0400 | 0.0366 | 0.0203 | 0.0000 | 0.0000 | 0 | 2124.9 | 27 | 3309 | 13231 | 126 | 184.8 |
-| passes_separate | 99.76 | good | 0.0400 | 0.0373 | 0.0222 | 0.0000 | 0.0000 | 0 | 2165.6 | 28 | 4513 | 13556 | 202 | 198.0 |
+| quality | 99.72 | good | 0.0398 | 0.0362 | 0.0236 | 0.0000 | 0.0000 | 0 | 1353.1 | 30 | 3137 | 7674 | 108 | 107.4 |
+| fast | 99.72 | good | 0.0429 | 0.0428 | 0.0244 | 0.0000 | 0.0000 | 0 | 1214.1 | 19 | 5880 | 8042 | 108 | 104.6 |
+| outlines_last | 99.72 | good | 0.0475 | 0.0475 | 0.0495 | 0.0000 | 0.0000 | 0 | 1861.8 | 32 | 3700 | 7684 | 108 | 117.3 |
+| baseline | 99.72 | good | 0.0398 | 0.0335 | 0.0190 | 0.0000 | 0.0000 | 0 | 1441.6 | 46 | 6572 | 8020 | 108 | 109.0 |
+| passes_chained | 99.72 | good | 0.0398 | 0.0362 | 0.0236 | 0.0000 | 0.0000 | 0 | 1739.3 | 31 | 3137 | 14807 | 133 | 183.9 |
+| passes_separate | 99.72 | good | 0.0417 | 0.0417 | 0.0278 | 0.0000 | 0.0000 | 0 | 1784.1 | 32 | 4219 | 15112 | 216 | 198.3 |
 
 ### small-text
 
@@ -208,8 +208,8 @@ leaves this rule out, since the baseline does not have it.
 
 | job | variant | travel mm | turn mm | crossings mm | total mm |
 |---|---|---|---|---|---|
-| test-sheet | quality | 1738.7 | 115.5 | 130.0 | 1984.3 |
-| test-sheet | baseline | 1640.6 | 207.7 | 185.0 | 2033.3 |
+| test-sheet | quality | 1353.1 | 109.5 | 150.0 | 1612.6 |
+| test-sheet | baseline | 1441.6 | 229.4 | 230.0 | 1901.0 |
 | small-text | quality | 199.6 | 29.5 | 80.0 | 309.1 |
 | small-text | baseline | 216.8 | 98.4 | 120.0 | 435.3 |
 | stickers-with-holes | quality | 299.6 | 30.1 | 0.0 | 329.7 |

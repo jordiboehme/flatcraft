@@ -539,6 +539,11 @@ pub struct JobObject {
     /// What it counts as for the weed box per object: its top-level group
     /// (see [`flatcraft_core::nodes`]), or itself.
     pub unit: ObjectId,
+    /// The test pattern it is
+    /// ([`flatcraft_core::document::Object::test_pattern`]): its square
+    /// without overcut is cut without overcut ([`JobInput::piece_overcuts`]),
+    /// and the report offers to fit its width to the cutting area.
+    pub test_pattern: Option<flatcraft_core::test_pattern::TestPattern>,
 }
 
 /// Two inputs are equal when the same geometry `Arc` is placed the same
@@ -557,6 +562,7 @@ impl PartialEq for JobObject {
             && Arc::ptr_eq(&self.geometry, &other.geometry)
             && self.link_group == other.link_group
             && self.unit == other.unit
+            && self.test_pattern == other.test_pattern
     }
 }
 
@@ -956,6 +962,7 @@ impl JobInput {
                 geometry: o.geometry.clone(),
                 link_group: o.link_group,
                 unit: tops.get(&o.id).copied().unwrap_or(o.id),
+                test_pattern: o.test_pattern.clone(),
             })
             .collect()
     }
@@ -987,6 +994,30 @@ impl JobInput {
             .iter()
             .filter_map(|o| Some((o.id, o.cut.overcut_mm?)))
             .collect()
+    }
+
+    /// The overcut of single cut pieces, by object and piece index: 0 for
+    /// every cut piece of a test pattern labelled
+    /// [`crate::patterns::NO_OVERCUT_LABEL`], whatever the material's or
+    /// the object's overcut is. Reads the cut geometry only when there is
+    /// a test pattern.
+    pub fn piece_overcuts(&self) -> std::collections::BTreeMap<(ObjectId, usize), f64> {
+        let mut out = std::collections::BTreeMap::new();
+        if !self.objects.iter().any(|o| o.test_pattern.is_some()) {
+            return out;
+        }
+        let cut = self.cut_geometry();
+        for o in self.objects.iter().filter(|o| o.test_pattern.is_some()) {
+            let Some(pieces) = cut.per_object.get(&o.id) else {
+                continue;
+            };
+            for (i, p) in pieces.iter().enumerate() {
+                if p.label.as_deref() == Some(crate::patterns::NO_OVERCUT_LABEL) {
+                    out.insert((o.id, i), 0.0);
+                }
+            }
+        }
+        out
     }
 
     /// The active document's objects, job settings and profiles, with
@@ -1115,7 +1146,9 @@ pub fn build_input(input: &JobInput) -> Result<JobResult, CommandError> {
 /// The pipeline settings of `input` on `media`, whose cutting area is
 /// `area`: the material values for this plotter, then the job overrides.
 /// The job build and the offset series (`crate::calibrate`) both start
-/// from it. Refused when the passes do not fit the plotter.
+/// from it. Refused when the passes do not fit the plotter. The overcut of
+/// single pieces ([`JobInput::piece_overcuts`]) is left empty: the job
+/// build adds it, and the series' tiles have no pieces of the document.
 pub(crate) fn pipeline_settings(
     input: &JobInput,
     media: &flatcraft_device::Media,
@@ -1316,6 +1349,7 @@ pub(crate) fn build_planned_with(
     }
 
     let mut pipeline = pipeline_settings(input, media, area)?;
+    pipeline.piece_overcuts = input.piece_overcuts();
     if let (PlanUnits::Float, Compensation::Host(h)) = (units, &mut pipeline.compensation) {
         h.device_grid = None;
     }

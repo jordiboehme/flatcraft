@@ -1170,3 +1170,69 @@ fn a_tick_ending_on_a_line_cuts_nothing_beyond_the_line() {
     );
     assert!((length(&tick.points) - 5.0).abs() < 1e-12);
 }
+
+/// The blade-down length of the toolpaths of piece `piece` of object `id`.
+fn piece_length(plan: &flatcraft_path::CutPlan, id: u64, piece: usize) -> f64 {
+    plan.toolpaths
+        .iter()
+        .filter(|t| t.source.object == ObjectId(id) && t.source.path_index == piece)
+        .flat_map(|t| t.runs())
+        .map(|r| {
+            r.points
+                .windows(2)
+                .map(|w| w[0].distance(w[1]))
+                .sum::<f64>()
+        })
+        .sum()
+}
+
+#[test]
+fn a_piece_overcut_wins_over_the_object_overcut() {
+    let piece = |i: usize, x: f64| PlacedPath {
+        path: rect_path(x, 20.0, 20.0, 20.0),
+        source: PathRef {
+            object: ObjectId(1),
+            path_index: i,
+        },
+    };
+    let input = [piece(0, 20.0), piece(1, 60.0)];
+    let mut s = settings();
+    s.overcut_mm = 0.5;
+    s.overcuts.insert(ObjectId(1), 1.0);
+    s.piece_overcuts.insert((ObjectId(1), 0), 0.0);
+    assert_eq!(
+        s.overcut_of_path(PathRef {
+            object: ObjectId(1),
+            path_index: 0
+        }),
+        0.0
+    );
+    assert_eq!(
+        s.overcut_of_path(PathRef {
+            object: ObjectId(1),
+            path_index: 1
+        }),
+        1.0
+    );
+    assert_eq!(
+        s.overcut_of_path(PathRef {
+            object: ObjectId(2),
+            path_index: 0
+        }),
+        0.5
+    );
+    let out = plan(&input, &s).unwrap();
+    let (a, b) = (piece_length(&out, 1, 0), piece_length(&out, 1, 1));
+    assert!((a - 80.0).abs() < 1e-6, "{a}");
+    assert!((b - 81.0).abs() < 1e-6, "{b}");
+
+    // A piece overcut is checked like any other.
+    s.piece_overcuts.insert((ObjectId(1), 1), -1.0);
+    assert!(matches!(
+        plan(&input, &s),
+        Err(PlanError::InvalidSettings {
+            field: SettingsField::Overcut,
+            ..
+        })
+    ));
+}

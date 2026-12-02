@@ -197,8 +197,6 @@ pub struct UiState {
     pub debug: debug::DebugState,
     /// The open unsaved-changes dialog.
     pub unsaved: Option<Unsaved>,
-    /// Home's Test patterns card asks Strip or Square sheet.
-    pub test_choice: bool,
     /// The open Export dialog.
     pub export: Option<export_dialog::ExportDialog>,
     /// The person chose to quit (nothing unsaved, saved or discarded): the
@@ -405,9 +403,9 @@ pub enum Action {
     /// A card of Home's New row: the existing New, Import, Open or Test
     /// patterns action, on a new project where it needs one.
     StartWith(home::Start),
-    /// The answer to the Test patterns card: a new project with this
-    /// test sheet.
-    TestPatterns(flatcraft_engine::patterns::SheetLayout),
+    /// Home's Test patterns card: a new project with a Quick check test
+    /// pattern across the whole cutting width.
+    TestPatterns,
     /// Make this document the active one.
     Switch(u64),
     /// Close this document.
@@ -1998,10 +1996,9 @@ impl FlatCraftApp {
                 self.ui.profiles.want_plotter = Some(id);
                 self.ui.show_settings = true;
             }
-            Action::TestPatterns(layout) => {
-                self.ui.test_choice = false;
+            Action::TestPatterns => {
                 if let Some(doc_id) = self.new_project() {
-                    self.run_on(doc_id, "tools.test_patterns", json!({ "layout": layout }));
+                    self.run_on(doc_id, "tools.test_patterns", json!({}));
                 }
             }
             Action::AddMachine { doc_id, preset_id } => self.add_machine(doc_id, &preset_id),
@@ -2214,8 +2211,9 @@ impl FlatCraftApp {
                     self.run_on(doc_id, "object.import", json!({ "path": path }));
                 }
             }
-            // The project is made once the person picked a layout.
-            home::Start::TestPatterns => self.ui.test_choice = true,
+            // No question first: the Quick check is the usual start, and
+            // its panel fits it to any piece.
+            home::Start::TestPatterns => self.apply_one(ctx, Action::TestPatterns),
         }
     }
 
@@ -3331,7 +3329,6 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.tell_agent_gone();
     app.skip_settled_quit_question(&ctx);
     unsaved_modal(&ctx, app, &mut actions);
-    test_choice_modal(&ctx, app, &mut actions);
 
     app.note_workspace();
     if app.ui.workspace != Workspace::Home {
@@ -3482,7 +3479,6 @@ pub(crate) fn other_modal_open(ui: &UiState) -> bool {
         || ui.trace.is_some()
         || ui.prepare.rename.is_some()
         || ui.unsaved.is_some()
-        || ui.test_choice
         || ui.export.is_some()
         || ui.troubleshoot.open
         || ui.outcome.is_some()
@@ -3566,22 +3562,6 @@ pub fn quit_jobs_line(n: usize) -> String {
         n => format!("{n} jobs are"),
     };
     format!("{jobs} not finished. A running cut stops, and queued jobs are dropped.")
-}
-
-/// The question of Home's Test patterns card: Strip (the primary, Enter)
-/// or Square sheet. Cancel makes nothing.
-fn test_choice_modal(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Action>) {
-    use flatcraft_engine::patterns::SheetLayout;
-    if !app.ui.test_choice {
-        return;
-    }
-    let t = app.tokens;
-    match home::test_choice_dialog().show(ctx, &t, |_| {}) {
-        Some(dialog::Answer::Primary) => actions.push(Action::TestPatterns(SheetLayout::Strip)),
-        Some(dialog::Answer::Secondary) => actions.push(Action::TestPatterns(SheetLayout::Square)),
-        Some(dialog::Answer::Cancel) => app.ui.test_choice = false,
-        None => {}
-    }
 }
 
 /// The unsaved-changes dialog: "Save changes to <name>?" with Don't

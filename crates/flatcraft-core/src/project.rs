@@ -86,6 +86,8 @@ pub enum ProjectError {
     MissingGroup { name: String, group: u64 },
     #[error("The project file is not valid: its job has no steps.")]
     NoSteps,
+    #[error("The project file is not valid: the test pattern '{name}' {why}")]
+    BadPattern { name: String, why: String },
 }
 
 /// A zip error while reading an archive is a damaged file, never a disk
@@ -752,6 +754,14 @@ pub fn load_archive(archive: Archive) -> Result<(Document, Vec<ObjectId>), Proje
         bytes_of.push(bytes.clone());
     }
     let mut doc: Document = serde_json::from_value(value)?;
+    for o in &doc.objects {
+        if let Some(p) = &o.test_pattern {
+            check_pattern(p).map_err(|why| ProjectError::BadPattern {
+                name: o.name.clone(),
+                why,
+            })?;
+        }
+    }
     for (o, bytes) in doc.objects.iter_mut().zip(bytes_of) {
         match &mut o.source {
             Source::Svg { bytes: b, .. } | Source::Raster { bytes: b, .. } => *b = bytes,
@@ -764,6 +774,39 @@ pub fn load_archive(archive: Archive) -> Result<(Document, Vec<ObjectId>), Proje
     doc.normalize_groups();
     doc.format_version = FORMAT_VERSION;
     Ok((doc, unlinked))
+}
+
+/// Why a test pattern read from a file cannot be opened: no tests, the
+/// force ladder while FlatCraft cannot cut it yet, or ladder values
+/// outside their ranges. The plotter's force range is checked when the
+/// pattern is changed or cut, not here.
+fn check_pattern(p: &crate::test_pattern::TestPattern) -> Result<(), String> {
+    use crate::test_pattern::{LADDER_AVAILABLE, Ladder, PatternTest};
+    if p.tests.is_empty() {
+        return Err("holds no tests. A test pattern needs at least one.".into());
+    }
+    if p.tests.contains(&PatternTest::ForceLadder) && !LADDER_AVAILABLE {
+        return Err(
+            "holds the force ladder, which this FlatCraft cannot cut yet. It needs Steps.".into(),
+        );
+    }
+    if !Ladder::COUNT.contains(&p.ladder.count) {
+        return Err(format!(
+            "has a force ladder of {} squares. It must have {} to {}.",
+            p.ladder.count,
+            Ladder::COUNT.start(),
+            Ladder::COUNT.end()
+        ));
+    }
+    if !Ladder::STEP.contains(&p.ladder.step) {
+        return Err(format!(
+            "has a force ladder step of {}. It must be {} to {}.",
+            p.ladder.step,
+            Ladder::STEP.start(),
+            Ladder::STEP.end()
+        ));
+    }
+    Ok(())
 }
 
 /// The warning for a linked copy that was unlinked on open.

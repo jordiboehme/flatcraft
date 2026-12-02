@@ -207,12 +207,19 @@ fn import_svg(s: &mut Session, name: &str, svg: &str) {
     run(s, "object.import_svg", json!({ "svg": svg, "name": name }));
 }
 
-/// The test sheet, the six fixtures, in the order of the tables.
+/// The test pattern with every test, 280 mm wide, then the six fixtures,
+/// in the order of the tables.
 pub fn cases() -> Vec<BenchCase> {
     vec![
         BenchCase {
             name: "test-sheet",
-            build: |s| run(s, "tools.test_patterns", json!({})),
+            build: |s| {
+                run(
+                    s,
+                    "tools.test_patterns",
+                    json!({ "preset": "everything", "width_mm": 280 }),
+                )
+            },
         },
         BenchCase {
             name: "small-text",
@@ -990,7 +997,7 @@ and host compensation (FlatCraft steers the blade around every corner), on
 the 12 x 12 inch mat, and simulated on the plotter's own grid of 20 steps
 per mm, so the numbers include the rounding the plotter really gets.
 
-- **test-sheet**: the built-in square test sheet (Home, Test patterns, Square sheet in the app).
+- **test-sheet**: the built-in test pattern with every test switched on, 280 mm wide.
 - **small-text**: block letters 4.8 mm high, drawn as filled shapes.
 - **stickers-with-holes**: six stickers with windows; the donut has an
   island in its hole.

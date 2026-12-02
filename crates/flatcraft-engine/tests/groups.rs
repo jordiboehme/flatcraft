@@ -802,14 +802,14 @@ fn id_call(cmd: &str, id: u64) -> Option<Value> {
         "arrange.distribute" => json!({ "ids": [id], "axis": "horizontal" }),
         "document.export" => return None,
         // One object by nature (see `one_object_commands`).
-        "object.retrace" | "object.relink" => return None,
+        "object.retrace" | "object.relink" | "object.set_test_pattern" => return None,
         _ => return None,
     })
 }
 
 #[test]
 fn every_command_that_takes_object_ids_takes_a_group_id() {
-    let one_object = ["object.retrace", "object.relink"];
+    let one_object = ["object.retrace", "object.relink", "object.set_test_pattern"];
     let d = dirs();
     for c in flatcraft_engine::registry::all() {
         let schema = serde_json::to_value(c.params_schema()).unwrap();
@@ -862,6 +862,12 @@ fn one_object_commands_say_a_group_is_a_group() {
     let b = rect(&mut s, "b", 30.0, 10.0, 10.0, 10.0);
     let g = group(&mut s, &[a, b]);
     let e = fails(&mut s, "object.retrace", json!({ "id": g, "settings": {} }));
+    assert!(e.to_string().contains("is a group"), "{e}");
+    let e = fails(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": g, "preset": "everything" }),
+    );
     assert!(e.to_string().contains("is a group"), "{e}");
 }
 

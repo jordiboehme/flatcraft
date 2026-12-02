@@ -1,6 +1,7 @@
 //! Object commands: import, select, show, delete, duplicate, copies,
 //! transform and cut options.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use flatcraft_core::document::{
@@ -8,6 +9,9 @@ use flatcraft_core::document::{
 };
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::nodes::GroupNode;
+use flatcraft_core::test_pattern::{
+    LADDER_AVAILABLE, Ladder, PatternSize, PatternTest, Preset, TestPattern,
+};
 use flatcraft_import::trace::TraceResult;
 use flatcraft_import::{ImportError, ImportWarning};
 use kurbo::{Point, Rect, Vec2};
@@ -21,6 +25,7 @@ use super::{
     units_of,
 };
 use crate::commands::normalize_deg;
+use crate::patterns::{self, OPEN_HEIGHT_MM};
 use crate::placement;
 use crate::report::{self, Code, Issue, Report};
 use crate::session::{CommandError, Origin, Session};
@@ -1015,6 +1020,19 @@ fn run_copies(s: &mut Session, p: CopiesParams, _: Origin) -> Result<Value, Comm
     }
     let unit = ObjectId(p.id);
     check_node(&s.doc().document, unit)?;
+    // Linked copies share one source and one size; a pattern's size is
+    // its own.
+    if p.linked {
+        let doc = &s.doc().document;
+        let leaves = unit_leaves(doc, unit);
+        refuse_patterns(doc, &leaves).map_err(|e| {
+            if leaves.len() > 1 {
+                CommandError::Refused(PATTERN_NO_LINKED_COPIES.into())
+            } else {
+                e
+            }
+        })?;
+    }
     let area = cutting_area(s).ok();
     let st = s.doc_mut();
     let leaves = unit_leaves(&st.document, unit);
@@ -1102,7 +1120,7 @@ command!(
     mutates: true,
     params: CopiesParams,
     run: run_copies,
-    description: "Adds count copies (1 to 500) of one object or group in one undo step (a group is copied whole, with its nested groups, and laid out by its common box), laid out next to it by its bounding box plus gap_mm (default 5); gap_x_mm and gap_y_mm set the gap between columns and between rows on their own (each defaults to gap_mm). layout \"row\" (default) puts them in a row to the right of the original. layout {\"grid\": {\"columns\": n}} fills rows of n cells left to right, then goes down; the original is the first cell, so copy k sits in column k mod n and row k div n. Units mm, origin the 0,0 of the grid printed on the mat, x right, y down. Copies that land outside the cutting area are still added; they are listed in outside_area and get a warning. If a copy would land more than 1 km away, it refuses the whole call and adds nothing. Copies keep the original's file link, so a reload of that file updates all of them. linked: true (default false) makes linked copies: they and the original share the source, the geometry, the trace settings, the cut options, the keep mode, the scale and the file link, stored once in the project, so a change of one of these on any of them (object.scale, object.set_cut_options, object.set_keep, object.retrace, object.reload, object.relink, object.unlink) changes all of them in the same undo step; each keeps its own position, rotation, mirror, name and visibility. Copies of a linked copy join its group. object.unlink_copies makes copies independent again. The copies become the selection. Returns {ids: [new id], outside_area: [id], warnings}.",
+    description: "Adds count copies (1 to 500) of one object or group in one undo step (a group is copied whole, with its nested groups, and laid out by its common box), laid out next to it by its bounding box plus gap_mm (default 5); gap_x_mm and gap_y_mm set the gap between columns and between rows on their own (each defaults to gap_mm). layout \"row\" (default) puts them in a row to the right of the original. layout {\"grid\": {\"columns\": n}} fills rows of n cells left to right, then goes down; the original is the first cell, so copy k sits in column k mod n and row k div n. Units mm, origin the 0,0 of the grid printed on the mat, x right, y down. Copies that land outside the cutting area are still added; they are listed in outside_area and get a warning. If a copy would land more than 1 km away, it refuses the whole call and adds nothing. Copies keep the original's file link, so a reload of that file updates all of them. linked: true (default false) makes linked copies: they and the original share the source, the geometry, the trace settings, the cut options, the keep mode, the scale and the file link, stored once in the project, so a change of one of these on any of them (object.scale, object.set_cut_options, object.set_keep, object.retrace, object.reload, object.relink, object.unlink) changes all of them in the same undo step; each keeps its own position, rotation, mirror, name and visibility. Copies of a linked copy join its group. object.unlink_copies makes copies independent again. With linked, a test pattern is refused: linked copies share one size, and a pattern's size is its own; without linked a copy of a pattern is a pattern of its own. The copies become the selection. Returns {ids: [new id], outside_area: [id], warnings}.",
 );
 
 // ---------------------------------------------------------------- circular copies
@@ -1142,6 +1160,7 @@ fn run_circular_copies(
 ) -> Result<Value, CommandError> {
     let mw = knife_of(s);
     let (ids, units) = resolve_units(s, &p.ids)?;
+    refuse_patterns(&s.doc().document, &ids)?;
     if p.count < 2 || u64::from(p.count - 1) * units.len() as u64 > u64::from(MAX_COPIES) {
         return Err(CommandError::InvalidParams(format!(
             "count must be 2 or more, and {MAX_COPIES} copies in all at most"
@@ -1281,7 +1300,7 @@ command!(
     mutates: true,
     params: CircularCopiesParams,
     run: run_circular_copies,
-    description: "Copies objects around a circle in one undo step, like the numbers on a clock. count is the number of instances with the original (2 or more; 500 copies in all at most). total_deg (default 360, not 0, at most 360 either way) is the angle they spread over, clockwise on screen with y down: a full turn divides by count, so 4 over 360 puts copies at 90, 180 and 270; a smaller arc divides by count - 1, so the last copy sits at its end (3 over 180 puts copies at 90 and 180). center_mm [x, y] is the centre of the circle; the default is the centre of the objects' common bounding box. Units mm, origin the 0,0 of the grid printed on the mat, x right, y down. Each object's centre turns about the centre of the circle; a whole group is copied as a new group and turns as one piece about the centre of its box. rotate_copies (default true) also turns each copy by its angle; false keeps the original's rotation. linked (default false) makes linked copies with the same rules as object.copies: a copy shares the source, the geometry, the trace settings, the cut options, the keep mode, the scale and the file link with its original, and keeps its own position, rotation, mirror, name and visibility; copies of a linked copy join its group. Without linked the copies are independent. Copies outside the cutting area are still added; they are listed in outside_area and get a warning. If a copy would land more than 1 km away, it refuses the whole call and adds nothing. An empty ids list means the current selection. The copies become the selection. Returns {ids: [new id], center_mm: [x, y], outside_area: [id], warnings}.",
+    description: "Copies objects around a circle in one undo step, like the numbers on a clock. count is the number of instances with the original (2 or more; 500 copies in all at most). total_deg (default 360, not 0, at most 360 either way) is the angle they spread over, clockwise on screen with y down: a full turn divides by count, so 4 over 360 puts copies at 90, 180 and 270; a smaller arc divides by count - 1, so the last copy sits at its end (3 over 180 puts copies at 90 and 180). center_mm [x, y] is the centre of the circle; the default is the centre of the objects' common bounding box. Units mm, origin the 0,0 of the grid printed on the mat, x right, y down. Each object's centre turns about the centre of the circle; a whole group is copied as a new group and turns as one piece about the centre of its box. rotate_copies (default true) also turns each copy by its angle; false keeps the original's rotation. linked (default false) makes linked copies with the same rules as object.copies: a copy shares the source, the geometry, the trace settings, the cut options, the keep mode, the scale and the file link with its original, and keeps its own position, rotation, mirror, name and visibility; copies of a linked copy join its group. Without linked the copies are independent. Copies outside the cutting area are still added; they are listed in outside_area and get a warning. If a copy would land more than 1 km away, it refuses the whole call and adds nothing. An empty ids list means the current selection. The copies become the selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. Returns {ids: [new id], center_mm: [x, y], outside_area: [id], warnings}.",
 );
 
 // ---------------------------------------------------------------- link copies
@@ -1296,6 +1315,7 @@ fn source_bytes(source: &Source) -> (bool, &[u8]) {
 
 fn run_link(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, CommandError> {
     let ids = resolve_ids(s, &p.ids)?;
+    refuse_patterns(&s.doc().document, &ids)?;
     let doc = &mut s.doc_mut().document;
     let lead_id = ids[0];
     // Members of a group that one of the ids is in come along.
@@ -1342,7 +1362,7 @@ command!(
     mutates: true,
     params: IdsParams,
     run: run_link,
-    description: "Makes objects linked copies of the first one in ids, in one undo step. They must have the same source (the same SVG or image content, for example copies or two imports of one file); otherwise it refuses and changes nothing. Every object takes the first one's shared fields: the source with its trace settings, the geometry, the cut options, the keep mode, the scale and the file link. Each keeps its own position, rotation, mirror, name and visibility; new geometry stays anchored to the object's page frame and a new scale keeps the object's own centre (mm, origin the 0,0 of the grid printed on the mat, y down). Objects that are linked copies already bring their whole group along. From then on a change of a shared field on one member (object.scale, object.set_cut_options, object.set_keep, object.retrace, object.reload, object.relink, object.unlink) changes all of them. Needs 2 or more objects. An empty ids list means the current selection. Returns {group, ids: [every member]}.",
+    description: "Makes objects linked copies of the first one in ids, in one undo step. They must have the same source (the same SVG or image content, for example copies or two imports of one file); otherwise it refuses and changes nothing. Every object takes the first one's shared fields: the source with its trace settings, the geometry, the cut options, the keep mode, the scale and the file link. Each keeps its own position, rotation, mirror, name and visibility; new geometry stays anchored to the object's page frame and a new scale keeps the object's own centre (mm, origin the 0,0 of the grid printed on the mat, y down). Objects that are linked copies already bring their whole group along. From then on a change of a shared field on one member (object.scale, object.set_cut_options, object.set_keep, object.retrace, object.reload, object.relink, object.unlink) changes all of them. Needs 2 or more objects. An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. Returns {group, ids: [every member]}.",
 );
 
 fn run_unlink_copies(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, CommandError> {
@@ -1446,7 +1466,7 @@ command!(
     mutates: true,
     params: MoveParams,
     run: run_move,
-    description: "Moves objects. Either relative with dx_mm and dy_mm (a missing one is 0), or absolute: center_mm [x, y] puts the centre of the objects' common bounding box there, and x_mm and/or y_mm put its top-left corner there (the box of the placed, rotated shapes, as the window's X and Y fields show it; a missing one keeps that edge). Several objects move as one, so their layout stays. Units mm, origin the 0,0 of the grid printed on the mat, x right, y down. Each move is one undo step, except with coalesce_key: a move with the same key and the same ids as the move just before it, with no other change of the document in between, joins that move's undo step (the window's arrow-key nudges do this). A burst that ends where it started leaves no undo step. An empty ids list means the current selection. Returns {ids, moved_by_mm: [dx, dy]}.",
+    description: "Moves objects. Either relative with dx_mm and dy_mm (a missing one is 0), or absolute: center_mm [x, y] puts the centre of the objects' common bounding box there, and x_mm and/or y_mm put its top-left corner there (the box of the placed, rotated shapes, as the window's X and Y fields show it; a missing one keeps that edge). For a test pattern on its own the window shows its page instead; use dx_mm and dy_mm to move it by the shown amount. Several objects move as one, so their layout stays. Units mm, origin the 0,0 of the grid printed on the mat, x right, y down. Each move is one undo step, except with coalesce_key: a move with the same key and the same ids as the move just before it, with no other change of the document in between, joins that move's undo step (the window's arrow-key nudges do this). A burst that ends where it started leaves no undo step. An empty ids list means the current selection. Returns {ids, moved_by_mm: [dx, dy]}.",
 );
 
 // ---------------------------------------------------------------- scale
@@ -1525,6 +1545,7 @@ fn positive(name: &str, v: Option<f64>) -> Result<Option<f64>, CommandError> {
 fn run_scale(s: &mut Session, p: ScaleParams, _: Origin) -> Result<Value, CommandError> {
     let mw = knife_of(s);
     let ids = resolve_ids(s, &p.ids)?;
+    refuse_patterns(&s.doc().document, &ids)?;
     let factor = positive("factor", p.factor)?;
     let width = positive("width_mm", p.width_mm)?;
     let height = positive("height_mm", p.height_mm)?;
@@ -1804,7 +1825,7 @@ command!(
     mutates: true,
     params: ScaleParams,
     run: run_scale,
-    description: "Scales each object on its own (one undo step for all; a whole group counts as one object and scales as one piece about its own box), or with group true all of them as one group about one anchor of their common bounding box, so their layout stays (the canvas does this for a multi-selection). Either a uniform factor, or width_mm and/or height_mm for the placed bounding box in mm. keep_aspect (default true) scales uniformly: with one size given it follows that size, with both it fits inside them. With keep_aspect false only the given sides change; this needs a rotation that is a multiple of 90 degrees (with group, for every object, and linked copies in ids turned the same way). anchor (center, top_left, top_right, bottom_left, bottom_right, or the middle of one edge: top, bottom, left, right; default center) is the point of each bounding box that stays fixed. Origin the 0,0 of the grid printed on the mat, y down. With strokes on auto (see object.set_cut_options), scaling can move a stroke across the auto threshold (by default the blade's minimum feature size, 1.5 mm for a 0.25 mm blade) and change how it is cut. Linked copies (see object.copies) share the scale: scaling one scales all members of its group in the same undo step, and each other member keeps its own centre, rotation and mirror; a group with several members in ids scales once, by its first member there. An empty ids list means the current selection. Returns {ids}.",
+    description: "Scales each object on its own (one undo step for all; a whole group counts as one object and scales as one piece about its own box), or with group true all of them as one group about one anchor of their common bounding box, so their layout stays (the canvas does this for a multi-selection). Either a uniform factor, or width_mm and/or height_mm for the placed bounding box in mm. keep_aspect (default true) scales uniformly: with one size given it follows that size, with both it fits inside them. With keep_aspect false only the given sides change; this needs a rotation that is a multiple of 90 degrees (with group, for every object, and linked copies in ids turned the same way). anchor (center, top_left, top_right, bottom_left, bottom_right, or the middle of one edge: top, bottom, left, right; default center) is the point of each bounding box that stays fixed. Origin the 0,0 of the grid printed on the mat, y down. With strokes on auto (see object.set_cut_options), scaling can move a stroke across the auto threshold (by default the blade's minimum feature size, 1.5 mm for a 0.25 mm blade) and change how it is cut. Linked copies (see object.copies) share the scale: scaling one scales all members of its group in the same undo step, and each other member keeps its own centre, rotation and mirror; a group with several members in ids scales once, by its first member there. An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. Returns {ids}.",
 );
 
 // ---------------------------------------------------------------- rotate
@@ -1861,6 +1882,7 @@ pub fn check_angle(deg: f64) -> Result<(), CommandError> {
 
 fn run_rotate(s: &mut Session, p: RotateParams, _: Origin) -> Result<Value, CommandError> {
     let ids = resolve_ids(s, &p.ids)?;
+    refuse_patterns(&s.doc().document, &ids)?;
     let about = p.about.unwrap_or_default();
     // A relative turn, or an absolute angle that each object gets about
     // its own centre.
@@ -1938,7 +1960,7 @@ command!(
     mutates: true,
     params: RotateParams,
     run: run_rotate,
-    description: "Rotates objects in one undo step: by degrees, relative to their current rotation, or to angle_deg, an absolute angle every object gets about its own centre (the window's Angle field does this; give one of the two). Positive is clockwise on screen (y points down). degrees is at most 360 either way, angle_deg at most 1e9 either way; full turns are removed, so the stored rotation is in [0, 360) (735 is 15, -90 is 270). about (only with degrees): group | each, default group. With group, several objects turn as one group about their common centre, the mean of the selected objects' centres: each centre turns about that point and each object's own rotation grows by the angle, so the layout turns with them (the window does this for a multi-selection). With each, every object turns about its own centre and the centres stay. One object turns about its own centre either way. A whole group counts as one object: it turns as one piece about the centre of its box, and with angle_deg it turns until its own angle (0 when it was made, see document.state groups) is angle_deg. Objects picked inside a group turn on their own. Positions in mm, origin the 0,0 of the grid printed on the mat. Linked copies (see object.copies) keep their own rotation: only the objects in ids turn. The stored rotation is kept in [0, 360). An empty ids list means the current selection. Returns {objects: [{id, rotation_deg, center_mm: [x, y]}]}.",
+    description: "Rotates objects in one undo step: by degrees, relative to their current rotation, or to angle_deg, an absolute angle every object gets about its own centre (the window's Angle field does this; give one of the two). Positive is clockwise on screen (y points down). degrees is at most 360 either way, angle_deg at most 1e9 either way; full turns are removed, so the stored rotation is in [0, 360) (735 is 15, -90 is 270). about (only with degrees): group | each, default group. With group, several objects turn as one group about their common centre, the mean of the selected objects' centres: each centre turns about that point and each object's own rotation grows by the angle, so the layout turns with them (the window does this for a multi-selection). With each, every object turns about its own centre and the centres stay. One object turns about its own centre either way. A whole group counts as one object: it turns as one piece about the centre of its box, and with angle_deg it turns until its own angle (0 when it was made, see document.state groups) is angle_deg. Objects picked inside a group turn on their own. Positions in mm, origin the 0,0 of the grid printed on the mat. Linked copies (see object.copies) keep their own rotation: only the objects in ids turn. The stored rotation is kept in [0, 360). An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. Returns {objects: [{id, rotation_deg, center_mm: [x, y]}]}.",
 );
 
 // ---------------------------------------------------------------- mirror
@@ -1978,7 +2000,10 @@ fn run_mirror(s: &mut Session, p: MirrorParams, _: Origin) -> Result<Value, Comm
         ));
     }
     // follow is checked like ids, whatever happens next.
-    super::expand_ids(&s.doc().document, &p.follow)?;
+    let follow = super::expand_ids(&s.doc().document, &p.follow)?;
+    let mut all = ids.clone();
+    all.extend(follow.into_iter().filter(|id| !ids.contains(id)));
+    refuse_patterns(&s.doc().document, &all)?;
     if let Some(want) = p.mirrored {
         let doc = &s.doc().document;
         // A whole group flips as one when any member needs to, so its
@@ -2086,7 +2111,7 @@ command!(
     mutates: true,
     params: MirrorParams,
     run: run_mirror,
-    description: "Mirrors objects along a screen axis, in one undo step. horizontal flips left and right, vertical flips top and bottom. about: group | each, default group. With group, the objects mirror as one group across the middle of their combined box (of what is cut), and that box stays where it was: the layout flips with them and the design keeps its place on the mat (the window does this for a selection). With each, every object mirrors across its own centre and the centres stay; a whole group counts as one object and mirrors across the middle of its own box, which stays where it was. Positions in mm, origin the 0,0 of the grid printed on the mat, y down. Linked copies (see object.copies) keep their own mirror: only the objects in ids flip. Use horizontal for iron-on vinyl, which is cut from the back. mirrored: true or false makes it absolute: only objects whose mirror state differs flip (a whole group flips as one piece when any of its members differs) (as one group with about group), so a second run changes nothing; leave it out to flip every object. follow (only with mirrored) lists objects that flip with the group whenever any of ids flips, whatever their own state. An empty ids list means the current selection. Returns {ids} (the objects that flipped).",
+    description: "Mirrors objects along a screen axis, in one undo step. horizontal flips left and right, vertical flips top and bottom. about: group | each, default group. With group, the objects mirror as one group across the middle of their combined box (of what is cut), and that box stays where it was: the layout flips with them and the design keeps its place on the mat (the window does this for a selection). With each, every object mirrors across its own centre and the centres stay; a whole group counts as one object and mirrors across the middle of its own box, which stays where it was. Positions in mm, origin the 0,0 of the grid printed on the mat, y down. Linked copies (see object.copies) keep their own mirror: only the objects in ids flip. Use horizontal for iron-on vinyl, which is cut from the back. mirrored: true or false makes it absolute: only objects whose mirror state differs flip (a whole group flips as one piece when any of its members differs) (as one group with about group), so a second run changes nothing; leave it out to flip every object. follow (only with mirrored) lists objects that flip with the group whenever any of ids flips, whatever their own state. An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. Returns {ids} (the objects that flipped).",
 );
 
 // ---------------------------------------------------------------- cut options
@@ -2235,6 +2260,28 @@ fn run_set_cut_options(
         ));
     }
     let ids = resolve_ids(s, &p.ids)?;
+    // A test pattern keeps All lines with no override of strokes or
+    // threshold; a value it has already is no change.
+    let threshold = p.auto_threshold_mm.map(|t| match t {
+        ThresholdParam::Mm(v) => Some(v),
+        ThresholdParam::Blade(_) => None,
+    });
+    for id in &ids {
+        let Some(o) = s.doc().document.get(*id) else {
+            continue;
+        };
+        if o.test_pattern.is_none() {
+            continue;
+        }
+        if p.mode
+            .is_some_and(|m| CutMode::from(m) != CutMode::AllLines)
+            || p.strokes
+                .is_some_and(|m| StrokeMode::from(m) != StrokeMode::Auto)
+            || threshold.is_some_and(|t| t.is_some())
+        {
+            return Err(CommandError::Refused(PATTERN_CUT_FIXED.into()));
+        }
+    }
     let doc = &mut s.doc_mut().document;
     let mut out = Vec::new();
     let mut done = Vec::new();
@@ -2277,7 +2324,7 @@ command!(
     mutates: true,
     params: SetCutOptionsParams,
     run: run_set_cut_options,
-    description: "Sets what is cut of each object (one undo step). mode: all_lines cuts every path as drawn (its centre line), whatever its fill or stroke; object_outlines (default) cuts the outline of every visible shape: fills, plus strokes as set by strokes; merged_outline welds: shown, cut objects in merged_outline whose painted shapes overlap (also through a chain of others) and that have the same keep mode are cut as one outline around all of them, so the lines where they overlap are not cut and holes stay holes, and lines without area (centre-line strokes) are cut only where they leave the merged shape; all its pieces belong to the backmost object of the weld (the first in document order), so that object's keep mode counts, and objects with another keep mode do not weld; use it for overlapping letters or shapes that should come out as one piece; visible_outline cuts only what is seen: objects later in the document lie in front (and later paths of one object in front of its earlier ones; object.reorder changes the order of objects), every shown object with painted area (fill, or a stroke cut as outline) covers what lies behind it whatever its own mode, also when it is skipped, and only objects in visible_outline leave the covered parts out, so an edge two shapes share is cut once, by the one in front; a ring nothing covers stays closed, clipped rings become open paths; use it for layered designs like a sticker with a front layer. Merging and covering work across any objects, grouped or not, linked copies too; hidden objects never weld or cover. strokes: auto (default) cuts strokes at least auto_threshold_mm wide (default \"blade\": the minimum feature size of the plotter's blade, 6 blade offsets, 1.5 mm for a 0.25 mm blade, so a stroke outlined by default is never a hairline in document.check, and it follows a change of plotter; or a number from 0.05 to 10; measured after scaling) around their outline and thinner ones as centre line; centre_line cuts the path itself; outline cuts around the visible stroke shape with its corner and end style (sharp miter corners stay sharp). A path with a fill and an outline stroke is cut along the edge of fill and stroke together; holes stay holes. In all_lines and object_outlines, different paths that overlap are each cut completely. overcut_mm: how far the blade cuts past the start of each closed ring of the object so the cut closes for sure, 0 to 5 mm, or \"material\" (the default) to take the material's overcut; the test sheet uses it to cut one square without overcut. Fields you omit keep their value; give at least one. Traced images are fills; the cut mode only normalises their outlines (direction and start point), what is cut stays the same. A filled path with a centre-line stroke is cut along the edge of its fill. Linked copies (see object.copies) share their cut options, so setting them on one sets them on all members of its group, in the same undo step. An empty ids list means the current selection. Returns {objects: [{id, cut: {mode, strokes, auto_threshold_mm, overcut_mm}}]}, with every changed object, linked copies included.",
+    description: "Sets what is cut of each object (one undo step). mode: all_lines cuts every path as drawn (its centre line), whatever its fill or stroke; object_outlines (default) cuts the outline of every visible shape: fills, plus strokes as set by strokes; merged_outline welds: shown, cut objects in merged_outline whose painted shapes overlap (also through a chain of others) and that have the same keep mode are cut as one outline around all of them, so the lines where they overlap are not cut and holes stay holes, and lines without area (centre-line strokes) are cut only where they leave the merged shape; all its pieces belong to the backmost object of the weld (the first in document order), so that object's keep mode counts, and objects with another keep mode do not weld; use it for overlapping letters or shapes that should come out as one piece; visible_outline cuts only what is seen: objects later in the document lie in front (and later paths of one object in front of its earlier ones; object.reorder changes the order of objects), every shown object with painted area (fill, or a stroke cut as outline) covers what lies behind it whatever its own mode, also when it is skipped, and only objects in visible_outline leave the covered parts out, so an edge two shapes share is cut once, by the one in front; a ring nothing covers stays closed, clipped rings become open paths; use it for layered designs like a sticker with a front layer. Merging and covering work across any objects, grouped or not, linked copies too; hidden objects never weld or cover. strokes: auto (default) cuts strokes at least auto_threshold_mm wide (default \"blade\": the minimum feature size of the plotter's blade, 6 blade offsets, 1.5 mm for a 0.25 mm blade, so a stroke outlined by default is never a hairline in document.check, and it follows a change of plotter; or a number from 0.05 to 10; measured after scaling) around their outline and thinner ones as centre line; centre_line cuts the path itself; outline cuts around the visible stroke shape with its corner and end style (sharp miter corners stay sharp). A path with a fill and an outline stroke is cut along the edge of fill and stroke together; holes stay holes. In all_lines and object_outlines, different paths that overlap are each cut completely. overcut_mm: how far the blade cuts past the start of each closed ring of the object so the cut closes for sure, 0 to 5 mm, or \"material\" (the default) to take the material's overcut. A test pattern (see tools.test_patterns) is always cut in all_lines with strokes auto and the blade threshold: a change of mode, strokes or auto_threshold_mm on it is refused (the whole call), its overcut_mm can change. Fields you omit keep their value; give at least one. Traced images are fills; the cut mode only normalises their outlines (direction and start point), what is cut stays the same. A filled path with a centre-line stroke is cut along the edge of its fill. Linked copies (see object.copies) share their cut options, so setting them on one sets them on all members of its group, in the same undo step. An empty ids list means the current selection. Returns {objects: [{id, cut: {mode, strokes, auto_threshold_mm, overcut_mm}}]}, with every changed object, linked copies included.",
 );
 
 // ---------------------------------------------------------------- keep
@@ -2537,3 +2584,336 @@ mod tests {
         );
     }
 }
+
+// ---------------------------------------------------------------- test patterns
+
+/// Why a test pattern alone cannot be scaled, turned, mirrored or linked.
+/// The window shows the same words on what it dims.
+pub const PATTERN_LOCKED: &str = "A test pattern is always cut at its true size and the right way round, so it cannot be scaled, turned or mirrored. Change its width or height: its tests rearrange.";
+
+/// Why several objects with a test pattern among them cannot be scaled,
+/// turned or mirrored together.
+pub const PATTERN_IN_MIXED: &str = "One of these objects is a test pattern, which is always cut at its true size and the right way round. Select it alone to change its width or height.";
+
+/// Why the force ladder cannot be switched on yet.
+pub const LADDER_NEEDS_STEPS: &str =
+    "The force ladder needs Steps, which FlatCraft does not have yet.";
+
+/// Why a group that holds a test pattern gets no linked copies.
+pub const PATTERN_NO_LINKED_COPIES: &str = "One of these objects is a test pattern, and a test pattern cannot have linked copies: linked copies share one size, and a pattern's size is its own. Make copies without Linked.";
+
+/// Why a test pattern cannot be linked to a file or reloaded from one.
+pub const PATTERN_NO_FILE: &str = "A test pattern is made from its tests, not from a file, so it cannot be linked to a file or reloaded. Change its tests or its size instead.";
+
+/// Why the last test cannot be switched off.
+pub const NO_TESTS_LEFT: &str =
+    "A test pattern needs at least one test. Delete the object if you want none.";
+
+/// Why the cut mode of a test pattern stays as it is.
+pub const PATTERN_CUT_FIXED: &str = "A test pattern is always cut with All lines, so every test keeps its own lines and its numbers. Only its overcut can change.";
+
+/// Refuses when the objects `ids` hold a test pattern: one object alone
+/// gets [`PATTERN_LOCKED`], several get [`PATTERN_IN_MIXED`].
+pub(crate) fn refuse_patterns(doc: &Document, ids: &[ObjectId]) -> Result<(), CommandError> {
+    let any = ids
+        .iter()
+        .any(|id| doc.get(*id).is_some_and(|o| o.test_pattern.is_some()));
+    if !any {
+        return Ok(());
+    }
+    let reason = if ids.len() == 1 {
+        PATTERN_LOCKED
+    } else {
+        PATTERN_IN_MIXED
+    };
+    Err(CommandError::Refused(reason.into()))
+}
+
+/// The tests named by `keys` (see [`PatternTest::key`]). An unknown key is
+/// refused with the list of keys.
+pub(crate) fn pattern_tests(keys: &[String]) -> Result<BTreeSet<PatternTest>, CommandError> {
+    keys.iter()
+        .map(|k| {
+            PatternTest::from_key(k).ok_or_else(|| {
+                let all: Vec<&str> = PatternTest::ALL.iter().map(|t| t.key()).collect();
+                CommandError::InvalidParams(format!(
+                    "'{k}' is no test; the tests are {}",
+                    all.join(", ")
+                ))
+            })
+        })
+        .collect()
+}
+
+/// Refuses the force ladder while FlatCraft has no Steps.
+pub(crate) fn refuse_ladder(tests: &BTreeSet<PatternTest>) -> Result<(), CommandError> {
+    if tests.contains(&PatternTest::ForceLadder) && !LADDER_AVAILABLE {
+        return Err(CommandError::Refused(LADDER_NEEDS_STEPS.into()));
+    }
+    Ok(())
+}
+
+/// The side set on purpose: `width_mm` or `height_mm`, not both, each a
+/// length above 0 and at most [`OPEN_HEIGHT_MM`].
+pub(crate) fn size_param(
+    width: Option<f64>,
+    height: Option<f64>,
+) -> Result<Option<PatternSize>, CommandError> {
+    let check = |name: &str, v: f64| {
+        if v.is_finite() && v > 0.0 && v <= OPEN_HEIGHT_MM {
+            Ok(v)
+        } else {
+            Err(CommandError::InvalidParams(format!(
+                "{name} must be more than 0 and at most {OPEN_HEIGHT_MM} mm"
+            )))
+        }
+    };
+    match (width, height) {
+        (Some(_), Some(_)) => Err(CommandError::InvalidParams(
+            "give width_mm or height_mm, not both: the other side follows".into(),
+        )),
+        (Some(w), None) => Ok(Some(PatternSize::Width(check("width_mm", w)?))),
+        (None, Some(h)) => Ok(Some(PatternSize::Height(check("height_mm", h)?))),
+        (None, None) => Ok(None),
+    }
+}
+
+/// `v` mm rounded up to 0.1 mm, as a refusal names the smallest size: a
+/// person who types it gets it.
+fn smallest_mm(v: f64) -> String {
+    let up = (v * 10.0 - 1e-6).ceil() / 10.0;
+    format!("{up:.1} mm")
+}
+
+/// Refuses a size set on purpose below the smallest the tests allow, and
+/// names the smallest.
+pub(crate) fn check_pattern_size(p: &TestPattern, size: PatternSize) -> Result<(), CommandError> {
+    let f = patterns::frontier(&p.tests, &p.ladder);
+    // The smallest as the refusal names it (rounded up) passes too.
+    let eps = 1e-6;
+    match size {
+        PatternSize::Width(w) if w < f.min_width() - eps => Err(CommandError::Refused(format!(
+            "The narrowest this test pattern can be is {}: its widest test, plus the border. Switch that test off for a narrower piece.",
+            smallest_mm(f.min_width())
+        ))),
+        PatternSize::Height(h) if h < f.min_height() - eps => Err(CommandError::Refused(format!(
+            "The lowest this test pattern can be is {}: all its tests in one row, plus the border. Switch tests off for a lower piece.",
+            smallest_mm(f.min_height())
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// The force range of the active document's plotter.
+fn force_range(s: &Session) -> Result<[u8; 2], CommandError> {
+    let job = &s.doc().document.job;
+    let plotter = s
+        .profiles
+        .plotter(&job.plotter_id)
+        .map_err(super::profile_error)?;
+    Ok(plotter.force_range)
+}
+
+/// The ladder a new pattern starts with: from the material's force on the
+/// active plotter ([`Ladder::default_for`]); Cameo 2 values when the
+/// plotter or the material is gone (a file needs no plotter).
+pub(crate) fn default_ladder(s: &Session) -> Ladder {
+    let job = &s.doc().document.job;
+    let Ok(plotter) = s.profiles.plotter(&job.plotter_id) else {
+        return Ladder::default_for(16, [1, 33]);
+    };
+    let force = s
+        .profiles
+        .material(&job.primary().material_id)
+        .map(|m| m.for_plotter(&plotter.id).force)
+        .unwrap_or(16);
+    Ladder::default_for(force, plotter.force_range)
+}
+
+/// What both pattern commands return: `{id?, width_mm, height_mm, tests,
+/// min_width_mm, min_height_mm}`, the page being `page`.
+pub(crate) fn pattern_reply(
+    id: Option<ObjectId>,
+    p: &TestPattern,
+    page: Vec2,
+) -> serde_json::Map<String, Value> {
+    let f = patterns::frontier(&p.tests, &p.ladder);
+    let mut out = serde_json::Map::new();
+    if let Some(id) = id {
+        out.insert("id".into(), id.0.into());
+    }
+    out.insert("width_mm".into(), json!(page.x));
+    out.insert("height_mm".into(), json!(page.y));
+    out.insert("tests".into(), json!(p.tests));
+    out.insert("min_width_mm".into(), json!(f.min_width()));
+    out.insert("min_height_mm".into(), json!(f.min_height()));
+    out
+}
+
+/// A preset of switches, as commands name it.
+#[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PresetParam {
+    /// Peel test, offset and closure, small details, the F, the ruler across and the sharp tips: the usual check before a job.
+    QuickCheck,
+    /// Every test, both rulers (the force ladder once FlatCraft has Steps).
+    Everything,
+    /// The peel test (and the force ladder once FlatCraft has Steps).
+    ForceOnly,
+}
+
+/// The force ladder's values.
+#[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LadderParams {
+    /// The force of the first square, inside the plotter's force range (1 to 33 on the Cameo 2).
+    pub start_force: u8,
+    /// How much the force grows from one square to the next, 1 to 10.
+    pub step: u8,
+    /// How many squares, 2 to 7. The highest force, start_force + step * (count - 1), must be inside the plotter's force range.
+    pub count: u8,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetTestPatternParams {
+    /// The test pattern object.
+    pub id: u64,
+    /// Sets the switches to a preset first: quick_check, everything or force_only.
+    #[schemars(with = "Option<PresetParam>")]
+    pub preset: Option<Preset>,
+    /// Tests to switch on, after the preset.
+    #[serde(default)]
+    pub enable: Vec<String>,
+    /// Tests to switch off, after enable.
+    #[serde(default)]
+    pub disable: Vec<String>,
+    /// The page's width in mm; the height follows. Not with height_mm.
+    pub width_mm: Option<f64>,
+    /// The page's height in mm; the width follows. Not with width_mm.
+    pub height_mm: Option<f64>,
+    /// The force ladder's start force, step and number of squares.
+    pub ladder: Option<LadderParams>,
+    /// The corner of the page that stays where it is on the mat when the size changes: top_left (the default), top_right, bottom_left or bottom_right. Needs width_mm or height_mm.
+    pub anchor: Option<PageAnchor>,
+}
+
+/// A corner of a test pattern's page.
+#[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PageAnchor {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl PageAnchor {
+    fn point(self, r: Rect) -> Point {
+        match self {
+            PageAnchor::TopLeft => Anchor::TopLeft.point(r),
+            PageAnchor::TopRight => Anchor::TopRight.point(r),
+            PageAnchor::BottomLeft => Anchor::BottomLeft.point(r),
+            PageAnchor::BottomRight => Anchor::BottomRight.point(r),
+        }
+    }
+}
+
+fn run_set_test_pattern(
+    s: &mut Session,
+    p: SetTestPatternParams,
+    _: Origin,
+) -> Result<Value, CommandError> {
+    let id = ObjectId(p.id);
+    check_exists(&s.doc().document, id)?;
+    let Some(mut tp) = s
+        .doc()
+        .document
+        .get(id)
+        .and_then(|o| o.test_pattern.clone())
+    else {
+        return Err(CommandError::InvalidParams(format!(
+            "object {} is not a test pattern; tools.test_patterns adds one",
+            p.id
+        )));
+    };
+    if p.preset.is_none()
+        && p.enable.is_empty()
+        && p.disable.is_empty()
+        && p.width_mm.is_none()
+        && p.height_mm.is_none()
+        && p.ladder.is_none()
+    {
+        return Err(CommandError::InvalidParams(
+            "give at least one of preset, enable, disable, ladder, width_mm and height_mm".into(),
+        ));
+    }
+    let size = size_param(p.width_mm, p.height_mm)?;
+    if p.anchor.is_some() && size.is_none() {
+        return Err(CommandError::InvalidParams(
+            "anchor needs width_mm or height_mm".into(),
+        ));
+    }
+    let enable = pattern_tests(&p.enable)?;
+    let disable = pattern_tests(&p.disable)?;
+    // In this order: preset, enable, disable, ladder, size.
+    if let Some(preset) = p.preset {
+        tp.tests = preset.tests(LADDER_AVAILABLE);
+    }
+    refuse_ladder(&enable)?;
+    tp.tests.extend(enable);
+    for t in &disable {
+        tp.tests.remove(t);
+    }
+    if tp.tests.is_empty() {
+        return Err(CommandError::Refused(NO_TESTS_LEFT.into()));
+    }
+    if let Some(l) = p.ladder {
+        let ladder = Ladder {
+            start_force: l.start_force,
+            step: l.step,
+            count: l.count,
+        };
+        ladder
+            .check(force_range(s)?)
+            .map_err(CommandError::Refused)?;
+        tp.ladder = ladder;
+    }
+    if let Some(size) = size {
+        check_pattern_size(&tp, size)?;
+        tp.size = size;
+    }
+    if s.doc()
+        .document
+        .get(id)
+        .and_then(|o| o.test_pattern.as_ref())
+        == Some(&tp)
+    {
+        // Nothing changes: no undo step.
+        s.mark_no_user_change();
+        let page = s.doc().document.get(id).map(|o| o.frame.size().to_vec2());
+        return Ok(Value::Object(pattern_reply(
+            Some(id),
+            &tp,
+            page.unwrap_or_default(),
+        )));
+    }
+    let o = object_mut(&mut s.doc_mut().document, id)?;
+    let before = super::placed_frame(o);
+    let layout = patterns::object::build(o, tp.clone());
+    // `build` keeps the top-left; another corner moves the page back.
+    if let (Some(anchor), Some(before), Some(after)) = (p.anchor, before, super::placed_frame(o)) {
+        super::translate(o, anchor.point(before) - anchor.point(after));
+    }
+    Ok(Value::Object(pattern_reply(Some(id), &tp, layout.page)))
+}
+
+command!(
+    ObjectSetTestPattern,
+    id: "object.set_test_pattern",
+    title: "Test pattern",
+    mutates: true,
+    params: SetTestPatternParams,
+    run: run_set_test_pattern,
+    description: "Changes a test pattern object (see tools.test_patterns) in one undo step: which tests it holds, its force ladder and its size. Give at least one field; they apply in this order: preset (quick_check, everything or force_only: sets the switches), enable (test keys to switch on), disable (test keys to switch off), ladder ({start_force, step, count}), then width_mm or height_mm (not both), with anchor (top_left, the default, top_right, bottom_left or bottom_right: the corner of the page that stays put). The keys are peel, offset, details, mirror, ruler_x, ruler_y, tips, overcut_pair, circles, s_curve and force_ladder. The tests keep their size and their numbers: a width packs them for the least height, a height for the least width, and the other side follows. The page keeps its top-left corner on the mat, or the corner anchor names (mm, origin the 0,0 of the grid printed on the mat, y down). Refused: an object that is no test pattern; an unknown key; switching off the last test; force_ladder, because the force ladder needs Steps, which FlatCraft does not have yet; ladder values outside their ranges (start_force inside the plotter's force range, step 1 to 10, count 2 to 7, and the highest force start_force + step * (count - 1) inside the plotter's force range); a width or height below the smallest the tests allow (the refusal names it; document.state lists min_width_mm and min_height_mm). A smaller stored size after tests are switched on is held at the smallest, not refused. Returns {id, width_mm, height_mm, tests: [key], min_width_mm, min_height_mm}.",
+);

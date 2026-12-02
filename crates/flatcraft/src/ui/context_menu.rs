@@ -207,7 +207,9 @@ impl Item {
             Item::Rename => (snap.units_of(ids).len() > 1)
                 .then_some("Select only one object or group to rename it."),
             Item::TraceAgain => (n > 1).then_some("Select only one picture to trace it again."),
-            Item::LinkCopies => (n < 2).then_some("Select 2 or more copies of one design first."),
+            Item::LinkCopies => snap
+                .pattern_why(ids)
+                .or((n < 2).then_some("Select 2 or more copies of one design first.")),
             Item::Align => None,
             Item::Distribute => tools::by_act(Act::DistributeHorizontal).blocked_for(snap, ids),
             Item::SelectAll => snap

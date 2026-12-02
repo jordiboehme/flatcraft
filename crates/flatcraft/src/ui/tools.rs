@@ -1132,16 +1132,23 @@ impl Tool {
                     None
                 }
             }
-            Act::Duplicate
-            | Act::Delete
-            | Act::MoveCopy
-            | Act::Rotate
+            Act::Duplicate | Act::Delete | Act::MoveCopy | Act::Align(_, AlignTo::Area) => {
+                (n == 0).then_some(SELECT)
+            }
+            // A test pattern is never turned or mirrored, nor copied round a
+            // circle (each copy turns), as the engine refuses.
+            Act::Rotate
             | Act::RotateLeft
             | Act::RotateRight
             | Act::MirrorHorizontal
             | Act::MirrorVertical
-            | Act::Align(_, AlignTo::Area)
-            | Act::CircularPattern => (n == 0).then_some(SELECT),
+            | Act::CircularPattern => {
+                if n == 0 {
+                    Some(SELECT)
+                } else {
+                    snap.pattern_why(ids)
+                }
+            }
         }
     }
 
@@ -1327,12 +1334,16 @@ pub const ONLY_HIDDEN_SELECTED: &str = "The selected objects are hidden, so ther
 pub const NO_AREA: &str =
     "There is no cutting area yet. Pick a plotter and a mat in the Settings panel first.";
 
-/// The one-click Auto arrange, with the spacing of the preferences.
+/// The one-click Auto arrange, with the spacing and Allow turning of the
+/// preferences.
 pub fn auto_arrange_action(snap: &Snapshot) -> Action {
     Action::run(
         snap.doc_id,
         "arrange.auto",
-        json!({ "spacing_mm": snap.auto_spacing_mm }),
+        json!({
+            "spacing_mm": snap.auto_spacing_mm,
+            "allow_turning": snap.auto_turning,
+        }),
     )
 }
 
@@ -1932,6 +1943,11 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
         "arrange.auto",
         "spacing_mm",
         "The gap left between packed objects, and between them and the objects that stay. A pinned Auto arrange uses it too.",
+    ),
+    (
+        "arrange.auto",
+        "allow_turning",
+        "Lets Auto arrange turn objects by 90 degrees when that saves material. Leave it off for material with a direction: wood grain, glitter, brushed metal, or patterned or printed vinyl, where a turned piece would look different from its neighbours.",
     ),
 ];
 

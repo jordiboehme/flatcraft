@@ -2092,6 +2092,7 @@ fn cut_canvas(
         mat_rgb,
         faded,
         canvas::ObjectLayer::UnderToolpaths,
+        None,
         |_| None,
     );
     if sim_view {

@@ -69,6 +69,7 @@ static ALL: &[&dyn Command] = &[
     &object::ObjectRotate,
     &object::ObjectMirror,
     &object::ObjectSetCutOptions,
+    &object::ObjectSetTestPattern,
     &object::ObjectSetKeep,
     &object::ObjectKeepAt,
     &group::ObjectGroup,

@@ -3,6 +3,7 @@
 //! the last good cut from the cut log, as agents get them through
 //! `job.troubleshoot`.
 
+use flatcraft_core::document::ObjectId;
 use flatcraft_device::ProfileStore;
 use flatcraft_engine::cutlog::{self, Verdict};
 use flatcraft_engine::job::JobInput;
@@ -219,13 +220,18 @@ fn notes_and_the_last_good_cut_come_first() {
     assert!(good.contains("You noted: clean edges"), "{good}");
     // The size check has no use for it.
     assert!(!checks(&list(&mut s, Symptom::WrongPlaceOrSize)).contains(&Check::LastGood));
-    // Scale is measured on the test sheet's rulers.
+    // Scale is measured on a test pattern's rulers, made from Home with
+    // no question first.
     let c = list(&mut s, Symptom::WrongPlaceOrSize);
     let scale = &item(&c, Check::Scale).message;
     assert!(
-        scale.contains("test sheet") && scale.contains("100 mm rulers"),
+        scale.contains("(Home, Test patterns)")
+            && scale.contains("Everything")
+            && scale.contains("100 mm rulers"),
         "{scale}"
     );
+    assert!(!scale.contains("Square sheet"), "{scale}");
+    assert!(!scale.contains('\u{2014}'), "{scale}");
 }
 
 #[test]
@@ -872,6 +878,44 @@ fn the_test_shape_never_counts_for_the_mirror() {
     assert_eq!(run(&mut s, "job.preview", json!({}))["ready"], true);
 }
 
+#[test]
+fn a_test_pattern_never_counts_for_the_mirror() {
+    // A test pattern is always cut the right way round: it is not counted,
+    // and the fix leaves it out, so the fix is never refused.
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let (big, small) = uneven_pair(&mut s, 10.0, 20.0);
+    let pattern = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "tests": ["peel"], "width_mm": 60 }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [pattern], "x_mm": 10, "y_mm": 200 }),
+    );
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "heat-transfer-vinyl" }),
+    );
+    let c = list(&mut s, Symptom::WrongPlaceOrSize);
+    let it = item(&c, Check::Mirror);
+    assert!(it.message.contains("2 are not mirrored"), "{it:?}");
+    assert!(!it.object_ids.contains(&pattern));
+    assert_eq!(it.fixes[0].args["ids"], json!([big, small]));
+    assert_eq!(it.fixes[0].args["follow"], json!([]));
+    apply(&mut s, &c, Check::Mirror, "Mirror for iron-on");
+    let o = s.doc().document.get(ObjectId(pattern)).unwrap();
+    assert!(!o.transform.mirror);
+    assert_no_overlap(&mut s);
+    let c = list(&mut s, Symptom::WrongPlaceOrSize);
+    assert!(!item(&c, Check::Mirror).likely);
+}
+
 /// No two visible objects overlap (touching is fine), skipped ones
 /// included: they are cut once Skip is off.
 fn assert_no_overlap(s: &mut Session) {
@@ -1492,4 +1536,35 @@ fn the_test_shape_item_follows_the_backing_sheet() {
             .message
             .contains("do the triangle and the circle drop out")
     );
+}
+
+#[test]
+fn a_pattern_with_the_peel_test_needs_no_test_shape() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = run(&mut s, "tools.test_patterns", json!({}))["id"]
+        .as_u64()
+        .unwrap();
+    let has = |s: &mut Session| checks(&list(s, Symptom::NotThrough)).contains(&Check::TestShape);
+    assert!(!has(&mut s), "the pattern brings the peel test");
+    // Without its peel test, the test shape is back.
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "disable": ["peel"] }),
+    );
+    assert!(has(&mut s));
+    // A pattern that is not cut brings nothing either.
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "enable": ["peel"] }),
+    );
+    assert!(!has(&mut s));
+    run(
+        &mut s,
+        "object.set_cut",
+        json!({ "ids": [id], "cut": false }),
+    );
+    assert!(has(&mut s));
 }

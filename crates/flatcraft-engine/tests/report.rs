@@ -1433,3 +1433,84 @@ fn close_objects_in_one_group_are_one_hint() {
     run(&mut t.s, "edit.undo", json!({}));
     assert_eq!(t.s.doc().document.ignored_groups.len(), 1);
 }
+
+// ---------------------------------------------------------------- test patterns
+
+const PATTERN_HINT: &str = "Test patterns must be cut at their true size, so they are never scaled. Make the test pattern narrower in its panel, switch tests off, or pick a bigger mat or a wider material.";
+
+/// The width of the cutting area, as `document.state` says.
+fn area_width(s: &mut Session) -> f64 {
+    let state = run(s, "document.state", json!({}));
+    let a = &state["cutting_area_mm"];
+    a["x1"].as_f64().unwrap() - a["x0"].as_f64().unwrap()
+}
+
+#[test]
+fn a_too_wide_pattern_offers_fit_the_width() {
+    let mut t = t();
+    let width = area_width(&mut t.s);
+    assert!((width - 294.8).abs() < 1e-9, "{width}");
+    let r = run(&mut t.s, "tools.test_patterns", json!({ "width_mm": 400 }));
+    let id = r["id"].as_u64().unwrap();
+    let c = check(&mut t.s);
+    well_formed(&c);
+    let i = issue(&c, "larger_than_area");
+    assert_eq!(i["severity"], "error");
+    assert_eq!(i["hint"], PATTERN_HINT);
+    let fixes = i["fixes"].as_array().unwrap();
+    assert_eq!(fixes.len(), 1, "{i}");
+    let fix = &fixes[0];
+    assert_eq!(fix["label"], flatcraft_engine::report::FIT_PATTERN_WIDTH);
+    assert_eq!(fix["label"], "Fit the width");
+    assert_eq!(fix["command"], "object.set_test_pattern");
+    assert_eq!(fix["args"], json!({ "id": id, "width_mm": width }));
+    apply(&mut t.s, fix);
+    let c = check(&mut t.s);
+    assert!(!codes(&c).contains(&"larger_than_area".to_string()), "{c}");
+    let p = run(&mut t.s, "job.preview", json!({}));
+    assert_eq!(p["ready"], true, "{p}");
+}
+
+/// A session on a roll `width` mm wide (5 mm inset each side, as the roll
+/// is not calibrated).
+fn narrow_roll(width: f64) -> T {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let plotters = dir.path().join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("narrow.toml"),
+        format!(
+            "id = \"narrow\"\nname = \"Narrow\"\ninherits = \"silhouette-cameo-2\"\n\
+             media = [{{ id = \"roll\", name = \"Roll\", kind = \"NoMat\", width_mm = {width:.1}, \
+             height_mm = 1000.0, calibrated = false, grid = {{ origin_x_mm = 0.0, \
+             origin_y_mm = 0.0, width_mm = {width:.1}, height_mm = 1000.0 }} }}]\n"
+        ),
+    )
+    .unwrap();
+    let mut s = session(&dir, &out);
+    run(&mut s, "job.set_plotter", json!({ "id": "narrow" }));
+    run(&mut s, "job.set_media", json!({ "id": "roll" }));
+    T {
+        s,
+        _dir: dir,
+        _out: out,
+    }
+}
+
+#[test]
+fn a_pattern_that_cannot_fit_offers_no_fix() {
+    let mut t = narrow_roll(100.0);
+    let width = area_width(&mut t.s);
+    let r = run(&mut t.s, "tools.test_patterns", json!({}));
+    // Held at its smallest, still wider than the area.
+    let min = r["min_width_mm"].as_f64().unwrap();
+    assert!(min > width, "{min} {width}");
+    let c = check(&mut t.s);
+    well_formed(&c);
+    let i = issue(&c, "larger_than_area");
+    assert_eq!(i["hint"], PATTERN_HINT);
+    assert!(i["fixes"].as_array().unwrap().is_empty(), "{i}");
+    let p = run(&mut t.s, "job.preview", json!({}));
+    assert_eq!(p["ready"], false, "{p}");
+}
