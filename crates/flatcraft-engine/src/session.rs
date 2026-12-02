@@ -624,6 +624,8 @@ fn same_except_links(a: &Document, b: &Document) -> bool {
                 && x.frame == y.frame
                 && x.local_bounds == y.local_bounds
                 && x.link_group == y.link_group
+                && x.offset == y.offset
+                && x.test_pattern == y.test_pattern
         })
         && pairs().all(|(x, y)| {
             std::sync::Arc::ptr_eq(&x.geometry, &y.geometry) || x.geometry == y.geometry
@@ -1913,6 +1915,55 @@ mod tests {
         assert_eq!(e, CommandError::Failed(LINKS_DRIFTED.into()));
         assert!(s.docs[0].document.link_groups_agree());
         assert_eq!(s.docs[0].document.objects[0].cut, CutOptions::default());
+    }
+
+    #[test]
+    fn a_change_of_the_offset_or_the_test_pattern_alone_is_a_change() {
+        use flatcraft_core::document::ObjectId;
+        use flatcraft_core::offset::*;
+        let mut a = Document::new(JobSettings::single("p", "m", "mat"));
+        a.add(
+            "o".into(),
+            Source::Svg {
+                name: "o".into(),
+                bytes: Vec::new().into(),
+            },
+            Vec::new(),
+        );
+        a.objects[0].offset = Some(Offset {
+            sources: vec![OffsetSource {
+                object: ObjectId(9),
+            }],
+            distance_mm: 3.0,
+            side: Side::Outside,
+            corners: Corners::Round,
+            fill_holes: true,
+            cut_original: false,
+            basis: Basis::default(),
+        });
+        let mut b = a.clone();
+        b.objects[0].offset.as_mut().unwrap().cut_original = true;
+        assert!(!same_except_links(&a, &b));
+        let mut c = a.clone();
+        c.objects[0].offset.as_mut().unwrap().basis = Basis(Some(Built {
+            sources: vec![],
+            facts: Facts::default(),
+        }));
+        assert!(same_except_links(&a, &c), "the basis is not a change");
+        let mut d = a.clone();
+        d.objects[0].test_pattern = Some(flatcraft_core::test_pattern::TestPattern {
+            tests: [flatcraft_core::test_pattern::PatternTest::Peel].into(),
+            size: flatcraft_core::test_pattern::PatternSize::Width(80.0),
+            ladder: flatcraft_core::test_pattern::Ladder {
+                start_force: 10,
+                step: 2,
+                count: 3,
+            },
+        });
+        assert!(
+            !same_except_links(&a, &d),
+            "a test pattern change alone is an undo step"
+        );
     }
 
     #[test]

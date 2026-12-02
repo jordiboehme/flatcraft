@@ -8,6 +8,7 @@ pub mod geometry;
 pub mod limits;
 pub mod nodes;
 pub mod numexpr;
+pub mod offset;
 pub mod project;
 pub mod test_pattern;
 pub mod transform;

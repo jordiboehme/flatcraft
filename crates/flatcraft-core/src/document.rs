@@ -312,6 +312,10 @@ pub struct Object {
     /// source and geometry are made again from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_pattern: Option<crate::test_pattern::TestPattern>,
+    /// The outline's settings and sources while it is linked; `None` for
+    /// every other object. Its source and geometry are made again from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<crate::offset::Offset>,
 }
 
 impl Object {
@@ -343,6 +347,7 @@ impl Object {
             link_group: None,
             parent: None,
             test_pattern: None,
+            offset: None,
         }
     }
 
@@ -784,6 +789,7 @@ impl Document {
             link_group: None,
             parent: None,
             test_pattern: None,
+            offset: None,
         };
         object.local_bounds = bounds(&geometry).unwrap_or(Rect::ZERO);
         object.geometry = geometry;

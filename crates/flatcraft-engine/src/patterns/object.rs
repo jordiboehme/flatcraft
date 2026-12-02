@@ -71,6 +71,7 @@ pub fn new_object(id: ObjectId, p: TestPattern, top_left: Point) -> Object {
         link_group: None,
         parent: None,
         test_pattern: None,
+        offset: None,
     };
     build(&mut o, p);
     o
