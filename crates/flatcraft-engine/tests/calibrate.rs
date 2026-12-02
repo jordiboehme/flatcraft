@@ -10,7 +10,7 @@ use flatcraft_device::ProfileStore;
 use flatcraft_device::gpgl::check_safe;
 use flatcraft_engine::calibrate::{self, NEEDS_HOST, TILE_MM, TILE_PITCH_MM};
 use flatcraft_engine::cutlog::{CALIBRATION_NOT_RATED, Calibration, Verdict};
-use flatcraft_engine::job::{JobInput, WAITING};
+use flatcraft_engine::job::JobInput;
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::{CommandError, Origin, Session, UnlockedHook};
 use flatcraft_engine::unlocked;
@@ -31,10 +31,10 @@ fn dirs() -> Dirs {
 
 fn session_with(d: &Dirs, has_ui: bool) -> Session {
     let profiles = ProfileStore::load(d.config.path()).unwrap();
-    let prefs = Preferences {
-        output_dir: Some(d.out.path().to_path_buf()),
-        ..Preferences::default()
-    };
+    flatcraft_engine::machines::Machines::seeded(Some(d.out.path().to_path_buf()))
+        .save(d.config.path())
+        .unwrap();
+    let prefs = Preferences::default();
     Session::new(profiles, prefs, has_ui, d.config.path().to_path_buf())
 }
 
@@ -160,7 +160,6 @@ fn offset_series_builds_one_tile_per_offset() {
         assert!(t["grade"].is_string(), "{t}");
     }
     assert_eq!(v["sent"], Value::Null);
-    assert_eq!(v["waiting_for_confirmation"], false);
     assert_eq!(v["toolpaths"], r.toolpaths_cut());
     assert!(
         files(d.out.path()).is_empty(),
@@ -313,7 +312,7 @@ fn a_sent_series_is_a_calibration_cut_in_the_cut_log() {
         json!({ "offsets_mm": OFFSETS, "send": true }),
     );
     let id = v["sent"]["cut_log_entry"].as_str().unwrap().to_string();
-    let material = s.doc().document.job.material_id.clone();
+    let material = s.doc().document.job.primary().material_id.clone();
     assert_eq!(
         s.record_outcome(&id, Verdict::Good, "0.3 looks best"),
         Err(CALIBRATION_NOT_RATED.to_string()),
@@ -362,7 +361,7 @@ fn agent_usb_offset_series_headless_is_refused() {
     let e =
         unlocked::execute(&s, "tools.offset_series", params.clone(), Origin::Agent).unwrap_err();
     let refusal = CommandError::Refused(
-        "Agents may not start USB cuts in a headless session. Turn on 'Allow agents to start cuts' in the preferences.".into(),
+        "Agents may not start a job on a machine that moves a knife (a plotter or the test machine) in a headless session. Turn on 'Allow agents to start cuts' in the preferences.".into(),
     );
     assert_eq!(e, refusal);
     let mut s = s.lock().unwrap();
@@ -370,7 +369,6 @@ fn agent_usb_offset_series_headless_is_refused() {
         s.execute("tools.offset_series", params, Origin::Agent),
         Err(refusal)
     );
-    assert!(s.pending_send().is_none());
     // Without send there is nothing to refuse.
     s.execute(
         "tools.offset_series",
@@ -380,33 +378,24 @@ fn agent_usb_offset_series_headless_is_refused() {
     .unwrap();
 }
 
-/// The MCP server runs the series off the lock; the send that waits for
-/// the person is the real session's pending send, not a snapshot's.
+/// With a window, an agent's series for a USB plotter is refused at the
+/// click: cutting over USB is not there yet, and nothing is queued.
 #[test]
-fn agent_usb_offset_series_with_window_waits() {
+fn agent_usb_offset_series_with_window_is_refused_until_usb_exists() {
     let d = dirs();
     let s = Arc::new(Mutex::new(usb_host_session(&d, true)));
-    let v = unlocked::execute(
+    let e = unlocked::execute(
         &s,
         "tools.offset_series",
         json!({ "offsets_mm": OFFSETS, "send": true }),
         Origin::Agent,
     )
-    .unwrap();
-    // The ranking comes back while the send waits, with the wait as a
-    // field.
-    assert_eq!(v["waiting_for_confirmation"], true, "{v}");
-    assert_eq!(v["note"], WAITING);
-    assert_eq!(v["sent"], Value::Null);
-    assert_eq!(v["tiles"].as_array().unwrap().len(), 3);
-    assert_eq!(v["best_offset_mm"], 0.3);
-    let s = s.lock().unwrap();
-    let pending = s.pending_send().expect("the send waits for the person");
-    assert_eq!(pending.doc, s.doc().id());
-    assert_eq!(pending.plotter_id, "usb-host");
-    assert_eq!(pending.name, calibrate::SERIES_NAME);
-    check_safe(&pending.job.bytes).unwrap();
-    assert!(bytes_have(&pending.job.bytes, b"FC0\x03"));
+    .unwrap_err();
+    assert_eq!(
+        e,
+        CommandError::Refused(flatcraft_engine::job::USB_NOT_AVAILABLE.into())
+    );
+    assert!(s.lock().unwrap().jobs.jobs().is_empty());
     assert!(files(d.out.path()).is_empty());
 }
 

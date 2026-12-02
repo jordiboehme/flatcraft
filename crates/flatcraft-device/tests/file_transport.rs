@@ -81,7 +81,12 @@ fn file_transport_writes_three_files_and_suffixes() {
     let mut t = FileTransport::new(dir.path().to_path_buf(), "gpgl".into());
 
     let r = t
-        .send_job(&CheckedJob::check(job.clone()).unwrap(), "square", &mut log)
+        .send_job(
+            &CheckedJob::check(job.clone()).unwrap(),
+            "square",
+            &mut log,
+            &mut NoControl,
+        )
         .unwrap();
     assert_eq!(r.bytes_sent, job.bytes.len());
     let gpgl = dir.path().join("square.gpgl");
@@ -129,12 +134,22 @@ fn file_transport_writes_three_files_and_suffixes() {
 
     // Collisions get -2, -3.
     let r2 = t
-        .send_job(&CheckedJob::check(job.clone()).unwrap(), "square", &mut log)
+        .send_job(
+            &CheckedJob::check(job.clone()).unwrap(),
+            "square",
+            &mut log,
+            &mut NoControl,
+        )
         .unwrap();
     assert_eq!(r2.files[0], dir.path().join("square-2.gpgl"));
     assert_eq!(r2.files[2], dir.path().join("square-2.bytelog.jsonl"));
     let r3 = t
-        .send_job(&CheckedJob::check(job.clone()).unwrap(), "square", &mut log)
+        .send_job(
+            &CheckedJob::check(job.clone()).unwrap(),
+            "square",
+            &mut log,
+            &mut NoControl,
+        )
         .unwrap();
     assert_eq!(r3.files[0], dir.path().join("square-3.gpgl"));
 
@@ -166,7 +181,12 @@ fn collision_on_any_of_the_three_files_moves_on() {
     let mut log = ByteLog::new();
     let mut t = FileTransport::new(dir.path().to_path_buf(), "gpgl".into());
     let r = t
-        .send_job(&CheckedJob::check(square_job()).unwrap(), "job", &mut log)
+        .send_job(
+            &CheckedJob::check(square_job()).unwrap(),
+            "job",
+            &mut log,
+            &mut NoControl,
+        )
         .unwrap();
     assert_eq!(r.files[0], dir.path().join("job-2.gpgl"));
     assert_eq!(
@@ -215,7 +235,12 @@ fn leftover_temp_files_do_not_block_the_job_name_and_are_kept() {
     let mut log = ByteLog::new();
     let mut t = FileTransport::new(dir.path().to_path_buf(), "gpgl".into());
     let r = t
-        .send_job(&CheckedJob::check(square_job()).unwrap(), "job", &mut log)
+        .send_job(
+            &CheckedJob::check(square_job()).unwrap(),
+            "job",
+            &mut log,
+            &mut NoControl,
+        )
         .unwrap();
     assert_eq!(r.files[0], dir.path().join("job.gpgl"));
     for f in [&old_style, &fresh] {

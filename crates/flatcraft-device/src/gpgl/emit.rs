@@ -202,7 +202,9 @@ pub fn emit_job(
     media_id: &str,
     settings: &CutSettings,
 ) -> Result<EmittedJob, EmitError> {
-    let Protocol::Gpgl { dialect } = plotter.protocol;
+    let Protocol::Gpgl { dialect } = plotter.protocol else {
+        return Err(EmitError::NotGpgl);
+    };
     if dialect != GpglDialect::Cameo12 {
         return Err(EmitError::DialectNotSupported);
     }

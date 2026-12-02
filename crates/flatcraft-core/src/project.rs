@@ -84,6 +84,8 @@ pub enum ProjectError {
         "The project file is not valid: '{name}' is a linked copy of group {group}, but that group is missing."
     )]
     MissingGroup { name: String, group: u64 },
+    #[error("The project file is not valid: its job has no steps.")]
+    NoSteps,
 }
 
 /// A zip error while reading an archive is a damaged file, never a disk
@@ -692,6 +694,14 @@ pub fn load_archive(archive: Archive) -> Result<(Document, Vec<ObjectId>), Proje
                 supported: FORMAT_VERSION,
             });
         }
+    }
+    let has_steps = value
+        .get("job")
+        .and_then(|j| j.get("steps"))
+        .and_then(Value::as_array)
+        .is_some_and(|steps| !steps.is_empty());
+    if !has_steps {
+        return Err(ProjectError::NoSteps);
     }
     unpack_link_groups(&mut value)?;
     // Each member carries its own source reference now, so a missing or

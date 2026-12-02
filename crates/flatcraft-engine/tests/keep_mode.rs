@@ -13,10 +13,10 @@ use serde_json::{Value, json};
 
 fn session(dir: &tempfile::TempDir) -> Session {
     let profiles = ProfileStore::load(dir.path()).unwrap();
-    let prefs = Preferences {
-        output_dir: Some(dir.path().join("output")),
-        ..Preferences::default()
-    };
+    flatcraft_engine::machines::Machines::seeded(Some(dir.path().join("output")))
+        .save(dir.path())
+        .unwrap();
+    let prefs = Preferences::default();
     Session::new(profiles, prefs, false, dir.path().to_path_buf())
 }
 
@@ -280,7 +280,7 @@ fn a_project_with_the_old_keep_sheet_strategy_is_refused_by_name() {
     let path = dir.path().join("old labels.flatcraft");
     run(&mut s, "project.save", json!({ "path": path }));
     flatcraft_core::project::Archive::edit(&path, |a| {
-        a.project["job"]["strategy"] = json!("keep_sheet");
+        a.project["job"]["steps"][0]["strategy"] = json!("keep_sheet");
     })
     .unwrap();
     let e = s

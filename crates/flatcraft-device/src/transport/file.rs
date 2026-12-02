@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use flatcraft_core::fsio::Dir as Folder;
 
-use super::{SendReport, Transport, TransportError, split_commands};
+use super::{RunControl, SendReport, Transport, TransportError, split_commands};
 use crate::bytelog::{ByteLog, Dir};
 use crate::gpgl::CheckedJob;
 
@@ -213,6 +213,7 @@ impl Transport for FileTransport {
         job: &CheckedJob,
         name: &str,
         log: &mut ByteLog,
+        ctl: &mut dyn RunControl,
     ) -> Result<SendReport, TransportError> {
         if !valid_part(name) {
             return Err(TransportError::Io(format!(
@@ -256,6 +257,7 @@ impl Transport for FileTransport {
         for c in &commands {
             log.push(Dir::Out, c);
         }
+        ctl.progress(1.0);
         Ok(SendReport {
             files: [bytes_name, txt_name, log_name]
                 .iter()

@@ -6,6 +6,8 @@ pub mod edit;
 pub mod export;
 pub mod group;
 pub mod job;
+pub mod jobs;
+pub mod machines;
 pub mod meta;
 pub mod notes;
 pub mod object;

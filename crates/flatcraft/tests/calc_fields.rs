@@ -144,7 +144,7 @@ fn tab_with_a_text_it_cannot_read_restores_and_says_so_in_a_toast() {
 fn a_click_on_another_field_after_a_bad_width_moves_the_focus_there() {
     let dir = tempfile::tempdir().unwrap();
     let (s, _id, mut h) = square(&dir);
-    let passes = |s: &SharedSession| s.lock().unwrap().doc().document.job.passes;
+    let passes = |s: &SharedSession| s.lock().unwrap().doc().document.job.primary().passes;
     // Passes is in the Job panel, over the selection.
     common::show_job(&mut h);
     // Typed, not left yet.
@@ -295,7 +295,7 @@ fn a_whole_number_field_rounds_and_says_what_it_cannot_read() {
     common::select_none(&s);
     let mut h = harness(&dir, s.clone(), false);
     to_prepare(&mut h);
-    let passes = |s: &SharedSession| s.lock().unwrap().doc().document.job.passes;
+    let passes = |s: &SharedSession| s.lock().unwrap().doc().document.job.primary().passes;
     h.get_by_label("Passes").click();
     h.run_plan();
     h.key_press_modifiers(Modifiers::COMMAND, Key::A);
@@ -328,7 +328,7 @@ fn a_whole_number_field_rounds_and_says_what_it_cannot_read() {
     h.run_plan();
     h.key_press(Key::Tab);
     h.run_plan();
-    let force = s.lock().unwrap().doc().document.job.force;
+    let force = s.lock().unwrap().doc().document.job.primary().force;
     assert_eq!(force, None, "refused");
     let toast = app(&h).ui.toasts.last().cloned().unwrap();
     assert_eq!(

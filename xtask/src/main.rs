@@ -1,6 +1,7 @@
 //! Developer tasks. `cargo xtask capture <file.pcapng>` turns a Wireshark recording into fixtures;
 //! `cargo xtask bench-quality [--write]` runs the quality benchmarks;
-//! `cargo xtask readme-shots` renders the README screenshots into `docs/images/`.
+//! `cargo xtask readme-shots` renders the README screenshots into `docs/images/`
+//! and the website's into `site/assets/shots/`.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -113,6 +114,8 @@ fn run_readme_shots() -> Result<()> {
             "zz_readme_shots",
             "--",
             "--ignored",
+            // One window at a time: the shots render on one GPU.
+            "--test-threads=1",
         ])
         .status()
         .context("run cargo test")?;
@@ -120,7 +123,7 @@ fn run_readme_shots() -> Result<()> {
         bail!("the screenshot test failed");
     }
     println!(
-        "wrote the screenshots to {}",
+        "wrote the screenshots to {} and the website's next to its page",
         root.join("docs/images").display()
     );
     Ok(())

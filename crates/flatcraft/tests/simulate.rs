@@ -460,7 +460,7 @@ fn compare_strategies_lists_all_three_and_uses_one() {
     h.get_by_label("Use Fast").click();
     h.run_plan();
     assert_eq!(
-        s.lock().unwrap().doc().document.job.strategy,
+        s.lock().unwrap().doc().document.job.primary().strategy,
         flatcraft_core::document::CutStrategy::Fast
     );
     // The table was for the old state: it is gone, and the new strategy
@@ -539,7 +539,7 @@ fn use_in_the_comparison_is_one_undo_step() {
     run(&s, "edit.undo", json!({}));
     h.run_plan();
     assert_eq!(
-        s.lock().unwrap().doc().document.job.strategy,
+        s.lock().unwrap().doc().document.job.primary().strategy,
         flatcraft_core::document::CutStrategy::Quality
     );
 }

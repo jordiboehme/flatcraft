@@ -3,13 +3,14 @@
 //! time that material is picked ("Last time with this material: ...").
 //!
 //! The question opens from the Job card's "Rate the cut of ..." button,
-//! for the newest cut with the material that nobody rated yet. Right after a
+//! for the newest cut with the material that nobody rated yet, and from
+//! a row's "Rate..." in the jobs list for that cut ([`can_rate`]). Right after a
 //! send it opens only for a cut on a plotter (when USB cutting lands), never after
 //! File Output, which cut nothing yet ([`cutlog::asks_after`]).
 
 use crate::ui::metrics;
 use egui::{RichText, Ui};
-use flatcraft_engine::cutlog::{self, CutEntry, Verdict};
+use flatcraft_engine::cutlog::{self, CutEntry, JobEnd, Verdict};
 
 use super::dialog::{Answer, Dialog, Kind};
 use super::icons::{self, Icon};
@@ -126,6 +127,17 @@ pub fn last_time_text(e: &CutEntry) -> String {
 pub fn after_send(entry: &CutEntry) -> Option<OutcomeDialog> {
     (cutlog::asks_after(&entry.target) && !entry.is_calibration())
         .then(|| OutcomeDialog::about(entry))
+}
+
+/// Whether the jobs list offers "Rate..." for `entry`: a done cut on a
+/// plotter (the cuts asked about right after the send, never File
+/// Output or the test machine) that is no calibration cut and that
+/// nobody rated yet.
+pub fn can_rate(entry: &CutEntry) -> bool {
+    cutlog::asks_after(&entry.target)
+        && !entry.is_calibration()
+        && entry.outcome.is_none()
+        && matches!(entry.end, None | Some(JobEnd::Done))
 }
 
 /// A thumb button that shows whether it is picked.

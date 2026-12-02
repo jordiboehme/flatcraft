@@ -658,34 +658,6 @@ fn a_drop_that_lands_in_another_tab_says_what_failed_and_keeps_its_report() {
     assert!(common::app(&h).ui.prepare.waiting_reports.is_empty());
 }
 
-#[test]
-fn the_end_of_a_quit_round_asks_about_a_waiting_agent() {
-    use flatcraft::ui::{Action, Unsaved, UnsavedChoice};
-    let dir = tempfile::tempdir().unwrap();
-    let s = common::session(&dir);
-    common::import_square(&s);
-    {
-        let mut g = s.lock().unwrap();
-        g.execute(
-            "job.set_plotter",
-            json!({ "id": "silhouette-cameo-2" }),
-            Origin::User,
-        )
-        .unwrap();
-        // An agent's USB send waits for the person.
-        g.execute("job.send", json!({}), Origin::Agent).unwrap_err();
-        assert!(g.pending_send().is_some());
-    }
-    let mut h = common::harness(&dir, s.clone(), true);
-    let ctx = h.ctx.clone();
-    common::app_mut(&mut h).apply(&ctx, vec![Action::Quit]);
-    let asked = common::app(&h).ui.unsaved.clone().expect("asks");
-    assert!(matches!(asked, Unsaved::Quit { .. }), "{asked:?}");
-    common::app_mut(&mut h).apply(&ctx, vec![Action::Unsaved(asked, UnsavedChoice::Discard)]);
-    assert_eq!(common::app(&h).ui.unsaved, Some(Unsaved::PendingSend));
-    assert!(!common::app(&h).ui.closing);
-}
-
 /// "Send to Simulator" waits behind an import; meanwhile the plotter
 /// changes to a real one. The queued send only ever simulates: it is
 /// refused and nothing is written, logged or cut.
@@ -757,7 +729,6 @@ fn a_queued_simulator_send_never_becomes_a_real_send() {
         let st = s.lock().unwrap();
         assert!(st.cut_log().entries.is_empty(), "{real}");
         assert!(st.doc().last_sent().is_none(), "{real}");
-        assert!(st.pending_send().is_none(), "{real}");
     }
 }
 

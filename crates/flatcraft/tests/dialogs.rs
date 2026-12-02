@@ -199,37 +199,6 @@ fn escape_never_runs_the_destructive_action() {
     assert_eq!(docs(&s), 2);
     assert!(s.lock().unwrap().docs.iter().all(|d| d.dirty));
     assert!(!closing(&h));
-
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    import_square(&s);
-    {
-        let mut g = s.lock().unwrap();
-        g.execute(
-            "job.set_plotter",
-            json!({ "id": "silhouette-cameo-2" }),
-            Origin::User,
-        )
-        .unwrap();
-        g.execute("job.send", json!({}), Origin::Agent).unwrap_err();
-        g.doc_mut().dirty = false;
-    }
-    let mut h = harness(&dir, s.clone(), true);
-    act(&mut h, Action::Quit);
-    assert_eq!(app(&h).ui.unsaved, Some(Unsaved::PendingSend));
-    h.get_by_role_and_label(Role::Button, "Quit anyway");
-    for key in [Key::Escape, Key::Enter] {
-        act(&mut h, Action::Quit);
-        h.key_press(key);
-        h.run_plan();
-        assert!(!closing(&h), "{key:?} quit");
-        assert!(s.lock().unwrap().pending_send().is_some());
-    }
-    // Cmd+D is not Quit anyway either: that key is only Don't Save.
-    act(&mut h, Action::Quit);
-    h.key_press_modifiers(Modifiers::COMMAND, Key::D);
-    h.run_plan();
-    assert!(!closing(&h));
 }
 
 #[test]
@@ -309,28 +278,6 @@ fn a_dialog_dims_the_menu_bar_but_quit() {
     );
 }
 
-/// An agent's send waiting for the person, on a document with no unsaved
-/// changes.
-fn waiting_send() -> (tempfile::TempDir, SharedSession) {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    import_square(&s);
-    {
-        let mut g = s.lock().unwrap();
-        g.execute(
-            "job.set_plotter",
-            json!({ "id": "silhouette-cameo-2" }),
-            Origin::User,
-        )
-        .unwrap();
-        g.execute("job.send", json!({}), Origin::Agent).unwrap_err();
-        g.doc_mut().dirty = false;
-    }
-    (dir, s)
-}
-
-const SEND_QUESTION: &str = "Allow the agent to cut on Silhouette Cameo 2?";
-
 fn key_event(key: Key, pressed: bool, repeat: bool, modifiers: Modifiers) -> egui::Event {
     egui::Event::Key {
         key,
@@ -339,52 +286,6 @@ fn key_event(key: Key, pressed: bool, repeat: bool, modifiers: Modifiers) -> egu
         repeat,
         modifiers,
     }
-}
-
-#[test]
-fn no_key_allows_an_agent_cut() {
-    for (key, mods) in [
-        (Key::Enter, Modifiers::NONE),
-        (Key::Escape, Modifiers::NONE),
-        (Key::D, Modifiers::COMMAND),
-    ] {
-        let (dir, s) = waiting_send();
-        let mut h = harness(&dir, s.clone(), true);
-        h.get_by_label(SEND_QUESTION);
-        h.get_by_role_and_label(Role::Image, "Warning");
-        h.key_press_modifiers(mods, key);
-        h.run_plan();
-        // Cmd+D does nothing; Enter and Escape deny. None allows.
-        let g = s.lock().unwrap();
-        if key == Key::D {
-            assert!(g.pending_send().is_some(), "Cmd+D answered");
-        } else {
-            assert!(g.pending_send().is_none(), "{key:?} did not deny");
-        }
-        drop(g);
-        assert!(
-            app(&h)
-                .ui
-                .toasts
-                .iter()
-                .all(|t| t.text != flatcraft_engine::job::USB_NOT_AVAILABLE),
-            "{key:?} allowed the cut"
-        );
-    }
-    // Only a click on Allow allows.
-    let (dir, s) = waiting_send();
-    let (mut h, clock) = common::agent_harness_with_clock(&dir, s.clone());
-    common::allow_ready(&mut h, &clock);
-    h.get_by_role_and_label(Role::Button, "Allow").click();
-    h.run_plan();
-    assert!(s.lock().unwrap().pending_send().is_none());
-    assert!(
-        app(&h)
-            .ui
-            .toasts
-            .iter()
-            .any(|t| t.text == flatcraft_engine::job::USB_NOT_AVAILABLE)
-    );
 }
 
 #[test]
@@ -482,22 +383,6 @@ fn quit_skips_a_document_saved_meanwhile() {
     h.run_plan();
     h.get_by_label("Save changes to Untitled 2?");
     assert!(h.query_by_label("Save changes to Untitled 1?").is_none());
-}
-
-#[test]
-fn keys_answer_only_the_dialog_on_top() {
-    // The agent's send dialog, and the unsaved-changes dialog over it.
-    let (dir, s) = waiting_send();
-    s.lock().unwrap().doc_mut().dirty = true;
-    let mut h = harness(&dir, s.clone(), true);
-    act(&mut h, Action::Close(doc_id(&s, 0)));
-    h.get_by_label(SEND_QUESTION);
-    h.get_by_label("Save changes to Untitled 1?");
-    h.key_press(Key::Escape);
-    h.run_plan();
-    // Escape cancelled the top dialog only; the agent's request still waits.
-    assert!(app(&h).ui.unsaved.is_none());
-    assert!(s.lock().unwrap().pending_send().is_some());
 }
 
 #[test]
@@ -707,34 +592,4 @@ fn the_rename_buttons_have_cards_and_a_dimmed_rename_says_why() {
     assert!(shows(&h, RENAME_HINT));
     hover_button(&mut h, "Cancel");
     assert!(shows(&h, RENAME_CANCEL_HINT));
-}
-
-#[test]
-fn the_agent_cut_buttons_have_cards() {
-    use flatcraft::ui::{ALLOW_HINT, DENY_HINT};
-    let (dir, s) = waiting_send();
-    let mut h = harness(&dir, s.clone(), true);
-    h.get_by_label(SEND_QUESTION);
-    hover_button(&mut h, "Allow");
-    assert!(shows(&h, ALLOW_HINT));
-    // Dimmed for its first second, and its card says why.
-    assert!(shows(&h, flatcraft::ui::ALLOW_WAIT));
-    hover_button(&mut h, "Deny");
-    assert!(shows(&h, DENY_HINT));
-    // Hovering answers nothing.
-    assert!(s.lock().unwrap().pending_send().is_some());
-}
-
-#[test]
-fn quit_while_an_agent_waits_has_cards() {
-    use flatcraft::ui::{QUIT_ANYWAY_HINT, STAY_WAITING_HINT};
-    let (dir, s) = waiting_send();
-    let mut h = harness(&dir, s.clone(), true);
-    app_mut(&mut h).ui.unsaved = Some(Unsaved::PendingSend);
-    h.run_plan();
-    h.get_by_label("Quit while an agent waits?");
-    hover_button(&mut h, "Quit anyway");
-    assert!(shows(&h, QUIT_ANYWAY_HINT));
-    hover_button(&mut h, "Cancel");
-    assert!(shows(&h, STAY_WAITING_HINT));
 }

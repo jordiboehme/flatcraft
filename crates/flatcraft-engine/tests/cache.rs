@@ -23,10 +23,10 @@ fn dirs() -> Dirs {
 
 fn session(d: &Dirs) -> Session {
     let profiles = ProfileStore::load(d.config.path()).unwrap();
-    let prefs = Preferences {
-        output_dir: Some(d.out.path().to_path_buf()),
-        ..Preferences::default()
-    };
+    flatcraft_engine::machines::Machines::seeded(Some(d.out.path().to_path_buf()))
+        .save(d.config.path())
+        .unwrap();
+    let prefs = Preferences::default();
     Session::new(profiles, prefs, false, d.config.path().to_path_buf())
 }
 
@@ -851,7 +851,7 @@ fn a_stopped_cut_geometry_build_gives_nothing() {
             .plotter(&s.doc().document.job.plotter_id)
             .unwrap(),
         &s.profiles
-            .material(&s.doc().document.job.material_id)
+            .material(&s.doc().document.job.primary().material_id)
             .unwrap(),
     );
     assert!(input.cut_geometry_until(&|| true).is_none());
@@ -884,7 +884,9 @@ fn cut_geometry_if_ready_never_builds() {
         flatcraft_engine::job::JobInput::from_parts(
             &st.document,
             s.profiles.plotter(&st.document.job.plotter_id).unwrap(),
-            &s.profiles.material(&st.document.job.material_id).unwrap(),
+            &s.profiles
+                .material(&st.document.job.primary().material_id)
+                .unwrap(),
         )
         .with_seed(st.cached_cut_geometry())
     };

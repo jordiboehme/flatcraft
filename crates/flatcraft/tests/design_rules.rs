@@ -249,6 +249,22 @@ fn glyph_top(h: &AppHarness, text: &str) -> Option<(f32, f32, egui::Color32)> {
     })
 }
 
+/// Like [`glyph_top`], for the lowest of the texts that read `text`.
+fn glyph_footer(h: &AppHarness, text: &str) -> Option<(f32, f32, egui::Color32)> {
+    painted(h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) if t.galley.text() == text => {
+                let row = &t.galley.rows[0];
+                let g = row.row.glyphs.first()?;
+                let colour = t.galley.job.sections.first()?.format.color;
+                Some((t.pos.y + row.pos.y + g.pos.y, g.font_face_height, colour))
+            }
+            _ => None,
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+}
+
 #[test]
 fn workspace_tile_aligns_with_group_footers() {
     for w in [900.0f32, 1400.0] {
@@ -276,7 +292,8 @@ fn workspace_tile_aligns_with_group_footers() {
         app_mut(&mut h).ui.workspace = Workspace::Cut;
         settle(&mut h);
         let tile = glyph_top(&h, "Workspace").expect("the tile's foot");
-        let f = glyph_top(&h, "Machine").expect("a Cut bar footer");
+        // The group's footer, below the Machine field's own label.
+        let f = glyph_footer(&h, "Machine").expect("a Cut bar footer");
         assert!(near(tile.0, f.0), "Cut at {w}: {tile:?} {f:?}");
         assert!(near(tile.1, f.1), "same size at {w}");
         assert_eq!(tile.2, f.2, "same colour at {w}");

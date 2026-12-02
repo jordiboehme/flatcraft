@@ -8,8 +8,11 @@
 //! Info and success toasts stay 5 s, warnings 8 s, errors until closed
 //! (no ring). Hovering a toast pauses its clock. A toast with a file
 //! (a saved project, a written job) shows that file in Finder or Explorer
-//! when clicked. With reduced motion the ring is not drawn; the lifetime
-//! stays the same.
+//! when clicked. A toast that asks the person to do something (an
+//! agent's job waits for a folder) has a button for it and stays until
+//! it is answered or closed, at the bottom of the stack, below newer
+//! toasts. With reduced motion the ring is not drawn;
+//! the lifetime stays the same.
 
 use crate::ui::metrics;
 use std::path::PathBuf;
@@ -31,6 +34,37 @@ pub const WIDTH: f32 = 340.0;
 pub const REVEAL_HINT: &str = "Click to show the file in your file manager.";
 /// The accessible name of a toast's × button.
 pub const CLOSE_NAME: &str = "Close message";
+/// The button of a toast about a job that waits for a folder.
+pub const PICK_FOLDER: &str = "Pick a folder";
+/// The hover card of [`PICK_FOLDER`].
+pub const PICK_FOLDER_CARD: &str = "Opens the folder picker. The job saves its file into the folder you pick and goes on. A machine that remembers its folder keeps this one for next time. Cancel in the picker cancels the job.";
+
+/// What the button of a toast does.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ToastAction {
+    /// Opens the folder picker for this job, which waits for a folder.
+    PickFolder(flatcraft_engine::jobs::JobId),
+    /// Opens the start check of this job again, put off with "Not now".
+    StartCheck(flatcraft_engine::jobs::JobId),
+}
+
+impl ToastAction {
+    /// The button's text.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::PickFolder(_) => PICK_FOLDER,
+            Self::StartCheck(_) => super::start_check::OPEN_AGAIN,
+        }
+    }
+
+    /// The button's hover card.
+    pub fn card(&self) -> &'static str {
+        match self {
+            Self::PickFolder(_) => PICK_FOLDER_CARD,
+            Self::StartCheck(_) => super::start_check::OPEN_AGAIN_CARD,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastKind {
@@ -66,6 +100,9 @@ pub struct Toast {
     pub created: Option<Instant>,
     /// A file a click on the toast shows in the file manager.
     pub reveal: Option<PathBuf>,
+    /// The button under the text, if any. Such a toast stays until it
+    /// is answered or closed.
+    pub action: Option<ToastAction>,
     /// How long the pointer rested on it before, which does not count.
     pub paused: Duration,
     /// The pointer rests on it since then.
@@ -98,6 +135,7 @@ impl Toast {
             kind,
             created: None,
             reveal: None,
+            action: None,
             paused: Duration::ZERO,
             hovered_since: None,
         }
@@ -115,8 +153,18 @@ impl Toast {
         self
     }
 
-    /// How long it stays; `None` for an error, which stays until closed.
+    /// A button under the text does `action`.
+    pub fn with_action(mut self, action: ToastAction) -> Self {
+        self.action = Some(action);
+        self
+    }
+
+    /// How long it stays; `None` for an error or a toast with a button,
+    /// which stay until closed (or answered).
     pub fn lifetime(&self) -> Option<Duration> {
+        if self.action.is_some() {
+            return None;
+        }
         match self.kind {
             ToastKind::Info | ToastKind::Success => Some(LIFETIME),
             ToastKind::Warning => Some(WARNING_LIFETIME),
@@ -180,6 +228,8 @@ pub enum Event {
     Reveal(PathBuf),
     /// Close the toast with this id.
     Close(u64),
+    /// The button of the toast with this id was clicked.
+    Action(u64, ToastAction),
 }
 
 /// Where the notices go: the canvas, and what already sits on it that
@@ -313,7 +363,12 @@ pub fn show(
             f32::INFINITY,
         ),
     };
+    let screen = ctx.content_rect().height();
     let area = area.order(egui::Order::Foreground).show(ctx, |ui| {
+        // An area lays out in the size it had last frame: without room
+        // to grow, a stack that got a toast would keep its old height and
+        // scroll for good. The scroll area below caps the height.
+        ui.set_max_height(screen);
         if folded {
             let label = folded_label(toasts.len());
             let b = ui.button(&label);
@@ -338,7 +393,11 @@ pub fn show(
             .stick_to_bottom(true)
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = metrics::SPACE_8;
-                for toast in toasts.iter_mut() {
+                // A toast with a button stays at the bottom, in view, below
+                // newer toasts without one.
+                let (plain, asking): (Vec<_>, Vec<_>) =
+                    toasts.iter_mut().partition(|t| t.action.is_none());
+                for toast in plain.into_iter().chain(asking) {
                     let (event, hovered) = card(ui, toast, t, now, reduce_motion, width);
                     toast.set_hovered(hovered, now);
                     events.extend(event);
@@ -392,6 +451,7 @@ fn card(
     // The whole card is the click target of a toast with a file; it is
     // laid out first, so the × on top of it wins its own clicks.
     let bg = ui.painter().add(egui::Shape::Noop);
+    let mut clicked = None;
     let inner = frame.show(ui, |ui| {
         ui.set_width(width - 2.0 * pad);
         ui.horizontal_top(|ui| {
@@ -423,13 +483,27 @@ fn card(
                     job.wrap.break_anywhere = true;
                     ui.add(egui::Label::new(job));
                 }
+                if let Some(action) = &toast.action {
+                    let b = ui.button(action.label());
+                    super::groups::card(&b, action.label(), action.card(), None, false);
+                    if b.clicked() {
+                        clicked = Some(Event::Action(toast.id, action.clone()));
+                    }
+                }
             });
         });
     });
     let rect = inner.response.rect;
     let id = egui::Id::unique(("flatcraft-toast", toast.id));
-    let body = ui.interact(rect, id, egui::Sense::click());
-    let mut event = None;
+    // Only a toast with a file is clicked as a whole; any other body
+    // leaves the clicks to its button.
+    let sense = if toast.reveal.is_some() {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let body = ui.interact(rect, id, sense);
+    let mut event = clicked;
     if let Some(file) = &toast.reveal {
         let label = super::files::reveal_label();
         body.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, label));

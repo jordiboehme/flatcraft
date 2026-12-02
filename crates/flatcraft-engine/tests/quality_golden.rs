@@ -67,10 +67,10 @@ fn sheet(knife: &str, blade: f64) -> Sheet {
     )
     .unwrap();
     let profiles = ProfileStore::load(config.path()).unwrap();
-    let prefs = Preferences {
-        output_dir: Some(out.path().to_path_buf()),
-        ..Preferences::default()
-    };
+    flatcraft_engine::machines::Machines::seeded(Some(out.path().to_path_buf()))
+        .save(config.path())
+        .unwrap();
+    let prefs = Preferences::default();
     let mut session = Session::new(profiles, prefs, false, config.path().to_path_buf());
     run(&mut session, "job.set_plotter", json!({ "id": "golden" }));
     run(&mut session, "tools.test_patterns", json!({}));

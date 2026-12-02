@@ -1,6 +1,7 @@
 //! Transports deliver an emitted job to a plotter or to files.
 
 pub mod file;
+pub mod test_machine;
 
 use std::path::PathBuf;
 
@@ -10,6 +11,7 @@ use crate::bytelog::ByteLog;
 use crate::gpgl::{CheckedJob, SafetyError};
 
 pub use file::FileTransport;
+pub use test_machine::{Clock, RealClock, TestTransport};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendReport {
@@ -26,6 +28,37 @@ pub enum TransportError {
     Io(String),
     #[error("{0}")]
     NotAvailable(String),
+    #[error("The job was stopped.")]
+    Stopped,
+}
+
+/// What a transport does at a checkpoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Checkpoint {
+    Go,
+    Stop,
+}
+
+/// How a running send reports progress and is paused or stopped. A transport
+/// calls [`RunControl::checkpoint`] between units of work, at points where
+/// stopping is safe.
+pub trait RunControl {
+    /// Reports the share of the job done so far, from 0 to 1.
+    fn progress(&mut self, done: f64);
+    /// Blocks while the job is paused; returns `Stop` when it was stopped.
+    fn checkpoint(&mut self) -> Checkpoint;
+}
+
+/// A control that never pauses or stops and ignores progress.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoControl;
+
+impl RunControl for NoControl {
+    fn progress(&mut self, _done: f64) {}
+
+    fn checkpoint(&mut self) -> Checkpoint {
+        Checkpoint::Go
+    }
 }
 
 pub trait Transport {
@@ -36,6 +69,7 @@ pub trait Transport {
         job: &CheckedJob,
         name: &str,
         log: &mut ByteLog,
+        ctl: &mut dyn RunControl,
     ) -> Result<SendReport, TransportError>;
 }
 

@@ -3,8 +3,8 @@
 mod common;
 use common::RunPlan;
 
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use common::{
     AppHarness, FakePicker, FakeRevealer, app, app_mut, harness, harness_with, import_square,
@@ -132,7 +132,7 @@ fn send_line(h: &mut AppHarness) -> String {
     let ctx = h.ctx.clone();
     let snap = flatcraft::ui::prepare::snapshot_with(app_mut(h), &ctx, true);
     let line = match flatcraft::ui::cut::send_gate(&app(h).ui.cut, &snap) {
-        Ok(()) => flatcraft::ui::cut::ready_line(&snap).to_string(),
+        Ok(()) => flatcraft::ui::cut::send_hint(&snap),
         Err(why) => why.to_string(),
     };
     assert!(painted_texts(h).contains(&line), "{line:?} not painted");
@@ -501,128 +501,6 @@ fn the_machine_list_shows_the_transport() {
         h.query_by_role_and_label(Role::Button, "Send to Cameo 2")
             .is_some()
     );
-}
-
-/// The USB plotter, a square, and an agent's send waiting for the person.
-fn agent_request(s: &SharedSession) -> u64 {
-    import_square(s);
-    run(s, "job.set_plotter", json!({ "id": "silhouette-cameo-2" }));
-    let mut g = s.lock().unwrap();
-    let e = g.execute("job.send", json!({}), Origin::Agent).unwrap_err();
-    assert!(e.to_string().contains("Waiting for confirmation"), "{e}");
-    g.pending_send().unwrap().id
-}
-
-const QUESTION: &str = "Allow the agent to cut on Silhouette Cameo 2?";
-
-#[test]
-fn agent_confirmation_dialog_allows() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    agent_request(&s);
-    let (mut h, clock) = common::agent_harness_with_clock(&dir, s.clone());
-    // The dialog shows in every workspace, Home included.
-    assert!(h.query_by_label(QUESTION).is_some());
-    // Allow is dimmed for its first second: a click meant for the window
-    // allows nothing.
-    let allow = h.get_by_role_and_label(Role::Button, "Allow");
-    assert!(allow.accesskit_node().is_disabled());
-    allow.click();
-    h.run_plan();
-    assert!(s.lock().unwrap().pending_send().is_some());
-    common::allow_ready(&mut h, &clock);
-    h.get_by_role_and_label(Role::Button, "Allow").click();
-    h.run_plan();
-    assert!(s.lock().unwrap().pending_send().is_none());
-    assert!(h.query_by_label(QUESTION).is_none());
-    let toast = app(&h).ui.toasts.last().cloned().unwrap();
-    assert_eq!(toast.text, flatcraft_engine::job::USB_NOT_AVAILABLE);
-}
-
-#[test]
-fn agent_confirmation_dialog_denies() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    agent_request(&s);
-    let mut h = harness(&dir, s.clone(), true);
-    to_cut(&mut h);
-    h.get_by_role_and_label(Role::Button, "Deny").click();
-    h.run_plan();
-    assert!(s.lock().unwrap().pending_send().is_none());
-    assert!(h.query_by_label(QUESTION).is_none());
-    assert!(files_in(&dir.path().join("output")).is_empty());
-}
-
-#[test]
-fn allow_sends_the_snapshot_not_the_current_document() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    let id = agent_request(&s);
-    let snapshot = s.lock().unwrap().pending_send().cloned().unwrap();
-    // An independent build of the document as the agent asked.
-    let built = flatcraft_engine::job::build(&s.lock().unwrap()).unwrap();
-    assert_eq!(built.job.bytes, snapshot.job.bytes);
-    // The agent empties the document and raises the force after asking.
-    let ids: Vec<u64> = {
-        let g = s.lock().unwrap();
-        g.doc().document.objects.iter().map(|o| o.id.0).collect()
-    };
-    s.lock()
-        .unwrap()
-        .execute("object.delete", json!({ "ids": ids }), Origin::Agent)
-        .unwrap();
-    s.lock()
-        .unwrap()
-        .execute("job.set_overrides", json!({ "force": 30 }), Origin::Agent)
-        .unwrap();
-    let (mut h, clock) = common::agent_harness_with_clock(&dir, s.clone());
-    // The dialog shows the snapshot, not the empty document.
-    let line = format!("1 path, {} cut,", mm_text(snapshot.summary.cut_mm));
-    assert!(h.query_by_label_contains(&line).is_some(), "{line}");
-    assert!(h.query_by_label_contains("force 20").is_none());
-    {
-        let g = s.lock().unwrap();
-        let p = g.pending_send().unwrap();
-        assert_eq!(p.id, id);
-        assert_eq!(p.job.bytes, built.job.bytes);
-        // The document now builds to something else (here: nothing).
-        assert!(flatcraft_engine::job::build(&g).is_err());
-    }
-    common::allow_ready(&mut h, &clock);
-    h.get_by_role_and_label(Role::Button, "Allow").click();
-    h.run_plan();
-    // A rebuild would say "Nothing to cut"; the snapshot reaches the USB
-    // transport, which does not exist yet.
-    let toast = app(&h).ui.toasts.last().cloned().unwrap();
-    assert_eq!(toast.text, flatcraft_engine::job::USB_NOT_AVAILABLE);
-    assert!(s.lock().unwrap().pending_send().is_none());
-    assert!(files_in(&dir.path().join("output")).is_empty());
-}
-
-#[test]
-fn agent_request_expires_after_five_minutes() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    agent_request(&s);
-    let asked = s.lock().unwrap().pending_send().unwrap().requested_at;
-    let now = Arc::new(Mutex::new(asked + Duration::from_secs(299)));
-    let clock = now.clone();
-    let mut h = harness_with(&dir, s.clone(), move |a| {
-        a.with_clock(move || *clock.lock().unwrap())
-    });
-    assert!(h.query_by_label(QUESTION).is_some());
-    *now.lock().unwrap() = asked + Duration::from_secs(300);
-    h.run_plan();
-    assert!(h.query_by_label(QUESTION).is_none());
-    assert!(s.lock().unwrap().pending_send().is_none());
-    let toast = app(&h).ui.toasts.last().cloned().unwrap();
-    assert!(
-        toast.text.contains("expired after 5 minutes"),
-        "{}",
-        toast.text
-    );
-    // The real clock is monotonic.
-    assert!(Instant::now() >= asked);
 }
 
 #[test]
@@ -1163,7 +1041,13 @@ fn send_is_the_one_filled_button_in_cut() {
         egui::Shape::Text(tx) if send.contains(tx.pos)
             && tx.galley.job.sections.iter().any(|x| x.format.color == t.on_cut))));
     // Without a material it is dimmed and not filled.
-    s.lock().unwrap().doc_mut().document.job.material_id = "gone".into();
+    s.lock()
+        .unwrap()
+        .doc_mut()
+        .document
+        .job
+        .primary_mut()
+        .material_id = "gone".into();
     h.run_plan();
     assert!(
         h.get_by_role_and_label(Role::Button, "Send to File Output")
@@ -1460,8 +1344,9 @@ fn send_sends_the_job_the_panel_shows() {
 }
 
 /// When the document changed after the frame the person clicked in (an
-/// agent moved an object), Send plans the job again on a worker and sends
-/// the job of the document as it is now, never the older one.
+/// agent moved an object), Send queues the job as Preparing and plans it
+/// again on the runner, and sends the job of the document as it is now,
+/// never the older one.
 #[test]
 fn send_plans_again_off_the_lock_when_the_job_changed() {
     let dir = tempfile::tempdir().unwrap();
@@ -1484,7 +1369,7 @@ fn send_plans_again_off_the_lock_when_the_job_changed() {
             plotter_id: "file-output-gpgl-cameo2".into(),
         }],
     );
-    common::wait_for_long(&mut h);
+    common::wait_until(&mut h, |a| a.sends.busy());
     h.run_plan();
     let g = s.lock().unwrap();
     let sent = g.doc().last_sent().expect("sent");
@@ -1588,4 +1473,897 @@ fn a_long_plotter_name_is_shortened_on_the_send_button() {
         "{:?}",
         painted_texts(&h)
     );
+}
+
+// ---------------------------------------------------------------- machines
+
+use flatcraft_device::PresetInfo;
+use flatcraft_engine::machines::{MachineId, Machines};
+
+/// Adds a machine of the preset `profile` called `name`, saving into
+/// `folder` (none: it asks), to the session and `machines.toml`.
+fn add_machine(
+    s: &SharedSession,
+    profile: &str,
+    name: &str,
+    folder: Option<&std::path::Path>,
+) -> MachineId {
+    let mut g = s.lock().unwrap();
+    let info = PresetInfo {
+        id: profile.into(),
+        name: name.into(),
+        system: true,
+        inherits: None,
+        simulator: false,
+        developer: false,
+        import_hint: None,
+    };
+    let dir = g.config_dir.clone();
+    let mut id = None;
+    let (fresh, written) = Machines::update(&dir, &g.machines, |m| {
+        let new = m.add(&info, info.id != "test-machine");
+        if let Some(f) = folder
+            && let Some(m) = m.list.iter_mut().find(|m| m.id == new)
+        {
+            m.save_to = Some(flatcraft_engine::machines::SaveTo::Remember(Some(
+                f.to_path_buf(),
+            )));
+        }
+        id = Some(new);
+    });
+    written.unwrap();
+    g.machines = fresh;
+    id.unwrap()
+}
+
+/// The line under the Send button.
+fn line_shows(h: &AppHarness, text: &str) -> bool {
+    h.query_by_label(text).is_some()
+}
+
+#[test]
+fn send_reads_send_to_the_machine_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let other = dir.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    add_machine(&s, "file-output-gpgl-cameo2", "Kitchen table", Some(&other));
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    // The document's machine: the first one of its plotter preset.
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Send to File Output")
+            .is_some()
+    );
+    // Pick the other machine of the same preset: Send names it and
+    // writes into its folder.
+    h.get_by_label("Machine").click();
+    h.run_plan();
+    h.get_by_label("Kitchen table").click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Send to Kitchen table")
+        .click();
+    h.run_plan();
+    common::wait_until(&mut h, |a| a.long.busy());
+    assert!(
+        files_in(&other).iter().any(|n| n.ends_with(".gpgl")),
+        "{:?}",
+        files_in(&other)
+    );
+    assert!(files_in(&dir.path().join("output")).is_empty());
+    // After a file job, the line under Send says where it went.
+    let written = format!("Written to {}.", other.display());
+    let start = std::time::Instant::now();
+    while !line_shows(&h, &written) {
+        assert!(start.elapsed() < Duration::from_secs(10), "{written}");
+        h.step();
+    }
+    // A machine without a folder yet asks where to save.
+    add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    h.get_by_label("Machine").click();
+    h.run_plan();
+    h.get_by_label("Spare").click();
+    h.run_plan();
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Send to Spare")
+            .is_some()
+    );
+    assert!(line_shows(&h, flatcraft::ui::cut::ASKS_WHERE));
+}
+
+#[test]
+fn a_second_send_says_queued_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    s.lock().unwrap().prefs.developer = true;
+    add_machine(&s, "test-machine", "Workbench test", None);
+    run(&s, "job.set_plotter", json!({ "id": "test-machine" }));
+    let now = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+    let clock = now.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| {
+        a.with_clock(move || *clock.lock().unwrap())
+    });
+    to_cut(&mut h);
+    let send = "Send to Workbench test";
+    let wait_for = |h: &mut AppHarness, text: &str| {
+        let start = std::time::Instant::now();
+        while !line_shows(h, text) {
+            assert!(start.elapsed() < Duration::from_secs(10), "{text}");
+            h.step();
+        }
+    };
+    // The test machine waits at its start check: a second send queues.
+    h.get_by_role_and_label(Role::Button, send).click();
+    h.run_plan();
+    // The check keeps the keys and the clicks: put it off first.
+    let start = std::time::Instant::now();
+    while app(&h).ui.start_check.open.is_none() {
+        assert!(start.elapsed() < Duration::from_secs(10), "the start check");
+        h.step();
+    }
+    // Past the moment a check that opened by itself ignores clicks.
+    *now.lock().unwrap() += flatcraft::ui::start_check::QUIET + Duration::from_millis(1);
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, flatcraft::ui::start_check::NOT_NOW)
+        .click();
+    h.run_plan();
+    *now.lock().unwrap() += Duration::from_secs(2);
+    h.run_plan();
+    wait_for(&mut h, "A new send waits behind 1 job.");
+    h.get_by_role_and_label(Role::Button, send).click();
+    h.run_plan();
+    *now.lock().unwrap() += Duration::from_secs(2);
+    h.run_plan();
+    wait_for(&mut h, "A new send waits behind 2 jobs.");
+    let g = s.lock().unwrap();
+    let jobs = g.jobs.jobs();
+    assert_eq!(jobs.len(), 2);
+    assert!(jobs.iter().all(|j| j.machine_name == "Workbench test"));
+}
+
+/// A Cricut export machine saving into `folder`, picked for the document.
+fn export_machine(s: &SharedSession, folder: &std::path::Path) {
+    add_machine(s, "cricut-design-space-svg", "Cricut", Some(folder));
+    run(
+        s,
+        "job.set_plotter",
+        json!({ "id": "cricut-design-space-svg" }),
+    );
+}
+
+#[test]
+fn an_export_machine_send_is_not_dimmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let out = dir.path().join("cricut");
+    std::fs::create_dir_all(&out).unwrap();
+    export_machine(&s, &out);
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    let b = h.get_by_role_and_label(Role::Button, "Send to Cricut");
+    assert!(!b.accesskit_node().is_disabled());
+    assert_eq!(send_line(&mut h), flatcraft::ui::cut::READY_FILE);
+    // What applies shows instead of the plan's error; the plotter-only
+    // parts stay dimmed with why.
+    let texts = painted_texts(&h);
+    assert!(
+        texts.iter().any(|t| t == flatcraft::ui::cut::EXPORT_TITLE),
+        "{texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t.contains("no plotter commands")),
+        "{texts:?}"
+    );
+    assert!(
+        flatcraft::ui::cut::export_text(&{
+            let ctx = h.ctx.clone();
+            flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx)
+        })
+        .contains("Cricut Design Space")
+    );
+    assert!(
+        h.get_by_label("Order numbers")
+            .accesskit_node()
+            .is_disabled()
+    );
+}
+
+#[test]
+fn an_export_machine_send_writes_the_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let out = dir.path().join("cricut");
+    std::fs::create_dir_all(&out).unwrap();
+    export_machine(&s, &out);
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    h.get_by_role_and_label(Role::Button, "Send to Cricut")
+        .click();
+    h.run_plan();
+    common::wait_until(&mut h, |a| a.sends.busy());
+    let names = files_in(&out);
+    assert!(names.iter().any(|n| n.ends_with(".svg")), "{names:?}");
+    assert!(files_in(&dir.path().join("output")).is_empty());
+    let texts: Vec<String> = app(&h).ui.toasts.iter().map(|t| t.text.clone()).collect();
+    assert!(texts.iter().any(|t| t.starts_with("Sent")), "{texts:?}");
+}
+
+/// A machine without a folder holds its queue until the person picks
+/// one. An agent's job waits there without a dialog; the person's Sends
+/// behind it return at once: the window never waits on the runner.
+#[test]
+fn a_send_behind_a_folder_wait_does_not_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let id = add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    let now = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+    let clock = now.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| {
+        a.with_clock(move || *clock.lock().unwrap())
+    });
+    to_cut(&mut h);
+    h.get_by_label("Machine").click();
+    h.run_plan();
+    h.get_by_label("Spare").click();
+    h.run_plan();
+    let r = agent_send(&s, &id);
+    assert_eq!(r["state"], json!("waiting"), "{r}");
+    h.run_plan();
+    assert!(line_shows(&h, "A new send waits behind 1 job."));
+    let send = "Send to Spare";
+    for n in [2, 3] {
+        let started = std::time::Instant::now();
+        h.get_by_role_and_label(Role::Button, send).click();
+        h.run_plan();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert!(!app(&h).sends.busy());
+        *now.lock().unwrap() += Duration::from_secs(2);
+        h.run_plan();
+        assert!(line_shows(
+            &h,
+            &format!("A new send waits behind {n} jobs.")
+        ));
+    }
+    let texts: Vec<String> = app(&h).ui.toasts.iter().map(|t| t.text.clone()).collect();
+    assert!(
+        texts.iter().any(|t| t == flatcraft::ui::QUEUED),
+        "{texts:?}"
+    );
+}
+
+/// An agent's job.send to a file machine whose queue waits for the
+/// person answers at once with the queued job, never waits for it.
+#[test]
+fn a_send_to_a_queued_file_machine_returns_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let id = add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    let send = |s: &SharedSession| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let s = s.clone();
+        let id = id.0.clone();
+        std::thread::spawn(move || {
+            let r = flatcraft_engine::unlocked::execute(
+                &s,
+                "job.send",
+                json!({ "machine_id": id }),
+                Origin::Agent,
+            );
+            let _ = tx.send(r);
+        });
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("job.send returned")
+            .unwrap()
+    };
+    let first = send(&s);
+    assert_eq!(first["state"], json!("waiting"), "{first}");
+    let second = send(&s);
+    assert_eq!(second["state"], json!("queued"), "{second}");
+    assert!(second["job_id"].as_u64().is_some());
+}
+
+/// Only an export machine lets a plan error through: a knife machine
+/// with a real problem in its plan still asks for the fix.
+#[test]
+fn a_knife_machine_with_a_plan_error_still_says_fix_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = import_square(&s);
+    s.lock().unwrap().prefs.developer = true;
+    add_machine(&s, "test-machine", "Workbench test", None);
+    run(&s, "job.set_plotter", json!({ "id": "test-machine" }));
+    // Off the mat: the plan stops with a problem.
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [id], "dx_mm": 2000.0, "dy_mm": 0.0 }),
+    );
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    assert_eq!(send_line(&mut h), flatcraft::ui::cut::FIX_FIRST);
+    let b = h.get_by_role_and_label(Role::Button, "Send to Workbench test");
+    assert!(b.accesskit_node().is_disabled());
+}
+
+// ---------------------------------------------------------- folder waits
+
+use flatcraft_engine::jobs::state::JobState;
+use flatcraft_engine::machines::SaveTo;
+
+/// Sets how the machine `id` saves, in the session and `machines.toml`.
+fn set_save_to(s: &SharedSession, id: &MachineId, save_to: SaveTo) {
+    let mut g = s.lock().unwrap();
+    let dir = g.config_dir.clone();
+    let (fresh, written) = Machines::update(&dir, &g.machines, |m| {
+        if let Some(m) = m.list.iter_mut().find(|m| &m.id == id) {
+            m.save_to = Some(save_to.clone());
+        }
+    });
+    written.unwrap();
+    g.machines = fresh;
+}
+
+/// Picks the machine `name` in the Cut bar and clicks its Send.
+fn send_to(h: &mut AppHarness, name: &str) {
+    if h.query_by_role_and_label(Role::Button, &format!("Send to {name}"))
+        .is_none()
+    {
+        h.get_by_label("Machine").click();
+        h.run_plan();
+        h.get_by_label(name).click();
+        h.run_plan();
+    }
+    h.get_by_role_and_label(Role::Button, &format!("Send to {name}"))
+        .click();
+    h.run_plan();
+}
+
+/// Steps frames until `done` holds; fails after 10 s.
+fn step_until(h: &mut AppHarness, what: &str, done: impl Fn(&AppHarness) -> bool) {
+    let start = std::time::Instant::now();
+    while !done(h) {
+        assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn jobs(s: &SharedSession) -> Vec<flatcraft_engine::jobs::state::JobView> {
+    let runner = s.lock().unwrap().jobs.clone();
+    runner.jobs()
+}
+
+fn toast_texts(h: &AppHarness) -> Vec<String> {
+    app(h).ui.toasts.iter().map(|t| t.text.clone()).collect()
+}
+
+fn gpgl_count(dir: &std::path::Path) -> usize {
+    files_in(dir)
+        .iter()
+        .filter(|n| n.ends_with(".gpgl"))
+        .count()
+}
+
+fn gpgl_in(dir: &std::path::Path) -> bool {
+    gpgl_count(dir) > 0
+}
+
+#[test]
+fn an_ask_machine_send_opens_the_folder_picker() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let id = add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    set_save_to(&s, &id, SaveTo::Ask);
+    let picked = dir.path().join("picked");
+    std::fs::create_dir_all(&picked).unwrap();
+    let picker = FakePicker::answering([picked.clone()]);
+    let kinds = picker.kinds.clone();
+    let requests = picker.requests.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(picker));
+    to_cut(&mut h);
+    send_to(&mut h, "Spare");
+    common::wait_until(&mut h, |a| a.sends.busy());
+    // A folder picker, never a save dialog: the file keeps the job's name.
+    assert_eq!(*kinds.lock().unwrap(), vec!["pick_folder"]);
+    let req = requests.lock().unwrap()[0].clone();
+    assert!(req.file_name.is_none() && req.filters.is_empty(), "{req:?}");
+    assert!(!req.title.contains('\u{2014}'), "{}", req.title);
+    assert!(gpgl_in(&picked), "{:?}", files_in(&picked));
+    assert!(files_in(&dir.path().join("output")).is_empty());
+    // The normal toast of a written file.
+    let texts = toast_texts(&h);
+    assert!(texts.iter().any(|t| t.starts_with("Sent")), "{texts:?}");
+    assert!(jobs(&s).iter().all(|j| j.state == JobState::Done));
+}
+
+#[test]
+fn a_picked_folder_writes_the_file_and_is_remembered() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let id = add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    let picked = dir.path().join("picked");
+    std::fs::create_dir_all(&picked).unwrap();
+    let picker = FakePicker::answering([picked.clone()]);
+    let requests = picker.requests.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(picker));
+    to_cut(&mut h);
+    send_to(&mut h, "Spare");
+    common::wait_until(&mut h, |a| a.sends.busy());
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    assert_eq!(gpgl_count(&picked), 1, "{:?}", files_in(&picked));
+    // Remembered in machines.toml and in the session, so the Cut bar and
+    // the next send see it.
+    let want = SaveTo::Remember(Some(picked.clone()));
+    assert_eq!(
+        Machines::read(dir.path())
+            .unwrap()
+            .get(&id)
+            .unwrap()
+            .saving(),
+        want
+    );
+    assert_eq!(s.lock().unwrap().machines.get(&id).unwrap().saving(), want);
+    // The next send does not ask.
+    step_until(&mut h, "Send rests", |h| {
+        h.query_by_role_and_label(Role::Button, "Send to Spare")
+            .is_some_and(|b| !b.accesskit_node().is_disabled())
+    });
+    send_to(&mut h, "Spare");
+    common::wait_until(&mut h, |a| a.sends.busy());
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    assert_eq!(gpgl_count(&picked), 2, "{:?}", files_in(&picked));
+}
+
+#[test]
+fn an_ask_machine_asks_again_next_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let id = add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    set_save_to(&s, &id, SaveTo::Ask);
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    let picker = FakePicker::answering([a.clone(), b.clone()]);
+    let requests = picker.requests.clone();
+    let mut h = harness_with(&dir, s.clone(), move |app| app.with_file_picker(picker));
+    to_cut(&mut h);
+    send_to(&mut h, "Spare");
+    common::wait_until(&mut h, |a| a.sends.busy());
+    step_until(&mut h, "Send rests", |h| {
+        h.query_by_role_and_label(Role::Button, "Send to Spare")
+            .is_some_and(|b| !b.accesskit_node().is_disabled())
+    });
+    send_to(&mut h, "Spare");
+    common::wait_until(&mut h, |a| a.sends.busy());
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    assert!(gpgl_in(&a), "{:?}", files_in(&a));
+    assert!(gpgl_in(&b), "{:?}", files_in(&b));
+    // Still asks: nothing was remembered.
+    assert_eq!(
+        Machines::read(dir.path())
+            .unwrap()
+            .get(&id)
+            .unwrap()
+            .saving(),
+        SaveTo::Ask
+    );
+    assert_eq!(
+        s.lock().unwrap().machines.get(&id).unwrap().saving(),
+        SaveTo::Ask
+    );
+}
+
+#[test]
+fn cancelling_the_picker_cancels_the_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let id = add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    let before = std::fs::read_to_string(dir.path().join("machines.toml")).unwrap();
+    // No answer: the person cancels the picker.
+    let picker = FakePicker::default();
+    let requests = picker.requests.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(picker));
+    to_cut(&mut h);
+    send_to(&mut h, "Spare");
+    common::wait_until(&mut h, |a| a.sends.busy());
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    step_until(&mut h, "the job is cancelled", |_| {
+        jobs(&s).iter().all(|j| j.state == JobState::Cancelled)
+    });
+    assert_eq!(jobs(&s).len(), 1);
+    // Nothing written, nothing remembered.
+    assert!(files_in(&dir.path().join("output")).is_empty());
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("machines.toml")).unwrap(),
+        before
+    );
+    assert_eq!(
+        s.lock().unwrap().machines.get(&id).unwrap().saving(),
+        SaveTo::Remember(None)
+    );
+    let texts = toast_texts(&h);
+    assert!(
+        !texts
+            .iter()
+            .any(|t| t.starts_with("Sent") || t.contains("not finished")),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn a_missing_folder_asks_and_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let gone = dir.path().join("unplugged");
+    add_machine(&s, "file-output-gpgl-cameo2", "Spare", Some(&gone));
+    let picked = dir.path().join("picked");
+    std::fs::create_dir_all(&picked).unwrap();
+    let picker = FakePicker::answering([picked.clone()]);
+    let requests = picker.requests.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(picker));
+    to_cut(&mut h);
+    send_to(&mut h, "Spare");
+    common::wait_until(&mut h, |a| a.sends.busy());
+    // It starts where the folder was: its parent is still there.
+    let req = requests.lock().unwrap()[0].clone();
+    assert_eq!(req.directory.as_deref(), Some(dir.path()));
+    assert!(gpgl_in(&picked), "{:?}", files_in(&picked));
+    // FlatCraft made no folder.
+    assert!(!gone.exists());
+    let why = format!(
+        "The folder {} is gone, so FlatCraft asked where to save.",
+        gone.display()
+    );
+    let texts = toast_texts(&h);
+    assert!(texts.contains(&why), "{texts:?}");
+    assert!(!why.contains('\u{2014}'));
+}
+
+#[test]
+fn the_picker_starts_in_documents_for_a_machine_without_a_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    // A folder whose parent is gone as well also starts in Documents.
+    let deep = dir.path().join("gone").join("deeper");
+    add_machine(&s, "file-output-gpgl-cameo2", "Lost", Some(&deep));
+    let documents = dir.path().join("Documents");
+    std::fs::create_dir_all(&documents).unwrap();
+    let picker = FakePicker::default();
+    let requests = picker.requests.clone();
+    let docs = documents.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| {
+        a.with_file_picker(picker).with_documents_dir(docs)
+    });
+    to_cut(&mut h);
+    send_to(&mut h, "Spare");
+    common::wait_until(&mut h, |a| a.sends.busy());
+    step_until(&mut h, "Send rests", |h| {
+        h.query_by_role_and_label(Role::Button, "Send to Spare")
+            .is_some_and(|b| !b.accesskit_node().is_disabled())
+    });
+    send_to(&mut h, "Lost");
+    common::wait_until(&mut h, |a| a.sends.busy());
+    let dirs: Vec<_> = requests
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.directory.clone())
+        .collect();
+    assert_eq!(dirs, vec![Some(documents.clone()), Some(documents)]);
+    // No folder was made.
+    assert!(!deep.exists());
+}
+
+#[test]
+fn an_agent_job_waiting_for_a_folder_offers_a_pick_but_no_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let id = add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    let picked = dir.path().join("picked");
+    std::fs::create_dir_all(&picked).unwrap();
+    let picker = FakePicker::answering([picked.clone()]);
+    let requests = picker.requests.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(picker));
+    to_cut(&mut h);
+    let r = agent_send(&s, &id);
+    assert_eq!(r["state"], json!("waiting"), "{r}");
+    let offer = "An agent's job for Spare waits for a folder.";
+    step_until(&mut h, "the agent's toast", |h| {
+        toast_texts(h).iter().any(|t| t == offer)
+    });
+    h.run_plan();
+    // No dialog popped on its own.
+    assert!(requests.lock().unwrap().is_empty());
+    assert!(!offer.contains('\u{2014}'));
+    h.get_by_role_and_label(Role::Button, flatcraft::ui::toasts::PICK_FOLDER)
+        .click();
+    h.run_plan();
+    step_until(&mut h, "the agent's file", |_| gpgl_in(&picked));
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    assert!(!toast_texts(&h).iter().any(|t| t == offer));
+    step_until(&mut h, "the agent's job is done", |_| {
+        jobs(&s).iter().all(|j| j.state == JobState::Done)
+    });
+}
+
+/// An agent's `job.send` to the machine `id`, off the window's thread.
+fn agent_send(s: &SharedSession, id: &MachineId) -> Value {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let s = s.clone();
+    let id = id.0.clone();
+    std::thread::spawn(move || {
+        let r = flatcraft_engine::unlocked::execute(
+            &s,
+            "job.send",
+            json!({ "machine_id": id }),
+            Origin::Agent,
+        );
+        let _ = tx.send(r);
+    });
+    rx.recv_timeout(Duration::from_secs(10))
+        .expect("job.send returned")
+        .unwrap()
+}
+
+/// On a machine that remembers its folder, the folder is read when a job
+/// writes: jobs queued behind the first pick use it and never ask.
+#[test]
+fn jobs_queued_behind_a_first_pick_use_the_remembered_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let id = add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    // Outside the config dir: agents' jobs may not write there.
+    let out = tempfile::tempdir().unwrap();
+    let picked = out.path().join("picked");
+    std::fs::create_dir_all(&picked).unwrap();
+    let picker = FakePicker::answering([picked.clone()]);
+    let requests = picker.requests.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(picker));
+    to_cut(&mut h);
+    // What machines.toml holds when the worker takes each job: the pick
+    // is written before the first job goes on, so every job behind it
+    // reads it, however the threads run.
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let config = dir.path().to_path_buf();
+    let machine = id.clone();
+    s.lock().unwrap().jobs.set_pick_hook(move |_, job| {
+        let save_to = Machines::read(&config)
+            .ok()
+            .and_then(|m| m.get(&machine).map(|m| m.saving()));
+        record.lock().unwrap().push((job, save_to));
+    });
+    // An agent's job waits for a folder; a second agent job and the
+    // person's own send queue behind it.
+    let r = agent_send(&s, &id);
+    assert_eq!(r["state"], json!("waiting"), "{r}");
+    let r = agent_send(&s, &id);
+    assert_eq!(r["state"], json!("queued"), "{r}");
+    send_to(&mut h, "Spare");
+    common::wait_until(&mut h, |a| a.sends.busy());
+    assert_eq!(jobs(&s).len(), 3);
+    step_until(&mut h, "the agent's toast", |h| {
+        h.query_by_role_and_label(Role::Button, flatcraft::ui::toasts::PICK_FOLDER)
+            .is_some()
+    });
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, flatcraft::ui::toasts::PICK_FOLDER)
+        .click();
+    h.run_plan();
+    step_until(&mut h, "all three jobs are done", |_| {
+        jobs(&s).iter().all(|j| j.state == JobState::Done)
+    });
+    h.run_plan();
+    // One pick, three files, no second wait.
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    for (_, save_to) in &seen[1..] {
+        assert_eq!(save_to, &Some(SaveTo::Remember(Some(picked.clone()))));
+    }
+    assert_eq!(gpgl_count(&picked), 3, "{:?}", files_in(&picked));
+    assert!(
+        !toast_texts(&h)
+            .iter()
+            .any(|t| t.starts_with("An agent's job")),
+        "{:?}",
+        toast_texts(&h)
+    );
+}
+
+/// The folder a remember machine holds can change after the click (an
+/// agent sets it, then it goes away): the picker names and starts from
+/// the folder the runner found gone, not the one of the click.
+#[test]
+fn a_remembered_folder_gone_after_the_click_says_why_and_starts_in_its_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let id = add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    let picked = dir.path().join("picked");
+    std::fs::create_dir_all(&picked).unwrap();
+    let picker = FakePicker::answering([picked.clone()]);
+    let requests = picker.requests.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(picker));
+    to_cut(&mut h);
+    // An agent's job holds the queue; the person's send is frozen behind
+    // it with no folder.
+    let agent = agent_send(&s, &id);
+    assert_eq!(agent["state"], json!("waiting"), "{agent}");
+    send_to(&mut h, "Spare");
+    common::wait_until(&mut h, |a| a.sends.busy());
+    // Meanwhile the machine gets a folder that is gone by the time the
+    // person's job starts.
+    let old = dir.path().join("old");
+    std::fs::create_dir_all(&old).unwrap();
+    let gone = old.join("unplugged");
+    set_save_to(&s, &id, SaveTo::Remember(Some(gone.clone())));
+    let runner = s.lock().unwrap().jobs.clone();
+    runner.cancel(flatcraft_engine::jobs::JobId(
+        agent["job_id"].as_u64().unwrap(),
+    ));
+    step_until(&mut h, "the person's file", |_| gpgl_in(&picked));
+    common::wait_until(&mut h, |a| a.sends.busy());
+    let req = requests.lock().unwrap()[0].clone();
+    assert_eq!(req.directory.as_deref(), Some(old.as_path()));
+    let texts = toast_texts(&h);
+    assert!(
+        texts.contains(&flatcraft::ui::sends::folder_gone(&gone)),
+        "{texts:?}"
+    );
+    assert!(!gone.exists());
+}
+
+/// The "Pick a folder" button of an agent's job stays in view and works
+/// with newer toasts in the stack.
+#[test]
+fn the_pick_a_folder_button_stays_reachable_under_other_toasts() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let id = add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    let picked = dir.path().join("picked");
+    std::fs::create_dir_all(&picked).unwrap();
+    let picker = FakePicker::answering([picked.clone()]);
+    let requests = picker.requests.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(picker));
+    to_cut(&mut h);
+    let r = agent_send(&s, &id);
+    assert_eq!(r["state"], json!("waiting"), "{r}");
+    step_until(&mut h, "the agent's toast", |h| {
+        h.query_by_role_and_label(Role::Button, flatcraft::ui::toasts::PICK_FOLDER)
+            .is_some()
+    });
+    for text in [
+        "Saved.",
+        "Copied.",
+        "Queued. The job waits its turn on its machine.",
+    ] {
+        app_mut(&mut h).toast(flatcraft::ui::toasts::Toast::info(text));
+    }
+    h.run_plan();
+    // All four fit: there is room over the canvas.
+    let stack = flatcraft::ui::toasts::stack_rect(&h.ctx).unwrap();
+    let button = h
+        .get_by_role_and_label(Role::Button, flatcraft::ui::toasts::PICK_FOLDER)
+        .rect();
+    assert!(stack.contains_rect(button), "{button:?} outside {stack:?}");
+    assert_eq!(app(&h).ui.toasts.len(), 4);
+    for text in toast_texts(&h) {
+        let at = h.get_by_label(&text).rect();
+        assert!(stack.contains_rect(at), "{text}: {at:?} outside {stack:?}");
+    }
+    h.get_by_role_and_label(Role::Button, flatcraft::ui::toasts::PICK_FOLDER)
+        .click();
+    h.run_plan();
+    step_until(&mut h, "the agent's file", |_| gpgl_in(&picked));
+    assert_eq!(requests.lock().unwrap().len(), 1);
+}
+
+/// A pick the runner refuses (the folder went away in between) does not
+/// open the picker again on its own: the error toast's button does.
+#[test]
+fn a_failed_pick_does_not_reopen_the_picker_in_a_loop() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    let vanished = dir.path().join("vanished");
+    let picked = dir.path().join("picked");
+    std::fs::create_dir_all(&picked).unwrap();
+    let picker = FakePicker::answering([vanished, picked.clone()]);
+    let requests = picker.requests.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(picker));
+    to_cut(&mut h);
+    send_to(&mut h, "Spare");
+    for _ in 0..30 {
+        h.step();
+    }
+    h.run_plan();
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    assert!(
+        jobs(&s).iter().all(|j| matches!(
+            &j.state,
+            JobState::Waiting(c) if c.reason == flatcraft_engine::jobs::state::CheckReason::Folder
+        )),
+        "{:?}",
+        jobs(&s)
+    );
+    let error = app(&h)
+        .ui
+        .toasts
+        .iter()
+        .find(|t| t.action.is_some())
+        .cloned()
+        .expect("an error toast with a button");
+    assert_eq!(error.kind, flatcraft::ui::toasts::ToastKind::Error);
+    assert!(error.text.contains("is not a folder"), "{}", error.text);
+    h.get_by_role_and_label(Role::Button, flatcraft::ui::toasts::PICK_FOLDER)
+        .click();
+    h.run_plan();
+    common::wait_until(&mut h, |a| a.sends.busy());
+    assert_eq!(requests.lock().unwrap().len(), 2);
+    assert!(gpgl_in(&picked), "{:?}", files_in(&picked));
+}
+
+/// The folder picker is a dialog too: a job that comes to its folder
+/// wait while another dialog is open waits until that one closes.
+#[test]
+fn the_folder_picker_waits_for_an_open_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let spare = add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    let picked = dir.path().join("picked");
+    std::fs::create_dir_all(&picked).unwrap();
+    let picker = FakePicker::answering([picked.clone()]);
+    let requests = picker.requests.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(picker));
+    app_mut(&mut h).ui.about.open = true;
+    h.run_plan();
+    let s2 = s.clone();
+    std::thread::spawn(move || {
+        flatcraft_engine::unlocked::execute(
+            &s2,
+            "job.send",
+            json!({ "machine_id": spare.0 }),
+            Origin::User,
+        )
+    })
+    .join()
+    .unwrap()
+    .unwrap();
+    step_until(&mut h, "the job waits for a folder", |_| {
+        jobs(&s).iter().any(|j| {
+            matches!(
+                &j.state,
+                flatcraft_engine::jobs::JobState::Waiting(c)
+                    if c.reason == flatcraft_engine::jobs::state::CheckReason::Folder
+            )
+        })
+    });
+    for _ in 0..10 {
+        h.step();
+    }
+    assert_eq!(requests.lock().unwrap().len(), 0, "not over About");
+    app_mut(&mut h).ui.about.open = false;
+    step_until(&mut h, "the picker opens", |_| {
+        requests.lock().unwrap().len() == 1
+    });
+    step_until(&mut h, "the file", |_| gpgl_in(&picked));
 }

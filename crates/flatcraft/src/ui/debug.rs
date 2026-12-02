@@ -132,12 +132,13 @@ pub struct DebugState {
 }
 
 impl DebugState {
-    /// Copies the tail of the session's byte log when it changed and
+    /// Copies the tail of the byte log when it changed and
     /// decodes it after the lock is released.
     pub fn refresh_log(&mut self, app_session: &flatcraft_mcp::SharedSession) {
-        let tail = {
-            let s = lock(app_session);
-            let log = &s.byte_log;
+        // The bytes the job runner's steps sent, read without the
+        // session lock.
+        let runner = std::sync::Arc::clone(&lock(app_session).jobs);
+        let tail = runner.with_byte_log(|log| {
             let key = Some(log.revision());
             if key == self.log_key {
                 None
@@ -147,7 +148,7 @@ impl DebugState {
                 let skip = log.len().saturating_sub(MAX_ROWS);
                 Some(log.entries().skip(skip).cloned().collect::<Vec<_>>())
             }
-        };
+        });
         if let Some(tail) = tail {
             self.log_rows = tail
                 .iter()
@@ -403,10 +404,10 @@ mod tests {
         use flatcraft_device::bytelog::{CAPACITY, LogEntry};
         let dir = tempfile::tempdir().unwrap();
         let profiles = flatcraft_device::ProfileStore::load(dir.path()).unwrap();
-        let prefs = flatcraft_engine::prefs::Preferences {
-            output_dir: Some(dir.path().join("output")),
-            ..Default::default()
-        };
+        flatcraft_engine::machines::Machines::seeded(Some(dir.path().join("output")))
+            .save(dir.path())
+            .unwrap();
+        let prefs = flatcraft_engine::prefs::Preferences::default();
         let session = std::sync::Arc::new(std::sync::Mutex::new(
             flatcraft_engine::session::Session::new(profiles, prefs, true, dir.path().into()),
         ));
@@ -416,16 +417,20 @@ mod tests {
             bytes: vec![b],
         };
         {
-            let mut s = session.lock().unwrap();
+            let s = session.lock().unwrap();
             for _ in 0..CAPACITY {
-                s.byte_log.push_entry(entry(b'A'));
+                s.jobs.push_byte_log_entry(entry(b'A'));
             }
         }
         let mut d = DebugState::default();
         d.refresh_log(&session);
         assert_eq!(d.log_rows.last().unwrap().hex, "41");
         // Same length, same time, same size: only the bytes differ.
-        session.lock().unwrap().byte_log.push_entry(entry(b'B'));
+        session
+            .lock()
+            .unwrap()
+            .jobs
+            .push_byte_log_entry(entry(b'B'));
         d.refresh_log(&session);
         assert_eq!(d.log_rows.last().unwrap().hex, "42");
     }

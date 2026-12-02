@@ -181,7 +181,7 @@ pub const PICKER_HINT: &str = "What you cut. It sets the starting speed, force a
 /// combo and the picked material's id when it differs from the
 /// document's. Its card is [`picker_card`]; the row that holds it shows it.
 pub fn picker(ui: &mut Ui, snap: &Snapshot, t: &Tokens) -> (egui::Response, Option<String>) {
-    let current = &snap.job.material_id;
+    let current = &snap.job.primary().material_id;
     let text = snap
         .material
         .as_ref()
@@ -242,7 +242,7 @@ pub fn grouped_combo(
 
 /// The card of the material picker, with the picked material's card.
 pub fn picker_card(snap: &Snapshot) -> String {
-    let current = &snap.job.material_id;
+    let current = &snap.job.primary().material_id;
     match snap.material_cards.iter().find(|c| &c.id == current) {
         Some(c) => format!("{PICKER_HINT}\n\n{}: {}", c.name, card_text(c)),
         None => PICKER_HINT.to_string(),
@@ -359,8 +359,8 @@ pub fn test_cut_hint(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
     let name = snap
         .material
         .as_ref()
-        .map_or(snap.job.material_id.as_str(), |m| m.name.as_str());
-    let fold = test_cut_fold_id(&snap.job.material_id);
+        .map_or(snap.job.primary().material_id.as_str(), |m| m.name.as_str());
+    let fold = test_cut_fold_id(&snap.job.primary().material_id);
     let why = (!tc.room).then_some(NO_ROOM);
     let backing = snap.material.as_ref().is_none_or(|m| m.backing);
     if super::inspector::blocks::tip_hidden(&ctx, &fold) {

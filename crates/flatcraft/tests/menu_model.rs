@@ -741,9 +741,6 @@ fn undo_in_a_text_field_undoes_the_text() {
     assert_eq!(text, "", "the text edit undid the typing");
 }
 
-use egui_kittest::kittest::Queryable as _;
-use flatcraft::ui::Unsaved;
-
 fn rename_open(h: &mut AppHarness) {
     let ctx = h.ctx.clone();
     app_mut(h).apply(&ctx, vec![Action::Menu(Cmd::Rename)]);
@@ -925,53 +922,6 @@ fn redo_with_cmd_y_leaves_a_text_field_its_own_undo() {
     run(vec![], false);
     assert!(!ctx.text_edit_focused());
     assert_eq!(run(vec![redo], false), vec![Action::Redo(7)]);
-}
-
-fn pending_send(dir: &tempfile::TempDir) -> SharedSession {
-    let s = session(dir);
-    import_square(&s);
-    {
-        let mut g = s.lock().unwrap();
-        g.execute(
-            "job.set_plotter",
-            json!({ "id": "silhouette-cameo-2" }),
-            Origin::User,
-        )
-        .unwrap();
-        g.execute("job.send", json!({}), Origin::Agent).unwrap_err();
-        assert!(g.pending_send().is_some());
-        g.doc_mut().dirty = false;
-    }
-    s
-}
-
-#[test]
-fn quit_with_a_pending_send_asks_first() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = pending_send(&dir);
-    let mut h = harness(&dir, s.clone(), true);
-    let ctx = h.ctx.clone();
-    let got = common::capture(&mut h, |h| {
-        app_mut(h).apply(&ctx, vec![Action::Quit]);
-        h.run_plan();
-    });
-    assert_eq!(app(&h).ui.unsaved, Some(Unsaved::PendingSend));
-    h.get_by_label("Quit while an agent waits?");
-    h.get_by_label("An agent is waiting for your OK to send a cut.");
-    assert!(!got.closes() && !app(&h).ui.closing);
-    // Cancel keeps the window and the request.
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel")
-        .click();
-    h.run_plan();
-    assert!(app(&h).ui.unsaved.is_none() && !app(&h).ui.closing);
-    assert!(s.lock().unwrap().pending_send().is_some());
-    // The window's close button asks the same way.
-    app_mut(&mut h).apply(&ctx, vec![Action::Quit]);
-    h.run_plan();
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Quit anyway")
-        .click();
-    h.run_plan();
-    assert!(app(&h).ui.closing);
 }
 
 /// A document with a linked file that is gone, two squares, everything

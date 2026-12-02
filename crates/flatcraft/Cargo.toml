@@ -29,8 +29,12 @@ serde_json.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda.workspace = true
+objc2 = { workspace = true, features = ["std"] }
 objc2-app-kit = { workspace = true, features = ["std", "NSWorkspace", "NSAccessibility"] }
 objc2-foundation = { workspace = true, features = ["std", "NSUserDefaults", "NSString"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+raw-window-handle.workspace = true
 
 [dev-dependencies]
 # The window tests read the cut geometry build counters.

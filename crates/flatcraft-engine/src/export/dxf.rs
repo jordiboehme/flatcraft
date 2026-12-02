@@ -11,7 +11,7 @@
 
 use std::fmt::Write;
 
-use super::{ExportDoc, num};
+use super::{ExportDoc, ExportLayer, ExportShape, num};
 
 /// Longest layer name R12 takes.
 const MAX_LAYER: usize = 31;
@@ -20,7 +20,42 @@ const MAX_LAYER: usize = 31;
 pub fn write(doc: &ExportDoc) -> String {
     let layers = layer_names(doc);
     let weed_layer = (!doc.weeds.is_empty()).then(|| weed_layer(&layers));
-    let h = doc.height_mm;
+    let shapes: Vec<(&ExportShape, &String)> = doc
+        .objects
+        .iter()
+        .zip(&layers)
+        .flat_map(|(o, layer)| o.shapes.iter().map(move |s| (s, layer)))
+        .chain(
+            weed_layer
+                .iter()
+                .flat_map(|l| doc.weeds.iter().map(move |s| (s, l))),
+        )
+        .collect();
+    let names: Vec<&String> = layers.iter().chain(&weed_layer).collect();
+    document((doc.width_mm, doc.height_mm), &names, &shapes)
+}
+
+/// The DXF text of `layers` on a page of `page_mm`: one LAYER entry per
+/// layer (the name made safe for R12 and unique), its entities on it.
+pub fn write_layers(page_mm: (f64, f64), layers: &[ExportLayer]) -> String {
+    let names = safe_names(
+        layers
+            .iter()
+            .enumerate()
+            .map(|(i, l)| (l.name.as_str(), i as u64 + 1)),
+    );
+    let shapes: Vec<(&ExportShape, &String)> = layers
+        .iter()
+        .zip(&names)
+        .flat_map(|(l, n)| l.shapes.iter().map(move |s| (s, n)))
+        .collect();
+    document(page_mm, &names.iter().collect::<Vec<_>>(), &shapes)
+}
+
+/// The whole file: `layers` are the LAYER table entries, `shapes` the
+/// entities with their layer.
+fn document(page_mm: (f64, f64), layers: &[&String], shapes: &[(&ExportShape, &String)]) -> String {
+    let h = page_mm.1;
     let mut out = Dxf::default();
     out.section("HEADER");
     out.pair(9, "$ACADVER");
@@ -33,7 +68,7 @@ pub fn write(doc: &ExportDoc) -> String {
     out.pair(9, "$EXTMIN");
     out.point(0.0, 0.0);
     out.pair(9, "$EXTMAX");
-    out.point(doc.width_mm, doc.height_mm);
+    out.point(page_mm.0, page_mm.1);
     out.end_section();
 
     out.section("TABLES");
@@ -50,11 +85,8 @@ pub fn write(doc: &ExportDoc) -> String {
     out.pair(0, "ENDTAB");
     out.pair(0, "TABLE");
     out.pair(2, "LAYER");
-    out.pair(
-        70,
-        &(layers.len() + usize::from(weed_layer.is_some())).to_string(),
-    );
-    for name in layers.iter().chain(&weed_layer) {
+    out.pair(70, &layers.len().to_string());
+    for name in layers {
         out.pair(0, "LAYER");
         out.pair(2, name);
         out.pair(70, "0");
@@ -65,15 +97,6 @@ pub fn write(doc: &ExportDoc) -> String {
     out.end_section();
 
     out.section("ENTITIES");
-    let weeds = weed_layer
-        .iter()
-        .flat_map(|l| doc.weeds.iter().map(move |s| (s, l)));
-    let shapes = doc
-        .objects
-        .iter()
-        .zip(&layers)
-        .flat_map(|(o, layer)| o.shapes.iter().map(move |s| (s, layer)))
-        .chain(weeds);
     for (shape, layer) in shapes {
         out.pair(0, "POLYLINE");
         out.pair(8, layer);
@@ -135,10 +158,14 @@ fn weed_layer(layers: &[String]) -> String {
 /// `-` (anything else becomes `_`), at most 31 characters, never empty and
 /// never twice (a clash gets `_<object id>`).
 fn layer_names(doc: &ExportDoc) -> Vec<String> {
+    safe_names(doc.objects.iter().map(|o| (o.name.as_str(), o.id.0)))
+}
+
+/// The safe, unique names of `(name, id)` entries, as [`layer_names`].
+fn safe_names<'a>(entries: impl Iterator<Item = (&'a str, u64)>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
-    for o in &doc.objects {
-        let mut name: String = o
-            .name
+    for (raw, id) in entries {
+        let mut name: String = raw
             .chars()
             .map(|c| {
                 let c = c.to_ascii_uppercase();
@@ -151,15 +178,15 @@ fn layer_names(doc: &ExportDoc) -> Vec<String> {
             .take(MAX_LAYER)
             .collect();
         if name.is_empty() || name == "0" {
-            name = format!("OBJECT_{}", o.id.0);
+            name = format!("OBJECT_{id}");
         }
         if out.contains(&name) {
-            let suffix = format!("_{}", o.id.0);
+            let suffix = format!("_{id}");
             let keep = MAX_LAYER.saturating_sub(suffix.len());
             name = format!("{}{suffix}", name.chars().take(keep).collect::<String>());
             let mut n = 2;
             while out.contains(&name) {
-                name = format!("OBJECT_{}_{n}", o.id.0);
+                name = format!("OBJECT_{id}_{n}");
                 n += 1;
             }
         }

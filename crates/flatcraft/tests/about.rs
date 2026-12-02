@@ -411,22 +411,31 @@ fn speed_above_the_maximum_goes_to_eleven() {
     let eleven = flatcraft::ui::settings::ELEVEN;
     // At the maximum: no joke.
     type_speed(&mut h, "Speed", "10");
-    assert_eq!(s.lock().unwrap().doc().document.job.speed, Some(10));
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.primary().speed,
+        Some(10)
+    );
     assert!(h.query_by_label(eleven).is_none());
     // Force above its maximum: refused, it says why, no joke.
     type_speed(&mut h, "Force", "99");
-    assert_eq!(s.lock().unwrap().doc().document.job.force, None);
+    assert_eq!(s.lock().unwrap().doc().document.job.primary().force, None);
     h.get_by_label("99 is too large: give at most 33. Press Esc to go back.");
     assert!(h.query_by_label(eleven).is_none());
     h.key_press(egui::Key::Escape);
     h.run_plan();
     // Above the maximum: clamped, and the joke.
     type_speed(&mut h, "Speed (modified)", "11");
-    assert_eq!(s.lock().unwrap().doc().document.job.speed, Some(10));
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.primary().speed,
+        Some(10)
+    );
     h.get_by_label(eleven);
     // The next speed within the range ends it.
     type_speed(&mut h, "Speed (modified)", "4");
-    assert_eq!(s.lock().unwrap().doc().document.job.speed, Some(4));
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.primary().speed,
+        Some(4)
+    );
     assert!(h.query_by_label(eleven).is_none());
 }
 
@@ -477,7 +486,7 @@ fn keys_do_not_reach_prepare_while_about_is_open() {
 }
 
 fn speed(s: &flatcraft_mcp::SharedSession) -> Option<u8> {
-    s.lock().unwrap().doc().document.job.speed
+    s.lock().unwrap().doc().document.job.primary().speed
 }
 
 /// A square in Prepare with the speed typed above the maximum.
@@ -631,45 +640,6 @@ fn keys_do_not_reach_prepare_under_the_unsaved_dialog() {
 }
 
 #[test]
-fn keys_do_not_reach_prepare_under_the_pending_send_dialog() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    let id = import_square(&s);
-    let other = import_square(&s);
-    {
-        let mut g = s.lock().unwrap();
-        g.execute(
-            "object.select",
-            serde_json::json!({ "ids": [id] }),
-            flatcraft_engine::session::Origin::User,
-        )
-        .unwrap();
-        g.execute(
-            "job.set_plotter",
-            serde_json::json!({ "id": "silhouette-cameo-2" }),
-            flatcraft_engine::session::Origin::User,
-        )
-        .unwrap();
-        g.execute(
-            "job.send",
-            serde_json::json!({}),
-            flatcraft_engine::session::Origin::Agent,
-        )
-        .unwrap_err();
-        assert!(g.pending_send().is_some());
-    }
-    let _ = other;
-    let mut h = harness(&dir, s.clone(), true);
-    to_prepare(&mut h);
-    h.key_press(egui::Key::Delete);
-    h.run_plan();
-    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
-    h.run_plan();
-    assert_eq!((objects(&s), selection(&s)), (2, 1));
-    assert!(s.lock().unwrap().pending_send().is_some());
-}
-
-#[test]
 fn eleven_shows_when_the_material_speed_is_already_the_maximum() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
@@ -677,7 +647,7 @@ fn eleven_shows_when_the_material_speed_is_already_the_maximum() {
     select_none(&s);
     {
         let mut g = s.lock().unwrap();
-        let parent = g.doc().document.job.material_id.clone();
+        let parent = g.doc().document.job.primary().material_id.clone();
         let mut m = g.profiles.material(&parent).unwrap();
         m.id = "full-throttle".into();
         m.name = "Full throttle".into();

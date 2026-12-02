@@ -611,7 +611,7 @@ fn the_cut_bar_fits_at_every_width() {
             );
         }
         // The most used values stay on the bar, whole.
-        for name in ["Plotter", "Mat"] {
+        for name in ["Machine", "Mat"] {
             let r = h.get_by_label(name).rect();
             assert!(
                 w.contains_rect(r) && r.max.x <= debug.min.x,

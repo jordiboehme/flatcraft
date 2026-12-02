@@ -15,13 +15,12 @@
 //! current input. A plan built for an older input is never shown.
 
 use crate::ui::metrics;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use flatcraft_device::TransportSpec;
 use flatcraft_engine::CommandError;
-use flatcraft_engine::job::{BuildFailure, JobInput, JobResult, build_classified, file_output_dir};
+use flatcraft_engine::job::{BuildFailure, JobInput, JobResult, build_classified};
 use flatcraft_engine::preview::{LinePattern, PlanInk, PlanLine, PlanLook, plan_look};
 
 use super::canvas::{self, CanvasView};
@@ -231,6 +230,17 @@ pub struct CutState {
     /// the engine: Send rests for [`SEND_REST`] after it, so a double
     /// click sends once.
     pub sent_at: Option<(u64, std::time::Instant)>,
+    /// The machine the person picked in the Cut bar, per document. It
+    /// counts while it is a machine of the document's plotter preset;
+    /// otherwise the document's machine is used
+    /// (`flatcraft_engine::machines::Machines::for_profile`).
+    pub machine_pick: std::collections::HashMap<u64, flatcraft_engine::machines::MachineId>,
+    /// The machine choice of the last snapshot and what it was made from
+    /// (`cut_bar::ChoiceKey`): made again only when that changed.
+    pub machine_cache: Option<(
+        super::cut_bar::ChoiceKey,
+        Arc<super::cut_bar::MachineChoice>,
+    )>,
 }
 
 impl Default for CutState {
@@ -258,6 +268,8 @@ impl Default for CutState {
             kept: super::kept::KeptCache::default(),
             sim: super::simulate::SimState::default(),
             sent_at: None,
+            machine_pick: std::collections::HashMap::new(),
+            machine_cache: None,
         }
     }
 }
@@ -495,9 +507,26 @@ impl CutState {
         self.previous = None;
     }
 
+    /// True when the plan stops only because the machine is an export
+    /// machine (its protocol, never the error's text): it writes a file
+    /// for other cutting software and has no plotter commands to plan.
+    /// A plan that names a real problem (issues, nothing to cut) still
+    /// stops the send. Send goes ahead and the job is frozen on the
+    /// runner as an export file.
+    pub fn export_only(&self, snap: &Snapshot) -> bool {
+        let export = snap
+            .plotter
+            .as_ref()
+            .is_some_and(|p| matches!(p.protocol, flatcraft_device::Protocol::Export { .. }));
+        export
+            && matches!(shown_plan(self), Some(Err(_)))
+            && self.issues.is_empty()
+            && !self.nothing_to_cut
+    }
+
     /// The job shown for the document `doc_id`, with the input it was
     /// planned from, while its plan worked: what Send sends without
-    /// planning again ([`flatcraft_engine::unlocked::send_planned`]).
+    /// planning again ([`flatcraft_engine::unlocked::queue_window_send`]).
     pub fn planned(&self, doc_id: u64) -> Option<flatcraft_engine::unlocked::Planned> {
         match (&self.plan_key, &self.plan) {
             (Some((d, input)), Some(Ok(job))) if *d == doc_id => Some((input.clone(), job.clone())),
@@ -540,27 +569,36 @@ impl CutState {
     }
 }
 
-/// "File Output → <dir>" or "USB 0b4d:112b".
+/// "<machine> → <dir>" for a file or export machine, or "USB 0b4d:112b".
 pub fn transport_text(transport: &TransportSpec, snap: &Snapshot) -> String {
+    let name = snap
+        .choice
+        .machine
+        .as_ref()
+        .map_or("File Output", |m| m.name.as_str());
     match transport {
-        TransportSpec::File { directory, .. } => {
-            let dir: PathBuf = file_output_dir(
-                directory.as_deref(),
-                snap.output_pref.as_deref(),
-                &snap.config_dir,
-            );
-            format!("File Output → {}", dir.display())
-        }
+        TransportSpec::File { .. } => match &snap.output_dir {
+            Some(dir) if !snap.choice.asks => format!("{name} → {}", dir.display()),
+            _ => format!("{name} → asks where to save"),
+        },
         TransportSpec::Usb { vid, pid } => format!("USB {vid:04x}:{pid:04x}"),
         TransportSpec::Simulator => "Simulator: plays the job, nothing is cut".to_string(),
+        TransportSpec::Test => "Test machine: plays the job, nothing is cut".to_string(),
     }
 }
 
-/// The Send button's name, after the device: "Send to Cameo 2" (the
-/// model of a USB plotter, else its name), "Send to File Output", "Send
-/// to Simulator (Silhouette Cameo 2)", or a plain "Send" while no plotter
-/// preset is found.
+/// The Send button's name, after where the job goes: "Send to <machine
+/// name>", "Send to Simulator (Silhouette Cameo 2)", for a plotter preset
+/// without a machine "Send to Cameo 2" (the model of a USB plotter, else
+/// "File Output"), or a plain "Send" while no plotter preset is found.
 pub fn send_label(snap: &Snapshot) -> String {
+    let simulating = snap
+        .plotter
+        .as_ref()
+        .is_some_and(|p| p.transport == TransportSpec::Simulator);
+    if let Some(m) = snap.choice.machine.as_ref().filter(|_| !simulating) {
+        return format!("Send to {}", m.name);
+    }
     match &snap.plotter {
         Some(p) if matches!(p.transport, TransportSpec::Usb { .. }) => {
             let model = p.model.trim();
@@ -653,8 +691,8 @@ fn compact_send(
     );
     let gate = send_gate(&app.ui.cut, snap);
     let line = match gate {
-        Ok(()) => ready_line(snap),
-        Err(why) => compact_reason(why),
+        Ok(()) => send_hint(snap),
+        Err(why) => compact_reason(why).to_string(),
     };
     let mut back = false;
     let shown = ui.scope_builder(
@@ -674,7 +712,7 @@ fn compact_send(
                     ui.spacing_mut().item_spacing.y = metrics::SPACE_4;
                     // A fixed slot, so the button does not jump when the
                     // line wraps differently.
-                    send_line(ui, line, &compact_lines(), w, &t);
+                    send_line(ui, &line, &compact_lines(), w, &t);
                     send_button(ui, snap, gate, w, &t, actions);
                     if app.ui.cut.sim_view {
                         let b = ui.add(
@@ -1035,6 +1073,58 @@ fn cut_panel(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut
     });
 }
 
+/// Why the plotter-only parts of the Cut panel (the plan's numbers, the
+/// order and the simulation) are dimmed for an export machine.
+pub const EXPORT_NO_PLAN: &str = "This machine writes a file for other cutting software. That software plans the cut, the order and the knife moves itself, so FlatCraft has no plotter plan to show here.";
+
+/// The title of the card that says what an export machine writes.
+pub const EXPORT_TITLE: &str = "Written as a file";
+
+/// What an export machine's Send writes: the format, and one layer per
+/// step, named "<n> <step name>".
+pub fn export_text(snap: &Snapshot) -> String {
+    use flatcraft_device::profile::{ExportFile, Protocol};
+    let format = match snap.plotter.as_ref().map(|p| &p.protocol) {
+        Some(Protocol::Export {
+            format: ExportFile::Dxf,
+            ..
+        }) => "a DXF file",
+        _ => "an SVG file",
+    };
+    let software = snap
+        .plotter
+        .as_ref()
+        .and_then(|p| super::cut_bar::export_software(&p.vendor))
+        .unwrap_or("your cutting software");
+    let layers: Vec<String> = snap
+        .job
+        .steps
+        .iter()
+        .enumerate()
+        .map(|(i, s)| format!("{} {}", i + 1, s.name))
+        .collect();
+    let layer_word = if layers.len() == 1 { "layer" } else { "layers" };
+    format!(
+        "Send writes {format} for {software}, with one {layer_word} per step: {}. Open it there to cut.",
+        layers.join(", ")
+    )
+}
+
+/// The card for an export machine, in place of a plan.
+fn export_card(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
+    blocks::tone_card(
+        ui,
+        t,
+        None,
+        Some((EXPORT_TITLE, EXPORT_NO_PLAN)),
+        &export_text(snap),
+        &[],
+        None,
+        blocks::Tone::Info,
+        &[],
+    );
+}
+
 /// The plan the panel's hint cards come from: the current plan, or while
 /// the plan of the latest change is built, the plan before (so the cards
 /// do not blink).
@@ -1052,6 +1142,10 @@ fn cut_body(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
     let t = app.tokens;
     let st = &app.ui.cut;
     match shown_plan(st) {
+        Some(Err(_)) if st.export_only(snap) => {
+            export_card(ui, snap, &t);
+            ui.add_space(metrics::SPACE_8);
+        }
         Some(Err(e)) => {
             problem(ui, st, e, snap.doc_id, &t, actions);
             ui.add_space(metrics::SPACE_8);
@@ -1251,9 +1345,11 @@ fn details_section(
 ) {
     let planning = st.planning() && st.plan.is_none();
     let job = st.job();
+    let export = st.export_only(snap);
     let mut summary = match &job {
         _ if planning => PLANNING.to_string(),
         Some(job) => plan_summary(job),
+        None if export => "written as a file".to_string(),
         None => "not planned".to_string(),
     };
     // The project's notes are in here: the folded section says so.
@@ -1274,6 +1370,12 @@ fn details_section(
             match &job {
                 Some(job) => plan_rows(ui, job, snap),
                 None if planning => planning_rows(ui),
+                // An export machine: the rows stay, dimmed, with why.
+                None if export => {
+                    for (i, name) in PLAN_ROWS.into_iter().enumerate() {
+                        blocks::data_row(ui, name, PLAN_ROW_CARDS[i], "-", Some(EXPORT_NO_PLAN));
+                    }
+                }
                 None => {
                     let r = blocks::note(ui, NO_PLAN, t.text_dim);
                     super::groups::card(&r, "Details", NO_PLAN_CARD, None, false);
@@ -1331,6 +1433,7 @@ fn sim_body(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
     blocks::heading(ui, SIMULATION_TITLE, &status, SIMULATION_CARD);
     let cut = &mut app.ui.cut;
     match (&cut.plan, cut.sim.current(snap).cloned()) {
+        (Some(Err(_)), _) if cut.export_only(snap) => export_card(ui, snap, &t),
         (Some(Err(e)), _) => problem(ui, cut, e, snap.doc_id, &t, actions),
         (_, Some(Ok(cur))) => {
             if let Some(at) = super::simulate::panel(ui, &mut cut.sim, &cur, snap, &t, actions) {
@@ -1359,6 +1462,7 @@ pub fn sim_status_line(st: &CutState, snap: &Snapshot) -> String {
     }
     match shown_plan(st) {
         Some(Err(_)) if st.nothing_to_cut => return "Nothing to cut".into(),
+        Some(Err(_)) if st.export_only(snap) => return "Not for an export".into(),
         Some(Err(_)) => return "Needs a fix".into(),
         _ => {}
     }
@@ -1389,7 +1493,7 @@ pub fn sim_status_line(st: &CutState, snap: &Snapshot) -> String {
 // ---------------------------------------------------------------- send
 
 /// The card of the Send button.
-pub const SEND_CARD: &str = "Sends this job to the plotter named on the button. With File Output it writes the job as a file instead, and with a Simulator it only plays it: nothing is cut then.";
+pub const SEND_CARD: &str = "Sends this job to the machine named on the button. A plotter cuts it, File Output and the export machines write it as a file, and a Simulator only plays it: nothing is cut then. When the machine is busy, the job waits its turn in the machine's queue.";
 
 /// Why Send is dimmed for a plotter on USB.
 pub use flatcraft_engine::job::USB_NOT_AVAILABLE as USB_SOON;
@@ -1398,6 +1502,9 @@ pub use flatcraft_engine::job::USB_NOT_AVAILABLE as USB_SOON;
 pub const NO_PLOTTER: &str = "Pick a plotter first, in the Cut bar under Machine.";
 pub const NO_MAT: &str = "Pick a mat first, in the Cut bar under Machine.";
 pub const NO_MATERIAL: &str = "Pick a material first, in the Cut bar under Material.";
+/// Why Send is dimmed for a plotter preset no machine uses.
+pub const NO_MACHINE: &str =
+    "No machine uses this plotter yet. Pick one in the Cut bar under Machine, or add one there.";
 /// Why Send is dimmed when the plan failed.
 pub const FIX_FIRST: &str = "Fix the problem above first. The cards say what to do.";
 pub const NOTHING_TO_SEND: &str = "There is nothing to cut yet. The cards above say why.";
@@ -1426,6 +1533,8 @@ pub fn send_gate(st: &CutState, snap: &Snapshot) -> Result<(), &'static str> {
     }
     match &st.plan {
         Some(Err(_)) if st.nothing_to_cut => return Err(NOTHING_TO_SEND),
+        // An export machine has no plotter plan: its file is written.
+        Some(Err(_)) if st.export_only(snap) => {}
         Some(Err(_)) => return Err(FIX_FIRST),
         None => return Err(PLANNING_SEND),
         Some(Ok(_)) => {}
@@ -1443,6 +1552,9 @@ pub fn send_gate(st: &CutState, snap: &Snapshot) -> Result<(), &'static str> {
     if matches!(p.transport, TransportSpec::Usb { .. }) {
         return Err(USB_SOON);
     }
+    if p.transport != TransportSpec::Simulator && snap.choice.machine.is_none() {
+        return Err(NO_MACHINE);
+    }
     Ok(())
 }
 
@@ -1453,11 +1565,34 @@ pub const READY_SIMULATOR: &str =
     "Ready. The simulator plays the job: nothing is cut, no file is written.";
 pub const READY_PLOTTER: &str = "Ready. Load the mat and punch it, Chewie.";
 
+/// The line under Send for a machine with no folder to save into (it
+/// always asks, has none yet, or its folder is gone).
+pub const ASKS_WHERE: &str = "Asks where to save.";
+
+/// The line under Send while the machine has jobs that are not finished:
+/// a send now queues behind them.
+pub fn queued_behind(n: usize) -> String {
+    if n == 1 {
+        "A new send waits behind 1 job.".to_string()
+    } else {
+        format!("A new send waits behind {n} jobs.")
+    }
+}
+
+/// The line under Send after a file job of the machine wrote into `dir`.
+pub fn written_to(dir: &std::path::Path) -> String {
+    format!("Written to {}.", dir.display())
+}
+
 /// Every line the Send button's line can show, for its fixed height.
-pub const SEND_LINES: [&str; 12] = [
+/// (The lines with a number or a folder in them take the height of one
+/// of these; a long folder is shortened in the middle.)
+pub const SEND_LINES: [&str; 14] = [
     READY_FILE,
     READY_SIMULATOR,
     READY_PLOTTER,
+    ASKS_WHERE,
+    NO_MACHINE,
     NO_PLOTTER,
     NO_MAT,
     NO_MATERIAL,
@@ -1469,7 +1604,28 @@ pub const SEND_LINES: [&str; 12] = [
     USB_SOON,
 ];
 
-/// The line under a Send button that can be pressed.
+/// The line under a Send button that can be pressed: the queue of the
+/// machine ("A new send waits behind 2 jobs."), that it asks where to save, where
+/// its last file job went ("Written to <folder>."), or else what happens
+/// ([`ready_line`]).
+pub fn send_hint(snap: &Snapshot) -> String {
+    let c = &snap.choice;
+    if c.machine.is_none() {
+        return ready_line(snap).to_string();
+    }
+    if c.ahead > 0 {
+        return queued_behind(c.ahead);
+    }
+    if c.asks {
+        return ASKS_WHERE.to_string();
+    }
+    match &c.written {
+        Some(dir) => written_to(dir),
+        None => ready_line(snap).to_string(),
+    }
+}
+
+/// What a send does, under a Send button that can be pressed.
 pub fn ready_line(snap: &Snapshot) -> &'static str {
     match snap.plotter.as_ref().map(|p| &p.transport) {
         Some(TransportSpec::Simulator) => READY_SIMULATOR,
@@ -1483,11 +1639,11 @@ pub fn ready_line(snap: &Snapshot) -> &'static str {
 fn send_block(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
     let gate = send_gate(st, snap);
     let line = match gate {
-        Ok(()) => ready_line(snap),
-        Err(why) => why,
+        Ok(()) => send_hint(snap),
+        Err(why) => why.to_string(),
     };
     let w = ui.available_width();
-    send_line(ui, line, &SEND_LINES, w, t);
+    send_line(ui, &line, &SEND_LINES, w, t);
     ui.add_space(metrics::SPACE_4);
     send_button(ui, snap, gate, w, t, actions);
 }
@@ -1504,7 +1660,29 @@ fn send_line(ui: &mut Ui, line: &str, lines: &[&str], w: f32, t: &Tokens) {
         .iter()
         .map(|l| wrapped(l).size().y)
         .fold(0.0f32, f32::max);
-    let galley = wrapped(line);
+    // A line taller than the slot (a long folder) is shortened in the
+    // middle; its name and its card keep all of it.
+    let mut galley = wrapped(line);
+    if galley.size().y > slot {
+        // The most characters kept at each end that still fit: a binary
+        // search, a few layouts at most.
+        let chars: Vec<char> = line.chars().collect();
+        let short = |keep: usize| {
+            let head: String = chars[..keep].iter().collect();
+            let tail: String = chars[chars.len() - keep..].iter().collect();
+            format!("{head}...{tail}")
+        };
+        let (mut lo, mut hi) = (0, chars.len() / 2);
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if wrapped(&short(mid)).size().y <= slot {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        galley = wrapped(&short(lo));
+    }
     let (rect, r) = ui.allocate_exact_size(Vec2::new(w, slot), Sense::hover());
     ui.painter().galley(rect.left_top(), galley, t.text_dim);
     r.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, line));
@@ -1680,7 +1858,7 @@ pub fn sheet_kept_now(cut: &CutState, snap: &Snapshot) -> bool {
 /// weeding is off, or an object keeps the sheet so nothing is waste to
 /// weed.
 pub fn weed_why(snap: &Snapshot, sheet_kept: bool) -> Option<&'static str> {
-    if !snap.job.weed.any() {
+    if !snap.job.primary().weed.any() {
         Some(WEEDING_OFF)
     } else if sheet_kept {
         Some(settings::SHEET_KEPT_NO_WEEDING)

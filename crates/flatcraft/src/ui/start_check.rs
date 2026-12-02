@@ -1,0 +1,574 @@
+//! The start check: before a knife (or pen) moves on a machine, the
+//! person checks that the machine is set up like the job needs: machine,
+//! mat, material and blade (or pen), each with an optional tick box, the
+//! mat drawn with the job's shapes where they will be cut, and what
+//! changes since the last job or step in one amber box.
+//!
+//! Shown for the first job on any machine that waits at its check
+//! (`JobState::Waiting` for a start, the next step, a resume or after a
+//! failure; never for a folder wait, which the folder picker answers in
+//! [`super::sends`]). One check at a time. An agent's knife job waits
+//! here too: the person's click on the start button lets it go
+//! (`JobRunner::start` with `Origin::User`), or the agent's `jobs.start`
+//! while the person turned on "Allow agents to start cuts". "Not now" keeps the job
+//! waiting and leaves a message with a button that opens the check
+//! again. Never shown in a session without a window. Enter and Escape
+//! are "Not now"; the start button takes a click, and a check that opened
+//! by itself ignores clicks and keys for its first [`QUIET`].
+//! No "Queued." message is shown for a job that goes straight to its
+//! check.
+//!
+//! The runner is only called with the session lock released.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use egui::{RichText, Ui};
+use flatcraft_engine::jobs::JobId;
+use flatcraft_engine::jobs::JobRunner;
+use flatcraft_engine::jobs::runner::OTHER_CHECK;
+use flatcraft_engine::jobs::state::{Check, CheckReason, JobState, ToolLine};
+use flatcraft_engine::session::CommandError;
+use flatcraft_engine::session::Origin;
+
+use super::dialog::{Answer, Dialog, Kind};
+use super::groups::card;
+use super::inspector::blocks::{Tone, tone_card};
+use super::metrics;
+use super::settings::set_name;
+use super::theme::Tokens;
+use super::toasts::{Toast, ToastAction};
+
+/// The lead of a first start and of a resume.
+pub const LEAD: &str = "Check that the machine is set up like this before the knife moves.";
+/// The heading over the step's note.
+pub const NOTE_HEADING: &str = "Your note for this step:";
+/// Under the Mat line when the step before keeps the mat loaded.
+pub const MAT_STAYS: &str = "do not move the mat, or the steps will not line up";
+/// Under the Blade line.
+pub const BLADE_SUB: &str = "turn the blade cap before loading";
+/// The Blade line of a material that names no blade setting.
+pub const BLADE_ANY: &str = "No setting named for this material";
+/// The Pen line.
+pub const PEN_LINE: &str = "Put the pen in the holder";
+/// Under the lines.
+pub const FOOTER: &str = "Ticking the boxes is optional; they are there to help.";
+/// The button that keeps the job waiting.
+pub const NOT_NOW: &str = "Not now";
+/// The button that ends the job (between steps, at a resume, after a
+/// failure).
+pub const STOP_JOB: &str = "Stop the job";
+/// The accessible name of the mat drawing.
+pub const DRAWING_NAME: &str = "The mat with the job's shapes";
+/// The button of the message after "Not now".
+pub const OPEN_AGAIN: &str = "Open the start check";
+/// The hover card of [`OPEN_AGAIN`].
+pub const OPEN_AGAIN_CARD: &str = "Opens the start check of this job again: what to set up on the machine, and the button that starts it.";
+/// The hover card of [`NOT_NOW`].
+pub const NOT_NOW_HINT: &str = "Closes this check and starts nothing. The job keeps waiting, and the jobs behind it on this machine wait too. The message at the bottom of the window opens the check again.";
+/// The hover card of [`STOP_JOB`].
+pub const STOP_HINT: &str = "Ends the whole job here. The steps that did not run yet are dropped, and nothing more is sent for this job.";
+/// The hover card of a tick box.
+pub const TICK_HINT: &str = "Tick it once this is right on your machine. Ticking is optional: it only helps you keep track, and the start button works without it.";
+/// The line under the test machine's name: it moves nothing and is
+/// always ready.
+pub const TEST_MACHINE_LINE: &str = "Test machine, ready";
+
+/// How long a check that opened by itself ignores clicks and keys: a
+/// click or key meant for something else never answers it.
+pub const QUIET: std::time::Duration = std::time::Duration::from_millis(500);
+/// The largest side of the mat drawing, in points.
+pub const DRAWING: f32 = 160.0;
+
+/// The title of `c`.
+pub fn title(c: &Check) -> String {
+    match &c.reason {
+        CheckReason::NextStep => format!(
+            "Step {} of {} on {}: {}",
+            c.step_index + 1,
+            c.step_count,
+            c.machine,
+            c.step_name
+        ),
+        CheckReason::Resume => format!("Resume \"{}\" on {}?", c.job, c.machine),
+        _ => format!("Start \"{}\" on {}?", c.job, c.machine),
+    }
+}
+
+/// The lead of `c`.
+pub fn lead(c: &Check) -> String {
+    match &c.reason {
+        CheckReason::NextStep => format!(
+            "Step {} is done. Change these before the next step starts.",
+            c.step_index
+        ),
+        _ => LEAD.to_string(),
+    }
+}
+
+/// The line about the failure before the job, for a check after one.
+pub fn failure_line(c: &Check) -> Option<String> {
+    match &c.reason {
+        CheckReason::AfterFailure(why) => Some(format!(
+            "The job before this one on {} did not finish: {why}",
+            c.machine
+        )),
+        _ => None,
+    }
+}
+
+/// The filled button of `c`.
+pub fn start_label(c: &Check) -> String {
+    match (&c.reason, &c.tool) {
+        (CheckReason::NextStep, _) => format!("Start step {}", c.step_index + 1),
+        (_, ToolLine::Pen) => "Start drawing".into(),
+        _ => "Start cutting".into(),
+    }
+}
+
+/// The hover card of the filled button of `c`.
+pub fn start_hint(c: &Check) -> &'static str {
+    match c.tool {
+        ToolLine::Pen => {
+            "Sends this to the machine: the pen starts drawing now. Check the lines above first."
+        }
+        ToolLine::Blade { .. } => {
+            "Sends this to the machine: the knife starts moving now. Check the lines above first."
+        }
+    }
+}
+
+/// True when the check offers "Stop the job": the job ran before (a next
+/// step, a resume) or the job before it failed.
+pub fn stops(c: &Check) -> bool {
+    matches!(
+        c.reason,
+        CheckReason::NextStep | CheckReason::Resume | CheckReason::AfterFailure(_)
+    )
+}
+
+/// The message after "Not now".
+pub fn waits(job: &str, machine: &str) -> String {
+    format!("\"{job}\" waits for you on {machine}.")
+}
+
+/// True for a check the start check answers (not a folder wait).
+pub fn is_start_check(c: &Check) -> bool {
+    c.reason != CheckReason::Folder
+}
+
+fn passes(n: u32) -> String {
+    if n == 1 {
+        "1 pass".into()
+    } else {
+        format!("{n} passes")
+    }
+}
+
+/// Which check of a job: the same job waits again at a later step or a
+/// resume, and that check shows again.
+type Key = (JobId, usize, &'static str);
+
+fn key(id: JobId, c: &Check) -> Key {
+    let kind = match c.reason {
+        CheckReason::Start => "start",
+        CheckReason::NextStep => "next",
+        CheckReason::Resume => "resume",
+        CheckReason::AfterFailure(_) => "failure",
+        CheckReason::Folder => "folder",
+    };
+    (id, c.step_index, kind)
+}
+
+/// The open start check.
+pub struct StartCheck {
+    pub job: JobId,
+    pub check: Check,
+    /// The tick boxes: machine, mat, material, blade or pen.
+    pub ticked: [bool; 4],
+    /// When it opened by itself (not from a button), by the window's
+    /// clock: it ignores clicks and keys for [`QUIET`] from then.
+    pub opened_by_itself: Option<std::time::Instant>,
+    /// The job's thumbnail (PNG): the mat with the sheet and the shapes.
+    drawing: Option<Arc<Vec<u8>>>,
+    texture: Option<egui::TextureHandle>,
+}
+
+impl std::fmt::Debug for StartCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StartCheck")
+            .field("job", &self.job)
+            .field("check", &self.check)
+            .field("ticked", &self.ticked)
+            .finish_non_exhaustive()
+    }
+}
+
+impl StartCheck {
+    pub fn new(job: JobId, check: Check, drawing: Option<Arc<Vec<u8>>>) -> Self {
+        Self {
+            job,
+            check,
+            ticked: [false; 4],
+            opened_by_itself: None,
+            drawing: drawing.filter(|d| !d.is_empty()),
+            texture: None,
+        }
+    }
+
+    /// The check opened by itself at `at` (see
+    /// [`StartCheck::opened_by_itself`]).
+    pub fn opened_by_itself(mut self, at: std::time::Instant) -> Self {
+        self.opened_by_itself = Some(at);
+        self
+    }
+
+    /// How much of its quiet moment is left at `now`.
+    pub fn quiet_left(&self, now: std::time::Instant) -> Option<std::time::Duration> {
+        let at = self.opened_by_itself?;
+        QUIET
+            .checked_sub(now.saturating_duration_since(at))
+            .filter(|d| !d.is_zero())
+    }
+
+    fn texture(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
+        if self.texture.is_none()
+            && let Some(png) = self.drawing.take()
+        {
+            let p = tiny_skia::Pixmap::decode_png(&png).ok()?;
+            let image = egui::ColorImage::from_rgba_premultiplied(
+                [p.width() as usize, p.height() as usize],
+                p.data(),
+            );
+            self.texture = Some(ctx.load_texture(
+                format!("flatcraft-start-check-{}", self.job.0),
+                image,
+                egui::TextureOptions::LINEAR,
+            ));
+        }
+        self.texture.clone()
+    }
+}
+
+/// The start checks of the window: the open one, and the ones the person
+/// put off with "Not now".
+#[derive(Debug, Default)]
+pub struct StartChecks {
+    pub open: Option<StartCheck>,
+    /// Checks put off with "Not now": they do not open on their own again.
+    dismissed: HashSet<Key>,
+    /// The job whose check the person asked for (a message's button).
+    asked: Option<JobId>,
+    /// The job whose check stepped aside for another dialog: it comes
+    /// back first once that dialog is closed.
+    aside: Option<JobId>,
+    /// The runner's revision at the last look.
+    scanned: Option<u64>,
+    /// The jobs waiting at a start check, in the runner's order.
+    waits: Vec<(JobId, Check)>,
+}
+
+impl StartChecks {
+    /// Opens the check of job `id` again (a message's button).
+    pub fn ask(&mut self, id: JobId) {
+        self.asked = Some(id);
+    }
+}
+
+/// One line: a tick box with the line's name, then its value and a dimmed
+/// line under it.
+fn line(
+    ui: &mut Ui,
+    t: &Tokens,
+    ticked: &mut bool,
+    name: &str,
+    value: &str,
+    sub: Option<&str>,
+    extra: impl FnOnce(&mut Ui),
+) {
+    ui.horizontal_top(|ui| {
+        // The tick boxes in one column, at the top of their line.
+        ui.allocate_ui_with_layout(
+            egui::vec2(metrics::LABEL_MAX, metrics::CONTROL),
+            egui::Layout::left_to_right(egui::Align::Min),
+            |ui| {
+                ui.set_min_width(metrics::LABEL_MAX);
+                let r = ui.checkbox(ticked, name);
+                set_name(ui, &r, name);
+                card(&r, name, TICK_HINT, None, false);
+            },
+        );
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = metrics::SPACE_2;
+            ui.add(egui::Label::new(RichText::new(value).color(t.text).strong()).wrap());
+            if let Some(sub) = sub {
+                ui.add(egui::Label::new(RichText::new(sub).color(t.text_dim)).wrap());
+            }
+            extra(ui);
+        });
+    });
+}
+
+/// Shows the open check and returns the answer of this frame: Primary
+/// starts, Secondary stops the job, Cancel is "Not now". `now` is the
+/// window's clock, for the quiet moment of a check that opened by itself.
+/// `keyboard`: the person's "Reach the start button with the keyboard"
+/// (Tab reaches the start button; see [`Dialog::keyboard_primary`]).
+pub fn show(
+    ctx: &egui::Context,
+    open: &mut StartCheck,
+    t: &Tokens,
+    now: std::time::Instant,
+    keyboard: bool,
+) -> Option<Answer> {
+    let quiet = open.quiet_left(now);
+    if let Some(left) = quiet {
+        ctx.request_repaint_after(left);
+    }
+    let c = open.check.clone();
+    let mut dialog = Dialog::new("start-check", Kind::Warning, title(&c))
+        .about(open.job.0.wrapping_mul(1024) + c.step_index as u64)
+        .primary(start_label(&c))
+        .primary_hint(start_hint(&c))
+        .cancel(NOT_NOW)
+        .cancel_hint(NOT_NOW_HINT)
+        // Enter and Escape are "Not now"; the start button takes a click,
+        // or Enter or Space once Tab reached it when the person asked so.
+        .safe_default()
+        .keyboard_primary(keyboard)
+        .quiet(quiet.is_some());
+    if let Some(failed) = failure_line(&c) {
+        dialog = dialog.body(failed);
+    }
+    dialog = dialog.body(lead(&c));
+    if stops(&c) {
+        dialog = dialog.secondary(STOP_JOB, false).secondary_hint(STOP_HINT);
+    }
+    let texture = open.texture(ctx);
+    let ticked = &mut open.ticked;
+    dialog.show(ctx, t, |ui| {
+        if !c.changes.is_empty() {
+            ui.add_space(metrics::SPACE_8);
+            tone_card(
+                ui,
+                t,
+                None,
+                None,
+                &c.changes.join("\n"),
+                &[],
+                None,
+                Tone::Warn,
+                &[],
+            );
+        }
+        if !c.note.is_empty() {
+            ui.add_space(metrics::SPACE_8);
+            ui.label(RichText::new(NOTE_HEADING).color(t.text_dim));
+            ui.add(egui::Label::new(RichText::new(&c.note).color(t.text)).wrap());
+        }
+        ui.add_space(metrics::SPACE_8);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = metrics::SPACE_8;
+            {
+                let connected = if c.test_machine {
+                    TEST_MACHINE_LINE.to_string()
+                } else if c.connected {
+                    format!("{}, connected", c.model)
+                } else {
+                    format!("{}, not connected", c.model)
+                };
+                let [machine, mat, material, tool] = ticked;
+                line(
+                    ui,
+                    t,
+                    machine,
+                    "Machine",
+                    &c.machine,
+                    Some(&connected),
+                    |_| {},
+                );
+                let stays = c.mat_stays_loaded.then_some(MAT_STAYS);
+                line(ui, t, mat, "Mat", &c.mat, stays, |ui| {
+                    if let Some(tex) = &texture {
+                        let image =
+                            egui::Image::from_texture(egui::load::SizedTexture::from_handle(tex))
+                                .max_size(egui::Vec2::splat(DRAWING))
+                                .alt_text(DRAWING_NAME);
+                        ui.add(image);
+                    }
+                });
+                let numbers = format!("speed {}, force {}, {}", c.speed, c.force, passes(c.passes));
+                line(
+                    ui,
+                    t,
+                    material,
+                    "Material",
+                    &c.material,
+                    Some(&numbers),
+                    |_| {},
+                );
+                match &c.tool {
+                    ToolLine::Pen => line(ui, t, tool, "Pen", PEN_LINE, None, |_| {}),
+                    ToolLine::Blade { setting } => {
+                        let value = match setting {
+                            Some(n) => format!("Set to {n}"),
+                            None => BLADE_ANY.to_string(),
+                        };
+                        line(ui, t, tool, "Blade", &value, Some(BLADE_SUB), |_| {});
+                    }
+                }
+            }
+        });
+        ui.add_space(metrics::SPACE_8);
+        ui.add(
+            egui::Label::new(
+                RichText::new(FOOTER)
+                    .color(t.text_dim)
+                    .font(metrics::secondary()),
+            )
+            .wrap(),
+        );
+    })
+}
+
+impl super::FlatCraftApp {
+    /// Opens the start check of the first job that waits at one, keeps
+    /// the open one current, and drops it when its job no longer waits.
+    /// One dialog at a time: while another dialog is open, the open check
+    /// steps aside (the job keeps waiting) and comes back after it, and no
+    /// new check opens. Never call it while holding the session lock.
+    pub(crate) fn pump_start_checks(&mut self, ctx: &egui::Context) {
+        let (runner, has_ui) = {
+            let s = super::lock(&self.session);
+            (Arc::clone(&s.jobs), s.has_ui)
+        };
+        if !has_ui {
+            self.ui.start_check.open = None;
+            return;
+        }
+        let revision = runner.revision();
+        let sc = &mut self.ui.start_check;
+        if sc.scanned != Some(revision) {
+            sc.scanned = Some(revision);
+            sc.waits = runner
+                .jobs()
+                .into_iter()
+                .filter_map(|j| match j.state {
+                    JobState::Waiting(c) if is_start_check(&c) => Some((j.id, c)),
+                    _ => None,
+                })
+                .collect();
+            let keys: HashSet<Key> = sc.waits.iter().map(|(id, c)| key(*id, c)).collect();
+            sc.dismissed.retain(|k| keys.contains(k));
+            // The open check follows its job: gone when it no longer
+            // waits, new when it waits at another check.
+            if let Some(open) = &sc.open {
+                match sc.waits.iter().find(|(id, _)| *id == open.job) {
+                    Some((_, c)) if key(open.job, c) == key(open.job, &open.check) => {}
+                    Some((id, c)) => {
+                        let drawing = runner.frozen(*id).map(|j| Arc::clone(&j.thumbnail));
+                        sc.open = Some(
+                            StartCheck::new(*id, c.clone(), drawing)
+                                .opened_by_itself((self.clock)()),
+                        );
+                    }
+                    None => sc.open = None,
+                }
+            }
+            let waiting: HashSet<JobId> = sc.waits.iter().map(|(id, _)| *id).collect();
+            self.ui.toasts.retain(|t| match &t.action {
+                Some(ToastAction::StartCheck(id)) => waiting.contains(id),
+                _ => true,
+            });
+        }
+        if super::other_modal_open(&self.ui) {
+            let sc = &mut self.ui.start_check;
+            if let Some(open) = sc.open.take() {
+                sc.aside = Some(open.job);
+            }
+            return;
+        }
+        if self.ui.start_check.open.is_some() {
+            return;
+        }
+        let sc = &mut self.ui.start_check;
+        let asked = sc.asked.take();
+        let aside = sc.aside.take();
+        let next = asked
+            .or(aside)
+            .and_then(|a| sc.waits.iter().find(|(id, _)| *id == a))
+            .or_else(|| {
+                sc.waits
+                    .iter()
+                    .find(|(id, c)| !sc.dismissed.contains(&key(*id, c)))
+            })
+            .cloned();
+        if let Some((id, c)) = next {
+            sc.dismissed.remove(&key(id, &c));
+            let drawing = runner.frozen(id).map(|j| Arc::clone(&j.thumbnail));
+            let check = StartCheck::new(id, c, drawing);
+            sc.open = Some(if asked.is_some_and(|a| a == id) {
+                check
+            } else {
+                check.opened_by_itself((self.clock)())
+            });
+            self.ui
+                .toasts
+                .retain(|t| t.action != Some(ToastAction::StartCheck(id)));
+            ctx.request_repaint();
+        }
+    }
+
+    /// Shows the open start check and does what the person answered.
+    pub(crate) fn start_check_dialog(&mut self, ctx: &egui::Context) {
+        let t = self.tokens;
+        if self.ui.start_check.open.is_none() {
+            return;
+        }
+        let now = (self.clock)();
+        let keyboard = super::lock(&self.session).prefs.keyboard_start;
+        let Some(open) = &mut self.ui.start_check.open else {
+            return;
+        };
+        let Some(answer) = show(ctx, open, &t, now, keyboard) else {
+            return;
+        };
+        let open = self.ui.start_check.open.take().expect("open");
+        let runner: Arc<JobRunner> = Arc::clone(&super::lock(&self.session).jobs);
+        match answer {
+            Answer::Primary => {
+                let c = &open.check;
+                match runner.start_if(open.job, c.step_index, &c.reason, Origin::User, false) {
+                    Ok(()) => {}
+                    // The job waits at another check than the one shown:
+                    // show that one, with its quiet moment.
+                    Err(CommandError::Refused(why)) if why == OTHER_CHECK => {
+                        if let Some(JobState::Waiting(c)) = runner.get(open.job).map(|j| j.state)
+                            && is_start_check(&c)
+                        {
+                            let drawing = runner.frozen(open.job).map(|j| Arc::clone(&j.thumbnail));
+                            self.ui.start_check.open =
+                                Some(StartCheck::new(open.job, c, drawing).opened_by_itself(now));
+                        }
+                    }
+                    Err(e) => self.toast(Toast::error(super::person_text(&e))),
+                }
+            }
+            Answer::Secondary => runner.stop(open.job),
+            Answer::Cancel => {
+                self.ui
+                    .start_check
+                    .dismissed
+                    .insert(key(open.job, &open.check));
+                self.ui
+                    .toasts
+                    .retain(|t| t.action != Some(ToastAction::StartCheck(open.job)));
+                self.toast(
+                    Toast::info(waits(&open.check.job, &open.check.machine))
+                        .with_action(ToastAction::StartCheck(open.job)),
+                );
+            }
+        }
+        ctx.request_repaint();
+    }
+}

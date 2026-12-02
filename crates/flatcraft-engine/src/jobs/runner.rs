@@ -1,0 +1,1624 @@
+//! The job runner: one queue and one worker per machine, outside the
+//! session lock. Machines run in parallel; on one machine a job holds the
+//! machine until its last step, and every knife step waits for the start
+//! check first.
+//!
+//! All state lives behind one mutex. Workers never hold it while a
+//! transport runs, and `on_change` listeners are called after it is
+//! released, so a listener may read the runner.
+
+use std::collections::{HashMap, HashSet};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+
+use flatcraft_device::bytelog::ByteLog;
+use flatcraft_device::{
+    Checkpoint, FileTransport, PlotterProfile, RunControl, TestTransport, Transport,
+    TransportError, TransportSpec,
+};
+
+use super::check;
+use super::state::{CheckReason, FrozenJob, JobId, JobState, JobView, Payload, Setup, StepState};
+use crate::cutlog::{self, CutEntry, JobEnd, JobSize, LoggedStep, Target};
+use crate::machines::{self, Machine, MachineId, MachineKind, Machines};
+use crate::session::{CommandError, Origin};
+
+/// Refusal of a start, a next step or a resume by an agent while "Allow
+/// agents to start cuts" is off.
+pub const AGENT_START_REFUSAL: &str = "The person has to start this at the FlatCraft window. They can turn on 'Allow agents to start cuts' in the preferences.";
+
+/// Refusal of a start of a job that does not wait for one.
+pub const NOT_WAITING: &str = "This job is not waiting for a start.";
+
+/// Refusal of [`JobRunner::start_if`] when the job waits at another check
+/// than the one that was shown.
+pub const OTHER_CHECK: &str =
+    "This job now waits at another check. Look at it again before you start.";
+
+/// `jobs.start` on a job that waits for a folder.
+pub const FOLDER_WAIT_START: &str =
+    "This job waits for a folder. The person picks one at the FlatCraft window.";
+
+/// [`JobRunner::set_folder`] from an agent.
+pub const ONLY_THE_PERSON_PICKS: &str = "Only the person picks a folder for a job, at the FlatCraft window. An agent can set a machine's folder with machines.set_folder before it sends.";
+
+/// Failure of a file job without a folder: the machine asks where to save
+/// and nobody answered.
+pub const NEEDS_FOLDER: &str = "This machine asks where to save each file, and nobody picked a place, so nothing was written. Send it again from the FlatCraft window.";
+
+/// Failure of a job whose machine was removed before it ran.
+pub const MACHINE_GONE: &str = "The machine of this job was removed, so nothing was sent.";
+
+/// The highest `-<n>` suffix tried for an export file name.
+const MAX_SUFFIX: u32 = 10_000;
+
+/// Opens the transport a step is sent through: one per step, so each step
+/// is its own complete run.
+pub trait TransportFactory: Send + Sync {
+    /// The transport of `machine` with the profile `profile`. `folder` is
+    /// where a file machine writes, already resolved, checked and opened by
+    /// the runner ([`OutputFolder`]); `estimate_s` the step's estimated
+    /// time (the test machine runs for it).
+    fn open(
+        &self,
+        machine: &Machine,
+        profile: &PlotterProfile,
+        folder: Option<OutputFolder>,
+        estimate_s: f64,
+    ) -> Result<Box<dyn Transport + Send>, TransportError>;
+}
+
+/// The folder a file step writes into: resolved once, checked (for an
+/// agent's job: never inside the config dir) and opened along that same
+/// resolved path without following links, so a link swapped in after the
+/// check cannot redirect the write.
+pub struct OutputFolder {
+    /// The folder as the machine names it, for reports and errors.
+    pub shown: PathBuf,
+    /// The folder, opened. A send never makes it: a folder that is not
+    /// there fails the job.
+    pub dir: flatcraft_device::fsio::Dir,
+}
+
+impl std::fmt::Debug for OutputFolder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OutputFolder")
+            .field("shown", &self.shown)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Where a test hook runs while the runner opens a step's folder (see
+/// [`JobRunner::set_folder_hook`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderStage {
+    /// The folder was resolved and checked, not yet opened.
+    Checked,
+    /// The folder was opened, nothing is written yet.
+    Opened,
+}
+
+/// The real transports: File Output into the job's folder (opened by the
+/// runner), the test machine on the wall clock. USB is not there yet.
+pub struct DeviceTransports;
+
+impl TransportFactory for DeviceTransports {
+    fn open(
+        &self,
+        _machine: &Machine,
+        profile: &PlotterProfile,
+        folder: Option<OutputFolder>,
+        estimate_s: f64,
+    ) -> Result<Box<dyn Transport + Send>, TransportError> {
+        match &profile.transport {
+            TransportSpec::File { extension } => {
+                let f = folder.ok_or_else(|| TransportError::Io(NEEDS_FOLDER.into()))?;
+                Ok(Box::new(
+                    FileTransport::in_checked_dir(f.dir, Vec::new(), extension.clone())
+                        .with_shown_dir(f.shown),
+                ))
+            }
+            TransportSpec::Test => Ok(Box::new(TestTransport::new(
+                estimate_s,
+                Box::new(flatcraft_device::RealClock),
+            ))),
+            TransportSpec::Usb { .. } => Err(TransportError::NotAvailable(
+                crate::job::USB_NOT_AVAILABLE.into(),
+            )),
+            TransportSpec::Simulator => Err(TransportError::NotAvailable(
+                "The Simulator plays a job in the Simulate view; it takes nothing to send.".into(),
+            )),
+        }
+    }
+}
+
+/// The resolved path of the folder `dir` a step writes into. For an
+/// agent's job (`agent_config_dir` is the config dir) the folder must stay
+/// outside the config dir ([`crate::job::agent_folder`]); this runs at
+/// the write, not only at the click, since a folder can be swapped for a
+/// link in between.
+fn resolve_folder(dir: &Path, agent_config_dir: Option<&Path>) -> Result<PathBuf, String> {
+    if !dir.is_absolute() {
+        return Err(format!(
+            "The save folder '{}' is not an absolute path. Set a full path, like /Users/me/Cuts or C:\\Cuts.",
+            dir.display()
+        ));
+    }
+    match agent_config_dir {
+        Some(config_dir) => crate::job::agent_folder(dir, config_dir),
+        None => crate::commands::project::resolve_strict(dir, usize::MAX)
+            .map_err(|e| format!("cannot use the folder {}: {e}", dir.display())),
+    }
+}
+
+/// One job in the runner.
+struct Entry {
+    id: JobId,
+    name: String,
+    machine: MachineId,
+    machine_name: String,
+    /// Who asked for the job.
+    origin: Origin,
+    state: JobState,
+    job: Option<Arc<FrozenJob>>,
+    steps: Vec<(String, StepState)>,
+    files: Vec<PathBuf>,
+    thumbnail: Arc<Vec<u8>>,
+    /// Stop was asked for.
+    stop: bool,
+    /// Pause was asked for and not yet lifted.
+    pause: bool,
+    /// The start check that waits now was confirmed.
+    go: bool,
+    /// The folder the person picked for a job that waited for one.
+    picked_folder: Option<PathBuf>,
+    /// The machine's folder as read once when the job started
+    /// ([`JobRunner::folder_now`]): what its folder check and its write
+    /// use, unless the person picked one.
+    start_folder: Option<PathBuf>,
+    /// The running step's share done.
+    progress: f64,
+    /// The running step and its estimated time.
+    step: usize,
+    estimate_s: f64,
+    /// The id of the cut log entry of a job that ran, or why it could not
+    /// be written.
+    cut_log_entry: Option<String>,
+    cut_log_error: Option<String>,
+    /// When the job ended, RFC 3339 UTC.
+    ended_at: Option<String>,
+}
+
+impl Entry {
+    fn view(&self) -> JobView {
+        JobView {
+            id: self.id,
+            name: self.name.clone(),
+            machine: self.machine.clone(),
+            machine_name: self.machine_name.clone(),
+            state: self.state.clone(),
+            steps: self.steps.clone(),
+            files: self.files.clone(),
+            origin: self.job.as_ref().map_or(self.origin, |j| j.origin),
+            thumbnail: Arc::clone(&self.thumbnail),
+            cut_log_entry: self.cut_log_entry.clone(),
+            cut_log_error: self.cut_log_error.clone(),
+            ended_at: self.ended_at.clone(),
+        }
+    }
+
+    fn running(&self) -> JobState {
+        JobState::Running {
+            step: self.step,
+            progress: self.progress,
+            left_s: (self.estimate_s * (1.0 - self.progress)).max(0.0),
+        }
+    }
+}
+
+#[derive(Default)]
+struct Inner {
+    next_id: u64,
+    jobs: Vec<Entry>,
+    /// Machines with a live worker.
+    workers: HashSet<MachineId>,
+    /// The failure of the last job on a knife machine, for the next job's
+    /// check.
+    after_failure: HashMap<MachineId, String>,
+    /// What each machine holds after the last step that ran on it.
+    setups: HashMap<MachineId, Setup>,
+}
+
+impl Inner {
+    fn entry(&mut self, id: JobId) -> Option<&mut Entry> {
+        self.jobs.iter_mut().find(|e| e.id == id)
+    }
+}
+
+/// The job engine of one process (see the module docs).
+pub struct JobRunner {
+    inner: Mutex<Inner>,
+    /// Counts the changes of the jobs ([`JobRunner::revision`]).
+    revision: std::sync::atomic::AtomicU64,
+    /// Woken on every change of `inner`.
+    cv: Condvar,
+    transports: Box<dyn TransportFactory>,
+    listeners: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
+    /// Tests only: runs on a worker right after it picked a job, before
+    /// the job starts, without the state lock.
+    pick_hook: Mutex<Option<PickHook>>,
+    /// Tests only: runs on a worker while it opens a step's folder.
+    folder_hook: Mutex<Option<FolderHook>>,
+    /// Where the cut log and the machines are; `None`: neither is written.
+    config_dir: Option<PathBuf>,
+    /// The bytes the steps sent.
+    byte_log: Mutex<ByteLog>,
+    me: Weak<JobRunner>,
+}
+
+impl std::fmt::Debug for JobRunner {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JobRunner")
+            .field("config_dir", &self.config_dir)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A test hook (see [`JobRunner::set_pick_hook`]).
+type PickHook = Arc<dyn Fn(&JobRunner, JobId) + Send + Sync>;
+
+/// A test hook (see [`JobRunner::set_folder_hook`]).
+type FolderHook = Arc<dyn Fn(FolderStage) + Send + Sync>;
+
+/// Gives a machine back when its worker thread ends by a panic, so the
+/// next job starts a new worker. A worker that ends normally gave the
+/// machine back under the lock already.
+struct WorkerGuard<'a> {
+    runner: &'a JobRunner,
+    machine: MachineId,
+}
+
+impl Drop for WorkerGuard<'_> {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        let mut g = self.runner.lock();
+        g.workers.remove(&self.machine);
+        let waiting = g.jobs.iter().any(|e| {
+            e.machine == self.machine && matches!(e.state, JobState::Preparing | JobState::Queued)
+        });
+        if waiting {
+            self.runner.ensure_worker(&mut g, &self.machine);
+        }
+    }
+}
+
+/// How a step ended, when not done.
+enum StepEnd {
+    Stopped,
+    Failed(String),
+}
+
+/// The text of a command error without its kind.
+fn plain(e: &CommandError) -> String {
+    match e {
+        CommandError::Refused(m)
+        | CommandError::Failed(m)
+        | CommandError::InvalidParams(m)
+        | CommandError::NotFound(m) => m.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// True if the job at `at` is queued behind an earlier job of its machine
+/// that waits for the person or is paused.
+fn behind_person(jobs: &[Entry], at: usize) -> bool {
+    let e = &jobs[at];
+    matches!(e.state, JobState::Queued)
+        && jobs[..at].iter().any(|o| {
+            o.machine == e.machine
+                && matches!(o.state, JobState::Waiting(_) | JobState::Paused { .. })
+        })
+}
+
+impl JobRunner {
+    /// A runner that writes no cut log and remembers nothing about
+    /// machines (see [`JobRunner::with_config_dir`]).
+    pub fn new(transports: Box<dyn TransportFactory>) -> Arc<Self> {
+        Self::build(transports, None)
+    }
+
+    /// A runner that appends to the cut log and updates the machines in
+    /// `config_dir` after each job, and reads machine names from there.
+    pub fn with_config_dir(
+        transports: Box<dyn TransportFactory>,
+        config_dir: PathBuf,
+    ) -> Arc<Self> {
+        Self::build(transports, Some(config_dir))
+    }
+
+    fn build(transports: Box<dyn TransportFactory>, config_dir: Option<PathBuf>) -> Arc<Self> {
+        Arc::new_cyclic(|me| Self {
+            inner: Mutex::default(),
+            revision: std::sync::atomic::AtomicU64::new(0),
+            cv: Condvar::new(),
+            transports,
+            listeners: Mutex::default(),
+            pick_hook: Mutex::default(),
+            folder_hook: Mutex::default(),
+            config_dir,
+            byte_log: Mutex::default(),
+            me: me.clone(),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn wait<'a>(&self, g: MutexGuard<'a, Inner>) -> MutexGuard<'a, Inner> {
+        self.cv.wait(g).unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Wakes the waiting threads and tells the listeners. Never call it
+    /// while holding the state lock.
+    fn changed(&self) {
+        self.revision
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.cv.notify_all();
+        let listeners: Vec<_> = self
+            .listeners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        for f in listeners {
+            // A listener that panics is reported and skipped: it must never
+            // take a worker down with it.
+            if catch_unwind(AssertUnwindSafe(|| f())).is_err() {
+                eprintln!("warning: a job listener panicked");
+            }
+        }
+    }
+
+    /// True if the machines file no longer holds machine `id` (a runner
+    /// without a config dir, or a file that cannot be read, knows nothing
+    /// removed).
+    fn removed(&self, id: &MachineId) -> bool {
+        self.config_dir
+            .as_ref()
+            .and_then(|dir| Machines::read(dir).ok())
+            .is_some_and(|m| m.get(id).is_none())
+    }
+
+    /// The machine `id` as saved now.
+    fn machine(&self, id: &MachineId) -> Option<Machine> {
+        let dir = self.config_dir.as_ref()?;
+        Machines::read(dir).ok()?.get(id).cloned()
+    }
+
+    /// Starts a worker for `machine` unless it has one.
+    fn ensure_worker(&self, g: &mut Inner, machine: &MachineId) {
+        if g.workers.contains(machine) {
+            return;
+        }
+        let Some(me) = self.me.upgrade() else {
+            return;
+        };
+        g.workers.insert(machine.clone());
+        let m = machine.clone();
+        let spawned = std::thread::Builder::new()
+            .name(format!("jobs {}", machine.0))
+            .spawn(move || me.work(m));
+        if spawned.is_err() {
+            g.workers.remove(machine);
+        }
+    }
+
+    fn push(&self, g: &mut Inner, mut entry: Entry) -> JobId {
+        g.next_id += 1;
+        entry.id = JobId(g.next_id);
+        let id = entry.id;
+        let machine = entry.machine.clone();
+        g.jobs.push(entry);
+        self.ensure_worker(g, &machine);
+        id
+    }
+
+    fn entry_of(
+        job: Option<Arc<FrozenJob>>,
+        name: String,
+        machine: MachineId,
+        machine_name: String,
+    ) -> Entry {
+        let (steps, thumbnail, state) = match &job {
+            Some(j) => (
+                j.steps
+                    .iter()
+                    .map(|s| (s.step.name.clone(), StepState::Pending))
+                    .collect(),
+                Arc::clone(&j.thumbnail),
+                JobState::Queued,
+            ),
+            None => (Vec::new(), Arc::default(), JobState::Preparing),
+        };
+        let origin = job.as_ref().map_or(Origin::User, |j| j.origin);
+        Entry {
+            id: JobId(0),
+            name,
+            machine,
+            machine_name,
+            origin,
+            state,
+            job,
+            steps,
+            files: Vec::new(),
+            thumbnail,
+            stop: false,
+            pause: false,
+            go: false,
+            picked_folder: None,
+            start_folder: None,
+            progress: 0.0,
+            step: 0,
+            estimate_s: 0.0,
+            cut_log_entry: None,
+            cut_log_error: None,
+            ended_at: None,
+        }
+    }
+
+    /// Queues a frozen job on its machine.
+    pub fn submit(&self, job: FrozenJob) -> JobId {
+        let machine_name = self
+            .machine(&job.machine)
+            .map_or_else(|| job.profile.name.clone(), |m| m.name);
+        let (name, machine) = (job.name.clone(), job.machine.clone());
+        let entry = Self::entry_of(Some(Arc::new(job)), name, machine, machine_name);
+        let id = {
+            let mut g = self.lock();
+            self.push(&mut g, entry)
+        };
+        self.changed();
+        id
+    }
+
+    /// Queues a job that is still to be planned: `prepare` (planning on a
+    /// snapshot taken at the click, see [`super::freeze`]) runs on a
+    /// thread of its own. Until it is done the job is `Preparing` and
+    /// holds its place in the machine's queue; a plan that fails makes it
+    /// `Failed` with the reason, and nothing is sent.
+    pub fn submit_preparing(
+        &self,
+        name: String,
+        machine: MachineId,
+        origin: Origin,
+        prepare: Box<dyn FnOnce() -> Result<FrozenJob, CommandError> + Send>,
+    ) -> JobId {
+        let machine_name = self
+            .machine(&machine)
+            .map_or_else(|| machine.0.clone(), |m| m.name);
+        let mut entry = Self::entry_of(None, name, machine, machine_name);
+        entry.origin = origin;
+        let id = {
+            let mut g = self.lock();
+            self.push(&mut g, entry)
+        };
+        self.changed();
+        let Some(me) = self.me.upgrade() else {
+            return id;
+        };
+        let spawned = std::thread::Builder::new()
+            .name(format!("prepare job {}", id.0))
+            .spawn(move || {
+                let result = catch_unwind(AssertUnwindSafe(prepare)).unwrap_or_else(|_| {
+                    Err(CommandError::Failed(
+                        "internal: planning the job crashed. This is a bug, please report it."
+                            .into(),
+                    ))
+                });
+                me.prepared(id, result);
+            });
+        if spawned.is_err() {
+            self.prepared(
+                id,
+                Err(CommandError::Failed(
+                    "cannot start a thread to plan the job".into(),
+                )),
+            );
+        }
+        id
+    }
+
+    /// The end of planning job `id`.
+    fn prepared(&self, id: JobId, result: Result<FrozenJob, CommandError>) {
+        {
+            let mut g = self.lock();
+            let Some(e) = g.entry(id) else { return };
+            if e.state != JobState::Preparing {
+                return;
+            }
+            match result {
+                Ok(job) if job.machine != e.machine => {
+                    e.state = JobState::Failed(
+                        "internal: the job was planned for another machine, so nothing was sent."
+                            .into(),
+                    );
+                    e.ended_at = Some(cutlog::now());
+                }
+                Ok(mut job) => {
+                    // The job keeps who asked for it at the click.
+                    job.origin = e.origin;
+                    let ready = Self::entry_of(
+                        Some(Arc::new(job)),
+                        String::new(),
+                        e.machine.clone(),
+                        String::new(),
+                    );
+                    let job = ready.job.clone().expect("frozen");
+                    e.name = job.name.clone();
+                    e.steps = ready.steps;
+                    e.thumbnail = ready.thumbnail;
+                    e.job = Some(job);
+                    e.state = JobState::Queued;
+                    let m = e.machine.clone();
+                    self.ensure_worker(&mut g, &m);
+                }
+                Err(err) => {
+                    e.state = JobState::Failed(plain(&err));
+                    e.ended_at = Some(cutlog::now());
+                }
+            }
+        }
+        self.changed();
+    }
+
+    /// Confirms the start check of job `id`: starts it, continues it to its
+    /// next step or resumes it. Agents may only while "Allow agents to
+    /// start cuts" is on (`allow_agent_cuts`).
+    pub fn start(
+        &self,
+        id: JobId,
+        origin: Origin,
+        allow_agent_cuts: bool,
+    ) -> Result<(), CommandError> {
+        self.start_checked(id, None, origin, allow_agent_cuts)
+    }
+
+    /// [`Self::start`], only while job `id` still waits at the check of
+    /// step `step` (0-based) for `reason`: the check that was shown. A job
+    /// that waits at another check is refused with [`OTHER_CHECK`], so a
+    /// click on a check that is out of date never starts the next step.
+    pub fn start_if(
+        &self,
+        id: JobId,
+        step: usize,
+        reason: &CheckReason,
+        origin: Origin,
+        allow_agent_cuts: bool,
+    ) -> Result<(), CommandError> {
+        self.start_checked(id, Some((step, reason)), origin, allow_agent_cuts)
+    }
+
+    fn start_checked(
+        &self,
+        id: JobId,
+        shown: Option<(usize, &CheckReason)>,
+        origin: Origin,
+        allow_agent_cuts: bool,
+    ) -> Result<(), CommandError> {
+        {
+            let mut g = self.lock();
+            let e = g
+                .entry(id)
+                .ok_or_else(|| CommandError::NotFound(format!("job {}", id.0)))?;
+            let JobState::Waiting(check) = &e.state else {
+                return Err(CommandError::Refused(NOT_WAITING.into()));
+            };
+            if let Some((step, reason)) = shown
+                && (check.step_index != step || check.reason != *reason)
+            {
+                return Err(CommandError::Refused(OTHER_CHECK.into()));
+            }
+            if check.reason == CheckReason::Folder {
+                return Err(CommandError::Refused(FOLDER_WAIT_START.into()));
+            }
+            if origin == Origin::Agent && !allow_agent_cuts {
+                return Err(CommandError::Refused(AGENT_START_REFUSAL.into()));
+            }
+            if check.reason == CheckReason::Resume {
+                e.pause = false;
+                e.state = e.running();
+            } else {
+                e.go = true;
+            }
+        }
+        self.changed();
+        Ok(())
+    }
+
+    /// The person's answer to a job that waits for a folder: the job saves
+    /// into `folder` and goes on. On a machine that remembers its folder,
+    /// `folder` becomes that folder (the job is frozen already). Only the
+    /// person picks (the window's save dialog); an agent is refused.
+    pub fn set_folder(
+        &self,
+        id: JobId,
+        folder: PathBuf,
+        origin: Origin,
+    ) -> Result<(), CommandError> {
+        if origin == Origin::Agent {
+            return Err(CommandError::Refused(ONLY_THE_PERSON_PICKS.into()));
+        }
+        if !folder.is_dir() {
+            return Err(CommandError::Refused(format!(
+                "{} is not a folder.",
+                folder.display()
+            )));
+        }
+        let waiting = |g: &mut Inner| -> Result<MachineId, CommandError> {
+            let e = g
+                .entry(id)
+                .ok_or_else(|| CommandError::NotFound(format!("job {}", id.0)))?;
+            match &e.state {
+                JobState::Waiting(c) if c.reason == CheckReason::Folder => Ok(e.machine.clone()),
+                _ => Err(CommandError::Refused(
+                    "This job is not waiting for a folder.".into(),
+                )),
+            }
+        };
+        let machine = waiting(&mut self.lock())?;
+        // The pick is written before the job goes on: the jobs queued
+        // behind it on this machine read it when they start.
+        self.remember_folder(&machine, &folder);
+        {
+            let mut g = self.lock();
+            waiting(&mut g)?;
+            let e = g.entry(id).expect("checked just now");
+            e.picked_folder = Some(folder);
+            e.go = true;
+        }
+        self.changed();
+        Ok(())
+    }
+
+    /// Keeps `folder` as the folder of `machine` in `machines.toml`, if
+    /// the machine remembers its folder.
+    fn remember_folder(&self, machine: &MachineId, folder: &Path) {
+        if let Some(dir) = &self.config_dir
+            && let Ok(current) = Machines::read(dir)
+        {
+            let (_, written) = Machines::update(dir, &current, |m| {
+                if let Some(m) = m.list.iter_mut().find(|m| &m.id == machine)
+                    && matches!(m.saving(), machines::SaveTo::Remember(_))
+                {
+                    m.save_to = Some(machines::SaveTo::Remember(Some(folder.to_path_buf())));
+                }
+            });
+            if let Err(e) = written {
+                eprintln!("warning: cannot remember the folder: {e}");
+            }
+        }
+    }
+
+    /// Pauses a running job at the transport's next checkpoint.
+    pub fn pause(&self, id: JobId) {
+        {
+            let mut g = self.lock();
+            let Some(e) = g.entry(id) else { return };
+            if !matches!(e.state, JobState::Running { .. }) {
+                return;
+            }
+            e.pause = true;
+            e.state = JobState::Paused {
+                step: e.step,
+                progress: e.progress,
+            };
+        }
+        self.changed();
+    }
+
+    /// Resumes a paused job. On a knife machine the start check comes
+    /// first, since the mat may have been touched.
+    pub fn resume(&self, id: JobId) {
+        {
+            let mut g = self.lock();
+            let Some(e) = g.entry(id) else { return };
+            if !matches!(e.state, JobState::Paused { .. }) {
+                return;
+            }
+            let Some(job) = e.job.clone() else { return };
+            if machines::kind(&job.profile).moves_a_knife() {
+                let before = job.previous.clone();
+                let name = e.machine_name.clone();
+                let i = e.step;
+                let connected = machines::kind(&job.profile) == MachineKind::Test;
+                let mut c = check::build(CheckReason::Resume, &job, &name, connected, i, &before);
+                // A resume goes on with the same step: nothing changes.
+                c.changes.clear();
+                e.state = JobState::Waiting(c);
+            } else {
+                e.pause = false;
+                e.state = e.running();
+            }
+        }
+        self.changed();
+    }
+
+    /// Stops a job: the running step stops at its next checkpoint, a
+    /// waiting job ends, and the steps not run are dropped. A job that has
+    /// not started is cancelled.
+    pub fn stop(&self, id: JobId) {
+        {
+            let mut g = self.lock();
+            let Some(e) = g.entry(id) else { return };
+            match e.state {
+                JobState::Preparing | JobState::Queued => {
+                    e.state = JobState::Cancelled;
+                    e.ended_at = Some(cutlog::now());
+                }
+                JobState::Waiting(_) | JobState::Running { .. } | JobState::Paused { .. } => {
+                    e.stop = true;
+                }
+                _ => return,
+            }
+        }
+        self.changed();
+    }
+
+    /// Removes a job that is preparing, queued or waiting for its first
+    /// start. A job that waits between steps or to resume has run already:
+    /// it is stopped instead.
+    pub fn cancel(&self, id: JobId) {
+        {
+            let mut g = self.lock();
+            let Some(e) = g.entry(id) else { return };
+            match e.state {
+                JobState::Preparing | JobState::Queued => {
+                    e.state = JobState::Cancelled;
+                    e.ended_at = Some(cutlog::now());
+                }
+                JobState::Waiting(_) => {
+                    if e.steps.iter().all(|(_, s)| *s == StepState::Pending) {
+                        e.state = JobState::Cancelled;
+                        e.ended_at = Some(cutlog::now());
+                    } else {
+                        e.stop = true;
+                    }
+                }
+                _ => return,
+            }
+        }
+        self.changed();
+    }
+
+    /// A number that changes with every change of a job, so a reader
+    /// (the window's Cut bar) knows when to read the jobs again.
+    pub fn revision(&self) -> u64 {
+        self.revision.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// What the Cut bar shows of the machine `machine`: how many of its
+    /// jobs are not finished, and the folder its newest done job wrote
+    /// into. Reads the jobs in place, without copying them.
+    pub fn machine_summary(&self, machine: &MachineId) -> (usize, Option<PathBuf>) {
+        let g = self.lock();
+        let mine = || g.jobs.iter().filter(|e| &e.machine == machine);
+        let active = mine().filter(|e| e.state.is_active()).count();
+        let written = mine()
+            .filter(|e| e.state == JobState::Done)
+            .filter_map(|e| e.files.first())
+            .next_back()
+            .and_then(|f| f.parent())
+            .map(PathBuf::from);
+        (active, written)
+    }
+
+    /// Every job of this process, oldest first.
+    pub fn jobs(&self) -> Vec<JobView> {
+        self.lock().jobs.iter().map(Entry::view).collect()
+    }
+
+    /// The frozen job of `id`, once it is planned; `None` for a job that
+    /// is still prepared, failed to plan, or is unknown.
+    pub fn frozen(&self, id: JobId) -> Option<Arc<FrozenJob>> {
+        self.lock().jobs.iter().find(|e| e.id == id)?.job.clone()
+    }
+
+    pub fn get(&self, id: JobId) -> Option<JobView> {
+        self.lock()
+            .jobs
+            .iter()
+            .find(|e| e.id == id)
+            .map(Entry::view)
+    }
+
+    /// Tests only: `f` runs on a worker right after it picked job `id` from
+    /// its queue and let go of the state lock, before the job starts.
+    #[doc(hidden)]
+    pub fn set_pick_hook(&self, f: impl Fn(&JobRunner, JobId) + Send + Sync + 'static) {
+        *self
+            .pick_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(f));
+    }
+
+    /// Tests only: `f` runs on a worker while it opens the folder of a
+    /// file step, once the folder is checked and once it is opened.
+    #[doc(hidden)]
+    pub fn set_folder_hook(&self, f: impl Fn(FolderStage) + Send + Sync + 'static) {
+        *self
+            .folder_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(f));
+    }
+
+    fn folder_hook(&self, stage: FolderStage) {
+        let hook = self
+            .folder_hook
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(hook) = hook {
+            hook(stage);
+        }
+    }
+
+    /// Waits until job `id` has ended, waits for the person to pick a
+    /// folder, or is queued behind a job of its machine that waits for
+    /// the person (which can take forever), and returns it; `None` for an
+    /// unknown job. Never call it while holding the session lock.
+    pub fn wait_settled(&self, id: JobId) -> Option<JobView> {
+        let mut g = self.lock();
+        loop {
+            let at = g.jobs.iter().position(|e| e.id == id)?;
+            let e = &g.jobs[at];
+            let folder =
+                matches!(&e.state, JobState::Waiting(c) if c.reason == CheckReason::Folder);
+            if !e.state.is_active() || folder || behind_person(&g.jobs, at) {
+                return Some(e.view());
+            }
+            g = self.wait(g);
+        }
+    }
+
+    /// True if job `id` is queued behind a job of its machine that waits
+    /// for the person (a check, a folder) or is paused: it only moves when
+    /// the person acts.
+    pub fn waits_behind_person(&self, id: JobId) -> bool {
+        let g = self.lock();
+        g.jobs
+            .iter()
+            .position(|e| e.id == id)
+            .is_some_and(|at| behind_person(&g.jobs, at))
+    }
+
+    /// Waits until job `id` has ended (done, failed, stopped or
+    /// cancelled) and returns it; `None` for an unknown job. Never call it
+    /// while holding the session lock: a listener may need that lock.
+    pub fn wait_finished(&self, id: JobId) -> Option<JobView> {
+        let mut g = self.lock();
+        loop {
+            let e = g.jobs.iter().find(|e| e.id == id)?;
+            if !e.state.is_active() {
+                return Some(e.view());
+            }
+            g = self.wait(g);
+        }
+    }
+
+    /// Waits until job `id` has found its place: planned, and either
+    /// behind another job of its machine or past being queued (waiting
+    /// for its check, running, ended). Returns it; `None` for an unknown
+    /// job. Never call it while holding the session lock.
+    pub fn wait_placed(&self, id: JobId) -> Option<JobView> {
+        let mut g = self.lock();
+        loop {
+            let at = g.jobs.iter().position(|e| e.id == id)?;
+            let e = &g.jobs[at];
+            let placed = match e.state {
+                JobState::Preparing => false,
+                JobState::Queued => g.jobs[..at]
+                    .iter()
+                    .any(|o| o.machine == e.machine && o.state.is_active()),
+                _ => true,
+            };
+            if placed {
+                return Some(e.view());
+            }
+            g = self.wait(g);
+        }
+    }
+
+    /// Calls `f` after every change of a job, on the thread that changed
+    /// it, without any lock of the runner held.
+    pub fn on_change(&self, f: Box<dyn Fn() + Send + Sync>) {
+        self.listeners
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(Arc::from(f));
+    }
+
+    /// True while a job is preparing, queued, waiting, running or paused.
+    pub fn busy(&self) -> bool {
+        self.lock().jobs.iter().any(|e| e.state.is_active())
+    }
+
+    /// How many jobs are not finished: preparing, queued, waiting, running
+    /// or paused.
+    pub fn unfinished(&self) -> usize {
+        self.lock()
+            .jobs
+            .iter()
+            .filter(|e| e.state.is_active())
+            .count()
+    }
+
+    /// True while a job is at work on a machine that moves a knife (a
+    /// plotter, the test machine): it runs, is paused, waits at its Resume
+    /// check (its step is half done) or at the check before its next step
+    /// (the material is in the machine). A job that waits at its start
+    /// check does not count: nothing moves yet.
+    pub fn knife_at_work(&self) -> bool {
+        self.lock().jobs.iter().any(|e| {
+            let at_work = match &e.state {
+                JobState::Running { .. } | JobState::Paused { .. } => true,
+                JobState::Waiting(c) => {
+                    matches!(c.reason, CheckReason::Resume | CheckReason::NextStep)
+                }
+                _ => false,
+            };
+            at_work
+                && e.job
+                    .as_ref()
+                    .is_some_and(|j| machines::kind(&j.profile).moves_a_knife())
+        })
+    }
+
+    /// Stops every job at once, for quitting: jobs that have not started
+    /// are cancelled, and a running, paused or waiting job stops at its
+    /// next checkpoint. All under one lock, so no worker picks a queued
+    /// job in between.
+    pub fn stop_all(&self) {
+        {
+            let mut g = self.lock();
+            let now = cutlog::now();
+            for e in g.jobs.iter_mut() {
+                match e.state {
+                    JobState::Preparing | JobState::Queued => {
+                        e.state = JobState::Cancelled;
+                        e.ended_at = Some(now.clone());
+                    }
+                    JobState::Waiting(_) | JobState::Running { .. } | JobState::Paused { .. } => {
+                        e.stop = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.changed();
+    }
+
+    /// The bytes the steps of this runner sent.
+    pub fn byte_log(&self) -> ByteLog {
+        self.byte_log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Runs `f` on the bytes the steps sent, without a copy.
+    pub fn with_byte_log<R>(&self, f: impl FnOnce(&ByteLog) -> R) -> R {
+        f(&self.byte_log.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Adds an entry to the byte log, as a transport does (tests).
+    #[doc(hidden)]
+    pub fn push_byte_log_entry(&self, entry: flatcraft_device::bytelog::LogEntry) {
+        self.byte_log
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push_entry(entry);
+    }
+
+    /// The worker of `machine`: runs its jobs in order until none is left.
+    fn work(&self, machine: MachineId) {
+        let _guard = WorkerGuard {
+            runner: self,
+            machine: machine.clone(),
+        };
+        loop {
+            let next = {
+                let mut g = self.lock();
+                loop {
+                    let front = g
+                        .jobs
+                        .iter()
+                        .find(|e| {
+                            e.machine == machine
+                                && matches!(e.state, JobState::Preparing | JobState::Queued)
+                        })
+                        .map(|e| (e.id, e.state == JobState::Preparing, e.job.clone()));
+                    match front {
+                        None => {
+                            g.workers.remove(&machine);
+                            return;
+                        }
+                        // The job ahead keeps its place while it is planned.
+                        Some((_, true, _)) => g = self.wait(g),
+                        Some((id, false, job)) => break (id, job),
+                    }
+                }
+            };
+            let hook = self
+                .pick_hook
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            if let Some(hook) = hook {
+                hook(self, next.0);
+            }
+            if let (id, Some(job)) = next {
+                let run = catch_unwind(AssertUnwindSafe(|| self.run(id, &job)));
+                if run.is_err() {
+                    {
+                        let mut g = self.lock();
+                        if let Some(e) = g.entry(id) {
+                            e.state = JobState::Failed(
+                                "internal: the job crashed. This is a bug, please report it."
+                                    .into(),
+                            );
+                            e.ended_at = Some(cutlog::now());
+                        }
+                    }
+                    self.changed();
+                }
+            }
+        }
+    }
+
+    /// Waits for the start check of step `i` of job `id`, or with
+    /// `folder` for the person to pick a folder. `Ok(true)`: go;
+    /// `Ok(false)`: the job was cancelled; `Err`: it was stopped.
+    fn wait_for_start(
+        &self,
+        id: JobId,
+        job: &FrozenJob,
+        i: usize,
+        folder: bool,
+    ) -> Result<bool, ()> {
+        {
+            let mut g = self.lock();
+            let reason = if folder {
+                CheckReason::Folder
+            } else if i == 0 {
+                g.after_failure
+                    .remove(&job.machine)
+                    .map_or(CheckReason::Start, CheckReason::AfterFailure)
+            } else {
+                CheckReason::NextStep
+            };
+            let before = g
+                .setups
+                .get(&job.machine)
+                .cloned()
+                .unwrap_or_else(|| job.previous.clone());
+            let Some(e) = g.entry(id) else {
+                return Ok(false);
+            };
+            // A cancel or stop since the job was picked wins.
+            if e.state == JobState::Cancelled {
+                return Ok(false);
+            }
+            if e.stop {
+                return Err(());
+            }
+            let connected = machines::kind(&job.profile) == MachineKind::Test;
+            let c = check::build(reason, job, &e.machine_name, connected, i, &before);
+            e.go = false;
+            e.state = JobState::Waiting(c);
+        }
+        self.changed();
+        let mut g = self.lock();
+        loop {
+            let Some(e) = g.entry(id) else {
+                return Ok(false);
+            };
+            if e.state == JobState::Cancelled {
+                return Ok(false);
+            }
+            if e.stop {
+                return Err(());
+            }
+            if e.go {
+                e.go = false;
+                return Ok(true);
+            }
+            g = self.wait(g);
+        }
+    }
+
+    /// Runs job `id` step by step on this worker.
+    fn run(&self, id: JobId, job: &FrozenJob) {
+        let kind = machines::kind(&job.profile);
+        let knife = kind.moves_a_knife();
+        let machine = self.machine(&job.machine);
+        let mut end = JobEnd::Done;
+        let mut ran = false;
+        'steps: {
+            // A job queued for a machine that was removed meanwhile (a send
+            // that raced Manage machines) sends and writes nothing. The
+            // simulator is no saved machine.
+            let plays = matches!(
+                job.steps.first().map(|s| &s.payload),
+                Some(Payload::Simulate(_))
+            );
+            if !plays && self.removed(&job.machine) {
+                end = JobEnd::Failed {
+                    reason: MACHINE_GONE.into(),
+                };
+                break 'steps;
+            }
+            // A file machine with no folder to save into waits for the person
+            // to pick one. A stop meanwhile ends the job at its first step.
+            let folder = self.folder_now(job);
+            if let Some(e) = self.lock().entry(id) {
+                e.start_folder = folder.clone();
+            }
+            if needs_folder(job, folder.as_ref())
+                && let Ok(false) = self.wait_for_start(id, job, 0, true)
+            {
+                self.changed();
+                return;
+            }
+            for i in 0..job.steps.len() {
+                if knife {
+                    match self.wait_for_start(id, job, i, false) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            self.changed();
+                            return;
+                        }
+                        Err(()) => {
+                            end = JobEnd::Stopped;
+                            break;
+                        }
+                    }
+                }
+                {
+                    let mut g = self.lock();
+                    let Some(e) = g.entry(id) else { return };
+                    if e.state == JobState::Cancelled {
+                        drop(g);
+                        self.changed();
+                        return;
+                    }
+                    if e.stop {
+                        end = JobEnd::Stopped;
+                        break;
+                    }
+                    e.step = i;
+                    // A pause belongs to the step it was asked in.
+                    e.pause = false;
+                    e.progress = 0.0;
+                    e.estimate_s = job.steps[i].estimate_s;
+                    e.steps[i].1 = StepState::Running;
+                    e.state = e.running();
+                    // From here the machine holds this step's tool and material.
+                    g.setups
+                        .insert(job.machine.clone(), check::setup_after(job, i));
+                }
+                self.changed();
+                ran = true;
+                let sent = catch_unwind(AssertUnwindSafe(|| {
+                    self.send_step(id, job, i, machine.as_ref())
+                }))
+                .unwrap_or_else(|_| {
+                    Err(StepEnd::Failed(
+                        "internal: the transport crashed. This is a bug, please report it.".into(),
+                    ))
+                });
+                let mut g = self.lock();
+                let Some(e) = g.entry(id) else { return };
+                match sent {
+                    Ok(files) => {
+                        e.steps[i].1 = StepState::Done;
+                        e.files.extend(files);
+                        // A pause asked after the step's last checkpoint ends
+                        // with the step.
+                        e.pause = false;
+                    }
+                    Err(StepEnd::Stopped) => {
+                        e.steps[i].1 = StepState::Stopped;
+                        end = JobEnd::Stopped;
+                        break;
+                    }
+                    Err(StepEnd::Failed(reason)) => {
+                        e.steps[i].1 = StepState::Failed;
+                        end = JobEnd::Failed { reason };
+                        break;
+                    }
+                }
+            }
+        }
+        if let JobEnd::Failed { reason } = &end
+            && knife
+        {
+            self.lock()
+                .after_failure
+                .insert(job.machine.clone(), reason.clone());
+        }
+        let simulated = matches!(
+            job.steps.first().map(|s| &s.payload),
+            Some(Payload::Simulate(_))
+        );
+        if ran && !simulated {
+            self.record(id, job, kind, &end);
+        }
+        {
+            let mut g = self.lock();
+            if let Some(e) = g.entry(id) {
+                e.state = match end {
+                    JobEnd::Done => JobState::Done,
+                    JobEnd::Failed { reason } => JobState::Failed(reason),
+                    JobEnd::Stopped => JobState::Stopped,
+                };
+                e.pause = false;
+                e.ended_at = Some(cutlog::now());
+            }
+        }
+        self.changed();
+    }
+
+    /// Sends step `i` of job `id`, outside the state lock. Returns the
+    /// files written.
+    fn send_step(
+        &self,
+        id: JobId,
+        job: &FrozenJob,
+        i: usize,
+        machine: Option<&Machine>,
+    ) -> Result<Vec<PathBuf>, StepEnd> {
+        let step = &job.steps[i];
+        match &step.payload {
+            Payload::Simulate(_) => Ok(Vec::new()),
+            // The first step wrote the one file with a layer per step.
+            Payload::Export(_) if i > 0 => Ok(Vec::new()),
+            Payload::Export(bytes) => {
+                let TransportSpec::File { extension } = &job.profile.transport else {
+                    return Err(StepEnd::Failed(
+                        "internal: an export machine without a file transport".into(),
+                    ));
+                };
+                let folder = self.open_folder(id, job).map_err(StepEnd::Failed)?;
+                let path = write_export(
+                    folder,
+                    &crate::job::sanitize_name(&job.name),
+                    extension,
+                    bytes,
+                )
+                .map_err(|e| StepEnd::Failed(e.to_string()))?;
+                Ok(vec![path])
+            }
+            Payload::Gpgl(checked) => {
+                let machine = machine.ok_or_else(|| StepEnd::Failed(MACHINE_GONE.into()))?;
+                let folder = match job.profile.transport {
+                    TransportSpec::File { .. } => {
+                        Some(self.open_folder(id, job).map_err(StepEnd::Failed)?)
+                    }
+                    _ => None,
+                };
+                let mut transport = self
+                    .transports
+                    .open(machine, &job.profile, folder, step.estimate_s)
+                    .map_err(|e| StepEnd::Failed(e.to_string()))?;
+                let name = step_file_name(job, i);
+                let mut log = ByteLog::new();
+                let mut ctl = Control { runner: self, id };
+                let sent = transport.send_job(checked, &name, &mut log, &mut ctl);
+                {
+                    let mut all = self.byte_log.lock().unwrap_or_else(PoisonError::into_inner);
+                    for entry in log.entries() {
+                        all.push_entry(entry.clone());
+                    }
+                }
+                match sent {
+                    Ok(report) => Ok(report.files),
+                    Err(TransportError::Stopped) => Err(StepEnd::Stopped),
+                    Err(e) => Err(StepEnd::Failed(e.to_string())),
+                }
+            }
+        }
+    }
+
+    /// The folder a file job writes into, read when it starts: on a
+    /// machine that remembers its folder, the folder `machines.toml` holds
+    /// now (a pick for a job ahead of it counts); else the folder frozen
+    /// at the click. Without the machines file (or the machine), the
+    /// frozen folder. A job that does not write files never reads the
+    /// machines file. The window asks it too, so its folder picker sees
+    /// the folder the runner saw.
+    pub fn folder_now(&self, job: &FrozenJob) -> Option<PathBuf> {
+        if !matches!(job.profile.transport, TransportSpec::File { .. }) {
+            return job.folder.clone();
+        }
+        let current = self
+            .config_dir
+            .as_deref()
+            .and_then(|dir| Machines::read(dir).ok())
+            .and_then(|m| m.get(&job.machine).map(machines::Machine::saving));
+        match current {
+            Some(machines::SaveTo::Remember(folder)) => folder,
+            _ => job.folder.clone(),
+        }
+    }
+
+    /// The folder of a file job, resolved, checked and opened once
+    /// ([`OutputFolder`]): the one the person picked for it, else the
+    /// machine's as read when the job started ([`Self::folder_now`]). A folder from an
+    /// agent's job is held to the config-dir rule here, at the write; a
+    /// folder the person picked is theirs.
+    fn open_folder(&self, id: JobId, job: &FrozenJob) -> Result<OutputFolder, String> {
+        let (picked, start) = self
+            .lock()
+            .entry(id)
+            .map(|e| (e.picked_folder.clone(), e.start_folder.clone()))
+            .unwrap_or_default();
+        let (dir, origin) = match picked {
+            Some(p) => (p, Origin::User),
+            None => (start.ok_or_else(|| NEEDS_FOLDER.to_string())?, job.origin),
+        };
+        let dir = &dir;
+        let agent = match origin {
+            Origin::Agent => Some(self.config_dir.as_deref().ok_or_else(|| {
+                "internal: an agent's job needs the config dir to check its folder".to_string()
+            })?),
+            Origin::User => None,
+        };
+        let target = resolve_folder(dir, agent)?;
+        self.folder_hook(FolderStage::Checked);
+        let (base, missing) = flatcraft_device::fsio::Dir::open_deepest(&target)
+            .map_err(|e| format!("cannot open {}: {e}", dir.display()))?;
+        // FlatCraft makes no folder at a send: one that is not there fails
+        // the job.
+        if !missing.is_empty() {
+            return Err(super::send::folder_missing(dir));
+        }
+        self.folder_hook(FolderStage::Opened);
+        Ok(OutputFolder {
+            shown: dir.clone(),
+            dir: base,
+        })
+    }
+
+    /// The cut log entry of a job that ran, and what its machine now
+    /// remembers.
+    fn record(&self, id: JobId, job: &FrozenJob, kind: MachineKind, end: &JobEnd) {
+        let Some(dir) = &self.config_dir else { return };
+        let (steps, files, machine_name) = {
+            let mut g = self.lock();
+            let Some(e) = g.entry(id) else { return };
+            (e.steps.clone(), e.files.clone(), e.machine_name.clone())
+        };
+        let first = &job.steps[0];
+        let mut size = JobSize {
+            bytes: 0,
+            toolpaths: 0,
+            cut_mm: 0.0,
+            travel_mm: 0.0,
+        };
+        for s in &job.steps {
+            size.bytes += match &s.payload {
+                Payload::Gpgl(c) => c.bytes.len(),
+                Payload::Export(b) => b.len(),
+                Payload::Simulate(_) => 0,
+            };
+            size.toolpaths += s.summary.toolpaths;
+            size.cut_mm += s.summary.cut_mm;
+            size.travel_mm += s.summary.travel_mm;
+        }
+        let entry = CutEntry {
+            id: cutlog::new_id(),
+            date: cutlog::now(),
+            document: job.document.clone(),
+            path: job.path.clone(),
+            plotter_id: job.profile.id.clone(),
+            plotter: job.profile.name.clone(),
+            material_id: first.step.material_id.clone(),
+            material: first.material.clone(),
+            mat_id: job.mat_id.clone(),
+            mat: job.mat.clone(),
+            speed: first.speed,
+            force: first.force,
+            passes: first.passes,
+            strategy: first.step.strategy,
+            keep_mode: job.keep_mode.clone(),
+            size,
+            target: match kind {
+                MachineKind::Test => Target::Test,
+                MachineKind::Usb => Target::Usb,
+                MachineKind::File | MachineKind::Export => Target::File { files },
+            },
+            // A calibration series tested blade offsets: never a cut of
+            // the material.
+            calibration: first.result.as_ref().and_then(|r| r.calibration.clone()),
+            machine_id: Some(job.machine.clone()),
+            machine: Some(machine_name),
+            end: Some(end.clone()),
+            steps: job
+                .steps
+                .iter()
+                .zip(&steps)
+                .map(|(s, (_, state))| LoggedStep {
+                    name: s.step.name.clone(),
+                    tool: s.tool.tool(),
+                    material_id: s.step.material_id.clone(),
+                    material: s.material.clone(),
+                    speed: s.speed,
+                    force: s.force,
+                    passes: s.passes,
+                    state: *state,
+                })
+                .collect(),
+            thumbnail: None,
+            outcome: None,
+        };
+        let mut entry = entry;
+        if !job.thumbnail.is_empty() {
+            match cutlog::write_thumbnail(dir, &entry.id, &job.thumbnail) {
+                Ok(name) => entry.thumbnail = Some(name),
+                Err(e) => eprintln!("warning: cannot store the job's picture: {e}"),
+            }
+        }
+        let logged = match cutlog::append(dir, &entry) {
+            Ok(()) => Ok(entry.id.clone()),
+            Err(e) => {
+                eprintln!("warning: the job ran, but the cut log could not be written: {e}");
+                Err(format!(
+                    "The job was sent, but the cut log could not be written: {e}"
+                ))
+            }
+        };
+        if let Some(e) = self.lock().entry(id) {
+            match logged {
+                Ok(entry) => e.cut_log_entry = Some(entry),
+                Err(text) => e.cut_log_error = Some(text),
+            }
+        }
+        // The last step that ran is what the machine holds now.
+        let last = steps
+            .iter()
+            .rposition(|(_, s)| *s != StepState::Pending)
+            .unwrap_or(0);
+        let setup = check::setup_after(job, last);
+        if let Ok(current) = Machines::read(dir) {
+            let (_, written) = Machines::update(dir, &current, |m| {
+                if let Some(m) = m.list.iter_mut().find(|m| m.id == job.machine) {
+                    let r = &mut m.remembered;
+                    r.last_used = Some(cutlog::now());
+                    r.mat_id = setup.mat_id.clone();
+                    r.material_id = setup.material_id.clone();
+                    r.tool = setup.tool;
+                    r.blade = setup.blade.clone();
+                }
+            });
+            if let Err(e) = written {
+                eprintln!("warning: cannot write {}: {e}", machines::FILE_NAME);
+            }
+        }
+    }
+}
+
+/// The file name of step `i` of `job`: the job name for a job of one step,
+/// else `<job>-<n>-<step name>`, sanitised.
+fn step_file_name(job: &FrozenJob, i: usize) -> String {
+    if job.steps.len() == 1 {
+        crate::job::sanitize_name(&job.name)
+    } else {
+        crate::job::sanitize_name(&format!(
+            "{}-{}-{}",
+            job.name,
+            i + 1,
+            job.steps[i].step.name
+        ))
+    }
+}
+
+/// True if `job` writes files and has no folder to write into: `folder`
+/// (the machine's folder now, see [`JobRunner::folder_now`]) is none
+/// (its machine asks, or has no folder yet), or is gone (only "not
+/// found" counts). A folder that cannot be checked (no permission) or a
+/// file in its place is not waited for: the write fails with its reason.
+fn needs_folder(job: &FrozenJob, folder: Option<&PathBuf>) -> bool {
+    let simulated = matches!(
+        job.steps.first().map(|s| &s.payload),
+        Some(Payload::Simulate(_))
+    );
+    matches!(job.profile.transport, TransportSpec::File { .. })
+        && !simulated
+        && folder.is_none_or(|f| crate::machines::folder_gone(f))
+}
+
+/// Writes an export file `<name>.<ext>` (`<name>-2.<ext>` and so on when
+/// taken) into `folder`. The name is taken with an
+/// empty placeholder first and filled through a temp file, so no file is
+/// ever replaced and a half-written file never shows under its name.
+fn write_export(
+    folder: OutputFolder,
+    name: &str,
+    ext: &str,
+    bytes: &[u8],
+) -> std::io::Result<PathBuf> {
+    let OutputFolder { shown: folder, dir } = folder;
+    for n in 1..=MAX_SUFFIX {
+        let file = if n == 1 {
+            format!("{name}.{ext}")
+        } else {
+            format!("{name}-{n}.{ext}")
+        };
+        let file = std::ffi::OsString::from(file);
+        match dir.create_new(&file) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+        let written = dir.write_temp(&file, bytes, None).and_then(|tmp| {
+            dir.rename(&tmp, &file).inspect_err(|_| {
+                let _ = dir.remove_file(&tmp);
+            })
+        });
+        if let Err(e) = written {
+            let _ = dir.remove_file(&file);
+            return Err(e);
+        }
+        return Ok(folder.join(file));
+    }
+    Err(std::io::Error::other(format!(
+        "there are already {MAX_SUFFIX} files named '{name}' in {}",
+        folder.display()
+    )))
+}
+
+/// The run control a step's transport reports to.
+struct Control<'a> {
+    runner: &'a JobRunner,
+    id: JobId,
+}
+
+impl RunControl for Control<'_> {
+    fn progress(&mut self, done: f64) {
+        {
+            let mut g = self.runner.lock();
+            let Some(e) = g.entry(self.id) else { return };
+            e.progress = done.clamp(0.0, 1.0);
+            match e.state {
+                JobState::Running { .. } => e.state = e.running(),
+                JobState::Paused { step, .. } => {
+                    e.state = JobState::Paused {
+                        step,
+                        progress: e.progress,
+                    };
+                }
+                _ => {}
+            }
+        }
+        self.runner.changed();
+    }
+
+    fn checkpoint(&mut self) -> Checkpoint {
+        let mut g = self.runner.lock();
+        loop {
+            let Some(e) = g.entry(self.id) else {
+                return Checkpoint::Stop;
+            };
+            if e.stop {
+                return Checkpoint::Stop;
+            }
+            if !e.pause {
+                return Checkpoint::Go;
+            }
+            g = self.runner.wait(g);
+        }
+    }
+}

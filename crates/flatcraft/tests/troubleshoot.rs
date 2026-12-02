@@ -36,11 +36,15 @@ fn engine_list(s: &flatcraft_mcp::SharedSession, symptom: Symptom) -> Checklist 
     let s = s.lock().unwrap();
     let input = JobInput::of(&s).unwrap();
     let log = s.cut_log();
-    checklist(&input, symptom, log.last_good(&input.job.material_id))
+    checklist(
+        &input,
+        symptom,
+        log.last_good(&input.job.primary().material_id),
+    )
 }
 
 fn job_force(s: &flatcraft_mcp::SharedSession) -> Option<u8> {
-    s.lock().unwrap().doc().document.job.force
+    s.lock().unwrap().doc().document.job.primary().force
 }
 
 #[test]
@@ -235,7 +239,11 @@ fn the_last_good_cut_shows_with_its_day() {
     h.run_plan();
     let job = s.lock().unwrap().doc().document.job.clone();
     assert_eq!(
-        (job.speed, job.force, job.passes),
+        (
+            job.primary().speed,
+            job.primary().force,
+            job.primary().passes
+        ),
         (Some(5), Some(14), Some(2))
     );
 }

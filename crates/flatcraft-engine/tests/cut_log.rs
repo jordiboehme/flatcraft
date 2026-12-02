@@ -10,10 +10,15 @@ use serde_json::{Value, json};
 
 fn session(dir: &tempfile::TempDir) -> Session {
     let profiles = ProfileStore::load(dir.path()).unwrap();
-    let prefs = Preferences {
-        output_dir: Some(dir.path().join("output")),
-        ..Preferences::default()
-    };
+    // Seeded once: a second session on the same folder (another window)
+    // sees the same machines. A send never makes the folder: it is there.
+    let out = dir.path().join("output");
+    std::fs::create_dir_all(&out).unwrap();
+    let seeded = flatcraft_engine::machines::Machines::seeded(Some(out));
+    flatcraft_engine::machines::Machines::update(dir.path(), &seeded, |_| {})
+        .1
+        .unwrap();
+    let prefs = Preferences::default();
     Session::new(profiles, prefs, false, dir.path().to_path_buf())
 }
 
@@ -67,7 +72,7 @@ fn a_completed_send_appends_an_entry() {
     assert!(!e.mat_id.is_empty() && !e.mat.is_empty());
     assert_eq!(e.force, 12);
     assert!(e.speed >= 1 && e.passes >= 1);
-    assert_eq!(e.strategy, s.doc().document.job.strategy);
+    assert_eq!(e.strategy, s.doc().document.job.primary().strategy);
     assert_eq!(e.size.bytes, sent["bytes_sent"].as_u64().unwrap() as usize);
     assert_eq!(
         e.size.toolpaths,
@@ -85,7 +90,16 @@ fn a_completed_send_appends_an_entry() {
         "File Output cut nothing yet"
     );
 
-    // An agent's send is a completed send too.
+    // An agent's send is a completed send too. Agents never write into
+    // the config dir, so the machine gets a folder outside it.
+    let out = tempfile::tempdir().unwrap();
+    let id = s.machines.list[0].id.0.clone();
+    s.execute(
+        "machines.set_folder",
+        json!({ "machine_id": id, "folder": out.path() }),
+        Origin::Agent,
+    )
+    .unwrap();
     s.execute("job.send", json!({}), Origin::Agent).unwrap();
     assert_eq!(cutlog::read(dir.path()).entries.len(), 2);
     assert_eq!(s.cut_log().entries.len(), 2, "the cached log follows");

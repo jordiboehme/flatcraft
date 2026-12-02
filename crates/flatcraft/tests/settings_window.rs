@@ -48,10 +48,13 @@ fn is_open(h: &AppHarness) -> bool {
 /// The controls of every row of the window (every setting the old
 /// Settings and Profiles window had, and the new ones), by row id. The
 /// test fails when a row has no entry here, so a new setting needs one.
-const REACHABLE: [(&str, &[&str]); 27] = [
+const REACHABLE: [(&str, &[&str]); 29] = [
     ("hidden_tips", &["Show hidden tips again"]),
-    ("output_dir", &["Choose folder...", "Use the default"]),
     ("auto_reload", &["Reload changed files automatically"]),
+    (
+        "developer",
+        &[flatcraft::ui::manage_machines::DEVELOPER_SWITCH],
+    ),
     ("theme", &["Theme: Dark", "Theme: Light", "Theme: System"]),
     ("mat_color_light", &["Mat colour, light theme"]),
     ("mat_color_dark", &["Mat colour, dark theme"]),
@@ -80,6 +83,8 @@ const REACHABLE: [(&str, &[&str]); 27] = [
         "rotate_each",
         &["Turn and scale each object about its own centre"],
     ),
+    ("machines", &[flatcraft::ui::manage_machines::OPEN]),
+    ("keyboard_start", &[settings_window::KEYBOARD_START]),
     ("allow_agent_cuts", &["Allow agents to start cuts"]),
     (
         "mcp",
@@ -175,7 +180,10 @@ fn cancel_discards_apply_keeps_and_ok_keeps_and_closes() {
     assert!(stored(&dir).allow_agent_cuts);
     assert!(stored(&dir).auto_reload);
     // The other preferences are kept.
-    assert_eq!(stored(&dir).output_dir, Some(dir.path().join("output")));
+    assert_eq!(
+        stored(&dir).default_material,
+        Preferences::default().default_material
+    );
 }
 
 #[test]
@@ -222,7 +230,7 @@ fn restore_page_defaults_only_touches_that_page() {
     // The staged edits of the other pages are kept.
     assert!(p.auto_reload);
     assert_eq!(p.default_strategy, CutStrategy::Fast);
-    assert_eq!(p.output_dir, Some(dir.path().join("output")));
+    assert_eq!(p.default_material, Preferences::default().default_material);
 }
 
 #[test]
@@ -390,7 +398,7 @@ fn the_default_strategy_starts_new_documents_and_the_panel_shows_it() {
         .execute("document.new", json!({}), Origin::User)
         .unwrap();
     assert_eq!(
-        s.lock().unwrap().doc().document.job.strategy,
+        s.lock().unwrap().doc().document.job.primary().strategy,
         CutStrategy::OutlinesLast
     );
     to_prepare(&mut h);
@@ -628,7 +636,15 @@ fn a_hidden_tip_stays_hidden_until_settings_shows_it_again() {
         .unwrap()
         .execute("object.select", json!({ "ids": [] }), Origin::User)
         .unwrap();
-    let material = s.lock().unwrap().doc().document.job.material_id.clone();
+    let material = s
+        .lock()
+        .unwrap()
+        .doc()
+        .document
+        .job
+        .primary()
+        .material_id
+        .clone();
     let mut h = harness(&dir, &s);
     to_prepare(&mut h);
     // Nothing hidden: the button is dimmed and says why.
@@ -805,4 +821,25 @@ fn the_mat_colour_switches_with_the_theme_in_one_frame() {
         }
         assert_eq!(app(&h).tokens.is_dark(), now_dark);
     }
+}
+
+#[test]
+fn the_keyboard_start_preference_is_off_by_default() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(!Preferences::default().keyboard_start);
+    assert!(!Preferences::load(dir.path()).keyboard_start);
+    let s = session(&dir);
+    let mut h = harness(&dir, &s);
+    open(&mut h, "Cutting");
+    let node = h.get_by_label(settings_window::KEYBOARD_START);
+    assert_eq!(node.accesskit_node().toggled(), Some(Toggled::False));
+    // Its card says what it does and that off means only a click starts.
+    let card = settings_window::row("keyboard_start").card.text();
+    assert!(card.contains("Tab"), "{card}");
+    assert!(card.contains("only a click"), "{card}");
+    // On, OK stores it.
+    click(&mut h, settings_window::KEYBOARD_START);
+    click(&mut h, "OK");
+    assert!(stored(&dir).keyboard_start);
+    assert!(s.lock().unwrap().prefs.keyboard_start);
 }

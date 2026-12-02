@@ -124,13 +124,13 @@ fn run_state(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandEr
         "selection": ids_json(&selection),
         "job": {
             "plotter_id": job.plotter_id,
-            "material_id": job.material_id,
+            "material_id": job.primary().material_id,
             "media_id": job.media_id,
-            "speed": job.speed,
-            "force": job.force,
-            "passes": job.passes,
-            "strategy": job.strategy,
-            "weed": super::profiles::weed_json(&job.weed),
+            "speed": job.primary().speed,
+            "force": job.primary().force,
+            "passes": job.primary().passes,
+            "strategy": job.primary().strategy,
+            "weed": super::profiles::weed_json(&job.primary().weed),
         },
         "mat": mat,
         "cutting_area_mm": area,
@@ -616,7 +616,7 @@ pub fn finish_save(
                 doc_revision: job.revision,
                 profiles_revision: job.profiles_revision,
                 plotter_id: plotter.id.clone(),
-                material_id: job.document.job.material_id.clone(),
+                material_id: job.document.job.primary().material_id.clone(),
                 tol: plotter.flatten_tolerance_mm,
                 min_width_mm: crate::report::min_width_mm(plotter.blade_offset_mm),
             };
@@ -670,7 +670,6 @@ pub fn save_unlocked(
             job = Some(begin_save(s, p, origin)?);
             Ok(Value::Null)
         });
-        s.prune_pending();
         begun?;
     }
     let job = job.expect("begun");
@@ -679,15 +678,13 @@ pub fn save_unlocked(
     let mut s = lock();
     let mut job = Some(job);
     let mut written = Some(written);
-    let result = caught(&mut s, &mut |s| {
+    caught(&mut s, &mut |s| {
         finish_save(
             s,
             job.take().expect("runs once"),
             written.take().expect("runs once"),
         )
-    });
-    s.prune_pending();
-    result
+    })
 }
 
 /// The picture a project file carries (`thumbnail.png`): the canvas view
@@ -1086,10 +1083,12 @@ pub(crate) mod tests {
     #[cfg(unix)]
     fn session(config: &Path) -> Session {
         let profiles = flatcraft_device::ProfileStore::load(config).unwrap();
-        let prefs = crate::prefs::Preferences {
-            output_dir: Some(config.join("output")),
-            ..Default::default()
-        };
+        // A send never makes the folder: it is there.
+        std::fs::create_dir_all(config.join("output")).unwrap();
+        crate::machines::Machines::seeded(Some(config.join("output")))
+            .save(config)
+            .unwrap();
+        let prefs = crate::prefs::Preferences::default();
         Session::new(profiles, prefs, false, config.to_path_buf())
     }
 
@@ -1253,7 +1252,6 @@ pub(crate) mod tests {
                 "x.dxf",
                 json!({ "format": "dxf", "scope": "all" }),
             ),
-            ("job.send", "", json!({ "name": "swap" })),
         ];
         for (n, (id, file, params)) in cases.into_iter().enumerate() {
             let before = listing(config.path());
@@ -1268,7 +1266,6 @@ pub(crate) mod tests {
             let mut params = params;
             match id {
                 "tools.test_patterns" => params["svg_path"] = json!(real.join(file)),
-                "job.send" => s.prefs.output_dir = Some(real.clone()),
                 _ => params["path"] = json!(real.join(file)),
             }
             let r = s.execute(id, params, Origin::Agent);
@@ -1295,10 +1292,12 @@ pub(crate) mod tests {
     fn state_computes_cut_bounds_once_per_object_change() {
         let dir = tempfile::tempdir().unwrap();
         let profiles = flatcraft_device::ProfileStore::load(dir.path()).unwrap();
-        let prefs = crate::prefs::Preferences {
-            output_dir: Some(dir.path().join("output")),
-            ..Default::default()
-        };
+        // A send never makes the folder: it is there.
+        std::fs::create_dir_all(dir.path().join("output")).unwrap();
+        crate::machines::Machines::seeded(Some(dir.path().join("output")))
+            .save(dir.path())
+            .unwrap();
+        let prefs = crate::prefs::Preferences::default();
         let mut s = Session::new(profiles, prefs, false, dir.path().to_path_buf());
         let mut ids = Vec::new();
         for _ in 0..2 {
