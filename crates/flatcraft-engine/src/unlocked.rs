@@ -415,7 +415,15 @@ fn queue_send(
     begin(&mut s, origin);
     let p: crate::commands::job::SendParams = crate::commands::parse(params)?;
     let doc_id = s.docs[index].id();
-    let click = crate::jobs::send::click(&s, doc_id, p.machine_id.as_deref(), p.name, origin)?;
+    let target = p.target();
+    let click = crate::jobs::send::click(
+        &mut s,
+        doc_id,
+        p.machine_id.as_deref(),
+        p.name,
+        origin,
+        &target,
+    )?;
     let hook = s.unlocked_hook.clone();
     drop(s);
     let sent = compute("job.send", hook, || click.freeze(None)?.send())?;
@@ -426,13 +434,15 @@ fn queue_send(
 /// `value` is ready, under the held lock `s`): the job also goes through
 /// the runner, off the lock, and the reply gains its `job_id`.
 fn played(
-    s: std::sync::MutexGuard<'_, Session>,
+    mut s: std::sync::MutexGuard<'_, Session>,
     index: usize,
     mut value: Value,
     run: &crate::simulate::SimRun,
     origin: Origin,
 ) -> Result<Value, CommandError> {
-    let click = crate::jobs::send::click(&s, s.docs[index].id(), None, None, origin)?;
+    let doc_id = s.docs[index].id();
+    let target = crate::jobs::send::Target::default();
+    let click = crate::jobs::send::click(&mut s, doc_id, None, None, origin, &target)?;
     drop(s);
     let sent = click
         .freeze_built(std::sync::Arc::new(run.job.clone()))?
@@ -486,7 +496,8 @@ pub fn send_planned(
             return Err(CommandError::Refused(PLOTTER_CHANGED.into()));
         }
         begin(&mut s, origin);
-        let click = crate::jobs::send::click(&s, doc_id, None, None, origin)?;
+        let target = crate::jobs::send::Target::default();
+        let click = crate::jobs::send::click(&mut s, doc_id, None, None, origin, &target)?;
         if click.simulates() {
             return Err(internal_error(id));
         }
@@ -944,7 +955,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config");
         let profiles = flatcraft_device::ProfileStore::load(&config).unwrap();
-        crate::machines::Machines::seeded(dir.path().join("output"))
+        // A send never makes the folder: it is there.
+        std::fs::create_dir_all(dir.path().join("output")).unwrap();
+        crate::machines::Machines::seeded(Some(dir.path().join("output")))
             .save(&config)
             .unwrap();
         let prefs = crate::prefs::Preferences::default();

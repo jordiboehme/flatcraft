@@ -11,7 +11,9 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 fn session(dir: &tempfile::TempDir) -> SharedSession {
     let profiles = ProfileStore::load(dir.path()).unwrap();
-    flatcraft_engine::machines::Machines::seeded(dir.path().join("output"))
+    // A send never makes the folder: it is there.
+    std::fs::create_dir_all(dir.path().join("output")).unwrap();
+    flatcraft_engine::machines::Machines::seeded(Some(dir.path().join("output")))
         .save(dir.path())
         .unwrap();
     Arc::new(Mutex::new(Session::new(

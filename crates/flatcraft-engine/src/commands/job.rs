@@ -131,10 +131,26 @@ pub struct SendParams {
     pub name: Option<String>,
     /// The machine to send to (an id from machines.list). Default: the document's machine, the one of its plotter preset that was used last.
     pub machine_id: Option<String>,
+    /// File Output and export machines: the folder to save into, an absolute path the person gave you. Default: the machine's remembered folder. On a machine that remembers its folder, this folder becomes the remembered one.
+    pub folder: Option<std::path::PathBuf>,
+    /// Make `folder` (with its missing parent folders) when it does not exist. Only set it when the person agreed to create it. Default: false.
+    #[serde(default)]
+    pub create_folder: bool,
+}
+
+impl SendParams {
+    /// Where the sender asked a file machine to save.
+    pub fn target(&self) -> crate::jobs::send::Target {
+        crate::jobs::send::Target {
+            folder: self.folder.clone(),
+            create_folder: self.create_folder,
+        }
+    }
 }
 
 fn run_send(s: &mut Session, p: SendParams, origin: Origin) -> Result<Value, CommandError> {
-    crate::job::send(s, p.name, p.machine_id, origin)
+    let target = p.target();
+    crate::job::send(s, p.name, p.machine_id, &target, origin)
 }
 
 command!(
@@ -145,7 +161,7 @@ command!(
     session: true,
     params: SendParams,
     run: run_send,
-    description: "Builds the job of the active document (as job.preview) and sends it to a machine: machine_id (see machines.list), else the document's machine (the one of its plotter preset used last). Read the project notes (document.notes or document.state) before a cut. The job is planned on the document as it is now and queued on the machine (see jobs.list); a change made later never reaches it. File Output and export machines (and the simulator) are waited for: File Output writes <name>.<ext> (the exact bytes), <name>.<ext>.txt (a readable listing) and <name>.bytelog.jsonl into the machine's folder, an export machine one file; a taken name gets -2, -3 and so on. They return {files: [path], bytes_sent, toolpaths, cut_mm, travel_mm, warnings: [text], cut_log_entry (the id of its cut log entry, see job.history) or cut_log_error (the log could not be written; the job was still sent), job_id, state: done}. A machine that asks where to save (set to always ask, or its folder is missing) refuses agents: use document.export with a path, or the person sets a folder for the machine. Agents may not write into the FlatCraft config directory, and a folder with a '..' after a folder that does not exist is refused. A plotter or the developer's test machine returns at once with {job_id, state (queued, or waiting: then check holds the start check, see jobs.get)}: the knife moves only after the start check is confirmed, by the person at the FlatCraft window, or by an agent with jobs.start while the person turned on 'Allow agents to start cuts'. Without a window an agent's send to such a machine is refused unless that preference is on. Cutting over USB is coming soon: a send to a USB plotter is refused for now. A simulator plotter (simulator:<plotter id>, see profiles.list) writes, cuts and logs nothing: it plans and simulates exactly what the imitated plotter would get, is always allowed and follows the same checks as a real send (material, mat, a job that can be cut); it returns {simulated: true, imitates (the plotter id), toolpaths, cut_mm, travel_mm, warnings: [text], simulation (the report of job.simulate), job_id}.",
+    description: "Builds the job of the active document (as job.preview) and sends it to a machine: machine_id (see machines.list), else the document's machine (the one of its plotter preset used last). Read the project notes (document.notes or document.state) before a cut. The job is planned on the document as it is now and queued on the machine (see jobs.list); a change made later never reaches it. File Output and export machines (and the simulator) are waited for: File Output writes <name>.<ext> (the exact bytes), <name>.<ext>.txt (a readable listing) and <name>.bytelog.jsonl into the machine's folder, an export machine one file; a taken name gets -2, -3 and so on. They return {files: [path], bytes_sent, toolpaths, cut_mm, travel_mm, warnings: [text], cut_log_entry (the id of its cut log entry, see job.history) or cut_log_error (the log could not be written; the job was still sent), job_id, state: done}. Where a File Output or export machine saves: folder (an absolute path) if given, else the folder the machine remembers (see machines.list). FlatCraft never makes a folder on its own: a send without folder to a machine set to always ask, with no folder yet, or whose folder does not exist is refused with the reason; ask the person for a folder and send again with folder. A folder that does not exist is refused too, unless create_folder is true: set it only when the person agreed to create that folder, and it is made with its missing parents when the job writes. On a machine that remembers its folder, the folder you give becomes the remembered one. Agents may not write into the FlatCraft config directory (also with create_folder, checked again when the job writes), and a folder with a '..' after a folder that does not exist is refused. A plotter or the developer's test machine returns at once with {job_id, state (queued, or waiting: then check holds the start check, see jobs.get)}: the knife moves only after the start check is confirmed, by the person at the FlatCraft window, or by an agent with jobs.start while the person turned on 'Allow agents to start cuts'. Without a window an agent's send to such a machine is refused unless that preference is on. Cutting over USB is coming soon: a send to a USB plotter is refused for now. A simulator plotter (simulator:<plotter id>, see profiles.list) writes, cuts and logs nothing: it plans and simulates exactly what the imitated plotter would get, is always allowed and follows the same checks as a real send (material, mat, a job that can be cut); it returns {simulated: true, imitates (the plotter id), toolpaths, cut_mm, travel_mm, warnings: [text], simulation (the report of job.simulate), job_id}.",
 );
 
 /// Most entries `job.history` returns.

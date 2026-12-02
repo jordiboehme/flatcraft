@@ -189,11 +189,14 @@ fn bench() -> Bench {
 fn bench_with(setup: impl FnOnce(&mut Machines), fake_transports: bool) -> Bench {
     let config = tempfile::tempdir().unwrap();
     let out = tempfile::tempdir().unwrap();
-    let mut m = Machines::seeded(out.path().to_path_buf());
-    let a = m.add(&preset("test-machine", "Bench"), out.path());
-    let b = m.add(&preset("test-machine", "Bench 2"), out.path());
+    let mut m = Machines::seeded(Some(out.path().to_path_buf()));
+    let a = m.add(&preset("test-machine", "Bench"));
+    let b = m.add(&preset("test-machine", "Bench 2"));
     assert_ne!(a, b);
-    m.add(&preset("cricut-design-space-svg", "Cricut"), out.path());
+    let cricut = m.add(&preset("cricut-design-space-svg", "Cricut"));
+    // The export machine saves into the same folder.
+    let export = m.list.iter_mut().find(|m| m.id == cricut).unwrap();
+    export.save_to = flatcraft_engine::machines::SaveTo::Remember(Some(out.path().to_path_buf()));
     setup(&mut m);
     m.save(config.path()).unwrap();
     let profiles = ProfileStore::load(config.path()).unwrap();

@@ -49,12 +49,53 @@ impl MachineId {
 
 /// Where a file machine saves.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(from = "SaveToFile", into = "SaveToFile")]
 pub enum SaveTo {
     /// The person picks a file at every send.
     Ask,
-    /// Always into this folder.
-    Folder(PathBuf),
+    /// Into the folder used last: `None` until the first send picks one.
+    /// FlatCraft never makes this folder on its own.
+    Remember(Option<PathBuf>),
+}
+
+/// How [`SaveTo`] is written in `machines.toml`: `mode = "ask"` or
+/// `mode = "remember"`, with `folder` once one was picked.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SaveToFile {
+    mode: SaveMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SaveMode {
+    Ask,
+    Remember,
+}
+
+impl From<SaveToFile> for SaveTo {
+    fn from(f: SaveToFile) -> Self {
+        match f.mode {
+            SaveMode::Ask => SaveTo::Ask,
+            SaveMode::Remember => SaveTo::Remember(f.folder),
+        }
+    }
+}
+
+impl From<SaveTo> for SaveToFile {
+    fn from(s: SaveTo) -> Self {
+        match s {
+            SaveTo::Ask => SaveToFile {
+                mode: SaveMode::Ask,
+                folder: None,
+            },
+            SaveTo::Remember(folder) => SaveToFile {
+                mode: SaveMode::Remember,
+                folder,
+            },
+        }
+    }
 }
 
 /// What FlatCraft remembers about a machine, never as settings.
@@ -122,8 +163,11 @@ pub fn kind(profile: &PlotterProfile) -> MachineKind {
 pub enum NeedsAsk {
     /// The machine is set to "Always ask".
     AlwaysAsk,
-    /// The folder does not exist or is not a folder (an unplugged drive, a
-    /// renamed folder).
+    /// The machine remembers a folder, but none was picked yet (a new
+    /// machine before its first send).
+    NoFolderYet,
+    /// The remembered folder does not exist or is not a folder (an
+    /// unplugged drive, a renamed folder).
     Missing(PathBuf),
 }
 
@@ -131,17 +175,10 @@ pub enum NeedsAsk {
 pub fn save_folder(machine: &Machine) -> Result<PathBuf, NeedsAsk> {
     match &machine.save_to {
         SaveTo::Ask => Err(NeedsAsk::AlwaysAsk),
-        SaveTo::Folder(p) if p.is_dir() => Ok(p.clone()),
-        SaveTo::Folder(p) => Err(NeedsAsk::Missing(p.clone())),
+        SaveTo::Remember(None) => Err(NeedsAsk::NoFolderYet),
+        SaveTo::Remember(Some(p)) if p.is_dir() => Ok(p.clone()),
+        SaveTo::Remember(Some(p)) => Err(NeedsAsk::Missing(p.clone())),
     }
-}
-
-/// The folder a machine saves into when nothing else says: `<config
-/// dir>/output`. Library code never looks up the real Documents folder;
-/// `main` passes it to [`Machines::seed_if_missing`] (see
-/// `prefs::default_output_dir`).
-fn fallback_output_dir(config_dir: &Path) -> PathBuf {
-    config_dir.join("output")
 }
 
 /// The machines of an installation.
@@ -153,14 +190,15 @@ pub struct Machines {
 }
 
 impl Machines {
-    /// The machines of a new install: File Output saving into `folder`.
-    pub fn seeded(folder: PathBuf) -> Self {
+    /// The machines of a new install: File Output, remembering `folder`
+    /// (`None` on a real new install: the first send picks one).
+    pub fn seeded(folder: Option<PathBuf>) -> Self {
         let mut m = Self::default();
         m.list.push(Machine {
             id: MachineId::generate(&m.list),
             name: SEED_NAME.into(),
             profile_id: SEED_PROFILE.into(),
-            save_to: SaveTo::Folder(folder),
+            save_to: SaveTo::Remember(folder),
             remembered: Remembered::default(),
         });
         m
@@ -176,29 +214,27 @@ impl Machines {
         toml::from_str(&text).map_err(|e| format!("{} is broken: {e}", path.display()))
     }
 
-    /// Writes the seeded list (File Output saving into `folder`) when there
+    /// Writes the seeded list (File Output with no folder yet) when there
     /// is no machines file yet, so every process sees the same ids. A file
-    /// another process wrote first is kept.
-    pub fn seed_if_missing(config_dir: &Path, folder: &Path) -> io::Result<()> {
+    /// another process wrote first is kept. No folder is made.
+    pub fn seed_if_missing(config_dir: &Path) -> io::Result<()> {
         if config_dir.join(FILE_NAME).try_exists()? {
             return Ok(());
         }
-        let (_, written) = Self::update(config_dir, &Self::seeded(folder.to_path_buf()), |_| {});
+        let (_, written) = Self::update(config_dir, &Self::seeded(None), |_| {});
         written
     }
 
-    /// Loads the machines. A missing file is seeded first (File Output
-    /// saving into `<config dir>/output` unless `main` seeded it with the
-    /// Documents folder), so the ids are stable across processes. A broken
-    /// file gives the seeded list in memory, with a warning on stderr.
+    /// Loads the machines. A missing file is seeded first, so the ids are
+    /// stable across processes. A broken file gives the seeded list in
+    /// memory, with a warning on stderr.
     pub fn load(config_dir: &Path) -> Self {
-        let fallback = fallback_output_dir(config_dir);
-        if let Err(e) = Self::seed_if_missing(config_dir, &fallback) {
+        if let Err(e) = Self::seed_if_missing(config_dir) {
             eprintln!("warning: cannot write {FILE_NAME}: {e}");
         }
         Self::read(config_dir).unwrap_or_else(|e| {
             eprintln!("warning: {e}. Using the default machines.");
-            Self::seeded(fallback)
+            Self::seeded(None)
         })
     }
 
@@ -252,9 +288,8 @@ impl Machines {
     }
 
     /// Adds a machine of the profile `profile`, named like the preset (with
-    /// " 2", " 3" and so on when that name is taken), saving into
-    /// `default_dir`.
-    pub fn add(&mut self, profile: &PresetInfo, default_dir: &Path) -> MachineId {
+    /// " 2", " 3" and so on when that name is taken), with no folder yet.
+    pub fn add(&mut self, profile: &PresetInfo) -> MachineId {
         let mut name = profile.name.clone();
         let mut n = 2;
         while self.name_taken(&name, None) {
@@ -266,7 +301,7 @@ impl Machines {
             id: id.clone(),
             name,
             profile_id: profile.id.clone(),
-            save_to: SaveTo::Folder(default_dir.to_path_buf()),
+            save_to: SaveTo::Remember(None),
             remembered: Remembered::default(),
         });
         id
@@ -311,18 +346,34 @@ impl Machines {
     }
 
     /// The folder a send on `profile_id` writes into, as the machine
-    /// names it: `None` when the machine is set to ask. A profile without
-    /// a machine of its own (a plotter preset derived from File Output, say)
-    /// uses the seeded File Output machine, else the default folder.
-    pub fn folder_for(&self, profile_id: &str, config_dir: &Path) -> Option<PathBuf> {
+    /// names it: `None` when the machine is set to ask or has no folder
+    /// yet. A profile without a machine of its own (a plotter preset
+    /// derived from File Output, say) uses the seeded File Output machine.
+    pub fn folder_for(&self, profile_id: &str) -> Option<PathBuf> {
         match self
             .for_profile(profile_id)
             .or_else(|| self.for_profile(SEED_PROFILE))
             .map(|m| &m.save_to)
         {
-            Some(SaveTo::Folder(p)) => Some(p.clone()),
-            Some(SaveTo::Ask) => None,
-            None => Some(fallback_output_dir(config_dir)),
+            Some(SaveTo::Remember(p)) => p.clone(),
+            Some(SaveTo::Ask) | None => None,
         }
+    }
+
+    /// Remembers `folder` as the folder of the machine `id` when it is set
+    /// to remember one, in the file and in this copy.
+    pub fn remember_folder(&mut self, config_dir: &Path, id: &MachineId, folder: &Path) {
+        let set = |m: &mut Machines| {
+            if let Some(m) = m.list.iter_mut().find(|m| &m.id == id)
+                && matches!(m.save_to, SaveTo::Remember(_))
+            {
+                m.save_to = SaveTo::Remember(Some(folder.to_path_buf()));
+            }
+        };
+        let (fresh, written) = Self::update(config_dir, self, set);
+        if let Err(e) = written {
+            eprintln!("warning: cannot write {FILE_NAME}: {e}");
+        }
+        *self = fresh;
     }
 }

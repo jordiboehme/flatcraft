@@ -26,7 +26,9 @@ async fn connect() -> Fixture {
 async fn connect_with(setup: impl FnOnce(FlatcraftMcp) -> FlatcraftMcp) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let profiles = ProfileStore::load(dir.path()).unwrap();
-    flatcraft_engine::machines::Machines::seeded(dir.path().join("output"))
+    // A send never makes the folder: it is there.
+    std::fs::create_dir_all(dir.path().join("output")).unwrap();
+    flatcraft_engine::machines::Machines::seeded(Some(dir.path().join("output")))
         .save(dir.path())
         .unwrap();
     let prefs = Preferences::default();
@@ -626,6 +628,8 @@ fn the_mcp_instructions_say_to_read_the_check_first() {
     assert!(get < start, "jobs.get comes first: {text}");
     assert!(text.contains("check"), "{text}");
     assert!(text.contains("machines.list"), "{text}");
+    assert!(text.contains("create_folder"), "{text}");
+    assert!(text.contains("no folder yet"), "{text}");
     assert!(
         !text.contains("with a window open the person confirms it"),
         "{text}"

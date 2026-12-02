@@ -357,7 +357,9 @@ pub fn session(config_dir: &Path) -> Session {
         false,
         config_dir.to_path_buf(),
     );
-    s.machines = crate::machines::Machines::seeded(config_dir.join("output"));
+    // A send never makes the folder: it is there.
+    std::fs::create_dir_all(config_dir.join("output")).expect("bench: create the output folder");
+    s.machines = crate::machines::Machines::seeded(Some(config_dir.join("output")));
     run(&mut s, "job.set_plotter", json!({ "id": PLOTTER_ID }));
     s
 }

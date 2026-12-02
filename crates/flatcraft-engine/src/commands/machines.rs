@@ -17,6 +17,10 @@ pub fn kind_name(kind: MachineKind) -> &'static str {
     }
 }
 
+/// `machines.list`'s folder of a machine that remembers one but has none
+/// yet.
+pub const NO_FOLDER_YET: &str = "no folder yet";
+
 fn run_list(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandError> {
     let jobs = s.jobs.jobs();
     let mut list = Vec::new();
@@ -35,10 +39,13 @@ fn run_list(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandErr
             // USB cutting is not there yet; an unknown profile cannot run.
             Some(MachineKind::Usb) | None => false,
         };
-        let saves_to = match (&m.save_to, saves) {
-            (_, false) => Value::Null,
-            (SaveTo::Ask, true) => json!("ask"),
-            (SaveTo::Folder(p), true) => json!(p.display().to_string()),
+        let (save_mode, folder) = match (&m.save_to, saves) {
+            (_, false) => (Value::Null, Value::Null),
+            (SaveTo::Ask, true) => (json!("ask"), Value::Null),
+            (SaveTo::Remember(None), true) => (json!("remember"), json!(NO_FOLDER_YET)),
+            (SaveTo::Remember(Some(p)), true) => {
+                (json!("remember"), json!(p.display().to_string()))
+            }
         };
         let queue = jobs
             .iter()
@@ -50,7 +57,8 @@ fn run_list(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandErr
             "kind": kind.map_or("unknown", kind_name),
             "profile_id": m.profile_id,
             "ready": ready,
-            "saves_to": saves_to,
+            "save_mode": save_mode,
+            "folder": folder,
             "queue": queue,
         }));
     }
@@ -64,5 +72,5 @@ command!(
     mutates: false,
     params: NoParams,
     run: run_list,
-    description: "The machines jobs are sent to (job.send machine_id). Read only: the person sets machines up in the window. Returns {machines: [{id, name, kind (usb: a plotter over USB; file: plotter commands written to a file; export: an SVG or DXF file for other cutting software; test: the developer's test machine, listed only while the developer preference is on; unknown: its plotter preset is missing), profile_id (its plotter preset, see profiles.get), ready (a job sent now runs without asking: a file or export machine with a folder that exists, the test machine; USB cutting is not there yet), saves_to (file and export machines: the folder, or \"ask\" when it asks where to save each file, which an agent cannot answer; null for the others), queue (its jobs that are not finished)}]}.",
+    description: "The machines jobs are sent to (job.send machine_id). Read only: the person sets machines up in the window. Returns {machines: [{id, name, kind (usb: a plotter over USB; file: plotter commands written to a file; export: an SVG or DXF file for other cutting software; test: the developer's test machine, listed only while the developer preference is on; unknown: its plotter preset is missing), profile_id (its plotter preset, see profiles.get), ready (a job sent now runs without a folder from you: a file or export machine whose remembered folder exists, the test machine; USB cutting is not there yet), save_mode (file and export machines: \"remember\", it saves into the folder used last, or \"ask\", it asks where to save each file; null for the others), folder (file and export machines that remember: the folder, which may no longer exist, or \"no folder yet\"; null otherwise; a send to a machine that is not ready needs job.send folder, a folder the person gave you), queue (its jobs that are not finished)}]}.",
 );

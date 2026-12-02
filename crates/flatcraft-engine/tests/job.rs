@@ -33,7 +33,7 @@ fn prefs(_d: &Dirs) -> Preferences {
 /// A session whose machines save into the `out` folder.
 fn session_with(d: &Dirs, prefs: Preferences, has_ui: bool) -> Session {
     let profiles = ProfileStore::load(d.config.path()).unwrap();
-    Machines::seeded(d.out.path().to_path_buf())
+    Machines::seeded(Some(d.out.path().to_path_buf()))
         .save(d.config.path())
         .unwrap();
     Session::new(profiles, prefs, has_ui, d.config.path().to_path_buf())
@@ -534,7 +534,7 @@ fn agent_job_names_never_reach_the_config_dir() {
 /// A session whose File Output machine saves into `dir`.
 fn session_into(d: &Dirs, dir: &Path) -> Session {
     let mut s = session_with(d, prefs(d), false);
-    s.machines.list[0].save_to = SaveTo::Folder(dir.to_path_buf());
+    s.machines.list[0].save_to = SaveTo::Remember(Some(dir.to_path_buf()));
     s
 }
 
@@ -794,19 +794,16 @@ fn preferences_roundtrip() {
 fn build_errors_go_straight_back_to_the_agent() {
     let d = dirs();
     let profiles = ProfileStore::load(d.config.path()).unwrap();
-    let mut m = Machines::seeded(d.out.path().to_path_buf());
-    let bench = m.add(
-        &flatcraft_device::PresetInfo {
-            id: "test-machine".into(),
-            name: "Bench".into(),
-            system: true,
-            inherits: None,
-            simulator: false,
-            developer: true,
-            import_hint: None,
-        },
-        d.out.path(),
-    );
+    let mut m = Machines::seeded(Some(d.out.path().to_path_buf()));
+    let bench = m.add(&flatcraft_device::PresetInfo {
+        id: "test-machine".into(),
+        name: "Bench".into(),
+        system: true,
+        inherits: None,
+        simulator: false,
+        developer: true,
+        import_hint: None,
+    });
     m.save(d.config.path()).unwrap();
     let p = Preferences {
         developer: true,
@@ -1010,7 +1007,7 @@ fn no_mat_media_turns_it_on() {
 #[cfg(unix)]
 fn saving_into(config: &Path, folder: PathBuf) -> Session {
     let profiles = ProfileStore::load(config).unwrap();
-    Machines::seeded(folder).save(config).unwrap();
+    Machines::seeded(Some(folder)).save(config).unwrap();
     let mut s = Session::new(
         profiles,
         Preferences::default(),

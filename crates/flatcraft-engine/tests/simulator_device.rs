@@ -25,7 +25,7 @@ fn dirs() -> Dirs {
 }
 
 fn session_with(d: &Dirs, has_ui: bool) -> Session {
-    flatcraft_engine::machines::Machines::seeded(d.out.path().to_path_buf())
+    flatcraft_engine::machines::Machines::seeded(Some(d.out.path().to_path_buf()))
         .save(d.config.path())
         .unwrap();
     let prefs = Preferences::default();

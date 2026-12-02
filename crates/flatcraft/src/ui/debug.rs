@@ -404,7 +404,7 @@ mod tests {
         use flatcraft_device::bytelog::{CAPACITY, LogEntry};
         let dir = tempfile::tempdir().unwrap();
         let profiles = flatcraft_device::ProfileStore::load(dir.path()).unwrap();
-        flatcraft_engine::machines::Machines::seeded(dir.path().join("output"))
+        flatcraft_engine::machines::Machines::seeded(Some(dir.path().join("output")))
             .save(dir.path())
             .unwrap();
         let prefs = flatcraft_engine::prefs::Preferences::default();

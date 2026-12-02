@@ -25,7 +25,9 @@ pub type AppHarness = Harness<'static, Option<FlatCraftApp>>;
 /// Documents folder.
 pub fn session(dir: &tempfile::TempDir) -> SharedSession {
     let profiles = ProfileStore::load(&dir.path().join("profiles")).unwrap();
-    flatcraft_engine::machines::Machines::seeded(dir.path().join("output"))
+    // A send never makes the folder: it is there.
+    std::fs::create_dir_all(dir.path().join("output")).unwrap();
+    flatcraft_engine::machines::Machines::seeded(Some(dir.path().join("output")))
         .save(dir.path())
         .unwrap();
     let prefs = Preferences::default();

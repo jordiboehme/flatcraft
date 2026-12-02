@@ -180,9 +180,10 @@ pub fn freeze(
         steps,
         origin: Origin::User,
         folder: match &machine.save_to {
-            SaveTo::Folder(p) => Some(p.clone()),
+            SaveTo::Remember(p) => p.clone(),
             SaveTo::Ask => None,
         },
+        create_folder: false,
         keep_mode: job::keep_mode_of(&doc),
         previous,
         profile,
@@ -292,9 +293,10 @@ pub fn freeze_built(
         }],
         origin: Origin::User,
         folder: match &machine.save_to {
-            SaveTo::Folder(p) => Some(p.clone()),
+            SaveTo::Remember(p) => p.clone(),
             SaveTo::Ask => None,
         },
+        create_folder: false,
         keep_mode,
         previous: previous_setup(s, machine, &profile),
         profile,

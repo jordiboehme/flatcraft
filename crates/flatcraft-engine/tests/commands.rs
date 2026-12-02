@@ -14,7 +14,7 @@ const EPS: f64 = 1e-9;
 fn session(dir: &tempfile::TempDir) -> Session {
     let profiles = ProfileStore::load(dir.path()).unwrap();
     // Never the real Documents folder.
-    flatcraft_engine::machines::Machines::seeded(dir.path().join("output"))
+    flatcraft_engine::machines::Machines::seeded(Some(dir.path().join("output")))
         .save(dir.path())
         .unwrap();
     let prefs = Preferences::default();
@@ -920,7 +920,7 @@ fn agent_writes_through_folder_and_relative_links_are_refused() {
     std::fs::create_dir_all(config.join("profiles")).unwrap();
     std::fs::create_dir_all(&elsewhere).unwrap();
     let profiles = ProfileStore::load(&config).unwrap();
-    flatcraft_engine::machines::Machines::seeded(root.path().join("output"))
+    flatcraft_engine::machines::Machines::seeded(Some(root.path().join("output")))
         .save(&config.clone())
         .unwrap();
     let prefs = Preferences::default();
@@ -994,7 +994,7 @@ fn agent_writes_through_unresolvable_dot_dot_are_refused() {
     std::fs::create_dir_all(&config).unwrap();
     std::fs::create_dir_all(&elsewhere).unwrap();
     let profiles = ProfileStore::load(&config).unwrap();
-    flatcraft_engine::machines::Machines::seeded(root.path().join("output"))
+    flatcraft_engine::machines::Machines::seeded(Some(root.path().join("output")))
         .save(&config.clone())
         .unwrap();
     let prefs = Preferences::default();
@@ -3593,19 +3593,16 @@ fn machines_session(
     prefs: Preferences,
     change: impl FnOnce(&mut flatcraft_engine::machines::Machines),
 ) -> Session {
-    let mut m = flatcraft_engine::machines::Machines::seeded(folder.clone());
-    m.add(
-        &flatcraft_device::PresetInfo {
-            id: "test-machine".into(),
-            name: "Bench".into(),
-            system: true,
-            inherits: None,
-            simulator: false,
-            developer: true,
-            import_hint: None,
-        },
-        &folder,
-    );
+    let mut m = flatcraft_engine::machines::Machines::seeded(Some(folder.clone()));
+    m.add(&flatcraft_device::PresetInfo {
+        id: "test-machine".into(),
+        name: "Bench".into(),
+        system: true,
+        inherits: None,
+        simulator: false,
+        developer: true,
+        import_hint: None,
+    });
     change(&mut m);
     m.save(dir.path()).unwrap();
     let profiles = ProfileStore::load(dir.path()).unwrap();
@@ -3694,8 +3691,21 @@ fn job_send_to_the_test_machine_returns_waiting() {
     assert!(r.get("files").is_none(), "a knife job returns at once: {r}");
 }
 
-const ASK_REFUSAL: &str = "This machine asks where to save each file, and an agent cannot answer a save dialog. Use document.export with a path, or set a folder for the machine.";
+/// The files in `dir`.
+fn names_in(dir: &std::path::Path) -> Vec<String> {
+    let mut n: Vec<String> = std::fs::read_dir(dir)
+        .map(|r| {
+            r.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    n.sort();
+    n
+}
 
+/// A machine set to "Always ask" takes no agent send without `folder`:
+/// the agent gets the reason and what to do.
 #[test]
 fn an_agent_send_to_an_ask_machine_is_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -3709,14 +3719,19 @@ fn an_agent_send_to_an_ask_machine_is_refused() {
         },
     );
     let e = s.execute("job.send", json!({}), Origin::Agent).unwrap_err();
-    assert_eq!(e, CommandError::Refused(ASK_REFUSAL.into()));
+    assert_eq!(
+        e,
+        CommandError::Refused(
+            "File Output asks where to save each file. Ask the person for a folder and send again with `folder`.".into()
+        )
+    );
     let jobs = s.execute("jobs.list", json!({}), Origin::Agent).unwrap();
     assert_eq!(jobs["queue"], json!([]), "nothing was queued: {jobs}");
     assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
 }
 
-/// Review Focus 2: a folder deleted or unplugged after setup asks like
-/// "Always ask", so an agent is refused with the same words.
+/// Review Focus 2: a remembered folder deleted or unplugged after setup
+/// is missing. FlatCraft never makes it on its own.
 #[test]
 fn an_agent_send_to_a_missing_folder_is_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -3724,8 +3739,219 @@ fn an_agent_send_to_a_missing_folder_is_refused() {
     let gone = out.path().join("unplugged");
     let mut s = machines_session(&dir, gone.clone(), Preferences::default(), |_| {});
     let e = s.execute("job.send", json!({}), Origin::Agent).unwrap_err();
-    assert_eq!(e, CommandError::Refused(ASK_REFUSAL.into()));
+    assert_eq!(
+        e,
+        CommandError::Refused(format!(
+            "The folder {} does not exist. Send again with `folder`, and with `create_folder: true` if the person agreed to create it.",
+            gone.display()
+        ))
+    );
     assert!(!gone.exists(), "nothing was made");
+}
+
+/// A new machine has no folder yet: an agent is told to ask the person.
+#[test]
+fn an_agent_send_without_a_folder_is_refused_with_the_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let mut s = machines_session(
+        &dir,
+        out.path().to_path_buf(),
+        Preferences::default(),
+        |m| {
+            m.list[0].save_to = flatcraft_engine::machines::SaveTo::Remember(None);
+        },
+    );
+    let v = s
+        .execute("machines.list", json!({}), Origin::Agent)
+        .unwrap();
+    assert_eq!(v["machines"][0]["folder"], "no folder yet", "{v}");
+    assert_eq!(v["machines"][0]["ready"], false, "{v}");
+    let e = s.execute("job.send", json!({}), Origin::Agent).unwrap_err();
+    assert_eq!(
+        e,
+        CommandError::Refused(
+            "File Output has no folder yet. Ask the person for a folder and send again with `folder`.".into()
+        )
+    );
+    // The person is not told to talk to themselves.
+    let e = s.execute("job.send", json!({}), Origin::User).unwrap_err();
+    assert!(e.to_string().contains("has no folder yet"), "{e}");
+    assert!(!e.to_string().contains("`folder`"), "{e}");
+    assert!(names_in(out.path()).is_empty());
+}
+
+/// A `folder` that does not exist is made only with `create_folder`.
+#[test]
+fn an_agent_send_with_a_missing_folder_is_refused_unless_create_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let mut s = machines_session(
+        &dir,
+        out.path().to_path_buf(),
+        Preferences::default(),
+        |_| {},
+    );
+    let new = out.path().join("new");
+    let e = s
+        .execute("job.send", json!({ "folder": new }), Origin::Agent)
+        .unwrap_err();
+    assert_eq!(
+        e,
+        CommandError::Refused(format!(
+            "The folder {} does not exist. Send again with `folder`, and with `create_folder: true` if the person agreed to create it.",
+            new.display()
+        ))
+    );
+    assert!(!new.exists());
+    // A relative folder is refused too.
+    let e = s
+        .execute("job.send", json!({ "folder": "cuts" }), Origin::Agent)
+        .unwrap_err();
+    assert!(e.to_string().contains("not an absolute path"), "{e}");
+    let r = s
+        .execute(
+            "job.send",
+            json!({ "folder": new, "create_folder": true, "name": "n" }),
+            Origin::Agent,
+        )
+        .unwrap();
+    assert!(new.join("n.gpgl").is_file(), "{r}");
+}
+
+#[test]
+fn create_folder_creates_the_folder_with_its_parents() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let mut s = machines_session(
+        &dir,
+        out.path().to_path_buf(),
+        Preferences::default(),
+        |_| {},
+    );
+    let deep = out.path().join("a/b/c");
+    let r = s
+        .execute(
+            "job.send",
+            json!({ "folder": deep, "create_folder": true, "name": "deep" }),
+            Origin::Agent,
+        )
+        .unwrap();
+    let files = r["files"].as_array().unwrap();
+    assert_eq!(
+        std::path::PathBuf::from(files[0].as_str().unwrap()),
+        deep.join("deep.gpgl"),
+        "{r}"
+    );
+    assert!(deep.join("deep.gpgl").is_file());
+}
+
+/// "Always ask" takes an agent's send with a folder, and keeps asking.
+#[test]
+fn an_ask_machine_takes_an_agent_send_with_a_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let mut s = machines_session(
+        &dir,
+        out.path().to_path_buf(),
+        Preferences::default(),
+        |m| {
+            m.list[0].save_to = flatcraft_engine::machines::SaveTo::Ask;
+        },
+    );
+    let r = s
+        .execute(
+            "job.send",
+            json!({ "folder": out.path(), "name": "asked" }),
+            Origin::Agent,
+        )
+        .unwrap();
+    assert_eq!(r["state"], "done", "{r}");
+    assert!(out.path().join("asked.gpgl").is_file());
+    let v = s
+        .execute("machines.list", json!({}), Origin::Agent)
+        .unwrap();
+    assert_eq!(v["machines"][0]["save_mode"], "ask", "{v}");
+    assert_eq!(v["machines"][0]["folder"], Value::Null, "{v}");
+}
+
+/// On a machine that remembers its folder, the folder an agent used is
+/// the remembered one, in the file too, like a person's pick.
+#[test]
+fn an_agent_folder_on_a_remember_machine_is_remembered() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let mut s = machines_session(
+        &dir,
+        out.path().to_path_buf(),
+        Preferences::default(),
+        |m| {
+            m.list[0].save_to = flatcraft_engine::machines::SaveTo::Remember(None);
+        },
+    );
+    let picked = out.path().join("picked");
+    std::fs::create_dir(&picked).unwrap();
+    s.execute("job.send", json!({ "folder": picked }), Origin::Agent)
+        .unwrap();
+    let v = s
+        .execute("machines.list", json!({}), Origin::Agent)
+        .unwrap();
+    assert_eq!(
+        v["machines"][0]["folder"],
+        picked.display().to_string(),
+        "{v}"
+    );
+    assert_eq!(v["machines"][0]["ready"], true, "{v}");
+    let stored = flatcraft_engine::machines::Machines::read(dir.path()).unwrap();
+    assert_eq!(
+        stored.list[0].save_to,
+        flatcraft_engine::machines::SaveTo::Remember(Some(picked.clone()))
+    );
+    // The next send needs no folder.
+    let r = s
+        .execute("job.send", json!({ "name": "again" }), Origin::Agent)
+        .unwrap();
+    assert!(picked.join("again.gpgl").is_file(), "{r}");
+}
+
+/// An agent's folder inside the config dir is refused, also with
+/// `create_folder`, and nothing is made there.
+#[test]
+fn an_agent_folder_in_the_config_dir_is_refused_also_with_create_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let mut s = machines_session(
+        &dir,
+        out.path().to_path_buf(),
+        Preferences::default(),
+        |_| {},
+    );
+    let before = names_in(dir.path());
+    for (folder, create) in [
+        (dir.path().to_path_buf(), false),
+        (dir.path().join("jobs"), true),
+    ] {
+        let e = s
+            .execute(
+                "job.send",
+                json!({ "folder": folder, "create_folder": create }),
+                Origin::Agent,
+            )
+            .unwrap_err();
+        assert!(matches!(e, CommandError::Refused(_)), "{e}");
+        assert!(e.to_string().contains("config directory"), "{e}");
+    }
+    assert_eq!(
+        names_in(dir.path()),
+        before,
+        "nothing went into the config dir"
+    );
+    // Nothing was remembered either.
+    let stored = flatcraft_engine::machines::Machines::read(dir.path()).unwrap();
+    assert_eq!(
+        stored.list[0].save_to,
+        flatcraft_engine::machines::SaveTo::Remember(Some(out.path().to_path_buf()))
+    );
 }
 
 #[test]
@@ -3803,7 +4029,8 @@ fn machines_list_hides_test_machines_without_developer() {
     let m = &v["machines"][0];
     assert_eq!(m["kind"], "file", "{v}");
     assert_eq!(m["profile_id"], "file-output-gpgl-cameo2", "{v}");
-    assert_eq!(m["saves_to"], out.path().display().to_string(), "{v}");
+    assert_eq!(m["save_mode"], "remember", "{v}");
+    assert_eq!(m["folder"], out.path().display().to_string(), "{v}");
     assert_eq!(m["ready"], true, "{v}");
     assert_eq!(m["queue"], 0, "{v}");
 

@@ -1442,9 +1442,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                     .shared(cut_key)),
                 _ => JobInput::of(&s),
             }),
-            output_dir: plotter
-                .as_ref()
-                .and_then(|p| s.machines.folder_for(&p.id, &s.config_dir)),
+            output_dir: plotter.as_ref().and_then(|p| s.machines.folder_for(&p.id)),
             config_dir: s.config_dir.clone(),
             project: st.path.clone(),
             description: st.document.description.clone(),

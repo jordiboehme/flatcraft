@@ -382,7 +382,7 @@ fn object_scale_scales_the_stroke() {
 
 fn session(dir: &tempfile::TempDir) -> Session {
     let profiles = ProfileStore::load(dir.path()).unwrap();
-    flatcraft_engine::machines::Machines::seeded(dir.path().join("output"))
+    flatcraft_engine::machines::Machines::seeded(Some(dir.path().join("output")))
         .save(dir.path())
         .unwrap();
     let prefs = Preferences::default();

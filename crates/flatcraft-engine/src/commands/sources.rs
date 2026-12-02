@@ -1187,7 +1187,9 @@ mod tests {
 
     fn session(dir: &Path) -> Session {
         let profiles = flatcraft_device::ProfileStore::load(dir).unwrap();
-        crate::machines::Machines::seeded(dir.join("output"))
+        // A send never makes the folder: it is there.
+        std::fs::create_dir_all(dir.join("output")).unwrap();
+        crate::machines::Machines::seeded(Some(dir.join("output")))
             .save(dir)
             .unwrap();
         let prefs = crate::prefs::Preferences::default();

@@ -66,7 +66,8 @@ pub struct OutputFolder {
     pub shown: PathBuf,
     /// The deepest folder of the path that exists, opened.
     pub base: flatcraft_device::fsio::Dir,
-    /// The folders still missing below `base`, made when written.
+    /// The folders still missing below `base`, made when written: only
+    /// for a job sent with `create_folder` (empty otherwise).
     pub missing: Vec<std::ffi::OsString>,
 }
 
@@ -1055,7 +1056,12 @@ impl JobRunner {
         let target = resolve_folder(dir, agent)?;
         self.folder_hook(FolderStage::Checked);
         let (base, missing) = flatcraft_device::fsio::Dir::open_deepest(&target)
-            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+            .map_err(|e| format!("cannot open {}: {e}", dir.display()))?;
+        // FlatCraft makes no folder on its own: a folder that is not there
+        // fails the job, unless the agent's send asked to create it.
+        if !missing.is_empty() && !job.create_folder {
+            return Err(super::send::folder_missing(dir));
+        }
         self.folder_hook(FolderStage::Opened);
         Ok(OutputFolder {
             shown: dir.clone(),
@@ -1198,7 +1204,8 @@ fn step_file_name(job: &FrozenJob, i: usize) -> String {
 }
 
 /// Writes an export file `<name>.<ext>` (`<name>-2.<ext>` and so on when
-/// taken) into `folder`, made when missing. The name is taken with an
+/// taken) into `folder` (its missing folders made only for a job sent
+/// with `create_folder`). The name is taken with an
 /// empty placeholder first and filled through a temp file, so no file is
 /// ever replaced and a half-written file never shows under its name.
 fn write_export(

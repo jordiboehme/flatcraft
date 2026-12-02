@@ -67,7 +67,7 @@ fn sheet(knife: &str, blade: f64) -> Sheet {
     )
     .unwrap();
     let profiles = ProfileStore::load(config.path()).unwrap();
-    flatcraft_engine::machines::Machines::seeded(out.path().to_path_buf())
+    flatcraft_engine::machines::Machines::seeded(Some(out.path().to_path_buf()))
         .save(config.path())
         .unwrap();
     let prefs = Preferences::default();

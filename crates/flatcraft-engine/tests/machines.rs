@@ -1,7 +1,5 @@
 //! Machines: the saved things a person sends jobs to.
 
-use std::path::Path;
-
 use flatcraft_device::{PresetInfo, ProfileStore};
 use flatcraft_engine::machines::{
     FILE_NAME, MachineId, MachineKind, Machines, NeedsAsk, SaveTo, kind, save_folder,
@@ -21,15 +19,21 @@ fn preset(id: &str, name: &str) -> PresetInfo {
 }
 
 #[test]
-fn a_new_config_dir_has_file_output_saving_to_its_output_folder() {
+fn a_new_config_dir_has_file_output_with_no_folder_yet() {
     let dir = tempfile::tempdir().unwrap();
     let m = Machines::load(dir.path());
     assert_eq!(m.list.len(), 1);
     let first = &m.list[0];
     assert_eq!(first.name, "File Output");
     assert_eq!(first.profile_id, "file-output-gpgl-cameo2");
-    // Library code never looks up the real Documents folder.
-    assert_eq!(first.save_to, SaveTo::Folder(dir.path().join("output")));
+    // FlatCraft makes no folder on its own: the first send picks one.
+    assert_eq!(first.save_to, SaveTo::Remember(None));
+    assert_eq!(save_folder(first), Err(NeedsAsk::NoFolderYet));
+    assert_eq!(
+        std::fs::read_dir(dir.path()).unwrap().count(),
+        1,
+        "only machines.toml"
+    );
     assert!(
         first.id.0.starts_with("m-") && first.id.0.len() == 18,
         "{:?}",
@@ -45,20 +49,24 @@ fn the_seed_is_written_once_and_its_id_is_stable() {
     let second = Machines::load(dir.path());
     assert_eq!(first.list[0].id, second.list[0].id);
     assert_eq!(first, second);
-    // A seed made with another folder (main's) is kept by later loads.
+    // A folder remembered meanwhile is kept by a later seed and load.
     let other = tempfile::tempdir().unwrap();
-    Machines::seed_if_missing(other.path(), Path::new("/docs/out")).unwrap();
+    Machines::seed_if_missing(other.path()).unwrap();
+    let mut m = Machines::load(other.path());
+    let id = m.list[0].id.clone();
+    m.remember_folder(other.path(), &id, std::path::Path::new("/docs/out"));
+    Machines::seed_if_missing(other.path()).unwrap();
     assert_eq!(
         Machines::load(other.path()).list[0].save_to,
-        SaveTo::Folder("/docs/out".into())
+        SaveTo::Remember(Some("/docs/out".into()))
     );
 }
 
 #[test]
 fn machines_round_trip() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Machines::seeded(dir.path().join("out"));
-    let id = m.add(&preset("cricut", "Cricut Design Space"), Path::new("/x"));
+    let mut m = Machines::seeded(Some(dir.path().join("out")));
+    let id = m.add(&preset("cricut", "Cricut Design Space"));
     m.list[0].save_to = SaveTo::Ask;
     let r = &mut m.list[1].remembered;
     r.last_used = Some("2026-12-02T10:00:00Z".into());
@@ -74,8 +82,8 @@ fn machines_round_trip() {
 
 #[test]
 fn rename_refuses_empty_and_duplicate_names() {
-    let mut m = Machines::seeded("/x".into());
-    let b = m.add(&preset("p", "Plotter"), Path::new("/x"));
+    let mut m = Machines::seeded(Some("/x".into()));
+    let b = m.add(&preset("p", "Plotter"));
     assert!(m.rename(&b, "  ").is_err());
     assert_eq!(
         m.rename(&b, "file output").unwrap_err(),
@@ -92,7 +100,7 @@ fn rename_refuses_empty_and_duplicate_names() {
 fn add_makes_unique_names() {
     let mut m = Machines::default();
     let p = preset("p", "Cricut Design Space");
-    let ids: Vec<_> = (0..3).map(|_| m.add(&p, Path::new("/x"))).collect();
+    let ids: Vec<_> = (0..3).map(|_| m.add(&p)).collect();
     let names: Vec<_> = m.list.iter().map(|x| x.name.as_str()).collect();
     assert_eq!(
         names,
@@ -103,7 +111,8 @@ fn add_makes_unique_names() {
         ]
     );
     assert!(ids[0] != ids[1] && ids[1] != ids[2]);
-    assert_eq!(m.list[0].save_to, SaveTo::Folder("/x".into()));
+    // A new machine has no folder yet.
+    assert_eq!(m.list[0].save_to, SaveTo::Remember(None));
     m.remove(&ids[1]);
     assert_eq!(m.list.len(), 2);
 }
@@ -111,21 +120,34 @@ fn add_makes_unique_names() {
 #[test]
 fn a_missing_folder_needs_asking() {
     let dir = tempfile::tempdir().unwrap();
-    let mut m = Machines::seeded(dir.path().to_path_buf());
+    let mut m = Machines::seeded(Some(dir.path().to_path_buf()));
     assert_eq!(save_folder(&m.list[0]), Ok(dir.path().to_path_buf()));
     let gone = dir.path().join("gone");
-    m.list[0].save_to = SaveTo::Folder(gone.clone());
+    m.list[0].save_to = SaveTo::Remember(Some(gone.clone()));
     assert_eq!(save_folder(&m.list[0]), Err(NeedsAsk::Missing(gone)));
     // A file is not a folder.
     let file = dir.path().join("file");
     std::fs::write(&file, "x").unwrap();
-    m.list[0].save_to = SaveTo::Folder(file.clone());
+    m.list[0].save_to = SaveTo::Remember(Some(file.clone()));
     assert_eq!(save_folder(&m.list[0]), Err(NeedsAsk::Missing(file)));
+    // No folder yet.
+    m.list[0].save_to = SaveTo::Remember(None);
+    assert_eq!(save_folder(&m.list[0]), Err(NeedsAsk::NoFolderYet));
+}
+
+#[test]
+fn an_ask_machine_does_not_remember_a_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut m = Machines::seeded(None);
+    m.list[0].save_to = SaveTo::Ask;
+    let id = m.list[0].id.clone();
+    m.remember_folder(dir.path(), &id, std::path::Path::new("/picked"));
+    assert_eq!(m.list[0].save_to, SaveTo::Ask);
 }
 
 #[test]
 fn always_ask_needs_asking() {
-    let mut m = Machines::seeded("/x".into());
+    let mut m = Machines::seeded(Some("/x".into()));
     m.list[0].save_to = SaveTo::Ask;
     assert_eq!(save_folder(&m.list[0]), Err(NeedsAsk::AlwaysAsk));
 }
@@ -136,11 +158,11 @@ fn update_keeps_a_change_made_by_another_window() {
     let a = Machines::load(dir.path());
     let b = Machines::load(dir.path());
     let (a, written) = Machines::update(dir.path(), &a, |m| {
-        m.add(&preset("p", "From window A"), Path::new("/x"));
+        m.add(&preset("p", "From window A"));
     });
     written.unwrap();
     let (b, written) = Machines::update(dir.path(), &b, |m| {
-        m.add(&preset("q", "From window B"), Path::new("/x"));
+        m.add(&preset("q", "From window B"));
     });
     written.unwrap();
     let names = |m: &Machines| m.list.iter().map(|x| x.name.clone()).collect::<Vec<_>>();
@@ -162,8 +184,8 @@ fn the_developer_preference_defaults_off() {
 fn for_profile_prefers_the_machine_used_last() {
     let mut m = Machines::default();
     let p = preset("p", "Plotter");
-    let first = m.add(&p, Path::new("/x"));
-    let second = m.add(&p, Path::new("/x"));
+    let first = m.add(&p);
+    let second = m.add(&p);
     assert_eq!(m.for_profile("p").unwrap().id, first);
     m.list[1].remembered.last_used = Some("2026-12-02T10:00:00Z".into());
     assert_eq!(m.for_profile("p").unwrap().id, second);

@@ -2451,7 +2451,9 @@ mod tests {
         use crate::cutgeom::tests::CUT_BOUNDS_CALLS;
         let dir = tempfile::tempdir().unwrap();
         let profiles = flatcraft_device::ProfileStore::load(dir.path()).unwrap();
-        crate::machines::Machines::seeded(dir.path().join("output"))
+        // A send never makes the folder: it is there.
+        std::fs::create_dir_all(dir.path().join("output")).unwrap();
+        crate::machines::Machines::seeded(Some(dir.path().join("output")))
             .save(dir.path())
             .unwrap();
         let prefs = crate::prefs::Preferences::default();

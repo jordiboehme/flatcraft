@@ -1083,7 +1083,9 @@ pub(crate) mod tests {
     #[cfg(unix)]
     fn session(config: &Path) -> Session {
         let profiles = flatcraft_device::ProfileStore::load(config).unwrap();
-        crate::machines::Machines::seeded(config.join("output"))
+        // A send never makes the folder: it is there.
+        std::fs::create_dir_all(config.join("output")).unwrap();
+        crate::machines::Machines::seeded(Some(config.join("output")))
             .save(config)
             .unwrap();
         let prefs = crate::prefs::Preferences::default();
@@ -1290,7 +1292,9 @@ pub(crate) mod tests {
     fn state_computes_cut_bounds_once_per_object_change() {
         let dir = tempfile::tempdir().unwrap();
         let profiles = flatcraft_device::ProfileStore::load(dir.path()).unwrap();
-        crate::machines::Machines::seeded(dir.path().join("output"))
+        // A send never makes the folder: it is there.
+        std::fs::create_dir_all(dir.path().join("output")).unwrap();
+        crate::machines::Machines::seeded(Some(dir.path().join("output")))
             .save(dir.path())
             .unwrap();
         let prefs = crate::prefs::Preferences::default();

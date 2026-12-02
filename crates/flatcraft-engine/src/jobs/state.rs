@@ -227,6 +227,10 @@ pub struct FrozenJob {
     /// for a machine that asks (the window fills it from its save dialog).
     /// A file job without a folder fails before anything is written.
     pub folder: Option<PathBuf>,
+    /// Make `folder` (with its missing parents) at the write: only when an
+    /// agent's send asked for it with `create_folder`, after the person
+    /// agreed. Otherwise a folder that is not there fails the job.
+    pub create_folder: bool,
     /// The keep mode of the objects the job cuts, for the cut log.
     pub keep_mode: Option<String>,
     /// What the machine had in it last, as remembered at the click. A job

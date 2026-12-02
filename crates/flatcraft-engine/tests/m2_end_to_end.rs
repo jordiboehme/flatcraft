@@ -52,7 +52,7 @@ fn m2_end_to_end() {
     let plotters = config.path().join("plotters");
     std::fs::create_dir_all(&plotters).unwrap();
     std::fs::write(plotters.join("host.toml"), HOST_PRESET).unwrap();
-    flatcraft_engine::machines::Machines::seeded(out.path().to_path_buf())
+    flatcraft_engine::machines::Machines::seeded(Some(out.path().to_path_buf()))
         .save(config.path())
         .unwrap();
     let prefs = Preferences::default();

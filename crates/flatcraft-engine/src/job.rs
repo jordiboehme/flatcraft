@@ -1536,15 +1536,16 @@ pub fn summary(result: &JobResult) -> JobSummary {
 /// Sends the active document's job as `job.send` (see
 /// [`crate::jobs::send`]), all under the session lock: to `machine_id`,
 /// else the document's machine, named `name`, else after the project
-/// file.
+/// file, into the folder of `target` when it names one.
 pub(crate) fn send(
     s: &mut Session,
     name: Option<String>,
     machine_id: Option<String>,
+    target: &crate::jobs::send::Target,
     origin: Origin,
 ) -> Result<Value, CommandError> {
     let doc_id = s.doc().id();
-    let click = crate::jobs::send::click(s, doc_id, machine_id.as_deref(), name, origin)?;
+    let click = crate::jobs::send::click(s, doc_id, machine_id.as_deref(), name, origin, target)?;
     if click.simulates() {
         let plotter = s
             .profiles
