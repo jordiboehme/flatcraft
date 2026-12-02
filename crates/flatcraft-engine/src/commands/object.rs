@@ -2794,6 +2794,29 @@ pub struct SetTestPatternParams {
     pub height_mm: Option<f64>,
     /// The force ladder's start force, step and number of squares.
     pub ladder: Option<LadderParams>,
+    /// The corner of the page that stays where it is on the mat when the size changes: top_left (the default), top_right, bottom_left or bottom_right. Needs width_mm or height_mm.
+    pub anchor: Option<PageAnchor>,
+}
+
+/// A corner of a test pattern's page.
+#[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PageAnchor {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl PageAnchor {
+    fn point(self, r: Rect) -> Point {
+        match self {
+            PageAnchor::TopLeft => Anchor::TopLeft.point(r),
+            PageAnchor::TopRight => Anchor::TopRight.point(r),
+            PageAnchor::BottomLeft => Anchor::BottomLeft.point(r),
+            PageAnchor::BottomRight => Anchor::BottomRight.point(r),
+        }
+    }
 }
 
 fn run_set_test_pattern(
@@ -2826,6 +2849,11 @@ fn run_set_test_pattern(
         ));
     }
     let size = size_param(p.width_mm, p.height_mm)?;
+    if p.anchor.is_some() && size.is_none() {
+        return Err(CommandError::InvalidParams(
+            "anchor needs width_mm or height_mm".into(),
+        ));
+    }
     let enable = pattern_tests(&p.enable)?;
     let disable = pattern_tests(&p.disable)?;
     // In this order: preset, enable, disable, ladder, size.
@@ -2871,7 +2899,12 @@ fn run_set_test_pattern(
         )));
     }
     let o = object_mut(&mut s.doc_mut().document, id)?;
+    let before = super::placed_frame(o);
     let layout = patterns::object::build(o, tp.clone());
+    // `build` keeps the top-left; another corner moves the page back.
+    if let (Some(anchor), Some(before), Some(after)) = (p.anchor, before, super::placed_frame(o)) {
+        super::translate(o, anchor.point(before) - anchor.point(after));
+    }
     Ok(Value::Object(pattern_reply(Some(id), &tp, layout.page)))
 }
 
@@ -2882,5 +2915,5 @@ command!(
     mutates: true,
     params: SetTestPatternParams,
     run: run_set_test_pattern,
-    description: "Changes a test pattern object (see tools.test_patterns) in one undo step: which tests it holds, its force ladder and its size. Give at least one field; they apply in this order: preset (quick_check, everything or force_only: sets the switches), enable (test keys to switch on), disable (test keys to switch off), ladder ({start_force, step, count}), then width_mm or height_mm (not both). The keys are peel, offset, details, mirror, ruler_x, ruler_y, tips, overcut_pair, circles, s_curve and force_ladder. The tests keep their size and their numbers: a width packs them for the least height, a height for the least width, and the other side follows. The page keeps its top-left corner on the mat (mm, origin the 0,0 of the grid printed on the mat, y down). Refused: an object that is no test pattern; an unknown key; switching off the last test; force_ladder, because the force ladder needs Steps, which FlatCraft does not have yet; ladder values outside their ranges (start_force inside the plotter's force range, step 1 to 10, count 2 to 7, and the highest force start_force + step * (count - 1) inside the plotter's force range); a width or height below the smallest the tests allow (the refusal names it; document.state lists min_width_mm and min_height_mm). A smaller stored size after tests are switched on is held at the smallest, not refused. Returns {id, width_mm, height_mm, tests: [key], min_width_mm, min_height_mm}.",
+    description: "Changes a test pattern object (see tools.test_patterns) in one undo step: which tests it holds, its force ladder and its size. Give at least one field; they apply in this order: preset (quick_check, everything or force_only: sets the switches), enable (test keys to switch on), disable (test keys to switch off), ladder ({start_force, step, count}), then width_mm or height_mm (not both), with anchor (top_left, the default, top_right, bottom_left or bottom_right: the corner of the page that stays put). The keys are peel, offset, details, mirror, ruler_x, ruler_y, tips, overcut_pair, circles, s_curve and force_ladder. The tests keep their size and their numbers: a width packs them for the least height, a height for the least width, and the other side follows. The page keeps its top-left corner on the mat, or the corner anchor names (mm, origin the 0,0 of the grid printed on the mat, y down). Refused: an object that is no test pattern; an unknown key; switching off the last test; force_ladder, because the force ladder needs Steps, which FlatCraft does not have yet; ladder values outside their ranges (start_force inside the plotter's force range, step 1 to 10, count 2 to 7, and the highest force start_force + step * (count - 1) inside the plotter's force range); a width or height below the smallest the tests allow (the refusal names it; document.state lists min_width_mm and min_height_mm). A smaller stored size after tests are switched on is held at the smallest, not refused. Returns {id, width_mm, height_mm, tests: [key], min_width_mm, min_height_mm}.",
 );

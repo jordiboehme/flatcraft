@@ -2227,3 +2227,56 @@ fn a_sized_pattern_as_a_file_needs_no_cutting_area() {
         .is_err()
     );
 }
+
+/// The page of object `id` on the mat.
+fn page_of(s: &Session, id: u64) -> Rect {
+    flatcraft_engine::commands::placed_frame(s.doc().document.get(ObjectId(id)).unwrap()).unwrap()
+}
+
+#[test]
+fn an_anchor_keeps_that_corner_of_the_page() {
+    // The canvas's left and top handles keep the opposite side: the right
+    // edge for a width, the bottom edge for a height. One undo step each.
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = add_quick(&mut s);
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-9;
+    let before = page_of(&s, id);
+    let undo = s.doc().undo.undo_len();
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "width_mm": 200, "anchor": "top_right" }),
+    );
+    let after = page_of(&s, id);
+    assert!(near(after.width(), 200.0), "{after:?}");
+    assert!(near(after.x1, before.x1), "{before:?} {after:?}");
+    assert!(near(after.y0, before.y0), "{before:?} {after:?}");
+    assert_eq!(s.doc().undo.undo_len(), undo + 1);
+    let before = after;
+    let h = before.height() + 30.0;
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "height_mm": h, "anchor": "bottom_left" }),
+    );
+    let after = page_of(&s, id);
+    assert!(near(after.height(), h), "{after:?}");
+    assert!(near(after.y1, before.y1), "{before:?} {after:?}");
+    assert!(near(after.x0, before.x0), "{before:?} {after:?}");
+    // Without one, the top-left stays.
+    let before = after;
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "width_mm": 250 }),
+    );
+    let after = page_of(&s, id);
+    assert!(near(after.x0, before.x0) && near(after.y0, before.y0));
+    // An anchor alone changes nothing and is refused like an empty call.
+    refused(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "anchor": "top_right" }),
+    );
+}

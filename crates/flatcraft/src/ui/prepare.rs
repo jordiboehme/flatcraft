@@ -114,6 +114,19 @@ pub enum Drag {
         /// Shift is held: 15 degree steps.
         snap: bool,
     },
+    /// A side handle of one test pattern selected on its own: the width
+    /// (left, right) or the height (top, bottom) of its page, the
+    /// opposite side fixed. The tests repack live; the release sends one
+    /// `object.set_test_pattern`. See `canvas::pattern_drag_layout`.
+    PatternSize {
+        doc_id: u64,
+        id: u64,
+        /// 4..8, the middles of the sides (top, right, bottom, left).
+        handle: usize,
+        /// The page on the mat (mm) when the drag began.
+        start: kurbo::Rect,
+        current: kurbo::Point,
+    },
     /// A selection box or lasso drawn from the empty canvas (see
     /// `flatcraft_engine::lasso`). On release the box selects the shown
     /// objects fully inside it, the lasso every one its line touches or

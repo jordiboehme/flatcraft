@@ -516,6 +516,24 @@ fn size_action(f: &Fields, edit: &FieldEdit, v: f64) -> Option<Action> {
             params: json!({ "id": id, key: v }),
         });
     }
+    // X and Y of a pattern are its page's top-left (the box shown), not
+    // its shapes' box that `x_mm` and `y_mm` place: it moves by the
+    // difference.
+    if edit.pattern.is_some()
+        && let Some(was) = edit.value
+        && matches!(edit.field, SizeField::X | SizeField::Y)
+    {
+        let key = if edit.field == SizeField::X {
+            "dx_mm"
+        } else {
+            "dy_mm"
+        };
+        return Some(Action::RunIn {
+            doc_id: edit.doc_id,
+            command: "object.move",
+            params: json!({ "ids": ids, key: v - was }),
+        });
+    }
     let single = ids.len() == 1;
     let params = match edit.field {
         SizeField::X => json!({ "ids": ids, "x_mm": v }),

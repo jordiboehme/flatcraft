@@ -963,3 +963,403 @@ fn everything_at_the_default_width_holds_both_rulers() {
         );
     }
 }
+
+// ---------------------------------------------------------------- side handles
+
+use flatcraft::ui::canvas::{self, CanvasView, PATTERN_HANDLE_CARD};
+use flatcraft_engine::patterns::{Frontier, Layout};
+
+/// The page of object `id` on the mat.
+fn page_of(s: &flatcraft_mcp::SharedSession, id: u64) -> kurbo::Rect {
+    let st = s.lock().unwrap();
+    flatcraft_engine::commands::placed_frame(
+        st.doc()
+            .document
+            .get(flatcraft_core::document::ObjectId(id))
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+/// The pattern of object `id`.
+fn tp_of(s: &flatcraft_mcp::SharedSession, id: u64) -> flatcraft_core::test_pattern::TestPattern {
+    s.lock()
+        .unwrap()
+        .doc()
+        .document
+        .get(flatcraft_core::document::ObjectId(id))
+        .unwrap()
+        .test_pattern
+        .clone()
+        .unwrap()
+}
+
+fn frontier_of(s: &flatcraft_mcp::SharedSession, id: u64) -> std::sync::Arc<Frontier> {
+    let tp = tp_of(s, id);
+    flatcraft_engine::patterns::frontier(&tp.tests, &tp.ladder)
+}
+
+/// A view that shows `around` (mm) whole, with room for a drag past it,
+/// at the canvas centre.
+fn view_around(h: &mut common::AppHarness, around: kurbo::Rect) -> CanvasView {
+    let rect = app(h).ui.prepare.canvas_rect;
+    let px =
+        (rect.width() / around.width() as f32).min(rect.height() / around.height() as f32) * 0.6;
+    let c = around.center();
+    let view = CanvasView {
+        offset: rect.center().to_vec2() - egui::vec2(c.x as f32, c.y as f32) * px,
+        px_per_mm: px,
+    };
+    let p = &mut app_mut(h).ui.prepare;
+    p.view = view;
+    p.fit_pending = false;
+    h.run_plan();
+    view
+}
+
+/// The screen point of handle `i` of `r` (0..4 the corners from the
+/// top-left clockwise, 4..8 the side middles top, right, bottom, left).
+fn grip(v: &CanvasView, r: kurbo::Rect, i: usize) -> egui::Pos2 {
+    let c = r.center();
+    let p = [
+        kurbo::Point::new(r.x0, r.y0),
+        kurbo::Point::new(r.x1, r.y0),
+        kurbo::Point::new(r.x1, r.y1),
+        kurbo::Point::new(r.x0, r.y1),
+        kurbo::Point::new(c.x, r.y0),
+        kurbo::Point::new(r.x1, c.y),
+        kurbo::Point::new(c.x, r.y1),
+        kurbo::Point::new(r.x0, c.y),
+    ][i];
+    v.mm_to_screen(p)
+}
+
+/// Presses at `from` and moves to `to` in steps; the button stays down.
+fn hold_drag(h: &mut common::AppHarness, from: egui::Pos2, to: egui::Pos2) {
+    h.hover_at(from);
+    h.run_plan();
+    h.drag_at(from);
+    h.run_plan();
+    for t in [0.25, 0.5, 0.75, 1.0] {
+        h.hover_at(from + (to - from) * t);
+        h.run_plan();
+    }
+}
+
+fn release(h: &mut common::AppHarness, at: egui::Pos2) {
+    h.drop_at(at);
+    h.run_plan();
+    h.run_plan();
+}
+
+/// What the canvas shows for the drag being held: the live page and its
+/// layout.
+fn live(h: &mut common::AppHarness) -> (kurbo::Rect, Layout) {
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(h), &ctx);
+    let d = app(h).ui.prepare.drag.clone().expect("a drag is held");
+    assert!(
+        matches!(d, flatcraft::ui::prepare::Drag::PatternSize { .. }),
+        "{d:?}"
+    );
+    let found = canvas::pattern_drag_layout(&snap, &d).expect("a live layout");
+    // The Position and size fields show the live page.
+    assert_eq!(canvas::live_box(&snap, &app(h).ui.prepare), Some(found.0));
+    found
+}
+
+fn near_rect(a: kurbo::Rect, b: kurbo::Rect) -> bool {
+    [(a.x0, b.x0), (a.y0, b.y0), (a.x1, b.x1), (a.y1, b.y1)]
+        .iter()
+        .all(|(p, q)| (p - q).abs() < 1e-9)
+}
+
+fn cursor(h: &common::AppHarness) -> egui::CursorIcon {
+    // output: the cursor is the last frame's state
+    h.output().platform_output.cursor_icon
+}
+
+#[test]
+fn a_pattern_has_side_handles_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = pattern_window(&dir, |_, _| {});
+    let page = page_of(&s, id);
+    let v = view_around(&mut h, page);
+    // Its selection box is its page.
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    assert_eq!(canvas::selection_box(&snap), Some(page));
+    let resize = [
+        egui::CursorIcon::ResizeNwSe,
+        egui::CursorIcon::ResizeNeSw,
+        egui::CursorIcon::ResizeHorizontal,
+        egui::CursorIcon::ResizeVertical,
+    ];
+    let outward = [
+        egui::vec2(-1.0, -1.0),
+        egui::vec2(1.0, -1.0),
+        egui::vec2(1.0, 1.0),
+        egui::vec2(-1.0, 1.0),
+    ];
+    for (i, out) in outward.into_iter().enumerate() {
+        // On the corner, and just outside it where the rotate zone is.
+        for at in [grip(&v, page, i), grip(&v, page, i) + out * 9.0] {
+            h.hover_at(at);
+            h.run_plan();
+            h.run_plan();
+            assert!(
+                !resize.contains(&cursor(&h)),
+                "corner {i}: {:?}",
+                cursor(&h)
+            );
+            assert!(app(&h).ui.prepare.rotate_cursor.is_none(), "corner {i}");
+            assert!(
+                h.query_all_by_label_contains(PATTERN_HANDLE_CARD)
+                    .next()
+                    .is_none()
+            );
+        }
+    }
+    for i in 4..8 {
+        h.hover_at(grip(&v, page, i));
+        h.run_plan();
+        h.run_plan();
+        let want = if i % 2 == 0 {
+            egui::CursorIcon::ResizeVertical
+        } else {
+            egui::CursorIcon::ResizeHorizontal
+        };
+        assert_eq!(cursor(&h), want, "side {i}");
+        assert!(
+            h.query_all_by_label_contains(PATTERN_HANDLE_CARD)
+                .next()
+                .is_some(),
+            "side {i}"
+        );
+        h.hover_at(egui::pos2(1.0, 1.0));
+        h.run_plan();
+    }
+    assert!(!PATTERN_HANDLE_CARD.contains('\u{2014}'));
+}
+
+#[test]
+fn dragging_the_right_side_is_one_undo_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = pattern_window(&dir, |_, _| {});
+    let before = page_of(&s, id);
+    let f = frontier_of(&s, id);
+    let v = view_around(&mut h, before);
+    let undo = common::undo_len(&s);
+    let from = grip(&v, before, 5);
+    let to = from - egui::vec2(60.0 * v.px_per_mm, 0.0);
+    hold_drag(&mut h, from, to);
+    let (live_page, layout) = live(&mut h);
+    assert!((live_page.width() - (before.width() - 60.0)).abs() < 0.01);
+    assert_eq!(common::undo_len(&s), undo, "nothing is sent while dragging");
+    release(&mut h, to);
+    let p = pattern_state(&s, id);
+    let w = p["width_mm"].as_f64().unwrap();
+    assert!((w - live_page.width()).abs() < 1e-9, "{p} {live_page:?}");
+    assert!(
+        (p["height_mm"].as_f64().unwrap() - f.for_width(w).page.y).abs() < 1e-9,
+        "{p}"
+    );
+    assert_eq!(layout, f.for_width(w));
+    let after = page_of(&s, id);
+    assert!((after.x0 - before.x0).abs() < 1e-9, "{before:?} {after:?}");
+    assert!((after.y0 - before.y0).abs() < 1e-9, "{before:?} {after:?}");
+    assert_eq!(common::undo_len(&s), undo + 1, "one undo step");
+    run(&s, "edit.undo", json!({}));
+    assert!(near_rect(page_of(&s, id), before));
+}
+
+#[test]
+fn dragging_the_left_side_keeps_the_right_edge() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = pattern_window(&dir, |_, _| {});
+    let before = page_of(&s, id);
+    let v = view_around(&mut h, before);
+    let undo = common::undo_len(&s);
+    let from = grip(&v, before, 7);
+    let to = from + egui::vec2(50.0 * v.px_per_mm, 0.0);
+    hold_drag(&mut h, from, to);
+    let (live_page, layout) = live(&mut h);
+    assert!((live_page.x1 - before.x1).abs() < 1e-9);
+    release(&mut h, to);
+    assert!(near_rect(page_of(&s, id), live_page));
+    assert_eq!(flatcraft_engine::patterns::layout(&tp_of(&s, id)), layout);
+    assert_eq!(common::undo_len(&s), undo + 1, "one undo step");
+}
+
+#[test]
+fn dragging_the_bottom_gives_the_narrowest_width() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = pattern_window(&dir, |s, id| {
+        // Narrow, so it is tall and a lower page is wider.
+        let f = frontier_of(s, id);
+        run(
+            s,
+            "object.set_test_pattern",
+            json!({ "id": id, "width_mm": f.min_width() + 10.0 }),
+        );
+    });
+    let before = page_of(&s, id);
+    let f = frontier_of(&s, id);
+    assert!(before.height() - 40.0 > f.min_height(), "{before:?}");
+    let v = view_around(&mut h, before.inflate(150.0, 0.0));
+    let undo = common::undo_len(&s);
+    let from = grip(&v, before, 6);
+    let to = from - egui::vec2(0.0, 40.0 * v.px_per_mm);
+    hold_drag(&mut h, from, to);
+    let (live_page, _) = live(&mut h);
+    release(&mut h, to);
+    let p = pattern_state(&s, id);
+    let hh = p["size"]["height_mm"].as_f64().expect("a height was set");
+    assert!((hh - live_page.height()).abs() < 1e-9, "{p}");
+    assert!(
+        (p["width_mm"].as_f64().unwrap() - f.for_height(hh).page.x).abs() < 1e-9,
+        "{p}"
+    );
+    let after = page_of(&s, id);
+    assert!((after.y0 - before.y0).abs() < 1e-9 && (after.x0 - before.x0).abs() < 1e-9);
+    assert_eq!(common::undo_len(&s), undo + 1);
+}
+
+#[test]
+fn a_drag_stops_at_the_smallest_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = pattern_window(&dir, |_, _| {});
+    let before = page_of(&s, id);
+    let f = frontier_of(&s, id);
+    let v = view_around(&mut h, before);
+    let from = grip(&v, before, 5);
+    // Past the left edge.
+    let to = v.mm_to_screen(kurbo::Point::new(before.x0 - 20.0, before.center().y));
+    hold_drag(&mut h, from, to);
+    let (live_page, _) = live(&mut h);
+    assert_eq!(live_page.width(), f.min_width());
+    release(&mut h, to);
+    let p = pattern_state(&s, id);
+    assert_eq!(p["width_mm"].as_f64(), Some(f.min_width()), "{p}");
+    assert!((page_of(&s, id).x0 - before.x0).abs() < 1e-9);
+}
+
+#[test]
+fn preview_and_command_agree_across_the_frontier() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = pattern_window(&dir, |_, _| {});
+    let start = page_of(&s, id);
+    let f = frontier_of(&s, id);
+    let v = view_around(&mut h, start);
+    // An entry in the middle of the table that the page can reach.
+    let entries = f.entries();
+    let k = entries
+        .iter()
+        .rposition(|e| e.0 < start.width() - 2.0)
+        .unwrap();
+    assert!(k > 0);
+    let wk = entries[k].0;
+    let mut seen = Vec::new();
+    for (handle, w) in [(5, wk - 0.2), (5, wk + 0.2), (7, wk - 0.2), (7, wk + 0.2)] {
+        let page = page_of(&s, id);
+        let from = grip(&v, page, handle);
+        let x = if handle == 5 {
+            page.x0 + w
+        } else {
+            page.x1 - w
+        };
+        let to = v.mm_to_screen(kurbo::Point::new(x, page.center().y));
+        hold_drag(&mut h, from, to);
+        let (live_page, layout) = live(&mut h);
+        release(&mut h, to);
+        let tp = tp_of(&s, id);
+        assert_eq!(
+            flatcraft_engine::patterns::layout(&tp),
+            layout,
+            "{handle} {w}"
+        );
+        assert!(
+            near_rect(page_of(&s, id), live_page),
+            "{handle} {w}: {:?} {live_page:?}",
+            page_of(&s, id)
+        );
+        seen.push(layout.places.clone());
+        run(&s, "edit.undo", json!({}));
+        h.run_plan();
+    }
+    // The two sides of the entry pack differently.
+    assert_ne!(seen[0], seen[1]);
+    assert_eq!(seen[0], seen[2]);
+    assert_eq!(seen[1], seen[3]);
+}
+
+#[test]
+fn a_mixed_selection_with_a_pattern_has_no_handles() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = pattern_window(&dir, |_, _| {});
+    let square = import_square(&s);
+    run(&s, "object.select", json!({ "ids": [id, square] }));
+    h.run_plan();
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    let b = canvas::selection_box(&snap).unwrap();
+    let v = view_around(&mut h, b);
+    let undo = common::undo_len(&s);
+    let before = page_of(&s, id);
+    for i in 0..8 {
+        h.hover_at(grip(&v, b, i));
+        h.run_plan();
+        h.run_plan();
+        assert!(
+            !matches!(
+                cursor(&h),
+                egui::CursorIcon::ResizeNwSe
+                    | egui::CursorIcon::ResizeNeSw
+                    | egui::CursorIcon::ResizeHorizontal
+                    | egui::CursorIcon::ResizeVertical
+            ),
+            "handle {i}: {:?}",
+            cursor(&h)
+        );
+        assert!(app(&h).ui.prepare.rotate_cursor.is_none(), "handle {i}");
+    }
+    // A drag from the right side's middle moves the box, never scales it.
+    let from = grip(&v, b, 5);
+    let to = from + egui::vec2(0.0, 10.0 * v.px_per_mm);
+    common::prepare::drag(&mut h, from, to);
+    h.run_plan();
+    let after = page_of(&s, id);
+    assert!((after.width() - before.width()).abs() < 1e-9);
+    assert!(
+        (after.y0 - before.y0 - 10.0).abs() < 0.01,
+        "{before:?} {after:?}"
+    );
+    assert_eq!(common::undo_len(&s), undo + 1);
+}
+
+#[test]
+fn the_position_fields_of_a_pattern_are_its_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = pattern_window(&dir, |_, _| {});
+    let before = page_of(&s, id);
+    type_in_field(&mut h, "Width (mm)", "+=10");
+    let p = pattern_state(&s, id);
+    assert!(
+        (p["width_mm"].as_f64().unwrap() - (before.width() + 10.0)).abs() < 1e-9,
+        "{p} {before:?}"
+    );
+    // X and Y place the page's top-left.
+    let before = page_of(&s, id);
+    type_in_field(&mut h, "X (mm)", "+=5");
+    let after = page_of(&s, id);
+    assert!(
+        (after.x0 - before.x0 - 5.0).abs() < 1e-9,
+        "{before:?} {after:?}"
+    );
+    type_in_field(&mut h, "Y (mm)", &format!("{}", before.y0 + 7.0));
+    let after = page_of(&s, id);
+    assert!(
+        (after.y0 - before.y0 - 7.0).abs() < 1e-9,
+        "{before:?} {after:?}"
+    );
+}

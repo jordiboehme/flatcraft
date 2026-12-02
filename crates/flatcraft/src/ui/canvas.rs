@@ -16,6 +16,7 @@ use super::prepare::{Drag, NUDGE_BURST, Nudge, ObjView, PrepareState, SelectTool
 use super::theme::Tokens;
 use super::{Action, fonts};
 use flatcraft_core::document::ObjectId;
+use flatcraft_core::test_pattern::PatternSize;
 use flatcraft_engine::lasso::{self, Lasso, Outlines};
 
 /// Points per millimetre at 100 %: the CSS reference of 96 points per inch.
@@ -260,7 +261,148 @@ pub fn selection_look(snap: &Snapshot) -> SelectionLook {
 pub fn selection_box(snap: &Snapshot) -> Option<kurbo::Rect> {
     // Hidden members do not count while something shown is selected.
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
+    // One test pattern: its page, the box the person sizes.
+    if let Some(page) = snap
+        .lone_pattern(&ids)
+        .and_then(|id| snap.object(id))
+        .and_then(|o| o.page)
+    {
+        return Some(page);
+    }
     snap.box_of(&ids)
+}
+
+/// The hover card of a side handle of a test pattern (the spec's text).
+pub const PATTERN_HANDLE_CARD: &str = "Drag to fit your piece. The tests keep their size and rearrange to use the least material; the other side follows.";
+
+/// The live page of a [`Drag::PatternSize`] on the mat (mm), the opposite
+/// side fixed, and the tests' layout on it: one lookup in the pattern's
+/// cached width table. The release sends the same size, so the page and
+/// the places it shows are what the command makes.
+pub fn pattern_drag_layout(
+    snap: &Snapshot,
+    d: &Drag,
+) -> Option<(kurbo::Rect, flatcraft_engine::patterns::Layout)> {
+    let Drag::PatternSize { handle, start, .. } = d else {
+        return None;
+    };
+    let (tp, size) = pattern_drag_size(snap, d)?;
+    let f = flatcraft_engine::patterns::frontier(&tp.tests, &tp.ladder);
+    let layout = match size {
+        PatternSize::Width(w) => f.for_width(w),
+        PatternSize::Height(h) => f.for_height(h),
+    };
+    let (w, h) = (layout.page.x, layout.page.y);
+    let page = match handle {
+        // The left side: the right edge stays.
+        7 => kurbo::Rect::new(start.x1 - w, start.y0, start.x1, start.y0 + h),
+        // The top: the bottom edge stays.
+        4 => kurbo::Rect::new(start.x0, start.y1 - h, start.x0 + w, start.y1),
+        _ => kurbo::Rect::new(start.x0, start.y0, start.x0 + w, start.y0 + h),
+    };
+    Some((page, layout))
+}
+
+/// The pattern a [`Drag::PatternSize`] sizes and the size it sets now:
+/// the pointer's width or height, held at the smallest the tests allow
+/// and the most the command takes.
+fn pattern_drag_size<'a>(
+    snap: &'a Snapshot,
+    d: &Drag,
+) -> Option<(&'a flatcraft_core::test_pattern::TestPattern, PatternSize)> {
+    let Drag::PatternSize {
+        id,
+        handle,
+        start,
+        current,
+        ..
+    } = d
+    else {
+        return None;
+    };
+    let tp = snap.object(*id)?.test_pattern.as_ref()?;
+    let f = flatcraft_engine::patterns::frontier(&tp.tests, &tp.ladder);
+    let (raw, min) = match handle {
+        5 => (current.x - start.x0, f.min_width()),
+        7 => (start.x1 - current.x, f.min_width()),
+        6 => (current.y - start.y0, f.min_height()),
+        4 => (start.y1 - current.y, f.min_height()),
+        _ => return None,
+    };
+    // snapping: snap the packed page size
+    let v = raw
+        .max(min)
+        .min(flatcraft_engine::patterns::OPEN_HEIGHT_MM.max(min));
+    Some((
+        tp,
+        if handle % 2 == 1 {
+            PatternSize::Width(v)
+        } else {
+            PatternSize::Height(v)
+        },
+    ))
+}
+
+/// The `object.set_test_pattern` a side handle drag of a pattern sends
+/// when it ends: the size it shows, with the opposite side kept.
+fn pattern_size_action(snap: &Snapshot, d: &Drag) -> Option<Action> {
+    let Drag::PatternSize {
+        doc_id,
+        id,
+        handle,
+        start,
+        current,
+    } = d
+    else {
+        return None;
+    };
+    if *current == handle_points(*start)[*handle] {
+        return None;
+    }
+    let (_, size) = pattern_drag_size(snap, d)?;
+    let mut params = match size {
+        PatternSize::Width(w) => json!({ "id": id, "width_mm": w }),
+        PatternSize::Height(h) => json!({ "id": id, "height_mm": h }),
+    };
+    match handle {
+        7 => params["anchor"] = json!("top_right"),
+        4 => params["anchor"] = json!("bottom_left"),
+        _ => {}
+    }
+    Some(Action::run(*doc_id, "object.set_test_pattern", params))
+}
+
+/// Which handles the selection box has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Grips {
+    /// Corners, sides and the rotate zone.
+    All,
+    /// One test pattern on its own: the four sides, which set its width
+    /// or height. No corners, no rotate zone.
+    Sides,
+    /// A test pattern with other objects: no handles, it only moves.
+    None,
+}
+
+fn grips(snap: &Snapshot) -> Grips {
+    let ids: Vec<u64> = snap.selection.iter().copied().collect();
+    if snap.lone_pattern(&ids).is_some() {
+        Grips::Sides
+    } else if snap.pattern_why(&ids).is_some() {
+        Grips::None
+    } else {
+        Grips::All
+    }
+}
+
+/// Whether handle `i` is shown and grabbed for a box of `screen` size. A
+/// pattern's sides always show: it has no corners to crowd.
+fn grip_shown(grips: Grips, i: usize, screen: Rect) -> bool {
+    match grips {
+        Grips::All => handle_shown(i, screen),
+        Grips::Sides => i >= 4,
+        Grips::None => false,
+    }
 }
 
 /// The selection box as it is right now: during a drag, where the drag
@@ -273,6 +415,7 @@ pub fn live_box(snap: &Snapshot, st: &PrepareState) -> Option<kurbo::Rect> {
         Some(d @ Drag::Rotate { ids, .. }) => drag_turn(d)
             .and_then(|a| turned_box(snap, ids, a))
             .unwrap_or(b),
+        Some(d @ Drag::PatternSize { .. }) => pattern_drag_layout(snap, d).map_or(b, |(p, _)| p),
         _ => b,
     })
 }
@@ -704,9 +847,10 @@ fn hit_test(snap: &Snapshot, view: &CanvasView, at: Pos2) -> Hit {
         && selection_look(snap) == SelectionLook::Handles
     {
         let screen = view.rect_to_screen(b);
+        let grips = grips(snap);
         // The corners first: they win where handles overlap.
         for (i, c) in handle_points(b).into_iter().enumerate() {
-            if handle_shown(i, screen) && view.mm_to_screen(c).distance(at) <= HANDLE_PICK {
+            if grip_shown(grips, i, screen) && view.mm_to_screen(c).distance(at) <= HANDLE_PICK {
                 return Hit::Handle(i);
             }
         }
@@ -714,7 +858,7 @@ fn hit_test(snap: &Snapshot, view: &CanvasView, at: Pos2) -> Hit {
         // inside its own pick area (above). An object that is not selected
         // wins over the zone only near one of its outlines, and never one
         // that lies behind the whole selection (a backing piece).
-        if !screen.contains(at) {
+        if grips == Grips::All && !screen.contains(at) {
             for (i, c) in handle_points(b).into_iter().take(4).enumerate() {
                 if view.mm_to_screen(c).distance(at) <= ROTATE_REACH {
                     return outline_at(snap, view, at, b).map_or(Hit::Rotate(i), Hit::Object);
@@ -1079,8 +1223,15 @@ pub fn show(
         mat_rgb,
         1.0,
         ObjectLayer::Prepare(snap.cut.as_deref()),
+        match &st.drag {
+            Some(Drag::PatternSize { id, .. }) => Some(*id),
+            _ => None,
+        },
         |id| drag_preview(st.drag.as_ref(), snap, id),
     );
+    if let Some(d @ Drag::PatternSize { id, .. }) = &st.drag {
+        draw_pattern_drag(&painter, snap, &view, mat_rgb, *id, d);
+    }
     let mut did_not_fit = Vec::new();
     if let Some(p) = st.panel.as_ref() {
         // Packed once per change, for the ghosts, the fixed objects and
@@ -1227,7 +1378,12 @@ pub(crate) enum ObjectLayer<'a> {
 /// extra affine (a drag preview). `alpha` fades them (the Cut workspace
 /// draws toolpaths on top). An object that is skipped (not cut) is drawn
 /// dimmed with a dashed outline in its own colour (contrast rule), or not
-/// at all under the toolpaths. Returns what was drawn.
+/// at all under the toolpaths. `hidden` is left out (a test pattern being
+/// sized: its tests are drawn where they go). Returns what was drawn.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each is one input of the drawing"
+)]
 pub(crate) fn draw_objects(
     painter: &egui::Painter,
     snap: &Snapshot,
@@ -1235,6 +1391,7 @@ pub(crate) fn draw_objects(
     mat_rgb: [u8; 3],
     alpha: f32,
     layer: ObjectLayer<'_>,
+    hidden: Option<u64>,
     extra: impl Fn(u64) -> Option<kurbo::Affine>,
 ) -> super::cutview::Drawn {
     use super::cutview::Look;
@@ -1250,7 +1407,11 @@ pub(crate) fn draw_objects(
         ..Default::default()
     };
     let looks = cut.map(|c| c.looks(&snap.objects, |id| extra(id).is_some()));
-    for o in snap.objects.iter().filter(|o| o.visible) {
+    for o in snap
+        .objects
+        .iter()
+        .filter(|o| o.visible && Some(o.id) != hidden)
+    {
         if cut_preview && !o.cut_enabled {
             continue;
         }
@@ -1321,6 +1482,93 @@ pub(crate) fn draw_objects(
     }
     drawn
 }
+
+/// The tests of a pattern being sized, each at its place on the live
+/// page, in the colour the pattern is drawn in. Their outlines are cached
+/// per item; a frame only moves them.
+fn draw_pattern_drag(
+    painter: &egui::Painter,
+    snap: &Snapshot,
+    view: &CanvasView,
+    mat_rgb: [u8; 3],
+    id: u64,
+    d: &Drag,
+) {
+    let (Some(o), Some((page, layout))) = (snap.object(id), pattern_drag_layout(snap, d)) else {
+        return;
+    };
+    let Some(tp) = &o.test_pattern else { return };
+    let colour = if o.cut_enabled {
+        rgb(cut_colour(mat_rgb))
+    } else {
+        rgb(object_colour(None, mat_rgb)).gamma_multiply(0.6)
+    };
+    let stroke = Stroke::new(1.25, colour);
+    for place in &layout.places {
+        let paths = flatcraft_engine::patterns::item_paths(
+            place.test,
+            place.index,
+            &tp.ladder,
+            place.turned,
+        );
+        let at = page.origin().to_vec2() + place.origin.to_vec2();
+        for line in item_outline(&paths).iter() {
+            let pts: Vec<Pos2> = line.iter().map(|p| view.mm_to_screen(*p + at)).collect();
+            painter.add(egui::Shape::line(pts, stroke));
+        }
+    }
+}
+
+/// The flattened lines of one item's paths (see `patterns::item_paths`,
+/// whose `Arc` is cached for the process), cached by that `Arc`.
+fn item_outline(
+    paths: &std::sync::Arc<Vec<flatcraft_core::geometry::CutPath>>,
+) -> std::sync::Arc<Vec<Vec<kurbo::Point>>> {
+    type Outlines = std::collections::HashMap<
+        usize,
+        (
+            std::sync::Arc<Vec<flatcraft_core::geometry::CutPath>>,
+            std::sync::Arc<Vec<Vec<kurbo::Point>>>,
+        ),
+    >;
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Outlines>> = std::sync::OnceLock::new();
+    let key = std::sync::Arc::as_ptr(paths) as usize;
+    let mut cache = CACHE
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    // The entry holds the `Arc`, so its address is never reused.
+    if let Some((_, lines)) = cache.get(&key) {
+        return lines.clone();
+    }
+    let mut lines: Vec<Vec<kurbo::Point>> = Vec::new();
+    for p in paths.iter() {
+        let mut start = kurbo::Point::ZERO;
+        kurbo::flatten(p.path.iter(), OUTLINE_TOLERANCE_MM, |el| match el {
+            kurbo::PathEl::MoveTo(q) => {
+                start = q;
+                lines.push(vec![q]);
+            }
+            kurbo::PathEl::LineTo(q) => {
+                if let Some(l) = lines.last_mut() {
+                    l.push(q);
+                }
+            }
+            kurbo::PathEl::ClosePath => {
+                if let Some(l) = lines.last_mut() {
+                    l.push(start);
+                }
+            }
+            _ => {}
+        });
+    }
+    let lines = std::sync::Arc::new(lines);
+    cache.insert(key, (paths.clone(), lines.clone()));
+    lines
+}
+
+/// How closely a sized pattern's tests are drawn, in mm.
+const OUTLINE_TOLERANCE_MM: f64 = 0.05;
 
 /// The colour of the ghost preview's dashes.
 pub fn ghost_colour(mat: [u8; 3]) -> Color32 {
@@ -1579,8 +1827,9 @@ fn draw_selection(
         return Some(r);
     }
     painter.rect_stroke(r, 0.0, Stroke::new(1.5, pick), egui::StrokeKind::Outside);
+    let grips = grips(snap);
     for (i, c) in handle_points(b).into_iter().enumerate() {
-        if handle_shown(i, r) {
+        if grip_shown(grips, i, r) {
             let h = Rect::from_center_size(st.view.mm_to_screen(c), Vec2::splat(HANDLE * 2.0));
             painter.rect_filled(h, 1.0, pick);
         }
@@ -1647,6 +1896,7 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
         return;
     }
     let (title, card, why) = match hit {
+        Hit::Handle(_) if grips(snap) == Grips::Sides => ("Side handle", PATTERN_HANDLE_CARD, None),
         Hit::Handle(i) => {
             let ids: Vec<u64> = snap.selection.iter().copied().collect();
             let title = if i < 4 {
@@ -2011,6 +2261,21 @@ fn pointer(
             Hit::Rotate(_) | Hit::Handle(_) if look(hit, mods) == Look::Rotate => {
                 rotate_drag(snap, mm)
             }
+            Hit::Handle(i) if grips(snap) == Grips::Sides => {
+                let b = selection_box(snap).expect("a handle needs a selection");
+                let id = *snap.selection.iter().next().expect("one pattern");
+                let d = Drag::PatternSize {
+                    doc_id,
+                    id,
+                    handle: i,
+                    start: b,
+                    current: handle_points(b)[i],
+                };
+                // Builds the width table if no command has yet (once per
+                // test set); every later frame only looks it up.
+                pattern_drag_layout(snap, &d);
+                Some(d)
+            }
             Hit::Handle(i) => {
                 let b = selection_box(snap).expect("a handle needs a selection");
                 let ids: Vec<u64> = snap.selection.iter().copied().collect();
@@ -2056,6 +2321,7 @@ fn pointer(
         if let Some(
             Drag::Move { current, .. }
             | Drag::Scale { current, .. }
+            | Drag::PatternSize { current, .. }
             | Drag::Rotate { current, .. }
             | Drag::Frame { current, .. },
         ) = &mut st.drag
@@ -2078,7 +2344,7 @@ fn pointer(
         *flip = help::held(mods, PrepareKey::FlipKeepAspect);
         *centre = help::held(mods, PrepareKey::ScaleFromCentre);
     }
-    if let Some(Drag::Scale { handle, .. }) = &st.drag {
+    if let Some(Drag::Scale { handle, .. } | Drag::PatternSize { handle, .. }) = &st.drag {
         ui.ctx().set_cursor_icon(handle_cursor(*handle));
     }
     // Shift snaps the turn while rotating, up to the drop.
@@ -2105,6 +2371,11 @@ fn pointer(
             }
             Some(d @ Drag::Scale { .. }) => {
                 if let Some(a) = scale_action(&d) {
+                    actions.push(a);
+                }
+            }
+            Some(d @ Drag::PatternSize { .. }) => {
+                if let Some(a) = pattern_size_action(snap, &d) {
                     actions.push(a);
                 }
             }
