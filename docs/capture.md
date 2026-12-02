@@ -120,7 +120,7 @@ Decision:
 Run 0 (the connection) comes first in the session. All other runs follow this recipe:
 
 1. In Silhouette Studio: Page Setup panel, choose the mat or "No mat" for this run. Load the mat with the paper.
-2. Load the test pattern sheet and set the one setting that this run changes. Everything else stays at the baseline.
+2. Load the test pattern (Quick check or Everything) and set the one setting that this run changes. Everything else stays at the baseline.
 3. In Wireshark: Capture > Start (the blue fin). Wait two seconds.
 4. In Silhouette Studio: click Send. Let the Cameo cut until it stops.
 5. Wait two more seconds. In Wireshark: Capture > Stop.
@@ -161,7 +161,7 @@ The firmware string: the capture contains the `FG` question and its reply (for e
 
 ## Part 6: the run list
 
-The test pattern sheet comes from FlatCraft (command `tools.test_patterns`, the square sheet): numbered tests with a peel test, a square, circle and star for the blade offset, small details, a small "F", 100 mm rulers, V tips, an overcut pair, circles and an S-curve. If FlatCraft cannot make it yet, use a plain 50 mm square drawn in Studio and name the pattern `square50` instead of `sheet`.
+The test pattern sheet comes from FlatCraft (command `tools.test_patterns`, the Everything preset): numbered tests with a peel test, a square, circle and star for the blade offset, small details, a small "F", 100 mm rulers, V tips, an overcut pair, circles and an S-curve. If FlatCraft cannot make it yet, use a plain 50 mm square drawn in Studio and name the pattern `square50` instead of `sheet`.
 
 Baseline values: pick the ones Studio proposes for "copy paper" and write them in the note file. Low, mid and high are three clearly different values within the Cameo 2 range (speed 1-10, force 1-33).
 
@@ -252,6 +252,7 @@ the note file like for every other run.
 | 26 | `offset-series__<material>` | test cut: FlatCraft's `tools.offset_series` (0.15 to 0.45 mm) on each material; the tile with the cleanest corners and circles names the offset | What is the real blade offset? (19) |
 | 27 | `sheet__timing` | test cut: the test sheet at speed 1, 5 and 10, timed with a stopwatch from the first move to the home move | Does the time model hold? Compare with the simulator's estimate (20) |
 | 28 | `align__<length>` | test cut: an alignment stroke of 2, 3 and 5 mm outside the grid, near the first cut, then the corners of the first path measured | Where does the alignment stroke go, and how long is it? (21) |
+| 29 | `fx__mid-job` | capture and test cut: one job with two groups of shapes, an `FX` before each group with a different force, then the same as two separate jobs | Does the Cameo 2 apply a new `FX` in the middle of a job? If yes, the force ladder is one job; if no, one job per step. |
 
 The test cuts need FlatCraft's USB output, which comes in M3. Until then they wait; the capture
 runs (21, 24, 25) can be done with the rest of the session.
