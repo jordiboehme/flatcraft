@@ -959,6 +959,10 @@ fn a_simulator_send_plays_the_cut_and_toasts_at_the_end() {
         h.query_by_label(flatcraft::ui::timeline::HOLODECK)
             .is_some()
     );
+    // The note fits in the playback bar, beside the clock.
+    let note = h.get_by_label(flatcraft::ui::timeline::HOLODECK).rect();
+    let canvas = app(&h).ui.cut.canvas_rect;
+    assert!(note.right() <= canvas.right() + 1.0, "{note:?} {canvas:?}");
     // The clock reads in the plotter's time: the whole run is its estimate.
     let ctx = h.ctx.clone();
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
