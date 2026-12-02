@@ -452,8 +452,9 @@ pub fn job_changed() -> CommandError {
 
 /// The window's Send to a plotter that is not a simulator (File Output,
 /// USB, an export, the test machine): `job.send` of the document
-/// `doc_id`, clicked for `plotter_id`, as the person, on the document's
-/// machine. It freezes `planned`, the job the window planned and showed,
+/// `doc_id`, clicked for `plotter_id`, as the person, on the machine
+/// picked in the Cut bar (`machine_id`, see [`window_click`]) or else the
+/// document's machine. It freezes `planned`, the job the window planned and showed,
 /// when it is the job of the document as it is now, so a click does not
 /// plan again. Otherwise, with `plan`, the job is planned off the lock on
 /// a snapshot taken at the click; without `plan` it fails with
@@ -471,25 +472,14 @@ pub fn send_planned(
     session: &Mutex<Session>,
     doc_id: u64,
     plotter_id: &str,
+    machine_id: Option<&str>,
     planned: Option<Planned>,
     plan: bool,
 ) -> Result<Value, CommandError> {
     let id = "job.send";
-    let origin = Origin::User;
     let (click, planned, hook) = {
         let mut s = lock(session);
-        let index = s.doc_index(doc_id).map_err(|_| closed(id))?;
-        if index != s.active {
-            return Err(CommandError::Refused(SEND_NOT_ACTIVE.into()));
-        }
-        if s.docs[index].document.job.plotter_id != plotter_id {
-            return Err(CommandError::Refused(PLOTTER_CHANGED.into()));
-        }
-        begin(&mut s, origin);
-        let click = crate::jobs::send::click(&s, doc_id, None, None, origin)?;
-        if click.simulates() {
-            return Err(internal_error(id));
-        }
+        let click = window_click(&mut s, doc_id, plotter_id, machine_id)?;
         let now = crate::job::JobInput::unbuilt(&s)?;
         let planned = match planned {
             Some((input, job)) if input == now => Some((input, job)),
@@ -503,6 +493,57 @@ pub fn send_planned(
         None => compute(id, hook, || click.freeze(None)?.send())?,
     };
     Ok(sent.land(&mut lock(session)))
+}
+
+/// The window's Send when the job it showed is no longer the one of the
+/// document ([`send_planned`] said [`job_changed`]): with the same rules
+/// at the click, the job is queued at once as Preparing on its machine and
+/// planned there on a snapshot of the document as it is now
+/// ([`crate::jobs::send::Click::queue_preparing`]). Returns the job id;
+/// [`crate::jobs::send::prepared_reply`] gives the reply later.
+pub fn send_preparing(
+    session: &Mutex<Session>,
+    doc_id: u64,
+    plotter_id: &str,
+    machine_id: Option<&str>,
+) -> Result<crate::jobs::JobId, CommandError> {
+    let click = {
+        let mut s = lock(session);
+        window_click(&mut s, doc_id, plotter_id, machine_id)?
+    };
+    Ok(click.queue_preparing())
+}
+
+/// The click of the window's Send under the held lock: the document must
+/// still be active and on `plotter_id`. `machine_id` is the machine the
+/// person picked in the Cut bar; it counts only while it is a machine of
+/// that plotter preset (else the document's machine is used).
+fn window_click(
+    s: &mut Session,
+    doc_id: u64,
+    plotter_id: &str,
+    machine_id: Option<&str>,
+) -> Result<crate::jobs::send::Click, CommandError> {
+    let id = "job.send";
+    let origin = Origin::User;
+    let index = s.doc_index(doc_id).map_err(|_| closed(id))?;
+    if index != s.active {
+        return Err(CommandError::Refused(SEND_NOT_ACTIVE.into()));
+    }
+    if s.docs[index].document.job.plotter_id != plotter_id {
+        return Err(CommandError::Refused(PLOTTER_CHANGED.into()));
+    }
+    begin(s, origin);
+    let machine_id = machine_id.filter(|m| {
+        s.machines
+            .get(&crate::machines::MachineId((*m).to_string()))
+            .is_some_and(|m| m.profile_id == plotter_id)
+    });
+    let click = crate::jobs::send::click(s, doc_id, machine_id, None, origin)?;
+    if click.simulates() {
+        return Err(internal_error(id));
+    }
+    Ok(click)
 }
 
 /// The reply of a send to the simulator in the document at `index`, with

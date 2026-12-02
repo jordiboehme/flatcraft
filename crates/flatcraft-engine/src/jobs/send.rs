@@ -24,7 +24,7 @@ use flatcraft_device::{PlotterProfile, TransportSpec};
 use serde_json::{Value, json};
 
 use super::runner::JobRunner;
-use super::state::{FrozenJob, JobState, JobView, Payload};
+use super::state::{CheckReason, FrozenJob, JobId, JobState, JobView, Payload};
 use crate::commands::profile_error;
 use crate::gate::{self, GateDecision};
 use crate::job::{self, JobResult};
@@ -251,6 +251,34 @@ impl Click {
         })
     }
 
+    /// Steps 2 and 3 for a job that still has to be planned: it is queued
+    /// at once as Preparing on its machine, holding its place, and planned
+    /// on the snapshot on a thread of its own
+    /// ([`JobRunner::submit_preparing`]). [`prepared_reply`] gives the
+    /// reply once it is placed.
+    pub fn queue_preparing(self) -> JobId {
+        let runner = Arc::clone(&self.runner);
+        // Named as the frozen job will be, so its row does not change name.
+        let name = self.name.clone().unwrap_or_else(|| {
+            let stem = self
+                .snapshot
+                .doc_index(self.doc_id)
+                .ok()
+                .and_then(|i| self.snapshot.docs[i].path.as_ref())
+                .and_then(|p| p.file_stem())
+                .map(|n| n.to_string_lossy().into_owned());
+            job::sanitize_name(stem.as_deref().unwrap_or(job::DEFAULT_NAME))
+        });
+        let machine = self.machine.id.clone();
+        let origin = self.origin;
+        runner.submit_preparing(
+            name,
+            machine,
+            origin,
+            Box::new(move || self.freeze(None).map(|r| r.job)),
+        )
+    }
+
     fn ready(&self, job: &mut FrozenJob) {
         if let Some(name) = &self.name {
             job.name.clone_from(name);
@@ -288,61 +316,107 @@ impl Ready {
             doc_id,
         } = self;
         let instant = instant(&job.profile);
-        // The Simulator only plays a job: it is never the last sent one.
-        let last = job
-            .steps
-            .first()
-            .filter(|s| !matches!(s.payload, Payload::Simulate(_)))
-            .and_then(|s| s.result.clone());
+        let last = last_of(&job);
         let numbers = numbers(&job);
         let id = runner.submit(job);
         let lost = || CommandError::Failed(format!("internal: job {} is gone", id.0));
-        if !instant {
-            let view = runner.wait_placed(id).ok_or_else(lost)?;
-            return Ok(Sent {
-                value: placed_json(&view),
-                last,
-                doc_id,
-            });
+        let view = if instant {
+            runner.wait_settled(id)
+        } else {
+            runner.wait_placed(id)
         }
-        let view = runner.wait_settled(id).ok_or_else(lost)?;
-        // No folder to save into: the job waits for the person to pick one.
-        if matches!(view.state, JobState::Waiting(_)) {
-            return Ok(Sent {
-                value: placed_json(&view),
-                last,
-                doc_id,
-            });
-        }
-        let mut value = match &view.state {
-            JobState::Done => numbers,
-            JobState::Failed(reason) => return Err(CommandError::Failed(reason.clone())),
-            _ => return Err(CommandError::Failed(NOT_FINISHED.into())),
-        };
-        // The last sent job says what it wrote.
-        let last = last.map(|r| {
-            let mut r = Arc::unwrap_or_clone(r);
-            r.sent = Some(flatcraft_device::SendReport {
-                files: view.files.clone(),
-                bytes_sent: value["bytes_sent"].as_u64().unwrap_or(0) as usize,
-            });
-            Arc::new(r)
-        });
-        value["files"] = json!(view.files);
-        value["job_id"] = json!(view.id);
-        value["state"] = json!(state_name(&view.state));
-        if let Some(entry) = &view.cut_log_entry {
-            value["cut_log_entry"] = json!(entry);
-        }
-        if let Some(error) = &view.cut_log_error {
-            value["cut_log_error"] = json!(error);
-        }
-        Ok(Sent {
-            value,
+        .ok_or_else(lost)?;
+        reply(instant, numbers, last, &view, doc_id)
+    }
+}
+
+/// The job a send keeps as the document's last sent one: the built job
+/// of its first step. The Simulator only plays a job: it is never the
+/// last sent one.
+fn last_of(job: &FrozenJob) -> Option<Arc<JobResult>> {
+    job.steps
+        .first()
+        .filter(|s| !matches!(s.payload, Payload::Simulate(_)))
+        .and_then(|s| s.result.clone())
+}
+
+/// The reply of a send whose job `view` has found its place (a knife
+/// machine) or has settled (an instant machine): see [`Ready::send`].
+fn reply(
+    instant: bool,
+    numbers: Value,
+    last: Option<Arc<JobResult>>,
+    view: &JobView,
+    doc_id: u64,
+) -> Result<Sent, CommandError> {
+    // A knife job answers once placed; a file job without a folder to
+    // save into waits for the person to pick one.
+    if !instant || matches!(view.state, JobState::Waiting(_)) {
+        return Ok(Sent {
+            value: placed_json(view),
             last,
             doc_id,
-        })
+        });
     }
+    let mut value = match &view.state {
+        JobState::Done => numbers,
+        JobState::Failed(reason) => return Err(CommandError::Failed(reason.clone())),
+        _ => return Err(CommandError::Failed(NOT_FINISHED.into())),
+    };
+    // The last sent job says what it wrote.
+    let last = last.map(|r| {
+        let mut r = Arc::unwrap_or_clone(r);
+        r.sent = Some(flatcraft_device::SendReport {
+            files: view.files.clone(),
+            bytes_sent: value["bytes_sent"].as_u64().unwrap_or(0) as usize,
+        });
+        Arc::new(r)
+    });
+    value["files"] = json!(view.files);
+    value["job_id"] = json!(view.id);
+    value["state"] = json!(state_name(&view.state));
+    if let Some(entry) = &view.cut_log_entry {
+        value["cut_log_entry"] = json!(entry);
+    }
+    if let Some(error) = &view.cut_log_error {
+        value["cut_log_error"] = json!(error);
+    }
+    Ok(Sent {
+        value,
+        last,
+        doc_id,
+    })
+}
+
+/// The reply of a job queued with [`Click::queue_preparing`], once it is
+/// as far as [`Ready::send`] waits for: `None` while it is still prepared
+/// (or, on an instant machine, still runs). A plan that failed is the
+/// error. Never call it while holding the session lock.
+pub fn prepared_reply(
+    runner: &JobRunner,
+    id: JobId,
+    doc_id: u64,
+) -> Option<Result<Sent, CommandError>> {
+    let Some(view) = runner.get(id) else {
+        return Some(Err(CommandError::Failed(format!(
+            "internal: job {} is gone",
+            id.0
+        ))));
+    };
+    let job = match (&view.state, runner.frozen(id)) {
+        (JobState::Preparing, _) => return None,
+        (JobState::Failed(reason), None) => {
+            return Some(Err(CommandError::Failed(reason.clone())));
+        }
+        (_, Some(job)) => job,
+        (_, None) => return Some(Err(CommandError::Failed(NOT_FINISHED.into()))),
+    };
+    let instant = instant(&job.profile);
+    let folder = matches!(&view.state, JobState::Waiting(c) if c.reason == CheckReason::Folder);
+    if instant && view.state.is_active() && !folder {
+        return None;
+    }
+    Some(reply(instant, numbers(&job), last_of(&job), &view, doc_id))
 }
 
 impl Sent {

@@ -80,7 +80,7 @@ fn cut_bar_has_machine_material_cut_order_weeding_show() {
         ["Machine", "Material", "Cut order", "Weeding", "Show"]
     );
     for name in [
-        "Plotter",
+        "Machine",
         "Mat",
         "Material",
         "Speed",
@@ -300,7 +300,7 @@ fn cut_bar_folds_like_the_ribbon() {
         let debug = h.get_by_label("Debug panel").rect();
         assert!(window.contains_rect(debug), "{width}");
         // Machine never folds into a tile: its fields stay.
-        for name in ["Plotter", "Mat"] {
+        for name in ["Machine", "Mat"] {
             let r = h.get_by_label(name).rect();
             assert!(
                 window.contains_rect(r) && r.right() <= debug.left(),
@@ -600,9 +600,10 @@ fn every_cut_setting_is_reachable() {
             flatcraft::ui::outcome::rate_label(log.to_rate("copy-paper").unwrap()),
         )
     };
+    // The Job panel's Plotter is the Cut bar's Machine.
     let mut names: Vec<&str> = flatcraft::ui::inspector::job::SETTINGS
         .iter()
-        .map(|(_, n)| *n)
+        .map(|(_, n)| if *n == "Plotter" { "Machine" } else { *n })
         .collect();
     names.extend([
         tips.as_str(),
@@ -636,7 +637,7 @@ fn every_cut_setting_is_reachable() {
     }
     // The values used most are on the bar itself.
     for name in [
-        "Plotter",
+        "Machine",
         "Mat",
         "Material",
         "Speed",
@@ -1044,7 +1045,11 @@ fn a_speed_above_the_top_is_clamped_and_the_card_says_so() {
 fn cut_texts_have_no_em_dash() {
     let (_d, s, mut h) = cut_with_square();
     let mut texts: Vec<String> = [
-        cut_bar::PLOTTER_CARD,
+        cut_bar::MACHINE_CARD,
+        cut_bar::ADD_HEADING,
+        cut_bar::EXPORT_CARD,
+        cut::ASKS_WHERE,
+        cut::NO_MACHINE,
         cut_bar::BLADE_CARD,
         cut_bar::PICK_FIRST,
         cut_bar::SENDS_TO_CARD,
@@ -1308,7 +1313,7 @@ fn material_leads_its_group_with_the_larger_label() {
             .unwrap_or_else(|| panic!("no {name} in {texts:?}"))
     };
     assert_eq!(size("Material"), flatcraft::ui::metrics::TEXT_HEADING);
-    for other in ["Plotter", "Mat", "Speed", "Force"] {
+    for other in ["Machine", "Mat", "Speed", "Force"] {
         assert!(
             size(other) < size("Material"),
             "{other} {} {}",
@@ -1330,7 +1335,7 @@ fn the_plotter_name_is_never_cut_off() {
         snap.plotter.as_ref().unwrap().name,
         "File Output (GPGL Cameo 2)"
     );
-    let combo = h.get_by_label("Plotter").rect();
+    let combo = h.get_by_label("Machine").rect();
     let shown: Vec<String> = bar_texts(&h)
         .into_iter()
         .filter(|(_, _, _, r)| combo.contains(r.center()))
@@ -1351,4 +1356,146 @@ fn the_plotter_name_is_never_cut_off() {
         flatcraft::ui::simulate::LEGEND_COMMANDED.0,
         "Path sent to the plotter"
     );
+}
+
+// ---------------------------------------------------------------- machines
+
+use flatcraft_device::PresetInfo;
+use flatcraft_engine::machines::{MachineId, Machines};
+
+/// Adds a machine of the preset `profile` called `name` to the session
+/// and to `machines.toml`, as the combo's Add does.
+fn add_machine(s: &SharedSession, profile: &str, name: &str) -> MachineId {
+    let mut g = s.lock().unwrap();
+    let info = PresetInfo {
+        id: profile.into(),
+        name: name.into(),
+        system: true,
+        inherits: None,
+        simulator: false,
+        developer: false,
+        import_hint: None,
+    };
+    let dir = g.config_dir.clone();
+    let mut id = None;
+    let (fresh, written) = Machines::update(&dir, &g.machines, |m| id = Some(m.add(&info)));
+    written.unwrap();
+    g.machines = fresh;
+    id.unwrap()
+}
+
+fn open_machines(h: &mut AppHarness) {
+    h.get_by_label("Machine").click();
+    h.run_plan();
+}
+
+fn top(h: &AppHarness, name: &str) -> f32 {
+    h.get_by_label(name).rect().top()
+}
+
+#[test]
+fn the_machine_combo_lists_machines_simulators_and_add() {
+    let (_d, _s, mut h) = cut_with_square();
+    assert!(h.query_by_label("Plotter").is_none());
+    open_machines(&mut h);
+    // Your machines, then the simulators, then the kinds to add.
+    let mine = top(&h, "File Output");
+    let sim = top(&h, "Simulator (Silhouette Cameo 2)");
+    let add = top(&h, cut_bar::ADD_HEADING);
+    let cameo = top(&h, "Add Silhouette Cameo 2");
+    assert!(
+        mine < sim && sim < add && add < cameo,
+        "{mine} {sim} {add} {cameo}"
+    );
+    for kind in [
+        "Add Cricut Design Space (SVG)",
+        "Add Silhouette Studio Basic (DXF)",
+        "Add Silhouette Studio Designer (SVG)",
+        "Add Brother ScanNCut (SVG)",
+    ] {
+        assert!(top(&h, kind) > add, "{kind}");
+    }
+    // A kind you have a machine of is not offered again.
+    assert!(h.query_by_label("Add File Output (GPGL Cameo 2)").is_none());
+}
+
+#[test]
+fn picking_an_add_entry_adds_a_machine() {
+    let (dir, s, mut h) = cut_with_square();
+    open_machines(&mut h);
+    h.get_by_label("Add Cricut Design Space (SVG)").click();
+    h.run_plan();
+    h.run_plan();
+    // Added in the session and in machines.toml, and selected.
+    let on_disk = Machines::read(dir.path()).unwrap();
+    let added = on_disk
+        .list
+        .iter()
+        .find(|m| m.profile_id == "cricut-design-space-svg")
+        .expect("added to machines.toml");
+    assert_eq!(added.name, "Cricut Design Space (SVG)");
+    {
+        let g = s.lock().unwrap();
+        assert!(g.machines.get(&added.id).is_some());
+        assert_eq!(g.doc().document.job.plotter_id, "cricut-design-space-svg");
+    }
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Send to Cricut Design Space (SVG)")
+            .is_some()
+    );
+    // The kind is no longer offered.
+    open_machines(&mut h);
+    assert!(h.query_by_label("Add Cricut Design Space (SVG)").is_none());
+}
+
+#[test]
+fn test_machine_appears_only_with_developer() {
+    let (_d, s, mut h) = cut_with_square();
+    open_machines(&mut h);
+    assert!(h.query_by_label("Add Test machine").is_none());
+    close_list(&mut h);
+    add_machine(&s, "test-machine", "Workbench test");
+    h.run_plan();
+    open_machines(&mut h);
+    assert!(h.query_by_label("Workbench test").is_none());
+    close_list(&mut h);
+    // The test session's own preferences, never the person's.
+    s.lock().unwrap().prefs.developer = true;
+    h.run_plan();
+    open_machines(&mut h);
+    assert!(h.query_by_label("Workbench test").is_some());
+    assert!(h.query_by_label("Add Test machine").is_none());
+}
+
+#[test]
+fn export_machines_dim_the_material_values_with_a_reason() {
+    let (_d, s, mut h) = cut_with_square();
+    no_tooltip_delay(&mut h);
+    let dimmed = |h: &AppHarness, name: &str| h.get_by_label(name).accesskit_node().is_disabled();
+    for name in ["Material", "Speed", "Force", "Passes"] {
+        assert!(!dimmed(&h, name), "{name}");
+    }
+    add_machine(&s, "cricut-design-space-svg", "Cricut");
+    run(
+        &s,
+        "job.set_plotter",
+        json!({ "id": "cricut-design-space-svg" }),
+    );
+    h.run_plan();
+    let why = "Your Cricut Design Space sets the material and the cut settings.";
+    for name in ["Material", "Speed", "Force", "Passes"] {
+        assert!(dimmed(&h, name), "{name}");
+        let at = h.get_by_label(name).rect().center();
+        h.hover_at(at);
+        wait(&mut h, "the reason", |h| {
+            h.query_by_label_contains(why).is_some()
+        });
+        h.hover_at(egui::pos2(1.0, 1.0));
+        h.run_plan();
+    }
+    assert_eq!(
+        cut_bar::export_software("Silhouette"),
+        Some("Silhouette Studio")
+    );
+    assert_eq!(cut_bar::export_software("Brother"), Some("CanvasWorkspace"));
 }

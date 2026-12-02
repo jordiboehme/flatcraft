@@ -429,6 +429,7 @@ struct Resolved {
     plotters: HashMap<String, PlotterProfile>,
     materials: HashMap<String, MaterialProfile>,
     plotter_list: Option<Vec<PresetInfo>>,
+    developer_list: Option<Vec<PresetInfo>>,
 }
 
 impl Clone for ProfileStore {
@@ -827,6 +828,22 @@ impl ProfileStore {
                 .then_with(|| a.id.cmp(&b.id))
         });
         v
+    }
+
+    /// The developer presets (the test machine and its copies), which
+    /// [`ProfileStore::plotters`] leaves out: the window offers them only
+    /// while the developer switch is on. Cached like that list.
+    pub fn developer_plotters(&self) -> Vec<PresetInfo> {
+        if let Some(list) = &self.resolved().developer_list {
+            return list.clone();
+        }
+        let out: Vec<PresetInfo> = self
+            .infos(Kind::Plotter)
+            .into_iter()
+            .filter(|i| i.developer)
+            .collect();
+        self.resolved().developer_list = Some(out.clone());
+        out
     }
 
     /// The plotter presets, system ones first, each followed by its

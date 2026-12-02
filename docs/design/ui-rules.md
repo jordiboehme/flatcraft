@@ -66,7 +66,7 @@ These widths and heights stay where they are used, on purpose. Each sizes one su
 - Preset pages: `profiles_window::LIST_WIDTH` 176 (on the 8 grid; "Heat transfer vinyl (glitter)" fits on one line), the mat name field 160, the colour hex field 90, the override number field 96.
 - Dialogs and windows: `dialog::WIDTH` 440 and `BADGE` 36 (its icon 20); `about::WIDTH` 560, `BADGE_RADIUS` 12, `TEXT_LEFT` 72 and `TEXT_AT` (banner drawing); `import_dialog::PREVIEW_SIZE` 280 and its options column 260.
 - Toasts and bars: `toasts::WIDTH` 340, `MIN_WIDTH` 160, `MIN_STACK_HEIGHT` 48, the close ring `X` 20; `keep_pick::BAR_WIDTH` 420; `report::CARD_WIDTH` 360.
-- Cut bar: `cut_bar::COMBO_W` 168 (a combo box: plotter, mat, material, cut order), `COMBO_NARROW` 112 (the same while its group is icon-only, and always for Weed lines), `LIST_W` 296 (a footer's list, as wide as a right panel).
+- Cut bar: `cut_bar::COMBO_W` 168 (a combo box: machine, mat, material, cut order), `COMBO_NARROW` 112 (the same while its group is icon-only, and always for Weed lines), `LIST_W` 296 (a footer's list, as wide as a right panel).
 - Menus and cards: hover cards at most 280 (`groups::card_ui`); the context menu at least 190, a tab's menu 180, the ribbon's fold menu 220; the calculator hint at most 320.
 - Home: `home::MAX_WIDTH` 1080, `NEW_CARD_HEIGHT` 76, `NEW_CARD_MIN` 230, `ROW_HEIGHT` 60, `THUMB_BOX` 44, `SAMPLE_PICTURE` 170, `SAMPLE_CARD_MIN` 260.
 - Switcher list: `switcher::LIST_WIDTH` 380, `ROW_HEIGHT` 76.

@@ -173,6 +173,7 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
         ("simulation", app.ui.cut.sim.busy()),
         ("kept", app.ui.cut.kept.pending()),
         ("long command", app.long.busy()),
+        ("send", app.sends.busy()),
         ("hints", app.ui.prepare.object_hints.busy()),
         ("cut geometry", app.ui.prepare.cut_view.busy()),
         ("stencil check", app.ui.prepare.stencil_check.busy()),
@@ -192,6 +193,7 @@ pub fn landing(app: &FlatCraftApp) -> bool {
         || app.ui.cut.sim.busy()
         || app.ui.cut.kept.pending()
         || app.long.busy()
+        || app.sends.busy()
         || app.ui.prepare.object_hints.busy()
         || app.ui.prepare.cut_view.busy()
         || app.ui.prepare.stencil_check.busy()

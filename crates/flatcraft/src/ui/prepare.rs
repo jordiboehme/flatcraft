@@ -1049,6 +1049,8 @@ pub struct Snapshot {
     /// The folder File Output writes into for the document's plotter: the
     /// folder of its machine. `None` when the machine asks where to save.
     pub output_dir: Option<PathBuf>,
+    /// The machines the Cut bar offers and the one a send goes to.
+    pub choice: super::cut_bar::MachineChoice,
     pub config_dir: PathBuf,
     /// The document's project file, if it has one.
     pub project: Option<PathBuf>,
@@ -1268,6 +1270,8 @@ pub fn snapshot(app: &mut FlatCraftApp, ctx: &egui::Context) -> Snapshot {
 /// and the window repaints when it arrives.
 pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool) -> Snapshot {
     let busy = app.long.busy();
+    let picks = app.ui.cut.machine_pick.clone();
+    let runner;
     let cache = &mut app.ui.prepare.cache;
     let test_cut_cache = &mut app.ui.prepare.test_cut_cache;
     let cards_cache = &mut app.ui.prepare.cards_cache;
@@ -1389,6 +1393,13 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             }
             _ => None,
         };
+        let choice = super::cut_bar::MachineChoice::of(
+            &s,
+            picks.get(&doc_id),
+            &job.plotter_id,
+            plotter.as_ref(),
+        );
+        runner = Arc::clone(&s.jobs);
         Snapshot {
             doc_id: st.id(),
             busy,
@@ -1442,7 +1453,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                     .shared(cut_key)),
                 _ => JobInput::of(&s),
             }),
-            output_dir: plotter.as_ref().and_then(|p| s.machines.folder_for(&p.id)),
+            output_dir: choice.folder(),
+            choice,
             config_dir: s.config_dir.clone(),
             project: st.path.clone(),
             description: st.document.description.clone(),
@@ -1460,6 +1472,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             nothing_cut: HashMap::new(),
         }
     };
+    // The runner's jobs are read off the session lock.
+    snap.choice = std::mem::take(&mut snap.choice).with_jobs(&runner.jobs());
     let doc_id = snap.doc_id;
     for (i, input) in misses {
         let id = snap.objects[i].id;

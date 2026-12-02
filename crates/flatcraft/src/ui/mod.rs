@@ -38,6 +38,7 @@ pub mod rails;
 pub mod report;
 pub mod ribbon;
 pub mod rng;
+pub mod sends;
 pub mod settings;
 pub mod settings_window;
 pub mod simulate;
@@ -399,6 +400,12 @@ pub enum Action {
         doc_id: u64,
         plotter_id: String,
     },
+    /// The Cut bar's Add: adds a machine of the plotter preset `preset_id`
+    /// (`Machines::add`), saves it and picks it for the document `doc_id`.
+    AddMachine {
+        doc_id: u64,
+        preset_id: String,
+    },
     /// The Send key: sends the job of document `doc_id` like the Send
     /// button, only in Cut and only when the button could be pressed;
     /// otherwise a notice says why.
@@ -501,6 +508,8 @@ pub struct FlatCraftApp {
     /// The window's long commands (import, trace, reload, relink, open,
     /// export), run off the session lock on a worker, one at a time.
     pub long: long::LongJobs,
+    /// The sends the job runner still prepares, waiting for their reply.
+    pub sends: sends::Sends,
     /// The wait budget of the frame being drawn (see
     /// [`FlatCraftApp::frame_deadline`]); `None` between frames.
     pub frame_deadline: Option<Instant>,
@@ -579,6 +588,7 @@ impl FlatCraftApp {
             source_check: std::sync::Arc::new(flatcraft_engine::commands::sources::check_unlocked),
             source_check_job: None,
             long: long::LongJobs::new(ctx),
+            sends: sends::Sends::default(),
             frame_deadline: None,
             rng: rng::XorShift::default(),
             injected: Vec::new(),
@@ -957,10 +967,11 @@ impl FlatCraftApp {
     /// moment it ends, so the button comes back by itself.
     pub fn send_rest(&self, ctx: &egui::Context, doc_id: u64) -> Option<&'static str> {
         let now = (self.clock)();
-        let why = self
-            .ui
-            .cut
-            .send_rest(doc_id, self.long.sending(doc_id), now);
+        let why = self.ui.cut.send_rest(
+            doc_id,
+            self.long.sending(doc_id) || self.sends.sending(doc_id),
+            now,
+        );
         if why == Some(cut::SENT_JUST_NOW)
             && let Some((_, at)) = self.ui.cut.sent_at
         {
@@ -981,11 +992,12 @@ impl FlatCraftApp {
     /// A send to the simulator plans and simulates off the session lock
     /// on a worker, like the other long commands, and it only ever
     /// simulates (it checks the plotter again when it runs). Every other
-    /// send sends the job the Cut panel planned and shows, without
-    /// planning again under the lock; when the document changed since
-    /// (an agent, or a value committed by the click itself), it is planned
-    /// again on a worker ([`long::Work::Send`]), so the window never
-    /// freezes on Send.
+    /// send goes to the machine picked in the Cut bar (else the
+    /// document's machine) and sends the job the Cut panel planned and
+    /// shows, without planning again under the lock; when the document
+    /// changed since (an agent, or a value committed by the click itself),
+    /// it is queued at once as Preparing and planned on the runner
+    /// ([`sends`]), so the window never freezes on Send.
     fn send(&mut self, ctx: &egui::Context, doc_id: u64, plotter_id: &str) {
         if self.send_rest(ctx, doc_id).is_some() {
             return;
@@ -1019,29 +1031,111 @@ impl FlatCraftApp {
             return;
         }
         let planned = self.ui.cut.planned(doc_id);
+        let machine = self.ui.cut.machine_pick.get(&doc_id).map(|m| m.0.clone());
         let result = flatcraft_engine::unlocked::send_planned(
             &self.session,
             doc_id,
             plotter_id,
+            machine.as_deref(),
             planned,
             false,
         );
         match result {
+            // The plan shown is not the document's now: the job is queued
+            // as Preparing and planned on the runner; its reply comes in
+            // `pump_sends`.
             Err(e) if e == flatcraft_engine::unlocked::job_changed() => {
-                self.run_long(long::LongJob {
-                    work: long::Work::Send {
-                        doc_id,
-                        plotter_id: plotter_id.to_string(),
-                        material,
-                    },
-                    then,
-                });
+                match flatcraft_engine::unlocked::send_preparing(
+                    &self.session,
+                    doc_id,
+                    plotter_id,
+                    machine.as_deref(),
+                ) {
+                    // Send rests while it is prepared (`Sends::sending`),
+                    // and a moment after it went through.
+                    Ok(id) => {
+                        self.sends.watch(sends::Pending {
+                            id,
+                            doc_id,
+                            material,
+                        });
+                        self.pump_sends(ctx);
+                    }
+                    Err(e) => self.toast(Toast::error(person_text(&e))),
+                }
             }
             Err(e) => self.toast(Toast::error(person_text(&e))),
             Ok(v) => {
                 self.ui.cut.sent_at = Some((doc_id, (self.clock)()));
                 self.sent(&v, material);
             }
+        }
+    }
+
+    /// Takes the replies of the sends the runner prepared (see [`sends`])
+    /// and listens to the runner for repaints. Every frame calls it.
+    pub fn pump_sends(&mut self, ctx: &egui::Context) {
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        self.sends.listen(&runner, ctx);
+        for (pending, reply) in self.sends.take_ready(&runner) {
+            match reply {
+                Ok(sent) => {
+                    self.ui.cut.sent_at = Some((pending.doc_id, (self.clock)()));
+                    let v = sent.land(&mut lock(&self.session));
+                    self.sent(&v, pending.material);
+                }
+                Err(e) => self.toast(Toast::error(person_text(&e))),
+            }
+        }
+    }
+
+    /// The Cut bar's Add: a machine of the preset `preset_id`, saved with
+    /// the machines another FlatCraft may have stored meanwhile, and
+    /// picked for the document `doc_id` (its plotter preset becomes the
+    /// machine's, one undo step).
+    fn add_machine(&mut self, doc_id: u64, preset_id: &str) {
+        let added = {
+            let mut s = lock(&self.session);
+            let info = s
+                .profiles
+                .plotters()
+                .into_iter()
+                .chain(s.profiles.developer_plotters())
+                .find(|p| p.id == preset_id && !p.simulator);
+            info.map(|info| {
+                let mut id = None;
+                let (fresh, written) =
+                    flatcraft_engine::machines::Machines::update(&s.config_dir, &s.machines, |m| {
+                        id = Some(m.add(&info));
+                    });
+                s.machines = fresh;
+                (id, written)
+            })
+        };
+        let Some((Some(id), written)) = added else {
+            self.toast(Toast::error(format!(
+                "The plotter preset '{preset_id}' is gone, so no machine was added."
+            )));
+            return;
+        };
+        if let Err(e) = written {
+            self.toast(Toast::error(format!(
+                "The new machine works for now, but FlatCraft could not save it: {e}"
+            )));
+        }
+        self.ui.cut.machine_pick.insert(doc_id, id);
+        let current = {
+            let s = lock(&self.session);
+            s.doc_index(doc_id)
+                .ok()
+                .map(|i| s.docs[i].document.job.plotter_id.clone())
+        };
+        if current.is_some_and(|c| c != preset_id) {
+            self.run_on(
+                doc_id,
+                "job.set_plotter",
+                serde_json::json!({ "id": preset_id }),
+            );
         }
     }
 
@@ -1135,11 +1229,8 @@ impl FlatCraftApp {
         };
         // The test cut card of a send's material folds once it went
         // through, also when it landed in another tab.
-        if let Some((doc_id, material)) = job.work.send() {
+        if let Some(doc_id) = job.work.send() {
             self.ui.cut.sent_at = Some((doc_id, (self.clock)()));
-            if let Some(m) = material {
-                self.ui.sent_materials.push(m.to_string());
-            }
         }
         // The document the result landed in (the engine says so), which
         // is not the active one when the person switched tabs meanwhile.
@@ -1784,6 +1875,7 @@ impl FlatCraftApp {
                     self.run_on(doc_id, "tools.test_patterns", json!({ "layout": layout }));
                 }
             }
+            Action::AddMachine { doc_id, preset_id } => self.add_machine(doc_id, &preset_id),
             Action::Send { doc_id, plotter_id } => {
                 // The first send that goes through folds the test cut card
                 // of its material (in `sent`), never a failed one and never
@@ -2333,6 +2425,14 @@ impl FlatCraftApp {
     /// shows them in the file manager.
     /// `material` is the material of the send: its test cut card folds.
     fn sent(&mut self, result: &Value, material: Option<String>) {
+        // A machine with no folder to save into: the job waits for the
+        // person to pick one. Nothing was written yet.
+        if result["message"].as_str() == Some(flatcraft_engine::jobs::state::WAITING_FOR_FOLDER) {
+            self.toast(Toast::info(
+                flatcraft_engine::jobs::state::WAITING_FOR_FOLDER,
+            ));
+            return;
+        }
         if let Some(m) = material {
             self.ui.sent_materials.push(m);
         }
@@ -2698,6 +2798,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // One wait budget for the whole frame (long commands and the plan).
     app.frame_deadline = Some(Instant::now() + long::LONG_WAIT);
     app.pump_long();
+    app.pump_sends(&ctx);
     // A simulator send ends on a worker: its fold comes here.
     app.fold_sent(&ctx);
     // An import report that waited for its tab shows now that it is open.

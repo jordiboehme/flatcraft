@@ -722,6 +722,12 @@ impl JobRunner {
         self.lock().jobs.iter().map(Entry::view).collect()
     }
 
+    /// The frozen job of `id`, once it is planned; `None` for a job that
+    /// is still prepared, failed to plan, or is unknown.
+    pub fn frozen(&self, id: JobId) -> Option<Arc<FrozenJob>> {
+        self.lock().jobs.iter().find(|e| e.id == id)?.job.clone()
+    }
+
     pub fn get(&self, id: JobId) -> Option<JobView> {
         self.lock()
             .jobs
@@ -761,9 +767,6 @@ impl JobRunner {
         }
     }
 
-    /// Waits until job `id` has ended (done, failed, stopped or
-    /// cancelled) and returns it; `None` for an unknown job. Never call it
-    /// while holding the session lock: a listener may need that lock.
     /// Waits until job `id` has ended or waits for the person to pick a
     /// folder, and returns it; `None` for an unknown job. Never call it
     /// while holding the session lock.
@@ -780,6 +783,9 @@ impl JobRunner {
         }
     }
 
+    /// Waits until job `id` has ended (done, failed, stopped or
+    /// cancelled) and returns it; `None` for an unknown job. Never call it
+    /// while holding the session lock: a listener may need that lock.
     pub fn wait_finished(&self, id: JobId) -> Option<JobView> {
         let mut g = self.lock();
         loop {

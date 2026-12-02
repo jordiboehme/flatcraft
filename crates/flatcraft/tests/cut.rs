@@ -132,7 +132,7 @@ fn send_line(h: &mut AppHarness) -> String {
     let ctx = h.ctx.clone();
     let snap = flatcraft::ui::prepare::snapshot_with(app_mut(h), &ctx, true);
     let line = match flatcraft::ui::cut::send_gate(&app(h).ui.cut, &snap) {
-        Ok(()) => flatcraft::ui::cut::ready_line(&snap).to_string(),
+        Ok(()) => flatcraft::ui::cut::send_hint(&snap),
         Err(why) => why.to_string(),
     };
     assert!(painted_texts(h).contains(&line), "{line:?} not painted");
@@ -1344,8 +1344,9 @@ fn send_sends_the_job_the_panel_shows() {
 }
 
 /// When the document changed after the frame the person clicked in (an
-/// agent moved an object), Send plans the job again on a worker and sends
-/// the job of the document as it is now, never the older one.
+/// agent moved an object), Send queues the job as Preparing and plans it
+/// again on the runner, and sends the job of the document as it is now,
+/// never the older one.
 #[test]
 fn send_plans_again_off_the_lock_when_the_job_changed() {
     let dir = tempfile::tempdir().unwrap();
@@ -1368,7 +1369,7 @@ fn send_plans_again_off_the_lock_when_the_job_changed() {
             plotter_id: "file-output-gpgl-cameo2".into(),
         }],
     );
-    common::wait_for_long(&mut h);
+    common::wait_until(&mut h, |a| a.sends.busy());
     h.run_plan();
     let g = s.lock().unwrap();
     let sent = g.doc().last_sent().expect("sent");
@@ -1472,4 +1473,138 @@ fn a_long_plotter_name_is_shortened_on_the_send_button() {
         "{:?}",
         painted_texts(&h)
     );
+}
+
+// ---------------------------------------------------------------- machines
+
+use flatcraft_device::PresetInfo;
+use flatcraft_engine::machines::{MachineId, Machines};
+
+/// Adds a machine of the preset `profile` called `name`, saving into
+/// `folder` (none: it asks), to the session and `machines.toml`.
+fn add_machine(
+    s: &SharedSession,
+    profile: &str,
+    name: &str,
+    folder: Option<&std::path::Path>,
+) -> MachineId {
+    let mut g = s.lock().unwrap();
+    let info = PresetInfo {
+        id: profile.into(),
+        name: name.into(),
+        system: true,
+        inherits: None,
+        simulator: false,
+        developer: false,
+        import_hint: None,
+    };
+    let dir = g.config_dir.clone();
+    let mut id = None;
+    let (fresh, written) = Machines::update(&dir, &g.machines, |m| {
+        let new = m.add(&info);
+        if let Some(f) = folder
+            && let Some(m) = m.list.iter_mut().find(|m| m.id == new)
+        {
+            m.save_to = flatcraft_engine::machines::SaveTo::Remember(Some(f.to_path_buf()));
+        }
+        id = Some(new);
+    });
+    written.unwrap();
+    g.machines = fresh;
+    id.unwrap()
+}
+
+/// The line under the Send button.
+fn line_shows(h: &AppHarness, text: &str) -> bool {
+    h.query_by_label(text).is_some()
+}
+
+#[test]
+fn send_reads_send_to_the_machine_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let other = dir.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    add_machine(&s, "file-output-gpgl-cameo2", "Kitchen table", Some(&other));
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    // The document's machine: the first one of its plotter preset.
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Send to File Output")
+            .is_some()
+    );
+    // Pick the other machine of the same preset: Send names it and
+    // writes into its folder.
+    h.get_by_label("Machine").click();
+    h.run_plan();
+    h.get_by_label("Kitchen table").click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Send to Kitchen table")
+        .click();
+    h.run_plan();
+    common::wait_until(&mut h, |a| a.long.busy());
+    assert!(
+        files_in(&other).iter().any(|n| n.ends_with(".gpgl")),
+        "{:?}",
+        files_in(&other)
+    );
+    assert!(files_in(&dir.path().join("output")).is_empty());
+    // After a file job, the line under Send says where it went.
+    let written = format!("Written to {}.", other.display());
+    let start = std::time::Instant::now();
+    while !line_shows(&h, &written) {
+        assert!(start.elapsed() < Duration::from_secs(10), "{written}");
+        h.step();
+    }
+    // A machine without a folder yet asks where to save.
+    add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    h.get_by_label("Machine").click();
+    h.run_plan();
+    h.get_by_label("Spare").click();
+    h.run_plan();
+    assert!(
+        h.query_by_role_and_label(Role::Button, "Send to Spare")
+            .is_some()
+    );
+    assert!(line_shows(&h, flatcraft::ui::cut::ASKS_WHERE));
+}
+
+#[test]
+fn a_second_send_says_queued_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    s.lock().unwrap().prefs.developer = true;
+    add_machine(&s, "test-machine", "Workbench test", None);
+    run(&s, "job.set_plotter", json!({ "id": "test-machine" }));
+    let now = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+    let clock = now.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| {
+        a.with_clock(move || *clock.lock().unwrap())
+    });
+    to_cut(&mut h);
+    let send = "Send to Workbench test";
+    let wait_for = |h: &mut AppHarness, text: &str| {
+        let start = std::time::Instant::now();
+        while !line_shows(h, text) {
+            assert!(start.elapsed() < Duration::from_secs(10), "{text}");
+            h.step();
+        }
+    };
+    // The test machine waits at its start check: a second send queues.
+    h.get_by_role_and_label(Role::Button, send).click();
+    h.run_plan();
+    *now.lock().unwrap() += Duration::from_secs(2);
+    h.run_plan();
+    wait_for(&mut h, "Queued behind 1 job.");
+    h.get_by_role_and_label(Role::Button, send).click();
+    h.run_plan();
+    *now.lock().unwrap() += Duration::from_secs(2);
+    h.run_plan();
+    wait_for(&mut h, "Queued behind 2 jobs.");
+    let g = s.lock().unwrap();
+    let jobs = g.jobs.jobs();
+    assert_eq!(jobs.len(), 2);
+    assert!(jobs.iter().all(|j| j.machine_name == "Workbench test"));
 }
