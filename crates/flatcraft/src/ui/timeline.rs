@@ -10,7 +10,7 @@ use egui::Ui;
 
 use super::icons::Icon;
 use super::theme::Tokens;
-use super::{IconLook, icon_button, settings::set_name};
+use super::{IconLook, icon_button, metrics, settings::set_name};
 
 /// Shortest and longest playback of a whole job, in seconds.
 const PLAY_MIN_S: f64 = 2.0;
@@ -144,10 +144,6 @@ pub const CLOCK_CARD: &str = "How far into the job the head is, and how long the
 pub const HOLODECK: &str = "Cutting on the holodeck...";
 /// The hover card of [`HOLODECK`].
 pub const HOLODECK_CARD: &str = "Your send to the Simulator is playing at about the real speed of the plotter. Nothing is cut, no material is used. When it reaches the end, a note says it is done. Stop or a drag on the time slider ends it quietly. The time is an estimate.";
-/// Room for the clock beside the time slider, points.
-const CLOCK_ROOM: f32 = 200.0;
-/// More room while the holodeck note shows, points.
-const HOLODECK_ROOM: f32 = 190.0;
 
 /// Why the simulation timeline is dimmed.
 pub const SIM_NOTHING: &str = "Nothing to play yet: the simulation has not finished.";
@@ -371,7 +367,12 @@ pub fn show_sim(ui: &mut Ui, clock: &mut SimClock, has: bool, sent: bool, t: &To
             }
         }
         let holodeck = has && clock.send == Some(SendPlay::Playing);
-        let room = CLOCK_ROOM + if holodeck { HOLODECK_ROOM } else { 0.0 };
+        let room = metrics::TIMELINE_CLOCK_W
+            + if holodeck {
+                metrics::TIMELINE_NOTE_W
+            } else {
+                0.0
+            };
         let mut at = clock.t_mm.min(clock.total_mm);
         ui.spacing_mut().slider_width = (ui.available_width() - room).max(120.0);
         let resp = ui.add_enabled(

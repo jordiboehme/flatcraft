@@ -25,6 +25,7 @@ shape of the lock or a caret) may keep a local constant next to its drawing.
 | `INDENT` | 16 pt | Indent per group level in Objects. |
 | `RIGHT_PANEL_W` / `LEFT_PANEL_W` | 296 / 224 pt | Width a side panel opens with. |
 | `MACHINES_PANEL_W` | 340 pt | The Machines panel that slides over the right side. |
+| `TIMELINE_CLOCK_W` / `TIMELINE_NOTE_W` | 200 / 192 pt | Room beside the simulation's time slider for its clock / more room for the note while a send to the simulator plays. |
 | `ICON_COMPACT` / `ICON_BIG` / `ICON_SMALL` | 16 / 24 / 12 pt | Icons in compact places / big ribbon buttons and tiles / chevrons and a card's close X. |
 | `TEXT_BODY` (`body()`) | 12.5 pt | Body text: labels, values, rows. |
 | `TEXT_SECONDARY` (`secondary()`) | 12 pt | Summaries, notes, the heading's note; always `text_dim`. |
