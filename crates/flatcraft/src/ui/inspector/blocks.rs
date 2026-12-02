@@ -904,6 +904,78 @@ pub fn row_dimmed(
     }
 }
 
+/// A switch row: a switch and its label on one [`metrics::ROW`], the
+/// whole row one click target, so a long label is never cut short in a
+/// label column. The switch is a [`metrics::ICON_COMPACT`] box with a tick
+/// while it is on, centred in a [`metrics::CONTROL`] square. It reads as
+/// a checkbox named `label`, with its state, to a screen reader. With
+/// `why` it is dimmed and takes no click, and its hover card ends with
+/// `why`. Returns the row; a click on it means "switch it".
+pub fn switch_row(ui: &mut Ui, label: &str, card: &str, on: bool, why: Option<&str>) -> Response {
+    let enabled = why.is_none();
+    let text = match why {
+        Some(why) => format!("{card} {why}"),
+        None => card.to_string(),
+    };
+    let resp = ui
+        .add_enabled_ui(enabled, |ui| {
+            let w = ui.available_width();
+            let (rect, resp) = ui.allocate_exact_size(vec2(w, metrics::ROW), Sense::click());
+            resp.widget_info(|| {
+                egui::WidgetInfo::selected(egui::accesskit::Role::CheckBox, enabled, on, label)
+            });
+            set_name(ui, &resp, label);
+            if ui.is_rect_visible(rect) {
+                let tk = tokens(ui);
+                let v = ui.style().interact(&resp);
+                let slot = Rect::from_min_size(
+                    egui::pos2(rect.left(), rect.center().y - metrics::CONTROL / 2.0),
+                    vec2(metrics::CONTROL, metrics::CONTROL),
+                );
+                let size = metrics::ICON_COMPACT;
+                let b = Rect::from_center_size(slot.center(), vec2(size, size));
+                let p = ui.painter();
+                p.rect(
+                    b,
+                    v.corner_radius,
+                    v.bg_fill,
+                    egui::Stroke::new(metrics::HAIRLINE, tk.field_border),
+                    egui::StrokeKind::Inside,
+                );
+                if on {
+                    let c = b.shrink(metrics::SPACE_4);
+                    p.line(
+                        vec![
+                            egui::pos2(c.left(), c.center().y),
+                            egui::pos2(c.center().x - c.width() / 6.0, c.bottom()),
+                            egui::pos2(c.right(), c.top()),
+                        ],
+                        egui::Stroke::new(v.fg_stroke.width.max(metrics::HAIRLINE), tk.text),
+                    );
+                }
+                let left = slot.right() + metrics::SPACE_4;
+                one_line(
+                    p,
+                    label,
+                    metrics::body(),
+                    tk.text,
+                    egui::pos2(left, rect.center().y),
+                    (rect.right() - left).max(0.0),
+                    Align::LEFT,
+                );
+            }
+            resp
+        })
+        .inner;
+    let resp = if enabled {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        resp
+    };
+    groups::card(&resp, label, &text, None, false);
+    resp
+}
+
 /// A row of buttons (or links) after the dimmed label, for actions that
 /// belong together ("Align": six small buttons). The buttons keep their
 /// own names and cards; `card` is the label's. They wrap to more lines

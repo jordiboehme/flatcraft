@@ -221,6 +221,9 @@ pub struct FieldEdit {
     /// The value it showed, unrounded, for a relative edit (`+=10`);
     /// `None` when there was no single value (Mixed).
     pub value: Option<f64>,
+    /// The test pattern selected on its own, if it is one: W and H then
+    /// set its page (`object.set_test_pattern`).
+    pub pattern: Option<u64>,
 }
 
 /// Edit buffers of the Position and size fields (the ribbon's and the
@@ -1127,6 +1130,33 @@ impl Snapshot {
 
     pub fn object(&self, id: u64) -> Option<&ObjView> {
         self.objects.iter().find(|o| o.id == id)
+    }
+
+    /// The test pattern `ids` are, when they are one test pattern on its
+    /// own: its W and H set the pattern's page.
+    pub fn lone_pattern(&self, ids: &[u64]) -> Option<u64> {
+        match ids {
+            [id] if self.object(*id).is_some_and(ObjView::is_pattern) => Some(*id),
+            _ => None,
+        }
+    }
+
+    /// Why the objects `ids` cannot be scaled, turned, mirrored or linked
+    /// because a test pattern is among them, as the engine says it: one
+    /// pattern alone, or a pattern with others. `None` without a pattern.
+    pub fn pattern_why(&self, ids: &[u64]) -> Option<&'static str> {
+        use flatcraft_engine::commands::object::{PATTERN_IN_MIXED, PATTERN_LOCKED};
+        if !ids
+            .iter()
+            .any(|id| self.object(*id).is_some_and(ObjView::is_pattern))
+        {
+            return None;
+        }
+        Some(if ids.len() == 1 {
+            PATTERN_LOCKED
+        } else {
+            PATTERN_IN_MIXED
+        })
     }
 
     /// What moves as one in the selection: whole groups, and objects

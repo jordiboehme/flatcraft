@@ -272,6 +272,13 @@ fn not_ready(snap: &Snapshot, p: &ArrangePanel) -> Option<String> {
         return Some(why.into());
     }
     let (command, params) = p.params(snap);
+    // Linked copies share one size, and a test pattern's size is its own.
+    if command == "object.copies"
+        && params["linked"].as_bool() == Some(true)
+        && snap.selected().any(ObjView::is_pattern)
+    {
+        return Some(flatcraft_engine::commands::object::PATTERN_NO_LINKED_COPIES.into());
+    }
     // Copies are counted per unit: a whole group is copied as one.
     let n = snap.units().len() as u64;
     let too_many = |copies: u64| {

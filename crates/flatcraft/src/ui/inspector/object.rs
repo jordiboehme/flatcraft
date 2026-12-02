@@ -34,6 +34,7 @@ use super::super::tools::{self, Act, AlignMode, AlignTo, Setting};
 use super::super::{Action, canvas, groups, keep_pick, metrics, report, ribbon};
 use super::blocks::{self, HintButton, SourceValue};
 use super::job;
+use super::pattern;
 use flatcraft_engine::commands::group::ReorderTo;
 
 /// The accessible name of the Arrange section's header: the ribbon has
@@ -238,6 +239,12 @@ pub fn panel(
         None => HEADING_CARD.to_string(),
     };
     blocks::heading(ui, &title, &sub, &card);
+    // A test pattern on its own: its tests and its size come first.
+    if snap.selection.len() == 1
+        && let Some(o) = snap.selected().find(|o| o.is_pattern())
+    {
+        pattern::section(ui, snap, o, actions);
+    }
     cut(ui, st, snap, actions);
     position(ui, st, snap, actions);
     arrange(ui, st, snap, show_debug, actions);
@@ -524,7 +531,8 @@ fn position(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
             let b = canvas::live_box(snap, st);
             for (field, label) in FIELDS {
                 let card = ribbon::inspector_card(field);
-                let r = blocks::row(ui, label, &card, None, |ui| {
+                let why = ribbon::field_why(field, snap);
+                let r = blocks::row_dimmed(ui, label, &card, why, None, |ui| {
                     ribbon::inspector_field(ui, field, b, st, snap, actions)
                 });
                 match field {

@@ -79,7 +79,8 @@ struct NumberField<'a> {
     current: String,
     /// Its value, unrounded, for a relative edit; `None` while Mixed.
     value: Option<f64>,
-    enabled: bool,
+    /// Why it is dimmed, or `None` when it takes a value.
+    why: Option<&'static str>,
 }
 
 impl SizeField {
@@ -133,6 +134,7 @@ fn number_field_of(
     b: Option<kurbo::Rect>,
 ) -> NumberField<'static> {
     let any = !snap.selection.is_empty();
+    let why = field_why(field, snap);
     let nf = |label, widest, name, setting, value: Option<f64>| NumberField {
         field,
         label,
@@ -143,7 +145,7 @@ fn number_field_of(
         setting,
         current: value.map(mm).unwrap_or_default(),
         value,
-        enabled: any,
+        why,
     };
     match field {
         SizeField::X => nf(
@@ -216,6 +218,22 @@ fn card_of(field: SizeField, setting: Setting) -> String {
 /// Why the fields are dimmed.
 const SELECT_FIRST: &str = "Select something first.";
 
+/// Why the Position and size field `field` is dimmed now, or `None` when
+/// it takes a value. A test pattern is never scaled or turned: alone, its
+/// W and H set its page; with other objects, W and H are dimmed too.
+pub fn field_why(field: SizeField, snap: &Snapshot) -> Option<&'static str> {
+    if snap.selection.is_empty() {
+        return Some(SELECT_FIRST);
+    }
+    let ids: Vec<u64> = snap.selection.iter().copied().collect();
+    let why = snap.pattern_why(&ids)?;
+    match field {
+        SizeField::X | SizeField::Y => None,
+        SizeField::Width | SizeField::Height => snap.lone_pattern(&ids).is_none().then_some(why),
+        SizeField::Percent | SizeField::Angle => Some(why),
+    }
+}
+
 /// Draws a number field of the ribbon: its label, then the field. It shows
 /// `current` while it is not being edited and never overwrites what the
 /// person types. The typed value counts when the field loses the focus
@@ -223,7 +241,8 @@ const SELECT_FIRST: &str = "Select something first.";
 /// puts the shown value back. It is always as wide as its text, and at
 /// least as wide as [`WIDEST_MM`], so no digit is cut.
 fn number_field(ui: &mut Ui, nf: NumberField, cx: &mut Cx) -> egui::Rect {
-    let why = (!nf.enabled).then_some(SELECT_FIRST);
+    let why = nf.why;
+    let enabled = why.is_none();
     let l = match nf.icon {
         Some(icon) => {
             let tex = super::icons::texture(ui.ctx(), icon, LABEL_ICON);
@@ -232,11 +251,11 @@ fn number_field(ui: &mut Ui, nf: NumberField, cx: &mut Cx) -> egui::Rect {
                 egui::Vec2::splat(LABEL_ICON),
             ))
             .sense(egui::Sense::hover());
-            if !nf.enabled {
+            if !enabled {
                 img = img.tint(ui.visuals().weak_text_color());
             }
             let r = ui.add(img);
-            r.widget_info(|| WidgetInfo::labeled(Role::Label, nf.enabled, nf.label));
+            r.widget_info(|| WidgetInfo::labeled(Role::Label, enabled, nf.label));
             r
         }
         None => ui.label(nf.label),
@@ -350,13 +369,15 @@ fn field_edit(
                 e.doc_id = snap.doc_id;
                 e.ids = snap.selection.iter().copied().collect();
                 e.free = canvas::free_aspect(snap, &e.ids);
+                e.pattern = snap.lone_pattern(&e.ids);
             }
         }
     }
     let buf = nf.field.buf(fields);
     let w = width(ui, buf);
+    let enabled = nf.why.is_none();
     let resp = ui.add_enabled(
-        nf.enabled,
+        enabled,
         egui::TextEdit::singleline(buf)
             .id(id)
             .hint_text(nf.hint)
@@ -395,6 +416,7 @@ fn field_edit(
                     shown: nf.current,
                     doc_id: snap.doc_id,
                     free: canvas::free_aspect(snap, &ids),
+                    pattern: snap.lone_pattern(&ids),
                     ids,
                     value: nf.value,
                 });
@@ -403,7 +425,7 @@ fn field_edit(
     } else if editing {
         // Enter with a text it cannot read stays in the field.
         let enter = calc::keys(ui.ctx()).0;
-        finish_edit(ui.ctx(), st, actions, enter && nf.enabled);
+        finish_edit(ui.ctx(), st, actions, enter && enabled);
     }
     resp
 }
@@ -477,6 +499,23 @@ fn finish_edit(ctx: &egui::Context, st: &mut PrepareState, actions: &mut Vec<Act
 /// document it was typed for.
 fn size_action(f: &Fields, edit: &FieldEdit, v: f64) -> Option<Action> {
     let ids = &edit.ids;
+    // A test pattern on its own: W or H set its page, the tests
+    // rearrange and the other side follows.
+    if let Some(id) = edit.pattern
+        && v > 0.0
+        && matches!(edit.field, SizeField::Width | SizeField::Height)
+    {
+        let key = if edit.field == SizeField::Width {
+            "width_mm"
+        } else {
+            "height_mm"
+        };
+        return Some(Action::RunIn {
+            doc_id: edit.doc_id,
+            command: "object.set_test_pattern",
+            params: json!({ "id": id, key: v }),
+        });
+    }
     let single = ids.len() == 1;
     let params = match edit.field {
         SizeField::X => json!({ "ids": ids, "x_mm": v }),
@@ -1316,13 +1355,15 @@ pub fn keep_aspect(
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
     let any = !ids.is_empty();
     let forced = canvas::aspect_lock(snap, &ids).filter(|_| any);
+    // A test pattern keeps its tests' size: no aspect to keep.
+    let pattern = snap.pattern_why(&ids);
     // With linked copies selected the card says how they follow.
     let card = if snap.selected().any(|o| o.link_group.is_some()) {
         Setting::KeepAspectLinked
     } else {
         Setting::KeepAspect
     };
-    let why = forced.or((!any).then_some(SELECT_FIRST));
+    let why = pattern.or(forced).or((!any).then_some(SELECT_FIRST));
     let enabled = why.is_none();
     let on = forced.is_some() || st.fields.keep_aspect;
 

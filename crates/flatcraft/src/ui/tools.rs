@@ -1132,16 +1132,23 @@ impl Tool {
                     None
                 }
             }
-            Act::Duplicate
-            | Act::Delete
-            | Act::MoveCopy
-            | Act::Rotate
+            Act::Duplicate | Act::Delete | Act::MoveCopy | Act::Align(_, AlignTo::Area) => {
+                (n == 0).then_some(SELECT)
+            }
+            // A test pattern is never turned or mirrored, nor copied round a
+            // circle (each copy turns), as the engine refuses.
+            Act::Rotate
             | Act::RotateLeft
             | Act::RotateRight
             | Act::MirrorHorizontal
             | Act::MirrorVertical
-            | Act::Align(_, AlignTo::Area)
-            | Act::CircularPattern => (n == 0).then_some(SELECT),
+            | Act::CircularPattern => {
+                if n == 0 {
+                    Some(SELECT)
+                } else {
+                    snap.pattern_why(ids)
+                }
+            }
         }
     }
 

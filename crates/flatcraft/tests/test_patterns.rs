@@ -344,3 +344,556 @@ fn the_arrange_preview_never_turns_a_pattern() {
     assert_eq!(r["turned"], json!([]), "{r}");
     assert_eq!(r["did_not_fit"], json!([id]), "{r}");
 }
+
+// ---------------------------------------------------------------- the section
+
+use egui::accesskit::Toggled;
+use egui_kittest::kittest::NodeT as _;
+use flatcraft::ui::inspector::pattern::{
+    self, LADDER_WAITS, LAST_TEST, SECTION_CARD, preset_card, test_card,
+};
+use flatcraft_core::test_pattern::PatternTest;
+use flatcraft_engine::commands::object::{
+    PATTERN_IN_MIXED, PATTERN_LOCKED, PATTERN_NO_LINKED_COPIES,
+};
+
+fn run(s: &flatcraft_mcp::SharedSession, id: &str, params: serde_json::Value) -> serde_json::Value {
+    s.lock().unwrap().execute(id, params, Origin::User).unwrap()
+}
+
+/// A tall Prepare window with the right panel open and a Quick check
+/// selected; `setup` runs on the session first. Cards show at once.
+fn pattern_window(
+    dir: &tempfile::TempDir,
+    setup: impl FnOnce(&flatcraft_mcp::SharedSession, u64),
+) -> (flatcraft_mcp::SharedSession, common::AppHarness, u64) {
+    let s = session(dir);
+    s.lock().unwrap().prefs.panel_settings = flatcraft_engine::prefs::PanelUser::Open;
+    let id = run(&s, "tools.test_patterns", json!({}))["id"]
+        .as_u64()
+        .unwrap();
+    setup(&s, id);
+    let mut h = harness_sized(dir, s.clone(), [1600.0, 1400.0], 8, |a| a);
+    common::to_prepare(&mut h);
+    common::wait_for_workers(&mut h);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    h.run_plan();
+    (s, h, id)
+}
+
+/// The pattern `id` as `document.state` lists it.
+fn pattern_state(s: &flatcraft_mcp::SharedSession, id: u64) -> serde_json::Value {
+    let state = run(s, "document.state", json!({}));
+    state["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == json!(id))
+        .unwrap()["test_pattern"]
+        .clone()
+}
+
+fn tests_of(s: &flatcraft_mcp::SharedSession, id: u64) -> std::collections::BTreeSet<PatternTest> {
+    let st = s.lock().unwrap();
+    st.doc()
+        .document
+        .get(flatcraft_core::document::ObjectId(id))
+        .unwrap()
+        .test_pattern
+        .as_ref()
+        .unwrap()
+        .tests
+        .clone()
+}
+
+/// Hovers the node `role` named `label` and tells whether a shown text
+/// contains `text`; then moves the pointer away.
+fn card_says(h: &mut common::AppHarness, role: Role, label: &str, text: &str) -> bool {
+    h.get_by_role_and_label(role, label).hover();
+    h.run_plan();
+    h.run_plan();
+    let found = h.query_all_by_label_contains(text).next().is_some();
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    found
+}
+
+fn switch<'a>(h: &'a common::AppHarness, t: PatternTest) -> egui_kittest::Node<'a> {
+    h.get_by_role_and_label(Role::CheckBox, t.label())
+}
+
+#[test]
+fn the_section_lists_every_test_with_its_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _) = pattern_window(&dir, |_, _| {});
+    // The section, titled as Troubleshoot names it, with its card.
+    assert_eq!(pattern::TITLE, "Test pattern");
+    assert!(!SECTION_CARD.contains('\u{2014}'));
+    assert!(card_says(&mut h, Role::Button, pattern::NAME, SECTION_CARD));
+    let switches = h
+        .query_all_by_role(Role::CheckBox)
+        .filter(|n| {
+            PatternTest::ALL
+                .iter()
+                .any(|t| n.accesskit_node().label().as_deref() == Some(t.label()))
+        })
+        .count();
+    assert_eq!(switches, 11);
+    for t in PatternTest::ALL {
+        let card = test_card(t);
+        assert!(!card.is_empty(), "{t:?}");
+        assert!(!card.contains('\u{2014}'), "{t:?}");
+        assert!(card_says(&mut h, Role::CheckBox, t.label(), card), "{t:?}");
+    }
+    for p in Preset::ALL {
+        assert!(!preset_card(p).is_empty());
+        assert!(!preset_card(p).contains('\u{2014}'));
+        assert!(
+            card_says(&mut h, Role::Button, p.name(), preset_card(p)),
+            "{p:?}"
+        );
+    }
+    // The switches that are on are the Quick check's.
+    for t in PatternTest::ALL {
+        let on = Preset::QuickCheck.tests(LADDER_AVAILABLE).contains(&t);
+        let want = if on { Toggled::True } else { Toggled::False };
+        assert_eq!(
+            switch(&h, t).accesskit_node().toggled(),
+            Some(want),
+            "{t:?}"
+        );
+    }
+}
+
+#[test]
+fn the_ladder_switch_is_dimmed_and_says_why() {
+    // Once Steps exists, this test changes with the switch.
+    const { assert!(!LADDER_AVAILABLE) };
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _) = pattern_window(&dir, |_, _| {});
+    assert!(
+        switch(&h, PatternTest::ForceLadder)
+            .accesskit_node()
+            .is_disabled()
+    );
+    assert!(card_says(
+        &mut h,
+        Role::CheckBox,
+        PatternTest::ForceLadder.label(),
+        LADDER_WAITS
+    ));
+    for field in ["Start force", "Step", "Squares"] {
+        let n = h.get_by_role_and_label(Role::TextInput, field);
+        assert!(n.accesskit_node().is_disabled(), "{field}");
+        assert!(
+            card_says(&mut h, Role::TextInput, field, LADDER_WAITS),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn a_switch_is_one_undo_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = pattern_window(&dir, |_, _| {});
+    let undo = common::undo_len(&s);
+    switch(&h, PatternTest::SCurve).click();
+    h.run_plan();
+    assert!(tests_of(&s, id).contains(&PatternTest::SCurve));
+    assert_eq!(common::undo_len(&s), undo + 1);
+    h.run_plan();
+    assert_eq!(
+        switch(&h, PatternTest::SCurve).accesskit_node().toggled(),
+        Some(Toggled::True)
+    );
+    run(&s, "edit.undo", json!({}));
+    assert!(!tests_of(&s, id).contains(&PatternTest::SCurve));
+    assert_eq!(tests_of(&s, id), Preset::QuickCheck.tests(LADDER_AVAILABLE));
+}
+
+#[test]
+fn presets_show_which_one_matches() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = pattern_window(&dir, |_, _| {});
+    let picked = |h: &common::AppHarness| -> Vec<Preset> {
+        Preset::ALL
+            .into_iter()
+            .filter(|p| {
+                h.get_by_role_and_label(Role::Button, p.name())
+                    .accesskit_node()
+                    .toggled()
+                    == Some(Toggled::True)
+            })
+            .collect()
+    };
+    assert_eq!(picked(&h), vec![Preset::QuickCheck]);
+    let undo = common::undo_len(&s);
+    h.get_by_role_and_label(Role::Button, Preset::Everything.name())
+        .click();
+    h.run_plan();
+    h.run_plan();
+    assert_eq!(tests_of(&s, id), Preset::Everything.tests(LADDER_AVAILABLE));
+    assert_eq!(common::undo_len(&s), undo + 1);
+    assert_eq!(picked(&h), vec![Preset::Everything]);
+    switch(&h, PatternTest::Circles).click();
+    h.run_plan();
+    h.run_plan();
+    assert!(!tests_of(&s, id).contains(&PatternTest::Circles));
+    assert_eq!(picked(&h), Vec::<Preset>::new());
+}
+
+#[test]
+fn the_last_test_stays_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = pattern_window(&dir, |s, id| {
+        run(
+            s,
+            "object.set_test_pattern",
+            json!({ "id": id, "preset": "force_only" }),
+        );
+    });
+    assert_eq!(tests_of(&s, id), [PatternTest::Peel].into());
+    let peel = switch(&h, PatternTest::Peel);
+    assert!(peel.accesskit_node().is_disabled());
+    assert_eq!(peel.accesskit_node().toggled(), Some(Toggled::True));
+    assert!(card_says(
+        &mut h,
+        Role::CheckBox,
+        PatternTest::Peel.label(),
+        LAST_TEST
+    ));
+    // The others can still be switched on.
+    assert!(
+        !switch(&h, PatternTest::Offset)
+            .accesskit_node()
+            .is_disabled()
+    );
+}
+
+/// Types `text` into the text field named `label` and presses Enter.
+fn type_in_field(h: &mut common::AppHarness, label: &str, text: &str) {
+    h.get_by_role_and_label(Role::TextInput, label).click();
+    h.run_plan();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_plan();
+    h.get_by_role_and_label(Role::TextInput, label)
+        .type_text(text);
+    h.run_plan();
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    h.run_plan();
+}
+
+#[test]
+fn typing_a_width_repacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = pattern_window(&dir, |_, _| {});
+    let undo = common::undo_len(&s);
+    type_in_field(&mut h, "Width", "150");
+    let p = pattern_state(&s, id);
+    let tests = tests_of(&s, id);
+    let ladder = s
+        .lock()
+        .unwrap()
+        .doc()
+        .document
+        .get(flatcraft_core::document::ObjectId(id))
+        .unwrap()
+        .test_pattern
+        .as_ref()
+        .unwrap()
+        .ladder;
+    let f = flatcraft_engine::patterns::frontier(&tests, &ladder);
+    assert_eq!(p["width_mm"].as_f64(), Some(150.0), "{p}");
+    let want = f.for_width(150.0).page.y;
+    assert!(
+        (p["height_mm"].as_f64().unwrap() - want).abs() < 1e-9,
+        "{p} {want}"
+    );
+    assert_eq!(common::undo_len(&s), undo + 1);
+    // The height field follows, and typing a height gives the narrowest
+    // width for it.
+    let h_mm = f.min_height() + 20.0;
+    type_in_field(&mut h, "Height", &format!("{h_mm}"));
+    let p = pattern_state(&s, id);
+    let want = f.for_height(h_mm).page.x;
+    assert!(
+        (p["width_mm"].as_f64().unwrap() - want).abs() < 1e-9,
+        "{p} {want}"
+    );
+    // Below the smallest is refused and says the smallest.
+    type_in_field(&mut h, "Width", "20");
+    let p2 = pattern_state(&s, id);
+    assert_eq!(p2["width_mm"], p["width_mm"]);
+}
+
+#[test]
+fn rotate_and_mirror_are_dimmed_for_a_pattern() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = pattern_window(&dir, |s, _| {
+        // Rotate... and Mirror vertically on the ribbon too.
+        s.lock()
+            .unwrap()
+            .update_prefs(|p| {
+                for pin in ["rotate", "mirror.vertical"] {
+                    if !p.ribbon_pins.iter().any(|x| x == pin) {
+                        p.ribbon_pins.push(pin.into());
+                    }
+                }
+            })
+            .unwrap();
+    });
+    // The big Rotate button is named without its dots.
+    for name in [
+        "Rotate",
+        "Rotate -90",
+        "Rotate +90",
+        "Mirror horizontally",
+        "Mirror vertically",
+    ] {
+        let b = h.get_by_role_and_label(Role::Button, name);
+        assert!(b.accesskit_node().is_disabled(), "{name}");
+        assert!(
+            card_says(&mut h, Role::Button, name, PATTERN_LOCKED),
+            "{name}"
+        );
+    }
+    // Position and size: the scale and the angle are dimmed with the
+    // reason, Keep aspect too; W and H set the pattern's page.
+    for name in ["Scale (%)", "Angle (degrees)"] {
+        let f = h.get_by_role_and_label(Role::TextInput, name);
+        assert!(f.accesskit_node().is_disabled(), "{name}");
+        assert!(
+            card_says(&mut h, Role::TextInput, name, PATTERN_LOCKED),
+            "{name}"
+        );
+    }
+    let lock = h
+        .query_all_by_role_and_label(Role::CheckBox, "Keep aspect")
+        .next()
+        .unwrap();
+    assert!(lock.accesskit_node().is_disabled());
+    assert!(
+        !h.get_by_role_and_label(Role::TextInput, "Width (mm)")
+            .accesskit_node()
+            .is_disabled()
+    );
+    let undo = common::undo_len(&s);
+    type_in_field(&mut h, "Width (mm)", "200");
+    let p = pattern_state(&s, id);
+    assert_eq!(p["width_mm"].as_f64(), Some(200.0), "{p}");
+    assert_eq!(p["size"], json!({ "width_mm": 200.0 }), "{p}");
+    assert_eq!(common::undo_len(&s), undo + 1);
+}
+
+#[test]
+fn every_way_to_turn_or_scale_a_pattern_is_dimmed() {
+    use flatcraft::ui::arrange::{self, PanelKind};
+    use flatcraft::ui::context_menu::{self, Item};
+    use flatcraft::ui::menu_model::{Cmd, MenuInput, MenuModel};
+    use flatcraft::ui::tools;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = pattern_window(&dir, |_, _| {});
+    let square = import_square(&s);
+    // A second pattern like the first: the same design, so Link copies
+    // is offered for the two.
+    let twin = run(&s, "tools.test_patterns", json!({}))["id"]
+        .as_u64()
+        .unwrap();
+    for (ids, want) in [
+        (vec![id], PATTERN_LOCKED),
+        (vec![id, square], PATTERN_IN_MIXED),
+        (vec![id, twin], PATTERN_IN_MIXED),
+    ] {
+        run(&s, "object.select", json!({ "ids": ids }));
+        h.run_plan();
+        h.run_plan();
+        let ctx = h.ctx.clone();
+        let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+        let st = app(&h).ui.prepare.clone();
+        // The context menu.
+        let items: Vec<Item> = context_menu::items(&snap, &st, &ids)
+            .into_iter()
+            .flatten()
+            .collect();
+        for item in [
+            Item::RotateLeft,
+            Item::RotateRight,
+            Item::MirrorHorizontal,
+            Item::MirrorVertical,
+        ] {
+            assert!(items.contains(&item), "{item:?} {ids:?}");
+            assert_eq!(item.why(&snap, &st, &ids), Some(want), "{item:?} {ids:?}");
+        }
+        // Link copies is left out for different designs (a pattern and a
+        // square); where it is listed, it is dimmed with the reason.
+        if ids.contains(&square) {
+            assert!(!items.contains(&Item::LinkCopies));
+        } else {
+            assert!(items.contains(&Item::LinkCopies), "{ids:?}");
+            assert_eq!(
+                Item::LinkCopies.why(&snap, &st, &ids),
+                Some(want),
+                "{ids:?}"
+            );
+        }
+        // The ribbon's actions, which the menu bar and the tool cards use.
+        for t in [
+            "rotate",
+            "rotate.left",
+            "rotate.right",
+            "mirror.horizontal",
+            "mirror.vertical",
+            "pattern.circular",
+        ] {
+            let tool = tools::by_id(t).unwrap();
+            assert_eq!(tool.blocked(&snap), Some(want), "{t} {ids:?}");
+        }
+        // The menu bar: the same items, dimmed.
+        let model = MenuModel::build(&MenuInput {
+            workspace: app(&h).ui.workspace,
+            snap: Some(&snap),
+            prepare: &st,
+            show_debug: false,
+            can_undo: true,
+            can_redo: false,
+            text_focused: false,
+            send_ready: false,
+            recent: &[],
+            modal: false,
+        });
+        let leaves = model.leaves();
+        for t in [
+            "rotate",
+            "rotate.left",
+            "rotate.right",
+            "mirror.horizontal",
+            "mirror.vertical",
+            "pattern.circular",
+        ] {
+            let cmd = Cmd::Tool(tools::by_id(t).unwrap().id);
+            let leaf = leaves.iter().find(|l| l.cmd == cmd).unwrap();
+            assert!(!leaf.enabled, "{t} {ids:?}");
+        }
+        let link = leaves.iter().find(|l| l.cmd == Cmd::LinkCopies).unwrap();
+        assert!(!link.enabled, "{ids:?}");
+        // The tool cards: OK runs nothing.
+        for kind in [PanelKind::Rotate, PanelKind::CircularPattern] {
+            let mut st = st.clone();
+            arrange::open(&mut st, &snap, kind);
+            let panel = st.panel.as_ref().unwrap();
+            assert!(arrange::ok_action(&snap, panel).is_none(), "{kind:?}");
+        }
+        // Scale: the % field (and with others selected W and H) is dimmed.
+        let scale = h.get_by_role_and_label(Role::TextInput, "Scale (%)");
+        assert!(scale.accesskit_node().is_disabled(), "{ids:?}");
+        assert!(
+            card_says(&mut h, Role::TextInput, "Scale (%)", want),
+            "{ids:?}"
+        );
+        if ids.len() > 1 {
+            for name in ["Width (mm)", "Height (mm)"] {
+                let f = h.get_by_role_and_label(Role::TextInput, name);
+                assert!(f.accesskit_node().is_disabled(), "{name} {ids:?}");
+                assert!(card_says(&mut h, Role::TextInput, name, want), "{name}");
+            }
+        }
+    }
+    // The Rotate card on screen: its OK is dimmed and says why.
+    run(&s, "object.select", json!({ "ids": [id] }));
+    h.run_plan();
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    arrange::open(&mut app_mut(&mut h).ui.prepare, &snap, PanelKind::Rotate);
+    h.run_plan();
+    let ok = h.get_by_role_and_label(Role::Button, "OK");
+    assert!(ok.accesskit_node().is_disabled());
+    assert!(card_says(&mut h, Role::Button, "OK", PATTERN_LOCKED));
+    // Rectangular pattern with Linked on: OK is dimmed, since linked
+    // copies would share the pattern's size.
+    {
+        let a = app_mut(&mut h);
+        arrange::open(&mut a.ui.prepare, &snap, PanelKind::RectangularPattern);
+        let panel = a.ui.prepare.panel.as_mut().unwrap();
+        panel.card.set("object.copies", "linked", true);
+    }
+    h.run_plan();
+    let ok = h.get_by_role_and_label(Role::Button, "OK");
+    assert!(ok.accesskit_node().is_disabled());
+    assert!(card_says(
+        &mut h,
+        Role::Button,
+        "OK",
+        PATTERN_NO_LINKED_COPIES
+    ));
+    // Without Linked, plain copies of a pattern are fine.
+    app_mut(&mut h)
+        .ui
+        .prepare
+        .panel
+        .as_mut()
+        .unwrap()
+        .card
+        .set("object.copies", "linked", false);
+    h.run_plan();
+    let ok = h.get_by_role_and_label(Role::Button, "OK");
+    assert!(!ok.accesskit_node().is_disabled());
+}
+
+#[test]
+fn troubleshoot_names_the_section_and_its_preset() {
+    // Troubleshoot's Size item sends people to this section and preset.
+    let text = include_str!("../../flatcraft-engine/src/troubleshoot.rs");
+    let said = format!(
+        "pick {} in its {} section so it holds both 100 mm rulers",
+        Preset::Everything.name(),
+        pattern::TITLE
+    );
+    assert!(text.contains(&said), "{said}");
+    // The window has them under these names.
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, h, _) = pattern_window(&dir, |_, _| {});
+    h.get_by_role_and_label(Role::Button, pattern::NAME);
+    h.get_by_role_and_label(Role::Button, Preset::Everything.name());
+    assert!(h.query_all_by_label(pattern::TITLE).next().is_some());
+}
+
+#[test]
+fn everything_at_the_default_width_holds_both_rulers() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = run(&s, "tools.test_patterns", json!({ "preset": "everything" }))["id"]
+        .as_u64()
+        .unwrap();
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    let area = snap.area.unwrap();
+    let page = snap.object(id).unwrap().page.unwrap();
+    // On the mat, inside the cutting area.
+    assert!(area.contains(page.origin()), "{page:?} {area:?}");
+    assert!(
+        page.x1 <= area.x1 + 1e-9 && page.y1 <= area.y1 + 1e-9,
+        "{page:?} {area:?}"
+    );
+    let st = s.lock().unwrap();
+    let o = st
+        .doc()
+        .document
+        .get(flatcraft_core::document::ObjectId(id))
+        .unwrap();
+    let labels: Vec<&str> = o
+        .geometry
+        .iter()
+        .filter_map(|p| p.label.as_deref())
+        .collect();
+    for ruler in ["ruler-x", "ruler-y"] {
+        assert!(
+            labels.iter().any(|l| l.contains(ruler)),
+            "{ruler} {labels:?}"
+        );
+    }
+}
