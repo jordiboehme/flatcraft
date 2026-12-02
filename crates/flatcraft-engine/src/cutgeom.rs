@@ -9,8 +9,9 @@
 //! painted area, with real counters kept as holes. A filled path with an
 //! outline stroke is cut along the edge of fill united with stroke. A
 //! subpath whose fill is hidden under its thin stroke is cut as a line.
-//! All booleans stay inside one path of one object; merging across objects is
-//! milestone 2.
+//! In all lines and object outlines every boolean stays inside one path of
+//! one object. Merged outline and visible outline look across objects and
+//! paths; they are worked out for the whole document in [`cross`].
 //!
 //! Error budget per cut path (tolerance `t`, the plotter's flatten
 //! tolerance, default 0.01 mm): stroker `t/4` plus flattening `t/4`, or
@@ -19,19 +20,26 @@
 //! 1e-7 mm for 100 mm). The pipeline then flattens the straight lines
 //! without error, but its cleaning merges nearly collinear points within
 //! up to `t`. Worst case about `1.5 t` (0.015 mm by default), below the
-//! 0.05 mm device step.
+//! 0.05 mm plotter step.
 //!
 //! Traced raster images are fills, so in object outlines they go through
 //! the fill boolean too; for their simple outlines this only normalises
 //! direction and start point.
 
-use flatcraft_core::document::{CutMode, CutOptions, Object, StrokeMode};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use flatcraft_core::document::{CutMode, CutOptions, KeepMode, Object, ObjectId, StrokeMode};
 use flatcraft_core::geometry::{Cap, CutPath, FillRule, Join, Paint};
+use flatcraft_core::transform::Transform;
 use i_overlay::core::fill_rule::FillRule as OverlayFill;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::core::solver::Solver;
 use i_overlay::float::overlay::{FloatOverlay, OverlayOptions};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Stroke, StrokeOpts};
+
+use crate::job::{JobInput, JobObject};
+use flatcraft_core::document::Document;
 
 /// Smallest tolerance used for stroking and flattening, mm. Guards the
 /// stroker against a zero or broken profile value; the pipeline refuses
@@ -42,52 +50,813 @@ const MIN_TOLERANCE_MM: f64 = 1e-4;
 /// tolerance), mm.
 pub const CLOSE_TOLERANCE_MM: f64 = 0.01;
 
-/// A closed line whose fill is on average narrower than this is cut once,
-/// along its spine, mm. Two device steps of 0.05 mm: two cuts that close
-/// together tear the material. Wider ones are real slots and keep both
-/// sides.
+/// The least reach of the spine helpers of a closed hairline ([`spine_checked`],
+/// [`hairline_ends`], [`ring_samples`]), mm: two plotter steps of 0.05 mm.
+/// Which closed lines are hairlines is decided by [`hairline_mm`], from the
+/// minimum feature size; a wider band than twice this reach (a blade
+/// offset over 0.4 mm) takes a reach of half its width ([`spine_reach`]).
 pub const HAIRLINE_MM: f64 = 0.1;
+
+/// The reach of the spine helpers for a band narrower than `band` mm (a
+/// hairline, a neck, a sliver): [`HAIRLINE_MM`], or half the band when
+/// that is more, so the two sides of any such band lie within two reaches.
+pub(crate) fn spine_reach(band: f64) -> f64 {
+    if band.is_finite() {
+        HAIRLINE_MM.max(band / 2.0)
+    } else {
+        HAIRLINE_MM
+    }
+}
 
 /// Stroker tolerance for bounds of the cut geometry, mm (the default
 /// flatten tolerance).
 pub const BOUNDS_TOLERANCE_MM: f64 = 0.01;
 
-type Contour = Vec<[f64; 2]>;
+/// The Auto stroke threshold of `options` for a knife whose narrowest
+/// feature is `min_width_mm`: the object's own, or the minimum feature
+/// size of that blade when it follows the blade (the default). A broken
+/// or zero `min_width_mm` stands for the default 0.25 mm blade.
+pub fn auto_threshold_mm(options: &CutOptions, min_width_mm: f64) -> f64 {
+    options.threshold_or(crate::report::min_feature_mm(
+        min_width_mm / crate::report::MIN_WIDTH_BLADE_OFFSETS,
+    ))
+}
+
+/// `options` with its Auto threshold worked out for the knife
+/// (see [`auto_threshold_mm`]), so nothing below needs the knife for it.
+fn for_knife(options: &CutOptions, min_width_mm: f64) -> CutOptions {
+    CutOptions {
+        auto_threshold_mm: Some(auto_threshold_mm(options, min_width_mm)),
+        ..*options
+    }
+}
+
+/// A flattened closed contour (or an open polyline), mat mm.
+pub type Contour = Vec<[f64; 2]>;
+
+mod cross;
+pub use cross::painted_area;
+pub(crate) use cross::{painted, would_weld};
+
+/// One cut path of an object, in mat mm: what the job, the export, the
+/// report and the window read. `source` is the index of the object's
+/// source path it came from (`None` for a path made of several source
+/// paths, such as a welded outline), `label` that path's label. Listing
+/// notes and labels come from here, never from a piece's index.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CutPiece {
+    pub source: Option<usize>,
+    pub label: Option<String>,
+    pub path: BezPath,
+}
+
+/// What an object's cut left out.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PieceFacts {
+    /// Filled source paths without stroke that give nothing to cut: no
+    /// area, or thinner than the cut tolerance. Paths left out only as
+    /// slivers are counted in `slivers` instead.
+    pub no_area: usize,
+    /// Filled shapes dropped as slivers (see [`fill_edges`]).
+    pub slivers: usize,
+    /// Necks the weld of a merged outline made: places where parts of
+    /// different paths meet only along a strip thinner than the knife's
+    /// narrowest feature, with no stroke on it. The strip is not cut, so
+    /// the parts come out as separate pieces. The person drew no sliver
+    /// there, so these are not counted in `slivers`.
+    pub weld_necks: usize,
+}
+
+/// Everything an object's own cut depends on. The geometry `Arc` is held,
+/// so its address cannot be reused by other geometry while the key names
+/// it.
+#[derive(Debug, Clone)]
+struct PieceKey {
+    geometry: Arc<Vec<CutPath>>,
+    transform: Transform,
+    local_bounds: Rect,
+    cut: CutOptions,
+    name: String,
+}
+
+impl PieceKey {
+    fn of(o: &JobObject) -> Self {
+        Self {
+            geometry: o.geometry.clone(),
+            transform: o.transform,
+            local_bounds: o.local_bounds,
+            cut: o.cut,
+            name: o.name.clone(),
+        }
+    }
+
+    fn fits(&self, o: &JobObject) -> bool {
+        Arc::ptr_eq(&self.geometry, &o.geometry)
+            && self.transform == o.transform
+            && self.local_bounds == o.local_bounds
+            && self.cut == o.cut
+            && self.name == o.name
+    }
+}
+
+/// What the cross-object modes read of an object besides its own cut:
+/// whether it is shown and cut, and what is kept of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Flags {
+    visible: bool,
+    cut_enabled: bool,
+    keep: KeepMode,
+}
+
+impl Flags {
+    fn of(o: &JobObject) -> Self {
+        Self {
+            visible: o.visible,
+            cut_enabled: o.cut_enabled,
+            keep: o.keep,
+        }
+    }
+}
+
+/// The first layer of the cut geometry: what one object gives on its own,
+/// kept per object while its [`PieceKey`] fits. For the cross-object modes
+/// these are the object's pieces as if it were alone; the second layer
+/// ([`cross::apply`]) works out the final pieces from them on every build.
+#[derive(Debug, Clone)]
+pub(crate) struct Solo {
+    key: PieceKey,
+    pieces: Arc<Vec<CutPiece>>,
+    facts: PieceFacts,
+    bounds: Option<Rect>,
+    /// True if a visible outline left out what its own later paths cover.
+    clipped: bool,
+    /// The painted parts of each source path, worked out the first time a
+    /// cross-object mode asks (shared by every build that keeps this solo).
+    painted: Arc<std::sync::OnceLock<Vec<cross::Painted>>>,
+}
+
+impl Solo {
+    fn cut(o: &JobObject, tol: f64, min_width_mm: f64) -> Self {
+        #[cfg(test)]
+        tests::OBJECT_CUTS.with(|n| n.set(n.get() + 1));
+        let affine = o.transform.affine(o.local_bounds);
+        let (pieces, facts, bounds, clipped) =
+            object_pieces_clipped(&o.geometry, &o.cut, affine, tol, min_width_mm);
+        Self {
+            key: PieceKey::of(o),
+            pieces: Arc::new(pieces),
+            facts,
+            bounds,
+            clipped,
+            painted: Default::default(),
+        }
+    }
+
+    /// The painted parts of each source path of `o` (whose key this is).
+    pub(crate) fn painted(&self, o: &JobObject, tol: f64, min_width_mm: f64) -> &[cross::Painted] {
+        self.painted.get_or_init(|| {
+            let affine = o.transform.affine(o.local_bounds);
+            o.geometry
+                .iter()
+                .map(|p| cross::painted(p, &o.cut, affine, tol, min_width_mm))
+                .collect()
+        })
+    }
+}
+
+/// The cut geometry of a whole document: the pieces of every object
+/// (hidden and skipped ones too, which the report checks), what each cut
+/// left out, and the warnings about it in document order. Built by
+/// [`document_cut_geometry`] and cached per document
+/// (`DocState::cut_geometry`); the job, the export, the report and the
+/// window all read this one copy.
+///
+/// Objects in a cross-object mode ([`CutMode::is_cross_object`]) are cut
+/// together, see [`cross`]: a welded group's pieces all belong to its
+/// backmost object (`merged_into` names it for the others, which have no
+/// pieces), and a visible outline leaves out what objects in front cover
+/// (`covered` lists the objects with nothing left).
+#[derive(Debug, Clone, Default)]
+pub struct CutGeometry {
+    pub per_object: BTreeMap<ObjectId, Arc<Vec<CutPiece>>>,
+    pub facts: BTreeMap<ObjectId, PieceFacts>,
+    /// The box of what is cut of each object (see [`path_box`]): slivers
+    /// that are not cut never count. Every check that measures an object
+    /// reads it here. For the cross-object modes it is the box of the
+    /// object's own outlines, which holds every piece it keeps; a welded
+    /// group's backmost object holds the box of the whole weld as well.
+    pub bounds: BTreeMap<ObjectId, Option<Rect>>,
+    pub warnings: Vec<String>,
+    /// The flatten tolerance it was built with, mm.
+    pub tolerance_mm: f64,
+    /// The minimum feature width it was built with, mm.
+    pub min_width_mm: f64,
+    /// Objects welded into another object's merged outline: the object
+    /// that holds the pieces (the backmost of the group).
+    pub merged_into: BTreeMap<ObjectId, ObjectId>,
+    /// Objects in visible outline whose every outline is covered by
+    /// objects in front of them, so nothing of them is cut.
+    pub covered: std::collections::BTreeSet<ObjectId>,
+    /// The outline of what is seen of each shown, cut object in visible
+    /// outline whose pieces were clipped (see [`CutGeometry::kept_regions`]).
+    pub regions: BTreeMap<ObjectId, Arc<Vec<Contour>>>,
+    /// What is seen of each clipped object in visible outline, shape by
+    /// shape: its mean width (mm) and its box. The report warns about seen
+    /// strips too thin to cut cleanly.
+    pub seen_shapes: BTreeMap<ObjectId, Vec<(f64, Option<Rect>)>>,
+    solo: BTreeMap<ObjectId, Solo>,
+    /// Object ids in document order, with what the cross-object modes
+    /// read of them.
+    order: Vec<(ObjectId, Flags)>,
+    /// True if an object is in a cross-object mode: then the flags count.
+    cross: bool,
+}
+
+impl CutGeometry {
+    /// The pieces of object `id` (empty for an unknown id).
+    pub fn pieces(&self, id: ObjectId) -> &[CutPiece] {
+        self.per_object.get(&id).map_or(&[], |p| p.as_slice())
+    }
+
+    /// The box of what is cut of object `id`.
+    pub fn bounds(&self, id: ObjectId) -> Option<Rect> {
+        self.bounds.get(&id).copied().flatten()
+    }
+
+    /// What the cut of object `id` left out.
+    pub fn facts(&self, id: ObjectId) -> PieceFacts {
+        self.facts.get(&id).copied().unwrap_or_default()
+    }
+
+    /// The kept-material outlines of the objects `wanted` says are cut:
+    /// a clipped visible outline is no ring, so the plan reads what is
+    /// seen of it as its rings (see
+    /// `flatcraft_path::KeptMaterial::from_toolpaths_and_regions`).
+    pub fn kept_regions(&self, wanted: impl Fn(ObjectId) -> bool) -> flatcraft_path::Regions {
+        self.regions
+            .iter()
+            .filter(|(id, _)| wanted(**id))
+            .map(|(id, rings)| {
+                let rings = rings
+                    .iter()
+                    .map(|c| c.iter().map(|p| Point::new(p[0], p[1])).collect())
+                    .collect();
+                (*id, rings)
+            })
+            .collect()
+    }
+
+    /// True if this is the geometry of exactly `objects` (same ids in the
+    /// same order, each with the same geometry `Arc`, placement, cut
+    /// options and name, and, when an object is in a cross-object mode,
+    /// the same visibility, cut flag and keep mode) at this tolerance and
+    /// width. Cheap: nothing is walked but the list.
+    pub fn is_for(&self, objects: &[JobObject], tolerance_mm: f64, min_width_mm: f64) -> bool {
+        same_f64(self.tolerance_mm, tolerance_mm)
+            && same_f64(self.min_width_mm, min_width_mm)
+            && self.order.len() == objects.len()
+            && self.order.iter().zip(objects).all(|((id, flags), o)| {
+                *id == o.id
+                    && self.solo.get(id).is_some_and(|s| s.key.fits(o))
+                    && (!self.cross || *flags == Flags::of(o))
+            })
+    }
+}
+
+fn same_f64(a: f64, b: f64) -> bool {
+    a.to_bits() == b.to_bits()
+}
+
+/// The cut geometry of `doc` at the flatten tolerance `tol` and the
+/// minimum feature width `min_width_mm`: the document-level entry.
+pub fn document_cut_geometry(doc: &Document, tol: f64, min_width_mm: f64) -> CutGeometry {
+    let objects = JobInput::objects_of(doc);
+    (*objects_cut_geometry(&objects, tol, min_width_mm, None)).clone()
+}
+
+/// The cut geometry of `objects`. `previous` is an earlier build: when it
+/// is for exactly these objects it is returned as it is, else what every
+/// object gives on its own is taken over from it while the object is
+/// unchanged, and only the others are cut again. The cross-object modes
+/// are then worked out again from those, over the whole list, so a change
+/// to one object always reaches the objects that depend on it. A stale
+/// `previous` costs nothing but time and can never give a wrong piece.
+pub fn objects_cut_geometry(
+    objects: &[JobObject],
+    tol: f64,
+    min_width_mm: f64,
+    previous: Option<&Arc<CutGeometry>>,
+) -> Arc<CutGeometry> {
+    objects_cut_geometry_until(objects, tol, min_width_mm, previous, &|| false)
+        .expect("a build that is never stopped ends")
+}
+
+/// [`objects_cut_geometry`] that gives up when `stop` says so: it asks
+/// before each object's own cut, and before each weld and each visible
+/// outline of the cross-object modes. `None` if it stopped.
+pub fn objects_cut_geometry_until(
+    objects: &[JobObject],
+    tol: f64,
+    min_width_mm: f64,
+    previous: Option<&Arc<CutGeometry>>,
+    stop: &dyn Fn() -> bool,
+) -> Option<Arc<CutGeometry>> {
+    if let Some(p) = previous
+        && p.is_for(objects, tol, min_width_mm)
+    {
+        return Some(p.clone());
+    }
+    let reuse = previous
+        .filter(|p| same_f64(p.tolerance_mm, tol) && same_f64(p.min_width_mm, min_width_mm));
+    let mut out = CutGeometry {
+        tolerance_mm: tol,
+        min_width_mm,
+        ..CutGeometry::default()
+    };
+    for o in objects {
+        let reused = reuse.and_then(|p| p.solo.get(&o.id).filter(|s| s.key.fits(o)).cloned());
+        let solo = match reused {
+            Some(solo) => solo,
+            None if stop() => return None,
+            None => Solo::cut(o, tol, min_width_mm),
+        };
+        out.per_object.insert(o.id, solo.pieces.clone());
+        out.facts.insert(o.id, solo.facts);
+        out.bounds.insert(o.id, solo.bounds);
+        out.solo.insert(o.id, solo);
+        out.order.push((o.id, Flags::of(o)));
+        out.cross |= o.cut.mode.is_cross_object();
+    }
+    if out.cross && !cross::apply(objects, &mut out, tol, min_width_mm, stop) {
+        return None;
+    }
+    for o in objects {
+        let slivers = out.facts(o.id).slivers;
+        if slivers > 0 {
+            out.warnings
+                .push(sliver_warning(&o.name, slivers, min_width_mm));
+        }
+    }
+    Some(Arc::new(out))
+}
+
+/// `primary` with what the objects of `extra` give on their own added for
+/// the objects `primary` does not hold, as a seed for
+/// [`objects_cut_geometry`]: a command that ran on a snapshot built the
+/// pieces of its new object there, and the current document's build takes
+/// them over. Only the first layer is ever taken, and only while its key
+/// still fits, so a seed never gives a wrong piece.
+pub(crate) fn merged_seed(
+    primary: &Arc<CutGeometry>,
+    extra: &Arc<CutGeometry>,
+) -> Arc<CutGeometry> {
+    if !same_f64(primary.tolerance_mm, extra.tolerance_mm)
+        || !same_f64(primary.min_width_mm, extra.min_width_mm)
+    {
+        return primary.clone();
+    }
+    let mut out = (**primary).clone();
+    for (id, solo) in &extra.solo {
+        out.solo.entry(*id).or_insert_with(|| solo.clone());
+    }
+    Arc::new(out)
+}
+
+/// The warning about `n` filled slivers of the object `name` that are
+/// thinner than `width_mm` and not cut.
+pub fn sliver_warning(name: &str, n: usize, width_mm: f64) -> String {
+    let name: String = name
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    let (what, verb) = if n == 1 {
+        ("1 filled sliver is".to_string(), "is")
+    } else {
+        (format!("{n} filled slivers are"), "are")
+    };
+    format!("'{name}': {what} thinner than {width_mm} mm and {verb} not cut.")
+}
+
+/// The pieces of one object's source paths placed with `affine`, what the
+/// cut left out, and the box of what is cut ([`path_box`] of each path).
+/// The cross-object modes are cut as if the object were alone: a merged
+/// outline welds the object's own paths, a visible outline leaves out what
+/// its later paths cover. Their box is the box of the object outlines,
+/// which holds every piece.
+pub fn object_pieces(
+    geometry: &[CutPath],
+    options: &CutOptions,
+    affine: Affine,
+    tol: f64,
+    min_width_mm: f64,
+) -> (Vec<CutPiece>, PieceFacts, Option<Rect>) {
+    let (pieces, facts, bounds, _) =
+        object_pieces_clipped(geometry, options, affine, tol, min_width_mm);
+    (pieces, facts, bounds)
+}
+
+/// [`object_pieces`], and whether a visible outline left out what its own
+/// later paths cover.
+fn object_pieces_clipped(
+    geometry: &[CutPath],
+    options: &CutOptions,
+    affine: Affine,
+    tol: f64,
+    min_width_mm: f64,
+) -> (Vec<CutPiece>, PieceFacts, Option<Rect>, bool) {
+    let options = &for_knife(options, min_width_mm);
+    match options.mode {
+        CutMode::AllLines | CutMode::ObjectOutlines => {
+            let (pieces, facts, bounds) =
+                outline_pieces(geometry, options, affine, tol, min_width_mm);
+            (pieces, facts, bounds, false)
+        }
+        CutMode::MergedOutline => {
+            let painted: Vec<cross::Painted> = geometry
+                .iter()
+                .map(|p| cross::painted(p, options, affine, tol, min_width_mm))
+                .collect();
+            let (pieces, facts) = cross::weld(&[(geometry, &painted[..])], tol, min_width_mm);
+            let bounds = cut_bounds_of(
+                geometry,
+                options,
+                affine,
+                Knife {
+                    tolerance_mm: tol,
+                    min_width_mm,
+                },
+            );
+            (pieces, facts, bounds, false)
+        }
+        CutMode::VisibleOutline => {
+            let outlines = CutOptions {
+                mode: CutMode::ObjectOutlines,
+                ..*options
+            };
+            let (pieces, facts, bounds) =
+                outline_pieces(geometry, &outlines, affine, tol, min_width_mm);
+            let painted: Vec<cross::Painted> = geometry
+                .iter()
+                .map(|p| cross::painted(p, options, affine, tol, min_width_mm))
+                .collect();
+            let (pieces, clipped) = cross::visible_alone(&pieces, &painted, tol);
+            (pieces, facts, bounds, clipped)
+        }
+    }
+}
+
+/// [`object_pieces`] for the modes that cut every path on its own.
+fn outline_pieces(
+    geometry: &[CutPath],
+    options: &CutOptions,
+    affine: Affine,
+    tol: f64,
+    min_width_mm: f64,
+) -> (Vec<CutPiece>, PieceFacts, Option<Rect>) {
+    let mut pieces = Vec::new();
+    let mut facts = PieceFacts::default();
+    let mut bounds: Option<Rect> = None;
+    for (i, p) in geometry.iter().enumerate() {
+        let (cut, slivers) = cut_path_counted(p, options, affine, tol, min_width_mm);
+        facts.slivers += slivers;
+        if let Some(b) = path_box(p, options, affine, &cut, slivers) {
+            bounds = Some(bounds.map_or(b, |a| a.union(b)));
+        }
+        // A stroke-less fill that gives nothing, not even a sliver: no
+        // area, or thinner than the tolerance. It is not visible.
+        if cut.is_empty()
+            && slivers == 0
+            && p.paint.stroke.is_none()
+            && !p.path.elements().is_empty()
+        {
+            facts.no_area += 1;
+        }
+        pieces.extend(cut.into_iter().map(|path| CutPiece {
+            source: Some(i),
+            label: p.label.clone(),
+            path,
+        }));
+    }
+    (pieces, facts, bounds)
+}
 
 /// The cut paths of `object` placed with `placed_affine`, in mat mm.
-pub fn cut_paths(object: &Object, placed_affine: Affine, tolerance_mm: f64) -> Vec<BezPath> {
+pub fn cut_paths(
+    object: &Object,
+    placed_affine: Affine,
+    tolerance_mm: f64,
+    min_width_mm: f64,
+) -> Vec<BezPath> {
     object
         .geometry
         .iter()
-        .flat_map(|p| cut_path(p, &object.cut, placed_affine, tolerance_mm))
+        .flat_map(|p| cut_path(p, &object.cut, placed_affine, tolerance_mm, min_width_mm))
         .collect()
 }
 
-/// Bounding box of the object's cut paths in mat mm; `None` if the object
-/// has no paths. Cheap: the box of a union is the union of the boxes of
-/// its parts, so no booleans run. A fill-only path with no area (cut as
-/// nothing) still counts with its centre line.
-pub fn cut_bounds(object: &Object) -> Option<Rect> {
+/// What a box of what is cut is measured with: the plotter's flatten
+/// tolerance and the knife's narrowest feature (`report::min_width_mm`),
+/// the same two the cut geometry is built with, so a command's box and
+/// the cached one ([`CutGeometry::bounds`]) are equal.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Knife {
+    pub tolerance_mm: f64,
+    pub min_width_mm: f64,
+}
+
+impl Default for Knife {
+    /// The default plotter: 0.01 mm tolerance, a 0.25 mm blade offset.
+    fn default() -> Self {
+        Self {
+            tolerance_mm: BOUNDS_TOLERANCE_MM,
+            min_width_mm: 0.125,
+        }
+    }
+}
+
+/// Bounding box of what is cut of the object in mat mm, cut with `knife`;
+/// `None` if the object has no paths. The same rule as the boxes of the
+/// cut geometry ([`CutGeometry::bounds`]): a fill is cut, so a sliver that
+/// is not cut never counts (see [`path_box`]). Each box is kept per
+/// shape, scale, turn and cut options (not position), so asking again is
+/// cheap. A fill-only path with no area (cut as nothing) still counts with
+/// its centre line.
+pub fn cut_bounds(object: &Object, knife: Knife) -> Option<Rect> {
     #[cfg(test)]
     tests::CUT_BOUNDS_CALLS.with(|n| n.set(n.get() + 1));
-    let affine = object.transform.affine(object.local_bounds);
-    object
-        .geometry
+    let mut centred = object.transform;
+    centred.center_mm = Point::ORIGIN;
+    let t = &centred;
+    let key = BoundsMemoKey {
+        geometry: Arc::as_ptr(&object.geometry) as usize,
+        numbers: [
+            t.scale_x,
+            t.scale_y,
+            t.rotation_deg,
+            object.local_bounds.x0,
+            object.local_bounds.y0,
+            object.local_bounds.x1,
+            object.local_bounds.y1,
+            auto_threshold_mm(&object.cut, knife.min_width_mm),
+            knife.min_width_mm,
+            knife.tolerance_mm,
+        ]
+        .map(f64::to_bits),
+        mirror: t.mirror,
+        mode: object.cut.mode as u8,
+        strokes: object.cut.strokes as u8,
+    };
+    let memo = BOUNDS_MEMO.get_or_init(Default::default);
+    let found = memo
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&key, &object.geometry);
+    let at_origin = match found {
+        Some(b) => b,
+        None => {
+            let affine = centred.affine(object.local_bounds);
+            let b = cut_bounds_of(&object.geometry, &object.cut, affine, knife);
+            memo.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .put(key, &object.geometry, b);
+            b
+        }
+    };
+    at_origin.map(|b| b + object.transform.center_mm.to_vec2())
+}
+
+/// A box that holds everything the object can cut, without cutting it:
+/// its drawn paths placed, grown by the furthest a stroke reaches past
+/// them (half its miter limit, at least one width, so caps and round
+/// joins fit too). Never smaller than [`cut_bounds`]; cheap, for finding
+/// the objects near another.
+pub fn loose_bounds(o: &JobObject) -> Option<Rect> {
+    let affine = o.transform.affine(o.local_bounds);
+    let mut drawn: Option<Rect> = None;
+    let mut widest = 0.0_f64;
+    for p in o.geometry.iter() {
+        let b = p.path.bounding_box();
+        drawn = Some(drawn.map_or(b, |d| d.union(b)));
+        if let Some(s) = p.paint.stroke {
+            // How far past the path a corner of the stroke reaches, in
+            // stroke widths: half, or half the miter limit.
+            let reach = match s.join {
+                flatcraft_core::geometry::Join::Miter { limit } => (limit / 2.0).max(1.0),
+                _ => 1.0,
+            };
+            widest = widest.max(s.width_mm * reach);
+        }
+    }
+    let d = drawn?;
+    let placed = [
+        Point::new(d.x0, d.y0),
+        Point::new(d.x1, d.y0),
+        Point::new(d.x0, d.y1),
+        Point::new(d.x1, d.y1),
+    ]
+    .map(|p| affine * p);
+    let mut b = Rect::from_points(placed[0], placed[1]);
+    for p in &placed[2..] {
+        b = b.union_pt(*p);
+    }
+    let scale = o.transform.scale_x.abs().max(o.transform.scale_y.abs());
+    let grow = widest * scale + 0.01;
+    Some(b.inflate(grow, grow))
+}
+
+/// What a box of [`cut_bounds`] depends on, but the position.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct BoundsMemoKey {
+    geometry: usize,
+    numbers: [u64; 10],
+    mirror: bool,
+    mode: u8,
+    strokes: u8,
+}
+
+/// The boxes [`cut_bounds`] worked out, the most recently used ones. Each
+/// holds its geometry weakly: it never keeps a closed document's shapes
+/// alive, and a box whose geometry is gone (or whose address now belongs
+/// to other geometry) is never used. At most [`BOUNDS_MEMO_SIZE`] boxes.
+#[derive(Debug, Default)]
+struct BoundsMemo {
+    entries: std::collections::HashMap<BoundsMemoKey, MemoEntry>,
+    clock: u64,
+}
+
+#[derive(Debug)]
+struct MemoEntry {
+    geometry: std::sync::Weak<Vec<CutPath>>,
+    bounds: Option<Rect>,
+    used: u64,
+}
+
+impl BoundsMemo {
+    fn get(&mut self, key: &BoundsMemoKey, geometry: &Arc<Vec<CutPath>>) -> Option<Option<Rect>> {
+        self.clock += 1;
+        let clock = self.clock;
+        let e = self.entries.get_mut(key)?;
+        if !e
+            .geometry
+            .upgrade()
+            .is_some_and(|g| Arc::ptr_eq(&g, geometry))
+        {
+            self.entries.remove(key);
+            return None;
+        }
+        e.used = clock;
+        Some(e.bounds)
+    }
+
+    fn put(&mut self, key: BoundsMemoKey, geometry: &Arc<Vec<CutPath>>, bounds: Option<Rect>) {
+        if self.entries.len() >= BOUNDS_MEMO_SIZE {
+            self.entries.retain(|_, e| e.geometry.strong_count() > 0);
+        }
+        while self.entries.len() >= BOUNDS_MEMO_SIZE {
+            let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, e)| e.used)
+                .map(|(k, _)| *k)
+            else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        self.clock += 1;
+        self.entries.insert(
+            key,
+            MemoEntry {
+                geometry: Arc::downgrade(geometry),
+                bounds,
+                used: self.clock,
+            },
+        );
+    }
+}
+
+/// The memo of [`cut_bounds`], for every session of the process.
+static BOUNDS_MEMO: std::sync::OnceLock<std::sync::Mutex<BoundsMemo>> = std::sync::OnceLock::new();
+
+/// At most this many boxes are kept; the least recently used goes first.
+const BOUNDS_MEMO_SIZE: usize = 256;
+
+#[cfg(test)]
+pub(crate) fn bounds_memo_len() -> usize {
+    BOUNDS_MEMO
+        .get()
+        .map_or(0, |m| m.lock().unwrap().entries.len())
+}
+
+/// [`cut_bounds`] of geometry placed with `affine` and cut with `options`,
+/// worked out every time. The cross-object modes take the box of the
+/// object outlines: it holds every piece they cut, whatever the other
+/// objects do.
+pub fn cut_bounds_of(
+    geometry: &[CutPath],
+    options: &CutOptions,
+    affine: Affine,
+    knife: Knife,
+) -> Option<Rect> {
+    let options = &for_knife(options, knife.min_width_mm);
+    let outlines = CutOptions {
+        mode: CutMode::ObjectOutlines,
+        ..*options
+    };
+    let options = if options.mode.is_cross_object() {
+        &outlines
+    } else {
+        options
+    };
+    geometry
         .iter()
-        .filter_map(|p| path_bounds(p, &object.cut, affine))
+        .filter_map(|p| {
+            if cuts_its_fill(p, options, affine) {
+                let (cut, slivers) =
+                    cut_path_counted(p, options, affine, knife.tolerance_mm, knife.min_width_mm);
+                path_box(p, options, affine, &cut, slivers)
+            } else {
+                shape_bounds(p, options, affine)
+            }
+        })
         .reduce(|a, b| a.union(b))
 }
 
-fn path_bounds(path: &CutPath, options: &CutOptions, affine: Affine) -> Option<Rect> {
+/// True if the cut of `path` is the edge of its fill (an outline mode,
+/// a fill, no outline stroke): only such a cut can drop slivers.
+fn cuts_its_fill(path: &CutPath, options: &CutOptions, affine: Affine) -> bool {
+    options.mode.cuts_outlines()
+        && path.paint.fill.is_some()
+        && outline_style(path.paint, options, affine).is_none()
+}
+
+/// The box of what is cut of `path`, given its cut `cut` and how many
+/// slivers it dropped: the pieces themselves when slivers were dropped (so
+/// they never count), else the box of the drawn shape ([`shape_bounds`]),
+/// which follows curves exactly and holds every piece.
+pub(crate) fn path_box(
+    path: &CutPath,
+    options: &CutOptions,
+    affine: Affine,
+    cut: &[BezPath],
+    slivers: usize,
+) -> Option<Rect> {
+    if slivers > 0 {
+        return cut
+            .iter()
+            .map(Shape::bounding_box)
+            .reduce(|a, b| a.union(b));
+    }
+    shape_bounds(path, options, affine)
+}
+
+/// The placed width of the stroke of `paint` when the stroke mode Auto
+/// cuts it once, along its middle, because it is thinner than the
+/// object's threshold (for a knife whose narrowest feature is
+/// `min_width_mm`, see [`auto_threshold_mm`]), else `None`.
+pub fn auto_centre_line_width(
+    paint: Paint,
+    options: &CutOptions,
+    affine: Affine,
+    min_width_mm: f64,
+) -> Option<f64> {
+    let s = paint.stroke?;
+    let width = placed_width(s.width_mm, affine);
+    (options.mode.cuts_outlines()
+        && options.strokes == StrokeMode::Auto
+        && width.is_finite()
+        && width < auto_threshold_mm(options, min_width_mm))
+    .then_some(width)
+}
+
+/// The placed width of the stroke of `paint` when it is cut around its
+/// outline (both edges) by a knife whose narrowest feature is
+/// `min_width_mm`, else `None`.
+pub fn outline_width(
+    paint: Paint,
+    options: &CutOptions,
+    affine: Affine,
+    min_width_mm: f64,
+) -> Option<f64> {
+    if !options.mode.cuts_outlines() {
+        return None;
+    }
+    outline_style(paint, &for_knife(options, min_width_mm), affine).map(|s| s.width)
+}
+
+/// The box of the drawn shape of `path` as it is cut: the stroke outline
+/// for an outlined stroke, else the centre line (a fill's edge lies on it).
+fn shape_bounds(path: &CutPath, options: &CutOptions, affine: Affine) -> Option<Rect> {
     let placed = affine * &path.path;
     if !flatcraft_core::geometry::has_segments(&placed) {
         return None;
     }
     let centre = placed.bounding_box();
-    let style = match options.mode {
-        CutMode::AllLines => None,
-        CutMode::ObjectOutlines => outline_style(path.paint, options, affine),
-    };
+    let style = options
+        .mode
+        .cuts_outlines()
+        .then(|| outline_style(path.paint, options, affine))
+        .flatten();
     let Some(style) = style.filter(|_| is_finite(&placed)) else {
         return Some(centre);
     };
@@ -113,17 +882,44 @@ pub fn cut_path(
     options: &CutOptions,
     placed_affine: Affine,
     tolerance_mm: f64,
+    min_width_mm: f64,
 ) -> Vec<BezPath> {
+    cut_path_counted(path, options, placed_affine, tolerance_mm, min_width_mm).0
+}
+
+/// [`cut_path`], and how many filled slivers it dropped. The cross-object
+/// modes cut one path as object outlines do: what other paths change is
+/// worked out by [`object_pieces`] and [`objects_cut_geometry`].
+pub fn cut_path_counted(
+    path: &CutPath,
+    options: &CutOptions,
+    placed_affine: Affine,
+    tolerance_mm: f64,
+    min_width_mm: f64,
+) -> (Vec<BezPath>, usize) {
     let placed = placed_affine * &path.path;
+    let options = &for_knife(options, min_width_mm);
     match options.mode {
-        CutMode::AllLines => vec![placed],
-        CutMode::ObjectOutlines => {
+        CutMode::AllLines => (vec![placed], 0),
+        CutMode::ObjectOutlines | CutMode::MergedOutline | CutMode::VisibleOutline => {
             let tolerance = if tolerance_mm.is_finite() {
                 tolerance_mm.max(MIN_TOLERANCE_MM)
             } else {
                 MIN_TOLERANCE_MM
             };
-            object_outlines(placed, path.paint, options, placed_affine, tolerance)
+            let min_width = if min_width_mm.is_finite() {
+                min_width_mm.max(0.0)
+            } else {
+                0.0
+            };
+            object_outlines(
+                placed,
+                path.paint,
+                options,
+                placed_affine,
+                tolerance,
+                min_width,
+            )
         }
     }
 }
@@ -141,7 +937,9 @@ fn outline_style(paint: Paint, options: &CutOptions, affine: Affine) -> Option<S
     let outline = match options.strokes {
         StrokeMode::CentreLine => false,
         StrokeMode::Outline => true,
-        StrokeMode::Auto => width >= options.auto_threshold_mm,
+        // Resolved for the knife by every entry point; the default blade
+        // otherwise.
+        StrokeMode::Auto => width >= auto_threshold_mm(options, 0.0),
     };
     if !outline || !width.is_finite() || width <= 0.0 {
         return None;
@@ -164,56 +962,70 @@ fn object_outlines(
     options: &CutOptions,
     affine: Affine,
     tolerance: f64,
-) -> Vec<BezPath> {
+    min_width: f64,
+) -> (Vec<BezPath>, usize) {
     if !is_finite(&placed) {
         // Booleans need finite coordinates; the pipeline refuses the rest.
-        return vec![placed];
+        return (vec![placed], 0);
     }
     let style = outline_style(paint, options, affine);
     let shapes = match (paint.fill, style) {
         // Stroke-only paths with a centre-line stroke and unpainted paths:
         // the path itself.
-        (None, None) => return vec![placed],
+        (None, None) => return (vec![placed], 0),
         // A fill with no stroke or a centre-line stroke.
         (Some(rule), None) => {
             let stroke_width = paint
                 .stroke
                 .map(|s| placed_width(s.width_mm, affine))
                 .filter(|w| w.is_finite());
-            return fill_edges(&placed, fill_rule(rule), stroke_width, tolerance);
+            return fill_edges(&placed, fill_rule(rule), stroke_width, tolerance, min_width);
         }
-        (fill, Some(style)) => {
-            let closed = close_meeting_ends(&placed);
-            let outline = kurbo::stroke(
-                closed.iter(),
-                &style,
-                &StrokeOpts::default(),
-                tolerance / 4.0,
-            );
-            let outline = contours(outline.iter(), tolerance / 4.0);
-            let outline = boolean(&outline, &[], OverlayFill::NonZero, tolerance);
-            let outline: Vec<Contour> = outline.into_iter().flatten().collect();
-            let bands = bands(&closed, style.width / 2.0, tolerance / 2.0);
-            let stroke = boolean(&outline, &bands, OverlayFill::NonZero, tolerance);
-            let stroke: Vec<Contour> = stroke.into_iter().flatten().collect();
-            match fill {
-                // Fill first, as its own rule, then united with the stroke.
-                Some(rule) => {
-                    let fill = contours(placed.iter(), tolerance / 2.0);
-                    let fill = boolean(&fill, &[], fill_rule(rule), tolerance);
-                    let fill: Vec<Contour> = fill.into_iter().flatten().collect();
-                    boolean(&fill, &stroke, OverlayFill::NonZero, tolerance)
-                }
-                None => stroke.into_iter().map(|c| vec![c]).collect(),
-            }
-        }
+        (fill, Some(style)) => outlined_area(&placed, fill, &style, tolerance),
     };
-    shapes
+    let rings = shapes
         .iter()
         .flatten()
         .filter(|c| c.len() >= 3)
         .map(|c| ring(c))
-        .collect()
+        .collect();
+    (rings, 0)
+}
+
+/// The painted area of the placed path `placed` with an outline stroke
+/// `style`: the stroke's outline, united with the fill (under its own
+/// rule) if it has one. Shapes of oriented contours (outer edges one way,
+/// holes the other), so a later boolean may read them with the non-zero
+/// rule.
+pub(crate) fn outlined_area(
+    placed: &BezPath,
+    fill: Option<FillRule>,
+    style: &Stroke,
+    tolerance: f64,
+) -> Vec<Vec<Contour>> {
+    let closed = close_meeting_ends(placed);
+    let outline = kurbo::stroke(
+        closed.iter(),
+        style,
+        &StrokeOpts::default(),
+        tolerance / 4.0,
+    );
+    let outline = contours(outline.iter(), tolerance / 4.0);
+    let outline = boolean(&outline, &[], OverlayFill::NonZero, tolerance);
+    let outline: Vec<Contour> = outline.into_iter().flatten().collect();
+    let bands = bands(&closed, style.width / 2.0, tolerance / 2.0);
+    let stroke = boolean(&outline, &bands, OverlayFill::NonZero, tolerance);
+    let stroke: Vec<Contour> = stroke.into_iter().flatten().collect();
+    match fill {
+        // Fill first, as its own rule, then united with the stroke.
+        Some(rule) => {
+            let fill = contours(placed.iter(), tolerance / 2.0);
+            let fill = boolean(&fill, &[], fill_rule(rule), tolerance);
+            let fill: Vec<Contour> = fill.into_iter().flatten().collect();
+            boolean(&fill, &stroke, OverlayFill::NonZero, tolerance)
+        }
+        None => stroke.into_iter().map(|c| vec![c]).collect(),
+    }
 }
 
 /// The cut paths of a fill with no stroke (`stroke_width` is `None`) or
@@ -231,32 +1043,46 @@ fn object_outlines(
 /// of the fill (`mean_width`) with the stroke width, at least the
 /// tolerance. An open subpath has no stroke along its implicit
 /// closing chord, so there the bound is half the stroke width; it is
-/// cut as drawn. A closed line is a thin slot: with a mean width of
-/// `HAIRLINE_MM` or more it is cut as drawn, a ring with both sides.
-/// Below that it is a hairline that runs back along itself, and it is
-/// cut once, along its `spine`. Without a stroke a fill thinner than
-/// the tolerance is not visible and no knife can cut it, so it is
-/// dropped.
+/// cut as drawn. A stroked subpath narrower than `min_width` (half the
+/// blade offset) is a line as well, whatever its stroke. A closed line
+/// is a thin slot: with a mean width of [`hairline_mm`] or more it is cut
+/// as drawn, a ring with both sides. Below that it is a hairline that
+/// runs back along itself, and it is cut once, along its `spine`.
+/// Without a stroke a fill thinner than the tolerance is not visible and
+/// no knife can cut it, so it is dropped; one thinner than `min_width`
+/// is a sliver the blade cannot follow, so it is dropped and counted
+/// (the second value). A sliver the boolean makes of a stroked path (a
+/// thin even-odd frame) is cut once, along its middle ([`sliver_once`]),
+/// never along both edges.
 ///
-/// Known gaps until the milestone 2 booleans: a stroked spur inside
-/// a subpath that does enclose area (a closed shape with a tail
-/// drawn in the same subpath) is lost; only the fill edge is cut.
-/// A stroked subpath without area that lies inside a filled area of
-/// the same path is cut into the piece. Fill-only hairline slivers
-/// wider than the tolerance but below the knife's smallest feature
-/// are still cut as tiny loops; milestone 2 ties a smallest feature
-/// size to the blade offset. The ends of a closed hairline are looked
+/// A shape wide on average but thin along part of its length (the bar of
+/// a dumbbell) has necks ([`split_necks`]): a stroked neck is cut once
+/// along its spine, a fill-only one is dropped and counted, and the wide
+/// parts are cut as rings.
+///
+/// The stroked centre line of a subpath that makes the fill is cut too
+/// where it leaves the fill's edge ([`spurs`]): a closed shape with a tail
+/// drawn in the same subpath keeps its tail.
+///
+/// Known gaps: a stroked subpath without area that lies inside a filled
+/// area of the same path is cut into the piece. The ends of a closed
+/// hairline are looked
 /// for over a reach of 0.2 mm, which can pick the apex of a narrow "V"
 /// instead of an end; such a ring is then cut as drawn, with both sides.
-/// Milestone 2 improves the end detection together with the medial axis.
+/// A branched hairline (a closed "Y", "T", "X" or star) has more than two
+/// ends: it is cut once along its skeleton ([`band_cut`]).
 fn fill_edges(
     placed: &BezPath,
     rule: OverlayFill,
     stroke_width: Option<f64>,
     tolerance: f64,
-) -> Vec<BezPath> {
+    min_width: f64,
+) -> (Vec<BezPath>, usize) {
     let mut fill: Vec<Contour> = Vec::new();
     let mut lines: Vec<BezPath> = Vec::new();
+    // The stroked centre lines of the subpaths that make the fill, for
+    // their spurs.
+    let mut centre: Vec<Contour> = Vec::new();
     // The fill of the last subpath that is not a line: the result if it
     // is the only one.
     let mut last = Vec::new();
@@ -266,23 +1092,38 @@ fn fill_edges(
             Some(c) => boolean(std::slice::from_ref(c), &[], rule, tolerance),
             None => Vec::new(),
         };
+        // A stroked fill below the knife's narrowest feature is a line
+        // too: cut once, never dropped, since its stroke shows.
         let hidden_below = match stroke_width {
-            Some(w) if sub.ends_meet() => w,
-            Some(w) => w / 2.0,
+            Some(w) if sub.ends_meet() => w.max(min_width),
+            Some(w) => (w / 2.0).max(min_width),
             None => 0.0,
         };
         let width = mean_width(&own);
         if width < hidden_below.max(tolerance) {
             if stroke_width.is_some() && !sub.segments.is_empty() {
-                let hairline = sub.ends_meet() && width < HAIRLINE_MM.max(tolerance);
+                let hairline = sub.ends_meet() && width < hairline_mm(tolerance, min_width);
+                let reach = spine_reach(hairline_mm(tolerance, min_width));
+                let area: Vec<Contour> = own.iter().flatten().cloned().collect();
                 lines.push(
-                    match hairline.then(|| spine(&sub.points(tolerance / 2.0))) {
-                        Some(Some(spine)) => spine,
+                    match hairline
+                        .then(|| band_cut(&sub.points(tolerance / 2.0), &area, reach, min_width))
+                    {
+                        Some(Some(cut)) => cut,
                         _ => sub.elements().collect(),
                     },
                 );
             }
         } else if let Some(c) = contour {
+            if stroke_width.is_some() {
+                let mut line = sub.points(tolerance / 2.0);
+                if sub.closed
+                    && let Some(first) = line.first().copied()
+                {
+                    line.push(first);
+                }
+                centre.push(line);
+            }
             fill.push(c);
             last = own;
         }
@@ -292,15 +1133,689 @@ fn fill_edges(
     } else {
         boolean(&fill, &[], rule, tolerance)
     };
-    let mut out: Vec<BezPath> = edges
+    // The spurs first, against every shape of the fill: a centre line on
+    // the edge of a band that is dropped or cut once below is that band's
+    // edge, never a spur.
+    let spur_cuts = spurs(&centre, &edges, tolerance);
+    // Thinner than the tolerance: not visible, dropped without a word.
+    // Thinner than the knife's narrowest feature: a sliver, whose two
+    // edges both lie inside the blade's swing, so they are never both
+    // cut. A stroked sliver shows through its stroke: it is cut once,
+    // along its middle ([`sliver_once`]). A fill-only one is dropped and
+    // counted.
+    let mut slivers = 0;
+    let mut once: Vec<BezPath> = Vec::new();
+    let mut kept: Vec<Vec<Contour>> = Vec::new();
+    // A shape wide on average can still be thin along part of its length
+    // (a dumbbell's bar): its necks are cut like slivers ([`split_necks`])
+    // and its wide parts are checked again, as shapes of their own.
+    let mut queue: std::collections::VecDeque<(Vec<Contour>, bool)> =
+        edges.into_iter().map(|s| (s, true)).collect();
+    while let Some((shape, whole)) = queue.pop_front() {
+        let w = mean_width(std::slice::from_ref(&shape));
+        if w < tolerance {
+            continue;
+        }
+        if w < min_width {
+            match stroke_width {
+                Some(_) => once.extend(sliver_once(&shape, &centre, min_width)),
+                None => slivers += 1,
+            }
+            continue;
+        }
+        if whole && let Some(split) = split_necks(&shape, min_width, tolerance) {
+            let cut = match stroke_width {
+                // Each neck once, along its spine or skeleton; if one
+                // has neither, the shape is cut as drawn.
+                Some(_) => split
+                    .necks
+                    .iter()
+                    .map(|n| neck_cut(n, min_width))
+                    .collect::<Option<Vec<_>>>(),
+                None => {
+                    slivers += split.necks.len();
+                    Some(Vec::new())
+                }
+            };
+            if let Some(cut) = cut {
+                once.extend(cut);
+                for (k, part) in split.wide.into_iter().enumerate() {
+                    queue.insert(k, (part, false));
+                }
+                continue;
+            }
+        }
+        kept.push(shape);
+    }
+    let mut out: Vec<BezPath> = kept
         .iter()
-        .filter(|shape| mean_width(std::slice::from_ref(shape)) >= tolerance)
         .flatten()
         .filter(|c| c.len() >= 3)
         .map(|c| ring(c))
         .collect();
     out.extend(lines);
+    out.extend(once);
+    out.extend(spur_cuts);
+    (out, slivers)
+}
+
+/// The one cut of a stroked sliver `shape` (an outer contour and its
+/// holes, from the fill boolean): never both of its edges.
+///
+/// - A band between two rings (one hole, like a thin frame): the middle
+///   ring, each point halfway between a point of the outer ring and the
+///   nearest point of the hole ([`mid_ring`]).
+/// - A strip with no hole (a crescent): its spine, or its skeleton when
+///   it branches ([`band_cut`]).
+/// - When neither can be built and checked: the longest of the stroked
+///   centre lines `centre` that runs along the shape, else the shape's
+///   outer contour. One line either way.
+pub(crate) fn sliver_once(
+    shape: &[Contour],
+    centre: &[Contour],
+    min_width: f64,
+) -> Option<BezPath> {
+    let reach = 4.0 * min_width.max(HAIRLINE_MM);
+    let built = match shape {
+        [outer, hole] => mid_ring(outer, hole, reach),
+        [outer] => band_cut(outer, shape, spine_reach(min_width), min_width),
+        _ => None,
+    };
+    if built.is_some() {
+        return built;
+    }
+    let edges: Vec<Contour> = shape
+        .iter()
+        .filter_map(|c| {
+            let mut c = c.clone();
+            c.push(*c.first()?);
+            Some(c)
+        })
+        .collect();
+    let edge_refs: Vec<&[[f64; 2]]> = edges.iter().map(Vec::as_slice).collect();
+    let index = NearIndex::new(&edge_refs, reach);
+    let length = |c: &Contour| -> f64 {
+        c.windows(2)
+            .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+            .sum()
+    };
+    let polyline = |c: &Contour, closed: bool| {
+        let mut path = BezPath::new();
+        path.move_to(Point::new(c[0][0], c[0][1]));
+        for q in &c[1..] {
+            path.line_to(Point::new(q[0], q[1]));
+        }
+        if closed {
+            path.close_path();
+        }
+        path
+    };
+    let line = centre
+        .iter()
+        .filter(|c| c.len() >= 2 && c.iter().all(|p| index.near(*p)))
+        .max_by(|a, b| length(a).total_cmp(&length(b)));
+    match line {
+        Some(c) => Some(polyline(c, false)),
+        None => shape
+            .first()
+            .filter(|c| c.len() >= 3)
+            .map(|c| polyline(c, true)),
+    }
+}
+
+/// The ring halfway between the ring `outer` and the ring `hole` inside
+/// it: for points along `outer` (its vertices and points at most a
+/// quarter `reach` apart), the midpoint to the nearest point of `hole`.
+/// `None` unless it is proven to run inside the band: every such pair at
+/// most `reach` apart, and the middle about as long as the two rings on
+/// average.
+fn mid_ring(outer: &[[f64; 2]], hole: &[[f64; 2]], reach: f64) -> Option<BezPath> {
+    if outer.len() < 3 || hole.len() < 3 {
+        return None;
+    }
+    let ring_len = |r: &[[f64; 2]]| -> f64 {
+        (0..r.len())
+            .map(|k| {
+                let (a, b) = (r[k], r[(k + 1) % r.len()]);
+                (b[0] - a[0]).hypot(b[1] - a[1])
+            })
+            .sum()
+    };
+    let nearest = |p: [f64; 2]| -> [f64; 2] {
+        let mut best = (f64::INFINITY, hole[0]);
+        for k in 0..hole.len() {
+            let (a, b) = (hole[k], hole[(k + 1) % hole.len()]);
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let len2 = dx * dx + dy * dy;
+            let t = if len2 > 0.0 {
+                (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let q = [a[0] + dx * t, a[1] + dy * t];
+            let d = (p[0] - q[0]).hypot(p[1] - q[1]);
+            if d < best.0 {
+                best = (d, q);
+            }
+        }
+        best.1
+    };
+    let step = (reach / 4.0).max(1e-3);
+    let n = outer.len();
+    let mut mids: Vec<Point> = Vec::new();
+    for k in 0..n {
+        let (a, b) = (outer[k], outer[(k + 1) % n]);
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let parts = (dx.hypot(dy) / step).ceil().max(1.0) as usize;
+        for m in 0..parts {
+            let t = m as f64 / parts as f64;
+            let p = [a[0] + dx * t, a[1] + dy * t];
+            let q = nearest(p);
+            if (p[0] - q[0]).hypot(p[1] - q[1]) > reach {
+                return None;
+            }
+            let mid = Point::new((p[0] + q[0]) / 2.0, (p[1] + q[1]) / 2.0);
+            // A point on the straight run of the two before it says
+            // nothing new.
+            if mids.len() >= 2 {
+                let (u, v) = (mids[mids.len() - 2], mids[mids.len() - 1]);
+                if (v - u).cross(mid - v).abs() < 1e-12 * (1.0 + (v - u).hypot2()) {
+                    mids.pop();
+                }
+            }
+            if mids.last() != Some(&mid) {
+                mids.push(mid);
+            }
+        }
+    }
+    if mids.len() < 3 {
+        return None;
+    }
+    let mid_len: f64 = mids.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>()
+        + mids[mids.len() - 1].distance(mids[0]);
+    let average = (ring_len(outer) + ring_len(hole)) / 2.0;
+    if (mid_len - average).abs() > (0.05 * average).max(4.0 * reach) {
+        return None;
+    }
+    let mut path = BezPath::new();
+    path.move_to(mids[0]);
+    for p in &mids[1..] {
+        path.line_to(*p);
+    }
+    path.close_path();
+    Some(path)
+}
+
+/// The parts of the stroked centre lines `centre` that do not lie on the
+/// edge of the fill `fill` (spurs and tails drawn in a subpath that also
+/// encloses area), cut as open pieces. The parts on the edge are cut by
+/// the fill's ring already, so they are left out.
+///
+/// Outside the fill every part is cut: there the stroke is all that shows.
+/// Inside it only a tail is cut, a part with an end inside the fill. A
+/// loop or a chord from edge to edge inside the fill is the edge of a
+/// subpath hidden under the fill (a square nested in a square of the same
+/// direction is one filled square); cutting it would cut the piece apart.
+///
+/// Rounding of the booleans can leave a part a hair off the edge; one
+/// whose every vertex and segment middle lies within `tolerance` of the
+/// edge is the edge too.
+fn spurs(centre: &[Contour], fill: &[Vec<Contour>], tolerance: f64) -> Vec<BezPath> {
+    use i_overlay::float::clip::FloatClip;
+    use i_overlay::string::clip::ClipRule;
+    if centre.is_empty() || fill.is_empty() {
+        return Vec::new();
+    }
+    let centre = centre.to_vec();
+    let shapes = fill.to_vec();
+    let edges: Vec<Contour> = fill
+        .iter()
+        .flatten()
+        .filter_map(|c| {
+            let mut c = c.clone();
+            c.push(*c.first()?);
+            Some(c)
+        })
+        .collect();
+    let edges: Vec<&[[f64; 2]]> = edges.iter().map(Vec::as_slice).collect();
+    // Built once: every part asks it.
+    let index = NearIndex::new(&edges, tolerance);
+    // A segment whose ends and middle all lie on the edge is the edge.
+    // Looked at segment by segment: i_overlay hands back a tail and the
+    // stretch of edge it runs into as one string.
+    let on_edge = |a: [f64; 2], b: [f64; 2]| {
+        index.near(a) && index.near(b) && index.near([(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0])
+    };
+    let clip = |invert: bool| {
+        // The edge is never part of the result. With `invert`, i_overlay
+        // turns `boundary_included` around (true leaves the edge out of
+        // the outside part; pinned by a test).
+        let rule = ClipRule {
+            invert,
+            boundary_included: invert,
+        };
+        let segments: Vec<Contour> = centre
+            .clip_by_as::<i64>(&shapes, OverlayFill::NonZero, rule)
+            .iter()
+            .flat_map(|p| p.windows(2))
+            .filter(|w| !on_edge(w[0], w[1]))
+            .map(|w| w.to_vec())
+            .collect();
+        chain_once(&segments)
+    };
+    let free_end = |p: &Contour| {
+        let (first, last) = (p[0], p[p.len() - 1]);
+        first != last && (!index.near(first) || !index.near(last))
+    };
+    let inside = clip(false).into_iter().filter(free_end);
+    clip(true)
+        .into_iter()
+        .chain(inside)
+        .filter(|p| {
+            let length: f64 = p
+                .windows(2)
+                .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+                .sum();
+            length >= tolerance
+        })
+        .map(|p| {
+            let mut path = BezPath::new();
+            path.move_to(Point::new(p[0][0], p[0][1]));
+            for q in &p[1..] {
+                path.line_to(Point::new(q[0], q[1]));
+            }
+            path
+        })
+        .collect()
+}
+
+/// The segments of `parts`, each cut once (a line drawn out and back
+/// along itself gives its segments twice), joined again into polylines:
+/// a polyline runs on through every point where exactly two segments
+/// meet. Points are matched to 1e-6 mm, far below the booleans' rounding
+/// that the clip kept apart anyway.
+fn chain_once(parts: &[Contour]) -> Vec<Contour> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let key = |p: [f64; 2]| ((p[0] * 1e6).round() as i64, (p[1] * 1e6).round() as i64);
+    let mut points: BTreeMap<(i64, i64), [f64; 2]> = BTreeMap::new();
+    let mut segments: BTreeSet<((i64, i64), (i64, i64))> = BTreeSet::new();
+    for part in parts {
+        for w in part.windows(2) {
+            let (a, b) = (key(w[0]), key(w[1]));
+            if a == b {
+                continue;
+            }
+            points.entry(a).or_insert(w[0]);
+            points.entry(b).or_insert(w[1]);
+            segments.insert((a.min(b), a.max(b)));
+        }
+    }
+    let mut ends: BTreeMap<(i64, i64), Vec<(i64, i64)>> = BTreeMap::new();
+    for &(a, b) in &segments {
+        ends.entry(a).or_default().push(b);
+        ends.entry(b).or_default().push(a);
+    }
+    let mut used: BTreeSet<((i64, i64), (i64, i64))> = BTreeSet::new();
+    let mut out = Vec::new();
+    // Start at the points where a polyline must end, then at what is left
+    // (closed loops).
+    let starts: Vec<(i64, i64)> = ends
+        .iter()
+        .filter(|(_, n)| n.len() != 2)
+        .map(|(k, _)| *k)
+        .chain(ends.keys().copied())
+        .collect();
+    for start in starts {
+        while let Some(&next) = ends[&start]
+            .iter()
+            .find(|n| !used.contains(&(start.min(**n), start.max(**n))))
+        {
+            let mut line = vec![points[&start]];
+            let (mut at, mut to) = (start, next);
+            loop {
+                used.insert((at.min(to), at.max(to)));
+                line.push(points[&to]);
+                let n = &ends[&to];
+                if n.len() != 2 {
+                    break;
+                }
+                match n
+                    .iter()
+                    .find(|m| !used.contains(&(to.min(**m), to.max(**m))))
+                {
+                    Some(&m) => {
+                        at = to;
+                        to = m;
+                    }
+                    None => break,
+                }
+            }
+            out.push(line);
+        }
+    }
     out
+}
+
+/// A shape that is wide on average but thin along part of its length,
+/// split into the parts a knife cuts differently ([`split_necks`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Necks {
+    /// What is left without the necks: shapes (an outer contour and its
+    /// holes) cut as rings. Each closes across the mouths of its necks.
+    pub wide: Vec<Vec<Contour>>,
+    /// Every neck.
+    pub necks: Vec<Neck>,
+}
+
+/// One neck of a shape ([`split_necks`]).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Neck {
+    /// Its outer contour.
+    pub contour: Contour,
+    /// Where it meets the wide rest of the shape: two for a bar, three or
+    /// more for a branched neck.
+    pub mouths: usize,
+}
+
+/// The necks of `shape` (an outer contour and its holes, from the fill
+/// boolean): the parts narrower than `min_width` that join wider parts at
+/// both ends, like the bar of a dumbbell or a thin stretch of a frame.
+/// Both edges of a neck lie inside the blade's swing, so they are never
+/// both cut: a stroked neck is cut once, along its spine, and a fill-only
+/// one is dropped as a sliver. The wide parts stay rings.
+///
+/// The thin parts are what an opening leaves out: the shape shrunk by half
+/// of `min_width` and grown back with round corners keeps everything a
+/// disc of that width fits into, and the difference is the rest. That
+/// rest is also the tip of every corner sharper than a right angle and a
+/// thin tail with a free end. Only a part that meets the wide rest in
+/// two places or more (its mouths) is a neck: a bar between two wide
+/// parts, or a branched neck joining three or more ("Y", "T", star),
+/// which is cut along its skeleton ([`neck_cut`]). A tip or tail meets it
+/// once and stays part of the ring, as before.
+///
+/// The opening is paid only when the shape may have a thin part: a
+/// convex shape has none, and a shape whose edge never faces itself
+/// across the material closer than `min_width` ([`has_thin_part`]) has
+/// none either.
+///
+/// `None` when the shape has no neck, and when the opening fails.
+pub(crate) fn split_necks(shape: &[Contour], min_width: f64, tolerance: f64) -> Option<Necks> {
+    necks_of(shape, min_width, tolerance, true)
+}
+
+/// [`split_necks`], with the cheap [`has_thin_part`] test first when
+/// `precheck` (always, outside the tests that prove it changes nothing).
+fn necks_of(shape: &[Contour], min_width: f64, tolerance: f64, precheck: bool) -> Option<Necks> {
+    use i_overlay::mesh::float::outline::offset::OutlineOffset;
+    use i_overlay::mesh::float::style::{LineJoin, OutlineStyle};
+    let half = min_width / 2.0;
+    if !(half.is_finite() && half > tolerance) || shape.first().is_none_or(|c| c.len() < 3) {
+        return None;
+    }
+    // A convex shape has no neck: any thin part of it is a tip. Cheap to
+    // tell, and it spares the opening for dots, discs and plain blocks.
+    if let [outer] = shape
+        && is_convex(outer)
+    {
+        return None;
+    }
+    if precheck && !has_thin_part(shape, min_width) {
+        return None;
+    }
+    // Round joins of segments no longer than a tenth of the radius.
+    let style = |offset: f64| OutlineStyle::new(offset).line_join(LineJoin::Round(0.1));
+    #[cfg(test)]
+    tests::NECK_OPENINGS.with(|c| c.set(c.get() + 1));
+    let source: Vec<Vec<Contour>> = vec![shape.to_vec()];
+    let shrunk = source.outline_as::<i64>(&style(-half));
+    // Thin everywhere: that is a sliver or a hairline, not a neck. And
+    // taking a neck away splits the shape or opens one of its holes, so
+    // the shrunk shape is one piece with as many holes only without one.
+    // Tips and tails vanish without a trace: most shapes stop here.
+    if shrunk.is_empty() || (shrunk.len() == 1 && shrunk[0].len() == shape.len()) {
+        return None;
+    }
+    let opened: Vec<Contour> = shrunk
+        .outline_as::<i64>(&style(half))
+        .into_iter()
+        .flatten()
+        .collect();
+    let mut options = OverlayOptions::<f64>::default();
+    options.min_output_area = tolerance * tolerance;
+    let subj = shape.to_vec();
+    let thin = FloatOverlay::with_subj_and_clip_custom(&subj, &opened, options, Solver::default())
+        .overlay(OverlayRule::Difference, OverlayFill::NonZero);
+    // The shape's own edge, to tell edge from mouth.
+    let mut edge = flatcraft_path::grid::SegmentGrid::default();
+    for c in shape {
+        for k in 0..c.len() {
+            let (a, b) = (c[k], c[(k + 1) % c.len()]);
+            edge.insert(Point::new(a[0], a[1]), Point::new(b[0], b[1]), 0);
+        }
+    }
+    let necks: Vec<Neck> = thin
+        .into_iter()
+        .filter(|part| part.len() == 1)
+        .filter_map(|mut part| {
+            let mouths = mouths(&part[0], &edge);
+            (mouths >= 2).then(|| Neck {
+                contour: part.swap_remove(0),
+                mouths,
+            })
+        })
+        .collect();
+    if necks.is_empty() {
+        return None;
+    }
+    let cut: Vec<Contour> = necks.iter().map(|n| n.contour.clone()).collect();
+    let wide = FloatOverlay::with_subj_and_clip_custom(&subj, &cut, options, Solver::default())
+        .overlay(OverlayRule::Difference, OverlayFill::NonZero)
+        .into_iter()
+        .map(|s| s.into_iter().filter(|c| c.len() >= 3).collect::<Vec<_>>())
+        .filter(|s: &Vec<Contour>| !s.is_empty())
+        .collect();
+    Some(Necks { wide, necks })
+}
+
+/// True when the edge of `shape` (an outer contour and its holes) faces
+/// itself across the material closer than
+/// `min_width` somewhere: a vertex and a point of another edge that lie
+/// more than twice `min_width` apart along the edge (or on different
+/// contours), with the straight line between them leaving the vertex into
+/// the material and meeting the other edge from the material's side.
+///
+/// Every neck has such a pair: the nearest points of two edges that do
+/// not cross lie at a vertex of one of them, and the two sides of a neck
+/// lie far apart along the edge (round a wide part). A sharp tip has one
+/// too (the opening then finds it is no neck). The empty wedge between
+/// two scallops of a weld of discs does not count: the line runs outside.
+/// Broken coordinates count as thin, so the opening decides as before.
+///
+/// Precondition: the hole contours run the other way round than the
+/// outer one, as i_overlay's booleans give them (the material lies on
+/// the same side, left or right, of every edge; the side is read from the
+/// outer contour's direction). Every caller passes a shape from such a
+/// boolean.
+///
+/// A miss would cost the cut, not safety: the shape would stay one ring,
+/// cut along both edges of its thin bar, as before Task 22c, with both
+/// cuts inside the blade's swing. The property test
+/// `the_thin_part_test_never_changes_the_necks` checks that it gives the
+/// same necks as the opening alone on random dumbbells, frames and
+/// branched shapes.
+fn has_thin_part(shape: &[Contour], min_width: f64) -> bool {
+    struct E {
+        a: [f64; 2],
+        b: [f64; 2],
+        contour: usize,
+        /// Where the edge starts along its contour, mm.
+        at: f64,
+        len: f64,
+        /// The edge before this one in its contour.
+        prev: usize,
+    }
+    let Some(outer) = shape.first() else {
+        return false;
+    };
+    // +1 when the material lies on the left of every edge.
+    let side = if signed_area(outer) >= 0.0 { 1.0 } else { -1.0 };
+    let mut edges: Vec<E> = Vec::new();
+    let mut perimeter: Vec<f64> = Vec::new();
+    let mut grid = flatcraft_path::grid::SegmentGrid::default();
+    for (ci, c) in shape.iter().enumerate() {
+        let first = edges.len();
+        let n = c.len();
+        let mut at = 0.0;
+        for k in 0..n {
+            let (a, b) = (c[k], c[(k + 1) % n]);
+            let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+            grid.insert(Point::new(a[0], a[1]), Point::new(b[0], b[1]), edges.len());
+            edges.push(E {
+                a,
+                b,
+                contour: ci,
+                at,
+                len,
+                prev: first + (k + n - 1) % n,
+            });
+            at += len;
+        }
+        if !at.is_finite() {
+            return true;
+        }
+        perimeter.push(at);
+    }
+    let cross = |u: [f64; 2], v: [f64; 2]| u[0] * v[1] - u[1] * v[0];
+    let far_along = 2.0 * min_width;
+    for (ei, e) in edges.iter().enumerate() {
+        let v = e.a;
+        let p = &edges[e.prev];
+        let d_in = [v[0] - p.a[0], v[1] - p.a[1]];
+        let d_out = [e.b[0] - v[0], e.b[1] - v[1]];
+        let convex = side * cross(d_in, d_out) >= 0.0;
+        for tag in grid.tags_within(Point::new(v[0], v[1]), min_width) {
+            if tag == ei || tag == e.prev {
+                continue;
+            }
+            let f = &edges[tag];
+            let (dx, dy) = (f.b[0] - f.a[0], f.b[1] - f.a[1]);
+            let len2 = dx * dx + dy * dy;
+            let t = if len2 > 0.0 {
+                (((v[0] - f.a[0]) * dx + (v[1] - f.a[1]) * dy) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            if f.contour == e.contour {
+                let along = (e.at - (f.at + t * f.len)).abs();
+                if along.min(perimeter[e.contour] - along) < far_along {
+                    continue;
+                }
+            }
+            let q = [f.a[0] + dx * t, f.a[1] + dy * t];
+            let u = [q[0] - v[0], q[1] - v[1]];
+            if u[0].hypot(u[1]) < 1e-9 {
+                // The edge touches itself: a pinch.
+                return true;
+            }
+            // From the material's side of the other edge.
+            let at_q = side * cross([dx, dy], [v[0] - f.a[0], v[1] - f.a[1]]) > 0.0;
+            // Into the material at the vertex.
+            let (l_in, l_out) = (side * cross(d_in, u) > 0.0, side * cross(d_out, u) > 0.0);
+            let at_v = if convex { l_in && l_out } else { l_in || l_out };
+            if at_q && at_v {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// The signed area of the closed contour `c` (positive when it runs
+/// counter-clockwise, y up).
+fn signed_area(c: &[[f64; 2]]) -> f64 {
+    let n = c.len();
+    (0..n)
+        .map(|k| {
+            let (a, b) = (c[k], c[(k + 1) % n]);
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum::<f64>()
+        / 2.0
+}
+
+/// True when the closed contour `c` turns the same way at every vertex
+/// (straight runs and repeated points allowed).
+fn is_convex(c: &[[f64; 2]]) -> bool {
+    let n = c.len();
+    let mut sign = 0.0f64;
+    for k in 0..n {
+        let (a, b, d) = (c[k], c[(k + 1) % n], c[(k + 2) % n]);
+        let cross = (b[0] - a[0]) * (d[1] - b[1]) - (b[1] - a[1]) * (d[0] - b[0]);
+        if cross != 0.0 {
+            if sign != 0.0 && cross.signum() != sign {
+                return false;
+            }
+            sign = cross.signum();
+        }
+    }
+    true
+}
+
+/// How far a point of a thin part may lie from the shape's own edge and
+/// still be on it, mm: far below any neck the cut tolerance lets through,
+/// far above the rounding of the booleans.
+const NECK_EDGE_MM: f64 = 1e-4;
+
+/// A mouth shorter than this is rounding noise where the opening meets
+/// the shape's edge, mm.
+const MOUTH_MIN_MM: f64 = 1e-3;
+
+/// How many mouths the closed `part` has: stretches of its edge, longer
+/// than [`MOUTH_MIN_MM`], that do not lie on the shape's own edge `edge`
+/// (there it meets the wide rest of the shape).
+fn mouths(part: &[[f64; 2]], edge: &flatcraft_path::grid::SegmentGrid) -> usize {
+    let n = part.len();
+    if n < 3 {
+        return 0;
+    }
+    // Per edge of the part: its length when it is a mouth, else None.
+    let mouth: Vec<Option<f64>> = (0..n)
+        .map(|k| {
+            let (a, b) = (part[k], part[(k + 1) % n]);
+            let mid = Point::new((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0);
+            let on_edge = edge.nearest(mid, |_| true, NECK_EDGE_MM, NECK_EDGE_MM) <= NECK_EDGE_MM;
+            (!on_edge).then(|| (b[0] - a[0]).hypot(b[1] - a[1]))
+        })
+        .collect();
+    // Start the walk on an edge of the shape: a part with none is all
+    // mouth, and that is no neck.
+    let Some(start) = mouth.iter().position(Option::is_none) else {
+        return 0;
+    };
+    let mut count = 0;
+    let mut run = 0.0;
+    for k in 1..=n {
+        match mouth[(start + k) % n] {
+            Some(len) => run += len,
+            None => {
+                if run > MOUTH_MIN_MM {
+                    count += 1;
+                }
+                run = 0.0;
+            }
+        }
+    }
+    count
+}
+
+/// A closed line whose fill is on average narrower than this is a
+/// hairline and cut once, along its spine, mm: the knife's narrowest
+/// feature (`min_width`, half the blade offset, see
+/// [`crate::report::min_width_mm`]), at least the tolerance. Ruling M2-P3:
+/// the hairline limit follows the minimum feature size.
+pub fn hairline_mm(tolerance: f64, min_width: f64) -> f64 {
+    min_width.max(tolerance)
 }
 
 /// One rectangle per flattened segment of `path`, `half` to each side, all
@@ -442,13 +1957,16 @@ fn subpaths(path: impl IntoIterator<Item = PathEl>) -> Vec<Subpath> {
 /// `None` if the ring has no two clear ends (a loop without tips), or if
 /// neither the spine nor one side covers the whole ring; it is then cut
 /// as drawn, which leaves nothing uncut.
-fn spine(ring: &[[f64; 2]]) -> Option<BezPath> {
+///
+/// Returns the path and whether it is the proven spine (true) or one side
+/// of the ring standing in for it (false); [`band_cut`] reads that.
+fn spine_checked(ring: &[[f64; 2]], reach: f64) -> Option<(BezPath, bool)> {
     let mut ring = ring.to_vec();
     ring.dedup();
     if ring.len() > 1 && ring.first() == ring.last() {
         ring.pop();
     }
-    let (i, j) = hairline_ends(&ring)?;
+    let (i, j) = hairline_ends(&ring, reach)?;
     let (i, j) = (i.min(j), i.max(j));
     // Both sides, from the lower end to the upper end.
     let lo = if point_order(&ring[i], &ring[j]).is_le() {
@@ -476,15 +1994,16 @@ fn spine(ring: &[[f64; 2]]) -> Option<BezPath> {
         .map(|&u| {
             let (p, q) = (a.at(u), b.at(u));
             // The midpoint is at most half this far from the ring.
-            together &= p.distance(q) <= 2.0 * HAIRLINE_MM;
+            together &= p.distance(q) <= 2.0 * reach;
             p.midpoint(q)
         })
         .collect();
     points.dedup();
     let length: f64 = points.windows(2).map(|w| w[0].distance(w[1])).sum();
     let half_ring = (a.length + b.length) / 2.0;
-    let slack = (4.0 * HAIRLINE_MM).max(0.02 * half_ring);
-    if !together || (length - half_ring).abs() > slack {
+    let slack = (4.0 * reach).max(0.02 * half_ring);
+    let proven = together && (length - half_ring).abs() <= slack;
+    if !proven {
         // The longer side; equal sides go by their coordinates.
         let pick_a = a
             .length
@@ -503,7 +2022,7 @@ fn spine(ring: &[[f64; 2]]) -> Option<BezPath> {
         // runs along it. If not (the ends were picked at the apex of a
         // narrow "V", so each side is one arm), cutting it would leave
         // the other part uncut: the ring is cut as drawn.
-        if !all_near(ring_samples(&ring), &side.points, 2.0 * HAIRLINE_MM) {
+        if !all_near(ring_samples(&ring, reach), &side.points, 2.0 * reach) {
             return None;
         }
         points = side.points.iter().map(|p| Point::new(p[0], p[1])).collect();
@@ -513,19 +2032,92 @@ fn spine(ring: &[[f64; 2]]) -> Option<BezPath> {
     for p in &points[1..] {
         path.line_to(*p);
     }
-    Some(path)
+    Some((path, proven))
+}
+
+/// The one cut of a closed thin band `ring` (a hairline, a neck, a
+/// sliver) whose area is `area` (its contours, from the fill boolean):
+/// the proven [`spine_checked`] when its two sides run alike. When they do not,
+/// the band may branch (a "Y", "T", "X" or star): if its skeleton has a
+/// junction, it is cut once along the skeleton ([`skeleton_cut`]).
+/// Otherwise what [`spine_checked`] gives (one side, or `None`).
+fn band_cut(ring: &[[f64; 2]], area: &[Contour], reach: f64, min_width: f64) -> Option<BezPath> {
+    match spine_checked(ring, reach) {
+        Some((path, true)) => Some(path),
+        other => skeleton_cut(area, min_width, true).or(other.map(|(path, _)| path)),
+    }
+}
+
+/// The one cut along the middle of the thin shape `area` (contours, read
+/// even-odd): its skeleton ([`flatcraft_path::skeleton`]), branches
+/// joined straightest through each junction, free ends run on to the
+/// edge (the tip of an arm, or the mouth where a neck meets a wide part).
+/// With `branched`, `None` unless the skeleton has a junction. `None`
+/// too when the shape is wider than the knife's narrowest feature
+/// anywhere or has no skeleton.
+///
+/// An arm shorter than the prune length (3 times the narrowest feature,
+/// `SkeletonOptions::PRUNE_HALF_WIDTHS` with the width as the half width)
+/// is dropped with the spurs: the skeleton cannot tell it from the corner
+/// forks of a blunt end, and it is so short that the blade's own swing
+/// round the junction covers most of it.
+fn skeleton_cut(area: &[Contour], min_width: f64, branched: bool) -> Option<BezPath> {
+    use flatcraft_path::skeleton::{SkeletonOptions, skeleton};
+    let width = min_width.max(HAIRLINE_MM);
+    #[cfg(test)]
+    tests::SKELETONS.with(|c| c.set(c.get() + 1));
+    // The band is narrower than `width`, so half of it would do along an
+    // arm. But a junction is wider than its arms: where n arms of width w
+    // meet, the widest disc has a radius of (w / 2) / sin(180 deg / n),
+    // 0.58 w for a "Y", 0.71 w for a "T" or an "X", 0.85 w for a star of
+    // five. And a hairline is narrower than `width` only on average. The
+    // full width as the half width (a margin of 2) keeps all of those; a
+    // wide part is still refused (it is never handed over: necks and
+    // hairlines only).
+    let s = skeleton(area, &SkeletonOptions::new(width)).ok()?;
+    if branched && s.junctions.is_empty() {
+        return None;
+    }
+    let mut path = BezPath::new();
+    for line in s.joined() {
+        if line.len() < 2 {
+            continue;
+        }
+        let closed = line.len() > 2 && line.first() == line.last();
+        path.move_to(Point::new(line[0][0], line[0][1]));
+        let n = if closed { line.len() - 1 } else { line.len() };
+        for q in &line[1..n] {
+            path.line_to(Point::new(q[0], q[1]));
+        }
+        if closed {
+            path.close_path();
+        }
+    }
+    (!path.elements().is_empty()).then_some(path)
+}
+
+/// The one cut of the neck `neck`: a band with two mouths along its
+/// spine ([`band_cut`]), a branched one (three mouths or more) along its
+/// skeleton.
+pub(crate) fn neck_cut(neck: &Neck, min_width: f64) -> Option<BezPath> {
+    let area = std::slice::from_ref(&neck.contour);
+    if neck.mouths == 2 {
+        band_cut(&neck.contour, area, spine_reach(min_width), min_width)
+    } else {
+        skeleton_cut(area, min_width, false)
+    }
 }
 
 /// The vertices of the closed `ring` and points along each of its edges,
-/// the closing edge too, at most `HAIRLINE_MM` apart. A long edge between
+/// the closing edge too, at most `step` apart. A long edge between
 /// two vertices must be covered as well as the vertices. The points are
 /// made one at a time as they are used, so a long ring needs no buffer.
-fn ring_samples(ring: &[[f64; 2]]) -> impl Iterator<Item = [f64; 2]> + '_ {
+fn ring_samples(ring: &[[f64; 2]], step: f64) -> impl Iterator<Item = [f64; 2]> + '_ {
     let n = ring.len();
     (0..n).flat_map(move |k| {
         let (a, b) = (ring[k], ring[(k + 1) % n]);
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-        let parts = (dx.hypot(dy) / HAIRLINE_MM).ceil().max(1.0) as usize;
+        let parts = (dx.hypot(dy) / step).ceil().max(1.0) as usize;
         (0..parts).map(move |m| {
             let t = m as f64 / parts as f64;
             [a[0] + dx * t, a[1] + dy * t]
@@ -537,46 +2129,89 @@ fn ring_samples(ring: &[[f64; 2]]) -> impl Iterator<Item = [f64; 2]> + '_ {
 /// `line`. The line's segments are sorted into a grid of cells two
 /// `reach` wide, so each point is compared only with the segments near it.
 fn all_near(points: impl IntoIterator<Item = [f64; 2]>, line: &[[f64; 2]], reach: f64) -> bool {
-    let cell = 2.0 * reach;
-    let key = |x: f64, y: f64| ((x / cell).floor() as i64, (y / cell).floor() as i64);
-    let mut grid: std::collections::HashMap<(i64, i64), Vec<usize>> =
-        std::collections::HashMap::new();
-    for (k, w) in line.windows(2).enumerate() {
-        let (dx, dy) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
-        // A mark every half cell: the nearest mark to any point of the
-        // segment is a quarter cell away, so a point within `reach` of
-        // the segment finds it in its own cell or a neighbour.
-        let marks = (dx.hypot(dy) / (cell / 2.0)).ceil().max(1.0) as usize;
-        for m in 0..=marks {
-            let t = m as f64 / marks as f64;
-            let cells = grid
-                .entry(key(w[0][0] + dx * t, w[0][1] + dy * t))
-                .or_default();
-            if cells.last() != Some(&k) {
-                cells.push(k);
+    all_near_lines(points, &[line], reach)
+}
+
+/// [`all_near`] for several polylines: every point lies within `reach` of
+/// one of `lines`.
+fn all_near_lines(
+    points: impl IntoIterator<Item = [f64; 2]>,
+    lines: &[&[[f64; 2]]],
+    reach: f64,
+) -> bool {
+    let index = NearIndex::new(lines, reach);
+    points.into_iter().all(|p| index.near(p))
+}
+
+/// The segments of some polylines sorted into a grid of cells two `reach`
+/// wide, built once, for asking of many points whether they lie within
+/// `reach` of a line.
+struct NearIndex<'a> {
+    lines: &'a [&'a [[f64; 2]]],
+    reach: f64,
+    cell: f64,
+    grid: std::collections::HashMap<(i64, i64), Vec<(usize, usize)>>,
+}
+
+impl<'a> NearIndex<'a> {
+    fn new(lines: &'a [&'a [[f64; 2]]], reach: f64) -> Self {
+        let cell = 2.0 * reach;
+        let mut index = Self {
+            lines,
+            reach,
+            cell,
+            grid: std::collections::HashMap::new(),
+        };
+        for (l, line) in lines.iter().enumerate() {
+            for (k, w) in line.windows(2).enumerate() {
+                let (dx, dy) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
+                // A mark every half cell: the nearest mark to any point of
+                // the segment is a quarter cell away, so a point within
+                // `reach` of the segment finds it in its own cell or a
+                // neighbour.
+                let marks = (dx.hypot(dy) / (cell / 2.0)).ceil().max(1.0) as usize;
+                for m in 0..=marks {
+                    let t = m as f64 / marks as f64;
+                    let key = index.key(w[0][0] + dx * t, w[0][1] + dy * t);
+                    let cells = index.grid.entry(key).or_default();
+                    if cells.last() != Some(&(l, k)) {
+                        cells.push((l, k));
+                    }
+                }
             }
         }
+        index
     }
-    let distance = |p: &[f64; 2], k: usize| {
-        let (a, b) = (line[k], line[k + 1]);
-        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-        let len2 = dx * dx + dy * dy;
-        let t = if len2 > 0.0 {
-            (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0)
-        } else {
-            0.0
+
+    fn key(&self, x: f64, y: f64) -> (i64, i64) {
+        (
+            (x / self.cell).floor() as i64,
+            (y / self.cell).floor() as i64,
+        )
+    }
+
+    /// True if `p` lies within `reach` of one of the lines.
+    fn near(&self, p: [f64; 2]) -> bool {
+        let distance = |(l, k): (usize, usize)| {
+            let (a, b) = (self.lines[l][k], self.lines[l][k + 1]);
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let len2 = dx * dx + dy * dy;
+            let t = if len2 > 0.0 {
+                (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (p[0] - a[0] - dx * t).hypot(p[1] - a[1] - dy * t)
         };
-        (p[0] - a[0] - dx * t).hypot(p[1] - a[1] - dy * t)
-    };
-    points.into_iter().all(|p| {
-        let (cx, cy) = key(p[0], p[1]);
+        let (cx, cy) = self.key(p[0], p[1]);
         (-1..=1).any(|ox| {
             (-1..=1).any(|oy| {
-                grid.get(&(cx + ox, cy + oy))
-                    .is_some_and(|near| near.iter().any(|&k| distance(&p, k) <= reach))
+                self.grid
+                    .get(&(cx + ox, cy + oy))
+                    .is_some_and(|near| near.iter().any(|&k| distance(k) <= self.reach))
             })
         })
-    })
+    }
 }
 
 /// Indices of the two ends of a closed hairline: the two vertices where
@@ -593,7 +2228,7 @@ fn all_near(points: impl IntoIterator<Item = [f64; 2]>, line: &[[f64; 2]], reach
 ///
 /// `None` if either end turns by less than 120 degrees: the ring has no
 /// two clear ends.
-fn hairline_ends(ring: &[[f64; 2]]) -> Option<(usize, usize)> {
+fn hairline_ends(ring: &[[f64; 2]], reach: f64) -> Option<(usize, usize)> {
     /// Cosine of the angle between the two arms at an end that turns by
     /// 120 degrees.
     const CLEAR_END: f64 = 0.5;
@@ -612,7 +2247,7 @@ fn hairline_ends(ring: &[[f64; 2]]) -> Option<(usize, usize)> {
         along.push(total);
         total += step(k);
     }
-    let reach = (2.0 * HAIRLINE_MM).min(total / 4.0);
+    let reach = (2.0 * reach).min(total / 4.0);
     if reach <= 0.0 {
         return None;
     }
@@ -841,9 +2476,21 @@ pub(crate) mod tests {
     thread_local! {
         /// How often `cut_bounds` ran on this thread.
         pub(crate) static CUT_BOUNDS_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// How often an object was cut (not taken over) on this thread.
+        pub(crate) static OBJECT_CUTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// How often the neck search opened a shape on this thread.
+        pub(crate) static NECK_OPENINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// How often a skeleton was built on this thread.
+        pub(crate) static SKELETONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
     use super::*;
+    use kurbo::ParamCurveArclen as _;
+
+    /// The path of [`spine_checked`].
+    fn spine(ring: &[[f64; 2]], reach: f64) -> Option<BezPath> {
+        spine_checked(ring, reach).map(|(path, _)| path)
+    }
 
     #[test]
     fn a_path_without_segments_has_no_cut_bounds() {
@@ -860,7 +2507,7 @@ pub(crate) mod tests {
                     ..CutOptions::default()
                 };
                 assert_eq!(
-                    path_bounds(&path, &options, Affine::IDENTITY),
+                    shape_bounds(&path, &options, Affine::IDENTITY),
                     None,
                     "{stray}"
                 );
@@ -878,7 +2525,7 @@ pub(crate) mod tests {
         ring.extend(std::iter::repeat_n([0.3, 0.0], 60_000));
         ring.extend([[0.6, 0.0], [0.6, 0.02], [0.0, 0.02]]);
         let start = std::time::Instant::now();
-        let _ = hairline_ends(&ring);
+        let _ = hairline_ends(&ring, HAIRLINE_MM);
         assert!(
             start.elapsed() < std::time::Duration::from_secs(10),
             "{:?}",
@@ -919,18 +2566,22 @@ pub(crate) mod tests {
 
     #[test]
     fn spine_of_a_there_and_back_line_is_the_line() {
-        let s = spine(&[[0.0, 0.0], [50.0, 0.0], [0.0, 0.0]]).unwrap();
+        let s = spine(&[[0.0, 0.0], [50.0, 0.0], [0.0, 0.0]], HAIRLINE_MM).unwrap();
         let line = [
             PathEl::MoveTo(Point::new(0.0, 0.0)),
             PathEl::LineTo(Point::new(50.0, 0.0)),
         ];
         assert_eq!(s.elements(), line.as_slice());
-        assert!(spine(&[[1.0, 1.0], [1.0, 1.0]]).is_none());
+        assert!(spine(&[[1.0, 1.0], [1.0, 1.0]], HAIRLINE_MM).is_none());
     }
 
     #[test]
     fn spine_of_a_thin_rectangle_runs_through_its_middle() {
-        let s = spine(&[[0.0, 0.0], [50.0, 0.0], [50.0, 0.08], [0.0, 0.08]]).unwrap();
+        let s = spine(
+            &[[0.0, 0.0], [50.0, 0.0], [50.0, 0.08], [0.0, 0.08]],
+            HAIRLINE_MM,
+        )
+        .unwrap();
         let pts: Vec<Point> = s.elements().iter().filter_map(|e| e.end_point()).collect();
         assert_eq!(pts.len(), 4, "{pts:?}");
         // From a corner to a corner, with the long run on the middle.
@@ -954,8 +2605,12 @@ pub(crate) mod tests {
         // straight 50 mm edge. The longer side passes through all three
         // vertices, but the straight edge is up to 5 mm away from it.
         let ring = [[0.0, 0.0], [25.0, 5.0], [50.0, 0.0]];
-        assert_eq!(hairline_ends(&ring), Some((0, 2)));
-        assert!(spine(&ring).is_none(), "{:?}", spine(&ring));
+        assert_eq!(hairline_ends(&ring, HAIRLINE_MM), Some((0, 2)));
+        assert!(
+            spine(&ring, HAIRLINE_MM).is_none(),
+            "{:?}",
+            spine(&ring, HAIRLINE_MM)
+        );
     }
 
     /// The samples are streamed, never collected: a 1000 km edge costs
@@ -963,7 +2618,7 @@ pub(crate) mod tests {
     #[test]
     fn ring_samples_are_streamed() {
         let ring = [[0.0, 0.0], [1e9, 0.0], [1e9, 0.05]];
-        let first: Vec<[f64; 2]> = ring_samples(&ring).take(3).collect();
+        let first: Vec<[f64; 2]> = ring_samples(&ring, HAIRLINE_MM).take(3).collect();
         assert_eq!(first[0], [0.0, 0.0]);
         assert!((first[1][0] - HAIRLINE_MM).abs() < 1e-6, "{first:?}");
     }
@@ -971,7 +2626,7 @@ pub(crate) mod tests {
     #[test]
     fn ring_samples_are_at_most_a_hairline_apart() {
         let ring = [[0.0, 0.0], [50.0, 0.0], [50.0, 0.05], [10.0, 0.25]];
-        let samples: Vec<[f64; 2]> = ring_samples(&ring).collect();
+        let samples: Vec<[f64; 2]> = ring_samples(&ring, HAIRLINE_MM).collect();
         assert!(ring.iter().all(|v| samples.contains(v)));
         let n = samples.len();
         for k in 0..n {
@@ -991,8 +2646,8 @@ pub(crate) mod tests {
                 [0.05 * a.cos(), 0.05 * a.sin()]
             })
             .collect();
-        assert_eq!(hairline_ends(&circle), None);
-        assert!(spine(&circle).is_none());
+        assert_eq!(hairline_ends(&circle, HAIRLINE_MM), None);
+        assert!(spine(&circle, HAIRLINE_MM).is_none());
     }
 
     #[test]
@@ -1007,7 +2662,7 @@ pub(crate) mod tests {
             let y = if k % 2 == 0 { 0.02 } else { 0.17 };
             ring.push([10.0 - 0.1 * f64::from(k), y]);
         }
-        let s = spine(&ring).unwrap();
+        let s = spine(&ring, HAIRLINE_MM).unwrap();
         let pts: Vec<Point> = s.elements().iter().filter_map(|e| e.end_point()).collect();
         let mut side: Vec<Point> = ring[1..].iter().map(|p| Point::new(p[0], p[1])).collect();
         side.push(Point::new(0.0, 0.0));
@@ -1026,7 +2681,109 @@ pub(crate) mod tests {
             [25.0, 3.0],
             [20.0, 0.02],
         ];
-        assert!(spine(&ring).is_none(), "{:?}", spine(&ring));
+        assert!(
+            spine(&ring, HAIRLINE_MM).is_none(),
+            "{:?}",
+            spine(&ring, HAIRLINE_MM)
+        );
+    }
+
+    /// Pins the clip rules: a line on the fill's edge gives nothing, a
+    /// line across it gives its part inside and its parts outside.
+    #[test]
+    fn spurs_keep_both_sides_and_leave_the_edge() {
+        let square = vec![vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]];
+        let on_edge = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0]];
+        assert!(spurs(&[on_edge], std::slice::from_ref(&square), 0.01).is_empty());
+        // Along the edge, then away from it: only the part away is cut.
+        let edge_then_tail = vec![[0.0, 10.0], [0.0, 0.0], [-5.0, -5.0]];
+        let parts = spurs(&[edge_then_tail], std::slice::from_ref(&square), 0.01);
+        assert_eq!(parts.len(), 1, "{parts:?}");
+        let length: f64 = parts[0].segments().map(|s| s.arclen(1e-9)).sum();
+        assert!((length - 50f64.sqrt()).abs() < 1e-6, "{parts:?}");
+        // Across: the two parts outside are cut; the chord inside runs
+        // from edge to edge, so it is hidden under the fill.
+        let across = vec![[-5.0, 5.0], [15.0, 5.0]];
+        let parts = spurs(&[across], std::slice::from_ref(&square), 0.01);
+        let lengths: Vec<f64> = parts
+            .iter()
+            .map(|p| p.segments().map(|s| s.arclen(1e-9)).sum::<f64>())
+            .collect();
+        assert_eq!(lengths.len(), 2, "{parts:?}");
+        assert!(
+            lengths.iter().all(|l| (l - 5.0).abs() < 1e-6),
+            "{lengths:?}"
+        );
+        // A tail into the fill has a free end inside: it is cut.
+        let tail = vec![[0.0, 0.0], [4.0, 4.0]];
+        let parts = spurs(&[tail], std::slice::from_ref(&square), 0.01);
+        assert_eq!(parts.len(), 1, "{parts:?}");
+        // A loop inside is a hidden edge.
+        let inner = vec![[2.0, 2.0], [8.0, 2.0], [8.0, 8.0], [2.0, 8.0], [2.0, 2.0]];
+        assert!(spurs(&[inner], &[square], 0.01).is_empty());
+    }
+
+    #[test]
+    fn chain_once_cuts_a_there_and_back_line_once() {
+        let out = chain_once(&[
+            vec![[0.0, 0.0], [5.0, 5.0], [0.0, 0.0]],
+            vec![[5.0, 5.0], [9.0, 5.0]],
+        ]);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].len(), 3, "{out:?}");
+    }
+
+    /// The box memo stays within its size, and never keeps geometry alive.
+    #[test]
+    fn the_box_memo_is_bounded_and_holds_no_geometry() {
+        let mut objects = Vec::new();
+        for k in 0..(BOUNDS_MEMO_SIZE + 60) {
+            let x = k as f64;
+            let path = kurbo::Rect::new(x, 0.0, x + 5.0, 5.0).to_path(0.01);
+            let geometry = vec![CutPath {
+                path: path.clone(),
+                color: None,
+                label: None,
+                paint: Default::default(),
+            }];
+            let o = Object::shape_only(
+                Arc::new(geometry),
+                path.bounding_box(),
+                Default::default(),
+                CutOptions::default(),
+            );
+            let _ = cut_bounds(&o, Knife::default());
+            assert_eq!(Arc::strong_count(&o.geometry), 1, "held only weakly");
+            assert!(
+                bounds_memo_len() <= BOUNDS_MEMO_SIZE,
+                "{}",
+                bounds_memo_len()
+            );
+            objects.push(o);
+        }
+        assert_eq!(bounds_memo_len(), BOUNDS_MEMO_SIZE);
+        // A second ask of a recent box is served from the memo.
+        let last = objects.last().unwrap();
+        assert_eq!(
+            cut_bounds(last, Knife::default()),
+            cut_bounds(last, Knife::default())
+        );
+        // Closed documents leave dead boxes; the next one clears them.
+        objects.clear();
+        let path = kurbo::Rect::new(0.0, 0.0, 1.0, 1.0).to_path(0.01);
+        let o = Object::shape_only(
+            Arc::new(vec![CutPath {
+                path: path.clone(),
+                color: None,
+                label: None,
+                paint: Default::default(),
+            }]),
+            path.bounding_box(),
+            Default::default(),
+            CutOptions::default(),
+        );
+        let _ = cut_bounds(&o, Knife::default());
+        assert_eq!(bounds_memo_len(), 1);
     }
 
     #[test]
@@ -1034,6 +2791,236 @@ pub(crate) mod tests {
         let strip = vec![vec![[0.0, 0.0], [50.0, 0.0], [50.0, 0.1], [0.0, 0.1]]];
         assert!((mean_width(&[strip]) - 0.1).abs() < 1e-3);
         assert_eq!(mean_width(&[]), 0.0);
+    }
+
+    #[test]
+    fn stroke_widths_follow_the_knife_they_are_asked_for() {
+        // A 2 mm stroke with the default options (Auto follows the blade):
+        // outlined by a 0.25 mm blade (1.5 mm), cut once by 0.45 (2.7 mm).
+        let paint = Paint {
+            fill: None,
+            stroke: Some(flatcraft_core::geometry::StrokeInfo {
+                width_mm: 2.0,
+                join: Join::Round,
+                cap: Cap::Round,
+            }),
+        };
+        let options = CutOptions::default();
+        let id = Affine::IDENTITY;
+        assert_eq!(auto_centre_line_width(paint, &options, id, 0.125), None);
+        assert_eq!(outline_width(paint, &options, id, 0.125), Some(2.0));
+        assert_eq!(
+            auto_centre_line_width(paint, &options, id, 0.225),
+            Some(2.0)
+        );
+        assert_eq!(outline_width(paint, &options, id, 0.225), None);
+    }
+
+    #[test]
+    fn convex_shapes_are_told_apart_from_others() {
+        let square = [
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0],
+            [5.0, 10.0],
+            [0.0, 10.0],
+        ];
+        assert!(is_convex(&square));
+        let ell = [
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 5.0],
+            [5.0, 5.0],
+            [5.0, 10.0],
+            [0.0, 10.0],
+        ];
+        assert!(!is_convex(&ell));
+        // A convex shape never has a neck: the opening is not even tried.
+        assert_eq!(split_necks(&[square.to_vec()], 0.125, 0.01), None);
+    }
+
+    #[test]
+    fn a_shape_without_thin_parts_skips_the_skeleton() {
+        // Shapes that are not convex but have no thin part: an "L", a "U"
+        // with 2 mm stems, and the union of overlapping discs (shallow
+        // notches between them). None pays the opening of the neck
+        // search or builds a skeleton.
+        let ell = vec![
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 5.0],
+            [5.0, 5.0],
+            [5.0, 10.0],
+            [0.0, 10.0],
+        ];
+        let u = vec![
+            [0.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0],
+            [8.0, 10.0],
+            [8.0, 2.0],
+            [2.0, 2.0],
+            [2.0, 10.0],
+            [0.0, 10.0],
+        ];
+        let discs: Vec<Contour> = (0..5)
+            .flat_map(|k| {
+                contours(
+                    kurbo::Circle::new((f64::from(k) * 0.4, 0.0), 6.0).path_elements(1e-3),
+                    1e-3,
+                )
+            })
+            .collect();
+        let union = boolean(&discs, &[], OverlayFill::NonZero, 0.01).swap_remove(0);
+        assert!(!is_convex(&union[0]));
+        for shape in [vec![ell], vec![u], union] {
+            NECK_OPENINGS.set(0);
+            SKELETONS.set(0);
+            assert_eq!(split_necks(&shape, 0.125, 0.01), None);
+            let mut path = BezPath::new();
+            for c in &shape {
+                path.extend(ring(c));
+            }
+            let (out, slivers) = fill_edges(&path, OverlayFill::NonZero, Some(0.2), 0.01, 0.125);
+            assert_eq!((out.len(), slivers), (shape.len(), 0));
+            assert_eq!(NECK_OPENINGS.get(), 0, "{shape:?}");
+            assert_eq!(SKELETONS.get(), 0);
+        }
+        // A thin bar pays the opening; a branched hairline builds a
+        // skeleton.
+        NECK_OPENINGS.set(0);
+        let bell = vec![
+            [10.0, 10.0],
+            [20.0, 10.0],
+            [20.0, 14.97],
+            [40.0, 14.97],
+            [40.0, 10.0],
+            [50.0, 10.0],
+            [50.0, 20.0],
+            [40.0, 20.0],
+            [40.0, 15.03],
+            [20.0, 15.03],
+            [20.0, 20.0],
+            [10.0, 20.0],
+        ];
+        assert!(split_necks(&[bell], 0.125, 0.01).is_some());
+        assert_eq!(NECK_OPENINGS.get(), 1);
+        SKELETONS.set(0);
+        let h = 0.03;
+        let tee = vec![
+            [40.0, 50.0 - h],
+            [60.0, 50.0 - h],
+            [60.0, 50.0 + h],
+            [50.0 + h, 50.0 + h],
+            [50.0 + h, 60.0],
+            [50.0 - h, 60.0],
+            [50.0 - h, 50.0 + h],
+            [40.0, 50.0 + h],
+        ];
+        fill_edges(&ring(&tee), OverlayFill::NonZero, Some(0.2), 0.01, 0.125);
+        assert_eq!(SKELETONS.get(), 1);
+    }
+
+    /// A square of side `s` at (`x`, `y`).
+    fn sq(x: f64, y: f64, s: f64) -> Contour {
+        vec![[x, y], [x + s, y], [x + s, y + s], [x, y + s]]
+    }
+
+    /// A bar `w` wide from `a` to `b`.
+    fn bar(a: [f64; 2], b: [f64; 2], w: f64) -> Contour {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len = dx.hypot(dy);
+        let (nx, ny) = (-dy / len * w / 2.0, dx / len * w / 2.0);
+        vec![
+            [a[0] + nx, a[1] + ny],
+            [a[0] - nx, a[1] - ny],
+            [b[0] - nx, b[1] - ny],
+            [b[0] + nx, b[1] + ny],
+        ]
+    }
+
+    fn turned(c: Contour, deg: f64) -> Contour {
+        let (s, k) = deg.to_radians().sin_cos();
+        c.into_iter()
+            .map(|p| [p[0] * k - p[1] * s, p[0] * s + p[1] * k])
+            .collect()
+    }
+
+    /// The pre-check never changes what the opening finds, for every
+    /// shape of the fill boolean of `parts` (read with `rule`).
+    fn same_necks(parts: &[Contour], rule: OverlayFill, min_width: f64) {
+        for shape in boolean(parts, &[], rule, 0.01) {
+            let with = necks_of(&shape, min_width, 0.01, true);
+            let without = necks_of(&shape, min_width, 0.01, false);
+            assert_eq!(with, without, "{shape:?}");
+        }
+    }
+
+    /// The seed of every property run in CI, as `CI_SEED` in
+    /// flatcraft-path's `tests/support/shapes.rs`: CI draws the same cases on
+    /// every run and every OS, so a red run is real and repeats. A failure
+    /// still writes its `cc` line to the `proptest-regressions` file, which
+    /// replays first.
+    const CI_SEED: u64 = 0x5eed_f1a7_c4af_7016;
+
+    /// The proptest settings of a CI property run of `cases` cases.
+    fn ci_config(cases: u32) -> proptest::test_runner::Config {
+        proptest::test_runner::Config {
+            cases,
+            rng_seed: proptest::test_runner::RngSeed::Fixed(CI_SEED),
+            ..proptest::test_runner::Config::default()
+        }
+    }
+
+    proptest::proptest! {
+        #![proptest_config(ci_config(48))]
+
+        #[test]
+        fn the_thin_part_test_never_changes_the_necks(
+            s1 in 1.0f64..10.0,
+            s2 in 1.0f64..10.0,
+            w in 0.005f64..0.4,
+            len in 0.02f64..8.0,
+            deg in 0.0f64..360.0,
+            frame in 0.01f64..0.4,
+            arm in 0.5f64..6.0,
+            blade in 0.15f64..0.6,
+        ) {
+            let min_width = blade / 2.0;
+            // A dumbbell: two squares and a bar between them.
+            let y = s1 / 2.0;
+            let dumbbell = [
+                sq(0.0, 0.0, s1),
+                bar([s1 - 0.01, y], [s1 + len + 0.01, y], w),
+                sq(s1 + len, y - s2 / 2.0, s2),
+            ];
+            same_necks(&dumbbell.map(|c| turned(c, deg)), OverlayFill::NonZero, min_width);
+            // A frame thin on one side: an even-odd hole.
+            let hole = vec![
+                [3.0, 3.0],
+                [20.0 - frame, 3.0],
+                [20.0 - frame, 17.0],
+                [3.0, 17.0],
+            ];
+            same_necks(&[turned(sq(0.0, 0.0, 20.0), deg), turned(hole, deg)], OverlayFill::EvenOdd, min_width);
+            // Three squares joined by a "T" of bars, and a thin star with
+            // a free arm.
+            let c = [20.0, 20.0];
+            let ends = [[20.0 - 8.0 - arm, 20.0], [20.0 + 8.0 + arm, 20.0], [20.0, 20.0 + 8.0 + arm]];
+            let mut tee: Vec<Contour> = ends.iter().map(|e| bar(c, *e, w)).collect();
+            tee.push(sq(ends[0][0] - s1, 20.0 - s1 / 2.0, s1));
+            tee.push(sq(ends[1][0], 20.0 - s2 / 2.0, s2));
+            tee.push(sq(20.0 - s1 / 2.0, ends[2][1], s1));
+            same_necks(&tee.iter().map(|c| turned(c.clone(), deg)).collect::<Vec<_>>(), OverlayFill::NonZero, min_width);
+            let star: Vec<Contour> = (0..5)
+                .map(|k| {
+                    let a = (deg + 72.0 * f64::from(k)).to_radians();
+                    bar(c, [c[0] + (arm + 1.0) * a.cos(), c[1] + (arm + 1.0) * a.sin()], w)
+                })
+                .chain([sq(c[0] + arm, c[1] - s1 / 2.0, s1)])
+                .collect();
+            same_necks(&star, OverlayFill::NonZero, min_width);
+        }
     }
 
     #[test]

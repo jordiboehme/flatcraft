@@ -1,0 +1,973 @@
+//! The design rules of `docs/design/ui-rules.md` on the side panels and
+//! the workspace tile: one row height and one padding in both panels,
+//! value widgets that fill their column, no reserved empty slot, no
+//! selection block on the left, and the tile's foot on the footers' line.
+
+mod common;
+
+use common::*;
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable as _;
+use flatcraft::ui::Workspace;
+use flatcraft::ui::metrics;
+use flatcraft_engine::prefs::PanelUser;
+use flatcraft_engine::session::Origin;
+use flatcraft_mcp::SharedSession;
+use serde_json::{Value, json};
+
+fn run(s: &SharedSession, id: &str, params: Value) -> Value {
+    s.lock().unwrap().execute(id, params, Origin::User).unwrap()
+}
+
+/// A Prepare window with both panels open and the sections `open` open;
+/// `setup` runs on the session (one square is imported first).
+fn window(
+    dir: &tempfile::TempDir,
+    open: &[&str],
+    setup: impl FnOnce(&SharedSession, u64),
+) -> AppHarness {
+    let s = session(dir);
+    {
+        let mut st = s.lock().unwrap();
+        st.prefs.panel_settings = PanelUser::Open;
+        st.prefs.panel_objects = PanelUser::Open;
+        for id in open {
+            st.prefs.panel_sections.insert((*id).into(), true);
+        }
+    }
+    let a = import_square(&s);
+    setup(&s, a);
+    let mut h = harness_sized(dir, s, [1400.0, 1200.0], 8, |a| a);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    h
+}
+
+fn rect(h: &AppHarness, label: &str) -> egui::Rect {
+    let c = app(h).ui.prepare.canvas_rect;
+    let found: Vec<_> = h
+        .query_all_by_label(label)
+        .filter(|n| n.rect().left() >= c.right())
+        .map(|n| n.rect())
+        .collect();
+    assert_eq!(found.len(), 1, "{label} in the inspector");
+    found[0]
+}
+
+fn near(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.5
+}
+
+/// The rows of one section: each control is `CONTROL` tall, centred in
+/// its row, and the rows follow each other at the `ROW` pitch.
+fn assert_rows(h: &AppHarness, labels: &[&str]) {
+    let rects: Vec<_> = labels.iter().map(|l| rect(h, l)).collect();
+    for (r, l) in rects.iter().zip(labels) {
+        assert!(near(r.height(), metrics::CONTROL), "{l}: {r:?}");
+    }
+    for w in rects.windows(2) {
+        assert!(near(w[1].top() - w[0].top(), metrics::ROW), "{w:?}");
+    }
+}
+
+#[test]
+fn inspector_rows_share_one_height() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = window(&dir, &["object.position"], |_, _| {});
+    assert_rows(&h, &["Cut mode", "Keep", "Strokes", "Overcut"]);
+    assert_rows(&h, &["X", "Y", "Width", "Height", "Scale", "Angle"]);
+    // Headers are one height too.
+    for l in ["Cut", "Position and size", "Hints"] {
+        assert!(near(rect(&h, l).height(), metrics::SECTION_HEADER), "{l}");
+    }
+    // The Job panel's rows, through the same blocks.
+    run_select(&mut h, &[]);
+    assert_rows(&h, &["Plotter", "Mat", "Material"]);
+    assert_rows(&h, &["Speed", "Force", "Passes"]);
+}
+
+fn run_select(h: &mut AppHarness, ids: &[u64]) {
+    let s = app(h).session.clone();
+    run(&s, "object.select", json!({ "ids": ids }));
+    h.run_plan();
+    wait_for_workers(h);
+}
+
+#[test]
+fn value_widgets_fill_the_value_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = window(&dir, &["object.position"], |_, _| {});
+    // The column ends before the reset slot, at the same x in every row.
+    let header = rect(&h, "Cut");
+    let end = header.right() - metrics::CONTROL - metrics::SPACE_4;
+    let check = |h: &AppHarness, full: &[&str]| {
+        let left = rect(h, full[0]).left();
+        for l in full {
+            let r = rect(h, l);
+            assert!(near(r.left(), left), "{l} starts with the column: {r:?}");
+            assert!(near(r.right(), end), "{l} fills the column: {r:?} {end}");
+        }
+    };
+    check(&h, &["Cut mode", "Strokes"]);
+    // Overcut starts with the column; its unit "mm" ends it.
+    assert!(near(
+        rect(&h, "Overcut").left(),
+        rect(&h, "Cut mode").left()
+    ));
+    assert!(rect(&h, "Overcut").right() < end);
+    // Keep shares its row with the pick button, which ends the column.
+    let keep = rect(&h, "Keep");
+    let pick = rect(&h, "Pick on the mat...");
+    assert!(near(keep.left(), rect(&h, "Cut mode").left()));
+    assert!(near(pick.right(), end), "{pick:?}");
+    assert!(near(pick.left() - keep.right(), metrics::SPACE_4));
+    check(&h, &["X", "Y", "Width", "Height", "Scale", "Angle"]);
+    run_select(&mut h, &[]);
+    check(&h, &["Plotter", "Mat", "Material"]);
+    check(&h, &["Speed", "Force", "Passes"]);
+    check(&h, &["Strategy"]);
+    // The label column fits the section's longest label.
+    let col = rect(&h, "Plotter").left() - header.left() - metrics::DOT_SLOT;
+    assert!(
+        (metrics::LABEL_MIN..=metrics::LABEL_MAX).contains(&col),
+        "{col}"
+    );
+}
+
+#[test]
+fn no_reserved_empty_slot_in_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut copy = 0;
+    let mut h = window(&dir, &[], |s, a| {
+        let d = run(s, "object.duplicate", json!({ "ids": [a] }));
+        copy = d["ids"][0].as_u64().or_else(|| d["id"].as_u64()).unwrap();
+        run(s, "object.link", json!({ "ids": [a, copy] }));
+        run(s, "object.select", json!({ "ids": [a] }));
+    });
+    // The next header follows the last row of Cut at once, also for a
+    // linked copy (its note is in the heading and the card).
+    let gap = |h: &AppHarness| rect(h, "Position and size").top() - rect(h, "Overcut").bottom();
+    let linked = gap(&h);
+    assert!(
+        near(linked, (metrics::ROW - metrics::CONTROL) / 2.0),
+        "{linked}"
+    );
+    let s = app(&h).session.clone();
+    let lone = import_square(&s);
+    run_select(&mut h, &[lone]);
+    assert!(near(gap(&h), linked));
+}
+
+#[test]
+fn panels_share_row_height_and_padding() {
+    let dir = tempfile::tempdir().unwrap();
+    let h = window(&dir, &[], |s, a| {
+        let b = import_square(s);
+        run(s, "object.rename", json!({ "id": a, "name": "alpha" }));
+        run(s, "object.rename", json!({ "id": b, "name": "beta" }));
+        run(s, "object.select", json!({ "ids": [a] }));
+    });
+    let c = app(&h).ui.prepare.canvas_rect;
+    // Objects rows are panel rows.
+    let row = h.get_by_role_and_label(Role::Button, "beta").rect();
+    assert!(near(row.height(), metrics::ROW), "{row:?}");
+    let alpha = h.get_by_role_and_label(Role::Button, "alpha").rect();
+    assert!(near(row.top() - alpha.top(), metrics::ROW));
+    // The same padding on the canvas side of both panels.
+    let left_pad = c.left() - row.right();
+    let right_pad = rect(&h, "Cut").left() - c.right();
+    assert!(near(left_pad, right_pad), "{left_pad} {right_pad}");
+    assert!(
+        (metrics::PANEL_PAD_X..=metrics::PANEL_PAD_X + 1.0).contains(&left_pad),
+        "{left_pad}"
+    );
+    // The panels' headers are a row high, with the same compact button.
+    let objects = h
+        .get_by_role_and_label(Role::Button, "Collapse the Objects panel")
+        .rect();
+    let job = h
+        .get_by_role_and_label(Role::Button, "Collapse the Cut and Job panel")
+        .rect();
+    assert!(near(objects.height(), metrics::ICON_BUTTON), "{objects:?}");
+    let line = h.get_by_label_contains("Job: ").rect();
+    assert!(near(line.height(), metrics::ROW), "{line:?}");
+    // The job line and its collapse button are one element: side by side,
+    // one row high.
+    assert!(near(job.top(), line.top()) && near(job.bottom(), line.bottom()));
+    assert!(near(job.left(), line.right()), "{job:?} {line:?}");
+}
+
+#[test]
+fn left_panel_has_no_selection_info_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = window(&dir, &[], |s, a| {
+        run(s, "object.select", json!({ "ids": [a] }));
+    });
+    let c = app(&h).ui.prepare.canvas_rect;
+    let left_texts = |h: &AppHarness| -> Vec<String> {
+        painted(h)
+            .into_iter()
+            .filter_map(|s| match s {
+                egui::Shape::Text(t) if t.pos.x < c.left() => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect()
+    };
+    let texts = left_texts(&h);
+    for gone in ["Not linked to a file", "Linked file", "50.0 x 50.0 mm"] {
+        assert!(!texts.iter().any(|t| t.contains(gone)), "{gone}: {texts:?}");
+    }
+    // A group: no "Group of 2 objects" block either.
+    let s = app(&h).session.clone();
+    let b = import_square(&s);
+    run(&s, "object.group", json!({ "ids": [1, b] }));
+    run_select(&mut h, &[1, b]);
+    let texts = left_texts(&h);
+    assert!(
+        !texts.iter().any(|t| t.starts_with("Group of")),
+        "{texts:?}"
+    );
+    assert!(
+        !texts.iter().any(|t| t.contains("It moves, turns")),
+        "{texts:?}"
+    );
+    // The Notes stay.
+    h.get_by_role_and_label(Role::Button, "Notes");
+}
+
+/// The top of the first glyph of the painted text `text`, its size and
+/// its colour.
+fn glyph_top(h: &AppHarness, text: &str) -> Option<(f32, f32, egui::Color32)> {
+    painted(h).into_iter().find_map(|s| match s {
+        egui::Shape::Text(t) if t.galley.text() == text => {
+            let row = &t.galley.rows[0];
+            let g = row.row.glyphs.first()?;
+            let colour = t.galley.job.sections.first()?.format.color;
+            Some((t.pos.y + row.pos.y + g.pos.y, g.font_face_height, colour))
+        }
+        _ => None,
+    })
+}
+
+#[test]
+fn workspace_tile_aligns_with_group_footers() {
+    for w in [900.0f32, 1400.0] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        import_square(&s);
+        s.lock()
+            .unwrap()
+            .execute("object.select", json!({ "ids": [] }), Origin::User)
+            .unwrap();
+        let mut h = harness_sized(&dir, s, [w, 900.0], 8, |a| a);
+        to_prepare(&mut h);
+        settle(&mut h);
+        let tile = glyph_top(&h, "Workspace").expect("the tile's foot");
+        let footer = glyph_top(&h, "Files").expect("a group footer");
+        assert!(
+            near(tile.0, footer.0),
+            "Prepare at {w}: {tile:?} {footer:?}"
+        );
+        assert!(near(tile.1, footer.1), "same size at {w}");
+        // At rest (nothing hovered) in the footers' colour.
+        assert_eq!(tile.2, footer.2, "same colour at {w}");
+        // Cut: the same line, on the Cut bar's group footers (Machine
+        // never folds to a tile).
+        app_mut(&mut h).ui.workspace = Workspace::Cut;
+        settle(&mut h);
+        let tile = glyph_top(&h, "Workspace").expect("the tile's foot");
+        let f = glyph_top(&h, "Machine").expect("a Cut bar footer");
+        assert!(near(tile.0, f.0), "Cut at {w}: {tile:?} {f:?}");
+        assert!(near(tile.1, f.1), "same size at {w}");
+        assert_eq!(tile.2, f.2, "same colour at {w}");
+    }
+}
+
+// ------------------------------------------------------------ the guard
+
+/// Calls and assignments that set layout or text size. Their numbers must
+/// come from `ui/metrics.rs`.
+const CALLS: [&str; 16] = [
+    ".spacing(",
+    "medium(",
+    "FontId::monospace(",
+    "FontId::new(",
+    ".size(",
+    "add_space(",
+    "Margin::same(",
+    "Margin::symmetric(",
+    "FontId::proportional(",
+    "semibold(",
+    ".min_size(",
+    "set_height(",
+    "set_min_height(",
+    "inner_margin(",
+    "outer_margin(",
+    "min_row_height(",
+];
+/// Calls that take a size: a number in a `vec2` or an array given to
+/// them is a layout size (`allocate_exact_size(vec2(18.0, h), ..)`).
+const SIZED: [&str; 2] = ["allocate_exact_size(", "add_sized("];
+const SIZE_ARGS: [&str; 7] = [
+    "[",
+    "vec2(",
+    "egui::vec2(",
+    "Vec2::new(",
+    "egui::Vec2::new(",
+    "Vec2::splat(",
+    "egui::Vec2::splat(",
+];
+const ASSIGNED: [&str; 3] = ["item_spacing", "button_padding", "interact_size"];
+
+/// The source with its `/* */` comments removed.
+fn strip_block_comments(src: &str) -> String {
+    let mut out = String::with_capacity(src.len());
+    let mut rest = src;
+    while let Some(at) = rest.find("/*") {
+        out.push_str(&rest[..at]);
+        match rest[at..].find("*/") {
+            Some(end) => {
+                // Keep the line count.
+                let gone = &rest[at..at + end + 2];
+                out.extend(gone.chars().filter(|c| *c == '\n'));
+                rest = &rest[at + end + 2..];
+            }
+            None => {
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The source with its `//` comments blanked out (strings kept).
+fn strip_comments(src: &str) -> String {
+    let src = strip_block_comments(src);
+    let mut out = String::with_capacity(src.len());
+    for line in src.lines() {
+        let b = line.as_bytes();
+        let mut in_str = false;
+        let mut cut = b.len();
+        let mut i = 0;
+        while i < b.len() {
+            match b[i] {
+                b'\\' if in_str => i += 1,
+                b'"' => in_str = !in_str,
+                b'\'' if !in_str && i + 2 < b.len() && b[i + 2] == b'\'' => i += 2,
+                b'/' if !in_str && b.get(i + 1) == Some(&b'/') => {
+                    cut = i;
+                    break;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        out.push_str(&line[..cut]);
+        out.push('\n');
+    }
+    out
+}
+
+/// The non-zero number literals of `expr`, leaving out the halving idiom
+/// of centring (`/ 2.0`) and digits inside names (`SPACE_8`, `vec2`, `i8`).
+fn numbers(expr: &str) -> Vec<String> {
+    let b = expr.as_bytes();
+    let mut found = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let starts = b[i].is_ascii_digit()
+            && (i == 0
+                || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'_' || b[i - 1] == b'.'));
+        if !starts {
+            i += 1;
+            continue;
+        }
+        let s = i;
+        while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'.' || b[i] == b'_') {
+            i += 1;
+        }
+        let lit = expr[s..i].trim_end_matches('.');
+        let zero = lit.parse::<f64>().is_ok_and(|v| v == 0.0);
+        let halving =
+            lit.parse::<f64>().is_ok_and(|v| v == 2.0) && expr[..s].trim_end().ends_with('/');
+        if !zero && !halving {
+            found.push(lit.to_string());
+        }
+    }
+    found
+}
+
+/// The index of the bracket that closes the one opened just before `open`.
+fn closing(src: &str, open: usize, open_c: char, close_c: char) -> usize {
+    let mut depth = 1;
+    for (j, c) in src[open..].char_indices() {
+        if c == open_c {
+            depth += 1;
+        } else if c == close_c {
+            depth -= 1;
+        }
+        if depth == 0 {
+            return open + j;
+        }
+    }
+    src.len()
+}
+
+fn squash(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Every layout call or assignment in `src` with a number literal, as
+/// one-line snippets (`add_space(3.0)`, `item_spacing.y = 2.0`).
+fn layout_literals(src: &str) -> Vec<String> {
+    let src = strip_comments(src);
+    let mut hits = Vec::new();
+    for call in CALLS {
+        let mut from = 0;
+        while let Some(at) = src[from..].find(call) {
+            let start = from + at;
+            let open = start + call.len();
+            let args = &src[open..closing(&src, open, '(', ')')];
+            // `fn semibold(size: f32)` and friends declare, they do not call.
+            let declares = src[..start].trim_end().ends_with("fn");
+            // A margin built inside is scanned on its own.
+            let nested = call.ends_with("margin(") && args.contains("Margin");
+            if !declares && !nested && !numbers(args).is_empty() {
+                hits.push(squash(&format!("{call}{args})")));
+            }
+            from = open;
+        }
+    }
+    for call in SIZED {
+        let mut from = 0;
+        while let Some(at) = src[from..].find(call) {
+            let open = from + at + call.len();
+            let args = &src[open..closing(&src, open, '(', ')')];
+            let sized = SIZE_ARGS.iter().any(|a| args.trim_start().starts_with(a));
+            if sized && !numbers(args).is_empty() {
+                hits.push(squash(&format!("{call}{args})")));
+            }
+            from = open;
+        }
+    }
+    let mut from = 0;
+    while let Some(at) = src[from..].find("Margin {") {
+        let open = from + at + "Margin {".len();
+        let fields = &src[open..closing(&src, open, '{', '}')];
+        if !numbers(fields).is_empty() {
+            hits.push(squash(&format!("Margin {{{fields}}}")));
+        }
+        from = open;
+    }
+    for name in ASSIGNED {
+        let mut from = 0;
+        while let Some(at) = src[from..].find(name) {
+            let start = from + at;
+            let rest = &src[start + name.len()..];
+            let field = rest
+                .find(|c: char| !(c == '.' || c == 'x' || c == 'y'))
+                .unwrap_or(0);
+            let after = rest[field..].trim_start();
+            let op = ["+=", "-=", "*=", "="]
+                .into_iter()
+                .find(|op| after.starts_with(op) && !after.starts_with("=="));
+            if let Some(op) = op {
+                let end = after.find(';').unwrap_or(after.len());
+                let rhs = &after[op.len()..end];
+                if !numbers(rhs).is_empty() {
+                    hits.push(squash(&format!(
+                        "{name}{} {op} {}",
+                        &rest[..field],
+                        rhs.trim()
+                    )));
+                }
+            }
+            from = start + name.len();
+        }
+    }
+    hits
+}
+
+/// The allow-list: `file | snippet | reason`, one per line.
+fn allowed() -> Vec<(String, String, String)> {
+    let text = include_str!("design_rules_allow.txt");
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let parts: Vec<&str> = l.splitn(3, '|').map(str::trim).collect();
+            assert_eq!(
+                parts.len(),
+                3,
+                "allow-list line needs file | snippet | reason: {l}"
+            );
+            assert!(parts[2].len() > 10, "allow-list entry needs a reason: {l}");
+            (parts[0].into(), squash(parts[1]), parts[2].into())
+        })
+        .collect()
+}
+
+fn ui_sources(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    for e in std::fs::read_dir(dir).unwrap() {
+        let p = e.unwrap().path();
+        if p.is_dir() {
+            ui_sources(&p, out);
+        } else if p.extension().is_some_and(|x| x == "rs") {
+            out.push(p);
+        }
+    }
+}
+
+#[test]
+fn the_guard_finds_layout_literals() {
+    // One line per pattern that must be found, then lines that must not.
+    let src = "grid.spacing([16.0, 4.0]);\n\
+               grid.spacing(vec2(16.0, 4.0));\n\
+               grid.spacing(egui::vec2(16.0, 4.0));\n\
+               fonts::medium(10.0);\n\
+               egui::FontId::monospace(11.0);\n\
+               egui::FontId::new(13.0, family);\n\
+               RichText::new(\"x\").size(11.0);\n\
+               ui.add_space(3.0);\n\
+               egui::Margin::same(6);\n\
+               .inner_margin(egui::Margin::symmetric(\n    6,\n    metrics::SPACE_4 as i8,\n))\n\
+               egui::FontId::proportional(12.0);\n\
+               RichText::new(\"a // b\").font(fonts::semibold(15.0));\n\
+               egui::Button::new(\"+\").min_size(vec2(24.0, 22.0));\n\
+               ui.set_height(30.0);\n\
+               ui.set_min_height(30.0);\n\
+               frame.inner_margin(10.0);\n\
+               frame.outer_margin(2.0);\n\
+               grid.min_row_height(20.0);\n\
+               ui.allocate_exact_size(vec2(18.0, h), sense);\n\
+               ui.allocate_exact_size(egui::vec2(w, 18.0), sense);\n\
+               ui.allocate_exact_size(Vec2::new(14.0, 20.0), sense);\n\
+               ui.allocate_exact_size(egui::Vec2::new(10.0, 18.0), sense);\n\
+               ui.allocate_exact_size(Vec2::splat(16.0), sense);\n\
+               ui.add_sized(egui::Vec2::splat(24.0), widget);\n\
+               ui.add_sized(\n    [120.0, h],\n    widget,\n);\n\
+               ui.add_sized(egui::vec2(120.0, h), widget);\n\
+               egui::Margin { left: 4, ..m };\n\
+               ui.spacing_mut().item_spacing = vec2(metrics::SPACE_4, 2.0 * pad);\n\
+               ui.spacing_mut().item_spacing.x += 2.0;\n\
+               ui.spacing_mut().button_padding.y -= 1.0;\n\
+               ui.spacing_mut().interact_size.y = 20.0;\n\
+               ui.spacing_mut().item_spacing *= 2.0;\n\
+               ui.spacing_mut().button_padding.x *= 1.5;\n\
+               // not found:\n\
+               ui.add_space(metrics::SPACE_8); // add_space(9.0)\n\
+               /* ui.add_space(5.0); */\n\
+               ui.add_space((w - x) / 2.0);\n\
+               ui.spacing_mut().item_spacing.y = 0.0;\n\
+               ui.allocate_exact_size(vec2(w, metrics::ROW), sense);\n\
+               ui.allocate_exact_size(galley.size() + vec2(2.0, 0.0), sense);\n\
+               ui.allocate_exact_size(Vec2::splat(metrics::ICON), sense);\n\
+               ui.spacing_mut().item_spacing *= scale;\n\
+               egui::Margin { left: metrics::SPACE_8 as i8, ..m };\n\
+               pub fn semibold(size: f32) -> FontId {}\n";
+    assert_eq!(
+        layout_literals(src),
+        vec![
+            ".spacing([16.0, 4.0])",
+            ".spacing(vec2(16.0, 4.0))",
+            ".spacing(egui::vec2(16.0, 4.0))",
+            "medium(10.0)",
+            "FontId::monospace(11.0)",
+            "FontId::new(13.0, family)",
+            ".size(11.0)",
+            "add_space(3.0)",
+            "Margin::same(6)",
+            "Margin::symmetric( 6, metrics::SPACE_4 as i8, )",
+            "FontId::proportional(12.0)",
+            "semibold(15.0)",
+            ".min_size(vec2(24.0, 22.0))",
+            "set_height(30.0)",
+            "set_min_height(30.0)",
+            "inner_margin(10.0)",
+            "outer_margin(2.0)",
+            "min_row_height(20.0)",
+            "allocate_exact_size(vec2(18.0, h), sense)",
+            "allocate_exact_size(egui::vec2(w, 18.0), sense)",
+            "allocate_exact_size(Vec2::new(14.0, 20.0), sense)",
+            "allocate_exact_size(egui::Vec2::new(10.0, 18.0), sense)",
+            "allocate_exact_size(Vec2::splat(16.0), sense)",
+            "add_sized(egui::Vec2::splat(24.0), widget)",
+            "add_sized( [120.0, h], widget, )",
+            "add_sized(egui::vec2(120.0, h), widget)",
+            "Margin { left: 4, ..m }",
+            "item_spacing = vec2(metrics::SPACE_4, 2.0 * pad)",
+            "item_spacing.x += 2.0",
+            "item_spacing *= 2.0",
+            "button_padding.y -= 1.0",
+            "button_padding.x *= 1.5",
+            "interact_size.y = 20.0",
+        ]
+    );
+}
+
+/// Layout spacing, sizes and text sizes in `ui/` come from `ui/metrics.rs`
+/// (docs/design/ui-rules.md). A number typed into a layout call fails
+/// here unless the allow-list names it with a reason.
+#[test]
+fn ui_layout_numbers_come_from_metrics() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
+    let mut files = Vec::new();
+    ui_sources(&root, &mut files);
+    assert!(files.len() > 30, "scanned {} files", files.len());
+    let allow = allowed();
+    let mut used = vec![false; allow.len()];
+    let mut bad = Vec::new();
+    for f in &files {
+        let rel = f
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel == "metrics.rs" {
+            continue;
+        }
+        let src = std::fs::read_to_string(f).unwrap();
+        for hit in layout_literals(&src) {
+            match allow
+                .iter()
+                .position(|(file, snip, _)| *file == rel && *snip == hit)
+            {
+                Some(i) => used[i] = true,
+                None => bad.push(format!("{rel}: {hit}")),
+            }
+        }
+    }
+    let stale: Vec<_> = allow
+        .iter()
+        .zip(&used)
+        .filter(|(_, u)| !**u)
+        .map(|((f, s, _), _)| format!("{f}: {s}"))
+        .collect();
+    assert!(
+        bad.is_empty(),
+        "layout numbers outside ui/metrics.rs (use a metrics constant, or add an allow-list entry with a reason):\n{}",
+        bad.join("\n")
+    );
+    assert!(
+        stale.is_empty(),
+        "allow-list entries that match nothing:\n{}",
+        stale.join("\n")
+    );
+}
+
+/// The image buttons built outside `ui::icon_button`, each with the reason
+/// it is not an icon button of the app bar or a panel.
+const IMAGE_BUTTONS: [(&str, usize, &str); 5] = [
+    (
+        "groups.rs",
+        2,
+        "the ribbon's own big and compact tool buttons",
+    ),
+    (
+        "dialog.rs",
+        1,
+        "a window's close x: CLOSE_BUTTON with a 16 pt icon",
+    ),
+    (
+        "settings_window.rs",
+        1,
+        "a window's close x: CLOSE_BUTTON with a 16 pt icon",
+    ),
+    (
+        "inspector/blocks.rs",
+        2,
+        "a row's reset arrow and a hint's close, drawn in the row",
+    ),
+    (
+        "inspector/object.rs",
+        2,
+        "the compact ICON_BUTTON actions of the object inspector",
+    ),
+];
+
+/// Every icon-only button with a bar icon comes from one helper,
+/// `ui::icon_button`, in one of its two looks (boxed in panels, flat in the
+/// app bar). No file builds a second one by hand.
+#[test]
+fn icon_buttons_come_from_one_helper() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
+    let mut files = Vec::new();
+    ui_sources(&root, &mut files);
+    let mut bad = Vec::new();
+    for f in &files {
+        let rel = f
+            .strip_prefix(&root)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let src = strip_comments(&std::fs::read_to_string(f).unwrap());
+        let n = src.matches("Button::image(").count();
+        let allowed = match rel.as_str() {
+            "mod.rs" => 1,
+            other => IMAGE_BUTTONS
+                .iter()
+                .find(|(file, _, _)| *file == other)
+                .map_or(0, |(_, n, _)| *n),
+        };
+        if n != allowed {
+            bad.push(format!("{rel}: {n} image buttons, {allowed} allowed"));
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "build icon buttons with ui::icon_button (or list the file in IMAGE_BUTTONS with a reason):\n{}",
+        bad.join("\n")
+    );
+    let src = std::fs::read_to_string(root.join("mod.rs")).unwrap();
+    assert!(src.contains("pub fn icon_button("));
+    assert!(src.contains("pub enum IconLook"));
+}
+
+/// The comment text of each line of `src`: what follows `//`, and what
+/// lies inside `/* ... */`, also over several lines and nested.
+fn comment_text(src: &str) -> Vec<String> {
+    let mut depth = 0usize;
+    let mut out = Vec::new();
+    for line in src.lines() {
+        let b = line.as_bytes();
+        let mut text = String::new();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i..].starts_with(b"/*") {
+                depth += 1;
+                i += 2;
+            } else if depth > 0 && b[i..].starts_with(b"*/") {
+                depth -= 1;
+                text.push(' ');
+                i += 2;
+            } else if depth > 0 {
+                let c = line[i..].chars().next().unwrap_or(' ');
+                text.push(c);
+                i += c.len_utf8();
+            } else if b[i..].starts_with(b"//") {
+                text.push_str(&line[i..]);
+                break;
+            } else {
+                i += 1;
+            }
+        }
+        out.push(text);
+    }
+    out
+}
+
+/// A word like `M1`, `M2` or `M3` (a milestone name) in comment text, also
+/// in prose like "M2-era" or "M1, and". Ruling ids (`M2-P13`) and G-code
+/// (`M1,1`) are not.
+fn names_a_milestone(comment: &str) -> bool {
+    let b = comment.as_bytes();
+    (0..b.len().saturating_sub(1)).any(|i| {
+        let next = b.get(i + 2).copied();
+        b[i] == b'M'
+            && matches!(b[i + 1], b'1'..=b'3')
+            && (i == 0 || !b[i - 1].is_ascii_alphanumeric())
+            && match next {
+                None => true,
+                Some(b'-') => b.get(i + 3) != Some(&b'P'),
+                Some(b',') => !b.get(i + 3).is_some_and(u8::is_ascii_digit),
+                Some(c) => !c.is_ascii_alphanumeric(),
+            }
+    })
+}
+
+/// The lines (1-based) of `src` that name a milestone: the word
+/// "milestone" anywhere (a test that checks a text for the word writes it
+/// as the string `"milestone"`), or `M1` to `M3` in a comment.
+fn milestone_lines(src: &str) -> Vec<usize> {
+    let comments = comment_text(src);
+    src.lines()
+        .enumerate()
+        .filter(|(n, line)| {
+            let word = line
+                .to_lowercase()
+                .replace("\"milestone\"", "")
+                .contains("milestone");
+            word || names_a_milestone(&comments[*n])
+        })
+        .map(|(n, _)| n + 1)
+        .collect()
+}
+
+#[test]
+fn the_milestone_guard_finds_what_it_looks_for() {
+    let src = "// done in M2\n\
+               let x = 1; // M3 adds USB\n\
+               /* an M1 leftover */\n\
+               /*\n\
+                  the M2 way\n\
+               */\n\
+               // the M2-era layout\n\
+               // M1, and later\n\
+               let t = \"next milestone\";\n\
+               // ruling M2-P13\n\
+               // G-code M1,1 stops\n\
+               let m2 = M2;\n\
+               assert!(!t.contains(\"milestone\"));\n\
+               // SM1 and M10 and M2X\n\
+               /* outer /* inner */ still M3 */\n";
+    assert_eq!(milestone_lines(src), vec![1, 2, 3, 5, 7, 8, 9, 15]);
+}
+
+#[test]
+fn no_source_names_a_milestone() {
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut files = Vec::new();
+    for e in std::fs::read_dir(&crates).unwrap() {
+        let krate = e.unwrap().path();
+        for dir in ["src", "tests", "benches", "examples"] {
+            if krate.join(dir).is_dir() {
+                ui_sources(&krate.join(dir), &mut files);
+            }
+        }
+    }
+    // The scan reaches every crate's sources and tests: a few files each
+    // of them must have.
+    for known in [
+        "flatcraft/src/ui/mod.rs",
+        "flatcraft/tests/common/mod.rs",
+        "flatcraft-engine/src/lib.rs",
+        "flatcraft-path/src/lib.rs",
+        "flatcraft-device/src/lib.rs",
+    ] {
+        assert!(
+            files.iter().any(|f| f.ends_with(known)),
+            "{known} was not scanned"
+        );
+    }
+    let mut bad = Vec::new();
+    for f in &files {
+        // This file names milestones to test the guard.
+        if f.ends_with("flatcraft/tests/design_rules.rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(f).unwrap();
+        for n in milestone_lines(&text) {
+            bad.push(format!("{}:{n}", f.display()));
+        }
+    }
+    assert!(bad.is_empty(), "milestone names: {bad:#?}");
+}
+
+/// The materials guide is read by people who never saw the plan: it says
+/// what the presets are, not which milestone brought them.
+#[test]
+fn the_materials_guide_names_no_milestone() {
+    let guide = include_str!("../../../docs/materials.md");
+    let bad: Vec<usize> = guide
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.to_lowercase().contains("milestone") || names_a_milestone(l))
+        .map(|(n, _)| n + 1)
+        .collect();
+    assert!(
+        bad.is_empty(),
+        "docs/materials.md names a milestone on lines {bad:?}"
+    );
+}
+
+// ---------------------------------------------------------------- colour
+
+/// Accent colours are fills; text in an accent uses its ink
+/// (`prepare_ink`, `cut_ink`). The guard fails on an accent token passed
+/// as a text colour: `.color(t.accent_..)` or a galley, a layout or a
+/// painted text in `t.accent_..`.
+#[test]
+fn accent_fills_are_never_text() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
+    let mut files = Vec::new();
+    ui_sources(&root, &mut files);
+    let mut bad = Vec::new();
+    for f in &files {
+        let src = strip_comments(&std::fs::read_to_string(f).unwrap());
+        for (n, line) in src.lines().enumerate() {
+            let text_call = [".color(", "layout_no_wrap(", ".galley(", ".text("]
+                .iter()
+                .any(|c| line.contains(c));
+            if text_call && (line.contains("t.accent_cut") || line.contains("t.accent_prepare")) {
+                bad.push(format!("{}:{}: {}", f.display(), n + 1, line.trim()));
+            }
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "accent as text, use the ink:\n{}",
+        bad.join("\n")
+    );
+}
+
+/// A field shows its edge in the window: the Job panel's Speed field is
+/// outlined in `field_border`, in both themes.
+#[test]
+fn fields_show_their_three_to_one_edge() {
+    for theme in [
+        flatcraft_engine::prefs::Theme::Dark,
+        flatcraft_engine::prefs::Theme::Light,
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let h = window(&dir, &["job.cut_values"], |s, _| {
+            s.lock().unwrap().prefs.theme = theme;
+            run(s, "object.select", json!({ "ids": [] }));
+        });
+        let t = app(&h).tokens;
+        assert_eq!(t.is_dark(), theme == flatcraft_engine::prefs::Theme::Dark);
+        let speed = rect(&h, "Speed");
+        let edged = painted(&h).iter().any(|s| match s {
+            egui::Shape::Rect(r) => {
+                // On the Speed row, right of its label: the field.
+                r.stroke.color == t.field_border
+                    && r.rect.y_range().contains(speed.center().y)
+                    && r.rect.left() >= speed.left()
+            }
+            _ => false,
+        });
+        assert!(edged, "{theme:?}: no field_border edge at the Speed field");
+        assert_ne!(
+            t.field_border, t.border,
+            "edges are not the decorative line"
+        );
+    }
+}
+
+/// Every rule ui-rules.md adds with this colour and layout round names a
+/// test that exists: the rule and its guard stay together.
+#[test]
+fn the_rules_name_tests_that_exist() {
+    let rules = include_str!("../../../docs/design/ui-rules.md");
+    let design = include_str!("../../../DESIGN.md");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut all = String::new();
+    let mut files = Vec::new();
+    ui_sources(&root.join("src"), &mut files);
+    ui_sources(&root.join("tests"), &mut files);
+    for f in files {
+        all.push_str(&std::fs::read_to_string(f).unwrap());
+    }
+    for name in [
+        "theme_matches_design_md",
+        "site_css_uses_the_brand",
+        "cut_accent_is_no_status_colour",
+        "accent_text_reaches_four_and_a_half_on_light",
+        "control_boundaries_reach_three_to_one",
+        "the_main_action_is_visible_at_the_smallest_window",
+        "small_windows_collapse_the_panels_on_their_own",
+        "send_is_the_one_filled_button_in_cut",
+        "an_empty_document_is_a_quiet_card_and_send_stays_dimmed",
+        "the_test_cut_card_folds_after_the_first_send",
+        "uncalibrated_mat_warns_only_in_the_band",
+        "the_show_group_is_icon_toggles",
+        "active_states_in_cut_use_the_cut_accent",
+        "material_leads_its_group_with_the_larger_label",
+        "ribbon_labels_and_footers_are_at_least_text_small",
+        "the_firmware_card_compares_with_flatcrafts_correction",
+    ] {
+        assert!(rules.contains(name), "ui-rules.md does not name {name}");
+        assert!(all.contains(&format!("fn {name}(")), "no test {name}");
+    }
+    assert!(rules.contains("DESIGN.md") && design.contains("field_border"));
+}

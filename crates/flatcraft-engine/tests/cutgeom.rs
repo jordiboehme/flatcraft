@@ -1,6 +1,8 @@
 //! Cut geometry per cut mode and stroke treatment.
 
-use flatcraft_core::document::{CutMode, CutOptions, Document, JobSettings, Object, Source};
+use flatcraft_core::document::{
+    CutMode, CutOptions, Document, JobSettings, Object, Source, StrokeMode,
+};
 use flatcraft_core::geometry::{Cap, CutPath, FillRule, Join, Paint, StrokeInfo};
 use flatcraft_device::ProfileStore;
 use flatcraft_engine::cutgeom::cut_paths;
@@ -19,6 +21,8 @@ fn job() -> JobSettings {
         speed: None,
         force: None,
         passes: None,
+        strategy: Default::default(),
+        weed: Default::default(),
     }
 }
 
@@ -67,7 +71,12 @@ fn object(path: BezPath, paint: Paint, cut: CutOptions) -> Object {
 }
 
 fn cut(o: &Object) -> Vec<BezPath> {
-    cut_paths(o, o.transform.affine(o.local_bounds), TOL)
+    cut_paths(
+        o,
+        o.transform.affine(o.local_bounds),
+        TOL,
+        flatcraft_engine::report::min_width_mm(0.25),
+    )
 }
 
 /// Every subpath of `paths` as its own path, with whether it is closed.
@@ -362,12 +371,15 @@ fn object_scale_scales_the_stroke() {
     assert_eq!(subs.len(), 1);
     assert_size(subs[0].0.bounding_box(), 100.0, 6.0, 1e-6);
 
-    // A 0.3 mm stroke scaled by 2 is 0.6 mm wide and crosses the 0.5 mm
-    // auto threshold.
+    // A 0.3 mm stroke scaled by 2 is 0.6 mm wide and crosses an auto
+    // threshold of 0.5 mm.
     let mut thin = object(
         hline(),
         line_paint(0.3, MITER, Cap::Butt),
-        CutOptions::default(),
+        CutOptions {
+            auto_threshold_mm: Some(0.5),
+            ..CutOptions::default()
+        },
     );
     assert!(!subpaths(&cut(&thin))[0].1);
     thin.transform.scale_x = 2.0;
@@ -421,14 +433,14 @@ fn cut_options_roundtrip_and_undo() {
     let id = import_line(&mut s);
     assert_eq!(
         state_cut(&mut s, id),
-        json!({ "mode": "object_outlines", "strokes": "auto", "auto_threshold_mm": 0.5 })
+        json!({ "mode": "object_outlines", "strokes": "auto", "auto_threshold_mm": "blade", "overcut_mm": "material" })
     );
     run(
         &mut s,
         "object.set_cut_options",
-        json!({ "ids": [id], "mode": "all_lines", "strokes": "centre_line", "auto_threshold_mm": 1.5 }),
+        json!({ "ids": [id], "mode": "all_lines", "strokes": "centre_line", "auto_threshold_mm": 1.0 }),
     );
-    let set = json!({ "mode": "all_lines", "strokes": "centre_line", "auto_threshold_mm": 1.5 });
+    let set = json!({ "mode": "all_lines", "strokes": "centre_line", "auto_threshold_mm": 1.0, "overcut_mm": "material" });
     assert_eq!(state_cut(&mut s, id), set);
 
     // Only the given fields change.
@@ -437,7 +449,7 @@ fn cut_options_roundtrip_and_undo() {
         "object.set_cut_options",
         json!({ "ids": [id], "strokes": "outline" }),
     );
-    let set = json!({ "mode": "all_lines", "strokes": "outline", "auto_threshold_mm": 1.5 });
+    let set = json!({ "mode": "all_lines", "strokes": "outline", "auto_threshold_mm": 1.0, "overcut_mm": "material" });
     assert_eq!(state_cut(&mut s, id), set);
 
     let path = dir.path().join("p.flatcraft");
@@ -449,12 +461,12 @@ fn cut_options_roundtrip_and_undo() {
     run(&mut s, "edit.undo", json!({}));
     assert_eq!(
         state_cut(&mut s, id),
-        json!({ "mode": "all_lines", "strokes": "centre_line", "auto_threshold_mm": 1.5 })
+        json!({ "mode": "all_lines", "strokes": "centre_line", "auto_threshold_mm": 1.0, "overcut_mm": "material" })
     );
     run(&mut s, "edit.undo", json!({}));
     assert_eq!(
         state_cut(&mut s, id),
-        json!({ "mode": "object_outlines", "strokes": "auto", "auto_threshold_mm": 0.5 })
+        json!({ "mode": "object_outlines", "strokes": "auto", "auto_threshold_mm": "blade", "overcut_mm": "material" })
     );
 }
 
@@ -466,7 +478,7 @@ fn set_cut_options_refuses_bad_input() {
     for params in [
         json!({ "ids": [id], "auto_threshold_mm": 0.01 }),
         json!({ "ids": [id], "auto_threshold_mm": 11.0 }),
-        json!({ "ids": [id], "mode": "merged_outline" }),
+        json!({ "ids": [id], "mode": "welded_outline" }),
         json!({ "ids": [id], "strokes": "hairline" }),
         json!({ "ids": [id], "colour": "red" }),
         json!({ "ids": [id] }),
@@ -480,7 +492,7 @@ fn set_cut_options_refuses_bad_input() {
     }
     assert_eq!(
         state_cut(&mut s, id),
-        json!({ "mode": "object_outlines", "strokes": "auto", "auto_threshold_mm": 0.5 })
+        json!({ "mode": "object_outlines", "strokes": "auto", "auto_threshold_mm": "blade", "overcut_mm": "material" })
     );
 }
 
@@ -638,7 +650,10 @@ fn x_eye_polyline_keeps_eye_and_tip() {
         let o = object(
             p.clone(),
             line_paint(1.0, MITER, Cap::Butt),
-            CutOptions::default(),
+            CutOptions {
+                strokes: StrokeMode::Outline,
+                ..CutOptions::default()
+            },
         );
         let out = cut(&o);
         assert_eq!(subpaths(&out).len(), 2, "short edge {short}: {out:?}");
@@ -789,10 +804,10 @@ fn project_open_repairs_bad_cut_options() {
     let id = import_line(&mut s);
     let path = dir.path().join("p.flatcraft");
     run(&mut s, "project.save", json!({ "path": path }));
-    let text = std::fs::read_to_string(&path).unwrap();
-    let mut v: Value = serde_json::from_str(&text).unwrap();
-    v["objects"][0]["cut"]["auto_threshold_mm"] = json!(99.0);
-    std::fs::write(&path, v.to_string()).unwrap();
+    flatcraft_core::project::Archive::edit(&path, |a| {
+        a.project["objects"][0]["cut"]["auto_threshold_mm"] = json!(99.0);
+    })
+    .unwrap();
     let mut s2 = session(&dir);
     let r = run(&mut s2, "project.open", json!({ "path": path }));
     assert!(
@@ -805,7 +820,7 @@ fn project_open_repairs_bad_cut_options() {
     );
     assert_eq!(
         state_cut(&mut s2, id),
-        json!({ "mode": "object_outlines", "strokes": "auto", "auto_threshold_mm": 0.5 })
+        json!({ "mode": "object_outlines", "strokes": "auto", "auto_threshold_mm": "blade", "overcut_mm": "material" })
     );
 }
 
@@ -860,7 +875,7 @@ fn cheap_bounds_match_the_cut_paths() {
             .map(Shape::bounding_box)
             .reduce(|a, b| a.union(b))
             .unwrap();
-        let cheap = cut_bounds(o).unwrap();
+        let cheap = cut_bounds(o, Default::default()).unwrap();
         for (a, b) in [
             (exact.x0, cheap.x0),
             (exact.y0, cheap.y0),
@@ -1340,4 +1355,396 @@ fn narrow_v_hairline_is_fully_covered() {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------- bands thin along part of their length
+
+/// Two 10 mm squares joined by a 20 mm bar `bar` mm wide: wide on
+/// average, thin along the bar.
+fn dumbbell(bar: f64) -> BezPath {
+    let (y0, y1) = (15.0 - bar / 2.0, 15.0 + bar / 2.0);
+    polyline(
+        &[
+            (10.0, 10.0),
+            (20.0, 10.0),
+            (20.0, y0),
+            (40.0, y0),
+            (40.0, 10.0),
+            (50.0, 10.0),
+            (50.0, 20.0),
+            (40.0, 20.0),
+            (40.0, y1),
+            (20.0, y1),
+            (20.0, 20.0),
+            (10.0, 20.0),
+        ],
+        true,
+    )
+}
+
+#[test]
+fn a_stroked_dumbbell_cuts_its_bar_once_and_its_ends_as_rings() {
+    // The bar (0.06 mm) is narrower than half the blade offset: its two
+    // edges cannot both be cut. It is cut once along its middle, and the
+    // two squares are cut as rings that close across the bar's ends.
+    let out = cut(&object(
+        dumbbell(0.06),
+        fill_thin_stroke(),
+        CutOptions::default(),
+    ));
+    let subs = subpaths(&out);
+    let rings: Vec<&BezPath> = subs.iter().filter(|s| s.1).map(|s| &s.0).collect();
+    let lines: Vec<&BezPath> = subs.iter().filter(|s| !s.1).map(|s| &s.0).collect();
+    assert_eq!(rings.len(), 2, "{subs:?}");
+    for r in &rings {
+        assert!((r.area().abs() - 100.0).abs() < 0.01, "{}", r.area());
+    }
+    assert_eq!(lines.len(), 1, "{subs:?}");
+    // A blunt end starts the spine at a corner, half a bar width off.
+    assert!(
+        (length(lines[0]) - 20.0).abs() < 0.05,
+        "{}",
+        length(lines[0])
+    );
+    // Along the middle of the bar, never on its edges twice.
+    for i in 0..=100 {
+        let p = Point::new(20.0 + 0.2 * f64::from(i), 15.0);
+        assert!(dist(lines[0], p) <= 0.031, "{p:?}");
+    }
+    // The line meets both rings, so nothing between them is left uncut.
+    for end in [Point::new(20.0, 15.0), Point::new(40.0, 15.0)] {
+        let d = rings.iter().map(|r| dist(r, end)).fold(f64::MAX, f64::min);
+        assert!(d <= 0.031, "{end:?}: {d}");
+        assert!(dist(lines[0], end) <= 0.031, "{end:?}");
+    }
+}
+
+#[test]
+fn a_fill_only_dumbbell_drops_its_bar_as_a_sliver() {
+    let o = object(dumbbell(0.06), fill_only(), CutOptions::default());
+    let (paths, slivers) = flatcraft_engine::cutgeom::cut_path_counted(
+        &o.geometry[0],
+        &o.cut,
+        o.transform.affine(o.local_bounds),
+        TOL,
+        flatcraft_engine::report::min_width_mm(0.25),
+    );
+    let subs = subpaths(&paths);
+    assert_eq!(subs.len(), 2, "{subs:?}");
+    assert!(
+        subs.iter()
+            .all(|s| s.1 && (s.0.area().abs() - 100.0).abs() < 0.01)
+    );
+    assert_eq!(slivers, 1);
+}
+
+#[test]
+fn a_wide_bar_and_sharp_tips_stay_one_ring() {
+    // A 0.3 mm bar is wider than the blade's narrowest feature: the
+    // dumbbell is one ring, as before.
+    let subs = subpaths(&cut(&object(
+        dumbbell(0.3),
+        fill_thin_stroke(),
+        CutOptions::default(),
+    )));
+    assert_eq!(subs.len(), 1, "{subs:?}");
+    assert!(subs[0].1);
+    // A 10 deg tip is thin near its point, but it meets the rest of the
+    // shape once: a tip, not a bar. It stays part of the ring.
+    let half = 30.0 * (5.0f64).to_radians().tan();
+    let tip = polyline(
+        &[(10.0, 50.0), (40.0, 50.0 - half), (40.0, 50.0 + half)],
+        true,
+    );
+    let subs = subpaths(&cut(&object(
+        tip,
+        fill_thin_stroke(),
+        CutOptions::default(),
+    )));
+    assert_eq!(subs.len(), 1, "{subs:?}");
+    assert!(subs[0].1);
+}
+
+#[test]
+fn a_frame_thin_on_one_side_cuts_that_side_once() {
+    // A 20 mm square frame, 3 mm wide, but only 0.05 mm on its right side
+    // (an even-odd hole): the thin side is a bar between two wide ends.
+    let mut p = polyline(
+        &[(10.0, 10.0), (30.0, 10.0), (30.0, 30.0), (10.0, 30.0)],
+        true,
+    );
+    p.extend(polyline(
+        &[(13.0, 13.0), (29.95, 13.0), (29.95, 27.0), (13.0, 27.0)],
+        true,
+    ));
+    let paint = Paint {
+        fill: Some(FillRule::EvenOdd),
+        stroke: stroke(0.2, MITER, Cap::Butt),
+    };
+    let subs = subpaths(&cut(&object(p, paint, CutOptions::default())));
+    let rings: Vec<&BezPath> = subs.iter().filter(|s| s.1).map(|s| &s.0).collect();
+    let lines: Vec<&BezPath> = subs.iter().filter(|s| !s.1).map(|s| &s.0).collect();
+    // The rest of the frame is one "C" ring, the thin side one line.
+    assert_eq!(rings.len(), 1, "{subs:?}");
+    assert_eq!(lines.len(), 1, "{subs:?}");
+    assert!(
+        (length(lines[0]) - 14.0).abs() < 0.2,
+        "{}",
+        length(lines[0])
+    );
+    assert!(dist(lines[0], Point::new(29.975, 20.0)) < 0.03);
+    // Nothing of the frame's edge is left uncut.
+    for i in 0..=200 {
+        let t = f64::from(i) / 200.0;
+        for q in [
+            Point::new(10.0 + 20.0 * t, 10.0),
+            Point::new(10.0, 10.0 + 20.0 * t),
+            Point::new(13.0 + 16.95 * t, 13.0),
+        ] {
+            let d = subs.iter().map(|s| dist(&s.0, q)).fold(f64::MAX, f64::min);
+            assert!(d < 0.03, "{q:?}: {d}");
+        }
+    }
+}
+
+/// The distance from `p` to the nearest of the straight `axes`.
+fn axes_dist(axes: &[(Point, Point)], p: Point) -> f64 {
+    axes.iter()
+        .map(|(a, b)| kurbo::Line::new(*a, *b).nearest(p, 1e-9).distance_sq.sqrt())
+        .fold(f64::MAX, f64::min)
+}
+
+/// Checks that `out` cuts a branched hairline `ring` with the middle
+/// lines `axes` once: `lines` open paths, together as long as the axes,
+/// every cut on an axis, and every point of the hairline's edge near a
+/// cut.
+fn assert_cut_once_along(out: &[BezPath], ring: &BezPath, axes: &[(Point, Point)], lines: usize) {
+    let subs = subpaths(out);
+    assert_eq!(subs.len(), lines, "{subs:?}");
+    assert!(subs.iter().all(|s| !s.1), "{subs:?}");
+    let total: f64 = subs.iter().map(|s| length(&s.0)).sum();
+    let want: f64 = axes.iter().map(|(a, b)| a.distance(*b)).sum();
+    // Never out and back along an arm: one cut per arm.
+    assert!((total - want).abs() < 0.3, "{total} vs {want}");
+    for (s, _) in &subs {
+        for seg in s.segments() {
+            for i in 0..=20 {
+                let p = kurbo::ParamCurve::eval(&seg, f64::from(i) / 20.0);
+                assert!(axes_dist(axes, p) < 0.04, "{p:?} is off the middle");
+            }
+        }
+    }
+    for seg in ring.segments() {
+        for i in 0..=50 {
+            let p = kurbo::ParamCurve::eval(&seg, f64::from(i) / 50.0);
+            let d = subs.iter().map(|s| dist(&s.0, p)).fold(f64::MAX, f64::min);
+            assert!(d < 0.12, "{p:?} is {d} mm from a cut");
+        }
+    }
+}
+
+#[test]
+fn a_y_hairline_is_cut_once_along_its_skeleton() {
+    // A closed "Y" hairline 0.06 mm wide: three arms meet in the middle.
+    // It is cut once along each arm: the two arms that run on
+    // straightest as one line, the third as another. Never along both
+    // edges, never out and back.
+    let w = 0.03;
+    let (s, c) = (60f64.to_radians().sin(), 60f64.to_radians().cos());
+    let ring = polyline(
+        &[
+            (50.0 - w, 30.0),
+            (50.0 + w, 30.0),
+            (50.0 + w, 50.0 - w),
+            (50.0 + 20.0 * s, 50.0 + 20.0 * c - 2.0 * w),
+            (50.0 + 20.0 * s, 50.0 + 20.0 * c + 2.0 * w),
+            (50.0, 50.0 + 2.0 * w),
+            (50.0 - 20.0 * s, 50.0 + 20.0 * c + 2.0 * w),
+            (50.0 - 20.0 * s, 50.0 + 20.0 * c - 2.0 * w),
+            (50.0 - w, 50.0 - w),
+        ],
+        true,
+    );
+    let out = cut(&object(
+        ring.clone(),
+        fill_thin_stroke(),
+        CutOptions::default(),
+    ));
+    let centre = Point::new(50.0, 50.0);
+    let axes = [
+        (Point::new(50.0, 30.0), centre),
+        (centre, Point::new(50.0 + 20.0 * s, 50.0 + 20.0 * c)),
+        (centre, Point::new(50.0 - 20.0 * s, 50.0 + 20.0 * c)),
+    ];
+    assert_cut_once_along(&out, &ring, &axes, 2);
+}
+
+#[test]
+fn a_t_and_an_x_hairline_are_cut_once() {
+    let h = 0.03;
+    // A "T": a 20 mm bar with a 10 mm stem from its middle.
+    let t = polyline(
+        &[
+            (40.0, 50.0 - h),
+            (60.0, 50.0 - h),
+            (60.0, 50.0 + h),
+            (50.0 + h, 50.0 + h),
+            (50.0 + h, 60.0),
+            (50.0 - h, 60.0),
+            (50.0 - h, 50.0 + h),
+            (40.0, 50.0 + h),
+        ],
+        true,
+    );
+    let out = cut(&object(
+        t.clone(),
+        fill_thin_stroke(),
+        CutOptions::default(),
+    ));
+    let centre = Point::new(50.0, 50.0);
+    let axes = [
+        (Point::new(40.0, 50.0), Point::new(60.0, 50.0)),
+        (centre, Point::new(50.0, 60.0)),
+    ];
+    assert_cut_once_along(&out, &t, &axes, 2);
+    // The bar is one line through the junction.
+    assert!(
+        subpaths(&out)
+            .iter()
+            .any(|s| (length(&s.0) - 20.0).abs() < 0.1),
+        "{out:?}"
+    );
+    // An "X": two 20 mm bars that cross.
+    let x = polyline(
+        &[
+            (40.0, 50.0 - h),
+            (50.0 - h, 50.0 - h),
+            (50.0 - h, 40.0),
+            (50.0 + h, 40.0),
+            (50.0 + h, 50.0 - h),
+            (60.0, 50.0 - h),
+            (60.0, 50.0 + h),
+            (50.0 + h, 50.0 + h),
+            (50.0 + h, 60.0),
+            (50.0 - h, 60.0),
+            (50.0 - h, 50.0 + h),
+            (40.0, 50.0 + h),
+        ],
+        true,
+    );
+    let out = cut(&object(
+        x.clone(),
+        fill_thin_stroke(),
+        CutOptions::default(),
+    ));
+    let axes = [
+        (Point::new(40.0, 50.0), Point::new(60.0, 50.0)),
+        (Point::new(50.0, 40.0), Point::new(50.0, 60.0)),
+    ];
+    assert_cut_once_along(&out, &x, &axes, 2);
+    for (s, _) in subpaths(&out) {
+        assert!((length(&s) - 20.0).abs() < 0.1, "{}", length(&s));
+    }
+}
+
+#[test]
+fn three_wide_parts_joined_by_thin_bars_keep_their_rings() {
+    // Three 10 mm squares joined by 0.06 mm bars that meet in a "T": the
+    // thin part meets the wide rest in three places. The squares stay
+    // rings that close across the bars' ends; the bars are cut once,
+    // along their middle, and meet the rings.
+    let h = 0.03;
+    let shape = polyline(
+        &[
+            (20.0, 45.0),
+            (30.0, 45.0),
+            (30.0, 50.0 - h),
+            (70.0, 50.0 - h),
+            (70.0, 45.0),
+            (80.0, 45.0),
+            (80.0, 55.0),
+            (70.0, 55.0),
+            (70.0, 50.0 + h),
+            (50.0 + h, 50.0 + h),
+            (50.0 + h, 70.0),
+            (55.0, 70.0),
+            (55.0, 80.0),
+            (45.0, 80.0),
+            (45.0, 70.0),
+            (50.0 - h, 70.0),
+            (50.0 - h, 50.0 + h),
+            (30.0, 50.0 + h),
+            (30.0, 55.0),
+            (20.0, 55.0),
+        ],
+        true,
+    );
+    let out = cut(&object(shape, fill_thin_stroke(), CutOptions::default()));
+    let subs = subpaths(&out);
+    let rings: Vec<&BezPath> = subs.iter().filter(|s| s.1).map(|s| &s.0).collect();
+    let lines: Vec<&BezPath> = subs.iter().filter(|s| !s.1).map(|s| &s.0).collect();
+    assert_eq!(rings.len(), 3, "{subs:?}");
+    for r in &rings {
+        assert!((r.area().abs() - 100.0).abs() < 0.01, "{}", r.area());
+    }
+    assert_eq!(lines.len(), 2, "{subs:?}");
+    let total: f64 = lines.iter().map(|l| length(l)).sum();
+    assert!((total - 60.0).abs() < 0.1, "{total}");
+    let axes = [
+        (Point::new(30.0, 50.0), Point::new(70.0, 50.0)),
+        (Point::new(50.0, 50.0), Point::new(50.0, 70.0)),
+    ];
+    for l in &lines {
+        for seg in l.segments() {
+            for i in 0..=20 {
+                let p = kurbo::ParamCurve::eval(&seg, f64::from(i) / 20.0);
+                assert!(axes_dist(&axes, p) < 0.031, "{p:?}");
+            }
+        }
+    }
+    // Each bar reaches its square, so nothing between them is uncut.
+    for end in [
+        Point::new(30.0, 50.0),
+        Point::new(70.0, 50.0),
+        Point::new(50.0, 70.0),
+    ] {
+        let d = rings.iter().map(|r| dist(r, end)).fold(f64::MAX, f64::min);
+        assert!(d <= 0.031, "{end:?}: {d}");
+        let d = lines.iter().map(|l| dist(l, end)).fold(f64::MAX, f64::min);
+        assert!(d <= 0.031, "{end:?}: {d}");
+    }
+}
+
+fn fill_only() -> Paint {
+    Paint {
+        fill: Some(FillRule::NonZero),
+        stroke: None,
+    }
+}
+
+#[test]
+fn a_dropped_bar_is_named_in_the_sliver_hint() {
+    // A fill-only dumbbell: its 0.06 mm bar is dropped, so the shape comes
+    // out as two pieces. The hint says that can happen.
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let svg = svg200(r#"<path d="M10 10 H20 V14.97 H40 V10 H50 V20 H40 V15.03 H20 V20 H10 Z"/>"#);
+    run(
+        &mut s,
+        "object.import_svg",
+        json!({ "svg": svg, "name": "bell" }),
+    );
+    let c = run(&mut s, "document.check", json!({}));
+    let issue = c["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["code"] == "thin_slivers")
+        .unwrap_or_else(|| panic!("{c}"));
+    let hint = issue["hint"].as_str().unwrap();
+    assert!(
+        hint.contains("narrow bridge between two wide parts"),
+        "{hint}"
+    );
+    assert!(!hint.contains('\u{2014}'), "{hint}");
 }

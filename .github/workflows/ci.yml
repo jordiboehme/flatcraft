@@ -27,12 +27,18 @@ jobs:
   #
   # 1. There is no Cargo.toml at the root yet. main held only documentation
   #    before the workspace landed.
-  # 2. The change touches documentation only: root-level *.md, docs/**,
-  #    release-notes/**, site/** (the website, which no crate reads), LICENSE,
-  #    .github/*.md, .github/badges/** and .github/FUNDING.yml.
+  # 2. The change touches documentation that no test reads only: root-level
+  #    *.md other than README.md and DESIGN.md, release-notes/**, the
+  #    website (site/** without its stylesheet), LICENSE, .github/*.md,
+  #    .github/badges/** and .github/FUNDING.yml.
   #
   # Everything else counts as code, including .github/workflows/** (a
-  # workflow change has to exercise itself) and markdown deeper in the tree.
+  # workflow change has to exercise itself), markdown deeper in the tree,
+  # and the documents the tests read: README.md, DESIGN.md, docs/** (a test
+  # scans all of it) and site/assets/css/** (the brand colours). A change
+  # to one of them runs every test, so it cannot merge green and leave
+  # main red. crates/flatcraft/tests/ci_paths.rs keeps this list true: it
+  # fails when a test reads a file this classifier calls documentation.
   #
   # The classifier fails safe: an unknown event, a missing or zeroed base, a
   # force push, a git error or an empty file list all set code=true. The
@@ -115,7 +121,8 @@ jobs:
             [ -n "$f" ] || continue
             case "$f" in
               .github/workflows/*) verdict=code ;;
-              docs/*|release-notes/*) verdict=docs ;;
+              README.md|DESIGN.md|docs/*|site/assets/css/*) verdict=code ;;
+              release-notes/*)     verdict=docs ;;
               site/*)              verdict=docs ;;
               LICENSE|LICENSE.md|LICENSE.txt) verdict=docs ;;
               .github/badges/*|.github/FUNDING.yml|.github/*.md) verdict=docs ;;
@@ -206,6 +213,24 @@ jobs:
       - name: cargo clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      # The app as it ships: only the flatcraft package (its workspace
+      # crates come along as dependencies) and no --all-targets. The tests
+      # turn on features (build-counters, cost-counters, bench) through
+      # their dev-dependencies, and xtask turns on bench; with
+      # --workspace those features would be unified into this run too.
+      - name: cargo clippy (the app's own build)
+        run: cargo clippy -p flatcraft --locked -- -D warnings
+
+      # The Windows code (cfg(windows), for example the file writes in
+      # flatcraft-core's fsio) is compiled by the Windows test leg but not
+      # linted there. A check for the Windows target needs no Windows
+      # runner: clippy only checks, it links nothing.
+      - name: cargo clippy (Windows target)
+        if: ${{ runner.os == 'Linux' }}
+        run: |
+          rustup target add x86_64-pc-windows-msvc
+          cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
+
   test:
     name: test (${{ matrix.os }})
     timeout-minutes: 45
@@ -237,7 +262,21 @@ jobs:
           rustup toolchain install
           rustup show active-toolchain
 
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      # The action runs bash, and a runner sometimes fails to start it
+      # ("bash startup failure", actions/partner-runner-images#169) before
+      # anything is installed. That first try may fail; the second one runs
+      # only then and must pass. Only the install is retried, never a test.
+      - name: Install nextest
+        id: nextest
+        continue-on-error: true
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        with:
+          tool: nextest@0.9.148
+          fallback: none
+
+      - name: Install nextest (second try)
+        if: ${{ steps.nextest.outcome == 'failure' }}
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
         with:
           tool: nextest@0.9.148
           fallback: none
@@ -247,10 +286,10 @@ jobs:
           shared-key: test
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      # --no-tests=warn: a workspace whose crates have no tests yet is not an
-      # error.
+      # --no-tests=fail: a filter or build mistake that selects no test
+      # fails instead of passing. .config/nextest.toml stops a hung test.
       - name: cargo nextest run
-        run: cargo nextest run --workspace --locked --no-tests=warn
+        run: cargo nextest run --workspace --locked --no-tests=fail
 
       # nextest does not run doctests.
       - name: cargo test --doc
@@ -270,12 +309,13 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: EmbarkStudios/cargo-deny-action@17aeb3c839e42274e2b8adf721c8c65edfdc74dd # v2.1.3
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           # The rust-toolchain.toml pin, so the action's container does not
           # resolve a different toolchain. Dependabot does not update this
-          # value: move it together with rust-toolchain.toml.
-          rust-version: '1.99.0'
+          # value: move it together with rust-toolchain.toml (the test
+          # the_rust_version_is_the_same_everywhere checks it).
+          rust-version: '1.100.1'
           # `check` without a list runs all four: advisories, bans,
           # licenses and sources.
           command: check
@@ -299,7 +339,7 @@ jobs:
 
       # actionlint 1.7.12 (the image digest is in the action's settings.json).
       - name: actionlint
-        uses: devops-actions/actionlint@e1fc6682e5b50fbddb842abc762ea365e6fe3388 # v2.0.0
+        uses: devops-actions/actionlint@1127887bc5b38beddaafc906b5f293430ef6d255 # v2.0.1
 
       - name: zizmor
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
@@ -309,25 +349,70 @@ jobs:
           annotations: true
 
   # The one check a branch protection rule requires. It always runs and
-  # passes when every job above passed or was skipped (a documentation-only
-  # change, or a tree without Cargo.toml). Any failure or cancellation fails
-  # it. A job `if` without always() would skip this job when a need is
-  # skipped, and a skipped required check is not a reliable signal.
+  # passes only when every job of this run passed or was skipped (a
+  # documentation-only change, or a tree without Cargo.toml). Any other
+  # result fails it: a failure, a cancellation, a timeout, or a job that
+  # never got a runner ("abandoned"). It allows the good results instead of
+  # listing the bad ones, so a result GitHub adds later fails too. A job `if`
+  # without always() would skip this job when a need is skipped, and a
+  # skipped required check is not a reliable signal.
+  #
+  # Why it asks the API: `needs.<job>.result` is one value for a whole
+  # matrix, and it said "success" while matrix legs were cancelled (PR #21,
+  # PR #22, run 46665450083: test (macos-latest) and clippy (macos-latest)
+  # cancelled, gate green). The jobs list of this run attempt has one entry
+  # per matrix leg, so the gate checks each leg on its own. The `needs`
+  # results are checked as well, as a second opinion.
   ci-passed:
     name: ci-passed
     timeout-minutes: 5
     needs: [changes, fmt, clippy, test, cargo-deny, workflow-lint]
     if: ${{ always() }}
     runs-on: ubuntu-latest
+    permissions:
+      actions: read # list the jobs of this run
     steps:
       - name: Every job passed or was skipped
         env:
           RESULTS: ${{ toJSON(needs.*.result) }}
-          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
         run: |
           set -euo pipefail
-          echo "ci-passed: job results $RESULTS"
-          if [ "$FAILED" = "true" ]; then
-            echo "::error::at least one CI job failed or was cancelled"
+          echo "ci-passed: needs results $RESULTS"
+
+          # Every job of this attempt except this one, one entry per matrix
+          # leg. All of them are needs of this job, so they have finished;
+          # the API can lag a few seconds behind, so a job that still reads
+          # as not completed is asked for again before it counts as bad.
+          jobs=""
+          tries=6
+          for try in $(seq 1 "$tries"); do
+            jobs=$(gh api --paginate \
+              "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=100" \
+              --jq '.jobs[] | select(.name != "ci-passed") | {name, status, conclusion}' \
+              | jq -s '.')
+            if jq -e 'all(.[]; .status == "completed")' <<<"$jobs" >/dev/null; then
+              break
+            fi
+            if [ "$try" -lt "$tries" ]; then
+              echo "ci-passed: try $try, a job is not completed yet, asking again"
+              sleep 10
+            fi
+          done
+
+          # The list first, so a failing log names the leg that broke.
+          echo "ci-passed: jobs of run $RUN_ID attempt $RUN_ATTEMPT"
+          jq -r '.[] | "  \(.conclusion // .status)  \(.name)"' <<<"$jobs"
+
+          if ! jq -e 'length > 0 and all(.[]; . == "success" or . == "skipped")' <<<"$RESULTS" >/dev/null; then
+            echo "::error::at least one CI job did not pass and was not skipped"
+            exit 1
+          fi
+          # `changes` always runs, so an empty list means the query is wrong.
+          if ! jq -e 'length > 0 and all(.[]; .status == "completed" and (.conclusion == "success" or .conclusion == "skipped"))' <<<"$jobs" >/dev/null; then
+            echo "::error::at least one CI job (or matrix leg) did not pass and was not skipped"
             exit 1
           fi

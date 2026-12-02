@@ -16,7 +16,8 @@ pub enum GateDecision {
 /// Text of the headless refusal.
 pub const HEADLESS_REFUSAL: &str = "Agents may not start USB cuts in a headless session. Turn on 'Allow agents to start cuts' in the preferences.";
 
-/// File Output is always allowed. A USB cut is allowed for the person, and
+/// File Output and the simulator are always allowed: the simulator cuts
+/// nothing. A USB cut is allowed for the person, and
 /// for an agent only with the preference `allow_agent_cuts`. Without it an
 /// agent needs the person to confirm in the window, and a headless session
 /// refuses.
@@ -27,7 +28,7 @@ pub fn check_send(
     has_ui: bool,
 ) -> GateDecision {
     match transport {
-        TransportSpec::File { .. } => GateDecision::Allow,
+        TransportSpec::File { .. } | TransportSpec::Simulator => GateDecision::Allow,
         TransportSpec::Usb { .. } => match origin {
             Origin::User => GateDecision::Allow,
             Origin::Agent if prefs.allow_agent_cuts => GateDecision::Allow,

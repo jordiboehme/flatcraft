@@ -1,98 +1,25 @@
-//! The Prepare workspace, driven through egui_kittest.
+//! The Prepare workspace (canvas, linked sources, the settings and the
+//! shape worker), driven through egui_kittest. Arrange and copies are in
+//! prepare_arrange.rs, the multi-selection in prepare_selection.rs.
 
 mod common;
-
-use std::path::Path;
+use common::RunPlan;
 
 use common::{
-    AppHarness, FakePicker, app, app_mut, harness, harness_with, import_square, session,
-    wait_for_source_check, wait_for_workers, worker_delay,
+    AppHarness, FakePicker, app, app_mut, harness, harness_with, import_square, painted,
+    select_none, session, show_job, to_prepare, undo_len, wait_for_source_check, wait_for_workers,
+    worker_delay,
 };
 use egui::accesskit::Role;
-use egui::{Color32, Event, Modifiers, Pos2, Shape, Vec2};
+use egui::{Color32, Event, Modifiers, Shape, Vec2};
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use flatcraft::ui::Workspace;
 use flatcraft::ui::canvas::CanvasView;
 use flatcraft_core::document::ObjectId;
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 use serde_json::{Value, json};
 
-fn state(s: &SharedSession) -> Value {
-    s.lock()
-        .unwrap()
-        .execute("document.state", json!({}), Origin::User)
-        .unwrap()
-}
-
-fn bounds(s: &SharedSession, id: u64) -> Value {
-    let st = state(s);
-    st["objects"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|o| o["id"] == id)
-        .unwrap()["bounds_mm"]
-        .clone()
-}
-
-fn undo_len(s: &SharedSession) -> usize {
-    s.lock().unwrap().doc().undo.undo_len()
-}
-
-fn to_prepare(h: &mut AppHarness) {
-    app_mut(h).ui.workspace = Workspace::Prepare;
-    wait_for_source_check(h);
-}
-
-/// A view where 1 mm is 2 points and `mm` sits at the canvas centre.
-fn known_view(h: &mut AppHarness, mm: kurbo::Point) -> CanvasView {
-    let rect = app(h).ui.prepare.canvas_rect;
-    let view = CanvasView {
-        offset: rect.center().to_vec2() - Vec2::new(mm.x as f32, mm.y as f32) * 2.0,
-        px_per_mm: 2.0,
-    };
-    let p = &mut app_mut(h).ui.prepare;
-    p.view = view;
-    p.fit_pending = false;
-    h.run();
-    view
-}
-
-/// Presses at `from`, moves in steps to `to` and releases, one frame each.
-fn drag(h: &mut AppHarness, from: Pos2, to: Pos2) {
-    h.hover_at(from);
-    h.run();
-    h.drag_at(from);
-    h.run();
-    for t in [0.25, 0.5, 0.75, 1.0] {
-        h.hover_at(from + (to - from) * t);
-        h.run();
-    }
-    h.drop_at(to);
-    h.run();
-}
-
-fn type_into(h: &mut AppHarness, label: &str, text: &str) {
-    h.get_by_label(label).click();
-    h.run();
-    h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
-    h.run();
-    h.get_by_label(label).type_text(text);
-    h.run();
-    h.key_press(egui::Key::Enter);
-    h.run();
-}
-
-/// Focuses the window, which starts a source check, and waits until the
-/// check is done.
-fn focus_window(h: &mut AppHarness) {
-    h.event(Event::WindowFocused(false));
-    h.run();
-    h.event(Event::WindowFocused(true));
-    wait_for_workers(h);
-}
-
+use common::prepare::*;
 #[test]
 fn canvas_view_roundtrip() {
     let view = CanvasView {
@@ -116,8 +43,8 @@ fn scale_field_sets_width() {
     let id = import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
     to_prepare(&mut h);
-    h.get_by_role_and_label(Role::Tab, "Arrange").click();
-    h.run();
+    h.get_by_role_and_label(Role::Tab, "Layout").click();
+    h.run_plan();
     type_into(&mut h, "Width (mm)", "100");
     let b = bounds(&s, id);
     let w = b["x1"].as_f64().unwrap() - b["x0"].as_f64().unwrap();
@@ -132,7 +59,7 @@ fn eye_toggle_hides_object() {
     let mut h = harness(&dir, s.clone(), false);
     to_prepare(&mut h);
     h.get_by_role_and_label(Role::Button, "Hide square").click();
-    h.run();
+    h.run_plan();
     assert!(
         !s.lock()
             .unwrap()
@@ -146,27 +73,62 @@ fn eye_toggle_hides_object() {
 }
 
 #[test]
+fn scissors_toggle_skips_and_restores_cutting() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = import_square(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    let cut = || {
+        s.lock()
+            .unwrap()
+            .doc()
+            .document
+            .get(ObjectId(id))
+            .unwrap()
+            .cut_enabled
+    };
+    h.get_by_role_and_label(Role::Button, "Skip cutting square")
+        .click();
+    h.run_plan();
+    assert!(!cut());
+    // Still shown.
+    assert!(
+        s.lock()
+            .unwrap()
+            .doc()
+            .document
+            .get(ObjectId(id))
+            .unwrap()
+            .visible
+    );
+    h.get_by_role_and_label(Role::Button, "Cut again square")
+        .click();
+    h.run_plan();
+    assert!(cut());
+}
+
+#[test]
 fn settings_override_marks_modified() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
+    select_none(&s);
     let mut h = harness(&dir, s.clone(), false);
     to_prepare(&mut h);
     assert!(h.query_by_label("Speed (modified)").is_none());
-    h.get_by_role_and_label(Role::SpinButton, "Speed")
-        .set_value_accesskit(3.0);
-    h.run();
+    type_into(&mut h, "Speed", "3");
     assert_eq!(s.lock().unwrap().doc().document.job.speed, Some(3));
     h.get_by_label("Speed (modified)");
     s.lock()
         .unwrap()
         .execute("job.set_overrides", json!({ "force": 9 }), Origin::User)
         .unwrap();
-    h.run();
+    h.run_plan();
     let undo = undo_len(&s);
     // The reset button puts the material value back, for speed only.
     h.get_by_role_and_label(Role::Button, "Reset speed").click();
-    h.run();
+    h.run_plan();
     let job = s.lock().unwrap().doc().document.job.clone();
     assert_eq!((job.speed, job.force), (None, Some(9)));
     assert_eq!(undo_len(&s), undo + 1);
@@ -182,11 +144,11 @@ fn search_runs_auto_arrange() {
     to_prepare(&mut h);
     let before = undo_len(&s);
     h.get_by_label("Search commands").click();
-    h.run();
+    h.run_plan();
     h.get_by_label("Search commands").type_text("Auto-arrange");
-    h.run();
+    h.run_plan();
     h.key_press(egui::Key::Enter);
-    h.run();
+    h.run_plan();
     assert_eq!(undo_len(&s), before + 1);
 }
 
@@ -256,21 +218,6 @@ fn corner_drag_scales_about_the_opposite_corner() {
     );
 }
 
-/// Every shape painted last frame, with nested lists flattened.
-fn painted(h: &AppHarness) -> Vec<Shape> {
-    fn walk(shape: &Shape, out: &mut Vec<Shape>) {
-        match shape {
-            Shape::Vec(v) => v.iter().for_each(|s| walk(s, out)),
-            other => out.push(other.clone()),
-        }
-    }
-    let mut out = Vec::new();
-    for c in &h.output().shapes {
-        walk(&c.shape, &mut out);
-    }
-    out
-}
-
 #[test]
 fn mat_colour_fills_canvas() {
     let dir = tempfile::tempdir().unwrap();
@@ -286,8 +233,9 @@ fn mat_colour_fills_canvas() {
         mat["height_mm"].as_f64().unwrap() / 2.0 - oy,
     );
     let at = app(&h).ui.prepare.view.mm_to_screen(centre);
-    let colour = Color32::from_rgb(0x8F, 0xA8, 0xB8);
-    assert_eq!(mat["color"], "#8FA8B8");
+    let [r, g, b] = flatcraft_device::DEFAULT_MAT_COLOR_DARK;
+    let colour = Color32::from_rgb(r, g, b);
+    assert_eq!(mat["color"], "#FFFFFF");
     let hit = painted(&h).iter().any(|shape| match shape {
         Shape::Rect(r) => r.fill == colour && r.rect.contains(at),
         _ => false,
@@ -296,43 +244,81 @@ fn mat_colour_fills_canvas() {
 }
 
 #[test]
-fn uncalibrated_pill_only_for_mats() {
+fn mat_margin_is_a_darker_shade_and_the_area_is_the_mat_colour() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness(&dir, s.clone(), false);
     to_prepare(&mut h);
-    h.get_by_label("This mat is not calibrated yet");
+    // The harness runs the dark theme (kittest's system theme), so the
+    // preset mat, which has no colour of its own, takes the dark default.
+    let default_mat = flatcraft_device::DEFAULT_MAT_COLOR_DARK;
+    let [mr, mg, mb] = flatcraft_core::colour::margin_colour(default_mat);
+    let margin = Color32::from_rgb(mr, mg, mb);
+    let shapes = painted(&h);
+    let fills: Vec<_> = shapes
+        .iter()
+        .filter_map(|shape| match shape {
+            Shape::Rect(r) => Some((r.fill, r.rect)),
+            _ => None,
+        })
+        .collect();
+    let mat = fills.iter().find(|(c, _)| *c == margin).expect("margin").1;
+    let area = fills
+        .iter()
+        .find(|(c, _)| *c == Color32::from_rgb(default_mat[0], default_mat[1], default_mat[2]))
+        .expect("area")
+        .1;
+    assert!(mat.contains_rect(area) && mat.area() > area.area());
+    // The cutting area carries no tint and no dimming overlay of its own.
+    assert!(
+        !fills
+            .iter()
+            .any(|(c, r)| *c == Color32::from_black_alpha(110) && r.intersects(area.shrink(2.0)))
+    );
+}
+
+/// Moves object `id` so its top-left corner sits at `x`, `y` mm.
+fn move_to(s: &SharedSession, id: u64, x: f64, y: f64) {
+    s.lock()
+        .unwrap()
+        .execute(
+            "object.move",
+            json!({ "ids": [id], "x_mm": x, "y_mm": y }),
+            Origin::User,
+        )
+        .unwrap();
+}
+
+/// An uncalibrated mat is no permanent pill: its note lives in the Mat
+/// card, and it warns only while an object reaches into the 5 mm band.
+#[test]
+fn uncalibrated_mat_warns_only_in_the_band() {
+    use flatcraft::ui::prepare::{INSET_BAND_WARNING, UNCALIBRATED_NOTE, mat_card, snapshot};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = import_square(&s);
+    move_to(&s, id, 20.0, 20.0);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    assert!(h.query_by_label("This mat is not calibrated yet").is_none());
+    assert!(h.query_by_label(INSET_BAND_WARNING).is_none());
+    let ctx = h.ctx.clone();
+    let snap = snapshot(app_mut(&mut h), &ctx);
+    assert!(snap.uncalibrated_mat());
+    assert!(mat_card(&snap).contains(UNCALIBRATED_NOTE));
+    // Into the band: a warning.
+    move_to(&s, id, 1.0, 1.0);
+    h.run_plan();
+    h.get_by_label(INSET_BAND_WARNING);
+    // Without a mat there is no band and no note.
     s.lock()
         .unwrap()
         .execute("job.set_media", json!({ "id": "no-mat" }), Origin::User)
         .unwrap();
-    h.run();
-    assert!(h.query_by_label("This mat is not calibrated yet").is_none());
-}
-
-/// An SVG file with one `size` mm square at 10,10.
-fn write_square(path: &Path, size: f64) {
-    std::fs::write(
-        path,
-        format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="10" y="10" width="{size}" height="{size}"/></svg>"#
-        ),
-    )
-    .unwrap();
-}
-
-fn import_file(s: &SharedSession, path: &Path) -> u64 {
-    s.lock()
-        .unwrap()
-        .execute("object.import", json!({ "path": path }), Origin::User)
-        .unwrap()["id"]
-        .as_u64()
-        .unwrap()
-}
-
-fn width(s: &SharedSession, id: u64) -> f64 {
-    let b = bounds(s, id);
-    b["x1"].as_f64().unwrap() - b["x0"].as_f64().unwrap()
+    h.run_plan();
+    assert!(h.query_by_label(INSET_BAND_WARNING).is_none());
+    let snap = snapshot(app_mut(&mut h), &ctx);
+    assert!(!mat_card(&snap).contains(UNCALIBRATED_NOTE));
 }
 
 #[test]
@@ -352,7 +338,7 @@ fn changed_source_shows_reload_pill_and_reload_runs() {
     let before = undo_len(&s);
     h.get_by_role_and_label(Role::Button, "Reload changed files")
         .click();
-    h.run();
+    h.run_plan();
     assert!((width(&s, id) - 45.5).abs() < 1e-6, "{}", width(&s, id));
     assert_eq!(undo_len(&s), before + 1);
     assert!(h.query_by_label("1 source file changed").is_none());
@@ -384,11 +370,17 @@ fn missing_source_shows_reconnect_and_relink_works() {
     focus_window(&mut h);
     h.get_by_label("3 source files not found");
     assert_eq!(h.query_all_by_label("Source file not found").count(), 3);
-    // The details of the selected object show its last known path.
-    h.get_by_label(&old.join("a.svg").display().to_string());
+    // The inspector's Source card shows its last known path.
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    let (_, card) = flatcraft::ui::inspector::object::source_file(&snap);
+    assert!(
+        card.contains(&old.join("a.svg").display().to_string()),
+        "{card}"
+    );
     h.get_by_role_and_label(Role::Button, "Reconnect...")
         .click();
-    h.run();
+    h.run_plan();
     assert_eq!(picker.requests.lock().unwrap().len(), 1);
     let link = |id: u64| {
         s.lock()
@@ -410,7 +402,7 @@ fn missing_source_shows_reconnect_and_relink_works() {
     let undo = undo_len(&s);
     h.get_by_role_and_label(Role::Button, "Reconnect them too")
         .click();
-    h.run();
+    h.run_plan();
     assert_eq!(link(b), new.join("b.svg"));
     assert_eq!(link(c), new.join("c.svg"));
     assert_eq!(undo_len(&s), undo + 1);
@@ -429,8 +421,13 @@ fn unlink_forgets_the_missing_file() {
     to_prepare(&mut h);
     focus_window(&mut h);
     h.get_by_label("1 source file not found");
-    h.get_by_role_and_label(Role::Button, "Unlink").click();
-    h.run();
+    // In the inspector's Source section, which is folded at first.
+    select(&s, &[id]);
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Source").click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Unlink file").click();
+    h.run_plan();
     let st = s.lock().unwrap();
     assert!(st.doc().document.get(ObjectId(id)).unwrap().link.is_none());
     drop(st);
@@ -478,12 +475,15 @@ fn source_checks_are_debounced() {
     assert!(app(&h).ui.prepare.sources.check_pending);
 }
 
+/// The Objects panel follows the list convention of Finder, Explorer and
+/// Illustrator's layers: a click selects one row, Cmd+click (Ctrl+click)
+/// flips one row, Shift+click selects the range from the last click.
 #[test]
-fn objects_panel_click_selects_and_shift_click_adds() {
+fn objects_panel_click_selects_cmd_click_toggles_and_shift_click_takes_a_range() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
-    let a = import_square(&s);
-    let b = import_square(&s);
+    let ids: Vec<u64> = (0..4).map(|_| import_square(&s)).collect();
+    let (a, b, c, d) = (ids[0], ids[1], ids[2], ids[3]);
     let mut h = harness(&dir, s.clone(), false);
     to_prepare(&mut h);
     let sel = |s: &SharedSession| -> Vec<u64> {
@@ -495,21 +495,70 @@ fn objects_panel_click_selects_and_shift_click_adds() {
             .map(|i| i.0)
             .collect()
     };
-    let rows = h.get_all_by_role_and_label(Role::Button, "square");
-    let rects: Vec<_> = rows.map(|n| n.rect()).collect();
-    assert_eq!(rects.len(), 2);
+    assert_eq!(
+        h.get_all_by_role_and_label(Role::Button, "square").count(),
+        4
+    );
+    let row = |h: &mut AppHarness, i: usize, m: Modifiers| {
+        h.get_all_by_role_and_label(Role::Button, "square")
+            .nth(i)
+            .unwrap()
+            .click_modifiers(m);
+        h.run_plan();
+    };
+    row(&mut h, 0, Modifiers::NONE);
+    assert_eq!(sel(&s), [a]);
+    row(&mut h, 2, Modifiers::SHIFT);
+    assert_eq!(sel(&s), [a, b, c]);
+    // The range runs from the same row: a shorter one replaces it.
+    row(&mut h, 1, Modifiers::SHIFT);
+    assert_eq!(sel(&s), [a, b]);
+    row(&mut h, 3, Modifiers::COMMAND);
+    assert_eq!(sel(&s), [a, b, d]);
+    row(&mut h, 0, Modifiers::COMMAND);
+    assert_eq!(sel(&s), [b, d]);
+    // The Cmd+click on a moved the start of the range there.
+    row(&mut h, 2, Modifiers::SHIFT);
+    assert_eq!(sel(&s), [a, b, c]);
+    row(&mut h, 3, Modifiers::NONE);
+    assert_eq!(sel(&s), [d]);
+}
+
+/// A group row in a Shift range brings all its objects; Cmd+click on it
+/// flips the whole group.
+#[test]
+fn objects_panel_ranges_and_toggles_take_whole_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let ids: Vec<u64> = (0..4).map(|_| import_square(&s)).collect();
+    let (a, b, c, d) = (ids[0], ids[1], ids[2], ids[3]);
+    s.lock()
+        .unwrap()
+        .execute("object.group", json!({ "ids": [b, c] }), Origin::User)
+        .unwrap();
+    select(&s, &[]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    // Rows: a, the group, d.
     h.get_all_by_role_and_label(Role::Button, "square")
         .next()
         .unwrap()
         .click();
-    h.run();
-    assert_eq!(sel(&s), [a]);
+    h.run_plan();
     h.get_all_by_role_and_label(Role::Button, "square")
-        .nth(1)
+        .last()
         .unwrap()
         .click_modifiers(Modifiers::SHIFT);
-    h.run();
-    assert_eq!(sel(&s), [a, b]);
+    h.run_plan();
+    assert_eq!(selection(&s), [a, b, c, d]);
+    h.get_by_label_contains("group of 2 objects")
+        .click_modifiers(Modifiers::COMMAND);
+    h.run_plan();
+    assert_eq!(selection(&s), [a, d]);
+    h.get_by_label_contains("group of 2 objects")
+        .click_modifiers(Modifiers::COMMAND);
+    h.run_plan();
+    assert_eq!(selection(&s), [a, b, c, d]);
 }
 
 #[test]
@@ -531,7 +580,7 @@ fn out_of_area_pill_counts_objects() {
             Origin::User,
         )
         .unwrap();
-    h.run();
+    h.run_plan();
     h.get_by_label("1 object is outside the cutting area");
 }
 
@@ -579,19 +628,20 @@ fn typed_speed_is_one_command() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
+    select_none(&s);
     let mut h = harness(&dir, s.clone(), false);
     to_prepare(&mut h);
     let before = undo_len(&s);
-    h.get_by_role_and_label(Role::SpinButton, "Speed").click();
-    h.run();
+    h.get_by_label("Speed").click();
+    h.run_plan();
     h.key_press_modifiers(Modifiers::COMMAND, egui::Key::A);
-    h.run();
+    h.run_plan();
     for c in ["1", "0"] {
         h.event(Event::Text(c.into()));
-        h.run();
+        h.run_plan();
     }
     h.key_press(egui::Key::Enter);
-    h.run();
+    h.run_plan();
     assert_eq!(s.lock().unwrap().doc().document.job.speed, Some(10));
     assert_eq!(undo_len(&s), before + 1);
 }
@@ -604,13 +654,13 @@ fn clicking_a_search_hit_runs_it() {
     let mut h = harness(&dir, s.clone(), false);
     to_prepare(&mut h);
     h.get_by_label("Search commands").click();
-    h.run();
+    h.run_plan();
     h.get_by_label("Search commands").type_text("dupl");
-    h.run();
+    h.run_plan();
     let before = s.lock().unwrap().doc().document.objects.len();
     h.get_by_role_and_label(Role::Button, "Duplicate (search)")
         .click();
-    h.run();
+    h.run_plan();
     assert_eq!(s.lock().unwrap().doc().document.objects.len(), before + 1);
 }
 
@@ -636,31 +686,20 @@ fn trace_button_opens_the_dialog_and_apply_retraces() {
     let before = undo_len(&s);
     // Trace opens the dialog; Apply is one retrace.
     h.get_by_role_and_label(Role::Button, "Trace").click();
-    h.run_steps(3);
+    h.run_plan();
     assert!(app(&h).ui.trace.is_some());
     assert_eq!(undo_len(&s), before);
     // Settings that change the result: an Apply that changes nothing
     // records no undo step.
     h.get_by_label("Invert").click();
-    h.run_steps(3);
+    h.run_plan();
     h.get_by_role_and_label(Role::Button, "Apply").click();
-    h.run_steps(3);
+    h.run_plan();
     assert!(app(&h).ui.toasts.is_empty(), "{:?}", app(&h).ui.toasts);
     assert_eq!(undo_len(&s), before + 1);
 }
 
 // ---------------------------------------------------------------- review round 1
-
-fn object_centre(s: &SharedSession, id: u64) -> kurbo::Point {
-    s.lock()
-        .unwrap()
-        .doc()
-        .document
-        .get(ObjectId(id))
-        .unwrap()
-        .transform
-        .center_mm
-}
 
 #[test]
 fn drag_is_cancelled_when_the_document_changes() {
@@ -674,11 +713,11 @@ fn drag_is_cancelled_when_the_document_changes() {
     let before_undo = undo_len(&s);
     let from = view.mm_to_screen(start);
     h.hover_at(from);
-    h.run();
+    h.run_plan();
     h.drag_at(from);
-    h.run();
+    h.run_plan();
     h.hover_at(from + Vec2::new(10.0, 0.0));
-    h.run();
+    h.run_plan();
     // Mid-drag an agent opens a document with an object of the same id.
     let b_id = {
         s.lock()
@@ -696,7 +735,7 @@ fn drag_is_cancelled_when_the_document_changes() {
         wait_for_source_check(&mut h);
     }
     h.drop_at(from + Vec2::new(40.0, 20.0));
-    h.run();
+    h.run_plan();
     assert_eq!(object_centre(&s, b_id), b_start, "the new document moved");
     assert_eq!(undo_len(&s), b_undo);
     let st = s.lock().unwrap();
@@ -724,7 +763,7 @@ fn switching_back_restores_link_status() {
         .click();
     wait_for_source_check(&mut h);
     assert!(h.query_by_label("1 source file not found").is_none());
-    h.get_by_role_and_label(Role::Button, "Untitled 1 *")
+    h.get_by_role_and_label(Role::Button, "Untitled 1 \u{2022}")
         .click();
     wait_for_workers(&mut h);
     h.get_by_label("1 source file not found");
@@ -757,14 +796,14 @@ fn agent_switching_in_a_loop_does_not_check_each_time() {
             .unwrap()
             .execute("document.switch", json!({ "doc_id": a }), Origin::Agent)
             .unwrap();
-        h.run();
+        h.run_plan();
         // The status of the document comes back without a new check.
         h.get_by_label("1 source file not found");
         s.lock()
             .unwrap()
             .execute("document.switch", json!({ "index": 1 }), Origin::Agent)
             .unwrap();
-        h.run();
+        h.run_plan();
     }
     assert_eq!(
         app(&h).ui.prepare.sources.last_check,
@@ -906,9 +945,13 @@ fn settings_rows_have_one_accessible_node_each() {
     import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
     to_prepare(&mut h);
-    for label in [
-        "Cut mode", "Strokes", "Plotter", "Mat", "Material", "Speed", "Force", "Passes",
-    ] {
+    // The object inspector, with the square selected.
+    for label in ["Cut mode", "Keep", "Strokes", "Overcut"] {
+        assert_eq!(h.query_all_by_label(label).count(), 1, "{label}");
+    }
+    // The Job panel, over it.
+    show_job(&mut h);
+    for label in ["Plotter", "Mat", "Material", "Speed", "Force", "Passes"] {
         assert_eq!(h.query_all_by_label(label).count(), 1, "{label}");
     }
 }
@@ -982,14 +1025,22 @@ fn the_shape_worker_builds_only_the_newest_shape() {
     let (release, gate) = std::sync::mpsc::channel::<()>();
     let gate = std::sync::Mutex::new(gate);
     let count = builds.clone();
+    // The builder says when it is inside the first build, so the scales
+    // below cannot overtake the worker picking that build up.
+    let (started_tx, started) = std::sync::mpsc::channel::<()>();
+    let started_tx = std::sync::Mutex::new(started_tx);
     app_mut(&mut h).ui.prepare.cache.set_builder(move |input| {
+        let _ = started_tx.lock().unwrap().send(());
         let _ = gate.lock().unwrap().recv();
         count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         flatcraft::ui::prepare::build_shape(input)
     });
     to_prepare(&mut h);
     let doc = s.lock().unwrap().doc().id();
-    // Two more scales while the first build waits.
+    // Two more scales while the first build waits inside the builder.
+    started
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the worker never started the first build");
     for f in [1.5, 1.2] {
         s.lock()
             .unwrap()
@@ -999,7 +1050,22 @@ fn the_shape_worker_builds_only_the_newest_shape() {
                 Origin::User,
             )
             .unwrap();
-        h.run();
+        // Waits, frame by frame, until the window handed the worker the
+        // shape of this scale: both jobs must wait in the worker's queue
+        // before the first build ends, or the worker may take the middle
+        // one alone. No clock decides it (it flaked on a Windows runner
+        // when a frame came late).
+        let want = s.lock().unwrap().doc().document.objects[0]
+            .transform
+            .scale_x;
+        let start = std::time::Instant::now();
+        while app(&h).ui.prepare.cache.building_scale_x(doc, id) != Some(want) {
+            h.step();
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(30),
+                "the window never asked for the shape at scale {want}"
+            );
+        }
     }
     for _ in 0..3 {
         let _ = release.send(());
@@ -1035,7 +1101,7 @@ fn a_dead_shape_worker_falls_back_to_building_inline() {
                 Origin::User,
             )
             .unwrap();
-        h.run();
+        h.run_plan();
         if app(&h).ui.prepare.cache.shape(doc, id).is_some() {
             break;
         }
@@ -1053,18 +1119,19 @@ fn the_mat_combo_shows_the_fallback_mat() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
+    select_none(&s);
     s.lock().unwrap().doc_mut().document.job.media_id = "gone".into();
     let mut h = harness(&dir, s.clone(), false);
     to_prepare(&mut h);
     h.get_by_label("Mat").click();
-    h.run();
+    h.run_plan();
     let item = h.get_by_label("Mat 12x12 (fallback)");
     let n = item.accesskit_node();
     // egui reports a selectable label's state as toggled.
     assert_eq!(n.toggled(), Some(egui::accesskit::Toggled::True));
     // Picking it makes it the document's own mat.
     h.get_by_label("Mat 12x12 (fallback)").click();
-    h.run();
+    h.run_plan();
     assert_eq!(s.lock().unwrap().doc().document.job.media_id, "mat-12x12");
     assert!(h.query_by_label_contains("is not available").is_none());
 }
@@ -1073,6 +1140,9 @@ fn the_mat_combo_shows_the_fallback_mat() {
 fn pills_stay_clear_of_the_cutting_area_corner() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
+    // A square in the band of the uncalibrated mat brings up a pill.
+    let id = import_square(&s);
+    move_to(&s, id, 1.0, 1.0);
     let mut h = harness(&dir, s.clone(), false);
     to_prepare(&mut h);
     let a = &state(&s)["cutting_area_mm"];
@@ -1083,7 +1153,9 @@ fn pills_stay_clear_of_the_cutting_area_corner() {
             .prepare
             .view
             .rect_to_screen(kurbo::Rect::new(x0, y0, x0 + 50.0, y0 + 50.0));
-    let pill = h.get_by_label("This mat is not calibrated yet").rect();
+    let pill = h
+        .get_by_label(flatcraft::ui::prepare::INSET_BAND_WARNING)
+        .rect();
     assert!(!pill.intersects(corner), "{pill:?} covers {corner:?}");
     let canvas = app(&h).ui.prepare.canvas_rect;
     assert!(canvas.contains_rect(pill));
@@ -1111,14 +1183,14 @@ fn trackpad_scroll_pans_and_wheel_zooms() {
     let view = known_view(&mut h, kurbo::Point::new(100.0, 100.0));
     let at = app(&h).ui.prepare.canvas_rect.center() + Vec2::new(30.0, 40.0);
     h.hover_at(at);
-    h.run();
+    h.run_plan();
     // Two fingers on a trackpad: pan, no zoom.
     h.event(wheel(
         egui::MouseWheelUnit::Point,
         egui::MouseWheelSource::Trackpad,
         Vec2::new(30.0, -12.0),
     ));
-    h.run();
+    h.run_plan();
     let v = app(&h).ui.prepare.view;
     assert_eq!(v.px_per_mm, view.px_per_mm);
     assert!((v.offset - view.offset - Vec2::new(30.0, -12.0)).length() < 1e-3);
@@ -1129,7 +1201,7 @@ fn trackpad_scroll_pans_and_wheel_zooms() {
         egui::MouseWheelSource::Wheel,
         Vec2::new(0.0, 1.0),
     ));
-    h.run();
+    h.run_plan();
     let w = app(&h).ui.prepare.view;
     assert!(w.px_per_mm > v.px_per_mm, "{w:?}");
     assert!((w.screen_to_mm(at) - mm).hypot() < 1e-3);
@@ -1144,10 +1216,10 @@ fn pinch_and_cmd_scroll_zoom_around_the_pointer() {
     let view = known_view(&mut h, kurbo::Point::new(100.0, 100.0));
     let at = app(&h).ui.prepare.canvas_rect.center() + Vec2::new(-20.0, 10.0);
     h.hover_at(at);
-    h.run();
+    h.run_plan();
     let mm = view.screen_to_mm(at);
     h.event(Event::Zoom(1.5));
-    h.run();
+    h.run_plan();
     let v = app(&h).ui.prepare.view;
     assert!((v.px_per_mm - view.px_per_mm * 1.5).abs() < 1e-4, "{v:?}");
     assert!((v.screen_to_mm(at) - mm).hypot() < 1e-3);
@@ -1162,7 +1234,7 @@ fn pinch_and_cmd_scroll_zoom_around_the_pointer() {
         Modifiers::COMMAND,
     );
     for _ in 0..5 {
-        h.run();
+        h.run_plan();
     }
     let w = app(&h).ui.prepare.view;
     assert!(w.px_per_mm > v.px_per_mm, "{w:?}");
@@ -1188,17 +1260,17 @@ fn search_reload_uses_the_selection() {
     let mut h = harness(&dir, s.clone(), false);
     to_prepare(&mut h);
     h.get_by_label("Search commands").click();
-    h.run();
+    h.run_plan();
     h.get_by_label("Search commands").type_text("Reload");
-    h.run();
+    h.run_plan();
     h.key_press(egui::Key::Enter);
-    h.run();
+    h.run_plan();
     assert!((width(&s, a) - 30.0).abs() < 1e-4);
     assert!((width(&s, b) - 20.0).abs() < 1e-4, "b was reloaded too");
 }
 
 #[test]
-fn keep_aspect_is_fixed_for_several_objects() {
+fn keep_aspect_is_fixed_when_a_selected_object_is_turned() {
     use egui_kittest::kittest::NodeT as _;
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
@@ -1206,43 +1278,28 @@ fn keep_aspect_is_fixed_for_several_objects() {
     let b = import_square(&s);
     let mut h = harness(&dir, s.clone(), false);
     to_prepare(&mut h);
-    h.get_by_role_and_label(Role::Tab, "Arrange").click();
-    h.run();
+    h.get_by_role_and_label(Role::Tab, "Layout").click();
+    h.run_plan();
     app_mut(&mut h).ui.prepare.fields.keep_aspect = false;
+    // Straight objects may stretch together; one turned by 30 degrees
+    // locks the shape.
+    s.lock()
+        .unwrap()
+        .execute(
+            "object.rotate",
+            json!({ "ids": [b], "degrees": 30.0 }),
+            Origin::User,
+        )
+        .unwrap();
     s.lock()
         .unwrap()
         .execute("object.select", json!({ "ids": [a, b] }), Origin::User)
         .unwrap();
-    h.run();
+    h.run_plan();
     let node = h.get_by_role_and_label(Role::CheckBox, "Keep aspect");
     let n = node.accesskit_node();
     assert!(n.is_disabled());
     assert_eq!(n.toggled(), Some(egui::accesskit::Toggled::True));
-}
-
-fn object_paths(h: &AppHarness, screen: egui::Rect) -> Vec<egui::epaint::PathShape> {
-    painted(h)
-        .into_iter()
-        .filter_map(|s| match s {
-            Shape::Path(p) => Some(p),
-            _ => None,
-        })
-        .filter(|p| {
-            let r = egui::Rect::from_points(&p.points);
-            (r.min - screen.min).length() < 2.0 && (r.max - screen.max).length() < 2.0
-        })
-        .collect()
-}
-
-fn screen_bounds(h: &AppHarness, s: &SharedSession, id: u64) -> egui::Rect {
-    let b = bounds(s, id);
-    let r = kurbo::Rect::new(
-        b["x0"].as_f64().unwrap(),
-        b["y0"].as_f64().unwrap(),
-        b["x1"].as_f64().unwrap(),
-        b["y1"].as_f64().unwrap(),
-    );
-    app(h).ui.prepare.view.rect_to_screen(r)
 }
 
 #[test]
@@ -1262,7 +1319,7 @@ fn hidden_objects_are_not_drawn() {
             Origin::User,
         )
         .unwrap();
-    h.run();
+    h.run_plan();
     assert!(object_paths(&h, r).is_empty());
 }
 
@@ -1356,14 +1413,14 @@ fn no_source_check_during_a_drag() {
     let view = known_view(&mut h, start);
     let from = view.mm_to_screen(start);
     h.hover_at(from);
-    h.run();
+    h.run_plan();
     h.drag_at(from);
-    h.run();
+    h.run_plan();
     h.hover_at(from + Vec2::new(20.0, 0.0));
-    h.run();
+    h.run_plan();
     h.event(Event::WindowFocused(true));
     h.hover_at(from + Vec2::new(30.0, 0.0));
-    h.run();
+    h.run_plan();
     assert!(app(&h).ui.prepare.drag.is_some(), "the drag is still on");
     assert!(app(&h).ui.prepare.sources.missing.is_empty());
     assert!(app(&h).ui.prepare.sources.check_pending);

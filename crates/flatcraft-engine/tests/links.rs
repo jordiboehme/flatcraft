@@ -806,14 +806,15 @@ fn a_link_to_another_file_type_is_never_read() {
     // A crafted project points the link at a file that is no SVG or image.
     let secret = dir.path().join("secret.txt");
     write(&secret, svg(true));
-    let text = std::fs::read_to_string(&project).unwrap();
-    let mut v: Value = serde_json::from_str(&text).unwrap();
-    v["objects"][0]["link"]["path"] = json!(secret);
-    v["objects"][0]["link"]
-        .as_object_mut()
-        .unwrap()
-        .remove("relative");
-    std::fs::write(&project, v.to_string()).unwrap();
+    flatcraft_core::project::Archive::edit(&project, |a| {
+        let v = &mut a.project;
+        v["objects"][0]["link"]["path"] = json!(secret);
+        v["objects"][0]["link"]
+            .as_object_mut()
+            .unwrap()
+            .remove("relative");
+    })
+    .unwrap();
 
     let mut s = session(dir.path());
     run(&mut s, "project.open", json!({ "path": project }));
@@ -833,14 +834,15 @@ fn a_relative_link_path_resolves_against_the_project_folder() {
     let id = import(&mut s, &file);
     let project = dir.path().join("p.flatcraft");
     run(&mut s, "project.save", json!({ "path": project }));
-    let text = std::fs::read_to_string(&project).unwrap();
-    let mut v: Value = serde_json::from_str(&text).unwrap();
-    v["objects"][0]["link"]["path"] = json!("only-here.svg");
-    v["objects"][0]["link"]
-        .as_object_mut()
-        .unwrap()
-        .remove("relative");
-    std::fs::write(&project, v.to_string()).unwrap();
+    flatcraft_core::project::Archive::edit(&project, |a| {
+        let v = &mut a.project;
+        v["objects"][0]["link"]["path"] = json!("only-here.svg");
+        v["objects"][0]["link"]
+            .as_object_mut()
+            .unwrap()
+            .remove("relative");
+    })
+    .unwrap();
     change(&file, svg(true));
 
     let mut s = session(dir.path());
@@ -1184,4 +1186,43 @@ fn a_relink_where_every_item_fails_changes_nothing() {
     assert!(failed.iter().all(|f| f["reason"].is_string()), "{r}");
     assert_eq!(s.doc().undo.undo_len(), undo, "no undo step");
     assert!(!s.doc().dirty, "the document stays clean");
+}
+
+/// project.open and object.reload build an object from its source the
+/// same way (one shared build step): an SVG and a traced image reloaded
+/// from changed files, then saved and opened again, give the same shapes,
+/// local bounds and frame.
+#[test]
+fn open_and_reload_build_the_same_geometry() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(dir.path());
+    let svg_file = dir.path().join("a.svg");
+    let png_file = dir.path().join("pic.png");
+    write(&svg_file, svg(false));
+    png(&png_file, &[(50, 50, 200)]);
+    let a = import(&mut s, &svg_file);
+    let b = import(&mut s, &png_file);
+    run(
+        &mut s,
+        "object.retrace",
+        json!({ "id": b, "settings": { "invert": true } }),
+    );
+    change(&svg_file, svg(true));
+    png(&png_file, &[(50, 50, 80), (170, 170, 80)]);
+    bump_mtime(&png_file);
+    let r = run(&mut s, "object.reload", json!({ "ids": [] }));
+    assert_eq!(ids(&r["reloaded"]), vec![a, b], "{r}");
+    let project = dir.path().join("p.flatcraft");
+    run(&mut s, "project.save", json!({ "path": project }));
+    let reloaded: Vec<Object> = [a, b].iter().map(|&id| obj(&s, id).clone()).collect();
+    run(&mut s, "project.open", json!({ "path": project }));
+    for want in &reloaded {
+        let got = s.doc().document.get(want.id).unwrap();
+        assert_eq!(got.geometry.len(), want.geometry.len(), "{}", want.name);
+        for (g, w) in got.geometry.iter().zip(want.geometry.iter()) {
+            assert_eq!(g.path, w.path, "{}", want.name);
+        }
+        assert_eq!(got.local_bounds, want.local_bounds, "{}", want.name);
+        assert_eq!(got.anchor_frame(), want.anchor_frame(), "{}", want.name);
+    }
 }

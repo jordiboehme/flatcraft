@@ -1,0 +1,1587 @@
+//! The skeleton (medial axis) of a thin shape: the lines that run along
+//! its middle, one open polyline per branch between junctions and ends.
+//!
+//! The shape is a set of closed rings (outer edges and holes, read with
+//! the even-odd rule) in millimetres. It must be thin: no point of it
+//! farther than `max_half_width` from its edge, so the skeleton is built
+//! only for hairlines, necks and strokes, never for a wide area. A later
+//! user draws text as a centre line for pens from it, so it knows nothing
+//! of cut geometry.
+//!
+//! How it works (a distance-ordered thinning on a fine grid):
+//! 1. The shape is drawn onto a sparse grid of square pixels, a sixth of
+//!    its mean width wide (`2 x area / perimeter`): the pixels whose
+//!    centre is inside, and every pixel an edge runs through, so a part
+//!    thinner than a pixel still gives a connected chain of pixels.
+//! 2. Each pixel knows its exact distance to the edge. The pixels are
+//!    taken away from the edge inwards, nearest first, as long as taking
+//!    one away changes nothing in the topology (a "simple" pixel: one
+//!    piece of shape and one piece of background around it) and it is not
+//!    the end of a line. What is left is a chain one pixel thin along the
+//!    middle, with the same pieces and holes as the shape.
+//! 3. The chain becomes a graph: pixels where three or more chains meet
+//!    are junctions (a cluster of them is one junction), pixels with one
+//!    neighbour are ends. Every branch between them is one polyline; a
+//!    loop without junction (a thin ring) is one closed polyline.
+//! 4. Spurs are pruned, round after round: every branch from a junction
+//!    to a free end shorter than `prune_mm` (the corners of a blunt end,
+//!    pixel noise along an edge) is taken away in the same round, except
+//!    that a junction never loses all its branches (the longest of them
+//!    stays). Then the two branches at every junction left with two are
+//!    joined into one, and a junction left with one is a free end. The
+//!    rounds stop when no spur is left.
+//! 5. Each pixel point of a branch is moved to the middle between the two
+//!    edges across it (a ray each way, at right angles to the branch),
+//!    except near a junction, where "across" means nothing. The points are
+//!    then thinned out (Douglas-Peucker, half a pixel). With
+//!    `extend_ends`, every free end runs on to the edge, so the line
+//!    reaches the tip of an arm or the mouth where a neck meets a wider
+//!    part.
+//!
+//! The work is bounded: at most [`MAX_PIXELS`] pixels, else
+//! [`SkeletonError::TooLarge`], checked from an estimate before any grid
+//! is filled. The result depends only on the input: two calls give the
+//! same skeleton.
+
+use std::collections::{BinaryHeap, HashMap};
+use std::hash::{BuildHasherDefault, Hasher};
+
+use kurbo::Point;
+
+use crate::grid::{SegmentGrid, segment_distance};
+
+/// The most pixels a skeleton is built from; a larger shape has none.
+pub const MAX_PIXELS: usize = 4_000_000;
+
+/// The smallest pixel, mm: far below any knife's step. A part thinner
+/// than this is still one chain (the pixels its edges run through).
+const MIN_PIXEL_MM: f64 = 1e-4;
+
+/// Pixels per mean width of the shape.
+const PIXELS_PER_WIDTH: f64 = 6.0;
+
+/// Why a shape has no skeleton.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SkeletonError {
+    /// No ring with area: fewer than three points, or all on a line.
+    #[error("the shape has no area")]
+    Empty,
+    /// A point of the shape lies farther than `max_half_width` from its
+    /// edge: it is not thin.
+    #[error("the shape is wider than the skeleton is built for")]
+    TooWide,
+    /// The shape needs more than [`MAX_PIXELS`] pixels.
+    #[error("the shape is too large for its width")]
+    TooLarge,
+    /// A coordinate or an option is not a finite number, or an option is
+    /// out of range.
+    #[error("the shape or the options are not valid numbers")]
+    Invalid,
+}
+
+/// What the skeleton is built for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SkeletonOptions {
+    /// Half the width of the widest part, mm: a shape with a point
+    /// farther than this from its edge has no skeleton.
+    pub max_half_width: f64,
+    /// A branch from a junction to a free end shorter than this is a spur
+    /// and is pruned, mm.
+    pub prune_mm: f64,
+    /// Run every free end on to the edge of the shape.
+    pub extend_ends: bool,
+}
+
+impl SkeletonOptions {
+    /// Spurs shorter than this many `max_half_width` are pruned by
+    /// [`SkeletonOptions::new`]: the corners of a blunt end and the pixel
+    /// noise along an edge are at most about one half width long, so 3
+    /// leaves a margin of 3. The engine's cut along a thin part uses
+    /// [`SkeletonOptions::new`] too, with the full width as the half width
+    /// (an arm shorter than 3 widths goes with the spurs there).
+    pub const PRUNE_HALF_WIDTHS: f64 = 3.0;
+
+    /// Options for a shape at most twice `max_half_width` wide: spurs up
+    /// to [`Self::PRUNE_HALF_WIDTHS`] half widths are pruned, and free
+    /// ends run on to the edge (a cut reaches the tips; a pen line that
+    /// should stop half a stroke short sets `extend_ends` to false).
+    pub fn new(max_half_width: f64) -> Self {
+        Self {
+            max_half_width,
+            prune_mm: Self::PRUNE_HALF_WIDTHS * max_half_width,
+            extend_ends: true,
+        }
+    }
+}
+
+/// One end of a [`Branch`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum End {
+    /// A free end: the tip of an arm.
+    Free,
+    /// A junction, by its index in [`Skeleton::junctions`].
+    Junction(usize),
+    /// The branch is a closed loop; its first and last points are equal.
+    Loop,
+}
+
+/// One branch of a skeleton: a polyline between two ends, mm.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Branch {
+    /// The polyline from `start` to `end`, mm: at least two points (one
+    /// only for the skeleton of a dot). It begins and ends exactly on its
+    /// junctions, so branches that meet share that point; a loop repeats
+    /// its first point at the end.
+    pub points: Vec<[f64; 2]>,
+    /// What the first point is.
+    pub start: End,
+    /// What the last point is.
+    pub end: End,
+}
+
+impl Branch {
+    /// The length of the polyline, mm.
+    pub fn length(&self) -> f64 {
+        polyline_length(&self.points)
+    }
+}
+
+/// The skeleton of a thin shape.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Skeleton {
+    /// Every branch once: a branch runs from an end or a junction to the
+    /// next end or junction, never through a junction; a thin ring
+    /// without junction is one loop. In no particular order, but the same
+    /// for the same input. [`Skeleton::joined`] joins them into lines.
+    pub branches: Vec<Branch>,
+    /// Where three or more branches meet, mm.
+    pub junctions: Vec<[f64; 2]>,
+}
+
+/// The skeleton of the thin shape `rings` (closed rings, even-odd rule,
+/// mm; anything that holds a slice of points, such as `Vec<[f64; 2]>`).
+///
+/// # Errors
+///
+/// [`SkeletonError::Invalid`] for a coordinate or option that is not a
+/// finite number (or a `max_half_width` that is not positive),
+/// [`SkeletonError::Empty`] when no ring has area,
+/// [`SkeletonError::TooWide`] when the shape is wider than
+/// `options.max_half_width` allows, and [`SkeletonError::TooLarge`] when
+/// it needs more than [`MAX_PIXELS`] pixels.
+pub fn skeleton<R: AsRef<[[f64; 2]]>>(
+    rings: &[R],
+    options: &SkeletonOptions,
+) -> Result<Skeleton, SkeletonError> {
+    let half = options.max_half_width;
+    if !(half.is_finite() && half > 0.0) || options.prune_mm.is_nan() {
+        return Err(SkeletonError::Invalid);
+    }
+    if rings
+        .iter()
+        .flat_map(|r| r.as_ref().iter())
+        .any(|p| !(p[0].is_finite() && p[1].is_finite()))
+    {
+        return Err(SkeletonError::Invalid);
+    }
+    let rings: Vec<&[[f64; 2]]> = rings
+        .iter()
+        .map(AsRef::as_ref)
+        .filter(|r| r.len() >= 3)
+        .collect();
+    if rings.is_empty() {
+        return Err(SkeletonError::Empty);
+    }
+    let (area, perimeter) = rings.iter().fold((0.0, 0.0), |(a, p), r| {
+        (a + signed_area(r), p + ring_length(r))
+    });
+    let mean_width = 2.0 * area.abs() / perimeter;
+    if !(mean_width.is_finite() && mean_width > 0.0) {
+        return Err(if area.is_finite() && perimeter.is_finite() {
+            SkeletonError::Empty
+        } else {
+            SkeletonError::TooLarge
+        });
+    }
+    let pixel = (mean_width / PIXELS_PER_WIDTH)
+        .min(half / 3.0)
+        .max(MIN_PIXEL_MM);
+    // About the pixels inside and along the edge: fail fast instead of
+    // filling a huge grid.
+    if area.abs() / (pixel * pixel) + 2.0 * perimeter / pixel > MAX_PIXELS as f64 {
+        return Err(SkeletonError::TooLarge);
+    }
+    let mut edge = SegmentGrid::default();
+    for (k, r) in rings.iter().enumerate() {
+        for i in 0..r.len() {
+            let (a, b) = (r[i], r[(i + 1) % r.len()]);
+            edge.insert(Point::new(a[0], a[1]), Point::new(b[0], b[1]), k);
+        }
+    }
+    let mut grid = Raster::draw(&rings, pixel)?;
+    // The distance of every pixel to the edge; a pixel deeper than half
+    // the widest part says the shape is not thin.
+    let limit = half + pixel;
+    for k in 0..grid.pixels.len() {
+        let c = grid.centre(k);
+        let d = edge.nearest(Point::new(c[0], c[1]), |_| true, 0.0, limit + pixel);
+        if d > limit {
+            return Err(SkeletonError::TooWide);
+        }
+        // A pixel only an edge runs through lies outside (or on the
+        // edge): it goes first, so the outer layer thins evenly.
+        grid.pixels[k].dist = if k < grid.inside { d } else { 0.0 };
+    }
+    grid.thin();
+    let mut graph = Graph::of(&grid);
+    graph.prune(options.prune_mm);
+    Ok(graph.finish(&grid, &edge, options))
+}
+
+impl Skeleton {
+    /// The branches joined into as few polylines as the junctions allow:
+    /// at each junction the two branches that run on straightest are one
+    /// line, then the next two, and so on. A "Y" or a "T" gives two lines
+    /// (the straight run and the third arm), an "X" two lines that cross.
+    /// A closed polyline repeats its first point at the end.
+    pub fn joined(&self) -> Vec<Vec<[f64; 2]>> {
+        // Per junction, the branch ends that meet there: (branch, at its
+        // start).
+        let mut at: Vec<Vec<(usize, bool)>> = vec![Vec::new(); self.junctions.len()];
+        for (b, br) in self.branches.iter().enumerate() {
+            if br.points.len() < 2 {
+                continue;
+            }
+            if let End::Junction(j) = br.start {
+                at[j].push((b, true));
+            }
+            if let End::Junction(j) = br.end {
+                at[j].push((b, false));
+            }
+        }
+        // The partner of every branch end: (branch, start) -> (branch, start).
+        let mut partner: HashMap<(usize, bool), (usize, bool)> = HashMap::new();
+        for ends in &at {
+            let reach = |&(b, start): &(usize, bool)| -> [f64; 2] {
+                let pts = &self.branches[b].points;
+                let dir = leaving(pts, start);
+                [dir.0, dir.1]
+            };
+            let mut free: Vec<((usize, bool), [f64; 2])> =
+                ends.iter().map(|e| (*e, reach(e))).collect();
+            while free.len() >= 2 {
+                let mut best = (f64::INFINITY, 0, 1);
+                for i in 0..free.len() {
+                    for k in i + 1..free.len() {
+                        let (u, v) = (free[i].1, free[k].1);
+                        let dot = u[0] * v[0] + u[1] * v[1];
+                        if dot < best.0 {
+                            best = (dot, i, k);
+                        }
+                    }
+                }
+                let (_, i, k) = best;
+                let (b, a) = (free.remove(k).0, free.remove(i).0);
+                partner.insert(a, b);
+                partner.insert(b, a);
+            }
+        }
+        let mut used = vec![false; self.branches.len()];
+        let mut out = Vec::new();
+        // Walk from `(b, start)`: branch b entered at that end.
+        let walk = |b0: usize, start0: bool, used: &mut Vec<bool>| -> Vec<[f64; 2]> {
+            let mut line: Vec<[f64; 2]> = Vec::new();
+            let (mut b, mut start) = (b0, start0);
+            loop {
+                used[b] = true;
+                let mut pts = self.branches[b].points.clone();
+                if !start {
+                    pts.reverse();
+                }
+                if line.is_empty() {
+                    line = pts;
+                } else {
+                    line.extend(pts.into_iter().skip(1));
+                }
+                // Leave through the other end.
+                match partner.get(&(b, !start)) {
+                    Some(&(n, n_start)) if !used[n] => {
+                        b = n;
+                        start = n_start;
+                    }
+                    _ => break,
+                }
+            }
+            line
+        };
+        // Lines with an end first, then what is left (closed chains).
+        for (b, br) in self.branches.iter().enumerate() {
+            if used[b] || br.points.len() < 2 || br.start == End::Loop {
+                continue;
+            }
+            for start in [true, false] {
+                if !used[b] && !partner.contains_key(&(b, start)) {
+                    out.push(walk(b, start, &mut used));
+                }
+            }
+        }
+        for (b, br) in self.branches.iter().enumerate() {
+            if !used[b] && br.points.len() >= 2 {
+                let mut line = walk(b, true, &mut used);
+                if br.start != End::Loop && line.first() != line.last() {
+                    let first = line[0];
+                    line.push(first);
+                }
+                out.push(line);
+            }
+        }
+        out
+    }
+}
+
+/// The direction a branch leaves its end (`start` or the last point),
+/// a unit vector, from the end to a point a little way along.
+fn leaving(pts: &[[f64; 2]], start: bool) -> (f64, f64) {
+    let n = pts.len();
+    let at = |k: usize| if start { pts[k] } else { pts[n - 1 - k] };
+    let o = at(0);
+    let total = polyline_length(pts);
+    // Far enough to see past the junction's own pixels, never past the
+    // middle of a short branch.
+    let want = (total / 2.0).min(total.max(1e-12));
+    let mut run = 0.0;
+    let mut p = at(n - 1);
+    for k in 1..n {
+        let (a, b) = (at(k - 1), at(k));
+        run += (b[0] - a[0]).hypot(b[1] - a[1]);
+        if run >= want.min(LEAVE_MM.max(want / 4.0)) {
+            p = b;
+            break;
+        }
+    }
+    let (dx, dy) = (p[0] - o[0], p[1] - o[1]);
+    let len = dx.hypot(dy);
+    if len > 0.0 {
+        (dx / len, dy / len)
+    } else {
+        (0.0, 0.0)
+    }
+}
+
+/// How far along a branch its direction at a junction is read, mm.
+const LEAVE_MM: f64 = 1.0;
+
+fn polyline_length(pts: &[[f64; 2]]) -> f64 {
+    pts.windows(2)
+        .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+        .sum()
+}
+
+fn signed_area(r: &[[f64; 2]]) -> f64 {
+    let n = r.len();
+    (0..n)
+        .map(|k| {
+            let (a, b) = (r[k], r[(k + 1) % n]);
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum::<f64>()
+        / 2.0
+}
+
+fn ring_length(r: &[[f64; 2]]) -> f64 {
+    let n = r.len();
+    (0..n)
+        .map(|k| {
+            let (a, b) = (r[k], r[(k + 1) % n]);
+            (b[0] - a[0]).hypot(b[1] - a[1])
+        })
+        .sum()
+}
+
+// ------------------------------------------------------------------ raster
+
+/// A cheap hash for pixel keys (two i32 packed into one u64).
+#[derive(Default)]
+struct KeyHasher(u64);
+
+impl Hasher for KeyHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 = (self.0 ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    fn write_u64(&mut self, v: u64) {
+        self.0 = (v ^ (v >> 29)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+type KeyMap = HashMap<u64, u32, BuildHasherDefault<KeyHasher>>;
+
+fn key(i: i32, j: i32) -> u64 {
+    (u64::from(i as u32) << 32) | u64::from(j as u32)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Pixel {
+    i: i32,
+    j: i32,
+    dist: f64,
+    alive: bool,
+}
+
+/// The pixels of the shape on a sparse grid.
+struct Raster {
+    origin: [f64; 2],
+    size: f64,
+    pixels: Vec<Pixel>,
+    index: KeyMap,
+    /// The pixels before this index have their centre inside the shape.
+    inside: usize,
+}
+
+/// The eight neighbours of a pixel, in turn round it, the four edge
+/// neighbours at even places.
+const AROUND: [(i32, i32); 8] = [
+    (1, 0),
+    (1, 1),
+    (0, 1),
+    (-1, 1),
+    (-1, 0),
+    (-1, -1),
+    (0, -1),
+    (1, -1),
+];
+
+impl Raster {
+    fn draw(rings: &[&[[f64; 2]]], size: f64) -> Result<Raster, SkeletonError> {
+        #[cfg(test)]
+        tests::RASTERS.with(|n| n.set(n.get() + 1));
+        if !(size.is_finite() && size > 0.0) {
+            return Err(SkeletonError::Invalid);
+        }
+        let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for p in rings.iter().flat_map(|r| r.iter()) {
+            x0 = x0.min(p[0]);
+            y0 = y0.min(p[1]);
+            x1 = x1.max(p[0]);
+            y1 = y1.max(p[1]);
+        }
+        let origin = [x0 - 2.0 * size, y0 - 2.0 * size];
+        let cols = ((x1 - origin[0]) / size).ceil() + 2.0;
+        let rows = ((y1 - origin[1]) / size).ceil() + 2.0;
+        if !(cols < i32::MAX as f64 && rows < MAX_PIXELS as f64) {
+            return Err(SkeletonError::TooLarge);
+        }
+        let rows = rows as usize;
+        let mut grid = Raster {
+            origin,
+            size,
+            pixels: Vec::new(),
+            index: KeyMap::default(),
+            inside: 0,
+        };
+        // Every row's crossings with the edges, at the pixel centres.
+        let mut cross: Vec<Vec<f64>> = vec![Vec::new(); rows];
+        for r in rings {
+            for k in 0..r.len() {
+                let (a, b) = (r[k], r[(k + 1) % r.len()]);
+                if a[1] == b[1] {
+                    continue;
+                }
+                let (lo, hi) = if a[1] < b[1] { (a, b) } else { (b, a) };
+                let first = ((lo[1] - origin[1]) / size - 0.5).ceil().max(0.0) as usize;
+                let mut j = first;
+                while j < rows {
+                    let y = origin[1] + (j as f64 + 0.5) * size;
+                    if y >= hi[1] {
+                        break;
+                    }
+                    let t = (y - lo[1]) / (hi[1] - lo[1]);
+                    cross[j].push(lo[0] + (hi[0] - lo[0]) * t);
+                    j += 1;
+                }
+            }
+        }
+        for (j, xs) in cross.iter_mut().enumerate() {
+            xs.sort_by(f64::total_cmp);
+            for [x0, x1] in xs.as_chunks::<2>().0 {
+                let i0 = ((x0 - origin[0]) / size - 0.5).ceil() as i32;
+                let i1 = ((x1 - origin[0]) / size - 0.5).floor() as i32;
+                for i in i0..=i1 {
+                    grid.add(i, j as i32)?;
+                }
+            }
+        }
+        grid.inside = grid.pixels.len();
+        // Every pixel an edge runs through, so a part thinner than a
+        // pixel stays one chain.
+        for r in rings {
+            for k in 0..r.len() {
+                let (a, b) = (r[k], r[(k + 1) % r.len()]);
+                let steps = ((b[0] - a[0]).hypot(b[1] - a[1]) / (size / 2.0)).ceil() as usize;
+                for s in 0..=steps {
+                    let t = if steps == 0 {
+                        0.0
+                    } else {
+                        s as f64 / steps as f64
+                    };
+                    let p = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+                    let i = ((p[0] - origin[0]) / size).floor() as i32;
+                    let j = ((p[1] - origin[1]) / size).floor() as i32;
+                    grid.add(i, j)?;
+                }
+            }
+        }
+        if grid.pixels.is_empty() {
+            return Err(SkeletonError::Empty);
+        }
+        Ok(grid)
+    }
+
+    fn add(&mut self, i: i32, j: i32) -> Result<(), SkeletonError> {
+        let n = self.pixels.len();
+        self.index.entry(key(i, j)).or_insert_with(|| {
+            self.pixels.push(Pixel {
+                i,
+                j,
+                dist: 0.0,
+                alive: true,
+            });
+            n as u32
+        });
+        if self.pixels.len() > MAX_PIXELS {
+            return Err(SkeletonError::TooLarge);
+        }
+        Ok(())
+    }
+
+    fn centre(&self, k: usize) -> [f64; 2] {
+        let p = self.pixels[k];
+        [
+            self.origin[0] + (f64::from(p.i) + 0.5) * self.size,
+            self.origin[1] + (f64::from(p.j) + 0.5) * self.size,
+        ]
+    }
+
+    /// The live pixel at (`i`, `j`).
+    fn at(&self, i: i32, j: i32) -> Option<usize> {
+        self.index
+            .get(&key(i, j))
+            .map(|&k| k as usize)
+            .filter(|&k| self.pixels[k].alive)
+    }
+
+    /// The live neighbours of pixel `k` as a bit mask in [`AROUND`] order.
+    fn mask(&self, k: usize) -> u8 {
+        let p = self.pixels[k];
+        let mut m = 0u8;
+        for (bit, (di, dj)) in AROUND.iter().enumerate() {
+            if self.at(p.i + di, p.j + dj).is_some() {
+                m |= 1 << bit;
+            }
+        }
+        m
+    }
+
+    /// Take pixels away from the edge inwards, nearest first, while
+    /// that keeps the topology and leaves every line end.
+    fn thin(&mut self) {
+        let simple = simple_table();
+        let mut queued = vec![true; self.pixels.len()];
+        let mut heap: BinaryHeap<std::cmp::Reverse<(u64, u32)>> = (0..self.pixels.len())
+            .map(|k| std::cmp::Reverse((self.pixels[k].dist.to_bits(), k as u32)))
+            .collect();
+        while let Some(std::cmp::Reverse((_, k))) = heap.pop() {
+            let k = k as usize;
+            queued[k] = false;
+            if !self.pixels[k].alive {
+                continue;
+            }
+            let m = self.mask(k);
+            if m.count_ones() <= 1 || !simple[m as usize] {
+                continue;
+            }
+            self.pixels[k].alive = false;
+            let p = self.pixels[k];
+            for (di, dj) in AROUND {
+                if let Some(n) = self.at(p.i + di, p.j + dj)
+                    && !queued[n]
+                {
+                    queued[n] = true;
+                    heap.push(std::cmp::Reverse((self.pixels[n].dist.to_bits(), n as u32)));
+                }
+            }
+        }
+    }
+}
+
+/// For every neighbour mask: true when the pixel in the middle is simple,
+/// so taking it away keeps the topology: its live neighbours are one
+/// 8-connected piece and the background round it is one 4-connected
+/// piece that touches it.
+fn simple_table() -> &'static [bool; 256] {
+    static TABLE: std::sync::OnceLock<[bool; 256]> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut t = [false; 256];
+        for (m, slot) in t.iter_mut().enumerate() {
+            let on = |k: usize| m & (1 << (k % 8)) != 0;
+            // Pieces of the shape among the neighbours: consecutive ones
+            // touch, and an edge neighbour touches the next edge
+            // neighbour across the corner between them.
+            let mut parent: [usize; 8] = std::array::from_fn(|k| k);
+            fn find(p: &mut [usize; 8], mut a: usize) -> usize {
+                while p[a] != a {
+                    a = p[a];
+                }
+                a
+            }
+            let join = |p: &mut [usize; 8], a: usize, b: usize| {
+                let (ra, rb) = (find(p, a), find(p, b));
+                p[ra] = rb;
+            };
+            for k in 0..8 {
+                if on(k) && on(k + 1) {
+                    join(&mut parent, k, (k + 1) % 8);
+                }
+                if k % 2 == 0 && on(k) && on(k + 2) {
+                    join(&mut parent, k, (k + 2) % 8);
+                }
+            }
+            let shape_pieces = (0..8)
+                .filter(|&k| on(k) && find(&mut parent, k) == k)
+                .count();
+            // Pieces of background among the neighbours, 4-connected
+            // (consecutive ones touch), counted only when they hold an
+            // edge neighbour.
+            let mut parent: [usize; 8] = std::array::from_fn(|k| k);
+            for k in 0..8 {
+                if !on(k) && !on(k + 1) {
+                    join(&mut parent, k, (k + 1) % 8);
+                }
+            }
+            let mut roots: Vec<usize> = (0..8)
+                .step_by(2)
+                .filter(|&k| !on(k))
+                .map(|k| find(&mut parent, k))
+                .collect();
+            roots.sort_unstable();
+            roots.dedup();
+            *slot = shape_pieces == 1 && roots.len() == 1;
+        }
+        t
+    })
+}
+
+// ------------------------------------------------------------------ graph
+
+/// A node of the pixel graph: a free end or a junction (a cluster of
+/// pixels).
+#[derive(Debug, Clone)]
+struct Node {
+    pixels: Vec<usize>,
+    junction: bool,
+}
+
+/// A branch of the pixel graph: the pixels from node `a` to node `b`
+/// (both ends' pixels included). `a == b == usize::MAX` for a loop.
+#[derive(Debug, Clone)]
+struct PixelBranch {
+    pixels: Vec<usize>,
+    a: usize,
+    b: usize,
+    alive: bool,
+}
+
+struct Graph {
+    nodes: Vec<Node>,
+    branches: Vec<PixelBranch>,
+    /// Pixel centres, mm.
+    at: Vec<[f64; 2]>,
+}
+
+const LOOP: usize = usize::MAX;
+
+impl Graph {
+    fn of(grid: &Raster) -> Graph {
+        let live: Vec<usize> = (0..grid.pixels.len())
+            .filter(|&k| grid.pixels[k].alive)
+            .collect();
+        let at: Vec<[f64; 2]> = (0..grid.pixels.len()).map(|k| grid.centre(k)).collect();
+        // Neighbours: the edge neighbours, and a corner neighbour unless
+        // an edge neighbour they share links them already.
+        let neighbours = |k: usize| -> Vec<usize> {
+            let p = grid.pixels[k];
+            let mut out = Vec::new();
+            for (di, dj) in AROUND {
+                let Some(n) = grid.at(p.i + di, p.j + dj) else {
+                    continue;
+                };
+                if di != 0
+                    && dj != 0
+                    && (grid.at(p.i + di, p.j).is_some() || grid.at(p.i, p.j + dj).is_some())
+                {
+                    continue;
+                }
+                out.push(n);
+            }
+            out
+        };
+        let adj: HashMap<usize, Vec<usize>> = live.iter().map(|&k| (k, neighbours(k))).collect();
+        // Junction clusters and ends.
+        let mut node_of: HashMap<usize, usize> = HashMap::new();
+        let mut nodes: Vec<Node> = Vec::new();
+        for &k in &live {
+            if node_of.contains_key(&k) || adj[&k].len() == 2 {
+                continue;
+            }
+            let junction = adj[&k].len() >= 3;
+            let id = nodes.len();
+            let mut pixels = vec![k];
+            node_of.insert(k, id);
+            if junction {
+                let mut stack = vec![k];
+                while let Some(q) = stack.pop() {
+                    for &n in &adj[&q] {
+                        if adj[&n].len() >= 3 && !node_of.contains_key(&n) {
+                            node_of.insert(n, id);
+                            pixels.push(n);
+                            stack.push(n);
+                        }
+                    }
+                }
+            }
+            nodes.push(Node { pixels, junction });
+        }
+        let mut used: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
+        let edge = |a: usize, b: usize| (a.min(b), a.max(b));
+        let mut branches = Vec::new();
+        for (id, node) in nodes.iter().enumerate() {
+            for &s in &node.pixels {
+                for &n in &adj[&s] {
+                    if used.contains(&edge(s, n)) || node_of.get(&n) == Some(&id) {
+                        continue;
+                    }
+                    used.insert(edge(s, n));
+                    let mut pixels = vec![s, n];
+                    let (mut prev, mut cur) = (s, n);
+                    while !node_of.contains_key(&cur) {
+                        let Some(&next) = adj[&cur]
+                            .iter()
+                            .find(|&&m| m != prev && !used.contains(&edge(cur, m)))
+                        else {
+                            break;
+                        };
+                        used.insert(edge(cur, next));
+                        pixels.push(next);
+                        prev = cur;
+                        cur = next;
+                    }
+                    let b = node_of.get(&cur).copied().unwrap_or(id);
+                    branches.push(PixelBranch {
+                        pixels,
+                        a: id,
+                        b,
+                        alive: true,
+                    });
+                }
+            }
+        }
+        // Loops without any node: thin rings.
+        for &k in &live {
+            if node_of.contains_key(&k) || adj[&k].iter().any(|&n| used.contains(&edge(k, n))) {
+                continue;
+            }
+            let mut pixels = vec![k];
+            let (mut prev, mut cur) = (usize::MAX, k);
+            while let Some(&next) = adj[&cur]
+                .iter()
+                .find(|&&m| m != prev && !used.contains(&edge(cur, m)))
+            {
+                used.insert(edge(cur, next));
+                pixels.push(next);
+                prev = cur;
+                cur = next;
+                if cur == k {
+                    break;
+                }
+            }
+            if pixels.len() >= 3 {
+                branches.push(PixelBranch {
+                    pixels,
+                    a: LOOP,
+                    b: LOOP,
+                    alive: true,
+                });
+            }
+        }
+        // A lone pixel, the skeleton of a dot.
+        if branches.is_empty()
+            && let Some(id) = (0..nodes.len()).find(|&n| !nodes[n].junction)
+        {
+            branches.push(PixelBranch {
+                pixels: nodes[id].pixels.clone(),
+                a: id,
+                b: id,
+                alive: true,
+            });
+        }
+        Graph {
+            nodes,
+            branches,
+            at,
+        }
+    }
+
+    fn length(&self, b: &PixelBranch) -> f64 {
+        b.pixels
+            .windows(2)
+            .map(|w| {
+                let (p, q) = (self.at[w[0]], self.at[w[1]]);
+                (q[0] - p[0]).hypot(q[1] - p[1])
+            })
+            .sum()
+    }
+
+    /// How many live branch ends meet at each node.
+    fn degrees(&self) -> Vec<usize> {
+        let mut d = vec![0; self.nodes.len()];
+        for b in self.branches.iter().filter(|b| b.alive && b.a != LOOP) {
+            d[b.a] += 1;
+            d[b.b] += 1;
+        }
+        d
+    }
+
+    /// Take away the spurs shorter than `prune` and join the two branches
+    /// at every node left with two, round after round until nothing
+    /// changes. All spurs at a junction go in the same round (the two
+    /// corners of a blunt end), but never every branch of one: the
+    /// longest of them stays.
+    fn prune(&mut self, prune: f64) {
+        loop {
+            let deg = self.degrees();
+            let mut by_node: HashMap<usize, Vec<(f64, usize)>> = HashMap::new();
+            for k in 0..self.branches.len() {
+                let b = &self.branches[k];
+                if !b.alive || b.a == LOOP || b.a == b.b {
+                    continue;
+                }
+                let at = if deg[b.a] == 1 && deg[b.b] >= 3 {
+                    b.b
+                } else if deg[b.b] == 1 && deg[b.a] >= 3 {
+                    b.a
+                } else {
+                    continue;
+                };
+                let len = self.length(b);
+                if len < prune {
+                    by_node.entry(at).or_default().push((len, k));
+                }
+            }
+            if by_node.is_empty() {
+                break;
+            }
+            for (n, mut spurs) in by_node {
+                if spurs.len() >= deg[n] {
+                    spurs.sort_by(|x, y| x.0.total_cmp(&y.0));
+                    spurs.pop();
+                }
+                for (_, k) in spurs {
+                    self.branches[k].alive = false;
+                }
+            }
+            self.merge();
+        }
+        self.merge();
+    }
+
+    /// Join the two branches at every node with exactly two branch ends;
+    /// a node left with one is a free end.
+    fn merge(&mut self) {
+        loop {
+            let deg = self.degrees();
+            let Some(n) = (0..self.nodes.len()).find(|&n| deg[n] == 2 && self.nodes[n].junction)
+            else {
+                break;
+            };
+            let ends: Vec<usize> = (0..self.branches.len())
+                .filter(|&k| {
+                    let b = &self.branches[k];
+                    b.alive && b.a != LOOP && (b.a == n || b.b == n)
+                })
+                .collect();
+            self.nodes[n].junction = false;
+            match ends.as_slice() {
+                [k] => {
+                    // One branch with both ends here: a loop.
+                    let b = &mut self.branches[*k];
+                    b.a = LOOP;
+                    b.b = LOOP;
+                }
+                [k1, k2] => {
+                    let (b1, b2) = (self.branches[*k1].clone(), self.branches[*k2].clone());
+                    let mut p1 = b1.pixels.clone();
+                    let mut p2 = b2.pixels.clone();
+                    let far1 = if b1.b == n {
+                        b1.a
+                    } else {
+                        p1.reverse();
+                        b1.b
+                    };
+                    let far2 = if b2.a == n {
+                        b2.b
+                    } else {
+                        p2.reverse();
+                        b2.a
+                    };
+                    // p1 ends at node n, p2 starts there: the node's own
+                    // pixels between them.
+                    let (last, first) = (*p1.last().unwrap_or(&0), p2[0]);
+                    if last != first {
+                        p1.extend(self.bridge(n, last, first));
+                    }
+                    p1.extend(p2.into_iter().skip_while(|&q| q == last));
+                    self.branches[*k2].alive = false;
+                    let b = &mut self.branches[*k1];
+                    b.pixels = p1;
+                    b.a = far1;
+                    b.b = far2;
+                    if far1 == far2 && far1 == n {
+                        b.a = LOOP;
+                        b.b = LOOP;
+                    }
+                }
+                _ => {}
+            }
+        }
+        // A junction left with one branch is the end of that branch.
+        let deg = self.degrees();
+        for (n, node) in self.nodes.iter_mut().enumerate() {
+            if deg[n] <= 1 {
+                node.junction = false;
+            }
+        }
+    }
+
+    /// How many pixels to cut off a free end, given the chain from that
+    /// end inwards: until the length cut is twice the distance to the
+    /// edge where the cut is (the width there) and two pixels more.
+    fn end_trim<'a>(&self, mut chain: impl Iterator<Item = &'a usize>, grid: &Raster) -> usize {
+        let Some(&first) = chain.next() else {
+            return 0;
+        };
+        let (mut run, mut prev, mut cut) = (0.0, first, 0);
+        for &q in chain {
+            let (p, r) = (self.at[prev], self.at[q]);
+            run += (r[0] - p[0]).hypot(r[1] - p[1]);
+            cut += 1;
+            if run >= 2.0 * grid.pixels[q].dist + 2.0 * grid.size {
+                return cut;
+            }
+            prev = q;
+        }
+        0
+    }
+
+    /// The pixels of node `n` from `from` to `to` (both excluded): a
+    /// junction cluster is a few pixels, so the nearest ones in turn.
+    fn bridge(&self, n: usize, from: usize, to: usize) -> Vec<usize> {
+        let mut left: Vec<usize> = self.nodes[n]
+            .pixels
+            .iter()
+            .copied()
+            .filter(|&q| q != from && q != to)
+            .collect();
+        let mut out = Vec::new();
+        let mut cur = from;
+        let goal = self.at[to];
+        let d = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+        while let Some((i, _)) = left
+            .iter()
+            .enumerate()
+            .filter(|(_, q)| d(self.at[**q], goal) < d(self.at[cur], goal))
+            .min_by(|x, y| {
+                d(self.at[*x.1], self.at[cur]).total_cmp(&d(self.at[*y.1], self.at[cur]))
+            })
+        {
+            cur = left.swap_remove(i);
+            out.push(cur);
+        }
+        out
+    }
+
+    /// The branches as polylines in mm, centred and thinned out.
+    fn finish(self, grid: &Raster, edge: &SegmentGrid, options: &SkeletonOptions) -> Skeleton {
+        let deg = self.degrees();
+        let size = grid.size;
+        // Junction positions: the mean of their pixels.
+        let mut junction_of = vec![None; self.nodes.len()];
+        let mut junctions: Vec<[f64; 2]> = Vec::new();
+        let mut junction_reach: Vec<f64> = Vec::new();
+        for (n, node) in self.nodes.iter().enumerate() {
+            if node.junction && deg[n] >= 3 {
+                let k = node.pixels.len() as f64;
+                let (sx, sy) = node.pixels.iter().fold((0.0, 0.0), |(x, y), &q| {
+                    (x + self.at[q][0], y + self.at[q][1])
+                });
+                junction_of[n] = Some(junctions.len());
+                junctions.push([sx / k, sy / k]);
+                let deepest = node
+                    .pixels
+                    .iter()
+                    .map(|&q| grid.pixels[q].dist)
+                    .fold(0.0, f64::max);
+                junction_reach.push(2.0 * deepest + 2.0 * size);
+            }
+        }
+        let reach = 2.0 * options.max_half_width + 2.0 * size;
+        let mut branches = Vec::new();
+        for b in self.branches.iter().filter(|b| b.alive) {
+            let (start, end) = if b.a == LOOP {
+                (End::Loop, End::Loop)
+            } else {
+                let end_of = |n: usize| match junction_of[n] {
+                    Some(j) => End::Junction(j),
+                    None => End::Free,
+                };
+                (end_of(b.a), end_of(b.b))
+            };
+            let near_junction = |p: [f64; 2]| {
+                junctions
+                    .iter()
+                    .zip(&junction_reach)
+                    .any(|(j, r)| (p[0] - j[0]).hypot(p[1] - j[1]) < *r)
+            };
+            // A free end of the pixel chain bends off to a corner of a
+            // blunt end or wanders at a tip: it is cut back by about the
+            // width there, and runs on straight to the edge below.
+            let mut pixels: &[usize] = &b.pixels;
+            if options.extend_ends {
+                if start == End::Free {
+                    pixels = &pixels[self.end_trim(pixels.iter(), grid)..];
+                }
+                if end == End::Free {
+                    let cut = self.end_trim(pixels.iter().rev(), grid);
+                    pixels = &pixels[..pixels.len() - cut];
+                }
+            }
+            let pixels = if pixels.len() >= 2 {
+                pixels
+            } else {
+                &b.pixels[..]
+            };
+            let pts: Vec<[f64; 2]> = pixels.iter().map(|&q| self.at[q]).collect();
+            let n = pts.len();
+            let mut centred: Vec<[f64; 2]> = (0..n)
+                .map(|k| {
+                    let p = pts[k];
+                    if near_junction(p) || n < 3 {
+                        return p;
+                    }
+                    let w = ((grid.pixels[pixels[k]].dist / size).ceil() as usize).max(2);
+                    let (lo, hi) = if start == End::Loop {
+                        (
+                            pts[(k + n - 1 - w % (n - 1)) % (n - 1)],
+                            pts[(k + w) % (n - 1)],
+                        )
+                    } else {
+                        (pts[k.saturating_sub(w)], pts[(k + w).min(n - 1)])
+                    };
+                    let t = (hi[0] - lo[0], hi[1] - lo[1]);
+                    let len = t.0.hypot(t.1);
+                    if len == 0.0 {
+                        return p;
+                    }
+                    let normal = (-t.1 / len, t.0 / len);
+                    let hit = |s: f64| ray(edge, p, (normal.0 * s, normal.1 * s), reach);
+                    match (hit(1.0), hit(-1.0)) {
+                        (Some(a), Some(c)) => {
+                            let mid = [(a[0] + c[0]) / 2.0, (a[1] + c[1]) / 2.0];
+                            if (mid[0] - p[0]).hypot(mid[1] - p[1]) <= 2.0 * size {
+                                mid
+                            } else {
+                                p
+                            }
+                        }
+                        _ => p,
+                    }
+                })
+                .collect();
+            // The ends sit exactly on their junctions, so branches meet.
+            if let End::Junction(j) = start {
+                centred[0] = junctions[j];
+            }
+            if let End::Junction(j) = end {
+                centred[n - 1] = junctions[j];
+            }
+            if start == End::Loop {
+                centred[n - 1] = centred[0];
+            }
+            // Inside a junction's reach the pixels say little: the line
+            // runs straight from the last centred point to the junction.
+            let keep: Vec<[f64; 2]> = (0..n)
+                .filter(|&k| k == 0 || k == n - 1 || !near_junction(pts[k]))
+                .map(|k| centred[k])
+                .collect();
+            let mut points = simplify(&keep, size / 2.0);
+            if options.extend_ends && points.len() >= 2 {
+                if start == End::Free {
+                    extend(&mut points, true, edge, reach);
+                }
+                if end == End::Free {
+                    extend(&mut points, false, edge, reach);
+                }
+            }
+            branches.push(Branch { points, start, end });
+        }
+        Skeleton {
+            branches,
+            junctions,
+        }
+    }
+}
+
+/// The first point where the ray from `p` along `dir` (a unit vector,
+/// scaled by the sign wanted) meets the edge within `reach`.
+fn ray(edge: &SegmentGrid, p: [f64; 2], dir: (f64, f64), reach: f64) -> Option<[f64; 2]> {
+    let a = Point::new(p[0], p[1]);
+    let b = Point::new(p[0] + dir.0 * reach, p[1] + dir.1 * reach);
+    let mut best: Option<(f64, [f64; 2])> = None;
+    for id in edge.along(a, b) {
+        let (c, d, _) = edge.segment(id);
+        if let Some(t) = crossing(a, b, c, d)
+            && best.is_none_or(|(bt, _)| t < bt)
+        {
+            best = Some((t, [a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t]));
+        }
+    }
+    best.map(|(_, q)| q)
+}
+
+/// Where `a`-`b` crosses `c`-`d`, as the share along `a`-`b`.
+fn crossing(a: Point, b: Point, c: Point, d: Point) -> Option<f64> {
+    let r = b - a;
+    let s = d - c;
+    let den = r.cross(s);
+    if den == 0.0 {
+        return None;
+    }
+    let t = (c - a).cross(s) / den;
+    let u = (c - a).cross(r) / den;
+    ((0.0..=1.0).contains(&t) && (0.0..=1.0).contains(&u)).then_some(t)
+}
+
+/// Run the free end (`start` or the last point) of `points` on along its
+/// last direction to the edge.
+fn extend(points: &mut Vec<[f64; 2]>, start: bool, edge: &SegmentGrid, reach: f64) {
+    let n = points.len();
+    let (end, before) = if start {
+        (points[0], points[1])
+    } else {
+        (points[n - 1], points[n - 2])
+    };
+    let (dx, dy) = (end[0] - before[0], end[1] - before[1]);
+    let len = dx.hypot(dy);
+    if len == 0.0 {
+        return;
+    }
+    if let Some(q) = ray(edge, end, (dx / len, dy / len), reach) {
+        // A hit right at the end point adds nothing.
+        if segment_distance(
+            Point::new(q[0], q[1]),
+            Point::new(end[0], end[1]),
+            Point::new(end[0], end[1]),
+        ) > 1e-9
+        {
+            if start {
+                points.insert(0, q);
+            } else {
+                points.push(q);
+            }
+        }
+    }
+}
+
+/// `points` with every point dropped that lies within `tol` of the line
+/// between the points kept on either side (Douglas-Peucker).
+fn simplify(points: &[[f64; 2]], tol: f64) -> Vec<[f64; 2]> {
+    let n = points.len();
+    if n <= 2 {
+        return points.to_vec();
+    }
+    let mut keep = vec![false; n];
+    keep[0] = true;
+    keep[n - 1] = true;
+    let mut stack = vec![(0, n - 1)];
+    let pt = |k: usize| Point::new(points[k][0], points[k][1]);
+    while let Some((i, j)) = stack.pop() {
+        let mut far = (0.0, 0);
+        for k in i + 1..j {
+            let d = segment_distance(pt(k), pt(i), pt(j));
+            if d > far.0 {
+                far = (d, k);
+            }
+        }
+        if far.0 > tol {
+            keep[far.1] = true;
+            stack.push((i, far.1));
+            stack.push((far.1, j));
+        }
+    }
+    (0..n).filter(|&k| keep[k]).map(|k| points[k]).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    thread_local! {
+        /// How many rasters `Raster::draw` started on this thread.
+        pub(super) static RASTERS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    fn options(half: f64) -> SkeletonOptions {
+        SkeletonOptions {
+            max_half_width: half,
+            prune_mm: 4.0 * half,
+            extend_ends: true,
+        }
+    }
+
+    /// The distance from `p` to the polyline `line`.
+    fn dist(line: &[[f64; 2]], p: [f64; 2]) -> f64 {
+        let q = Point::new(p[0], p[1]);
+        line.windows(2)
+            .map(|w| {
+                segment_distance(
+                    q,
+                    Point::new(w[0][0], w[0][1]),
+                    Point::new(w[1][0], w[1][1]),
+                )
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    fn lines_dist(lines: &[Vec<[f64; 2]>], p: [f64; 2]) -> f64 {
+        lines
+            .iter()
+            .map(|l| dist(l, p))
+            .fold(f64::INFINITY, f64::min)
+    }
+
+    /// A bar `w` wide from `a` to `b`, as a ring.
+    fn bar(a: [f64; 2], b: [f64; 2], w: f64) -> Vec<[f64; 2]> {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len = dx.hypot(dy);
+        let (nx, ny) = (-dy / len * w / 2.0, dx / len * w / 2.0);
+        vec![
+            [a[0] + nx, a[1] + ny],
+            [a[0] - nx, a[1] - ny],
+            [b[0] - nx, b[1] - ny],
+            [b[0] + nx, b[1] + ny],
+        ]
+    }
+
+    /// Arms of width `w` from the centre `c` to each tip, joined: a star
+    /// as one ring (each arm's sides meet the next arm's sides).
+    fn star(c: [f64; 2], tips: &[[f64; 2]], w: f64) -> Vec<[f64; 2]> {
+        // The arms sorted by angle; between two arms the corner where
+        // their sides cross.
+        let mut arms: Vec<(f64, [f64; 2])> = tips
+            .iter()
+            .map(|t| ((t[1] - c[1]).atan2(t[0] - c[0]), *t))
+            .collect();
+        arms.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let n = arms.len();
+        let h = w / 2.0;
+        let mut ring = Vec::new();
+        for k in 0..n {
+            let (a1, t1) = arms[k];
+            let (a2, _) = arms[(k + 1) % n];
+            // Right side of arm k (seen from c), out to the tip and back
+            // on the left side.
+            let (u1, n1) = ((a1.cos(), a1.sin()), (-a1.sin(), a1.cos()));
+            ring.push([t1[0] - n1.0 * h, t1[1] - n1.1 * h]);
+            ring.push([t1[0] + n1.0 * h, t1[1] + n1.1 * h]);
+            // The corner between the left side of arm k and the right
+            // side of arm k+1.
+            let mut gap = a2 - a1;
+            if gap <= 0.0 {
+                gap += std::f64::consts::TAU;
+            }
+            let mid = a1 + gap / 2.0;
+            let r = h / (gap / 2.0).sin();
+            ring.push([c[0] + r * mid.cos(), c[1] + r * mid.sin()]);
+            let _ = u1;
+        }
+        // Start at a corner so each arm is contiguous.
+        ring.rotate_left(2);
+        ring
+    }
+
+    fn total(lines: &[Vec<[f64; 2]>]) -> f64 {
+        lines.iter().map(|l| polyline_length(l)).sum()
+    }
+
+    #[test]
+    fn a_straight_bar_gives_one_line_along_its_middle() {
+        let ring = bar([10.0, 10.0], [30.0, 10.0], 0.1);
+        let s = skeleton(&[ring], &options(0.1)).unwrap();
+        assert_eq!(s.branches.len(), 1, "{s:?}");
+        assert!(s.junctions.is_empty());
+        let b = &s.branches[0];
+        assert_eq!((b.start, b.end), (End::Free, End::Free));
+        // Run on to the blunt ends: as long as the bar.
+        assert!((b.length() - 20.0).abs() < 0.02, "{}", b.length());
+        for p in &b.points {
+            assert!((p[1] - 10.0).abs() < 0.005, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn a_y_has_one_junction_and_three_arms() {
+        let tips = [[50.0, 30.0], [50.0 + 17.32, 60.0], [50.0 - 17.32, 60.0]];
+        let ring = star([50.0, 50.0], &tips, 0.08);
+        let s = skeleton(&[ring], &options(0.1)).unwrap();
+        assert_eq!(s.junctions.len(), 1, "{s:?}");
+        let j = s.junctions[0];
+        assert!(
+            (j[0] - 50.0).abs() < 0.05 && (j[1] - 50.0).abs() < 0.05,
+            "{j:?}"
+        );
+        assert_eq!(s.branches.len(), 3, "{s:?}");
+        // Along the middle of each arm, reaching its tip.
+        let lines: Vec<Vec<[f64; 2]>> = s.branches.iter().map(|b| b.points.clone()).collect();
+        for t in tips {
+            for i in 0..=100 {
+                let u = f64::from(i) / 100.0;
+                let p = [50.0 + (t[0] - 50.0) * u, 50.0 + (t[1] - 50.0) * u];
+                assert!(lines_dist(&lines, p) < 0.02, "{p:?}");
+            }
+        }
+        for l in &lines {
+            for p in l {
+                let on_arm = tips.iter().any(|t| dist(&[[50.0, 50.0], *t], *p) < 0.02);
+                assert!(on_arm, "{p:?}");
+            }
+        }
+        assert!((total(&lines) - 60.0).abs() < 0.1, "{}", total(&lines));
+        // Joined: the straightest pair runs on through the junction.
+        let joined = s.joined();
+        assert_eq!(joined.len(), 2, "{joined:?}");
+        assert!((total(&joined) - 60.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn a_t_and_an_x_have_their_arms() {
+        // T: a bar 20 mm long with a stem down from its middle.
+        let t = star(
+            [50.0, 50.0],
+            &[[40.0, 50.0], [60.0, 50.0], [50.0, 60.0]],
+            0.06,
+        );
+        let s = skeleton(&[t], &options(0.1)).unwrap();
+        assert_eq!(s.junctions.len(), 1, "{s:?}");
+        assert_eq!(s.branches.len(), 3);
+        let joined = s.joined();
+        assert_eq!(joined.len(), 2, "{joined:?}");
+        // The straight bar is one line, 20 mm long.
+        assert!(
+            joined
+                .iter()
+                .any(|l| (polyline_length(l) - 20.0).abs() < 0.05
+                    && l.iter().all(|p| (p[1] - 50.0).abs() < 0.02)),
+            "{joined:?}"
+        );
+        assert!((total(&joined) - 30.0).abs() < 0.1);
+        // X: two bars crossing.
+        let x = star(
+            [50.0, 50.0],
+            &[[40.0, 40.0], [60.0, 60.0], [40.0, 60.0], [60.0, 40.0]],
+            0.06,
+        );
+        let s = skeleton(&[x], &options(0.1)).unwrap();
+        assert_eq!(s.branches.len(), 4, "{s:?}");
+        let joined = s.joined();
+        assert_eq!(joined.len(), 2, "{joined:?}");
+        let diag = 2.0 * 200f64.sqrt();
+        for l in &joined {
+            assert!(
+                (polyline_length(l) - diag).abs() < 0.1,
+                "{}",
+                polyline_length(l)
+            );
+        }
+    }
+
+    #[test]
+    fn a_ring_keeps_its_loop_and_loses_a_short_spur() {
+        // A square frame 0.06 mm wide with a 0.15 mm tab on its outside.
+        let w = 0.06;
+        let outer = vec![
+            [0.0, 0.0],
+            [10.0 - 0.03, 0.0],
+            [10.0 - 0.03, -0.15],
+            [10.0 + 0.03, -0.15],
+            [10.0 + 0.03, 0.0],
+            [20.0, 0.0],
+            [20.0, 20.0],
+            [0.0, 20.0],
+        ];
+        let hole = vec![[w, w], [w, 20.0 - w], [20.0 - w, 20.0 - w], [20.0 - w, w]];
+        let s = skeleton(&[outer, hole.clone()], &options(0.1)).unwrap();
+        assert_eq!(s.branches.len(), 1, "{s:?}");
+        assert!(s.junctions.is_empty());
+        let b = &s.branches[0];
+        assert_eq!(b.start, End::Loop);
+        assert_eq!(b.points.first(), b.points.last());
+        let side = 20.0 - w;
+        assert!((b.length() - 4.0 * side).abs() < 0.1, "{}", b.length());
+        for p in &b.points {
+            let d = [
+                p[0] - w / 2.0,
+                20.0 - w / 2.0 - p[0],
+                p[1] - w / 2.0,
+                20.0 - w / 2.0 - p[1],
+            ]
+            .into_iter()
+            .map(f64::abs)
+            .fold(f64::INFINITY, f64::min);
+            assert!(d < 0.02, "{p:?}");
+        }
+        // A long tab (2 mm) is an arm, not a spur.
+        let outer = vec![
+            [0.0, 0.0],
+            [10.0 - 0.03, 0.0],
+            [10.0 - 0.03, -2.0],
+            [10.0 + 0.03, -2.0],
+            [10.0 + 0.03, 0.0],
+            [20.0, 0.0],
+            [20.0, 20.0],
+            [0.0, 20.0],
+        ];
+        let s = skeleton(&[outer, hole], &options(0.1)).unwrap();
+        assert_eq!(s.junctions.len(), 1, "{s:?}");
+        assert_eq!(s.branches.len(), 2, "{s:?}");
+        let joined = s.joined();
+        assert!(
+            (total(&joined) - (4.0 * side + 2.0 + w / 2.0)).abs() < 0.15,
+            "{}",
+            total(&joined)
+        );
+    }
+
+    #[test]
+    fn a_wide_shape_has_no_skeleton() {
+        let square = vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        assert_eq!(
+            skeleton(&[square], &options(0.1)),
+            Err(SkeletonError::TooWide)
+        );
+        let none: [&[[f64; 2]]; 0] = [];
+        assert_eq!(skeleton(&none, &options(0.1)), Err(SkeletonError::Empty));
+        let ring = bar([0.0, 0.0], [10.0, 0.0], 0.05);
+        let mut bad = options(0.1);
+        bad.max_half_width = f64::NAN;
+        assert_eq!(skeleton(&[&ring], &bad), Err(SkeletonError::Invalid));
+        let broken = vec![[0.0, 0.0], [f64::INFINITY, 0.0], [1.0, 1.0]];
+        assert_eq!(
+            skeleton(&[broken], &options(0.1)),
+            Err(SkeletonError::Invalid)
+        );
+    }
+
+    #[test]
+    fn a_huge_thin_shape_is_refused_at_once() {
+        // A bar 0.01 mm wide and 100 m long: some 4e8 pixels. The estimate
+        // refuses it before any grid is drawn (no wall clock: a loaded
+        // runner must not fail it).
+        let ring = bar([0.0, 0.0], [100_000.0, 0.0], 0.01);
+        let before = RASTERS.with(std::cell::Cell::get);
+        assert_eq!(
+            skeleton(&[ring], &options(0.1)),
+            Err(SkeletonError::TooLarge)
+        );
+        assert_eq!(
+            RASTERS.with(std::cell::Cell::get),
+            before,
+            "a grid was drawn"
+        );
+    }
+
+    #[test]
+    fn degenerate_shapes_neither_panic_nor_lie() {
+        // No area: all points on a line.
+        let flat = vec![[0.0, 0.0], [5.0, 0.0], [10.0, 0.0]];
+        assert_eq!(skeleton(&[flat], &options(0.1)), Err(SkeletonError::Empty));
+        // A ring that touches itself: two thin bars crossing in one point
+        // drawn as one bow tie. Whatever comes out stays on the shape.
+        let bow = vec![[0.0, -0.03], [10.0, 0.03], [10.0, -0.03], [0.0, 0.03]];
+        if let Ok(s) = skeleton(&[bow], &options(0.1)) {
+            for p in s.branches.iter().flat_map(|b| &b.points) {
+                assert!(p[0] > -0.05 && p[0] < 10.05 && p[1].abs() < 0.05, "{p:?}");
+            }
+        }
+        // A sliver 1e-6 mm wide: still one line along it.
+        let sliver = bar([0.0, 0.0], [10.0, 0.0], 1e-6);
+        let s = skeleton(&[sliver], &options(0.1)).unwrap();
+        let total: f64 = s.branches.iter().map(Branch::length).sum();
+        assert!((total - 10.0).abs() < 0.01, "{total}: {s:?}");
+        for p in s.branches.iter().flat_map(|b| &b.points) {
+            assert!(p[1].abs() < 1e-3, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn the_same_shape_gives_the_same_skeleton() {
+        let tips = [[50.0, 30.0], [50.0 + 17.32, 60.0], [50.0 - 17.32, 60.0]];
+        let ring = star([50.0, 50.0], &tips, 0.08);
+        let a = skeleton(std::slice::from_ref(&ring), &options(0.1)).unwrap();
+        let b = skeleton(&[ring], &options(0.1)).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(a.joined(), b.joined());
+    }
+
+    #[test]
+    fn a_star_of_five_pairs_four_arms_and_leaves_one() {
+        let c = [50.0, 50.0];
+        let tips: Vec<[f64; 2]> = (0..5)
+            .map(|k| {
+                let a = (90.0 + 72.0 * f64::from(k)).to_radians();
+                [c[0] + 10.0 * a.cos(), c[1] + 10.0 * a.sin()]
+            })
+            .collect();
+        let ring = star(c, &tips, 0.06);
+        let s = skeleton(&[ring], &options(0.1)).unwrap();
+        assert_eq!(s.junctions.len(), 1, "{s:?}");
+        assert_eq!(s.branches.len(), 5, "{s:?}");
+        let joined = s.joined();
+        // Two pairs run on through the junction; the odd arm is alone.
+        assert_eq!(joined.len(), 3, "{joined:?}");
+        let mut lengths: Vec<f64> = joined.iter().map(|l| polyline_length(l)).collect();
+        lengths.sort_by(f64::total_cmp);
+        assert!((lengths[0] - 10.0).abs() < 0.1, "{lengths:?}");
+        assert!(
+            (lengths[1] - 20.0).abs() < 0.1 && (lengths[2] - 20.0).abs() < 0.1,
+            "{lengths:?}"
+        );
+        for t in &tips {
+            for i in 0..=50 {
+                let u = f64::from(i) / 50.0;
+                let p = [c[0] + (t[0] - c[0]) * u, c[1] + (t[1] - c[1]) * u];
+                assert!(lines_dist(&joined, p) < 0.03, "{p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn options_have_a_default_for_a_width() {
+        let o = SkeletonOptions::new(0.1);
+        assert_eq!(o.max_half_width, 0.1);
+        assert!((o.prune_mm - 0.3).abs() < 1e-12);
+        assert!(o.extend_ends);
+    }
+}

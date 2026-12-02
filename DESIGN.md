@@ -1,0 +1,82 @@
+# FlatCraft design tokens
+
+One colour scheme for the app, the app icon, the About banner and the website. This file is the
+single source of the colour values. `crates/flatcraft/src/ui/theme.rs` takes them (its test
+`theme_matches_design_md` reads the tables below and fails when the two differ), and
+`site/assets/css/site.css` takes the brand values (`site_css_uses_the_brand`). The layout scale
+(spacing, sizes, type) lives in `crates/flatcraft/src/ui/metrics.rs` and `docs/design/ui-rules.md`.
+
+## Rules
+
+- **Magenta is the cut.** Neon magenta marks the Cut workspace, the one main button (Send), the
+  cut lines on the mat and "Craft" in the wordmark. Use it with restraint, never as a large
+  background.
+- **Teal is Prepare.** Teal marks the Prepare workspace, selection and links.
+- **Fills are not text.** The bright accents are for fills, bars, icons and lines. Text and thin
+  lines in an accent use its ink shade: `prepare_ink` and `cut_ink`, 4.5:1 on the panels. Text on a
+  magenta fill is `on_cut`, a deep magenta, never white.
+- **Status colours stay their own.** Green (ok, good), amber (warning), red (danger, bad) and the
+  orange change dot never reuse the cut magenta or the Prepare teal.
+- **Control edges reach 3:1.** A field, a button or a combo box has a `field_border` edge at 3:1
+  against the panel, so it shows where it starts. `border` is for decorative lines only.
+
+## Brand
+
+The same in both themes and everywhere (`theme::brand`).
+
+| Brand token | Value | Use |
+|---|---|---|
+| `mat` | #0E3533 | The cutting mat. |
+| `mat-deep` | #0A2120 | The mat in its shadow: the website's dark page. |
+| `mat-line` | #7FE0D2 | The mat's printed grid. |
+| `paper` | #F3ECDD | Paper on the mat. |
+| `paper-bright` | #FBF8F1 | Bright paper: the website's light page. |
+| `cut` | #FF3D8B | Neon magenta: the cut, the main button, "Craft". |
+| `prepare` | #2BB3A3 | Teal: Prepare. |
+| `cut-on-mat` | #FF7AB0 | Magenta text and lines on a dark mat (`colour::CUT_BRIGHT`). |
+| `cut-on-paper` | #B0145A | Magenta lines on a light mat (`colour::CUT_DEEP`). |
+
+## App
+
+The app's two themes (`theme::Tokens::dark()` and `light()`). The dark theme carries a faint
+mat tint, the light one is a warm paper white. A value with eight digits carries its alpha.
+
+| App token | Dark | Light | Use |
+|---|---|---|---|
+| `bg` | #131918 | #F7F5F0 | Window background, the canvas. |
+| `panel` | #1A2120 | #FFFFFF | App bar, ribbon, side panels, dialogs. |
+| `surface` | #232C2B | #EEEBE4 | Cards, buttons and fields on a panel. |
+| `rail` | #161D1C | #F0EDE6 | Collapsed panels' rails, the title bar, the tab bar. |
+| `border` | #2D3836 | #DDD8CE | Decorative lines: separators, the ribbon's frame. |
+| `field_border` | #4C7C76 | #8A7F6A | Control edges, 3:1 on the panel. |
+| `text` | #E6EAE9 | #1B1E22 | Body text. |
+| `text_dim` | #9AA7A5 | #5E6268 | Secondary text, 4.5:1 on the panels. |
+| `accent_prepare` | #2BB3A3 | #2BB3A3 | Prepare teal: fills, bars, icons. |
+| `accent_cut` | #FF3D8B | #FF3D8B | Cut magenta: fills, bars, icons, the Send button. |
+| `prepare_ink` | #2BB3A3 | #0A7468 | Teal text and thin lines: links, badges. |
+| `cut_ink` | #FF8DBB | #B0145A | Magenta text and thin lines. |
+| `on_cut` | #2B0616 | #2B0616 | Text on a magenta fill. |
+| `danger` | #E5484D | #C82E34 | Errors. |
+| `weed_path` | #4A86E8 | #2563EB | Weed paths: a blue, apart from teal and magenta. |
+| `kept_paper` | #F6F7F9 | #EEF0F3 | Kept material on the canvas. |
+| `waste_hatch` | #2A363466 | #4A525C80 | The hatch over waste. |
+| `ok` | #46C27A | #2F9E5B | A job that is ready. |
+| `warn` | #E8B23A | #D99A1E | Warning dots, icons and lines. |
+| `warn_text` | #F2B45A | #945200 | Warning text, 4.5:1. |
+| `changed` | #F08A3C | #C85A0A | The dot beside a changed value or an unsaved document. |
+| `quality_good` | #3FB950 | #1A7F45 | Simulation grade: within the limit. |
+| `quality_warn` | #E8B23A | #A86A00 | Simulation grade: within twice the limit. |
+| `quality_bad` | #E5484D | #C82E34 | Simulation grade: beyond. |
+| `icon_paper` | #F3ECDD | #FBF4E4 | Icons: the paper shapes. |
+| `icon_cut` | #FF3D8B | #B0145A | Icons: the cut line around the paper. |
+| `icon_accent` | #35C9B9 | #0F8A7E | Icons: the part that tells what happens. |
+| `icon_ink` | #D5DEDB | #33403D | Icons: the rest. |
+
+## Website
+
+The website (`site/assets/css/site.css`) uses the brand values above with page tokens of its
+own: a paper-bright page in light, a mat-deep page in dark. Its links are `prepare_ink` in light
+(#0A7468) and `mat-line` in dark, its magenta text is `cut_ink` (#B0145A light, #FF8DBB dark),
+text on a magenta fill is `on_cut` (#2B0616). Two values are the website's own: its dark page's
+mat illustration (#061716, deeper than `mat` so it stands out on the mat-deep page) and its
+control border (#8A7F6A light, #4C7C76 dark), which the app's `field_border` shares.

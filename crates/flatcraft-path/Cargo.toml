@@ -7,6 +7,11 @@ repository.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# Cost counters of the segment grid (`grid::counters`), for the cost tests
+# of the simulator.
+cost-counters = []
+
 [dependencies]
 flatcraft-core = { path = "../flatcraft-core" }
 kurbo.workspace = true
@@ -14,4 +19,3 @@ thiserror.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
-tempfile.workspace = true

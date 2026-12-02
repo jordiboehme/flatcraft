@@ -4,6 +4,7 @@
 //! The byte log holds up to 100 000 entries, so only its tail is copied,
 //! and only when it changed; decoding happens outside the session lock.
 
+use crate::ui::metrics;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -14,7 +15,7 @@ use flatcraft_device::{Dir, TransportSpec};
 use flatcraft_engine::JobResult;
 
 use super::theme::Tokens;
-use super::{Action, FlatCraftApp, fonts, lock};
+use super::{Action, FlatCraftApp, lock};
 
 /// Most byte log rows the panel shows (the newest ones).
 pub const MAX_ROWS: usize = 5000;
@@ -187,7 +188,7 @@ fn listing(ui: &mut Ui, id: &str, job: &JobResult) {
             for l in &lines[range] {
                 ui.label(
                     RichText::new(format!("{}\t# {}", l.command, l.note))
-                        .font(egui::FontId::monospace(11.0)),
+                        .font(egui::FontId::monospace(metrics::TEXT_SMALL)),
                 );
             }
         });
@@ -204,29 +205,35 @@ pub fn read_capture(path: &Path) -> Result<Capture, String> {
     })
 }
 
-/// The device line: M1 has no live device yet.
+/// The device line: there is no live device yet.
 pub fn device_status(transport: Option<&TransportSpec>) -> &'static str {
     match transport {
-        Some(TransportSpec::Usb { .. }) => "No device (USB cutting arrives in milestone 3)",
+        Some(TransportSpec::Usb { .. }) => "No device (cutting over USB is coming soon)",
+        Some(TransportSpec::Simulator) => "No device (Simulator)",
         _ => "No device (File Output)",
     }
 }
+
+/// The debug table's columns (fixed sizes, see docs/design/ui-rules.md).
+const TIME_W: f32 = 70.0;
+const DIR_W: f32 = 30.0;
+const HEX_W: f32 = 330.0;
 
 fn table(ui: &mut Ui, id: &str, rows: &[Row], t: &Tokens) {
     if rows.is_empty() {
         ui.label(RichText::new("Nothing here yet.").color(t.text_dim));
         return;
     }
-    let mono = egui::FontId::monospace(11.0);
+    let mono = egui::FontId::monospace(metrics::TEXT_SMALL);
     let height = ui.text_style_height(&egui::TextStyle::Body).max(14.0) + 4.0;
     ui.horizontal(|ui| {
         for (w, h) in [
-            (70.0, "Time"),
-            (30.0, "Dir"),
-            (330.0, "Hex"),
+            (TIME_W, "Time"),
+            (DIR_W, "Dir"),
+            (HEX_W, "Hex"),
             (0.0, "Meaning"),
         ] {
-            let l = egui::Label::new(RichText::new(h).font(fonts::semibold(12.0)));
+            let l = egui::Label::new(RichText::new(h).font(metrics::subsection_title()));
             if w > 0.0 {
                 ui.add_sized([w, height], l);
             } else {
@@ -241,10 +248,10 @@ fn table(ui: &mut Ui, id: &str, rows: &[Row], t: &Tokens) {
         .show_rows(ui, height, rows.len(), |ui, range| {
             for r in &rows[range] {
                 ui.horizontal(|ui| {
-                    ui.add_sized([70.0, height], egui::Label::new(&r.time));
-                    ui.add_sized([30.0, height], egui::Label::new(r.dir));
+                    ui.add_sized([TIME_W, height], egui::Label::new(&r.time));
+                    ui.add_sized([DIR_W, height], egui::Label::new(r.dir));
                     ui.add_sized(
-                        [330.0, height],
+                        [HEX_W, height],
                         egui::Label::new(RichText::new(&r.hex).font(mono.clone())),
                     );
                     ui.label(&r.meaning);
@@ -259,12 +266,13 @@ pub fn show(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Actio
     let transport = app.ui.cut.transport.clone();
     let job = app.ui.cut.job();
     let mut open = app.ui.show_debug;
-    let corner = ctx.content_rect().right_bottom() - egui::vec2(16.0, 16.0);
+    // The bottom left corner: the Send button sits at the bottom right.
+    let corner = ctx.content_rect().left_bottom() + egui::vec2(16.0, -16.0);
     let st = &mut app.ui.debug;
     egui::Window::new("Debug")
         .id(egui::Id::unique("flatcraft-debug"))
         .open(&mut open)
-        .pivot(egui::Align2::RIGHT_BOTTOM)
+        .pivot(egui::Align2::LEFT_BOTTOM)
         .default_pos(corner)
         .default_size([720.0, 320.0])
         .resizable(true)

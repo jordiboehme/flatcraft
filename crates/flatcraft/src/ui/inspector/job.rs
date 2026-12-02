@@ -1,0 +1,1216 @@
+//! The Job panel: what this cut uses. Machine and material (plotter, mat,
+//! material and the test cut hint), the cut values (speed, force and
+//! passes, with a change dot against the material), the order, and the
+//! folded Weeding, Material tips and Advanced sections. Prepare shows it
+//! when nothing is selected (or the job line asks for it). The Cut bar
+//! shows the most used of its values and its lists the rest.
+
+use egui::{Response, RichText, Ui};
+use flatcraft_core::document::{CutStrategy, WeedLines};
+use flatcraft_core::numexpr::{Field, Kind};
+use serde_json::{Value, json};
+
+use super::super::calc::{self, Number};
+use super::super::prepare::{Eleven, Override, PrepareState, Snapshot};
+use super::super::rails::Dot;
+use super::super::settings::{
+    ELEVEN, SHEET_KEPT_NO_WEEDING, TIPS_HEADING, WEED_BOX_OFF, WEED_LINES_OFF, WEEDING_HINT,
+    WEEDING_OFF, weed_lines_name,
+};
+use super::super::settings::{WEED_LINES_HINTS, set_name};
+use super::super::settings_window::strategy_name;
+use super::super::theme::Tokens;
+use super::super::tools::Setting;
+use super::super::{Action, groups, materials, metrics, outcome};
+use super::blocks::{self, JobSummary, SourceValue};
+
+/// The ids of the Job panel's sections.
+pub const MACHINE: &str = "job.machine";
+pub const VALUES: &str = "job.values";
+pub const ORDER: &str = "job.order";
+pub const WEEDING: &str = "job.weeding";
+pub const TIPS: &str = "job.tips";
+pub const ADVANCED: &str = "job.advanced";
+
+/// The titles of the sections, in the panel's order, with their ids.
+pub const SECTIONS: [(&str, &str); 6] = [
+    (MACHINE, "Machine and material"),
+    (VALUES, "Cut values"),
+    (ORDER, "Order"),
+    (WEEDING, "Weeding"),
+    (TIPS, TIPS_HEADING),
+    (ADVANCED, "Advanced"),
+];
+
+/// Every setting of the Job panel, as (section id, accessible name), for
+/// the reachability test: each one is in its section, at most one fold
+/// away.
+pub const SETTINGS: [(&str, &str); 16] = [
+    (MACHINE, "Plotter"),
+    (MACHINE, "Mat"),
+    (MACHINE, "Material"),
+    (VALUES, "Speed"),
+    (VALUES, "Force"),
+    (VALUES, "Passes"),
+    (ORDER, "Strategy"),
+    (WEEDING, "Weed box"),
+    (WEEDING, "Box margin"),
+    (WEEDING, "One box per object"),
+    (WEEDING, "Weed lines"),
+    (WEEDING, "Line spacing"),
+    (ADVANCED, "Blade depth"),
+    (ADVANCED, "Overcut"),
+    (ADVANCED, super::super::profiles_window::STEADY_FEED),
+    (ADVANCED, "Corner mode"),
+];
+
+/// The job line's summary of `snap`, with the state dot `dot`; `open`
+/// says the Job panel shows over a selection.
+pub fn summary(snap: &Snapshot, dot: Dot, open: bool) -> JobSummary {
+    JobSummary {
+        plotter: snap
+            .plotter
+            .as_ref()
+            .map_or(snap.job.plotter_id.clone(), |p| p.name.clone()),
+        plotter_short: snap.plotter.as_ref().and_then(plotter_short),
+        material: snap
+            .material
+            .as_ref()
+            .map_or(snap.job.material_id.clone(), |m| m.name.clone()),
+        mat: snap
+            .mat
+            .as_ref()
+            .map_or(snap.job.media_id.clone(), |m| m.name.clone()),
+        strategy: strategy_name(snap.job.strategy).to_string(),
+        dot,
+        selection: !snap.selection.is_empty(),
+        open,
+    }
+}
+
+/// The word the job line shows for a File Output plotter.
+pub const FILE_SHORT: &str = "File";
+
+/// The word the job line shows for a simulator.
+pub const SIMULATOR_SHORT: &str = "Simulator";
+
+/// The plotter's short name for the job line: the model of a USB plotter
+/// ("Cameo 2"), "File" for a File Output preset, "Simulator" for a
+/// simulator. The full name is in the
+/// line's hover card.
+pub fn plotter_short(p: &flatcraft_device::PlotterProfile) -> Option<String> {
+    use flatcraft_device::TransportSpec;
+    let model = p.model.trim();
+    match p.transport {
+        TransportSpec::File { .. } => Some(FILE_SHORT.to_string()),
+        TransportSpec::Simulator => Some(SIMULATOR_SHORT.to_string()),
+        TransportSpec::Usb { .. } => {
+            (!model.is_empty() && model.len() < p.name.len()).then(|| model.to_string())
+        }
+    }
+}
+
+/// The plotter's name as a combo box `width` points wide shows it: the
+/// whole name when it fits, else without its part in brackets ("File
+/// Output" for "File Output (GPGL Cameo 2)"), else its short name, so
+/// the name is never cut off in the middle. The whole name is in the
+/// combo's card and its list.
+pub fn fitting_plotter_name(ui: &Ui, snap: &Snapshot, width: f32) -> String {
+    let full = snap
+        .plotter
+        .as_ref()
+        .map_or(snap.job.plotter_id.as_str(), |p| p.name.as_str());
+    // The combo's arrow and its padding take this much of the width.
+    let room = width - ui.spacing().icon_width - 2.0 * ui.spacing().button_padding.x;
+    let fits = |text: &str| {
+        ui.painter()
+            .layout_no_wrap(
+                text.to_string(),
+                egui::TextStyle::Button.resolve(ui.style()),
+                egui::Color32::PLACEHOLDER,
+            )
+            .size()
+            .x
+            <= room
+    };
+    let bare = full.split(" (").next().unwrap_or(full).trim();
+    let short = snap.plotter.as_ref().and_then(plotter_short);
+    [Some(full.to_string()), Some(bare.to_string()), short]
+        .into_iter()
+        .flatten()
+        .find(|n| fits(n))
+        .unwrap_or_else(|| full.to_string())
+}
+
+/// The `job.set_overrides` field of an override.
+fn override_key(which: Override) -> &'static str {
+    match which {
+        Override::Speed => "speed",
+        Override::Force => "force",
+        Override::Passes => "passes",
+    }
+}
+
+/// The speed hint shows while the clamped attempt is still the speed of
+/// this document, plotter and material. On the frame of the attempt the
+/// override command has not run yet, so it shows from the next frame on.
+pub fn eleven_shown(st: &PrepareState, snap: &Snapshot) -> bool {
+    st.speed_eleven.as_ref().is_some_and(|e| e.current(snap))
+}
+
+/// "1 pass", "3 passes".
+fn passes_word(n: u32) -> String {
+    if n == 1 {
+        "1 pass".into()
+    } else {
+        format!("{n} passes")
+    }
+}
+
+/// A combo box `width` wide with an entry per choice. `cards[i]` is the
+/// hover card of choice `i` (titled with its name), beside the list as in
+/// the Cut bar. Returns the combo and the picked value when it differs
+/// from `current`. Its text is cut short when it does not fit, so the
+/// panel never grows.
+#[allow(clippy::too_many_arguments)]
+pub fn combo<T: Clone + PartialEq>(
+    ui: &mut Ui,
+    salt: &str,
+    text: &str,
+    choices: &[(T, String)],
+    cards: &[&str],
+    selected: Option<&T>,
+    current: Option<&T>,
+    enabled: bool,
+) -> (Response, Option<T>) {
+    let mut picked = None;
+    let width = ui.available_width();
+    let r = ui
+        .add_enabled_ui(enabled, |ui| {
+            egui::ComboBox::from_id_salt(salt)
+                .selected_text(text)
+                .width(width)
+                .truncate()
+                .show_ui(ui, |ui| {
+                    for (i, (value, text)) in choices.iter().enumerate() {
+                        let r = ui.selectable_label(selected == Some(value), text.as_str());
+                        if let Some(card) = cards.get(i) {
+                            groups::card(&r, text, card, None, true);
+                        }
+                        if r.clicked() && current != Some(value) {
+                            picked = Some(value.clone());
+                        }
+                    }
+                })
+                .response
+        })
+        .inner;
+    (r, picked)
+}
+
+/// The card of the Plotter row.
+pub const PLOTTER_CARD: &str = "The machine that cuts this document. It sets the speed and force ranges and how the job is sent. Pick a File Output preset to write a file instead of cutting.";
+/// The card of the Mat row.
+pub const MAT_CARD: &str = "The carrier sheet the material sits on, or no mat. Its printed grid is where FlatCraft's 0,0 is, and the grid is the area that can be cut.";
+/// The card of the Strategy row.
+pub const STRATEGY_CARD: &str = "The order this document cuts in. Quality cleans up the corners, Fast keeps the travel short, and Outlines last cuts every outline after the holes and inner pieces. New documents take it from Settings, Cutting.";
+
+/// The Job panel's sections.
+pub fn panel(
+    ui: &mut Ui,
+    st: &mut PrepareState,
+    snap: &Snapshot,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) {
+    machine(ui, snap, t, actions);
+    values(ui, st, snap, t, actions);
+    order(ui, snap, actions);
+    weeding(ui, snap, st.sheet_kept, t, actions);
+    tips(ui, snap, t);
+    advanced(ui, snap, t);
+}
+
+fn run(actions: &mut Vec<Action>, snap: &Snapshot, cmd: &'static str, params: Value) {
+    actions.push(Action::run(snap.doc_id, cmd, params));
+}
+
+/// Machine and material: plotter, mat, material, the skipped preset note
+/// and the test cut hint.
+fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
+    let plotter = snap
+        .plotter
+        .as_ref()
+        .map_or(snap.job.plotter_id.as_str(), |p| p.name.as_str());
+    let material = snap
+        .material
+        .as_ref()
+        .map_or(snap.job.material_id.as_str(), |m| m.name.as_str());
+    // A mat the plotter no longer lists: its first mat is used and shown
+    // as selected, marked "(fallback)"; picking it makes it the
+    // document's own mat.
+    let fallback = snap.mat_warning.is_some();
+    let shown = snap.mat.as_ref().map(|m| m.id.clone());
+    let mark = |id: &str, name: &str| {
+        if fallback && shown.as_deref() == Some(id) {
+            format!("{name} (fallback)")
+        } else {
+            name.to_string()
+        }
+    };
+    let mat_name = snap
+        .mat
+        .as_ref()
+        .map_or(snap.job.media_id.clone(), |m| mark(&m.id, &m.name));
+    let summary = format!("{plotter} · {mat_name} · {material}");
+    blocks::section(
+        ui,
+        MACHINE,
+        "Machine and material",
+        "The plotter that cuts, the mat the material sits on, and the material. The material gives the starting speed, force and passes.",
+        &summary,
+        true,
+        |ui| {
+            let plotters: Vec<(String, String)> = snap
+                .plotters
+                .iter()
+                .map(|p| (p.id.clone(), p.name.clone()))
+                .collect();
+            blocks::labels(ui, &["Plotter", "Mat", "Material"]);
+            let mut picked = None;
+            let plotter_card = format!("{PLOTTER_CARD} Now: {plotter}.");
+            blocks::row(ui, "Plotter", &plotter_card, None, |ui| {
+                let shown = fitting_plotter_name(ui, snap, ui.available_width());
+                let (r, p) = combo(
+                    ui,
+                    "Plotter",
+                    &shown,
+                    &plotters,
+                    &[],
+                    Some(&snap.job.plotter_id),
+                    Some(&snap.job.plotter_id),
+                    true,
+                );
+                picked = p;
+                r
+            });
+            if let Some(id) = picked {
+                run(actions, snap, "job.set_plotter", json!({ "id": id }));
+            }
+            let mats: Vec<(String, String)> = snap
+                .plotter
+                .iter()
+                .flat_map(|p| &p.media)
+                .map(|m| (m.id.clone(), mark(&m.id, &m.name)))
+                .collect();
+            let mut picked = None;
+            let mat_card = super::super::prepare::mat_card(snap);
+            blocks::row(ui, "Mat", &mat_card, None, |ui| {
+                let (r, p) = combo(
+                    ui,
+                    "Mat",
+                    &mat_name,
+                    &mats,
+                    &[],
+                    shown.as_ref(),
+                    Some(&snap.job.media_id),
+                    true,
+                );
+                picked = p;
+                r
+            });
+            if let Some(id) = picked {
+                run(actions, snap, "job.set_media", json!({ "id": id }));
+            }
+            let mut picked = None;
+            blocks::row(ui, "Material", &materials::picker_card(snap), None, |ui| {
+                let (r, p) = materials::picker(ui, snap, t);
+                picked = p;
+                r
+            });
+            if let Some(id) = picked {
+                run(actions, snap, "job.set_material", json!({ "id": id }));
+            }
+            materials::skipped_note(ui, snap, t);
+            materials::test_cut_hint(ui, snap, t, actions);
+        },
+        None,
+    );
+}
+
+/// Cut values: speed, force and passes, each with the change dot and the
+/// reset arrow against the material, and the cut log's last time.
+fn values(
+    ui: &mut Ui,
+    st: &mut PrepareState,
+    snap: &Snapshot,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) {
+    let summary = match &snap.material {
+        Some(m) => {
+            let job = &snap.job;
+            let changed = job.speed.is_some_and(|v| v != m.speed)
+                || job.force.is_some_and(|v| v != m.force)
+                || job.passes.is_some_and(|v| v != m.passes);
+            let mut s = format!(
+                "Speed {} · Force {} · {}",
+                job.speed.unwrap_or(m.speed),
+                job.force.unwrap_or(m.force),
+                passes_word(job.passes.unwrap_or(m.passes))
+            );
+            if changed {
+                s.push_str(" · changed");
+            }
+            s
+        }
+        None => "no material".into(),
+    };
+    blocks::section(
+        ui,
+        VALUES,
+        "Cut values",
+        "How the blade cuts this material: speed, force (how hard the blade presses) and passes (how often it cuts each line). They start at the material's values; a changed one gets an orange dot and an arrow that puts the material's value back.",
+        &summary,
+        true,
+        |ui| {
+            let (Some(plotter), Some(material)) = (&snap.plotter, &snap.material) else {
+                blocks::note(
+                    ui,
+                    "Pick a plotter and a material first: they give the cut values.",
+                    t.text_dim,
+                );
+                return;
+            };
+            let job = &snap.job;
+            blocks::labels(ui, &["Speed", "Force", "Passes"]);
+            let rows = [
+                (
+                    Override::Speed,
+                    "Speed",
+                    job.speed.map(u32::from),
+                    u32::from(material.speed),
+                    [
+                        u32::from(plotter.speed_range[0]),
+                        u32::from(plotter.speed_range[1]),
+                    ],
+                ),
+                (
+                    Override::Force,
+                    "Force",
+                    job.force.map(u32::from),
+                    u32::from(material.force),
+                    [
+                        u32::from(plotter.force_range[0]),
+                        u32::from(plotter.force_range[1]),
+                    ],
+                ),
+                (
+                    Override::Passes,
+                    "Passes",
+                    job.passes,
+                    material.passes,
+                    [plotter.passes_range[0].max(1), plotter.passes_range[1]],
+                ),
+            ];
+            for (which, label, set, base, range) in rows {
+                let value = set.unwrap_or(base);
+                let changed = set.is_some_and(|v| v != base);
+                let source = SourceValue {
+                    label: format!("the material {}", material.name),
+                    value: base.to_string(),
+                    changed,
+                    // null removes this override only.
+                    reset: Action::run(
+                        snap.doc_id,
+                        "job.set_overrides",
+                        json!({ override_key(which): null }),
+                    ),
+                };
+                let setting = match which {
+                    Override::Speed => Setting::Speed,
+                    Override::Force => Setting::Force,
+                    Override::Passes => Setting::Passes,
+                };
+                let card = format!(
+                    "{} From {} to {}. {}",
+                    setting.card(),
+                    range[0],
+                    range[1],
+                    calc::hint(Kind::Plain)
+                );
+                let eleven = which == Override::Speed && eleven_shown(st, snap);
+                let mut v = f64::from(value);
+                let mut typed = false;
+                // A typed speed (a number or a calculation) above the
+                // maximum is clamped, and the reader notes the attempt.
+                // Force and passes refuse a value outside their range.
+                let typed_over = std::cell::Cell::new(None::<bool>);
+                let max = f64::from(range[1]);
+                let r = blocks::row_dimmed(
+                    ui,
+                    label,
+                    &card,
+                    eleven.then_some(ELEVEN),
+                    Some(source),
+                    |ui| {
+                        let field = Field::plain().integer().range(f64::from(range[0]), max);
+                        let spec = Number::new(field).width(ui.available_width());
+                        let spec = if which == Override::Speed {
+                            spec.clamp()
+                        } else {
+                            spec
+                        };
+                        let (resp, t) = calc::number_seen(
+                            ui,
+                            ("flatcraft-job", override_key(which)),
+                            true,
+                            &mut v,
+                            &spec,
+                            |n| {
+                                if which == Override::Speed {
+                                    typed_over.set(Some(n.round() > max));
+                                }
+                            },
+                        );
+                        typed = t;
+                        resp
+                    },
+                );
+                if let Some(over) = typed_over.get() {
+                    st.speed_eleven = over.then(|| Eleven {
+                        doc_id: snap.doc_id,
+                        plotter_id: snap.job.plotter_id.clone(),
+                        material_id: snap.job.material_id.clone(),
+                        speed: range[1],
+                    });
+                }
+                if typed {
+                    let n = v.round() as u32;
+                    if n != value {
+                        run(
+                            actions,
+                            snap,
+                            "job.set_overrides",
+                            json!({ override_key(which): n }),
+                        );
+                    }
+                }
+                actions.extend(r.reset);
+            }
+            if eleven_shown(st, snap) {
+                blocks::note(ui, ELEVEN, t.warn_text);
+            }
+            last_time(ui, snap, t, actions);
+        },
+        None,
+    );
+}
+
+/// Order: the strategy of this document (`job.set_strategy`).
+fn order(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+    let current = snap.job.strategy;
+    blocks::section(
+        ui,
+        ORDER,
+        "Order",
+        "In which order the shapes are cut. The plan in the Cut workspace follows it.",
+        strategy_name(current),
+        true,
+        |ui| {
+            let all = [
+                CutStrategy::Quality,
+                CutStrategy::Fast,
+                CutStrategy::OutlinesLast,
+            ];
+            let choices = all.map(|s| (s, strategy_name(s).to_string()));
+            let hints = STRATEGY_HINTS;
+            blocks::labels(ui, &["Strategy"]);
+            let mut picked = None;
+            blocks::row(ui, "Strategy", STRATEGY_CARD, None, |ui| {
+                let (r, p) = combo(
+                    ui,
+                    "Strategy",
+                    strategy_name(current),
+                    &choices,
+                    &hints,
+                    Some(&current),
+                    Some(&current),
+                    true,
+                );
+                picked = p;
+                r
+            });
+            if let Some(s) = picked {
+                run(
+                    actions,
+                    snap,
+                    "job.set_strategy",
+                    json!({ "strategy": flatcraft_engine::simulate::strategy_name(s) }),
+                );
+            }
+            blocks::actions_row(ui, "", COMPARE_CARD, |ui| compare_link(ui, actions));
+        },
+        None,
+    );
+}
+
+/// The cards of the strategies, in the order Quality, Fast, Outlines
+/// last.
+pub const STRATEGY_HINTS: [&str; 3] = [
+    "Clean corners first: the blade starts on corners that go to waste, turns little and travels short.",
+    "Short travel first. Use it for simple shapes when time counts.",
+    "Like Quality, but every outline comes after the holes and inner pieces, so the sheet holds together until the end.",
+];
+
+/// The Order section's link to the strategy comparison, and its card.
+pub const COMPARE: &str = "Compare strategies";
+pub const COMPARE_CARD: &str = "Opens the simulation in the Cut workspace, where this job is simulated with each cut order side by side: the grade, the worst miss, the travel and the time. Pick one there. Nothing changes until you do.";
+
+/// The link to the strategy comparison, with its card.
+pub fn compare_link(ui: &mut Ui, actions: &mut Vec<Action>) {
+    let r = ui.link(COMPARE);
+    set_name(ui, &r, COMPARE);
+    groups::card(&r, COMPARE, COMPARE_CARD, None, false);
+    if r.clicked() {
+        actions.push(Action::ShowSimulation);
+    }
+}
+
+/// The `job.set_weeding` value of a weed lines choice.
+pub fn weed_lines_key(l: WeedLines) -> &'static str {
+    match l {
+        WeedLines::Off => "off",
+        WeedLines::Horizontal => "horizontal",
+        WeedLines::Vertical => "vertical",
+        WeedLines::Both => "both",
+    }
+}
+
+/// The summary of the Weeding section.
+pub fn weeding_summary(snap: &Snapshot, sheet_kept: bool) -> String {
+    let w = snap.job.weed;
+    let mut parts = Vec::new();
+    if w.weed_box {
+        parts.push(if w.per_object {
+            "box per object".to_string()
+        } else {
+            "box".to_string()
+        });
+    }
+    if w.lines != WeedLines::Off {
+        parts.push(format!("lines {}", weed_lines_name(w.lines).to_lowercase()));
+    }
+    if parts.is_empty() {
+        parts.push("off".into());
+    } else if sheet_kept {
+        parts.push("nothing to weed".into());
+    }
+    parts.join(" · ")
+}
+
+/// A millimetre field of the weeding rows. Returns the typed value when it
+/// changed, and the reset when its arrow was clicked (with a `source`).
+fn weed_mm(
+    ui: &mut Ui,
+    label: &str,
+    value: f64,
+    (lo, hi): (f64, f64),
+    setting: Setting,
+    why: Option<&str>,
+    source: Option<SourceValue>,
+) -> (Option<f64>, Option<Action>) {
+    let mut v = value;
+    let mut typed = false;
+    let card = format!(
+        "{} From {lo} to {hi} mm. {}",
+        setting.card(),
+        calc::hint(Kind::Length)
+    );
+    let row = blocks::row_dimmed(ui, label, &card, why, source, |ui| {
+        // The field fills the value column, less the unit after it. The
+        // unit is measured in the font its label uses, in whole pixels as
+        // the label takes them: measured short, the row would ask for more
+        // than it has.
+        let font = egui::TextStyle::Body.resolve(ui.style());
+        let unit = ui
+            .painter()
+            .layout_no_wrap("mm".into(), font, egui::Color32::PLACEHOLDER)
+            .size()
+            .x
+            .ceil();
+        let w = ui.available_width() - unit - ui.spacing().item_spacing.x;
+        let spec = Number::new(Field::new(Kind::Length).range(lo, hi))
+            .decimals(0, 2)
+            .unit("mm")
+            .width(w);
+        let (r, t) = calc::number(ui, ("flatcraft-weed", label), why.is_none(), &mut v, &spec);
+        typed = t;
+        r
+    });
+    ((typed && v != value).then_some(v), row.reset)
+}
+
+/// A checkbox row of the weeding rows. Returns the new value when it was
+/// clicked, and the reset when its arrow was clicked (with a `source`).
+fn weed_check(
+    ui: &mut Ui,
+    label: &str,
+    on: bool,
+    setting: Setting,
+    why: Option<&str>,
+    source: Option<SourceValue>,
+) -> (Option<bool>, Option<Action>) {
+    let mut v = on;
+    let r = blocks::row_dimmed(ui, label, setting.card(), why, source, |ui| {
+        ui.add_enabled(why.is_none(), egui::Checkbox::without_text(&mut v))
+    });
+    (r.widget.clicked().then_some(v), r.reset)
+}
+
+/// Weeding: the weed box and weed lines of the job (`job.set_weeding`).
+fn weeding(ui: &mut Ui, snap: &Snapshot, sheet_kept: bool, t: &Tokens, actions: &mut Vec<Action>) {
+    let summary = weeding_summary(snap, sheet_kept);
+    blocks::section(
+        ui,
+        WEEDING,
+        "Weeding",
+        WEEDING_HINT,
+        &summary,
+        false,
+        |ui| weeding_rows(ui, snap, sheet_kept, t, actions),
+        None,
+    );
+}
+
+/// The rows of the Weeding section: weed box, its margin and one box
+/// per object, weed lines and their spacing (`job.set_weeding`). The Cut
+/// bar shows the box and the lines in its Weeding group and the other
+/// three in that group's list ([`weeding_values`]).
+pub fn weeding_rows(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    sheet_kept: bool,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) {
+    let w = snap.job.weed;
+    let mut out = WeedOut::default();
+    blocks::labels(
+        ui,
+        &[
+            "Weed box",
+            "Box margin",
+            "One box per object",
+            "Weed lines",
+            "Line spacing",
+        ],
+    );
+    // The settings stay usable: they apply again once no object
+    // keeps the sheet.
+    if sheet_kept {
+        blocks::note(ui, SHEET_KEPT_NO_WEEDING, t.text_dim);
+    }
+    let (v, reset) = weed_check(
+        ui,
+        "Weed box",
+        w.weed_box,
+        Setting::WeedBox,
+        None,
+        Some(weed_source(snap, WeedKey::Box)),
+    );
+    out.add(v.map(|v| json!({ "box": v })), reset);
+    weed_margin_row(ui, snap, &mut out);
+    weed_per_object_row(ui, snap, &mut out);
+    let choices = WEED_LINES_HINTS.map(|(l, _)| (l, weed_lines_name(l).to_string()));
+    let mut picked = None;
+    let row = blocks::row(
+        ui,
+        "Weed lines",
+        Setting::WeedLines.card(),
+        Some(weed_source(snap, WeedKey::Lines)),
+        |ui| {
+            let (r, p) = combo(
+                ui,
+                "Weed lines",
+                weed_lines_name(w.lines),
+                &choices,
+                &WEED_LINES_HINTS.map(|(_, card)| card),
+                Some(&w.lines),
+                Some(&w.lines),
+                true,
+            );
+            picked = p;
+            r
+        },
+    );
+    out.add(
+        picked.map(|l| json!({ "lines": weed_lines_key(l) })),
+        row.reset,
+    );
+    weed_spacing_row(ui, snap, &mut out);
+    out.push(actions, snap);
+}
+
+/// The name of the defaults weeding values are compared with, in a row's
+/// card ("FlatCraft's default says 2 mm").
+pub const DEFAULT_SOURCE: &str = "FlatCraft's default";
+
+/// A weeding value of `job.set_weeding`.
+#[derive(Clone, Copy)]
+enum WeedKey {
+    Box,
+    Margin,
+    PerObject,
+    Lines,
+    Spacing,
+}
+
+/// The weeding value `key` against FlatCraft's default, for the change
+/// dot and the reset arrow of its row.
+fn weed_source(snap: &Snapshot, key: WeedKey) -> SourceValue {
+    use flatcraft_core::document::WeedSettings;
+    let w = snap.job.weed;
+    let d = WeedSettings::default();
+    let mm = |v: f64| format!("{} mm", super::super::tools::trim_number(v));
+    let on_off = |v: bool| if v { "on" } else { "off" }.to_string();
+    let (changed, value, params) = match key {
+        WeedKey::Box => (
+            w.weed_box != d.weed_box,
+            on_off(d.weed_box),
+            json!({ "box": d.weed_box }),
+        ),
+        WeedKey::Margin => (
+            w.margin_mm != d.margin_mm,
+            mm(d.margin_mm),
+            json!({ "margin_mm": d.margin_mm }),
+        ),
+        WeedKey::PerObject => (
+            w.per_object != d.per_object,
+            on_off(d.per_object),
+            json!({ "per_object": d.per_object }),
+        ),
+        WeedKey::Lines => (
+            w.lines != d.lines,
+            weed_lines_name(d.lines).to_lowercase(),
+            json!({ "lines": weed_lines_key(d.lines) }),
+        ),
+        WeedKey::Spacing => (
+            w.spacing_mm != d.spacing_mm,
+            mm(d.spacing_mm),
+            json!({ "spacing_mm": d.spacing_mm }),
+        ),
+    };
+    SourceValue {
+        label: DEFAULT_SOURCE.into(),
+        value,
+        changed,
+        reset: Action::run(snap.doc_id, "job.set_weeding", params),
+    }
+}
+
+/// What the weeding rows did this frame: the values typed or picked, and
+/// the resets clicked. Each is one `job.set_weeding` step.
+#[derive(Default)]
+struct WeedOut {
+    set: Vec<Value>,
+    resets: Vec<Action>,
+}
+
+impl WeedOut {
+    fn add(&mut self, set: Option<Value>, reset: Option<Action>) {
+        self.set.extend(set);
+        self.resets.extend(reset);
+    }
+
+    fn push(self, actions: &mut Vec<Action>, snap: &Snapshot) {
+        for params in self.set {
+            run(actions, snap, "job.set_weeding", params);
+        }
+        actions.extend(self.resets);
+    }
+}
+
+/// The Box margin row: dimmed while the box and the lines are off.
+fn weed_margin_row(ui: &mut Ui, snap: &Snapshot, out: &mut WeedOut) {
+    use flatcraft_core::limits::{MAX_WEED_MARGIN_MM, MIN_WEED_MARGIN_MM};
+    let w = snap.job.weed;
+    let (v, reset) = weed_mm(
+        ui,
+        "Box margin",
+        w.margin_mm,
+        (MIN_WEED_MARGIN_MM, MAX_WEED_MARGIN_MM),
+        Setting::WeedMargin,
+        (!w.any()).then_some(WEEDING_OFF),
+        Some(weed_source(snap, WeedKey::Margin)),
+    );
+    out.add(v.map(|v| json!({ "margin_mm": v })), reset);
+}
+
+/// The One box per object row: dimmed while the box is off.
+fn weed_per_object_row(ui: &mut Ui, snap: &Snapshot, out: &mut WeedOut) {
+    let w = snap.job.weed;
+    let (v, reset) = weed_check(
+        ui,
+        "One box per object",
+        w.per_object,
+        Setting::WeedPerObject,
+        (!w.weed_box).then_some(WEED_BOX_OFF),
+        Some(weed_source(snap, WeedKey::PerObject)),
+    );
+    out.add(v.map(|v| json!({ "per_object": v })), reset);
+}
+
+/// The Line spacing row: dimmed while the lines are off.
+fn weed_spacing_row(ui: &mut Ui, snap: &Snapshot, out: &mut WeedOut) {
+    use flatcraft_core::limits::{MAX_WEED_SPACING_MM, MIN_WEED_SPACING_MM};
+    let w = snap.job.weed;
+    let (v, reset) = weed_mm(
+        ui,
+        "Line spacing",
+        w.spacing_mm,
+        (MIN_WEED_SPACING_MM, MAX_WEED_SPACING_MM),
+        Setting::WeedSpacing,
+        (w.lines == WeedLines::Off).then_some(WEED_LINES_OFF),
+        Some(weed_source(snap, WeedKey::Spacing)),
+    );
+    out.add(v.map(|v| json!({ "spacing_mm": v })), reset);
+}
+
+/// The weeding values the Cut bar's Weeding list holds: box margin, one
+/// box per object and line spacing, each dimmed with the reason while
+/// the box or the lines are off, with the change dot and the reset arrow
+/// against FlatCraft's defaults, as in the Job panel. Every change is one
+/// `job.set_weeding` step.
+pub fn weeding_values(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    sheet_kept: bool,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) {
+    let mut out = WeedOut::default();
+    blocks::labels(ui, &["Box margin", "One box per object", "Line spacing"]);
+    if sheet_kept {
+        blocks::note(ui, SHEET_KEPT_NO_WEEDING, t.text_dim);
+    }
+    weed_margin_row(ui, snap, &mut out);
+    weed_per_object_row(ui, snap, &mut out);
+    weed_spacing_row(ui, snap, &mut out);
+    out.push(actions, snap);
+}
+
+/// The trimmed text of an optional note, when it has one.
+fn some_text(s: Option<&str>) -> Option<&str> {
+    s.map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// The first words of a text for a one-line summary: up to six words,
+/// then "...".
+fn first_words(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.len() <= 6 {
+        words.join(" ")
+    } else {
+        format!("{}...", words[..6].join(" "))
+    }
+}
+
+/// The summary of the Material tips section: the first words of the
+/// material's tips, and whether there are notes of your own.
+pub fn tips_summary(snap: &Snapshot) -> String {
+    let mut parts = Vec::new();
+    if let Some(tips) = snap
+        .material
+        .as_ref()
+        .and_then(|m| some_text(m.tips.as_deref()))
+    {
+        parts.push(first_words(tips));
+    }
+    let notes = snap
+        .plotter
+        .as_ref()
+        .is_some_and(|p| some_text(p.notes.as_deref()).is_some())
+        || snap
+            .material
+            .as_ref()
+            .is_some_and(|m| some_text(m.notes.as_deref()).is_some());
+    if notes {
+        parts.push("your notes".into());
+    }
+    if parts.is_empty() {
+        "none for this material".into()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+/// Material tips: the built-in tips of the material, and the person's
+/// notes on the plotter and the material.
+fn tips(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
+    let name = snap
+        .material
+        .as_ref()
+        .map_or(snap.job.material_id.as_str(), |m| m.name.as_str());
+    let card = format!(
+        "Tips that come with {name}: which side goes up and how to weed, and your own notes on the plotter and the material. Your notes go in Settings, in the presets."
+    );
+    blocks::section(
+        ui,
+        TIPS,
+        TIPS_HEADING,
+        &card,
+        &tips_summary(snap),
+        false,
+        |ui| tips_body(ui, snap, t),
+        None,
+    );
+}
+
+/// The material's tips and the person's notes on the plotter and the
+/// material: the Material tips section, and the Cut bar's Material list.
+pub fn tips_body(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
+    let mut any = false;
+    if let Some(tips) = snap
+        .material
+        .as_ref()
+        .and_then(|m| some_text(m.tips.as_deref()))
+    {
+        ui.add(egui::Label::new(tips).wrap());
+        any = true;
+    }
+    if let Some(p) = &snap.plotter {
+        any |= preset_notes(ui, "Plotter notes", &p.name, p.notes.as_deref(), t);
+    }
+    if let Some(m) = &snap.material {
+        any |= preset_notes(ui, "Material notes", &m.name, m.notes.as_deref(), t);
+    }
+    if !any {
+        blocks::note(
+            ui,
+            "No tips for this material, and no notes yet. Add your own notes in Settings, in the presets.",
+            t.text_dim,
+        );
+    }
+}
+
+/// The person's notes on the picked plotter or material, under a small
+/// heading. Nothing shows when the preset has none. Returns whether it
+/// showed.
+fn preset_notes(ui: &mut Ui, heading: &str, preset: &str, notes: Option<&str>, t: &Tokens) -> bool {
+    let Some(notes) = notes.map(str::trim_end).filter(|n| !n.trim().is_empty()) else {
+        return false;
+    };
+    ui.add_space(metrics::SPACE_4);
+    let r = ui.label(
+        RichText::new(heading)
+            .font(metrics::subsection_title())
+            .color(t.text_dim),
+    );
+    super::super::groups::card(
+        &r,
+        heading,
+        &format!("Your notes on {preset}. Change them in Settings, in the presets of {preset}."),
+        None,
+        false,
+    );
+    ui.add(egui::Label::new(notes).wrap());
+    true
+}
+
+/// Advanced: the blade depth, the overcut and track enhancing of the
+/// material. They show here; they are changed in the material preset.
+fn advanced(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
+    let summary = match &snap.material {
+        Some(m) => {
+            let mut parts = Vec::new();
+            if let Some(hint) = some_text(m.blade_depth_hint.as_deref()) {
+                parts.push(hint.to_string());
+            }
+            parts.push(format!("overcut {} mm", m.overcut_mm));
+            parts.push(format!(
+                "track {}",
+                if m.track_enhancing { "on" } else { "off" }
+            ));
+            parts.join(" · ")
+        }
+        None => "no material".into(),
+    };
+    blocks::section(
+        ui,
+        ADVANCED,
+        "Advanced",
+        "Values of the material you rarely need: the blade depth to set by hand, the overcut, track enhancing and the corner mode. They come from the material preset; change them in Settings, in the presets.",
+        &summary,
+        false,
+        |ui| advanced_rows(ui, snap, t),
+        None,
+    );
+}
+
+/// The rows of the Advanced section: the material's blade depth,
+/// overcut, track enhancing and corner mode, read-only. The Cut bar's
+/// Material list shows them too.
+pub fn advanced_rows(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
+    let Some(m) = &snap.material else {
+        blocks::note(ui, "Pick a material first.", t.text_dim);
+        return;
+    };
+    let from = format!(
+        "It comes from the material {}. Change it in Settings, in the presets of {}.",
+        m.name, m.name
+    );
+    let depth = m.blade_depth_hint.as_deref().unwrap_or("No hint");
+    blocks::labels(
+        ui,
+        &[
+            "Blade depth",
+            "Overcut",
+            super::super::profiles_window::STEADY_FEED,
+            "Corner mode",
+        ],
+    );
+    blocks::value_row(
+        ui,
+        "Blade depth",
+        &format!("{} {from}", Setting::BladeDepthHint.card()),
+        depth,
+    );
+    blocks::value_row(
+        ui,
+        "Overcut",
+        &format!("{} {from}", Setting::Overcut.card()),
+        &format!("{} mm", m.overcut_mm),
+    );
+    blocks::value_row(
+        ui,
+        super::super::profiles_window::STEADY_FEED,
+        &format!("{} {from}", Setting::TrackEnhancing.card()),
+        if m.track_enhancing { "On" } else { "Off" },
+    );
+    blocks::value_row(
+        ui,
+        "Corner mode",
+        &format!("{} {from}", Setting::CornerMode.card()),
+        &corner_mode_text(m.corner_mode),
+    );
+}
+
+/// A corner mode in words: "Turn in place", "Lift and overshoot 0.1 mm".
+pub fn corner_mode_text(c: flatcraft_device::CornerModeSpec) -> String {
+    match c {
+        flatcraft_device::CornerModeSpec::Arc => {
+            super::super::profiles_window::TURN_IN_PLACE.into()
+        }
+        flatcraft_device::CornerModeSpec::LiftOvershoot { overshoot_mm } => {
+            format!("Lift and overshoot {overshoot_mm} mm")
+        }
+    }
+}
+
+/// The "Last time with this material" line from the cut log (the newest
+/// rated cut with this material, else the newest), and a button that asks
+/// how the newest cut nobody rated yet went.
+pub fn last_time(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
+    if let Some(e) = &snap.last_time {
+        ui.add_space(metrics::SPACE_4);
+        let text = outcome::last_time_text(e);
+        let r = ui.add(egui::Label::new(RichText::new(&text).color(t.text_dim)).wrap());
+        super::super::groups::card(
+            &r,
+            "Last time",
+            &format!(
+                "From the cut log on this computer: the newest cut with {} that you rated, else the newest cut with it. The cut: {}.",
+                e.material,
+                outcome::cut_text(e)
+            ),
+            None,
+            false,
+        );
+    }
+    if let Some(e) = &snap.to_rate {
+        let label = outcome::rate_label(e);
+        let b = ui.button(&label);
+        super::super::groups::card(
+            &b,
+            &label,
+            &format!("{} The cut: {}.", outcome::ASK_HINT, outcome::cut_text(e)),
+            None,
+            false,
+        );
+        if b.clicked() {
+            actions.push(Action::AskOutcome(e.id.clone()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A weeding row with its "mm" never takes more than the width it
+    /// has: a row that over-asks would widen a resizable panel on every
+    /// frame. Widths with fractions, at 1x and 2x, in the app's style and
+    /// in egui's own (whose body text is larger).
+    #[test]
+    fn weed_rows_use_at_most_their_width() {
+        for themed in [true, false] {
+            weed_rows_fit(themed);
+        }
+    }
+
+    fn weed_rows_fit(themed: bool) {
+        let ctx = egui::Context::default();
+        crate::ui::fonts::install(&ctx);
+        if themed {
+            crate::ui::theme::apply(&ctx, &Tokens::light(), false);
+        }
+        for ppp in [1.0, 2.0] {
+            for w in [240.0, 256.5, 263.25, 271.75, 296.0] {
+                let mut used = 0.0;
+                for _ in 0..2 {
+                    let input = egui::RawInput {
+                        viewports: std::iter::once((
+                            egui::ViewportId::ROOT,
+                            egui::ViewportInfo {
+                                native_pixels_per_point: Some(ppp),
+                                ..Default::default()
+                            },
+                        ))
+                        .collect(),
+                        ..Default::default()
+                    };
+                    let mut out = ctx.run_ui(input, |ui| {
+                        let rect = egui::Rect::from_min_size(
+                            ui.max_rect().min,
+                            egui::vec2(w, metrics::ROW * 2.0),
+                        );
+                        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+                        blocks::panel_spacing(&mut child);
+                        weed_mm(
+                            &mut child,
+                            "Box margin",
+                            2.0,
+                            (0.0, 50.0),
+                            Setting::WeedMargin,
+                            None,
+                            None,
+                        );
+                        weed_mm(
+                            &mut child,
+                            "Line spacing",
+                            10.0,
+                            (1.0, 100.0),
+                            Setting::WeedSpacing,
+                            Some(WEED_LINES_OFF),
+                            None,
+                        );
+                        used = child.min_rect().width();
+                    });
+                    out.textures_delta.clear();
+                }
+                assert!(used <= w + 1e-3, "{used} of {w} at {ppp}x, themed {themed}");
+            }
+        }
+    }
+}

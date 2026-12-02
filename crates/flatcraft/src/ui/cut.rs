@@ -1,144 +1,527 @@
-//! The Cut workspace: the stage bar (Device & Material, Path, Simulate,
-//! Send), the mat canvas with the toolpaths on top, the timeline and the
-//! stage panel on the right.
+//! The Cut workspace on one screen: the Cut bar on top
+//! ([`super::cut_bar`]), the mat canvas with the planned cut and the
+//! playback bar under it, and the Cut panel on the right with the hints,
+//! the folded Details and the Send button.
 //!
-//! The job is planned with the engine's `job::build_input`, the same build
-//! `job.preview` runs. The input is taken in the frame's snapshot (one
-//! short lock) and the build runs after the lock is released, only when
-//! the input changed: the same geometry `Arc`s placed the same way with the
-//! same settings and profiles give the same plan.
+//! The job is planned with the engine's `job::build_classified`, the same
+//! build `job.preview` runs. The input is taken in the frame's snapshot
+//! (one short lock) and the build runs on a worker thread, only when the
+//! input changed: the same geometry `Arc`s placed the same way with the
+//! same settings and profiles give the same plan. A frame waits a moment
+//! ([`PLAN_WAIT`]) for a plan it just asked for, so a small job shows at
+//! once; a big one lands in a later frame. Meanwhile the canvas shows the
+//! last plan faded with a "Planning..." note, and everything that counts
+//! (stats, legend, timeline, kept overlay) reads only the plan of the
+//! current input. A plan built for an older input is never shown.
 
+use crate::ui::metrics;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Ui, Vec2};
 use flatcraft_device::TransportSpec;
 use flatcraft_engine::CommandError;
-use flatcraft_engine::job::{JobInput, JobResult, build_input, file_output_dir, summary};
+use flatcraft_engine::job::{BuildFailure, JobInput, JobResult, build_classified, file_output_dir};
+use flatcraft_engine::preview::{LinePattern, PlanInk, PlanLine, PlanLook, plan_look};
 
 use super::canvas::{self, CanvasView};
+use super::inspector::blocks;
 use super::prepare::Snapshot;
+use super::rails::{self, Side, SidePanel};
 use super::theme::Tokens;
 use super::timeline::{self, Timeline};
 use super::{Action, FlatCraftApp, fonts, person_text, settings};
+use flatcraft_engine::patterns::{GUIDE, GUIDE_INTRO, GUIDE_TITLE, GuideSetting, GuideTest};
 
 /// Where a label sits from its start point, in points.
 const LABEL_OFFSET: Vec2 = Vec2::new(5.0, -4.0);
 /// Rough size of label text at the label font: width per character and
 /// line height, in points.
-const LABEL_CHAR_W: f32 = 6.0;
+const LABEL_CHAR_W: f32 = 6.5;
 const LABEL_H: f32 = 11.0;
+/// The half size of the room a start's dot keeps free of labels.
+const LABEL_DOT: f32 = 4.0;
 
 /// Order numbers and arrows are left out while more starts than this are
 /// on screen; a hint asks to zoom in.
 pub const MAX_LABELS: usize = 300;
 /// The hint shown instead of the order numbers.
 pub const ZOOM_HINT: &str = "Zoom in to see the order numbers";
-/// Text of the disabled Simulate stage.
-pub const SIMULATE_HINT: &str = "The knife simulator arrives in milestone 2.";
-
-/// The four steps of the stage bar.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Stage {
-    #[default]
-    Device,
-    Path,
-    Simulate,
-    Send,
+/// The colour of `look` from the canvas's colours of its inks (contrast,
+/// cut, weed), at the look's opacity.
+pub fn plan_colour(look: PlanLook, (contrast, cut, weed): (Color32, Color32, Color32)) -> Color32 {
+    let base = match look.ink {
+        PlanInk::Cut => cut,
+        PlanInk::Weed => weed,
+        PlanInk::Contrast => contrast,
+    };
+    if look.alpha < 1.0 {
+        base.gamma_multiply(look.alpha)
+    } else {
+        base
+    }
 }
 
-impl Stage {
-    pub const ALL: [Stage; 4] = [Stage::Device, Stage::Path, Stage::Simulate, Stage::Send];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Stage::Device => "Device & Material",
-            Stage::Path => "Path",
-            Stage::Simulate => "Simulate",
-            Stage::Send => "Send",
+/// Draws `pts` as `look` says (the table the plan picture uses too), in
+/// `colour`, `width` points wide.
+pub fn plan_stroke(
+    painter: &egui::Painter,
+    pts: &[Pos2],
+    look: PlanLook,
+    colour: Color32,
+    width: f32,
+) {
+    let stroke = Stroke::new(width, colour);
+    match look.pattern {
+        LinePattern::Solid => {
+            painter.add(egui::Shape::line(pts.to_vec(), stroke));
         }
-    }
-
-    pub fn number(self) -> usize {
-        match self {
-            Stage::Device => 1,
-            Stage::Path => 2,
-            Stage::Simulate => 3,
-            Stage::Send => 4,
+        LinePattern::Dashed { dash, gap } => {
+            painter.extend(egui::Shape::dashed_line(pts, stroke, dash, gap));
         }
-    }
-
-    pub fn enabled(self) -> bool {
-        self != Stage::Simulate
+        LinePattern::Dotted { spacing, radius } => {
+            painter.extend(egui::Shape::dotted_line(pts, colour, spacing, radius));
+        }
     }
 }
 
 /// The plan of the current input, or why there is none.
 pub type Plan = Result<Arc<JobResult>, CommandError>;
 
+/// How long a frame waits for a plan it just asked for. Small jobs land in
+/// the same frame; a big one is taken in a later frame.
+pub const PLAN_WAIT: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// The note on the canvas and in the Cut panel while a plan is built.
+pub const PLANNING: &str = "Planning...";
+
+/// The hover card of the note and of a value that waits for the plan.
+pub const PLANNING_CARD: &str = "FlatCraft is working out the cut for your latest change: the order, the knife moves and the weeding. The faded lines are the plan before it. Everything else in the window keeps working meanwhile.";
+
+/// Why Send is dimmed while the plan is built.
+pub const PLANNING_SEND: &str =
+    "Wait a moment: FlatCraft is still planning the cut for your latest change.";
+
+/// The error card of a plan whose build crashed.
+pub const PLAN_CRASHED: &str = "FlatCraft hit an internal error while it planned this cut, so there is nothing to send. Change something to plan it again; if it keeps happening, restart FlatCraft and tell us on GitHub.";
+
+/// Builds a plan; tests replace it with a slow one.
+pub type PlanBuilder = Arc<dyn Fn(&JobInput) -> Result<JobResult, BuildFailure> + Send + Sync>;
+
+/// What a plan worker gives back: its document, revision and input (with
+/// the cut geometry it built), and the plan.
+type Built = (u64, u64, JobInput, Result<JobResult, BuildFailure>);
+
+/// The worker that builds plans, one at a time. A copy starts idle.
+struct PlanWorker {
+    builder: PlanBuilder,
+    /// The plan being built: its document and input, and where its result
+    /// arrives.
+    running: Option<((u64, JobInput), std::sync::mpsc::Receiver<Built>)>,
+    /// The newest input asked for while another one was built.
+    queued: Option<(u64, u64, JobInput)>,
+    /// How many plans were built, for tests.
+    built: usize,
+}
+
+impl Default for PlanWorker {
+    fn default() -> Self {
+        Self {
+            builder: Arc::new(build_classified),
+            running: None,
+            queued: None,
+            built: 0,
+        }
+    }
+}
+
+impl Clone for PlanWorker {
+    fn clone(&self) -> Self {
+        Self {
+            builder: self.builder.clone(),
+            ..Self::default()
+        }
+    }
+}
+
+impl std::fmt::Debug for PlanWorker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PlanWorker")
+            .field("running", &self.running.is_some())
+            .field("queued", &self.queued.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// What the Cut canvas shows of the planned cut (the Cut bar's Show
+/// group). Session state, not preferences; the grid is Prepare's
+/// `show_grid`, shared by both workspaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CutShow {
+    /// The order numbers, start dots and direction arrows.
+    pub order: bool,
+    /// The dotted travel moves between cuts.
+    pub travel: bool,
+    /// The weed box and weed lines.
+    pub weed: bool,
+    /// Kept material and waste.
+    pub kept: bool,
+}
+
+impl Default for CutShow {
+    fn default() -> Self {
+        Self {
+            order: true,
+            travel: true,
+            weed: true,
+            kept: true,
+        }
+    }
+}
+
 /// Everything Cut remembers between frames.
 #[derive(Debug, Clone)]
 pub struct CutState {
-    pub stage: Stage,
+    /// What the canvas shows of the plan.
+    pub show: CutShow,
+    /// The simulation view is open: the canvas, the playback bar and the
+    /// panel show the simulation of the job (`simulate`).
+    pub sim_view: bool,
+    /// The document the simulation view was opened for.
+    sim_doc: Option<u64>,
+    /// Something had the keys at the end of the last frame: a text field,
+    /// a combo box, a footer list. Escape closes that first, never the
+    /// simulation view in the same press.
+    pub keys_taken: bool,
     pub view: CanvasView,
     pub fit_pending: bool,
     /// The document the view was fitted for.
     pub view_doc: Option<u64>,
     /// The canvas area of the last frame, in points.
     pub canvas_rect: Rect,
+    /// The compact Send block on the canvas in this frame, if it shows:
+    /// the notices stay off it.
+    pub compact_send_rect: Option<Rect>,
     pub timeline: Timeline,
     /// The document and input the plan was built from.
     plan_key: Option<(u64, JobInput)>,
+    /// The plan of the current input: `None` while it is built.
     pub plan: Option<Plan>,
+    /// The plan before, while the plan of a newer input is built: its
+    /// cuts are drawn faded and the panel keeps its hint cards, so
+    /// nothing jumps. Nothing counts from it.
+    pub previous: Option<Plan>,
+    /// The document and input of the newest request.
+    wanted: Option<(u64, JobInput)>,
+    worker: PlanWorker,
+    /// The plan failed because no visible object has cut paths.
+    pub nothing_to_cut: bool,
+    /// Why the plan failed, with fixes (`BuildFailure::issues`); empty
+    /// when it worked or failed for another reason.
+    pub issues: Vec<flatcraft_engine::report::Issue>,
     /// The active plotter's transport.
     pub transport: Option<TransportSpec>,
     pub labels: LabelCache,
+    /// The kept and waste overlay of the plan, for Cut and Prepare.
+    pub kept: super::kept::KeptCache,
+    /// The simulation view: the simulation, its timeline and the
+    /// strategy comparison.
+    pub sim: super::simulate::SimState,
+    /// The document and the time of the last Send click that went to
+    /// the engine: Send rests for [`SEND_REST`] after it, so a double
+    /// click sends once.
+    pub sent_at: Option<(u64, std::time::Instant)>,
 }
 
 impl Default for CutState {
     fn default() -> Self {
         Self {
-            stage: Stage::default(),
+            show: CutShow::default(),
+            sim_view: false,
+            sim_doc: None,
+            keys_taken: false,
             view: CanvasView::default(),
             fit_pending: true,
             view_doc: None,
             canvas_rect: Rect::NOTHING,
+            compact_send_rect: None,
             timeline: Timeline::default(),
             plan_key: None,
             plan: None,
+            previous: None,
+            wanted: None,
+            worker: PlanWorker::default(),
+            nothing_to_cut: false,
+            issues: Vec::new(),
             transport: None,
             labels: LabelCache::default(),
+            kept: super::kept::KeptCache::default(),
+            sim: super::simulate::SimState::default(),
+            sent_at: None,
         }
     }
 }
 
 impl CutState {
-    /// Rebuilds the plan when the snapshot's job input changed. Call it
-    /// without the session lock.
-    pub fn update(&mut self, snap: &Snapshot) {
+    /// Builds the plan of `f` instead of the engine's build (tests).
+    pub fn set_builder(
+        &mut self,
+        f: impl Fn(&JobInput) -> Result<JobResult, BuildFailure> + Send + Sync + 'static,
+    ) {
+        self.worker.builder = Arc::new(f);
+    }
+
+    /// Keeps the simulation view open only in Cut (`in_cut`) and for the
+    /// document it was opened for; the first frame it shows takes the
+    /// active document `doc` as its own.
+    pub fn keep_sim_view(&mut self, in_cut: bool, doc: Option<u64>) {
+        if !in_cut || doc.is_none() {
+            self.sim_view = false;
+        }
+        if self.sim_view {
+            match self.sim_doc {
+                None => self.sim_doc = doc,
+                Some(d) if Some(d) != doc => self.sim_view = false,
+                Some(_) => {}
+            }
+        }
+        if !self.sim_view {
+            self.sim_doc = None;
+        }
+    }
+
+    /// The keys of the Cut workspace, before it is drawn (and never under
+    /// a dialog): Escape leaves the simulation view, unless a text field,
+    /// a combo box or a footer list had the keys in the last frame (egui
+    /// and the list close themselves on that Escape).
+    pub fn keys(&mut self, ctx: &egui::Context) {
+        if !self.sim_view
+            || self.keys_taken
+            || ctx.egui_wants_keyboard_input()
+            || egui::Popup::is_any_open(ctx)
+        {
+            return;
+        }
+        if super::help::cut_pressed(ctx, super::help::CutKey::BackToJob) {
+            self.sim_view = false;
+        }
+    }
+
+    /// Remembers at the end of a Cut frame whether something has the keys
+    /// (see [`Self::keys`]).
+    pub fn note_keys(&mut self, ctx: &egui::Context) {
+        self.keys_taken = ctx.egui_wants_keyboard_input()
+            || egui::Popup::is_any_open(ctx)
+            || super::cut_bar::list_open(ctx);
+    }
+
+    /// True while a plan is built or waits to be built.
+    pub fn planning(&self) -> bool {
+        self.worker.running.is_some() || self.worker.queued.is_some()
+    }
+
+    /// How many plans were built, for tests.
+    pub fn plans_built(&self) -> usize {
+        self.worker.built
+    }
+
+    /// Asks for the plan of the snapshot's job input when it changed, and
+    /// takes a plan the worker finished. Call it without the session lock.
+    /// Returns the input of a plan that landed in this frame, with its
+    /// document and revision, so the caller can offer its cut geometry
+    /// to the document's cache.
+    pub fn update(&mut self, ctx: &egui::Context, snap: &Snapshot) -> Option<(u64, u64, JobInput)> {
+        self.update_until(ctx, snap, std::time::Instant::now() + PLAN_WAIT)
+    }
+
+    /// [`Self::update`] that waits for a plan it starts at most until
+    /// `deadline`: the frame's one wait budget, shared with the window's
+    /// long commands, so a frame never waits more than [`PLAN_WAIT`] in
+    /// all.
+    pub fn update_until(
+        &mut self,
+        ctx: &egui::Context,
+        snap: &Snapshot,
+        deadline: std::time::Instant,
+    ) -> Option<(u64, u64, JobInput)> {
         self.transport = snap.plotter.as_ref().map(|p| p.transport.clone());
         match &snap.job_input {
             None => {}
             Some(Ok(input)) => {
-                let same = self
-                    .plan_key
-                    .as_ref()
-                    .is_some_and(|(d, i)| *d == snap.doc_id && i == input);
-                if !same {
-                    let plan = build_input(input).map(Arc::new);
-                    let total = plan.as_ref().map_or(0, |r| r.plan.toolpaths.len());
-                    self.timeline.reset(total);
-                    self.plan = Some(plan);
-                    self.plan_key = Some((snap.doc_id, input.clone()));
+                let current = |k: &Option<(u64, JobInput)>| {
+                    k.as_ref()
+                        .is_some_and(|(d, i)| *d == snap.doc_id && i == input)
+                };
+                if !current(&self.plan_key) && !current(&self.wanted) {
+                    self.wanted = Some((snap.doc_id, input.clone()));
+                    // Nothing counts from the plan of an older input.
+                    if let Some(plan) = self.plan.take() {
+                        self.previous = Some(plan);
+                    }
+                    // The timeline counts the plan of this input only.
+                    self.timeline.reset(0);
+                    self.plan_key = None;
+                    self.worker.queued = Some((snap.doc_id, snap.doc_rev, input.clone()));
+                } else if current(&self.plan_key) {
+                    // Back to the input of the plan shown: nothing to wait for.
+                    self.wanted = None;
+                    self.worker.queued = None;
                 }
             }
             Some(Err(e)) => {
                 if !matches!(&self.plan, Some(Err(old)) if old == e) {
                     self.timeline.reset(0);
                 }
+                self.nothing_to_cut = false;
+                self.issues.clear();
                 self.plan = Some(Err(e.clone()));
                 self.plan_key = None;
+                self.wanted = None;
+                self.previous = None;
+                self.worker.queued = None;
             }
+        }
+        self.pump(ctx, deadline)
+    }
+
+    /// Takes a plan the worker finished (and starts a queued one) without
+    /// a snapshot and without waiting: for frames that show no document
+    /// (Home), so a plan never stays running there.
+    pub fn poll(&mut self, ctx: &egui::Context) -> Option<(u64, u64, JobInput)> {
+        self.pump(ctx, std::time::Instant::now())
+    }
+
+    /// Starts the queued plan when the worker is free, and takes a plan it
+    /// finished: waits until `deadline` for one it just started.
+    fn pump(
+        &mut self,
+        ctx: &egui::Context,
+        deadline: std::time::Instant,
+    ) -> Option<(u64, u64, JobInput)> {
+        let mut landed = None;
+        loop {
+            let mut started = false;
+            if self.worker.running.is_none() {
+                let Some((doc, rev, input)) = self.worker.queued.take() else {
+                    return landed;
+                };
+                let (tx, rx) = std::sync::mpsc::channel();
+                let builder = self.worker.builder.clone();
+                let repaint = ctx.clone();
+                let key = (doc, input.clone());
+                let spawned = std::thread::Builder::new()
+                    .name("flatcraft-plan".into())
+                    .spawn(move || {
+                        let built = builder(&input);
+                        let _ = tx.send((doc, rev, input, built));
+                        repaint.request_repaint();
+                    });
+                if spawned.is_err() {
+                    eprintln!("flatcraft: cannot start the plan worker");
+                    return landed;
+                }
+                self.worker.running = Some((key, rx));
+                started = true;
+            }
+            let Some((_, rx)) = self.worker.running.as_ref() else {
+                return landed;
+            };
+            let got = if started {
+                rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+                    .ok()
+            } else {
+                match rx.try_recv() {
+                    Ok(b) => Some(b),
+                    Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                    // The worker died (the build panicked): the plan of
+                    // that input fails with an error card, once. Asking
+                    // again would panic again on every frame.
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        let Some(((doc, input), _)) = self.worker.running.take() else {
+                            return landed;
+                        };
+                        if self
+                            .wanted
+                            .as_ref()
+                            .is_some_and(|(d, i)| *d == doc && *i == input)
+                        {
+                            let failed =
+                                flatcraft_engine::CommandError::Failed(PLAN_CRASHED.into());
+                            self.take(doc, input, Err(BuildFailure::from(failed)));
+                        }
+                        return landed;
+                    }
+                }
+            };
+            let Some((doc, rev, input, built)) = got else {
+                return landed;
+            };
+            self.worker.running = None;
+            self.worker.built += 1;
+            let wanted = self
+                .wanted
+                .as_ref()
+                .is_some_and(|(d, i)| *d == doc && *i == input);
+            if wanted {
+                if self
+                    .worker
+                    .queued
+                    .as_ref()
+                    .is_some_and(|(d, _, i)| *d == doc && *i == input)
+                {
+                    self.worker.queued = None;
+                }
+                self.take(doc, input.clone(), built);
+                landed = Some((doc, rev, input));
+            }
+            // A plan of an older input is dropped; the newest one is next.
+        }
+    }
+
+    /// Makes `built` the plan of the current input.
+    fn take(&mut self, doc: u64, input: JobInput, built: Result<JobResult, BuildFailure>) {
+        self.nothing_to_cut = built.as_ref().err().is_some_and(|f| f.nothing_to_cut);
+        self.issues = built
+            .as_ref()
+            .err()
+            .map(|f| f.issues.clone())
+            .unwrap_or_default();
+        let plan = built.map_err(|f| f.error).map(Arc::new);
+        let total = plan.as_ref().map_or(0, |r| r.plan.toolpaths.len());
+        self.timeline.reset(total);
+        self.plan = Some(plan);
+        self.plan_key = Some((doc, input));
+        self.wanted = None;
+        self.previous = None;
+    }
+
+    /// The job shown for the document `doc_id`, with the input it was
+    /// planned from, while its plan worked: what Send sends without
+    /// planning again ([`flatcraft_engine::unlocked::send_planned`]).
+    pub fn planned(&self, doc_id: u64) -> Option<flatcraft_engine::unlocked::Planned> {
+        match (&self.plan_key, &self.plan) {
+            (Some((d, input)), Some(Ok(job))) if *d == doc_id => Some((input.clone(), job.clone())),
+            _ => None,
+        }
+    }
+
+    /// Why Send rests now for the document `doc_id`: a send of it runs
+    /// (`sending`), or one went out less than [`SEND_REST`] ago (until
+    /// `now`). `None` when it may send.
+    pub fn send_rest(
+        &self,
+        doc_id: u64,
+        sending: bool,
+        now: std::time::Instant,
+    ) -> Option<&'static str> {
+        if sending {
+            return Some(SENDING);
+        }
+        match self.sent_at {
+            Some((d, at)) if d == doc_id && now.saturating_duration_since(at) < SEND_REST => {
+                Some(SENT_JUST_NOW)
+            }
+            _ => None,
         }
     }
 
@@ -169,72 +552,58 @@ pub fn transport_text(transport: &TransportSpec, snap: &Snapshot) -> String {
             format!("File Output → {}", dir.display())
         }
         TransportSpec::Usb { vid, pid } => format!("USB {vid:04x}:{pid:04x}"),
+        TransportSpec::Simulator => "Simulator: plays the job, nothing is cut".to_string(),
     }
 }
 
-/// "Send to File Output" or "Send to <model>".
+/// The Send button's name, after the device: "Send to Cameo 2" (the
+/// model of a USB plotter, else its name), "Send to File Output", "Send
+/// to Simulator (Silhouette Cameo 2)", or a plain "Send" while no plotter
+/// preset is found.
 pub fn send_label(snap: &Snapshot) -> String {
     match &snap.plotter {
         Some(p) if matches!(p.transport, TransportSpec::Usb { .. }) => {
-            format!("Send to {}", p.model)
+            let model = p.model.trim();
+            let name = if model.is_empty() { &p.name } else { model };
+            format!("Send to {name}")
         }
-        _ => "Send to File Output".to_string(),
+        Some(p) if p.transport == TransportSpec::Simulator => format!("Send to {}", p.name),
+        Some(_) => "Send to File Output".to_string(),
+        // No plotter preset: nothing to name.
+        None => "Send".to_string(),
     }
-}
-
-// ---------------------------------------------------------------- stage bar
-
-/// The stage bar replaces the ribbon in Cut: steps 1 to 4 in the Cut
-/// accent, and the Debug panel toggle at the right.
-pub fn stage_bar(ui: &mut Ui, st: &mut CutState, show_debug: &mut bool, t: &Tokens) {
-    ui.scope(|ui| {
-        let v = ui.visuals_mut();
-        v.selection.bg_fill = t.accent_cut.gamma_multiply(0.35);
-        v.selection.stroke = Stroke::new(1.0, t.accent_cut);
-        for stage in Stage::ALL {
-            let on = st.stage == stage;
-            let text = RichText::new(format!("{}  {}", stage.number(), stage.name()))
-                .font(fonts::medium(13.0));
-            let r = ui
-                .add_enabled(stage.enabled(), egui::Button::selectable(on, text))
-                .on_disabled_hover_text(SIMULATE_HINT);
-            r.widget_info(|| {
-                egui::WidgetInfo::selected(
-                    egui::accesskit::Role::Tab,
-                    stage.enabled(),
-                    on,
-                    stage.name(),
-                )
-            });
-            if r.clicked() && stage.enabled() {
-                st.stage = stage;
-            }
-        }
-    });
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        super::ribbon::toggle(ui, super::icons::Icon::Debug, "Debug panel", show_debug);
-    });
 }
 
 // ---------------------------------------------------------------- layout
 
-/// Draws the Cut workspace.
+/// Draws the Cut workspace: the Cut panel on the right, the playback bar
+/// under the canvas, and the canvas with the planned cut.
 pub fn show(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut Vec<Action>) {
     let t = app.tokens;
-    egui::Panel::right("flatcraft-cut-stage")
-        .resizable(true)
-        .default_size(280.0)
-        .frame(egui::Frame::new().fill(t.panel).inner_margin(t.spacing))
-        .show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                stage_panel(ui, app, snap, actions);
+    super::theme::cut_selection(ui.visuals_mut());
+    if app.ui.prepare.panels.collapsed(SidePanel::Cut) {
+        let dot = rails::job_dot(snap, Some(&app.ui.cut));
+        let summary = rails::cut_summary(&send_label(snap), dot);
+        if rails::show_rail(ui, SidePanel::Cut, Side::Right, &t, &summary) {
+            app.ui.prepare.panels.set_collapsed(SidePanel::Cut, false);
+        }
+    } else {
+        egui::Panel::right("flatcraft-cut-panel")
+            .resizable(true)
+            .default_size(metrics::RIGHT_PANEL_W)
+            .frame(
+                egui::Frame::new()
+                    .fill(t.panel)
+                    .inner_margin(super::metrics::panel_margin()),
+            )
+            .show(ui, |ui| {
+                rails::panel_body(ui, |ui| {
+                    cut_panel(ui, app, snap, actions);
+                });
             });
-        });
-    egui::Panel::bottom("flatcraft-timeline")
-        .frame(egui::Frame::new().fill(t.panel).inner_margin(t.spacing))
-        .show(ui, |ui| {
-            timeline::show(ui, &mut app.ui.cut.timeline, &t);
-        });
+    }
+    // Always there, so the canvas never jumps when a plan lands.
+    playback_bar(ui, &mut app.ui.cut, snap, &t);
     egui::CentralPanel::default()
         .frame(egui::Frame::new().fill(t.bg))
         .show(ui, |ui| {
@@ -247,43 +616,303 @@ pub fn show(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
                 &t,
                 app.ui.prepare.show_grid,
             );
+            // The main action stays in sight at every window size: with
+            // the panel folded to its rail, a compact Send sits in the
+            // canvas's corner.
+            app.ui.cut.compact_send_rect = None;
+            if app.ui.prepare.panels.collapsed(SidePanel::Cut) {
+                compact_send(ui, rect, app, snap, actions);
+            }
         });
 }
 
-fn heading(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).font(fonts::semibold(14.0)));
+/// The name of the compact Send block, for tests and screen readers.
+pub const COMPACT_SEND: &str = "Send, compact";
+
+/// The compact Send in the canvas's bottom-right corner while the Cut
+/// panel is folded: "Back to the job" in the simulation view, the Send
+/// button and its line. As wide as the panel's Send, or half the canvas.
+fn compact_send(
+    ui: &mut Ui,
+    canvas: Rect,
+    app: &mut FlatCraftApp,
+    snap: &Snapshot,
+    actions: &mut Vec<Action>,
+) {
+    let t = app.tokens;
+    let pad = metrics::SPACE_8;
+    let w = (metrics::RIGHT_PANEL_W - 2.0 * metrics::PANEL_PAD_X)
+        .min(canvas.width() / 2.0)
+        .max(metrics::BUTTON_MIN_W);
+    let area = Rect::from_min_max(
+        egui::pos2(
+            canvas.right() - pad - w - 2.0 * metrics::CARD_PAD,
+            canvas.top() + pad,
+        ),
+        canvas.max - Vec2::splat(pad),
+    );
+    let gate = send_gate(&app.ui.cut, snap);
+    let line = match gate {
+        Ok(()) => ready_line(snap),
+        Err(why) => compact_reason(why),
+    };
+    let mut back = false;
+    let shown = ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(area)
+            .layout(egui::Layout::bottom_up(egui::Align::Min)),
+        |ui| {
+            egui::Frame::new()
+                .fill(t.panel)
+                .stroke(egui::Stroke::new(1.0, t.border))
+                .corner_radius(t.radius)
+                .inner_margin(egui::Margin::same(metrics::CARD_PAD as i8))
+                .show(ui, |ui| {
+                    // Laid out from the bottom, like the panel's Send block:
+                    // the line, the button, then "Back to the job".
+                    ui.set_width(w);
+                    ui.spacing_mut().item_spacing.y = metrics::SPACE_4;
+                    // A fixed slot, so the button does not jump when the
+                    // line wraps differently.
+                    send_line(ui, line, &compact_lines(), w, &t);
+                    send_button(ui, snap, gate, w, &t, actions);
+                    if app.ui.cut.sim_view {
+                        let b = ui.add(
+                            egui::Button::new(BACK_TO_JOB).min_size(Vec2::new(w, metrics::CONTROL)),
+                        );
+                        super::groups::card(&b, BACK_TO_JOB, BACK_TO_JOB_CARD, None, false);
+                        back = b.clicked();
+                    }
+                })
+                .response
+        },
+    );
+    let r = shown.inner;
+    app.ui.cut.compact_send_rect = Some(r.rect);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Group, true, COMPACT_SEND));
+    settings::set_name(ui, &r, COMPACT_SEND);
+    if back {
+        app.ui.cut.sim_view = false;
+    }
 }
 
-/// The plan's problem in a red box, in the words of the refusal.
-fn error_box(ui: &mut Ui, e: &CommandError, t: &Tokens) {
-    egui::Frame::new()
-        .fill(t.danger.gamma_multiply(0.12))
-        .stroke(Stroke::new(1.0, t.danger))
-        .corner_radius(t.radius)
-        .inner_margin(t.spacing)
+/// The playback bar under the canvas: the toolpath timeline, or the
+/// simulation's time while the simulation view is open. In firmware mode
+/// the simulation plays the sent path: the cut order, the travel and the
+/// knife lifts.
+fn playback_bar(ui: &mut Ui, cut: &mut CutState, snap: &Snapshot, t: &Tokens) {
+    egui::Panel::bottom("flatcraft-timeline")
+        .frame(
+            egui::Frame::new()
+                .fill(t.panel)
+                .inner_margin(metrics::SPACE_8),
+        )
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.label(RichText::new("Houston, we have a problem").font(fonts::semibold(13.0)));
-            ui.label(person_text(e));
+            if cut.sim_view {
+                let run = match cut.sim.current(snap) {
+                    Some(Ok(c)) => Some(c.run.clone()),
+                    _ => None,
+                };
+                let has = run.is_some() && cut.sim.clock.total_mm > 0.0;
+                let sent = run.as_ref().is_some_and(|r| r.result.is_none());
+                timeline::show_sim(ui, &mut cut.sim.clock, has, sent, t);
+            } else {
+                timeline::show(ui, &mut cut.timeline, t);
+            }
         });
 }
 
-/// Paths, cut length and travel length of a plan.
-fn stats(ui: &mut Ui, job: &JobResult, t: &Tokens) {
-    egui::Grid::new("flatcraft-cut-stats")
-        .num_columns(2)
-        .spacing([t.spacing * 2.0, t.spacing * 0.5])
-        .show(ui, |ui| {
-            ui.label("Paths");
-            ui.label(job.plan.toolpaths.len().to_string());
-            ui.end_row();
-            ui.label("Cut length");
-            ui.label(mm_text(job.plan.cut_mm));
-            ui.end_row();
-            ui.label("Travel length");
-            ui.label(mm_text(job.plan.travel_mm));
-            ui.end_row();
-        });
+/// The plan's problem as a red hint card, in the words of the refusal.
+fn error_card(ui: &mut Ui, e: &CommandError, t: &Tokens) {
+    blocks::hint_card_with(
+        ui,
+        t,
+        None,
+        Some((super::report::nothing_title(false), PROBLEM_CARD)),
+        &person_text(e),
+        None,
+        true,
+        &[],
+    );
+}
+
+/// The card of the problem's title.
+pub const PROBLEM_CARD: &str =
+    "Something stops this cut. The text says what, and a button fixes it where FlatCraft can.";
+
+/// The label of the "Show me" button of a hint card.
+const SHOW_ME: &str = "Show me";
+
+/// Issues as hint cards, the most serious first: the issue's title, its
+/// message, and a button per fix plus "Show me" when it names objects.
+/// An issue without a fix says what to do.
+pub fn issue_cards(
+    ui: &mut Ui,
+    issues: &[&flatcraft_engine::report::Issue],
+    doc_id: u64,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) {
+    for (n, issue) in issues.iter().enumerate() {
+        if n > 0 {
+            ui.add_space(metrics::SPACE_4);
+        }
+        let fixes: Vec<_> = issue
+            .fixes
+            .iter()
+            .filter_map(|f| Some((f, super::report::fix_action(doc_id, f)?)))
+            .collect();
+        let mut buttons: Vec<blocks::HintButton> = fixes
+            .iter()
+            .map(|(f, _)| blocks::HintButton {
+                label: &f.label,
+                card: &f.description,
+                why: None,
+            })
+            .collect();
+        let show_me = !issue.object_ids.is_empty();
+        if show_me {
+            buttons.push(blocks::HintButton {
+                label: SHOW_ME,
+                card: super::report::SHOW_ME_HINT,
+                why: None,
+            });
+        }
+        let detail = fixes.is_empty().then_some(issue.hint.as_str());
+        let clicked = blocks::tone_card(
+            ui,
+            t,
+            None,
+            Some((issue.code.title(), &issue.hint)),
+            &issue.message,
+            &[],
+            detail,
+            blocks::Tone::of(issue.severity),
+            &buttons,
+        );
+        match clicked {
+            Some(i) if i < fixes.len() => actions.push(fixes[i].1.clone()),
+            Some(_) => actions.push(Action::ShowMe {
+                doc_id,
+                ids: issue.object_ids.clone(),
+            }),
+            None => {}
+        }
+    }
+}
+
+/// Why the plan failed, as hint cards: a red title line, then every
+/// reason with its fixes when the engine classified it, else the refusal.
+fn problem(
+    ui: &mut Ui,
+    st: &CutState,
+    e: &CommandError,
+    doc_id: u64,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) {
+    if st.issues.is_empty() {
+        error_card(ui, e, t);
+    } else {
+        reasons(ui, &st.issues, st.nothing_to_cut, doc_id, t, actions);
+    }
+}
+
+/// What stops the cut: a red title line and a hint card per reason.
+fn reasons(
+    ui: &mut Ui,
+    issues: &[flatcraft_engine::report::Issue],
+    nothing_to_cut: bool,
+    doc_id: u64,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) {
+    let title = super::report::nothing_title(nothing_to_cut);
+    let lead = if nothing_to_cut {
+        "The knife is ready, but nothing is in its way. The cards below say why."
+    } else {
+        "This is what stops the cut. The cards below say what to do."
+    };
+    // Only info (an empty document): a quiet line, nothing is wrong.
+    let quiet = issues
+        .iter()
+        .all(|i| i.severity == flatcraft_engine::report::Severity::Info);
+    let colour = if quiet { t.text_dim } else { t.danger };
+    let r = blocks::status_line(ui, title, colour);
+    super::groups::card(&r, title, lead, None, false);
+    let list = super::report::by_severity(issues.iter());
+    issue_cards(ui, &list, doc_id, t, actions);
+}
+
+/// The card of the legend.
+pub const LEGEND_CARD: &str =
+    "What the lines and areas on the mat mean. Hover a row to learn more.";
+
+/// Details without a plan (nothing to cut yet, or a problem stops it):
+/// what will show here, instead of rows of dots.
+pub const NO_PLAN: &str =
+    "No plan yet. Once there is something to cut, its paths and lengths show up here.";
+/// The card of that line.
+pub const NO_PLAN_CARD: &str = "Details lists the plan of the cut: how many paths, how far the knife cuts and how far it travels, and what the lines on the mat mean. It fills in as soon as the job has something to cut.";
+
+/// The names of the plan rows, in order.
+const PLAN_ROWS: [&str; 4] = ["Paths", "Weed paths", "Cut length", "Travel length"];
+
+/// The cards of the plan rows, in the order of [`PLAN_ROWS`].
+const PLAN_ROW_CARDS: [&str; 4] = [
+    "How many paths the knife cuts, weed paths included.",
+    "The weed box and weed lines in the cut, counted in Paths too. They are dashed blue on the mat and cut after the design. Change them in the Cut bar's Weeding group.",
+    "How far the knife cuts with the blade down.",
+    "How far the head moves with the blade up, between cuts.",
+];
+
+/// "3 paths · 601.5 mm".
+fn plan_summary(job: &JobResult) -> String {
+    let n = job.toolpaths_cut();
+    let paths = if n == 1 {
+        "1 path".to_string()
+    } else {
+        format!("{n} paths")
+    };
+    format!("{paths} · {}", mm_text(job.plan.cut_mm))
+}
+
+/// The plan rows: paths, weed paths, cut length and travel length.
+/// "Weed paths" always shows; dimmed, with the reason, while weeding is
+/// off.
+fn plan_rows(ui: &mut Ui, job: &JobResult, snap: &Snapshot) {
+    let why = weed_why(snap, job.plan.kept.sheet_kept_besides(|_| false));
+    let values = [
+        job.toolpaths_cut().to_string(),
+        weed_count(job).to_string(),
+        mm_text(job.plan.cut_mm),
+        mm_text(job.plan.travel_mm),
+    ];
+    for (i, name) in PLAN_ROWS.into_iter().enumerate() {
+        let dim = if i == 1 { why } else { None };
+        blocks::data_row(ui, name, PLAN_ROW_CARDS[i], &values[i], dim);
+    }
+}
+
+/// The plan rows while the plan of the latest change is built: the same
+/// rows (so nothing jumps), dimmed with "..." for every number.
+fn planning_rows(ui: &mut Ui) {
+    for (i, name) in PLAN_ROWS.into_iter().enumerate() {
+        blocks::data_row(ui, name, PLAN_ROW_CARDS[i], "...", Some(PLANNING_CARD));
+    }
+}
+
+/// "1 hint", "3 hints", "none".
+pub fn hints_summary(n: usize) -> String {
+    super::inspector::object::hints_summary(n)
+}
+
+/// How many weed paths are cut: the weed part of the job's cut
+/// toolpaths, so "Weed paths" and "Paths" count the same way.
+pub fn weed_count(job: &JobResult) -> usize {
+    job.cut_toolpaths()
+        .filter(|t| t.kind == flatcraft_path::ToolpathKind::Weed)
+        .count()
 }
 
 /// A length for the stats, like "200.5 mm".
@@ -291,104 +920,933 @@ pub fn mm_text(mm: f64) -> String {
     format!("{mm:.1} mm")
 }
 
-fn warnings(ui: &mut Ui, job: &JobResult, t: &Tokens) {
-    for w in &job.warnings {
-        ui.label(RichText::new(w).color(t.accent_cut));
+// ---------------------------------------------------------------- panel
+
+/// The id of the Details section.
+pub const DETAILS: &str = "cut.details";
+
+/// The card of the Details section.
+pub const DETAILS_CARD: &str = "The numbers of the planned cut, what the lines on the mat mean, your project notes, and help when a cut went wrong.";
+
+/// The heading of the Cut panel, and of the simulation view in it.
+pub const PANEL_TITLE: &str = "Cut";
+pub const SIMULATION_TITLE: &str = "Simulation";
+
+/// The button that leaves the simulation view, and its card.
+pub const BACK_TO_JOB: &str = "Back to the job";
+pub const BACK_TO_JOB_CARD: &str =
+    "Leaves the simulation and shows the planned cut again. Esc does the same. Nothing changes.";
+
+/// The quiet quality check's card: its title and hover card, its text,
+/// its text while the latest change is checked, and its button.
+pub const QUALITY_TITLE: &str = "Quality check";
+pub const QUALITY_CARD: &str = "When FlatCraft steers the blade itself (host knife compensation in the plotter profile), it runs a model of the drag knife in the background and checks where the blade tip really goes. When the plotter steers the blade itself, nothing is checked. A drag knife's tip trails a little behind the head, so a corner can come out short or a start off the line. This card shows only when something looks off. It never stops you: you can still send.";
+pub const QUALITY_CHECKING: &str = "Checking your latest change...";
+pub const QUALITY_SOMETHING: &str = "The simulation found something worth a look";
+pub const SHOW_IN_SIMULATOR: &str = "Show in Simulator";
+pub const SHOW_IN_SIMULATOR_CARD: &str = "Opens the simulation of this job right here: the grade, the worst spots (click one to zoom in) and the cut orders side by side. Nothing changes and nothing is cut. Back to the job or Esc returns.";
+
+/// The quality card's text for `n` worst spots: "The simulation found 2
+/// spots worth a look".
+pub fn quality_text(n: usize) -> String {
+    match n {
+        0 => QUALITY_SOMETHING.to_string(),
+        1 => "The simulation found 1 spot worth a look".to_string(),
+        n => format!("The simulation found {n} spots worth a look"),
     }
 }
 
-fn stage_panel(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut Vec<Action>) {
+/// The quiet quality check's card, when it found something (or checks
+/// again after it did). Its text keeps the height of the longest one, so
+/// its button stays in place.
+fn quality_card(
+    ui: &mut Ui,
+    st: &CutState,
+    snap: &Snapshot,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) {
+    use super::simulate::Quality;
+    let text = match st.sim.quality(snap) {
+        Quality::Quiet => return,
+        Quality::Found(n) => quality_text(n),
+        Quality::Checking => QUALITY_CHECKING.to_string(),
+    };
+    let many = quality_text(99);
+    let slot = [
+        text.as_str(),
+        many.as_str(),
+        QUALITY_CHECKING,
+        QUALITY_SOMETHING,
+    ];
+    let button = blocks::HintButton {
+        label: SHOW_IN_SIMULATOR,
+        card: SHOW_IN_SIMULATOR_CARD,
+        why: None,
+    };
+    let clicked = blocks::hint_card_slot(
+        ui,
+        t,
+        None,
+        Some((QUALITY_TITLE, QUALITY_CARD)),
+        &text,
+        &slot,
+        None,
+        false,
+        &[button],
+    );
+    if clicked == Some(0) {
+        actions.push(Action::ShowSimulation);
+    }
+    ui.add_space(metrics::SPACE_8);
+}
+
+/// The card of the simulation view's heading.
+pub const SIMULATION_CARD: &str = "Plays the cut with a model of the real knife. A drag knife's tip trails a little behind the head, so it can cut a corner short or start off the line. Green is on your line, amber close, red off. Compare the cut orders here, so you spot a torn corner before your vinyl does.";
+
+/// The Cut panel: its heading with the collapse button, the hints and the
+/// folded Details in a scroll area, and the Send button with its reason
+/// at the bottom. The Send block is laid out first, from the bottom, so
+/// nothing that comes and goes above it moves it.
+fn cut_panel(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut Vec<Action>) {
+    blocks::panel_spacing(ui);
+    let st = &app.ui.cut;
+    let planning = st.planning() && st.plan.is_none();
+    let note = planning.then_some((PLANNING, PLANNING_CARD));
+    if rails::header_with_note(ui, SidePanel::Cut, Side::Right, PANEL_TITLE, note) {
+        app.ui.prepare.panels.set_collapsed(SidePanel::Cut, true);
+    }
+    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+        send_block(ui, &app.ui.cut, snap, &app.tokens, actions);
+        ui.add_space(metrics::SPACE_8);
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt(("flatcraft-cut-panel", app.ui.cut.sim_view))
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    blocks::panel_spacing(ui);
+                    if app.ui.cut.sim_view {
+                        sim_body(ui, app, snap, actions);
+                    } else {
+                        cut_body(ui, app, snap, actions);
+                    }
+                });
+        });
+    });
+}
+
+/// The plan the panel's hint cards come from: the current plan, or while
+/// the plan of the latest change is built, the plan before (so the cards
+/// do not blink).
+pub fn shown_plan(st: &CutState) -> Option<&Plan> {
+    match &st.plan {
+        None if st.planning() => st.previous.as_ref(),
+        p => p.as_ref(),
+    }
+}
+
+/// The Cut panel's body: hint cards only when there is something to say
+/// (what stops the cut, the plan's hints, the iron-on reminder, the test
+/// cut), then the folded Details.
+fn cut_body(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut Vec<Action>) {
     let t = app.tokens;
     let st = &app.ui.cut;
-    let stage = st.stage;
-    heading(ui, &format!("{}. {}", stage.number(), stage.name()));
-    ui.add_space(t.spacing / 2.0);
-    match stage {
-        Stage::Device => {
-            settings::job(ui, &mut app.ui.prepare, snap, &t, actions);
-            if let Some(tr) = &app.ui.cut.transport {
-                ui.separator();
-                ui.label(RichText::new("Transport").font(fonts::semibold(13.0)));
-                ui.label(transport_text(tr, snap));
-            }
+    match shown_plan(st) {
+        Some(Err(e)) => {
+            problem(ui, st, e, snap.doc_id, &t, actions);
+            ui.add_space(metrics::SPACE_8);
         }
-        Stage::Path => match &st.plan {
-            Some(Ok(job)) => {
-                stats(ui, job, &t);
-                warnings(ui, job, &t);
-                ui.add_space(t.spacing);
-                ui.label(
-                    RichText::new(
-                        "Numbers show the cut order, dots the starts, arrows the direction and the dotted lines where the knife travels up.",
-                    )
-                    .color(t.text_dim),
-                );
-            }
-            Some(Err(e)) => error_box(ui, e, &t),
-            None => {}
-        },
-        Stage::Simulate => {
-            ui.label(SIMULATE_HINT);
+        Some(Ok(job)) if hint_cards(ui, job, snap.doc_id, &t, actions) => {
+            ui.add_space(metrics::SPACE_8);
         }
-        Stage::Send => {
-            let ok = matches!(st.plan, Some(Ok(_)));
-            if let Some(p) = &snap.plotter {
-                ui.label(RichText::new(&p.name).font(fonts::medium(13.0)));
-                ui.label(RichText::new(transport_text(&p.transport, snap)).color(t.text_dim));
-                ui.add_space(t.spacing / 2.0);
-            }
-            match &st.plan {
-                Some(Ok(job)) => {
-                    stats(ui, job, &t);
-                    ui.label(format!(
-                        "Speed {}, force {}, {}",
-                        job.settings.speed,
-                        job.settings.force,
-                        passes_text(job)
-                    ));
-                    warnings(ui, job, &t);
-                }
-                Some(Err(e)) => error_box(ui, e, &t),
-                None => {}
-            }
-            ui.add_space(t.spacing);
-            let label = send_label(snap);
-            let hint = if ok {
-                "Punch it, Chewie."
-            } else {
-                "Fix the problem above first."
-            };
-            let tex = super::icons::texture(ui.ctx(), super::icons::Icon::Send, super::ICON_SIZE);
-            let image = egui::Image::from_texture(egui::load::SizedTexture::new(
-                tex.id(),
-                Vec2::splat(super::ICON_SIZE),
-            ));
-            let r = ui
-                .add_enabled(ok, egui::Button::image_and_text(image, label.as_str()))
-                .on_hover_text(hint)
-                .on_disabled_hover_text(hint);
-            settings::set_name(ui, &r, &label);
-            if r.clicked() {
-                actions.push(Action::Send {
-                    doc_id: snap.doc_id,
-                });
-            }
-        }
+        Some(Ok(_)) | None => {}
+    }
+    quality_card(ui, st, snap, &t, actions);
+    super::materials::iron_on_reminder(ui, snap, &t, actions);
+    super::materials::test_cut_hint(ui, snap, &t, actions);
+    guide_section(ui, snap, &t, actions);
+    details_section(ui, st, snap, &t, actions);
+}
+
+// ---------------------------------------------------------------- reading guide
+
+/// The id of the "How to read this test" section.
+pub const GUIDE_SECTION: &str = "cut.guide";
+/// The card of that section.
+pub const GUIDE_CARD: &str = "Shows when the job holds a FlatCraft test sheet. It lists every numbered test: what to look at, what it means, and which setting to change in which direction. The same guide is in the project notes, so you can print it.";
+
+/// The heading of one test in the guide: "1 Peel test".
+pub fn guide_heading(t: &GuideTest) -> String {
+    format!("{} {}", t.number, t.name)
+}
+
+/// The label of the button a guide line has for its setting: "Force...".
+pub fn guide_link(setting: GuideSetting) -> String {
+    let name = setting.name();
+    let mut c = name.chars();
+    let first = c.next().map(|f| f.to_uppercase().collect::<String>());
+    format!("{}{}...", first.unwrap_or_default(), c.as_str())
+}
+
+/// The card of that button.
+pub fn guide_link_card(setting: GuideSetting) -> String {
+    let name = setting.name();
+    if setting.in_material() {
+        format!(
+            "Opens your material in Settings, where you change its {name} for good. Raise or lower it in small steps and cut the test again. To try a value for this job only, use the Material group of the Cut bar."
+        )
+    } else {
+        format!(
+            "Opens your plotter in Settings, where you change its {name}. Save the plotter as your own preset first, then change one value at a time and cut the test again."
+        )
     }
 }
 
-fn passes_text(job: &JobResult) -> String {
-    let passes = summary(job).passes;
-    if passes == 1 {
-        "1 pass".into()
+/// Why that button is dimmed: the job has no such preset.
+fn guide_link_why(setting: GuideSetting, snap: &Snapshot) -> Option<&'static str> {
+    if setting.in_material() {
+        snap.material.is_none().then_some(NO_MATERIAL)
     } else {
-        format!("{passes} passes")
+        snap.plotter.is_none().then_some(NO_PLOTTER)
     }
+}
+
+/// The numbers of the test sheet's tests in the job, worked out once per
+/// document state from its visible objects (empty when it holds none).
+pub fn sheet_tests(ui: &Ui, snap: &Snapshot) -> Vec<u8> {
+    let id = egui::Id::unique("flatcraft-test-sheet-tests");
+    let key = (snap.doc_id, snap.doc_rev);
+    type Memo = ((u64, u64), Vec<u8>);
+    if let Some((k, tests)) = ui.ctx().data(|d| d.get_temp::<Memo>(id))
+        && k == key
+    {
+        return tests;
+    }
+    let Some(Ok(input)) = &snap.job_input else {
+        return Vec::new();
+    };
+    let tests: Vec<u8> = flatcraft_engine::patterns::sheet_tests(
+        input
+            .objects
+            .iter()
+            .filter(|o| o.visible)
+            .flat_map(|o| o.geometry.iter()),
+    )
+    .into_iter()
+    .collect();
+    ui.ctx()
+        .data_mut(|d| d.insert_temp::<Memo>(id, (key, tests.clone())));
+    tests
+}
+
+/// "How to read this test": every test of the sheet in the job, with its
+/// lines and a button per line that opens the setting it names. Only when
+/// the job holds a test sheet.
+fn guide_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
+    let tests = sheet_tests(ui, snap);
+    if tests.is_empty() {
+        return;
+    }
+    let summary = format!("{} tests", tests.len());
+    blocks::section(
+        ui,
+        GUIDE_SECTION,
+        GUIDE_TITLE,
+        GUIDE_CARD,
+        &summary,
+        true,
+        |ui| {
+            blocks::note(ui, GUIDE_INTRO, t.text_dim);
+            for test in GUIDE.iter().filter(|g| tests.contains(&g.number)) {
+                ui.add_space(metrics::SPACE_8);
+                let heading = guide_heading(test);
+                let r = ui.label(
+                    RichText::new(&heading)
+                        .font(metrics::subsection_title())
+                        .color(t.text),
+                );
+                super::groups::card(&r, &heading, test.look, None, false);
+                blocks::note(ui, test.look, t.text_dim);
+                for (i, line) in test.lines.iter().enumerate() {
+                    ui.add_space(metrics::SPACE_4);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("{}: {}.", line.seen, line.fix))
+                                .size(metrics::TEXT_SECONDARY)
+                                .color(t.text),
+                        )
+                        .wrap(),
+                    );
+                    let label = guide_link(line.setting);
+                    let why = guide_link_why(line.setting, snap);
+                    let r = ui
+                        .push_id((test.number, i), |ui| {
+                            ui.add_enabled(why.is_none(), egui::Button::new(&label).small())
+                        })
+                        .inner;
+                    super::groups::card(&r, &label, &guide_link_card(line.setting), why, false);
+                    if r.clicked() {
+                        let target = if line.setting.in_material() {
+                            snap.material
+                                .as_ref()
+                                .map(|m| Action::EditMaterial(m.id.clone()))
+                        } else {
+                            snap.plotter
+                                .as_ref()
+                                .map(|p| Action::EditPlotter(p.id.clone()))
+                        };
+                        actions.extend(target);
+                    }
+                }
+            }
+            ui.add_space(metrics::ROW_GAP);
+        },
+        None,
+    );
+    ui.add_space(metrics::SPACE_8);
+}
+
+/// The plan's hints as cards: its warnings, then its issues with their fix
+/// buttons. A warning an issue says again (with a fix) is left out.
+/// Returns whether it showed any.
+fn hint_cards(
+    ui: &mut Ui,
+    job: &JobResult,
+    doc_id: u64,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) -> bool {
+    let warnings: Vec<&String> = job
+        .warnings
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| !job.covered_warnings.contains(i))
+        .map(|(_, w)| w)
+        .collect();
+    for (i, w) in warnings.iter().enumerate() {
+        if i > 0 {
+            ui.add_space(metrics::SPACE_4);
+        }
+        blocks::hint_card(ui, t, None, None, w, &[]);
+    }
+    if !job.issues.is_empty() {
+        if !warnings.is_empty() {
+            ui.add_space(metrics::SPACE_4);
+        }
+        let list = super::report::by_severity(job.issues.iter());
+        issue_cards(ui, &list, doc_id, t, actions);
+    }
+    !warnings.is_empty() || !job.issues.is_empty()
+}
+
+/// Details, open by default (still foldable; the fold is remembered like
+/// every section's): the plan's numbers, the legend, the project's notes
+/// and the troubleshooter.
+fn details_section(
+    ui: &mut Ui,
+    st: &CutState,
+    snap: &Snapshot,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) {
+    let planning = st.planning() && st.plan.is_none();
+    let job = st.job();
+    let mut summary = match &job {
+        _ if planning => PLANNING.to_string(),
+        Some(job) => plan_summary(job),
+        None => "not planned".to_string(),
+    };
+    // The project's notes are in here: the folded section says so.
+    if !snap.notes.trim().is_empty() {
+        summary.push_str(" · notes");
+    }
+    let live = if planning { PLANNING } else { "" };
+    blocks::section_live(
+        ui,
+        DETAILS,
+        "Details",
+        DETAILS_CARD,
+        &summary,
+        live,
+        true,
+        |ui| {
+            blocks::labels(ui, &PLAN_ROWS);
+            match &job {
+                Some(job) => plan_rows(ui, job, snap),
+                None if planning => planning_rows(ui),
+                None => {
+                    let r = blocks::note(ui, NO_PLAN, t.text_dim);
+                    super::groups::card(&r, "Details", NO_PLAN_CARD, None, false);
+                }
+            }
+            if let Some(job) = &job {
+                sub_title(ui, "Legend", LEGEND_CARD, t);
+                legend(ui, snap, job, t);
+                blocks::note(
+                    ui,
+                    "Numbers show the cut order, dots the starts and arrows the direction.",
+                    t.text_dim,
+                );
+            }
+            send_notes(ui, snap, t);
+            ui.add_space(metrics::SPACE_8);
+            let r = ui.button(super::troubleshoot::LABEL);
+            super::groups::card(
+                &r,
+                super::troubleshoot::TITLE,
+                super::troubleshoot::OPEN_HINT,
+                None,
+                false,
+            );
+            if r.clicked() {
+                actions.push(Action::Troubleshoot);
+            }
+            ui.add_space(metrics::ROW_GAP);
+        },
+    );
+}
+
+/// A small title inside a section, with its card.
+fn sub_title(ui: &mut Ui, title: &str, card: &str, t: &Tokens) {
+    ui.add_space(metrics::SPACE_4);
+    let r = ui.label(
+        RichText::new(title)
+            .font(metrics::subsection_title())
+            .color(t.text_dim),
+    );
+    super::groups::card(&r, title, card, None, false);
+}
+
+/// The simulation view's body: "Back to the job", the heading with the
+/// grade's status line, then the simulation's sections.
+fn sim_body(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut Vec<Action>) {
+    let t = app.tokens;
+    let b = ui.button(BACK_TO_JOB);
+    super::groups::card(&b, BACK_TO_JOB, BACK_TO_JOB_CARD, None, false);
+    if b.clicked() {
+        app.ui.cut.sim_view = false;
+    }
+    ui.add_space(metrics::SPACE_8);
+    let status = sim_status_line(&app.ui.cut, snap);
+    blocks::heading(ui, SIMULATION_TITLE, &status, SIMULATION_CARD);
+    let cut = &mut app.ui.cut;
+    match (&cut.plan, cut.sim.current(snap).cloned()) {
+        (Some(Err(e)), _) => problem(ui, cut, e, snap.doc_id, &t, actions),
+        (_, Some(Ok(cur))) => {
+            if let Some(at) = super::simulate::panel(ui, &mut cut.sim, &cur, snap, &t, actions) {
+                cut.view = super::simulate::centred(&cut.view, cut.canvas_rect, at);
+            }
+        }
+        (_, Some(Err(e))) => error_card(ui, &e, &t),
+        (_, None) if cut.sim.simulating() => {
+            super::simulate::running(ui, &mut cut.sim, snap, &t, actions)
+        }
+        (_, None) => {}
+    }
+}
+
+/// The status line of the simulation: the grade of the current state's
+/// simulation ("Good · 100 % on target"), "Not graded" in firmware mode,
+/// "Simulating..." while it runs (never the grade of the run before,
+/// which may be of another state), or what is missing.
+pub fn sim_status_line(st: &CutState, snap: &Snapshot) -> String {
+    use flatcraft_engine::simulate::SimMode;
+    if snap.plotter.is_none() {
+        return "Pick a plotter".into();
+    }
+    if snap.material.is_none() {
+        return "Pick a material".into();
+    }
+    match shown_plan(st) {
+        Some(Err(_)) if st.nothing_to_cut => return "Nothing to cut".into(),
+        Some(Err(_)) => return "Needs a fix".into(),
+        _ => {}
+    }
+    if super::simulate::mode_of(snap) == Some(SimMode::Firmware) {
+        return "Not graded".into();
+    }
+    match st.sim.current(snap) {
+        Some(Ok(c)) => match &c.run.result {
+            Some(r) => {
+                let m = &r.metrics;
+                match super::simulate::grade_reason(m) {
+                    Some(_) => super::simulate::grade_short(m),
+                    None => format!(
+                        "{} · {} % on target",
+                        super::simulate::grade_short(m),
+                        m.on_target_pct.round() as u32
+                    ),
+                }
+            }
+            None => "Not graded".into(),
+        },
+        Some(Err(_)) => "Could not simulate".into(),
+        None if st.sim.simulating() => super::simulate::SIMULATING.into(),
+        None => "Not run yet".into(),
+    }
+}
+
+// ---------------------------------------------------------------- send
+
+/// The card of the Send button.
+pub const SEND_CARD: &str = "Sends this job to the plotter named on the button. With File Output it writes the job as a file instead, and with a Simulator it only plays it: nothing is cut then.";
+
+/// Why Send is dimmed for a plotter on USB.
+pub use flatcraft_engine::job::USB_NOT_AVAILABLE as USB_SOON;
+
+/// Why Send is dimmed when something is missing.
+pub const NO_PLOTTER: &str = "Pick a plotter first, in the Cut bar under Machine.";
+pub const NO_MAT: &str = "Pick a mat first, in the Cut bar under Machine.";
+pub const NO_MATERIAL: &str = "Pick a material first, in the Cut bar under Material.";
+/// Why Send is dimmed when the plan failed.
+pub const FIX_FIRST: &str = "Fix the problem above first. The cards say what to do.";
+pub const NOTHING_TO_SEND: &str = "There is nothing to cut yet. The cards above say why.";
+/// Why Send is dimmed while a send of the job runs.
+pub const SENDING: &str = "Sending the job. Send is back when it is done.";
+/// Why Send is dimmed for a moment after a send.
+pub const SENT_JUST_NOW: &str =
+    "Sent just now. Send is back in a second, so a double click sends once.";
+/// How long Send rests after a send ([`SENT_JUST_NOW`]).
+pub const SEND_REST: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Why the job cannot be sent now, or `Ok` when it can: a plotter, a mat
+/// and a material are picked, the plan of the latest change is ready and
+/// has no problem (the plan of the snapshot's own input, never an older
+/// one), no send of it runs or just went out, and the plotter is not on
+/// USB (that comes later).
+pub fn send_gate(st: &CutState, snap: &Snapshot) -> Result<(), &'static str> {
+    let Some(p) = &snap.plotter else {
+        return Err(NO_PLOTTER);
+    };
+    if snap.mat.is_none() {
+        return Err(NO_MAT);
+    }
+    if snap.material.is_none() {
+        return Err(NO_MATERIAL);
+    }
+    match &st.plan {
+        Some(Err(_)) if st.nothing_to_cut => return Err(NOTHING_TO_SEND),
+        Some(Err(_)) => return Err(FIX_FIRST),
+        None => return Err(PLANNING_SEND),
+        Some(Ok(_)) => {}
+    }
+    let shown = match (&st.plan_key, &snap.job_input) {
+        (Some((d, shown)), Some(Ok(now))) => *d == snap.doc_id && shown == now,
+        _ => false,
+    };
+    if !shown {
+        return Err(PLANNING_SEND);
+    }
+    if let Some(why) = snap.send_rest {
+        return Err(why);
+    }
+    if matches!(p.transport, TransportSpec::Usb { .. }) {
+        return Err(USB_SOON);
+    }
+    Ok(())
+}
+
+/// The line under the Send button when it can be pressed, for a file, a
+/// simulator and a plotter.
+pub const READY_FILE: &str = "Ready. The job is written as a file: nothing is cut.";
+pub const READY_SIMULATOR: &str =
+    "Ready. The simulator plays the job: nothing is cut, no file is written.";
+pub const READY_PLOTTER: &str = "Ready. Load the mat and punch it, Chewie.";
+
+/// Every line the Send button's line can show, for its fixed height.
+pub const SEND_LINES: [&str; 12] = [
+    READY_FILE,
+    READY_SIMULATOR,
+    READY_PLOTTER,
+    NO_PLOTTER,
+    NO_MAT,
+    NO_MATERIAL,
+    FIX_FIRST,
+    NOTHING_TO_SEND,
+    PLANNING_SEND,
+    SENDING,
+    SENT_JUST_NOW,
+    USB_SOON,
+];
+
+/// The line under a Send button that can be pressed.
+pub fn ready_line(snap: &Snapshot) -> &'static str {
+    match snap.plotter.as_ref().map(|p| &p.transport) {
+        Some(TransportSpec::Simulator) => READY_SIMULATOR,
+        Some(TransportSpec::File { .. }) => READY_FILE,
+        _ => READY_PLOTTER,
+    }
+}
+
+/// The Send button, named after the device, with its line under it: why
+/// it is dimmed, or what happens. Laid out from the bottom up.
+fn send_block(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
+    let gate = send_gate(st, snap);
+    let line = match gate {
+        Ok(()) => ready_line(snap),
+        Err(why) => why,
+    };
+    let w = ui.available_width();
+    send_line(ui, line, &SEND_LINES, w, t);
+    ui.add_space(metrics::SPACE_4);
+    send_button(ui, snap, gate, w, t, actions);
+}
+
+/// The line under a Send button, `w` wide. It keeps the height of the
+/// tallest of `lines` at this width, so the button never moves when the
+/// plan lands or a gate changes.
+fn send_line(ui: &mut Ui, line: &str, lines: &[&str], w: f32, t: &Tokens) {
+    let wrapped = |text: &str| {
+        ui.painter()
+            .layout(text.to_string(), metrics::secondary(), t.text_dim, w)
+    };
+    let slot = lines
+        .iter()
+        .map(|l| wrapped(l).size().y)
+        .fold(0.0f32, f32::max);
+    let galley = wrapped(line);
+    let (rect, r) = ui.allocate_exact_size(Vec2::new(w, slot), Sense::hover());
+    ui.painter().galley(rect.left_top(), galley, t.text_dim);
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Label, true, line));
+    settings::set_name(ui, &r, line);
+    super::groups::card(&r, "Send", line, None, false);
+}
+
+/// The compact Send's own text for a reason that points at the Cut
+/// panel's cards: in a narrow window they are folded into the rail, not
+/// above the button.
+pub fn compact_reason(why: &'static str) -> &'static str {
+    match why {
+        FIX_FIRST => COMPACT_FIX_FIRST,
+        NOTHING_TO_SEND => COMPACT_NOTHING_TO_SEND,
+        other => other,
+    }
+}
+
+/// [`FIX_FIRST`] in the compact Send.
+pub const COMPACT_FIX_FIRST: &str =
+    "Fix the problem first. Open the Cut panel on the right: its cards say what to do.";
+/// [`NOTHING_TO_SEND`] in the compact Send.
+pub const COMPACT_NOTHING_TO_SEND: &str =
+    "There is nothing to cut yet. Open the Cut panel on the right: its cards say why.";
+
+/// Every line the compact Send's line can show, for its fixed height.
+fn compact_lines() -> Vec<&'static str> {
+    SEND_LINES.iter().map(|l| compact_reason(l)).collect()
+}
+
+/// The Send button itself, `w` wide: the workspace's one filled button,
+/// in the cut magenta with dark text while it can be pressed, a plain
+/// dimmed button with its reason in the card while it cannot. The Cut
+/// panel and the compact Send of a narrow window both use it.
+pub fn send_button(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    gate: Result<(), &'static str>,
+    w: f32,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) -> egui::Response {
+    let label = send_label(snap);
+    // A long plotter name is shortened with "..." so the button keeps its
+    // width; its accessible name and its card keep the whole name.
+    let room =
+        w - super::ICON_SIZE - 2.0 * ui.spacing().button_padding.x - ui.spacing().icon_spacing;
+    let shown = fit_text(ui, &label, room);
+    let ready = gate.is_ok();
+    let (fill, ink) = t.cut_button();
+    let tex = if ready {
+        super::icons::texture_colored(ui.ctx(), super::icons::Icon::Send, super::ICON_SIZE, ink)
+    } else {
+        super::icons::texture(ui.ctx(), super::icons::Icon::Send, super::ICON_SIZE)
+    };
+    let image = egui::Image::from_texture(egui::load::SizedTexture::new(
+        tex.id(),
+        Vec2::splat(super::ICON_SIZE),
+    ));
+    let mut button = egui::Button::image_and_text(
+        image,
+        if ready {
+            RichText::new(shown.as_str()).color(ink).strong()
+        } else {
+            RichText::new(shown.as_str())
+        },
+    )
+    .min_size(Vec2::new(w, metrics::CONTROL));
+    if ready {
+        button = button.fill(fill).stroke(egui::Stroke::new(1.0, fill));
+    }
+    let r = ui.add_enabled(ready, button);
+    let card = match &snap.plotter {
+        Some(p) => format!(
+            "{SEND_CARD} Sends to: {}. {SEND_KEY_NOTE}",
+            transport_text(&p.transport, snap)
+        ),
+        None => format!("{SEND_CARD} {SEND_KEY_NOTE}"),
+    };
+    super::groups::card(&r, &label, &card, gate.err(), false);
+    settings::set_name(ui, &r, &label);
+    if r.clicked() {
+        send(snap, actions);
+    }
+    r
+}
+
+/// `text` as it fits in `width` points in the button font (strong, which
+/// is the wider of the two looks), shortened at the end with "..." when
+/// it does not.
+pub fn fit_text(ui: &Ui, text: &str, width: f32) -> String {
+    let fits = |t: &str| {
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let g = ui
+            .painter()
+            .layout_no_wrap(t.to_string(), font, egui::Color32::WHITE);
+        // Strong text is drawn a touch wider; leave a little room.
+        g.size().x * 1.05 <= width
+    };
+    if fits(text) {
+        return text.to_string();
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut n = chars.len();
+    while n > 1 {
+        n -= 1;
+        let mut t: String = chars[..n].iter().collect::<String>().trim_end().to_string();
+        t.push_str("...");
+        if fits(&t) {
+            return t;
+        }
+    }
+    "...".to_string()
+}
+
+/// What the Send button and the compact Send do: send the job to the
+/// plotter the button names (the send folds the test cut card).
+pub fn send(snap: &Snapshot, actions: &mut Vec<Action>) {
+    actions.push(Action::Send {
+        doc_id: snap.doc_id,
+        plotter_id: snap.job.plotter_id.clone(),
+    });
+}
+
+/// The Send key's line in the Send button's card.
+pub const SEND_KEY_NOTE: &str = "Key: Cmd+Enter (Ctrl+Enter on Windows and Linux).";
+
+/// Why the Send key did nothing while a field is being typed in.
+pub const SEND_KEY_FINISH_TYPING: &str =
+    "Finish the value you are typing first: press Enter or Tab, then send.";
+
+/// Why the Send key did nothing outside Cut.
+pub const SEND_KEY_ONLY_IN_CUT: &str =
+    "Send works in Cut. Press Cmd+3 (Ctrl+3) to go there and check the job first.";
+
+/// The legend rows of the planned cut: name and hover card.
+pub const LEGEND_CUT: (&str, &str) = (
+    "Cut",
+    "Solid lines are the cuts of your design. The blade goes down and cuts along them.",
+);
+pub const LEGEND_WEED: (&str, &str) = (
+    "Weed box and lines",
+    "Dashed blue lines are the weed box and weed lines: extra cuts through the waste only, so it peels off easily after the cut. Change them in the Cut bar's Weeding group.",
+);
+pub const LEGEND_TRAVEL: (&str, &str) = (
+    "Travel",
+    "Dotted lines are where the knife moves up, from the end of one cut to the start of the next. Nothing is cut there.",
+);
+
+pub const LEGEND_KEPT: (&str, &str) = (
+    "Kept",
+    "Plain paper is what you keep after cutting: the shapes of a sticker, the sheet of a stencil. The blade never starts or overshoots in it. Each object's Keep setting in Prepare decides what is kept.",
+);
+pub const LEGEND_WASTE: (&str, &str) = (
+    "Waste",
+    "Hatched areas are waste: the part you throw away after cutting. Lead-ins, the short moves that turn the blade before a cut, and weed lines only go here.",
+);
+
+/// Why the weed row of the legend and the weed path count are dimmed.
+pub const WEEDING_OFF: &str = "Weeding is off. Turn it on in the Cut bar's Weeding group.";
+
+/// True when the shared sheet is kept (an object set to Stencil or Both
+/// with a closed cut): the plan's own rule when the plan is current for
+/// `snap`, else the document's guess ([`settings::sheet_kept`]).
+pub fn sheet_kept_now(cut: &CutState, snap: &Snapshot) -> bool {
+    match (&snap.job_input, cut.job()) {
+        (Some(Ok(_)), Some(job)) => job.plan.kept.sheet_kept_besides(|_| false),
+        _ => settings::sheet_kept(snap),
+    }
+}
+
+/// Why the weed row and the weed path count are dimmed, if they are:
+/// weeding is off, or an object keeps the sheet so nothing is waste to
+/// weed.
+pub fn weed_why(snap: &Snapshot, sheet_kept: bool) -> Option<&'static str> {
+    if !snap.job.weed.any() {
+        Some(WEEDING_OFF)
+    } else if sheet_kept {
+        Some(settings::SHEET_KEPT_NO_WEEDING)
+    } else {
+        None
+    }
+}
+
+/// How a legend sample is drawn.
+#[derive(Clone, Copy)]
+pub enum LegendSample {
+    Solid,
+    Dashed,
+    Dotted,
+    /// A swatch of kept paper.
+    Kept,
+    /// A swatch of hatched waste.
+    Waste,
+    /// A thin line (the head's path in the simulation).
+    Thin,
+    /// A thick line (the alignment stroke).
+    Thick,
+    /// A worst spot's ring.
+    Ring,
+}
+
+/// One legend row: its name and card, its sample, its colour, and why it
+/// is dimmed (`None` while it applies).
+pub type LegendRow<'a> = ((&'a str, &'a str), LegendSample, Color32, Option<&'a str>);
+
+/// A small legend of the Path view: a short line of each kind, drawn on
+/// the mat colour with the canvas's own strokes and colours. The weed row
+/// is dimmed, with the reason, while weeding is off.
+fn legend(ui: &mut Ui, snap: &Snapshot, job: &JobResult, t: &Tokens) {
+    use LegendSample as S;
+    let mat = canvas::mat_rgb(snap);
+    let contrast = canvas::rgb(canvas::contrast_colour(mat));
+    let weed_why = weed_why(snap, job.plan.kept.sheet_kept_besides(|_| false));
+    let rows = [
+        (
+            LEGEND_CUT,
+            S::Solid,
+            canvas::rgb(canvas::cut_colour(mat)),
+            None,
+        ),
+        (LEGEND_WEED, S::Dashed, canvas::weed_rgb(mat, t), weed_why),
+        (
+            LEGEND_TRAVEL,
+            S::Dotted,
+            plan_colour(plan_look(PlanLine::Travel), (contrast, contrast, contrast)),
+            None,
+        ),
+        (LEGEND_KEPT, S::Kept, t.kept_paper, None),
+        (
+            LEGEND_WASTE,
+            S::Waste,
+            super::kept::hatch_colour(mat, t),
+            None,
+        ),
+    ];
+    legend_rows(ui, mat, contrast, &rows);
+}
+
+/// Draws legend rows on the mat colour `mat`; `contrast` is the mat's
+/// contrast colour.
+pub fn legend_rows(ui: &mut Ui, mat: [u8; 3], contrast: Color32, rows: &[LegendRow]) {
+    ui.scope(|ui| legend_lines(ui, mat, contrast, rows));
+}
+
+/// [`legend_rows`] as data lines: one text line high, ROW_GAP apart.
+fn legend_lines(ui: &mut Ui, mat: [u8; 3], contrast: Color32, rows: &[LegendRow]) {
+    let line = metrics::line_height(ui, &metrics::body());
+    ui.spacing_mut().interact_size.y = line;
+    for &((name, hint), sample, colour, why) in rows {
+        let on = why.is_none();
+        // A dimmed row fades its sample like egui fades a disabled label.
+        let fade = if on { 1.0 } else { 0.4 };
+        let colour = colour.gamma_multiply(fade);
+        ui.horizontal(|ui| {
+            let (rect, r) = ui.allocate_exact_size(metrics::LEGEND_SWATCH, Sense::hover());
+            let p = ui.painter();
+            p.rect_filled(rect, 3.0, canvas::rgb(mat).gamma_multiply(fade));
+            let line = [
+                rect.left_center() + Vec2::new(5.0, 0.0),
+                rect.right_center() - Vec2::new(5.0, 0.0),
+            ];
+            match sample {
+                LegendSample::Solid => {
+                    p.line_segment(line, Stroke::new(1.5, colour));
+                }
+                LegendSample::Thin => {
+                    p.line_segment(line, Stroke::new(1.0, colour));
+                }
+                LegendSample::Thick => {
+                    p.line_segment(line, Stroke::new(3.0, colour));
+                }
+                LegendSample::Dashed => {
+                    let look = plan_look(PlanLine::Weed);
+                    plan_stroke(p, &line, look, colour, look.width);
+                }
+                LegendSample::Dotted => {
+                    let look = plan_look(PlanLine::Travel);
+                    plan_stroke(p, &line, look, colour, look.width);
+                }
+                LegendSample::Ring => {
+                    p.circle_stroke(rect.center(), 5.5, Stroke::new(2.0, colour));
+                }
+                LegendSample::Kept => {
+                    // Outlined, so paper reads on a paper mat too.
+                    p.rect(
+                        rect.shrink(3.0),
+                        2.0,
+                        colour,
+                        Stroke::new(1.0, contrast.gamma_multiply(0.35)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                LegendSample::Waste => {
+                    super::kept::hatch(p, rect.shrink(3.0), colour);
+                }
+            }
+            super::groups::card(&r, name, hint, why, false);
+            ui.add_space(metrics::SPACE_8);
+            let l = ui.add_enabled(on, egui::Label::new(name));
+            super::groups::card(&l, name, hint, why, false);
+        });
+        ui.add_space(metrics::ROW_GAP);
+    }
+}
+
+/// The card of the Notes title in Details.
+pub const SEND_NOTES_HINT: &str = "The notes you keep with this project, right before you cut, so nothing is forgotten. Edit them in Prepare, under Objects.";
+
+/// The project's notes in Details, under a "Notes" title. Nothing shows
+/// when the project has no notes.
+fn send_notes(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
+    let notes = snap.notes.trim();
+    if notes.is_empty() {
+        return;
+    }
+    sub_title(ui, "Notes", SEND_NOTES_HINT, t);
+    egui::Frame::new()
+        .fill(t.surface)
+        .corner_radius(t.radius)
+        .inner_margin(metrics::CARD_PAD)
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(egui::Label::new(snap.notes.trim_end()).wrap());
+        });
 }
 
 // ---------------------------------------------------------------- canvas
 
 /// The mat with the toolpaths on top. Only pan and zoom: Cut edits nothing.
+/// The cuts of the last plan, faded, while the plan of the latest change
+/// is built. No order numbers, starts or travel: they may be gone.
+fn draw_previous(painter: &egui::Painter, view: &CanvasView, job: &JobResult, colour: Color32) {
+    let stroke = Stroke::new(1.0, colour.gamma_multiply(0.35));
+    for tp in &job.plan.toolpaths {
+        let points: Vec<Pos2> = tp.points.iter().map(|p| view.mm_to_screen(*p)).collect();
+        if points.len() > 1 {
+            painter.add(egui::Shape::line(points, stroke));
+        }
+    }
+}
+
 fn cut_canvas(
     ui: &mut Ui,
     rect: Rect,
@@ -418,10 +1876,49 @@ fn cut_canvas(
     let painter = ui.painter_at(rect);
     let view = st.view;
     let (mat_rgb, contrast) = canvas::draw_mat(&painter, rect, snap, &view, show_grid, t);
-    let job = st.job().filter(|_| st.stage != Stage::Device);
+    let sim_view = st.sim_view;
+    // Kept material and waste, under everything the plan draws, unless
+    // the Show group hides it (the simulation always shows it).
+    if let (Some(job), Some(area), true) = (st.job(), snap.area, st.show.kept || sim_view) {
+        st.kept
+            .draw(ui.ctx(), &painter, &view, &job, area, mat_rgb, t);
+    }
+    let job = st.job();
+    // While the plan of the latest change is built, the last plan shows
+    // faded under a note; it never counts. The simulation shows its own.
+    let previous = match &st.previous {
+        Some(Ok(prev)) if job.is_none() && st.planning() && !sim_view => Some(prev.clone()),
+        _ => None,
+    };
+    if let Some(prev) = &previous {
+        draw_previous(&painter, &view, prev, contrast);
+        let galley = painter.layout_no_wrap(
+            PLANNING.to_string(),
+            fonts::medium(metrics::TEXT_SECONDARY),
+            t.text_dim,
+        );
+        let at = rect.left_top()
+            + Vec2::new(
+                canvas::RULER + metrics::SPACE_8,
+                canvas::RULER + metrics::SPACE_8,
+            );
+        painter.galley(at, galley, t.text_dim);
+    }
     let faded = if job.is_some() { 0.3 } else { 1.0 };
-    canvas::draw_objects(&painter, snap, &view, mat_rgb, faded, |_| None);
-    if let Some(job) = &job {
+    // The toolpaths on top are the cut; under them the objects show as
+    // drawn, so the two read apart.
+    canvas::draw_objects(
+        &painter,
+        snap,
+        &view,
+        mat_rgb,
+        faded,
+        canvas::ObjectLayer::UnderToolpaths,
+        |_| None,
+    );
+    if sim_view {
+        sim_canvas(ui, &painter, rect, snap, st, t, (mat_rgb, contrast));
+    } else if let Some(job) = &job {
         let visible = st.visible_toolpaths();
         let crowded = draw_toolpaths(
             &painter,
@@ -429,67 +1926,169 @@ fn cut_canvas(
             rect,
             job,
             visible,
-            contrast,
+            (
+                contrast,
+                canvas::rgb(canvas::cut_colour(mat_rgb)),
+                canvas::weed_rgb(mat_rgb, t),
+            ),
             &mut st.labels,
+            st.show,
         );
         if crowded {
-            painter.text(
-                rect.left_bottom() + Vec2::new(canvas::RULER + t.spacing, -t.spacing),
-                Align2::LEFT_BOTTOM,
-                ZOOM_HINT,
-                fonts::medium(12.0),
+            // Above the notices while they show there, so both stay
+            // readable, and always inside the canvas.
+            let galley = painter.layout_no_wrap(
+                ZOOM_HINT.to_string(),
+                fonts::medium(metrics::TEXT_SECONDARY),
                 t.text_dim,
             );
+            let size = galley.size();
+            let at =
+                rect.left_bottom() + Vec2::new(canvas::RULER + metrics::SPACE_8, -metrics::SPACE_8);
+            let hint =
+                egui::Rect::from_min_max(at - Vec2::new(0.0, size.y), at + Vec2::new(size.x, 0.0));
+            let at = match super::toasts::stack_rect(ui.ctx()) {
+                Some(n) if n.intersects(hint) => egui::pos2(at.x, n.top() - metrics::SPACE_8),
+                _ => at,
+            };
+            let lowest_top = rect.top() + canvas::RULER + metrics::SPACE_8 + size.y;
+            let at = egui::pos2(
+                at.x,
+                at.y.max(lowest_top).min(rect.bottom() - metrics::SPACE_8),
+            );
+            painter.galley(at - Vec2::new(0.0, size.y), galley, t.text_dim);
         }
     }
-    canvas::draw_area(&painter, rect, snap, &view, t, contrast);
+    canvas::draw_area(&painter, snap, &view, t, contrast);
     canvas::draw_rulers(&painter, rect, &view, t);
 }
 
+/// The simulation view on the canvas: the simulation of the current state
+/// up to the timeline's time with its worst spots ringed, or the one
+/// before faded under a note while it runs.
+fn sim_canvas(
+    ui: &Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    snap: &Snapshot,
+    st: &mut CutState,
+    t: &Tokens,
+    (mat, contrast): ([u8; 3], Color32),
+) {
+    use super::simulate::{self as sim, DrawInput};
+    let input = |view, t_mm, faded| DrawInput {
+        view,
+        mat,
+        contrast,
+        t,
+        t_mm,
+        faded,
+    };
+    match st.sim.current(snap).cloned() {
+        Some(Ok(cur)) => {
+            let view = st.view;
+            // While FlatCraft's correction is compared, its tip path stands
+            // in for the sent path, and the note says which one shows.
+            if let Some(host) = st.sim.host_shown(snap) {
+                st.sim.drawn_down =
+                    sim::draw(painter, &host, &input(&view, st.sim.clock.t_mm, false));
+                sim::canvas_note(painter, rect, sim::HOST_CANVAS, t);
+                return;
+            }
+            st.sim.drawn_down =
+                sim::draw(painter, &cur.run, &input(&view, st.sim.clock.t_mm, false));
+            if cur.run.result.is_none() {
+                sim::canvas_note(painter, rect, sim::FIRMWARE_CANVAS, t);
+            }
+            if let Some(at) = sim::rings(ui, painter, rect, &view, &cur.spots) {
+                st.view = sim::centred(&view, rect, at);
+            }
+        }
+        _ => {
+            st.sim.drawn_down = (0, 0);
+            if st.sim.simulating() {
+                if let Some(prev) = st.sim.previous.clone() {
+                    sim::draw(painter, &prev, &input(&st.view, f64::INFINITY, true));
+                }
+                sim::canvas_note(painter, rect, sim::SIMULATING, t);
+            }
+        }
+    }
+}
+
 /// Draws the first `visible` toolpaths: the cut lines, dotted travel moves
-/// from the device home, a start dot, a direction arrow and the order number.
-/// Everything is in the mat's contrast colour, so it reads on any mat.
+/// from the device home, a start dot, a direction arrow and the order
+/// number. `show` leaves out the order (numbers, dots and arrows), the
+/// travel and the weed paths. Returns true when the order numbers are
+/// left out because too many starts are on screen.
+/// Cut moves, start dots and arrows are in the cut magenta (`cut`), weed
+/// paths dashed in the weed blue (`weed`), travel and the order numbers in
+/// the mat's contrast colour, so all read on any mat.
+#[allow(clippy::too_many_arguments)]
 fn draw_toolpaths(
     painter: &egui::Painter,
     view: &CanvasView,
     rect: Rect,
     job: &Arc<JobResult>,
     visible: usize,
-    contrast: Color32,
+    (contrast, cut, weed): (Color32, Color32, Color32),
     cache: &mut LabelCache,
+    show: CutShow,
 ) -> bool {
     let paths = &job.plan.toolpaths;
-    let travel = contrast.gamma_multiply(0.7);
+    let inks = (contrast, cut, weed);
+    let travel_look = plan_look(PlanLine::Travel);
+    let travel = plan_colour(travel_look, inks);
     let font = fonts::medium(10.0);
     let mut at = job.plan.home;
     // On-screen starts with their order number and direction.
     let mut starts: Vec<(usize, Pos2)> = Vec::new();
     let mut arrows: Vec<(Pos2, Vec2)> = Vec::new();
+    // The travel after a hidden weed path starts where nothing is drawn:
+    // it is left out too.
+    let mut after_hidden = false;
     for (i, tp) in paths.iter().take(visible).enumerate() {
         let Some(first) = tp.points.first().copied() else {
             continue;
         };
         let a = view.mm_to_screen(at);
         let start = view.mm_to_screen(first);
-        painter.extend(egui::Shape::dotted_line(&[a, start], travel, 5.0, 0.9));
+        at = *tp.points.last().unwrap_or(&first);
+        let weed_path = tp.kind == flatcraft_path::ToolpathKind::Weed;
+        if weed_path && !show.weed {
+            after_hidden = true;
+            continue;
+        }
+        let from_hidden = std::mem::take(&mut after_hidden);
+        if show.travel && !from_hidden {
+            plan_stroke(painter, &[a, start], travel_look, travel, travel_look.width);
+        }
         let pts = screen_polyline(view, &tp.points);
+        let look = plan_look(flatcraft_engine::preview::plan_line(tp.kind));
         // The newest drawn path stands out while the timeline is scrubbed.
         let width = if i + 1 == visible && visible < paths.len() {
-            2.5
+            look.width + 1.0
         } else {
-            1.5
+            look.width
         };
         // A closed toolpath already returns to its start and runs on by
         // the overcut, so it is drawn as the open line it is cut as.
         if let Some(next) = pts.iter().find(|p| p.distance(start) > 0.5) {
             arrows.push((start, (*next - start).normalized()));
         }
-        painter.add(egui::Shape::line(pts, Stroke::new(width, contrast)));
-        painter.circle_filled(start, 3.0, contrast);
+        // Weed paths are dashed, so they read apart from the design
+        // (solid) and the travel (dotted): the table the picture uses.
+        plan_stroke(painter, &pts, look, plan_colour(look, inks), width);
+        if !show.order {
+            continue;
+        }
+        painter.circle_filled(start, 3.0, cut);
         if rect.contains(start) {
             starts.push((i + 1, start));
         }
-        at = *tp.points.last().unwrap_or(&first);
+    }
+    if !show.order {
+        return false;
     }
     let key = LabelKey {
         plan: job.clone(),
@@ -501,7 +2100,7 @@ fn draw_toolpaths(
         return true;
     };
     for (start, dir) in arrows {
-        painter.arrow(start + dir * 4.0, dir * 12.0, Stroke::new(1.5, contrast));
+        painter.arrow(start + dir * 4.0, dir * 12.0, Stroke::new(1.5, cut));
     }
     for l in labels.iter() {
         painter.text(l.at, Align2::LEFT_BOTTOM, &l.text, font.clone(), contrast);
@@ -519,7 +2118,10 @@ pub struct Label {
 }
 
 /// Where the order numbers go. Starts within 1 point of each other share
-/// one label ("6, 17"); a label that would cover another moves below it.
+/// one label ("6, 17"). A label sits above and right of its start; when
+/// that spot covers another label or another start's dot, it tries the
+/// other corners (below right, above left, below left), and only then
+/// moves down below what it covered, so numbers never sit on each other.
 pub fn place_labels(starts: &[(usize, Pos2)]) -> Vec<Label> {
     fn bounds(at: Pos2, text: &str) -> Rect {
         Rect::from_min_max(
@@ -527,6 +2129,8 @@ pub fn place_labels(starts: &[(usize, Pos2)]) -> Vec<Label> {
             Pos2::new(at.x + LABEL_CHAR_W * text.len() as f32, at.y),
         )
     }
+    // A start's dot and the root of its arrow.
+    let dot = |p: Pos2| Rect::from_center_size(p, Vec2::splat(2.0 * LABEL_DOT));
     let mut out: Vec<Label> = Vec::new();
     for (n, start) in starts {
         if let Some(l) = out.iter_mut().find(|l| l.start.distance(*start) <= 1.0) {
@@ -534,7 +2138,25 @@ pub fn place_labels(starts: &[(usize, Pos2)]) -> Vec<Label> {
             continue;
         }
         let text = n.to_string();
-        let mut at = *start + LABEL_OFFSET;
+        let w = LABEL_CHAR_W * text.len() as f32;
+        let free = |at: Pos2, out: &[Label]| {
+            let mine = bounds(at, &text);
+            !out.iter().any(|l| bounds(l.at, &l.text).intersects(mine))
+                && !starts
+                    .iter()
+                    .any(|(_, p)| p.distance(*start) > 1.0 && dot(*p).intersects(mine))
+        };
+        let corners = [
+            *start + LABEL_OFFSET,
+            *start + Vec2::new(LABEL_OFFSET.x, LABEL_H - LABEL_OFFSET.y),
+            *start + Vec2::new(-LABEL_OFFSET.x - w, LABEL_OFFSET.y),
+            *start + Vec2::new(-LABEL_OFFSET.x - w, LABEL_H - LABEL_OFFSET.y),
+        ];
+        let mut at = corners
+            .iter()
+            .copied()
+            .find(|c| free(*c, &out))
+            .unwrap_or(corners[0]);
         // Each move puts the label below one it covered, so this ends
         // after at most one move per placed label.
         for _ in 0..=out.len() {
@@ -650,6 +2272,32 @@ mod tests {
         assert_eq!(far[1].at, Pos2::new(200.0, 0.0) + LABEL_OFFSET);
     }
 
+    /// A number never sits on another start's dot: crowded starts (the
+    /// "9" and "10" of two tags meeting at one corner) take another
+    /// corner, and no two labels or a label and a dot overlap.
+    #[test]
+    fn crowded_numbers_keep_off_each_other_and_the_dots() {
+        let starts = [
+            (9, Pos2::new(100.0, 100.0)),
+            (10, Pos2::new(104.0, 104.0)),
+            (11, Pos2::new(108.0, 96.0)),
+            (12, Pos2::new(96.0, 108.0)),
+        ];
+        let labels = place_labels(&starts);
+        assert_eq!(labels.len(), 4);
+        for (i, a) in labels.iter().enumerate() {
+            for b in &labels[i + 1..] {
+                assert!(!label_box(a).intersects(label_box(b)), "{a:?} covers {b:?}");
+            }
+            for (_, p) in &starts {
+                if p.distance(a.start) > 1.0 {
+                    let d = Rect::from_center_size(*p, Vec2::splat(2.0 * LABEL_DOT));
+                    assert!(!label_box(a).intersects(d), "{a:?} covers the dot at {p:?}");
+                }
+            }
+        }
+    }
+
     /// A real plan: a square on the default plotter.
     fn plan() -> Arc<JobResult> {
         let dir = tempfile::tempdir().unwrap();
@@ -723,6 +2371,143 @@ mod tests {
             cache
                 .get(key(MAX_LABELS, 2.0), &many[..MAX_LABELS])
                 .is_some()
+        );
+    }
+
+    /// The travel dots drawn for `job` with `show`: the centres of the
+    /// dotted travel lines (circles in the travel colour).
+    fn travel_dots(job: &Arc<JobResult>, show: CutShow) -> Vec<Pos2> {
+        let ctx = egui::Context::default();
+        let contrast = Color32::WHITE;
+        let travel = plan_colour(plan_look(PlanLine::Travel), (contrast, contrast, contrast));
+        let view = CanvasView {
+            offset: Vec2::ZERO,
+            px_per_mm: 2.0,
+        };
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter().clone();
+            draw_toolpaths(
+                &painter,
+                &view,
+                rect,
+                job,
+                job.plan.toolpaths.len(),
+                (contrast, Color32::RED, Color32::BLUE),
+                &mut LabelCache::default(),
+                show,
+            );
+        });
+        out.textures_delta.clear();
+        out.shapes
+            .into_iter()
+            .filter_map(|c| match c.shape {
+                egui::Shape::Circle(c) if c.fill == travel => Some(c.center),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// With the weed paths hidden, no travel starts at the end of one.
+    #[test]
+    fn no_travel_starts_at_a_hidden_weed_path() {
+        let mut job = (*PLAN.with(Arc::clone)).clone();
+        let square = job.plan.toolpaths[0].clone();
+        let mut weed = square.clone();
+        weed.kind = flatcraft_path::ToolpathKind::Weed;
+        weed.points = vec![kurbo::Point::new(60.0, 60.0), kurbo::Point::new(80.0, 60.0)];
+        job.plan.toolpaths = vec![square.clone(), weed, square];
+        let job = Arc::new(job);
+        let weed_end = Pos2::new(160.0, 120.0);
+        let near = |dots: &[Pos2]| dots.iter().any(|d| d.distance(weed_end) < 1.0);
+        let all = CutShow::default();
+        assert!(
+            near(&travel_dots(&job, all)),
+            "shown: a travel starts there"
+        );
+        let hidden = CutShow { weed: false, ..all };
+        assert!(
+            !near(&travel_dots(&job, hidden)),
+            "hidden: no travel from it"
+        );
+        assert!(
+            !travel_dots(&job, hidden).is_empty(),
+            "the other travel stays"
+        );
+    }
+
+    /// The canvas draws weed paths and travel from the same table as the
+    /// plan picture (`preview::plan_look`): a weed path's dashes are the
+    /// table's dash long, travel is dots at the table's opacity, and the
+    /// light theme's weed colour is the picture's.
+    #[test]
+    fn the_canvas_draws_plan_lines_from_the_picture_table() {
+        let mut job = (*PLAN.with(Arc::clone)).clone();
+        let square = job.plan.toolpaths[0].clone();
+        let mut weed = square.clone();
+        weed.kind = flatcraft_path::ToolpathKind::Weed;
+        weed.points = vec![
+            kurbo::Point::new(60.0, 60.0),
+            kurbo::Point::new(160.0, 60.0),
+        ];
+        job.plan.toolpaths = vec![square, weed];
+        let job = Arc::new(job);
+        let ctx = egui::Context::default();
+        let (contrast, cut, weed_ink) = (Color32::WHITE, Color32::RED, Color32::BLUE);
+        let view = CanvasView {
+            offset: Vec2::ZERO,
+            px_per_mm: 1.0,
+        };
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(1000.0));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter().clone();
+            draw_toolpaths(
+                &painter,
+                &view,
+                rect,
+                &job,
+                job.plan.toolpaths.len(),
+                (contrast, cut, weed_ink),
+                &mut LabelCache::default(),
+                CutShow::default(),
+            );
+        });
+        out.textures_delta.clear();
+        let LinePattern::Dashed { dash, .. } = plan_look(PlanLine::Weed).pattern else {
+            panic!("weed paths are dashed");
+        };
+        let dashes: Vec<f32> = out
+            .shapes
+            .iter()
+            .filter_map(|c| match &c.shape {
+                egui::Shape::LineSegment { points, stroke } if stroke.color == weed_ink => {
+                    Some(points[0].distance(points[1]))
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(dashes.len() > 5, "{dashes:?}");
+        assert!(
+            dashes.iter().all(|d| *d <= dash + 0.01),
+            "{dashes:?}, the table says {dash}"
+        );
+        assert!(dashes.iter().filter(|d| (**d - dash).abs() < 0.01).count() > 5);
+        let travel = plan_colour(plan_look(PlanLine::Travel), (contrast, cut, weed_ink));
+        assert!(
+            out.shapes
+                .iter()
+                .any(|c| matches!(&c.shape, egui::Shape::Circle(d) if d.fill == travel))
+        );
+        // The light theme's weed blue is the picture's.
+        let mat = [0xF4, 0xF1, 0xEA];
+        let light = Tokens::light();
+        assert_eq!(
+            canvas::weed_rgb(mat, &light),
+            canvas::rgb(flatcraft_engine::preview::picture_ink(PlanInk::Weed, mat))
+        );
+        assert_eq!(
+            canvas::rgb(canvas::cut_colour(mat)),
+            canvas::rgb(flatcraft_engine::preview::picture_ink(PlanInk::Cut, mat))
         );
     }
 

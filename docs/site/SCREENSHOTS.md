@@ -78,7 +78,7 @@ frame to an image, without a real window and without building the app:
 3. Run it on macOS, where `wgpu` finds a Metal adapter. On a Linux CI runner it needs a software
    adapter (lavapipe or llvmpipe).
 
-The README screenshot recipe for `docs/images/` can share this code: same harness, other slots.
+The README screenshots already work this way: `cargo xtask readme-shots` (see `docs/images/README.md`). The site slots can reuse its harness and the xtask, with other states and both themes.
 
 Two things to check when it runs the first time: the harness has no window decorations, so the
 picture is the app's own content only (that is what the slots want), and fonts are installed by

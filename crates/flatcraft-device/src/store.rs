@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use toml::{Table, Value};
 
 use crate::presets;
-use crate::profile::{MaterialProfile, PlotterProfile};
+use crate::profile::{MaterialProfile, PlotterProfile, TransportSpec, imitated, simulator_id};
 
 const PLOTTER_REPLACE_KEYS: &[&str] = &[
     "protocol",
@@ -22,8 +22,19 @@ const PLOTTER_REPLACE_KEYS: &[&str] = &[
 ];
 /// Keys of older versions that no longer exist; dropped when a user preset is loaded.
 const LEGACY_PLOTTER_KEYS: &[&str] = &["margins"];
-const MATERIAL_REPLACE_KEYS: &[&str] = &[];
-const META_KEYS: &[&str] = &["id", "name", "inherits"];
+/// `corner_mode` is an enum: a child replaces it whole, so two variants never
+/// merge into one table. The same holds in a per-plotter override.
+const MATERIAL_REPLACE_KEYS: &[&str] = &["corner_mode", "overrides.*.corner_mode"];
+/// Keys a preset sets for itself, never inherited or compared with its
+/// parent. Notes belong to one preset: a child starts without them.
+const META_KEYS: &[&str] = &["id", "name", "inherits", NOTES_KEY];
+
+const NOTES_KEY: &str = "notes";
+
+/// The file in the user preset folder that holds the person's notes on
+/// system presets, so the system presets stay as they ship:
+/// `[plotters]` and `[materials]` tables of id = "notes".
+pub const PRESET_NOTES_FILE: &str = "preset-notes.toml";
 
 #[derive(Debug, thiserror::Error)]
 pub enum ProfileError {
@@ -45,7 +56,7 @@ pub enum ProfileError {
     Inheritance { id: String, reason: String },
     #[error("preset '{id}' is invalid: {reason}")]
     Invalid { id: String, reason: String },
-    #[error("user preset '{id}' would shadow a system preset")]
+    #[error("user preset '{id}' would shadow a system preset: a built-in preset has this id")]
     ShadowsSystem { id: String },
     #[error("preset file {path} has no id")]
     MissingId { path: PathBuf },
@@ -56,6 +67,12 @@ pub enum ProfileError {
 pub struct PresetDiagnostic {
     pub path: PathBuf,
     pub reason: String,
+    /// The preset id the file is for: its own `id` when that could be
+    /// read, else its file name (a preset file is named after its id).
+    /// `None` for files that are not presets (the notes file).
+    pub id: Option<String>,
+    /// The file was skipped because a built-in preset has its id.
+    pub shadows_system: bool,
 }
 
 /// Longest reason a diagnostic keeps, in chars.
@@ -67,17 +84,53 @@ pub struct PresetInfo {
     pub name: String,
     pub system: bool,
     pub inherits: Option<String>,
+    /// A synthetic simulator entry (`simulator:<plotter id>`, see
+    /// [`crate::profile::simulator_id`]): not a preset, never saved,
+    /// edited or deleted. Lists of presets to edit leave it out.
+    pub simulator: bool,
 }
 
-/// Merge `over` onto `base`. Plain sub-tables merge key by key. Top-level
-/// keys in `replace_keys` and any array value are replaced whole; a nested
-/// key with such a name merges like any other table.
+/// The dotted key of `k` below `prefix` (the top level: an empty prefix).
+fn dotted(prefix: &str, k: &str) -> String {
+    if prefix.is_empty() {
+        k.to_string()
+    } else {
+        format!("{prefix}.{k}")
+    }
+}
+
+/// True if the table at the dotted key `key` is replaced whole: `key`
+/// matches one of `replace_keys`, dotted paths in which `*` stands for any
+/// one name (`overrides.*.corner_mode`).
+fn replaced(key: &str, replace_keys: &[&str]) -> bool {
+    replace_keys.iter().any(|pattern| {
+        let mut want = pattern.split('.');
+        let mut have = key.split('.');
+        loop {
+            match (want.next(), have.next()) {
+                (None, None) => return true,
+                (Some(w), Some(h)) if w == "*" || w == h => {}
+                _ => return false,
+            }
+        }
+    })
+}
+
+/// Merge `over` onto `base`. Plain sub-tables merge key by key. Tables at
+/// the dotted keys in `replace_keys` (`*` stands for any one name, see
+/// [`replaced`]) and any array value are replaced whole; a key with such a
+/// name somewhere else merges like any other table.
 pub fn merge_tables(base: &Table, over: &Table, replace_keys: &[&str]) -> Table {
+    merge_at("", base, over, replace_keys)
+}
+
+fn merge_at(prefix: &str, base: &Table, over: &Table, replace_keys: &[&str]) -> Table {
     let mut out = base.clone();
     for (k, v) in over {
+        let key = dotted(prefix, k);
         let merged = match (out.get(k), v) {
-            (Some(Value::Table(b)), Value::Table(o)) if !replace_keys.contains(&k.as_str()) => {
-                Value::Table(merge_tables(b, o, &[]))
+            (Some(Value::Table(b)), Value::Table(o)) if !replaced(&key, replace_keys) => {
+                Value::Table(merge_at(&key, b, o, replace_keys))
             }
             _ => v.clone(),
         };
@@ -88,14 +141,19 @@ pub fn merge_tables(base: &Table, over: &Table, replace_keys: &[&str]) -> Table 
 
 /// Fields of `profile` that differ from `parent`, same nesting rules as merge.
 fn diff_tables(parent: &Table, profile: &Table, replace_keys: &[&str]) -> Table {
+    diff_at("", parent, profile, replace_keys)
+}
+
+fn diff_at(prefix: &str, parent: &Table, profile: &Table, replace_keys: &[&str]) -> Table {
     let mut out = Table::new();
     for (k, v) in profile {
-        if META_KEYS.contains(&k.as_str()) {
+        if prefix.is_empty() && META_KEYS.contains(&k.as_str()) {
             continue;
         }
+        let key = dotted(prefix, k);
         match (parent.get(k), v) {
-            (Some(Value::Table(p)), Value::Table(c)) if !replace_keys.contains(&k.as_str()) => {
-                let d = diff_tables(p, c, &[]);
+            (Some(Value::Table(p)), Value::Table(c)) if !replaced(&key, replace_keys) => {
+                let d = diff_at(&key, p, c, replace_keys);
                 if !d.is_empty() {
                     out.insert(k.clone(), Value::Table(d));
                 }
@@ -127,8 +185,8 @@ fn find_removed(
         };
         match (child.get(k), pv) {
             (None, _) => return Some(key),
-            (Some(Value::Table(c)), Value::Table(p)) if !replace_keys.contains(&k.as_str()) => {
-                if let Some(r) = find_removed(&key, p, c, &[]) {
+            (Some(Value::Table(c)), Value::Table(p)) if !replaced(&key, replace_keys) => {
+                if let Some(r) = find_removed(&key, p, c, replace_keys) {
                     return Some(r);
                 }
             }
@@ -219,6 +277,19 @@ pub fn validate_media(id: &str, p: &PlotterProfile) -> Result<(), ProfileError> 
     Ok(())
 }
 
+/// Refuses the simulator transport on a preset: only the synthetic
+/// simulator profiles have it, and they are never saved.
+fn no_simulator_transport(p: &PlotterProfile) -> Result<(), ProfileError> {
+    if p.transport == TransportSpec::Simulator {
+        return Err(invalid(
+            &p.id,
+            "the Simulator transport is only for the built-in simulator entries. Use USB or File."
+                .into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Ids are kebab-case: `^[a-z0-9]+(-[a-z0-9]+)*$`.
 fn validate_id(id: &str) -> Result<(), ProfileError> {
     let ok = !id.is_empty()
@@ -254,8 +325,8 @@ fn flatten_keys(prefix: &str, t: &Table, replace_keys: &[&str], out: &mut Vec<St
             format!("{prefix}.{k}")
         };
         match v {
-            Value::Table(sub) if !replace_keys.contains(&k.as_str()) => {
-                flatten_keys(&key, sub, &[], out)
+            Value::Table(sub) if !replaced(&key, replace_keys) => {
+                flatten_keys(&key, sub, replace_keys, out)
             }
             Value::Array(mats) if prefix.is_empty() && k == "media" => {
                 out.extend(
@@ -303,6 +374,8 @@ pub struct ProfileStore {
     materials: BTreeMap<String, Entry>,
     /// User preset files that could not be loaded.
     diagnostics: Vec<PresetDiagnostic>,
+    /// The person's notes on system presets ([`PRESET_NOTES_FILE`]).
+    system_notes: SystemNotes,
     /// Counts saves and deletes.
     revision: u64,
     /// Resolved profiles of this revision, so a GUI can ask every frame.
@@ -310,11 +383,14 @@ pub struct ProfileStore {
 }
 
 /// Profiles resolved since the last save or delete. Only good ones: an
-/// error is resolved again (it is rare and its type is not `Clone`).
+/// error is resolved again (it is rare and its type is not `Clone`). The
+/// plotter list ([`ProfileStore::plotters`]) is kept whole, so a broken
+/// preset is not resolved again on every call for its simulator entry.
 #[derive(Debug, Clone, Default)]
 struct Resolved {
     plotters: HashMap<String, PlotterProfile>,
     materials: HashMap<String, MaterialProfile>,
+    plotter_list: Option<Vec<PresetInfo>>,
 }
 
 impl Clone for ProfileStore {
@@ -324,10 +400,83 @@ impl Clone for ProfileStore {
             plotters: self.plotters.clone(),
             materials: self.materials.clone(),
             diagnostics: self.diagnostics.clone(),
+            system_notes: self.system_notes.clone(),
             revision: self.revision,
             cache: Mutex::new(self.resolved().clone()),
         }
     }
+}
+
+/// The person's notes on system presets, by kind and id.
+#[derive(Debug, Clone, Default)]
+struct SystemNotes {
+    plotters: BTreeMap<String, String>,
+    materials: BTreeMap<String, String>,
+    /// The file could not be read: it is never written over.
+    broken: bool,
+}
+
+impl SystemNotes {
+    fn map(&self, kind: Kind) -> &BTreeMap<String, String> {
+        match kind {
+            Kind::Plotter => &self.plotters,
+            Kind::Material => &self.materials,
+        }
+    }
+
+    fn map_mut(&mut self, kind: Kind) -> &mut BTreeMap<String, String> {
+        match kind {
+            Kind::Plotter => &mut self.plotters,
+            Kind::Material => &mut self.materials,
+        }
+    }
+
+    /// Reads [`PRESET_NOTES_FILE`]; a missing file is no notes.
+    fn read(path: &Path) -> Result<Self, String> {
+        let text = match fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e.to_string()),
+        };
+        let table = text.parse::<Table>().map_err(|e| e.to_string())?;
+        let mut out = Self::default();
+        for kind in [Kind::Plotter, Kind::Material] {
+            let Some(t) = table.get(kind.dir()) else {
+                continue;
+            };
+            let t = t
+                .as_table()
+                .ok_or_else(|| format!("[{}] must be a table", kind.dir()))?;
+            for (id, v) in t {
+                let v = v
+                    .as_str()
+                    .ok_or_else(|| format!("the notes of '{id}' must be text"))?;
+                out.map_mut(kind).insert(id.clone(), v.to_string());
+            }
+        }
+        Ok(out)
+    }
+
+    fn to_toml(&self) -> Result<String, toml::ser::Error> {
+        let mut table = Table::new();
+        for kind in [Kind::Plotter, Kind::Material] {
+            let t: Table = self
+                .map(kind)
+                .iter()
+                .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+                .collect();
+            if !t.is_empty() {
+                table.insert(kind.dir().into(), Value::Table(t));
+            }
+        }
+        toml::to_string_pretty(&table)
+    }
+}
+
+/// Notes as stored: trimmed at the end, `None` when nothing is left.
+fn clean_notes(text: &str) -> Option<String> {
+    let t = text.trim_end();
+    (!t.trim().is_empty()).then(|| t.to_string())
 }
 
 /// A preset compiled into the app. A broken one is an error, never a panic.
@@ -358,9 +507,23 @@ impl ProfileStore {
             plotters: BTreeMap::new(),
             materials: BTreeMap::new(),
             diagnostics: Vec::new(),
+            system_notes: SystemNotes::default(),
             revision: 0,
             cache: Mutex::default(),
         };
+        let notes_path = user_dir.join(PRESET_NOTES_FILE);
+        match SystemNotes::read(&notes_path) {
+            Ok(n) => store.system_notes = n,
+            Err(reason) => {
+                store.system_notes.broken = true;
+                store.diagnostics.push(PresetDiagnostic {
+                    path: notes_path,
+                    reason,
+                    id: None,
+                    shadows_system: false,
+                });
+            }
+        }
         for (id, src) in presets::PLOTTERS {
             store.plotters.insert(
                 id.to_string(),
@@ -458,11 +621,29 @@ impl ProfileStore {
                 }
                 Err(e) => {
                     let mut reason = e.to_string();
+                    if matches!(e, ProfileError::ShadowsSystem { .. }) {
+                        reason.push_str(". The file is not loaded and is left as it is: give it a new id and file name to use it again");
+                    }
                     if let Some((cut, _)) = reason.char_indices().nth(MAX_REASON_CHARS) {
                         reason.truncate(cut);
                         reason.push_str("...");
                     }
-                    self.diagnostics.push(PresetDiagnostic { path, reason });
+                    let shadows_system = matches!(e, ProfileError::ShadowsSystem { .. });
+                    let id = match &e {
+                        ProfileError::ShadowsSystem { id }
+                        | ProfileError::Invalid { id, .. }
+                        | ProfileError::Inheritance { id, .. } => Some(id.clone()),
+                        _ => path
+                            .file_stem()
+                            .and_then(|s| s.to_str())
+                            .map(str::to_string),
+                    };
+                    self.diagnostics.push(PresetDiagnostic {
+                        path,
+                        reason,
+                        id,
+                        shadows_system,
+                    });
                 }
             }
         }
@@ -585,14 +766,45 @@ impl ProfileStore {
                     .get("inherits")
                     .and_then(Value::as_str)
                     .map(str::to_string),
+                simulator: false,
             })
             .collect();
-        v.sort_by(|a, b| b.system.cmp(&a.system).then_with(|| a.id.cmp(&b.id)));
+        // System presets first, each part by name as the lists show them.
+        v.sort_by(|a, b| {
+            b.system
+                .cmp(&a.system)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                .then_with(|| a.id.cmp(&b.id))
+        });
         v
     }
 
+    /// The plotter presets, system ones first, each followed by its
+    /// simulator entry when it is a real plotter (not File Output) that
+    /// resolves: id `simulator:<id>`, named "Simulator (<name>)",
+    /// `simulator` true and `system` as its plotter's. Cached until the
+    /// next save or delete.
     pub fn plotters(&self) -> Vec<PresetInfo> {
-        self.infos(Kind::Plotter)
+        if let Some(list) = &self.resolved().plotter_list {
+            return list.clone();
+        }
+        let mut out = Vec::new();
+        for info in self.infos(Kind::Plotter) {
+            let sim = self
+                .simulator(&simulator_id(&info.id))
+                .ok()
+                .map(|p| PresetInfo {
+                    id: p.id,
+                    name: p.name,
+                    system: info.system,
+                    inherits: None,
+                    simulator: true,
+                });
+            out.push(info);
+            out.extend(sim);
+        }
+        self.resolved().plotter_list = Some(out.clone());
+        out
     }
 
     pub fn materials(&self) -> Vec<PresetInfo> {
@@ -648,13 +860,23 @@ impl ProfileStore {
             .unwrap_or_else(|| Value::String(id.to_string()));
         merged.insert("name".into(), name);
         merged.insert("inherits".into(), Value::String(parent_id.to_string()));
+        match own.get(NOTES_KEY) {
+            Some(n) => merged.insert(NOTES_KEY.into(), n.clone()),
+            None => merged.remove(NOTES_KEY),
+        };
         Ok(merged)
     }
 
     fn resolve<T: DeserializeOwned>(&self, kind: Kind, id: &str) -> Result<T, ProfileError> {
         #[cfg(test)]
         tests::RESOLVES.with(|n| n.set(n.get() + 1));
-        let table = self.resolve_table(kind, id, &mut Vec::new())?;
+        let mut table = self.resolve_table(kind, id, &mut Vec::new())?;
+        if self.map(kind).get(id).is_some_and(|e| e.system) {
+            match self.system_notes.map(kind).get(id) {
+                Some(n) => table.insert(NOTES_KEY.into(), Value::String(n.clone())),
+                None => table.remove(NOTES_KEY),
+            };
+        }
         table
             .try_into()
             .map_err(|e: toml::de::Error| ProfileError::Invalid {
@@ -665,14 +887,54 @@ impl ProfileStore {
 
     /// The plotter preset `id` with inheritance resolved. Cached until the
     /// next save or delete.
+    ///
+    /// A simulator id (`simulator:<plotter id>`) gives the imitated plotter
+    /// with that id, the name "Simulator (<name>)" and
+    /// [`TransportSpec::Simulator`]; every other value is the plotter's. Only
+    /// a real plotter has one: File Output and a simulator do not.
     pub fn plotter(&self, id: &str) -> Result<PlotterProfile, ProfileError> {
+        if imitated(id).is_some() {
+            return self.simulator(id);
+        }
+        self.checked_plotter(id)
+    }
+
+    fn checked_plotter(&self, id: &str) -> Result<PlotterProfile, ProfileError> {
         if let Some(p) = self.resolved().plotters.get(id) {
             return Ok(p.clone());
         }
         let p: PlotterProfile = self.resolve(Kind::Plotter, id)?;
         validate_media(id, &p)?;
         p.validate_values().map_err(|reason| invalid(id, reason))?;
+        no_simulator_transport(&p)?;
         self.resolved().plotters.insert(id.to_string(), p.clone());
+        Ok(p)
+    }
+
+    /// The synthetic simulator profile `id` (see [`ProfileStore::plotter`]).
+    fn simulator(&self, id: &str) -> Result<PlotterProfile, ProfileError> {
+        self.simulator_of(id, |inner| self.checked_plotter(inner))
+    }
+
+    /// The simulator profile `id` built on the plotter `plotter` gives for
+    /// the imitated id: checked or unchecked.
+    fn simulator_of(
+        &self,
+        id: &str,
+        plotter: impl Fn(&str) -> Result<PlotterProfile, ProfileError>,
+    ) -> Result<PlotterProfile, ProfileError> {
+        let unknown = || ProfileError::UnknownPreset { id: id.to_string() };
+        let inner = imitated(id).ok_or_else(unknown)?;
+        if imitated(inner).is_some() {
+            return Err(unknown());
+        }
+        let mut p = plotter(inner)?;
+        if !matches!(p.transport, TransportSpec::Usb { .. }) {
+            return Err(unknown());
+        }
+        p.id = id.to_string();
+        p.name = format!("Simulator ({})", p.name);
+        p.transport = TransportSpec::Simulator;
         Ok(p)
     }
 
@@ -681,6 +943,9 @@ impl ProfileStore {
     /// preset with a bad value and let the person fix it. Jobs use
     /// [`ProfileStore::plotter`].
     pub fn plotter_unchecked(&self, id: &str) -> Result<PlotterProfile, ProfileError> {
+        if imitated(id).is_some() {
+            return self.simulator_of(id, |inner| self.resolve(Kind::Plotter, inner));
+        }
         self.resolve(Kind::Plotter, id)
     }
 
@@ -811,6 +1076,13 @@ impl ProfileStore {
         for (k, v) in diff {
             table.insert(k, v);
         }
+        if let Some(n) = own_ser
+            .get(NOTES_KEY)
+            .and_then(Value::as_str)
+            .and_then(clean_notes)
+        {
+            table.insert(NOTES_KEY.into(), Value::String(n));
+        }
         let text = toml::to_string_pretty(&table)?;
         let dir = self.user_dir.join(kind.dir());
         let io = |path: &Path, source| ProfileError::Io {
@@ -843,6 +1115,7 @@ impl ProfileStore {
         profile
             .validate_values()
             .map_err(|reason| invalid(&profile.id, reason))?;
+        no_simulator_transport(profile)?;
         self.save(Kind::Plotter, profile, &profile.id, &profile.name, parent)
     }
 
@@ -855,6 +1128,75 @@ impl ProfileStore {
             .validate_values()
             .map_err(|reason| invalid(&profile.id, reason))?;
         self.save(Kind::Material, profile, &profile.id, &profile.name, parent)
+    }
+
+    /// Sets the notes of preset `id` (empty text removes them). A system
+    /// preset keeps them in [`PRESET_NOTES_FILE`], so its own values stay
+    /// as they ship; a user preset keeps them in its own file. Refused for
+    /// an unknown id, and while the file to write cannot be read.
+    fn set_notes(&mut self, kind: Kind, id: &str, text: &str) -> Result<(), ProfileError> {
+        let notes = clean_notes(text);
+        let entry = self
+            .map(kind)
+            .get(id)
+            .ok_or_else(|| ProfileError::UnknownPreset { id: id.to_string() })?;
+        let io = |path: &Path, source| ProfileError::Io {
+            path: path.to_path_buf(),
+            source,
+        };
+        if entry.system {
+            let path = self.user_dir.join(PRESET_NOTES_FILE);
+            if self.system_notes.broken {
+                return Err(invalid(
+                    id,
+                    format!(
+                        "{} can't be read, so it is not written over. Fix or remove it first, then press Reload presets in the Profiles window.",
+                        path.display()
+                    ),
+                ));
+            }
+            let mut next = self.system_notes.clone();
+            match &notes {
+                Some(n) => next.map_mut(kind).insert(id.to_string(), n.clone()),
+                None => next.map_mut(kind).remove(id),
+            };
+            let text = next.to_toml()?;
+            fs::create_dir_all(&self.user_dir).map_err(|e| io(&self.user_dir, e))?;
+            crate::fsio::write_atomic(&path, text.as_bytes()).map_err(|e| io(&path, e))?;
+            self.system_notes = next;
+        } else {
+            let mut table = entry.table.clone();
+            match &notes {
+                Some(n) => table.insert(NOTES_KEY.into(), Value::String(n.clone())),
+                None => table.remove(NOTES_KEY),
+            };
+            let text = toml::to_string_pretty(&table)?;
+            let dir = self.user_dir.join(kind.dir());
+            fs::create_dir_all(&dir).map_err(|e| io(&dir, e))?;
+            let path = dir.join(format!("{id}.toml"));
+            crate::fsio::write_atomic(&path, text.as_bytes()).map_err(|e| io(&path, e))?;
+            self.map_mut(kind).insert(
+                id.to_string(),
+                Entry {
+                    table,
+                    system: false,
+                },
+            );
+        }
+        self.changed();
+        Ok(())
+    }
+
+    /// Sets the notes of plotter preset `id` (see `set_notes`).
+    pub fn set_plotter_notes(&mut self, id: &str, text: &str) -> Result<(), ProfileError> {
+        self.set_notes(Kind::Plotter, id, text)
+    }
+
+    /// Sets the notes of material preset `id`, system or user: a system
+    /// preset keeps them in [`PRESET_NOTES_FILE`], a user preset in its own
+    /// file. Empty text removes them.
+    pub fn set_material_notes(&mut self, id: &str, text: &str) -> Result<(), ProfileError> {
+        self.set_notes(Kind::Material, id, text)
     }
 
     fn delete(&mut self, kind: Kind, id: &str) -> Result<(), ProfileError> {
@@ -921,6 +1263,43 @@ mod tests {
         RESOLVES.with(Cell::get)
     }
 
+    /// A nested replace key (`overrides.*.corner_mode`) replaces the
+    /// table whole in a merge, and a diff against the parent gives it back
+    /// whole, so merging the diff again gives the same result.
+    #[test]
+    fn a_nested_replace_key_replaces_whole_and_survives_a_diff() {
+        let t = |s: &str| s.parse::<Table>().unwrap();
+        let parent = t(
+            "[overrides.cameo.corner_mode.LiftOvershoot]\novershoot_mm = 0.1\n[overrides.cameo]\nspeed = 3\n",
+        );
+        let own = t("[overrides.cameo.corner_mode.Other]\nlimit = 2\n");
+        let keys = MATERIAL_REPLACE_KEYS;
+        let merged = merge_tables(&parent, &own, keys);
+        let cameo = &merged["overrides"]["cameo"];
+        assert_eq!(
+            cameo["corner_mode"],
+            t("[Other]\nlimit = 2").into(),
+            "the nested variant is replaced whole, never merged with the parent's"
+        );
+        assert_eq!(cameo["speed"], Value::Integer(3), "the rest still merges");
+        let diff = diff_tables(&parent, &merged, keys);
+        assert_eq!(diff, own);
+        assert_eq!(merge_tables(&parent, &diff, keys), merged);
+        assert!(find_removed("", &parent, &merged, keys).is_none());
+        let mut flat = Vec::new();
+        flatten_keys("", &own, keys, &mut flat);
+        assert_eq!(flat, vec!["overrides.cameo.corner_mode".to_string()]);
+        // Same variant, other value: the result is as before.
+        let tweak = t("[overrides.cameo.corner_mode.LiftOvershoot]\novershoot_mm = 0.2\n");
+        assert_eq!(
+            merge_tables(&parent, &tweak, keys)["overrides"]["cameo"]["corner_mode"],
+            t("[LiftOvershoot]\novershoot_mm = 0.2").into()
+        );
+        assert!(replaced("overrides.x.corner_mode", keys));
+        assert!(!replaced("overrides.corner_mode", keys));
+        assert!(!replaced("a.corner_mode", keys));
+    }
+
     #[test]
     fn a_broken_embedded_preset_is_an_error() {
         assert!(matches!(
@@ -928,6 +1307,64 @@ mod tests {
             Err(ProfileError::Invalid { .. })
         ));
         assert!(parse_system("id = \"fine\"", "fine").is_ok());
+    }
+
+    /// A user plotter with a value the checks refuse, written by hand.
+    fn wild_store() -> (tempfile::TempDir, ProfileStore) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("plotters")).unwrap();
+        std::fs::write(
+            dir.path().join("plotters/wild.toml"),
+            "id = \"wild\"\nname = \"Wild\"\ninherits = \"silhouette-cameo-2\"\nflatten_tolerance_mm = 50.0\n",
+        )
+        .unwrap();
+        let store = ProfileStore::load(dir.path()).unwrap();
+        (dir, store)
+    }
+
+    #[test]
+    fn an_unchecked_simulator_does_not_go_through_the_checks() {
+        let (_d, store) = wild_store();
+        assert!(store.plotter("wild").is_err());
+        assert!(store.plotter("simulator:wild").is_err());
+        assert!(store.plotter_unchecked("wild").is_ok());
+        let sim = store.plotter_unchecked("simulator:wild").unwrap();
+        assert_eq!(sim.transport, TransportSpec::Simulator);
+        assert_eq!(sim.flatten_tolerance_mm, 50.0);
+    }
+
+    #[test]
+    fn the_plotter_list_is_cached_with_its_broken_presets() {
+        let (_d, mut store) = wild_store();
+        let first = store.plotters();
+        let before = resolves();
+        assert_eq!(store.plotters(), first);
+        assert_eq!(resolves(), before, "a broken preset is not resolved again");
+        // A save drops the list.
+        let mut mine = store.plotter("silhouette-cameo-2").unwrap();
+        mine.id = "mine".into();
+        mine.name = "Mine".into();
+        store
+            .save_user_plotter(&mine, "silhouette-cameo-2")
+            .unwrap();
+        assert!(store.plotters().iter().any(|p| p.id == "simulator:mine"));
+    }
+
+    #[test]
+    fn a_user_plotters_simulator_entry_is_not_a_system_preset() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = ProfileStore::load(dir.path()).unwrap();
+        let mut mine = store.plotter("silhouette-cameo-2").unwrap();
+        mine.id = "mine".into();
+        mine.name = "Mine".into();
+        store
+            .save_user_plotter(&mine, "silhouette-cameo-2")
+            .unwrap();
+        let list = store.plotters();
+        let sim = |id: &str| list.iter().find(|p| p.id == simulator_id(id)).unwrap();
+        assert!(!sim("mine").system);
+        assert!(sim("mine").simulator);
+        assert!(sim("silhouette-cameo-2").system);
     }
 
     #[test]

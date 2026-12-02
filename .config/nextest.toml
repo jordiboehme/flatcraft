@@ -1,0 +1,5 @@
+# A test that hangs (a busy wait whose progress stopped) is stopped after
+# five minutes and fails, instead of holding the CI job until its own
+# timeout. Nextest reports a test as slow after every minute.
+[profile.default]
+slow-timeout = { period = "60s", terminate-after = 5 }

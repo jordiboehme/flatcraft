@@ -7,11 +7,20 @@ repository.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# Counts the cut geometry builds per share key (`job::cut_builds`), for the
+# tests that check two workers share one build. Off in the app.
+build-counters = []
+# The quality benchmarks (`bench`): the harness, its cases and the
+# baseline rule. Only the xtask and the tests use them; off in the app.
+bench = []
+
 [dependencies]
 flatcraft-core = { path = "../flatcraft-core" }
 flatcraft-device = { path = "../flatcraft-device" }
 flatcraft-import = { path = "../flatcraft-import" }
 flatcraft-path = { path = "../flatcraft-path" }
+flatcraft-sim = { path = "../flatcraft-sim" }
 kurbo.workspace = true
 i_overlay.workspace = true
 serde = { workspace = true, features = ["derive"] }
@@ -22,11 +31,14 @@ base64.workspace = true
 directories.workspace = true
 schemars.workspace = true
 tiny-skia.workspace = true
-resvg.workspace = true
 usvg.workspace = true
 sha2.workspace = true
+pdf-writer.workspace = true
 
 [dev-dependencies]
+# The crate's own tests read the build counters and run the benchmarks.
+flatcraft-engine = { path = ".", features = ["build-counters", "bench"] }
+proptest.workspace = true
 image = { workspace = true, features = ["png"] }
 tempfile.workspace = true
 flate2.workspace = true

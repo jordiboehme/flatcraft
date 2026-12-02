@@ -161,7 +161,7 @@ The firmware string: the capture contains the `FG` question and its reply (for e
 
 ## Part 6: the run list
 
-The test pattern sheet comes from FlatCraft (command `tools.test_patterns`): 50 mm square, corner star, circles, hole in a square, open line, S-curve, a small "F" and a 100 mm ruler. If FlatCraft cannot make it yet, use a plain 50 mm square drawn in Studio and name the pattern `square50` instead of `sheet`.
+The test pattern sheet comes from FlatCraft (command `tools.test_patterns`, the square sheet): numbered tests with a peel test, a square, circle and star for the blade offset, small details, a small "F", 100 mm rulers, V tips, an overcut pair, circles and an S-curve. If FlatCraft cannot make it yet, use a plain 50 mm square drawn in Studio and name the pattern `square50` instead of `sheet`.
 
 Baseline values: pick the ones Studio proposes for "copy paper" and write them in the note file. Low, mid and high are three clearly different values within the Cameo 2 range (speed 1-10, force 1-33).
 
@@ -233,6 +233,28 @@ Then check three things before you run the rest of the list:
 - The `.gpgl.txt` file has commands and none of them appear doubled.
 
 If one check fails, stop and fix the setup first.
+
+### 6.4 Knife runs and test cuts (M3)
+
+FlatCraft's knife simulator and its host compensation rest on a few guesses that only the real
+machine can confirm. They are the open questions 14 to 21 in `docs/protocol/gpgl.md` (section 8,
+"Knife questions"). Some need a capture of Studio, some only a FlatCraft test cut and a ruler, a
+loupe and a stopwatch. Cut on copy paper unless the run says otherwise, and write what you see in
+the note file like for every other run.
+
+| # | Name | What | Question it answers |
+|---|---|---|---|
+| 21 | `square50__decimals` | capture: Studio cuts a 50 mm circle; then a FlatCraft test cut of the same circle with half units in `D`, if the capture shows decimals | Are decimals or finer units accepted in `D`? (question 14) |
+| 22 | `lines__lifted-heading` | test cut: short lines that start after a lift at a known blade heading, once with a swivel in place before the start and once without | Does the blade keep its heading while lifted? (15) |
+| 23 | `swivel__<material>` | test cut: swivels in place of 45, 60, 90 and 120 deg, on copy paper, cardstock and vinyl, one file per material | What is the swivel cut-off angle per material? (16) |
+| 24 | `circle-fine__fc18` | capture and test cut: a 20 mm circle flattened into many short segments, cut with `FC18`, then the same circle in host mode (`FC0`) | What does `FC` do with many short segments? (17) |
+| 25 | `two-forces__studio` | capture: one Studio job with two shapes on two different cut settings (two forces), if Studio allows it | Can force change inside a job? (18) |
+| 26 | `offset-series__<material>` | test cut: FlatCraft's `tools.offset_series` (0.15 to 0.45 mm) on each material; the tile with the cleanest corners and circles names the offset | What is the real blade offset? (19) |
+| 27 | `sheet__timing` | test cut: the test sheet at speed 1, 5 and 10, timed with a stopwatch from the first move to the home move | Does the time model hold? Compare with the simulator's estimate (20) |
+| 28 | `align__<length>` | test cut: an alignment stroke of 2, 3 and 5 mm outside the grid, near the first cut, then the corners of the first path measured | Where does the alignment stroke go, and how long is it? (21) |
+
+The test cuts need FlatCraft's USB output, which comes in M3. Until then they wait; the capture
+runs (21, 24, 25) can be done with the rest of the session.
 
 ## Part 7: turn each capture into fixtures
 

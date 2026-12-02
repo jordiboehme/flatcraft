@@ -12,9 +12,12 @@ flatcraft-engine = { path = "../flatcraft-engine" }
 flatcraft-device = { path = "../flatcraft-device" }
 flatcraft-mcp = { path = "../flatcraft-mcp" }
 flatcraft-core = { path = "../flatcraft-core" }
+jiff.workspace = true
 flatcraft-import = { path = "../flatcraft-import" }
+flatcraft-path = { path = "../flatcraft-path" }
+flatcraft-sim = { path = "../flatcraft-sim" }
 kurbo.workspace = true
-eframe = { workspace = true, features = ["glow", "accesskit", "x11", "wayland"] }
+eframe = { workspace = true, features = ["glow", "accesskit", "links", "x11", "wayland"] }
 egui.workspace = true
 resvg.workspace = true
 usvg.workspace = true
@@ -26,8 +29,12 @@ serde_json.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda.workspace = true
+objc2-app-kit = { workspace = true, features = ["std", "NSWorkspace", "NSAccessibility"] }
+objc2-foundation = { workspace = true, features = ["std", "NSUserDefaults", "NSString"] }
 
 [dev-dependencies]
+# The window tests read the cut geometry build counters.
+flatcraft-engine = { path = "../flatcraft-engine", features = ["build-counters"] }
 egui_kittest.workspace = true
 tempfile.workspace = true
 toml.workspace = true

@@ -42,36 +42,60 @@ One Rust app. No account, no cloud, no subscription. Where we're going, we don't
 
 Early. Nothing to download yet, but you can build it.
 
-- Done: M1, the slicer app with File Output. It was built in the open, one reviewed task at a time ([PR #1](https://github.com/jordiboehme/flatcraft/pull/1)).
-- Next: M2, a knife simulator that measures cut quality, and the final path algorithms.
-- Then: M3, cutting over USB on a real plotter, with ruler tests and a calibration wizard.
-- Later: M4, a signed app, Homebrew and self-update.
+FlatCraft already prepares every job up to the blade: import, arrange, pick plotter and material, check the cut and watch a knife simulator cut it first (graded with Host knife compensation, or as a what-if on a firmware plotter). The jobs land in File Output for now, byte for byte what the plotter would get. Cutting over USB is the next big step.
 
-Star the repo if you want to see it cut. Don't stop believin'.
+It's built in the open, one reviewed task at a time. Star the repo if you want to see it cut. Don't stop believin'.
 
 ## What it does
 
-M1 is the slicer half: everything up to the blade. The jobs land in File Output for now, byte for byte what the plotter would get.
-
 - **Import in true size:** SVG in px, mm or inches comes in at the right size. PNG, JPEG, WebP and GIF are traced into cut outlines. The Trace dialog shows a live preview and counts the specks it cleans up, so dust on a scan doesn't turn into confetti.
-- **Cut what you mean:** cut all lines as drawn, or the outlines of the objects. Strokes are cut on auto, as a centre line or around their outline.
-- **Cut quality first:** holes before outlines, so a piece never moves before it's done. An overcut that closes every shape. Passes that finish one shape, lap by lap, before the blade moves on.
-- **Arrange like a slicer:** move, scale, rotate, mirror, align and auto-arrange on the mat. No vector editor, no node fiddling: bring it in, place it, cut it.
-- **Mats that know their grid:** every mat has a colour and a printed grid with an origin you can calibrate. FlatCraft's 0,0 is the 0,0 printed on your mat, so what you see on the canvas is where the blade goes.
+- **Cut what you mean:** four cut modes per object. All lines cuts every line as drawn, Object outlines only the outside of each object, Merged outline one outline for shapes that overlap, and Visible outline only what you can see, even where one object covers another. Strokes are cut on Auto, as a Centre line or around their Outline. An object can have its own overcut, or follow the material. The canvas shows every shape the way it will be cut.
+- **Keep what you need:** keep the pieces, the sheet as a stencil, or both. FlatCraft plans the weeding for you, with boxes and lines that make the waste easy to peel off.
+- **Cut quality first:** holes before outlines, so a piece never moves before it's done. An overcut that closes every shape. Passes that finish one shape, lap by lap, before the blade moves on. Pick the cut order in the Cut bar: Quality, Fast or Outlines last.
+- **A knife simulator:** a drag knife's tip trails a little behind the head, so it can cut a corner short or start off the line. FlatCraft runs a model of the blade over the whole job and lists the worst spots; click one to zoom in. With Host knife compensation it also grades the job Good, Fair or Poor. On a plotter that corrects the knife itself (the Cameo 2's default `FC18`) the simulation says "Not graded", and "Compare with FlatCraft's correction" shows the grade you would get with Host. Compare strategies runs all three cut orders side by side: grade, worst miss, travel and time. Play the simulated cut like a video, from 0.25x to 4x. Or pick a Simulator as your plotter and send the job there: it plays, nothing is cut. The numbers for a fixed set of jobs are in the [quality benchmarks](docs/quality/benchmarks.md). "Measure twice, cut once."
+- **FlatCraft steers the blade, if you want:** a plotter usually corrects the knife itself (Firmware compensation, `FC18` on a Cameo 2). Set Knife compensation to Host for a plotter in Settings > Plotters, and FlatCraft moves the blade holder so the trailing tip lands on your line: an arc at every corner and a clean start for every cut, with the extra moves in the waste. Where rounding to plotter steps pushes a move into a piece you keep, FlatCraft tells you. FlatCraft then sends `FC0`, so the knife is never corrected twice. Not sure yet? On a firmware plotter, the simulation's "Compare with FlatCraft's correction" shows the grade you would get.
+- **Hints, not walls:** tiny shapes, objects that nearly touch, a design that has to be mirrored for iron-on, a material you never cut before. FlatCraft tells you and offers a fix, but your creative layout is never blocked.
+- **Arrange like a slicer:** move, scale, rotate, mirror, align, distribute, group, copy in rows or in a circle, and auto-arrange on the mat. No vector editor, no node fiddling: bring it in, place it, cut it.
+- **Mats that know their grid:** every mat has a printed grid with an origin you can calibrate, and a colour you can pick. FlatCraft's 0,0 is the 0,0 printed on your mat, so what you see on the canvas is where the blade goes.
 - **Linked source files:** FlatCraft remembers where a design came from. Changed it in another app? Reload. Moved it? Reconnect. Done with it? Unlink. The project keeps its own copy, so a missing file never breaks a project.
-- **Two workspaces:** Prepare (ribbon, objects, settings) and Cut (device and material, path preview with the cut order, and a timeline to scrub through the job).
-- **File Output:** the exact bytes the plotter would get, plus a readable listing that names the object, path and pass of every command. Think G-code for your plotter. It's the default device, so nothing moves by accident. The files land in `<Documents>/FlatCraft Output`; pick another folder in Settings > App.
+- **Three workspaces:** Home to start a project, open one or try a sample. Prepare to place and size your design. Cut to pick plotter and material, see the cut order, play the job and send it, all on one screen: the Cut bar holds Machine, Material, Cut order, Weeding and Show, and Send is the one big pink button. In a narrow window a compact Send stays in reach.
+- **File Output:** the exact bytes the plotter would get, plus a readable listing that names the object, path and pass of every command. Think G-code for your plotter. It's the default device, so nothing moves by accident. The files land in `<Documents>/FlatCraft Output`; pick another folder in Settings > General.
 - **One app, many plotters:** every machine gets a profile: the language it speaks, how it connects and what it can do. A new plotter is a new profile, not a new app.
-- **Profiles, PrusaSlicer style:** plotter and material presets with inheritance, edited in the Profiles window. Speed, force, passes and overcut per material, and a quick override per job.
+- **Profiles, PrusaSlicer style:** plotter, material and mat presets with inheritance, and common materials ready out of the box. Speed, force, passes and overcut per material, plus Steady feed and how the blade takes a corner: Turn in place, or Lift and overshoot with Cut past corners. And a quick override per job.
 - **Agents welcome, blade stays yours:** an agent can prepare jobs and send them to File Output. A USB cut started by an agent waits for your click in the window, or for a setting you turned on yourself.
-- **Test patterns and a capture tool:** a test sheet with squares, circles, sharp tips, an asymmetric F and rulers, to check scale and mirroring. And `cargo xtask capture`, which turns a Wireshark recording of the vendor software into test fixtures, for the clean-room protocol work.
+- **Test patterns and a capture tool:** from Home, a short test strip for the usual check of force and blade before a job, or a full square sheet for a new machine or blade. Every test is numbered, and a reading guide in the Cut panel and the project notes says what to look at and which setting to change. And `cargo xtask capture`, which turns a Wireshark recording of the vendor software into test fixtures, for the clean-room protocol work.
 
-Screenshots are coming. The app is still teasing its hair for the album cover.
+### A look inside
 
-### What comes next
+![FlatCraft's Prepare workspace in the Light theme. The Layout tab of the ribbon is on top, the Objects list on the left with six gift tags and a traced rocket, the Job panel on the right with plotter, mat, material and cut values. On the 12 x 12 inch mat six gift tags sit in a ring around a rocket that was traced from a PNG.](docs/images/prepare.png)
 
-- **M2:** a knife simulator that scores every cut, start points on corners, passes chained without lifting the blade, and the final path order.
-- **M3:** cutting over USB on a real plotter, plus a calibration and mat assistant that measures your mat's grid for you.
+*Prepare: six gift tags from a bundled sample and a rocket traced from a PNG. Bring it in, place it, cut it.*
+
+![FlatCraft's Cut workspace in the Light theme. The Cut bar on top has the groups Machine, Material, Cut order, Weeding and Show. On the mat every cut has its order number, a dot where it starts and an arrow for its direction, and dotted lines show the travel. The Cut panel on the right shows the details of the plan and the pink Send to File Output button. A playback bar runs along the bottom.](docs/images/cut.png)
+
+*Cut: one screen for the whole job. Numbers for the order, arrows for the direction, a dot where each cut starts, dotted lines for the travel, holes first. Send is the one big button.*
+
+<table>
+  <tr>
+    <td width="33%"><a href="docs/images/simulation.png"><img src="docs/images/simulation.png" width="280" alt="The knife simulation in the Cut workspace: the blade path in green on the mat, the grade Good, the numbers of the simulated cut, and the strategies Quality, Fast and Outlines last side by side, each graded Good."></a></td>
+    <td width="33%"><a href="docs/images/home.png"><img src="docs/images/home.png" width="280" alt="FlatCraft's Home: New project, Import design, Open and Test patterns, and the bundled samples with their pictures."></a></td>
+    <td width="33%"><a href="docs/images/cut-dark.png"><img src="docs/images/cut-dark.png" width="280" alt="The Cut workspace in the Dark theme, with the same job, its cut order and the pink Send button."></a></td>
+  </tr>
+  <tr>
+    <td><sub>The knife simulator: a grade, the worst spots and three cut orders side by side. Clean cut, Mr. Sulu.</sub></td>
+    <td><sub>Home: start new, open a project or try a sample.</sub></td>
+    <td><sub>The Dark theme, for late night cuts. Back in black.</sub></td>
+  </tr>
+</table>
+
+### Coming up
+
+- **Cutting over USB** on a real plotter, the Silhouette Cameo 2 first, plus a calibration and mat assistant that measures your mat's grid for you.
+- **Know your blade:** a test cut assistant that finds your blade's real offset, and a short alignment stroke before each job, so the first cut starts as clean as the last.
+- **Several machines at once:** queue jobs like on a printer, see what's cutting from anywhere in the app, pause, resume or stop.
+- **Your plotter, even if FlatCraft can't drive it:** export the prepared job as a file that your machine's own software can open, for example Cricut Design Space or Silhouette Studio.
+- **Wi-Fi for USB plotters:** a small ESP32 board with FlatCraft firmware plugs into your plotter's USB port and lets FlatCraft cut over Wi-Fi.
+- **Easy install:** a signed app, Homebrew and updates from inside the app.
 
 ## Build from source
 
@@ -115,9 +139,9 @@ For Claude Desktop, add it to `claude_desktop_config.json` (Settings > Developer
 }
 ```
 
-With `--window` the app opens and you watch the agent work. Without it FlatCraft runs headless, which is fine for File Output.
+With `--window` the app opens and you watch the agent work. When the agent goes away, the window stays open with your work in it and says "Agent disconnected"; you close it when you are done. Without `--window` FlatCraft runs headless, which is fine for File Output, and it ends with the agent.
 
-Everything a person can do, an agent can do too, from the same command list: import, trace, arrange, pick plotter, material and mat, preview and send to File Output. The server has six tools:
+Everything a person can do, an agent can do too, from the same command list: import, trace, arrange, pick plotter, material and mat, simulate the knife, compare the cut orders, preview and send to File Output. The server has six tools:
 
 | Tool | What it does |
 |---|---|
@@ -126,7 +150,7 @@ Everything a person can do, an agent can do too, from the same command list: imp
 | `describe_command` | The full description and parameter schema of one command |
 | `execute` | Runs a command as an agent |
 | `document` | The state of the active document |
-| `preview` | A PNG of the canvas or of the cut path |
+| `preview` | A PNG of the canvas, the cut path or the knife simulation |
 
 Units are millimetres. The origin is the 0,0 of the grid printed on the mat, y points down.
 
@@ -157,7 +181,7 @@ Super massive stability stuff, as Felix Schelhasse would say. Here's FlatCraft's
 
 - **Yours:** you bought the plotter, so you decide how it cuts. Your files, your machine, your settings. No account, no cloud, no subscription.
 - **Local only:** no cloud services, no telemetry. Your designs stay on your machine.
-- **Measured, not guessed:** cut quality gets tested with a knife simulator (M2) and with a ruler on real paper (M3).
+- **Measured, not guessed:** cut quality gets tested with a knife simulator ([the numbers](docs/quality/benchmarks.md)), and with a ruler on real paper.
 - **Clean licenses:** FlatCraft uses only libraries with permissive or MPL licenses.
 - **Honest output:** when something can't be cut, FlatCraft says what and why.
 

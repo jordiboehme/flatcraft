@@ -1,4 +1,6 @@
-//! Developer tasks. `cargo xtask capture <file.pcapng>` turns a Wireshark recording into fixtures.
+//! Developer tasks. `cargo xtask capture <file.pcapng>` turns a Wireshark recording into fixtures;
+//! `cargo xtask bench-quality [--write]` runs the quality benchmarks;
+//! `cargo xtask readme-shots` renders the README screenshots into `docs/images/`.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -8,6 +10,7 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use flatcraft_device::capture::{self, CaptureRecord};
 use flatcraft_device::gpgl::decode;
+use flatcraft_engine::bench;
 
 const ETX: u8 = 0x03;
 const NO_COMMANDS: &str =
@@ -38,6 +41,14 @@ enum Task {
         #[arg(long)]
         name: Option<String>,
     },
+    /// Run the quality benchmarks and compare them with tests/fixtures/bench/baseline.json.
+    BenchQuality {
+        /// Write the baseline, docs/quality/benchmarks.md and the dense-trace fixture again.
+        #[arg(long)]
+        write: bool,
+    },
+    /// Render the README screenshots into docs/images (macOS with Metal, or a GPU adapter).
+    ReadmeShots,
 }
 
 fn main() -> Result<()> {
@@ -48,6 +59,8 @@ fn main() -> Result<()> {
             name,
             device,
         } => run_capture(&file, out.as_deref(), name, device),
+        Task::BenchQuality { write } => run_bench(write),
+        Task::ReadmeShots => run_readme_shots(),
     }
 }
 
@@ -56,6 +69,110 @@ fn workspace_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+}
+
+/// Where the screenshot test lives while it runs. It is not built with the
+/// workspace: rendering needs the `wgpu` feature of egui_kittest, which is
+/// switched on from the command line for this run only.
+const SHOTS_TEST: &str = "crates/flatcraft/tests/zz_readme_shots.rs";
+
+/// Removes the copied screenshot test when the run ends, also on failure.
+struct RemoveOnDrop(PathBuf);
+
+impl Drop for RemoveOnDrop {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// Copies `docs/images/readme_shots.rs` into the flatcraft tests, runs it
+/// with egui_kittest's `wgpu` feature and removes the copy again.
+fn run_readme_shots() -> Result<()> {
+    let root = workspace_root();
+    let test = root.join(SHOTS_TEST);
+    // A killed run leaves its copy behind, and then the workspace tests do
+    // not build (the copy needs the wgpu feature). Remove it first.
+    if test.exists() {
+        std::fs::remove_file(&test)
+            .with_context(|| format!("remove the copy a killed run left: {}", test.display()))?;
+        println!("removed the copy a killed run left: {}", test.display());
+    }
+    std::fs::copy(root.join("docs/images/readme_shots.rs"), &test)
+        .with_context(|| format!("copy the screenshot test to {}", test.display()))?;
+    let _remove = RemoveOnDrop(test);
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let status = Command::new(cargo)
+        .current_dir(&root)
+        .args([
+            "test",
+            "-p",
+            "flatcraft",
+            "--features",
+            "egui_kittest/wgpu",
+            "--test",
+            "zz_readme_shots",
+            "--",
+            "--ignored",
+        ])
+        .status()
+        .context("run cargo test")?;
+    if !status.success() {
+        bail!("the screenshot test failed");
+    }
+    println!(
+        "wrote the screenshots to {}",
+        root.join("docs/images").display()
+    );
+    Ok(())
+}
+
+/// Runs every benchmark, prints the tables, then writes the baseline (`write`) or
+/// compares with it. A strategy row past the device limit is never written.
+fn run_bench(write: bool) -> Result<()> {
+    let root = workspace_root();
+    let scratch = std::env::temp_dir().join(format!("flatcraft-bench-{}", std::process::id()));
+    let rows = bench::run_all(&scratch);
+    let _ = std::fs::remove_dir_all(&scratch);
+    let crossings = bench::crossing_sweep();
+    println!("{}", bench::tables(&rows, true));
+    println!("### crossing sweep\n\n{}", bench::sweep_table(&crossings));
+    let misses = bench::device_limit_misses(&rows);
+    if !misses.is_empty() {
+        bail!(
+            "device limit missed, nothing written:\n{}",
+            misses.join("\n")
+        );
+    }
+    let baseline_path = root.join("tests/fixtures/bench/baseline.json");
+    if write {
+        // The page is made from the baseline as the test reads it back: a
+        // float can come back one bit off, and that can move a printed digit.
+        let json = bench::Baseline { rows, crossings }.to_json();
+        let base = bench::Baseline::from_json(&json).context("read the new baseline back")?;
+        let page = root.join("docs/quality/benchmarks.md");
+        let png = root.join("tests/fixtures/bench/dense-trace.png");
+        for (path, bytes) in [
+            (&baseline_path, json.into_bytes()),
+            (&page, bench::markdown(&base).into_bytes()),
+            (&png, bench::dense_trace_png()),
+        ] {
+            std::fs::write(path, bytes).with_context(|| format!("write {}", path.display()))?;
+            println!("wrote {}", path.display());
+        }
+        return Ok(());
+    }
+    let text = std::fs::read_to_string(&baseline_path)
+        .with_context(|| format!("read {}", baseline_path.display()))?;
+    let base = bench::Baseline::from_json(&text).context("parse the baseline")?;
+    let regressions = bench::regressions(&base, &rows, &crossings);
+    if !regressions.is_empty() {
+        bail!(
+            "regressions against the baseline:\n{}",
+            regressions.join("\n")
+        );
+    }
+    println!("no regressions against {}", baseline_path.display());
+    Ok(())
 }
 
 fn run_capture(
