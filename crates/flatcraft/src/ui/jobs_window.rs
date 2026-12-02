@@ -14,7 +14,8 @@
 //! document's keys and the menus. The dialogs it opens itself (the Stop
 //! question, the start check, "How did it go?") show over it; Escape
 //! closes it only when none of them, no text field and no menu has the
-//! keys. Rows are built again only when the runner, the cut log or the
+//! keys. Rows are built again only when the jobs changed (not their
+//! progress, which the live rows take as it comes), the cut log or the
 //! Developer switch changed; thumbnails are decoded and files looked for
 //! once per row and opening. The runner is only called with the session
 //! lock released.
@@ -205,8 +206,9 @@ struct Row {
     /// The job of this run that is not finished.
     live: Option<JobView>,
     end: End,
-    /// When it ended, RFC 3339 UTC.
-    when: Option<String>,
+    /// When it ended, in seconds since 1970 (0 when not known), read
+    /// once when the row is built.
+    at: i64,
     /// The file a done file job wrote.
     file: Option<PathBuf>,
     outcome: Option<Outcome>,
@@ -227,9 +229,14 @@ pub struct JobsWindow {
     /// At the end of the last frame a text field or a menu had the keys:
     /// that Escape was theirs.
     keys_taken: bool,
-    /// The runner (address and revision), the cut log (address) and the
-    /// Developer switch the rows were built from.
-    built: Option<(usize, u64, usize, bool)>,
+    /// What the rows were built from: the runner (its address), the
+    /// shape of its jobs ([`shape`]: not their progress), the cut log
+    /// (held, so a new read is a new log) and the Developer switch.
+    built: Option<Built>,
+    /// The runner revision the live rows were last read at.
+    read_at: Option<(usize, u64)>,
+    /// How often the rows were built, for tests.
+    builds: u64,
     rows: Vec<Row>,
     cache: Cache,
 }
@@ -259,6 +266,14 @@ impl JobsWindow {
         self.open = true;
         self.cache = Cache::default();
         self.built = None;
+        self.read_at = None;
+    }
+
+    /// How often the rows were built since the window was made (tests:
+    /// progress alone never builds them again).
+    #[doc(hidden)]
+    pub fn builds(&self) -> u64 {
+        self.builds
     }
 
     fn close(&mut self) {
@@ -349,7 +364,7 @@ fn entry_row(e: &CutEntry, config_dir: &std::path::Path) -> Row {
         machine: e.machine.clone().unwrap_or_else(|| e.plotter.clone()),
         live: None,
         end,
-        when: Some(e.date.clone()),
+        at: seconds(Some(&e.date)),
         file,
         outcome: e.outcome.clone(),
         rate: rate_of(e),
@@ -372,7 +387,7 @@ fn job_row(j: JobView) -> Row {
         key: RowKey::Job(j.id),
         name: j.name.clone(),
         machine: j.machine_name.clone(),
-        when: j.ended_at.clone(),
+        at: seconds(j.ended_at.as_deref()),
         end,
         file,
         outcome: None,
@@ -381,6 +396,42 @@ fn job_row(j: JobView) -> Row {
         thumb: Thumb::Png(Arc::clone(&j.thumbnail)),
         live: j.state.is_active().then_some(j),
     }
+}
+
+/// What the rows were built from.
+struct Built {
+    runner: usize,
+    shape: u64,
+    log: Arc<cutlog::CutLog>,
+    developer: bool,
+}
+
+/// The shape of the jobs: which jobs there are, their states (a wait with
+/// its reason), their steps' states, their cut log entries and files.
+/// Progress and time left are left out: they change on every tick and
+/// are read into the live rows without a new build.
+fn shape(jobs: &[JobView]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for j in jobs {
+        j.id.hash(&mut h);
+        std::mem::discriminant(&j.state).hash(&mut h);
+        match &j.state {
+            JobState::Waiting(c) => format!("{:?}", c.reason).hash(&mut h),
+            JobState::Failed(why) => why.hash(&mut h),
+            JobState::Running { step, .. } | JobState::Paused { step, .. } => step.hash(&mut h),
+            _ => {}
+        }
+        for (_, st) in &j.steps {
+            std::mem::discriminant(st).hash(&mut h);
+        }
+        j.cut_log_entry.hash(&mut h);
+        j.files.hash(&mut h);
+        j.thumbnail.len().hash(&mut h);
+        j.name.hash(&mut h);
+        j.machine_name.hash(&mut h);
+    }
+    h.finish()
 }
 
 /// A time of the log as seconds, for sorting; 0 when it is not one.
@@ -424,7 +475,7 @@ fn build(
         }
         ended.push(entry_row(e, config_dir));
     }
-    ended.sort_by_key(|r| std::cmp::Reverse(seconds(r.when.as_deref())));
+    ended.sort_by_key(|r| std::cmp::Reverse(r.at));
     active.extend(ended);
     active
 }
@@ -550,17 +601,10 @@ fn row_ui(
             }
         });
         cell(ui, WHEN_W, |ui| {
-            let when = match (&row.live, &row.when) {
+            let when = match (&row.live, u64::try_from(row.at)) {
                 (Some(_), _) => NOW.to_string(),
-                (None, Some(w)) => {
-                    let then = w
-                        .parse::<jiff::Timestamp>()
-                        .ok()
-                        .and_then(|ts| u64::try_from(ts.as_second()).ok())
-                        .unwrap_or(0);
-                    super::home::ago(now, then)
-                }
-                (None, None) => String::new(),
+                (None, Ok(then)) => super::home::ago(now, then),
+                (None, Err(_)) => String::new(),
             };
             text(ui, RichText::new(when).color(t.text_dim));
         });
@@ -743,9 +787,6 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
         out.push(Do::Close);
     }
     st.keys_taken = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(ctx);
-    // Forget the pictures of rows no longer listed.
-    let keys: HashSet<&RowKey> = st.rows.iter().map(|r| &r.key).collect();
-    st.cache.thumbs.retain(|k, _| keys.contains(k));
     out
 }
 
@@ -764,13 +805,37 @@ impl FlatCraftApp {
             let s = lock(&self.session);
             (Arc::clone(&s.jobs), s.cut_log(), s.prefs.developer)
         };
-        let key = (
-            Arc::as_ptr(&runner) as usize,
-            runner.revision(),
-            Arc::as_ptr(&log) as usize,
-            developer,
-        );
-        if self.ui.jobs.built == Some(key) {
+        let at = (Arc::as_ptr(&runner) as usize, runner.revision());
+        let same_rest = self.ui.jobs.built.as_ref().is_some_and(|b| {
+            b.runner == at.0 && Arc::ptr_eq(&b.log, &log) && b.developer == developer
+        });
+        if same_rest && self.ui.jobs.read_at == Some(at) {
+            return;
+        }
+        let jobs = runner.jobs();
+        let shape = shape(&jobs);
+        self.ui.jobs.read_at = Some(at);
+        if same_rest
+            && self
+                .ui
+                .jobs
+                .built
+                .as_ref()
+                .is_some_and(|b| b.shape == shape)
+        {
+            // Only progress moved: the live rows take it, nothing is
+            // built again.
+            let fresh: HashMap<JobId, JobView> = jobs
+                .into_iter()
+                .filter(|j| j.state.is_active())
+                .map(|j| (j.id, j))
+                .collect();
+            for row in &mut self.ui.jobs.rows {
+                let Some(live) = &mut row.live else { break };
+                if let Some(j) = fresh.get(&live.id) {
+                    *live = j.clone();
+                }
+            }
             return;
         }
         let (mut tests, config_dir) = {
@@ -788,7 +853,6 @@ impl FlatCraftApp {
                 .collect();
             (tests, s.config_dir.clone())
         };
-        let jobs = runner.jobs();
         // A job whose machine left the list says its kind itself.
         for j in &jobs {
             if !tests.contains(&j.machine)
@@ -801,7 +865,16 @@ impl FlatCraftApp {
         }
         let w = &mut self.ui.jobs;
         w.rows = build(jobs, &log, developer, &tests, &config_dir);
-        w.built = Some(key);
+        w.builds += 1;
+        w.built = Some(Built {
+            runner: at.0,
+            shape,
+            log,
+            developer,
+        });
+        // Forget the pictures of rows no longer listed.
+        let keys: HashSet<&RowKey> = w.rows.iter().map(|r| &r.key).collect();
+        w.cache.thumbs.retain(|k, _| keys.contains(k));
     }
 
     /// Draws the jobs list while it is open and does what the person

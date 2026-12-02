@@ -4,7 +4,7 @@
 mod common;
 use common::RunPlan;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -97,9 +97,16 @@ fn step_until(h: &mut AppHarness, what: &str, done: impl Fn(&AppHarness) -> bool
 /// Holds every test machine step at 42% until it is let go, honouring
 /// pause and stop like a plotter between commands.
 #[derive(Clone, Default)]
-struct Hold(Arc<AtomicBool>);
+struct Hold(Arc<AtomicBool>, Arc<AtomicU64>);
 
-struct HeldTransport(Arc<AtomicBool>);
+impl Hold {
+    /// The held step reports one more point of progress.
+    fn tick(&self) {
+        self.1.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+struct HeldTransport(Arc<AtomicBool>, Arc<AtomicU64>);
 
 impl flatcraft_device::Transport for HeldTransport {
     fn send_job(
@@ -110,7 +117,13 @@ impl flatcraft_device::Transport for HeldTransport {
         ctl: &mut dyn flatcraft_device::RunControl,
     ) -> Result<flatcraft_device::SendReport, flatcraft_device::TransportError> {
         ctl.progress(0.42);
+        let mut ticked = 0;
         while !self.0.load(Ordering::SeqCst) {
+            let ticks = self.1.load(Ordering::SeqCst);
+            if ticks != ticked {
+                ticked = ticks;
+                ctl.progress((42.5 + ticks as f64) / 100.0);
+            }
             if ctl.checkpoint() == flatcraft_device::Checkpoint::Stop {
                 return Err(flatcraft_device::TransportError::Stopped);
             }
@@ -133,7 +146,7 @@ impl flatcraft_engine::jobs::TransportFactory for Hold {
         estimate_s: f64,
     ) -> Result<Box<dyn flatcraft_device::Transport + Send>, flatcraft_device::TransportError> {
         if profile.transport == flatcraft_device::TransportSpec::Test {
-            return Ok(Box::new(HeldTransport(self.0.clone())));
+            return Ok(Box::new(HeldTransport(self.0.clone(), self.1.clone())));
         }
         flatcraft_engine::jobs::runner::DeviceTransports.open(machine, profile, folder, estimate_s)
     }
@@ -817,4 +830,96 @@ fn a_narrow_window_keeps_the_row_buttons_whole() {
     );
     assert!(app(&h).ui.jobs.open);
     runner(&s).stop(next);
+}
+
+#[test]
+fn progress_ticks_do_not_rebuild_the_rows() {
+    let (_dir, s, mut h, _machine, running, go) = running_window();
+    open_from_panel(&mut h);
+    h.run_plan();
+    let builds = app(&h).ui.jobs.builds();
+    assert!(shown(&h, "Cutting 42%"));
+    for n in 1..=5u64 {
+        let before = runner(&s).revision();
+        go.0.tick();
+        step_until(&mut h, "the tick lands", |_| {
+            runner(&s).revision() != before
+        });
+        h.run_plan();
+        let want = format!("Cutting {}%", 42 + n);
+        assert!(shown(&h, &want), "the row shows {want}");
+    }
+    assert_eq!(
+        app(&h).ui.jobs.builds(),
+        builds,
+        "progress alone builds nothing"
+    );
+    // A change of state does build them again.
+    runner(&s).pause(running);
+    h.run_plan();
+    assert!(app(&h).ui.jobs.builds() > builds);
+    runner(&s).stop(running);
+}
+
+/// A "How did it go?" question about a cut on a plotter.
+fn question(dir: &tempfile::TempDir) -> flatcraft::ui::outcome::OutcomeDialog {
+    let e = entry(
+        "q1",
+        "Held back cut",
+        Target::Usb,
+        JobEnd::Done,
+        "2026-11-01T10:00:00Z",
+    );
+    log(dir, &e);
+    flatcraft::ui::outcome::OutcomeDialog::about(&e)
+}
+
+#[test]
+fn a_held_back_question_opens_over_the_jobs_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = plain_window(&dir, |a| a);
+    app_mut(&mut h).ui.jobs.show();
+    h.run_plan();
+    let q = question(&dir);
+    app_mut(&mut h).ui.outcome_next.push_back(q);
+    h.run_plan();
+    assert_eq!(
+        app(&h).ui.outcome.as_ref().map(|o| o.entry.as_str()),
+        Some("q1"),
+        "the question opens with the list open"
+    );
+    assert!(app(&h).ui.jobs.open);
+    h.get_by_role_and_label(Role::Button, "It went well");
+}
+
+#[test]
+fn a_held_back_question_waits_for_manage_or_stop_with_the_list_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h) = plain_window(&dir, |a| a);
+    app_mut(&mut h).ui.jobs.show();
+    app_mut(&mut h).ui.manage.show();
+    h.run_plan();
+    let q = question(&dir);
+    app_mut(&mut h).ui.outcome_next.push_back(q.clone());
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_none(), "not over Manage machines");
+    app_mut(&mut h).ui.manage.open = false;
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_some(), "once Manage closed");
+    app_mut(&mut h).ui.outcome = None;
+    // The same with Stop's question.
+    app_mut(&mut h).ui.machines.stop = Some(panel::StopAsk {
+        job: JobId(999),
+        name: "Elsewhere".into(),
+    });
+    app_mut(&mut h).ui.outcome_next.push_back(q);
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_none(), "not over the Stop question");
+    app_mut(&mut h).ui.machines.stop = None;
+    h.run_plan();
+    assert!(
+        app(&h).ui.outcome.is_some(),
+        "once the Stop question closed"
+    );
+    assert!(app(&h).ui.jobs.open);
 }

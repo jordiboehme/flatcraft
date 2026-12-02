@@ -950,6 +950,9 @@ impl FlatCraftApp {
     /// Draws the panel and does what the person asked for there, with
     /// the session lock released.
     pub(crate) fn machines_panel(&mut self, ctx: &egui::Context) {
+        // "All jobs (n)" counts the rows as they are now, also in the
+        // frame the panel opened.
+        self.pump_jobs_list();
         let asked = draw(ctx, self);
         if asked.is_empty() {
             return;
