@@ -1,5 +1,6 @@
 //! Snapping: where a dragged box (or a point) lands next to the grid, other
-//! objects, the mat edges and, later, equal gaps and matching sizes.
+//! objects, the mat edges, equal gaps in a row or column and, later,
+//! matching sizes.
 //!
 //! The core is pure: kurbo boxes and millimetres in, offsets and the matches
 //! to draw out. It knows nothing of egui or of the window's `Snapshot`, so
@@ -24,12 +25,24 @@
 //!
 //! Grid lines are only the printed ones, inside `0..=width` and
 //! `0..=height`. Mat edges are the cutting area.
+//!
+//! Equal spacing (a move only) looks at the row of the moved box: the
+//! outermost candidates whose range on the other axis overlaps the box's.
+//! The gaps between neighbours there give target lines after the nearest
+//! member on one side, before the nearest on the other side, and in the
+//! middle between the two (see `spacing_lines`).
 
 use kurbo::{Point, Rect, Vec2};
 use serde::{Deserialize, Serialize};
 
 /// Two values closer than this are the same.
 const EPS: f64 = 1e-6;
+
+/// A gap narrower than this is touching, not spacing.
+pub const MIN_GAP_MM: f64 = 0.01;
+
+/// Equal spacing looks at no more than this many row members, the nearest.
+pub const MAX_ROW: usize = 200;
 
 /// The axis of a line: an x-line is vertical (at an x), a y-line horizontal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -188,12 +201,16 @@ impl Snapped {
 }
 
 /// The target lines that do not change during a drag: the edges and
-/// centres of the candidates and the mat edges, sorted per axis.
+/// centres of the candidates and the mat edges, sorted per axis. It also
+/// keeps the outermost candidates' boxes sorted by `x0` and by `y0`, so a
+/// frame reads a row or a column for equal spacing without sorting.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct TargetIndex {
     candidates: Vec<Candidate>,
     xs: Vec<Line>,
     ys: Vec<Line>,
+    by_x0: Vec<Rect>,
+    by_y0: Vec<Rect>,
 }
 
 impl TargetIndex {
@@ -246,7 +263,22 @@ impl TargetIndex {
         }
         xs.sort_by(|a, b| a.at.total_cmp(&b.at));
         ys.sort_by(|a, b| a.at.total_cmp(&b.at));
-        Self { candidates, xs, ys }
+        let outer: Vec<Rect> = candidates
+            .iter()
+            .filter(|c| c.outermost)
+            .map(|c| c.bounds.abs())
+            .collect();
+        let mut by_x0 = outer.clone();
+        by_x0.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+        let mut by_y0 = outer;
+        by_y0.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+        Self {
+            candidates,
+            xs,
+            ys,
+            by_x0,
+            by_y0,
+        }
     }
 
     /// The stored lines of `axis` in `[at - reach, at + reach]`, sorted.
@@ -421,12 +453,176 @@ fn box_lines(axis: Axis, r: Rect) -> [Moving; 3] {
     ]
 }
 
+/// The range of `r` on `axis`, and its range on the other axis.
+fn ranges(axis: Axis, r: &Rect) -> ((f64, f64), (f64, f64)) {
+    match axis {
+        Axis::X => ((r.x0, r.x1), (r.y0, r.y1)),
+        Axis::Y => ((r.y0, r.y1), (r.x0, r.x1)),
+    }
+}
+
+/// The shared part of two ranges (may be empty).
+fn shared(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    (a.0.max(b.0), a.1.min(b.1))
+}
+
+/// The equal spacing lines of one frame on `axis`, each with the moving
+/// feature it is for: `Start` after the nearest row member before the box
+/// and in the middle between two members, `End` before the nearest member
+/// after it. Each line's source holds every gap of its value in the row,
+/// the ones there and the ones the line makes.
+///
+/// The row is the outermost candidates whose range on the other axis
+/// overlaps the box's by more than `1e-6`, at most `MAX_ROW` of them, the
+/// nearest along `axis`. A gap is the space between two neighbours in start
+/// order that do not overlap; gaps under `MIN_GAP_MM` do not count, and
+/// equal gaps (within `1e-6`) are one value. The middle counts when the box
+/// fits with at least `MIN_GAP_MM` on each side, even with no such gap yet.
+pub fn spacing_lines(axis: Axis, moving: Rect, index: &TargetIndex) -> Vec<(Feature, Line)> {
+    let (span, cross) = ranges(axis, &moving.abs());
+    let sorted = match axis {
+        Axis::X => &index.by_x0,
+        Axis::Y => &index.by_y0,
+    };
+    // The row, already in start order.
+    let mut row: Vec<((f64, f64), (f64, f64))> = sorted
+        .iter()
+        .map(|r| ranges(axis, r))
+        .filter(|(_, c)| {
+            let s = shared(*c, cross);
+            s.1 - s.0 > EPS
+        })
+        .collect();
+    let centre = (span.0 + span.1) / 2.0;
+    if row.len() > MAX_ROW {
+        // A window in start order, grown towards the nearer side, so the
+        // members it keeps are still each other's neighbours.
+        let dist = |r: &((f64, f64), (f64, f64))| ((r.0.0 + r.0.1) / 2.0 - centre).abs();
+        let mid = row.partition_point(|r| r.0.0 < centre);
+        let (mut lo, mut hi) = (mid, mid);
+        while hi - lo < MAX_ROW {
+            let left = (lo > 0).then(|| dist(&row[lo - 1]));
+            let right = (hi < row.len()).then(|| dist(&row[hi]));
+            match (left, right) {
+                (Some(l), Some(r)) if l <= r => lo -= 1,
+                (Some(_), None) => lo -= 1,
+                _ => hi += 1,
+            }
+        }
+        row.truncate(hi);
+        row.drain(..lo);
+    }
+
+    let mut gaps: Vec<Gap> = row
+        .windows(2)
+        .filter_map(|w| {
+            let (a, b) = (w[0], w[1]);
+            (b.0.0 - a.0.1 >= MIN_GAP_MM).then(|| Gap {
+                axis,
+                from: a.0.1,
+                to: b.0.0,
+                across: shared(a.1, b.1),
+            })
+        })
+        .collect();
+    gaps.sort_by(|a, b| a.from.total_cmp(&b.from));
+    let mut values: Vec<f64> = gaps.iter().map(|g| g.to - g.from).collect();
+    values.sort_by(f64::total_cmp);
+    values.dedup_by(|b, a| (*b - *a).abs() <= EPS);
+
+    // The nearest member before the box (largest end not past the centre)
+    // and after it (smallest start not before the centre).
+    let before = row
+        .iter()
+        .filter(|r| r.0.1 <= centre)
+        .max_by(|a, b| a.0.1.total_cmp(&b.0.1));
+    let after = row
+        .iter()
+        .filter(|r| r.0.0 >= centre)
+        .min_by(|a, b| a.0.0.total_cmp(&b.0.0));
+
+    let source = |value: f64, made: &[Gap]| {
+        let mut all: Vec<Gap> = gaps
+            .iter()
+            .filter(|g| (g.to - g.from - value).abs() <= EPS)
+            .copied()
+            .chain(made.iter().copied())
+            .collect();
+        all.sort_by(|a, b| a.from.total_cmp(&b.from));
+        Source::Gaps(all)
+    };
+    let line = |at: f64, source: Source| Line {
+        at,
+        kind: Kind::EqualSpacing,
+        source,
+    };
+    let width = span.1 - span.0;
+    let mut out: Vec<(Feature, Line)> = Vec::new();
+
+    // The middle between the two neighbours.
+    let middle = before.zip(after).and_then(|(l, r)| {
+        let g = (r.0.0 - l.0.1 - width) / 2.0;
+        (g >= MIN_GAP_MM).then_some((l, r, g))
+    });
+    if let Some((l, r, g)) = middle {
+        let start = l.0.1 + g;
+        let made = [
+            Gap {
+                axis,
+                from: l.0.1,
+                to: start,
+                across: shared(l.1, cross),
+            },
+            Gap {
+                axis,
+                from: start + width,
+                to: r.0.0,
+                across: shared(r.1, cross),
+            },
+        ];
+        out.push((Feature::Start, line(start, source(g, &made))));
+    }
+    // A gap value the middle already makes is that same place.
+    let is_middle = |g: f64| middle.is_some_and(|(_, _, m)| (g - m).abs() <= EPS);
+
+    for &g in values.iter().filter(|g| !is_middle(**g)) {
+        if let Some(l) = before {
+            let made = [Gap {
+                axis,
+                from: l.0.1,
+                to: l.0.1 + g,
+                across: shared(l.1, cross),
+            }];
+            out.push((Feature::Start, line(l.0.1 + g, source(g, &made))));
+        }
+        if let Some(r) = after {
+            let made = [Gap {
+                axis,
+                from: r.0.0 - g,
+                to: r.0.0,
+                across: shared(r.1, cross),
+            }];
+            out.push((Feature::End, line(r.0.0 - g, source(g, &made))));
+        }
+    }
+    out
+}
+
 /// Snaps a moved box: its edges and centre lines to object edges and
-/// centres, the mat edges and the grid, each axis on its own.
+/// centres, equal gaps in its row or column, the mat edges and the grid,
+/// each axis on its own.
 pub fn snap_move(moving: Rect, scene: &Scene) -> Snapped {
+    let axis = |a: Axis| {
+        let extra = if scene.targets.equal_spacing {
+            spacing_lines(a, moving, scene.index)
+        } else {
+            Vec::new()
+        };
+        snap_axis(a, &box_lines(a, moving), &extra, scene)
+    };
     Snapped {
-        x: snap_axis(Axis::X, &box_lines(Axis::X, moving), &[], scene),
-        y: snap_axis(Axis::Y, &box_lines(Axis::Y, moving), &[], scene),
+        x: axis(Axis::X),
+        y: axis(Axis::Y),
     }
 }
 

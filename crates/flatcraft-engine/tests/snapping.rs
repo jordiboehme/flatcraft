@@ -146,3 +146,174 @@ fn an_extra_line_pairs_only_with_its_own_feature() {
     assert_eq!(s.matches.len(), 1);
     assert_eq!(s.matches[0].moving, Feature::End);
 }
+
+fn row(xs: &[(f64, f64)]) -> Vec<Candidate> {
+    xs.iter()
+        .enumerate()
+        .map(|(i, (a, b))| cand(i as u64 + 1, Rect::new(*a, 0.0, *b, 20.0)))
+        .collect()
+}
+fn spacing_only(idx: &TargetIndex) -> Scene<'_> {
+    let mut s = scene(idx, None);
+    s.targets = Targets {
+        object_edges: false,
+        object_centres: false,
+        ..Targets::default()
+    };
+    s
+}
+
+#[test]
+fn the_fourth_in_a_row_takes_the_gap_of_the_others() {
+    let idx = TargetIndex::new(row(&[(0.0, 20.0), (30.0, 50.0), (60.0, 80.0)]), None);
+    let s = snap_move(Rect::new(91.5, 0.0, 111.5, 20.0), &spacing_only(&idx));
+    let x = s.x.unwrap();
+    assert!(close(x.offset, -1.5));
+    let m = &x.matches[0];
+    assert_eq!(m.line.kind, Kind::EqualSpacing);
+    let Source::Gaps(gaps) = &m.line.source else {
+        panic!()
+    };
+    assert_eq!(gaps.len(), 3, "two gaps there and the new one: {gaps:?}");
+    assert!(gaps.iter().all(|g| close(g.to - g.from, 10.0)));
+}
+
+#[test]
+fn the_middle_between_two_neighbours_counts_without_a_gap_there() {
+    let idx = TargetIndex::new(row(&[(0.0, 20.0), (70.0, 90.0)]), None);
+    let s = snap_move(Rect::new(31.5, 0.0, 61.5, 20.0), &spacing_only(&idx));
+    assert!(close(s.offset().x, -1.5));
+    let Source::Gaps(gaps) = &s.x.unwrap().matches[0].line.source else {
+        panic!()
+    };
+    assert_eq!(gaps.len(), 2);
+    // The box lands at 30..60: 10 mm on each side.
+    assert!(gaps.iter().all(|g| close(g.to - g.from, 10.0)));
+}
+
+#[test]
+fn a_gap_of_zero_does_not_count() {
+    let idx = TargetIndex::new(row(&[(0.0, 20.0), (20.0, 40.0)]), None);
+    let lines = spacing_lines(Axis::X, Rect::new(41.5, 0.0, 61.5, 20.0), &idx);
+    assert!(lines.iter().all(|(_, l)| !close(l.at, 40.0)), "{lines:?}");
+    // Touching is the edges' job.
+    let s = snap_move(Rect::new(41.5, 0.0, 61.5, 20.0), &scene(&idx, None));
+    assert!(
+        s.x.unwrap()
+            .matches
+            .iter()
+            .all(|m| m.line.kind != Kind::EqualSpacing)
+    );
+}
+
+#[test]
+fn two_equal_gaps_are_one_target() {
+    let idx = TargetIndex::new(row(&[(0.0, 20.0), (30.0, 50.0), (60.0, 80.0)]), None);
+    let lines = spacing_lines(Axis::X, Rect::new(91.5, 0.0, 111.5, 20.0), &idx);
+    assert_eq!(lines.iter().filter(|(_, l)| close(l.at, 90.0)).count(), 1);
+}
+
+#[test]
+fn only_the_row_makes_gaps() {
+    let mut c = row(&[(0.0, 20.0), (30.0, 50.0)]);
+    c.push(cand(9, Rect::new(60.0, 100.0, 80.0, 120.0))); // another row
+    let idx = TargetIndex::new(c, None);
+    let lines = spacing_lines(Axis::X, Rect::new(61.5, 0.0, 81.5, 20.0), &idx);
+    assert!(
+        lines.iter().any(|(_, l)| close(l.at, 60.0)),
+        "after 50 with the gap 10"
+    );
+    // No gap reaches the other row (its y-range is 100..120).
+    assert!(lines.iter().all(|(_, l)| match &l.source {
+        Source::Gaps(g) => g.iter().all(|g| g.across.1 <= 20.0 + 1e-9),
+        _ => true,
+    }));
+}
+
+#[test]
+fn spacing_uses_only_outermost_candidates() {
+    let mut c = vec![
+        Candidate {
+            id: 10,
+            bounds: Rect::new(0.0, 0.0, 50.0, 20.0),
+            outermost: true,
+        },
+        Candidate {
+            id: 1,
+            bounds: Rect::new(0.0, 0.0, 20.0, 20.0),
+            outermost: false,
+        },
+        Candidate {
+            id: 2,
+            bounds: Rect::new(30.0, 0.0, 50.0, 20.0),
+            outermost: false,
+        },
+    ];
+    c.push(cand(3, Rect::new(60.0, 0.0, 80.0, 20.0)));
+    let idx = TargetIndex::new(c, None);
+    let lines = spacing_lines(Axis::X, Rect::new(91.5, 0.0, 111.5, 20.0), &idx);
+    // The only gap is 50..60; the members' gap 20..30 does not count.
+    assert!(lines.iter().any(|(_, l)| close(l.at, 90.0)));
+    assert!(!lines.iter().any(|(_, l)| match &l.source {
+        Source::Gaps(g) => g.iter().any(|g| close(g.from, 20.0)),
+        _ => false,
+    }));
+}
+
+#[test]
+fn equal_spacing_looks_at_no_more_than_200_row_members() {
+    let c: Vec<Candidate> = (0..5000)
+        .map(|i| {
+            cand(
+                i,
+                Rect::new(-30.0 * (i as f64) - 20.0, 0.0, -30.0 * (i as f64), 20.0),
+            )
+        })
+        .collect();
+    let idx = TargetIndex::new(c, None);
+    let lines = spacing_lines(Axis::X, Rect::new(11.5, 0.0, 31.5, 20.0), &idx);
+    let gaps: usize = lines
+        .iter()
+        .map(|(_, l)| match &l.source {
+            Source::Gaps(g) => g.len(),
+            _ => 0,
+        })
+        .max()
+        .unwrap();
+    assert!(gaps <= MAX_ROW + 1, "{gaps}");
+}
+
+#[test]
+fn a_tie_at_the_same_offset_keeps_both_and_the_winner_comes_first() {
+    let mut c = row(&[(0.0, 20.0), (30.0, 50.0), (60.0, 80.0)]);
+    c.push(cand(9, Rect::new(90.0, 100.0, 130.0, 120.0))); // not in the row
+    let idx = TargetIndex::new(c, None);
+    let mut sc = scene(&idx, None);
+    sc.targets.object_centres = false;
+    let x = snap_move(Rect::new(91.5, 0.0, 111.5, 20.0), &sc).x.unwrap();
+    assert!(close(x.offset, -1.5));
+    let kinds: Vec<Kind> = x.matches.iter().map(|m| m.line.kind).collect();
+    assert_eq!(kinds, [Kind::ObjectEdge, Kind::EqualSpacing]);
+    assert!(x.matches.iter().all(|m| m.moving == Feature::Start));
+}
+
+#[test]
+fn equal_spacing_works_on_y_for_a_column() {
+    let c: Vec<Candidate> = [(0.0, 20.0), (30.0, 50.0)]
+        .iter()
+        .enumerate()
+        .map(|(i, (a, b))| cand(i as u64 + 1, Rect::new(0.0, *a, 20.0, *b)))
+        .collect();
+    let idx = TargetIndex::new(c, None);
+    let s = snap_move(Rect::new(0.0, 62.0, 20.0, 82.0), &spacing_only(&idx));
+    let y = s.y.unwrap();
+    assert!(close(y.offset, -2.0));
+    let Source::Gaps(gaps) = &y.matches[0].line.source else {
+        panic!()
+    };
+    assert_eq!(gaps.len(), 2);
+    assert!(
+        gaps.iter()
+            .all(|g| g.axis == Axis::Y && close(g.to - g.from, 10.0))
+    );
+}
