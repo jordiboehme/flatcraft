@@ -639,3 +639,55 @@ fn the_developer_switch_reveals_the_test_machine_kind() {
     );
     h.get_by_role_and_label(Role::Button, "Test machine");
 }
+
+/// Types `text` into the name field without pressing Enter.
+fn type_name(h: &mut AppHarness, text: &str) {
+    h.get_by_role_and_label(Role::TextInput, manage::NAME)
+        .click();
+    h.run_plan();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_plan();
+    h.get_by_role_and_label(Role::TextInput, manage::NAME)
+        .type_text(text);
+    h.run_plan();
+}
+
+#[test]
+fn a_typed_name_is_kept_when_the_person_moves_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let file_output = s.lock().unwrap().machines.list[0].id.clone();
+    let cricut = add_machine(
+        &s,
+        "cricut-design-space-svg",
+        "Cricut Design Space (SVG)",
+        SaveTo::Remember(None),
+    );
+    let mut h = window(&dir, &s);
+    open_from_panel(&mut h);
+    // Another machine picked: the name typed for the first one is kept.
+    type_name(&mut h, "Desk files");
+    pick(&mut h, "Cricut Design Space (SVG)");
+    assert_eq!(stored_one(&dir, &file_output).name, "Desk files");
+    assert_eq!(name_field(&h), "Cricut Design Space (SVG)");
+    // Done keeps it too.
+    type_name(&mut h, "Garage Cricut");
+    click(&mut h, manage::DONE);
+    assert!(!shown(&h));
+    assert_eq!(stored_one(&dir, &cricut).name, "Garage Cricut");
+    // And the ×.
+    open_from_panel(&mut h);
+    type_name(&mut h, "Office files");
+    h.get_by_role_and_label(Role::Button, manage::CLOSE_NAME)
+        .click();
+    h.run_plan();
+    assert!(!shown(&h));
+    assert_eq!(stored_one(&dir, &file_output).name, "Office files");
+    // A refused name keeps the window open with the reason.
+    open_from_panel(&mut h);
+    type_name(&mut h, "garage cricut");
+    click(&mut h, manage::DONE);
+    assert!(shown(&h));
+    h.get_by_label("Another machine is already called garage cricut.");
+    assert_eq!(stored_one(&dir, &file_output).name, "Office files");
+}

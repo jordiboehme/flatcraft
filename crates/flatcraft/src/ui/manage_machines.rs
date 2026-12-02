@@ -173,8 +173,14 @@ impl ManageState {
         self.open = true;
     }
 
+    /// Closes the dialog. The folders kept for "In this folder" stay
+    /// for this run of FlatCraft.
     fn close(&mut self) {
-        *self = Self::default();
+        let folders = std::mem::take(&mut self.folders);
+        *self = Self {
+            folders,
+            ..Self::default()
+        };
     }
 }
 
@@ -709,11 +715,20 @@ impl FlatCraftApp {
         let asked = draw(ctx, self);
         for a in asked {
             match a {
+                // A name typed and not stored yet is stored first; a
+                // refused one keeps the window and the machine, with the
+                // reason under the field.
                 Do::Close => {
-                    self.ui.manage.close();
-                    return;
+                    if self.store_typed_name() {
+                        self.ui.manage.close();
+                        return;
+                    }
                 }
-                Do::Select(id) => self.ui.manage.selected = Some(id),
+                Do::Select(id) => {
+                    if self.store_typed_name() {
+                        self.ui.manage.selected = Some(id);
+                    }
+                }
                 Do::Rename(id, name) => self.rename_machine(&id, &name),
                 Do::SaveTo(id, to) => self.change_machine(&id, |m| m.save_to = to),
                 Do::Choose(id) => self.choose_folder(&id),
@@ -747,11 +762,28 @@ impl FlatCraftApp {
         }
     }
 
+    /// Stores the name typed into the field when it differs from the
+    /// machine's. False when it was refused (the field says why).
+    fn store_typed_name(&mut self) -> bool {
+        let Some(id) = self.ui.manage.name_of.clone() else {
+            return true;
+        };
+        let typed = self.ui.manage.name.clone();
+        self.rename_machine(&id, &typed);
+        self.ui.manage.error.is_none()
+    }
+
     /// Renames machine `id`, unless another machine has that name or it is
-    /// empty: then the field says why and nothing is stored.
+    /// empty: then the field says why and nothing is stored. The same
+    /// name stores nothing.
     fn rename_machine(&mut self, id: &MachineId, name: &str) {
         let check = {
             let s = lock(&self.session);
+            if s.machines.get(id).is_none_or(|m| m.name == name.trim()) {
+                drop(s);
+                self.ui.manage.error = None;
+                return;
+            }
             let mut copy = s.machines.clone();
             copy.rename(id, name)
         };
