@@ -118,6 +118,22 @@ fn run_window(
             }
             #[cfg(target_os = "macos")]
             app.install_menu(&cc.egui_ctx);
+            // A quit from the Dock, a logout or a shutdown asks first too.
+            #[cfg(not(target_os = "windows"))]
+            flatcraft::os_quit::install(&cc.egui_ctx);
+            #[cfg(target_os = "windows")]
+            {
+                use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+                match cc.window_handle().map(|h| h.as_raw()) {
+                    Ok(RawWindowHandle::Win32(h)) => {
+                        flatcraft::os_quit::install(&cc.egui_ctx, h.hwnd.get());
+                    }
+                    _ => eprintln!(
+                        "warning: a logout or shutdown will not ask first: no window handle"
+                    ),
+                }
+            }
+            app = app.with_os_quit(&flatcraft::os_quit::SYSTEM);
             if let Some(slot) = agent {
                 *slot
                     .lock()

@@ -3,4 +3,5 @@
 
 pub mod awake;
 pub mod cli;
+pub mod os_quit;
 pub mod ui;

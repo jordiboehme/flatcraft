@@ -584,6 +584,10 @@ pub struct FlatCraftApp {
     /// Keeps the computer awake while a knife moves; `main` gives it the
     /// platform's hold ([`Self::with_awake`]), tests a fake.
     pub awake: crate::awake::KeepAwake,
+    /// What a quit from the system (the Dock, a logout, a shutdown) reads
+    /// to know whether the window asks first; `main` gives it
+    /// [`crate::os_quit::SYSTEM`] (see [`Self::pump_os_quit`]).
+    pub os_quit: Option<&'static crate::os_quit::OsQuit>,
     /// The macOS menu bar; it must live as long as the app.
     #[cfg(target_os = "macos")]
     menu: Option<menu::AppMenu>,
@@ -643,6 +647,7 @@ impl FlatCraftApp {
             thumbnailer: std::sync::Arc::new(home::render_project),
             inline_pictures: false,
             awake: crate::awake::KeepAwake::default(),
+            os_quit: None,
             #[cfg(target_os = "macos")]
             menu: None,
         }
@@ -754,6 +759,28 @@ impl FlatCraftApp {
     pub fn with_awake(mut self, platform: Box<dyn crate::awake::Awake>) -> Self {
         self.awake = crate::awake::KeepAwake::new(platform);
         self
+    }
+
+    /// Answers quits from the system from `q` (see [`Self::pump_os_quit`]).
+    pub fn with_os_quit(mut self, q: &'static crate::os_quit::OsQuit) -> Self {
+        self.os_quit = Some(q);
+        self
+    }
+
+    /// Each frame: a quit from the system that was refused asks the quit
+    /// question now, as the Quit menu item would; and the system learns
+    /// whether a quit would ask first (a job not finished, work still
+    /// running, unsaved changes). Never while the window closes.
+    pub fn pump_os_quit(&mut self, ctx: &egui::Context) {
+        let Some(q) = self.os_quit else {
+            return;
+        };
+        if q.take_asked() && !self.ui.closing && self.ui.unsaved.is_none() {
+            self.apply(ctx, vec![Action::Quit]);
+        }
+        let ask = !self.ui.closing
+            && (self.long.busy() || self.unfinished_jobs() > 0 || !self.dirty_docs().is_empty());
+        q.set_ask_first(ask);
     }
 
     /// Holds the computer awake while a job runs or is paused on a
@@ -3035,6 +3062,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     }
     app.quit_when_stopped(&ctx);
     app.pump_awake();
+    app.pump_os_quit(&ctx);
     app.ui.prepare.panels.window_w = ctx.content_rect().width();
     // A dialog keeps the keys: Escape closes or cancels it, and Delete or
     // Cmd+Z must not change the document behind it.
@@ -3445,7 +3473,7 @@ pub(crate) fn other_modal_open(ui: &UiState) -> bool {
 
 /// Keeps the window open while documents have unsaved changes, a long
 /// command runs or jobs are not finished: a close request (the window's
-/// close button, Alt+F4, a quit the system sends at logout) is cancelled
+/// close button, Alt+F4) is cancelled
 /// and the window asks. Once the person chose to quit
 /// (`UiState::closing`), the close goes ahead. Runs in `logic` (also while
 /// the window is hidden) and in [`shell`].
@@ -3858,6 +3886,7 @@ impl eframe::App for FlatCraftApp {
         guard_close(ctx, self);
         self.quit_when_stopped(ctx);
         self.pump_awake();
+        self.pump_os_quit(ctx);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

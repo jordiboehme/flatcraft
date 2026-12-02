@@ -173,7 +173,7 @@ A cutting plotter has a blade, and a blade has no undo button. FlatCraft follows
 - **No half jobs:** a job that was sent completely ends with "home". If a write fails halfway, FlatCraft sends nothing more. Don't panic: use the stop button on the machine.
 - **People confirm real cuts:** an agent can prepare a cut, but a USB cut needs your click or a setting you turned on yourself.
 - **A check before every cut:** the start check shows machine, mat, material and blade before the knife moves. The cut starts with your click, or with a setting you turned on yourself.
-- **No quitting by accident:** while jobs are not finished, every way out asks first, and "Keep working" is the default. While a knife is cutting, FlatCraft keeps the computer and its display awake. No agent can quit the app.
+- **No quitting by accident:** while jobs are not finished, every way out asks first, and "Keep working" is the default. That includes Quit in the Dock and a logout or shutdown on macOS and Windows. Only a force quit (or "Shut down anyway" on Windows) cannot be stopped. While a knife is cutting, FlatCraft keeps the computer and its display awake. No agent can quit the app.
 - **No double knife correction:** the blade offset is corrected in exactly one place, on the plotter or in FlatCraft, never both.
 
 With great power comes great responsibility. With great force comes a cut mat.

@@ -966,11 +966,12 @@ fn quit_keeps_working_on_enter_and_escape() {
 }
 
 #[test]
-fn a_logout_close_request_asks_while_busy() {
+fn a_close_request_asks_while_a_job_runs() {
     let mut w = held_window();
     let id = w.running_job();
-    // The close button, Alt+F4 and a logout all reach the window as a
-    // close request.
+    // The close button and Alt+F4 reach the window as a close request
+    // (the system's quits come through `os_quit`, see
+    // a_system_quit_waits_for_the_question_while_a_job_runs).
     let got = close_request(&mut w.h);
     assert!(got.viewport.contains(&egui::ViewportCommand::CancelClose));
     assert!(!got.closes());
@@ -1113,6 +1114,13 @@ fn a_failed_job_during_the_quit_question_does_not_quit() {
     assert!(!got.closes(), "a failed job keeps FlatCraft open");
     assert!(!app(&w.h).ui.closing);
     assert!(!quit_asked(&w.h), "the question gives way to the failure");
+    assert!(
+        app(&w.h)
+            .ui
+            .toasts
+            .iter()
+            .any(|t| t.text == flatcraft::ui::QUIT_HELD_BACK)
+    );
 }
 
 #[test]
@@ -1133,4 +1141,22 @@ fn quit_anyway_says_it_is_stopping() {
         app(&w.h).ui.toasts
     );
     held::step_until(&mut w.h, "the window closes", |h| app(h).ui.closing);
+}
+
+#[test]
+fn a_system_quit_waits_for_the_question_while_a_job_runs() {
+    let q: &'static flatcraft::os_quit::OsQuit =
+        Box::leak(Box::new(flatcraft::os_quit::OsQuit::new()));
+    let mut w = held_window();
+    app_mut(&mut w.h).os_quit = Some(q);
+    w.h.step();
+    // Nothing to lose: the Dock's Quit (or a logout) goes through.
+    assert_eq!(q.decide(), flatcraft::os_quit::Reply::Now);
+    w.running_job();
+    w.h.step();
+    assert_eq!(q.decide(), flatcraft::os_quit::Reply::Cancel);
+    w.h.step();
+    w.h.step();
+    assert!(quit_asked(&w.h), "the window asks its own question");
+    assert!(!app(&w.h).ui.closing);
 }
