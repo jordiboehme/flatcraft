@@ -1677,3 +1677,98 @@ fn an_export_machine_send_writes_the_file() {
     let texts: Vec<String> = app(&h).ui.toasts.iter().map(|t| t.text.clone()).collect();
     assert!(texts.iter().any(|t| t.starts_with("Sent")), "{texts:?}");
 }
+
+/// A machine without a folder holds its queue until the person picks
+/// one. A second Send behind it returns at once: the window never waits
+/// on the runner.
+#[test]
+fn a_send_behind_a_folder_wait_does_not_block() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    let now = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+    let clock = now.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| {
+        a.with_clock(move || *clock.lock().unwrap())
+    });
+    to_cut(&mut h);
+    h.get_by_label("Machine").click();
+    h.run_plan();
+    h.get_by_label("Spare").click();
+    h.run_plan();
+    let send = "Send to Spare";
+    h.get_by_role_and_label(Role::Button, send).click();
+    h.run_plan();
+    *now.lock().unwrap() += Duration::from_secs(2);
+    h.run_plan();
+    assert!(line_shows(&h, "Queued behind 1 job."));
+    let started = std::time::Instant::now();
+    h.get_by_role_and_label(Role::Button, send).click();
+    h.run_plan();
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(!app(&h).sends.busy());
+    *now.lock().unwrap() += Duration::from_secs(2);
+    h.run_plan();
+    assert!(line_shows(&h, "Queued behind 2 jobs."));
+    let texts: Vec<String> = app(&h).ui.toasts.iter().map(|t| t.text.clone()).collect();
+    assert!(
+        texts.iter().any(|t| t == flatcraft::ui::QUEUED),
+        "{texts:?}"
+    );
+}
+
+/// An agent's job.send to a file machine whose queue waits for the
+/// person answers at once with the queued job, never waits for it.
+#[test]
+fn a_send_to_a_queued_file_machine_returns_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let id = add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    let send = |s: &SharedSession| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let s = s.clone();
+        let id = id.0.clone();
+        std::thread::spawn(move || {
+            let r = flatcraft_engine::unlocked::execute(
+                &s,
+                "job.send",
+                json!({ "machine_id": id }),
+                Origin::Agent,
+            );
+            let _ = tx.send(r);
+        });
+        rx.recv_timeout(Duration::from_secs(10))
+            .expect("job.send returned")
+            .unwrap()
+    };
+    let first = send(&s);
+    assert_eq!(first["state"], json!("waiting"), "{first}");
+    let second = send(&s);
+    assert_eq!(second["state"], json!("queued"), "{second}");
+    assert!(second["job_id"].as_u64().is_some());
+}
+
+/// Only an export machine lets a plan error through: a knife machine
+/// with a real problem in its plan still asks for the fix.
+#[test]
+fn a_knife_machine_with_a_plan_error_still_says_fix_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = import_square(&s);
+    s.lock().unwrap().prefs.developer = true;
+    add_machine(&s, "test-machine", "Workbench test", None);
+    run(&s, "job.set_plotter", json!({ "id": "test-machine" }));
+    // Off the mat: the plan stops with a problem.
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [id], "dx_mm": 2000.0, "dy_mm": 0.0 }),
+    );
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    assert_eq!(send_line(&mut h), flatcraft::ui::cut::FIX_FIRST);
+    let b = h.get_by_role_and_label(Role::Button, "Send to Workbench test");
+    assert!(b.accesskit_node().is_disabled());
+}

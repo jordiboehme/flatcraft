@@ -230,6 +230,8 @@ impl Inner {
 /// The job engine of one process (see the module docs).
 pub struct JobRunner {
     inner: Mutex<Inner>,
+    /// Counts the changes of the jobs ([`JobRunner::revision`]).
+    revision: std::sync::atomic::AtomicU64,
     /// Woken on every change of `inner`.
     cv: Condvar,
     transports: Box<dyn TransportFactory>,
@@ -301,6 +303,17 @@ fn plain(e: &CommandError) -> String {
     }
 }
 
+/// True if the job at `at` is queued behind an earlier job of its machine
+/// that waits for the person or is paused.
+fn behind_person(jobs: &[Entry], at: usize) -> bool {
+    let e = &jobs[at];
+    matches!(e.state, JobState::Queued)
+        && jobs[..at].iter().any(|o| {
+            o.machine == e.machine
+                && matches!(o.state, JobState::Waiting(_) | JobState::Paused { .. })
+        })
+}
+
 impl JobRunner {
     /// A runner that writes no cut log and remembers nothing about
     /// machines (see [`JobRunner::with_config_dir`]).
@@ -320,6 +333,7 @@ impl JobRunner {
     fn build(transports: Box<dyn TransportFactory>, config_dir: Option<PathBuf>) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             inner: Mutex::default(),
+            revision: std::sync::atomic::AtomicU64::new(0),
             cv: Condvar::new(),
             transports,
             listeners: Mutex::default(),
@@ -342,6 +356,8 @@ impl JobRunner {
     /// Wakes the waiting threads and tells the listeners. Never call it
     /// while holding the state lock.
     fn changed(&self) {
+        self.revision
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.cv.notify_all();
         let listeners: Vec<_> = self
             .listeners
@@ -717,6 +733,28 @@ impl JobRunner {
         self.changed();
     }
 
+    /// A number that changes with every change of a job, so a reader
+    /// (the window's Cut bar) knows when to read the jobs again.
+    pub fn revision(&self) -> u64 {
+        self.revision.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// What the Cut bar shows of the machine `machine`: how many of its
+    /// jobs are not finished, and the folder its newest done job wrote
+    /// into. Reads the jobs in place, without copying them.
+    pub fn machine_summary(&self, machine: &MachineId) -> (usize, Option<PathBuf>) {
+        let g = self.lock();
+        let mine = || g.jobs.iter().filter(|e| &e.machine == machine);
+        let active = mine().filter(|e| e.state.is_active()).count();
+        let written = mine()
+            .filter(|e| e.state == JobState::Done)
+            .filter_map(|e| e.files.first())
+            .next_back()
+            .and_then(|f| f.parent())
+            .map(PathBuf::from);
+        (active, written)
+    }
+
     /// Every job of this process, oldest first.
     pub fn jobs(&self) -> Vec<JobView> {
         self.lock().jobs.iter().map(Entry::view).collect()
@@ -767,20 +805,33 @@ impl JobRunner {
         }
     }
 
-    /// Waits until job `id` has ended or waits for the person to pick a
-    /// folder, and returns it; `None` for an unknown job. Never call it
-    /// while holding the session lock.
+    /// Waits until job `id` has ended, waits for the person to pick a
+    /// folder, or is queued behind a job of its machine that waits for
+    /// the person (which can take forever), and returns it; `None` for an
+    /// unknown job. Never call it while holding the session lock.
     pub fn wait_settled(&self, id: JobId) -> Option<JobView> {
         let mut g = self.lock();
         loop {
-            let e = g.jobs.iter().find(|e| e.id == id)?;
+            let at = g.jobs.iter().position(|e| e.id == id)?;
+            let e = &g.jobs[at];
             let folder =
                 matches!(&e.state, JobState::Waiting(c) if c.reason == CheckReason::Folder);
-            if !e.state.is_active() || folder {
+            if !e.state.is_active() || folder || behind_person(&g.jobs, at) {
                 return Some(e.view());
             }
             g = self.wait(g);
         }
+    }
+
+    /// True if job `id` is queued behind a job of its machine that waits
+    /// for the person (a check, a folder) or is paused: it only moves when
+    /// the person acts.
+    pub fn waits_behind_person(&self, id: JobId) -> bool {
+        let g = self.lock();
+        g.jobs
+            .iter()
+            .position(|e| e.id == id)
+            .is_some_and(|at| behind_person(&g.jobs, at))
     }
 
     /// Waits until job `id` has ended (done, failed, stopped or

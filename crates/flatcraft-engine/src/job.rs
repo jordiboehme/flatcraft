@@ -1554,11 +1554,6 @@ pub(crate) fn send(
     Ok(sent.land(s))
 }
 
-/// The refusal of a send whose job was planned for the document as it was
-/// before a change: the window plans it again and sends that
-/// ([`crate::unlocked::send_planned`]).
-pub const JOB_CHANGED: &str = "The job changed before it was sent, so nothing was sent.";
-
 /// The reply of a send to the simulator: nothing is written, cut, logged
 /// or kept as the last sent job. `simulated: true`, `imitates` (the
 /// plotter id) and the numbers of a send.

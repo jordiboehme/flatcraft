@@ -235,6 +235,12 @@ pub struct CutState {
     /// otherwise the document's machine is used
     /// (`flatcraft_engine::machines::Machines::for_profile`).
     pub machine_pick: std::collections::HashMap<u64, flatcraft_engine::machines::MachineId>,
+    /// The machine choice of the last snapshot and what it was made from
+    /// (`cut_bar::ChoiceKey`): made again only when that changed.
+    pub machine_cache: Option<(
+        super::cut_bar::ChoiceKey,
+        Arc<super::cut_bar::MachineChoice>,
+    )>,
 }
 
 impl Default for CutState {
@@ -263,6 +269,7 @@ impl Default for CutState {
             sim: super::simulate::SimState::default(),
             sent_at: None,
             machine_pick: std::collections::HashMap::new(),
+            machine_cache: None,
         }
     }
 }
@@ -500,17 +507,26 @@ impl CutState {
         self.previous = None;
     }
 
-    /// The job shown for the document `doc_id`, with the input it was
-    /// planned from, while its plan worked: what Send sends without
-    /// planning again ([`flatcraft_engine::unlocked::send_planned`]).
-    /// True when the plan stops only because the machine writes a file
-    /// for other cutting software (an export machine): the design itself
-    /// is fine, there are just no plotter commands to plan. Send goes
-    /// ahead and the job is frozen on the runner as an export file.
-    pub fn export_only(&self) -> bool {
-        export_only(shown_plan(self))
+    /// True when the plan stops only because the machine is an export
+    /// machine (its protocol, never the error's text): it writes a file
+    /// for other cutting software and has no plotter commands to plan.
+    /// A plan that names a real problem (issues, nothing to cut) still
+    /// stops the send. Send goes ahead and the job is frozen on the
+    /// runner as an export file.
+    pub fn export_only(&self, snap: &Snapshot) -> bool {
+        let export = snap
+            .plotter
+            .as_ref()
+            .is_some_and(|p| matches!(p.protocol, flatcraft_device::Protocol::Export { .. }));
+        export
+            && matches!(shown_plan(self), Some(Err(_)))
+            && self.issues.is_empty()
+            && !self.nothing_to_cut
     }
 
+    /// The job shown for the document `doc_id`, with the input it was
+    /// planned from, while its plan worked: what Send sends without
+    /// planning again ([`flatcraft_engine::unlocked::queue_window_send`]).
     pub fn planned(&self, doc_id: u64) -> Option<flatcraft_engine::unlocked::Planned> {
         match (&self.plan_key, &self.plan) {
             (Some((d, input)), Some(Ok(job))) if *d == doc_id => Some((input.clone(), job.clone())),
@@ -1057,12 +1073,6 @@ fn cut_panel(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut
     });
 }
 
-/// True for a plan that failed only because the machine has no plotter
-/// commands (an export machine), see [`CutState::export_only`].
-pub fn export_only(plan: Option<&Plan>) -> bool {
-    matches!(plan, Some(Err(CommandError::Refused(m))) if m == flatcraft_engine::job::NO_PLOTTER_COMMANDS)
-}
-
 /// Why the plotter-only parts of the Cut panel (the plan's numbers, the
 /// order and the simulation) are dimmed for an export machine.
 pub const EXPORT_NO_PLAN: &str = "This machine writes a file for other cutting software. That software plans the cut, the order and the knife moves itself, so FlatCraft has no plotter plan to show here.";
@@ -1132,7 +1142,7 @@ fn cut_body(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
     let t = app.tokens;
     let st = &app.ui.cut;
     match shown_plan(st) {
-        Some(Err(_)) if st.export_only() => {
+        Some(Err(_)) if st.export_only(snap) => {
             export_card(ui, snap, &t);
             ui.add_space(metrics::SPACE_8);
         }
@@ -1335,7 +1345,7 @@ fn details_section(
 ) {
     let planning = st.planning() && st.plan.is_none();
     let job = st.job();
-    let export = st.export_only();
+    let export = st.export_only(snap);
     let mut summary = match &job {
         _ if planning => PLANNING.to_string(),
         Some(job) => plan_summary(job),
@@ -1423,7 +1433,7 @@ fn sim_body(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
     blocks::heading(ui, SIMULATION_TITLE, &status, SIMULATION_CARD);
     let cut = &mut app.ui.cut;
     match (&cut.plan, cut.sim.current(snap).cloned()) {
-        (Some(Err(_)), _) if cut.export_only() => export_card(ui, snap, &t),
+        (Some(Err(_)), _) if cut.export_only(snap) => export_card(ui, snap, &t),
         (Some(Err(e)), _) => problem(ui, cut, e, snap.doc_id, &t, actions),
         (_, Some(Ok(cur))) => {
             if let Some(at) = super::simulate::panel(ui, &mut cut.sim, &cur, snap, &t, actions) {
@@ -1452,7 +1462,7 @@ pub fn sim_status_line(st: &CutState, snap: &Snapshot) -> String {
     }
     match shown_plan(st) {
         Some(Err(_)) if st.nothing_to_cut => return "Nothing to cut".into(),
-        Some(Err(_)) if st.export_only() => return "Not for an export".into(),
+        Some(Err(_)) if st.export_only(snap) => return "Not for an export".into(),
         Some(Err(_)) => return "Needs a fix".into(),
         _ => {}
     }
@@ -1524,7 +1534,7 @@ pub fn send_gate(st: &CutState, snap: &Snapshot) -> Result<(), &'static str> {
     match &st.plan {
         Some(Err(_)) if st.nothing_to_cut => return Err(NOTHING_TO_SEND),
         // An export machine has no plotter plan: its file is written.
-        Some(Err(_)) if st.export_only() => {}
+        Some(Err(_)) if st.export_only(snap) => {}
         Some(Err(_)) => return Err(FIX_FIRST),
         None => return Err(PLANNING_SEND),
         Some(Ok(_)) => {}
@@ -1653,14 +1663,25 @@ fn send_line(ui: &mut Ui, line: &str, lines: &[&str], w: f32, t: &Tokens) {
     // A line taller than the slot (a long folder) is shortened in the
     // middle; its name and its card keep all of it.
     let mut galley = wrapped(line);
-    let chars: Vec<char> = line.chars().collect();
-    let mut cut = 1;
-    while galley.size().y > slot && cut < chars.len() / 2 {
-        let keep = (chars.len() - 2 * cut) / 2;
-        let head: String = chars[..keep].iter().collect();
-        let tail: String = chars[chars.len() - keep..].iter().collect();
-        galley = wrapped(&format!("{head}...{tail}"));
-        cut += 1;
+    if galley.size().y > slot {
+        // The most characters kept at each end that still fit: a binary
+        // search, a few layouts at most.
+        let chars: Vec<char> = line.chars().collect();
+        let short = |keep: usize| {
+            let head: String = chars[..keep].iter().collect();
+            let tail: String = chars[chars.len() - keep..].iter().collect();
+            format!("{head}...{tail}")
+        };
+        let (mut lo, mut hi) = (0, chars.len() / 2);
+        while lo < hi {
+            let mid = (lo + hi).div_ceil(2);
+            if wrapped(&short(mid)).size().y <= slot {
+                lo = mid;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        galley = wrapped(&short(lo));
     }
     let (rect, r) = ui.allocate_exact_size(Vec2::new(w, slot), Sense::hover());
     ui.painter().galley(rect.left_top(), galley, t.text_dim);

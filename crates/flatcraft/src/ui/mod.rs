@@ -75,6 +75,9 @@ pub const NOTHING_TO_REDO: &str = "No fate. Nothing to redo.";
 pub const PUNCH_IT: &str = "Punch it.";
 pub const PUNCH_IT_ODDS: usize = 5;
 
+/// The toast of a send queued behind another job of its machine.
+pub const QUEUED: &str = "Queued. The job waits its turn on its machine.";
+
 /// The toast of a send to the simulator: nothing was written or cut.
 pub const SIMULATED: &str =
     "Simulated. Nothing was cut and no file was written - it all happened on the holodeck.";
@@ -1032,43 +1035,26 @@ impl FlatCraftApp {
         }
         let planned = self.ui.cut.planned(doc_id);
         let machine = self.ui.cut.machine_pick.get(&doc_id).map(|m| m.0.clone());
-        let result = flatcraft_engine::unlocked::send_planned(
+        // The window never waits on the runner: the job is queued (planned
+        // there first when the plan shown is not the document's now) and
+        // its reply comes in `pump_sends`. Send rests while it is out
+        // (`Sends::sending`), and a moment after it went through.
+        match flatcraft_engine::unlocked::queue_window_send(
             &self.session,
             doc_id,
             plotter_id,
             machine.as_deref(),
             planned,
-            false,
-        );
-        match result {
-            // The plan shown is not the document's now: the job is queued
-            // as Preparing and planned on the runner; its reply comes in
-            // `pump_sends`.
-            Err(e) if e == flatcraft_engine::unlocked::job_changed() => {
-                match flatcraft_engine::unlocked::send_preparing(
-                    &self.session,
+        ) {
+            Ok(id) => {
+                self.sends.watch(sends::Pending {
+                    id,
                     doc_id,
-                    plotter_id,
-                    machine.as_deref(),
-                ) {
-                    // Send rests while it is prepared (`Sends::sending`),
-                    // and a moment after it went through.
-                    Ok(id) => {
-                        self.sends.watch(sends::Pending {
-                            id,
-                            doc_id,
-                            material,
-                        });
-                        self.pump_sends(ctx);
-                    }
-                    Err(e) => self.toast(Toast::error(person_text(&e))),
-                }
+                    material,
+                });
+                self.pump_sends(ctx);
             }
             Err(e) => self.toast(Toast::error(person_text(&e))),
-            Ok(v) => {
-                self.ui.cut.sent_at = Some((doc_id, (self.clock)()));
-                self.sent(&v, material);
-            }
         }
     }
 
@@ -2433,6 +2419,11 @@ impl FlatCraftApp {
             ));
             return;
         }
+        // Behind another job of its machine: nothing went out yet.
+        if result["state"].as_str() == Some("queued") {
+            self.toast(Toast::info(QUEUED));
+            return;
+        }
         if let Some(m) = material {
             self.ui.sent_materials.push(m);
         }
@@ -2793,6 +2784,8 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         (s.doc().id(), open)
     };
     app.ui.number_documents(&open);
+    // A closed document's machine pick goes with it.
+    app.ui.cut.machine_pick.retain(|d, _| open.contains(d));
     guard_close(&ctx, app);
     refresh_prefs(&ctx, app);
     // One wait budget for the whole frame (long commands and the plan).

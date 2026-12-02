@@ -444,74 +444,43 @@ fn played(
 /// A job the window shows: the input it was built from and the built job.
 pub type Planned = (crate::job::JobInput, std::sync::Arc<crate::job::JobResult>);
 
-/// What [`send_planned`] says when it may not plan and the job it was
-/// given is not the one of the document as it is now.
-pub fn job_changed() -> CommandError {
-    CommandError::Refused(crate::job::JOB_CHANGED.into())
-}
-
-/// The window's Send to a plotter that is not a simulator (File Output,
+/// The window's Send to a machine that is not a simulator (File Output,
 /// USB, an export, the test machine): `job.send` of the document
 /// `doc_id`, clicked for `plotter_id`, as the person, on the machine
 /// picked in the Cut bar (`machine_id`, see [`window_click`]) or else the
-/// document's machine. It freezes `planned`, the job the window planned and showed,
-/// when it is the job of the document as it is now, so a click does not
-/// plan again. Otherwise, with `plan`, the job is planned off the lock on
-/// a snapshot taken at the click; without `plan` it fails with
-/// [`job_changed`] and nothing is sent (the caller then runs it with
-/// `plan` on a worker).
+/// document's machine. It never waits on the runner: it returns the id
+/// of the queued job, and the window takes the reply later
+/// ([`crate::jobs::send::prepared_reply`]).
+///
+/// `planned`, the job the window planned and showed, is frozen when it
+/// is the job of the document as it is now, so a click does not plan
+/// again. Otherwise the job is queued at once as Preparing and planned on
+/// the runner on a snapshot taken at the click
+/// ([`crate::jobs::send::Click::queue_preparing`]).
 ///
 /// Every rule of a send holds: nothing goes when the document is no
 /// longer active ([`SEND_NOT_ACTIVE`]) or closed, or the plotter is no
 /// longer the clicked one ([`PLOTTER_CHANGED`]); the preferences are read
 /// fresh and the refusals of the click come before anything is planned
-/// ([`crate::jobs::send::click`]). The job is queued on the runner off the
-/// lock; an instant machine is waited for, a knife machine answers at
-/// once with the job id and its state.
-pub fn send_planned(
+/// ([`crate::jobs::send::click`]).
+pub fn queue_window_send(
     session: &Mutex<Session>,
     doc_id: u64,
     plotter_id: &str,
     machine_id: Option<&str>,
     planned: Option<Planned>,
-    plan: bool,
-) -> Result<Value, CommandError> {
-    let id = "job.send";
-    let (click, planned, hook) = {
+) -> Result<crate::jobs::JobId, CommandError> {
+    let (click, planned) = {
         let mut s = lock(session);
         let click = window_click(&mut s, doc_id, plotter_id, machine_id)?;
         let now = crate::job::JobInput::unbuilt(&s)?;
-        let planned = match planned {
-            Some((input, job)) if input == now => Some((input, job)),
-            _ if !plan => return Err(job_changed()),
-            _ => None,
-        };
-        (click, planned, s.unlocked_hook.clone())
+        let planned = planned.filter(|(input, _)| *input == now);
+        (click, planned)
     };
-    let sent = match planned {
-        Some(planned) => click.freeze(Some(planned))?.send()?,
-        None => compute(id, hook, || click.freeze(None)?.send())?,
-    };
-    Ok(sent.land(&mut lock(session)))
-}
-
-/// The window's Send when the job it showed is no longer the one of the
-/// document ([`send_planned`] said [`job_changed`]): with the same rules
-/// at the click, the job is queued at once as Preparing on its machine and
-/// planned there on a snapshot of the document as it is now
-/// ([`crate::jobs::send::Click::queue_preparing`]). Returns the job id;
-/// [`crate::jobs::send::prepared_reply`] gives the reply later.
-pub fn send_preparing(
-    session: &Mutex<Session>,
-    doc_id: u64,
-    plotter_id: &str,
-    machine_id: Option<&str>,
-) -> Result<crate::jobs::JobId, CommandError> {
-    let click = {
-        let mut s = lock(session);
-        window_click(&mut s, doc_id, plotter_id, machine_id)?
-    };
-    Ok(click.queue_preparing())
+    match planned {
+        Some(planned) => Ok(click.freeze(Some(planned))?.submit()),
+        None => Ok(click.queue_preparing()),
+    }
 }
 
 /// The click of the window's Send under the held lock: the document must

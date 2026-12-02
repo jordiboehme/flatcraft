@@ -1050,7 +1050,7 @@ pub struct Snapshot {
     /// folder of its machine. `None` when the machine asks where to save.
     pub output_dir: Option<PathBuf>,
     /// The machines the Cut bar offers and the one a send goes to.
-    pub choice: super::cut_bar::MachineChoice,
+    pub choice: Arc<super::cut_bar::MachineChoice>,
     pub config_dir: PathBuf,
     /// The document's project file, if it has one.
     pub project: Option<PathBuf>,
@@ -1271,6 +1271,9 @@ pub fn snapshot(app: &mut FlatCraftApp, ctx: &egui::Context) -> Snapshot {
 pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool) -> Snapshot {
     let busy = app.long.busy();
     let picks = app.ui.cut.machine_pick.clone();
+    let cached = app.ui.cut.machine_cache.take();
+    // A choice made under the lock whose jobs are still to be read.
+    let mut fresh_choice = None;
     let runner;
     let cache = &mut app.ui.prepare.cache;
     let test_cut_cache = &mut app.ui.prepare.test_cut_cache;
@@ -1393,12 +1396,20 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             }
             _ => None,
         };
-        let choice = super::cut_bar::MachineChoice::of(
-            &s,
-            picks.get(&doc_id),
-            &job.plotter_id,
-            plotter.as_ref(),
-        );
+        let pick = picks.get(&doc_id);
+        let choice = match cached {
+            Some((key, choice)) if key.matches(&s, doc_id, pick, &job.plotter_id) => {
+                app.ui.cut.machine_cache = Some((key, Arc::clone(&choice)));
+                choice
+            }
+            _ => {
+                let key = super::cut_bar::ChoiceKey::of(&s, doc_id, pick, &job.plotter_id);
+                let made =
+                    super::cut_bar::MachineChoice::of(&s, pick, &job.plotter_id, plotter.as_ref());
+                fresh_choice = Some(key);
+                Arc::new(made)
+            }
+        };
         runner = Arc::clone(&s.jobs);
         Snapshot {
             doc_id: st.id(),
@@ -1472,8 +1483,13 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             nothing_cut: HashMap::new(),
         }
     };
-    // The runner's jobs are read off the session lock.
-    snap.choice = std::mem::take(&mut snap.choice).with_jobs(&runner.jobs());
+    // The runner's jobs are read off the session lock, only when the
+    // choice was made again.
+    if let Some(key) = fresh_choice {
+        let made = Arc::unwrap_or_clone(std::mem::take(&mut snap.choice)).with_jobs(&runner);
+        snap.choice = Arc::new(made);
+        app.ui.cut.machine_cache = Some((key, Arc::clone(&snap.choice)));
+    }
     let doc_id = snap.doc_id;
     for (i, input) in misses {
         let id = snap.objects[i].id;

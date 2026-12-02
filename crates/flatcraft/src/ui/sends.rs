@@ -1,10 +1,12 @@
-//! The window's sends that the job runner still prepares: a Send whose
-//! plan was no longer the document's is queued at once as Preparing on
-//! its machine and planned there
-//! (`flatcraft_engine::unlocked::send_preparing`). The window takes the
-//! reply of each one when it has found its place, as a send that did not
-//! wait answers at once (the toast, the "How did it go?" question, the
-//! test cut card).
+//! The window's sends on their way: every Send queues its job on the
+//! runner and returns at once
+//! (`flatcraft_engine::unlocked::queue_window_send`); a job whose plan
+//! was no longer the document's is queued as Preparing and planned
+//! there. The window never waits on the runner. It takes the reply of
+//! each job when it has found its place (the toast, the "How did it go?"
+//! question, the test cut card): a file job when it is written, waits
+//! for a folder or is queued behind a job that waits for the person; a
+//! knife job when it is queued or waits for its start check.
 //!
 //! The runner tells the window about every change of a job with a repaint
 //! ([`Sends::listen`]), so the window shows jobs as they move without

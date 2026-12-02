@@ -188,6 +188,10 @@ pub fn save_folder(machine: &Machine) -> Result<PathBuf, NeedsAsk> {
     }
 }
 
+/// Held for each read-modify-write of `machines.toml` in this process
+/// ([`Machines::update`]).
+static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// The machines of an installation.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -270,11 +274,18 @@ impl Machines {
     /// FlatCraft process stored meanwhile is kept. `current` is the base
     /// when the file is missing or broken. The returned copy holds the
     /// change even when writing failed.
+    ///
+    /// Every write of the machines in this process goes through here,
+    /// one at a time ([`WRITE_LOCK`]): the window's Add and the runner's
+    /// remembered folder and last use never drop each other's change.
     pub fn update(
         config_dir: &Path,
         current: &Machines,
         change: impl FnOnce(&mut Machines),
     ) -> (Machines, io::Result<()>) {
+        let _one_at_a_time = WRITE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let stored = config_dir
             .join(FILE_NAME)
             .try_exists()

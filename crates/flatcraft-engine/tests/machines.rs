@@ -206,3 +206,43 @@ fn kinds_follow_the_profile() {
     assert!(MachineKind::Usb.moves_a_knife());
     assert!(MachineKind::Test.moves_a_knife());
 }
+
+/// The window adds a machine while the runner remembers a folder: both
+/// read-modify-write machines.toml, and neither change is lost.
+#[test]
+fn concurrent_machine_writes_keep_both_changes() {
+    for round in 0..40 {
+        let dir = tempfile::tempdir().unwrap();
+        let seeded = Machines::seeded(None);
+        seeded.save(dir.path()).unwrap();
+        let first = seeded.list[0].id.clone();
+        let folder = dir.path().join("out");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let (d1, b1, s1) = (dir.path().to_path_buf(), barrier.clone(), seeded.clone());
+        let add = std::thread::spawn(move || {
+            b1.wait();
+            let (_, w) = Machines::update(&d1, &s1, |m| {
+                m.add(&preset("cricut", "Cricut"));
+            });
+            w.unwrap();
+        });
+        let (d2, f2) = (dir.path().to_path_buf(), folder.clone());
+        let set = std::thread::spawn(move || {
+            barrier.wait();
+            let mut m = seeded;
+            m.set_folder(&d2, &first, &f2).unwrap();
+        });
+        add.join().unwrap();
+        set.join().unwrap();
+        let stored = Machines::read(dir.path()).unwrap();
+        assert!(
+            stored.list.iter().any(|m| m.profile_id == "cricut"),
+            "round {round}: the added machine was lost"
+        );
+        assert_eq!(
+            stored.list[0].save_to,
+            SaveTo::Remember(Some(folder)),
+            "round {round}: the folder was lost"
+        );
+    }
+}

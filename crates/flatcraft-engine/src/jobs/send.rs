@@ -303,12 +303,22 @@ pub struct Sent {
 }
 
 impl Ready {
+    /// Step 3 without waiting: queues the job and returns its id. The
+    /// window takes the reply later with [`prepared_reply`], so it never
+    /// waits on the runner.
+    pub fn submit(self) -> JobId {
+        self.runner.submit(self.job)
+    }
+
     /// Step 3, off the session lock: queues the job. An instant machine is
     /// waited for: its reply has the files written, `bytes_sent`, the
     /// numbers and warnings of the job, `cut_log_entry` (or
     /// `cut_log_error`), `job_id` and `state`; a job that fails is the
     /// error. A knife machine answers once the job has its place, with
-    /// `job_id`, `state` and, while it waits, `check`.
+    /// `job_id`, `state` and, while it waits, `check`. An instant job that
+    /// waits for a folder, or is queued behind a job of its machine that
+    /// waits for the person, answers at once with `job_id` and `state`
+    /// (it would wait for as long as the person takes).
     pub fn send(self) -> Result<Sent, CommandError> {
         let Ready {
             runner,
@@ -350,8 +360,9 @@ fn reply(
     doc_id: u64,
 ) -> Result<Sent, CommandError> {
     // A knife job answers once placed; a file job without a folder to
-    // save into waits for the person to pick one.
-    if !instant || matches!(view.state, JobState::Waiting(_)) {
+    // save into waits for the person to pick one, and one queued behind
+    // such a job answers with its place in the queue.
+    if !instant || matches!(view.state, JobState::Waiting(_) | JobState::Queued) {
         return Ok(Sent {
             value: placed_json(view),
             last,
@@ -413,7 +424,7 @@ pub fn prepared_reply(
     };
     let instant = instant(&job.profile);
     let folder = matches!(&view.state, JobState::Waiting(c) if c.reason == CheckReason::Folder);
-    if instant && view.state.is_active() && !folder {
+    if instant && view.state.is_active() && !folder && !runner.waits_behind_person(id) {
         return None;
     }
     Some(reply(instant, numbers(&job), last_of(&job), &view, doc_id))

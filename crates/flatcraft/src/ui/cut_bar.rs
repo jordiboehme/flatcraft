@@ -23,7 +23,7 @@ use egui::{Id, Response, RichText, Ui};
 use flatcraft_core::document::{CutStrategy, WeedLines, WeedSettings};
 use flatcraft_core::numexpr::{Field, Kind};
 use flatcraft_device::{PlotterProfile, PresetInfo, Protocol, TransportSpec};
-use flatcraft_engine::jobs::{JobState, JobView};
+use flatcraft_engine::jobs::JobRunner;
 use flatcraft_engine::machines::{self, Machine, MachineId, SaveTo};
 use flatcraft_engine::session::Session;
 use serde_json::json;
@@ -1236,7 +1236,7 @@ fn show_switches(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
             0 => None,
             _ if sim => Some(IN_SIMULATION),
             _ if !planned && cx.cut.planning() => Some(super::cut::PLANNING_SEND),
-            _ if !planned && cx.cut.export_only() => Some(super::cut::EXPORT_NO_PLAN),
+            _ if !planned && cx.cut.export_only(cx.snap) => Some(super::cut::EXPORT_NO_PLAN),
             _ if !planned => Some(NO_PLAN),
             3 => weed_why,
             _ => None,
@@ -1445,22 +1445,70 @@ impl MachineChoice {
         }
     }
 
-    /// Fills in the machine's jobs from `jobs` (`JobRunner::jobs`).
-    pub fn with_jobs(mut self, jobs: &[JobView]) -> Self {
-        let Some(m) = &self.machine else {
-            return self;
-        };
-        let mine = || jobs.iter().filter(|j| j.machine == m.id);
-        self.ahead = mine().filter(|j| j.state.is_active()).count();
-        self.written = mine()
-            .filter(|j| j.state == JobState::Done)
-            .filter_map(|j| j.files.first())
-            .next_back()
-            .and_then(|f| f.parent())
-            .map(PathBuf::from);
+    /// Fills in the machine's jobs from the runner
+    /// (`JobRunner::machine_summary`).
+    pub fn with_jobs(mut self, runner: &JobRunner) -> Self {
+        if let Some(m) = &self.machine {
+            (self.ahead, self.written) = runner.machine_summary(&m.id);
+        }
         self
     }
+}
 
+/// What a [`MachineChoice`] was made from: it is made again only when one
+/// of these changed (a preset, the machines, the developer switch, the
+/// pick, the document's plotter, a job), never on every frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChoiceKey {
+    pub doc_id: u64,
+    pub profiles_rev: u64,
+    pub developer: bool,
+    pub pick: Option<MachineId>,
+    pub plotter_id: String,
+    pub machines: machines::Machines,
+    /// The runner (its address) and its revision.
+    pub runner: (usize, u64),
+}
+
+impl ChoiceKey {
+    /// True if `self` is the key of the session `s` now; compares the
+    /// machines in place, without copying them.
+    pub fn matches(
+        &self,
+        s: &Session,
+        doc_id: u64,
+        pick: Option<&MachineId>,
+        plotter_id: &str,
+    ) -> bool {
+        self.doc_id == doc_id
+            && self.profiles_rev == s.profiles.revision()
+            && self.developer == s.prefs.developer
+            && self.pick.as_ref() == pick
+            && self.plotter_id == plotter_id
+            && self.runner == runner_key(&s.jobs)
+            && self.machines == s.machines
+    }
+
+    /// The key of the session `s` now.
+    pub fn of(s: &Session, doc_id: u64, pick: Option<&MachineId>, plotter_id: &str) -> Self {
+        Self {
+            doc_id,
+            profiles_rev: s.profiles.revision(),
+            developer: s.prefs.developer,
+            pick: pick.cloned(),
+            plotter_id: plotter_id.to_string(),
+            machines: s.machines.clone(),
+            runner: runner_key(&s.jobs),
+        }
+    }
+}
+
+/// The runner's address and revision, for a [`ChoiceKey`].
+fn runner_key(runner: &std::sync::Arc<JobRunner>) -> (usize, u64) {
+    (std::sync::Arc::as_ptr(runner) as usize, runner.revision())
+}
+
+impl MachineChoice {
     /// The folder the machine saves into, as it names it; `None` when it
     /// asks.
     pub fn folder(&self) -> Option<PathBuf> {

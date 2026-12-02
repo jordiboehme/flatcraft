@@ -1456,6 +1456,14 @@ fn test_machine_appears_only_with_developer() {
     open_machines(&mut h);
     assert!(h.query_by_label("Add Test machine").is_none());
     close_list(&mut h);
+    // With the switch on and no test machine yet, it can be added.
+    s.lock().unwrap().prefs.developer = true;
+    h.run_plan();
+    open_machines(&mut h);
+    assert!(h.query_by_label("Add Test machine").is_some());
+    close_list(&mut h);
+    s.lock().unwrap().prefs.developer = false;
+    h.run_plan();
     add_machine(&s, "test-machine", "Workbench test");
     h.run_plan();
     open_machines(&mut h);
@@ -1500,4 +1508,24 @@ fn export_machines_dim_the_material_values_with_a_reason() {
         Some("Silhouette Studio")
     );
     assert_eq!(cut_bar::export_software("Brother"), Some("CanvasWorkspace"));
+}
+
+#[test]
+fn a_closed_document_forgets_its_machine_pick() {
+    let (_d, s, mut h) = cut_with_square();
+    add_machine(&s, "file-output-gpgl-cameo2", "Spare");
+    h.run_plan();
+    open_machines(&mut h);
+    h.get_by_label("Spare").click();
+    h.run_plan();
+    let doc = s.lock().unwrap().doc().id();
+    assert!(app(&h).ui.cut.machine_pick.contains_key(&doc));
+    run(&s, "document.new", json!({}));
+    run(
+        &s,
+        "document.close",
+        json!({ "doc_id": doc, "discard_changes": true }),
+    );
+    h.run_plan();
+    assert!(!app(&h).ui.cut.machine_pick.contains_key(&doc));
 }

@@ -259,7 +259,7 @@ fn plan_dot(snap: &Snapshot, cut: Option<&CutState>) -> Dot {
             Ok(job) if job.problem_warnings() == 0 => Dot::Ready,
             Ok(_) => Dot::Warning,
             Err(_) if cut.nothing_to_cut => Dot::Nothing,
-            Err(_) if cut.export_only() => Dot::Ready,
+            Err(_) if cut.export_only(snap) => Dot::Ready,
             Err(_) => Dot::Warning,
         };
     }
