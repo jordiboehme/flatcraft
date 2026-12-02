@@ -11,6 +11,7 @@ use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::groups::{FOOTER, PIN_TIP};
 use flatcraft::ui::icons::{self, Icon};
 use flatcraft::ui::tools::{self, Act};
+use flatcraft_core::document::ObjectId;
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
@@ -802,7 +803,7 @@ fn the_auto_arrange_preview_matches_the_command_in_many_scenes() {
         select(&s, &chosen);
         h.run_plan();
         let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
-        let plan = flatcraft::ui::arrange::auto_arrange_plan(&snap, 5.0).unwrap();
+        let plan = flatcraft::ui::arrange::auto_arrange_plan(&snap, 5.0, false).unwrap();
         let ghosts: Vec<(u64, kurbo::Point)> = plan
             .moves
             .iter()
@@ -824,6 +825,204 @@ fn the_auto_arrange_preview_matches_the_command_in_many_scenes() {
             assert_eq!(at, *ghost, "scene {scene}, object {id}: {r}");
         }
     }
+}
+
+#[test]
+fn the_auto_arrange_preview_matches_the_command_with_turning() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = rig(&dir, s.clone());
+    let ctx = h.ctx.clone();
+    // A small fixed random generator: the same scenes every run.
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut next = move |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % n
+    };
+    let mut turned_any = 0;
+    for scene in 0..30 {
+        let all: Vec<u64> = centres(&s).into_iter().map(|(id, _)| id).collect();
+        if !all.is_empty() {
+            s.lock()
+                .unwrap()
+                .execute("object.delete", json!({ "ids": all }), Origin::User)
+                .unwrap();
+        }
+        // Long and short bars at odd scales and places, some already
+        // turned, so some fit better turned.
+        let mut ids = Vec::new();
+        for _ in 0..3 + next(6) {
+            let w = 20.0 + next(150) as f64 * 1.7;
+            let id = import_rect(&s, w, 10.0 + next(30) as f64);
+            let factor = [1.0, 0.352777, 1.3][next(3) as usize];
+            let mut g = s.lock().unwrap();
+            if factor != 1.0 {
+                g.execute(
+                    "object.scale",
+                    json!({ "ids": [id], "factor": factor }),
+                    Origin::User,
+                )
+                .unwrap();
+            }
+            if next(4) == 0 {
+                g.execute(
+                    "object.rotate",
+                    json!({ "ids": [id], "degrees": 90.0 }),
+                    Origin::User,
+                )
+                .unwrap();
+            }
+            g.execute(
+                "object.move",
+                json!({
+                    "ids": [id],
+                    "dx_mm": next(25_000) as f64 / 97.0,
+                    "dy_mm": next(25_000) as f64 / 89.0,
+                }),
+                Origin::User,
+            )
+            .unwrap();
+            ids.push(id);
+        }
+        let chosen: Vec<u64> = ids.iter().copied().filter(|_| next(4) != 0).collect();
+        select(&s, &chosen);
+        h.run_plan();
+        let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+        let plan = flatcraft::ui::arrange::auto_arrange_plan(&snap, 5.0, true).unwrap();
+        let ghosts = flatcraft::ui::arrange::auto_ghosts(&snap, &plan);
+        let rotations: Vec<(u64, f64)> = {
+            let g = s.lock().unwrap();
+            g.doc()
+                .document
+                .objects
+                .iter()
+                .map(|o| (o.id.0, o.transform.rotation_deg))
+                .collect()
+        };
+        let r = s
+            .lock()
+            .unwrap()
+            .execute(
+                "arrange.auto",
+                json!({ "ids": chosen, "spacing_mm": 5.0, "allow_turning": true }),
+                Origin::User,
+            )
+            .unwrap();
+        let mut said: Vec<u64> = r["turned"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap())
+            .collect();
+        said.sort_unstable();
+        let mut planned = plan.turned.clone();
+        planned.sort_unstable();
+        assert_eq!(planned, said, "scene {scene}: {r}");
+        if !said.is_empty() {
+            turned_any += 1;
+        }
+        let after = centres(&s);
+        let g = s.lock().unwrap();
+        for (id, aff) in &ghosts {
+            let at = after.iter().find(|(i, _)| i == id).unwrap().1;
+            // To the last bit.
+            assert_eq!(
+                at,
+                *aff * kurbo::Point::ZERO,
+                "scene {scene}, object {id}: {r}"
+            );
+            // A turned one is drawn turned by the quarter turn it gets.
+            let was = rotations.iter().find(|(i, _)| i == id).unwrap().1;
+            let now = g
+                .doc()
+                .document
+                .get(ObjectId(*id))
+                .unwrap()
+                .transform
+                .rotation_deg;
+            let extra = if said.contains(id) { 90.0 } else { 0.0 };
+            assert_eq!(
+                now,
+                (was + extra).rem_euclid(360.0),
+                "scene {scene}, object {id}"
+            );
+            let want = kurbo::Affine::rotate(extra.to_radians()).as_coeffs();
+            let got = aff.as_coeffs();
+            for k in 0..4 {
+                assert!(
+                    (got[k] - want[k]).abs() < 1e-12,
+                    "scene {scene}, object {id}"
+                );
+            }
+        }
+    }
+    assert!(turned_any >= 3, "only {turned_any} scenes turned something");
+}
+
+#[test]
+fn the_auto_arrange_card_has_allow_turning_with_its_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    select(&s, &[a]);
+    let mut h = rig(&dir, s.clone());
+    show_tab(&mut h, "Layout");
+    h.get_by_role_and_label(Role::Button, "Arrange").click();
+    h.run_plan();
+    h.get_by_label("Auto arrange... (Arrange)").click();
+    h.run_plan();
+    let p = app(&h).ui.prepare.panel.clone().expect("the panel opens");
+    assert_eq!(
+        p.card.bool("arrange.auto", "allow_turning"),
+        Some(false),
+        "off"
+    );
+    let text = tools::field_card("arrange.auto", "allow_turning").unwrap();
+    assert_eq!(
+        text,
+        "Lets Auto arrange turn objects by 90 degrees when that saves material. Leave it off for material with a direction: wood grain, glitter, brushed metal, or patterned or printed vinyl, where a turned piece would look different from its neighbours."
+    );
+    assert!(text.contains("grain"));
+    h.get_by_label("Allow turning").hover();
+    h.run_plan();
+    h.run_plan();
+    assert!(
+        h.query_by_label_contains(&text[..40]).is_some(),
+        "its hover card"
+    );
+    // Off by default: the pinned one-click Auto arrange does not turn.
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    assert!(!snap.auto_turning);
+    let memory = flatcraft::ui::arrange::memory_from_prefs(
+        &[("arrange.auto allow_turning".to_string(), "true".to_string())].into(),
+    );
+    assert!(flatcraft::ui::arrange::remembered_turning(&memory));
+    assert!(!flatcraft::ui::arrange::remembered_turning(
+        &Default::default()
+    ));
+    // OK remembers it on, and the pinned Auto arrange then turns too.
+    app_mut(&mut h).ui.prepare.panel.as_mut().unwrap().card.set(
+        "arrange.auto",
+        "allow_turning",
+        true,
+    );
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_plan();
+    wait_for_workers(&mut h);
+    assert_eq!(
+        Preferences::load(&app(&h).config_dir).tool_cards["arrange.auto allow_turning"],
+        "true"
+    );
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    assert!(snap.auto_turning);
+    let flatcraft::ui::Action::Run { params, .. } = tools::auto_arrange_action(&snap) else {
+        panic!("Auto arrange runs a command");
+    };
+    assert_eq!(params["allow_turning"], json!(true), "{params}");
 }
 
 #[test]
@@ -913,7 +1112,8 @@ fn the_panel_says_which_objects_do_not_fit() {
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
     let panel = app(&h).ui.prepare.panel.clone().unwrap();
     assert!(flatcraft::ui::arrange::ghosts(&snap, &panel).is_empty());
-    let plan = flatcraft::ui::arrange::auto_arrange_plan(&snap, panel.spacing_mm(&snap)).unwrap();
+    let plan =
+        flatcraft::ui::arrange::auto_arrange_plan(&snap, panel.spacing_mm(&snap), false).unwrap();
     assert_eq!(plan.did_not_fit, vec![tall]);
 }
 

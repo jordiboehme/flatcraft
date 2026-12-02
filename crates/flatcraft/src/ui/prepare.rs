@@ -1039,6 +1039,8 @@ pub struct Snapshot {
     pub ribbon_pins: Vec<String>,
     /// The spacing of the one-click Auto arrange, in mm (preferences).
     pub auto_spacing_mm: f64,
+    /// Whether the one-click Auto arrange may turn objects (preferences).
+    pub auto_turning: bool,
     /// The image or the trace settings of the Trace dialog's object
     /// changed since the dialog opened (an agent retraced or reloaded it).
     pub trace_source_changed: bool,
@@ -1427,6 +1429,9 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             auto_reload: s.prefs.auto_reload,
             ribbon_pins: s.prefs.ribbon_pins.clone(),
             auto_spacing_mm: arrange::remembered_spacing(&arrange::memory_from_prefs(
+                &s.prefs.tool_cards,
+            )),
+            auto_turning: arrange::remembered_turning(&arrange::memory_from_prefs(
                 &s.prefs.tool_cards,
             )),
             trace_source_changed,

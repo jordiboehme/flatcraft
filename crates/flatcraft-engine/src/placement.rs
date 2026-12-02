@@ -219,18 +219,43 @@ pub struct AutoObject<K> {
     pub visible: bool,
     /// Its bounding box on the mat, `None` while it has no cut geometry.
     pub bounds: Option<Rect>,
+    /// Whether Auto arrange may turn it by 90 degrees (not a test
+    /// pattern, nor a group holding one).
+    pub may_turn: bool,
 }
 
 /// What Auto arrange does: the move of each packed object, the objects
 /// that stay because they do not fit or have no box (`did_not_fit`), the
 /// objects that stay where they are and are packed around (`fixed`), and
 /// the chosen objects that stay because they are hidden (`hidden`).
+///
+/// `turned` are the packed objects that first turn by 90 degrees
+/// clockwise about the centre of their box, each with that centre (see
+/// [`auto_turn`]); their move in `moves` applies after the turn.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AutoPlan<K> {
     pub moves: Vec<(K, Vec2)>,
     pub did_not_fit: Vec<K>,
     pub fixed: Vec<K>,
     pub hidden: Vec<K>,
+    pub turned: Vec<K>,
+    /// The centre each of `turned` turns about, in the same order.
+    pub turn_centres: Vec<Point>,
+}
+
+/// The quarter turn of Auto arrange, degrees clockwise on screen.
+pub const AUTO_TURN_DEG: f64 = 90.0;
+
+/// The centres of the objects `members` of a unit after Auto arrange
+/// turns the unit by [`AUTO_TURN_DEG`] about its box centre `centre`:
+/// [`rotated_units`] for that one unit, as `object.rotate` turns it. The
+/// command and the window's preview both use it.
+pub fn auto_turn(centre: Point, members: &[Point]) -> Vec<Point> {
+    let unit = TurnUnit {
+        centre,
+        members: members.to_vec(),
+    };
+    rotated_units(&[unit], AUTO_TURN_DEG, false).remove(0)
 }
 
 /// Auto arrange: which objects are packed and where they go. The command
@@ -242,12 +267,18 @@ pub struct AutoPlan<K> {
 /// packed ones keep `spacing` mm from it and never overlap it. A chosen
 /// object without a box cannot be placed and is listed in `did_not_fit`.
 ///
+/// With `allow_turning`, an object that may turn (see
+/// [`AutoObject::may_turn`]) is also tried turned by 90 degrees clockwise
+/// about its box centre, which maps its box onto the swapped box (see
+/// [`pack`] for when the turn wins).
+///
 /// This is the one place that decides what is packed as one item.
 pub fn auto_arrange<K: Copy + Ord>(
     objects: &[AutoObject<K>],
     chosen: &[K],
     area: Rect,
     spacing: f64,
+    allow_turning: bool,
 ) -> AutoPlan<K> {
     let mut items = Vec::new();
     let mut obstacles = Vec::new();
@@ -263,7 +294,11 @@ pub fn auto_arrange<K: Copy + Ord>(
             continue;
         }
         match (packed, o.bounds) {
-            (true, Some(b)) => items.push((o.key, b)),
+            (true, Some(b)) => items.push(PackItem {
+                key: o.key,
+                bounds: b,
+                turned: (allow_turning && o.may_turn).then(|| Vec2::new(b.height(), b.width())),
+            }),
             (true, None) => no_box.push(o.key),
             (false, Some(b)) => {
                 obstacles.push(b);
@@ -273,13 +308,34 @@ pub fn auto_arrange<K: Copy + Ord>(
             (false, None) => {}
         }
     }
-    let (moves, mut did_not_fit) = pack_around(&items, &obstacles, area, spacing);
-    no_box.append(&mut did_not_fit);
+    let mut packing = pack(&items, &obstacles, area, spacing);
+    let mut moves = Vec::with_capacity(packing.placed.len());
+    let mut turned = Vec::new();
+    let mut turn_centres = Vec::new();
+    for p in &packing.placed {
+        let Some(b) = items.iter().find(|i| i.key == p.key).map(|i| i.bounds) else {
+            continue;
+        };
+        if p.turned {
+            // The turn keeps the box centre and swaps its sides; the move
+            // takes the turned box's top-left to the spot.
+            let c = b.center();
+            let turned_origin = Point::new(c.x - b.height() / 2.0, c.y - b.width() / 2.0);
+            moves.push((p.key, (b.origin() + p.delta) - turned_origin));
+            turned.push(p.key);
+            turn_centres.push(c);
+        } else {
+            moves.push((p.key, p.delta));
+        }
+    }
+    no_box.append(&mut packing.did_not_fit);
     AutoPlan {
         moves,
         did_not_fit: no_box,
         fixed,
         hidden,
+        turned,
+        turn_centres,
     }
 }
 
@@ -344,6 +400,8 @@ pub fn auto_units<K: Copy + Ord>(leaves: &[(K, AutoObject<K>)]) -> Vec<AutoObjec
                 key: unit,
                 visible,
                 bounds,
+                // A group turns only when every member may.
+                may_turn: members.iter().all(|o| o.may_turn),
             }
         })
         .collect()

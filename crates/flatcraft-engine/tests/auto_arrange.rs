@@ -355,10 +355,10 @@ proptest! {
         let objects: Vec<AutoObject<usize>> = boxes
             .iter()
             .enumerate()
-            .map(|(k, b)| AutoObject { key: k, visible: flags[k].0, bounds: Some(*b) })
+            .map(|(k, b)| AutoObject { key: k, visible: flags[k].0, bounds: Some(*b), may_turn: true })
             .collect();
         let chosen: Vec<usize> = (0..boxes.len()).filter(|k| flags[*k].1).collect();
-        let plan = placement::auto_arrange(&objects, &chosen, AREA, 5.0);
+        let plan = placement::auto_arrange(&objects, &chosen, AREA, 5.0, false);
         for (k, _) in &plan.moves {
             prop_assert!(objects[*k].visible);
             prop_assert!(chosen.is_empty() || chosen.contains(k));
@@ -514,19 +514,22 @@ fn a_chosen_object_without_a_box_does_not_fit() {
             key: 1u8,
             visible: true,
             bounds: None,
+            may_turn: true,
         },
         AutoObject {
             key: 2,
             visible: true,
             bounds: Some(Rect::new(0.0, 0.0, 10.0, 10.0)),
+            may_turn: true,
         },
         AutoObject {
             key: 3,
             visible: true,
             bounds: None,
+            may_turn: true,
         },
     ];
-    let plan = placement::auto_arrange(&objects, &[1, 2], AREA, 5.0);
+    let plan = placement::auto_arrange(&objects, &[1, 2], AREA, 5.0, false);
     assert_eq!(plan.did_not_fit, vec![1]);
     assert_eq!(plan.moves, vec![(2, Vec2::new(5.0, 5.0))]);
     // Without a box there is nothing to keep clear of.
@@ -659,4 +662,221 @@ fn equal_spots_keep_the_item_as_it_is() {
         0.0,
     );
     assert!(!p.placed[0].turned);
+}
+
+#[test]
+fn pack_is_deterministic_under_shuffle_with_turnable_items() {
+    let area = Rect::new(0.0, 0.0, 120.0, 1000.0);
+    let base: Vec<placement::PackItem<u32>> = (0..14)
+        .map(|k| {
+            let (w, h) = (12.0 + (k * 11 % 17) as f64 * 5.0, 6.0 + (k * 5 % 9) as f64);
+            let turned = (k % 3 != 0).then(|| Vec2::new(h, w));
+            item(k, w, h, turned)
+        })
+        .collect();
+    let want = placement::pack(&base, &[], area, 2.0);
+    assert!(
+        want.placed.iter().any(|p| p.turned),
+        "the scene turns something: {want:?}"
+    );
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    for _ in 0..50 {
+        let mut v = base.clone();
+        for i in (1..v.len()).rev() {
+            v.swap(i, (next() % (i as u64 + 1)) as usize);
+        }
+        assert_eq!(placement::pack(&v, &[], area, 2.0), want);
+    }
+}
+
+#[test]
+fn the_turned_shape_wins_when_as_high_and_strictly_nearer_the_left() {
+    // An obstacle at x 10..30 leaves a slot 10 wide at the top left. As
+    // it is (30 x 10) the item's best spot is x 30 on the top row; turned
+    // (10 x 30) it fits the slot at x 0: as high, strictly nearer the left.
+    let area = Rect::new(0.0, 0.0, 100.0, 100.0);
+    let obstacles = [Rect::new(10.0, 0.0, 30.0, 25.0)];
+    let p = placement::pack(
+        &[item(0, 30.0, 10.0, Some(Vec2::new(10.0, 30.0)))],
+        &obstacles,
+        area,
+        0.0,
+    );
+    assert_eq!(p.placed.len(), 1);
+    assert!(p.placed[0].turned, "{p:?}");
+    assert_eq!(p.placed[0].delta, Vec2::new(0.0, 0.0));
+    // Without the turn it goes to the same height, further right.
+    let q = placement::pack(&[item(0, 30.0, 10.0, None)], &obstacles, area, 0.0);
+    assert_eq!(q.placed[0].delta, Vec2::new(30.0, 0.0));
+}
+
+/// The rotation of `id`.
+fn rotation(s: &Session, id: u64) -> f64 {
+    s.doc()
+        .document
+        .get(ObjectId(id))
+        .unwrap()
+        .transform
+        .rotation_deg
+}
+
+fn centre(s: &Session, id: u64) -> Point {
+    s.doc()
+        .document
+        .get(ObjectId(id))
+        .unwrap()
+        .transform
+        .center_mm
+}
+
+/// A 250 x 20 bar, and a tall obstacle at the right that leaves a free
+/// column 200 mm wide (with the 5 mm spacing) on the left of the area:
+/// too narrow for the bar as it is, tall enough for it turned.
+fn narrow_scene(s: &mut Session) -> (u64, u64) {
+    let wall = rect_at(s, 80.0, 290.0, Point::new(210.0, 5.0));
+    let bar = rect_at(s, 250.0, 20.0, Point::new(10.0, 120.0));
+    (bar, wall)
+}
+
+#[test]
+fn turning_is_off_by_default() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let (bar, _) = narrow_scene(&mut s);
+    let r = run(&mut s, "arrange.auto", json!({ "ids": [bar] }));
+    assert_eq!(ids(&r["did_not_fit"]), vec![bar], "{r}");
+    assert!(ids(&r["turned"]).is_empty(), "{r}");
+    assert_eq!(rotation(&s, bar), 0.0);
+}
+
+#[test]
+fn allow_turning_turns_about_the_centre_in_one_undo_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let (bar, wall) = narrow_scene(&mut s);
+    let wall_box = boxed(&s, wall);
+    let before = (rotation(&s, bar), centre(&s, bar));
+    let undo = s.doc().undo.undo_len();
+    let r = run(
+        &mut s,
+        "arrange.auto",
+        json!({ "ids": [bar], "allow_turning": true }),
+    );
+    assert_eq!(s.doc().undo.undo_len(), undo + 1, "one undo step");
+    assert_eq!(ids(&r["placed"]), vec![bar], "{r}");
+    assert_eq!(ids(&r["turned"]), vec![bar], "{r}");
+    assert_eq!(rotation(&s, bar), 90.0);
+    let b = boxed(&s, bar);
+    assert!((b.width() - 20.0).abs() < TOL, "{b:?}");
+    assert!((b.height() - 250.0).abs() < TOL, "{b:?}");
+    assert!(within(b, AREA), "{b:?}");
+    assert!(gap(b, wall_box) >= 5.0 - TOL, "{b:?} near {wall_box:?}");
+    // The top-left spot of the free column.
+    assert!(
+        (b.x0 - AREA.x0).abs() < TOL && (b.y0 - AREA.y0).abs() < TOL,
+        "{b:?}"
+    );
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!((rotation(&s, bar), centre(&s, bar)), before);
+}
+
+#[test]
+fn a_turned_group_turns_as_a_whole_about_its_box_centre() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let wall = rect_at(&mut s, 80.0, 290.0, Point::new(210.0, 5.0));
+    let a = rect_at(&mut s, 250.0, 10.0, Point::new(10.0, 120.0));
+    let b = rect_at(&mut s, 30.0, 10.0, Point::new(10.0, 135.0));
+    let g = run(&mut s, "object.group", json!({ "ids": [a, b] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let before = (boxed(&s, a), boxed(&s, b));
+    let r = run(
+        &mut s,
+        "arrange.auto",
+        json!({ "ids": [g], "allow_turning": true }),
+    );
+    assert_eq!(ids(&r["turned"]), vec![g], "{r}");
+    assert_eq!(ids(&r["placed"]), vec![g], "{r}");
+    assert_eq!((rotation(&s, a), rotation(&s, b)), (90.0, 90.0));
+    let group = s.doc().document.group_node(ObjectId(g)).unwrap();
+    assert_eq!(group.rotation_deg, 90.0);
+    // The group's box is the swapped one, and the members keep their
+    // places in it, turned with it: b stays left of a (turned clockwise,
+    // the bar that was on top is now on the right).
+    let (na, nb) = (boxed(&s, a), boxed(&s, b));
+    let whole = na.union(nb);
+    assert!((whole.width() - 25.0).abs() < TOL, "{whole:?}");
+    assert!((whole.height() - 250.0).abs() < TOL, "{whole:?}");
+    assert!(within(whole, AREA), "{whole:?}");
+    assert!(gap(whole, boxed(&s, wall)) >= 5.0 - TOL);
+    assert!(nb.x1 <= na.x0 + TOL, "{na:?} {nb:?}");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!((boxed(&s, a), boxed(&s, b)), before);
+    assert_eq!(
+        s.doc()
+            .document
+            .group_node(ObjectId(g))
+            .unwrap()
+            .rotation_deg,
+        0.0
+    );
+}
+
+#[test]
+fn a_group_holding_a_test_pattern_never_turns() {
+    // Until the test pattern exists (Task 4), a member that may not turn
+    // stands for it; the command-level twin comes with Task 6.
+    let leaves = [
+        (
+            7u32,
+            AutoObject {
+                key: 1u32,
+                visible: true,
+                bounds: Some(Rect::new(0.0, 0.0, 60.0, 40.0)),
+                may_turn: false,
+            },
+        ),
+        (
+            7u32,
+            AutoObject {
+                key: 2u32,
+                visible: true,
+                bounds: Some(Rect::new(0.0, 50.0, 250.0, 60.0)),
+                may_turn: true,
+            },
+        ),
+    ];
+    let units = placement::auto_units(&leaves);
+    assert_eq!(units.len(), 1);
+    assert!(
+        !units[0].may_turn,
+        "a group may turn only if all members may"
+    );
+    let area = Rect::new(0.0, 0.0, 200.0, 1000.0);
+    let plan = placement::auto_arrange(&units, &[], area, 5.0, true);
+    assert_eq!(plan.did_not_fit, vec![7]);
+    assert!(plan.turned.is_empty());
+    assert!(plan.moves.is_empty());
+    // Every member may turn: the same group turns and fits.
+    let free: Vec<(u32, AutoObject<u32>)> = leaves
+        .iter()
+        .map(|(u, o)| {
+            (
+                *u,
+                AutoObject {
+                    may_turn: true,
+                    ..*o
+                },
+            )
+        })
+        .collect();
+    let plan = placement::auto_arrange(&placement::auto_units(&free), &[], area, 5.0, true);
+    assert_eq!(plan.turned, vec![7]);
 }

@@ -172,6 +172,13 @@ impl ArrangePanel {
     pub fn spacing_mm(&self, snap: &Snapshot) -> f64 {
         self.params(snap).1["spacing_mm"].as_f64().unwrap_or(0.0)
     }
+
+    /// Whether Auto arrange may turn objects.
+    pub fn allow_turning(&self, snap: &Snapshot) -> bool {
+        self.params(snap).1["allow_turning"]
+            .as_bool()
+            .unwrap_or(false)
+    }
 }
 
 /// Opens the card `kind`: its fields at their start values, then the
@@ -198,6 +205,15 @@ pub fn remembered_spacing(memory: &Values) -> f64 {
         .and_then(Value::as_f64)
         .or_else(|| meta::start_value("arrange.auto", "spacing_mm")?.as_f64())
         .unwrap_or_default()
+}
+
+/// Whether the one-click Auto arrange may turn objects: the Auto arrange
+/// card's last Allow turning, else off.
+pub fn remembered_turning(memory: &Values) -> bool {
+    memory
+        .get(&tool_card::key("arrange.auto", "allow_turning"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 /// The stored card values (`Preferences::tool_cards`, JSON text) as values.
@@ -288,8 +304,12 @@ pub fn ok_action(snap: &Snapshot, p: &ArrangePanel) -> Option<Action> {
 /// What Auto arrange does with the selection (or, with nothing selected,
 /// with every visible object), as `arrange.auto` does it: the same
 /// `placement::auto_arrange` on the same boxes.
-pub fn auto_arrange_plan(snap: &Snapshot, spacing_mm: f64) -> Option<placement::AutoPlan<u64>> {
-    let key = PlanKey::of(snap, spacing_mm)?;
+pub fn auto_arrange_plan(
+    snap: &Snapshot,
+    spacing_mm: f64,
+    allow_turning: bool,
+) -> Option<placement::AutoPlan<u64>> {
+    let key = PlanKey::of(snap, spacing_mm, allow_turning)?;
     Some(key.plan())
 }
 
@@ -300,10 +320,11 @@ struct PlanKey {
     chosen: Vec<u64>,
     area: Rect,
     spacing_mm: f64,
+    allow_turning: bool,
 }
 
 impl PlanKey {
-    fn of(snap: &Snapshot, spacing_mm: f64) -> Option<Self> {
+    fn of(snap: &Snapshot, spacing_mm: f64, allow_turning: bool) -> Option<Self> {
         // What packs as one item, as `arrange.auto` has it.
         let order: Vec<ObjectId> = snap.objects.iter().map(|o| ObjectId(o.id)).collect();
         let picked: Vec<ObjectId> = snap.selection.iter().map(|i| ObjectId(*i)).collect();
@@ -317,6 +338,8 @@ impl PlanKey {
                     key: o.id,
                     visible: o.visible,
                     bounds: o.arrange_bounds(),
+                    // Task 6: false for a test pattern, as `arrange.auto`.
+                    may_turn: true,
                 };
                 (key.0, item)
             })
@@ -327,17 +350,25 @@ impl PlanKey {
             chosen,
             area: snap.area?,
             spacing_mm,
+            allow_turning,
         })
     }
 
     fn plan(&self) -> placement::AutoPlan<u64> {
-        placement::auto_arrange(&self.objects, &self.chosen, self.area, self.spacing_mm)
+        placement::auto_arrange(
+            &self.objects,
+            &self.chosen,
+            self.area,
+            self.spacing_mm,
+            self.allow_turning,
+        )
     }
 }
 
 /// The last Auto arrange plan and what it was made from, so the canvas
 /// and the card pack once, and again only when something changed (an
-/// object, the selection, the area or the spacing), not every frame.
+/// object, the selection, the area, the spacing or Allow turning), not
+/// every frame.
 #[derive(Debug, Clone, Default)]
 pub struct AutoPlanCache {
     key: Option<PlanKey>,
@@ -351,7 +382,7 @@ impl AutoPlanCache {
         if p.kind != PanelKind::AutoArrange || not_ready(snap, p).is_some() {
             return None;
         }
-        let key = PlanKey::of(snap, p.spacing_mm(snap))?;
+        let key = PlanKey::of(snap, p.spacing_mm(snap), p.allow_turning(snap))?;
         if self.key.as_ref() != Some(&key) || self.plan.is_none() {
             self.plan = Some(key.plan());
             self.key = Some(key);
@@ -535,16 +566,48 @@ pub fn ghosts_with(
             }
         }
         "arrange.auto" => {
-            for (id, d) in auto.map_or(&[][..], |p| &p.moves[..]).iter().copied() {
-                // A packed group moves all its members.
-                for leaf in snap.leaves_of(id) {
-                    if let Some(o) = snap.object(leaf) {
-                        out.push((leaf, at(o.transform.center_mm + d)));
-                    }
-                }
+            if let Some(plan) = auto {
+                out = auto_ghosts(snap, plan);
             }
         }
         _ => {}
+    }
+    out
+}
+
+/// The would-be objects of an Auto arrange plan, as [`ghosts`] has them:
+/// a packed group moves all its members, and a turned one first turns
+/// about its box centre with the same `placement::auto_turn` as
+/// `arrange.auto`, so the preview is where OK puts them, to the last bit.
+pub fn auto_ghosts(snap: &Snapshot, plan: &placement::AutoPlan<u64>) -> Vec<(u64, Affine)> {
+    let mut out = Vec::new();
+    for (id, d) in plan.moves.iter().copied() {
+        let leaves: Vec<&ObjView> = snap
+            .leaves_of(id)
+            .iter()
+            .filter_map(|l| snap.object(*l))
+            .collect();
+        let centres: Vec<Point> = leaves.iter().map(|o| o.transform.center_mm).collect();
+        let turn = plan.turned.iter().position(|t| *t == id);
+        let (centres, deg) = match turn {
+            Some(k) => (
+                placement::auto_turn(plan.turn_centres[k], &centres),
+                placement::AUTO_TURN_DEG,
+            ),
+            None => (centres, 0.0),
+        };
+        for (o, c) in leaves.iter().zip(centres) {
+            let c = c + d;
+            let aff = Affine::translate(c.to_vec2());
+            out.push((
+                o.id,
+                if deg == 0.0 {
+                    aff
+                } else {
+                    aff * Affine::rotate(deg.to_radians())
+                },
+            ));
+        }
     }
     out
 }
