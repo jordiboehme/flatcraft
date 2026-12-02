@@ -1453,6 +1453,26 @@ fn short_paths(n: usize) -> String {
     }
 }
 
+/// The name a job shows everywhere (the window, the cut log, agents):
+/// `name` as the person wrote it, without control characters and spaces
+/// at the ends, at most 100 characters; empty gives `flatcraft-job`. Only
+/// the files a job writes use [`sanitize_name`].
+pub fn display_name(name: &str) -> String {
+    let kept: String = name
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(MAX_NAME_LEN)
+        .collect();
+    if kept.is_empty() {
+        DEFAULT_NAME.to_string()
+    } else {
+        kept
+    }
+}
+
 /// `name` reduced to `[A-Za-z0-9._-]` (other characters become `_`),
 /// without leading dots, at most 100 characters; empty gives `flatcraft-job`.
 pub fn sanitize_name(name: &str) -> String {

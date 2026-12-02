@@ -1258,8 +1258,13 @@ impl JobRunner {
                     ));
                 };
                 let folder = self.open_folder(id, job).map_err(StepEnd::Failed)?;
-                let path = write_export(folder, &job.name, extension, bytes)
-                    .map_err(|e| StepEnd::Failed(e.to_string()))?;
+                let path = write_export(
+                    folder,
+                    &crate::job::sanitize_name(&job.name),
+                    extension,
+                    bytes,
+                )
+                .map_err(|e| StepEnd::Failed(e.to_string()))?;
                 Ok(vec![path])
             }
             Payload::Gpgl(checked) => {
@@ -1475,7 +1480,7 @@ impl JobRunner {
 /// else `<job>-<n>-<step name>`, sanitised.
 fn step_file_name(job: &FrozenJob, i: usize) -> String {
     if job.steps.len() == 1 {
-        job.name.clone()
+        crate::job::sanitize_name(&job.name)
     } else {
         crate::job::sanitize_name(&format!(
             "{}-{}-{}",

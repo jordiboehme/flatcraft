@@ -1030,3 +1030,29 @@ fn no_agent_command_quits_the_app() {
         );
     }
 }
+
+#[test]
+fn a_job_keeps_its_display_name_with_spaces_and_umlauts() {
+    let mut b = bench_with(|_| {}, false);
+    let project = b
+        .config
+        .path()
+        .join("Geschenkanhänger Rocket tags.flatcraft");
+    b.s.execute("project.save", json!({ "path": project }), Origin::User)
+        .unwrap();
+    let job = freeze(&b.s, b.doc_id(), &b.machine("File Output"), None).unwrap();
+    assert_eq!(job.name, "Geschenkanhänger Rocket tags");
+    let id = b.s.jobs.submit(job);
+    b.wait_done(id);
+    let view = b.s.jobs.get(id).unwrap();
+    // Every text shows the name as it is; only the file name is made safe.
+    assert_eq!(view.name, "Geschenkanhänger Rocket tags");
+    assert_eq!(
+        view.files[0],
+        b.out.path().join("Geschenkanh_nger_Rocket_tags.gpgl")
+    );
+    let reply =
+        b.s.execute("jobs.get", json!({ "id": id.0 }), Origin::Agent)
+            .unwrap();
+    assert_eq!(reply["name"], "Geschenkanhänger Rocket tags");
+}

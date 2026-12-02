@@ -203,7 +203,7 @@ pub fn click(
         doc_id,
         machine,
         profile,
-        name: name.map(|n| job::sanitize_name(&n)),
+        name: name.map(|n| job::display_name(&n)),
         origin,
         runner: Arc::clone(&s.jobs),
         snapshot: super::snapshot_of(s, doc_id)?,
@@ -267,7 +267,7 @@ impl Click {
                 .and_then(|i| self.snapshot.docs[i].path.as_ref())
                 .and_then(|p| p.file_stem())
                 .map(|n| n.to_string_lossy().into_owned());
-            job::sanitize_name(stem.as_deref().unwrap_or(job::DEFAULT_NAME))
+            job::display_name(stem.as_deref().unwrap_or(job::DEFAULT_NAME))
         });
         let machine = self.machine.id.clone();
         let origin = self.origin;

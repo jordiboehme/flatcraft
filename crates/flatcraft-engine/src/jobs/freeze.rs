@@ -168,7 +168,7 @@ pub fn freeze(
         .as_ref()
         .and_then(|p| p.file_stem())
         .map(|n| n.to_string_lossy().into_owned());
-    let name = job::sanitize_name(stem.as_deref().unwrap_or(job::DEFAULT_NAME));
+    let name = job::display_name(stem.as_deref().unwrap_or(job::DEFAULT_NAME));
     let previous = previous_setup(s, machine, &profile);
     Ok(FrozenJob {
         document: stem.unwrap_or_else(|| name.clone()),
@@ -270,7 +270,7 @@ pub fn freeze_built(
         .and_then(|p| p.file_stem())
         .map(|n| n.to_string_lossy().into_owned());
     let name =
-        name.unwrap_or_else(|| job::sanitize_name(stem.as_deref().unwrap_or(job::DEFAULT_NAME)));
+        name.unwrap_or_else(|| job::display_name(stem.as_deref().unwrap_or(job::DEFAULT_NAME)));
     Ok(FrozenJob {
         document: stem.unwrap_or_else(|| name.clone()),
         name,

@@ -217,7 +217,8 @@ pub struct Setup {
 /// changed later never leaks into it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FrozenJob {
-    /// The job name, sanitised: the stem of the files it writes.
+    /// The job name as the person sees it (see `job::display_name`); the
+    /// files it writes take it through `job::sanitize_name`.
     pub name: String,
     /// The document's name.
     pub document: String,
