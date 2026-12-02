@@ -1067,7 +1067,6 @@ fn a_running_knife_job_holds_the_computer_awake() {
     let log = w.awake.log();
     assert!(log.held, "a paused cut still holds");
     assert_eq!((log.holds, log.releases), (1, 0));
-    // A File Output job never holds.
     held::runner(&w.s).stop(waiting);
     held::step_until(&mut w.h, "released", |_| !a.log().held);
 }
