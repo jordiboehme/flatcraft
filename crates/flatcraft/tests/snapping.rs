@@ -9,7 +9,7 @@
 mod common;
 use common::RunPlan;
 
-use common::prepare::{linked_copies, select};
+use common::prepare::{linked_copies, select, width};
 use common::{AppHarness, app, app_mut, harness, import_square, session, snapping_on, to_prepare};
 use egui::accesskit::Role;
 use egui::{Modifiers, Pos2, Vec2};
@@ -144,6 +144,11 @@ fn set_zoom(h: &mut AppHarness, px_per_mm: f32, at: kurbo::Point) -> CanvasView 
     p.fit_pending = false;
     h.run_plan();
     view
+}
+
+fn set_keep(h: &mut AppHarness, on: bool) {
+    app_mut(h).ui.prepare.fields.keep_aspect = on;
+    h.run_plan();
 }
 
 fn cmd() -> Modifiers {
@@ -590,4 +595,154 @@ fn what_lies_under_the_rulers_is_not_on_screen() {
     assert!(!has(&mut st), "under the ruler");
     st.show_rulers = false;
     assert!(has(&mut st), "no ruler: on screen");
+}
+
+#[test]
+fn a_corner_resize_snaps_its_moving_edges() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id, mut h, v) = square(&dir);
+    snapping_on(&mut h);
+    set_keep(&mut h, false);
+    // Bottom-right corner from 70,70 to 91.5,71.5: right edge -> 90, bottom -> 70.
+    drag(
+        &mut h,
+        mm(&v, 70.0, 70.0),
+        mm(&v, 91.5, 71.5),
+        Modifiers::NONE,
+    );
+    let b = bounds(&s, id);
+    assert!(near(b.x1, 90.0) && near(b.y1, 70.0), "{b:?}");
+}
+
+#[test]
+fn a_kept_shape_resize_snaps_both_sides_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id, mut h, v) = square(&dir);
+    snapping_on(&mut h);
+    set_keep(&mut h, true);
+    // The corner's factor is 1.44 (edges at 92): both snap to 90, factor 1.4.
+    drag(
+        &mut h,
+        mm(&v, 70.0, 70.0),
+        mm(&v, 91.5, 92.5),
+        Modifiers::NONE,
+    );
+    let b = bounds(&s, id);
+    assert!(near(b.x1, 90.0) && near(b.y1, 90.0), "{b:?}");
+}
+
+#[test]
+fn a_resize_matches_another_objects_width() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = import_square(&s); // 20..70
+    let other = square_moved(&s, 200.0, 100.0);
+    run(&s, "object.scale", json!({ "ids": [other], "factor": 1.6 })); // 80 mm wide
+    let (mut h, v) = rig(&dir, s.clone(), kurbo::Point::new(120.0, 80.0));
+    // The import selected the other square: the press must be on this one's handle.
+    select(&s, &[id]);
+    only(
+        &mut h,
+        Targets {
+            matching_sizes: true,
+            ..NONE
+        },
+    );
+    set_keep(&mut h, false);
+    // The right side from 70 to 98.5: it stops at 100, 80 mm wide.
+    drag(
+        &mut h,
+        mm(&v, 70.0, 45.0),
+        mm(&v, 98.5, 45.0),
+        Modifiers::NONE,
+    );
+    assert!(near(width(&s, id), 80.0), "{}", width(&s, id));
+}
+
+#[test]
+fn a_linked_copy_is_no_target_while_its_original_is_resized() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = import_square(&s);
+    let copy = linked_copies(&s, id, 1)[1];
+    let c = bounds(&s, copy);
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [copy], "dx_mm": 93.5 - c.x0, "dy_mm": 20.0 - c.y0 }),
+    ); // 93.5..143.5
+    let (mut h, v) = rig(&dir, s.clone(), kurbo::Point::new(80.0, 45.0));
+    select(&s, &[id]);
+    only(
+        &mut h,
+        Targets {
+            object_edges: true,
+            ..NONE
+        },
+    );
+    set_keep(&mut h, false);
+    // The right side to 92: the copy's left edge at 93.5 would catch it, but the copy scales along.
+    drag(
+        &mut h,
+        mm(&v, 70.0, 45.0),
+        mm(&v, 92.0, 45.0),
+        Modifiers::NONE,
+    );
+    assert!(near(bounds(&s, id).x1, 92.0), "{:?}", bounds(&s, id));
+}
+
+/// The page of object `id` on the mat.
+fn page_of(s: &SharedSession, id: u64) -> kurbo::Rect {
+    let st = s.lock().unwrap();
+    flatcraft_engine::commands::placed_frame(st.doc().document.get(ObjectId(id)).unwrap()).unwrap()
+}
+
+/// A test pattern selected on its own, grid snapping only, the rig around
+/// its right side, and the grid line 1.5 mm left of where its right side
+/// is dragged (inside the 4 mm reach, the page still wider than its
+/// smallest).
+fn pattern_side(
+    dir: &tempfile::TempDir,
+) -> (SharedSession, u64, AppHarness, CanvasView, kurbo::Rect, f64) {
+    let s = session(dir);
+    let id = s
+        .lock()
+        .unwrap()
+        .execute("tools.test_patterns", json!({}), Origin::User)
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let page = page_of(&s, id);
+    let line = ((page.x1 - 15.0) / 10.0).floor() * 10.0;
+    let (mut h, v) = rig(dir, s.clone(), kurbo::Point::new(line, page.center().y));
+    common::wait_for_workers(&mut h);
+    select(&s, &[id]);
+    only(&mut h, Targets { grid: true, ..NONE });
+    (s, id, h, v, page, line)
+}
+
+#[test]
+fn a_test_patterns_right_side_snaps_to_a_grid_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id, mut h, v, page, line) = pattern_side(&dir);
+    let from = mm(&v, page.x1, page.center().y);
+    drag(
+        &mut h,
+        from,
+        mm(&v, line + 1.5, page.center().y),
+        Modifiers::NONE,
+    );
+    let after = page_of(&s, id);
+    assert!(near(after.x0, page.x0), "{page:?} {after:?}");
+    assert!(near(after.x1, line), "{line} {after:?}");
+}
+
+#[test]
+fn a_test_patterns_side_with_the_key_held_does_not_snap() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id, mut h, v, page, line) = pattern_side(&dir);
+    let from = mm(&v, page.x1, page.center().y);
+    drag(&mut h, from, mm(&v, line + 1.5, page.center().y), cmd());
+    let after = page_of(&s, id);
+    assert!(near(after.x1, line + 1.5), "{line} {after:?}");
 }

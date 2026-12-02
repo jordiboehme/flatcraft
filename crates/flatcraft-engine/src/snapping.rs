@@ -757,7 +757,10 @@ pub struct Resize {
     /// flipped by Shift, or a turn that is not a multiple of 90 degrees).
     /// Not `fx == fy`, which a side drag without Keep can also give.
     pub uniform: bool,
-    /// The box scales about its centre (Option or Alt).
+    /// The box scales about its centre (Option or Alt). An axis whose
+    /// anchor lies in the middle of the box (the other axis of a side
+    /// handle that keeps the shape) uses half sizes (`S / 2`) on its own,
+    /// so callers pass the drag's flag and need not work this out.
     pub centre: bool,
     pub moves_x: bool,
     pub moves_y: bool,
@@ -800,7 +803,7 @@ pub fn size_lines(
     };
     let lo = sizes.partition_point(|s| s.value * k < span - reach);
     let hi = sizes.partition_point(|s| s.value * k <= span + reach);
-    sizes[lo..hi.max(lo)]
+    sizes[lo..hi]
         .iter()
         .map(|s| Line {
             at: anchor + sign * s.value * k,

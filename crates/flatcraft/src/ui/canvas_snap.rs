@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use flatcraft_core::document::ObjectId;
 use flatcraft_engine::prefs::SnapPrefs;
-use flatcraft_engine::snapping::{self, Grid, Match, Scene, TargetIndex};
+use flatcraft_engine::snapping::{self, Grid, Match, Resize, Scene, TargetIndex};
 
 use super::canvas::{self, GRID_MM, RULER};
 use super::help::{self, PrepareKey};
@@ -127,6 +127,20 @@ pub fn scene<'a>(
     }
 }
 
+/// The scene of this frame's snap on the canvas: the view's zoom, the
+/// grid as shown, and the document's mat.
+fn frame_scene<'a>(snap: &Snapshot, st: &PrepareState, index: &'a TargetIndex) -> Scene<'a> {
+    scene(
+        index,
+        &st.snapping,
+        f64::from(st.view.px_per_mm),
+        st.show_grid,
+        snap.mat
+            .as_ref()
+            .map(|m| (m.grid.width_mm, m.grid.height_mm)),
+    )
+}
+
 /// Snapping works right now: it is on, and the key that suspends it is not
 /// held. Read every frame, so pressing or letting go of the key mid-drag
 /// counts at once.
@@ -176,16 +190,7 @@ pub fn snap_move_drag(snap: &Snapshot, st: &mut PrepareState, mods: egui::Modifi
     let cache = moving.map(|_| index(snap, st, &ids, false));
     let (offset, matches) = match (moving, cache) {
         (Some(moving), Some(cache)) if active(st, mods) => {
-            let scene = scene(
-                &cache.index,
-                &st.snapping,
-                f64::from(st.view.px_per_mm),
-                st.show_grid,
-                snap.mat
-                    .as_ref()
-                    .map(|m| (m.grid.width_mm, m.grid.height_mm)),
-            );
-            let snapped = snapping::snap_move(moving, &scene);
+            let snapped = snapping::snap_move(moving, &frame_scene(snap, st, &cache.index));
             (snapped.offset(), one_per_line(snapped.matches()))
         }
         _ => (kurbo::Vec2::ZERO, Vec::new()),
@@ -194,6 +199,110 @@ pub fn snap_move_drag(snap: &Snapshot, st: &mut PrepareState, mods: egui::Modifi
         *o = offset;
     }
     st.snap_matches = matches;
+}
+
+/// Snaps a handle drag for this frame: the moving edges of the stretched
+/// selection box to the lines of a move and to matching sizes. A corner
+/// moves both axes, a side its own, and both when the shape is kept; the
+/// Keep rule of the drag (not equal factors) says whether both factors
+/// stay one. Linked copies of the dragged objects are no targets, since
+/// they scale along. Writes the drag's `snapped` and this frame's lines;
+/// while snapping is not active, neither.
+pub fn snap_scale_drag(snap: &Snapshot, st: &mut PrepareState, mods: egui::Modifiers) {
+    let Some(
+        d @ Drag::Scale {
+            ids,
+            handle,
+            start,
+            centre,
+            ..
+        },
+    ) = &st.drag
+    else {
+        return;
+    };
+    let Some(raw) = canvas::raw_stretch(d) else {
+        return;
+    };
+    let uniform = canvas::drag_keeps_shape(d);
+    let r = Resize {
+        start: *start,
+        anchor: raw.anchor,
+        fx: raw.fx,
+        fy: raw.fy,
+        uniform,
+        centre: *centre,
+        moves_x: matches!(handle, 0..=3 | 5 | 7) || uniform,
+        moves_y: matches!(handle, 0..=3 | 4 | 6) || uniform,
+        min_factor: canvas::MIN_FACTOR,
+    };
+    let ids = ids.clone();
+    // Built on the first frame, even with the key held (see `snap_move_drag`).
+    let cache = st.snapping.on.then(|| index(snap, st, &ids, true));
+    let result = cache
+        .filter(|_| active(st, mods))
+        .and_then(|c| snapping::snap_resize(&r, &frame_scene(snap, st, &c.index)));
+    if let Some(Drag::Scale { snapped, .. }) = &mut st.drag {
+        *snapped = result.as_ref().map(|s| (s.fx, s.fy));
+    }
+    st.snap_matches = result.map_or_else(Vec::new, |s| one_per_line(s.matches.iter()));
+}
+
+/// Snaps the side drag of a lone test pattern for this frame: the dragged
+/// side of its page, on its own axis, like a side handle without Keep
+/// aspect (the other side follows the packing, so it never snaps). The
+/// smallest size is the one the tests allow. Writes the drag's `snapped`
+/// size and this frame's lines; while snapping is not active, neither.
+pub fn snap_pattern_drag(snap: &Snapshot, st: &mut PrepareState, mods: egui::Modifiers) {
+    let Some(
+        d @ Drag::PatternSize {
+            id, handle, start, ..
+        },
+    ) = &st.drag
+    else {
+        return;
+    };
+    let (id, handle, start) = (*id, *handle, *start);
+    let Some((_, raw, min)) = canvas::pattern_drag_raw(snap, d) else {
+        return;
+    };
+    let across = handle % 2 == 1;
+    let size = if across {
+        start.width()
+    } else {
+        start.height()
+    };
+    let c = start.center();
+    let anchor = match handle {
+        5 => kurbo::Point::new(start.x0, c.y),
+        7 => kurbo::Point::new(start.x1, c.y),
+        6 => kurbo::Point::new(c.x, start.y0),
+        _ => kurbo::Point::new(c.x, start.y1),
+    };
+    // The size the page shows: never below the smallest, so the snapped
+    // edge is the one you see (and a drag past the anchor does not mirror).
+    let factor = raw.max(min) / size;
+    let cache = (st.snapping.on && size > 1e-9).then(|| index(snap, st, &[id], true));
+    let result = cache.filter(|_| active(st, mods)).and_then(|c| {
+        let r = Resize {
+            start,
+            anchor,
+            fx: if across { factor } else { 1.0 },
+            fy: if across { 1.0 } else { factor },
+            uniform: false,
+            centre: false,
+            moves_x: across,
+            moves_y: !across,
+            min_factor: min / size,
+        };
+        snapping::snap_resize(&r, &frame_scene(snap, st, &c.index))
+    });
+    if let Some(Drag::PatternSize { snapped, .. }) = &mut st.drag {
+        *snapped = result
+            .as_ref()
+            .map(|s| if across { s.fx } else { s.fy } * size);
+    }
+    st.snap_matches = result.map_or_else(Vec::new, |s| one_per_line(s.matches.iter()));
 }
 
 /// The matches with each line once: a box of no width or height has its

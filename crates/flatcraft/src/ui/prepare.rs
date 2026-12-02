@@ -98,6 +98,10 @@ pub enum Drag {
         flip: bool,
         /// Option (Alt) is held: it scales about the centre.
         centre: bool,
+        /// The snapped factors of this frame (see
+        /// `canvas_snap::snap_scale_drag`); wherever the stretch is read,
+        /// they replace the pointer's.
+        snapped: Option<(f64, f64)>,
     },
     /// A turn of the selection: from the rotate zone just outside a corner,
     /// or a corner handle with Cmd (macOS) or Ctrl held. One object turns
@@ -129,6 +133,10 @@ pub enum Drag {
         /// The page on the mat (mm) when the drag began.
         start: kurbo::Rect,
         current: kurbo::Point,
+        /// The snapped width or height of this frame (see
+        /// `canvas_snap::snap_pattern_drag`), used instead of the
+        /// pointer's.
+        snapped: Option<f64>,
     },
     /// A selection box or lasso drawn from the empty canvas (see
     /// `flatcraft_engine::lasso`). On release the box selects the shown

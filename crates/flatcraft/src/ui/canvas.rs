@@ -308,14 +308,15 @@ pub fn pattern_drag_layout(
 }
 
 /// The width table of the pattern a [`Drag::PatternSize`] sizes (one
-/// cache lookup) and the size it sets now: the pointer's width or height,
-/// held at the smallest the tests allow and the most the command takes.
-fn pattern_drag_size(
+/// cache lookup), the pointer's width or height, and the smallest the
+/// tests allow on that axis. Not held yet: [`pattern_drag_size`] does.
+pub(crate) fn pattern_drag_raw(
     snap: &Snapshot,
     d: &Drag,
 ) -> Option<(
     std::sync::Arc<flatcraft_engine::patterns::Frontier>,
-    PatternSize,
+    f64,
+    f64,
 )> {
     let Drag::PatternSize {
         id,
@@ -336,10 +337,34 @@ fn pattern_drag_size(
         4 => (start.y1 - current.y, f.min_height()),
         _ => return None,
     };
-    // snapping: snap the packed page size
-    let v = raw
+    Some((f, raw, min))
+}
+
+/// The width table of the pattern a [`Drag::PatternSize`] sizes (one
+/// cache lookup) and the size it sets now: the snapped size, else the
+/// pointer's, held at the smallest the tests allow and the most the
+/// command takes.
+fn pattern_drag_size(
+    snap: &Snapshot,
+    d: &Drag,
+) -> Option<(
+    std::sync::Arc<flatcraft_engine::patterns::Frontier>,
+    PatternSize,
+)> {
+    let Drag::PatternSize {
+        handle, snapped, ..
+    } = d
+    else {
+        return None;
+    };
+    let (f, raw, min) = pattern_drag_raw(snap, d)?;
+    let max = flatcraft_engine::patterns::OPEN_HEIGHT_MM.max(min);
+    // A snap outside what the size may be is not taken.
+    let v = snapped
+        .filter(|s| (min..=max).contains(s))
+        .unwrap_or(raw)
         .max(min)
-        .min(flatcraft_engine::patterns::OPEN_HEIGHT_MM.max(min));
+        .min(max);
     Some((
         f,
         if handle % 2 == 1 {
@@ -359,6 +384,7 @@ fn pattern_size_action(snap: &Snapshot, d: &Drag) -> Option<Action> {
         handle,
         start,
         current,
+        ..
     } = d
     else {
         return None;
@@ -666,7 +692,7 @@ fn corner_factor(anchor: kurbo::Point, corner: kurbo::Point, pointer: kurbo::Poi
 
 /// The smallest factor a handle drag gives: a drag past the fixed point
 /// does not mirror.
-const MIN_FACTOR: f64 = 0.01;
+pub(crate) const MIN_FACTOR: f64 = 0.01;
 
 /// What a handle drag does: the factors along x and y about a fixed point.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -742,24 +768,54 @@ pub fn stretch(
     }
 }
 
-/// The stretch of a handle drag so far, with its modifiers.
-fn drag_stretch(d: &Drag) -> Option<Stretch> {
+/// Whether a handle drag keeps the shape: Keep aspect, flipped by Shift,
+/// or always when width and height cannot change apart. `false` for any
+/// other drag.
+pub(crate) fn drag_keeps_shape(d: &Drag) -> bool {
+    match d {
+        Drag::Scale {
+            keep, free, flip, ..
+        } => !*free || (*keep != *flip),
+        _ => false,
+    }
+}
+
+/// The stretch of a handle drag so far, with its modifiers, as the
+/// pointer has it (before the snap).
+pub(crate) fn raw_stretch(d: &Drag) -> Option<Stretch> {
     match d {
         Drag::Scale {
             handle,
             start,
             current,
-            keep,
-            free,
-            flip,
             centre,
             ..
-        } => {
-            let keep = !*free || (*keep != *flip);
-            Some(stretch(*start, *handle, *current, keep, *centre))
-        }
+        } => Some(stretch(
+            *start,
+            *handle,
+            *current,
+            drag_keeps_shape(d),
+            *centre,
+        )),
         _ => None,
     }
+}
+
+/// The stretch of a handle drag so far: the pointer's, with the snapped
+/// factors of this frame when it snapped.
+fn drag_stretch(d: &Drag) -> Option<Stretch> {
+    let s = raw_stretch(d)?;
+    Some(match d {
+        Drag::Scale {
+            snapped: Some((fx, fy)),
+            ..
+        } => Stretch {
+            fx: *fx,
+            fy: *fy,
+            ..s
+        },
+        _ => s,
+    })
 }
 
 /// The group the person is in: it still exists in this document and the
@@ -2313,6 +2369,7 @@ fn pointer(
                     handle: i,
                     start: b,
                     current: handle_points(b)[i],
+                    snapped: None,
                 };
                 // Builds the width table if no command has yet (once per
                 // test set); every later frame only looks it up.
@@ -2332,6 +2389,7 @@ fn pointer(
                     keep: st.fields.keep_aspect,
                     flip: false,
                     centre: false,
+                    snapped: None,
                 })
             }
             Hit::Object(id) => {
@@ -2390,6 +2448,9 @@ fn pointer(
         *flip = help::held(mods, PrepareKey::FlipKeepAspect);
         *centre = help::held(mods, PrepareKey::ScaleFromCentre);
     }
+    // After Shift and Option, so the snap sees this frame's stretch.
+    canvas_snap::snap_scale_drag(snap, st, mods);
+    canvas_snap::snap_pattern_drag(snap, st, mods);
     if let Some(Drag::Scale { handle, .. } | Drag::PatternSize { handle, .. }) = &st.drag {
         ui.ctx().set_cursor_icon(handle_cursor(*handle));
     }
