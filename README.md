@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/branding/icon/export/hicolor/256x256/apps/io.github.jordiboehme.flatcraft.png" width="112" height="112" alt="FlatCraft app icon: a big block letter F stands up from a grey-teal floor. The hole it left leans back to the right like a shadow, outlined by a magenta cut line">
+  <img src="assets/branding/icon/export/hicolor/256x256/apps/io.github.jordiboehme.flatcraft.png" width="112" height="112" alt="FlatCraft app icon: a big block letter F stands up from a slate floor. The hole it left leans back to the right like a shadow, outlined by a magenta cut line">
 </p>
 
 <h1 align="center">FlatCraft</h1>

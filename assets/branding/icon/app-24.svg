@@ -4,33 +4,41 @@
   <style>
     /* FlatCraft palette. Every icon source carries the same block; export.py checks that they agree. */
     svg {
-      --mat: #0E3533;          /* mat teal: the hole, the near floor of the dark icon */
-      --mat-mid: #0C2B29;      /* the middle of the dark floor */
-      --mat-deep: #0A2120;     /* deep mat: the far floor of the dark icon, outlines */
+      --mat: #0E3533;          /* mat teal (social image) */
+      --mat-deep: #0A2120;     /* deep mat: the background of the social image */
       --mat-line: #7FE0D2;     /* the mat's printed grid (social image) */
       --teal: #2BB3A3;         /* second brand colour ("Craft" on the social image) */
       --cut: #FF3D8B;          /* neon magenta: the cut line and the cut edge of the F */
       --cut-ink: #B0145A;      /* magenta for thin lines on light grounds (not used by the icon yet) */
       --paper: #F3ECDD;        /* warm paper (text on the social image) */
       --card: #FFFFFF;         /* the F, the document page, the hole of the dark icon */
-      --back-fold: #A9B7B4;    /* the far floor, the edge of the plate and of the F */
-      --floor-mid: #C7D2D0;    /* the middle of the floor */
-      --back-mid: #D8E0DE;     /* the near floor */
-      --floor-flat: #B4C2BF;   /* the floor in the flat small drawings */
-      --face-dip: #C3CFCD;     /* the F where it bends up from the floor */
-      --face-low: #E9EEED;     /* the F just above the bend */
-      --back-tip: #F4F7F6;     /* the top of the F, the page's folded corner */
-      --vinyl-fold: #5F8A84;   /* the dark F: the bend and its edge */
-      --vinyl-mid: #9FBDB8;    /* the dark F: foot and lower part */
-      --vinyl-tip: #D3E2DF;    /* the dark F: the top */
+      --ink: #0A0F14;          /* deep slate ink (the app's dark bg): the hole, the document's outline */
+      --floor-far: #3A414A;    /* the floor at the horizon: dark, so the white F stands out */
+      --floor-dusk: #6A727C;   /* the floor a quarter down; also the flat floor of the small drawings */
+      --floor-haze: #9BA1AA;   /* the middle of the floor */
+      --floor-near: #BEC3CA;   /* the near floor, the background of the touch icon */
+      --floor-grid: #5A616B;   /* the grid on the floor, like a cutting mat */
+      --back-fold: #AEB4BC;    /* the edge of the plate and of the F, the F on the page where it bends */
+      --floor-mid: #CBD0D6;    /* the F on the page just above the bend */
+      --back-mid: #DADEE4;     /* the F on the page at its foot */
+      --floor-flat: #B9BFC6;   /* the F on the page at the top, the F of the small document drawings */
+      --face-dip: #C7CCD3;     /* the F where it bends up from the floor */
+      --face-low: #E9EDF2;     /* the F just above the bend */
+      --back-tip: #F3F7FB;     /* the top of the F, the page's folded corner */
+      --dark-far: #171D25;     /* the dark icon: the far floor and the plate edge */
+      --dark-mid: #20262E;     /* the dark icon: the middle of the floor */
+      --dark-near: #282F37;    /* the dark icon: the near floor */
+      --dark-f-fold: #79818B;  /* the dark icon's F: the bend and its edge */
+      --dark-f-mid: #B0B6BE;   /* the dark icon's F: foot and lower part */
+      --dark-f-tip: #DADFE4;   /* the dark icon's F: the top */
     }
   </style>
   <defs>
     <clipPath id="plate-clip"><path d="M23 12 22.99 15.7 22.96 16.87 22.91 17.72 22.85 18.41 22.76 18.99 22.66 19.49 22.53 19.94 22.38 20.34 22.22 20.7 22.03 21.02 21.81 21.31 21.58 21.58 21.31 21.81 21.02 22.03 20.7 22.22 20.34 22.38 19.94 22.53 19.49 22.66 18.99 22.76 18.41 22.85 17.72 22.91 16.87 22.96 15.7 22.99 12 23 8.3 22.99 7.13 22.96 6.28 22.91 5.59 22.85 5.01 22.76 4.51 22.66 4.06 22.53 3.66 22.38 3.3 22.22 2.98 22.03 2.69 21.81 2.42 21.58 2.19 21.31 1.97 21.02 1.78 20.7 1.62 20.34 1.47 19.94 1.34 19.49 1.24 18.99 1.15 18.41 1.09 17.72 1.04 16.87 1.01 15.7 1 12 1.01 8.3 1.04 7.13 1.09 6.28 1.15 5.59 1.24 5.01 1.34 4.51 1.47 4.06 1.62 3.66 1.78 3.3 1.97 2.98 2.19 2.69 2.42 2.42 2.69 2.19 2.98 1.97 3.3 1.78 3.66 1.62 4.06 1.47 4.51 1.34 5.01 1.24 5.59 1.15 6.28 1.09 7.13 1.04 8.3 1.01 12 1 15.7 1.01 16.87 1.04 17.72 1.09 18.41 1.15 18.99 1.24 19.49 1.34 19.94 1.47 20.34 1.62 20.7 1.78 21.02 1.97 21.31 2.19 21.58 2.42 21.81 2.69 22.03 2.98 22.22 3.3 22.38 3.66 22.53 4.06 22.66 4.51 22.76 5.01 22.85 5.59 22.91 6.28 22.96 7.13 22.99 8.3Z"/></clipPath>
   </defs>
-  <path id="plate" d="M23 12 22.99 15.7 22.96 16.87 22.91 17.72 22.85 18.41 22.76 18.99 22.66 19.49 22.53 19.94 22.38 20.34 22.22 20.7 22.03 21.02 21.81 21.31 21.58 21.58 21.31 21.81 21.02 22.03 20.7 22.22 20.34 22.38 19.94 22.53 19.49 22.66 18.99 22.76 18.41 22.85 17.72 22.91 16.87 22.96 15.7 22.99 12 23 8.3 22.99 7.13 22.96 6.28 22.91 5.59 22.85 5.01 22.76 4.51 22.66 4.06 22.53 3.66 22.38 3.3 22.22 2.98 22.03 2.69 21.81 2.42 21.58 2.19 21.31 1.97 21.02 1.78 20.7 1.62 20.34 1.47 19.94 1.34 19.49 1.24 18.99 1.15 18.41 1.09 17.72 1.04 16.87 1.01 15.7 1 12 1.01 8.3 1.04 7.13 1.09 6.28 1.15 5.59 1.24 5.01 1.34 4.51 1.47 4.06 1.62 3.66 1.78 3.3 1.97 2.98 2.19 2.69 2.42 2.42 2.69 2.19 2.98 1.97 3.3 1.78 3.66 1.62 4.06 1.47 4.51 1.34 5.01 1.24 5.59 1.15 6.28 1.09 7.13 1.04 8.3 1.01 12 1 15.7 1.01 16.87 1.04 17.72 1.09 18.41 1.15 18.99 1.24 19.49 1.34 19.94 1.47 20.34 1.62 20.7 1.78 21.02 1.97 21.31 2.19 21.58 2.42 21.81 2.69 22.03 2.98 22.22 3.3 22.38 3.66 22.53 4.06 22.66 4.51 22.76 5.01 22.85 5.59 22.91 6.28 22.96 7.13 22.99 8.3Z" style="fill:var(--floor-flat)"/>
+  <path id="plate" d="M23 12 22.99 15.7 22.96 16.87 22.91 17.72 22.85 18.41 22.76 18.99 22.66 19.49 22.53 19.94 22.38 20.34 22.22 20.7 22.03 21.02 21.81 21.31 21.58 21.58 21.31 21.81 21.02 22.03 20.7 22.22 20.34 22.38 19.94 22.53 19.49 22.66 18.99 22.76 18.41 22.85 17.72 22.91 16.87 22.96 15.7 22.99 12 23 8.3 22.99 7.13 22.96 6.28 22.91 5.59 22.85 5.01 22.76 4.51 22.66 4.06 22.53 3.66 22.38 3.3 22.22 2.98 22.03 2.69 21.81 2.42 21.58 2.19 21.31 1.97 21.02 1.78 20.7 1.62 20.34 1.47 19.94 1.34 19.49 1.24 18.99 1.15 18.41 1.09 17.72 1.04 16.87 1.01 15.7 1 12 1.01 8.3 1.04 7.13 1.09 6.28 1.15 5.59 1.24 5.01 1.34 4.51 1.47 4.06 1.62 3.66 1.78 3.3 1.97 2.98 2.19 2.69 2.42 2.42 2.69 2.19 2.98 1.97 3.3 1.78 3.66 1.62 4.06 1.47 4.51 1.34 5.01 1.24 5.59 1.15 6.28 1.09 7.13 1.04 8.3 1.01 12 1 15.7 1.01 16.87 1.04 17.72 1.09 18.41 1.15 18.99 1.24 19.49 1.34 19.94 1.47 20.34 1.62 20.7 1.78 21.02 1.97 21.31 2.19 21.58 2.42 21.81 2.69 22.03 2.98 22.22 3.3 22.38 3.66 22.53 4.06 22.66 4.51 22.76 5.01 22.85 5.59 22.91 6.28 22.96 7.13 22.99 8.3Z" style="fill:var(--floor-dusk)"/>
   <g clip-path="url(#plate-clip)" shape-rendering="crispEdges">
-    <path id="hole" d="M17 10h11v1h-11zM17 11h10v1h-10zM17 12h9v1h-9zM12 13h11v1h-11zM11 14h11v1h-11zM11 15h10v1h-10zM11 16h3v1h-3zM11 17h2v1h-2zM11 18h1v1h-1z" style="fill:var(--mat)"/>
+    <path id="hole" d="M17 10h11v1h-11zM17 11h10v1h-10zM17 12h9v1h-9zM12 13h11v1h-11zM11 14h11v1h-11zM11 15h10v1h-10zM11 16h3v1h-3zM11 17h2v1h-2zM11 18h1v1h-1z" style="fill:var(--ink)"/>
     <path id="cut-line" d="M11 8h1v1h-1zM17 9h11v1h-11zM28 10h1v1h-1zM27 11h1v1h-1zM26 12h1v1h-1zM11 13h1v1h-1zM23 13h3v1h-3zM11 14h1v1h-1zM22 14h1v1h-1zM11 15h1v1h-1zM21 15h1v1h-1zM11 16h1v1h-1zM14 16h7v1h-7zM11 17h1v1h-1zM13 17h1v1h-1zM11 18h2v1h-2zM11 19h1v1h-1zM5 20h6v1h-6z" style="fill:var(--cut)"/>
     <path id="letter" d="M6 4h13v1h-13zM6 5h13v1h-13zM6 6h13v1h-13zM6 7h13v1h-13zM6 8h5v1h-5zM6 9h11v1h-11zM6 10h11v1h-11zM6 11h11v1h-11zM6 12h11v1h-11zM6 13h5v1h-5zM6 14h5v1h-5zM6 15h5v1h-5zM6 16h5v1h-5zM6 17h5v1h-5zM6 18h5v1h-5zM5 19h6v1h-6z" style="fill:var(--card)"/>
   </g>

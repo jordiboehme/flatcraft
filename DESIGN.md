@@ -82,4 +82,5 @@ app's `text`, `text_dim` and `border`. Its links are `prepare_ink` in light (#0A
 in dark, its magenta text is `cut_ink` (#B0145A light, #FF8DBB dark), text on a magenta fill is
 `on_cut` (#2B0616), and its control border is the app's `field_border` (#79808A light, #6B7581
 dark). The dark panels for code, the terminal and the quote are a deeper slate (#13181E in light,
-#06090D in dark). The green mat stays in the app icon, the favicon and the About banner.
+#06090D in dark). The green mat stays in the About banner and the social image. The app icon and the favicon use the
+slate neutrals too: a slate floor, a white F and a deep slate ink hole (see `assets/branding/README.md`).

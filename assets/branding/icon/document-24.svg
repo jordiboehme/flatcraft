@@ -1,28 +1,36 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" role="img" aria-labelledby="t d">
   <title id="t">FlatCraft document icon, 24 px</title>
-  <desc id="d">A white page with a folded corner. On it the FlatCraft mark: a grey-teal block letter F stands up from the page, and the hole it left leans back to the right, outlined by the magenta cut line. Drawn for 24 px on whole pixels.</desc>
+  <desc id="d">A white page with a folded corner. On it the FlatCraft mark: a light slate block letter F stands up from the page, and the hole it left leans back to the right, outlined by the magenta cut line. Drawn for 24 px on whole pixels.</desc>
   <style>
     /* FlatCraft palette. Every icon source carries the same block; export.py checks that they agree. */
     svg {
-      --mat: #0E3533;          /* mat teal: the hole, the near floor of the dark icon */
-      --mat-mid: #0C2B29;      /* the middle of the dark floor */
-      --mat-deep: #0A2120;     /* deep mat: the far floor of the dark icon, outlines */
+      --mat: #0E3533;          /* mat teal (social image) */
+      --mat-deep: #0A2120;     /* deep mat: the background of the social image */
       --mat-line: #7FE0D2;     /* the mat's printed grid (social image) */
       --teal: #2BB3A3;         /* second brand colour ("Craft" on the social image) */
       --cut: #FF3D8B;          /* neon magenta: the cut line and the cut edge of the F */
       --cut-ink: #B0145A;      /* magenta for thin lines on light grounds (not used by the icon yet) */
       --paper: #F3ECDD;        /* warm paper (text on the social image) */
       --card: #FFFFFF;         /* the F, the document page, the hole of the dark icon */
-      --back-fold: #A9B7B4;    /* the far floor, the edge of the plate and of the F */
-      --floor-mid: #C7D2D0;    /* the middle of the floor */
-      --back-mid: #D8E0DE;     /* the near floor */
-      --floor-flat: #B4C2BF;   /* the floor in the flat small drawings */
-      --face-dip: #C3CFCD;     /* the F where it bends up from the floor */
-      --face-low: #E9EEED;     /* the F just above the bend */
-      --back-tip: #F4F7F6;     /* the top of the F, the page's folded corner */
-      --vinyl-fold: #5F8A84;   /* the dark F: the bend and its edge */
-      --vinyl-mid: #9FBDB8;    /* the dark F: foot and lower part */
-      --vinyl-tip: #D3E2DF;    /* the dark F: the top */
+      --ink: #0A0F14;          /* deep slate ink (the app's dark bg): the hole, the document's outline */
+      --floor-far: #3A414A;    /* the floor at the horizon: dark, so the white F stands out */
+      --floor-dusk: #6A727C;   /* the floor a quarter down; also the flat floor of the small drawings */
+      --floor-haze: #9BA1AA;   /* the middle of the floor */
+      --floor-near: #BEC3CA;   /* the near floor, the background of the touch icon */
+      --floor-grid: #5A616B;   /* the grid on the floor, like a cutting mat */
+      --back-fold: #AEB4BC;    /* the edge of the plate and of the F, the F on the page where it bends */
+      --floor-mid: #CBD0D6;    /* the F on the page just above the bend */
+      --back-mid: #DADEE4;     /* the F on the page at its foot */
+      --floor-flat: #B9BFC6;   /* the F on the page at the top, the F of the small document drawings */
+      --face-dip: #C7CCD3;     /* the F where it bends up from the floor */
+      --face-low: #E9EDF2;     /* the F just above the bend */
+      --back-tip: #F3F7FB;     /* the top of the F, the page's folded corner */
+      --dark-far: #171D25;     /* the dark icon: the far floor and the plate edge */
+      --dark-mid: #20262E;     /* the dark icon: the middle of the floor */
+      --dark-near: #282F37;    /* the dark icon: the near floor */
+      --dark-f-fold: #79818B;  /* the dark icon's F: the bend and its edge */
+      --dark-f-mid: #B0B6BE;   /* the dark icon's F: foot and lower part */
+      --dark-f-tip: #DADFE4;   /* the dark icon's F: the top */
     }
   </style>
   <defs>
@@ -30,10 +38,10 @@
   </defs>
   <path id="page" d="M3.5 0.5H14.5L20.5 6.5V23.5H3.5Z" style="fill:var(--card)"/>
   <g clip-path="url(#page-clip)" shape-rendering="crispEdges">
-    <path id="hole" d="M14 10h6v1h-6zM14 11h1v1h-1zM11 12h6v1h-6zM11 13h5v1h-5zM11 14h1v1h-1z" style="fill:var(--mat)"/>
+    <path id="hole" d="M14 10h6v1h-6zM14 11h1v1h-1zM11 12h6v1h-6zM11 13h5v1h-5zM11 14h1v1h-1z" style="fill:var(--ink)"/>
     <path id="cut-line" d="M14 9h6v1h-6zM20 10h1v1h-1zM15 11h5v1h-5zM17 12h1v1h-1zM16 13h1v1h-1zM12 14h4v1h-4zM6 15h1v1h-1zM11 15h1v1h-1zM7 16h4v1h-4z" style="fill:var(--cut)"/>
     <path id="letter" d="M7 6h8v1h-8zM7 7h8v1h-8zM7 8h4v1h-4zM7 9h7v1h-7zM7 10h7v1h-7zM7 11h7v1h-7zM7 12h4v1h-4zM7 13h4v1h-4zM7 14h4v1h-4zM7 15h4v1h-4z" style="fill:var(--floor-flat)"/>
   </g>
-  <path id="page-edge" d="M3.5 0.5H14.5L20.5 6.5V23.5H3.5Z" style="fill:none;stroke:var(--mat-deep)" stroke-opacity="0.8" stroke-width="1" stroke-linejoin="round"/>
-  <path id="fold" d="M14.5 0.5V6.5H20.5Z" style="fill:var(--back-tip);stroke:var(--mat-deep)" stroke-opacity="0.8" stroke-width="1" stroke-linejoin="round"/>
+  <path id="page-edge" d="M3.5 0.5H14.5L20.5 6.5V23.5H3.5Z" style="fill:none;stroke:var(--ink)" stroke-opacity="0.8" stroke-width="1" stroke-linejoin="round"/>
+  <path id="fold" d="M14.5 0.5V6.5H20.5Z" style="fill:var(--back-tip);stroke:var(--ink)" stroke-opacity="0.8" stroke-width="1" stroke-linejoin="round"/>
 </svg>
