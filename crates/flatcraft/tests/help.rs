@@ -371,10 +371,10 @@ fn the_shortcuts_page_lists_the_handle_modifiers() {
     use help::Os;
     use help::PrepareKey::{
         FlipKeepAspect, Lasso, RotateOnCorner, RotateZone, ScaleFromCentre, SelectBox, SnapAngle,
-        ToggleInSelection,
+        SuspendSnap, ToggleInSelection,
     };
     let drags: Vec<_> = SHORTCUTS.iter().filter(|s| s.is_drag()).collect();
-    assert_eq!(drags.len(), 8);
+    assert_eq!(drags.len(), 9);
     let (option, cmd) = if cfg!(target_os = "macos") {
         ("Option+drag", "Cmd+drag")
     } else {
@@ -389,6 +389,7 @@ fn the_shortcuts_page_lists_the_handle_modifiers() {
             option,
             cmd,
             "Shift+drag",
+            cmd,
             "drag",
             option,
             "Shift+drag"
@@ -410,6 +411,9 @@ fn the_shortcuts_page_lists_the_handle_modifiers() {
     assert!(!help::held(Modifiers::SHIFT, ScaleFromCentre));
     assert!(help::held(Modifiers::ALT, ScaleFromCentre));
     assert!(help::held(Modifiers::SHIFT, SnapAngle));
+    let suspend = help::drag_modifiers(Os::CURRENT, SuspendSnap);
+    assert!(help::held(suspend, SuspendSnap));
+    assert!(!help::held(Modifiers::SHIFT, SuspendSnap));
     let rotate = help::drag_modifiers(Os::CURRENT, RotateOnCorner);
     assert!(help::held(rotate, RotateOnCorner));
     assert!(!help::held(Modifiers::ALT, RotateOnCorner));
@@ -431,7 +435,9 @@ fn the_shortcuts_page_lists_the_handle_modifiers() {
     h.get_by_label(
         "While clicking, or drawing a box or lasso: flip objects in or out of the selection",
     );
-    h.get_by_label(cmd);
+    // Cmd (Ctrl) rotates on a corner and suspends snapping.
+    assert_eq!(h.get_all_by_label(cmd).count(), 2);
+    h.get_by_label("While moving or resizing: hold to place freely, without snapping");
     h.get_by_label("While dragging a handle: scale from the centre");
     h.get_by_label("Drag just outside a corner of the selection: rotate it");
     h.get_by_label("While dragging a corner handle: rotate instead of resize");
@@ -444,12 +450,15 @@ fn the_shortcuts_page_lists_the_handle_modifiers() {
 fn each_system_has_its_own_drag_modifiers() {
     use help::Os;
     use help::PrepareKey::{
-        FlipKeepAspect, RotateOnCorner, RotateZone, ScaleFromCentre, SnapAngle,
+        FlipKeepAspect, RotateOnCorner, RotateZone, ScaleFromCentre, SnapAngle, SuspendSnap,
     };
     let name = |os, k| help::modifier_names(help::drag_modifiers(os, k), os);
     assert_eq!(name(Os::MacOs, RotateOnCorner), "Cmd");
     assert_eq!(name(Os::Windows, RotateOnCorner), "Ctrl");
     assert_eq!(name(Os::Linux, RotateOnCorner), "Ctrl");
+    assert_eq!(name(Os::MacOs, SuspendSnap), "Cmd");
+    assert_eq!(name(Os::Windows, SuspendSnap), "Ctrl");
+    assert_eq!(name(Os::Linux, SuspendSnap), "Ctrl");
     assert_eq!(name(Os::MacOs, ScaleFromCentre), "Option");
     assert_eq!(name(Os::Windows, ScaleFromCentre), "Alt");
     assert_eq!(name(Os::Linux, ScaleFromCentre), "Alt");
@@ -464,6 +473,19 @@ fn each_system_has_its_own_drag_modifiers() {
         );
     }
     // The Mac table uses the Command key itself, the others Ctrl.
+    assert!(help::drag_modifiers(Os::MacOs, SuspendSnap).mac_cmd);
+    assert_eq!(
+        help::drag_modifiers(Os::Windows, SuspendSnap),
+        Modifiers::CTRL
+    );
+    assert!(
+        help::handle_card(Os::MacOs)
+            .contains("Hold Cmd while you drag to place freely, without snapping.")
+    );
+    assert!(
+        help::select_card(Os::Windows)
+            .contains("Hold Ctrl while you drag to place freely, without snapping.")
+    );
     assert!(help::drag_modifiers(Os::MacOs, RotateOnCorner).mac_cmd);
     assert!(help::drag_modifiers(Os::Windows, RotateOnCorner).ctrl);
     assert!(help::drag_modifiers(Os::Linux, RotateOnCorner).ctrl);

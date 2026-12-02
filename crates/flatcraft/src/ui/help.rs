@@ -173,6 +173,8 @@ pub enum PrepareKey {
     RotateOnCorner,
     /// Held while rotating: the angle snaps to 15 degree steps.
     SnapAngle,
+    /// Held while moving or resizing: no snapping, for as long as it is held.
+    SuspendSnap,
     /// The Select tool: a drag on the empty canvas draws a selection box.
     SelectTool,
     /// The Lasso tool: a drag draws a free shape.
@@ -227,7 +229,7 @@ pub const fn drag_modifiers(os: Os, action: PrepareKey) -> Modifiers {
             Modifiers::SHIFT
         }
         PrepareKey::ScaleFromCentre | PrepareKey::Lasso => Modifiers::ALT,
-        PrepareKey::RotateOnCorner => match os {
+        PrepareKey::RotateOnCorner | PrepareKey::SuspendSnap => match os {
             Os::MacOs => Modifiers::MAC_CMD,
             Os::Windows | Os::Linux => Modifiers::CTRL,
         },
@@ -261,6 +263,12 @@ fn drag_key(os: Os, action: PrepareKey) -> String {
     modifier_names(drag_modifiers(os, action), os)
 }
 
+/// The sentence that tells how to drag without snapping on `os`.
+pub fn suspend_sentence(os: Os) -> String {
+    let key = drag_key(os, PrepareKey::SuspendSnap);
+    format!("Hold {key} while you drag to place freely, without snapping.")
+}
+
 /// The hover card of the corner and side handles on `os`.
 pub fn handle_card(os: Os) -> String {
     let centre = drag_key(os, PrepareKey::ScaleFromCentre);
@@ -269,6 +277,8 @@ pub fn handle_card(os: Os) -> String {
     let mut s = format!(
         "Drag to resize the selection. A corner changes width and height, a side only its own, unless Keep aspect is on. Hold {flip} to get the opposite of Keep aspect for this drag, and {centre} to grow from the centre instead of the far side. Hold {rotate} when you start dragging a corner to rotate instead, like a dial."
     );
+    s.push(' ');
+    s.push_str(&suspend_sentence(os));
     if os == Os::Linux {
         s.push_str(&format!(
             " Some desktops use {centre}-drag to move windows: if so, change that key in your desktop settings."
@@ -299,8 +309,9 @@ pub fn select_card(os: Os) -> String {
     let lasso = drag_key(os, PrepareKey::Lasso);
     let toggle = drag_key(os, PrepareKey::ToggleInSelection);
     let key = key_name(PrepareKey::SelectTool);
+    let suspend = suspend_sentence(os);
     format!(
-        "Click an object to select it: on its line, or inside it where it is filled. Drag on the empty mat, or in the open middle of a frame, to draw a box: it selects every object that lies fully inside. Hold {toggle} when you click or start the drag to flip objects in or out of the selection, and {lasso} when you start the drag to draw a lasso instead. Key: {key}."
+        "Click an object to select it: on its line, or inside it where it is filled. Drag on the empty mat, or in the open middle of a frame, to draw a box: it selects every object that lies fully inside. Hold {toggle} when you click or start the drag to flip objects in or out of the selection, and {lasso} when you start the drag to draw a lasso instead. Key: {key}. {suspend}"
     )
 }
 
@@ -510,7 +521,7 @@ const fn while_dragging(what: &'static str, action: PrepareKey) -> Shortcut {
 /// Every shortcut the app has. The key handler runs the entries with a
 /// `run`, in this order (a Shift variant before its plain key), and the
 /// Shortcuts page of Settings lists all of them.
-pub const SHORTCUTS: [Shortcut; 41] = [
+pub const SHORTCUTS: [Shortcut; 42] = [
     global(
         CMD_SHIFT,
         Key::S,
@@ -683,6 +694,10 @@ pub const SHORTCUTS: [Shortcut; 41] = [
     while_dragging(
         "While rotating: turn in 15 degree steps",
         PrepareKey::SnapAngle,
+    ),
+    while_dragging(
+        "While moving or resizing: hold to place freely, without snapping",
+        PrepareKey::SuspendSnap,
     ),
     while_dragging(
         "Drag on the empty mat: select what lies fully inside the box",
