@@ -115,6 +115,8 @@ struct Entry {
     name: String,
     machine: MachineId,
     machine_name: String,
+    /// Who asked for the job.
+    origin: Origin,
     state: JobState,
     job: Option<Arc<FrozenJob>>,
     steps: Vec<(String, StepState)>,
@@ -143,6 +145,7 @@ impl Entry {
             state: self.state.clone(),
             steps: self.steps.clone(),
             files: self.files.clone(),
+            origin: self.job.as_ref().map_or(self.origin, |j| j.origin),
             thumbnail: Arc::clone(&self.thumbnail),
         }
     }
@@ -315,11 +318,13 @@ impl JobRunner {
             ),
             None => (Vec::new(), Arc::default(), JobState::Preparing),
         };
+        let origin = job.as_ref().map_or(Origin::User, |j| j.origin);
         Entry {
             id: JobId(0),
             name,
             machine,
             machine_name,
+            origin,
             state,
             job,
             steps,
@@ -361,11 +366,11 @@ impl JobRunner {
         origin: Origin,
         prepare: Box<dyn FnOnce() -> Result<FrozenJob, CommandError> + Send>,
     ) -> JobId {
-        let _ = origin;
         let machine_name = self
             .machine(&machine)
             .map_or_else(|| machine.0.clone(), |m| m.name);
-        let entry = Self::entry_of(None, name, machine, machine_name);
+        let mut entry = Self::entry_of(None, name, machine, machine_name);
+        entry.origin = origin;
         let id = {
             let mut g = self.lock();
             self.push(&mut g, entry)
@@ -405,7 +410,15 @@ impl JobRunner {
                 return;
             }
             match result {
-                Ok(job) => {
+                Ok(job) if job.machine != e.machine => {
+                    e.state = JobState::Failed(
+                        "internal: the job was planned for another machine, so nothing was sent."
+                            .into(),
+                    );
+                }
+                Ok(mut job) => {
+                    // The job keeps who asked for it at the click.
+                    job.origin = e.origin;
                     let ready = Self::entry_of(
                         Some(Arc::new(job)),
                         String::new(),
@@ -414,7 +427,6 @@ impl JobRunner {
                     );
                     let job = ready.job.clone().expect("frozen");
                     e.name = job.name.clone();
-                    e.machine = job.machine.clone();
                     e.steps = ready.steps;
                     e.thumbnail = ready.thumbnail;
                     e.job = Some(job);

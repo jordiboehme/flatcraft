@@ -108,7 +108,7 @@ pub struct Check {
 
 /// Where a job is.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
+#[serde(tag = "state", content = "detail", rename_all = "snake_case")]
 #[expect(
     clippy::large_enum_variant,
     reason = "a few jobs at a time; the check is matched on, not boxed"
@@ -241,6 +241,9 @@ pub struct JobView {
     /// Each step's name and state.
     pub steps: Vec<(String, StepState)>,
     pub files: Vec<PathBuf>,
+    /// Who asked for the job.
+    #[serde(skip)]
+    pub origin: Origin,
     /// PNG; empty while the job is prepared.
     #[serde(skip)]
     pub thumbnail: Arc<Vec<u8>>,

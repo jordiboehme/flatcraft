@@ -824,3 +824,44 @@ fn a_file_machine_that_asks_writes_nothing_without_a_folder() {
     b.wait_state(id, "failed", |s| matches!(s, JobState::Failed(_)));
     assert!(std::fs::read_dir(b.out.path()).unwrap().next().is_none());
 }
+
+#[test]
+fn every_job_state_serializes_for_agents() {
+    let b = bench();
+    b.fake.fail_next("File Output", "The disk is full.");
+    let failed = b.submit("File Output", "first");
+    b.wait_state(failed, "failed", |s| matches!(s, JobState::Failed(_)));
+    let waiting = b.submit("Bench", "rocket");
+    b.wait_waiting(waiting);
+    let v = serde_json::to_value(b.s.jobs.get(failed).unwrap()).unwrap();
+    assert_eq!(
+        v["state"],
+        json!({ "state": "failed", "detail": "The disk is full." })
+    );
+    let v = serde_json::to_value(b.s.jobs.get(waiting).unwrap()).unwrap();
+    assert_eq!(v["state"]["state"], "waiting");
+    assert_eq!(v["state"]["detail"]["reason"], json!({ "kind": "start" }));
+    assert_eq!(v["state"]["detail"]["tool"]["kind"], "blade");
+    assert_eq!(v["steps"], json!([["Step 1", "pending"]]));
+    serde_json::to_value(b.s.jobs.jobs()).unwrap();
+}
+
+#[test]
+fn a_preparing_job_keeps_the_origin_of_the_click() {
+    let b = bench();
+    let doc = b.doc_id();
+    let machine = b.machine("File Output");
+    let snap = snapshot_of(&b.s, doc).unwrap();
+    let m = machine.clone();
+    let id = b.s.jobs.submit_preparing(
+        "agent".into(),
+        machine.id.clone(),
+        Origin::Agent,
+        Box::new(move || freeze(&snap, doc, &m, None)),
+    );
+    b.wait_done(id);
+    assert_eq!(b.s.jobs.get(id).unwrap().origin, Origin::Agent);
+    let own = b.submit("File Output", "mine");
+    b.wait_done(own);
+    assert_eq!(b.s.jobs.get(own).unwrap().origin, Origin::User);
+}
