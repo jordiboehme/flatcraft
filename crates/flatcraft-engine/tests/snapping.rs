@@ -690,3 +690,37 @@ proptest::proptest! {
         proptest::prop_assert_eq!(got, want);
     }
 }
+
+#[test]
+fn the_index_of_20000_leaves_in_nested_groups_is_built_fast_enough_for_a_drag() {
+    // 1000 groups of 2 groups of 10 leaves: 20,000 leaves, 3000 groups.
+    let mut groups = Vec::new();
+    let mut leaves = Vec::new();
+    let mut boxes = Vec::new();
+    let mut next = 100_000;
+    for g in 0..1000u64 {
+        let top = next;
+        next += 1;
+        groups.push(group(top, None));
+        for sub in 0..2u64 {
+            let inner = next;
+            next += 1;
+            groups.push(group(inner, Some(top)));
+            for k in 0..10u64 {
+                let id = g * 20 + sub * 10 + k;
+                leaves.push((ObjectId(id), Some(ObjectId(inner))));
+                let (x, y) = ((id % 200) as f64 * 12.0, (id / 200) as f64 * 12.0);
+                boxes.push((ObjectId(id), Rect::new(x, y, x + 10.0, y + 10.0)));
+            }
+        }
+    }
+    let tree = Tree::new(groups, leaves);
+    let screen = Some(Rect::new(0.0, 0.0, 1200.0, 600.0));
+    let started = std::time::Instant::now();
+    let cands = candidates(&tree, &boxes, &[ObjectId(0)], screen);
+    let index = TargetIndex::new(cands, Some(Rect::new(0.0, 0.0, 300.0, 300.0)));
+    let took = started.elapsed();
+    assert!(!index.candidates().is_empty());
+    // Once per drag, in a debug build too: a loose bound.
+    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+}

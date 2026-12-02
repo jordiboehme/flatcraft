@@ -266,7 +266,9 @@ fn drag_key(os: Os, action: PrepareKey) -> String {
 /// The sentence that tells how to drag without snapping on `os`.
 pub fn suspend_sentence(os: Os) -> String {
     let key = drag_key(os, PrepareKey::SuspendSnap);
-    format!("Hold {key} while you drag to place freely, without snapping.")
+    format!(
+        "Hold {key} while you drag to place freely, without snapping. Let go of it mid-drag and snapping is back. Rotating never snaps."
+    )
 }
 
 /// The hover card of the corner and side handles on `os`.

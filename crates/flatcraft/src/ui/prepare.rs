@@ -73,6 +73,9 @@ pub enum Drag {
         ids: Vec<u64>,
         start: kurbo::Point,
         current: kurbo::Point,
+        /// The snap of this frame, added to `current - start` wherever the
+        /// move is read (see `canvas_snap::snap_move_drag`).
+        offset: kurbo::Vec2,
     },
     /// A handle of the selection box. Several objects scale as one group
     /// (`object.scale` with `group`). See `canvas::Stretch`.
@@ -335,6 +338,14 @@ pub struct PrepareState {
     /// What a drag on the canvas draws (see [`SelectTool`]).
     pub select_tool: SelectTool,
     pub drag: Option<Drag>,
+    /// The window's copy of the snapping preferences (`Preferences::snap`).
+    pub snapping: flatcraft_engine::prefs::SnapPrefs,
+    /// What a snapping drag lines up with, built once when it starts (see
+    /// `canvas_snap::index`). Dropped when the drag ends or is cancelled.
+    pub snap_cache: Option<std::sync::Arc<super::canvas_snap::SnapCache>>,
+    /// The lines the drag snapped to this frame, one per line; empty when
+    /// no drag snaps.
+    pub snap_matches: Vec<flatcraft_engine::snapping::Match>,
     /// The burst of arrow-key nudges going on, if any.
     pub nudge: Option<Nudge>,
     /// A speed typed above the plotter's maximum (and clamped): the speed
@@ -483,6 +494,9 @@ impl Default for PrepareState {
             search_open: false,
             select_tool: SelectTool::default(),
             drag: None,
+            snapping: Default::default(),
+            snap_cache: None,
+            snap_matches: Vec::new(),
             nudge: None,
             speed_eleven: None,
             report: None,

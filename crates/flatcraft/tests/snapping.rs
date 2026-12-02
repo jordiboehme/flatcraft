@@ -1,0 +1,536 @@
+//! Snapping on the canvas: a moved selection snaps to the grid, other
+//! objects, the mat edges and equal gaps; the held key places freely; a
+//! rotate drag and a nudge never snap.
+//!
+//! `a_nudge_does_not_snap`, `a_rotate_drag_does_not_snap` and
+//! `snapping_off_moves_by_the_pointer` are guards: they hold without
+//! snapping too, and keep it from reaching where it must not.
+
+mod common;
+use common::RunPlan;
+
+use common::prepare::{linked_copies, select};
+use common::{AppHarness, app, app_mut, harness, import_square, session, snapping_on, to_prepare};
+use egui::accesskit::Role;
+use egui::{Modifiers, Pos2, Vec2};
+use egui_kittest::kittest::Queryable as _;
+use flatcraft::ui::canvas::CanvasView;
+use flatcraft_core::document::ObjectId;
+use flatcraft_engine::session::Origin;
+use flatcraft_engine::snapping::Targets;
+use flatcraft_mcp::SharedSession;
+use serde_json::{Value, json};
+
+/// The placed box of an object, as `document.state` reports it.
+fn bounds(s: &SharedSession, id: u64) -> kurbo::Rect {
+    let st = s
+        .lock()
+        .unwrap()
+        .execute("document.state", json!({}), Origin::User)
+        .unwrap();
+    let o: &Value = st["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == id)
+        .unwrap();
+    let b = &o["bounds_mm"];
+    let f = |k: &str| b[k].as_f64().unwrap();
+    kurbo::Rect::new(f("x0"), f("y0"), f("x1"), f("y1"))
+}
+
+fn run(s: &SharedSession, id: &str, params: Value) {
+    s.lock().unwrap().execute(id, params, Origin::User).unwrap();
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-3
+}
+
+/// Prepare on the Layout tab, with 1 mm = 2 pt and `mm` at the canvas
+/// centre.
+fn rig(dir: &tempfile::TempDir, s: SharedSession, mm: kurbo::Point) -> (AppHarness, CanvasView) {
+    let mut h = harness(dir, s, false);
+    to_prepare(&mut h);
+    h.get_by_role_and_label(Role::Tab, "Layout").click();
+    h.run_plan();
+    let rect = app(&h).ui.prepare.canvas_rect;
+    let view = CanvasView {
+        offset: rect.center().to_vec2() - Vec2::new(mm.x as f32, mm.y as f32) * 2.0,
+        px_per_mm: 2.0,
+    };
+    let p = &mut app_mut(&mut h).ui.prepare;
+    p.view = view;
+    p.fit_pending = false;
+    h.run_plan();
+    (h, view)
+}
+
+/// One square, 50 mm at 20,20, and the rig around its centre.
+fn square(dir: &tempfile::TempDir) -> (SharedSession, u64, AppHarness, CanvasView) {
+    let s = session(dir);
+    let id = import_square(&s);
+    let (h, v) = rig(dir, s.clone(), kurbo::Point::new(45.0, 45.0));
+    (s, id, h, v)
+}
+
+/// Presses at `from` and moves to `to` in steps, one frame each; the
+/// button stays down.
+fn drag_to(h: &mut AppHarness, from: Pos2, to: Pos2) {
+    h.hover_at(from);
+    h.run_plan();
+    h.drag_at(from);
+    h.run_plan();
+    for t in [0.25, 0.5, 0.75, 1.0] {
+        h.hover_at(from + (to - from) * t);
+        h.run_plan();
+    }
+}
+
+fn drop_at(h: &mut AppHarness, to: Pos2) {
+    h.drop_at(to);
+    h.run_plan();
+}
+
+/// A whole drag with `modifiers` held from start to end.
+fn drag(h: &mut AppHarness, from: Pos2, to: Pos2, modifiers: Modifiers) {
+    h.event(egui::Event::ModifiersChanged(modifiers));
+    drag_to(h, from, to);
+    drop_at(h, to);
+    h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    h.run_plan();
+}
+
+fn mm(v: &CanvasView, x: f64, y: f64) -> Pos2 {
+    v.mm_to_screen(kurbo::Point::new(x, y))
+}
+
+/// Only these targets, snapping on.
+fn only(h: &mut AppHarness, t: Targets) {
+    snapping_on(h);
+    app_mut(h).ui.prepare.snapping.targets = t;
+    h.run_plan();
+}
+
+const NONE: Targets = Targets {
+    grid: false,
+    object_centres: false,
+    object_edges: false,
+    mat_edges: false,
+    equal_spacing: false,
+    matching_sizes: false,
+};
+
+/// Another square, moved by dx, dy from 20,20.
+fn square_moved(s: &SharedSession, dx: f64, dy: f64) -> u64 {
+    let id = import_square(s);
+    run(
+        s,
+        "object.move",
+        json!({ "ids": [id], "dx_mm": dx, "dy_mm": dy }),
+    );
+    id
+}
+
+/// The rig at `px_per_mm` around `at`.
+fn set_zoom(h: &mut AppHarness, px_per_mm: f32, at: kurbo::Point) -> CanvasView {
+    let rect = app(h).ui.prepare.canvas_rect;
+    let view = CanvasView {
+        offset: rect.center().to_vec2() - Vec2::new(at.x as f32, at.y as f32) * px_per_mm,
+        px_per_mm,
+    };
+    let p = &mut app_mut(h).ui.prepare;
+    p.view = view;
+    p.fit_pending = false;
+    h.run_plan();
+    view
+}
+
+fn cmd() -> Modifiers {
+    if cfg!(target_os = "macos") {
+        Modifiers::MAC_CMD | Modifiers::COMMAND
+    } else {
+        Modifiers::CTRL | Modifiers::COMMAND
+    }
+}
+
+#[test]
+fn a_move_snaps_the_left_edge_to_the_grid() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id, mut h, v) = square(&dir);
+    snapping_on(&mut h);
+    // +21.5 mm: left 41.5 -> 40, right 91.5 -> 90.
+    drag(
+        &mut h,
+        mm(&v, 45.0, 45.0),
+        mm(&v, 66.5, 45.0),
+        Modifiers::NONE,
+    );
+    let b = bounds(&s, id);
+    assert!(near(b.x0, 40.0) && near(b.y0, 20.0), "{b:?}");
+}
+
+#[test]
+fn snapping_off_moves_by_the_pointer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id, mut h, v) = square(&dir); // the test session has snapping off
+    drag(
+        &mut h,
+        mm(&v, 45.0, 45.0),
+        mm(&v, 66.5, 45.0),
+        Modifiers::NONE,
+    );
+    assert!(near(bounds(&s, id).x0, 41.5));
+}
+
+#[test]
+fn the_held_key_places_freely_and_letting_go_snaps_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id, mut h, v) = square(&dir);
+    snapping_on(&mut h);
+    drag(&mut h, mm(&v, 45.0, 45.0), mm(&v, 66.5, 45.0), cmd());
+    assert!(near(bounds(&s, id).x0, 41.5));
+    // Now from 41.5: press without the key, hold it mid-drag, let go before the drop.
+    drag_to(&mut h, mm(&v, 66.5, 45.0), mm(&v, 68.5, 45.0));
+    h.event(egui::Event::ModifiersChanged(cmd()));
+    h.hover_at(mm(&v, 86.5, 45.0));
+    h.run_plan();
+    assert!(
+        app(&h).ui.prepare.snap_matches.is_empty(),
+        "held: nothing snaps"
+    );
+    h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    h.run_plan();
+    drop_at(&mut h, mm(&v, 86.5, 45.0));
+    assert!(
+        near(bounds(&s, id).x0, 60.0),
+        "41.5 + 20 = 61.5 snaps to 60: {:?}",
+        bounds(&s, id)
+    );
+}
+
+#[test]
+fn the_drop_sends_what_the_preview_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id, mut h, v) = square(&dir);
+    snapping_on(&mut h);
+    drag_to(&mut h, mm(&v, 45.0, 45.0), mm(&v, 66.5, 45.0));
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    let shown = flatcraft::ui::canvas::live_box(&snap, &app(&h).ui.prepare).unwrap();
+    drop_at(&mut h, mm(&v, 66.5, 45.0));
+    assert!(near(bounds(&s, id).x0, shown.x0) && near(shown.x0, 40.0));
+}
+
+#[test]
+fn the_matches_and_the_cache_go_when_the_drag_ends() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, _id, mut h, v) = square(&dir);
+    snapping_on(&mut h);
+    drag_to(&mut h, mm(&v, 45.0, 45.0), mm(&v, 66.5, 45.0));
+    assert!(!app(&h).ui.prepare.snap_matches.is_empty(), "it snaps");
+    assert!(
+        app(&h).ui.prepare.snap_cache.is_some(),
+        "built once per drag"
+    );
+    drop_at(&mut h, mm(&v, 66.5, 45.0));
+    h.run_plan();
+    assert!(app(&h).ui.prepare.snap_matches.is_empty());
+    assert!(app(&h).ui.prepare.snap_cache.is_none());
+}
+
+#[test]
+fn grid_does_not_pull_when_zoomed_far_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id, mut h, _) = square(&dir);
+    only(&mut h, Targets { grid: true, ..NONE }); // the mat edges would catch y at 16 mm reach
+    let v = set_zoom(&mut h, 0.5, kurbo::Point::new(45.0, 45.0)); // 10 mm = 5 px, under 2 x 8 px
+    drag(
+        &mut h,
+        mm(&v, 45.0, 45.0),
+        mm(&v, 66.5, 45.0),
+        Modifiers::NONE,
+    );
+    assert!(near(bounds(&s, id).x0, 41.5), "{:?}", bounds(&s, id));
+}
+
+#[test]
+fn a_hidden_grid_does_not_pull() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id, mut h, v) = square(&dir);
+    snapping_on(&mut h);
+    app_mut(&mut h).ui.prepare.show_grid = false;
+    drag(
+        &mut h,
+        mm(&v, 45.0, 45.0),
+        mm(&v, 66.5, 45.0),
+        Modifiers::NONE,
+    );
+    assert!(near(bounds(&s, id).x0, 41.5));
+}
+
+#[test]
+fn a_move_lines_up_with_another_objects_edge() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let _a = import_square(&s); // 20..70
+    let b = square_moved(&s, 100.0, 0.0); // 120..170
+    let (mut h, v) = rig(&dir, s.clone(), kurbo::Point::new(100.0, 45.0));
+    only(
+        &mut h,
+        Targets {
+            object_edges: true,
+            ..NONE
+        },
+    );
+    // B left to 71.5: snaps to A's right edge, 70.
+    drag(
+        &mut h,
+        mm(&v, 145.0, 45.0),
+        mm(&v, 96.5, 45.0),
+        Modifiers::NONE,
+    );
+    assert!(near(bounds(&s, b).x0, 70.0), "{:?}", bounds(&s, b));
+}
+
+#[test]
+fn a_dragged_member_snaps_to_its_sibling() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let b = square_moved(&s, 100.0, 0.0);
+    run(&s, "object.group", json!({ "ids": [a, b] }));
+    let (mut h, v) = rig(&dir, s.clone(), kurbo::Point::new(100.0, 45.0));
+    only(
+        &mut h,
+        Targets {
+            object_edges: true,
+            ..NONE
+        },
+    );
+    // Cmd at the press picks B alone; Cmd goes up after the drag starts.
+    h.event(egui::Event::ModifiersChanged(cmd()));
+    h.hover_at(mm(&v, 145.0, 45.0));
+    h.run_plan();
+    h.drag_at(mm(&v, 145.0, 45.0));
+    h.run_plan();
+    h.hover_at(mm(&v, 135.0, 45.0));
+    h.run_plan();
+    h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    h.hover_at(mm(&v, 96.5, 45.0));
+    h.run_plan();
+    drop_at(&mut h, mm(&v, 96.5, 45.0));
+    assert!(near(bounds(&s, b).x0, 70.0), "{:?}", bounds(&s, b));
+    assert!(near(bounds(&s, a).x0, 20.0), "A stays");
+}
+
+#[test]
+fn a_rotated_neighbour_spaces_by_its_turned_box() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let _a = import_square(&s); // 20..70
+    let mid = square_moved(&s, 100.0, 0.0); // 120..170
+    let _c = square_moved(&s, 200.0, 0.0); // 220..270
+    run(
+        &s,
+        "object.rotate",
+        json!({ "ids": [mid], "degrees": 45.0 }),
+    );
+    let m = bounds(&s, mid); // the turned box, about 109.6..180.4
+    let g = m.x0 - 70.0;
+    assert!(
+        (g - (220.0 - m.x1)).abs() < 1e-6,
+        "equal gaps on both sides"
+    );
+    let d = square_moved(&s, 330.0, 0.0); // 350..400
+    let (mut h, v) = rig(&dir, s.clone(), kurbo::Point::new(220.0, 45.0));
+    only(
+        &mut h,
+        Targets {
+            equal_spacing: true,
+            ..NONE
+        },
+    );
+    let want = 270.0 + g;
+    // Drag D so its left edge is 1.5 mm past the equal spot.
+    let dx = want + 1.5 - 350.0;
+    drag(
+        &mut h,
+        mm(&v, 375.0, 45.0),
+        mm(&v, 375.0 + dx, 45.0),
+        Modifiers::NONE,
+    );
+    assert!(
+        near(bounds(&s, d).x0, want),
+        "{:?} want {want}",
+        bounds(&s, d)
+    );
+}
+
+#[test]
+fn a_rotate_drag_does_not_snap() {
+    // The same rotate-zone drag, once with snapping off and once on: the same angle.
+    let angle = |on: bool| {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, id, mut h, v) = square(&dir);
+        if on {
+            snapping_on(&mut h);
+        }
+        drag(
+            &mut h,
+            mm(&v, 73.0, 17.0),
+            mm(&v, 90.0, 40.0),
+            Modifiers::NONE,
+        );
+        s.lock()
+            .unwrap()
+            .doc()
+            .document
+            .get(ObjectId(id))
+            .unwrap()
+            .transform
+            .rotation_deg
+    };
+    let (off, on) = (angle(false), angle(true));
+    assert!(off.abs() > 1.0, "it turned: {off}");
+    assert!((off - on).abs() < 1e-9, "{off} vs {on}");
+}
+
+#[test]
+fn a_nudge_does_not_snap() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id, mut h, _v) = square(&dir);
+    run(&s, "object.move", json!({ "ids": [id], "dx_mm": 21.5 })); // x0 41.5
+    select(&s, &[id]);
+    snapping_on(&mut h);
+    h.key_press(egui::Key::ArrowLeft);
+    h.run_plan();
+    assert!(near(bounds(&s, id).x0, 40.5), "{:?}", bounds(&s, id));
+}
+
+/// A test pattern and a square (20..70 across) in the window, fitted, and
+/// the snapshot of it. The square sits below the pattern's page.
+fn pattern_and_square(
+    dir: &tempfile::TempDir,
+) -> (AppHarness, flatcraft::ui::prepare::Snapshot, u64, u64) {
+    let s = session(dir);
+    let pattern = s
+        .lock()
+        .unwrap()
+        .execute("tools.test_patterns", json!({}), Origin::User)
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let square = import_square(&s);
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [square], "dx_mm": 0.0, "dy_mm": 200.0 }),
+    );
+    let mut h = harness(dir, s, false);
+    to_prepare(&mut h);
+    common::wait_for_workers(&mut h);
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    (h, snap, pattern, square)
+}
+
+/// The snap offset of a move of `ids` by `by`, snapping on with only
+/// `targets` and a 2 px reach.
+fn move_offset(
+    h: &AppHarness,
+    snap: &flatcraft::ui::prepare::Snapshot,
+    ids: &[u64],
+    by: kurbo::Vec2,
+    targets: Targets,
+) -> (kurbo::Vec2, f64) {
+    use flatcraft::ui::prepare::Drag;
+    let mut st = app(h).ui.prepare.clone();
+    st.snapping.on = true;
+    st.snapping.targets = targets;
+    st.snapping.distance_px = 2.0;
+    let start = kurbo::Point::new(0.0, 0.0);
+    st.drag = Some(Drag::Move {
+        doc_id: snap.doc_id,
+        ids: ids.to_vec(),
+        start,
+        current: start + by,
+        offset: kurbo::Vec2::ZERO,
+    });
+    flatcraft::ui::canvas_snap::snap_move_drag(snap, &mut st, Modifiers::NONE);
+    let Some(Drag::Move { offset, .. }) = st.drag else {
+        unreachable!()
+    };
+    (offset, 2.0 / f64::from(st.view.px_per_mm))
+}
+
+#[test]
+fn a_lone_test_pattern_moves_by_its_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let (h, snap, pattern, _square) = pattern_and_square(&dir);
+    let o = snap.object(pattern).unwrap();
+    let (page, geometry) = (o.page.unwrap(), o.bounds().unwrap());
+    // The page's left edge to 0.5 mm right of the square's right edge (70).
+    let by = kurbo::Vec2::new(70.5 - page.x0, 0.0);
+    let edges = Targets {
+        object_edges: true,
+        ..NONE
+    };
+    let (offset, reach) = move_offset(&h, &snap, &[pattern], by, edges);
+    assert!(
+        (geometry.x0 + by.x - 70.0).abs() > reach + 1e-6,
+        "the tests' own box would not reach: {page:?} {geometry:?} {reach}"
+    );
+    assert!(near(offset.x, -0.5), "{offset:?}");
+}
+
+#[test]
+fn a_test_pattern_is_lined_up_with_by_its_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let (h, snap, pattern, square) = pattern_and_square(&dir);
+    let o = snap.object(pattern).unwrap();
+    let (page, geometry) = (o.page.unwrap(), o.bounds().unwrap());
+    // The square's left edge (20) to 0.5 mm left of the page's right edge.
+    let by = kurbo::Vec2::new(page.x1 - 0.5 - 20.0, 0.0);
+    let edges = Targets {
+        object_edges: true,
+        ..NONE
+    };
+    let (offset, reach) = move_offset(&h, &snap, &[square], by, edges);
+    assert!(
+        (page.x1 - geometry.x1).abs() > reach + 1e-6,
+        "the tests' own box would not reach: {page:?} {geometry:?} {reach}"
+    );
+    assert!(near(offset.x, 0.5), "{offset:?}");
+}
+
+#[test]
+fn a_resize_builds_its_own_targets_without_the_linked_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let other = square_moved(&s, 0.0, 100.0);
+    let ids = linked_copies(&s, import_square(&s), 2);
+    let mut h = harness(&dir, s, false);
+    to_prepare(&mut h);
+    common::wait_for_workers(&mut h);
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    let mut st = app(&h).ui.prepare.clone();
+    let has = |c: &flatcraft::ui::canvas_snap::SnapCache, id: u64| {
+        c.index.candidates().iter().any(|k| k.id == id)
+    };
+    let dragged = [ids[0]];
+    use flatcraft::ui::canvas_snap::index;
+    let moved = index(&snap, &mut st, &dragged, false);
+    assert!(has(&moved, ids[1]) && has(&moved, ids[2]) && has(&moved, other));
+    assert!(
+        std::sync::Arc::ptr_eq(&moved, &index(&snap, &mut st, &dragged, false)),
+        "built once"
+    );
+    let resized = index(&snap, &mut st, &dragged, true);
+    assert!(
+        !has(&resized, ids[1]) && !has(&resized, ids[2]),
+        "they scale too"
+    );
+    assert!(has(&resized, other));
+}

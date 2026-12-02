@@ -486,6 +486,11 @@ fn each_system_has_its_own_drag_modifiers() {
         help::select_card(Os::Windows)
             .contains("Hold Ctrl while you drag to place freely, without snapping.")
     );
+    // The key counts at once, and a turn never snaps.
+    assert!(
+        help::handle_card(Os::Linux)
+            .contains("Let go of it mid-drag and snapping is back. Rotating never snaps.")
+    );
     assert!(help::drag_modifiers(Os::MacOs, RotateOnCorner).mac_cmd);
     assert!(help::drag_modifiers(Os::Windows, RotateOnCorner).ctrl);
     assert!(help::drag_modifiers(Os::Linux, RotateOnCorner).ctrl);

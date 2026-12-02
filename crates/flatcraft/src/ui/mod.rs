@@ -6,6 +6,7 @@ pub mod app_bar;
 pub mod arrange;
 pub mod calc;
 pub mod canvas;
+pub mod canvas_snap;
 pub mod collapse;
 pub mod context_menu;
 pub mod cut;
@@ -596,11 +597,12 @@ pub struct FlatCraftApp {
 impl FlatCraftApp {
     /// Installs the fonts and the theme of the preferences on `ctx`.
     pub fn new(ctx: &egui::Context, session: SharedSession, config_dir: PathBuf) -> Self {
-        let (theme, rotate_each, cards, panels, sections, tips, seen) = {
+        let (theme, rotate_each, snapping, cards, panels, sections, tips, seen) = {
             let s = lock(&session);
             (
                 s.prefs.theme,
                 s.prefs.rotate_each,
+                s.prefs.snap,
                 arrange::memory_from_prefs(&s.prefs.tool_cards),
                 rails::Panels::from_prefs(&s.prefs),
                 s.prefs.panel_sections.clone(),
@@ -619,6 +621,7 @@ impl FlatCraftApp {
         ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::new(3).expect("3 > 0"));
         let mut ui = UiState::default();
         ui.prepare.fields.each = rotate_each;
+        ui.prepare.snapping = snapping;
         ui.prepare.panel_last = cards;
         ui.prepare.panels = panels;
         Self {

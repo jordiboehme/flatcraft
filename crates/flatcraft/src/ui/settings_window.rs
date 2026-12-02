@@ -875,6 +875,7 @@ pub fn apply_staged(app: &mut FlatCraftApp, ctx: &egui::Context) {
     st.base = Some(fresh.clone());
     st.preview_theme = None;
     app.ui.prepare.fields.each = fresh.rotate_each;
+    app.ui.prepare.snapping = fresh.snap;
     app.ui.prepare.panels.adopt(&fresh);
     super::inspector::blocks::seed_tips(ctx, fresh.hidden_tips.clone());
     app.tokens = Tokens::for_theme(fresh.theme, ctx.system_theme());

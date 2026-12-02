@@ -638,3 +638,10 @@ impl RunPlan for AppHarness {
         wait_until(self, landing);
     }
 }
+
+/// Switches snapping on in the window (the test session starts with it
+/// off).
+pub fn snapping_on(h: &mut AppHarness) {
+    app_mut(h).ui.prepare.snapping.on = true;
+    h.run_plan();
+}

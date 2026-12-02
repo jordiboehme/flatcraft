@@ -10,11 +10,11 @@ use flatcraft_device::MediaKind;
 use flatcraft_engine::placement;
 use serde_json::json;
 
-use super::context_menu;
 use super::help::{self, PrepareKey};
 use super::prepare::{Drag, NUDGE_BURST, Nudge, ObjView, PrepareState, SelectTool, Snapshot};
 use super::theme::Tokens;
 use super::{Action, fonts};
+use super::{canvas_snap, context_menu};
 use flatcraft_core::document::ObjectId;
 use flatcraft_core::test_pattern::PatternSize;
 use flatcraft_engine::lasso::{self, Lasso, Outlines};
@@ -259,17 +259,22 @@ pub fn selection_look(snap: &Snapshot) -> SelectionLook {
 /// The common box of the selected objects, in mm: the shown ones, or all
 /// when every one is hidden.
 pub fn selection_box(snap: &Snapshot) -> Option<kurbo::Rect> {
-    // Hidden members do not count while something shown is selected.
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
-    // One test pattern: its page, the box the person sizes.
+    drag_box(snap, &ids)
+}
+
+/// The box of the objects `ids` as the selection frame shows it: one test
+/// pattern's page (the box the person sizes), else their common box.
+/// Hidden members do not count while something shown is among them.
+pub(crate) fn drag_box(snap: &Snapshot, ids: &[u64]) -> Option<kurbo::Rect> {
     if let Some(page) = snap
-        .lone_pattern(&ids)
+        .lone_pattern(ids)
         .and_then(|id| snap.object(id))
         .and_then(|o| o.page)
     {
         return Some(page);
     }
-    snap.box_of(&ids)
+    snap.box_of(ids)
 }
 
 /// The hover card of a side handle of a test pattern (the spec's text).
@@ -421,9 +426,20 @@ fn grip_shown(grips: Grips, i: usize, screen: Rect) -> bool {
 /// The selection box as it is right now: during a drag, where the drag
 /// has it. The Position and size fields and the selection frame show it.
 pub fn live_box(snap: &Snapshot, st: &PrepareState) -> Option<kurbo::Rect> {
+    // A move shows the box it snaps: the drag's own objects (a deep pick
+    // drags one member while the selection may still be the group).
+    if let Some(Drag::Move {
+        ids,
+        start,
+        current,
+        offset,
+        ..
+    }) = &st.drag
+    {
+        return drag_box(snap, ids).map(|b| b + (*current - *start + *offset));
+    }
     let b = selection_box(snap)?;
     Some(match &st.drag {
-        Some(Drag::Move { start, current, .. }) => b + (*current - *start),
         Some(d @ Drag::Scale { .. }) => drag_stretch(d).map_or(b, |s| s.apply(b)),
         Some(d @ Drag::Rotate { ids, .. }) => drag_turn(d)
             .and_then(|a| turned_box(snap, ids, a))
@@ -1024,8 +1040,9 @@ fn drag_preview(drag: Option<&Drag>, snap: &Snapshot, id: u64) -> Option<kurbo::
             ids,
             start,
             current,
+            offset,
             ..
-        } if ids.contains(&id) => Some(kurbo::Affine::translate(*current - *start)),
+        } if ids.contains(&id) => Some(kurbo::Affine::translate(*current - *start + *offset)),
         d @ Drag::Scale { ids, .. } => {
             let st = drag_stretch(d)?;
             if ids.contains(&id) {
@@ -1131,6 +1148,11 @@ pub fn show(
         st.fit_pending = true;
         // A drag belongs to the document it started in.
         st.drag = None;
+    }
+    // Only a move or a resize snaps: anything else (a drop, a cancel, a
+    // turn, the keep picker) leaves no lines and no targets behind.
+    if !canvas_snap::snaps(st.drag.as_ref()) {
+        canvas_snap::forget(st);
     }
     if st.fit_pending {
         if let Some(m) = &snap.mat {
@@ -2328,6 +2350,7 @@ fn pointer(
                     ids,
                     start: mm,
                     current: mm,
+                    offset: kurbo::Vec2::ZERO,
                 })
             }
             // Option (Alt) alone: AltGr on Windows and Linux keyboards
@@ -2360,6 +2383,8 @@ fn pointer(
             points.push(mm);
         }
     }
+    // Before the drop below, so the drop sends what the preview shows.
+    canvas_snap::snap_move_drag(snap, st, mods);
     // Shift and Option count while the handle is dragged, up to the drop.
     if let Some(Drag::Scale { flip, centre, .. }) = &mut st.drag {
         *flip = help::held(mods, PrepareKey::FlipKeepAspect);
@@ -2380,8 +2405,9 @@ fn pointer(
                 ids,
                 start,
                 current,
+                offset,
             }) => {
-                let d = current - start;
+                let d = current - start + offset;
                 if d.hypot() > 1e-9 {
                     actions.push(Action::run(
                         doc_id,
@@ -2435,6 +2461,8 @@ fn pointer(
             }
             _ => {}
         }
+        // The next drag builds its targets from what is on screen then.
+        canvas_snap::forget(st);
     }
 
     // A double-click goes into the group: the object alone. The first
