@@ -8,16 +8,16 @@ use egui::Ui;
 use flatcraft_core::numexpr::{Field, Kind};
 use flatcraft_core::test_pattern::{LADDER_AVAILABLE, Ladder, PatternTest, Preset, TestPattern};
 use flatcraft_engine::patterns::{self, OPEN_HEIGHT_MM};
-
-/// The largest width or height a field takes: the most
-/// `object.set_test_pattern` accepts (a pattern on a long roll).
-const MAX_SIDE_MM: f64 = OPEN_HEIGHT_MM;
 use serde_json::{Value, json};
 
 use super::super::calc::{self, Number};
 use super::super::prepare::{ObjView, Snapshot};
 use super::super::{Action, groups, tools};
 use super::blocks;
+
+/// The largest width or height a field takes: the most
+/// `object.set_test_pattern` accepts (a pattern on a long roll).
+const MAX_SIDE_MM: f64 = OPEN_HEIGHT_MM;
 
 /// The section's id (its open state is remembered under it).
 pub const TEST_PATTERN: &str = "object.test_pattern";

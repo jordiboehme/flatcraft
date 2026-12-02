@@ -250,7 +250,7 @@ the note file like for every other run.
 | 24 | `circle-fine__fc18` | capture and test cut: a 20 mm circle flattened into many short segments, cut with `FC18`, then the same circle in host mode (`FC0`) | What does `FC` do with many short segments? (17) |
 | 25 | `two-forces__studio` | capture: one Studio job with two shapes on two different cut settings (two forces), if Studio allows it | Can force change inside a job? (18) |
 | 26 | `offset-series__<material>` | test cut: FlatCraft's `tools.offset_series` (0.15 to 0.45 mm) on each material; the tile with the cleanest corners and circles names the offset | What is the real blade offset? (19) |
-| 27 | `sheet__timing` | test cut: the test sheet at speed 1, 5 and 10, timed with a stopwatch from the first move to the home move | Does the time model hold? Compare with the simulator's estimate (20) |
+| 27 | `sheet__timing` | test cut: the test pattern at speed 1, 5 and 10, timed with a stopwatch from the first move to the home move | Does the time model hold? Compare with the simulator's estimate (20) |
 | 28 | `align__<length>` | test cut: an alignment stroke of 2, 3 and 5 mm outside the grid, near the first cut, then the corners of the first path measured | Where does the alignment stroke go, and how long is it? (21) |
 | 29 | `fx__mid-job` | capture and test cut: one job with two groups of shapes, an `FX` before each group with a different force, then the same as two separate jobs | Does the Cameo 2 apply a new `FX` in the middle of a job? If yes, the force ladder is one job; if no, one job per step. (question 22) |
 
