@@ -936,3 +936,205 @@ fn with_the_preference_tabs_in_the_quiet_moment_do_not_reach_the_start_button() 
     h.run_plan();
     assert!(waiting(&s));
 }
+
+// ------------------------------------------------------- fix round 1 (T12)
+
+fn key_event(key: Key, pressed: bool, repeat: bool, modifiers: Modifiers) -> egui::Event {
+    egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat,
+        modifiers,
+    }
+}
+
+/// Tabs, one frame each, until the start button has the focus. Returns
+/// how many it took.
+fn tab_to_start(h: &mut AppHarness) -> usize {
+    let mut tabs = 0;
+    while !start_focused(h) {
+        assert!(tabs < 10, "Tab never reaches the start button");
+        one_frame(h, &[Key::Tab]);
+        h.run_plan();
+        tabs += 1;
+    }
+    tabs
+}
+
+#[test]
+fn with_the_preference_a_held_enter_after_tab_does_not_start() {
+    let (_d, s, mut h) = waiting_check();
+    keyboard_start(&s);
+    let title = title_of(&h);
+    h.run_plan();
+    let tabs = tab_to_start(&mut h);
+    // The check opens again while a key is still held, so Enter does not
+    // answer it with Not now yet (it is not armed).
+    h.key_press(Key::Escape);
+    h.run_plan();
+    h.input_mut()
+        .events
+        .push(key_event(Key::A, true, false, Modifiers::NONE));
+    h.step();
+    h.get_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
+        .click();
+    h.run_plan();
+    h.get_by_label(&title);
+    for _ in 1..tabs {
+        one_frame(&mut h, &[Key::Tab]);
+    }
+    // Tab and Enter in one frame, Enter held: its auto-repeats follow
+    // while the start button has the focus.
+    for e in [
+        key_event(Key::Tab, true, false, Modifiers::NONE),
+        key_event(Key::Tab, false, false, Modifiers::NONE),
+        key_event(Key::Enter, true, false, Modifiers::NONE),
+    ] {
+        h.input_mut().events.push(e);
+    }
+    h.step();
+    assert!(start_focused(&h), "Tab reached the start button");
+    for _ in 0..3 {
+        h.input_mut()
+            .events
+            .push(key_event(Key::Enter, true, true, Modifiers::NONE));
+        h.step();
+        assert!(waiting(&s));
+    }
+    for key in [Key::Enter, Key::A] {
+        h.input_mut()
+            .events
+            .push(key_event(key, false, false, Modifiers::NONE));
+    }
+    h.step();
+    h.run_plan();
+    assert!(waiting(&s));
+}
+
+#[test]
+fn with_the_preference_arrow_and_enter_in_one_frame_do_not_start() {
+    let (_d, s, mut h) = waiting_check();
+    keyboard_start(&s);
+    let title = title_of(&h);
+    h.run_plan();
+    for arrow in [
+        Key::ArrowLeft,
+        Key::ArrowRight,
+        Key::ArrowUp,
+        Key::ArrowDown,
+    ] {
+        reopen(&mut h, &title);
+        let _ = tab_to_start(&mut h);
+        // egui moves the focus with the arrows at the end of the frame:
+        // the start button still has it while Enter comes in.
+        one_frame(&mut h, &[arrow, Key::Enter]);
+        h.run_plan();
+        assert!(waiting(&s), "{arrow:?}");
+    }
+}
+
+#[test]
+fn with_the_preference_shift_tab_and_enter_in_one_frame_do_not_start() {
+    let (_d, s, mut h) = waiting_check();
+    keyboard_start(&s);
+    h.run_plan();
+    let _ = tab_to_start(&mut h);
+    for (key, pressed) in [(Key::Tab, true), (Key::Tab, false)] {
+        h.input_mut()
+            .events
+            .push(key_event(key, pressed, false, Modifiers::SHIFT));
+    }
+    for pressed in [true, false] {
+        h.input_mut()
+            .events
+            .push(key_event(Key::Enter, pressed, false, Modifiers::NONE));
+    }
+    h.step();
+    h.run_plan();
+    assert!(waiting(&s));
+}
+
+#[test]
+fn with_the_preference_focus_from_assistive_tech_and_enter_in_one_frame_do_not_start() {
+    let (_d, s, mut h) = waiting_check();
+    keyboard_start(&s);
+    h.run_plan();
+    assert!(!start_focused(&h));
+    // A screen reader moves the focus there, and Enter comes in the same
+    // frame: no Tab, no arrow, but the button did not have the focus.
+    h.get_by_role_and_label(Role::Button, "Start cutting")
+        .focus();
+    for pressed in [true, false] {
+        h.input_mut()
+            .events
+            .push(key_event(Key::Enter, pressed, false, Modifiers::NONE));
+    }
+    h.step();
+    h.run_plan();
+    assert!(waiting(&s));
+}
+
+#[test]
+fn a_rebuilt_check_drops_the_start_buttons_focus() {
+    let mut h = Harness::builder()
+        .with_size([900.0, 900.0])
+        .with_context_setup(flatcraft::ui::fonts::install)
+        .build_ui_state(
+            |ui, st: &mut (StartCheck, Vec<Answer>)| {
+                let t = Tokens::dark();
+                if let Some(a) = start_check::show(ui.ctx(), &mut st.0, &t, Instant::now(), true) {
+                    st.1.push(a);
+                }
+            },
+            (
+                StartCheck::new(
+                    JobId(7),
+                    check(
+                        CheckReason::Start,
+                        ToolLine::Blade {
+                            setting: Some("3".into()),
+                        },
+                    ),
+                    None,
+                ),
+                Vec::new(),
+            ),
+        );
+    h.run(); // run: the dialog alone, no workers to wait for
+    let mut tabs = 0;
+    while !h
+        .get_by_role_and_label(Role::Button, "Start cutting")
+        .accesskit_node()
+        .is_focused()
+    {
+        assert!(tabs < 10);
+        h.key_press(Key::Tab);
+        h.run(); // run: the dialog alone, no workers to wait for
+        tabs += 1;
+    }
+    // The check is rebuilt for the next step, and Enter comes in the same
+    // frame: the focus belonged to the old question.
+    let mut next = check(
+        CheckReason::NextStep,
+        ToolLine::Blade {
+            setting: Some("3".into()),
+        },
+    );
+    next.step_index = 1;
+    next.step_count = 2;
+    h.state_mut().0 = StartCheck::new(JobId(7), next, None);
+    for pressed in [true, false] {
+        h.input_mut()
+            .events
+            .push(key_event(Key::Enter, pressed, false, Modifiers::NONE));
+    }
+    h.step();
+    assert!(!h.state().1.contains(&Answer::Primary), "{:?}", h.state().1);
+    // And it does not keep it for a later Enter.
+    h.state_mut().1.clear();
+    h.run(); // run: the dialog alone, no workers to wait for
+    h.key_press(Key::Space);
+    h.run(); // run: the dialog alone, no workers to wait for
+    assert!(!h.state().1.contains(&Answer::Primary), "{:?}", h.state().1);
+}
