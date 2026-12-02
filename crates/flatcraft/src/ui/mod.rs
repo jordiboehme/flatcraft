@@ -310,6 +310,9 @@ pub enum Action {
     /// Store the "Each object" switch of the Transform group in the
     /// preferences, so the next start has it as it was.
     RememberEach(bool),
+    /// Store the ribbon's Snap switch and its targets in the preferences
+    /// (`Preferences::snap`; the snap distance stays as it is).
+    RememberSnap(flatcraft_engine::prefs::SnapPrefs),
     /// Store what the person chose for the side panels (Objects, Cut and
     /// Job, Cut) in the preferences.
     RememberPanels([flatcraft_engine::prefs::PanelUser; 3]),
@@ -2120,6 +2123,17 @@ impl FlatCraftApp {
                 if let Err(e) = result {
                     self.toast(Toast::error(format!(
                         "Cannot store the Each object setting: {e}"
+                    )));
+                }
+            }
+            Action::RememberSnap(s) => {
+                let result = lock(&self.session).update_prefs(|p| {
+                    p.snap.on = s.on;
+                    p.snap.targets = s.targets;
+                });
+                if let Err(e) = result {
+                    self.toast(Toast::error(format!(
+                        "Cannot store the snapping choices: {e}"
                     )));
                 }
             }

@@ -271,6 +271,14 @@ pub fn suspend_sentence(os: Os) -> String {
     )
 }
 
+/// The hover card of the ribbon's Snap switch on `os`.
+pub fn snap_card(os: Os) -> String {
+    let key = drag_key(os, PrepareKey::SuspendSnap);
+    format!(
+        "Snap pulls what you drag onto the grid and lines it up with other objects: their edges, their centres, equal gaps and equal sizes, and the edges of the cutting area. A thin line shows what it lined up with. Hold {key} while you drag to place freely for that drag. Pick what it snaps to with the arrow beside it. Click, like a LEGO brick."
+    )
+}
+
 /// The hover card of the corner and side handles on `os`.
 pub fn handle_card(os: Os) -> String {
     let centre = drag_key(os, PrepareKey::ScaleFromCentre);

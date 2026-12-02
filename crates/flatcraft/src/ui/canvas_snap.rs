@@ -177,6 +177,32 @@ pub fn active(st: &PrepareState, mods: egui::Modifiers) -> bool {
     st.snapping.on && !help::held(mods, PrepareKey::SuspendSnap)
 }
 
+/// Why the switch of target `kind` on the ribbon is dimmed, the most
+/// specific reason first: no mat (for the grid and the mat edges), then
+/// the hidden grid (for the grid), then Snap off (for all six). `None`
+/// while it applies.
+pub fn target_why(
+    kind: Kind,
+    snap_on: bool,
+    has_mat: bool,
+    grid_shown: bool,
+) -> Option<&'static str> {
+    let needs_mat = matches!(kind, Kind::Grid | Kind::MatEdge);
+    if needs_mat && !has_mat {
+        Some(
+            "This document has no mat yet, so there is no grid and no cutting area. Pick a plotter with a mat in the Job panel.",
+        )
+    } else if kind == Kind::Grid && !grid_shown {
+        Some(
+            "The grid is hidden, so there is nothing to snap to. Show it with Grid on the View tab.",
+        )
+    } else if !snap_on {
+        Some("Snap is off, so this waits. Switch Snap on to use it; your choices are kept.")
+    } else {
+        None
+    }
+}
+
 /// Whether `drag` is a kind that snaps (a rotate drag never does).
 pub fn snaps(drag: Option<&Drag>) -> bool {
     matches!(

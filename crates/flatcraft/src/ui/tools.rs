@@ -823,7 +823,7 @@ pub const TOOLS: [Tool; 45] = [
 /// the one accent part that tells what happens, in the accent colour.
 /// Every other child is ink. Every icon of an action, a group or a
 /// switch has an entry; the framed Align icons use their base icon's.
-pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 57] = [
+pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 58] = [
     (Icon::Import, &[2], &[0, 1]),
     // Like Import: the tray is paper, the arrow (out) the accent.
     (Icon::Export, &[2], &[0, 1]),
@@ -891,6 +891,8 @@ pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 57] = [
     (Icon::Pipette, &[0], &[2]),
     (Icon::Pointer, &[], &[0]),
     (Icon::Lasso, &[], &[0]),
+    // The two pole tips are what pulls.
+    (Icon::Magnet, &[], &[0, 2]),
 ];
 
 /// The paper and accent children of `icon` (see [`ICON_ROLES`]); `None`
@@ -1367,6 +1369,8 @@ static LASSO_CARD: LazyLock<String> =
     LazyLock::new(|| super::help::lasso_card(super::help::Os::CURRENT));
 static ANGLE_CARD: LazyLock<String> =
     LazyLock::new(|| super::help::angle_card(super::help::Os::CURRENT));
+static SNAP_CARD: LazyLock<String> =
+    LazyLock::new(|| super::help::snap_card(super::help::Os::CURRENT));
 
 /// A setting or field that is not an action. Each has a hover card in
 /// plain words, like the actions.
@@ -1459,10 +1463,19 @@ pub enum Setting {
     WeedPerObject,
     WeedLines,
     WeedSpacing,
+    Snap,
+    SnapTo,
+    SnapGrid,
+    SnapObjectCentres,
+    SnapObjectEdges,
+    SnapMatEdges,
+    SnapEqualSpacing,
+    SnapMatchingSizes,
+    SnapDistance,
 }
 
 impl Setting {
-    pub const ALL: [Setting; 87] = [
+    pub const ALL: [Setting; 96] = [
         Setting::PositionX,
         Setting::PositionY,
         Setting::Width,
@@ -1550,6 +1563,15 @@ impl Setting {
         Setting::WeedPerObject,
         Setting::WeedLines,
         Setting::WeedSpacing,
+        Setting::Snap,
+        Setting::SnapTo,
+        Setting::SnapGrid,
+        Setting::SnapObjectCentres,
+        Setting::SnapObjectEdges,
+        Setting::SnapMatEdges,
+        Setting::SnapEqualSpacing,
+        Setting::SnapMatchingSizes,
+        Setting::SnapDistance,
     ];
 
     /// The kind of number a field of this setting holds, for the
@@ -1804,6 +1826,31 @@ impl Setting {
             Setting::WeedSpacing => {
                 "The distance between weed lines, in millimetres. Smaller gives smaller strips that are easier to peel, but more cutting. 20 mm suits most vinyl."
             }
+            Setting::Snap => SNAP_CARD.as_str(),
+            Setting::SnapTo => {
+                "Pick what Snap lines things up with: the grid, the centres or edges of other objects, equal gaps, equal sizes and the edges of the cutting area."
+            }
+            Setting::SnapGrid => {
+                "Lines the edges and the middle of what you drag up with the grid printed on the mat, every 10 mm. Good for placing things by the numbers on your real mat. Zoomed far out, the grid lines sit too close to pull, so zoom in to snap to them."
+            }
+            Setting::SnapObjectCentres => {
+                "Lines what you drag up with the middle of other objects, across or down. Good for centring a tag under a title."
+            }
+            Setting::SnapObjectEdges => {
+                "Lines what you drag up with the edges of other objects: left, right, top and bottom. Good for rows of stickers that start on one line."
+            }
+            Setting::SnapMatEdges => {
+                "Lines what you drag up with the edges of the cutting area, the part of the mat the blade can reach."
+            }
+            Setting::SnapEqualSpacing => {
+                "When you move something into a row or a column, it stops where the gap to its neighbour is as wide as a gap that is already there, or right in the middle between two neighbours. Small marks show the equal gaps and their width in mm. Good for a row of tags with the same space between them."
+            }
+            Setting::SnapMatchingSizes => {
+                "When you resize, the side you drag stops where the width or the height is the same as another object's. Small marks show both sizes. Good for making a set of labels the same size by hand."
+            }
+            Setting::SnapDistance => {
+                "How close, in screen pixels, a dragged edge or centre has to come to a line before it snaps onto it. Pixels on the screen, not millimetres, so it feels the same at every zoom. Bigger catches sooner, smaller lets you place closer to a line without snapping. 8 is the default."
+            }
             Setting::MaterialGroup => {
                 "Where this material shows in the material picker: Vinyl, Iron-on, Paper and card, or Film and other. Iron-on materials are cut mirrored, so the Cut panel reminds you to mirror the design when nothing is mirrored."
             }
@@ -2032,7 +2079,13 @@ mod tests {
             .iter()
             .map(|t| t.icon)
             .chain(GROUPS.iter().map(|g| g.icon))
-            .chain([Icon::EachObject, Icon::AsGroup, Icon::Pointer, Icon::Lasso]);
+            .chain([
+                Icon::EachObject,
+                Icon::AsGroup,
+                Icon::Pointer,
+                Icon::Lasso,
+                Icon::Magnet,
+            ]);
         for icon in icons {
             let (paper, accent) = icon_roles(icon).unwrap_or_else(|| panic!("{icon:?}"));
             assert!(!accent.is_empty(), "{icon:?} has no accent part");

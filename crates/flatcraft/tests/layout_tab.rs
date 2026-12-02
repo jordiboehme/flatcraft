@@ -330,3 +330,32 @@ fn reload_is_reachable_at_every_fold_level() {
     }
     assert!(tile, "the tile's list was checked at least once");
 }
+
+#[test]
+fn snap_is_reachable_at_every_fold_level() {
+    let mut tile = false;
+    // 640 pt is below the smallest window, so every group is a tile.
+    for width in [1920.0, 1400.0, 1100.0, 1000.0, 900.0, 640.0] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let a = import_square(&s);
+        select(&s, &[a]);
+        let height = if width <= 900.0 { 600.0 } else { 900.0 };
+        let mut h = harness_sized(&dir, s, [width, height], 8, |app| app);
+        to_prepare(&mut h);
+        h.run_plan();
+        let mode = layout_mode(&h, GroupId::Arrange);
+        if h.query_by_role_and_label(Role::CheckBox, "Snap").is_some() {
+            assert_ne!(mode, Mode::Collapsed, "{width}");
+            continue;
+        }
+        // A tile: the switch and its targets head its list.
+        assert_eq!(mode, Mode::Collapsed, "{width}: Snap is missing");
+        tile = true;
+        h.get_by_role_and_label(Role::Button, "Arrange").click();
+        h.run_plan();
+        h.get_by_role_and_label(Role::CheckBox, "Snap");
+        h.get_by_role_and_label(Role::CheckBox, "Matching sizes");
+    }
+    assert!(tile, "the tile's list was checked at least once");
+}

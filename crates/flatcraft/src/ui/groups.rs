@@ -675,11 +675,23 @@ fn split_button(ui: &mut Ui, mode: Mode, cx: &mut Cx) {
     }
 }
 
+/// A narrow chevron part beside a compact switch (Snap's "Snap to"),
+/// [`COMPACT_HEIGHT`] tall: a button named `name` that opens a popup.
+pub fn compact_chevron(ui: &mut Ui, name: &str, enabled: bool) -> Response {
+    chevron(ui, name, enabled, COMPACT_HEIGHT)
+}
+
 /// The narrow chevron part of a split button, [`BIG_HEIGHT`] tall.
 fn chevron_part(ui: &mut Ui, name: &str, enabled: bool) -> Response {
+    chevron(ui, name, enabled, BIG_HEIGHT)
+}
+
+/// A button [`metrics::SPLIT_CHEVRON`] wide and `height` tall with a
+/// chevron in its middle, named `name`.
+fn chevron(ui: &mut Ui, name: &str, enabled: bool, height: f32) -> Response {
     ui.add_enabled_ui(enabled, |ui| {
         let (rect, resp) = ui.allocate_exact_size(
-            egui::vec2(metrics::SPLIT_CHEVRON, BIG_HEIGHT),
+            egui::vec2(metrics::SPLIT_CHEVRON, height),
             egui::Sense::click(),
         );
         let on = ui.is_enabled();

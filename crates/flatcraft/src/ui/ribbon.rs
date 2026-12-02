@@ -1073,7 +1073,13 @@ fn bar_groups<'a>(ui: &Ui, tab: RibbonTab) -> Vec<Group<Cx<'a>>> {
                 };
                 groups::show(ui, m, GroupId::Transform, extras, cx)
             }),
-            GroupId::Arrange => g(def.id, |ui, m, cx| plain(ui, m, GroupId::Arrange, cx)),
+            GroupId::Arrange => g(def.id, |ui, m, cx| {
+                let extras = Extras {
+                    inline: Some(snap_switch),
+                    in_list: Some(|ui, cx| snap_switch(ui, Mode::List, cx)),
+                };
+                groups::show(ui, m, GroupId::Arrange, extras, cx)
+            }),
             GroupId::Zoom => g(def.id, |ui, m, cx| plain(ui, m, GroupId::Zoom, cx)),
             GroupId::Show => g(def.id, |ui, m, cx| plain(ui, m, GroupId::Show, cx)),
             GroupId::Panels => g(def.id, |ui, m, cx| plain(ui, m, GroupId::Panels, cx)),
@@ -1499,6 +1505,110 @@ fn each_switch(ui: &mut Ui, mode: Mode, cx: &mut Cx) {
     .changed()
     {
         cx.actions.push(Action::RememberEach(f.each));
+    }
+}
+
+/// The Snap switch of the Arrange group, with its label in Full and List
+/// modes. On the bar a narrow "Snap to" chevron beside it opens the six
+/// targets in a popup; in a list the targets stand beside it, three by
+/// two.
+fn snap_switch(ui: &mut Ui, mode: Mode, cx: &mut Cx) {
+    let label = matches!(mode, Mode::Full | Mode::List);
+    let draw_switch = |ui: &mut Ui, cx: &mut Cx| {
+        let on = cx.st.snapping.on;
+        let resp = groups::compact_switch(ui, Icon::Magnet, "Snap", label, true, on);
+        groups::card(&resp, "Snap", Setting::Snap.card(), None, false);
+        if resp.clicked() {
+            cx.st.snapping.on = !on;
+            cx.actions.push(Action::RememberSnap(cx.st.snapping));
+        }
+    };
+    if mode == Mode::List {
+        // Two rows, so the group's list still fits a small window: the
+        // switch, and the targets three by two beside it.
+        ui.horizontal_top(|ui| {
+            draw_switch(ui, cx);
+            egui::Grid::new("flatcraft-snap-targets")
+                .num_columns(3)
+                .show(ui, |ui| snap_targets(ui, cx, true));
+        });
+        return;
+    }
+    // The two parts touch, like the Auto arrange split button.
+    let gap = ui.spacing().item_spacing.x;
+    ui.spacing_mut().item_spacing.x = 0.0;
+    draw_switch(ui, cx);
+    ui.spacing_mut().item_spacing.x = gap;
+    let r = groups::compact_chevron(ui, "Snap to", true);
+    let line = r.rect.shrink2(egui::vec2(0.0, metrics::SPACE_4));
+    let border = Tokens::of(ui.visuals()).border;
+    ui.painter().vline(
+        line.left(),
+        line.y_range(),
+        egui::Stroke::new(metrics::HAIRLINE, border),
+    );
+    groups::card(&r, "Snap to", Setting::SnapTo.card(), None, false);
+    // Ticking a target keeps the popup open, so several can be picked in a
+    // row.
+    egui::Popup::menu(&r)
+        .style(super::theme::tight_menu)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.label(egui::RichText::new("Snap to").strong());
+            snap_targets(ui, cx, false);
+        });
+}
+
+/// The six target switches, each dimmed with its reason while it cannot
+/// pull (see [`super::canvas_snap::target_why`]). In a grid of three
+/// columns (`grid`), every third one ends its row.
+fn snap_targets(ui: &mut Ui, cx: &mut Cx, grid: bool) {
+    use flatcraft_engine::snapping::{Kind as Target, Targets};
+    type Field = fn(&mut Targets) -> &mut bool;
+    let rows: [(Target, &str, Setting, Field); 6] = [
+        (Target::Grid, "Grid", Setting::SnapGrid, |t| &mut t.grid),
+        (
+            Target::ObjectCentre,
+            "Object centres",
+            Setting::SnapObjectCentres,
+            |t| &mut t.object_centres,
+        ),
+        (
+            Target::ObjectEdge,
+            "Object edges",
+            Setting::SnapObjectEdges,
+            |t| &mut t.object_edges,
+        ),
+        (Target::MatEdge, "Mat edges", Setting::SnapMatEdges, |t| {
+            &mut t.mat_edges
+        }),
+        (
+            Target::EqualSpacing,
+            "Equal spacing",
+            Setting::SnapEqualSpacing,
+            |t| &mut t.equal_spacing,
+        ),
+        (
+            Target::MatchingSize,
+            "Matching sizes",
+            Setting::SnapMatchingSizes,
+            |t| &mut t.matching_sizes,
+        ),
+    ];
+    let has_mat = cx.snap.mat.is_some();
+    let grid_shown = cx.st.show_grid;
+    let snap_on = cx.st.snapping.on;
+    for (i, (kind, name, setting, field)) in rows.into_iter().enumerate() {
+        let why = super::canvas_snap::target_why(kind, snap_on, has_mat, grid_shown);
+        let value = field(&mut cx.st.snapping.targets);
+        let resp = ui.add_enabled(why.is_none(), egui::Checkbox::new(value, name));
+        groups::card(&resp, name, setting.card(), why, false);
+        if resp.changed() {
+            cx.actions.push(Action::RememberSnap(cx.st.snapping));
+        }
+        if grid && i % 3 == 2 {
+            ui.end_row();
+        }
     }
 }
 

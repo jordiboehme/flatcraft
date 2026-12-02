@@ -16,7 +16,7 @@ use common::{
 };
 use egui::accesskit::Role;
 use egui::{Modifiers, Pos2, Vec2};
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::canvas::CanvasView;
 use flatcraft_core::document::ObjectId;
 use flatcraft_engine::session::Origin;
@@ -1349,4 +1349,139 @@ fn drawing_many_matches_stays_cheap() {
     );
     let took = t.elapsed();
     assert!(took < std::time::Duration::from_millis(500), "{took:?}");
+}
+
+// ---------------------------------------------------------------- the ribbon
+
+const NO_MAT: &str = "This document has no mat yet, so there is no grid and no cutting area. Pick a plotter with a mat in the Job panel.";
+
+const TARGET_NAMES: [&str; 6] = [
+    "Grid",
+    "Object centres",
+    "Object edges",
+    "Mat edges",
+    "Equal spacing",
+    "Matching sizes",
+];
+
+fn target_dimmed(h: &AppHarness, name: &str) -> bool {
+    h.get_by_role_and_label(Role::CheckBox, name)
+        .accesskit_node()
+        .is_disabled()
+}
+
+fn open_snap_to(h: &mut AppHarness) {
+    h.get_by_role_and_label(Role::Button, "Snap to").click();
+    h.run_plan();
+}
+
+#[test]
+fn the_snap_switch_is_stored_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _id, mut h, _v) = square(&dir);
+    // The test session starts with snapping off: a click switches it on
+    // and stores it, a second click switches it off again.
+    assert!(!s.lock().unwrap().prefs.snap.on);
+    h.get_by_role_and_label(Role::CheckBox, "Snap").click();
+    h.run_plan();
+    assert!(app(&h).ui.prepare.snapping.on);
+    assert!(s.lock().unwrap().prefs.snap.on);
+    h.get_by_role_and_label(Role::CheckBox, "Snap").click();
+    h.run_plan();
+    assert!(!app(&h).ui.prepare.snapping.on);
+    assert!(!s.lock().unwrap().prefs.snap.on);
+}
+
+#[test]
+fn snap_to_lists_six_targets_and_master_off_keeps_them_dimmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _id, mut h, _v) = square(&dir);
+    snapping_on(&mut h);
+    open_snap_to(&mut h);
+    for name in TARGET_NAMES {
+        assert!(!target_dimmed(&h, name), "{name}");
+    }
+    h.get_by_role_and_label(Role::CheckBox, "Equal spacing")
+        .click();
+    h.run_plan();
+    assert!(!app(&h).ui.prepare.snapping.targets.equal_spacing);
+    assert!(!s.lock().unwrap().prefs.snap.targets.equal_spacing);
+    // The popup stays open after a tick.
+    h.get_by_role_and_label(Role::CheckBox, "Matching sizes");
+    app_mut(&mut h).ui.prepare.snapping.on = false;
+    h.run_plan();
+    for name in TARGET_NAMES {
+        assert!(target_dimmed(&h, name), "{name}");
+    }
+    assert!(!app(&h).ui.prepare.snapping.targets.equal_spacing, "kept");
+}
+
+#[test]
+fn grid_and_mat_edges_are_dimmed_without_a_mat() {
+    use flatcraft::ui::canvas_snap::target_why;
+    use flatcraft_engine::snapping::Kind;
+    assert_eq!(target_why(Kind::Grid, true, false, true), Some(NO_MAT));
+    assert_eq!(target_why(Kind::MatEdge, true, false, true), Some(NO_MAT));
+    assert_eq!(target_why(Kind::ObjectEdge, true, false, true), None);
+    // The most specific reason first: no mat, then the hidden grid, then Snap off.
+    assert_eq!(target_why(Kind::Grid, false, false, false), Some(NO_MAT));
+    assert_eq!(
+        target_why(Kind::Grid, false, true, false),
+        Some(
+            "The grid is hidden, so there is nothing to snap to. Show it with Grid on the View tab."
+        )
+    );
+    assert_eq!(
+        target_why(Kind::EqualSpacing, false, true, true),
+        Some("Snap is off, so this waits. Switch Snap on to use it; your choices are kept.")
+    );
+    // On the ribbon: a document whose plotter is gone has no mat.
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    s.lock().unwrap().doc_mut().document.job.plotter_id = "gone".into();
+    let (mut h, _v) = rig(&dir, s, kurbo::Point::new(45.0, 45.0));
+    snapping_on(&mut h);
+    open_snap_to(&mut h);
+    assert!(target_dimmed(&h, "Grid"));
+    assert!(target_dimmed(&h, "Mat edges"));
+    assert!(!target_dimmed(&h, "Object edges"));
+    // Its card says why.
+    let at = h
+        .get_by_role_and_label(Role::CheckBox, "Mat edges")
+        .rect()
+        .center();
+    h.hover_at(egui::pos2(at.x, at.y));
+    h.run_plan();
+    h.run_plan();
+    h.get_by_label(NO_MAT);
+}
+
+#[test]
+fn a_hidden_grid_dims_the_grid_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, _id, mut h, _v) = square(&dir);
+    snapping_on(&mut h);
+    app_mut(&mut h).ui.prepare.show_grid = false;
+    open_snap_to(&mut h);
+    assert!(target_dimmed(&h, "Grid"));
+    assert!(!target_dimmed(&h, "Object edges"));
+}
+
+#[test]
+fn snap_texts_have_no_em_dash() {
+    use flatcraft::ui::tools::Setting;
+    for s in [
+        Setting::Snap,
+        Setting::SnapTo,
+        Setting::SnapGrid,
+        Setting::SnapObjectCentres,
+        Setting::SnapObjectEdges,
+        Setting::SnapMatEdges,
+        Setting::SnapEqualSpacing,
+        Setting::SnapMatchingSizes,
+        Setting::SnapDistance,
+    ] {
+        assert!(!s.card().contains('\u{2014}'), "{s:?}");
+    }
 }
