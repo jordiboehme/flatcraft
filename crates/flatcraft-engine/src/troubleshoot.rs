@@ -517,7 +517,7 @@ fn make(
         Check::Mirror => mirror(input),
         Check::Scale => scale(input),
         Check::Position => position(input),
-        Check::TestShape => test_shape(input),
+        Check::TestShape => test_shape(input)?,
     })
 }
 
@@ -1101,7 +1101,16 @@ fn position(input: &JobInput) -> Item {
     }
 }
 
-fn test_shape(input: &JobInput) -> Item {
+/// The test shape item; none while a test pattern on the mat already
+/// holds the peel test.
+fn test_shape(input: &JobInput) -> Option<Item> {
+    if input
+        .objects
+        .iter()
+        .any(|o| crate::patterns::brings_peel(o.visible, o.cut_enabled, o.test_pattern.as_ref()))
+    {
+        return None;
+    }
     let mut it = item(
         Check::TestShape,
         "Cut a test shape first",
@@ -1175,5 +1184,5 @@ fn test_shape(input: &JobInput) -> Item {
             });
         }
     }
-    it
+    Some(it)
 }

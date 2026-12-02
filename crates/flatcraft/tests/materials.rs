@@ -592,3 +592,39 @@ fn the_folded_test_cut_line_is_short_and_follows_the_backing() {
         .name;
     assert!(h.query_by_label(&test_cut_text(&name, false)).is_some());
 }
+
+/// A test pattern with the peel test is the test cut already: neither
+/// the Cut panel nor the Job panel offers another one.
+#[test]
+fn a_pattern_with_the_peel_test_hides_the_test_cut_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = s
+        .lock()
+        .unwrap()
+        .execute("tools.test_patterns", json!({}), Origin::User)
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let mut h = tall(&dir, &s);
+    to_cut(&mut h);
+    wait_for_workers(&mut h);
+    assert!(h.query_by_label(materials::TEST_CUT_TITLE).is_none());
+    job_panel(&mut h, &s);
+    wait_for_workers(&mut h);
+    assert!(h.query_by_label(materials::TEST_CUT_TITLE).is_none());
+    // Without its peel test, the card is back in both.
+    s.lock()
+        .unwrap()
+        .execute(
+            "object.set_test_pattern",
+            json!({ "id": id, "disable": ["peel"] }),
+            Origin::User,
+        )
+        .unwrap();
+    wait_for_workers(&mut h);
+    h.get_by_label(materials::TEST_CUT_TITLE);
+    to_cut(&mut h);
+    wait_for_workers(&mut h);
+    h.get_by_label(materials::TEST_CUT_TITLE);
+}

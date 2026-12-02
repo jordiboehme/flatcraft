@@ -162,6 +162,22 @@ pub fn is_test_shape(name: &str, geometry: &[CutPath]) -> bool {
             .all(|p| p.label.as_deref() == Some(TEST_SHAPE_LABEL))
 }
 
+/// Whether an object (shown, cut, holding `pattern`) already brings the
+/// peel test: a test pattern with Peel on. Then the document needs no
+/// separate test shape, so nothing offers one.
+pub fn brings_peel(
+    visible: bool,
+    cut_enabled: bool,
+    pattern: Option<&flatcraft_core::test_pattern::TestPattern>,
+) -> bool {
+    visible
+        && cut_enabled
+        && pattern.is_some_and(|p| {
+            p.tests
+                .contains(&flatcraft_core::test_pattern::PatternTest::Peel)
+        })
+}
+
 // ---------------------------------------------------------------- guide
 
 /// The setting a line of the guide changes.

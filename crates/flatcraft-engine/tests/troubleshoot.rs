@@ -1537,3 +1537,34 @@ fn the_test_shape_item_follows_the_backing_sheet() {
             .contains("do the triangle and the circle drop out")
     );
 }
+
+#[test]
+fn a_pattern_with_the_peel_test_needs_no_test_shape() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = run(&mut s, "tools.test_patterns", json!({}))["id"]
+        .as_u64()
+        .unwrap();
+    let has = |s: &mut Session| checks(&list(s, Symptom::NotThrough)).contains(&Check::TestShape);
+    assert!(!has(&mut s), "the pattern brings the peel test");
+    // Without its peel test, the test shape is back.
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "disable": ["peel"] }),
+    );
+    assert!(has(&mut s));
+    // A pattern that is not cut brings nothing either.
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "enable": ["peel"] }),
+    );
+    assert!(!has(&mut s));
+    run(
+        &mut s,
+        "object.set_cut",
+        json!({ "ids": [id], "cut": false }),
+    );
+    assert!(has(&mut s));
+}

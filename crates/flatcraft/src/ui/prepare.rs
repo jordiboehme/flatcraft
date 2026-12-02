@@ -1597,7 +1597,11 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     // The test cut's room, from the cut-aware box each shape holds: no cut
     // geometry is built in the frame. While shapes are still built on the
     // worker, their boxes may be old, so the answer is not kept.
-    if wants_test_cut {
+    // A test pattern with the peel test already is the test cut.
+    let peel_on_mat = snap.objects.iter().any(|o| {
+        flatcraft_engine::patterns::brings_peel(o.visible, o.cut_enabled, o.test_pattern.as_ref())
+    });
+    if wants_test_cut && !peel_on_mat {
         let measure = || match &snap.plotter {
             Some(p) if snap.material.is_some() => {
                 let taken: Vec<kurbo::Rect> = snap
