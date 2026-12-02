@@ -207,7 +207,8 @@ pub struct UiState {
     /// "Quit anyway" stopped the jobs: the window closes once the running
     /// steps stopped, or at this moment at the latest.
     pub quit_after_stop: Option<Instant>,
-    /// The jobs "Quit FlatCraft?" asks about, as they were when it opened.
+    /// The jobs "Quit FlatCraft?" watches: every job that was active while
+    /// it was open.
     pub quit_jobs: Vec<flatcraft_engine::jobs::JobId>,
     /// When "Quit FlatCraft?" opened by itself (after another answer), by
     /// the window's clock: it ignores clicks and keys for
@@ -2355,6 +2356,16 @@ impl FlatCraftApp {
         self.ui.unsaved = Some(Unsaved::Jobs { answered });
     }
 
+    /// Adds the jobs active now to the ones "Quit FlatCraft?" watches.
+    fn note_quit_jobs(&mut self) {
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        for j in runner.jobs() {
+            if j.state.is_active() && !self.ui.quit_jobs.contains(&j.id) {
+                self.ui.quit_jobs.push(j.id);
+            }
+        }
+    }
+
     /// The jobs the quit question asked about have all ended: the quit
     /// goes on only when every one of them is done. One that failed or
     /// stopped closes the question instead, so the person sees what went
@@ -3054,9 +3065,14 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             app.ui.unsaved = None;
             app.ask_next_or_quit(&ctx, answered);
         }
-        Some(Unsaved::Jobs { answered }) if app.unfinished_jobs() == 0 => {
+        Some(Unsaved::Jobs { answered }) => {
             let answered = answered.clone();
-            app.jobs_question_settled(&ctx, answered);
+            // A job that comes in while the question is open (an agent's,
+            // say) counts too.
+            app.note_quit_jobs();
+            if app.unfinished_jobs() == 0 {
+                app.jobs_question_settled(&ctx, answered);
+            }
         }
         _ => {}
     }

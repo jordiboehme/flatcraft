@@ -1160,3 +1160,37 @@ fn a_system_quit_waits_for_the_question_while_a_job_runs() {
     assert!(quit_asked(&w.h), "the window asks its own question");
     assert!(!app(&w.h).ui.closing);
 }
+
+#[test]
+fn a_job_added_during_the_quit_question_that_fails_does_not_quit() {
+    let mut w = held_window();
+    let first = w.running_job();
+    ask_quit(&mut w.h);
+    // A second job comes in while the question is open (queued behind
+    // the first, it waits at its check).
+    let second = held::send(&w.s, &w.machine);
+    w.h.step();
+    let hold = w.hold.clone();
+    hold.release();
+    held::step_until(&mut w.h, "the first job is done", |h| {
+        held::job(&app(h).session, first).state == JobState::Done
+    });
+    assert!(quit_asked(&w.h), "the second job is not finished");
+    hold.hold_again();
+    hold.jam();
+    let got = capture(&mut w.h, |h| {
+        held::runner(&app(h).session)
+            .start(second, Origin::User, false)
+            .unwrap();
+        held::step_until(h, "the second job fails", |h| {
+            matches!(
+                held::job(&app(h).session, second).state,
+                JobState::Failed(_)
+            )
+        });
+        h.run_plan();
+    });
+    assert!(!got.closes(), "a failed job keeps FlatCraft open");
+    assert!(!app(&w.h).ui.closing);
+    assert!(!quit_asked(&w.h));
+}

@@ -13,11 +13,17 @@
 //!   that answers it, and the window names its reason
 //!   (`ShutdownBlockReasonCreate`) while it would ask.
 //!
-//! Both answer from [`OsQuit`] alone, without the session lock: the window
-//! mirrors each frame whether a quit would ask first
-//! ([`OsQuit::set_ask_first`]). While it would, the system's quit is
-//! refused and the window asks its own question instead
-//! ([`OsQuit::take_asked`]). A force quit (or Windows ending the session
+//! Both answer from [`OsQuit`] alone, never from the session (whose lock a
+//! worker or an agent may hold): the window mirrors each frame whether a
+//! quit would ask first ([`OsQuit::set_ask_first`]). While it would, the
+//! system's quit is refused and the window asks its own question instead
+//! ([`OsQuit::take_asked`]). Besides its atomics, a refusal takes two
+//! short locks to wake the window: `OsQuit`'s own context slot and egui's
+//! context lock (`request_repaint`). That is safe on the window's thread:
+//! egui holds its lock only for short sections that never run the event
+//! loop or pump messages, so the system's call (between events on macOS,
+//! from the message loop on Windows) never lands inside one, and no other
+//! thread holds it for long. A force quit (or Windows ending the session
 //! after the person chose "Shut down anyway") cannot be refused.
 
 use std::sync::Mutex;
@@ -72,7 +78,9 @@ impl OsQuit {
     }
 
     /// The system asks to quit: [`Reply::Now`] unless the window would ask
-    /// first; then the window is told to ask ([`OsQuit::take_asked`]).
+    /// first; then the window is told to ask ([`OsQuit::take_asked`]) and
+    /// woken with `request_repaint`, which takes egui's context lock for a
+    /// moment (see the module comment for why that is safe here).
     pub fn decide(&self) -> Reply {
         if !self.ask_first.load(Ordering::SeqCst) {
             return Reply::Now;
@@ -144,9 +152,11 @@ mod platform {
     }
 
     pub fn reply() -> usize {
-        match super::SYSTEM.decide() {
-            super::Reply::Now => TERMINATE_NOW,
-            super::Reply::Cancel => TERMINATE_CANCEL,
+        // A panic must not cross into AppKit: one in the answer quits as
+        // AppKit would without the hook.
+        match std::panic::catch_unwind(|| super::SYSTEM.decide()) {
+            Ok(super::Reply::Cancel) => TERMINATE_CANCEL,
+            Ok(super::Reply::Now) | Err(_) => TERMINATE_NOW,
         }
     }
 
@@ -256,7 +266,12 @@ mod platform {
         wparam: usize,
         lparam: isize,
     ) -> isize {
-        if msg == WM_QUERYENDSESSION && super::SYSTEM.decide() == super::Reply::Cancel {
+        // A panic must not cross into Windows: one in the answer falls back
+        // to winit's procedure (and so to "end the session").
+        let refuse = msg == WM_QUERYENDSESSION
+            && std::panic::catch_unwind(|| super::SYSTEM.decide() == super::Reply::Cancel)
+                .unwrap_or(false);
+        if refuse {
             // FALSE: the session does not end yet.
             return 0;
         }

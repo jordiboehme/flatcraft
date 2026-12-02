@@ -119,6 +119,11 @@ impl Hold {
         self.0.store(true, Ordering::SeqCst);
     }
 
+    /// Steps from now on are held again until let go.
+    pub fn hold_again(&self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+
     /// The held steps fail, as a jammed plotter would.
     pub fn jam(&self) {
         self.1.store(true, Ordering::SeqCst);
@@ -136,7 +141,7 @@ impl flatcraft_device::Transport for HeldTransport {
         ctl: &mut dyn flatcraft_device::RunControl,
     ) -> Result<flatcraft_device::SendReport, flatcraft_device::TransportError> {
         ctl.progress(0.42);
-        while !self.0.load(Ordering::SeqCst) {
+        while !self.0.load(Ordering::SeqCst) || self.1.load(Ordering::SeqCst) {
             if self.1.load(Ordering::SeqCst) {
                 return Err(flatcraft_device::TransportError::Io(JAMMED.into()));
             }
