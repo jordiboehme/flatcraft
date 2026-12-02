@@ -1142,3 +1142,211 @@ fn the_grid_and_an_object_edge_at_one_place_both_show() {
         "the grid line, brighter"
     );
 }
+
+#[test]
+fn a_label_past_the_row_clears_its_tallest_box() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s); // 20..70
+    // 80..130 across, 5..85 down: taller than the row.
+    let tall = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="0" y="0" width="50" height="80"/></svg>"#;
+    let t = s
+        .lock()
+        .unwrap()
+        .execute(
+            "object.import_svg",
+            json!({ "svg": tall, "name": "tall" }),
+            Origin::User,
+        )
+        .unwrap()["id"]
+        .clone();
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [t], "x_mm": 80.0, "y_mm": 5.0 }),
+    );
+    square_moved(&s, 120.0, 0.0); // 140..190
+    let d = square_moved(&s, 230.0, 0.0); // 250..300
+    let (mut h, v) = rig(&dir, s.clone(), kurbo::Point::new(160.0, 45.0));
+    select(&s, &[d]);
+    only(
+        &mut h,
+        Targets {
+            equal_spacing: true,
+            ..NONE
+        },
+    );
+    drag_to(&mut h, mm(&v, 275.0, 45.0), mm(&v, 226.5, 45.0));
+    let rects = gap_label_rects(&h);
+    assert_eq!(rects.len(), 3, "{rects:?}");
+    let boxes = [
+        kurbo::Rect::new(20.0, 20.0, 70.0, 70.0),
+        kurbo::Rect::new(80.0, 5.0, 130.0, 85.0),
+        kurbo::Rect::new(140.0, 20.0, 190.0, 70.0),
+        kurbo::Rect::new(200.0, 20.0, 250.0, 70.0),
+    ];
+    for r in &rects {
+        for b in boxes {
+            let b = v.rect_to_screen(b).shrink(0.5);
+            assert!(!r.intersects(b), "{r:?} covers {b:?}");
+        }
+    }
+}
+
+#[test]
+fn the_held_key_takes_the_guides_away_mid_drag() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, _id, mut h, v) = square(&dir);
+    snapping_on(&mut h);
+    drag_to(&mut h, mm(&v, 45.0, 45.0), mm(&v, 66.5, 45.0));
+    let x = v.mm_to_screen(kurbo::Point::new(40.0, 0.0)).x;
+    let c = teal(&mut h);
+    assert!(upright_at(&lines_in(&h, c), x), "it snaps");
+    h.event(egui::Event::ModifiersChanged(cmd()));
+    h.hover_at(mm(&v, 66.0, 45.0));
+    h.run_plan();
+    assert!(app(&h).ui.prepare.drag.is_some(), "still dragging");
+    assert!(app(&h).ui.prepare.snap_matches.is_empty());
+    assert!(!upright_at(&lines_in(&h, c), x), "no guide while held");
+    h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    h.hover_at(mm(&v, 66.5, 45.0));
+    h.run_plan();
+    assert!(upright_at(&lines_in(&h, c), x), "back when let go");
+    drop_at(&mut h, mm(&v, 66.5, 45.0));
+}
+
+#[test]
+fn a_rotate_drag_shows_no_guides() {
+    use flatcraft::ui::prepare::Drag;
+    use flatcraft_engine::snapping::{Axis, Feature, Kind, Line, Match, Source};
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, _id, mut h, v) = square(&dir);
+    snapping_on(&mut h);
+    drag_to(&mut h, mm(&v, 73.0, 17.0), mm(&v, 90.0, 40.0));
+    assert!(matches!(app(&h).ui.prepare.drag, Some(Drag::Rotate { .. })));
+    // A line left over from an earlier drag is dropped, never drawn.
+    app_mut(&mut h).ui.prepare.snap_matches = vec![Match {
+        axis: Axis::X,
+        moving: Feature::Start,
+        line: Line {
+            at: 40.0,
+            kind: Kind::Grid,
+            source: Source::None,
+        },
+    }];
+    h.hover_at(mm(&v, 91.0, 41.0));
+    h.run_plan();
+    assert!(app(&h).ui.prepare.snap_matches.is_empty());
+    let x = v.mm_to_screen(kurbo::Point::new(40.0, 0.0)).x;
+    assert!(!upright_at(&teal_lines(&mut h), x));
+    drop_at(&mut h, mm(&v, 91.0, 41.0));
+}
+
+#[test]
+fn drawing_many_matches_stays_cheap() {
+    use flatcraft::ui::canvas_snap::{SnapCache, draw};
+    use flatcraft::ui::prepare::Drag;
+    use flatcraft_engine::snapping::{
+        Axis, Candidate, Feature, Gap, Kind, Line, Match, Source, TargetIndex,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, id, mut h, v) = square(&dir);
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    let mut st = app(&h).ui.prepare.clone();
+    st.drag = Some(Drag::Move {
+        doc_id: snap.doc_id,
+        ids: vec![id],
+        start: kurbo::Point::ZERO,
+        current: kurbo::Point::ZERO,
+        offset: kurbo::Vec2::ZERO,
+    });
+    // 5000 candidates in a 100 x 50 block of 2 mm boxes.
+    let candidates: Vec<Candidate> = (0..5000u64)
+        .map(|i| {
+            let (x, y) = ((i % 100) as f64 * 3.0, (i / 100) as f64 * 3.0);
+            Candidate {
+                id: 1000 + i,
+                bounds: kurbo::Rect::new(x, y, x + 2.0, y + 2.0),
+                outermost: true,
+            }
+        })
+        .collect();
+    let index = TargetIndex::new(candidates, None);
+    st.snap_cache = Some(std::sync::Arc::new(SnapCache::new(
+        snap.doc_id,
+        snap.doc_rev,
+        vec![id],
+        false,
+        index,
+    )));
+    // 600 matches: edges on 300 lines and on one shared line, gaps, sizes.
+    let line = |at: f64, kind: Kind, source: Source| Line { at, kind, source };
+    let mut matches = Vec::new();
+    for i in 0..600u64 {
+        let m = match i % 4 {
+            0 => Match {
+                axis: Axis::X,
+                moving: Feature::Start,
+                line: line(
+                    i as f64 * 0.5,
+                    Kind::ObjectEdge,
+                    Source::Object(1000 + i * 8),
+                ),
+            },
+            1 => Match {
+                axis: Axis::Y,
+                moving: Feature::Centre,
+                line: line(20.0, Kind::ObjectCentre, Source::Object(1000 + i * 8)),
+            },
+            2 => Match {
+                axis: Axis::X,
+                moving: Feature::End,
+                line: line(
+                    70.0,
+                    Kind::EqualSpacing,
+                    Source::Gaps(
+                        (0..20)
+                            .map(|k| Gap {
+                                axis: Axis::X,
+                                from: (i + k) as f64 * 3.0 + 2.0,
+                                to: (i + k) as f64 * 3.0 + 3.0,
+                                across: (20.0, 22.0),
+                            })
+                            .collect(),
+                    ),
+                ),
+            },
+            _ => Match {
+                axis: Axis::X,
+                moving: Feature::End,
+                line: line(
+                    70.0,
+                    Kind::MatchingSize,
+                    Source::Size {
+                        value: 2.0,
+                        ids: (0..20).map(|k| 1000 + (i * 8 + k) % 5000).collect(),
+                    },
+                ),
+            },
+        };
+        matches.push(m);
+    }
+    st.snap_matches = matches;
+    let painter = egui::Painter::new(
+        ctx.clone(),
+        egui::LayerId::background(),
+        egui::Rect::EVERYTHING,
+    );
+    let t = std::time::Instant::now();
+    draw(
+        &painter,
+        &v,
+        &snap,
+        &st,
+        [200, 200, 200],
+        egui::Color32::BLACK,
+    );
+    let took = t.elapsed();
+    assert!(took < std::time::Duration::from_millis(500), "{took:?}");
+}
