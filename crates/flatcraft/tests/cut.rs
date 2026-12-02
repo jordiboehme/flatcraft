@@ -2101,3 +2101,55 @@ fn agent_send(s: &SharedSession, id: &MachineId) -> Value {
         .expect("job.send returned")
         .unwrap()
 }
+
+/// On a machine that remembers its folder, the folder is read when a job
+/// writes: jobs queued behind the first pick use it and never ask.
+#[test]
+fn jobs_queued_behind_a_first_pick_use_the_remembered_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let id = add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    // Outside the config dir: agents' jobs may not write there.
+    let out = tempfile::tempdir().unwrap();
+    let picked = out.path().join("picked");
+    std::fs::create_dir_all(&picked).unwrap();
+    let picker = FakePicker::answering([picked.clone()]);
+    let requests = picker.requests.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(picker));
+    to_cut(&mut h);
+    // An agent's job waits for a folder; a second agent job and the
+    // person's own send queue behind it.
+    let r = agent_send(&s, &id);
+    assert_eq!(r["state"], json!("waiting"), "{r}");
+    let r = agent_send(&s, &id);
+    assert_eq!(r["state"], json!("queued"), "{r}");
+    send_to(&mut h, "Spare");
+    common::wait_until(&mut h, |a| a.sends.busy());
+    assert_eq!(jobs(&s).len(), 3);
+    step_until(&mut h, "the agent's toast", |h| {
+        h.query_by_role_and_label(Role::Button, flatcraft::ui::toasts::PICK_FOLDER)
+            .is_some()
+    });
+    // Only the agent's toast: in the short stack over the canvas the
+    // "Queued" toast below it would scroll its button out of reach.
+    app_mut(&mut h).ui.toasts.retain(|t| t.action.is_some());
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, flatcraft::ui::toasts::PICK_FOLDER)
+        .click();
+    h.run_plan();
+    step_until(&mut h, "all three jobs are done", |_| {
+        jobs(&s).iter().all(|j| j.state == JobState::Done)
+    });
+    h.run_plan();
+    // One pick, three files, no second wait.
+    assert_eq!(requests.lock().unwrap().len(), 1);
+    assert_eq!(gpgl_count(&picked), 3, "{:?}", files_in(&picked));
+    assert!(
+        !toast_texts(&h)
+            .iter()
+            .any(|t| t.starts_with("An agent's job")),
+        "{:?}",
+        toast_texts(&h)
+    );
+}

@@ -1033,7 +1033,7 @@ impl JobRunner {
         let mut ran = false;
         // A file machine with no folder to save into waits for the person
         // to pick one. A stop meanwhile ends the job at its first step.
-        if needs_folder(job)
+        if needs_folder(job, self.folder_now(job).as_ref())
             && let Ok(false) = self.wait_for_start(id, job, 0, true)
         {
             self.changed();
@@ -1193,16 +1193,35 @@ impl JobRunner {
         }
     }
 
+    /// The folder a file job writes into, read when it gets there: on a
+    /// machine that remembers its folder, the folder `machines.toml` holds
+    /// now (a pick for a job ahead of it counts); else the folder frozen
+    /// at the click. Without the machines file (or the machine), the
+    /// frozen folder.
+    fn folder_now(&self, job: &FrozenJob) -> Option<PathBuf> {
+        let current = self
+            .config_dir
+            .as_deref()
+            .and_then(|dir| Machines::read(dir).ok())
+            .and_then(|m| m.get(&job.machine).map(|m| m.save_to.clone()));
+        match current {
+            Some(machines::SaveTo::Remember(folder)) => folder,
+            _ => job.folder.clone(),
+        }
+    }
+
     /// The folder of a file job, resolved, checked and opened once
     /// ([`OutputFolder`]): the one the person picked for it, else the
-    /// machine's. A folder from an agent's job is held to the config-dir
-    /// rule here, at the write; a folder the person picked is theirs.
+    /// machine's as it is now ([`Self::folder_now`]). A folder from an
+    /// agent's job is held to the config-dir rule here, at the write; a
+    /// folder the person picked is theirs.
     fn open_folder(&self, id: JobId, job: &FrozenJob) -> Result<OutputFolder, String> {
         let picked = self.lock().entry(id).and_then(|e| e.picked_folder.clone());
         let (dir, origin) = match picked {
             Some(p) => (p, Origin::User),
             None => (
-                job.folder.clone().ok_or_else(|| NEEDS_FOLDER.to_string())?,
+                self.folder_now(job)
+                    .ok_or_else(|| NEEDS_FOLDER.to_string())?,
                 job.origin,
             ),
         };
@@ -1362,11 +1381,12 @@ fn step_file_name(job: &FrozenJob, i: usize) -> String {
     }
 }
 
-/// True if `job` writes files and has no folder to write into: none
-/// (its machine asks, or has no folder yet), one that is gone (only "not
+/// True if `job` writes files and has no folder to write into: `folder`
+/// (the machine's folder now, see [`JobRunner::folder_now`]) is none
+/// (its machine asks, or has no folder yet), or is gone (only "not
 /// found" counts). A folder that cannot be checked (no permission) or a
 /// file in its place is not waited for: the write fails with its reason.
-fn needs_folder(job: &FrozenJob) -> bool {
+fn needs_folder(job: &FrozenJob, folder: Option<&PathBuf>) -> bool {
     let simulated = matches!(
         job.steps.first().map(|s| &s.payload),
         Some(Payload::Simulate(_))
@@ -1374,7 +1394,7 @@ fn needs_folder(job: &FrozenJob) -> bool {
     let gone = |f: &PathBuf| matches!(std::fs::metadata(f), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
     matches!(job.profile.transport, TransportSpec::File { .. })
         && !simulated
-        && job.folder.as_ref().is_none_or(gone)
+        && folder.is_none_or(gone)
 }
 
 /// Writes an export file `<name>.<ext>` (`<name>-2.<ext>` and so on when

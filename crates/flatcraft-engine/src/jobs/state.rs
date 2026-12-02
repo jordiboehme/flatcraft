@@ -231,9 +231,12 @@ pub struct FrozenJob {
     pub origin: Origin,
     /// The machine's profile as it was at the click.
     pub profile: PlotterProfile,
-    /// Where a file or export machine writes, decided at the click; `None`
-    /// for a machine that asks (the window fills it from its save dialog).
-    /// A file job without a folder fails before anything is written.
+    /// Where a file or export machine writes, as it was at the click;
+    /// `None` for a machine that asks (the person picks one for the job).
+    /// On a machine that remembers its folder, the runner reads the
+    /// machine's folder again when the job gets to its write, so a pick
+    /// for a job ahead of it counts. A file job without a folder fails
+    /// before anything is written.
     pub folder: Option<PathBuf>,
     /// The keep mode of the objects the job cuts, for the cut log.
     pub keep_mode: Option<String>,
