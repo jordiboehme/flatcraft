@@ -513,6 +513,10 @@ pub struct FlatCraftApp {
     pub long: long::LongJobs,
     /// The sends the job runner still prepares, waiting for their reply.
     pub sends: sends::Sends,
+    /// The person's Documents folder, where the folder picker of a
+    /// machine without a folder starts. Handed in by `main`
+    /// ([`Self::with_documents_dir`]); `None` lets the system choose.
+    pub documents_dir: Option<PathBuf>,
     /// The wait budget of the frame being drawn (see
     /// [`FlatCraftApp::frame_deadline`]); `None` between frames.
     pub frame_deadline: Option<Instant>,
@@ -592,6 +596,7 @@ impl FlatCraftApp {
             source_check_job: None,
             long: long::LongJobs::new(ctx),
             sends: sends::Sends::default(),
+            documents_dir: None,
             frame_deadline: None,
             rng: rng::XorShift::default(),
             injected: Vec::new(),
@@ -710,6 +715,13 @@ impl FlatCraftApp {
     /// Seeds the random rolls of the easter eggs.
     pub fn with_seed(mut self, seed: u64) -> Self {
         self.rng = rng::XorShift::new(seed);
+        self
+    }
+
+    /// The Documents folder, where the folder picker of a machine without
+    /// a folder starts. Only `main` looks it up.
+    pub fn with_documents_dir(mut self, dir: PathBuf) -> Self {
+        self.documents_dir = Some(dir);
         self
     }
 
@@ -1065,6 +1077,15 @@ impl FlatCraftApp {
         self.sends.listen(&runner, ctx);
         for (pending, reply) in self.sends.take_ready(&runner) {
             match reply {
+                // The job waits for a folder: the picker asks for it
+                // (`pump_folder_waits`), and the send's reply comes once
+                // the file is written.
+                Ok(sent)
+                    if sent.value["message"].as_str()
+                        == Some(flatcraft_engine::jobs::state::WAITING_FOR_FOLDER) =>
+                {
+                    self.sends.park(pending);
+                }
                 Ok(sent) => {
                     self.ui.cut.sent_at = Some((pending.doc_id, (self.clock)()));
                     let v = sent.land(&mut lock(&self.session));
@@ -1073,6 +1094,7 @@ impl FlatCraftApp {
                 Err(e) => self.toast(Toast::error(person_text(&e))),
             }
         }
+        self.pump_folder_waits(ctx, &runner);
     }
 
     /// The Cut bar's Add: a machine of the preset `preset_id`, saved with
@@ -2411,14 +2433,6 @@ impl FlatCraftApp {
     /// shows them in the file manager.
     /// `material` is the material of the send: its test cut card folds.
     fn sent(&mut self, result: &Value, material: Option<String>) {
-        // A machine with no folder to save into: the job waits for the
-        // person to pick one. Nothing was written yet.
-        if result["message"].as_str() == Some(flatcraft_engine::jobs::state::WAITING_FOR_FOLDER) {
-            self.toast(Toast::info(
-                flatcraft_engine::jobs::state::WAITING_FOR_FOLDER,
-            ));
-            return;
-        }
         // Behind another job of its machine: nothing went out yet.
         if result["state"].as_str() == Some("queued") {
             self.toast(Toast::info(QUEUED));
@@ -3105,6 +3119,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         match e {
             toasts::Event::Reveal(file) => app.apply(&ctx, vec![Action::Reveal(file)]),
             toasts::Event::Close(id) => app.ui.toasts.retain(|t| t.id != id),
+            toasts::Event::Action(_, toasts::ToastAction::PickFolder(job)) => {
+                app.sends.ask_first(job);
+                ctx.request_repaint();
+            }
         }
     }
     if app.agent {

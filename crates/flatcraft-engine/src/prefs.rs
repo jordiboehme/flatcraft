@@ -469,9 +469,16 @@ fn back_up(config_dir: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
 /// picks another folder. Only `main` calls this (like [`config_dir`]) and
 /// seeds the machines with it; library code and tests get a path.
 pub fn default_output_dir(config_dir: &Path) -> PathBuf {
-    directories::UserDirs::new()
-        .and_then(|u| u.document_dir().map(|d| d.join("FlatCraft Output")))
+    documents_dir()
+        .map(|d| d.join("FlatCraft Output"))
         .unwrap_or_else(|| config_dir.join("output"))
+}
+
+/// The person's Documents folder, if the system has one: where the folder
+/// picker of a machine without a folder starts. Only `main` calls this
+/// and hands it to the window; library code and tests get a path.
+pub fn documents_dir() -> Option<PathBuf> {
+    directories::UserDirs::new().and_then(|u| u.document_dir().map(Path::to_path_buf))
 }
 
 /// The config dir: `FLATCRAFT_CONFIG_DIR` if set, else the platform config dir

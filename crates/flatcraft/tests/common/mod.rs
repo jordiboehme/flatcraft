@@ -91,7 +91,11 @@ pub fn harness_sized(
     // Home's pictures are drawn within the frame: a worker that finishes
     // at a random frame would make every test that starts on Home racy.
     // The Home tests that check the worker turn this off.
-    let mut app = FlatCraftApp::new(&ctx, s, dir.path().to_path_buf()).with_inline_pictures(true);
+    // No test ever opens a real dialog: one that is not answered by the
+    // test's own picker is cancelled.
+    let mut app = FlatCraftApp::new(&ctx, s, dir.path().to_path_buf())
+        .with_inline_pictures(true)
+        .with_file_picker(FakePicker::default());
     if !worker_delay().is_zero() {
         let repaint = ctx.clone();
         app = app.with_source_check(move |session| {
@@ -293,6 +297,9 @@ pub fn import_square(s: &SharedSession) -> u64 {
 pub struct FakePicker {
     pub answers: Arc<Mutex<Vec<PathBuf>>>,
     pub requests: Arc<Mutex<Vec<FileRequest>>>,
+    /// Which dialog each request opened: "pick_file", "save_file" or
+    /// "pick_folder".
+    pub kinds: Arc<Mutex<Vec<&'static str>>>,
 }
 
 impl FakePicker {
@@ -302,7 +309,8 @@ impl FakePicker {
         p
     }
 
-    fn next(&self, req: &FileRequest) -> Option<PathBuf> {
+    fn next(&self, kind: &'static str, req: &FileRequest) -> Option<PathBuf> {
+        self.kinds.lock().unwrap().push(kind);
         self.requests.lock().unwrap().push(req.clone());
         let mut a = self.answers.lock().unwrap();
         (!a.is_empty()).then(|| a.remove(0))
@@ -311,15 +319,15 @@ impl FakePicker {
 
 impl FilePicker for FakePicker {
     fn pick_file(&mut self, req: &FileRequest) -> Option<PathBuf> {
-        self.next(req)
+        self.next("pick_file", req)
     }
 
     fn save_file(&mut self, req: &FileRequest) -> Option<PathBuf> {
-        self.next(req)
+        self.next("save_file", req)
     }
 
     fn pick_folder(&mut self, req: &FileRequest) -> Option<PathBuf> {
-        self.next(req)
+        self.next("pick_folder", req)
     }
 }
 

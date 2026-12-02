@@ -110,6 +110,10 @@ fn run_window(
         Box::new(move |cc| {
             let mut app = FlatCraftApp::new(&cc.egui_ctx, session, config_dir)
                 .with_seed(flatcraft::ui::rng::XorShift::clock_seed());
+            // The folder picker of a machine without a folder starts here.
+            if let Some(documents) = flatcraft_engine::prefs::documents_dir() {
+                app = app.with_documents_dir(documents);
+            }
             #[cfg(target_os = "macos")]
             app.install_menu(&cc.egui_ctx);
             if let Some(slot) = agent {
