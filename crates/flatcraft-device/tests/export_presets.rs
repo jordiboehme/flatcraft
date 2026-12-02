@@ -88,17 +88,11 @@ fn test_machine_is_a_developer_preset() {
     assert_eq!(p.transport, TransportSpec::Test);
     assert_eq!(p.inherits.as_deref(), Some("silhouette-cameo-2"));
     assert!(matches!(p.protocol, Protocol::Gpgl { .. }));
-    let list = s.plotters();
+    // Hidden from the list while the developer switch is off.
     assert!(
-        list.iter()
-            .find(|i| i.id == "test-machine")
-            .unwrap()
-            .developer
-    );
-    assert!(
-        list.iter()
-            .filter(|i| i.id != "test-machine")
-            .all(|i| !i.developer)
+        s.plotters()
+            .iter()
+            .all(|i| i.id != "test-machine" && !i.developer)
     );
 }
 
@@ -116,4 +110,24 @@ fn a_file_transport_has_no_directory_key() {
     let s = ProfileStore::load(d.path()).unwrap();
     let e = s.plotter("old").unwrap_err().to_string();
     assert!(e.contains("directory"), "{e}");
+}
+
+#[test]
+fn a_gpgl_preset_missing_units_per_mm_fails() {
+    let d = tempdir().unwrap();
+    let dir = d.path().join("plotters");
+    fs::create_dir_all(&dir).unwrap();
+    // No parent to inherit it from.
+    fs::write(
+        dir.join("lonely.toml"),
+        "id = \"lonely\"\nname = \"Lonely\"\nvendor = \"V\"\nmodel = \"M\"\n\
+         protocol = { Gpgl = { dialect = \"Cameo12\" } }\n\
+         transport = { File = { extension = \"gpgl\" } }\n\
+         ring_direction = \"ccw\"\n\
+         media = [{ id = \"m\", name = \"M\", kind = \"Mat\", width_mm = 100.0, height_mm = 100.0 }]\n",
+    )
+    .unwrap();
+    let s = ProfileStore::load(d.path()).unwrap();
+    let e = s.plotter("lonely").unwrap_err().to_string();
+    assert!(e.contains("units_per_mm"), "{e}");
 }

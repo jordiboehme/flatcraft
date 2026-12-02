@@ -296,6 +296,38 @@ fn no_simulator_transport(p: &PlotterProfile) -> Result<(), ProfileError> {
     Ok(())
 }
 
+/// Plotter-language values a GPGL machine must have (own or inherited).
+/// Export machines may leave them out.
+const GPGL_REQUIRED_KEYS: &[&str] = &[
+    "units_per_mm",
+    "axis",
+    "scale_x",
+    "scale_y",
+    "knife_compensation",
+    "blade_offset_mm",
+    "speed_range",
+    "force_range",
+    "passes_range",
+    "capabilities",
+    "flatten_tolerance_mm",
+];
+
+fn require_gpgl_keys(id: &str, t: &Table) -> Result<(), ProfileError> {
+    let is_gpgl = t
+        .get("protocol")
+        .and_then(Value::as_table)
+        .is_some_and(|p| p.contains_key("Gpgl"));
+    if is_gpgl && let Some(k) = GPGL_REQUIRED_KEYS.iter().find(|k| !t.contains_key(**k)) {
+        return Err(invalid(
+            id,
+            format!(
+                "a GPGL machine needs '{k}' (set it here or inherit it from a preset that has it)"
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Ids are kebab-case: `^[a-z0-9]+(-[a-z0-9]+)*$`.
 fn validate_id(id: &str) -> Result<(), ProfileError> {
     let ok = !id.is_empty()
@@ -807,7 +839,13 @@ impl ProfileStore {
             return list.clone();
         }
         let mut out = Vec::new();
-        for info in self.infos(Kind::Plotter) {
+        // Developer presets (the test machine) are hidden: the developer
+        // switch does not exist yet, so it counts as off.
+        for info in self
+            .infos(Kind::Plotter)
+            .into_iter()
+            .filter(|i| !i.developer)
+        {
             let sim = self
                 .simulator(&simulator_id(&info.id))
                 .ok()
@@ -896,6 +934,9 @@ impl ProfileStore {
                 Some(n) => table.insert(NOTES_KEY.into(), Value::String(n.clone())),
                 None => table.remove(NOTES_KEY),
             };
+        }
+        if kind == Kind::Plotter {
+            require_gpgl_keys(id, &table)?;
         }
         table
             .try_into()

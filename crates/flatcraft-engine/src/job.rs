@@ -336,10 +336,17 @@ fn corner_mode(spec: CornerModeSpec) -> CornerMode {
     }
 }
 
+/// Export machines and the test machine cannot take a job yet.
+const NOT_YET_SENDABLE: &str =
+    "Sending to this machine comes with the jobs update. Pick a Cameo or File Output for now.";
+
 /// Problems the person can fix (settings, placement, media, a plan made
 /// for another knife compensation) are refusals; broken profiles and
 /// internal errors are failures.
 fn emit_error(e: EmitError) -> CommandError {
+    if matches!(e, EmitError::NotGpgl) {
+        return CommandError::Refused(NOT_YET_SENDABLE.into());
+    }
     let text = format!("cannot build the GPGL job: {e}");
     match e {
         EmitError::OutOfRange { .. }
@@ -1883,25 +1890,18 @@ pub(crate) fn deliver_built(
 ) -> Result<SendReport, CommandError> {
     match transport {
         TransportSpec::File { extension } => {
-            // The profile no longer names a folder (machines get theirs
-            // later), so the folder is the preference or the default.
-            let directory: Option<&Path> = None;
-            // Only the folder that is actually used must be absolute.
-            let picked = match (directory, s.prefs.output_dir.as_deref()) {
-                (Some(d), _) => Some(("The plotter profile's output folder", d)),
-                (None, Some(d)) => Some(("The output folder in the preferences", d)),
-                (None, None) => None,
-            };
-            if let Some((what, dir)) = picked
+            // Machines get their own folder later: for now it is the
+            // preference or the default.
+            if let Some(dir) = s.prefs.output_dir.as_deref()
                 && !dir.is_absolute()
             {
                 return Err(CommandError::Refused(format!(
-                    "{what} '{}' is not an absolute path. Set a full path, like /Users/me/Cuts or C:\\Cuts.",
+                    "The output folder in the preferences '{}' is not an absolute path. Set a full path, like /Users/me/Cuts or C:\\Cuts.",
                     dir.display()
                 )));
             }
             let dir = file_output_dir(
-                directory,
+                None,
                 s.prefs.output_dir.as_deref(),
                 &s.config_dir,
             );
@@ -1950,8 +1950,8 @@ pub(crate) fn deliver_built(
         }
         TransportSpec::Usb { .. } => Err(TransportError::NotAvailable(USB_NOT_AVAILABLE.into())),
         // `send_built` answers a simulator send itself: nothing is delivered.
-        // The test machine is wired up with the machines.
-        TransportSpec::Simulator | TransportSpec::Test => return Err(internal_error("job.send")),
+        TransportSpec::Simulator => return Err(internal_error("job.send")),
+        TransportSpec::Test => return Err(CommandError::Refused(NOT_YET_SENDABLE.into())),
     }
     .map_err(transport_error)
 }

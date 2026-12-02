@@ -19,7 +19,7 @@ fn store() -> (tempfile::TempDir, ProfileStore) {
 #[test]
 fn system_presets_load() {
     let (_d, s) = store();
-    assert_eq!(s.plotters().len(), 8);
+    assert_eq!(s.plotters().len(), 7);
     assert_eq!(
         s.materials().len(),
         flatcraft_device::presets::MATERIALS.len()
@@ -327,7 +327,7 @@ fn save_material_and_reject_system_id() {
 fn missing_user_dir_is_fine() {
     let d = tempdir().unwrap();
     let s = ProfileStore::load(&d.path().join("nope")).unwrap();
-    assert_eq!(s.plotters().len(), 8);
+    assert_eq!(s.plotters().len(), 7);
 }
 
 #[test]
@@ -1310,7 +1310,6 @@ fn simulator_entries_follow_real_plotters_in_the_list() {
             "simulator:silhouette-cameo-2",
             "silhouette-studio-basic-dxf",
             "silhouette-studio-designer-svg",
-            "test-machine",
             "mine",
             "simulator:mine",
         ]
