@@ -62,7 +62,12 @@ fn shot_session(dir: &tempfile::TempDir, theme: Theme) -> SharedSession {
     std::fs::create_dir_all(&plotters).unwrap();
     std::fs::write(plotters.join("host.toml"), HOST_PRESET).unwrap();
     let s = session(dir);
-    s.lock().unwrap().prefs.theme = theme;
+    {
+        // Snapping starts on, as in a new install; the app reads it when it is built.
+        let mut g = s.lock().unwrap();
+        g.prefs.theme = theme;
+        g.prefs.snap.on = true;
+    }
     s
 }
 
@@ -77,7 +82,7 @@ fn open_sample(s: &SharedSession, id: &str) {
 
 /// The rocket (71 mm at 300 dpi), traced from a PNG and placed at `x`, `y`.
 /// The link to the temp file is dropped, so no path shows anywhere.
-fn add_rocket(dir: &tempfile::TempDir, s: &SharedSession, x: f64, y: f64) {
+fn add_rocket(dir: &tempfile::TempDir, s: &SharedSession, x: f64, y: f64) -> u64 {
     let tree = usvg::Tree::from_str(ROCKET_SVG, &usvg::Options::default()).unwrap();
     let mut pixmap = tiny_skia::Pixmap::new(840, 840).unwrap();
     resvg::render(&tree, tiny_skia::Transform::default(), &mut pixmap.as_mut());
@@ -91,6 +96,7 @@ fn add_rocket(dir: &tempfile::TempDir, s: &SharedSession, x: f64, y: f64) {
         json!({ "ids": [id], "x_mm": x, "y_mm": y }),
     );
     run(s, "object.select", json!({ "ids": [] }));
+    id.as_u64().unwrap()
 }
 
 /// The window's clock, fixed: the time left and every "ago" stay the same
@@ -460,6 +466,72 @@ fn test_strip(theme: Theme, out: Out, guide: bool) {
     put(&mut h, out, theme);
 }
 
+/// A drag in progress on the mat: two rockets in a row and a third one
+/// held by the pointer, a hair off the equal gap. The gap markers show,
+/// and the guide lines of the tops and centres it lines up with.
+fn mat_snap(theme: Theme, out: Out) {
+    use flatcraft::ui::canvas::CanvasView;
+    let dir = tempfile::tempdir().unwrap();
+    let s = shot_session(&dir, theme);
+    // Rockets are 71 mm; a 14 mm gap between the first two.
+    let first = add_rocket(&dir, &s, 30.0, 120.0);
+    let second = add_rocket(&dir, &s, 115.0, 120.0);
+    let third = add_rocket(&dir, &s, 214.0, 126.0);
+    let path = dir.path().join("Rocket row.flatcraft");
+    run(&s, "project.save", json!({ "path": path }));
+    let mut h = harness(&dir, s.clone());
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    settle(&mut h);
+    let bounds = |s: &SharedSession, id: u64| {
+        let st = run(s, "document.state", json!({}));
+        let o = st["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|o| o["id"] == id)
+            .unwrap()
+            .clone();
+        let f = |k: &str| o["bounds_mm"][k].as_f64().unwrap();
+        kurbo::Rect::new(f("x0"), f("y0"), f("x1"), f("y1"))
+    };
+    let (a, b) = (bounds(&s, first), bounds(&s, second));
+    let start = bounds(&s, third);
+    // Zoom on the row.
+    let rect = app(&h).ui.prepare.canvas_rect;
+    let centre = kurbo::Point::new((a.x0 + start.x1) / 2.0, (a.y0 + a.y1) / 2.0);
+    let px = 3.6_f32;
+    let view = CanvasView {
+        offset: rect.center().to_vec2() - egui::vec2(centre.x as f32, centre.y as f32) * px,
+        px_per_mm: px,
+    };
+    let p = &mut app_mut(&mut h).ui.prepare;
+    p.view = view;
+    p.fit_pending = false;
+    settle(&mut h);
+    run(&s, "object.select", json!({ "ids": [third] }));
+    settle(&mut h);
+    // Drag it to 2 mm off the spot where its gap equals the first gap.
+    let gap = b.x0 - a.x1;
+    let want_x = b.x1 + gap;
+    let dx = want_x - start.x0 + 1.5;
+    let dy = a.y0 - start.y0 + 1.5;
+    let from_mm = kurbo::Point::new(
+        (start.x0 + start.x1) / 2.0,
+        (start.y0 + start.y1) / 2.0 + 10.0,
+    );
+    let from = view.mm_to_screen(from_mm);
+    let to = view.mm_to_screen(kurbo::Point::new(from_mm.x + dx, from_mm.y + dy));
+    h.hover_at(from);
+    settle(&mut h);
+    h.drag_at(from);
+    settle(&mut h);
+    for t in [0.25, 0.5, 0.75, 1.0] {
+        h.hover_at(from + (to - from) * t);
+        settle(&mut h);
+    }
+    put(&mut h, out, theme);
+}
+
 #[test]
 #[ignore = "renders the README screenshots: cargo xtask readme-shots"]
 fn readme_shots() {
@@ -473,7 +545,7 @@ fn readme_shots() {
 }
 
 /// The website's slots, light and dark. The slots of features that are
-/// not built yet (offset, text, steps, auto-bridges, mat snapping) keep
+/// not built yet (offset, text, steps, auto-bridges) keep
 /// their placeholder SVG; see `docs/images/README.md`.
 #[test]
 #[ignore = "renders the website screenshots: cargo xtask readme-shots"]
@@ -487,6 +559,7 @@ fn site_shots() {
         materials(theme, Out::Site("materials"));
         test_strip(theme, Out::Site("test-strip"), false);
         test_strip(theme, Out::Site("test-guide"), true);
+        mat_snap(theme, Out::Site("mat"));
         sample(theme, "gift-tags", Out::Site("sample-gift-tags"));
         sample(theme, "iron-on-shirt", Out::Site("sample-iron-on-shirt"));
         sample(theme, "stencil", Out::Site("sample-stencil"));

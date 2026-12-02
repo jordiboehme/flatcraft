@@ -69,6 +69,7 @@ README and to this table.
 | `cut` | Cut with the cut order and the travel |
 | `machines` | The Machines panel, as `machines.png` |
 | `trace` | The Trace dialog on the rocket with its preview |
+| `mat` | A drag in progress: a rocket snapping into a row, with guide lines and equal gap markers |
 | `weeding` | The iron-on shirt sample in Cut with a weed box and weed lines |
 | `materials` | The Materials page of Settings |
 | `test-strip` | A test pattern in Cut, up close, without the Cut panel |
@@ -76,7 +77,7 @@ README and to this table.
 | `sample-gift-tags`, `sample-iron-on-shirt`, `sample-stencil` | The samples in Prepare |
 
 These slots are still placeholder SVGs, because their features are not built yet: `offset`, `text`,
-`steps`, `auto-bridges` and `mat` (snapping on the mat grid). The task that builds one of these
+`steps` and `auto-bridges`. The task that builds one of these
 features adds its shot to `site_shots`, writes the PNGs, switches the slot in `site/index.html` from
 `.svg` to `.png` with an alt text that says what the picture shows, deletes the placeholder SVGs and
 moves the slot into the table above.
