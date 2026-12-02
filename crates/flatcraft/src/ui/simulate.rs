@@ -210,6 +210,9 @@ pub struct SimState {
     faded: Option<Current>,
     /// The timeline of the simulation.
     pub clock: SimClock,
+    /// The state the run of a send that waits for its playback was made
+    /// of ([`SimState::play_send`]).
+    send_key: Option<SimKey>,
     /// How many simulations finished, for tests.
     pub computed: usize,
     /// Blade-down samples drawn in the last frame, and of the whole run,
@@ -230,6 +233,7 @@ impl Default for SimState {
             host: HostCompare::default(),
             faded: None,
             clock: SimClock::default(),
+            send_key: None,
             computed: 0,
             drawn_down: (0, 0),
         }
@@ -374,6 +378,19 @@ impl SimState {
         self.faded.clone()
     }
 
+    /// A send to the simulator of the state `key` landed: its run plays
+    /// from 0 once it shows, and only while the document is still in that
+    /// state. `None` (the document changed since the send) plays nothing.
+    pub fn play_send(&mut self, key: Option<SimKey>) {
+        match key {
+            Some(k) => {
+                self.send_key = Some(k);
+                self.clock.play_send();
+            }
+            None => self.clock.drop_send(),
+        }
+    }
+
     /// Asks for the strategy comparison of the current state.
     pub fn request_compare(&mut self) {
         self.compare.requested = true;
@@ -438,10 +455,16 @@ impl SimState {
             }
             self.clock.playing = None;
             // A send's playback ends with the state it played; a send
-            // that waits for its run keeps waiting.
+            // that waits for its run keeps waiting while the state is the
+            // one it sent (below).
             if self.clock.send == Some(SendPlay::Playing) {
                 self.clock.send = None;
             }
+        }
+        // A send waits only for the run of the state it sent: after a
+        // change it never plays (or toasts) as the send.
+        if self.clock.send == Some(SendPlay::Waiting) && self.send_key.as_ref() != Some(&key) {
+            self.clock.send = None;
         }
         // Another document: its runs are never drawn, not even faded.
         if self

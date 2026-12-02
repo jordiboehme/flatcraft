@@ -940,6 +940,114 @@ fn an_agents_simulator_send_into_another_tab_names_it() {
     assert!(!app.ui.cut.sim.clock.sending());
 }
 
+/// A session with a square in a simulator document; returns its id.
+fn simulator_doc(s: &SharedSession) -> u64 {
+    common::import_square(s);
+    s.lock()
+        .unwrap()
+        .execute(
+            "job.set_plotter",
+            json!({ "id": "simulator:silhouette-cameo-2" }),
+            Origin::User,
+        )
+        .unwrap();
+    s.lock().unwrap().doc().id()
+}
+
+/// A document change right after an agent's send to the simulator (before
+/// the window draws again): the send's run is no longer the document's,
+/// so nothing plays as the send and no toast says it is done.
+#[test]
+fn an_edit_right_after_an_agents_send_plays_nothing_as_the_send() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = common::session(&dir);
+    let mut h = common::harness(&dir, s.clone(), true);
+    simulator_doc(&s);
+    common::settle(&mut h);
+    let r = agent(&s, "job.send", json!({})).join().unwrap().unwrap();
+    assert_eq!(r["simulated"], json!(true), "{r}");
+    let id = common::import_square(&s);
+    s.lock()
+        .unwrap()
+        .execute(
+            "object.move",
+            json!({ "ids": [id], "x_mm": 60.0, "y_mm": 60.0 }),
+            Origin::User,
+        )
+        .unwrap();
+    common::settle(&mut h);
+    for _ in 0..20 {
+        h.step();
+    }
+    let app = common::app(&h);
+    assert!(!app.ui.cut.sim.clock.sending());
+    assert!(app.ui.cut.sim.clock.playing.is_none());
+    assert_eq!(simulated_toasts(&h), 0);
+}
+
+/// An agent's send of another document followed by a send of the active
+/// one before the window draws again: the agent's send still says so.
+#[test]
+fn an_agents_send_is_not_lost_behind_a_later_send() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = common::session(&dir);
+    let mut h = common::harness(&dir, s.clone(), true);
+    let a = simulator_doc(&s);
+    s.lock()
+        .unwrap()
+        .execute("document.new", json!({}), Origin::User)
+        .unwrap();
+    let b = simulator_doc(&s);
+    common::settle(&mut h);
+    let name = common::app(&h).doc_name(a);
+    // No frame runs until both sends are done.
+    let switch = |id: u64| {
+        s.lock()
+            .unwrap()
+            .execute("document.switch", json!({ "doc_id": id }), Origin::User)
+            .unwrap();
+    };
+    switch(a);
+    agent(&s, "job.send", json!({})).join().unwrap().unwrap();
+    switch(b);
+    s.lock()
+        .unwrap()
+        .execute("job.send", json!({}), Origin::User)
+        .unwrap();
+    common::settle(&mut h);
+    let named = flatcraft::ui::simulated_in(&name);
+    let app = common::app(&h);
+    let texts: Vec<&String> = app.ui.toasts.iter().map(|t| &t.text).collect();
+    assert_eq!(
+        texts.iter().filter(|t| ***t == named).count(),
+        1,
+        "{texts:?}"
+    );
+}
+
+/// A send's playback that reaches its end in the frame before the person
+/// leaves for Home still says it is done: the end was watched.
+#[test]
+fn a_send_that_ends_before_going_home_still_toasts() {
+    use flatcraft::ui::timeline::SendPlay;
+    let dir = tempfile::tempdir().unwrap();
+    let s = common::session(&dir);
+    let mut h = common::harness(&dir, s.clone(), true);
+    simulator_doc(&s);
+    common::settle(&mut h);
+    agent(&s, "job.send", json!({})).join().unwrap().unwrap();
+    until_it_plays(&mut h);
+    let start = std::time::Instant::now();
+    while common::app(&h).ui.cut.sim.clock.send != Some(SendPlay::Done) {
+        assert!(start.elapsed() < WORKER_TIMEOUT, "it never ended");
+        h.step();
+    }
+    common::app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Home;
+    h.step();
+    h.step();
+    assert_eq!(simulated_toasts(&h), 1);
+}
+
 /// A window send to the simulator plays once and toasts once: the
 /// window does not take its own send for an agent's.
 #[test]

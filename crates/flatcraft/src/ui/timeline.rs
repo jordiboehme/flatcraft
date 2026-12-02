@@ -193,11 +193,12 @@ impl Default for SimClock {
 impl SimClock {
     /// A new simulation of `total_mm` head travel that takes `estimate_s`
     /// seconds on the plotter: show all of it and stop playing. The speed
-    /// stays, and so does a send that waits for its run; a send that
-    /// played is replaced and says nothing.
+    /// stays, and so does a send that waits for its run, unless there is
+    /// nothing to play; a send that played is replaced and says nothing.
     pub fn reset(&mut self, total_mm: f64, estimate_s: f64) {
         let send = match self.send {
             Some(SendPlay::Playing) => None,
+            Some(SendPlay::Waiting) if total_mm.is_nan() || total_mm <= 0.0 => None,
             s => s,
         };
         *self = Self {
@@ -492,6 +493,16 @@ mod tests {
         assert!(!c.sending());
         assert!(c.take_send_done());
         assert!(!c.take_send_done(), "once");
+    }
+
+    #[test]
+    fn a_send_with_nothing_to_play_is_dropped() {
+        for estimate in [0.0, 10.0] {
+            let mut c = SimClock::default();
+            c.play_send();
+            c.reset(0.0, estimate);
+            assert_eq!(c.send, None, "{estimate}");
+        }
     }
 
     #[test]

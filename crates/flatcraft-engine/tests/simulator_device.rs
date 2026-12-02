@@ -130,6 +130,17 @@ fn a_simulator_send_is_noted_with_its_document_and_origin() {
             origin: Origin::Agent
         })
     );
+    // Every send since a count, oldest first, not only the newest.
+    let g = shared.lock().unwrap();
+    let counts = |n: u64| -> Vec<(u64, Origin)> {
+        g.simulator_sends_since(n)
+            .iter()
+            .map(|n| (n.count, n.origin))
+            .collect()
+    };
+    assert_eq!(counts(0), vec![(1, Origin::User), (2, Origin::Agent)]);
+    assert_eq!(counts(1), vec![(2, Origin::Agent)]);
+    assert!(counts(2).is_empty());
 }
 
 #[test]

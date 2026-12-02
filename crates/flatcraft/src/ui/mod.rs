@@ -1058,28 +1058,32 @@ impl FlatCraftApp {
         }
     }
 
-    /// A send to the simulator the window did not start itself (an
-    /// agent's): in the active tab it plays like a window send, in
-    /// another tab a toast names its document at once. The window's own
-    /// sends play from their reply (`sent`, `landed_elsewhere`).
+    /// The sends to the simulator the window did not start itself (an
+    /// agent's), every one since the last frame, oldest first: one of the
+    /// active tab plays like a window send, one of another tab gets a
+    /// toast that names its document at once. The window's own sends play
+    /// from their reply (`sent`, `landed_elsewhere`).
     fn pump_simulator_sends(&mut self) {
-        let (note, active) = {
+        let (notes, active, key) = {
             let s = lock(&self.session);
-            (s.last_simulator_send(), s.doc().id())
+            (
+                s.simulator_sends_since(self.simulator_sends_seen),
+                s.doc().id(),
+                s.last_sim().map(|r| r.key.clone()),
+            )
         };
-        let Some(note) = note.filter(|n| n.count > self.simulator_sends_seen) else {
-            return;
-        };
-        self.simulator_sends_seen = note.count;
-        if note.origin == flatcraft_engine::session::Origin::User {
-            return;
-        }
-        if note.doc_id == active {
-            self.show_simulation();
-            self.ui.cut.sim.clock.play_send();
-        } else {
-            let name = self.doc_name(note.doc_id);
-            self.toast(Toast::info(simulated_in(&name)));
+        for note in notes {
+            self.simulator_sends_seen = note.count;
+            if note.origin == flatcraft_engine::session::Origin::User {
+                continue;
+            }
+            if note.doc_id == active {
+                self.show_simulation();
+                self.ui.cut.sim.play_send(key.clone());
+            } else {
+                let name = self.doc_name(note.doc_id);
+                self.toast(Toast::info(simulated_in(&name)));
+            }
         }
     }
 
@@ -2705,7 +2709,8 @@ impl FlatCraftApp {
         // the plotter's speed. The toast comes when it reaches the end.
         if result["simulated"].as_bool() == Some(true) {
             self.show_simulation();
-            self.ui.cut.sim.clock.play_send();
+            let key = lock(&self.session).last_sim().map(|r| r.key.clone());
+            self.ui.cut.sim.play_send(key);
             return;
         }
         if let Some(e) = result["cut_log_error"].as_str() {
@@ -3202,6 +3207,12 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.ui
         .cut
         .keep_sim_view(workspace == Workspace::Cut, snap.as_ref().map(|s| s.doc_id));
+    // A send's playback reached its end in the last frame: now it is done,
+    // also when the person left the view right after (the end was watched;
+    // leaving before the end drops it, see `keep_sim_view`).
+    if app.ui.cut.sim.clock.take_send_done() {
+        app.toast(Toast::info(SIMULATED));
+    }
     if let Some(snap) = &snap {
         // A plan that landed this frame was built on the worker; its cut
         // geometry goes back into the document's cache.
@@ -3218,10 +3229,6 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             .cut
             .sim
             .update(&ctx, &app.session, snap, deadline, active, view);
-        // A send's playback reached its end: now it is done.
-        if app.ui.cut.sim.clock.take_send_done() {
-            app.toast(Toast::info(SIMULATED));
-        }
         app.ui.prepare.sheet_kept = cut::sheet_kept_now(&app.ui.cut, snap);
         // The object inspector's hints follow the document and the
         // selection, checked on a worker; not while a drag or a nudge

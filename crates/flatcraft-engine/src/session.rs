@@ -45,6 +45,10 @@ pub struct SimulatorSendNote {
     pub origin: Origin,
 }
 
+/// How many finished sends to the simulator a session keeps for a window
+/// to look at ([`Session::simulator_sends_since`]).
+pub const SIMULATOR_SENDS_KEPT: usize = 32;
+
 /// Errors of a registry command. The texts are read by people and agents.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum CommandError {
@@ -700,8 +704,9 @@ pub struct Session {
     save_gate: Arc<Mutex<()>>,
     /// Counts the lines this session added to the cut log.
     cut_log_rev: u64,
-    /// The newest finished send to the simulator.
-    simulator_send: Option<SimulatorSendNote>,
+    /// The newest finished sends to the simulator, oldest first, at most
+    /// [`SIMULATOR_SENDS_KEPT`].
+    simulator_sends: std::collections::VecDeque<SimulatorSendNote>,
     /// The cut log as read at a revision and file stamp (see
     /// [`Session::cut_log`]).
     cut_log_cache: Mutex<Option<(CutLogKey, Arc<crate::cutlog::CutLog>)>>,
@@ -802,7 +807,7 @@ impl Session {
             prefs_warning: None,
             save_gate: Arc::default(),
             cut_log_rev: 0,
-            simulator_send: None,
+            simulator_sends: std::collections::VecDeque::new(),
             cut_log_cache: Mutex::default(),
             save_write_hook: None,
             unlocked_hook: None,
@@ -835,7 +840,7 @@ impl Session {
             prefs_warning: None,
             save_gate: Arc::default(),
             cut_log_rev: self.cut_log_rev,
-            simulator_send: self.simulator_send,
+            simulator_sends: self.simulator_sends.clone(),
             cut_log_cache: Mutex::default(),
             save_write_hook: None,
             unlocked_hook: None,
@@ -1163,13 +1168,27 @@ impl Session {
     /// The newest send to the simulator this session finished: a window
     /// watches it to play a send it did not start itself (an agent's).
     pub fn last_simulator_send(&self) -> Option<SimulatorSendNote> {
-        self.simulator_send
+        self.simulator_sends.back().copied()
+    }
+
+    /// The sends to the simulator after the one counted `count`, oldest
+    /// first (the newest [`SIMULATOR_SENDS_KEPT`] are kept), so a window
+    /// that looks once a frame misses none.
+    pub fn simulator_sends_since(&self, count: u64) -> Vec<SimulatorSendNote> {
+        self.simulator_sends
+            .iter()
+            .filter(|n| n.count > count)
+            .copied()
+            .collect()
     }
 
     /// Notes a finished send of the document `doc_id` to the simulator.
     pub(crate) fn note_simulator_send(&mut self, doc_id: u64, origin: Origin) {
-        let count = self.simulator_send.map_or(0, |n| n.count) + 1;
-        self.simulator_send = Some(SimulatorSendNote {
+        let count = self.last_simulator_send().map_or(0, |n| n.count) + 1;
+        if self.simulator_sends.len() >= SIMULATOR_SENDS_KEPT {
+            self.simulator_sends.pop_front();
+        }
+        self.simulator_sends.push_back(SimulatorSendNote {
             count,
             doc_id,
             origin,
