@@ -2435,10 +2435,30 @@ impl FlatCraftApp {
     /// The toast of a finished send: the written files and a link that
     /// shows them in the file manager.
     /// `material` is the material of the send: its test cut card folds.
+    /// True when the queued job of the send reply `result` has an
+    /// unfinished job ahead of it on its machine. Never call it while
+    /// holding the session lock.
+    fn waits_its_turn(&self, result: &Value) -> bool {
+        let Some(id) = result["job_id"].as_u64() else {
+            return true;
+        };
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        let jobs = runner.jobs();
+        let Some(me) = jobs.iter().find(|j| j.id.0 == id) else {
+            return true;
+        };
+        jobs.iter()
+            .any(|j| j.machine == me.machine && j.id < me.id && j.state.is_active())
+    }
+
     fn sent(&mut self, result: &Value, material: Option<String>) {
-        // Behind another job of its machine: nothing went out yet.
+        // Behind another job of its machine: nothing went out yet. A job
+        // with nothing ahead of it waits for the person at its start
+        // check, not for its turn: the check says so.
         if result["state"].as_str() == Some("queued") {
-            self.toast(Toast::info(QUEUED));
+            if self.waits_its_turn(result) {
+                self.toast(Toast::info(QUEUED));
+            }
             return;
         }
         if let Some(m) = material {

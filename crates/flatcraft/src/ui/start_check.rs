@@ -11,7 +11,11 @@
 //! here too: only the person's click on the start button lets it go
 //! (`JobRunner::start` with `Origin::User`). "Not now" keeps the job
 //! waiting and leaves a message with a button that opens the check
-//! again. Never shown in a session without a window.
+//! again. Never shown in a session without a window. Enter and Escape
+//! are "Not now"; the start button takes a click, and a check that opened
+//! by itself ignores clicks and keys for its first [`QUIET`].
+//! No "Queued." message is shown for a job that goes straight to its
+//! check.
 //!
 //! The runner is only called with the session lock released.
 
@@ -63,6 +67,9 @@ pub const NOT_NOW_HINT: &str = "Closes this check and starts nothing. The job ke
 pub const STOP_HINT: &str = "Ends the whole job here. The steps that did not run yet are dropped, and nothing more is sent for this job.";
 /// The hover card of a tick box.
 pub const TICK_HINT: &str = "Tick it once this is right on your machine. Ticking is optional: it only helps you keep track, and the start button works without it.";
+/// How long a check that opened by itself ignores clicks and keys: a
+/// click or key meant for something else never answers it.
+pub const QUIET: std::time::Duration = std::time::Duration::from_millis(500);
 /// The largest side of the mat drawing, in points.
 pub const DRAWING: f32 = 160.0;
 
@@ -172,6 +179,9 @@ pub struct StartCheck {
     pub check: Check,
     /// The tick boxes: machine, mat, material, blade or pen.
     pub ticked: [bool; 4],
+    /// When it opened by itself (not from a button), by the window's
+    /// clock: it ignores clicks and keys for [`QUIET`] from then.
+    pub opened_by_itself: Option<std::time::Instant>,
     /// The job's thumbnail (PNG): the mat with the sheet and the shapes.
     drawing: Option<Arc<Vec<u8>>>,
     texture: Option<egui::TextureHandle>,
@@ -193,9 +203,25 @@ impl StartCheck {
             job,
             check,
             ticked: [false; 4],
+            opened_by_itself: None,
             drawing: drawing.filter(|d| !d.is_empty()),
             texture: None,
         }
+    }
+
+    /// The check opened by itself at `at` (see
+    /// [`StartCheck::opened_by_itself`]).
+    pub fn opened_by_itself(mut self, at: std::time::Instant) -> Self {
+        self.opened_by_itself = Some(at);
+        self
+    }
+
+    /// How much of its quiet moment is left at `now`.
+    pub fn quiet_left(&self, now: std::time::Instant) -> Option<std::time::Duration> {
+        let at = self.opened_by_itself?;
+        QUIET
+            .checked_sub(now.saturating_duration_since(at))
+            .filter(|d| !d.is_zero())
     }
 
     fn texture(&mut self, ctx: &egui::Context) -> Option<egui::TextureHandle> {
@@ -274,15 +300,28 @@ fn line(
 }
 
 /// Shows the open check and returns the answer of this frame: Primary
-/// starts, Secondary stops the job, Cancel is "Not now".
-pub fn show(ctx: &egui::Context, open: &mut StartCheck, t: &Tokens) -> Option<Answer> {
+/// starts, Secondary stops the job, Cancel is "Not now". `now` is the
+/// window's clock, for the quiet moment of a check that opened by itself.
+pub fn show(
+    ctx: &egui::Context,
+    open: &mut StartCheck,
+    t: &Tokens,
+    now: std::time::Instant,
+) -> Option<Answer> {
+    let quiet = open.quiet_left(now);
+    if let Some(left) = quiet {
+        ctx.request_repaint_after(left);
+    }
     let c = open.check.clone();
     let mut dialog = Dialog::new("start-check", Kind::Warning, title(&c))
         .about(open.job.0.wrapping_mul(1024) + c.step_index as u64)
         .primary(start_label(&c))
         .primary_hint(start_hint(&c))
         .cancel(NOT_NOW)
-        .cancel_hint(NOT_NOW_HINT);
+        .cancel_hint(NOT_NOW_HINT)
+        // Enter and Escape are "Not now"; the start button takes a click.
+        .safe_default()
+        .quiet(quiet.is_some());
     if let Some(failed) = failure_line(&c) {
         dialog = dialog.body(failed);
     }
@@ -410,7 +449,10 @@ impl super::FlatCraftApp {
                     Some((_, c)) if key(open.job, c) == key(open.job, &open.check) => {}
                     Some((id, c)) => {
                         let drawing = runner.frozen(*id).map(|j| Arc::clone(&j.thumbnail));
-                        sc.open = Some(StartCheck::new(*id, c.clone(), drawing));
+                        sc.open = Some(
+                            StartCheck::new(*id, c.clone(), drawing)
+                                .opened_by_itself((self.clock)()),
+                        );
                     }
                     None => sc.open = None,
                 }
@@ -437,7 +479,12 @@ impl super::FlatCraftApp {
         if let Some((id, c)) = next {
             sc.dismissed.remove(&key(id, &c));
             let drawing = runner.frozen(id).map(|j| Arc::clone(&j.thumbnail));
-            sc.open = Some(StartCheck::new(id, c, drawing));
+            let check = StartCheck::new(id, c, drawing);
+            sc.open = Some(if asked.is_some_and(|a| a == id) {
+                check
+            } else {
+                check.opened_by_itself((self.clock)())
+            });
             self.ui
                 .toasts
                 .retain(|t| t.action != Some(ToastAction::StartCheck(id)));
@@ -451,7 +498,8 @@ impl super::FlatCraftApp {
         let Some(open) = &mut self.ui.start_check.open else {
             return;
         };
-        let Some(answer) = show(ctx, open, &t) else {
+        let now = (self.clock)();
+        let Some(answer) = show(ctx, open, &t, now) else {
             return;
         };
         let open = self.ui.start_check.open.take().expect("open");

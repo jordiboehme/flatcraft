@@ -6,9 +6,10 @@
 mod common;
 use common::RunPlan;
 
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use common::{AppHarness, app, app_mut, harness, import_square, session};
+use common::{AppHarness, app, app_mut, harness, harness_with, import_square, session};
 use egui::accesskit::Role;
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
@@ -72,14 +73,36 @@ fn step_until(h: &mut AppHarness, what: &str, done: impl Fn(&AppHarness) -> bool
     }
 }
 
+/// The window's clock, moved by hand.
+type Clock = Arc<Mutex<Instant>>;
+
 /// A window on Cut with a square and the test machine; the person's Send
-/// queued a job, and its start check is open.
+/// queued a job, and its start check is open and past its quiet moment.
 fn waiting_check() -> (tempfile::TempDir, SharedSession, AppHarness) {
+    let (d, s, mut h, clock) = fresh_check();
+    past_quiet(&mut h, &clock);
+    (d, s, h)
+}
+
+/// Moves the window's clock past the quiet moment of a check that opened
+/// by itself.
+fn past_quiet(h: &mut AppHarness, clock: &Clock) {
+    *clock.lock().unwrap() += start_check::QUIET + Duration::from_millis(1);
+    h.run_plan();
+}
+
+/// Like [`waiting_check`], in the frame the check opened by itself, with
+/// the window's clock standing still.
+fn fresh_check() -> (tempfile::TempDir, SharedSession, AppHarness, Clock) {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
     test_machine(&s);
-    let mut h = harness(&dir, s.clone(), false);
+    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
+    let c = clock.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| {
+        a.with_clock(move || *c.lock().unwrap())
+    });
     app_mut(&mut h).ui.workspace = Workspace::Cut;
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Send to Workbench test")
@@ -88,7 +111,7 @@ fn waiting_check() -> (tempfile::TempDir, SharedSession, AppHarness) {
     step_until(&mut h, "the start check", |h| {
         h.query_by_label(&title_of(h)).is_some()
     });
-    (dir, s, h)
+    (dir, s, h, clock)
 }
 
 fn title_of(h: &AppHarness) -> String {
@@ -204,7 +227,7 @@ fn dialog(c: Check) -> DialogHarness {
         .build_ui_state(
             |ui, st: &mut (StartCheck, Vec<Answer>)| {
                 let t = Tokens::dark();
-                if let Some(a) = start_check::show(ui.ctx(), &mut st.0, &t) {
+                if let Some(a) = start_check::show(ui.ctx(), &mut st.0, &t, Instant::now()) {
                     st.1.push(a);
                 }
             },
@@ -337,7 +360,8 @@ fn not_now_keeps_the_job_waiting() {
 
 #[test]
 fn start_cutting_runs_the_test_machine() {
-    let (_d, s, mut h) = waiting_check();
+    let (_d, s, mut h, clock) = fresh_check();
+    past_quiet(&mut h, &clock);
     let title = title_of(&h);
     h.get_by_role_and_label(Role::Button, "Start cutting")
         .click();
@@ -375,7 +399,7 @@ fn start_cutting_runs_the_test_machine() {
         app(h).ui.start_check.open.as_ref().map(|c| c.job) == Some(id)
     });
     assert!(runner.start(id, Origin::Agent, false).is_err());
-    h.run_plan();
+    past_quiet(&mut h, &clock);
     h.get_by_role_and_label(Role::Button, "Start cutting")
         .click();
     h.run_plan();
@@ -401,18 +425,104 @@ fn the_dialog_owns_the_keys() {
     h.run_plan();
     assert_eq!(s.lock().unwrap().doc().document.objects.len(), before);
     assert!(flatcraft::ui::modal_open(app(&h)));
+    h.get_by_label(&title);
+    assert!(waiting(&s));
+}
+
+#[test]
+fn escape_is_not_now() {
+    let (_d, s, mut h) = waiting_check();
+    let title = title_of(&h);
     // Escape is Not now: the job keeps waiting, it is never stopped.
     h.key_press(Key::Escape);
     h.run_plan();
     assert!(h.query_by_label(&title).is_none());
     assert!(waiting(&s));
     assert!(!flatcraft::ui::modal_open(app(&h)));
-    // Enter on the open check is its start button.
+    let job = jobs(&s)[0].name.clone();
+    let text = start_check::waits(&job, "Workbench test");
+    assert!(app(&h).ui.toasts.iter().any(|t| t.text == text));
+}
+
+#[test]
+fn enter_does_not_start_the_knife() {
+    let (_d, s, mut h) = waiting_check();
+    let title = title_of(&h);
+    // Enter is Not now, like Escape: the safe answer.
+    h.key_press(Key::Enter);
+    h.run_plan();
+    assert!(h.query_by_label(&title).is_none());
+    assert!(waiting(&s));
+    // Opened again: the start button never keeps the keyboard focus, so
+    // neither Tab and Enter nor Tab and Space start the knife.
     h.get_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
         .click();
     h.run_plan();
+    for key in [Key::Enter, Key::Space] {
+        if h.query_by_label(&title).is_none() {
+            h.get_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
+                .click();
+            h.run_plan();
+        }
+        h.get_by_label(&title);
+        for _ in 0..6 {
+            h.key_press(Key::Tab);
+            h.run_plan();
+            let start = h.get_by_role_and_label(Role::Button, "Start cutting");
+            assert!(!start.accesskit_node().is_focused(), "{key:?}");
+        }
+        h.key_press(key);
+        h.run_plan();
+        assert!(waiting(&s), "{key:?}");
+    }
+    // Only a click starts it.
+    if h.query_by_label(&title).is_none() {
+        h.get_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
+            .click();
+        h.run_plan();
+    }
+    h.get_by_role_and_label(Role::Button, "Start cutting")
+        .click();
+    h.run_plan();
+    step_until(&mut h, "the job left its check", |_| !waiting(&s));
+    let runner = s.lock().unwrap().jobs.clone();
+    for j in runner.jobs() {
+        runner.stop(j.id);
+    }
+}
+
+#[test]
+fn a_check_that_opens_by_itself_ignores_a_click_in_the_first_moment() {
+    let (_d, s, mut h, clock) = fresh_check();
+    let title = title_of(&h);
+    // No "Queued." for a job that goes straight to its check.
+    assert!(
+        !app(&h)
+            .ui
+            .toasts
+            .iter()
+            .any(|t| t.text == flatcraft::ui::QUEUED)
+    );
+    // A click and a key in the first moment: meant for something else.
+    h.get_by_role_and_label(Role::Button, "Start cutting")
+        .click();
+    h.run_plan();
+    h.key_press(Key::Escape);
+    h.run_plan();
     h.get_by_label(&title);
-    h.key_press(Key::Enter);
+    assert!(waiting(&s));
+    // After the moment, the click counts.
+    past_quiet(&mut h, &clock);
+    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
+        .click();
+    h.run_plan();
+    assert!(h.query_by_label(&title).is_none());
+    // Opened by the person's own click, it has no quiet moment.
+    h.get_by_role_and_label(Role::Button, start_check::OPEN_AGAIN)
+        .click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Start cutting")
+        .click();
     h.run_plan();
     step_until(&mut h, "the job left its check", |_| !waiting(&s));
     let runner = s.lock().unwrap().jobs.clone();

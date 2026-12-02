@@ -8,7 +8,10 @@
 //! Escape and the × cancel, and Cmd+D (Ctrl+D elsewhere) runs the
 //! secondary action when the dialog says so ("Don't Save"). Escape never
 //! runs anything destructive. At most one answer comes back per frame: a
-//! button that has the keyboard focus wins over Enter.
+//! button that has the keyboard focus wins over Enter. A dialog with a
+//! safe default ([`Dialog::safe_default`]) answers Enter with Cancel, and
+//! its primary action takes a click; a dialog that opens by itself can
+//! ignore clicks and keys for a moment ([`Dialog::quiet`]).
 //!
 //! Error dialogs start their title with "Great Scott!", unless the error
 //! is a problem on the machine (a stopped cut, a failed write to the
@@ -107,6 +110,15 @@ pub struct Dialog {
     pub secondary_blocked: Option<String>,
     /// What Cancel does, for its hover card.
     pub cancel_hint: String,
+    /// Enter answers Cancel, never the primary action, and the primary
+    /// button never keeps the keyboard focus: it needs a click. For an
+    /// action that must never run by accident (the start check, before a
+    /// knife moves).
+    pub safe_default: bool,
+    /// Clicks and keys are ignored in this frame: a dialog that opened by
+    /// itself a moment ago is not answered by a click or key meant for
+    /// something else.
+    pub quiet: bool,
 }
 
 /// The card of Cancel when the dialog says nothing else.
@@ -132,6 +144,8 @@ impl Dialog {
             secondary_hint: String::new(),
             secondary_blocked: None,
             cancel_hint: CANCEL_HINT.into(),
+            safe_default: false,
+            quiet: false,
         }
     }
 
@@ -196,6 +210,19 @@ impl Dialog {
     pub fn secondary(mut self, label: impl Into<String>, key: bool) -> Self {
         self.secondary = Some(label.into());
         self.secondary_key = key;
+        self
+    }
+
+    /// Enter answers Cancel and the primary action needs a click (see
+    /// [`Dialog::safe_default`]).
+    pub fn safe_default(mut self) -> Self {
+        self.safe_default = true;
+        self
+    }
+
+    /// Ignores clicks and keys in this frame (see [`Dialog::quiet`]).
+    pub fn quiet(mut self, quiet: bool) -> Self {
+        self.quiet = quiet;
         self
     }
 
@@ -359,6 +386,12 @@ impl Dialog {
                                         egui::Button::new(RichText::new(label).color(ink).strong())
                                             .fill(fill);
                                     let r = ui.add_enabled(primary_blocked.is_none(), b);
+                                    if self.safe_default && r.has_focus() {
+                                        // Enter or Space on a focused
+                                        // button would run it: it takes
+                                        // a click.
+                                        r.surrender_focus();
+                                    }
                                     card(
                                         &r,
                                         label,
@@ -414,6 +447,10 @@ impl Dialog {
                 ui.painter()
                     .hline(max.x_range(), line_y, egui::Stroke::new(1.0, t.border));
             });
+        if self.quiet {
+            // Too soon: what came in was meant for something else.
+            return None;
+        }
         if clicked.is_some() {
             return clicked;
         }
@@ -439,6 +476,7 @@ impl Dialog {
         let enter = ctx.input(|i| i.key_pressed(Key::Enter));
         if enter {
             return match &self.primary {
+                _ if self.safe_default => Some(Answer::Cancel),
                 Some(_) if primary_blocked.is_none() => Some(Answer::Primary),
                 Some(_) => None,
                 None => Some(Answer::Cancel),

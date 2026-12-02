@@ -1601,6 +1601,8 @@ fn a_second_send_says_queued_behind() {
         assert!(start.elapsed() < Duration::from_secs(10), "the start check");
         h.step();
     }
+    // Past the moment a check that opened by itself ignores clicks.
+    *now.lock().unwrap() += flatcraft::ui::start_check::QUIET + Duration::from_millis(1);
     h.run_plan();
     h.get_by_role_and_label(Role::Button, flatcraft::ui::start_check::NOT_NOW)
         .click();
