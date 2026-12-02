@@ -714,6 +714,27 @@ mod layers {
     }
 
     #[test]
+    fn identical_squares_are_both_written() {
+        let t = filled(vec![square(0.0, 0.0, 10.0), square(0.0, 0.0, 10.0)]);
+        assert_eq!(t.matches(" Z").count(), 2, "{t}");
+    }
+
+    #[test]
+    fn hundreds_of_rings_in_one_ring_are_one_path() {
+        let mut shapes = vec![square(0.0, 0.0, 1000.0)];
+        for k in 0..300 {
+            shapes.push(square(
+                2.0 + (k % 20) as f64 * 40.0,
+                2.0 + (k / 20) as f64 * 40.0,
+                5.0,
+            ));
+        }
+        let t = filled(shapes);
+        assert_eq!(t.matches("<path ").count(), 1);
+        assert_eq!(t.matches(" Z").count(), 301);
+    }
+
+    #[test]
     fn file_export_output_is_the_per_object_writer_with_no_fill() {
         // File > Export still writes through the per-object writers.
         let doc = ExportDoc {

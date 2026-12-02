@@ -72,10 +72,16 @@ pub fn write_layers(flavour: ExportFlavour, page_mm: (f64, f64), layers: &[Expor
             num(STROKE_MM)
         );
         if flavour == ExportFlavour::FilledShapes {
+            let roots = outermost(&layer.shapes);
             for (i, shape) in layer.shapes.iter().enumerate() {
                 if !shape.closed {
                     let _ = writeln!(out, "<path d=\"{}\"/>", path_data(shape));
-                } else if let Some(d) = filled_path(&layer.shapes, i) {
+                } else if roots[i] == i {
+                    let d = std::iter::once(i)
+                        .chain((0..roots.len()).filter(|&j| j != i && roots[j] == i))
+                        .map(|j| path_data(&layer.shapes[j]))
+                        .collect::<Vec<_>>()
+                        .join(" ");
                     let _ = writeln!(out, "<path d=\"{d}\" fill=\"{c}\" fill-rule=\"evenodd\"/>");
                 }
             }
@@ -90,36 +96,47 @@ pub fn write_layers(flavour: ExportFlavour, page_mm: (f64, f64), layers: &[Expor
     out
 }
 
-/// The path data for the closed shape `i` when it is an outermost closed
-/// shape: its own ring followed by every closed shape inside it, so
-/// `evenodd` turns the nested rings into holes (and islands in them back
-/// into fill). `None` for a shape that lies inside another closed shape;
-/// the outer one writes it.
-fn filled_path(shapes: &[ExportShape], i: usize) -> Option<String> {
-    let closed = |j: usize| shapes[j].closed;
-    let inside = |inner: usize, outer: usize| {
-        inner != outer
-            && closed(inner)
-            && closed(outer)
-            && shapes[inner]
-                .points
-                .first()
-                .is_some_and(|p| contains(&shapes[outer].points, *p))
-    };
-    let is_root = |j: usize| closed(j) && !(0..shapes.len()).any(|o| inside(j, o));
-    if !is_root(i) {
-        return None;
-    }
-    // The first outermost shape that contains a shape takes it.
-    let first_root = |j: usize| (0..shapes.len()).find(|&r| is_root(r) && inside(j, r));
-    let mut d = path_data(&shapes[i]);
-    for (j, shape) in shapes.iter().enumerate() {
-        if closed(j) && !is_root(j) && first_root(j) == Some(i) {
-            d.push(' ');
-            d.push_str(&path_data(shape));
-        }
-    }
-    Some(d)
+/// For each shape, the index of the outermost closed shape it lies in
+/// (itself when it lies in none, and for open shapes). A shape's parent is
+/// the smallest closed shape that contains its first point and ranks above
+/// it (larger area, ties by lower index), so the relation is acyclic and
+/// every closed shape ends up with exactly one root. `evenodd` then makes
+/// the nested rings of one root holes, and islands in them fill again.
+fn outermost(shapes: &[ExportShape]) -> Vec<usize> {
+    let area: Vec<f64> = shapes
+        .iter()
+        .map(|s| if s.closed { ring_area(&s.points) } else { 0.0 })
+        .collect();
+    let above = |k: usize, j: usize| area[k] > area[j] || (area[k] == area[j] && k < j);
+    let parent: Vec<Option<usize>> = (0..shapes.len())
+        .map(|j| {
+            let first = shapes[j].points.first().filter(|_| shapes[j].closed)?;
+            (0..shapes.len())
+                .filter(|&k| k != j && shapes[k].closed && above(k, j))
+                .filter(|&k| contains(&shapes[k].points, *first))
+                .min_by(|&x, &y| area[x].total_cmp(&area[y]).then(x.cmp(&y)))
+        })
+        .collect();
+    (0..shapes.len())
+        .map(|mut j| {
+            while let Some(p) = parent[j] {
+                j = p;
+            }
+            j
+        })
+        .collect()
+}
+
+/// The absolute area of the polygon `ring`.
+fn ring_area(ring: &[kurbo::Point]) -> f64 {
+    let n = ring.len();
+    let twice: f64 = (0..n)
+        .map(|k| {
+            let (a, b) = (ring[k], ring[(k + 1) % n]);
+            a.x * b.y - b.x * a.y
+        })
+        .sum();
+    twice.abs() / 2.0
 }
 
 /// Whether `p` lies inside the polygon `ring` (even-odd ray casting).
