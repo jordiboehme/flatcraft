@@ -433,3 +433,63 @@ fn a_document_without_a_pattern_has_no_piece_overcuts() {
     let input = JobInput::of(&s).unwrap();
     assert!(input.piece_overcuts().is_empty());
 }
+
+#[test]
+fn a_pattern_later_in_a_link_group_is_rebuilt_on_open() {
+    // A hand-edited file: a plain object first in link group 7, then a
+    // pattern in the same group with the plain object's source. The
+    // pattern is rebuilt from its tests and never takes the group's
+    // geometry.
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="50mm" viewBox="0 0 50 50"><rect x="5" y="5" width="10" height="10"/></svg>"#;
+    let plain = run(
+        &mut s,
+        "object.import_svg",
+        json!({ "svg": svg, "name": "plain" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let p = pattern(
+        [PatternTest::Peel, PatternTest::Mirror],
+        PatternSize::Width(150.0),
+    );
+    let id = add_pattern(&mut s, p.clone(), Point::new(30.0, 120.0));
+    let shared = s.doc().document.get(ObjectId(plain)).unwrap().clone();
+    {
+        let doc = &mut s.doc_mut().document;
+        doc.get_mut(ObjectId(plain)).unwrap().link_group =
+            Some(flatcraft_core::document::GroupId(7));
+        let o = doc.get_mut(ObjectId(id)).unwrap();
+        o.link_group = Some(flatcraft_core::document::GroupId(7));
+        // The group's shared fields, as a linked copy has them, and its
+        // own turn.
+        o.take_shared(&shared);
+        o.transform.rotation_deg = 30.0;
+    }
+    let path = dir.path().join("out").join("p.flatcraft");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    run(&mut s, "project.save", json!({ "path": path }));
+    // Then the hand edit makes the second member a pattern.
+    flatcraft_core::project::Archive::edit(&path, |a| {
+        let objects = a.project["objects"].as_array_mut().unwrap();
+        let o = objects.iter_mut().find(|o| o["id"] == json!(id)).unwrap();
+        assert_eq!(o["link_group"], json!(7));
+        o["test_pattern"] = serde_json::to_value(&p).unwrap();
+    })
+    .unwrap();
+
+    let mut s2 = session(&dir);
+    run(&mut s2, "project.open", json!({ "path": path }));
+    let o = s2.doc().document.get(ObjectId(id)).unwrap();
+    let built = patterns::object::new_object(ObjectId(id), p.clone(), Point::ZERO);
+    assert_eq!(*o.geometry, *built.geometry);
+    assert_eq!(o.frame, built.frame);
+    assert_eq!(o.test_pattern, Some(p));
+    assert_eq!(o.cut.mode, CutMode::AllLines);
+    assert_eq!(o.transform.rotation_deg, 0.0);
+    assert_eq!(o.link_group, None);
+    // The plain object keeps its own shape.
+    let plain_o = s2.doc().document.get(ObjectId(plain)).unwrap();
+    assert_eq!(*plain_o.geometry, *shared.geometry);
+}

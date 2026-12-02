@@ -834,8 +834,8 @@ fn a_turned_group_turns_as_a_whole_about_its_box_centre() {
 
 #[test]
 fn a_group_holding_a_test_pattern_never_turns() {
-    // Until the test pattern exists (Task 4), a member that may not turn
-    // stands for it; the command-level twin comes with Task 6.
+    // A member that may not turn stands for the pattern here; the
+    // command-level twin is `auto_arrange_never_turns_a_test_pattern`.
     let leaves = [
         (
             7u32,
@@ -1010,4 +1010,55 @@ fn a_turned_curved_shape_flush_with_its_neighbours_keeps_the_spacing() {
             assert!(gap(b, o) >= 5.0 - 1e-6, "shape {k}: {b:?} near {o:?}");
         }
     }
+}
+
+/// A session on a roll fed without a mat, `width` mm wide (its cutting
+/// area is 10 mm narrower) and 1000 mm long.
+fn narrow_roll_session(dir: &tempfile::TempDir, width: f64) -> Session {
+    let plotters = dir.path().join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("narrow.toml"),
+        format!(
+            "id = \"narrow\"\nname = \"Narrow\"\ninherits = \"silhouette-cameo-2\"\n\
+             media = [{{ id = \"roll\", name = \"Roll\", kind = \"NoMat\", width_mm = {width:.1}, \
+             height_mm = 1000.0, calibrated = false, grid = {{ origin_x_mm = 0.0, \
+             origin_y_mm = 0.0, width_mm = {width:.1}, height_mm = 1000.0 }} }}]\n"
+        ),
+    )
+    .unwrap();
+    let mut s = session(dir);
+    run(&mut s, "job.set_plotter", json!({ "id": "narrow" }));
+    run(&mut s, "job.set_media", json!({ "id": "roll" }));
+    s
+}
+
+#[test]
+fn auto_arrange_never_turns_a_test_pattern() {
+    // A Quick check 300 mm wide on a roll whose cutting area is 140 mm
+    // wide: it fits only turned, and a test pattern never turns.
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = narrow_roll_session(&dir, 150.0);
+    let r = run(&mut s, "tools.test_patterns", json!({ "width_mm": 300 }));
+    let id = r["id"].as_u64().unwrap();
+    assert!(r["height_mm"].as_f64().unwrap() < 140.0, "{r}");
+    let before = boxed(&s, id);
+    let r = run(
+        &mut s,
+        "arrange.auto",
+        json!({ "ids": [id], "allow_turning": true }),
+    );
+    assert!(ids(&r["turned"]).is_empty(), "{r}");
+    assert_eq!(ids(&r["did_not_fit"]), vec![id], "{r}");
+    let o = s.doc().document.get(ObjectId(id)).unwrap();
+    assert_eq!(o.transform.rotation_deg, 0.0);
+    assert_eq!(boxed(&s, id), before);
+    // A plain object of the same size does turn: the roll has room for it.
+    let other = rect_at(&mut s, 300.0, 60.0, Point::new(5.0, 400.0));
+    let r = run(
+        &mut s,
+        "arrange.auto",
+        json!({ "ids": [other], "allow_turning": true }),
+    );
+    assert_eq!(ids(&r["turned"]), vec![other], "{r}");
 }

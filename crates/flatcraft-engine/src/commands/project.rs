@@ -909,8 +909,11 @@ fn rebuild_loaded(
     // members share the geometry `Arc`.
     let mut groups: Vec<(GroupId, Option<Shared>)> = Vec::new();
     for o in &mut document.objects {
+        // A test pattern is always made from its own tests, never from a
+        // group's geometry.
         let known = o
             .link_group
+            .filter(|_| o.test_pattern.is_none())
             .and_then(|g| groups.iter().find(|(id, _)| *id == g).cloned());
         // Members after the first say nothing the first did not say.
         let first = known.is_none();

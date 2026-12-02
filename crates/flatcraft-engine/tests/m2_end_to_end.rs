@@ -64,7 +64,7 @@ fn m2_end_to_end() {
 
     // 2. The test strip, a traced PNG and two overlapping SVG objects in
     //    visible outline, grouped so arrange keeps them overlapping.
-    let r = run(&mut s, "tools.test_patterns", json!({ "layout": "strip" }));
+    let r = run(&mut s, "tools.test_patterns", json!({}));
     let sheet = r["id"].as_u64().unwrap();
     let png = src.path().join("ring.png");
     ring_png(&png);

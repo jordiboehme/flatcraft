@@ -1,16 +1,22 @@
-//! Tools: the test pattern sheet, the test shape, the blade offset test
-//! series and document previews.
+//! Tools: the test pattern, the test shape, the blade offset test series
+//! and document previews.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use flatcraft_core::document::ObjectId;
-use flatcraft_core::test_pattern::{Ladder, PatternSize, Preset, TestPattern};
+use flatcraft_core::test_pattern::{
+    LADDER_AVAILABLE, PatternSize, PatternTest, Preset, TestPattern,
+};
+use kurbo::Point;
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
-use super::object::add_svg;
+use super::object::{
+    PresetParam, add_svg, check_pattern_size, default_ladder, pattern_reply, pattern_tests,
+    refuse_ladder, size_param,
+};
 use super::project::{CheckedTarget, write_target};
 use super::{command, cutting_area, object_mut};
 use crate::patterns;
@@ -23,114 +29,22 @@ fn default_true() -> bool {
     true
 }
 
-// Task 6: bridge, replaced by presets, tests and a size.
-/// Which test sheet to make. Task 6: a bridge until the command takes
-/// presets, tests and a size; it maps the old two sheets onto the test
-/// pattern.
-#[derive(
-    Debug,
-    Clone,
-    Copy,
-    PartialEq,
-    Eq,
-    Default,
-    serde::Deserialize,
-    serde::Serialize,
-    schemars::JsonSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum SheetLayout {
-    /// Every test (Everything without the force ladder), 280 mm wide.
-    #[default]
-    Square,
-    /// The Quick check as wide as the cutting area.
-    Strip,
-}
-
-impl SheetLayout {
-    /// The numbers of the tests on this layout.
-    pub fn tests(self) -> &'static [u8] {
-        match self {
-            SheetLayout::Square => &[1, 2, 3, 4, 5, 6, 7, 8, 9],
-            SheetLayout::Strip => &[1, 2, 3, 4, 5, 6],
-        }
-    }
-
-    /// The name of the object it is added as.
-    pub fn name(self) -> &'static str {
-        match self {
-            SheetLayout::Square => "Test patterns",
-            SheetLayout::Strip => "Test strip",
-        }
-    }
-
-    /// The pattern of this layout on a cutting area `area_width` mm wide.
-    fn pattern(self, area_width: Option<f64>) -> TestPattern {
-        let (preset, width) = match self {
-            SheetLayout::Square => (Preset::Everything, 280.0),
-            SheetLayout::Strip => (Preset::QuickCheck, area_width.unwrap_or(280.0)),
-        };
-        TestPattern {
-            tests: preset.tests(false),
-            size: PatternSize::Width(width),
-            ladder: Ladder {
-                start_force: 12,
-                step: 2,
-                count: 5,
-            },
-        }
-    }
-}
-
-// Task 6: bridge, replaced by one object with a per-piece overcut.
-/// The page size and the SVG texts of a pattern: whole, without the
-/// square cut without overcut, and that square alone. Task 6: a bridge
-/// until Task 5 cuts that square without overcut inside one object.
-struct Sheet {
-    layout: SheetLayout,
-    width_mm: f64,
-    height_mm: f64,
-    svg: String,
-    main_svg: String,
-    no_overcut_svg: Option<String>,
-}
-
-fn sheet(layout: SheetLayout, area_width: Option<f64>) -> Sheet {
-    let (svg, l) = patterns::pattern_svg(&layout.pattern(area_width));
-    // One `<g>` per line: split the lines of the square without overcut.
-    let zero_tag = format!(r#"<g id="{}">"#, patterns::NO_OVERCUT_LABEL);
-    let is_zero = |line: &str| line.starts_with(&zero_tag);
-    let main: String = svg
-        .lines()
-        .filter(|line| !is_zero(line))
-        .map(|line| format!("{line}\n"))
-        .collect();
-    let zero: Vec<&str> = svg.lines().filter(|line| is_zero(line)).collect();
-    let no_overcut_svg = (!zero.is_empty()).then(|| {
-        let mut lines = svg.lines();
-        let open = lines.next().unwrap_or_default();
-        format!("{open}\n{}\n</svg>\n", zero.join("\n"))
-    });
-    Sheet {
-        layout,
-        width_mm: l.page.x,
-        height_mm: l.page.y,
-        svg,
-        main_svg: main,
-        no_overcut_svg,
-    }
-}
-
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TestPatternsParams {
-    /// "square" (default): the full 280 x 280 mm sheet. "strip": a short strip across the cutting width, the usual check before a job.
-    #[serde(default)]
-    pub layout: SheetLayout,
-    /// Add the sheet to the active document (default true).
+    /// The tests to start with: quick_check (default), everything or force_only. tests wins over it.
+    #[schemars(with = "Option<PresetParam>")]
+    pub preset: Option<Preset>,
+    /// The tests by key, instead of a preset: peel, offset, details, mirror, ruler_x, ruler_y, tips, overcut_pair, circles, s_curve (force_ladder waits for Steps).
+    pub tests: Option<Vec<String>>,
+    /// The page's width in mm; the height follows. Default: the width of the cutting area. Not with height_mm.
+    pub width_mm: Option<f64>,
+    /// The page's height in mm; the width follows. Not with width_mm.
+    pub height_mm: Option<f64>,
+    /// Add the pattern to the active document (default true).
     #[serde(default = "default_true")]
     pub add_to_document: bool,
-    /// Also write the sheet as an SVG file at this path.
+    /// Also write the pattern as an SVG file at this path.
     pub svg_path: Option<PathBuf>,
 }
 
@@ -153,6 +67,24 @@ fn run_test_patterns(
             "nothing to do: add_to_document is false and no svg_path is given".into(),
         ));
     }
+    let size = size_param(p.width_mm, p.height_mm)?;
+    let tests: BTreeSet<PatternTest> = match &p.tests {
+        Some(keys) => {
+            let tests = pattern_tests(keys)?;
+            if tests.is_empty() {
+                return Err(CommandError::InvalidParams(
+                    "tests is empty: a test pattern needs at least one test".into(),
+                ));
+            }
+            refuse_ladder(&tests)?;
+            tests
+        }
+        None => p
+            .preset
+            .unwrap_or(Preset::QuickCheck)
+            .tests(LADDER_AVAILABLE),
+    };
+    let ladder = default_ladder(s);
     let target = match &p.svg_path {
         Some(path) if path.file_name().is_none() => {
             return Err(CommandError::InvalidParams(
@@ -162,52 +94,54 @@ fn run_test_patterns(
         Some(path) => Some(write_target(path, &s.config_dir, origin)?),
         None => None,
     };
-    // Only the strip and placing on the mat need the cutting area: the
-    // square sheet written as a file needs none.
-    let area = if p.add_to_document || p.layout == SheetLayout::Strip {
+    // Placing on the mat and the default width need the cutting area; a
+    // sized pattern written as a file needs none.
+    let area = if p.add_to_document || size.is_none() {
         Some(cutting_area(s)?)
     } else {
         None
     };
-    let sheet = sheet(p.layout, area.map(|a| a.width()));
-    let mut out = Map::new();
-    out.insert("layout".into(), json!(p.layout));
-    out.insert("width_mm".into(), json!(sheet.width_mm));
-    out.insert("height_mm".into(), json!(sheet.height_mm));
+    let mut pattern = TestPattern {
+        tests,
+        size: PatternSize::Width(0.0),
+        ladder,
+    };
+    pattern.size = match (size, area) {
+        (Some(size), _) => {
+            check_pattern_size(&pattern, size)?;
+            size
+        }
+        // Not set on purpose: a narrower area holds it at the smallest.
+        (None, Some(area)) => PatternSize::Width(area.width()),
+        (None, None) => unreachable!("the area is looked up when no size is given"),
+    };
+    let (svg, layout) = patterns::pattern_svg(&pattern);
+    let mut id = None;
     if let (Some(path), Some(target)) = (&p.svg_path, &target) {
-        write_atomic(path, target, &sheet.svg)?;
-        out.insert("svg_path".into(), json!(path));
+        write_atomic(path, target, &svg)?;
     }
     if let (true, Some(area)) = (p.add_to_document, area) {
-        let name = p.layout.name().to_string();
-        let (id, _) = add_svg(s, name.clone(), sheet.main_svg.clone().into_bytes().into())?;
-        place_sheet(s, id, &sheet, area)?;
-        out.insert("id".into(), id.0.into());
-        let mut ids = vec![id];
-        if let Some(zero) = &sheet.no_overcut_svg {
-            let (zid, _) = add_svg(
-                s,
-                "Test patterns, no overcut".to_string(),
-                zero.clone().into_bytes().into(),
-            )?;
-            place_sheet(s, zid, &sheet, area)?;
-            object_mut(&mut s.doc_mut().document, zid)?.cut.overcut_mm = Some(0.0);
-            out.insert("no_overcut_id".into(), zid.0.into());
-            ids.push(zid);
-            let group = s.doc_mut().document.group(&ids, name);
-            out.insert("group_id".into(), group.0.into());
-        }
+        let doc = &mut s.doc_mut().document;
+        let new = doc.take_id();
+        let o = patterns::object::new_object(new, pattern.clone(), Point::new(area.x0, area.y0));
+        doc.objects.push(o);
         let st = s.doc_mut();
-        st.selection = ids.into_iter().collect();
-        append_guide(s, p.layout)?;
+        st.selection.clear();
+        st.selection.insert(new);
+        append_guide(s, &pattern.tests)?;
+        id = Some(new);
+    }
+    let mut out = pattern_reply(id, &pattern, layout.page);
+    if let Some(path) = &p.svg_path {
+        out.insert("svg_path".into(), json!(path));
     }
     Ok(Value::Object(out))
 }
 
-/// Adds the reading guide of `layout` to the project notes, unless the
+/// Adds the reading guide of `tests` to the project notes, unless the
 /// notes hold it already.
-fn append_guide(s: &mut Session, layout: SheetLayout) -> Result<(), CommandError> {
-    let guide = patterns::guide_text(layout.tests());
+fn append_guide(s: &mut Session, tests: &BTreeSet<PatternTest>) -> Result<(), CommandError> {
+    let guide = patterns::guide_text(&patterns::guide_tests(tests));
     let notes = &s.doc().document.notes;
     if notes.contains(guide.trim_end()) {
         return Ok(());
@@ -218,31 +152,10 @@ fn append_guide(s: &mut Session, layout: SheetLayout) -> Result<(), CommandError
         format!("{}\n\n{guide}", notes.trim_end())
     };
     if joined.chars().count() > super::notes::MAX_NOTES_CHARS {
-        // The sheet is there; only the notes have no room for the guide.
+        // The pattern is there; only the notes have no room for the guide.
         return Ok(());
     }
     s.doc_mut().document.notes = joined;
-    Ok(())
-}
-
-/// Puts the square sheet's page (not its geometry) in the middle of the
-/// cutting area, and the strip's page at the top-left of it.
-fn place_sheet(
-    s: &mut Session,
-    id: ObjectId,
-    sheet: &Sheet,
-    area: kurbo::Rect,
-) -> Result<(), CommandError> {
-    let o = object_mut(&mut s.doc_mut().document, id)?;
-    let page_centre = kurbo::Point::new(sheet.width_mm / 2.0, sheet.height_mm / 2.0);
-    let at = match sheet.layout {
-        SheetLayout::Square => area.center(),
-        SheetLayout::Strip => kurbo::Point::new(
-            area.x0 + sheet.width_mm / 2.0,
-            area.y0 + sheet.height_mm / 2.0,
-        ),
-    };
-    o.transform.center_mm = at + (o.local_bounds.center() - page_centre);
     Ok(())
 }
 
@@ -253,7 +166,7 @@ command!(
     mutates: true,
     params: TestPatternsParams,
     run: run_test_patterns,
-    description: "Makes the FlatCraft test patterns, to cut on a real machine. Every test has its number cut next to it in small digits (4 mm): 1 peel test (two 20 mm squares, one with a 10 mm triangle inside, one with a 12 mm circle), 2 offset and closure (a 30 mm square, a 25 mm circle and an 8-point star 40 mm wide), 3 small details (slits, bars, islands of 1 to 5 mm in a 15 mm frame, letters 4 to 10 mm high in IBM Plex Sans), 4 an asymmetric F (stem on the left, arms pointing right, 20 mm tall), 5 100 mm rulers with 10 mm ticks, 6 V tips (legs 20 mm), 7 an overcut pair (two 25 mm squares, the left one cut with no overcut; the right one when the material is cut mirrored), 8 circles of radius 0.5 to 25 mm, 9 an S curve. layout 'square' (default) is the full sheet, 280 x 280 mm, every test 10 mm apart, centred in the cutting area: the full check for a new machine or blade. layout 'strip' is the usual check before a job: tests 1 to 6 (tips of 30, 60, 90 and 120 degrees, fewer details, one ruler) on a short strip (under 100 mm) as wide as the cutting area (at least 200 mm), at its top-left; the tests keep their size at every width. The strip needs at least 200 mm of cutting width: on a narrower mat or material it sticks out of the cutting area and the cut is refused. With add_to_document (default true) it is added as the object 'Test patterns' (the square sheet; its square without overcut is the object 'Test patterns, no overcut' with the cut option overcut_mm 0, and the two are grouped) or 'Test strip', and the guide to reading it (what to look at, which setting to change and which way) is added to the project notes. With svg_path the sheet is also written as an SVG file, every test in one file (agents may not write inside the FlatCraft config directory); the per-object overcut does not travel with the file. Returns {layout, width_mm, height_mm, id (when added), no_overcut_id and group_id (square sheet, when added), svg_path (when written)}.",
+    description: "Adds a test pattern, to cut on a real machine before the real job: one object named 'Test pattern' that holds numbered tests. Every test has its number cut next to it in small digits (4 mm), and the numbers never change. The tests, by key and number: peel 1 (two 20 mm squares, one with a 10 mm triangle inside, one with a 12 mm circle), offset 2 (a 30 mm square, a 25 mm circle and an 8-point star 40 mm wide), details 3 (slits and bars 0.3 to 1.5 mm, islands of 1 to 5 mm in a 15 mm frame, letters 4 to 10 mm high in IBM Plex Sans), mirror 4 (an asymmetric F, stem on the left, arms pointing right, 20 mm tall), ruler_x 5 (a 100 mm ruler across, 10 mm ticks), ruler_y 5 (a 100 mm ruler along the feed), tips 6 (V tips of 15 to 170 degrees, legs 20 mm), overcut_pair 7 (two 25 mm squares, the left one cut with no overcut whatever the material says; the right one when the material is cut mirrored), circles 8 (radius 0.5 to 25 mm), s_curve 9 (an S curve) and force_ladder 10 (small squares each cut at its own force; it needs Steps, which FlatCraft does not have yet, so it is refused for now). preset picks the tests: quick_check (default: 1, 2, 3, 4, ruler_x and 6, the usual check before a job), everything (every test, for a new machine or blade) or force_only (the peel test); tests (a list of keys) wins over preset. Size: the tests keep their size and are packed onto a page; give width_mm (the height follows: the least height for that width) or height_mm (the width follows: the least width for that height), not both. The default is the width of the cutting area. A width or height below the smallest the tests allow is refused, and the refusal names the smallest (the widest test plus a 4 mm border; the ruler across makes about 113 mm). With add_to_document (default true) the pattern is added with its page's top-left at the top-left of the cutting area, selected, and the guide to reading its tests (what to look at, which setting to change and which way) is added to the project notes. A pattern is always cut with All lines (every line on its own, so the overcut pair keeps its square without overcut), at its true size and the right way round: object.scale, object.rotate, object.mirror, object.circular_copies, object.link and linked copies refuse it, and object.set_cut_options refuses a change of its mode, strokes or threshold (its overcut can change). Change its tests, ladder or size with object.set_test_pattern. A pattern larger than the cutting area cannot be cut; it is never scaled. With svg_path the pattern is also written as an SVG file (agents may not write inside the FlatCraft config directory); the square without overcut does not travel with the file. A file with width_mm or height_mm needs no plotter. Returns {id (when added), width_mm, height_mm, tests: [key], min_width_mm, min_height_mm, svg_path (when written)}.",
 );
 
 // ---------------------------------------------------------------- tools.test_shape

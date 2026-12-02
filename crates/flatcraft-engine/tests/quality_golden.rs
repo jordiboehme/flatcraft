@@ -73,7 +73,11 @@ fn sheet(knife: &str, blade: f64) -> Sheet {
     };
     let mut session = Session::new(profiles, prefs, false, config.path().to_path_buf());
     run(&mut session, "job.set_plotter", json!({ "id": "golden" }));
-    run(&mut session, "tools.test_patterns", json!({}));
+    run(
+        &mut session,
+        "tools.test_patterns",
+        json!({ "preset": "everything", "width_mm": 280 }),
+    );
     Sheet {
         _config: config,
         _out: out,
@@ -622,6 +626,11 @@ fn no_cross_object_result_has_zero_area_spurs() {
     let mut fails = Vec::new();
     for mode in ["merged_outline", "visible_outline"] {
         let mut s = sheet(HOST, 0.3);
+        // A test pattern is always cut with All lines: its paths as a plain
+        // object, so the weld sees the same shapes.
+        for o in &mut s.session.doc_mut().document.objects {
+            o.test_pattern = None;
+        }
         for f in cross_object_flaws(&mut s.session, mode) {
             fails.push(format!("test sheet, {mode}: {f}"));
         }

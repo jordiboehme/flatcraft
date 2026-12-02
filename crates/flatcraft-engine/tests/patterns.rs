@@ -4,11 +4,11 @@
 use std::collections::BTreeSet;
 use std::time::Instant;
 
+use flatcraft_core::document::ObjectId;
 use flatcraft_core::geometry::{CutPath, bounds};
 use flatcraft_core::test_pattern::{Ladder, PatternSize, PatternTest, Preset, TestPattern};
 use flatcraft_device::ProfileStore;
 use flatcraft_device::gpgl::quantize::to_device;
-use flatcraft_engine::commands::tools::SheetLayout;
 use flatcraft_engine::job;
 use flatcraft_engine::patterns::{
     self, GAP_MM, Item, Layout, MARGIN_MM, NUMBER_MM, TIP_ANGLES, frontier, item_paths, items,
@@ -742,23 +742,6 @@ fn pattern_svg_paths_match_the_layout() {
 
 // ---------------------------------------------------------------- commands
 
-/// The pattern the `tools.test_patterns` bridge makes for `layout` on a
-/// cutting area `width` mm wide (Task 6 replaces the layout parameter).
-fn bridge_pattern(layout: SheetLayout, width: f64) -> TestPattern {
-    match layout {
-        SheetLayout::Square => TestPattern {
-            tests: Preset::Everything.tests(false),
-            size: PatternSize::Width(280.0),
-            ladder: LADDER,
-        },
-        SheetLayout::Strip => TestPattern {
-            tests: quick(),
-            size: PatternSize::Width(width),
-            ladder: LADDER,
-        },
-    }
-}
-
 /// A session whose plotter is the Cameo 2 with one more medium: a roll
 /// fed without a mat, `width` mm wide, selected.
 fn narrow_roll_session(dir: &tempfile::TempDir, width: f64) -> Session {
@@ -780,29 +763,705 @@ fn narrow_roll_session(dir: &tempfile::TempDir, width: f64) -> Session {
     s
 }
 
+/// The cutting area of the active document, as `document.state` says.
+fn area_of(s: &mut Session) -> Rect {
+    let state = run(s, "document.state", json!({}));
+    let a = &state["cutting_area_mm"];
+    let v = |k: &str| a[k].as_f64().unwrap();
+    Rect::new(v("x0"), v("y0"), v("x1"), v("y1"))
+}
+
+/// The top-left of the page of object `id` on the mat.
+fn page_top_left(s: &Session, id: u64) -> Point {
+    let o = s.doc().document.get(ObjectId(id)).unwrap();
+    o.transform.affine(o.local_bounds) * o.frame.origin()
+}
+
+/// The pattern of object `id`.
+fn pattern_of(s: &Session, id: u64) -> TestPattern {
+    s.doc()
+        .document
+        .get(ObjectId(id))
+        .unwrap()
+        .test_pattern
+        .clone()
+        .expect("a test pattern")
+}
+
+/// The error text of a command that must fail.
+fn refused(s: &mut Session, id: &str, params: Value) -> String {
+    match s.execute(id, params.clone(), Origin::User) {
+        Ok(r) => panic!("{id} {params} must fail, gave {r}"),
+        Err(e) => e.to_string(),
+    }
+}
+
+/// Adds the default pattern (Quick check, full width) and returns its id.
+fn add_quick(s: &mut Session) -> u64 {
+    run(s, "tools.test_patterns", json!({}))["id"]
+        .as_u64()
+        .unwrap()
+}
+
+/// A plain square object, `side` mm, at the top-left of the SVG page.
+fn add_square(s: &mut Session, side: f64) -> u64 {
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{side}mm" height="{side}mm" viewBox="0 0 {side} {side}"><rect x="0" y="0" width="{side}" height="{side}"/></svg>"#
+    );
+    run(
+        s,
+        "object.import_svg",
+        json!({ "svg": svg, "name": "square" }),
+    )["id"]
+        .as_u64()
+        .unwrap()
+}
+
+/// What a refused command must leave as it was: the document as saved,
+/// and every object's geometry.
+fn doc_key(s: &Session) -> (Value, Vec<Vec<CutPath>>) {
+    let doc = &s.doc().document;
+    (
+        serde_json::to_value(doc).unwrap(),
+        doc.objects.iter().map(|o| (*o.geometry).clone()).collect(),
+    )
+}
+
+/// The smallest size a refusal names: rounded up to 0.1 mm, so typing it
+/// is accepted.
+fn smallest_text(v: f64) -> String {
+    format!("{:.1} mm", (v * 10.0).ceil() / 10.0)
+}
+
 #[test]
-fn without_a_mat_the_strip_follows_the_cutting_area() {
-    // The preset roll without a mat: the strip is as wide as its cutting
+fn test_patterns_adds_one_quick_check_at_full_width() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let area = area_of(&mut s);
+    let r = run(&mut s, "tools.test_patterns", json!({}));
+    let id = r["id"].as_u64().unwrap();
+    assert!(r.get("svg_path").is_none());
+    let doc = &s.doc().document;
+    assert_eq!(doc.objects.len(), 1);
+    let o = &doc.objects[0];
+    assert_eq!(o.id.0, id);
+    assert_eq!(o.name, "Test pattern");
+    let p = o.test_pattern.clone().unwrap();
+    assert_eq!(p.tests, quick());
+    assert_eq!(p.size, PatternSize::Width(area.width()));
+    assert_eq!(r["width_mm"].as_f64().unwrap(), area.width(), "{r}");
+    assert_eq!(o.frame.width(), area.width());
+    assert_eq!(r["height_mm"].as_f64().unwrap(), o.frame.height(), "{r}");
+    let keys: Vec<&str> = quick().iter().map(|t| t.key()).collect();
+    assert_eq!(r["tests"], json!(keys));
+    let f = frontier(&p.tests, &p.ladder);
+    assert_eq!(r["min_width_mm"].as_f64().unwrap(), f.min_width());
+    assert_eq!(r["min_height_mm"].as_f64().unwrap(), f.min_height());
+    // The page's top-left is the cutting area's top-left.
+    let at = page_top_left(&s, id);
+    assert!((at - area.origin()).hypot() < 1e-9, "{at:?} {area:?}");
+    assert_eq!(
+        s.doc().selection.iter().map(|i| i.0).collect::<Vec<_>>(),
+        vec![id]
+    );
+    let notes = &s.doc().document.notes;
+    assert!(notes.contains(&patterns::guide_text(&[1, 2, 3, 4, 5, 6])));
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.doc().document.objects.is_empty());
+}
+
+#[test]
+fn the_ladder_starts_from_the_material_force() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = add_quick(&mut s);
+    let job = &s.doc().document.job;
+    let plotter = s.profiles.plotter(&job.plotter_id).unwrap();
+    let material = s
+        .profiles
+        .material(&job.material_id)
+        .unwrap()
+        .for_plotter(&plotter.id);
+    assert_eq!(
+        pattern_of(&s, id).ladder,
+        Ladder::default_for(material.force, plotter.force_range)
+    );
+}
+
+#[test]
+fn test_patterns_takes_tests_and_a_height() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let r = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "tests": ["peel", "circles"], "height_mm": 80 }),
+    );
+    let id = r["id"].as_u64().unwrap();
+    let p = pattern_of(&s, id);
+    assert_eq!(
+        p.tests,
+        BTreeSet::from([PatternTest::Peel, PatternTest::Circles])
+    );
+    assert_eq!(p.size, PatternSize::Height(80.0));
+    assert_eq!(r["height_mm"].as_f64().unwrap(), 80.0, "{r}");
+    let want = frontier(&p.tests, &p.ladder).for_height(80.0).page.x;
+    assert_eq!(r["width_mm"].as_f64().unwrap(), want, "{r}");
+    assert_eq!(r["tests"], json!(["peel", "circles"]));
+    // The guide holds the tests that are on.
+    let notes = &s.doc().document.notes;
+    assert!(notes.contains(&patterns::guide_text(&[1, 8])), "{notes}");
+    // tests wins over preset.
+    let r = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "preset": "everything", "tests": ["mirror"] }),
+    );
+    assert_eq!(r["tests"], json!(["mirror"]));
+}
+
+#[test]
+fn test_patterns_takes_a_preset() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    for (preset, want) in [
+        ("quick_check", Preset::QuickCheck),
+        ("everything", Preset::Everything),
+        ("force_only", Preset::ForceOnly),
+    ] {
+        let r = run(&mut s, "tools.test_patterns", json!({ "preset": preset }));
+        let p = pattern_of(&s, r["id"].as_u64().unwrap());
+        assert_eq!(p.tests, want.tests(false), "{preset}");
+    }
+    let e = s
+        .execute(
+            "tools.test_patterns",
+            json!({ "preset": "round" }),
+            Origin::User,
+        )
+        .unwrap_err();
+    assert!(matches!(e, CommandError::InvalidParams(_)), "{e}");
+    let e = s
+        .execute(
+            "tools.test_patterns",
+            json!({ "layout": "strip" }),
+            Origin::User,
+        )
+        .unwrap_err();
+    assert!(matches!(e, CommandError::InvalidParams(_)), "{e}");
+    // The schema names the presets.
+    let schema = registry::get("tools.test_patterns")
+        .unwrap()
+        .params_schema();
+    let text = serde_json::to_string(&schema).unwrap();
+    for word in ["quick_check", "everything", "force_only"] {
+        assert!(text.contains(word), "{word}: {text}");
+    }
+}
+
+#[test]
+fn width_and_height_together_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let both = json!({ "width_mm": 200, "height_mm": 100 });
+    let e = refused(&mut s, "tools.test_patterns", both.clone());
+    assert!(e.contains("width_mm") && e.contains("height_mm"), "{e}");
+    assert!(s.doc().document.objects.is_empty());
+    let id = add_quick(&mut s);
+    let before = pattern_of(&s, id);
+    let mut params = both;
+    params["id"] = json!(id);
+    let e = refused(&mut s, "object.set_test_pattern", params);
+    assert!(e.contains("width_mm") && e.contains("height_mm"), "{e}");
+    assert_eq!(pattern_of(&s, id), before);
+    // At least one field.
+    let e = refused(&mut s, "object.set_test_pattern", json!({ "id": id }));
+    assert!(e.contains("at least one"), "{e}");
+}
+
+#[test]
+fn an_unknown_test_key_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let e = refused(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "tests": ["peel", "wobble"] }),
+    );
+    assert!(e.contains("wobble"), "{e}");
+    for t in PatternTest::ALL {
+        assert!(e.contains(t.key()), "{e} lists {}", t.key());
+    }
+    assert!(s.doc().document.objects.is_empty());
+    let id = add_quick(&mut s);
+    for field in ["enable", "disable"] {
+        let e = refused(
+            &mut s,
+            "object.set_test_pattern",
+            json!({ "id": id, field: ["wobble"] }),
+        );
+        assert!(e.contains("wobble") && e.contains("s_curve"), "{e}");
+    }
+    // An empty list is no pattern.
+    let e = refused(&mut s, "tools.test_patterns", json!({ "tests": [] }));
+    assert!(e.contains("at least one test"), "{e}");
+}
+
+#[test]
+fn a_size_below_the_smallest_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let f = frontier(&quick(), &LADDER);
+    let e = refused(&mut s, "tools.test_patterns", json!({ "width_mm": 50 }));
+    assert!(e.contains(&smallest_text(f.min_width())), "{e}");
+    let e = refused(&mut s, "tools.test_patterns", json!({ "height_mm": 5 }));
+    assert!(e.contains(&smallest_text(f.min_height())), "{e}");
+    assert!(s.doc().document.objects.is_empty());
+    let id = add_quick(&mut s);
+    let before = pattern_of(&s, id);
+    let e = refused(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "width_mm": 50 }),
+    );
+    assert!(e.contains(&smallest_text(f.min_width())), "{e}");
+    assert_eq!(pattern_of(&s, id), before);
+    // The size the refusal names is accepted.
+    let named = (f.min_width() * 10.0).ceil() / 10.0;
+    let r = run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "width_mm": named }),
+    );
+    assert_eq!(r["width_mm"].as_f64().unwrap(), named, "{r}");
+    // A size that is no number of mm is refused too.
+    for bad in [json!(0), json!(-10)] {
+        refused(
+            &mut s,
+            "object.set_test_pattern",
+            json!({ "id": id, "height_mm": bad }),
+        );
+    }
+}
+
+#[test]
+fn a_default_width_below_the_smallest_is_held_at_the_smallest() {
+    // A roll narrower than the smallest Quick check: the width was not set
+    // on purpose, so it is not refused; the page is the smallest, and the
+    // report says it does not fit.
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = narrow_roll_session(&dir, 100.0);
+    let r = run(&mut s, "tools.test_patterns", json!({}));
+    let min = frontier(&quick(), &LADDER).min_width();
+    assert!(min > 90.0);
+    assert_eq!(r["width_mm"].as_f64().unwrap(), min, "{r}");
+}
+
+#[test]
+fn the_force_ladder_waits_for_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let text = "The force ladder needs Steps, which FlatCraft does not have yet.";
+    let id = add_quick(&mut s);
+    let before = pattern_of(&s, id);
+    let e = refused(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "enable": ["force_ladder"] }),
+    );
+    assert!(e.contains(text), "{e}");
+    assert_eq!(pattern_of(&s, id), before);
+    let e = refused(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "tests": ["peel", "force_ladder"] }),
+    );
+    assert!(e.contains(text), "{e}");
+    // The presets leave it out until then.
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "preset": "force_only" }),
+    );
+    assert_eq!(
+        pattern_of(&s, id).tests,
+        BTreeSet::from([PatternTest::Peel])
+    );
+}
+
+#[test]
+fn the_last_test_cannot_be_switched_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let r = run(&mut s, "tools.test_patterns", json!({ "tests": ["peel"] }));
+    let id = r["id"].as_u64().unwrap();
+    let before = pattern_of(&s, id);
+    let e = refused(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "disable": ["peel"] }),
+    );
+    assert!(
+        e.contains("A test pattern needs at least one test. Delete the object if you want none."),
+        "{e}"
+    );
+    assert_eq!(pattern_of(&s, id), before);
+}
+
+#[test]
+fn set_test_pattern_refuses_an_object_that_is_no_pattern() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = add_square(&mut s, 20.0);
+    let e = refused(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "preset": "everything" }),
+    );
+    assert!(e.contains("not a test pattern"), "{e}");
+}
+
+#[test]
+fn set_test_pattern_order_is_preset_enable_disable_ladder_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = add_quick(&mut s);
+    let r = run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "preset": "everything", "disable": ["ruler_y"], "width_mm": 200 }),
+    );
+    let mut want = Preset::Everything.tests(false);
+    want.remove(&PatternTest::RulerY);
+    let p = pattern_of(&s, id);
+    assert_eq!(p.tests, want);
+    assert_eq!(p.size, PatternSize::Width(200.0));
+    assert_eq!(r["width_mm"].as_f64().unwrap(), 200.0, "{r}");
+    assert_eq!(r["id"].as_u64().unwrap(), id);
+    // enable comes after the preset, disable after enable.
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "preset": "quick_check", "enable": ["circles", "s_curve"], "disable": ["s_curve"] }),
+    );
+    let mut want = quick();
+    want.insert(PatternTest::Circles);
+    assert_eq!(pattern_of(&s, id).tests, want);
+    // The ladder is set too, and stays inside the plotter's forces.
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "ladder": { "start_force": 10, "step": 3, "count": 4 } }),
+    );
+    assert_eq!(
+        pattern_of(&s, id).ladder,
+        Ladder {
+            start_force: 10,
+            step: 3,
+            count: 4
+        }
+    );
+    // The size switches sides.
+    let r = run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "height_mm": 150 }),
+    );
+    assert_eq!(pattern_of(&s, id).size, PatternSize::Height(150.0));
+    assert_eq!(r["height_mm"].as_f64().unwrap(), 150.0, "{r}");
+}
+
+#[test]
+fn one_undo_puts_the_pattern_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = add_quick(&mut s);
+    // Not at the area's corner, so the anchor is seen.
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [id], "dx_mm": 12.5, "dy_mm": 30.0 }),
+    );
+    let snapshot = |s: &Session| {
+        let o = s.doc().document.get(ObjectId(id)).unwrap();
+        (
+            o.test_pattern.clone().unwrap(),
+            (*o.geometry).clone(),
+            page_top_left(s, id),
+        )
+    };
+    let first = snapshot(&s);
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "preset": "everything" }),
+    );
+    let second = snapshot(&s);
+    assert_ne!(second.0, first.0);
+    // The page keeps its top-left.
+    assert!((second.2 - first.2).hypot() < 1e-9);
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "width_mm": 200 }),
+    );
+    assert!((snapshot(&s).2 - first.2).hypot() < 1e-9);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(snapshot(&s), second);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(snapshot(&s), first);
+}
+
+#[test]
+fn ladder_values_are_checked_against_the_plotter() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = add_quick(&mut s);
+    let before = pattern_of(&s, id);
+    let e = refused(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "ladder": { "start_force": 30, "step": 2, "count": 5 } }),
+    );
+    assert!(e.contains("38") && e.contains("33"), "{e}");
+    for bad in [
+        json!({ "start_force": 10, "step": 2, "count": 9 }),
+        json!({ "start_force": 10, "step": 0, "count": 5 }),
+        json!({ "start_force": 0, "step": 2, "count": 5 }),
+    ] {
+        refused(
+            &mut s,
+            "object.set_test_pattern",
+            json!({ "id": id, "ladder": bad }),
+        );
+    }
+    assert_eq!(pattern_of(&s, id), before);
+}
+
+#[test]
+fn transform_commands_refuse_a_test_pattern() {
+    use flatcraft_engine::commands::object::{PATTERN_IN_MIXED, PATTERN_LOCKED};
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = add_quick(&mut s);
+    let other = add_square(&mut s, 20.0);
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [other], "dy_mm": 150 }),
+    );
+    let calls = |ids: Value| {
+        [
+            ("object.scale", json!({ "ids": ids, "factor": 2 })),
+            ("object.scale", json!({ "ids": ids, "factor": 1 })),
+            ("object.rotate", json!({ "ids": ids, "degrees": 90 })),
+            ("object.rotate", json!({ "ids": ids, "angle_deg": 0 })),
+            ("object.mirror", json!({ "ids": ids, "axis": "horizontal" })),
+            ("object.circular_copies", json!({ "ids": ids, "count": 4 })),
+            ("object.link", json!({ "ids": ids })),
+        ]
+    };
+    let before = doc_key(&s);
+    for (ids, reason) in [
+        (json!([id]), PATTERN_LOCKED),
+        (json!([id, other]), PATTERN_IN_MIXED),
+        (json!([other, id]), PATTERN_IN_MIXED),
+    ] {
+        for (cmd, params) in calls(ids.clone()) {
+            let e = s.execute(cmd, params.clone(), Origin::User).unwrap_err();
+            assert!(matches!(e, CommandError::Refused(_)), "{cmd} {params}: {e}");
+            assert!(e.to_string().contains(reason), "{cmd} {params}: {e}");
+            assert_eq!(doc_key(&s), before, "{cmd} {params}");
+        }
+    }
+    // A group holding the pattern, and the selection, count too.
+    let g = run(&mut s, "object.group", json!({ "ids": [id, other] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let e = refused(
+        &mut s,
+        "object.rotate",
+        json!({ "ids": [g], "degrees": 90 }),
+    );
+    assert!(e.contains(PATTERN_IN_MIXED), "{e}");
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "object.select", json!({ "ids": [id] }));
+    let e = refused(&mut s, "object.mirror", json!({ "axis": "vertical" }));
+    assert!(e.contains(PATTERN_LOCKED), "{e}");
+    // mirror's follow list counts too.
+    let e = refused(
+        &mut s,
+        "object.mirror",
+        json!({ "ids": [other], "axis": "horizontal", "mirrored": true, "follow": [id] }),
+    );
+    assert!(e.contains(PATTERN_IN_MIXED), "{e}");
+    // The texts are plain words.
+    for t in [PATTERN_LOCKED, PATTERN_IN_MIXED] {
+        assert!(!t.contains('\u{2014}'), "{t}");
+    }
+    // Moving works.
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [id], "dx_mm": 1, "dy_mm": 1 }),
+    );
+}
+
+#[test]
+fn cut_mode_is_fixed_but_overcut_is_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = add_quick(&mut s);
+    let other = add_square(&mut s, 20.0);
+    let before = doc_key(&s);
+    for params in [
+        json!({ "ids": [id], "mode": "merged_outline" }),
+        json!({ "ids": [id], "strokes": "outline" }),
+        json!({ "ids": [id], "auto_threshold_mm": 2 }),
+        json!({ "ids": [other, id], "mode": "visible_outline", "overcut_mm": 1 }),
+    ] {
+        let e = refused(&mut s, "object.set_cut_options", params.clone());
+        assert!(e.contains("All lines"), "{params}: {e}");
+        assert_eq!(doc_key(&s), before, "{params}");
+    }
+    // What the pattern has already is no change.
+    run(
+        &mut s,
+        "object.set_cut_options",
+        json!({ "ids": [id], "mode": "all_lines", "strokes": "auto", "auto_threshold_mm": "blade" }),
+    );
+    run(
+        &mut s,
+        "object.set_cut_options",
+        json!({ "ids": [id], "overcut_mm": 1 }),
+    );
+    let o = s.doc().document.get(ObjectId(id)).unwrap();
+    assert_eq!(o.cut.overcut_mm, Some(1.0));
+    assert_eq!(o.cut.mode, flatcraft_core::document::CutMode::AllLines);
+}
+
+#[test]
+fn duplicate_makes_an_independent_pattern() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = add_quick(&mut s);
+    let r = run(&mut s, "object.duplicate", json!({ "ids": [id] }));
+    let copy = r["ids"][0].as_u64().unwrap();
+    assert_eq!(pattern_of(&s, copy), pattern_of(&s, id));
+    assert_eq!(
+        s.doc().document.get(ObjectId(copy)).unwrap().link_group,
+        None
+    );
+    let original = s.doc().document.get(ObjectId(id)).unwrap().clone();
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": copy, "preset": "everything" }),
+    );
+    let now = s.doc().document.get(ObjectId(id)).unwrap();
+    assert_eq!(now.test_pattern, original.test_pattern);
+    assert_eq!(*now.geometry, *original.geometry);
+    assert_eq!(pattern_of(&s, copy).tests, Preset::Everything.tests(false));
+    // object.copies without linked makes independent copies too.
+    let r = run(&mut s, "object.copies", json!({ "id": id, "count": 1 }));
+    let copy = r["ids"][0].as_u64().unwrap();
+    assert_eq!(
+        s.doc().document.get(ObjectId(copy)).unwrap().link_group,
+        None
+    );
+    assert_eq!(pattern_of(&s, copy), pattern_of(&s, id));
+}
+
+#[test]
+fn linked_copies_of_a_pattern_are_refused() {
+    use flatcraft_engine::commands::object::PATTERN_LOCKED;
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = add_quick(&mut s);
+    let before = doc_key(&s);
+    for (cmd, params) in [
+        (
+            "object.copies",
+            json!({ "id": id, "count": 2, "linked": true }),
+        ),
+        (
+            "object.circular_copies",
+            json!({ "ids": [id], "count": 3, "linked": true }),
+        ),
+    ] {
+        let e = refused(&mut s, cmd, params);
+        assert!(e.contains(PATTERN_LOCKED), "{cmd}: {e}");
+        assert_eq!(doc_key(&s), before, "{cmd}");
+    }
+    // object.duplicate has no linked copies at all: a copy of an object
+    // that is no linked copy is independent, so linked is no field there.
+    let e = s
+        .execute(
+            "object.duplicate",
+            json!({ "ids": [id], "linked": true }),
+            Origin::User,
+        )
+        .unwrap_err();
+    assert!(matches!(e, CommandError::InvalidParams(_)), "{e}");
+    assert_eq!(doc_key(&s), before);
+}
+
+#[test]
+fn document_state_lists_the_pattern() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let r = run(&mut s, "tools.test_patterns", json!({ "width_mm": 250 }));
+    let state = run(&mut s, "document.state", json!({}));
+    let o = state["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == r["id"])
+        .unwrap();
+    assert_eq!(o["kind"], "test_pattern");
+    assert_eq!(o["test_pattern"]["size"], json!({ "width_mm": 250.0 }));
+    assert_eq!(o["test_pattern"]["width_mm"], r["width_mm"]);
+    assert_eq!(o["test_pattern"]["height_mm"], r["height_mm"]);
+    assert_eq!(o["test_pattern"]["min_width_mm"], r["min_width_mm"]);
+    assert_eq!(o["test_pattern"]["tests"], r["tests"]);
+}
+
+#[test]
+fn test_patterns_writes_no_preferences() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let prefs = s.prefs.clone();
+    let id = add_quick(&mut s);
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "preset": "everything" }),
+    );
+    assert_eq!(s.prefs, prefs);
+}
+
+#[test]
+fn without_a_mat_the_pattern_follows_the_cutting_area() {
+    // The preset roll without a mat: the pattern is as wide as its cutting
     // area.
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
     run(&mut s, "job.set_media", json!({ "id": "no-mat" }));
     let state = run(&mut s, "document.state", json!({}));
     assert_eq!(state["mat"]["kind"], "no_mat");
-    let area = &state["cutting_area_mm"];
-    let width = area["x1"].as_f64().unwrap() - area["x0"].as_f64().unwrap();
-    let r = run(&mut s, "tools.test_patterns", json!({ "layout": "strip" }));
+    let width = area_of(&mut s).width();
+    let r = run(&mut s, "tools.test_patterns", json!({}));
     assert_eq!(r["width_mm"].as_f64().unwrap(), width, "{r}");
-    // A wider roll, a wider strip.
+    // A wider roll, a wider pattern.
     let dir = tempfile::tempdir().unwrap();
     let mut s = narrow_roll_session(&dir, 500.0);
-    let r = run(&mut s, "tools.test_patterns", json!({ "layout": "strip" }));
+    let r = run(&mut s, "tools.test_patterns", json!({}));
     assert_eq!(r["width_mm"].as_f64().unwrap(), 490.0, "{r}");
     // A narrow roll (cutting area 140 mm): the pattern fits it, never
     // narrower than its widest test.
     let dir = tempfile::tempdir().unwrap();
     let mut s = narrow_roll_session(&dir, 150.0);
-    let r = run(&mut s, "tools.test_patterns", json!({ "layout": "strip" }));
+    let r = run(&mut s, "tools.test_patterns", json!({}));
     let min = frontier(&quick(), &LADDER).min_width();
     assert!(min <= 140.0, "{min}");
     assert_eq!(r["width_mm"].as_f64().unwrap(), 140.0, "{r}");
@@ -821,7 +1480,7 @@ fn the_strip_says_it_needs_200_mm_of_cutting_width() {
     // why instead of offering to scale the tests.
     let dir = tempfile::tempdir().unwrap();
     let mut s = narrow_roll_session(&dir, 150.0);
-    run(&mut s, "tools.test_patterns", json!({ "layout": "strip" }));
+    run(&mut s, "tools.test_patterns", json!({}));
     let r = run(&mut s, "job.preview", json!({}));
     assert_eq!(r["ready"], false, "{r}");
     let issue = r["issues"]
@@ -839,51 +1498,6 @@ fn the_strip_says_it_needs_200_mm_of_cutting_width() {
 }
 
 #[test]
-fn tools_test_patterns_takes_a_layout() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut s = session(&dir);
-    let out = tempfile::tempdir().unwrap();
-    for (layout, name) in [("strip", "strip.svg"), ("square", "square.svg")] {
-        let path = out.path().join(name);
-        let r = run(
-            &mut s,
-            "tools.test_patterns",
-            json!({ "layout": layout, "add_to_document": false, "svg_path": path }),
-        );
-        assert_eq!(r["layout"], json!(layout));
-        let want = match layout {
-            "strip" => {
-                pattern_svg(&bridge_pattern(
-                    SheetLayout::Strip,
-                    r["width_mm"].as_f64().unwrap(),
-                ))
-                .0
-            }
-            _ => pattern_svg(&bridge_pattern(SheetLayout::Square, 0.0)).0,
-        };
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), want);
-    }
-    // The default is the square sheet.
-    let r = run(&mut s, "tools.test_patterns", json!({}));
-    assert_eq!(r["layout"], json!("square"));
-    assert_eq!(r["width_mm"], json!(280.0));
-    let e = s
-        .execute(
-            "tools.test_patterns",
-            json!({ "layout": "round" }),
-            Origin::User,
-        )
-        .unwrap_err();
-    assert!(matches!(e, CommandError::InvalidParams(_)), "{e}");
-    // The schema names both layouts.
-    let schema = registry::get("tools.test_patterns")
-        .unwrap()
-        .params_schema();
-    let text = serde_json::to_string(&schema).unwrap();
-    assert!(text.contains("strip") && text.contains("square"), "{text}");
-}
-
-#[test]
 fn the_sheet_brings_its_reading_guide_into_the_notes() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
@@ -892,16 +1506,41 @@ fn the_sheet_brings_its_reading_guide_into_the_notes() {
         "document.append_notes",
         json!({ "text": "Blue vinyl, shiny side up." }),
     );
-    run(&mut s, "tools.test_patterns", json!({ "layout": "strip" }));
+    run(&mut s, "tools.test_patterns", json!({}));
     let notes = s.doc().document.notes.clone();
     assert!(notes.starts_with("Blue vinyl, shiny side up."), "{notes}");
     assert!(notes.contains(&patterns::guide_text(&[1, 2, 3, 4, 5, 6])));
     assert!(notes.contains(patterns::GUIDE_TITLE));
-    assert!(!notes.contains("Overcut pair"), "the strip has no test 7");
-    // Twice the same sheet: the guide is there once.
-    run(&mut s, "tools.test_patterns", json!({ "layout": "strip" }));
+    assert!(
+        !notes.contains("Overcut pair"),
+        "the Quick check has no test 7"
+    );
+    // Twice the same pattern: the guide is there once.
+    run(&mut s, "tools.test_patterns", json!({}));
     assert_eq!(s.doc().document.notes, notes);
     assert!(!notes.contains('\u{2014}'));
+}
+
+#[test]
+fn the_description_names_presets_sizes_and_refusals() {
+    let description = registry::get("tools.test_patterns").unwrap().description();
+    for word in [
+        "quick_check",
+        "everything",
+        "force_only",
+        "width_mm",
+        "height_mm",
+        "All lines",
+        "object.set_test_pattern",
+        "Steps",
+    ] {
+        assert!(description.contains(word), "{word}: {description}");
+    }
+    let set = registry::get("object.set_test_pattern").unwrap();
+    assert!(set.mutates_document());
+    for d in [description, set.description()] {
+        assert!(!d.contains('\u{2014}'), "{d}");
+    }
 }
 
 #[test]
@@ -932,34 +1571,26 @@ fn each_guide_line_names_a_setting() {
 }
 
 #[test]
-fn the_overcut_pair_cuts_one_square_without_overcut() {
+fn the_overcut_pair_is_one_object() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
-    let r = run(&mut s, "tools.test_patterns", json!({}));
-    let main = r["id"].as_u64().unwrap();
-    let zero = r["no_overcut_id"].as_u64().unwrap();
+    let r = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "preset": "everything" }),
+    );
+    let id = r["id"].as_u64().unwrap();
     let doc = &s.doc().document;
-    assert_eq!(doc.objects.len(), 2);
-    let z = doc.get(flatcraft_core::document::ObjectId(zero)).unwrap();
-    assert_eq!(z.name, "Test patterns, no overcut");
-    assert_eq!(z.cut.overcut_mm, Some(0.0));
-    let m = doc.get(flatcraft_core::document::ObjectId(main)).unwrap();
-    assert_eq!(m.cut.overcut_mm, None);
-    // Both lie where they lie on the sheet: the pair side by side.
-    let zb = bounds(&z.placed_paths()).unwrap();
-    let ob = bounds_of(
-        &m.placed_paths()
-            .iter()
-            .filter(|p| p.label.as_deref() == Some("flatcraft-sheet-7-overcut-material"))
-            .collect::<Vec<_>>(),
-    );
-    assert!((ob.x0 - zb.x1 - 10.0).abs() < 1e-3 && (ob.y0 - zb.y0).abs() < 1e-3);
-    // The two are one group, and one undo step.
-    let group = r["group_id"].as_u64().unwrap();
-    assert!(
-        doc.tree()
-            .is_group(flatcraft_core::document::ObjectId(group))
-    );
+    // No second object for the square without overcut, and no group: the
+    // job cuts that square without overcut inside the one object.
+    assert_eq!(doc.objects.len(), 1);
+    assert!(doc.groups.is_empty());
+    let o = &doc.objects[0];
+    assert_eq!(o.id.0, id);
+    assert_eq!(o.cut.overcut_mm, None);
+    for label in ["7-overcut-0", "7-overcut-material"] {
+        assert!(!labelled(&o.geometry, label).is_empty(), "{label}");
+    }
     run(&mut s, "edit.undo", json!({}));
     assert!(s.doc().document.objects.is_empty());
 }
@@ -1360,37 +1991,6 @@ fn preview_command_checks_max_px() {
 }
 
 #[test]
-fn test_patterns_adds_a_centred_object() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut s = session(&dir);
-    let r = run(&mut s, "tools.test_patterns", json!({}));
-    let id = r["id"].as_u64().unwrap();
-    assert!(r.get("svg_path").is_none());
-    let doc = &s.doc().document;
-    // The sheet, and its square cut without overcut.
-    assert_eq!(doc.objects.len(), 2);
-    let o = &doc.objects[0];
-    assert_eq!(o.id.0, id);
-    assert_eq!(o.name, "Test patterns");
-    // The 280 mm wide page is centred in the cutting area (5..299.8 by
-    // 5..299.8 on the 12 inch mat).
-    let page = layout(&bridge_pattern(SheetLayout::Square, 0.0)).page;
-    let b = o.placed_paths();
-    let b = bounds(&b).unwrap();
-    // The tests start at the margin, so on the mat 4 mm inside the centred page.
-    let centre = (5.0 + 299.8) / 2.0;
-    assert!(
-        (b.x0 - (centre - page.x / 2.0 + MARGIN_MM)).abs() < 1e-3,
-        "{b:?}"
-    );
-    assert!(
-        (b.y0 - (centre - page.y / 2.0 + MARGIN_MM)).abs() < 1e-3,
-        "{b:?}"
-    );
-    assert!(s.doc().undo.can_undo());
-}
-
-#[test]
 fn test_patterns_writes_the_svg_atomically() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
@@ -1403,9 +2003,17 @@ fn test_patterns_writes_the_svg_atomically() {
     );
     assert!(r.get("id").is_none());
     assert_eq!(r["svg_path"].as_str().unwrap(), path.to_str().unwrap());
+    // The Quick check as wide as the cutting area.
+    let area = area_of(&mut s);
+    assert_eq!(r["width_mm"].as_f64().unwrap(), area.width(), "{r}");
+    let want = TestPattern {
+        tests: quick(),
+        size: PatternSize::Width(area.width()),
+        ladder: LADDER,
+    };
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
-        pattern_svg(&bridge_pattern(SheetLayout::Square, 0.0)).0
+        pattern_svg(&want).0
     );
     assert!(s.doc().document.objects.is_empty());
     // Only a file was written: the document is unchanged.
@@ -1416,14 +2024,14 @@ fn test_patterns_writes_the_svg_atomically() {
 }
 
 #[test]
-fn test_patterns_refuses_agent_writes_into_the_config_dir() {
+fn agent_svg_path_in_config_dir_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
     let path = dir.path().join("sheet.svg");
     let e = s
         .execute(
             "tools.test_patterns",
-            json!({ "add_to_document": false, "svg_path": path }),
+            json!({ "preset": "everything", "width_mm": 280, "add_to_document": false, "svg_path": path }),
             Origin::Agent,
         )
         .unwrap_err();
@@ -1433,7 +2041,7 @@ fn test_patterns_refuses_agent_writes_into_the_config_dir() {
     run(
         &mut s,
         "tools.test_patterns",
-        json!({ "add_to_document": false, "svg_path": path }),
+        json!({ "preset": "everything", "width_mm": 280, "add_to_document": false, "svg_path": path }),
     );
     assert!(path.exists());
 }
@@ -1501,7 +2109,7 @@ fn preview_draws_a_skipped_object_dimmed() {
 }
 
 #[test]
-fn the_square_sheet_as_a_file_needs_no_cutting_area() {
+fn a_sized_pattern_as_a_file_needs_no_cutting_area() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
     // The plotter is gone: there is no cutting area.
@@ -1511,17 +2119,22 @@ fn the_square_sheet_as_a_file_needs_no_cutting_area() {
     run(
         &mut s,
         "tools.test_patterns",
-        json!({ "add_to_document": false, "svg_path": path }),
+        json!({ "preset": "everything", "width_mm": 280, "add_to_document": false, "svg_path": path }),
     );
+    let want = TestPattern {
+        tests: Preset::Everything.tests(false),
+        size: PatternSize::Width(280.0),
+        ladder: LADDER,
+    };
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
-        pattern_svg(&bridge_pattern(SheetLayout::Square, 0.0)).0
+        pattern_svg(&want).0
     );
-    // The strip takes its width from the cutting area, so it needs one.
+    // Without a size the pattern takes the cutting width, so it needs one.
     assert!(
         s.execute(
             "tools.test_patterns",
-            json!({ "layout": "strip", "add_to_document": false, "svg_path": path }),
+            json!({ "add_to_document": false, "svg_path": path }),
             Origin::User,
         )
         .is_err()

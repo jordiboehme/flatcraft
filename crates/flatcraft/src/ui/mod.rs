@@ -374,7 +374,7 @@ pub enum Action {
     /// The answer to the Test patterns card: a new project with this
     /// test sheet.
     // Task 8: bridge, becomes a unit variant.
-    TestPatterns(flatcraft_engine::commands::tools::SheetLayout),
+    TestPatterns(SheetLayout),
     /// Make this document the active one.
     Switch(u64),
     /// Close this document.
@@ -1790,7 +1790,7 @@ impl FlatCraftApp {
             Action::TestPatterns(layout) => {
                 self.ui.test_choice = false;
                 if let Some(doc_id) = self.new_project() {
-                    self.run_on(doc_id, "tools.test_patterns", json!({ "layout": layout }));
+                    self.run_on(doc_id, "tools.test_patterns", layout.params());
                 }
             }
             Action::Send { doc_id, plotter_id } => {
@@ -3156,11 +3156,30 @@ pub const STAY_WAITING_HINT: &str = "Stay in FlatCraft. The agent's request keep
 pub const ALLOW_HINT: &str = "Send this cut to the plotter now. Check the mat and the blade first.";
 pub const DENY_HINT: &str = "Say no. Nothing is sent and the request is dropped.";
 
+// Task 8: bridge, the Strip or Square choice goes away with the dialog.
+/// The answer of Home's Test patterns question.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SheetLayout {
+    /// The Quick check as wide as the cutting area.
+    Strip,
+    /// Every test, 280 mm wide.
+    Square,
+}
+
+impl SheetLayout {
+    /// The `tools.test_patterns` parameters of this answer.
+    fn params(self) -> serde_json::Value {
+        match self {
+            SheetLayout::Strip => json!({}),
+            SheetLayout::Square => json!({ "preset": "everything", "width_mm": 280 }),
+        }
+    }
+}
+
 /// The question of Home's Test patterns card: Strip (the primary, Enter)
 /// or Square sheet. Cancel makes nothing.
 fn test_choice_modal(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Action>) {
     // Task 8: bridge, the dialog goes away.
-    use flatcraft_engine::commands::tools::SheetLayout;
     if !app.ui.test_choice {
         return;
     }

@@ -3,6 +3,7 @@
 //! the last good cut from the cut log, as agents get them through
 //! `job.troubleshoot`.
 
+use flatcraft_core::document::ObjectId;
 use flatcraft_device::ProfileStore;
 use flatcraft_engine::cutlog::{self, Verdict};
 use flatcraft_engine::job::JobInput;
@@ -860,6 +861,44 @@ fn the_test_shape_never_counts_for_the_mirror() {
     assert!(!it.likely, "{it:?}");
     assert!(it.message.contains("All 2 objects are mirrored"), "{it:?}");
     assert_eq!(run(&mut s, "job.preview", json!({}))["ready"], true);
+}
+
+#[test]
+fn a_test_pattern_never_counts_for_the_mirror() {
+    // A test pattern is always cut the right way round: it is not counted,
+    // and the fix leaves it out, so the fix is never refused.
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let (big, small) = uneven_pair(&mut s, 10.0, 20.0);
+    let pattern = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "tests": ["peel"], "width_mm": 60 }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [pattern], "x_mm": 10, "y_mm": 200 }),
+    );
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "heat-transfer-vinyl" }),
+    );
+    let c = list(&mut s, Symptom::WrongPlaceOrSize);
+    let it = item(&c, Check::Mirror);
+    assert!(it.message.contains("2 are not mirrored"), "{it:?}");
+    assert!(!it.object_ids.contains(&pattern));
+    assert_eq!(it.fixes[0].args["ids"], json!([big, small]));
+    assert_eq!(it.fixes[0].args["follow"], json!([]));
+    apply(&mut s, &c, Check::Mirror, "Mirror for iron-on");
+    let o = s.doc().document.get(ObjectId(pattern)).unwrap();
+    assert!(!o.transform.mirror);
+    assert_no_overlap(&mut s);
+    let c = list(&mut s, Symptom::WrongPlaceOrSize);
+    assert!(!item(&c, Check::Mirror).likely);
 }
 
 /// No two visible objects overlap (touching is fine), skipped ones

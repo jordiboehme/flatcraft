@@ -275,7 +275,7 @@ fn firmware_mode_is_not_simulated() {
 fn every_strategy_grades_good_on_the_test_strip_with_a_host_plotter() {
     let d = dirs();
     let mut s = plotter_session(&d, "host", HOST, 0.3);
-    run(&mut s, "tools.test_patterns", json!({ "layout": "strip" }));
+    run(&mut s, "tools.test_patterns", json!({}));
     for strategy in ["quality", "fast", "outlines_last"] {
         let r = run(&mut s, "job.simulate", json!({ "strategy": strategy }));
         assert_eq!(r["grade"], "good", "{strategy}: {}", r["warnings"]);

@@ -58,7 +58,7 @@ fn home_test_patterns_asks_square_or_strip() {
         assert_eq!(st.docs.len(), 1, "the empty start document is used");
         let objects = &st.doc().document.objects;
         assert_eq!(objects.len(), 1);
-        assert_eq!(objects[0].name, "Test strip");
+        assert_eq!(objects[0].name, "Test pattern");
         assert!(st.doc().document.notes.contains(GUIDE_TITLE));
     }
     assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
@@ -75,7 +75,7 @@ fn home_test_patterns_asks_square_or_strip() {
     wait_for_source_check(&mut h);
     let st = s.lock().unwrap();
     assert_eq!(st.docs.len(), 2);
-    assert_eq!(st.doc().document.objects[0].name, "Test patterns");
+    assert_eq!(st.doc().document.objects[0].name, "Test pattern");
 }
 
 #[test]
@@ -135,12 +135,12 @@ fn the_reading_guide_shows_for_a_test_sheet_only() {
     let dir = tempfile::tempdir().unwrap();
     for layout in ["strip", "square"] {
         let h = cut_with(&dir, |s| {
-            s.execute(
-                "tools.test_patterns",
-                json!({ "layout": layout }),
-                Origin::User,
-            )
-            .unwrap();
+            let params = match layout {
+                "strip" => json!({}),
+                _ => json!({ "preset": "everything", "width_mm": 280 }),
+            };
+            s.execute("tools.test_patterns", params, Origin::User)
+                .unwrap();
         });
         h.get_by_label(GUIDE_TITLE);
         // Every test of the layout is listed by its number and name.
@@ -178,8 +178,12 @@ fn the_reading_guide_shows_for_a_test_sheet_only() {
 fn each_guide_line_links_its_setting() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = cut_with(&dir, |s| {
-        s.execute("tools.test_patterns", json!({}), Origin::User)
-            .unwrap();
+        s.execute(
+            "tools.test_patterns",
+            json!({ "preset": "everything", "width_mm": 280 }),
+            Origin::User,
+        )
+        .unwrap();
     });
     // Task 8: the bridge's square sheet holds tests 1 to 9; the force
     // ladder (10) is not on it.

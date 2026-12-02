@@ -107,11 +107,12 @@ fn m1_end_to_end() {
     }
 
     // 2. Test sheet, a traced PNG, auto-arrange.
-    let r = run(&mut s, "tools.test_patterns", json!({}));
+    let r = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "preset": "everything", "width_mm": 280 }),
+    );
     let sheet = r["id"].as_u64().unwrap();
-    // The square sheet is a group: the sheet and its square cut without
-    // overcut. Arrange packs it as one.
-    let sheet_group = r["group_id"].as_u64().unwrap();
     let png = src.path().join("ring.png");
     ring_png(&png);
     let r = run(&mut s, "object.import", json!({ "path": png }));
@@ -130,13 +131,13 @@ fn m1_end_to_end() {
         .map(|v| v.as_u64().unwrap())
         .collect();
     placed.sort_unstable();
-    assert_eq!(placed, vec![sheet_group, ring], "{r}");
+    assert_eq!(placed, vec![sheet, ring], "{r}");
     assert!(r["did_not_fit"].as_array().unwrap().is_empty(), "{r}");
 
     // The tallest object, the sheet, sits at the top-left of the cutting area.
     let state = run(&mut s, "document.state", json!({}));
     let objects = state["objects"].as_array().unwrap().clone();
-    assert_eq!(objects.len(), 3);
+    assert_eq!(objects.len(), 2);
     let sheet_bounds = &objects
         .iter()
         .find(|o| o["id"].as_u64() == Some(sheet))
@@ -191,7 +192,7 @@ fn m1_end_to_end() {
         let tag = format!("object {} '{}'", o["id"], o["name"].as_str().unwrap());
         assert!(listing.contains(&tag), "the listing does not name {tag}");
     }
-    assert!(listing.contains("'Test patterns'") && listing.contains("'ring'"));
+    assert!(listing.contains("'Test pattern'") && listing.contains("'ring'"));
 
     // The grid origin of the default mat (0, 0) is where app coordinates
     // start: the sheet's top-left at 5,5 mm is device 100,100.

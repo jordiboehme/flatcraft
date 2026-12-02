@@ -348,8 +348,8 @@ fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandE
                 // An untraced picture by its image; nothing at all (an
                 // empty object without a frame) cannot be placed.
                 bounds: arrange_bounds(o, mw),
-                // Task 6: false for a test pattern (`test_pattern.is_some()`).
-                may_turn: true,
+                // A test pattern is always cut the right way round.
+                may_turn: o.test_pattern.is_none(),
                 // The true turned box, only when turning is allowed.
                 turned_bounds: if p.allow_turning {
                     turned_arrange_bounds(o, mw)

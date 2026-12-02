@@ -841,11 +841,14 @@ fn cut_order(input: &JobInput) -> Item {
 }
 
 fn mirror(input: &JobInput) -> Item {
-    // The test shape is the same either way round: it never counts.
+    // The test shape is the same either way round, and a test pattern is
+    // always cut the right way round: neither counts.
     let cut: Vec<_> = input
         .objects
         .iter()
-        .filter(|o| o.visible && o.cut_enabled && !is_test_shape(&o.name, &o.geometry))
+        .filter(|o| {
+            o.visible && o.cut_enabled && !o.test_pattern && !is_test_shape(&o.name, &o.geometry)
+        })
         .collect();
     let n = cut.len();
     let mirrored: Vec<u64> = cut
@@ -940,15 +943,17 @@ fn mirror(input: &JobInput) -> Item {
     // symmetric and follows whatever its own flag. Nothing can land on
     // another object. The state (none, all or mixed) counts the visible
     // design objects only; a mixed layout gets a hint instead of a button.
+    // A test pattern never mirrors (object.mirror refuses it): it stays
+    // out of the group.
     let design: Vec<&JobObject> = input
         .objects
         .iter()
-        .filter(|o| o.visible && !is_test_shape(&o.name, &o.geometry))
+        .filter(|o| o.visible && !o.test_pattern && !is_test_shape(&o.name, &o.geometry))
         .collect();
     let shapes: Vec<&JobObject> = input
         .objects
         .iter()
-        .filter(|o| o.visible && is_test_shape(&o.name, &o.geometry))
+        .filter(|o| o.visible && !o.test_pattern && is_test_shape(&o.name, &o.geometry))
         .collect();
     let design_ids: Vec<u64> = design.iter().map(|o| o.id.0).collect();
     let follow: Vec<u64> = shapes.iter().map(|o| o.id.0).collect();
