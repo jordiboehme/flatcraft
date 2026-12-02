@@ -317,3 +317,17 @@ fn equal_spacing_works_on_y_for_a_column() {
             .all(|g| g.axis == Axis::Y && close(g.to - g.from, 10.0))
     );
 }
+
+#[test]
+fn a_point_between_two_objects_snaps_to_the_middle() {
+    let idx = TargetIndex::new(row(&[(0.0, 20.0), (70.0, 90.0)]), None);
+    let s = snap_point(Point::new(46.5, 10.0), &spacing_only(&idx));
+    let x = s.x.unwrap();
+    assert!(close(x.offset, -1.5));
+    assert_eq!(x.matches[0].line.kind, Kind::EqualSpacing);
+    let Source::Gaps(gaps) = &x.matches[0].line.source else {
+        panic!()
+    };
+    assert_eq!(gaps.len(), 2);
+    assert!(gaps.iter().all(|g| close(g.to - g.from, 25.0)));
+}

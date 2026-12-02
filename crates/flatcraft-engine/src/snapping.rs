@@ -473,8 +473,8 @@ fn shared(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
 /// the ones there and the ones the line makes.
 ///
 /// The row is the outermost candidates whose range on the other axis
-/// overlaps the box's by more than `1e-6`, at most `MAX_ROW` of them, the
-/// nearest along `axis`. A gap is the space between two neighbours in start
+/// overlaps the box's by more than `1e-6` (a point counts when it lies
+/// inside that range), at most `MAX_ROW` of them, the nearest along `axis`. A gap is the space between two neighbours in start
 /// order that do not overlap; gaps under `MIN_GAP_MM` do not count, and
 /// equal gaps (within `1e-6`) are one value. The middle counts when the box
 /// fits with at least `MIN_GAP_MM` on each side, even with no such gap yet.
@@ -488,10 +488,9 @@ pub fn spacing_lines(axis: Axis, moving: Rect, index: &TargetIndex) -> Vec<(Feat
     let mut row: Vec<((f64, f64), (f64, f64))> = sorted
         .iter()
         .map(|r| ranges(axis, r))
-        .filter(|(_, c)| {
-            let s = shared(*c, cross);
-            s.1 - s.0 > EPS
-        })
+        // Overlap by more than EPS; a zero-length box (a point) counts
+        // when it lies inside a member's range.
+        .filter(|(_, c)| c.0 < cross.1 - EPS && c.1 > cross.0 + EPS)
         .collect();
     let centre = (span.0 + span.1) / 2.0;
     if row.len() > MAX_ROW {
