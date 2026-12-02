@@ -278,7 +278,7 @@ fn tile_objects(offsets_mm: &[f64], origin: Point) -> Result<Vec<JobObject>, Com
                 geometry: paths.clone(),
                 link_group: None,
                 unit: id,
-                test_pattern: false,
+                test_pattern: None,
             }
         })
         .collect())

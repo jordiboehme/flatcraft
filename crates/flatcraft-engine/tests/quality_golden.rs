@@ -1,5 +1,5 @@
-//! Task 16: the golden quality suite. The test sheet of
-//! `tools.test_patterns`, cut by a host compensated plotter (the File
+//! Task 16: the golden quality suite. The test pattern of
+//! `tools.test_patterns` with every test, 280 mm wide, cut by a host compensated plotter (the File
 //! Output preset with `Host { offset_mm = 0.3, pivot_threshold_deg = 0 }`
 //! and a 0.3 mm blade), simulated through the engine's own three steps
 //! (`simulate::snapshot`, `compute`) in float and on the device grid, and
@@ -289,18 +289,30 @@ fn check_groups(what: &str, g: &Golden, limit: f64) -> Vec<String> {
     fails
 }
 
-/// The square sheet's groups (`patterns::sheet_svg`): the numbers of the
-/// nine tests (both rulers share one), peel, offset, slits, bars,
-/// islands, letters, f, ruler-x, ruler-y, the two overcut squares,
-/// circles, s-curve and one per V tip.
-const GROUPS: usize = 9 + 13 + flatcraft_engine::patterns::TIP_ANGLES.len();
+/// The pattern's groups: the distinct `<g id>` labels of its SVG
+/// (`patterns::pattern_svg`), one per test part and one per number.
+fn groups(s: &Session) -> usize {
+    let p = s
+        .doc()
+        .document
+        .objects
+        .iter()
+        .find_map(|o| o.test_pattern.clone())
+        .expect("a test pattern");
+    let (svg, _) = flatcraft_engine::patterns::pattern_svg(&p);
+    svg.split(r#"<g id=""#)
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+}
 
 #[test]
 fn test_sheet_meets_algorithm_limit() {
     let s = sheet(HOST, 0.3);
     let g = simulate_sheet(&s.session, None, SimGrid::Float);
     assert_eq!(g.run.mode, SimMode::Host);
-    assert_eq!(g.source.len(), GROUPS, "{:?}", g.source.keys());
+    assert_eq!(g.source.len(), groups(&s.session), "{:?}", g.source.keys());
     // The float run plans in floats: points off the device grid, so it
     // measures the algorithm and not the rounding.
     let media = s
@@ -328,7 +340,7 @@ fn test_sheet_meets_algorithm_limit() {
 fn test_sheet_meets_device_limit() {
     let s = sheet(HOST, 0.3);
     let g = simulate_sheet(&s.session, None, SimGrid::Device);
-    assert_eq!(g.source.len(), GROUPS);
+    assert_eq!(g.source.len(), groups(&s.session));
     let fails = check_groups("device", &g, DEVICE_LIMIT_MM);
     assert!(fails.is_empty(), "STOP: {fails:#?}");
 }

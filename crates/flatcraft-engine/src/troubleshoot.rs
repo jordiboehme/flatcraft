@@ -847,7 +847,10 @@ fn mirror(input: &JobInput) -> Item {
         .objects
         .iter()
         .filter(|o| {
-            o.visible && o.cut_enabled && !o.test_pattern && !is_test_shape(&o.name, &o.geometry)
+            o.visible
+                && o.cut_enabled
+                && o.test_pattern.is_none()
+                && !is_test_shape(&o.name, &o.geometry)
         })
         .collect();
     let n = cut.len();
@@ -945,17 +948,17 @@ fn mirror(input: &JobInput) -> Item {
     // mixed) counts the visible design objects only; a mixed layout gets a
     // hint instead of a button. A test pattern never mirrors
     // (object.mirror refuses it): it stays out of the group and in place.
-    // Task 7: a pattern inside the design's combined box may then be
-    // covered by the flipped design; the check should say so.
+    // Not checked: a pattern inside the design's combined box may be
+    // covered by the flipped design.
     let design: Vec<&JobObject> = input
         .objects
         .iter()
-        .filter(|o| o.visible && !o.test_pattern && !is_test_shape(&o.name, &o.geometry))
+        .filter(|o| o.visible && o.test_pattern.is_none() && !is_test_shape(&o.name, &o.geometry))
         .collect();
     let shapes: Vec<&JobObject> = input
         .objects
         .iter()
-        .filter(|o| o.visible && !o.test_pattern && is_test_shape(&o.name, &o.geometry))
+        .filter(|o| o.visible && o.test_pattern.is_none() && is_test_shape(&o.name, &o.geometry))
         .collect();
     let design_ids: Vec<u64> = design.iter().map(|o| o.id.0).collect();
     let follow: Vec<u64> = shapes.iter().map(|o| o.id.0).collect();

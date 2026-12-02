@@ -1561,19 +1561,17 @@ fn without_a_mat_the_pattern_follows_the_cutting_area() {
 }
 
 #[test]
-#[ignore = "Task 7 moves this caller: the Quick check now fits a 140 mm area, so no larger_than_area issue; Task 7 tests the new hint"]
-fn the_strip_says_it_needs_200_mm_of_cutting_width() {
-    // The command and the window say it before the strip is made.
-    let description = registry::get("tools.test_patterns").unwrap().description();
-    assert!(
-        description.contains("at least 200 mm of cutting width"),
-        "{description}"
-    );
-    // On a narrower roll the strip keeps its size, and the refusal says
-    // why instead of offering to scale the tests.
+fn a_pattern_wider_than_a_narrow_roll_says_why_and_is_not_scaled() {
+    // Below the Quick check's smallest width (the ruler across), the
+    // pattern keeps its size, and the refusal says why instead of
+    // offering to scale the tests or to fit a width it cannot reach.
     let dir = tempfile::tempdir().unwrap();
-    let mut s = narrow_roll_session(&dir, 150.0);
-    run(&mut s, "tools.test_patterns", json!({}));
+    let mut s = narrow_roll_session(&dir, 100.0);
+    let r = run(&mut s, "tools.test_patterns", json!({}));
+    assert!(
+        r["min_width_mm"].as_f64().unwrap() > area_of(&mut s).width(),
+        "{r}"
+    );
     let r = run(&mut s, "job.preview", json!({}));
     assert_eq!(r["ready"], false, "{r}");
     let issue = r["issues"]
@@ -1582,11 +1580,7 @@ fn the_strip_says_it_needs_200_mm_of_cutting_width() {
         .iter()
         .find(|i| i["code"] == "larger_than_area")
         .unwrap_or_else(|| panic!("{r}"));
-    let hint = issue["hint"].as_str().unwrap();
-    assert!(
-        hint.contains("test strip") && hint.contains("200 mm"),
-        "{hint}"
-    );
+    assert_eq!(issue["hint"], flatcraft_engine::report::PATTERN_LARGER_HINT);
     assert!(issue["fixes"].as_array().unwrap().is_empty(), "{issue}");
 }
 

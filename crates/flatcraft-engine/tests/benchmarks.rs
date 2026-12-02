@@ -72,13 +72,10 @@ fn benchmarks_do_not_regress() {
     // The strategy rows (the ones the rule applies to) and the crossing
     // sweep. The comparison rows run in `benchmarks_full_suite`.
     let dir = tempfile::tempdir().unwrap();
-    let (mut rows, sweep) = std::thread::scope(|scope| {
+    let (rows, sweep) = std::thread::scope(|scope| {
         let sweep = scope.spawn(bench::crossing_sweep);
         (strategy_rows(dir.path()), sweep.join().unwrap())
     });
-    // Task 7: the test-sheet scene changed with the test pattern; its
-    // baseline is regenerated there and this line goes away.
-    rows.retain(|r| r.case != "test-sheet");
     check(&rows, &sweep);
 }
 

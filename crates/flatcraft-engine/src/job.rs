@@ -537,10 +537,11 @@ pub struct JobObject {
     /// What it counts as for the weed box per object: its top-level group
     /// (see [`flatcraft_core::nodes`]), or itself.
     pub unit: ObjectId,
-    /// True for a test pattern
+    /// The test pattern it is
     /// ([`flatcraft_core::document::Object::test_pattern`]): its square
-    /// without overcut is cut without overcut ([`JobInput::piece_overcuts`]).
-    pub test_pattern: bool,
+    /// without overcut is cut without overcut ([`JobInput::piece_overcuts`]),
+    /// and the report offers to fit its width to the cutting area.
+    pub test_pattern: Option<flatcraft_core::test_pattern::TestPattern>,
 }
 
 /// Two inputs are equal when the same geometry `Arc` is placed the same
@@ -959,7 +960,7 @@ impl JobInput {
                 geometry: o.geometry.clone(),
                 link_group: o.link_group,
                 unit: tops.get(&o.id).copied().unwrap_or(o.id),
-                test_pattern: o.test_pattern.is_some(),
+                test_pattern: o.test_pattern.clone(),
             })
             .collect()
     }
@@ -1000,11 +1001,11 @@ impl JobInput {
     /// a test pattern.
     pub fn piece_overcuts(&self) -> std::collections::BTreeMap<(ObjectId, usize), f64> {
         let mut out = std::collections::BTreeMap::new();
-        if !self.objects.iter().any(|o| o.test_pattern) {
+        if !self.objects.iter().any(|o| o.test_pattern.is_some()) {
             return out;
         }
         let cut = self.cut_geometry();
-        for o in self.objects.iter().filter(|o| o.test_pattern) {
+        for o in self.objects.iter().filter(|o| o.test_pattern.is_some()) {
             let Some(pieces) = cut.per_object.get(&o.id) else {
                 continue;
             };
