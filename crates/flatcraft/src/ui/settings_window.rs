@@ -47,6 +47,9 @@ pub const SHOW_TIPS: &str = "Show hidden tips again";
 /// Why it is dimmed.
 pub const NO_HIDDEN_TIPS: &str = "No tip is hidden. Hide one with the X in its top right corner.";
 
+/// The switch that lets Tab reach the start check's start button.
+pub const KEYBOARD_START: &str = "Reach the start button with the keyboard";
+
 /// The accessible name of the × at the top right.
 pub const CLOSE_NAME: &str = "Close settings";
 /// The accessible name of the search field.
@@ -132,7 +135,9 @@ impl Page {
                 "How FlatCraft looks. You see a change at once, and Cancel takes it back."
             }
             Page::Layout => "Which side panels stay open and which actions sit on the ribbon.",
-            Page::Cutting => "What new documents start with, and how arranging treats a selection.",
+            Page::Cutting => {
+                "What new documents start with, how arranging treats a selection, and how a cut starts."
+            }
             Page::Agents => {
                 "Let an AI agent drive FlatCraft over MCP, and decide how far it may go."
             }
@@ -221,7 +226,7 @@ const fn other(
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 26] = [
+pub const ROWS: [Row; 27] = [
     pref(
         "hidden_tips",
         Page::General,
@@ -347,6 +352,16 @@ pub const ROWS: [Row; 26] = [
         "Each object",
         Card::Setting(Setting::EachObject),
         "rotate mirror scale own centre center",
+    ),
+    pref(
+        "keyboard_start",
+        Page::Cutting,
+        "Machines",
+        "Start button",
+        Card::Text(
+            "On: in the start check, Tab moves to the start button and Enter or Space presses it, for people who work with the keyboard. Enter and Escape on their own still mean Not now. Off: only a click starts the knife, so a stray key never moves it.",
+        ),
+        "keyboard tab enter space start check knife focus click accessibility",
     ),
     pref(
         "allow_agent_cuts",
@@ -513,6 +528,7 @@ pub fn copy_field(field: &str, from: &Preferences, to: &mut Preferences) {
         "theme" => to.theme = from.theme,
         "auto_reload" => to.auto_reload = from.auto_reload,
         "rotate_each" => to.rotate_each = from.rotate_each,
+        "keyboard_start" => to.keyboard_start = from.keyboard_start,
         "ribbon_pins" => to.ribbon_pins.clone_from(&from.ribbon_pins),
         "panel_objects" => to.panel_objects = from.panel_objects,
         "panel_settings" => to.panel_settings = from.panel_settings,
@@ -1691,6 +1707,11 @@ fn cutting(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences, view: &profiles_wi
             ))
         });
     });
+    section(ui, cx, "Machines", |ui, cx| {
+        row_ui(ui, cx, "keyboard_start", |ui| {
+            Some(ui.checkbox(&mut d.keyboard_start, KEYBOARD_START))
+        });
+    });
 }
 
 /// The Claude Code command that adds FlatCraft, with the binary path in
@@ -1965,6 +1986,7 @@ mod tests {
             theme: Theme::Light,
             recent_projects: Vec::new(),
             developer: true,
+            keyboard_start: true,
             auto_reload: true,
             rotate_each: true,
             ribbon_pins: Vec::new(),

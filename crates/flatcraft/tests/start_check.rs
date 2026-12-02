@@ -227,7 +227,7 @@ fn dialog(c: Check) -> DialogHarness {
         .build_ui_state(
             |ui, st: &mut (StartCheck, Vec<Answer>)| {
                 let t = Tokens::dark();
-                if let Some(a) = start_check::show(ui.ctx(), &mut st.0, &t, Instant::now()) {
+                if let Some(a) = start_check::show(ui.ctx(), &mut st.0, &t, Instant::now(), false) {
                     st.1.push(a);
                 }
             },
@@ -813,4 +813,126 @@ fn no_check_opens_for_a_folder_wait() {
     }
     assert!(app(&h).ui.start_check.open.is_none());
     assert!(!flatcraft::ui::modal_open(app(&h)));
+}
+
+// ------------------------------------- the keyboard start preference
+
+/// Turns "Reach the start button with the keyboard" on in the session.
+fn keyboard_start(s: &SharedSession) {
+    s.lock().unwrap().prefs.keyboard_start = true;
+}
+
+fn start_focused(h: &AppHarness) -> bool {
+    h.get_by_role_and_label(Role::Button, "Start cutting")
+        .accesskit_node()
+        .is_focused()
+}
+
+#[test]
+fn with_the_preference_tab_then_enter_starts() {
+    let (_d, s, mut h) = waiting_check();
+    keyboard_start(&s);
+    h.run_plan();
+    // Tab, one frame at a time, reaches the start button.
+    let mut tabs = 0;
+    while !start_focused(&h) {
+        assert!(tabs < 10, "Tab never reaches the start button");
+        one_frame(&mut h, &[Key::Tab]);
+        h.run_plan();
+        tabs += 1;
+    }
+    assert!(waiting(&s));
+    // Enter in a frame of its own presses it.
+    one_frame(&mut h, &[Key::Enter]);
+    h.run_plan();
+    step_until(&mut h, "the job left its check", |_| !waiting(&s));
+    let runner = s.lock().unwrap().jobs.clone();
+    for j in runner.jobs() {
+        runner.stop(j.id);
+    }
+}
+
+#[test]
+fn with_the_preference_space_on_the_start_button_starts() {
+    let (_d, s, mut h) = waiting_check();
+    keyboard_start(&s);
+    h.run_plan();
+    let mut tabs = 0;
+    while !start_focused(&h) {
+        assert!(tabs < 10, "Tab never reaches the start button");
+        one_frame(&mut h, &[Key::Tab]);
+        h.run_plan();
+        tabs += 1;
+    }
+    one_frame(&mut h, &[Key::Space]);
+    h.run_plan();
+    step_until(&mut h, "the job left its check", |_| !waiting(&s));
+    let runner = s.lock().unwrap().jobs.clone();
+    for j in runner.jobs() {
+        runner.stop(j.id);
+    }
+}
+
+/// Like [`tab_and`], with the preference on: Tab and `key` in one frame
+/// never press the start button, wherever the focus was.
+fn tab_and_with_the_preference(key: Key) {
+    let (_d, s, mut h) = waiting_check();
+    keyboard_start(&s);
+    let title = title_of(&h);
+    for before in 0..10 {
+        reopen(&mut h, &title);
+        for _ in 0..before {
+            one_frame(&mut h, &[Key::Tab]);
+        }
+        one_frame(&mut h, &[Key::Tab, key]);
+        h.run_plan();
+        assert!(waiting(&s), "{key:?} after {before} tabs");
+    }
+}
+
+#[test]
+fn with_the_preference_tab_and_enter_in_one_frame_do_not_start() {
+    tab_and_with_the_preference(Key::Enter);
+}
+
+#[test]
+fn with_the_preference_tab_and_space_in_one_frame_do_not_start() {
+    tab_and_with_the_preference(Key::Space);
+}
+
+#[test]
+fn with_the_preference_enter_alone_is_still_not_now() {
+    let (_d, s, mut h) = waiting_check();
+    keyboard_start(&s);
+    h.run_plan();
+    let title = title_of(&h);
+    h.key_press(Key::Enter);
+    h.run_plan();
+    assert!(h.query_by_label(&title).is_none());
+    assert!(waiting(&s));
+    let job = jobs(&s)[0].name.clone();
+    let text = start_check::waits(&job, "Workbench test");
+    assert!(app(&h).ui.toasts.iter().any(|t| t.text == text));
+    // Escape alone too.
+    reopen(&mut h, &title);
+    h.key_press(Key::Escape);
+    h.run_plan();
+    assert!(h.query_by_label(&title).is_none());
+    assert!(waiting(&s));
+}
+
+#[test]
+fn with_the_preference_tabs_in_the_quiet_moment_do_not_reach_the_start_button() {
+    let (_d, s, mut h, clock) = fresh_check();
+    keyboard_start(&s);
+    // Tabs while the check that opened by itself is still quiet.
+    for _ in 0..6 {
+        one_frame(&mut h, &[Key::Tab]);
+        assert!(!start_focused(&h));
+    }
+    past_quiet(&mut h, &clock);
+    assert!(!start_focused(&h));
+    one_frame(&mut h, &[Key::Enter]);
+    h.run_plan();
+    assert!(waiting(&s));
 }

@@ -307,11 +307,14 @@ fn line(
 /// Shows the open check and returns the answer of this frame: Primary
 /// starts, Secondary stops the job, Cancel is "Not now". `now` is the
 /// window's clock, for the quiet moment of a check that opened by itself.
+/// `keyboard`: the person's "Reach the start button with the keyboard"
+/// (Tab reaches the start button; see [`Dialog::keyboard_primary`]).
 pub fn show(
     ctx: &egui::Context,
     open: &mut StartCheck,
     t: &Tokens,
     now: std::time::Instant,
+    keyboard: bool,
 ) -> Option<Answer> {
     let quiet = open.quiet_left(now);
     if let Some(left) = quiet {
@@ -324,8 +327,10 @@ pub fn show(
         .primary_hint(start_hint(&c))
         .cancel(NOT_NOW)
         .cancel_hint(NOT_NOW_HINT)
-        // Enter and Escape are "Not now"; the start button takes a click.
+        // Enter and Escape are "Not now"; the start button takes a click,
+        // or Enter or Space once Tab reached it when the person asked so.
         .safe_default()
+        .keyboard_primary(keyboard)
         .quiet(quiet.is_some());
     if let Some(failed) = failure_line(&c) {
         dialog = dialog.body(failed);
@@ -510,11 +515,15 @@ impl super::FlatCraftApp {
     /// Shows the open start check and does what the person answered.
     pub(crate) fn start_check_dialog(&mut self, ctx: &egui::Context) {
         let t = self.tokens;
+        if self.ui.start_check.open.is_none() {
+            return;
+        }
+        let now = (self.clock)();
+        let keyboard = super::lock(&self.session).prefs.keyboard_start;
         let Some(open) = &mut self.ui.start_check.open else {
             return;
         };
-        let now = (self.clock)();
-        let Some(answer) = show(ctx, open, &t, now) else {
+        let Some(answer) = show(ctx, open, &t, now, keyboard) else {
             return;
         };
         let open = self.ui.start_check.open.take().expect("open");

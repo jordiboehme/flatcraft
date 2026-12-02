@@ -74,6 +74,12 @@ pub struct Preferences {
     /// the Settings window writes it (a UI preference); no registry command
     /// reads or changes it.
     pub developer: bool,
+    /// "Reach the start button with the keyboard": the start check's start
+    /// button takes the keyboard focus (Tab) and Enter or Space presses
+    /// it. Off by default: only a click starts the knife. Only the
+    /// Settings window writes it (a UI preference); no registry command
+    /// reads or changes it.
+    pub keyboard_start: bool,
     /// Reload changed linked files without asking (the GUI checks on project
     /// open and when the window gets focus). Only the `changed` ids of
     /// `document.check_sources` are reloaded, never `missing` or
@@ -301,6 +307,7 @@ impl Default for Preferences {
             theme: Theme::System,
             recent_projects: Vec::new(),
             developer: false,
+            keyboard_start: false,
             auto_reload: false,
             rotate_each: false,
             ribbon_pins: default_ribbon_pins(),

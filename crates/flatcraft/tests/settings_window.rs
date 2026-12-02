@@ -48,7 +48,7 @@ fn is_open(h: &AppHarness) -> bool {
 /// The controls of every row of the window (every setting the old
 /// Settings and Profiles window had, and the new ones), by row id. The
 /// test fails when a row has no entry here, so a new setting needs one.
-const REACHABLE: [(&str, &[&str]); 26] = [
+const REACHABLE: [(&str, &[&str]); 27] = [
     ("hidden_tips", &["Show hidden tips again"]),
     ("auto_reload", &["Reload changed files automatically"]),
     ("theme", &["Theme: Dark", "Theme: Light", "Theme: System"]),
@@ -79,6 +79,7 @@ const REACHABLE: [(&str, &[&str]); 26] = [
         "rotate_each",
         &["Turn and scale each object about its own centre"],
     ),
+    ("keyboard_start", &[settings_window::KEYBOARD_START]),
     ("allow_agent_cuts", &["Allow agents to start cuts"]),
     (
         "mcp",
@@ -815,4 +816,25 @@ fn the_mat_colour_switches_with_the_theme_in_one_frame() {
         }
         assert_eq!(app(&h).tokens.is_dark(), now_dark);
     }
+}
+
+#[test]
+fn the_keyboard_start_preference_is_off_by_default() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(!Preferences::default().keyboard_start);
+    assert!(!Preferences::load(dir.path()).keyboard_start);
+    let s = session(&dir);
+    let mut h = harness(&dir, &s);
+    open(&mut h, "Cutting");
+    let node = h.get_by_label(settings_window::KEYBOARD_START);
+    assert_eq!(node.accesskit_node().toggled(), Some(Toggled::False));
+    // Its card says what it does and that off means only a click starts.
+    let card = settings_window::row("keyboard_start").card.text();
+    assert!(card.contains("Tab"), "{card}");
+    assert!(card.contains("only a click"), "{card}");
+    // On, OK stores it.
+    click(&mut h, settings_window::KEYBOARD_START);
+    click(&mut h, "OK");
+    assert!(stored(&dir).keyboard_start);
+    assert!(s.lock().unwrap().prefs.keyboard_start);
 }
