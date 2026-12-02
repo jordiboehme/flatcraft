@@ -1156,17 +1156,25 @@ pub fn show(
     );
     let picking = st.keep_pick.is_some();
     if picking {
-        // The keep picker owns the pointer: a click marks a region, any
-        // drag pans, and nothing is selected, moved or offered a menu.
+        // The keep picker owns the pointer: a click on a part sets Keep and
+        // ends picking, any drag pans, and nothing is selected, moved or
+        // offered a menu.
         navigate(ui, &resp, &mut st.view);
         let hover = resp.hover_pos();
         let clicked = resp.clicked_by(egui::PointerButton::Primary);
+        let modifiers = ui.input(|i| i.modifiers);
         let job = cut.job();
+        let mut picked = None;
         if let Some(pick) = &mut st.keep_pick {
-            pick.pointer(ui.ctx(), job.as_ref(), &st.view, hover, clicked);
+            picked = pick.pointer(ui.ctx(), job.as_ref(), &st.view, hover, modifiers, clicked);
             if pick.hover.is_some() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
+        }
+        if let Some(mode) = picked
+            && let Some(pick) = st.keep_pick.take()
+        {
+            actions.extend(pick.set_keep_action(snap, mode));
         }
     } else {
         pointer(ui, &resp, snap, st, actions);
@@ -1196,8 +1204,8 @@ pub fn show(
     let painter = ui.painter_at(rect);
     let view = st.view;
     let (mat_rgb, contrast) = draw_mat(&painter, rect, snap, &view, st.show_grid, t);
-    // The keep picker shows what Done would keep, whatever the View
-    // toggle says.
+    // The keep picker shows what a click under the pointer would keep,
+    // whatever the View toggle says.
     if let (Some(pick), Some(job), Some(area)) = (&mut st.keep_pick, cut.job(), snap.area) {
         pick.draw(
             ui.ctx(),
