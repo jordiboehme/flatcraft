@@ -129,7 +129,7 @@ impl Page {
     pub fn purpose(self) -> &'static str {
         match self {
             Page::General => {
-                "Where FlatCraft writes its files and what it does when a file changes on disk."
+                "Your hidden tips, what FlatCraft does when a file changes on disk, and the developer switch."
             }
             Page::Appearance => {
                 "How FlatCraft looks. You see a change at once, and Cancel takes it back."
@@ -226,7 +226,7 @@ const fn other(
 
 /// Every setting the window shows: each preference (by field name), plus
 /// the rows of the other pages search can jump to.
-pub const ROWS: [Row; 27] = [
+pub const ROWS: [Row; 29] = [
     pref(
         "hidden_tips",
         Page::General,
@@ -246,6 +246,14 @@ pub const ROWS: [Row; 27] = [
             "When an imported file changes on disk, FlatCraft reloads it and keeps your placement and cut settings. Off: FlatCraft lists the file as changed and you reload it yourself.",
         ),
         "reload watch linked changed disk",
+    ),
+    pref(
+        "developer",
+        Page::General,
+        "Developer",
+        "Developer machines",
+        Card::Text(super::manage_machines::DEVELOPER_CARD),
+        "developer test machine workbench fake pretend screenshot debug",
     ),
     pref(
         "theme",
@@ -352,6 +360,14 @@ pub const ROWS: [Row; 27] = [
         "Each object",
         Card::Setting(Setting::EachObject),
         "rotate mirror scale own centre center",
+    ),
+    other(
+        "machines",
+        Page::Cutting,
+        "Machines",
+        "Machines",
+        Card::Text(super::manage_machines::OPEN_HINT),
+        "machine plotter file output export cricut silhouette scanncut folder rename add remove manage",
     ),
     pref(
         "keyboard_start",
@@ -528,6 +544,7 @@ pub fn copy_field(field: &str, from: &Preferences, to: &mut Preferences) {
         "theme" => to.theme = from.theme,
         "auto_reload" => to.auto_reload = from.auto_reload,
         "rotate_each" => to.rotate_each = from.rotate_each,
+        "developer" => to.developer = from.developer,
         "keyboard_start" => to.keyboard_start = from.keyboard_start,
         "ribbon_pins" => to.ribbon_pins.clone_from(&from.ribbon_pins),
         "panel_objects" => to.panel_objects = from.panel_objects,
@@ -1193,7 +1210,7 @@ fn page_ui(
                 Page::General => general(ui, &mut cx, draft),
                 Page::Appearance => appearance(ui, &mut cx, draft),
                 Page::Layout => layout(ui, &mut cx, draft),
-                Page::Cutting => cutting(ui, &mut cx, draft, view),
+                Page::Cutting => cutting(ui, &mut cx, draft, view, actions),
                 Page::Agents => agents(ui, &mut cx, draft),
                 _ => shortcuts(ui, &mut cx),
             }
@@ -1484,6 +1501,11 @@ fn general(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
             Some(r)
         });
     });
+    section(ui, cx, "Developer", |ui, cx| {
+        row_ui(ui, cx, "developer", |ui| {
+            Some(ui.checkbox(&mut d.developer, super::manage_machines::DEVELOPER_SWITCH))
+        });
+    });
 }
 
 fn appearance(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences) {
@@ -1629,7 +1651,13 @@ fn combo(ui: &mut Ui, name: &str, value: &mut String, choices: &[(String, String
     r
 }
 
-fn cutting(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences, view: &profiles_window::View) {
+fn cutting(
+    ui: &mut Ui,
+    cx: &mut Cx<'_>,
+    d: &mut Preferences,
+    view: &profiles_window::View,
+    actions: &mut Vec<Action>,
+) {
     section(ui, cx, "New documents", |ui, cx| {
         let t = *cx.t;
         let plotters: Vec<(String, String)> = view
@@ -1708,6 +1736,13 @@ fn cutting(ui: &mut Ui, cx: &mut Cx<'_>, d: &mut Preferences, view: &profiles_wi
         });
     });
     section(ui, cx, "Machines", |ui, cx| {
+        row_ui(ui, cx, "machines", |ui| {
+            let r = ui.button(super::manage_machines::OPEN);
+            if r.clicked() {
+                actions.push(Action::ManageMachines);
+            }
+            Some(r)
+        });
         row_ui(ui, cx, "keyboard_start", |ui| {
             Some(ui.checkbox(&mut d.keyboard_start, KEYBOARD_START))
         });
@@ -1950,11 +1985,7 @@ mod tests {
             // are what the cards last ran with, kept by the cards themselves.
             if matches!(
                 key.as_str(),
-                "recent_projects"
-                    | "recent_details"
-                    | "panel_sections"
-                    | "tool_cards"
-                    | "developer"
+                "recent_projects" | "recent_details" | "panel_sections" | "tool_cards"
             ) {
                 continue;
             }

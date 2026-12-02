@@ -48,9 +48,13 @@ fn is_open(h: &AppHarness) -> bool {
 /// The controls of every row of the window (every setting the old
 /// Settings and Profiles window had, and the new ones), by row id. The
 /// test fails when a row has no entry here, so a new setting needs one.
-const REACHABLE: [(&str, &[&str]); 27] = [
+const REACHABLE: [(&str, &[&str]); 29] = [
     ("hidden_tips", &["Show hidden tips again"]),
     ("auto_reload", &["Reload changed files automatically"]),
+    (
+        "developer",
+        &[flatcraft::ui::manage_machines::DEVELOPER_SWITCH],
+    ),
     ("theme", &["Theme: Dark", "Theme: Light", "Theme: System"]),
     ("mat_color_light", &["Mat colour, light theme"]),
     ("mat_color_dark", &["Mat colour, dark theme"]),
@@ -79,6 +83,7 @@ const REACHABLE: [(&str, &[&str]); 27] = [
         "rotate_each",
         &["Turn and scale each object about its own centre"],
     ),
+    ("machines", &[flatcraft::ui::manage_machines::OPEN]),
     ("keyboard_start", &[settings_window::KEYBOARD_START]),
     ("allow_agent_cuts", &["Allow agents to start cuts"]),
     (

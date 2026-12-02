@@ -26,6 +26,7 @@ pub mod keep_pick;
 pub mod kept;
 pub mod long;
 pub mod machines_panel;
+pub mod manage_machines;
 pub mod materials;
 #[cfg(target_os = "macos")]
 pub mod menu;
@@ -217,6 +218,8 @@ pub struct UiState {
     pub start_check: start_check::StartChecks,
     /// The Machines panel and its indicator.
     pub machines: machines_panel::MachinesPanel,
+    /// The Manage machines dialog.
+    pub manage: manage_machines::ManageState,
     /// The "It didn't cut right..." helper.
     pub troubleshoot: troubleshoot::TroubleshootState,
 }
@@ -449,6 +452,8 @@ pub enum Action {
     OpenCapture,
     /// Open the Settings window (Settings button, Settings menu item, Cmd+,).
     ShowSettings,
+    /// Open Manage machines (the Machines row in Settings).
+    ManageMachines,
     /// A preset save or delete, or a folder pick, from the Settings window.
     Profiles(profiles_window::Request),
     /// Open the About dialog (Help menu, macOS app menu).
@@ -1997,6 +2002,7 @@ impl FlatCraftApp {
                 }
             }
             Action::ShowSettings => self.ui.show_settings = true,
+            Action::ManageMachines => self.ui.manage.show(),
             Action::ToggleMachines => self.ui.machines.open = !self.ui.machines.open,
             Action::RememberEach(each) => {
                 let result = lock(&self.session).update_prefs(|p| p.rotate_each = each);
@@ -3115,6 +3121,8 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     if app.ui.show_settings {
         settings_window::show(&ctx, app, &mut actions);
     }
+    // Over the Settings window when it opened from there.
+    app.manage_machines(&ctx);
     let now = (app.clock)();
     let t = app.tokens;
     if app.ui.about.open {
@@ -3273,6 +3281,8 @@ pub(crate) fn other_modal_open(ui: &UiState) -> bool {
         || ui.troubleshoot.open
         || ui.outcome.is_some()
         || ui.machines.stop.is_some()
+        || ui.manage.open
+        || ui.manage.remove.is_some()
 }
 
 /// Keeps the window open while documents have unsaved changes: a close

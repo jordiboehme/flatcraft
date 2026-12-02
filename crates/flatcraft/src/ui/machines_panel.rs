@@ -49,8 +49,8 @@ pub const INDICATOR_HINT: &str = "See what each machine is doing, pause or stop 
 pub const CLOSE_NAME: &str = "Close Machines";
 const CLOSE_HINT: &str =
     "Closes this panel. Escape or the Machines button in the bar close it too. Your jobs go on.";
-pub const MANAGE: &str = "Manage machines...";
-const MANAGE_HINT: &str = "Opens Settings, where your plotters and their presets live.";
+pub const MANAGE: &str = super::manage_machines::OPEN;
+const MANAGE_HINT: &str = super::manage_machines::OPEN_HINT;
 const ALL_JOBS_HINT: &str =
     "The list of every job, also the ones that ended, with their files and ratings.";
 /// Why "All jobs" is dimmed.
@@ -219,6 +219,11 @@ impl MachinesPanel {
     }
 
     /// How many jobs the runner knows, ended ones too.
+    /// Every job of the runner, oldest first, as last read.
+    pub(crate) fn jobs(&self) -> Vec<JobView> {
+        self.jobs.clone()
+    }
+
     pub fn job_count(&self) -> usize {
         self.jobs.len()
     }
@@ -262,7 +267,7 @@ enum Do {
 // ---------------------------------------------------------------- cards
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Status {
+pub(crate) enum Status {
     Cutting,
     Waiting,
     Ready,
@@ -375,7 +380,7 @@ fn active_of(mine: &[&JobView]) -> Vec<JobView> {
 
 /// The status of a machine with the jobs `active`; `usb` for a plotter
 /// that is not connected while it has no job.
-fn status_of(active: &[JobView], usb: bool) -> Status {
+pub(crate) fn status_of(active: &[JobView], usb: bool) -> Status {
     if active
         .iter()
         .any(|j| matches!(j.state, JobState::Running { .. }))
@@ -441,7 +446,7 @@ fn meta(
 
 /// The status dot: filled for cutting, waiting and ready, an empty ring
 /// for a plotter that is not connected.
-fn dot(ui: &mut Ui, t: &Tokens, status: Status) {
+pub(crate) fn dot(ui: &mut Ui, t: &Tokens, status: Status) {
     // Drawing geometry: the dot inside its marker slot.
     const RADIUS: f32 = 4.0;
     let (rect, r) = ui.allocate_exact_size(
@@ -934,7 +939,7 @@ impl FlatCraftApp {
                 Do::OpenCheck(id) => self.ui.start_check.ask(id),
                 Do::PickFolder(id) => self.sends.ask_first(id),
                 Do::Reveal(file) => self.apply(ctx, vec![Action::Reveal(file)]),
-                Do::Manage => self.apply(ctx, vec![Action::ShowSettings]),
+                Do::Manage => self.ui.manage.show(),
             }
         }
         ctx.request_repaint();

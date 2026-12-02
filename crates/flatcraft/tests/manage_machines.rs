@@ -1,0 +1,641 @@
+//! Manage machines: the list of your machines on the left, the one picked
+//! on the right (name, kind, where to save), Add machine and Remove; and
+//! the Developer switch in Settings that shows the test machine.
+
+mod common;
+use common::RunPlan;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use common::{AppHarness, FakePicker, app, app_mut, harness_with, import_square, session};
+use egui::accesskit::{Role, Toggled};
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use flatcraft::ui::manage_machines as manage;
+use flatcraft::ui::{machines_panel, settings_window};
+use flatcraft_device::PresetInfo;
+use flatcraft_engine::jobs::JobId;
+use flatcraft_engine::jobs::state::{JobState, JobView};
+use flatcraft_engine::machines::{Machine, MachineId, Machines, SaveTo};
+use flatcraft_engine::session::Origin;
+use flatcraft_mcp::SharedSession;
+use serde_json::{Value, json};
+
+// ---------------------------------------------------------------- helpers
+
+fn run(s: &SharedSession, cmd: &str, params: Value) -> Value {
+    s.lock()
+        .unwrap()
+        .execute(cmd, params, Origin::User)
+        .unwrap()
+}
+
+/// Adds a machine of the preset `profile` named `name`, saving as
+/// `save_to`.
+fn add_machine(s: &SharedSession, profile: &str, name: &str, save_to: SaveTo) -> MachineId {
+    let mut g = s.lock().unwrap();
+    let info = PresetInfo {
+        id: profile.into(),
+        name: name.into(),
+        system: true,
+        inherits: None,
+        simulator: false,
+        developer: false,
+        import_hint: None,
+    };
+    let dir = g.config_dir.clone();
+    let mut id = None;
+    let (fresh, written) = Machines::update(&dir, &g.machines, |m| {
+        let new = m.add(&info);
+        if let Some(m) = m.list.iter_mut().find(|m| m.id == new) {
+            m.save_to = save_to.clone();
+        }
+        id = Some(new);
+    });
+    written.unwrap();
+    g.machines = fresh;
+    id.unwrap()
+}
+
+/// The machines as `machines.toml` holds them.
+fn stored(dir: &tempfile::TempDir) -> Vec<Machine> {
+    Machines::read(dir.path()).unwrap().list
+}
+
+fn stored_one(dir: &tempfile::TempDir, id: &MachineId) -> Machine {
+    stored(dir)
+        .into_iter()
+        .find(|m| &m.id == id)
+        .expect("the machine is stored")
+}
+
+fn jobs(s: &SharedSession) -> Vec<JobView> {
+    let runner = s.lock().unwrap().jobs.clone();
+    runner.jobs()
+}
+
+fn job(s: &SharedSession, id: JobId) -> JobView {
+    let runner = s.lock().unwrap().jobs.clone();
+    runner.get(id).unwrap()
+}
+
+/// A send of the person's to `machine`. Returns the job.
+fn send(s: &SharedSession, machine: &MachineId) -> JobId {
+    let s2 = s.clone();
+    let m = machine.0.clone();
+    let r = std::thread::spawn(move || {
+        flatcraft_engine::unlocked::execute(
+            &s2,
+            "job.send",
+            json!({ "machine_id": m }),
+            Origin::User,
+        )
+    })
+    .join()
+    .unwrap()
+    .unwrap();
+    JobId(r["job_id"].as_u64().unwrap())
+}
+
+/// Steps frames until `done` holds; fails after 10 s.
+fn step_until(h: &mut AppHarness, what: &str, done: impl Fn(&AppHarness) -> bool) {
+    let start = Instant::now();
+    while !done(h) {
+        assert!(start.elapsed() < Duration::from_secs(10), "{what}");
+        h.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn no_tooltip_delay(h: &mut AppHarness) {
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+}
+
+fn click(h: &mut AppHarness, label: &str) {
+    h.get_by_label(label).click();
+    h.run_plan();
+}
+
+fn shown(h: &AppHarness) -> bool {
+    h.query_by_label(manage::TITLE).is_some()
+}
+
+/// Opens Manage machines from the Machines panel's footer.
+fn open_from_panel(h: &mut AppHarness) {
+    if !app(h).ui.machines.open {
+        let label = machines_panel::indicator_label(&app(h).ui.machines.counts());
+        h.get_by_role_and_label(Role::Button, &label).click();
+        h.run_plan();
+    }
+    h.get_by_role_and_label(Role::Button, machines_panel::MANAGE)
+        .click();
+    h.run_plan();
+    assert!(shown(h), "Manage machines opens from the panel");
+    assert!(!app(h).ui.show_settings, "not the Settings window");
+}
+
+/// Opens Manage machines from its row in Settings.
+fn open_from_settings(h: &mut AppHarness) {
+    h.get_by_role_and_label(Role::Button, "Settings").click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Tab, "Cutting").click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, manage::OPEN).click();
+    h.run_plan();
+    assert!(shown(h), "Manage machines opens from Settings");
+}
+
+/// Picks the machine `name` in the list.
+fn pick(h: &mut AppHarness, name: &str) {
+    h.get_by_role_and_label(Role::Button, name).click();
+    h.run_plan();
+}
+
+fn name_field(h: &AppHarness) -> String {
+    h.get_by_role_and_label(Role::TextInput, manage::NAME)
+        .accesskit_node()
+        .value()
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn rename(h: &mut AppHarness, text: &str) {
+    h.get_by_role_and_label(Role::TextInput, manage::NAME)
+        .click();
+    h.run_plan();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_plan();
+    h.get_by_role_and_label(Role::TextInput, manage::NAME)
+        .type_text(text);
+    h.run_plan();
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+}
+
+fn open_add_menu(h: &mut AppHarness) {
+    h.get_by_role_and_label(Role::Button, manage::ADD).click();
+    h.run_plan();
+}
+
+fn window(dir: &tempfile::TempDir, s: &SharedSession) -> AppHarness {
+    harness_with(dir, s.clone(), |a| a)
+}
+
+// ------------------------------------------------- a held test machine
+
+/// Holds every test machine step at 42% until it is let go.
+#[derive(Clone, Default)]
+struct Hold(Arc<AtomicBool>);
+
+struct HeldTransport(Arc<AtomicBool>);
+
+impl flatcraft_device::Transport for HeldTransport {
+    fn send_job(
+        &mut self,
+        job: &flatcraft_device::gpgl::CheckedJob,
+        _name: &str,
+        _log: &mut flatcraft_device::bytelog::ByteLog,
+        ctl: &mut dyn flatcraft_device::RunControl,
+    ) -> Result<flatcraft_device::SendReport, flatcraft_device::TransportError> {
+        ctl.progress(0.42);
+        while !self.0.load(Ordering::SeqCst) {
+            if ctl.checkpoint() == flatcraft_device::Checkpoint::Stop {
+                return Err(flatcraft_device::TransportError::Stopped);
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        ctl.progress(1.0);
+        Ok(flatcraft_device::SendReport {
+            files: Vec::new(),
+            bytes_sent: job.bytes.len(),
+        })
+    }
+}
+
+impl flatcraft_engine::jobs::TransportFactory for Hold {
+    fn open(
+        &self,
+        machine: &flatcraft_engine::machines::Machine,
+        profile: &flatcraft_device::PlotterProfile,
+        folder: Option<flatcraft_engine::jobs::runner::OutputFolder>,
+        estimate_s: f64,
+    ) -> Result<Box<dyn flatcraft_device::Transport + Send>, flatcraft_device::TransportError> {
+        if profile.transport == flatcraft_device::TransportSpec::Test {
+            return Ok(Box::new(HeldTransport(self.0.clone())));
+        }
+        flatcraft_engine::jobs::runner::DeviceTransports.open(machine, profile, folder, estimate_s)
+    }
+}
+
+/// Lets the held steps go when a test ends, so no worker outlives it.
+struct LetGo(Hold);
+
+impl Drop for LetGo {
+    fn drop(&mut self) {
+        self.0.0.store(true, Ordering::SeqCst);
+    }
+}
+
+/// A session with a square on the developer's test machine "Bench".
+fn bench(dir: &tempfile::TempDir) -> (SharedSession, MachineId, LetGo) {
+    let s = session(dir);
+    import_square(&s);
+    s.lock().unwrap().prefs.developer = true;
+    let id = add_machine(&s, "test-machine", "Bench", SaveTo::Remember(None));
+    run(&s, "job.set_plotter", json!({ "id": "test-machine" }));
+    run(&s, "job.set_material", json!({ "id": "cardstock" }));
+    let hold = Hold::default();
+    s.lock().unwrap().use_transports(Box::new(hold.clone()));
+    (s, id, LetGo(hold))
+}
+
+// ---------------------------------------------------------------- tests
+
+#[test]
+fn manage_lists_machines_and_shows_the_selected() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    add_machine(
+        &s,
+        "cricut-design-space-svg",
+        "Cricut Design Space (SVG)",
+        SaveTo::Remember(None),
+    );
+    let mut h = window(&dir, &s);
+    open_from_panel(&mut h);
+    // The list: each machine with its kind line.
+    h.get_by_role_and_label(Role::Button, "File Output");
+    h.get_by_role_and_label(Role::Button, "Cricut Design Space (SVG)");
+    h.get_by_label("File Output (GPGL Cameo 2)");
+    // The first one is picked: its name, kind and where it saves.
+    assert_eq!(name_field(&h), "File Output");
+    h.get_by_label("File: File Output (GPGL Cameo 2)");
+    let output = dir.path().join("output");
+    h.get_by_label(&output.display().to_string());
+    h.get_by_role_and_label(Role::RadioButton, manage::ALWAYS_ASK);
+    h.get_by_role_and_label(Role::RadioButton, manage::IN_FOLDER);
+    h.get_by_label(manage::MISSING_NOTE);
+    // Another one: its own details, the import hint of its preset.
+    pick(&mut h, "Cricut Design Space (SVG)");
+    assert_eq!(name_field(&h), "Cricut Design Space (SVG)");
+    let picked = h.get_by_role_and_label(Role::Button, "Cricut Design Space (SVG)");
+    assert_eq!(picked.accesskit_node().toggled(), Some(Toggled::True));
+    h.get_by_label("Export for another plotter: Cricut Design Space (SVG)");
+    h.get_by_label_contains("In Design Space, choose Upload");
+    h.get_by_label(manage::NO_FOLDER_YET);
+    h.get_by_label(manage::MISSING_NOTE);
+    for text in [
+        manage::NO_FOLDER_YET,
+        manage::MISSING_NOTE,
+        manage::USB_WHY,
+        manage::RUNNING_WHY,
+        manage::DEVELOPER_CARD,
+        manage::ADD_HINT,
+        manage::REMOVE_HINT,
+    ] {
+        assert!(!text.contains('\u{2014}'), "{text}");
+    }
+    // Done closes it.
+    click(&mut h, manage::DONE);
+    assert!(!shown(&h));
+    assert!(!flatcraft::ui::modal_open(app(&h)));
+}
+
+#[test]
+fn renaming_to_a_used_name_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let cricut = add_machine(
+        &s,
+        "cricut-design-space-svg",
+        "Cricut Design Space (SVG)",
+        SaveTo::Remember(None),
+    );
+    let mut h = window(&dir, &s);
+    open_from_settings(&mut h);
+    pick(&mut h, "Cricut Design Space (SVG)");
+    // Another machine's name, in another case: refused, nothing stored.
+    rename(&mut h, "file output");
+    assert_eq!(stored_one(&dir, &cricut).name, "Cricut Design Space (SVG)");
+    h.get_by_label("Another machine is already called file output.");
+    // An empty name too.
+    rename(&mut h, "  ");
+    assert_eq!(stored_one(&dir, &cricut).name, "Cricut Design Space (SVG)");
+    h.get_by_label("A machine needs a name.");
+    // A free name is stored, in the file and in the session.
+    rename(&mut h, "Cricut in the garage");
+    assert_eq!(stored_one(&dir, &cricut).name, "Cricut in the garage");
+    assert_eq!(
+        s.lock().unwrap().machines.get(&cricut).unwrap().name,
+        "Cricut in the garage"
+    );
+    assert!(h.query_by_label("A machine needs a name.").is_none());
+    h.get_by_role_and_label(Role::Button, "Cricut in the garage");
+    // Escape in the field only leaves the field and puts the name back.
+    h.get_by_role_and_label(Role::TextInput, manage::NAME)
+        .click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::TextInput, manage::NAME)
+        .type_text(" 2");
+    h.run_plan();
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert!(shown(&h), "Escape in the name field keeps the dialog");
+    assert_eq!(stored_one(&dir, &cricut).name, "Cricut in the garage");
+    assert_eq!(name_field(&h), "Cricut in the garage");
+    // Escape again closes Manage machines, and only it: Settings stays.
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert!(!shown(&h));
+    assert!(app(&h).ui.show_settings);
+}
+
+#[test]
+fn where_to_save_switches_between_ask_and_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let file_output = s.lock().unwrap().machines.list[0].id.clone();
+    let cricut = add_machine(
+        &s,
+        "cricut-design-space-svg",
+        "Cricut Design Space (SVG)",
+        SaveTo::Remember(None),
+    );
+    let elsewhere = tempfile::tempdir().unwrap();
+    let picker = FakePicker::answering([elsewhere.path().to_path_buf()]);
+    let p = picker.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(p));
+    open_from_panel(&mut h);
+    let output = dir.path().join("output");
+    // Always ask: every send asks where to save.
+    h.get_by_role_and_label(Role::RadioButton, manage::ALWAYS_ASK)
+        .click();
+    h.run_plan();
+    assert_eq!(stored_one(&dir, &file_output).save_to, SaveTo::Ask);
+    let radio = h.get_by_role_and_label(Role::RadioButton, manage::ALWAYS_ASK);
+    assert_eq!(radio.accesskit_node().toggled(), Some(Toggled::True));
+    // In this folder again: the folder it had.
+    h.get_by_role_and_label(Role::RadioButton, manage::IN_FOLDER)
+        .click();
+    h.run_plan();
+    assert_eq!(
+        stored_one(&dir, &file_output).save_to,
+        SaveTo::Remember(Some(output.clone()))
+    );
+    assert_eq!(
+        s.lock()
+            .unwrap()
+            .machines
+            .get(&file_output)
+            .unwrap()
+            .save_to,
+        SaveTo::Remember(Some(output.clone()))
+    );
+    // Choose... asks the system's folder picker, starting at the folder.
+    click(&mut h, manage::CHOOSE);
+    assert_eq!(picker.kinds.lock().unwrap().as_slice(), ["pick_folder"]);
+    assert_eq!(
+        picker.requests.lock().unwrap()[0].directory,
+        Some(output.clone())
+    );
+    assert_eq!(
+        stored_one(&dir, &file_output).save_to,
+        SaveTo::Remember(Some(elsewhere.path().to_path_buf()))
+    );
+    h.get_by_label(&elsewhere.path().display().to_string());
+    // A machine with no folder yet says it asks at the first send; a
+    // cancelled pick changes nothing.
+    pick(&mut h, "Cricut Design Space (SVG)");
+    h.get_by_label(manage::NO_FOLDER_YET);
+    click(&mut h, manage::CHOOSE);
+    assert_eq!(stored_one(&dir, &cricut).save_to, SaveTo::Remember(None));
+    // FlatCraft made no folder on its own.
+    let made: Vec<PathBuf> = std::fs::read_dir(elsewhere.path())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert!(made.is_empty(), "{made:?}");
+}
+
+#[test]
+fn usb_kind_is_dimmed_with_a_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = window(&dir, &s);
+    no_tooltip_delay(&mut h);
+    open_from_panel(&mut h);
+    open_add_menu(&mut h);
+    // The groups, without the developer's while the switch is off.
+    for heading in [manage::USB, manage::FILE, manage::EXPORT] {
+        h.get_by_label(heading);
+    }
+    assert!(h.query_by_label(manage::DEVELOPER).is_none());
+    assert!(h.query_by_label("Test machine").is_none());
+    // The USB plotter is there, dimmed, and says why.
+    let usb = h.get_by_role_and_label(Role::Button, "Silhouette Cameo 2");
+    assert!(usb.accesskit_node().is_disabled());
+    usb.hover();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(manage::USB_WHY)
+            .next()
+            .is_some(),
+        "the card says why"
+    );
+    let before = stored(&dir).len();
+    h.get_by_role_and_label(Role::Button, "Silhouette Cameo 2")
+        .click();
+    h.run_plan();
+    assert_eq!(stored(&dir).len(), before);
+    // An export kind is added, picked and named after its preset. A kind
+    // you have already can be added again.
+    if h.query_by_role_and_label(Role::Button, "Cricut Design Space (SVG)")
+        .is_none()
+    {
+        open_add_menu(&mut h);
+    }
+    h.get_by_role_and_label(Role::Button, "Cricut Design Space (SVG)")
+        .click();
+    h.run_plan();
+    let list = stored(&dir);
+    assert_eq!(list.len(), before + 1);
+    assert_eq!(list[before].name, "Cricut Design Space (SVG)");
+    assert_eq!(list[before].profile_id, "cricut-design-space-svg");
+    assert_eq!(list[before].save_to, SaveTo::Remember(None));
+    assert_eq!(name_field(&h), "Cricut Design Space (SVG)");
+    open_add_menu(&mut h);
+    h.get_by_role_and_label(Role::Button, "File Output (GPGL Cameo 2)")
+        .click();
+    h.run_plan();
+    assert_eq!(stored(&dir).len(), before + 2);
+    assert_eq!(s.lock().unwrap().machines.list.len(), before + 2);
+}
+
+#[test]
+fn remove_asks_and_cancels_queued_jobs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, bench, _go) = bench(&dir);
+    let mut h = window(&dir, &s);
+    // Manage machines is open first: the start check of the first job
+    // waits behind it (one dialog at a time).
+    open_from_panel(&mut h);
+    let first = send(&s, &bench);
+    let second = send(&s, &bench);
+    step_until(&mut h, "the jobs wait", |_| {
+        matches!(job(&s, first).state, JobState::Waiting(_))
+            && job(&s, second).state == JobState::Queued
+    });
+    h.run_plan();
+    assert!(app(&h).ui.start_check.open.is_none());
+    pick(&mut h, "Bench");
+    click(&mut h, manage::REMOVE);
+    let title = manage::remove_title("Bench");
+    h.get_by_label(&title);
+    h.get_by_label(&manage::remove_body(2));
+    assert_eq!(manage::remove_body(2), "Its 2 queued jobs are cancelled.");
+    assert_eq!(manage::remove_body(1), "Its 1 queued job is cancelled.");
+    assert!(flatcraft::ui::modal_open(app(&h)));
+    // Enter keeps the machine: only a click removes.
+    h.key_press(egui::Key::Enter);
+    h.run_plan();
+    assert!(h.query_by_label(&title).is_none());
+    assert!(stored(&dir).iter().any(|m| m.id == bench));
+    assert!(job(&s, first).state.is_active());
+    assert!(job(&s, second).state.is_active());
+    assert!(shown(&h), "Manage machines stays open");
+    // A click removes it and cancels its jobs.
+    click(&mut h, manage::REMOVE);
+    h.get_by_role_and_label(Role::Button, manage::REMOVE_CONFIRM)
+        .click();
+    h.run_plan();
+    assert!(!stored(&dir).iter().any(|m| m.id == bench));
+    assert!(s.lock().unwrap().machines.get(&bench).is_none());
+    assert_eq!(job(&s, first).state, JobState::Cancelled);
+    assert_eq!(job(&s, second).state, JobState::Cancelled);
+    assert!(h.query_by_role_and_label(Role::Button, "Bench").is_none());
+    // Nothing waits any more, so no start check opens once it closes.
+    click(&mut h, manage::DONE);
+    for _ in 0..3 {
+        h.step();
+    }
+    assert!(app(&h).ui.start_check.open.is_none());
+    assert!(jobs(&s).iter().all(|j| !j.state.is_active()));
+}
+
+#[test]
+fn remove_is_dimmed_while_a_job_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, bench, go) = bench(&dir);
+    let mut h = window(&dir, &s);
+    no_tooltip_delay(&mut h);
+    let id = send(&s, &bench);
+    let runner = s.lock().unwrap().jobs.clone();
+    runner.start(id, Origin::User, false).unwrap();
+    step_until(
+        &mut h,
+        "the job runs",
+        |_| matches!(job(&s, id).state, JobState::Running { progress, .. } if progress > 0.4),
+    );
+    h.run_plan();
+    open_from_panel(&mut h);
+    pick(&mut h, "Bench");
+    let remove = h.get_by_role_and_label(Role::Button, manage::REMOVE);
+    assert!(remove.accesskit_node().is_disabled());
+    remove.hover();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(manage::RUNNING_WHY)
+            .next()
+            .is_some(),
+        "the card says why"
+    );
+    h.get_by_role_and_label(Role::Button, manage::REMOVE)
+        .click();
+    h.run_plan();
+    assert!(h.query_by_label(&manage::remove_title("Bench")).is_none());
+    assert!(stored(&dir).iter().any(|m| m.id == bench));
+    // Paused, it still has a cut in the middle: still dimmed.
+    runner.pause(id);
+    step_until(&mut h, "the job pauses", |_| {
+        matches!(job(&s, id).state, JobState::Paused { .. })
+    });
+    h.run_plan();
+    assert!(
+        h.get_by_role_and_label(Role::Button, manage::REMOVE)
+            .accesskit_node()
+            .is_disabled()
+    );
+    // Once it ended, Remove works.
+    runner.stop(id);
+    drop(go);
+    step_until(&mut h, "the job ends", |_| !job(&s, id).state.is_active());
+    h.run_plan();
+    assert!(
+        !h.get_by_role_and_label(Role::Button, manage::REMOVE)
+            .accesskit_node()
+            .is_disabled()
+    );
+    // No queued job: it goes at once.
+    click(&mut h, manage::REMOVE);
+    assert!(!stored(&dir).iter().any(|m| m.id == bench));
+}
+
+#[test]
+fn the_developer_switch_reveals_the_test_machine_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = window(&dir, &s);
+    // The switch, off, with its card.
+    h.get_by_role_and_label(Role::Button, "Settings").click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Tab, "General").click();
+    h.run_plan();
+    let switch = h.get_by_label(manage::DEVELOPER_SWITCH);
+    assert_eq!(switch.accesskit_node().toggled(), Some(Toggled::False));
+    assert_eq!(
+        settings_window::row("developer").card.text(),
+        manage::DEVELOPER_CARD
+    );
+    assert_eq!(
+        manage::DEVELOPER_CARD,
+        "Shows the test machine. It pretends to cut, with real timing, and writes nothing. For developers and screenshots."
+    );
+    click(&mut h, "Cancel");
+    // Off: no developer kinds to add.
+    open_from_panel(&mut h);
+    open_add_menu(&mut h);
+    assert!(h.query_by_label(manage::DEVELOPER).is_none());
+    assert!(h.query_by_label("Test machine").is_none());
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    if shown(&h) {
+        click(&mut h, manage::DONE);
+    }
+    // On, stored with OK.
+    h.get_by_role_and_label(Role::Button, "Settings").click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Tab, "General").click();
+    h.run_plan();
+    click(&mut h, manage::DEVELOPER_SWITCH);
+    click(&mut h, "OK");
+    assert!(s.lock().unwrap().prefs.developer);
+    assert!(flatcraft_engine::prefs::Preferences::load(dir.path()).developer);
+    // The Developer group offers the test machine.
+    app_mut(&mut h).ui.machines.open = false;
+    h.run_plan();
+    open_from_panel(&mut h);
+    open_add_menu(&mut h);
+    h.get_by_label(manage::DEVELOPER);
+    h.get_by_role_and_label(Role::Button, "Test machine")
+        .click();
+    h.run_plan();
+    assert!(
+        stored(&dir)
+            .iter()
+            .any(|m| m.profile_id == "test-machine" && m.name == "Test machine")
+    );
+    h.get_by_role_and_label(Role::Button, "Test machine");
+}
