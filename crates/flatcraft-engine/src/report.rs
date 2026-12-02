@@ -1362,6 +1362,9 @@ fn fit_pattern_width(o: &JobObject, area: Rect) -> Option<Fix> {
     let p = o.test_pattern.as_ref()?;
     let f = crate::patterns::frontier(&p.tests, &p.ladder);
     let width = area.width();
+    // The frontier's widest entry is also its lowest (the height falls as
+    // the width grows), so the height at the area's width is the lowest
+    // the pattern can be there: one height check is enough.
     if f.min_width() > width + EPS
         || f.for_width(width).page.y > area.height() + crate::commands::AREA_SLACK_MM
     {

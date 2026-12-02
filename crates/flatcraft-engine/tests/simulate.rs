@@ -266,13 +266,13 @@ fn firmware_mode_is_not_simulated() {
     assert!(stored.result.is_none());
 }
 
-/// Every strategy grades Good on the test strip with a host plotter, and
+/// Every strategy grades Good on the Quick check with a host plotter, and
 /// none cuts into kept material. Fast once picked starts that turn 150 to
 /// 180 deg in the letters; with FlatCraft steering the knife such a start
 /// needs a lead-in in the waste next to the cut, and rounding to plotter
 /// steps pushed seven of them into kept material (0.056 mm, Poor).
 #[test]
-fn every_strategy_grades_good_on_the_test_strip_with_a_host_plotter() {
+fn every_strategy_grades_good_on_the_quick_check_with_a_host_plotter() {
     let d = dirs();
     let mut s = plotter_session(&d, "host", HOST, 0.3);
     run(&mut s, "tools.test_patterns", json!({}));

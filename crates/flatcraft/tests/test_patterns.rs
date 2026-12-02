@@ -1,6 +1,6 @@
-//! The test patterns in the window: Home's card asks for the strip or the
-//! square sheet, nothing else adds the sheet, and Cut shows how to read a
-//! test sheet.
+//! The test patterns in the window: Home's card makes a Quick check at
+//! once, nothing else adds one, the window's snapshot knows patterns, and
+//! Cut shows how to read a test pattern.
 
 mod common;
 use common::RunPlan;
@@ -12,70 +12,71 @@ use egui::accesskit::Role;
 use egui_kittest::kittest::Queryable as _;
 use flatcraft::ui::Workspace;
 use flatcraft::ui::settings_window::Page;
+use flatcraft_core::test_pattern::{LADDER_AVAILABLE, Preset};
 use flatcraft_engine::patterns::{GUIDE, GUIDE_TITLE};
 use flatcraft_engine::session::Origin;
 use serde_json::json;
 
+/// The hover card of Home's Test patterns card (the spec's text).
+const CARD_HINT: &str = "A new project with numbered tests to cut before the real thing. It starts as a quick check across your material: switch tests on or off and drag its sides to fit any piece, even a scrap. The project notes and the Cut panel say how to read each test. Trust, but verify.";
+
 #[test]
-fn home_test_patterns_asks_square_or_strip() {
+fn home_test_patterns_makes_a_quick_check_at_once() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let mut h = harness_with(&dir, s.clone(), |a| a);
 
-    // The card asks first: nothing is made yet.
+    // No question first: one click makes the project.
     h.get_by_role_and_label(Role::Button, "Test patterns")
         .click();
-    h.run_plan();
-    assert!(s.lock().unwrap().doc().document.objects.is_empty());
-    h.get_by_label(flatcraft::ui::home::TEST_CHOICE_TITLE);
-    // The strip comes first, as the usual check before a job: it is
-    // the default button and the first line.
-    h.get_by_role_and_label(Role::Button, "Strip");
-    h.get_by_role_and_label(Role::Button, "Square sheet");
-    let body = flatcraft::ui::home::TEST_CHOICE_BODY;
-    assert!(body[0].starts_with("Strip") && body[1].starts_with("Square sheet"));
-    // The strip says how wide a cutting area it needs.
-    assert!(
-        body[0].contains("at least 200 mm of cutting width"),
-        "{}",
-        body[0]
-    );
-
-    // Cancel: nothing happens, Home stays.
-    h.get_by_role_and_label(Role::Button, "Cancel").click();
-    h.run_plan();
-    assert!(s.lock().unwrap().doc().document.objects.is_empty());
-    assert_eq!(app(&h).ui.workspace, Workspace::Home);
-
-    // Strip: a new project with the strip, in Prepare.
-    h.get_by_role_and_label(Role::Button, "Test patterns")
-        .click();
-    h.run_plan();
-    h.get_by_role_and_label(Role::Button, "Strip").click();
     wait_for_source_check(&mut h);
+    assert!(
+        h.query_by_label("Which test do you want to cut?").is_none(),
+        "no dialog"
+    );
     {
         let st = s.lock().unwrap();
         assert_eq!(st.docs.len(), 1, "the empty start document is used");
         let objects = &st.doc().document.objects;
         assert_eq!(objects.len(), 1);
         assert_eq!(objects[0].name, "Test pattern");
+        let p = objects[0].test_pattern.as_ref().expect("a test pattern");
+        assert_eq!(p.tests, Preset::QuickCheck.tests(LADDER_AVAILABLE));
         assert!(st.doc().document.notes.contains(GUIDE_TITLE));
     }
     assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
     assert!(app(&h).ui.toasts.is_empty(), "{:?}", app(&h).ui.toasts);
 
-    // Square sheet: another new project, with the full sheet.
+    // Again from Home: another new project, still without a question.
     h.get_by_role_and_label(Role::Button, "Home").click();
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Test patterns")
-        .click();
-    h.run_plan();
-    h.get_by_role_and_label(Role::Button, "Square sheet")
         .click();
     wait_for_source_check(&mut h);
     let st = s.lock().unwrap();
     assert_eq!(st.docs.len(), 2);
     assert_eq!(st.doc().document.objects[0].name, "Test pattern");
+}
+
+#[test]
+fn the_home_card_says_it_fits_any_piece() {
+    let card = flatcraft::ui::home::NEW_CARDS
+        .iter()
+        .find(|c| c.title == "Test patterns")
+        .unwrap();
+    assert_eq!(card.hint, CARD_HINT);
+    assert!(!card.hint.contains('\u{2014}'));
+    assert_eq!((card.line)(), "Check force, blade and size");
+    // The window shows it on hover.
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness_with(&dir, session(&dir), |a| a);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    h.get_by_role_and_label(Role::Button, "Test patterns")
+        .hover();
+    h.run_plan();
+    h.run_plan();
+    h.get_by_label(CARD_HINT);
 }
 
 #[test]
@@ -185,8 +186,8 @@ fn each_guide_line_links_its_setting() {
         )
         .unwrap();
     });
-    // Task 8: the bridge's square sheet holds tests 1 to 9; the force
-    // ladder (10) is not on it.
+    // Everything holds tests 1 to 9 while the force ladder (10) waits for
+    // Steps (`LADDER_AVAILABLE`).
     let shown = || GUIDE.iter().filter(|t| t.number != 10);
     let lines: usize = shown().map(|t| t.lines.len()).sum();
     let links: usize = shown()
@@ -230,4 +231,116 @@ fn each_guide_line_links_its_setting() {
     let a = app(&h);
     assert!(a.ui.show_settings);
     assert_eq!(a.ui.settings.page, Page::Plotters);
+}
+
+#[test]
+fn the_snapshot_knows_a_pattern_and_its_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let plain = import_square(&s);
+    let r = s
+        .lock()
+        .unwrap()
+        .execute("tools.test_patterns", json!({}), Origin::User)
+        .unwrap();
+    let id = r["id"].as_u64().unwrap();
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    let view = |i: u64| snap.objects.iter().find(|o| o.id == i).unwrap();
+
+    let pattern = view(id);
+    assert!(pattern.is_pattern());
+    let st = s.lock().unwrap();
+    let o = st
+        .doc()
+        .document
+        .get(flatcraft_core::document::ObjectId(id))
+        .unwrap();
+    assert_eq!(pattern.test_pattern, o.test_pattern);
+    // The page on the mat: the Quick check across the whole cutting
+    // width, its top-left at the area's top-left.
+    let page = pattern.page.expect("a pattern has a page");
+    assert_eq!(Some(page), flatcraft_engine::commands::placed_frame(o));
+    let area = snap.area.unwrap();
+    assert!((page.x0 - area.x0).abs() < 1e-9, "{page:?} {area:?}");
+    assert!((page.y0 - area.y0).abs() < 1e-9, "{page:?} {area:?}");
+    assert!(
+        (page.width() - area.width()).abs() < 1e-9,
+        "{page:?} {area:?}"
+    );
+
+    // A plain design is no pattern and has no page.
+    let other = view(plain);
+    assert!(!other.is_pattern());
+    assert_eq!(other.test_pattern, None);
+    assert_eq!(other.page, None);
+}
+
+/// A session on a roll fed without a mat, `width` mm wide (its cutting
+/// area is 10 mm narrower) and 1000 mm long.
+fn narrow_roll_session(dir: &tempfile::TempDir, width: f64) -> flatcraft_mcp::SharedSession {
+    let plotters = dir.path().join("profiles").join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("narrow.toml"),
+        format!(
+            "id = \"narrow\"\nname = \"Narrow\"\ninherits = \"silhouette-cameo-2\"\n\
+             media = [{{ id = \"roll\", name = \"Roll\", kind = \"NoMat\", width_mm = {width:.1}, \
+             height_mm = 1000.0, calibrated = false, grid = {{ origin_x_mm = 0.0, \
+             origin_y_mm = 0.0, width_mm = {width:.1}, height_mm = 1000.0 }} }}]\n"
+        ),
+    )
+    .unwrap();
+    let s = session(dir);
+    {
+        let mut g = s.lock().unwrap();
+        g.execute("job.set_plotter", json!({ "id": "narrow" }), Origin::User)
+            .unwrap();
+        g.execute("job.set_media", json!({ "id": "roll" }), Origin::User)
+            .unwrap();
+    }
+    s
+}
+
+#[test]
+fn the_arrange_preview_never_turns_a_pattern() {
+    // A Quick check 300 mm wide on a roll whose cutting area is 140 mm
+    // wide: it fits only turned, and a test pattern never turns. The
+    // preview says what `arrange.auto` does.
+    let dir = tempfile::tempdir().unwrap();
+    let s = narrow_roll_session(&dir, 150.0);
+    let id = s
+        .lock()
+        .unwrap()
+        .execute(
+            "tools.test_patterns",
+            json!({ "width_mm": 300 }),
+            Origin::User,
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    let plan = flatcraft::ui::arrange::auto_arrange_plan(&snap, 5.0, true).unwrap();
+    assert!(plan.turned.is_empty(), "{plan:?}");
+    assert_eq!(plan.did_not_fit, vec![id], "{plan:?}");
+    let r = s
+        .lock()
+        .unwrap()
+        .execute(
+            "arrange.auto",
+            json!({ "ids": [id], "allow_turning": true }),
+            Origin::User,
+        )
+        .unwrap();
+    assert_eq!(r["turned"], json!([]), "{r}");
+    assert_eq!(r["did_not_fit"], json!([id]), "{r}");
 }

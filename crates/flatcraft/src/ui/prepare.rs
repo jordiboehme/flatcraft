@@ -968,9 +968,20 @@ pub struct ObjView {
     pub geometry: Arc<Vec<CutPath>>,
     /// Its geometry's box in local mm (`Object::local_bounds`).
     pub local_bounds: kurbo::Rect,
+    /// The tests, size and ladder when it is a test pattern.
+    pub test_pattern: Option<flatcraft_core::test_pattern::TestPattern>,
+    /// A test pattern's page on the mat (mm): the tests plus the border,
+    /// the box the person sizes. `None` for any other object.
+    pub page: Option<kurbo::Rect>,
 }
 
 impl ObjView {
+    /// True for a test pattern: it keeps its true size and its direction,
+    /// so it never turns, scales, mirrors or links.
+    pub fn is_pattern(&self) -> bool {
+        self.test_pattern.is_some()
+    }
+
     /// Same source, as `object.link` compares: the same allocation, else
     /// the same length and bytes (copies, and two imports of one file).
     pub fn same_source(&self, other: &ObjView) -> bool {
@@ -1393,6 +1404,11 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 shape,
                 geometry: o.geometry.clone(),
                 local_bounds: o.local_bounds,
+                test_pattern: o.test_pattern.clone(),
+                page: o
+                    .test_pattern
+                    .as_ref()
+                    .and_then(|_| flatcraft_engine::commands::placed_frame(o)),
             });
         }
         // The cut geometry the canvas draws: the document's cache when it
