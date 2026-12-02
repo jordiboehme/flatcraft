@@ -71,14 +71,16 @@ pub fn write_layers(flavour: ExportFlavour, page_mm: (f64, f64), layers: &[Expor
             escape(&layer.name),
             num(STROKE_MM)
         );
-        for shape in &layer.shapes {
-            if shape.closed && flavour == ExportFlavour::FilledShapes {
-                let _ = writeln!(
-                    out,
-                    "<path d=\"{}\" fill=\"{c}\" fill-rule=\"evenodd\"/>",
-                    path_data(shape)
-                );
-            } else {
+        if flavour == ExportFlavour::FilledShapes {
+            for (i, shape) in layer.shapes.iter().enumerate() {
+                if !shape.closed {
+                    let _ = writeln!(out, "<path d=\"{}\"/>", path_data(shape));
+                } else if let Some(d) = filled_path(&layer.shapes, i) {
+                    let _ = writeln!(out, "<path d=\"{d}\" fill=\"{c}\" fill-rule=\"evenodd\"/>");
+                }
+            }
+        } else {
+            for shape in &layer.shapes {
                 let _ = writeln!(out, "<path d=\"{}\"/>", path_data(shape));
             }
         }
@@ -86,6 +88,51 @@ pub fn write_layers(flavour: ExportFlavour, page_mm: (f64, f64), layers: &[Expor
     }
     out.push_str("</svg>\n");
     out
+}
+
+/// The path data for the closed shape `i` when it is an outermost closed
+/// shape: its own ring followed by every closed shape inside it, so
+/// `evenodd` turns the nested rings into holes (and islands in them back
+/// into fill). `None` for a shape that lies inside another closed shape;
+/// the outer one writes it.
+fn filled_path(shapes: &[ExportShape], i: usize) -> Option<String> {
+    let closed = |j: usize| shapes[j].closed;
+    let inside = |inner: usize, outer: usize| {
+        inner != outer
+            && closed(inner)
+            && closed(outer)
+            && shapes[inner]
+                .points
+                .first()
+                .is_some_and(|p| contains(&shapes[outer].points, *p))
+    };
+    let is_root = |j: usize| closed(j) && !(0..shapes.len()).any(|o| inside(j, o));
+    if !is_root(i) {
+        return None;
+    }
+    // The first outermost shape that contains a shape takes it.
+    let first_root = |j: usize| (0..shapes.len()).find(|&r| is_root(r) && inside(j, r));
+    let mut d = path_data(&shapes[i]);
+    for (j, shape) in shapes.iter().enumerate() {
+        if closed(j) && !is_root(j) && first_root(j) == Some(i) {
+            d.push(' ');
+            d.push_str(&path_data(shape));
+        }
+    }
+    Some(d)
+}
+
+/// Whether `p` lies inside the polygon `ring` (even-odd ray casting).
+fn contains(ring: &[kurbo::Point], p: kurbo::Point) -> bool {
+    let mut inside = false;
+    let n = ring.len();
+    for k in 0..n {
+        let (a, b) = (ring[k], ring[(k + 1) % n]);
+        if (a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x {
+            inside = !inside;
+        }
+    }
+    inside
 }
 
 fn hex(c: [u8; 3]) -> String {

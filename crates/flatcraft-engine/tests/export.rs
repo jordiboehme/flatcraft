@@ -658,8 +658,63 @@ mod layers {
         assert!(!t.contains("fill=\"#"), "{t}");
     }
 
+    fn square(x: f64, y: f64, size: f64) -> ExportShape {
+        ExportShape {
+            points: vec![
+                Point::new(x, y),
+                Point::new(x + size, y),
+                Point::new(x + size, y + size),
+                Point::new(x, y + size),
+            ],
+            closed: true,
+        }
+    }
+
+    fn filled(shapes: Vec<ExportShape>) -> String {
+        let layers = vec![ExportLayer {
+            name: layer_name(1, "Cut"),
+            colour: layer_colour(1),
+            shapes,
+        }];
+        String::from_utf8(export::write_layers(
+            ExportFile::Svg,
+            ExportFlavour::FilledShapes,
+            (100.0, 80.0),
+            &layers,
+        ))
+        .unwrap()
+    }
+
     #[test]
-    fn file_export_is_one_layer() {
+    fn a_ring_with_a_hole_is_one_path_with_two_subpaths() {
+        let t = filled(vec![square(0.0, 0.0, 20.0), square(5.0, 5.0, 10.0)]);
+        assert_eq!(t.matches("<path ").count(), 1, "{t}");
+        assert!(
+            t.contains(r##"d="M0 0 L20 0 L20 20 L0 20 Z M5 5 L15 5 L15 15 L5 15 Z" fill="#2563EB" fill-rule="evenodd""##),
+            "{t}"
+        );
+    }
+
+    #[test]
+    fn an_island_in_a_hole_stays_in_the_same_path() {
+        let t = filled(vec![
+            square(0.0, 0.0, 30.0),
+            square(5.0, 5.0, 20.0),
+            square(10.0, 10.0, 10.0),
+        ]);
+        assert_eq!(t.matches("<path ").count(), 1, "{t}");
+        assert_eq!(t.matches(" Z").count(), 3, "{t}");
+    }
+
+    #[test]
+    fn two_separate_squares_stay_two_paths() {
+        let t = filled(vec![square(0.0, 0.0, 10.0), square(30.0, 0.0, 10.0)]);
+        assert_eq!(t.matches("<path ").count(), 2, "{t}");
+        assert_eq!(t.matches("fill-rule=\"evenodd\"").count(), 2, "{t}");
+    }
+
+    #[test]
+    fn file_export_output_is_the_per_object_writer_with_no_fill() {
         // File > Export still writes through the per-object writers.
         let doc = ExportDoc {
             width_mm: 100.0,
