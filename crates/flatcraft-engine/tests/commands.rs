@@ -295,7 +295,7 @@ fn job_arrange_and_visibility_are_undoable() {
     run(&mut s, "job.set_material", json!({ "id": "vinyl" }));
     assert!(s.doc().dirty);
     run(&mut s, "edit.undo", json!({}));
-    assert_eq!(s.doc().document.job.material_id, "copy-paper");
+    assert_eq!(s.doc().document.job.primary().material_id, "copy-paper");
 
     s.doc_mut().dirty = false;
     let before = placed_bounds(&s, id);
@@ -1127,12 +1127,23 @@ fn profiles_and_job_settings() {
     );
     let job = &s.doc().document.job;
     assert_eq!(
-        (job.speed, job.force, job.passes),
+        (
+            job.primary().speed,
+            job.primary().force,
+            job.primary().passes
+        ),
         (Some(3), Some(20), Some(2))
     );
     run(&mut s, "job.set_overrides", json!({ "clear": true }));
     let job = &s.doc().document.job;
-    assert_eq!((job.speed, job.force, job.passes), (None, None, None));
+    assert_eq!(
+        (
+            job.primary().speed,
+            job.primary().force,
+            job.primary().passes
+        ),
+        (None, None, None)
+    );
 }
 
 #[test]
@@ -1147,7 +1158,7 @@ fn set_overrides_validates_range() {
         .execute("job.set_overrides", json!({ "force": 34 }), Origin::User)
         .unwrap_err();
     assert!(matches!(e, CommandError::InvalidParams(_)), "{e}");
-    assert_eq!(s.doc().document.job.speed, None);
+    assert_eq!(s.doc().document.job.primary().speed, None);
 }
 
 #[test]
@@ -1614,7 +1625,7 @@ fn hand_written_project(
     };
     let file = archive.add_source(&svg_source(svg));
     let text = format!(
-        r#"{{"format_version":1,"objects":[{{"id":1,"name":"box","source":{{"Svg":{{"name":"box.svg","file":"{file}"}}}},"transform":{transform},"visible":true{extra}}}],"job":{{"plotter_id":"cameo2","material_id":"cardstock","media_id":"a4","speed":null,"force":null,"passes":null}},"next_id":2}}"#
+        r#"{{"format_version":1,"objects":[{{"id":1,"name":"box","source":{{"Svg":{{"name":"box.svg","file":"{file}"}}}},"transform":{transform},"visible":true{extra}}}],"job":{{"plotter_id":"cameo2","media_id":"a4","steps":[{{"id":1,"name":"Step 1","material_id":"cardstock","speed":null,"force":null,"passes":null}}]}},"next_id":2}}"#
     );
     archive.project = serde_json::from_str(&text).unwrap();
     let path = dir.path().join("hand.flatcraft");
@@ -2097,7 +2108,7 @@ fn a_command_that_changes_nothing_records_no_undo_step() {
         ("object.scale", json!({ "ids": [id], "factor": 1.0 })),
         (
             "job.set_material",
-            json!({ "id": s.doc().document.job.material_id.clone() }),
+            json!({ "id": s.doc().document.job.primary().material_id.clone() }),
         ),
     ] {
         run(&mut s, command, params);
@@ -2130,7 +2141,14 @@ fn null_clears_one_override() {
     let r = run(&mut s, "job.set_overrides", json!({ "force": null }));
     assert_eq!(r, json!({ "speed": 5, "force": null, "passes": 2 }));
     let job = &s.doc().document.job;
-    assert_eq!((job.speed, job.force, job.passes), (Some(5), None, Some(2)));
+    assert_eq!(
+        (
+            job.primary().speed,
+            job.primary().force,
+            job.primary().passes
+        ),
+        (Some(5), None, Some(2))
+    );
     // A missing field stays as it is.
     let r = run(&mut s, "job.set_overrides", json!({ "passes": 3 }));
     assert_eq!(r, json!({ "speed": 5, "force": null, "passes": 3 }));
@@ -2162,7 +2180,7 @@ fn passes_follow_the_plotter_range() {
         json!({ "id": "file-output-gpgl-cameo2" }),
     );
     assert_eq!(r["cleared_overrides"], json!(["passes"]));
-    assert_eq!(s.doc().document.job.passes, None);
+    assert_eq!(s.doc().document.job.primary().passes, None);
 }
 
 #[test]

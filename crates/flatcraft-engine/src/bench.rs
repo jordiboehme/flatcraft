@@ -367,7 +367,7 @@ fn variant_input(s: &Session, case: &str, variant: Variant) -> simulate::SimInpu
     let mut input = simulate::snapshot(s, Some(variant.strategy()), SimGrid::Device)
         .unwrap_or_else(|e| panic!("bench: {case} snapshot failed: {e}"));
     if let Some(passes) = variant.passes() {
-        input.input.job.passes = Some(passes);
+        input.input.job.primary_mut().passes = Some(passes);
     }
     input
 }

@@ -313,7 +313,7 @@ fn a_sent_series_is_a_calibration_cut_in_the_cut_log() {
         json!({ "offsets_mm": OFFSETS, "send": true }),
     );
     let id = v["sent"]["cut_log_entry"].as_str().unwrap().to_string();
-    let material = s.doc().document.job.material_id.clone();
+    let material = s.doc().document.job.primary().material_id.clone();
     assert_eq!(
         s.record_outcome(&id, Verdict::Good, "0.3 looks best"),
         Err(CALIBRATION_NOT_RATED.to_string()),

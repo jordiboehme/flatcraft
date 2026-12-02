@@ -1680,7 +1680,7 @@ pub fn sheet_kept_now(cut: &CutState, snap: &Snapshot) -> bool {
 /// weeding is off, or an object keeps the sheet so nothing is waste to
 /// weed.
 pub fn weed_why(snap: &Snapshot, sheet_kept: bool) -> Option<&'static str> {
-    if !snap.job.weed.any() {
+    if !snap.job.primary().weed.any() {
         Some(WEEDING_OFF)
     } else if sheet_kept {
         Some(settings::SHEET_KEPT_NO_WEEDING)

@@ -430,7 +430,7 @@ impl Eleven {
     pub fn current(&self, snap: &Snapshot) -> bool {
         self.doc_id == snap.doc_id
             && self.plotter_id == snap.job.plotter_id
-            && self.material_id == snap.job.material_id
+            && self.material_id == snap.job.primary().material_id
             && effective_speed(snap) == Some(self.speed)
     }
 }
@@ -438,6 +438,7 @@ impl Eleven {
 /// The speed the job cuts at: the override, else the material's own.
 fn effective_speed(snap: &Snapshot) -> Option<u32> {
     snap.job
+        .primary()
         .speed
         .or(snap.material.as_ref().map(|m| m.speed))
         .map(u32::from)
@@ -1288,7 +1289,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         let doc_id = st.id();
         let job = st.document.job.clone();
         let plotter_result = s.profiles.plotter(&job.plotter_id);
-        let material_result = s.profiles.material(&job.material_id);
+        let material_result = s.profiles.material(&job.primary().material_id);
         // A preset with a bad value: say why and how to fix it.
         let profile_problem = [
             plotter_result.as_ref().err(),
@@ -1373,7 +1374,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             s.offer_cut_geometry(landed.0, landed.1, &landed.2);
         }
         cut_key = (doc_id, st.revision(), s.profiles.revision());
-        wants_test_cut = !cut_log.has_cut(&st.document.job.material_id);
+        wants_test_cut = !cut_log.has_cut(&st.document.job.primary().material_id);
         let cut_now = match (&plotter, &material) {
             (Some(_), Some(_)) => s.current_cut_geometry().map(Ok),
             _ => None,
@@ -1407,7 +1408,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 .diagnostics()
                 .iter()
                 .find(|d| {
-                    d.id.as_deref() == Some(st.document.job.material_id.as_str())
+                    d.id.as_deref() == Some(st.document.job.primary().material_id.as_str())
                         && d.path
                             .parent()
                             .and_then(|p| p.file_name())
@@ -1445,9 +1446,15 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             project: st.path.clone(),
             description: st.document.description.clone(),
             notes: st.document.notes.clone(),
-            last_time: cut_log.last_time(&st.document.job.material_id).cloned(),
-            to_rate: cut_log.to_rate(&st.document.job.material_id).cloned(),
-            last_good: cut_log.last_good(&st.document.job.material_id).cloned(),
+            last_time: cut_log
+                .last_time(&st.document.job.primary().material_id)
+                .cloned(),
+            to_rate: cut_log
+                .to_rate(&st.document.job.primary().material_id)
+                .cloned(),
+            last_good: cut_log
+                .last_good(&st.document.job.primary().material_id)
+                .cloned(),
             cut: None,
             nothing_cut: HashMap::new(),
         }

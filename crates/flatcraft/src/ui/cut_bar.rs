@@ -633,7 +633,7 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
                 "Speed",
                 "speed",
                 Setting::Speed,
-                job.speed.map(f64::from),
+                job.primary().speed.map(f64::from),
                 f64::from(m.speed),
                 (f64::from(p.speed_range[0]), f64::from(p.speed_range[1])),
             ),
@@ -641,7 +641,7 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
                 "Force",
                 "force",
                 Setting::Force,
-                job.force.map(f64::from),
+                job.primary().force.map(f64::from),
                 f64::from(m.force),
                 (f64::from(p.force_range[0]), f64::from(p.force_range[1])),
             ),
@@ -649,7 +649,7 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
                 "Passes",
                 "passes",
                 Setting::Passes,
-                job.passes.map(f64::from),
+                job.primary().passes.map(f64::from),
                 f64::from(m.passes),
                 (
                     f64::from(p.passes_range[0].max(1)),
@@ -702,7 +702,7 @@ fn material(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
         cx.prepare.speed_eleven = o.then(|| super::prepare::Eleven {
             doc_id: snap.doc_id,
             plotter_id: snap.job.plotter_id.clone(),
-            material_id: snap.job.material_id.clone(),
+            material_id: snap.job.primary().material_id.clone(),
             speed: top as u32,
         });
     }
@@ -806,7 +806,7 @@ const STRATEGIES: [CutStrategy; 3] = [
 
 /// Cut order: the cut strategy.
 fn order(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
-    let current = cx.snap.job.strategy;
+    let current = cx.snap.job.primary().strategy;
     let w = combo_w(ui, mode);
     let mut picked = None;
     block(ui, mode, 1, |ui| {
@@ -930,7 +930,7 @@ fn weed_lines_width(ui: &Ui) -> f32 {
 /// stays narrow (the switch names itself, the combo says "Lines: ...").
 /// Every change is one `job.set_weeding` step.
 fn weeding(ui: &mut Ui, mode: Mode, cx: &mut BarCx) {
-    let w = cx.snap.job.weed;
+    let w = cx.snap.job.primary().weed;
     let default = WeedSettings::default();
     let labelled = matches!(mode, Mode::Full | Mode::List);
     let lines_w = if mode == Mode::List {

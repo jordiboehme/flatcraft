@@ -1163,7 +1163,13 @@ fn send_is_the_one_filled_button_in_cut() {
         egui::Shape::Text(tx) if send.contains(tx.pos)
             && tx.galley.job.sections.iter().any(|x| x.format.color == t.on_cut))));
     // Without a material it is dimmed and not filled.
-    s.lock().unwrap().doc_mut().document.job.material_id = "gone".into();
+    s.lock()
+        .unwrap()
+        .doc_mut()
+        .document
+        .job
+        .primary_mut()
+        .material_id = "gone".into();
     h.run_plan();
     assert!(
         h.get_by_role_and_label(Role::Button, "Send to File Output")

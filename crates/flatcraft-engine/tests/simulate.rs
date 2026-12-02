@@ -362,7 +362,7 @@ fn compare_strategies_reports_three() {
     let fast_row = rows.iter().find(|x| x["strategy"] == fastest).unwrap();
     assert_eq!(fast_row["estimate_s"].as_f64().unwrap(), min);
     // The document's strategy did not change, and its run is stored.
-    assert_eq!(s.doc().document.job.strategy, Default::default());
+    assert_eq!(s.doc().document.job.primary().strategy, Default::default());
     assert_eq!(
         s.last_sim().unwrap().strategy,
         flatcraft_core::document::CutStrategy::Quality

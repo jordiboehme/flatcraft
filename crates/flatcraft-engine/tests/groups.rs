@@ -550,16 +550,9 @@ fn move_to_group_takes_objects_in_and_out() {
 
 #[test]
 fn a_broken_group_tree_in_a_file_is_mended() {
-    let mut doc = flatcraft_core::document::Document::new(flatcraft_core::document::JobSettings {
-        plotter_id: String::new(),
-        material_id: String::new(),
-        media_id: String::new(),
-        speed: None,
-        force: None,
-        passes: None,
-        strategy: Default::default(),
-        weed: Default::default(),
-    });
+    let mut doc = flatcraft_core::document::Document::new(
+        flatcraft_core::document::JobSettings::single(String::new(), String::new(), String::new()),
+    );
     let src = || flatcraft_core::document::Source::Svg {
         name: "x".into(),
         bytes: Vec::new().into(),

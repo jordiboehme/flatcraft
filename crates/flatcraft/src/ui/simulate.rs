@@ -265,7 +265,7 @@ pub fn key_of(snap: &Snapshot) -> SimKey {
         doc_id: snap.doc_id,
         doc_revision: snap.doc_rev,
         profiles_revision: snap.profiles_rev,
-        strategy: snap.job.strategy,
+        strategy: snap.job.primary().strategy,
         grid: SimGrid::Device,
     }
 }
@@ -1970,7 +1970,7 @@ fn compare(ui: &mut Ui, st: &mut SimState, snap: &Snapshot, t: &Tokens, actions:
         }
     };
     // One small block per strategy, so the panel keeps its width.
-    let own = snap.job.strategy;
+    let own = snap.job.primary().strategy;
     for run in &runs {
         let name = super::settings_window::strategy_name(run.strategy);
         let mine = run.strategy == own;

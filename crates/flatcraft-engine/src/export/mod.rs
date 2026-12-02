@@ -166,7 +166,7 @@ fn weed_shapes(
                 _ => None,
             },
         ),
-        &input.job.weed,
+        &input.job.primary().weed,
     );
     let lines = weeds.lines.iter().map(|l| ExportShape {
         points: l.to_vec(),

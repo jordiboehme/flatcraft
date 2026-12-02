@@ -491,7 +491,7 @@ pub(crate) fn load(app: &mut FlatCraftApp) -> View {
         st.want_plotter = Some(job.plotter_id.clone());
     }
     if st.material.is_none() && st.want_material.is_none() {
-        st.want_material = Some(job.material_id.clone());
+        st.want_material = Some(job.primary().material_id.clone());
     }
     // The simulator entries are not presets: nothing to edit.
     let plotters: Vec<_> = s
@@ -2929,7 +2929,7 @@ fn delete(app: &mut FlatCraftApp, kind: Kind, id: &str) {
             let job = &d.document.job;
             match kind {
                 Kind::Plotter => flatcraft_device::imitated_or_self(&job.plotter_id) == id,
-                Kind::Material => job.material_id == id,
+                Kind::Material => job.primary().material_id == id,
             }
         }) || match kind {
             Kind::Plotter => flatcraft_device::imitated_or_self(&s.prefs.default_plotter) == id,

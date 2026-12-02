@@ -390,7 +390,7 @@ fn the_default_strategy_starts_new_documents_and_the_panel_shows_it() {
         .execute("document.new", json!({}), Origin::User)
         .unwrap();
     assert_eq!(
-        s.lock().unwrap().doc().document.job.strategy,
+        s.lock().unwrap().doc().document.job.primary().strategy,
         CutStrategy::OutlinesLast
     );
     to_prepare(&mut h);
@@ -628,7 +628,15 @@ fn a_hidden_tip_stays_hidden_until_settings_shows_it_again() {
         .unwrap()
         .execute("object.select", json!({ "ids": [] }), Origin::User)
         .unwrap();
-    let material = s.lock().unwrap().doc().document.job.material_id.clone();
+    let material = s
+        .lock()
+        .unwrap()
+        .doc()
+        .document
+        .job
+        .primary()
+        .material_id
+        .clone();
     let mut h = harness(&dir, &s);
     to_prepare(&mut h);
     // Nothing hidden: the button is dimmed and says why.

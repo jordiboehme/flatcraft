@@ -465,7 +465,7 @@ async fn an_agent_troubleshoots_like_the_window() {
         checklist(
             &input,
             Symptom::NotThrough,
-            log.last_good(&input.job.material_id),
+            log.last_good(&input.job.primary().material_id),
         )
     };
     assert_eq!(c, serde_json::to_value(&want).unwrap());

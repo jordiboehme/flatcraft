@@ -67,7 +67,7 @@ fn a_completed_send_appends_an_entry() {
     assert!(!e.mat_id.is_empty() && !e.mat.is_empty());
     assert_eq!(e.force, 12);
     assert!(e.speed >= 1 && e.passes >= 1);
-    assert_eq!(e.strategy, s.doc().document.job.strategy);
+    assert_eq!(e.strategy, s.doc().document.job.primary().strategy);
     assert_eq!(e.size.bytes, sent["bytes_sent"].as_u64().unwrap() as usize);
     assert_eq!(
         e.size.toolpaths,

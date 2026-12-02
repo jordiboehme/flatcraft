@@ -381,7 +381,7 @@ fn the_job_strategy_reaches_the_order() {
             "object.import_svg",
             json!({ "svg": svg, "name": "frames" }),
         );
-        s.doc_mut().document.job.strategy = strategy;
+        s.doc_mut().document.job.primary_mut().strategy = strategy;
         run(&mut s, "job.preview", json!({}));
         let plan = &s.doc().last_job().unwrap().plan;
         let keep: Vec<_> = plan.toolpaths.iter().map(|t| t.keep).collect();
@@ -1123,7 +1123,7 @@ fn from_parts_applies_the_plotter_override_once() {
     let s = session(&d);
     let doc = &s.doc().document;
     let plotter = s.profiles.plotter(&doc.job.plotter_id).unwrap();
-    let mut raw = s.profiles.material(&doc.job.material_id).unwrap();
+    let mut raw = s.profiles.material(&doc.job.primary().material_id).unwrap();
     raw.overrides.insert(
         plotter.id.clone(),
         MaterialOverride {

@@ -76,12 +76,12 @@ pub fn summary(snap: &Snapshot, dot: Dot, open: bool) -> JobSummary {
         material: snap
             .material
             .as_ref()
-            .map_or(snap.job.material_id.clone(), |m| m.name.clone()),
+            .map_or(snap.job.primary().material_id.clone(), |m| m.name.clone()),
         mat: snap
             .mat
             .as_ref()
             .map_or(snap.job.media_id.clone(), |m| m.name.clone()),
-        strategy: strategy_name(snap.job.strategy).to_string(),
+        strategy: strategy_name(snap.job.primary().strategy).to_string(),
         dot,
         selection: !snap.selection.is_empty(),
         open,
@@ -245,7 +245,7 @@ fn machine(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) 
     let material = snap
         .material
         .as_ref()
-        .map_or(snap.job.material_id.as_str(), |m| m.name.as_str());
+        .map_or(snap.job.primary().material_id.as_str(), |m| m.name.as_str());
     // A mat the plotter no longer lists: its first mat is used and shown
     // as selected, marked "(fallback)"; picking it makes it the
     // document's own mat.
@@ -350,14 +350,14 @@ fn values(
     let summary = match &snap.material {
         Some(m) => {
             let job = &snap.job;
-            let changed = job.speed.is_some_and(|v| v != m.speed)
-                || job.force.is_some_and(|v| v != m.force)
-                || job.passes.is_some_and(|v| v != m.passes);
+            let changed = job.primary().speed.is_some_and(|v| v != m.speed)
+                || job.primary().force.is_some_and(|v| v != m.force)
+                || job.primary().passes.is_some_and(|v| v != m.passes);
             let mut s = format!(
                 "Speed {} · Force {} · {}",
-                job.speed.unwrap_or(m.speed),
-                job.force.unwrap_or(m.force),
-                passes_word(job.passes.unwrap_or(m.passes))
+                job.primary().speed.unwrap_or(m.speed),
+                job.primary().force.unwrap_or(m.force),
+                passes_word(job.primary().passes.unwrap_or(m.passes))
             );
             if changed {
                 s.push_str(" · changed");
@@ -388,7 +388,7 @@ fn values(
                 (
                     Override::Speed,
                     "Speed",
-                    job.speed.map(u32::from),
+                    job.primary().speed.map(u32::from),
                     u32::from(material.speed),
                     [
                         u32::from(plotter.speed_range[0]),
@@ -398,7 +398,7 @@ fn values(
                 (
                     Override::Force,
                     "Force",
-                    job.force.map(u32::from),
+                    job.primary().force.map(u32::from),
                     u32::from(material.force),
                     [
                         u32::from(plotter.force_range[0]),
@@ -408,7 +408,7 @@ fn values(
                 (
                     Override::Passes,
                     "Passes",
-                    job.passes,
+                    job.primary().passes,
                     material.passes,
                     [plotter.passes_range[0].max(1), plotter.passes_range[1]],
                 ),
@@ -481,7 +481,7 @@ fn values(
                     st.speed_eleven = over.then(|| Eleven {
                         doc_id: snap.doc_id,
                         plotter_id: snap.job.plotter_id.clone(),
-                        material_id: snap.job.material_id.clone(),
+                        material_id: snap.job.primary().material_id.clone(),
                         speed: range[1],
                     });
                 }
@@ -509,7 +509,7 @@ fn values(
 
 /// Order: the strategy of this document (`job.set_strategy`).
 fn order(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
-    let current = snap.job.strategy;
+    let current = snap.job.primary().strategy;
     blocks::section(
         ui,
         ORDER,
@@ -589,7 +589,7 @@ pub fn weed_lines_key(l: WeedLines) -> &'static str {
 
 /// The summary of the Weeding section.
 pub fn weeding_summary(snap: &Snapshot, sheet_kept: bool) -> String {
-    let w = snap.job.weed;
+    let w = snap.job.primary().weed;
     let mut parts = Vec::new();
     if w.weed_box {
         parts.push(if w.per_object {
@@ -694,7 +694,7 @@ pub fn weeding_rows(
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
-    let w = snap.job.weed;
+    let w = snap.job.primary().weed;
     let mut out = WeedOut::default();
     blocks::labels(
         ui,
@@ -770,7 +770,7 @@ enum WeedKey {
 /// dot and the reset arrow of its row.
 fn weed_source(snap: &Snapshot, key: WeedKey) -> SourceValue {
     use flatcraft_core::document::WeedSettings;
-    let w = snap.job.weed;
+    let w = snap.job.primary().weed;
     let d = WeedSettings::default();
     let mm = |v: f64| format!("{} mm", super::super::tools::trim_number(v));
     let on_off = |v: bool| if v { "on" } else { "off" }.to_string();
@@ -834,7 +834,7 @@ impl WeedOut {
 /// The Box margin row: dimmed while the box and the lines are off.
 fn weed_margin_row(ui: &mut Ui, snap: &Snapshot, out: &mut WeedOut) {
     use flatcraft_core::limits::{MAX_WEED_MARGIN_MM, MIN_WEED_MARGIN_MM};
-    let w = snap.job.weed;
+    let w = snap.job.primary().weed;
     let (v, reset) = weed_mm(
         ui,
         "Box margin",
@@ -849,7 +849,7 @@ fn weed_margin_row(ui: &mut Ui, snap: &Snapshot, out: &mut WeedOut) {
 
 /// The One box per object row: dimmed while the box is off.
 fn weed_per_object_row(ui: &mut Ui, snap: &Snapshot, out: &mut WeedOut) {
-    let w = snap.job.weed;
+    let w = snap.job.primary().weed;
     let (v, reset) = weed_check(
         ui,
         "One box per object",
@@ -864,7 +864,7 @@ fn weed_per_object_row(ui: &mut Ui, snap: &Snapshot, out: &mut WeedOut) {
 /// The Line spacing row: dimmed while the lines are off.
 fn weed_spacing_row(ui: &mut Ui, snap: &Snapshot, out: &mut WeedOut) {
     use flatcraft_core::limits::{MAX_WEED_SPACING_MM, MIN_WEED_SPACING_MM};
-    let w = snap.job.weed;
+    let w = snap.job.primary().weed;
     let (v, reset) = weed_mm(
         ui,
         "Line spacing",
@@ -951,7 +951,7 @@ fn tips(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
     let name = snap
         .material
         .as_ref()
-        .map_or(snap.job.material_id.as_str(), |m| m.name.as_str());
+        .map_or(snap.job.primary().material_id.as_str(), |m| m.name.as_str());
     let card = format!(
         "Tips that come with {name}: which side goes up and how to weed, and your own notes on the plotter and the material. Your notes go in Settings, in the presets."
     );

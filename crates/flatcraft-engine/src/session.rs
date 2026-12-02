@@ -906,15 +906,14 @@ impl Session {
 
     /// A fresh, empty document with the default job settings.
     pub fn new_doc_state(&self) -> DocState {
-        DocState::new(Document::new(JobSettings {
-            plotter_id: self.prefs.default_plotter.clone(),
-            material_id: self.prefs.default_material.clone(),
-            media_id: self.default_media(&self.prefs.default_plotter),
-            speed: None,
-            force: None,
-            passes: None,
-            strategy: self.prefs.default_strategy,
-            weed: Default::default(),
+        DocState::new(Document::new({
+            let mut j = JobSettings::single(
+                self.prefs.default_plotter.clone(),
+                self.prefs.default_material.clone(),
+                self.default_media(&self.prefs.default_plotter),
+            );
+            j.primary_mut().strategy = self.prefs.default_strategy;
+            j
         }))
     }
 
@@ -968,7 +967,7 @@ impl Session {
         let (key, geometry) = st.cut_cache_entry()?;
         let job = &st.document.job;
         let plotter = self.profiles.plotter(&job.plotter_id).ok()?;
-        let material = self.profiles.material(&job.material_id).ok()?;
+        let material = self.profiles.material(&job.primary().material_id).ok()?;
         let now = self.cut_key_for(st, &plotter, &material.for_plotter(&plotter.id).id);
         (key == now).then_some(geometry)
     }
@@ -2042,16 +2041,7 @@ mod tests {
 
     #[test]
     fn a_change_of_the_link_group_alone_is_a_change() {
-        let mut a = Document::new(JobSettings {
-            plotter_id: "p".into(),
-            material_id: "m".into(),
-            media_id: "x".into(),
-            speed: None,
-            force: None,
-            passes: None,
-            strategy: Default::default(),
-            weed: Default::default(),
-        });
+        let mut a = Document::new(JobSettings::single("p", "m", "x"));
         a.add(
             "a".into(),
             Source::Svg {
@@ -2068,16 +2058,7 @@ mod tests {
 
     #[test]
     fn documents_differ_by_cheap_fields_before_any_bytes_are_compared() {
-        let mut a = Document::new(JobSettings {
-            plotter_id: "p".into(),
-            material_id: "m".into(),
-            media_id: "x".into(),
-            speed: None,
-            force: None,
-            passes: None,
-            strategy: Default::default(),
-            weed: Default::default(),
-        });
+        let mut a = Document::new(JobSettings::single("p", "m", "x"));
         for name in ["one", "two"] {
             a.add(
                 name.into(),

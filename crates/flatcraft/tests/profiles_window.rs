@@ -480,7 +480,7 @@ fn default_material_persists_and_new_documents_use_it() {
     session
         .execute("document.new", serde_json::json!({}), Origin::User)
         .unwrap();
-    assert_eq!(session.doc().document.job.material_id, "vinyl");
+    assert_eq!(session.doc().document.job.primary().material_id, "vinyl");
 }
 
 #[test]
@@ -553,7 +553,13 @@ fn an_out_of_range_preset_can_be_fixed_in_the_window() {
     .unwrap();
     let s = session(&dir);
     // A document already on it shows why instead of a blank canvas.
-    s.lock().unwrap().doc_mut().document.job.material_id = "wild-vinyl".into();
+    s.lock()
+        .unwrap()
+        .doc_mut()
+        .document
+        .job
+        .primary_mut()
+        .material_id = "wild-vinyl".into();
     let mut h = harness(&dir, &s);
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     h.run_plan();

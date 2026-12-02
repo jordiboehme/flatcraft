@@ -118,7 +118,10 @@ fn settings_override_marks_modified() {
     to_prepare(&mut h);
     assert!(h.query_by_label("Speed (modified)").is_none());
     type_into(&mut h, "Speed", "3");
-    assert_eq!(s.lock().unwrap().doc().document.job.speed, Some(3));
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.primary().speed,
+        Some(3)
+    );
     h.get_by_label("Speed (modified)");
     s.lock()
         .unwrap()
@@ -130,7 +133,7 @@ fn settings_override_marks_modified() {
     h.get_by_role_and_label(Role::Button, "Reset speed").click();
     h.run_plan();
     let job = s.lock().unwrap().doc().document.job.clone();
-    assert_eq!((job.speed, job.force), (None, Some(9)));
+    assert_eq!((job.primary().speed, job.primary().force), (None, Some(9)));
     assert_eq!(undo_len(&s), undo + 1);
     assert!(h.query_by_label("Speed (modified)").is_none());
 }
@@ -642,7 +645,10 @@ fn typed_speed_is_one_command() {
     }
     h.key_press(egui::Key::Enter);
     h.run_plan();
-    assert_eq!(s.lock().unwrap().doc().document.job.speed, Some(10));
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.primary().speed,
+        Some(10)
+    );
     assert_eq!(undo_len(&s), before + 1);
 }
 

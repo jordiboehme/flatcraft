@@ -215,7 +215,7 @@ impl FlatcraftMcp {
                 json!({
                     "version": env!("CARGO_PKG_VERSION"),
                     "plotter": job.plotter_id,
-                    "material": job.material_id,
+                    "material": job.primary().material_id,
                     "window_open": s.has_ui,
                 })
             })

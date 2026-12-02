@@ -535,8 +535,13 @@ fn pantry_labels(s: &Session) {
         json!({ "id": id, "count": 11, "layout": { "grid": { "columns": 3 } }, "gap_x_mm": 9.0, "gap_y_mm": 14.0, "linked": true }),
     );
     run(s, "job.set_material", json!({ "id": "vinyl" }));
-    s.lock().unwrap().doc_mut().document.job.strategy =
-        flatcraft_core::document::CutStrategy::OutlinesLast;
+    s.lock()
+        .unwrap()
+        .doc_mut()
+        .document
+        .job
+        .primary_mut()
+        .strategy = flatcraft_core::document::CutStrategy::OutlinesLast;
 }
 
 /// The name of the shirt motif, which says why it is mirrored.
@@ -1173,10 +1178,10 @@ fn the_labels_cut_every_inner_line_before_the_outlines_on_vinyl() {
     let st = s.lock().unwrap();
     let job = &st.doc().document.job;
     assert_eq!(
-        job.strategy,
+        job.primary().strategy,
         flatcraft_core::document::CutStrategy::OutlinesLast
     );
-    assert_eq!(job.material_id, "vinyl");
+    assert_eq!(job.primary().material_id, "vinyl");
     // A rim, a groove and a panel: three lines per label.
     let plan = flatcraft_engine::job::build(&st).unwrap().plan;
     assert_eq!(plan.toolpaths.len(), 12 * 3);
@@ -1203,7 +1208,7 @@ fn the_shirt_motif_is_mirrored_for_heat_transfer_vinyl() {
     let (_dir, s) = open("iron-on-shirt");
     let st = s.lock().unwrap();
     let doc = &st.doc().document;
-    assert_eq!(doc.job.material_id, "heat-transfer-vinyl");
+    assert_eq!(doc.job.primary().material_id, "heat-transfer-vinyl");
     assert_eq!(doc.objects.len(), 1);
     let motif = &doc.objects[0];
     assert!(motif.transform.mirror, "stored mirrored");
@@ -1217,7 +1222,7 @@ fn the_maker_quotes_are_word_for_word_with_their_authors_apart() {
     let (_dir, s) = open("maker-quotes");
     let st = s.lock().unwrap();
     let doc = &st.doc().document;
-    assert_eq!(doc.job.material_id, "vinyl");
+    assert_eq!(doc.job.primary().material_id, "vinyl");
     let names: Vec<&str> = doc.objects.iter().map(|o| o.name.as_str()).collect();
     // The short quotes; the two long ones would not weed as vinyl.
     let short: Vec<(&str, &str)> = QUOTES

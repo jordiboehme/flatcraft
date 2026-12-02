@@ -88,7 +88,7 @@ fn the_picker_lists_materials_in_their_groups() {
     h.get_by_label("Adhesive vinyl (removable)").click();
     h.run_plan();
     assert_eq!(
-        s.lock().unwrap().doc().document.job.material_id,
+        s.lock().unwrap().doc().document.job.primary().material_id,
         "vinyl-removable"
     );
     open_picker(&mut h);
@@ -96,7 +96,10 @@ fn the_picker_lists_materials_in_their_groups() {
     h.run_plan();
     h.get_by_label("Vellum").click();
     h.run_plan();
-    assert_eq!(s.lock().unwrap().doc().document.job.material_id, "vellum");
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.primary().material_id,
+        "vellum"
+    );
 }
 
 #[test]
@@ -262,7 +265,9 @@ fn no_stale_iron_on_reminder_while_the_cut_geometry_is_built() {
         let input = flatcraft_engine::job::JobInput::from_parts(
             &st.document,
             g.profiles.plotter(&st.document.job.plotter_id).unwrap(),
-            &g.profiles.material(&st.document.job.material_id).unwrap(),
+            &g.profiles
+                .material(&st.document.job.primary().material_id)
+                .unwrap(),
         )
         .with_seed(st.cached_cut_geometry());
         input.cut_geometry_if_ready().is_none()

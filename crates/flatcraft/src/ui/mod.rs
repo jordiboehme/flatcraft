@@ -1004,7 +1004,7 @@ impl FlatCraftApp {
             .docs
             .iter()
             .find(|d| d.id() == doc_id)
-            .map(|d| d.document.job.material_id.clone());
+            .map(|d| d.document.job.primary().material_id.clone());
         let then = long::Then::Command {
             doc_id: Some(doc_id),
         };
@@ -1309,12 +1309,12 @@ impl FlatCraftApp {
             let job = &st.document.job;
             match (
                 s.profiles.plotter(&job.plotter_id),
-                s.profiles.material(&job.material_id),
+                s.profiles.material(&job.primary().material_id),
             ) {
                 (Ok(p), Ok(m)) => Some(stencil_check::StencilAsk {
                     doc_id,
                     revision: st.revision(),
-                    material: job.material_id.clone(),
+                    material: job.primary().material_id.clone(),
                     input: flatcraft_engine::job::JobInput::from_parts(&st.document, p, &m)
                         .with_seed(st.cached_cut_geometry()),
                 }),

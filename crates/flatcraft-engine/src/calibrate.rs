@@ -190,7 +190,7 @@ pub fn prepare(
     }
     let material = s
         .profiles
-        .material(&doc.job.material_id)
+        .material(&doc.job.primary().material_id)
         .map_err(crate::commands::profile_error)?;
     Ok(SeriesInput {
         input: JobInput::from_parts(doc, plotter, &material).with_seed(st.cached_cut_geometry()),
@@ -407,7 +407,7 @@ pub fn build(input: &SeriesInput) -> Result<Series, CommandError> {
             calibration: Some(crate::cutlog::Calibration::OffsetSeries {
                 offsets_mm: input.offsets_mm.clone(),
             }),
-            strategy: job_input.job.strategy,
+            strategy: job_input.job.primary().strategy,
             simulation_only: false,
         },
         tiles,

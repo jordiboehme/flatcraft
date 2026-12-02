@@ -280,7 +280,7 @@ fn a_project_with_the_old_keep_sheet_strategy_is_refused_by_name() {
     let path = dir.path().join("old labels.flatcraft");
     run(&mut s, "project.save", json!({ "path": path }));
     flatcraft_core::project::Archive::edit(&path, |a| {
-        a.project["job"]["strategy"] = json!("keep_sheet");
+        a.project["job"]["steps"][0]["strategy"] = json!("keep_sheet");
     })
     .unwrap();
     let e = s

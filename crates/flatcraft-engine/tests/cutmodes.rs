@@ -23,16 +23,7 @@ fn min_width() -> f64 {
 }
 
 fn job_settings() -> JobSettings {
-    JobSettings {
-        plotter_id: "cameo2".into(),
-        material_id: "cardstock".into(),
-        media_id: "a4".into(),
-        speed: None,
-        force: None,
-        passes: None,
-        strategy: Default::default(),
-        weed: Default::default(),
-    }
+    JobSettings::single("cameo2", "cardstock", "a4")
 }
 
 fn rect(x0: f64, y0: f64, x1: f64, y1: f64) -> BezPath {

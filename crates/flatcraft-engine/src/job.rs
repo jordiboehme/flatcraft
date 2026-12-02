@@ -1009,7 +1009,7 @@ impl JobInput {
             .map_err(profile_error)?;
         let material = session
             .profiles
-            .material(&job.material_id)
+            .material(&job.primary().material_id)
             .map_err(profile_error)?;
         Ok(Self::from_parts(doc, plotter, &material).with_seed(st.cached_cut_geometry()))
     }
@@ -1125,10 +1125,10 @@ pub(crate) fn pipeline_settings(
         material,
         ..
     } = input;
-    let passes = job.passes.unwrap_or(material.passes);
+    let passes = job.primary().passes.unwrap_or(material.passes);
     let [lo, hi] = plotter.passes_range;
     if passes < lo.max(1) || passes > hi {
-        let from = if job.passes.is_some() {
+        let from = if job.primary().passes.is_some() {
             "The pass override"
         } else {
             "The material"
@@ -1138,7 +1138,7 @@ pub(crate) fn pipeline_settings(
             lo.max(1)
         )));
     }
-    let strategy = StrategySettings::for_strategy(job.strategy);
+    let strategy = StrategySettings::for_strategy(job.primary().strategy);
     Ok(PipelineSettings {
         flatten_tolerance_mm: plotter.flatten_tolerance_mm,
         join_tolerance_mm: JOIN_TOLERANCE_MM,
@@ -1155,7 +1155,7 @@ pub(crate) fn pipeline_settings(
         monotonic_feed: media.kind == MediaKind::NoMat,
         // Half a plotter step: anything shorter moves no motor at all.
         min_cut_mm: 0.5 / plotter.units_per_mm,
-        weed: job.weed,
+        weed: job.primary().weed,
         weed_units: input.weed_units(),
         keep_modes: input.keep_modes(),
         overcuts: input.overcuts(),
@@ -1173,8 +1173,8 @@ pub(crate) fn cut_settings(input: &JobInput) -> CutSettings {
         ..
     } = input;
     CutSettings {
-        speed: job.speed.unwrap_or(material.speed),
-        force: job.force.unwrap_or(material.force),
+        speed: job.primary().speed.unwrap_or(material.speed),
+        force: job.primary().force.unwrap_or(material.force),
         track_enhancing: material.track_enhancing && plotter.capabilities.track_enhancing,
     }
 }
@@ -1380,7 +1380,7 @@ pub(crate) fn build_planned_with(
             CommandError::Refused(other.to_string()).into()
         }
     })?;
-    warnings.extend(plan_warnings(&cut_plan, job.weed.per_object));
+    warnings.extend(plan_warnings(&cut_plan, job.primary().weed.per_object));
 
     let settings = cut_settings(input);
     let mut emitted = emit_plan(&cut_plan, objects, &cut, plotter, &media_id, &settings)?;
@@ -1422,7 +1422,7 @@ pub(crate) fn build_planned_with(
         sent: None,
         built_for: plotter.clone(),
         calibration: None,
-        strategy: job.strategy,
+        strategy: job.primary().strategy,
         simulation_only,
     })
 }
@@ -1782,7 +1782,7 @@ fn log_entry(
 ) -> cutlog::CutEntry {
     let st = s.doc();
     let job = &st.document.job;
-    let material = s.profiles.material(&job.material_id).ok();
+    let material = s.profiles.material(&job.primary().material_id).ok();
     let mat = crate::commands::effective_media(plotter, job)
         .ok()
         .map(|(m, _)| (m.id.clone(), m.name.clone()));
@@ -1798,14 +1798,14 @@ fn log_entry(
         path: st.path.clone(),
         plotter_id: plotter.id.clone(),
         plotter: plotter.name.clone(),
-        material_id: job.material_id.clone(),
-        material: material.map_or_else(|| job.material_id.clone(), |m| m.name),
+        material_id: job.primary().material_id.clone(),
+        material: material.map_or_else(|| job.primary().material_id.clone(), |m| m.name),
         mat_id,
         mat,
         speed: summary.speed,
         force: summary.force,
         passes: summary.passes,
-        strategy: job.strategy,
+        strategy: job.primary().strategy,
         keep_mode: keep_mode_of(&st.document),
         size: cutlog::JobSize {
             bytes,

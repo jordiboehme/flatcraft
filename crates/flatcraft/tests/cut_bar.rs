@@ -115,7 +115,10 @@ fn bar_speed_writes_one_undo_step_and_shows_the_change_dot() {
     let (_d, s, mut h) = cut_with_square();
     let undo = undo_len(&s);
     type_into(&mut h, "Speed", "3");
-    assert_eq!(s.lock().unwrap().doc().document.job.speed, Some(3));
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.primary().speed,
+        Some(3)
+    );
     assert_eq!(undo_len(&s), undo + 1, "one undo step");
     // Changed from the material's value: named so, and the dot is painted
     // in the change colour beside the field.
@@ -151,7 +154,7 @@ fn bar_reset_returns_to_the_preset() {
     h.step();
     h.get_by_label("Reset speed").click();
     h.run_plan();
-    assert_eq!(s.lock().unwrap().doc().document.job.speed, None);
+    assert_eq!(s.lock().unwrap().doc().document.job.primary().speed, None);
     assert_eq!(undo_len(&s), undo + 1, "one undo step");
     assert!(h.query_by_label("Speed (modified)").is_none());
     assert!(h.query_by_label("Speed").is_some());
@@ -241,7 +244,7 @@ fn show_toggles_hide_order_travel_weed_and_kept() {
     switch(&mut h, "Grid");
     assert!(!app(&h).ui.prepare.show_grid);
     // Nothing of it changes the cut.
-    assert!(s.lock().unwrap().doc().document.job.weed.weed_box);
+    assert!(s.lock().unwrap().doc().document.job.primary().weed.weed_box);
 }
 
 /// With nothing planned, the switches of the plan are dimmed with the
@@ -362,7 +365,13 @@ fn send_reason_shows_under_the_button() {
     let (_d, s, mut h) = cut_with_square();
     assert!(send_state(&h, "Send to File Output", cut::READY_FILE));
     // No material: dimmed, and the line says what to do.
-    s.lock().unwrap().doc_mut().document.job.material_id = "gone".into();
+    s.lock()
+        .unwrap()
+        .doc_mut()
+        .document
+        .job
+        .primary_mut()
+        .material_id = "gone".into();
     h.run_plan();
     assert!(!send_state(&h, "Send to File Output", cut::NO_MATERIAL));
     run(&s, "job.set_material", json!({ "id": "copy-paper" }));
@@ -698,7 +707,7 @@ fn weeding_sits_in_its_own_group() {
     let undo = undo_len(&s);
     h.get_by_role_and_label(Role::CheckBox, "Weed box").click();
     h.run_plan();
-    assert!(s.lock().unwrap().doc().document.job.weed.weed_box);
+    assert!(s.lock().unwrap().doc().document.job.primary().weed.weed_box);
     assert_eq!(undo_len(&s), undo + 1, "one undo step");
     let switch = h
         .get_by_role_and_label(Role::CheckBox, "Weed box (modified)")
@@ -709,7 +718,7 @@ fn weeding_sits_in_its_own_group() {
     h.get_by_label("Both").click();
     h.run_plan();
     assert_eq!(
-        s.lock().unwrap().doc().document.job.weed.lines,
+        s.lock().unwrap().doc().document.job.primary().weed.lines,
         WeedLines::Both
     );
     assert_eq!(undo_len(&s), undo + 2, "one undo step");
@@ -722,19 +731,45 @@ fn weeding_sits_in_its_own_group() {
         assert!(h.query_by_label(name).is_some(), "{name}");
     }
     type_into(&mut h, "Box margin", "4");
-    assert_eq!(s.lock().unwrap().doc().document.job.weed.margin_mm, 4.0);
+    assert_eq!(
+        s.lock()
+            .unwrap()
+            .doc()
+            .document
+            .job
+            .primary()
+            .weed
+            .margin_mm,
+        4.0
+    );
     assert_eq!(undo_len(&s), undo + 3, "one undo step");
     assert!(h.query_by_label("Box margin (modified)").is_some());
     h.get_by_label("One box per object").click();
     h.run_plan();
-    assert!(s.lock().unwrap().doc().document.job.weed.per_object);
+    assert!(
+        s.lock()
+            .unwrap()
+            .doc()
+            .document
+            .job
+            .primary()
+            .weed
+            .per_object
+    );
     assert_eq!(undo_len(&s), undo + 4, "one undo step");
     // The list stays open while its values change.
     assert!(h.query_by_label("Line spacing").is_some());
     h.get_by_label("Reset box margin").click();
     h.run_plan();
     assert_eq!(
-        s.lock().unwrap().doc().document.job.weed.margin_mm,
+        s.lock()
+            .unwrap()
+            .doc()
+            .document
+            .job
+            .primary()
+            .weed
+            .margin_mm,
         flatcraft_core::document::WeedSettings::default().margin_mm
     );
     assert_eq!(undo_len(&s), undo + 5, "one undo step");
@@ -992,7 +1027,10 @@ fn a_speed_above_the_top_is_clamped_and_the_card_says_so() {
         .plotter("file-output-gpgl-cameo2")
         .unwrap()
         .speed_range[1];
-    assert_eq!(s.lock().unwrap().doc().document.job.speed, Some(top));
+    assert_eq!(
+        s.lock().unwrap().doc().document.job.primary().speed,
+        Some(top)
+    );
     assert!(app(&h).ui.prepare.speed_eleven.is_some());
     no_tooltip_delay(&mut h);
     let at = h.get_by_label("Speed (modified)").rect().center();
@@ -1112,14 +1150,14 @@ fn the_weed_bar_values_reset_from_their_card() {
     h.run_plan();
     let undo = undo_len(&s);
     reset_from_card(&mut h, "Weed box (modified)", "Reset weed box");
-    assert!(!s.lock().unwrap().doc().document.job.weed.weed_box);
+    assert!(!s.lock().unwrap().doc().document.job.primary().weed.weed_box);
     assert_eq!(undo_len(&s), undo + 1, "one undo step");
     assert!(h.query_by_label("Weed box (modified)").is_none());
     h.hover_at(egui::pos2(1.0, 1.0));
     h.run_plan();
     reset_from_card(&mut h, "Weed lines (modified)", "Reset weed lines");
     assert_eq!(
-        s.lock().unwrap().doc().document.job.weed.lines,
+        s.lock().unwrap().doc().document.job.primary().weed.lines,
         flatcraft_core::document::WeedLines::Off
     );
     assert_eq!(undo_len(&s), undo + 2, "one undo step");

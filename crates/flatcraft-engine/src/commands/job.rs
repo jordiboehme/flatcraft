@@ -230,7 +230,7 @@ fn run_troubleshoot(
 ) -> Result<Value, CommandError> {
     let input = crate::job::JobInput::of(s)?;
     let log = s.cut_log();
-    let last_good = log.last_good(&input.job.material_id);
+    let last_good = log.last_good(&input.job.primary().material_id);
     let list = crate::troubleshoot::checklist(&input, p.symptom, last_good);
     serde_json::to_value(list).map_err(|e| CommandError::Failed(e.to_string()))
 }

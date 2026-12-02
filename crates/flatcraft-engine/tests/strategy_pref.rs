@@ -54,7 +54,10 @@ fn the_stored_strategy_round_trips_and_new_documents_use_it() {
         CutStrategy::OutlinesLast
     );
     s.execute("document.new", json!({}), Origin::Agent).unwrap();
-    assert_eq!(s.doc().document.job.strategy, CutStrategy::OutlinesLast);
+    assert_eq!(
+        s.doc().document.job.primary().strategy,
+        CutStrategy::OutlinesLast
+    );
 }
 
 #[test]

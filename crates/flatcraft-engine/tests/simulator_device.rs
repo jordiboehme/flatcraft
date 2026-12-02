@@ -119,7 +119,7 @@ fn simulator_send_follows_the_send_gates() {
     let d = dirs();
     let mut s = session_with(&d, false);
     with_square(&mut s);
-    s.doc_mut().document.job.material_id = "no-such-material".into();
+    s.doc_mut().document.job.primary_mut().material_id = "no-such-material".into();
     let file = s.execute("job.send", json!({}), Origin::User).unwrap_err();
     run(&mut s, "job.set_plotter", json!({ "id": SIM }));
     let sim = s.execute("job.send", json!({}), Origin::User).unwrap_err();
