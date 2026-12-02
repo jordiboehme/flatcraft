@@ -1194,3 +1194,28 @@ fn a_job_added_during_the_quit_question_that_fails_does_not_quit() {
     assert!(!app(&w.h).ui.closing);
     assert!(!quit_asked(&w.h));
 }
+
+#[test]
+fn the_awake_hold_stays_at_the_resume_check() {
+    let mut w = held_window();
+    let id = w.running_job();
+    let runner = held::runner(&w.s);
+    runner.pause(id);
+    held::step_until(&mut w.h, "the job pauses", |h| {
+        matches!(
+            held::job(&app(h).session, id).state,
+            JobState::Paused { .. }
+        )
+    });
+    runner.resume(id);
+    held::step_until(&mut w.h, "the resume check opens", |h| {
+        matches!(
+            held::job(&app(h).session, id).state,
+            JobState::Waiting(ref c)
+                if c.reason == flatcraft_engine::jobs::state::CheckReason::Resume
+        )
+    });
+    w.h.step();
+    assert!(w.awake.log().held, "the step is half done");
+    assert_eq!(w.awake.log().releases, 0);
+}

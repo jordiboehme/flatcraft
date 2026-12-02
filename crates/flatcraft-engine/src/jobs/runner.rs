@@ -945,12 +945,21 @@ impl JobRunner {
             .count()
     }
 
-    /// True while a job runs or is paused on a machine that moves a knife
-    /// (a plotter, the test machine). A job that waits at its start check
-    /// does not count: nothing moves yet.
+    /// True while a job is at work on a machine that moves a knife (a
+    /// plotter, the test machine): it runs, is paused, waits at its Resume
+    /// check (its step is half done) or at the check before its next step
+    /// (the material is in the machine). A job that waits at its start
+    /// check does not count: nothing moves yet.
     pub fn knife_at_work(&self) -> bool {
         self.lock().jobs.iter().any(|e| {
-            matches!(e.state, JobState::Running { .. } | JobState::Paused { .. })
+            let at_work = match &e.state {
+                JobState::Running { .. } | JobState::Paused { .. } => true,
+                JobState::Waiting(c) => {
+                    matches!(c.reason, CheckReason::Resume | CheckReason::NextStep)
+                }
+                _ => false,
+            };
+            at_work
                 && e.job
                     .as_ref()
                     .is_some_and(|j| machines::kind(&j.profile).moves_a_knife())

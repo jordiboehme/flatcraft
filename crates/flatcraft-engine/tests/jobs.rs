@@ -1005,6 +1005,15 @@ fn a_knife_is_at_work_only_while_a_knife_job_runs_or_pauses() {
     b.s.jobs.pause(id);
     b.wait_state(id, "paused", |s| matches!(s, JobState::Paused { .. }));
     assert!(b.s.jobs.knife_at_work());
+    // Resume on a plotter shows its check again: the step is half done,
+    // so the hold stays.
+    b.s.jobs.resume(id);
+    b.wait_state(
+        id,
+        "at its resume check",
+        |s| matches!(s, JobState::Waiting(c) if c.reason == CheckReason::Resume),
+    );
+    assert!(b.s.jobs.knife_at_work(), "a half-done step holds");
     b.s.jobs.stop(id);
     b.fake.release("Bench", UNITS);
     b.wait("nothing left", |r| !r.busy());
@@ -1055,4 +1064,21 @@ fn a_job_keeps_its_display_name_with_spaces_and_umlauts() {
         b.s.execute("jobs.get", json!({ "id": id.0 }), Origin::Agent)
             .unwrap();
     assert_eq!(reply["name"], "Geschenkanhänger Rocket tags");
+}
+
+#[test]
+fn a_knife_is_at_work_between_the_steps_of_a_job() {
+    let mut b = bench();
+    b.add_step("Draw", Tool::Blade);
+    let id = b.submit("Bench", "two-steps");
+    b.wait_waiting(id);
+    assert!(!b.s.jobs.knife_at_work(), "nothing has moved yet");
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    let check = b.wait_check(id, 1);
+    assert_eq!(check.reason, CheckReason::NextStep);
+    // The material is in the machine: the computer stays awake.
+    assert!(b.s.jobs.knife_at_work());
+    b.s.jobs.cancel(id);
+    b.wait("nothing left", |r| !r.busy());
+    assert!(!b.s.jobs.knife_at_work());
 }
