@@ -1024,7 +1024,14 @@ fn run_copies(s: &mut Session, p: CopiesParams, _: Origin) -> Result<Value, Comm
     // its own.
     if p.linked {
         let doc = &s.doc().document;
-        refuse_patterns(doc, &unit_leaves(doc, unit))?;
+        let leaves = unit_leaves(doc, unit);
+        refuse_patterns(doc, &leaves).map_err(|e| {
+            if leaves.len() > 1 {
+                CommandError::Refused(PATTERN_NO_LINKED_COPIES.into())
+            } else {
+                e
+            }
+        })?;
     }
     let area = cutting_area(s).ok();
     let st = s.doc_mut();
@@ -2255,6 +2262,10 @@ fn run_set_cut_options(
     let ids = resolve_ids(s, &p.ids)?;
     // A test pattern keeps All lines with no override of strokes or
     // threshold; a value it has already is no change.
+    let threshold = p.auto_threshold_mm.map(|t| match t {
+        ThresholdParam::Mm(v) => Some(v),
+        ThresholdParam::Blade(_) => None,
+    });
     for id in &ids {
         let Some(o) = s.doc().document.get(*id) else {
             continue;
@@ -2262,10 +2273,6 @@ fn run_set_cut_options(
         if o.test_pattern.is_none() {
             continue;
         }
-        let threshold = p.auto_threshold_mm.map(|t| match t {
-            ThresholdParam::Mm(v) => Some(v),
-            ThresholdParam::Blade(_) => None,
-        });
         if p.mode
             .is_some_and(|m| CutMode::from(m) != CutMode::AllLines)
             || p.strokes
@@ -2590,6 +2597,12 @@ pub const PATTERN_IN_MIXED: &str = "One of these objects is a test pattern, whic
 pub const LADDER_NEEDS_STEPS: &str =
     "The force ladder needs Steps, which FlatCraft does not have yet.";
 
+/// Why a group that holds a test pattern gets no linked copies.
+pub const PATTERN_NO_LINKED_COPIES: &str = "One of these objects is a test pattern, and a test pattern cannot have linked copies: linked copies share one size, and a pattern's size is its own. Make copies without Linked.";
+
+/// Why a test pattern cannot be linked to a file or reloaded from one.
+pub const PATTERN_NO_FILE: &str = "A test pattern is made from its tests, not from a file, so it cannot be linked to a file or reloaded. Change its tests or its size instead.";
+
 /// Why the last test cannot be switched off.
 pub const NO_TESTS_LEFT: &str =
     "A test pattern needs at least one test. Delete the object if you want none.";
@@ -2839,6 +2852,21 @@ fn run_set_test_pattern(
     if let Some(size) = size {
         check_pattern_size(&tp, size)?;
         tp.size = size;
+    }
+    if s.doc()
+        .document
+        .get(id)
+        .and_then(|o| o.test_pattern.as_ref())
+        == Some(&tp)
+    {
+        // Nothing changes: no undo step.
+        s.mark_no_user_change();
+        let page = s.doc().document.get(id).map(|o| o.frame.size().to_vec2());
+        return Ok(Value::Object(pattern_reply(
+            Some(id),
+            &tp,
+            page.unwrap_or_default(),
+        )));
     }
     let o = object_mut(&mut s.doc_mut().document, id)?;
     let layout = patterns::object::build(o, tp.clone());

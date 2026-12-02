@@ -940,11 +940,13 @@ fn mirror(input: &JobInput) -> Item {
     // Iron-on vinyl is turned over as a whole sheet, so the whole layout
     // flips as one rigid group: every visible object, skipped ones too
     // (they are cut once Skip is off), and the test shape, which is
-    // symmetric and follows whatever its own flag. Nothing can land on
-    // another object. The state (none, all or mixed) counts the visible
-    // design objects only; a mixed layout gets a hint instead of a button.
-    // A test pattern never mirrors (object.mirror refuses it): it stays
-    // out of the group.
+    // symmetric and follows whatever its own flag. The group's box stays
+    // where it was, so nothing lands outside it. The state (none, all or
+    // mixed) counts the visible design objects only; a mixed layout gets a
+    // hint instead of a button. A test pattern never mirrors
+    // (object.mirror refuses it): it stays out of the group and in place.
+    // Task 7: a pattern inside the design's combined box may then be
+    // covered by the flipped design; the check should say so.
     let design: Vec<&JobObject> = input
         .objects
         .iter()

@@ -1407,6 +1407,99 @@ fn linked_copies_of_a_pattern_are_refused() {
 }
 
 #[test]
+fn file_commands_refuse_a_test_pattern() {
+    use flatcraft_engine::commands::object::PATTERN_NO_FILE;
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = add_quick(&mut s);
+    let other = add_square(&mut s, 20.0);
+    let file = dir.path().join("other.svg");
+    std::fs::write(
+        &file,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 20 20"><rect width="20" height="20"/></svg>"#,
+    )
+    .unwrap();
+    let before = doc_key(&s);
+    let e = refused(&mut s, "object.relink", json!({ "id": id, "path": file }));
+    assert!(e.contains(PATTERN_NO_FILE), "{e}");
+    assert_eq!(doc_key(&s), before);
+    // Only traced images are retraced.
+    let e = refused(
+        &mut s,
+        "object.retrace",
+        json!({ "id": id, "settings": {} }),
+    );
+    assert!(e.contains("not a raster image"), "{e}");
+    assert_eq!(doc_key(&s), before);
+    // A pattern with a link (a hand-edited file) is never reloaded.
+    run(
+        &mut s,
+        "object.relink",
+        json!({ "id": other, "path": file }),
+    );
+    s.doc_mut().document.get_mut(ObjectId(id)).unwrap().link =
+        s.doc().document.get(ObjectId(other)).unwrap().link.clone();
+    let before = doc_key(&s);
+    let e = refused(&mut s, "object.reload", json!({ "ids": [id] }));
+    assert!(e.contains(PATTERN_NO_FILE), "{e}");
+    assert_eq!(doc_key(&s), before);
+    // Reloading every linked object passes it by.
+    let r = run(&mut s, "object.reload", json!({}));
+    assert!(!r.to_string().contains(&format!("\"id\":{id}")), "{r}");
+    for list in ["reloaded", "unchanged", "missing", "failed"] {
+        assert!(
+            !r[list].as_array().unwrap().contains(&json!(id)),
+            "{list}: {r}"
+        );
+    }
+    assert_eq!(doc_key(&s).1, before.1);
+    assert!(!PATTERN_NO_FILE.contains('\u{2014}'));
+}
+
+#[test]
+fn linked_copies_of_a_group_with_a_pattern_are_refused() {
+    use flatcraft_engine::commands::object::PATTERN_NO_LINKED_COPIES;
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = add_quick(&mut s);
+    let other = add_square(&mut s, 20.0);
+    let g = run(&mut s, "object.group", json!({ "ids": [id, other] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let before = doc_key(&s);
+    let e = refused(
+        &mut s,
+        "object.copies",
+        json!({ "id": g, "count": 1, "linked": true }),
+    );
+    assert!(e.contains(PATTERN_NO_LINKED_COPIES), "{e}");
+    assert_eq!(doc_key(&s), before);
+    assert!(!PATTERN_NO_LINKED_COPIES.contains('\u{2014}'));
+}
+
+#[test]
+fn a_set_test_pattern_that_changes_nothing_makes_no_undo_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let id = add_quick(&mut s);
+    let before = doc_key(&s);
+    let r = run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "preset": "quick_check" }),
+    );
+    assert_eq!(r["width_mm"], json!(pattern_width(&s, id)), "{r}");
+    assert_eq!(doc_key(&s), before);
+    // One undo takes the pattern away: no step was added.
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.doc().document.objects.is_empty());
+}
+
+fn pattern_width(s: &Session, id: u64) -> f64 {
+    s.doc().document.get(ObjectId(id)).unwrap().frame.width()
+}
+
+#[test]
 fn document_state_lists_the_pattern() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);

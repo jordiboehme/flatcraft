@@ -440,6 +440,9 @@ fn a_pattern_later_in_a_link_group_is_rebuilt_on_open() {
     // pattern in the same group with the plain object's source. The
     // pattern is rebuilt from its tests and never takes the group's
     // geometry.
+    // The guard in `rebuild_loaded` is defensive: `test_pattern` is a
+    // shared field, so `unlink_mismatched` already splits the pattern from
+    // the group on load, and this test passes without the guard too.
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="50mm" height="50mm" viewBox="0 0 50 50"><rect x="5" y="5" width="10" height="10"/></svg>"#;

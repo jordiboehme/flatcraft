@@ -338,7 +338,8 @@ impl PlanKey {
                     key: o.id,
                     visible: o.visible,
                     bounds: o.arrange_bounds(),
-                    // Task 6: false for a test pattern, as `arrange.auto`.
+                    // Task 8: false for a test pattern, as `arrange.auto`
+                    // (the object view has no pattern flag yet).
                     may_turn: true,
                     // As `arrange.auto`: only when turning is allowed.
                     turned_bounds: if allow_turning {

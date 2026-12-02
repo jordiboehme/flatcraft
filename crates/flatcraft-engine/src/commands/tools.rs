@@ -113,7 +113,12 @@ fn run_test_patterns(
         }
         // Not set on purpose: a narrower area holds it at the smallest.
         (None, Some(area)) => PatternSize::Width(area.width()),
-        (None, None) => unreachable!("the area is looked up when no size is given"),
+        (None, None) => {
+            return Err(CommandError::Failed(
+                "there is no cutting area to take the width from; give width_mm or height_mm"
+                    .into(),
+            ));
+        }
     };
     let (svg, layout) = patterns::pattern_svg(&pattern);
     let mut id = None;
