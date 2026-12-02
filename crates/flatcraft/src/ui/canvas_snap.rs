@@ -9,7 +9,7 @@ use egui::{Color32, Pos2, Stroke, Vec2};
 use flatcraft_core::document::ObjectId;
 use flatcraft_engine::prefs::SnapPrefs;
 use flatcraft_engine::snapping::{
-    self, Axis, Candidate, Feature, Gap, Grid, Kind, Match, Resize, Scene, Source, TargetIndex,
+    self, Axis, Feature, Gap, Grid, Kind, Match, Resize, Scene, Source, TargetIndex,
 };
 
 use super::canvas::{self, CanvasView, GRID_MM, RULER};
@@ -42,6 +42,10 @@ pub struct SnapCache {
     pub index: TargetIndex,
     /// The box of each candidate by id, for the feedback of a frame.
     pub boxes: HashMap<u64, kurbo::Rect>,
+    /// The box of the dragged objects when the targets were built (as
+    /// [`canvas::drag_box`] has it), so a move does not work it out again
+    /// every frame. Set by [`index`]; `None` from [`SnapCache::new`].
+    pub start_box: Option<kurbo::Rect>,
 }
 
 impl SnapCache {
@@ -65,6 +69,7 @@ impl SnapCache {
             resize,
             index,
             boxes,
+            start_box: None,
         }
     }
 
@@ -117,13 +122,15 @@ pub fn index(
     });
     let ids: Vec<ObjectId> = dragged.iter().map(|id| ObjectId(*id)).collect();
     let candidates = snapping::candidates(&snap.tree, &boxes, &ids, screen);
-    let cache = Arc::new(SnapCache::new(
+    let mut cache = SnapCache::new(
         snap.doc_id,
         snap.doc_rev,
         dragged.to_vec(),
         resize,
         TargetIndex::new(candidates, snap.area),
-    ));
+    );
+    cache.start_box = canvas::drag_box(snap, dragged);
+    let cache = Arc::new(cache);
     st.snap_cache = Some(Arc::clone(&cache));
     cache
 }
@@ -233,16 +240,12 @@ pub fn snap_move_drag(snap: &Snapshot, st: &mut PrepareState, mods: egui::Modifi
         return;
     };
     let raw = *current - *start;
-    let moving = st
-        .snapping
-        .on
-        .then(|| canvas::drag_box(snap, ids))
-        .flatten()
-        .map(|b| b + raw);
     let ids = ids.clone();
     // The targets are built on the first frame of the drag, even with the
-    // key held: what is on screen when the drag starts.
-    let cache = moving.map(|_| index(snap, st, &ids, false));
+    // key held: what is on screen when the drag starts. The dragged box
+    // comes with them.
+    let cache = st.snapping.on.then(|| index(snap, st, &ids, false));
+    let moving = cache.as_ref().and_then(|c| c.start_box).map(|b| b + raw);
     let (offset, matches) = match (moving, cache) {
         (Some(moving), Some(cache)) if active(st, mods) => {
             let snapped = snapping::snap_move(moving, &frame_scene(snap, st, &cache.index));
@@ -352,10 +355,13 @@ pub fn snap_pattern_drag(snap: &Snapshot, st: &mut PrepareState, mods: egui::Mod
         };
         snapping::snap_resize(&r, &frame_scene(snap, st, &c.index))
     });
+    // A snap past the most the command takes is refused, guide and all:
+    // the page stops at the maximum and shows no line it does not meet.
+    let max = flatcraft_engine::patterns::OPEN_HEIGHT_MM.max(min);
+    let size_of = |s: &snapping::ResizeSnap| if across { s.fx } else { s.fy } * size;
+    let result = result.filter(|s| (min..=max).contains(&size_of(s)));
     if let Some(Drag::PatternSize { snapped, .. }) = &mut st.drag {
-        *snapped = result
-            .as_ref()
-            .map(|s| if across { s.fx } else { s.fy } * size);
+        *snapped = result.as_ref().map(size_of);
     }
     st.snap_matches = result.map_or_else(Vec::new, |s| one_per_line(s.matches.iter()));
 }
@@ -486,21 +492,6 @@ fn gap_across(g: &Gap, moving: kurbo::Rect, row: &[kurbo::Rect]) -> Option<(f64,
     let (n0, n1) = across(g.axis, *n);
     let (lo, hi) = (n0.max(c0), n1.min(c1));
     (lo <= hi + SAME_MM).then_some((lo, hi))
-}
-
-/// The outermost candidates in the row of `moving` on `axis` (their range
-/// across it overlaps the box's): the boxes a gap of that axis lies
-/// between.
-fn row(axis: Axis, moving: kurbo::Rect, candidates: &[Candidate]) -> Vec<kurbo::Rect> {
-    let (c0, c1) = across(axis, moving);
-    candidates
-        .iter()
-        .filter(|c| {
-            let (n0, n1) = across(axis, c.bounds);
-            c.outermost && n0 <= c1 + SAME_MM && n1 >= c0 - SAME_MM
-        })
-        .map(|c| c.bounds)
-        .collect()
 }
 
 /// A mark's place on screen to half a point, to draw each mark once.
@@ -678,13 +669,12 @@ pub fn draw(
     gaps.dedup_by(|b, a| {
         a.axis == b.axis && (a.from - b.from).abs() <= SAME_MM && (a.to - b.to).abs() <= SAME_MM
     });
-    let candidates: &[Candidate] = cache.map_or(&[], |c| c.index.candidates());
-    // The rows the gaps lie in, found once a frame; the dragged box is in
-    // them too, for the labels.
+    // The rows the gaps lie in, found once a frame by the rule the snap
+    // itself uses; the dragged box is in them too, for the labels.
     let rows: Vec<(Axis, Vec<kurbo::Rect>)> = [Axis::X, Axis::Y]
         .into_iter()
         .filter(|ax| gaps.iter().any(|g| g.axis == *ax))
-        .map(|ax| (ax, row(ax, moving, candidates)))
+        .map(|ax| (ax, cache.map_or_else(Vec::new, |c| c.index.row(ax, moving))))
         .collect();
     let row_of = |ax: Axis| {
         rows.iter()

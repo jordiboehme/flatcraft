@@ -764,3 +764,59 @@ fn places_a_device_unit_apart_are_not_one() {
         x.matches
     );
 }
+
+#[test]
+fn import_noise_does_not_split_a_gap_or_a_size() {
+    // Two gaps of 10 mm, one a few millionths off as an import leaves it:
+    // one target that names both.
+    let idx = TargetIndex::new(row(&[(0.0, 20.0), (30.0, 50.0), (60.000002, 80.0)]), None);
+    let lines = spacing_lines(Axis::X, Rect::new(91.5, 0.0, 111.5, 20.0), &idx);
+    let near_90: Vec<_> = lines
+        .iter()
+        .filter(|(_, l)| (l.at - 90.0).abs() < 1e-4)
+        .collect();
+    assert_eq!(near_90.len(), 1, "{lines:?}");
+    let Source::Gaps(gaps) = &near_90[0].1.source else {
+        panic!()
+    };
+    assert_eq!(gaps.len(), 3, "both gaps there and the new one: {gaps:?}");
+
+    // Two widths of 80 mm, one a few millionths off: one size.
+    let idx = TargetIndex::new(
+        vec![
+            cand(7, Rect::new(200.0, 200.0, 280.0, 250.0)),
+            cand(8, Rect::new(200.0, 260.0, 280.000002, 290.0)),
+        ],
+        None,
+    );
+    let lines = size_lines(Axis::X, 98.5, 20.0, false, 4.0, &idx);
+    let at_100: Vec<_> = lines
+        .iter()
+        .filter(|l| (l.at - 100.0).abs() < 1e-4)
+        .collect();
+    assert_eq!(at_100.len(), 1, "{lines:?}");
+    assert!(matches!(&at_100[0].source, Source::Size { ids, .. } if ids == &vec![7, 8]));
+}
+
+#[test]
+fn the_row_of_a_box_is_the_one_equal_spacing_reads() {
+    let mut c = row(&[(0.0, 20.0), (30.0, 50.0)]);
+    // Touches the row's band only at its edge: not in it.
+    c.push(cand(9, Rect::new(60.0, 20.0, 80.0, 40.0)));
+    c.push(cand(10, Rect::new(90.0, 100.0, 110.0, 120.0)));
+    let idx = TargetIndex::new(c, None);
+    let r = idx.row(Axis::X, Rect::new(61.5, 0.0, 81.5, 20.0));
+    assert_eq!(
+        r,
+        vec![
+            Rect::new(0.0, 0.0, 20.0, 20.0),
+            Rect::new(30.0, 0.0, 50.0, 20.0)
+        ]
+    );
+    // A column on y gives its boxes back the right way round.
+    let col = TargetIndex::new(vec![cand(1, Rect::new(0.0, 0.0, 20.0, 10.0))], None);
+    assert_eq!(
+        col.row(Axis::Y, Rect::new(5.0, 30.0, 15.0, 40.0)),
+        vec![Rect::new(0.0, 0.0, 20.0, 10.0)]
+    );
+}

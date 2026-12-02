@@ -750,6 +750,68 @@ fn a_test_patterns_side_with_the_key_held_does_not_snap() {
     assert!(near(after.x1, line + 1.5), "{line} {after:?}");
 }
 
+/// A side drag of a test pattern near the most the command takes: an
+/// object edge just inside the maximum snaps and shows its guide, one
+/// just beyond it is refused, so no size is snapped and no guide is left
+/// for the frame.
+#[test]
+fn a_pattern_snap_past_the_maximum_leaves_no_guide() {
+    use flatcraft::ui::canvas_snap::{SnapCache, snap_pattern_drag};
+    use flatcraft::ui::prepare::Drag;
+    use flatcraft_engine::patterns::OPEN_HEIGHT_MM;
+    use flatcraft_engine::snapping::{Candidate, TargetIndex};
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, id, mut h, _v, page, _line) = pattern_side(&dir);
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    let mut st = app(&h).ui.prepare.clone();
+    st.snapping.on = true;
+    st.snapping.targets = Targets {
+        object_edges: true,
+        ..NONE
+    };
+    st.snapping.distance_px = 2.0;
+    let reach = 2.0 / f64::from(st.view.px_per_mm);
+    // An object edge at `edge` on the right, the pointer half a reach
+    // before it: the snapped width and this frame's guides.
+    let mut frame = |edge: f64| {
+        let target = Candidate {
+            id: 99_999,
+            bounds: kurbo::Rect::new(edge, page.y0, edge + 10.0, page.y1),
+            outermost: true,
+        };
+        st.snap_cache = Some(std::sync::Arc::new(SnapCache::new(
+            snap.doc_id,
+            snap.doc_rev,
+            vec![id],
+            true,
+            TargetIndex::new(vec![target], None),
+        )));
+        st.drag = Some(Drag::PatternSize {
+            doc_id: snap.doc_id,
+            id,
+            handle: 5,
+            start: page,
+            current: kurbo::Point::new(edge - reach / 2.0, page.center().y),
+            snapped: None,
+        });
+        snap_pattern_drag(&snap, &mut st, Modifiers::NONE);
+        let Some(Drag::PatternSize { snapped, .. }) = &st.drag else {
+            unreachable!()
+        };
+        (*snapped, st.snap_matches.len())
+    };
+    let (snapped, guides) = frame(page.x0 + OPEN_HEIGHT_MM - reach);
+    assert!(
+        snapped.is_some_and(|w| near(w, OPEN_HEIGHT_MM - reach)),
+        "{snapped:?}"
+    );
+    assert!(guides > 0);
+    let (snapped, guides) = frame(page.x0 + OPEN_HEIGHT_MM + reach / 2.0);
+    assert_eq!(snapped, None);
+    assert_eq!(guides, 0);
+}
+
 #[test]
 fn a_resize_with_the_key_held_does_not_snap() {
     let dir = tempfile::tempdir().unwrap();

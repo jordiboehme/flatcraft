@@ -246,14 +246,15 @@ struct Size {
     ids: Vec<u64>,
 }
 
-/// The sizes, sorted, with values within `EPS` as one (the first). A size of
-/// about 0 is left out: it could only be reached with a factor of 0.
+/// The sizes, sorted, with values within `SAME_PLACE_MM` as one (the
+/// first), so import noise does not split one size in two. A size of about
+/// 0 is left out: it could only be reached with a factor of 0.
 fn unique_sizes(mut sizes: Vec<(f64, u64)>) -> Vec<Size> {
     sizes.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     let mut out: Vec<Size> = Vec::new();
     for (value, id) in sizes.into_iter().filter(|s| s.0 > EPS) {
         match out.last_mut() {
-            Some(last) if value - last.value <= EPS => {
+            Some(last) if value - last.value <= SAME_PLACE_MM => {
                 if !last.ids.contains(&id) {
                     last.ids.push(id);
                 }
@@ -356,19 +357,36 @@ impl TargetIndex {
             Axis::X => &self.xs,
             Axis::Y => &self.ys,
         };
+        // A reach below 0 would put `hi` before `lo` (see `size_lines`).
+        debug_assert!(reach >= 0.0, "reach {reach}");
         let lo = lines.partition_point(|l| l.at < at - reach);
         let hi = lines.partition_point(|l| l.at <= at + reach);
-        &lines[lo..hi.max(lo)]
+        &lines[lo..hi]
+    }
+
+    /// The row of `moving` on `axis` by the rule equal spacing uses: the
+    /// outermost candidates whose range on the other axis overlaps the
+    /// box's, at most `MAX_ROW` of them, the nearest along `axis`, in
+    /// start order.
+    pub fn row(&self, axis: Axis, moving: Rect) -> Vec<Rect> {
+        let (span, cross) = ranges(axis, &moving.abs());
+        let sorted = match axis {
+            Axis::X => &self.by_x0,
+            Axis::Y => &self.by_y0,
+        };
+        row_near(axis, span, cross, sorted)
+            .0
+            .into_iter()
+            .map(|(on, across)| match axis {
+                Axis::X => Rect::new(on.0, across.0, on.1, across.1),
+                Axis::Y => Rect::new(across.0, on.0, across.1, on.1),
+            })
+            .collect()
     }
 
     /// The candidates the index was built from.
     pub fn candidates(&self) -> &[Candidate] {
         &self.candidates
-    }
-
-    /// No lines at all: no candidates and no area.
-    pub fn is_empty(&self) -> bool {
-        self.xs.is_empty() && self.ys.is_empty()
     }
 }
 
@@ -620,7 +638,7 @@ fn row_near(
 /// inside that range), at most `MAX_ROW` of them, the nearest along `axis`.
 /// A gap is the space between two neighbours in start order that do not
 /// overlap; gaps under `MIN_GAP_MM` do not count, and equal gaps (within
-/// `1e-6`) are one value. The middle counts when the box fits with at least
+/// `SAME_PLACE_MM`, so import noise does not split them) are one value. The middle counts when the box fits with at least
 /// `MIN_GAP_MM` on each side, even with no such gap yet.
 pub fn spacing_lines(axis: Axis, moving: Rect, index: &TargetIndex) -> Vec<(Feature, Line)> {
     let (span, cross) = ranges(axis, &moving.abs());
@@ -646,7 +664,7 @@ pub fn spacing_lines(axis: Axis, moving: Rect, index: &TargetIndex) -> Vec<(Feat
     gaps.sort_by(|a, b| a.from.total_cmp(&b.from));
     let mut values: Vec<f64> = gaps.iter().map(|g| g.to - g.from).collect();
     values.sort_by(f64::total_cmp);
-    values.dedup_by(|b, a| (*b - *a).abs() <= EPS);
+    values.dedup_by(|b, a| (*b - *a).abs() <= SAME_PLACE_MM);
 
     // The nearest member before the box (largest end not past the centre)
     // and after it (smallest start not before the centre).
@@ -662,7 +680,7 @@ pub fn spacing_lines(axis: Axis, moving: Rect, index: &TargetIndex) -> Vec<(Feat
     let source = |value: f64, made: &[Gap]| {
         let mut all: Vec<Gap> = gaps
             .iter()
-            .filter(|g| (g.to - g.from - value).abs() <= EPS)
+            .filter(|g| (g.to - g.from - value).abs() <= SAME_PLACE_MM)
             .copied()
             .chain(made.iter().copied())
             .collect();
@@ -701,7 +719,7 @@ pub fn spacing_lines(axis: Axis, moving: Rect, index: &TargetIndex) -> Vec<(Feat
         out.push((Feature::Start, line(start, source(g, &made))));
     }
     // A gap value the middle already makes is that same place.
-    let is_middle = |g: f64| middle.is_some_and(|(_, _, m)| (g - m).abs() <= EPS);
+    let is_middle = |g: f64| middle.is_some_and(|(_, _, m)| (g - m).abs() <= SAME_PLACE_MM);
 
     for &g in values.iter().filter(|g| !is_middle(**g)) {
         if let Some(l) = before {
