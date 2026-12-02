@@ -5,12 +5,16 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use egui::{Color32, Pos2, Stroke, Vec2};
 use flatcraft_core::document::ObjectId;
 use flatcraft_engine::prefs::SnapPrefs;
-use flatcraft_engine::snapping::{self, Grid, Match, Resize, Scene, TargetIndex};
+use flatcraft_engine::snapping::{
+    self, Axis, Candidate, Feature, Gap, Grid, Kind, Match, Resize, Scene, Source, TargetIndex,
+};
 
-use super::canvas::{self, GRID_MM, RULER};
+use super::canvas::{self, CanvasView, GRID_MM, RULER};
 use super::help::{self, PrepareKey};
+use super::metrics;
 use super::prepare::{Drag, ObjView, PrepareState, Snapshot};
 
 /// The one rule for what snapping lines things up with. Steps (a later
@@ -315,4 +319,346 @@ fn one_per_line<'a>(matches: impl Iterator<Item = &'a Match>) -> Vec<Match> {
         }
     }
     out
+}
+
+// ------------------------------------------------------------ drawing
+
+/// How far a guide runs past the boxes it joins, in points.
+pub const GUIDE_OVERHANG: f32 = 8.0;
+/// The length of a tick across a guide or a marker, in points.
+pub const TICK: f32 = 6.0;
+/// The arm of the x cross that marks a centre, in points.
+pub const CROSS_ARM: f32 = 3.0;
+/// How far outside its box a size marker sits, in points.
+pub const SIZE_OFFSET: f32 = 6.0;
+/// Two places closer than this (mm) are one, as in the core.
+const SAME_MM: f64 = 1e-6;
+
+/// The range of `r` on `axis`.
+fn on(axis: Axis, r: kurbo::Rect) -> (f64, f64) {
+    match axis {
+        Axis::X => (r.x0, r.x1),
+        Axis::Y => (r.y0, r.y1),
+    }
+}
+
+/// The range of `r` across `axis`: along a guide of that axis.
+fn across(axis: Axis, r: kurbo::Rect) -> (f64, f64) {
+    match axis {
+        Axis::X => (r.y0, r.y1),
+        Axis::Y => (r.x0, r.x1),
+    }
+}
+
+/// The point at `at` on `axis` and `t` across it.
+fn point(axis: Axis, at: f64, t: f64) -> kurbo::Point {
+    match axis {
+        Axis::X => kurbo::Point::new(at, t),
+        Axis::Y => kurbo::Point::new(t, at),
+    }
+}
+
+/// The screen direction along a guide of `axis` (a line of constant x
+/// runs down) and the direction across it.
+fn dirs(axis: Axis) -> (Vec2, Vec2) {
+    match axis {
+        Axis::X => (Vec2::Y, Vec2::X),
+        Axis::Y => (Vec2::X, Vec2::Y),
+    }
+}
+
+fn join(a: (f64, f64), b: (f64, f64)) -> (f64, f64) {
+    (a.0.min(b.0), a.1.max(b.1))
+}
+
+/// A marker on a guide: a tick across it for an edge, an x cross for a
+/// centre.
+#[derive(Clone, Copy)]
+struct Mark {
+    at: Pos2,
+    centre: bool,
+}
+
+/// Where a guide meets box `b`: both ends of the box along the guide for
+/// an edge, its middle for a centre.
+fn marks(axis: Axis, at: f64, b: kurbo::Rect, centre: bool, view: &CanvasView) -> Vec<Mark> {
+    let (t0, t1) = across(axis, b);
+    let ts = if centre {
+        vec![(t0 + t1) / 2.0]
+    } else {
+        vec![t0, t1]
+    };
+    ts.into_iter()
+        .map(|t| Mark {
+            at: view.mm_to_screen(point(axis, at, t)),
+            centre,
+        })
+        .collect()
+}
+
+/// A line from `a` to `b` with a tick across it at each end; `across` is
+/// the direction of the ticks.
+fn ticked(painter: &egui::Painter, a: Pos2, b: Pos2, across: Vec2, stroke: Stroke) {
+    painter.line_segment([a, b], stroke);
+    for p in [a, b] {
+        painter.line_segment([p - across * TICK / 2.0, p + across * TICK / 2.0], stroke);
+    }
+}
+
+/// Where the marker of gap `g` goes across its axis: the stored range,
+/// except for a gap that ends at the dragged box. That one was found
+/// before the other axis snapped, so it is the range the box shares now
+/// with the neighbour on the gap's other side.
+fn gap_across(g: &Gap, moving: kurbo::Rect, candidates: &[Candidate]) -> Option<(f64, f64)> {
+    let (s0, s1) = on(g.axis, moving);
+    let (c0, c1) = across(g.axis, moving);
+    let mid = (g.across.0 + g.across.1) / 2.0;
+    // The neighbour: the candidate whose side is the gap's other end.
+    let neighbour = |end: f64, side: fn((f64, f64)) -> f64| {
+        candidates.iter().find(|c| {
+            let (n0, n1) = across(g.axis, c.bounds);
+            c.outermost
+                && (side(on(g.axis, c.bounds)) - end).abs() <= SAME_MM
+                && n0 <= mid + SAME_MM
+                && mid <= n1 + SAME_MM
+        })
+    };
+    let n = if (g.to - s0).abs() <= SAME_MM {
+        neighbour(g.from, |r| r.1)
+    } else if (g.from - s1).abs() <= SAME_MM {
+        neighbour(g.to, |r| r.0)
+    } else {
+        return Some(g.across);
+    };
+    let Some(n) = n else {
+        return Some(g.across);
+    };
+    let (n0, n1) = across(g.axis, n.bounds);
+    let (lo, hi) = (n0.max(c0), n1.min(c1));
+    (lo <= hi + SAME_MM).then_some((lo, hi))
+}
+
+/// Draws what this frame snapped to, over the objects and under the
+/// selection frame: a guide through each matched line with its markers
+/// and a light highlight on each matched object, a brighter grid line,
+/// gap markers with their width, and size markers. In the selection
+/// colour of the mat; nothing while the drag snaps on neither axis.
+pub fn draw(
+    painter: &egui::Painter,
+    view: &CanvasView,
+    snap: &Snapshot,
+    st: &PrepareState,
+    mat_rgb: [u8; 3],
+    contrast: Color32,
+) {
+    if st.snap_matches.is_empty() {
+        return;
+    }
+    let Some(moving) = canvas::live_box(snap, st) else {
+        return;
+    };
+    let pick = canvas::rgb(canvas::selection_colour(mat_rgb));
+    let stroke = Stroke::new(metrics::HAIRLINE, pick);
+    let candidates: &[Candidate] = st
+        .snap_cache
+        .as_deref()
+        .map_or(&[], |c| c.index.candidates());
+    let target = |id: u64| candidates.iter().find(|c| c.id == id).map(|c| c.bounds);
+    let matches = &st.snap_matches;
+
+    // The matched objects, lit.
+    let mut lit: Vec<u64> = Vec::new();
+    for m in matches {
+        if let Source::Object(id) = m.line.source
+            && !lit.contains(&id)
+        {
+            lit.push(id);
+        }
+    }
+    for b in lit.iter().filter_map(|id| target(*id)) {
+        let r = view.rect_to_screen(b);
+        painter.rect_filled(r, 0.0, pick.gamma_multiply(0.08));
+        painter.rect_stroke(
+            r,
+            0.0,
+            Stroke::new(metrics::HAIRLINE, pick.gamma_multiply(0.5)),
+            egui::StrokeKind::Middle,
+        );
+    }
+
+    // One guide per line: every match on it widens it to its box.
+    let guided = |k: Kind| {
+        matches!(
+            k,
+            Kind::ObjectEdge | Kind::ObjectCentre | Kind::Grid | Kind::MatEdge
+        )
+    };
+    let mut drawn: Vec<(Axis, f64)> = Vec::new();
+    for m in matches.iter().filter(|m| guided(m.line.kind)) {
+        let (axis, at) = (m.axis, m.line.at);
+        if drawn
+            .iter()
+            .any(|(a, x)| *a == axis && (x - at).abs() <= SAME_MM)
+        {
+            continue;
+        }
+        drawn.push((axis, at));
+        let same: Vec<&Match> = matches
+            .iter()
+            .filter(|o| guided(o.line.kind) && o.axis == axis && (o.line.at - at).abs() <= SAME_MM)
+            .collect();
+        let mut span = across(axis, moving);
+        let mut grid_line = None;
+        let mut points: Vec<Mark> = Vec::new();
+        for o in &same {
+            points.extend(marks(axis, at, moving, o.moving == Feature::Centre, view));
+            match (&o.line.kind, &o.line.source) {
+                (Kind::Grid, _) => {
+                    if let Some(m) = &snap.mat {
+                        let g = point(axis, m.grid.width_mm, m.grid.height_mm);
+                        let line = (
+                            0.0,
+                            match axis {
+                                Axis::X => g.y,
+                                Axis::Y => g.x,
+                            },
+                        );
+                        span = join(span, line);
+                        grid_line = Some(line);
+                    }
+                }
+                (Kind::MatEdge, _) => {
+                    if let Some(a) = snap.area {
+                        span = join(span, across(axis, a));
+                    }
+                }
+                (k, Source::Object(id)) => {
+                    if let Some(b) = target(*id) {
+                        span = join(span, across(axis, b));
+                        points.extend(marks(axis, at, b, *k == Kind::ObjectCentre, view));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (along, _) = dirs(axis);
+        // The matched grid line, brighter, under its guide.
+        if let Some((g0, g1)) = grid_line {
+            painter.line_segment(
+                [
+                    view.mm_to_screen(point(axis, at, g0)),
+                    view.mm_to_screen(point(axis, at, g1)),
+                ],
+                Stroke::new(metrics::HAIRLINE, contrast.gamma_multiply(0.8)),
+            );
+        }
+        painter.line_segment(
+            [
+                view.mm_to_screen(point(axis, at, span.0)) - along * GUIDE_OVERHANG,
+                view.mm_to_screen(point(axis, at, span.1)) + along * GUIDE_OVERHANG,
+            ],
+            stroke,
+        );
+        let mut placed: Vec<Mark> = Vec::new();
+        for p in points {
+            if placed
+                .iter()
+                .any(|q| q.centre == p.centre && q.at.distance(p.at) < 0.5)
+            {
+                continue;
+            }
+            placed.push(p);
+            let (_, across) = dirs(axis);
+            if p.centre {
+                let a = CROSS_ARM;
+                painter.line_segment([p.at - Vec2::splat(a), p.at + Vec2::splat(a)], stroke);
+                painter.line_segment([p.at + Vec2::new(-a, a), p.at + Vec2::new(a, -a)], stroke);
+            } else {
+                painter.line_segment(
+                    [p.at - across * TICK / 2.0, p.at + across * TICK / 2.0],
+                    stroke,
+                );
+            }
+        }
+    }
+
+    // Each equal gap once, with its width above it (right of it when it
+    // runs down).
+    let mut gaps: Vec<Gap> = Vec::new();
+    for m in matches {
+        if let Source::Gaps(gs) = &m.line.source {
+            for g in gs {
+                let known = gaps.iter().any(|o| {
+                    o.axis == g.axis
+                        && (o.from - g.from).abs() <= SAME_MM
+                        && (o.to - g.to).abs() <= SAME_MM
+                });
+                if !known {
+                    gaps.push(*g);
+                }
+            }
+        }
+    }
+    for g in &gaps {
+        let Some((c0, c1)) = gap_across(g, moving, candidates) else {
+            continue;
+        };
+        let mid = (c0 + c1) / 2.0;
+        let (a, b) = (
+            view.mm_to_screen(point(g.axis, g.from, mid)),
+            view.mm_to_screen(point(g.axis, g.to, mid)),
+        );
+        // A gap on x is marked by a line across it, so its ticks run down.
+        let (tick, _) = dirs(g.axis);
+        ticked(painter, a, b, tick, stroke);
+        let centre = a + (b - a) / 2.0;
+        let (at, align) = match g.axis {
+            Axis::X => (
+                centre - Vec2::Y * metrics::SPACE_2,
+                egui::Align2::CENTER_BOTTOM,
+            ),
+            Axis::Y => (
+                centre + Vec2::X * metrics::SPACE_4,
+                egui::Align2::LEFT_CENTER,
+            ),
+        };
+        painter.text(at, align, gap_label(g.to - g.from), metrics::small(), pick);
+    }
+
+    // A size marker on the resized box and on each box of the size it
+    // took: below it for a width, right of it for a height.
+    let mut sized: Vec<(Axis, kurbo::Rect)> = Vec::new();
+    for m in matches {
+        if let Source::Size { ids, .. } = &m.line.source {
+            for b in std::iter::once(Some(moving)).chain(ids.iter().map(|id| target(*id))) {
+                if let Some(b) = b
+                    && !sized.contains(&(m.axis, b))
+                {
+                    sized.push((m.axis, b));
+                }
+            }
+        }
+    }
+    for (axis, b) in sized {
+        let r = view.rect_to_screen(b);
+        let (a, z, across) = match axis {
+            Axis::X => {
+                let y = r.bottom() + SIZE_OFFSET;
+                (Pos2::new(r.left(), y), Pos2::new(r.right(), y), Vec2::Y)
+            }
+            Axis::Y => {
+                let x = r.right() + SIZE_OFFSET;
+                (Pos2::new(x, r.top()), Pos2::new(x, r.bottom()), Vec2::X)
+            }
+        };
+        ticked(painter, a, z, across, stroke);
+    }
+}
+
+/// A gap in mm as its marker shows it: one decimal, none for a whole
+/// number ("12.5 mm", "10 mm").
+pub fn gap_label(mm: f64) -> String {
+    let s = format!("{mm:.1}");
+    let s = s.strip_suffix(".0").unwrap_or(&s);
+    format!("{s} mm")
 }

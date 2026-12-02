@@ -10,7 +10,10 @@ mod common;
 use common::RunPlan;
 
 use common::prepare::{linked_copies, select, width};
-use common::{AppHarness, app, app_mut, harness, import_square, session, snapping_on, to_prepare};
+use common::{
+    AppHarness, app, app_mut, harness, import_square, painted, painted_texts, session, snapping_on,
+    to_prepare,
+};
 use egui::accesskit::Role;
 use egui::{Modifiers, Pos2, Vec2};
 use egui_kittest::kittest::Queryable as _;
@@ -799,4 +802,213 @@ fn a_side_drag_with_equal_factors_keeps_the_height() {
     let b = flatcraft::ui::canvas::live_box(&snap, &st).unwrap();
     assert!(near(b.height(), start.height()), "{start:?} {b:?}");
     assert!(near(b.width(), start.width()), "{start:?} {b:?}");
+}
+
+// ------------------------------------------------------------ what snapped shows
+
+fn teal(h: &mut AppHarness) -> egui::Color32 {
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(h), &ctx);
+    let mat = flatcraft::ui::canvas::mat_rgb(&snap);
+    flatcraft::ui::canvas::rgb(flatcraft::ui::canvas::selection_colour(mat))
+}
+
+/// Line segments painted last frame in colour `c`.
+fn lines_in(h: &AppHarness, c: egui::Color32) -> Vec<[Pos2; 2]> {
+    painted(h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::LineSegment { points, stroke } if stroke.color == c => Some(points),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Teal line segments painted this frame.
+fn teal_lines(h: &mut AppHarness) -> Vec<[Pos2; 2]> {
+    let c = teal(h);
+    lines_in(h, c)
+}
+
+/// A segment that runs along x = `x` (screen).
+fn upright_at(lines: &[[Pos2; 2]], x: f32) -> bool {
+    lines
+        .iter()
+        .any(|p| (p[0].x - x).abs() < 0.5 && (p[1].x - x).abs() < 0.5)
+}
+
+#[test]
+fn a_snap_draws_its_guide_line_until_the_drop() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, _id, mut h, v) = square(&dir);
+    snapping_on(&mut h);
+    drag_to(&mut h, mm(&v, 45.0, 45.0), mm(&v, 66.5, 45.0));
+    let x = v.mm_to_screen(kurbo::Point::new(40.0, 0.0)).x;
+    assert!(
+        upright_at(&teal_lines(&mut h), x),
+        "a vertical guide at x = 40 mm"
+    );
+    drop_at(&mut h, mm(&v, 66.5, 45.0));
+    assert!(app(&h).ui.prepare.snap_matches.is_empty());
+    assert!(!upright_at(&teal_lines(&mut h), x));
+}
+
+#[test]
+fn the_guides_go_when_the_document_changes_mid_drag() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _id, mut h, v) = square(&dir);
+    snapping_on(&mut h);
+    drag_to(&mut h, mm(&v, 45.0, 45.0), mm(&v, 66.5, 45.0));
+    let x = v.mm_to_screen(kurbo::Point::new(40.0, 0.0)).x;
+    let c = teal(&mut h);
+    assert!(upright_at(&lines_in(&h, c), x), "it snaps");
+    // The drag belongs to the document it started in.
+    run(&s, "document.new", json!({}));
+    h.run_plan();
+    assert!(app(&h).ui.prepare.drag.is_none());
+    assert!(app(&h).ui.prepare.snap_matches.is_empty());
+    assert!(!upright_at(&lines_in(&h, c), x), "no guide left behind");
+}
+
+#[test]
+fn equal_gaps_show_their_width() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s); // 20..70
+    square_moved(&s, 60.0, 0.0); // 80..130
+    square_moved(&s, 120.0, 0.0); // 140..190
+    let d = square_moved(&s, 230.0, 0.0); // 250..300
+    let (mut h, v) = rig(&dir, s.clone(), kurbo::Point::new(160.0, 45.0));
+    select(&s, &[d]);
+    only(
+        &mut h,
+        Targets {
+            equal_spacing: true,
+            ..NONE
+        },
+    );
+    // D's left edge to 201.5: it snaps to 200, a gap of 10 like the others.
+    drag_to(&mut h, mm(&v, 275.0, 45.0), mm(&v, 226.5, 45.0));
+    let tens = painted_texts(&h)
+        .iter()
+        .filter(|t| t.as_str() == "10 mm")
+        .count();
+    assert_eq!(tens, 3, "{:?}", painted_texts(&h));
+    drop_at(&mut h, mm(&v, 226.5, 45.0));
+    assert!(near(bounds(&s, d).x0, 200.0));
+}
+
+#[test]
+fn a_new_gap_is_marked_where_the_dropped_box_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s); // 20..70
+    square_moved(&s, 60.0, 0.0); // 80..130
+    square_moved(&s, 120.0, 0.0); // 140..190
+    let d = square_moved(&s, 230.0, 0.0); // 250..300
+    let (mut h, v) = rig(&dir, s.clone(), kurbo::Point::new(160.0, 45.0));
+    select(&s, &[d]);
+    only(
+        &mut h,
+        Targets {
+            equal_spacing: true,
+            object_edges: true,
+            ..NONE
+        },
+    );
+    // x snaps to the gap of 10, y by -1.5 back onto the row: the new gap's
+    // marker sits in the middle of 20..70, not of 21.5..70.
+    drag_to(&mut h, mm(&v, 275.0, 45.0), mm(&v, 226.5, 46.5));
+    let (a, b) = (mm(&v, 190.0, 45.0), mm(&v, 200.0, 45.0));
+    let lines = teal_lines(&mut h);
+    let marker = lines.iter().any(|p| {
+        let (l, r) = if p[0].x < p[1].x {
+            (p[0], p[1])
+        } else {
+            (p[1], p[0])
+        };
+        (l.x - a.x).abs() < 0.5
+            && (r.x - b.x).abs() < 0.5
+            && (l.y - a.y).abs() < 0.5
+            && (r.y - a.y).abs() < 0.5
+    });
+    assert!(marker, "the marker from 190 to 200 at y = 45 mm: {lines:?}");
+    drop_at(&mut h, mm(&v, 226.5, 46.5));
+    let b = bounds(&s, d);
+    assert!(near(b.x0, 200.0) && near(b.y0, 20.0), "{b:?}");
+}
+
+#[test]
+fn a_matched_size_marks_both_objects() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = import_square(&s);
+    let other = square_moved(&s, 200.0, 100.0);
+    run(&s, "object.scale", json!({ "ids": [other], "factor": 1.6 }));
+    let (mut h, v) = rig(&dir, s.clone(), kurbo::Point::new(120.0, 80.0));
+    // The import selected the other square: the press must be on this one's handle.
+    select(&s, &[id]);
+    only(
+        &mut h,
+        Targets {
+            matching_sizes: true,
+            ..NONE
+        },
+    );
+    set_keep(&mut h, false);
+    drag_to(&mut h, mm(&v, 70.0, 45.0), mm(&v, 98.5, 45.0));
+    // A horizontal teal line 6 pt below each box, as long as its width (80 mm = 160 pt).
+    let o = bounds(&s, other);
+    let below = |y_mm: f64| v.mm_to_screen(kurbo::Point::new(0.0, y_mm)).y + 6.0;
+    let lines = teal_lines(&mut h);
+    let marker = |y: f32| {
+        lines.iter().any(|p| {
+            (p[0].y - y).abs() < 0.5
+                && (p[1].y - y).abs() < 0.5
+                && ((p[1].x - p[0].x).abs() - 160.0).abs() < 0.5
+        })
+    };
+    assert!(marker(below(70.0)), "under the resized box");
+    assert!(marker(below(o.y1)), "under the other box");
+}
+
+/// A 50 mm line from 20,20 to 70,20: a box with no height.
+const LINE_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><line x1="20" y1="20" x2="70" y2="20" stroke="black"/></svg>"#;
+
+#[test]
+fn a_line_object_shows_one_guide_per_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let r = s
+        .lock()
+        .unwrap()
+        .execute(
+            "object.import_svg",
+            json!({ "svg": LINE_SVG, "name": "line" }),
+            Origin::User,
+        )
+        .unwrap();
+    let id = r["id"].as_u64().unwrap();
+    let (mut h, v) = rig(&dir, s.clone(), kurbo::Point::new(45.0, 30.0));
+    select(&s, &[id]);
+    only(&mut h, Targets { grid: true, ..NONE });
+    // Down by 18.5: its top, middle and bottom (all at 38.5) snap to 40.
+    // Pressed between its handles, which sit at its ends and middle.
+    drag_to(&mut h, mm(&v, 32.0, 20.0), mm(&v, 32.0, 38.5));
+    assert!(!app(&h).ui.prepare.snap_matches.is_empty(), "it snaps");
+    let y = v.mm_to_screen(kurbo::Point::new(0.0, 40.0)).y;
+    // Guides, not the short ticks across the upright guides.
+    let guides = teal_lines(&mut h)
+        .into_iter()
+        .filter(|p| (p[0].y - y).abs() < 0.5 && (p[1].y - y).abs() < 0.5)
+        .filter(|p| (p[1].x - p[0].x).abs() > 20.0)
+        .count();
+    assert_eq!(guides, 1);
+}
+
+#[test]
+fn gap_labels_have_one_decimal() {
+    assert_eq!(flatcraft::ui::canvas_snap::gap_label(12.54), "12.5 mm");
+    assert_eq!(flatcraft::ui::canvas_snap::gap_label(10.0), "10 mm");
+    assert_eq!(flatcraft::ui::canvas_snap::gap_label(9.96), "10 mm");
 }

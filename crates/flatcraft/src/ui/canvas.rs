@@ -1355,6 +1355,7 @@ pub fn show(
             &super::arrange::ghosts_with(snap, p, plan),
         );
     }
+    canvas_snap::draw(&painter, &view, snap, st, mat_rgb, contrast);
     draw_area(&painter, snap, &view, t, contrast);
     // The handles of the selection would look draggable while picking.
     if !picking && let Some(r) = draw_selection(&painter, snap, st, rgb(selection_colour(mat_rgb)))
