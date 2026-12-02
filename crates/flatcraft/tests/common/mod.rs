@@ -5,6 +5,7 @@
     reason = "each test binary that includes this module uses only some of it"
 )]
 
+pub mod held;
 pub mod prepare;
 
 use std::path::PathBuf;

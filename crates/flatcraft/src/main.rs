@@ -109,7 +109,9 @@ fn run_window(
         options,
         Box::new(move |cc| {
             let mut app = FlatCraftApp::new(&cc.egui_ctx, session, config_dir)
-                .with_seed(flatcraft::ui::rng::XorShift::clock_seed());
+                .with_seed(flatcraft::ui::rng::XorShift::clock_seed())
+                // The computer stays awake while a knife moves.
+                .with_awake(flatcraft::awake::system());
             // The folder picker of a machine without a folder starts here.
             if let Some(documents) = flatcraft_engine::prefs::documents_dir() {
                 app = app.with_documents_dir(documents);

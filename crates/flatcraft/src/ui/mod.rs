@@ -204,6 +204,9 @@ pub struct UiState {
     /// The person chose to quit (nothing unsaved, saved or discarded): the
     /// window closes and is not asked again.
     pub closing: bool,
+    /// "Quit anyway" stopped the jobs: the window closes once the running
+    /// steps stopped, or at this moment at the latest.
+    pub quit_after_stop: Option<Instant>,
     pub about: about::AboutState,
     pub home: home::HomeState,
     /// Documents "Close other tabs" still has to ask about, after the one
@@ -246,6 +249,10 @@ pub enum Unsaved {
     /// an export) still runs, with the documents this Quit round answered
     /// already (as in `Quit`).
     Busy { answered: Vec<(u64, u64)> },
+    /// Quitting while jobs are not finished (preparing, queued, waiting,
+    /// running or paused), with the documents this Quit round answered
+    /// already (as in `Quit`).
+    Jobs { answered: Vec<(u64, u64)> },
 }
 
 /// The answer in the unsaved-changes dialog.
@@ -568,6 +575,9 @@ pub struct FlatCraftApp {
     /// Whether the system asks for reduced motion (the toasts then draw
     /// no countdown ring); tests replace it.
     pub reduce_motion: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+    /// Keeps the computer awake while a knife moves; `main` gives it the
+    /// platform's hold ([`Self::with_awake`]), tests a fake.
+    pub awake: crate::awake::KeepAwake,
     /// The macOS menu bar; it must live as long as the app.
     #[cfg(target_os = "macos")]
     menu: Option<menu::AppMenu>,
@@ -626,6 +636,7 @@ impl FlatCraftApp {
             wall_clock: std::sync::Arc::new(std::time::SystemTime::now),
             thumbnailer: std::sync::Arc::new(home::render_project),
             inline_pictures: false,
+            awake: crate::awake::KeepAwake::default(),
             #[cfg(target_os = "macos")]
             menu: None,
         }
@@ -730,6 +741,29 @@ impl FlatCraftApp {
     ) -> Self {
         self.source_check = std::sync::Arc::new(f);
         self
+    }
+
+    /// Holds the computer awake with `platform` while a knife moves
+    /// (see [`crate::awake`]). Without it nothing is held.
+    pub fn with_awake(mut self, platform: Box<dyn crate::awake::Awake>) -> Self {
+        self.awake = crate::awake::KeepAwake::new(platform);
+        self
+    }
+
+    /// Holds the computer awake while a job runs or is paused on a
+    /// machine that moves a knife, and lets go when none is left. Runs on
+    /// the window's thread in every frame (also while it is hidden); the
+    /// platform is called only when that changes.
+    pub fn pump_awake(&mut self) {
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        self.awake.set(runner.knife_at_work());
+    }
+
+    /// How many jobs are not finished (preparing, queued, waiting,
+    /// running or paused), read off the session lock.
+    pub fn unfinished_jobs(&self) -> usize {
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        runner.unfinished()
     }
 
     /// Seeds the random rolls of the easter eggs.
@@ -2076,6 +2110,8 @@ impl FlatCraftApp {
                 self.ui.troubleshoot.open();
             }
             Action::OpenUrl(url) => ctx.open_url(egui::OpenUrl::new_tab(url)),
+            // The jobs are stopping for a quit: it goes on by itself.
+            Action::Quit if self.ui.quit_after_stop.is_some() => {}
             Action::Quit => {
                 let dirty = self.dirty_docs();
                 if !dirty.is_empty() {
@@ -2085,6 +2121,10 @@ impl FlatCraftApp {
                     });
                 } else if self.long.busy() {
                     self.ui.unsaved = Some(Unsaved::Busy {
+                        answered: Vec::new(),
+                    });
+                } else if self.unfinished_jobs() > 0 {
+                    self.ui.unsaved = Some(Unsaved::Jobs {
                         answered: Vec::new(),
                     });
                 } else {
@@ -2187,7 +2227,17 @@ impl FlatCraftApp {
         let closing = matches!(asked, Unsaved::Close(_));
         match (asked, choice) {
             (_, UnsavedChoice::Cancel) => self.ui.close_queue.clear(),
-            (Unsaved::Busy { .. }, _) => self.close_window(ctx),
+            // Quitting loses the long work; jobs that are not finished are
+            // asked about next.
+            (Unsaved::Busy { answered }, _) => {
+                if self.unfinished_jobs() > 0 {
+                    self.ui.unsaved = Some(Unsaved::Jobs { answered });
+                } else {
+                    self.close_window(ctx);
+                }
+            }
+            // "Quit anyway": the jobs stop, then the window closes.
+            (Unsaved::Jobs { .. }, _) => self.stop_jobs_and_quit(),
             (Unsaved::Close(doc_id), UnsavedChoice::Discard) => {
                 self.execute(
                     "document.close",
@@ -2253,7 +2303,36 @@ impl FlatCraftApp {
             // Never quit straight away while a long command still runs:
             // ask first. A document it changes is asked about after it.
             None if self.long.busy() => self.ui.unsaved = Some(Unsaved::Busy { answered }),
+            None if self.unfinished_jobs() > 0 => {
+                self.ui.unsaved = Some(Unsaved::Jobs { answered });
+            }
             None => self.close_window(ctx),
+        }
+    }
+
+    /// "Quit anyway" with jobs: every job stops at once (the queued ones
+    /// are dropped, a running step stops at its next checkpoint, off the
+    /// session lock), and the window closes once nothing runs any more
+    /// ([`Self::quit_when_stopped`]). Nothing is sent after a stop.
+    fn stop_jobs_and_quit(&mut self) {
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        runner.stop_all();
+        self.ui.quit_after_stop = Some(Instant::now() + QUIT_STOP_WAIT);
+    }
+
+    /// Closes the window once the jobs "Quit anyway" stopped have ended,
+    /// or after [`QUIT_STOP_WAIT`] (a plotter that never answers must not
+    /// keep the window open). Never waits in the frame.
+    pub fn quit_when_stopped(&mut self, ctx: &egui::Context) {
+        let Some(deadline) = self.ui.quit_after_stop else {
+            return;
+        };
+        let runner = std::sync::Arc::clone(&lock(&self.session).jobs);
+        if !runner.busy() || Instant::now() >= deadline {
+            self.ui.quit_after_stop = None;
+            self.close_window(ctx);
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(50));
         }
     }
 
@@ -2899,14 +2978,23 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             p.report = Some(card);
         }
     }
-    // A quit that waited for a long command goes on once it is done.
-    if let Some(Unsaved::Busy { answered }) = &app.ui.unsaved
-        && !app.long.busy()
-    {
-        let answered = answered.clone();
-        app.ui.unsaved = None;
-        app.ask_next_or_quit(&ctx, answered);
+    // A quit that waited for a long command or for jobs goes on once
+    // they are done.
+    match &app.ui.unsaved {
+        Some(Unsaved::Busy { answered }) if !app.long.busy() => {
+            let answered = answered.clone();
+            app.ui.unsaved = None;
+            app.ask_next_or_quit(&ctx, answered);
+        }
+        Some(Unsaved::Jobs { answered }) if app.unfinished_jobs() == 0 => {
+            let answered = answered.clone();
+            app.ui.unsaved = None;
+            app.ask_next_or_quit(&ctx, answered);
+        }
+        _ => {}
     }
+    app.quit_when_stopped(&ctx);
+    app.pump_awake();
     app.ui.prepare.panels.window_w = ctx.content_rect().width();
     // A dialog keeps the keys: Escape closes or cancels it, and Delete or
     // Cmd+Z must not change the document behind it.
@@ -3315,25 +3403,38 @@ pub(crate) fn other_modal_open(ui: &UiState) -> bool {
         || ui.manage.remove.is_some()
 }
 
-/// Keeps the window open while documents have unsaved changes: a close
-/// request (the window's close button, Cmd+Q) is cancelled and the
-/// unsaved-changes dialog asks. Once the person chose to quit
+/// Keeps the window open while documents have unsaved changes, a long
+/// command runs or jobs are not finished: a close request (the window's
+/// close button, Alt+F4, a quit the system sends at logout) is cancelled
+/// and the window asks. Once the person chose to quit
 /// (`UiState::closing`), the close goes ahead. Runs in `logic` (also while
 /// the window is hidden) and in [`shell`].
 pub fn guard_close(ctx: &egui::Context, app: &mut FlatCraftApp) {
     if app.ui.closing || !ctx.input(|i| i.viewport().close_requested()) {
         return;
     }
+    // The jobs are stopping for a quit: the window closes by itself.
+    if app.ui.quit_after_stop.is_some() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        return;
+    }
     let dirty = app.dirty_docs();
     let busy = app.long.busy();
-    if dirty.is_empty() && !busy {
+    let jobs = app.unfinished_jobs() > 0;
+    if dirty.is_empty() && !busy && !jobs {
         return;
     }
     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
     if dirty.is_empty() {
         if app.ui.unsaved.is_none() {
-            app.ui.unsaved = Some(Unsaved::Busy {
-                answered: Vec::new(),
+            app.ui.unsaved = Some(if busy {
+                Unsaved::Busy {
+                    answered: Vec::new(),
+                }
+            } else {
+                Unsaved::Jobs {
+                    answered: Vec::new(),
+                }
             });
         }
     } else if !matches!(app.ui.unsaved, Some(Unsaved::Quit { .. })) {
@@ -3353,6 +3454,25 @@ pub const KEEP_OPEN_HINT: &str = "Stop here and keep the document open with its 
 pub const QUIT_BUSY_HINT: &str =
     "Quit FlatCraft now. The import, trace or export that runs is lost.";
 pub const STAY_BUSY_HINT: &str = "Keep FlatCraft open and go on working. Nothing quits.";
+/// The title of the question before quitting with jobs that are not
+/// finished.
+pub const QUIT_JOBS_TITLE: &str = "Quit FlatCraft?";
+/// The cards of "Quit FlatCraft?" with jobs.
+pub const QUIT_JOBS_HINT: &str =
+    "Stop the running cut where it is, drop the queued jobs and quit FlatCraft."; take the mat out by hand.";
+pub const KEEP_WORKING_HINT: &str = "Keep FlatCraft open. The jobs go on, and nothing is stopped.";
+/// How long "Quit anyway" waits for a running step to stop before the
+/// window closes anyway.
+pub const QUIT_STOP_WAIT: Duration = Duration::from_secs(5);
+
+/// The line of "Quit FlatCraft?" for `n` jobs that are not finished.
+pub fn quit_jobs_line(n: usize) -> String {
+    let jobs = match n {
+        1 => "1 job is".to_string(),
+        n => format!("{n} jobs are"),
+    };
+    format!("{jobs} not finished. A running cut stops, and queued jobs are dropped.")
+}
 
 /// The question of Home's Test patterns card: Strip (the primary, Enter)
 /// or Square sheet. Cancel makes nothing.
@@ -3405,6 +3525,20 @@ pub fn unsaved_dialog(app: &FlatCraftApp, asked: &Unsaved) -> dialog::Dialog {
             .secondary("Quit anyway", false)
             .secondary_hint(QUIT_BUSY_HINT)
             .cancel_hint(STAY_BUSY_HINT);
+        }
+        Unsaved::Jobs { .. } => {
+            // "Keep working" is the default: Enter, Escape and a click
+            // outside keep the app open, and "Quit anyway" takes the focus
+            // never, only a click. The keyboard preference of the start
+            // check does not apply here.
+            return Dialog::new("unsaved", Kind::Warning, QUIT_JOBS_TITLE)
+                .body(quit_jobs_line(app.unfinished_jobs()))
+                .body("FlatCraft quits by itself when they are done.")
+                .primary("Quit anyway")
+                .primary_hint(QUIT_JOBS_HINT)
+                .cancel("Keep working")
+                .cancel_hint(KEEP_WORKING_HINT)
+                .safe_default();
         }
         Unsaved::Close(doc_id) => *doc_id,
         Unsaved::Quit { asking, .. } => *asking,
@@ -3666,6 +3800,8 @@ impl eframe::App for FlatCraftApp {
             }
         }
         guard_close(ctx, self);
+        self.quit_when_stopped(ctx);
+        self.pump_awake();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

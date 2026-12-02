@@ -935,6 +935,52 @@ impl JobRunner {
         self.lock().jobs.iter().any(|e| e.state.is_active())
     }
 
+    /// How many jobs are not finished: preparing, queued, waiting, running
+    /// or paused.
+    pub fn unfinished(&self) -> usize {
+        self.lock()
+            .jobs
+            .iter()
+            .filter(|e| e.state.is_active())
+            .count()
+    }
+
+    /// True while a job runs or is paused on a machine that moves a knife
+    /// (a plotter, the test machine). A job that waits at its start check
+    /// does not count: nothing moves yet.
+    pub fn knife_at_work(&self) -> bool {
+        self.lock().jobs.iter().any(|e| {
+            matches!(e.state, JobState::Running { .. } | JobState::Paused { .. })
+                && e.job
+                    .as_ref()
+                    .is_some_and(|j| machines::kind(&j.profile).moves_a_knife())
+        })
+    }
+
+    /// Stops every job at once, for quitting: jobs that have not started
+    /// are cancelled, and a running, paused or waiting job stops at its
+    /// next checkpoint. All under one lock, so no worker picks a queued
+    /// job in between.
+    pub fn stop_all(&self) {
+        {
+            let mut g = self.lock();
+            let now = cutlog::now();
+            for e in g.jobs.iter_mut() {
+                match e.state {
+                    JobState::Preparing | JobState::Queued => {
+                        e.state = JobState::Cancelled;
+                        e.ended_at = Some(now.clone());
+                    }
+                    JobState::Waiting(_) | JobState::Running { .. } | JobState::Paused { .. } => {
+                        e.stop = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.changed();
+    }
+
     /// The bytes the steps of this runner sent.
     pub fn byte_log(&self) -> ByteLog {
         self.byte_log

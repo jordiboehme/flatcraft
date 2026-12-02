@@ -819,3 +819,269 @@ fn tabs_and_dialogs_name_a_project_without_its_extension() {
     h.run_plan();
     h.get_by_label("Save changes to Stickers?");
 }
+
+// ------------------------------------------------- quitting with jobs
+
+use common::held::{self, held_window};
+use flatcraft::ui::start_check;
+use flatcraft_engine::jobs::state::JobState;
+
+const QUIT_TITLE: &str = "Quit FlatCraft?";
+
+fn quit_asked(h: &common::AppHarness) -> bool {
+    h.query_by_label(QUIT_TITLE).is_some()
+}
+
+fn ask_quit(h: &mut common::AppHarness) {
+    let ctx = h.ctx.clone();
+    let got = capture(h, |h| {
+        app_mut(h).apply(&ctx, vec![Action::Quit]);
+        h.run_plan();
+    });
+    assert!(!got.closes(), "the window stays open while it asks");
+    assert!(quit_asked(h), "the quit question shows");
+}
+
+fn close_request(h: &mut common::AppHarness) -> common::Captured {
+    h.input_mut()
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    capture(h, |h| {
+        h.step();
+        h.run_plan();
+    })
+}
+
+#[test]
+fn quitting_with_a_waiting_job_asks_first() {
+    let mut w = held_window();
+    // A job at its start check: the check opens by itself.
+    let id = held::send(&w.s, &w.machine);
+    held::step_until(&mut w.h, "the start check opens", |h| {
+        app(h).ui.start_check.open.is_some()
+    });
+    *w.clock.lock().unwrap() += start_check::QUIET + std::time::Duration::from_millis(1);
+    w.h.run_plan();
+    assert!(matches!(held::job(&w.s, id).state, JobState::Waiting(_)));
+    ask_quit(&mut w.h);
+    w.h.get_by_label("1 job is not finished. A running cut stops, and queued jobs are dropped.");
+    // One dialog at a time: the start check steps aside.
+    assert!(
+        w.h.query_by_role_and_label(Role::Button, "Start cutting")
+            .is_none(),
+        "the start check waits behind the quit question"
+    );
+    let got = capture(&mut w.h, |h| {
+        h.get_by_role_and_label(Role::Button, "Keep working")
+            .click();
+        h.run_plan();
+    });
+    assert!(!got.closes());
+    assert!(!quit_asked(&w.h));
+    assert!(!app(&w.h).ui.closing);
+    // The job still waits, and its check comes back.
+    assert!(matches!(held::job(&w.s, id).state, JobState::Waiting(_)));
+    held::step_until(&mut w.h, "the start check comes back", |h| {
+        h.query_by_role_and_label(Role::Button, "Start cutting")
+            .is_some()
+    });
+    held::runner(&w.s).cancel(id);
+}
+
+#[test]
+fn quit_anyway_stops_the_running_step() {
+    let mut w = held_window();
+    let running = w.running_job();
+    let queued = held::send(&w.s, &w.machine);
+    w.h.run_plan();
+    assert_eq!(held::job(&w.s, queued).state, JobState::Queued);
+    ask_quit(&mut w.h);
+    w.h.get_by_label("2 jobs are not finished. A running cut stops, and queued jobs are dropped.");
+    let got = capture(&mut w.h, |h| {
+        h.get_by_role_and_label(Role::Button, "Quit anyway").click();
+        h.run_plan();
+        held::step_until(h, "the window closes", |h| app(h).ui.closing);
+    });
+    assert!(got.closes(), "the window closes once the jobs stopped");
+    // The held step saw Stop at its next checkpoint; the queue is dropped.
+    assert_eq!(held::job(&w.s, running).state, JobState::Stopped);
+    assert_eq!(held::job(&w.s, queued).state, JobState::Cancelled);
+    assert!(!held::runner(&w.s).busy());
+    // The close that follows goes ahead.
+    let got = close_request(&mut w.h);
+    assert!(!got.viewport.contains(&egui::ViewportCommand::CancelClose));
+}
+
+#[test]
+fn quit_keeps_working_on_enter_and_escape() {
+    use egui::{Key, Modifiers};
+    let mut w = held_window();
+    let id = w.running_job();
+    // Enter, Escape, a click outside, and Tab then Enter or Space: the
+    // app stays open and the job runs on.
+    let answers: [&[Key]; 4] = [
+        &[Key::Enter],
+        &[Key::Escape],
+        &[Key::Tab, Key::Enter],
+        &[Key::Tab, Key::Space],
+    ];
+    for keys in answers {
+        ask_quit(&mut w.h);
+        let got = capture(&mut w.h, |h| {
+            for key in keys {
+                common::prepare::press(h, Modifiers::NONE, *key);
+            }
+            // A second Enter or Space after the focus moved.
+            if keys.len() > 1 {
+                common::prepare::press(h, Modifiers::NONE, keys[1]);
+            }
+            h.run_plan();
+        });
+        assert!(!got.closes(), "{keys:?} quits");
+        assert!(!app(&w.h).ui.closing, "{keys:?}");
+        if quit_asked(&w.h) {
+            // Tab left the question open: Escape closes it.
+            common::prepare::press(&mut w.h, Modifiers::NONE, Key::Escape);
+        }
+        assert!(!quit_asked(&w.h), "{keys:?} keeps working");
+        assert!(matches!(
+            held::job(&w.s, id).state,
+            JobState::Running { .. }
+        ));
+    }
+    ask_quit(&mut w.h);
+    let got = capture(&mut w.h, |h| {
+        common::click_at(h, egui::pos2(20.0, 450.0));
+        h.run_plan();
+    });
+    assert!(!got.closes());
+    assert!(!quit_asked(&w.h), "a click outside keeps working");
+    assert!(matches!(
+        held::job(&w.s, id).state,
+        JobState::Running { .. }
+    ));
+}
+
+#[test]
+fn a_logout_close_request_asks_while_busy() {
+    let mut w = held_window();
+    let id = w.running_job();
+    // The close button, Alt+F4 and a logout all reach the window as a
+    // close request.
+    let got = close_request(&mut w.h);
+    assert!(got.viewport.contains(&egui::ViewportCommand::CancelClose));
+    assert!(!got.closes());
+    assert!(quit_asked(&w.h));
+    w.h.get_by_role_and_label(Role::Button, "Keep working")
+        .click();
+    w.h.run_plan();
+    assert!(!quit_asked(&w.h));
+    assert!(matches!(
+        held::job(&w.s, id).state,
+        JobState::Running { .. }
+    ));
+    // Without jobs a close request goes ahead.
+    held::runner(&w.s).stop(id);
+    held::step_until(&mut w.h, "the job stops", |h| {
+        !held::runner(&app(h).session).busy()
+    });
+    let got = close_request(&mut w.h);
+    assert!(!got.viewport.contains(&egui::ViewportCommand::CancelClose));
+}
+
+#[test]
+fn the_quit_question_goes_on_when_the_jobs_end() {
+    let mut w = held_window();
+    w.running_job();
+    ask_quit(&mut w.h);
+    let hold = w.hold.clone();
+    let got = capture(&mut w.h, |h| {
+        hold.release();
+        held::step_until(h, "the window closes", |h| app(h).ui.closing);
+    });
+    assert!(got.closes(), "nothing holds the quit back any more");
+}
+
+#[test]
+fn quit_anyway_while_working_still_asks_about_the_jobs() {
+    let mut w = held_window();
+    w.running_job();
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let gate = std::sync::Mutex::new(gate);
+    app_mut(&mut w.h).long.set_runner(move |session, work| {
+        let _ = gate.lock().unwrap().recv();
+        flatcraft::ui::long::run(session, work)
+    });
+    let ctx = w.h.ctx.clone();
+    let project = w.dir.path().join("Square.flatcraft");
+    app_mut(&mut w.h).apply(&ctx, vec![Action::Open(project)]);
+    assert!(app(&w.h).long.busy());
+    app_mut(&mut w.h).apply(&ctx, vec![Action::Quit]);
+    w.h.step();
+    w.h.step();
+    w.h.get_by_label("Quit while FlatCraft is still working?");
+    let got = capture(&mut w.h, |h| {
+        h.get_by_role_and_label(Role::Button, "Quit anyway").click();
+        h.step();
+        h.step();
+    });
+    assert!(!got.closes(), "the jobs are asked about next");
+    assert!(quit_asked(&w.h));
+    w.h.get_by_role_and_label(Role::Button, "Keep working")
+        .click();
+    w.h.step();
+    assert!(!app(&w.h).ui.closing);
+    release.send(()).unwrap();
+}
+
+#[test]
+fn a_running_knife_job_holds_the_computer_awake() {
+    let mut w = held_window();
+    assert!(!w.awake.log().held);
+    // Waiting at the check: nothing moves yet.
+    let waiting = held::send(&w.s, &w.machine);
+    held::step_until(&mut w.h, "the start check opens", |h| {
+        app(h).ui.start_check.open.is_some()
+    });
+    assert!(!w.awake.log().held, "a job at its check does not hold");
+    held::runner(&w.s)
+        .start(waiting, flatcraft_engine::session::Origin::User, false)
+        .unwrap();
+    let a = w.awake.clone();
+    held::step_until(&mut w.h, "the hold is taken", |_| a.log().held);
+    // Many frames, one hold.
+    for _ in 0..5 {
+        w.h.step();
+    }
+    held::runner(&w.s).pause(waiting);
+    held::step_until(&mut w.h, "paused", |h| {
+        matches!(
+            held::job(&app(h).session, waiting).state,
+            JobState::Paused { .. }
+        )
+    });
+    w.h.run_plan();
+    let log = w.awake.log();
+    assert!(log.held, "a paused cut still holds");
+    assert_eq!((log.holds, log.releases), (1, 0));
+    // A File Output job never holds.
+    held::runner(&w.s).stop(waiting);
+    held::step_until(&mut w.h, "released", |_| !a.log().held);
+}
+
+#[test]
+fn the_awake_hold_ends_when_the_job_ends() {
+    let mut w = held_window();
+    let id = w.running_job();
+    assert!(w.awake.log().held);
+    w.hold.release();
+    held::step_until(&mut w.h, "the job is done", |h| {
+        held::job(&app(h).session, id).state == JobState::Done
+    });
+    let a = w.awake.clone();
+    held::step_until(&mut w.h, "the hold ends", |_| !a.log().held);
+    assert_eq!((w.awake.log().holds, w.awake.log().releases), (1, 1));
+}

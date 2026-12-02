@@ -966,3 +966,67 @@ fn the_cut_log_entry_names_the_job_picture() {
     assert!(png.starts_with(b"\x89PNG"), "the picture is a PNG");
     assert_eq!(png, *b.s.jobs.get(id).unwrap().thumbnail);
 }
+
+#[test]
+fn stop_all_stops_the_running_step_and_drops_the_queue() {
+    let b = bench();
+    b.fake.gate("Bench");
+    let running = b.submit("Bench", "rocket");
+    let queued = b.submit("Bench", "behind");
+    b.wait_waiting(running);
+    b.s.jobs.start(running, Origin::User, false).unwrap();
+    b.fake.wait_blocked("Bench", 1);
+    assert!(b.s.jobs.busy());
+    assert_eq!(b.s.jobs.unfinished(), 2);
+    b.s.jobs.stop_all();
+    // The queued job is dropped at once; the running step stops at its
+    // next checkpoint.
+    assert_eq!(b.state(queued), JobState::Cancelled);
+    b.fake.release("Bench", 1);
+    b.wait_state(running, "stopped", |s| *s == JobState::Stopped);
+    b.wait("nothing left", |r| !r.busy());
+    assert_eq!(b.s.jobs.unfinished(), 0);
+    let sent: Vec<String> = b.fake.sent().into_iter().map(|(_, n, _)| n).collect();
+    assert!(!sent.contains(&"behind".to_string()), "{sent:?}");
+}
+
+#[test]
+fn a_knife_is_at_work_only_while_a_knife_job_runs_or_pauses() {
+    let b = bench();
+    assert!(!b.s.jobs.knife_at_work());
+    b.fake.gate("Bench");
+    let id = b.submit("Bench", "rocket");
+    b.wait_waiting(id);
+    // Waiting at its check: the knife does not move yet.
+    assert!(!b.s.jobs.knife_at_work());
+    b.s.jobs.start(id, Origin::User, false).unwrap();
+    b.fake.wait_blocked("Bench", 1);
+    assert!(b.s.jobs.knife_at_work());
+    b.s.jobs.pause(id);
+    b.wait_state(id, "paused", |s| matches!(s, JobState::Paused { .. }));
+    assert!(b.s.jobs.knife_at_work());
+    b.s.jobs.stop(id);
+    b.fake.release("Bench", UNITS);
+    b.wait("nothing left", |r| !r.busy());
+    assert!(!b.s.jobs.knife_at_work());
+    // A file job never counts.
+    b.fake.gate("Cricut");
+    let export = b.submit("Cricut", "export");
+    b.wait_state(export, "running", |s| matches!(s, JobState::Running { .. }));
+    assert!(!b.s.jobs.knife_at_work());
+    b.fake.release("Cricut", UNITS);
+    b.wait_done(export);
+}
+
+#[test]
+fn no_agent_command_quits_the_app() {
+    for c in flatcraft_engine::registry::all() {
+        let id = c.id();
+        assert!(
+            !["quit", "exit", "shutdown", "terminate", "app."]
+                .iter()
+                .any(|w| id.contains(w)),
+            "{id} could quit the app"
+        );
+    }
+}
