@@ -1,0 +1,392 @@
+//! The test pattern: what to cut on a real machine to check force,
+//! blade offset, overcut, small details, scale and mirroring, and the
+//! guide that says how to read it.
+//!
+//! A pattern holds tests, not fixed paths. Each test is packed as one or
+//! two items ([`items`]): a box with the test and its number. The pattern
+//! packs them with the Auto arrange packer to fit the width or the height
+//! the person set ([`layout`]); the tests keep their size.
+//!
+//! Every test is numbered: its number is cut as small digits (about
+//! [`NUMBER_MM`] high) left of it, and [`GUIDE`] says what to look at for
+//! each number. The numbers never change, whichever tests are on.
+//!
+//! Every part is one `<g id>` group, which the importer keeps as
+//! `CutPath.label`: `flatcraft-sheet-<number>-<part>`, and
+//! `flatcraft-sheet-<number>-number` for the digits. The digits and letters
+//! are outlines of IBM Plex Sans, made when the pattern is made, so the SVG
+//! holds paths only and needs no font.
+
+use std::collections::BTreeSet;
+use std::fmt::Write;
+
+use flatcraft_core::geometry::CutPath;
+use flatcraft_core::test_pattern::PatternTest;
+
+mod items;
+mod layout;
+
+pub use items::{Item, item_paths, items};
+pub use layout::{Frontier, ItemPlace, Layout, clear_cache, frontier, layout, pattern_svg};
+
+/// Name of the object a test pattern is added as.
+pub const PATTERN_NAME: &str = "Test pattern";
+
+/// The room between two items of the pattern, mm.
+pub const GAP_MM: f64 = 5.0;
+/// The room between the items and the page's border, mm.
+pub const MARGIN_MM: f64 = 4.0;
+/// The step between the widths of the width table, mm.
+pub const TABLE_STEP_MM: f64 = 0.5;
+/// The height the packer may fill, mm: it stands for "open height".
+pub const OPEN_HEIGHT_MM: f64 = 10_000.0;
+
+/// The start of every label of the pattern's paths.
+pub const SHEET_LABEL_PREFIX: &str = "flatcraft-sheet-";
+/// The label part of the square of the overcut pair cut without overcut.
+pub const NO_OVERCUT_PART: &str = "overcut-0";
+/// The full label of that square's path.
+pub const NO_OVERCUT_LABEL: &str = "flatcraft-sheet-7-overcut-0";
+
+/// Height of the digits next to each test, mm.
+pub const NUMBER_MM: f64 = 4.0;
+/// Room between a test's number and the test, mm.
+pub const NUMBER_GAP_MM: f64 = 2.0;
+
+/// Apex angles of the V tips, degrees: the first half is one item, the
+/// second half another.
+pub const TIP_ANGLES: [u32; 8] = [15, 30, 45, 60, 90, 120, 150, 170];
+/// Leg length of a V tip, mm.
+const TIP_LEG_MM: f64 = 20.0;
+/// Room between the bases of two neighbouring V tips, mm.
+const TIP_GAP_MM: f64 = 5.0;
+/// Circle radii, mm.
+const CIRCLE_RADII: [f64; 6] = [0.5, 1.0, 2.0, 5.0, 10.0, 25.0];
+
+/// Side of each square of the peel test, mm.
+pub const PEEL_SQUARE_MM: f64 = 20.0;
+/// Size of the triangle in the first peel square (its base and height), mm.
+pub const PEEL_TRIANGLE_MM: f64 = 10.0;
+/// Diameter of the circle in the second peel square, mm.
+pub const PEEL_CIRCLE_MM: f64 = 12.0;
+/// Room between the two peel squares, mm.
+const PEEL_GAP_MM: f64 = 5.0;
+/// Width of the peel test (and of the test shape), mm.
+pub const PEEL_WIDTH_MM: f64 = 2.0 * PEEL_SQUARE_MM + PEEL_GAP_MM;
+
+/// Side of the offset test's square, mm.
+pub const OFFSET_SQUARE_MM: f64 = 30.0;
+/// Diameter of the offset test's circle, mm.
+pub const OFFSET_CIRCLE_MM: f64 = 25.0;
+/// Width of the closing star (tip to tip), mm.
+pub const STAR_MM: f64 = 40.0;
+/// Radius of the star's inner corners, mm.
+const STAR_INNER_MM: f64 = 8.0;
+
+/// Widths of the slits and bars, mm.
+pub const DETAIL_WIDTHS: [f64; 5] = [0.3, 0.5, 0.75, 1.0, 1.5];
+/// Sizes of the islands, mm.
+pub const ISLAND_SIZES: [f64; 4] = [5.0, 3.0, 2.0, 1.0];
+/// The frame around the islands, mm.
+pub const ISLAND_FRAME_MM: f64 = 15.0;
+/// Letter heights, mm.
+pub const LETTER_HEIGHTS: [f64; 4] = [4.0, 6.0, 8.0, 10.0];
+/// The letters cut at each height: a counter, a round and a descender.
+const LETTERS: &str = "Ag";
+
+/// Side of the overcut pair's squares, mm.
+pub const OVERCUT_SQUARE_MM: f64 = 25.0;
+
+/// Side of each square of the force ladder, mm.
+pub const LADDER_SQUARE_MM: f64 = 10.0;
+/// Room between two squares of the force ladder, mm.
+pub const LADDER_GAP_MM: f64 = 5.0;
+/// Room between a ladder square and the force cut under it, mm.
+pub const LADDER_VALUE_GAP_MM: f64 = 2.0;
+
+/// Name of the object `tools.test_shape` adds.
+pub const TEST_SHAPE_NAME: &str = "Test shape";
+/// The group id (and so the path label) of the test shape's paths. It
+/// tells the test shape from an object the person named "Test shape".
+pub const TEST_SHAPE_LABEL: &str = "flatcraft-test-shape";
+
+/// The test number of a sheet label (`flatcraft-sheet-3-slits` is 3).
+pub fn test_number(label: &str) -> Option<u8> {
+    let rest = label.strip_prefix(SHEET_LABEL_PREFIX)?;
+    rest.split('-').next()?.parse().ok()
+}
+
+/// The numbers of the tests found in `geometry`, by the labels of its
+/// paths (the way [`is_test_shape`] tells the test shape).
+pub fn sheet_tests<'a>(geometry: impl IntoIterator<Item = &'a CutPath>) -> BTreeSet<u8> {
+    geometry
+        .into_iter()
+        .filter_map(|p| test_number(p.label.as_deref()?))
+        .filter(|n| GUIDE.iter().any(|t| t.number == *n))
+        .collect()
+}
+
+/// The guide numbers of `tests`, sorted, each once (both rulers are 5).
+pub fn guide_tests(tests: &BTreeSet<PatternTest>) -> Vec<u8> {
+    let numbers: BTreeSet<u8> = tests.iter().map(|t| t.number()).collect();
+    numbers.into_iter().collect()
+}
+
+// ---------------------------------------------------------------- test shape
+
+/// The test shape as SVG text: the peel test alone on a page of its own
+/// size. It shows whether the knife cuts through (the squares come off),
+/// cleanly (the triangle and the circle stay behind) and not too deep
+/// (the backing stays whole).
+pub fn test_shape_svg() -> String {
+    let mut s = layout::svg_open(PEEL_WIDTH_MM, PEEL_SQUARE_MM);
+    s.push('\n');
+    let _ = write!(s, r#"<g id="{TEST_SHAPE_LABEL}">"#);
+    for m in items::peel_marks() {
+        layout::write_mark(&mut s, &m);
+    }
+    s.push_str("</g>\n</svg>\n");
+    s
+}
+
+/// True for the object `tools.test_shape` made: its name, and paths that
+/// all carry the test shape's label.
+pub fn is_test_shape(name: &str, geometry: &[CutPath]) -> bool {
+    name == TEST_SHAPE_NAME
+        && !geometry.is_empty()
+        && geometry
+            .iter()
+            .all(|p| p.label.as_deref() == Some(TEST_SHAPE_LABEL))
+}
+
+// ---------------------------------------------------------------- guide
+
+/// The setting a line of the guide changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GuideSetting {
+    /// The material's force.
+    Force,
+    /// The material's speed.
+    Speed,
+    /// The material's overcut.
+    Overcut,
+    /// The plotter's blade offset.
+    BladeOffset,
+    /// The plotter's scale x and scale y.
+    Scale,
+    /// The plotter's mirror x and mirror y.
+    Mirror,
+}
+
+impl GuideSetting {
+    /// Its name, as the guide's lines say it.
+    pub fn name(self) -> &'static str {
+        match self {
+            GuideSetting::Force => "force",
+            GuideSetting::Speed => "speed",
+            GuideSetting::Overcut => "overcut",
+            GuideSetting::BladeOffset => "blade offset",
+            GuideSetting::Scale => "scale",
+            GuideSetting::Mirror => "mirror",
+        }
+    }
+
+    /// True for a value of the material preset, false for one of the
+    /// plotter preset.
+    pub fn in_material(self) -> bool {
+        matches!(
+            self,
+            GuideSetting::Force | GuideSetting::Speed | GuideSetting::Overcut
+        )
+    }
+}
+
+/// One line of the guide: what you see, and what to change.
+#[derive(Debug, Clone, Copy)]
+pub struct GuideLine {
+    pub seen: &'static str,
+    /// The change, naming the setting and the direction.
+    pub fix: &'static str,
+    pub setting: GuideSetting,
+}
+
+/// One numbered test of the guide.
+#[derive(Debug, Clone, Copy)]
+pub struct GuideTest {
+    pub number: u8,
+    pub name: &'static str,
+    /// What the test is and what to look at.
+    pub look: &'static str,
+    pub lines: &'static [GuideLine],
+}
+
+/// The guide's title.
+pub const GUIDE_TITLE: &str = "How to read this test";
+/// The guide's first lines.
+pub const GUIDE_INTRO: &str = "Cut the pattern, then play detective: every test has its number cut next to it. Change one setting at a time and cut again on a fresh spot.";
+
+const fn gl(seen: &'static str, fix: &'static str, setting: GuideSetting) -> GuideLine {
+    GuideLine { seen, fix, setting }
+}
+
+/// How to read each numbered test: the one source of the Cut panel's
+/// card and of the project notes.
+pub const GUIDE: [GuideTest; 10] = [
+    GuideTest {
+        number: 1,
+        name: "Peel test",
+        look: "Two 20 mm squares, one with a triangle inside and one with a circle. Peel the squares off the backing: the triangle and the circle should stay behind.",
+        lines: &[
+            gl(
+                "A square will not come off, or the triangle comes along with it",
+                "the blade does not cut through, so raise the force a little",
+                GuideSetting::Force,
+            ),
+            gl(
+                "The backing is cut through too",
+                "lower the force",
+                GuideSetting::Force,
+            ),
+            gl(
+                "Some spots stay uncut, or the edges are ragged",
+                "lower the speed",
+                GuideSetting::Speed,
+            ),
+        ],
+    },
+    GuideTest {
+        number: 2,
+        name: "Offset and closure",
+        look: "A 30 mm square, a 25 mm circle and an 8-point star. Look at the corners, and at the spot where each cut ends.",
+        lines: &[
+            gl(
+                "The corners are rounded",
+                "raise the blade offset (how far the blade tip trails behind the holder)",
+                GuideSetting::BladeOffset,
+            ),
+            gl(
+                "The corners have little horns that stick out",
+                "lower the blade offset",
+                GuideSetting::BladeOffset,
+            ),
+            gl(
+                "There is a gap where a cut ends, and the piece hangs on there",
+                "raise the overcut (how far the blade cuts past the start, so the cut closes)",
+                GuideSetting::Overcut,
+            ),
+        ],
+    },
+    GuideTest {
+        number: 3,
+        name: "Small details",
+        look: "Slits and bars from 0.3 to 1.5 mm, tiny islands in a frame and letters from 4 mm up. Weed them (peel away the waste). The smallest one that survives is the limit of your blade and material.",
+        lines: &[gl(
+            "Tiny details tear or lift off with the waste",
+            "lower the speed, or make the details of your design bigger",
+            GuideSetting::Speed,
+        )],
+    },
+    GuideTest {
+        number: 4,
+        name: "Mirror check",
+        look: "An F that reads normally: stem on the left, arms pointing right.",
+        lines: &[gl(
+            "The F reads backwards or upside down, and you did not mirror the design",
+            "the plotter's axes are swapped: check mirror x and mirror y of the plotter",
+            GuideSetting::Mirror,
+        )],
+    },
+    GuideTest {
+        number: 5,
+        name: "Ruler",
+        look: "100 mm long, with a tick every 10 mm. Measure it with a real ruler.",
+        lines: &[gl(
+            "The ruler is shorter or longer than 100 mm",
+            "change the scale of the plotter: raise it when the cut is too short, lower it when it is too long",
+            GuideSetting::Scale,
+        )],
+    },
+    GuideTest {
+        number: 6,
+        name: "Sharp tips",
+        look: "V tips from narrow to wide. Peel them off and look at the points.",
+        lines: &[
+            gl(
+                "The points tear or get dragged along",
+                "lower the speed",
+                GuideSetting::Speed,
+            ),
+            gl(
+                "The points come out blunt",
+                "raise the blade offset",
+                GuideSetting::BladeOffset,
+            ),
+        ],
+    },
+    GuideTest {
+        number: 7,
+        name: "Overcut pair",
+        look: "Two 25 mm squares: the left one (the right one when your material is cut mirrored) is cut without overcut, the other one with your material's overcut. Overcut means the blade cuts a little past the start, so the cut closes for sure.",
+        lines: &[
+            gl(
+                "Both squares hang on at one corner",
+                "raise the overcut",
+                GuideSetting::Overcut,
+            ),
+            gl(
+                "The square with overcut has a small tail past a corner",
+                "lower the overcut",
+                GuideSetting::Overcut,
+            ),
+        ],
+    },
+    GuideTest {
+        number: 8,
+        name: "Circles",
+        look: "Circles from 1 to 50 mm across. The smallest round one is the smallest hole you can cut.",
+        lines: &[gl(
+            "Small circles come out flat or torn",
+            "lower the speed",
+            GuideSetting::Speed,
+        )],
+    },
+    GuideTest {
+        number: 9,
+        name: "S curve",
+        look: "One smooth S, to show how curves come out.",
+        lines: &[gl(
+            "The curve wobbles or has flat spots",
+            "lower the speed",
+            GuideSetting::Speed,
+        )],
+    },
+    GuideTest {
+        number: 10,
+        name: "Force ladder",
+        look: "Small squares, each cut at its own force, with its force cut under it. Peel them one by one, from the lowest force up.",
+        lines: &[
+            gl(
+                "The squares at the low end do not come off",
+                "use the lowest force whose square came off cleanly with the backing whole",
+                GuideSetting::Force,
+            ),
+            gl(
+                "Even the lowest square cuts into the backing",
+                "start the ladder lower",
+                GuideSetting::Force,
+            ),
+        ],
+    },
+];
+
+/// The guide of the tests `numbers` as plain text, for the project notes.
+pub fn guide_text(numbers: &[u8]) -> String {
+    let mut s = format!("{GUIDE_TITLE}\n{GUIDE_INTRO}\n");
+    for t in GUIDE.iter().filter(|t| numbers.contains(&t.number)) {
+        let _ = write!(s, "\n{} {}: {}\n", t.number, t.name, t.look);
+        for l in t.lines {
+            let _ = writeln!(s, "- {}: {}.", l.seen, l.fix);
+        }
+    }
+    s
+}

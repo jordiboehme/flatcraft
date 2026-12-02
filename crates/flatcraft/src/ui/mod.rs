@@ -373,7 +373,8 @@ pub enum Action {
     StartWith(home::Start),
     /// The answer to the Test patterns card: a new project with this
     /// test sheet.
-    TestPatterns(flatcraft_engine::patterns::SheetLayout),
+    // Task 8: bridge, becomes a unit variant.
+    TestPatterns(flatcraft_engine::commands::tools::SheetLayout),
     /// Make this document the active one.
     Switch(u64),
     /// Close this document.
@@ -3158,7 +3159,8 @@ pub const DENY_HINT: &str = "Say no. Nothing is sent and the request is dropped.
 /// The question of Home's Test patterns card: Strip (the primary, Enter)
 /// or Square sheet. Cancel makes nothing.
 fn test_choice_modal(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Action>) {
-    use flatcraft_engine::patterns::SheetLayout;
+    // Task 8: bridge, the dialog goes away.
+    use flatcraft_engine::commands::tools::SheetLayout;
     if !app.ui.test_choice {
         return;
     }

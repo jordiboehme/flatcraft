@@ -181,9 +181,11 @@ fn each_guide_line_links_its_setting() {
         s.execute("tools.test_patterns", json!({}), Origin::User)
             .unwrap();
     });
-    let lines: usize = GUIDE.iter().map(|t| t.lines.len()).sum();
-    let links: usize = GUIDE
-        .iter()
+    // Task 8: the bridge's square sheet holds tests 1 to 9; the force
+    // ladder (10) is not on it.
+    let shown = || GUIDE.iter().filter(|t| t.number != 10);
+    let lines: usize = shown().map(|t| t.lines.len()).sum();
+    let links: usize = shown()
         .flat_map(|t| t.lines.iter())
         .map(|l| flatcraft::ui::cut::guide_link(l.setting))
         .collect::<std::collections::BTreeSet<_>>()

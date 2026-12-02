@@ -1372,12 +1372,8 @@ fn area_issue(o: &JobObject, b: Rect, area: Rect, shared: &[u64]) -> Option<Issu
                 object_ids: shared.to_vec(),
                 paths: 0,
                 message,
-                hint: format!(
-                    "Test patterns must be cut at their true size, so they are never scaled. Pick a bigger mat or a wider material: the test strip needs at least {} mm of cutting width, the square sheet {} x {} mm.",
-                    crate::patterns::STRIP_MIN_MM,
-                    crate::patterns::SHEET_MM,
-                    crate::patterns::SHEET_MM
-                ),
+                // Task 7: bridge, the old sheets' sizes until the new hint.
+                hint: "Test patterns must be cut at their true size, so they are never scaled. Pick a bigger mat or a wider material: the test strip needs at least 200 mm of cutting width, the square sheet 280 x 280 mm.".into(),
                 fixes: Vec::new(),
             });
         }

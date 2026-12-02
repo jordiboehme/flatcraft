@@ -6,13 +6,14 @@ use std::path::{Path, PathBuf};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use flatcraft_core::document::ObjectId;
+use flatcraft_core::test_pattern::{Ladder, PatternSize, Preset, TestPattern};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use super::object::add_svg;
 use super::project::{CheckedTarget, write_target};
 use super::{command, cutting_area, object_mut};
-use crate::patterns::{self, SheetLayout};
+use crate::patterns;
 use crate::preview::{MAX_PX, MIN_PX, PreviewKind, render_png};
 use crate::session::{CommandError, Origin, Session};
 
@@ -20,6 +21,104 @@ use crate::session::{CommandError, Origin, Session};
 
 fn default_true() -> bool {
     true
+}
+
+// Task 6: bridge, replaced by presets, tests and a size.
+/// Which test sheet to make. Task 6: a bridge until the command takes
+/// presets, tests and a size; it maps the old two sheets onto the test
+/// pattern.
+#[derive(
+    Debug,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Default,
+    serde::Deserialize,
+    serde::Serialize,
+    schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SheetLayout {
+    /// Every test (Everything without the force ladder), 280 mm wide.
+    #[default]
+    Square,
+    /// The Quick check as wide as the cutting area.
+    Strip,
+}
+
+impl SheetLayout {
+    /// The numbers of the tests on this layout.
+    pub fn tests(self) -> &'static [u8] {
+        match self {
+            SheetLayout::Square => &[1, 2, 3, 4, 5, 6, 7, 8, 9],
+            SheetLayout::Strip => &[1, 2, 3, 4, 5, 6],
+        }
+    }
+
+    /// The name of the object it is added as.
+    pub fn name(self) -> &'static str {
+        match self {
+            SheetLayout::Square => "Test patterns",
+            SheetLayout::Strip => "Test strip",
+        }
+    }
+
+    /// The pattern of this layout on a cutting area `area_width` mm wide.
+    fn pattern(self, area_width: Option<f64>) -> TestPattern {
+        let (preset, width) = match self {
+            SheetLayout::Square => (Preset::Everything, 280.0),
+            SheetLayout::Strip => (Preset::QuickCheck, area_width.unwrap_or(280.0)),
+        };
+        TestPattern {
+            tests: preset.tests(false),
+            size: PatternSize::Width(width),
+            ladder: Ladder {
+                start_force: 12,
+                step: 2,
+                count: 5,
+            },
+        }
+    }
+}
+
+// Task 6: bridge, replaced by one object with a per-piece overcut.
+/// The page size and the SVG texts of a pattern: whole, without the
+/// square cut without overcut, and that square alone. Task 6: a bridge
+/// until Task 5 cuts that square without overcut inside one object.
+struct Sheet {
+    layout: SheetLayout,
+    width_mm: f64,
+    height_mm: f64,
+    svg: String,
+    main_svg: String,
+    no_overcut_svg: Option<String>,
+}
+
+fn sheet(layout: SheetLayout, area_width: Option<f64>) -> Sheet {
+    let (svg, l) = patterns::pattern_svg(&layout.pattern(area_width));
+    // One `<g>` per line: split the lines of the square without overcut.
+    let zero_tag = format!(r#"<g id="{}">"#, patterns::NO_OVERCUT_LABEL);
+    let is_zero = |line: &str| line.starts_with(&zero_tag);
+    let main: String = svg
+        .lines()
+        .filter(|line| !is_zero(line))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let zero: Vec<&str> = svg.lines().filter(|line| is_zero(line)).collect();
+    let no_overcut_svg = (!zero.is_empty()).then(|| {
+        let mut lines = svg.lines();
+        let open = lines.next().unwrap_or_default();
+        format!("{open}\n{}\n</svg>\n", zero.join("\n"))
+    });
+    Sheet {
+        layout,
+        width_mm: l.page.x,
+        height_mm: l.page.y,
+        svg,
+        main_svg: main,
+        no_overcut_svg,
+    }
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -70,8 +169,7 @@ fn run_test_patterns(
     } else {
         None
     };
-    let width = area.map_or(patterns::SHEET_MM, |a| patterns::strip_width(a.width()));
-    let sheet = patterns::sheet(p.layout, width);
+    let sheet = sheet(p.layout, area.map(|a| a.width()));
     let mut out = Map::new();
     out.insert("layout".into(), json!(p.layout));
     out.insert("width_mm".into(), json!(sheet.width_mm));
@@ -89,7 +187,7 @@ fn run_test_patterns(
         if let Some(zero) = &sheet.no_overcut_svg {
             let (zid, _) = add_svg(
                 s,
-                patterns::NO_OVERCUT_NAME.to_string(),
+                "Test patterns, no overcut".to_string(),
                 zero.clone().into_bytes().into(),
             )?;
             place_sheet(s, zid, &sheet, area)?;
@@ -132,7 +230,7 @@ fn append_guide(s: &mut Session, layout: SheetLayout) -> Result<(), CommandError
 fn place_sheet(
     s: &mut Session,
     id: ObjectId,
-    sheet: &patterns::Sheet,
+    sheet: &Sheet,
     area: kurbo::Rect,
 ) -> Result<(), CommandError> {
     let o = object_mut(&mut s.doc_mut().document, id)?;
