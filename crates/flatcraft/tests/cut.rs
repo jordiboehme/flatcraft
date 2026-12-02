@@ -2315,3 +2315,50 @@ fn a_failed_pick_does_not_reopen_the_picker_in_a_loop() {
     assert_eq!(requests.lock().unwrap().len(), 2);
     assert!(gpgl_in(&picked), "{:?}", files_in(&picked));
 }
+
+/// The folder picker is a dialog too: a job that comes to its folder
+/// wait while another dialog is open waits until that one closes.
+#[test]
+fn the_folder_picker_waits_for_an_open_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let spare = add_machine(&s, "file-output-gpgl-cameo2", "Spare", None);
+    let picked = dir.path().join("picked");
+    std::fs::create_dir_all(&picked).unwrap();
+    let picker = FakePicker::answering([picked.clone()]);
+    let requests = picker.requests.clone();
+    let mut h = harness_with(&dir, s.clone(), move |a| a.with_file_picker(picker));
+    app_mut(&mut h).ui.about.open = true;
+    h.run_plan();
+    let s2 = s.clone();
+    std::thread::spawn(move || {
+        flatcraft_engine::unlocked::execute(
+            &s2,
+            "job.send",
+            json!({ "machine_id": spare.0 }),
+            Origin::User,
+        )
+    })
+    .join()
+    .unwrap()
+    .unwrap();
+    step_until(&mut h, "the job waits for a folder", |_| {
+        jobs(&s).iter().any(|j| {
+            matches!(
+                &j.state,
+                flatcraft_engine::jobs::JobState::Waiting(c)
+                    if c.reason == flatcraft_engine::jobs::state::CheckReason::Folder
+            )
+        })
+    });
+    for _ in 0..10 {
+        h.step();
+    }
+    assert_eq!(requests.lock().unwrap().len(), 0, "not over About");
+    app_mut(&mut h).ui.about.open = false;
+    step_until(&mut h, "the picker opens", |_| {
+        requests.lock().unwrap().len() == 1
+    });
+    step_until(&mut h, "the file", |_| gpgl_in(&picked));
+}
