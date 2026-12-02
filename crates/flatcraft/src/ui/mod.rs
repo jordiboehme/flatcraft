@@ -209,6 +209,9 @@ pub struct UiState {
     pub close_queue: Vec<u64>,
     /// The open "How did it go?" question about a cut.
     pub outcome: Option<outcome::OutcomeDialog>,
+    /// The "How did it go?" question of a cut that just ended: it opens
+    /// once no other dialog is open (one dialog at a time).
+    pub outcome_next: Option<outcome::OutcomeDialog>,
     /// The start check before a knife moves, and the ones put off.
     pub start_check: start_check::StartChecks,
     /// The Machines panel and its indicator.
@@ -1094,12 +1097,20 @@ impl FlatCraftApp {
                 {
                     self.sends.park(pending);
                 }
-                // Queued behind another job: nothing went out yet. The
-                // toast, the last sent job and the outcome question come
-                // when it is done (`take_finished`).
-                Ok(sent) if sent.value["state"].as_str() == Some("queued") => {
+                // Not done yet: queued behind another job, or a knife job
+                // at its start check. Nothing went out yet. The toast, the
+                // last sent job and the outcome question come once, when
+                // it is done (`take_finished`). A file job queued behind
+                // another says "Queued." now; a knife job says nothing,
+                // its start check speaks for it.
+                Ok(sent) if sent.value["state"].as_str() != Some("done") => {
                     self.ui.cut.sent_at = Some((pending.doc_id, (self.clock)()));
-                    self.sent(&sent.value, None);
+                    let knife = runner.frozen(pending.id).is_some_and(|j| {
+                        flatcraft_engine::machines::kind(&j.profile).moves_a_knife()
+                    });
+                    if !knife && sent.value["state"].as_str() == Some("queued") {
+                        self.sent(&sent.value, None);
+                    }
                     self.sends.later(pending);
                 }
                 Ok(sent) => {
@@ -2502,7 +2513,8 @@ impl FlatCraftApp {
         if let Some(id) = result["cut_log_entry"].as_str() {
             let log = lock(&self.session).cut_log();
             if let Some(d) = log.get(id).and_then(outcome::after_send) {
-                self.ui.outcome = Some(d);
+                // Asked once no other dialog is open (`ask_outcome`).
+                self.ui.outcome_next = Some(d);
             }
         }
         let files: Vec<PathBuf> = result["files"]
@@ -2853,6 +2865,11 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.pump_long();
     app.pump_sends(&ctx);
     app.pump_machines();
+    // A cut's "How did it go?" waits until no other dialog is open.
+    if app.ui.outcome_next.is_some() && !modal_open(app) {
+        app.ui.outcome = app.ui.outcome_next.take();
+        ctx.request_repaint();
+    }
     app.pump_start_checks(&ctx);
     // A simulator send ends on a worker: its fold comes here.
     app.fold_sent(&ctx);
@@ -2881,6 +2898,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // list or a menu has it.
     if app.ui.machines.open
         && !modal
+        && !app.ui.machines.keys_taken
         && !ctx.egui_wants_keyboard_input()
         && !egui::Popup::is_any_open(&ctx)
         && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
@@ -3198,6 +3216,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             }
         }
     }
+    app.ui.machines.keys_taken = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(&ctx);
     if app.agent {
         // Keeps the agent pill current.
         ctx.request_repaint_after(Duration::from_secs(1));

@@ -87,6 +87,8 @@ const NO_JOB: &str = "Nothing to do. Send a job from Cut.";
 const SHOW_HINT: &str =
     "Opens the folder of the file this machine wrote last, with the file selected.";
 const SHOWS_WHY: &str = "The file was moved or deleted.";
+/// The meta line of a job's machine that is no longer in the list.
+pub const GONE: &str = "This machine is no longer in your list. Its job can still be stopped.";
 const DOT_HINT: &str =
     "Magenta: cutting. Amber: waiting for you. Green: ready. An empty ring: not connected.";
 
@@ -174,6 +176,10 @@ pub struct MachinesPanel {
     pub rect: Option<egui::Rect>,
     /// The open Stop question.
     pub stop: Option<StopAsk>,
+    /// At the end of the last frame a text field, a list or a menu had
+    /// the keyboard: egui drops that focus on Escape before the next
+    /// frame runs, so that Escape was theirs, not the panel's.
+    pub keys_taken: bool,
     /// The runner (its address) and revision of the last read.
     scanned: Option<(usize, u64)>,
     /// Every job of the runner, oldest first, as last read.
@@ -182,6 +188,9 @@ pub struct MachinesPanel {
     ended: HashSet<JobId>,
     /// The thumbnails of the jobs shown, by job.
     thumbs: HashMap<JobId, egui::TextureHandle>,
+    /// Whether each file shown is still there, checked once per opening
+    /// of the panel, not every frame.
+    exists: HashMap<PathBuf, bool>,
 }
 
 impl std::fmt::Debug for MachinesPanel {
@@ -302,37 +311,20 @@ fn cards(app: &FlatCraftApp, jobs: &[JobView]) -> Vec<Card> {
     let s = lock(&app.session);
     let developer = s.prefs.developer;
     let mut out = Vec::new();
+    let mut seen: HashSet<&MachineId> = HashSet::new();
     for m in &s.machines.list {
         let Ok(profile) = s.profiles.plotter(&m.profile_id) else {
             continue;
         };
+        seen.insert(&m.id);
         let kind = machines::kind(&profile);
         let mine: Vec<&JobView> = jobs.iter().filter(|j| j.machine == m.id).collect();
-        let active: Vec<JobView> = mine
-            .iter()
-            .filter(|j| j.state.is_active())
-            .map(|j| (*j).clone())
-            .collect();
+        let active = active_of(&mine);
         // A hidden test machine shows while it has a job, so it can be
         // stopped.
         if kind == MachineKind::Test && !developer && active.is_empty() {
             continue;
         }
-        let status = if active
-            .iter()
-            .any(|j| matches!(j.state, JobState::Running { .. }))
-        {
-            Status::Cutting
-        } else if active
-            .iter()
-            .any(|j| matches!(j.state, JobState::Waiting(_) | JobState::Paused { .. }))
-        {
-            Status::Waiting
-        } else if kind == MachineKind::Usb {
-            Status::NotConnected
-        } else {
-            Status::Ready
-        };
         let file = mine
             .iter()
             .rev()
@@ -344,12 +336,61 @@ fn cards(app: &FlatCraftApp, jobs: &[JobView]) -> Vec<Card> {
             name: m.name.clone(),
             tag: tag(kind, &profile),
             meta: meta(m, kind, &profile, &s.profiles, now),
-            status,
+            status: status_of(&active, kind == MachineKind::Usb),
             jobs: active,
             file,
         });
     }
+    // A job whose machine left the list (or whose preset cannot be read)
+    // keeps a plain card while it is not finished, so it can be stopped.
+    let mut gone: Vec<&MachineId> = Vec::new();
+    for j in jobs.iter().filter(|j| j.state.is_active()) {
+        if !seen.contains(&j.machine) && !gone.contains(&&j.machine) {
+            gone.push(&j.machine);
+        }
+    }
+    for id in gone {
+        let mine: Vec<&JobView> = jobs.iter().filter(|j| &j.machine == id).collect();
+        let active = active_of(&mine);
+        out.push(Card {
+            id: id.clone(),
+            name: active[0].machine_name.clone(),
+            tag: String::new(),
+            meta: GONE.to_string(),
+            status: status_of(&active, false),
+            jobs: active,
+            file: None,
+        });
+    }
     out
+}
+
+/// The jobs of `mine` that are not finished, oldest first.
+fn active_of(mine: &[&JobView]) -> Vec<JobView> {
+    mine.iter()
+        .filter(|j| j.state.is_active())
+        .map(|j| (*j).clone())
+        .collect()
+}
+
+/// The status of a machine with the jobs `active`; `usb` for a plotter
+/// that is not connected while it has no job.
+fn status_of(active: &[JobView], usb: bool) -> Status {
+    if active
+        .iter()
+        .any(|j| matches!(j.state, JobState::Running { .. }))
+    {
+        Status::Cutting
+    } else if active
+        .iter()
+        .any(|j| matches!(j.state, JobState::Waiting(_) | JobState::Paused { .. }))
+    {
+        Status::Waiting
+    } else if usb {
+        Status::NotConnected
+    } else {
+        Status::Ready
+    }
 }
 
 /// The meta line of machine `m`: where a file machine saves, when a
@@ -686,7 +727,11 @@ fn machine_card(ui: &mut Ui, t: &Tokens, panel: &mut MachinesPanel, c: &Card, ou
                 None => {}
             }
             if let Some(file) = &c.file {
-                let why = (!file.exists()).then_some(SHOWS_WHY);
+                let there = *panel
+                    .exists
+                    .entry(file.clone())
+                    .or_insert_with(|| file.exists());
+                let why = (!there).then_some(SHOWS_WHY);
                 if button(ui, super::files::show_in_label(), SHOW_HINT, why) {
                     out.push(Do::Reveal(file.clone()));
                 }
@@ -707,6 +752,8 @@ fn draw(ctx: &egui::Context, app: &mut FlatCraftApp) -> Vec<Do> {
     };
     if shown <= 0.0 {
         app.ui.machines.rect = None;
+        // The next opening looks at the files again.
+        app.ui.machines.exists.clear();
         return out;
     }
     let t = app.tokens;
@@ -858,8 +905,31 @@ impl FlatCraftApp {
                     }
                 }
                 Do::Cancel(id) => {
-                    runner.cancel(id);
-                    self.sends.forget(id);
+                    // A job that already ran a step is stopped, not
+                    // cancelled: that goes through Stop's question.
+                    let view = runner.get(id);
+                    let ran = view
+                        .as_ref()
+                        .is_some_and(|v| v.steps.iter().any(|(_, s)| *s != StepState::Pending));
+                    match view {
+                        Some(v) if ran && v.state.is_active() => {
+                            if !super::modal_open(self) {
+                                self.ui.machines.stop = Some(StopAsk {
+                                    job: id,
+                                    name: v.name,
+                                });
+                            }
+                        }
+                        _ => {
+                            runner.cancel(id);
+                            if runner
+                                .get(id)
+                                .is_some_and(|v| v.state == JobState::Cancelled)
+                            {
+                                self.sends.forget(id);
+                            }
+                        }
+                    }
                 }
                 Do::OpenCheck(id) => self.ui.start_check.ask(id),
                 Do::PickFolder(id) => self.sends.ask_first(id),
@@ -871,18 +941,20 @@ impl FlatCraftApp {
     }
 
     /// Shows Stop's question while it is open, and stops the job when the
-    /// person confirms. Not while the start check is open: one dialog at
-    /// a time.
+    /// person confirms. Not while the start check or the outcome question
+    /// is open: one dialog at a time. Enter and Escape keep going.
     pub(crate) fn stop_question(&mut self, ctx: &egui::Context) {
         let Some(ask) = self.ui.machines.stop.clone() else {
             return;
         };
-        if self.ui.start_check.open.is_some() {
+        if self.ui.start_check.open.is_some() || self.ui.outcome.is_some() {
             return;
         }
         let t = self.tokens;
+        // Enter and Escape keep going: only a click stops the job.
         let answer = Dialog::new("flatcraft-stop-job", Kind::Warning, stop_title(&ask.name))
             .about(ask.job.0)
+            .safe_default()
             .body(STOP_BODY)
             .primary(STOP_CONFIRM)
             .primary_hint(STOP_CONFIRM_HINT)

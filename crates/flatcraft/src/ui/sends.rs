@@ -356,12 +356,16 @@ impl super::FlatCraftApp {
     }
 
     /// Reads `machines.toml` again into the session: the runner may have
-    /// kept a picked folder there, which the Cut bar and the next send
-    /// must see.
+    /// kept a picked folder or a last use there, which the Cut bar, the
+    /// Machines panel and the next send must see. Read under the session
+    /// lock, so a change a command makes there meanwhile (an agent's
+    /// `machines.set_folder`, which writes the file and the session under
+    /// that lock) is never overwritten by an older read.
     pub(crate) fn reload_machines(&mut self) {
-        let dir = super::lock(&self.session).config_dir.clone();
+        let mut s = super::lock(&self.session);
+        let dir = s.config_dir.clone();
         match flatcraft_engine::machines::Machines::read(&dir) {
-            Ok(m) => super::lock(&self.session).machines = m,
+            Ok(m) => s.machines = m,
             Err(e) => eprintln!("warning: {e}"),
         }
     }

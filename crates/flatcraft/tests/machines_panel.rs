@@ -122,15 +122,23 @@ fn past_quiet(h: &mut AppHarness, clock: &Clock) {
 /// pause and stop like a plotter between commands. Other machines run
 /// as usual.
 #[derive(Clone, Default)]
-struct Hold(Arc<AtomicBool>);
+struct Hold(Arc<AtomicBool>, Arc<AtomicBool>);
 
 impl Hold {
     fn release(&self) {
         self.0.store(true, Ordering::SeqCst);
     }
+
+    /// The next steps fail, as a jammed plotter would.
+    fn jam(&self) {
+        self.1.store(true, Ordering::SeqCst);
+    }
 }
 
-struct HeldTransport(Arc<AtomicBool>);
+struct HeldTransport(Arc<AtomicBool>, Arc<AtomicBool>);
+
+/// The reason a jammed step fails with.
+const JAMMED: &str = "The carriage jammed.";
 
 impl flatcraft_device::Transport for HeldTransport {
     fn send_job(
@@ -141,6 +149,9 @@ impl flatcraft_device::Transport for HeldTransport {
         ctl: &mut dyn flatcraft_device::RunControl,
     ) -> Result<flatcraft_device::SendReport, flatcraft_device::TransportError> {
         ctl.progress(0.42);
+        if self.1.load(Ordering::SeqCst) {
+            return Err(flatcraft_device::TransportError::Io(JAMMED.into()));
+        }
         while !self.0.load(Ordering::SeqCst) {
             if ctl.checkpoint() == flatcraft_device::Checkpoint::Stop {
                 return Err(flatcraft_device::TransportError::Stopped);
@@ -164,7 +175,7 @@ impl flatcraft_engine::jobs::TransportFactory for Hold {
         estimate_s: f64,
     ) -> Result<Box<dyn flatcraft_device::Transport + Send>, flatcraft_device::TransportError> {
         if profile.transport == flatcraft_device::TransportSpec::Test {
-            return Ok(Box::new(HeldTransport(self.0.clone())));
+            return Ok(Box::new(HeldTransport(self.0.clone(), self.1.clone())));
         }
         flatcraft_engine::jobs::runner::DeviceTransports.open(machine, profile, folder, estimate_s)
     }
@@ -287,6 +298,14 @@ fn the_indicator_counts_running_and_waiting_jobs() {
     );
     // Its hover card says what it is.
     assert!(panel::INDICATOR_HINT.starts_with("See what each machine is doing"));
+    h.get_by_role_and_label(Role::Button, &label).hover();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains("See what each machine is doing")
+            .next()
+            .is_some(),
+        "the indicator's hover card shows"
+    );
     // A click opens the panel, another closes it.
     h.get_by_role_and_label(Role::Button, &label).click();
     h.run_plan();
@@ -785,4 +804,364 @@ fn the_panel_reads_what_the_runner_wrote_about_a_machine() {
             .is_some(),
         "the card names the last material"
     );
+}
+
+// ---------------------------------------------------------------- fix round 1
+
+fn toasts_like(h: &AppHarness, f: impl Fn(&toasts::Toast) -> bool) -> usize {
+    app(h).ui.toasts.iter().filter(|t| f(t)).count()
+}
+
+fn sent_toasts(h: &AppHarness) -> usize {
+    toasts_like(h, |t| {
+        t.text.starts_with("Sent") || t.text == flatcraft::ui::PUNCH_IT
+    })
+}
+
+fn error_toasts(h: &AppHarness) -> usize {
+    toasts_like(h, |t| t.kind == toasts::ToastKind::Error)
+}
+
+/// The person's Send of the document to the test machine, from Cut.
+fn send_from_window(h: &mut AppHarness) {
+    app_mut(h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Send to Workbench test")
+        .click();
+    h.run_plan();
+}
+
+/// Waits for the start check that opened by itself and moves past its
+/// quiet moment.
+fn check_shown(h: &mut AppHarness, clock: &Clock) {
+    step_until(h, "the start check", |h| {
+        app(h).ui.start_check.open.is_some()
+    });
+    past_quiet(h, clock);
+}
+
+fn an_outcome() -> flatcraft::ui::outcome::OutcomeDialog {
+    flatcraft::ui::outcome::OutcomeDialog {
+        entry: "x".into(),
+        about: "A cut".into(),
+        verdict: None,
+        note: String::new(),
+        calibration: false,
+    }
+}
+
+/// Makes the cut log's newest entry a cut on a USB plotter, the only
+/// kind that asks "How did it go?" (USB sends are refused at the click
+/// for now, so a test machine's entry stands in for one).
+fn as_usb_cut(s: &SharedSession) {
+    let path = flatcraft_engine::cutlog::path(&s.lock().unwrap().config_dir);
+    let text = std::fs::read_to_string(&path).unwrap();
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let last = lines.last_mut().unwrap();
+    assert!(last.contains(r#""kind":"test""#), "{last}");
+    *last = last.replace(r#""kind":"test""#, r#""kind":"usb""#);
+    std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+}
+
+#[test]
+fn the_outcome_question_waits_for_the_stop_question() {
+    let (_d, s, mut h, _clock, machine, _go) = held_window();
+    let id = running_job(&mut h, &s, &machine);
+    open_panel(&mut h);
+    h.get_by_role_and_label(Role::Button, panel::STOP).click();
+    h.run_plan();
+    let title = panel::stop_title(&job(&s, id).name);
+    h.get_by_label(&title);
+    // A cut ends meanwhile: its question waits for Stop's.
+    app_mut(&mut h).ui.outcome_next = Some(an_outcome());
+    for _ in 0..3 {
+        h.step();
+    }
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_none());
+    h.get_by_label(&title);
+    h.get_by_role_and_label(Role::Button, panel::KEEP_GOING)
+        .click();
+    h.run_plan();
+    assert!(
+        app(&h).ui.outcome.is_some(),
+        "asked once Stop's question closed"
+    );
+    assert!(h.query_by_label(&title).is_none());
+    // And Stop's question waits while the outcome question is open.
+    app_mut(&mut h).ui.machines.stop = Some(panel::StopAsk {
+        job: id,
+        name: job(&s, id).name,
+    });
+    h.run_plan();
+    assert!(h.query_by_label(&title).is_none());
+    app_mut(&mut h).ui.outcome = None;
+    h.run_plan();
+    h.get_by_label(&title);
+    assert!(matches!(job(&s, id).state, JobState::Running { .. }));
+    runner(&s).stop(id);
+}
+
+#[test]
+fn enter_does_not_stop_the_job() {
+    let (_d, s, mut h, _clock, machine, _go) = held_window();
+    let id = running_job(&mut h, &s, &machine);
+    open_panel(&mut h);
+    let title = panel::stop_title(&job(&s, id).name);
+    for key in [egui::Key::Enter, egui::Key::Escape] {
+        h.get_by_role_and_label(Role::Button, panel::STOP).click();
+        h.run_plan();
+        h.get_by_label(&title);
+        h.key_press(key);
+        h.run_plan();
+        assert!(h.query_by_label(&title).is_none(), "{key:?} keeps going");
+        // A stop would end the held step at its next checkpoint, within
+        // a few milliseconds.
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            matches!(job(&s, id).state, JobState::Running { .. }),
+            "{key:?} stopped the job"
+        );
+    }
+    runner(&s).stop(id);
+}
+
+#[test]
+fn a_knife_job_at_its_start_check_says_nothing_until_done() {
+    let (_d, s, mut h, clock, _machine, go) = held_window();
+    let rev = s.lock().unwrap().doc().last_sent_rev();
+    send_from_window(&mut h);
+    check_shown(&mut h, &clock);
+    assert_eq!(sent_toasts(&h), 0, "nothing went out yet");
+    assert_eq!(s.lock().unwrap().doc().last_sent_rev(), rev);
+    h.get_by_role_and_label(Role::Button, "Start cutting")
+        .click();
+    h.run_plan();
+    let id = jobs(&s)[0].id;
+    step_until(&mut h, "the job runs", |_| {
+        matches!(job(&s, id).state, JobState::Running { .. })
+    });
+    assert_eq!(sent_toasts(&h), 0);
+    go.0.release();
+    step_until(&mut h, "the Sent toast", |h| sent_toasts(h) == 1);
+    assert_eq!(job(&s, id).state, JobState::Done);
+    assert_eq!(s.lock().unwrap().doc().last_sent_rev(), rev + 1);
+    for _ in 0..3 {
+        h.step();
+    }
+    assert_eq!(sent_toasts(&h), 1, "once");
+}
+
+#[test]
+fn a_queued_knife_job_asks_how_it_went_once() {
+    let (_d, s, mut h, clock, machine, go) = held_window();
+    go.0.release();
+    send_from_window(&mut h);
+    check_shown(&mut h, &clock);
+    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
+        .click();
+    h.run_plan();
+    // Send rests a moment after a send.
+    *clock.lock().unwrap() += Duration::from_secs(2);
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Send to Workbench test")
+        .click();
+    h.run_plan();
+    step_until(&mut h, "two jobs", |_| jobs(&s).len() == 2);
+    let (first, second) = (jobs(&s)[0].id, jobs(&s)[1].id);
+    step_until(&mut h, "the second is queued", |_| {
+        job(&s, second).state == JobState::Queued
+    });
+    // The first runs and ends; the second reaches its check.
+    runner(&s).start(first, Origin::User, false).unwrap();
+    runner(&s).wait_finished(first);
+    step_until(&mut h, "the second waits", |_| {
+        matches!(job(&s, second).state, JobState::Waiting(_))
+    });
+    // The second runs while the window is not drawn; its cut stands in
+    // for a cut on a plotter.
+    runner(&s).start(second, Origin::User, false).unwrap();
+    runner(&s).wait_finished(second);
+    as_usb_cut(&s);
+    step_until(&mut h, "How did it go?", |h| app(h).ui.outcome.is_some());
+    let entry = job(&s, second).cut_log_entry.unwrap();
+    assert_eq!(app(&h).ui.outcome.as_ref().unwrap().entry, entry);
+    // Once: answered (closed), it does not come back.
+    app_mut(&mut h).ui.outcome = None;
+    for _ in 0..5 {
+        h.step();
+    }
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_none());
+    assert!(app(&h).ui.outcome_next.is_none());
+    // An agent's job never gets the person's question.
+    let agents = send(&s, &machine, Origin::Agent);
+    runner(&s).start(agents, Origin::User, false).unwrap();
+    runner(&s).wait_finished(agents);
+    as_usb_cut(&s);
+    for _ in 0..5 {
+        h.step();
+    }
+    h.run_plan();
+    assert!(app(&h).ui.outcome.is_none());
+    assert!(app(&h).ui.outcome_next.is_none());
+}
+
+#[test]
+fn a_queued_job_that_fails_gives_one_error_toast() {
+    let (_d, s, mut h, clock, _machine, go) = held_window();
+    go.0.jam();
+    send_from_window(&mut h);
+    check_shown(&mut h, &clock);
+    h.get_by_role_and_label(Role::Button, "Start cutting")
+        .click();
+    h.run_plan();
+    step_until(&mut h, "the job fails", |_| {
+        matches!(jobs(&s)[0].state, JobState::Failed(_))
+    });
+    step_until(&mut h, "the error toast", |h| error_toasts(h) == 1);
+    assert!(
+        app(&h).ui.toasts.iter().any(|t| t.text.contains(JAMMED)),
+        "{:?}",
+        app(&h).ui.toasts
+    );
+    for _ in 0..5 {
+        h.step();
+    }
+    assert_eq!(error_toasts(&h), 1, "once");
+    assert_eq!(sent_toasts(&h), 0);
+}
+
+#[test]
+fn a_queued_job_that_is_stopped_or_cancelled_stays_silent() {
+    let (_d, s, mut h, clock, _machine, _go) = held_window();
+    // Cancelled at its start check.
+    send_from_window(&mut h);
+    check_shown(&mut h, &clock);
+    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
+        .click();
+    h.run_plan();
+    let first = jobs(&s)[0].id;
+    runner(&s).cancel(first);
+    for _ in 0..5 {
+        h.step();
+    }
+    h.run_plan();
+    assert_eq!(job(&s, first).state, JobState::Cancelled);
+    // Stopped while it runs.
+    *clock.lock().unwrap() += Duration::from_secs(2);
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Send to Workbench test")
+        .click();
+    h.run_plan();
+    check_shown(&mut h, &clock);
+    h.get_by_role_and_label(Role::Button, "Start cutting")
+        .click();
+    h.run_plan();
+    let second = jobs(&s)[1].id;
+    step_until(&mut h, "the job runs", |_| {
+        matches!(job(&s, second).state, JobState::Running { .. })
+    });
+    runner(&s).stop(second);
+    step_until(&mut h, "the job stops", |_| {
+        job(&s, second).state == JobState::Stopped
+    });
+    for _ in 0..5 {
+        h.step();
+    }
+    h.run_plan();
+    assert_eq!(sent_toasts(&h), 0, "{:?}", app(&h).ui.toasts);
+    assert_eq!(error_toasts(&h), 0, "{:?}", app(&h).ui.toasts);
+    assert!(app(&h).ui.outcome.is_none() && app(&h).ui.outcome_next.is_none());
+}
+
+#[test]
+fn escape_in_a_text_field_does_not_close_the_panel() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let mut h = harness_with(&dir, s.clone(), |a| a);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    h.run_plan();
+    open_panel(&mut h);
+    // The panel has no text field; one in the ribbon has the keyboard.
+    h.get_by_role_and_label(Role::TextInput, "X (mm)").click();
+    h.run_plan();
+    assert!(h.ctx.egui_wants_keyboard_input());
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert!(panel_shown(&h), "Escape only left the field");
+    // The next Escape closes the panel.
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert!(!panel_shown(&h));
+}
+
+#[test]
+fn a_job_whose_machine_is_gone_keeps_a_card() {
+    let (_d, s, mut h, _clock, machine, _go) = held_window();
+    let id = running_job(&mut h, &s, &machine);
+    {
+        let mut g = s.lock().unwrap();
+        let dir = g.config_dir.clone();
+        let (fresh, written) = Machines::update(&dir, &g.machines, |m| m.remove(&machine));
+        written.unwrap();
+        g.machines = fresh;
+    }
+    open_panel(&mut h);
+    h.get_by_label(panel::GONE);
+    h.get_by_label("Workbench test");
+    h.get_by_role_and_label(Role::Button, panel::STOP).click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, panel::STOP_CONFIRM)
+        .click();
+    h.run_plan();
+    step_until(&mut h, "the job stops", |_| {
+        job(&s, id).state == JobState::Stopped
+    });
+}
+
+#[test]
+fn cancel_on_a_job_that_ran_a_step_asks_like_stop() {
+    let (_d, s, mut h, clock, _machine, go) = held_window();
+    {
+        let mut g = s.lock().unwrap();
+        let job = &mut g.doc_mut().document.job;
+        let material = job.primary().material_id.clone();
+        job.steps.push(flatcraft_core::document::Step::new(
+            flatcraft_core::document::StepId(2),
+            "Draw",
+            material,
+        ));
+    }
+    go.0.release();
+    send_from_window(&mut h);
+    check_shown(&mut h, &clock);
+    h.get_by_role_and_label(Role::Button, "Start cutting")
+        .click();
+    h.run_plan();
+    let id = jobs(&s)[0].id;
+    step_until(
+        &mut h,
+        "between the steps",
+        |_| matches!(&job(&s, id).state, JobState::Waiting(c) if c.reason == CheckReason::NextStep),
+    );
+    check_shown(&mut h, &clock);
+    h.get_by_role_and_label(Role::Button, start_check::NOT_NOW)
+        .click();
+    h.run_plan();
+    open_panel(&mut h);
+    // A job that ran a step offers Stop, which asks.
+    assert!(
+        h.query_by_role_and_label(Role::Button, panel::CANCEL)
+            .is_none()
+    );
+    h.get_by_role_and_label(Role::Button, panel::STOP).click();
+    h.run_plan();
+    h.get_by_label(&panel::stop_title(&job(&s, id).name));
+    assert!(matches!(job(&s, id).state, JobState::Waiting(_)));
+    h.get_by_role_and_label(Role::Button, panel::KEEP_GOING)
+        .click();
+    h.run_plan();
+    runner(&s).stop(id);
 }
