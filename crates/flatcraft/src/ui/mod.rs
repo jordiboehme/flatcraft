@@ -3459,7 +3459,7 @@ pub const STAY_BUSY_HINT: &str = "Keep FlatCraft open and go on working. Nothing
 pub const QUIT_JOBS_TITLE: &str = "Quit FlatCraft?";
 /// The cards of "Quit FlatCraft?" with jobs.
 pub const QUIT_JOBS_HINT: &str =
-    "Stop the running cut where it is, drop the queued jobs and quit FlatCraft."; take the mat out by hand.";
+    "Stop the running cut where it is, drop the queued jobs and quit FlatCraft.";
 pub const KEEP_WORKING_HINT: &str = "Keep FlatCraft open. The jobs go on, and nothing is stopped.";
 /// How long "Quit anyway" waits for a running step to stop before the
 /// window closes anyway.
