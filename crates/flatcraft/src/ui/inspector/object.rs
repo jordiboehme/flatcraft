@@ -36,6 +36,7 @@ use super::blocks::{self, HintButton, SourceValue};
 use super::job;
 use super::pattern;
 use flatcraft_engine::commands::group::ReorderTo;
+use flatcraft_engine::commands::object::PATTERN_CUT_FIXED;
 
 /// The accessible name of the Arrange section's header: the ribbon has
 /// an Arrange group too.
@@ -314,10 +315,16 @@ fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
     let h = metrics::CONTROL;
     blocks::labels(ui, &["Cut mode", "Keep", "Strokes", "Overcut"]);
 
+    // A test pattern is always cut with All lines: its cut mode and its
+    // strokes stay as they are.
+    let fixed = snap
+        .selected()
+        .any(|o| o.test_pattern.is_some())
+        .then_some(PATTERN_CUT_FIXED);
     let mode = common(snap.selected().map(|o| o.cut.mode));
     let modes = CUT_MODES.map(|m| (m, mode_name(m).to_string()));
     let mut picked = None;
-    blocks::row(ui, "Cut mode", Setting::CutMode.card(), None, |ui| {
+    blocks::row_dimmed(ui, "Cut mode", Setting::CutMode.card(), fixed, None, |ui| {
         let (r, p) = job::combo(
             ui,
             "object-cut-mode",
@@ -326,7 +333,7 @@ fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
             &CUT_MODES.map(mode_hint),
             mode.as_ref(),
             mode.as_ref(),
-            true,
+            fixed.is_none(),
         );
         picked = p;
         r
@@ -392,10 +399,11 @@ fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
     ];
     let choices = kinds.map(|m| (m, strokes_name(m).to_string()));
     // All lines cuts strokes along their middle: nothing to choose.
-    let why = snap
-        .selected()
-        .all(|o| o.cut.mode == CutMode::AllLines)
-        .then_some(STROKES_ALL_LINES);
+    let why = fixed.or_else(|| {
+        snap.selected()
+            .all(|o| o.cut.mode == CutMode::AllLines)
+            .then_some(STROKES_ALL_LINES)
+    });
     let mut picked = None;
     blocks::row_dimmed(ui, "Strokes", Setting::Strokes.card(), why, None, |ui| {
         let (r, p) = job::combo(

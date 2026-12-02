@@ -1430,3 +1430,28 @@ fn a_group_holding_a_pattern_has_no_handles() {
         assert!(app(&h).ui.prepare.rotate_cursor.is_none(), "handle {i}");
     }
 }
+
+#[test]
+fn cut_mode_and_strokes_are_dimmed_for_a_pattern() {
+    use flatcraft_engine::commands::object::PATTERN_CUT_FIXED;
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _) = pattern_window(&dir, |_, _| {});
+    for name in ["Cut mode", "Strokes"] {
+        assert!(
+            h.query_all_by_label(name)
+                .any(|n| n.accesskit_node().is_disabled()),
+            "{name} is dimmed"
+        );
+        h.query_all_by_label(name).next().unwrap().hover();
+        h.run_plan();
+        h.run_plan();
+        assert!(
+            h.query_all_by_label_contains(PATTERN_CUT_FIXED)
+                .next()
+                .is_some(),
+            "the card of {name} says why"
+        );
+        h.hover_at(egui::pos2(1.0, 1.0));
+        h.run_plan();
+    }
+}
