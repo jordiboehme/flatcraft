@@ -5,6 +5,7 @@
 use egui::accesskit::Role;
 use egui::{Ui, WidgetInfo};
 use flatcraft_core::numexpr::{Field, Kind};
+use flatcraft_core::shapes::ShapeRef;
 use flatcraft_engine::registry;
 use serde_json::json;
 
@@ -189,9 +190,13 @@ fn number_field_of(
         ),
         SizeField::Angle => {
             let angle = canvas::live_angle(snap, st);
-            // Mixed only for several objects turned different ways, never
-            // for an emptied field.
-            let mixed = snap.selection.len() > 1 && angle.is_none();
+            // Mixed only for several objects (or picked shapes) turned
+            // different ways, never for an emptied field.
+            let several = match super::inside::picks(snap) {
+                Some((_, refs)) => refs.len() > 1,
+                None => snap.selection.len() > 1,
+            };
+            let mixed = several && angle.is_none();
             NumberField {
                 icon: Some(Icon::Rotate),
                 // Turned different ways: no one angle to show.
@@ -224,10 +229,15 @@ const SELECT_FIRST: &str = "Select something first.";
 /// it takes a value. A test pattern is never scaled or turned: alone, its
 /// W and H set its page; with other objects, W and H are dimmed too. A
 /// linked outline takes its size from its original: W, H and % are
-/// dimmed, it still moves and turns.
+/// dimmed, it still moves and turns. Inside an object, the picked shapes
+/// take every value but the height of a flat line lying across, or the
+/// width of one standing up.
 pub fn field_why(field: SizeField, snap: &Snapshot) -> Option<&'static str> {
     if snap.selection.is_empty() {
         return Some(SELECT_FIRST);
+    }
+    if super::inside::picks(snap).is_some() {
+        return super::inside::field_why(field, snap);
     }
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
     if let Some(why) = snap.pattern_why(&ids) {
@@ -389,6 +399,7 @@ fn field_edit(
                 e.ids = snap.selection.iter().copied().collect();
                 e.free = canvas::free_aspect(snap, &e.ids);
                 e.pattern = snap.lone_pattern(&e.ids);
+                e.shapes = super::inside::picks_now(snap);
             }
         }
     }
@@ -438,6 +449,7 @@ fn field_edit(
                     pattern: snap.lone_pattern(&ids),
                     ids,
                     value: nf.value,
+                    shapes: super::inside::picks_now(snap),
                 });
             }
         }
@@ -517,6 +529,9 @@ fn finish_edit(ctx: &egui::Context, st: &mut PrepareState, actions: &mut Vec<Act
 /// The command a typed value of a Position and size field runs, in the
 /// document it was typed for.
 fn size_action(f: &Fields, edit: &FieldEdit, v: f64) -> Option<Action> {
+    if let (Some(refs), [id]) = (&edit.shapes, edit.ids.as_slice()) {
+        return shape_size_action(f, edit, *id, refs, v);
+    }
     let ids = &edit.ids;
     // A test pattern on its own: W or H set its page, the tests
     // rearrange and the other side follows.
@@ -585,6 +600,40 @@ fn size_action(f: &Fields, edit: &FieldEdit, v: f64) -> Option<Action> {
         doc_id: edit.doc_id,
         command,
         params,
+    })
+}
+
+/// The command a typed value runs on the shapes `refs` of object `id`,
+/// picked inside it when the editing began: as for objects, with
+/// `shape.*`. The Angle turns each shape about its own centre, as the
+/// objects' Angle does.
+fn shape_size_action(
+    f: &Fields,
+    edit: &FieldEdit,
+    id: u64,
+    refs: &[ShapeRef],
+    v: f64,
+) -> Option<Action> {
+    let (command, more) = match edit.field {
+        SizeField::X => ("shape.move", json!({ "x_mm": v })),
+        SizeField::Y => ("shape.move", json!({ "y_mm": v })),
+        SizeField::Angle => ("shape.rotate", json!({ "angle_deg": v, "about": "each" })),
+        SizeField::Percent if v > 0.0 => ("shape.scale", json!({ "factor": v / 100.0 })),
+        SizeField::Width | SizeField::Height if v > 0.0 => {
+            let key = if edit.field == SizeField::Width {
+                "width_mm"
+            } else {
+                "height_mm"
+            };
+            let keep = f.keep_aspect || !edit.free;
+            ("shape.scale", json!({ key: v, "keep_aspect": keep }))
+        }
+        _ => return None,
+    };
+    Some(Action::RunIn {
+        doc_id: edit.doc_id,
+        command,
+        params: super::inside::shape_params(id, refs, more),
     })
 }
 
@@ -1158,9 +1207,18 @@ pub(crate) fn duplicate_action(doc_id: u64, ids: &[u64]) -> Action {
     Action::run(doc_id, "object.duplicate", json!({ "ids": ids }))
 }
 
-/// The `object.delete` of the Delete button.
-pub(crate) fn delete_action(doc_id: u64, ids: &[u64]) -> Action {
-    Action::run(doc_id, "object.delete", json!({ "ids": ids }))
+/// The `object.delete` of the Delete button and key for `ids`. Inside an
+/// object they hide the picked shapes instead (`shape.hide`), and do
+/// nothing while none is picked.
+pub(crate) fn delete_action(snap: &Snapshot, ids: &[u64]) -> Option<Action> {
+    if snap.inside.is_some() {
+        return super::inside::hide_action(snap);
+    }
+    Some(Action::run(
+        snap.doc_id,
+        "object.delete",
+        json!({ "ids": ids }),
+    ))
 }
 
 /// The `object.reload` of the Reload button for `ids`.
@@ -1538,8 +1596,10 @@ fn snap_switch(ui: &mut Ui, mode: Mode, cx: &mut Cx) {
     let label = matches!(mode, Mode::Full | Mode::List);
     let draw_switch = |ui: &mut Ui, cx: &mut Cx| {
         let on = cx.st.snapping.on;
-        let resp = groups::compact_switch(ui, Icon::Magnet, "Snap", label, true, on);
-        groups::card(&resp, "Snap", Setting::Snap.card(), None, false);
+        // Inside an object nothing snaps.
+        let why = cx.st.inside.is_some().then_some(super::inside::DIM_SNAP);
+        let resp = groups::compact_switch(ui, Icon::Magnet, "Snap", label, why.is_none(), on);
+        groups::card(&resp, "Snap", Setting::Snap.card(), why, false);
         if resp.clicked() {
             cx.st.snapping.on = !on;
             cx.actions.push(Action::RememberSnap(cx.st.snapping));

@@ -1103,9 +1103,14 @@ fn going_inside_without_moving_the_pointer_takes_the_handles_away() {
     h.run_plan();
     press(&mut h, Modifiers::NONE, Key::Enter);
     assert_eq!(inside_id(&h), Some(donkey));
-    let before = width(&s, donkey);
+    // The object's handle is gone: a drag there takes the body's line, so
+    // it picks the body and moves it at its size; nothing is resized.
+    let before = shape_box(&s, donkey, 1, None);
     drag(&mut h, corner, corner - egui::vec2(20.0, 20.0));
-    assert!((width(&s, donkey) - before).abs() < 1e-9);
+    let after = shape_box(&s, donkey, 1, None);
+    assert!((after.width() - before.width()).abs() < 1e-6, "{after:?}");
+    assert!((after.height() - before.height()).abs() < 1e-6, "{after:?}");
+    assert_eq!(picked(&mut h), vec![shape(1)]);
 }
 
 #[test]
@@ -1127,4 +1132,463 @@ fn the_banner_keeps_its_width_while_the_pointer_rests_on_it() {
     h.run_plan();
     let now = app(&h).ui.prepare.banner_rect.unwrap().width();
     assert!((now - width).abs() < 0.5, "{width} became {now}");
+}
+
+// ------------------------------------------------- handles, drags, fields, keys
+
+/// `object.shapes` of the object: every shape with its holes.
+fn shapes_reply(s: &SharedSession, id: u64) -> Value {
+    run(s, "object.shapes", json!({ "id": id }))
+}
+
+/// The box `object.shapes` gives for shape `n`, or for its hole `hole`.
+fn shape_box(s: &SharedSession, id: u64, n: usize, hole: Option<usize>) -> kurbo::Rect {
+    let reply = shapes_reply(s, id);
+    let sh = &reply["shapes"][n - 1];
+    let b = match hole {
+        Some(h) => &sh["holes"][h - 1]["bounds_mm"],
+        None => &sh["bounds_mm"],
+    };
+    let f = |k: &str| b[k].as_f64().unwrap();
+    kurbo::Rect::new(f("x0"), f("y0"), f("x1"), f("y1"))
+}
+
+/// Which shapes and holes have an edit of their own, in the reply's order:
+/// (shape, hole, edited).
+fn edited(s: &SharedSession, id: u64) -> Vec<(u64, Option<u64>, bool)> {
+    let reply = shapes_reply(s, id);
+    let mut out = Vec::new();
+    for sh in reply["shapes"].as_array().unwrap() {
+        let n = sh["shape"].as_u64().unwrap();
+        out.push((n, None, sh["edited"].as_bool().unwrap()));
+        for h in sh["holes"].as_array().unwrap() {
+            out.push((n, h["hole"].as_u64(), h["edited"].as_bool().unwrap()));
+        }
+    }
+    out
+}
+
+fn close(a: kurbo::Rect, b: kurbo::Rect, tol: f64) -> bool {
+    (a.x0 - b.x0).abs() < tol
+        && (a.y0 - b.y0).abs() < tol
+        && (a.x1 - b.x1).abs() < tol
+        && (a.y1 - b.y1).abs() < tol
+}
+
+/// The donkey inside, 4 points per mm, its belly at the canvas centre.
+fn inside_rig(dir: &tempfile::TempDir) -> (SharedSession, u64, AppHarness) {
+    let (s, donkey, _) = donkey_and_square(dir);
+    let mut h = rig(dir, &s, donkey);
+    view_at(&mut h, &s, donkey, 40.0, 30.0, 4.0);
+    go_inside(&mut h, &s, donkey);
+    (s, donkey, h)
+}
+
+#[test]
+fn dragging_the_belly_hole_up_2_mm_is_one_step_and_moves_only_the_hole() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, mut h) = inside_rig(&dir);
+    let belly = shape_box(&s, donkey, 1, Some(2));
+    let body = shape_box(&s, donkey, 1, None);
+    let centre = object_centre(&s, donkey);
+    let steps = undo_len(&s);
+    let from = at(&h, &s, donkey, 40.0, 43.0);
+    drag(&mut h, from, from - egui::vec2(0.0, 8.0));
+
+    assert_eq!(undo_len(&s), steps + 1);
+    assert_eq!(inside_id(&h), Some(donkey));
+    assert_eq!(picked(&mut h), vec![hole(1, 2)]);
+    let changed: Vec<_> = edited(&s, donkey)
+        .into_iter()
+        .filter(|(.., e)| *e)
+        .collect();
+    assert_eq!(changed, vec![(1, Some(2), true)]);
+    let moved = shape_box(&s, donkey, 1, Some(2));
+    assert!(
+        close(moved, belly + kurbo::Vec2::new(0.0, -2.0), 1e-3),
+        "{moved:?}"
+    );
+    // The object itself stays where it was.
+    assert!(close(shape_box(&s, donkey, 1, None), body, 1e-9));
+    assert_eq!(object_centre(&s, donkey), centre);
+}
+
+#[test]
+fn the_handles_of_the_picked_shape_resize_and_turn_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, mut h) = inside_rig(&dir);
+    let body = shape_box(&s, donkey, 1, None);
+    let centre = object_centre(&s, donkey);
+    {
+        let p = at(&h, &s, donkey, ISLAND.0, ISLAND.1);
+        click_with(&mut h, p, Modifiers::NONE);
+    }
+    assert_eq!(picked(&mut h), vec![shape(2)]);
+    // The picked box is the selection box, with handles.
+    let island = shape_box(&s, donkey, 2, None);
+    assert_eq!(
+        flatcraft::ui::canvas::selection_box(&snap(&mut h)),
+        snap(&mut h).inside.unwrap().view.box_of(&[shape(2)])
+    );
+
+    // The bottom-right corner 5 mm out: Keep aspect keeps it square.
+    let corner = at(&h, &s, donkey, 20.0, 20.0);
+    let steps = undo_len(&s);
+    drag(&mut h, corner, corner + egui::vec2(20.0, 20.0));
+    assert_eq!(undo_len(&s), steps + 1);
+    let grown = shape_box(&s, donkey, 2, None);
+    assert!(
+        close(
+            grown,
+            kurbo::Rect::new(island.x0, island.y0, island.x1 + 5.0, island.y1 + 5.0),
+            1e-2
+        ),
+        "{grown:?}"
+    );
+    assert!(close(shape_box(&s, donkey, 1, None), body, 1e-9));
+    assert_eq!(object_centre(&s, donkey), centre);
+
+    // The rotate zone outside the top-left corner, a quarter turn
+    // clockwise about the island's centre.
+    let b = grown;
+    let c = b.center();
+    let view = app(&h).ui.prepare.view;
+    let out = |p: kurbo::Point| view.mm_to_screen(c + (p - c) * 1.3);
+    let from = out(kurbo::Point::new(b.x0, b.y0));
+    let to = out(kurbo::Point::new(b.x1, b.y0));
+    let steps = undo_len(&s);
+    h.hover_at(from);
+    h.run_plan();
+    h.drag_at(from);
+    h.run_plan();
+    // Round the corner, so the turn is never read across 180 degrees.
+    for t in [0.25, 0.5, 0.75, 1.0] {
+        let a = -135.0_f64.to_radians() + t * 90.0_f64.to_radians();
+        let r = (from - view.mm_to_screen(c)).length();
+        h.hover_at(view.mm_to_screen(c) + egui::vec2(a.cos() as f32, a.sin() as f32) * r);
+        h.run_plan();
+    }
+    h.drop_at(to);
+    h.run_plan();
+    assert_eq!(undo_len(&s), steps + 1);
+    let v = snap(&mut h).inside.unwrap().view;
+    let angle = v.angle_of(&[shape(2)]).unwrap();
+    assert!((angle - 90.0).abs() < 1.0, "{angle}");
+    assert!(close(shape_box(&s, donkey, 1, None), body, 1e-9));
+    assert_eq!(object_centre(&s, donkey), centre);
+}
+
+#[test]
+fn a_shape_drag_does_not_rebuild_the_objects_lines_per_frame() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, mut h) = inside_rig(&dir);
+    let builds = Arc::new(AtomicUsize::new(0));
+    let n = builds.clone();
+    app_mut(&mut h).ui.prepare.cache.set_builder(move |input| {
+        n.fetch_add(1, Ordering::SeqCst);
+        prepare::build_shape(input)
+    });
+    // The cache builds again after a new builder: let it settle.
+    for _ in 0..20 {
+        h.run_plan();
+        if app(&h).ui.prepare.cache.building() == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.run_plan();
+    builds.store(0, Ordering::SeqCst);
+
+    let belly = screen_box(&h, &s, donkey, 30.0, 40.0, 50.0, 46.0);
+    let from = at(&h, &s, donkey, 40.0, 43.0);
+    h.hover_at(from);
+    h.run_plan();
+    h.drag_at(from);
+    h.run_plan();
+    let mut previewed = 0;
+    for i in 1..=10 {
+        let dy = 4.0 * i as f32;
+        h.hover_at(from - egui::vec2(0.0, dy));
+        h.run_plan();
+        assert_eq!(builds.load(Ordering::SeqCst), 0, "frame {i}");
+        if app(&h).ui.prepare.drag.is_none() {
+            continue;
+        }
+        previewed += 1;
+        let moved = belly.translate(egui::vec2(0.0, -dy));
+        let lines = object_paths(&h, moved);
+        assert!(
+            lines.iter().any(|p| p.stroke.width == 1.25),
+            "frame {i}: the belly's line moved with the pointer"
+        );
+    }
+    assert!(previewed >= 8, "{previewed}");
+    h.drop_at(from - egui::vec2(0.0, 40.0));
+    h.run_plan();
+    assert_eq!(edited(&s, donkey).iter().filter(|(.., e)| *e).count(), 1);
+}
+
+/// The text a field of the ribbon shows.
+fn field_text(h: &AppHarness, f: fn(&flatcraft::ui::prepare::Fields) -> &String) -> String {
+    f(&app(h).ui.prepare.fields).clone()
+}
+
+/// Whether a hover card holding `text` shows over the node named `label`.
+fn card_says(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    h.get_by_label(label).hover();
+    h.run_plan();
+    h.run_plan();
+    let found = h.query_all_by_label_contains(text).next().is_some();
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    found
+}
+
+#[test]
+fn the_fields_show_and_set_the_picked_shape() {
+    use flatcraft_engine::commands::shapes::TURNED;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, mut h) = inside_rig(&dir);
+    let body = shape_box(&s, donkey, 1, None);
+    let island = at(&h, &s, donkey, ISLAND.0, ISLAND.1);
+    click_with(&mut h, island, Modifiers::NONE);
+    assert_eq!(field_text(&h, |f| &f.width), "10.00");
+    assert_eq!(field_text(&h, |f| &f.height), "10.00");
+    assert_eq!(field_text(&h, |f| &f.angle), "0.00");
+
+    // A typed Angle turns the island alone, in one step.
+    let steps = undo_len(&s);
+    type_into(&mut h, "Angle (degrees)", "30");
+    assert_eq!(undo_len(&s), steps + 1);
+    let v = snap(&mut h).inside.unwrap().view;
+    assert!((v.angle_of(&[shape(2)]).unwrap() - 30.0).abs() < 1e-6);
+    assert!(v.angle_of(&[shape(1)]).unwrap().abs() < 1e-6);
+    assert!(close(shape_box(&s, donkey, 1, None), body, 1e-9));
+    assert_eq!(field_text(&h, |f| &f.angle), "30.00");
+    // Rotate +90 turns the picked shape too.
+    h.get_by_role_and_label(Role::Button, "Rotate +90").click();
+    h.run_plan();
+    let v = snap(&mut h).inside.unwrap().view;
+    assert!((v.angle_of(&[shape(2)]).unwrap() - 120.0).abs() < 1e-6);
+    assert!(v.angle_of(&[shape(1)]).unwrap().abs() < 1e-6);
+    type_into(&mut h, "Angle (degrees)", "30");
+
+    // Turned: it keeps its proportions, and Keep aspect says why.
+    assert!(card_says(&mut h, "Keep aspect", TURNED));
+    app_mut(&mut h).ui.prepare.fields.keep_aspect = false;
+    let w = shape_box(&s, donkey, 2, None).width();
+    type_into(&mut h, "Width (mm)", &format!("{:.3}", w * 2.0));
+    let b = shape_box(&s, donkey, 2, None);
+    assert!((b.width() - 2.0 * w).abs() < 1e-2, "{b:?}");
+    assert!((b.height() - 2.0 * w).abs() < 1e-2, "{b:?}");
+
+    // Typed while it was straight, turned by an agent before Enter: the
+    // engine refuses width alone, and the person reads why.
+    type_into(&mut h, "Angle (degrees)", "0");
+    app_mut(&mut h).ui.toasts.clear();
+    h.get_by_label("Width (mm)").click();
+    h.run_plan();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_plan();
+    h.get_by_label("Width (mm)").type_text("12");
+    h.run_plan();
+    agent(
+        &s,
+        "shape.rotate",
+        json!({ "id": donkey, "shapes": [{ "shape": 2 }], "degrees": 30.0 }),
+    );
+    h.run_plan();
+    h.key_press(Key::Enter);
+    h.run_plan();
+    let toasts: Vec<String> = app(&h).ui.toasts.iter().map(|t| t.text.clone()).collect();
+    assert!(toasts.iter().any(|t| t == TURNED), "{toasts:?}");
+    app_mut(&mut h).ui.prepare.fields.keep_aspect = true;
+
+    // The flat line has no height to set.
+    let line = at(&h, &s, donkey, 67.5, 10.0);
+    click_with(&mut h, line, Modifiers::NONE);
+    assert_eq!(picked(&mut h), vec![shape(3)]);
+    assert!(disabled(&h, "Height (mm)"));
+    assert!(!disabled(&h, "Width (mm)"));
+    assert!(card_says(
+        &mut h,
+        "Height (mm)",
+        "This shape is a flat line, so it has no height to set."
+    ));
+
+    // A prune (an agent picks the square) during a drag: the release
+    // still moves the hole picked when the drag began.
+    let square = selection_square(&s);
+    let belly = shape_box(&s, donkey, 1, Some(2));
+    let from = at(&h, &s, donkey, 40.0, 43.0);
+    h.hover_at(from);
+    h.run_plan();
+    h.drag_at(from);
+    h.run_plan();
+    for t in [0.25, 0.5] {
+        h.hover_at(from - egui::vec2(0.0, 40.0 * t));
+        h.run_plan();
+    }
+    agent(&s, "object.select", json!({ "ids": [square] }));
+    h.hover_at(from - egui::vec2(0.0, 40.0));
+    h.run_plan();
+    assert_eq!(inside_id(&h), None);
+    h.drop_at(from - egui::vec2(0.0, 40.0));
+    h.run_plan();
+    let moved = shape_box(&s, donkey, 1, Some(2));
+    assert!(
+        close(moved, belly + kurbo::Vec2::new(0.0, -10.0), 1e-3),
+        "{moved:?}"
+    );
+    assert!(close(shape_box(&s, donkey, 1, None), body, 1e-9));
+}
+
+/// The square of [`donkey_and_square`]: the object that is not the donkey.
+fn selection_square(s: &SharedSession) -> u64 {
+    let st = state(s);
+    st["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["name"] != "donkey")
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap()
+}
+
+#[test]
+fn arrow_nudges_share_a_step_and_delete_hides() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, mut h) = inside_rig(&dir);
+    let centre = object_centre(&s, donkey);
+    let line = shape_box(&s, donkey, 3, None);
+    // Nothing picked: the keys do nothing.
+    let steps = undo_len(&s);
+    press(&mut h, Modifiers::NONE, Key::ArrowRight);
+    press(&mut h, Modifiers::NONE, Key::Delete);
+    assert_eq!(undo_len(&s), steps);
+    assert_eq!(inside_id(&h), Some(donkey));
+    // The Delete button says why it waits.
+    let delete = flatcraft::ui::tools::by_act(flatcraft::ui::tools::Act::Delete);
+    assert_eq!(
+        delete.blocked(&snap(&mut h)),
+        Some(inside::DELETE_PICK_FIRST)
+    );
+
+    {
+        let p = at(&h, &s, donkey, 67.5, 10.0);
+        click_with(&mut h, p, Modifiers::NONE);
+    }
+    assert_eq!(picked(&mut h), vec![shape(3)]);
+    assert_eq!(delete.blocked(&snap(&mut h)), None);
+    for _ in 0..3 {
+        press(&mut h, Modifiers::NONE, Key::ArrowRight);
+    }
+    assert_eq!(undo_len(&s), steps + 1);
+    let moved = shape_box(&s, donkey, 3, None);
+    assert!(
+        close(moved, line + kurbo::Vec2::new(3.0, 0.0), 1e-6),
+        "{moved:?}"
+    );
+    assert_eq!(object_centre(&s, donkey), centre);
+
+    press(&mut h, Modifiers::NONE, Key::Delete);
+    assert_eq!(undo_len(&s), steps + 2);
+    let reply = shapes_reply(&s, donkey);
+    assert_eq!(reply["shapes"][2]["hidden"], true);
+    assert_eq!(reply["shapes"][0]["hidden"], false);
+    assert!(
+        s.lock()
+            .unwrap()
+            .doc()
+            .document
+            .get(ObjectId(donkey))
+            .is_some()
+    );
+    assert_eq!(inside_id(&h), Some(donkey));
+
+    // The last shown shape: the engine's text, nothing hidden.
+    run(
+        &s,
+        "shape.hide",
+        json!({ "id": donkey, "shapes": [{ "shape": 2 }] }),
+    );
+    h.run_plan();
+    {
+        let p = at(&h, &s, donkey, BODY.0, BODY.1);
+        click_with(&mut h, p, Modifiers::NONE);
+    }
+    assert_eq!(picked(&mut h), vec![shape(1)]);
+    app_mut(&mut h).ui.toasts.clear();
+    let steps = undo_len(&s);
+    press(&mut h, Modifiers::NONE, Key::Backspace);
+    assert_eq!(undo_len(&s), steps);
+    let toasts: Vec<String> = app(&h).ui.toasts.iter().map(|t| t.text.clone()).collect();
+    assert!(
+        toasts.contains(
+            &"That is the last shape of 'donkey'. Delete the object instead.".to_string()
+        ),
+        "{toasts:?}"
+    );
+}
+
+#[test]
+fn select_all_then_a_nudge_moves_every_shape_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, mut h) = inside_rig(&dir);
+    let before: Vec<kurbo::Rect> = [(1, None), (1, Some(1)), (1, Some(2)), (2, None), (3, None)]
+        .iter()
+        .map(|(n, hl)| shape_box(&s, donkey, *n, *hl))
+        .collect();
+    let steps = undo_len(&s);
+    press(&mut h, Modifiers::COMMAND, Key::A);
+    assert_eq!(picked(&mut h).len(), 3);
+    press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(undo_len(&s), steps + 1);
+    let after: Vec<kurbo::Rect> = [(1, None), (1, Some(1)), (1, Some(2)), (2, None), (3, None)]
+        .iter()
+        .map(|(n, hl)| shape_box(&s, donkey, *n, *hl))
+        .collect();
+    for (a, b) in before.iter().zip(&after) {
+        assert!(
+            close(*b, *a + kurbo::Vec2::new(0.0, 1.0), 1e-6),
+            "{a:?} -> {b:?}"
+        );
+    }
+}
+
+#[test]
+fn snap_is_dimmed_inside_with_its_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, _) = donkey_and_square(&dir);
+    let mut h = rig(&dir, &s, donkey);
+    view_at(&mut h, &s, donkey, 40.0, 30.0, 4.0);
+    h.get_by_role_and_label(Role::CheckBox, "Snap").click();
+    h.run_plan();
+    assert!(app(&h).ui.prepare.snapping.on);
+    go_inside(&mut h, &s, donkey);
+    let node = h.get_by_role_and_label(Role::CheckBox, "Snap");
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&node).is_disabled());
+    assert!(card_says(&mut h, "Snap", inside::DIM_SNAP));
+
+    // A drag of a shape snaps to nothing.
+    let from = at(&h, &s, donkey, 40.0, 43.0);
+    h.hover_at(from);
+    h.run_plan();
+    h.drag_at(from);
+    h.run_plan();
+    for t in [0.25, 0.5, 0.75, 1.0] {
+        h.hover_at(from + egui::vec2(37.0, 23.0) * t);
+        h.run_plan();
+        assert!(app(&h).ui.prepare.snap_matches.is_empty());
+    }
+    h.drop_at(from + egui::vec2(37.0, 23.0));
+    h.run_plan();
+
+    h.key_press(Key::Escape);
+    h.run_plan();
+    assert_eq!(inside_id(&h), None);
+    let node = h.get_by_role_and_label(Role::CheckBox, "Snap");
+    assert!(!egui_kittest::kittest::NodeT::accesskit_node(&node).is_disabled());
 }

@@ -252,6 +252,26 @@ impl ShapesView {
     }
 }
 
+/// Whether width and height of the rings `refs` name may change apart:
+/// every ring a change of them moves ([`ShapesView::moving`]: their holes
+/// and islands too) lies straight on the mat, turned by a multiple of 90
+/// degrees and not sheared. `shape.scale` refuses width and height apart
+/// otherwise, and the window keeps the proportions by the same rule. True
+/// when `refs` name nothing.
+pub fn free_aspect(view: &ShapesView, refs: &[ShapeRef]) -> bool {
+    view.moving(refs)
+        .into_iter()
+        .all(|ring| straight(view.ring_on_mat(ring)))
+}
+
+/// True if the linear part of `m` keeps the axes: no turn but a multiple
+/// of 90 degrees, and no shear.
+fn straight(m: Affine) -> bool {
+    let [a, b, c, d, _, _] = m.as_coeffs();
+    let zero = |v: f64| v.abs() <= 1e-9;
+    (zero(b) && zero(c)) || (zero(a) && zero(d))
+}
+
 /// The turn of the linear part of `m` in degrees `0..360`: the rotation of
 /// its polar factor, `atan2(b - c, a + d)`.
 pub fn turn_deg(m: Affine) -> f64 {

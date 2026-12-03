@@ -3986,7 +3986,7 @@ fn prepare_keys(
     let delete = help::pressed(ctx, help::PrepareKey::Delete);
     let escape = help::pressed(ctx, help::PrepareKey::ClearSelection);
     if delete {
-        actions.push(ribbon::delete_action(snap.doc_id, &ids));
+        actions.extend(ribbon::delete_action(snap, &ids));
     } else if escape {
         // Inside a group, Escape leaves it: the whole group is selected.
         let ids = canvas::leave_group(snap, st).unwrap_or_default();

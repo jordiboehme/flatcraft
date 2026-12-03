@@ -511,8 +511,17 @@ pub fn run_item(
             "object.unlink_copies",
             json!({ "ids": ids }),
         )),
-        Item::RotateLeft => actions.push(ribbon::rotate_action(doc_id, ids, -90.0, each)),
-        Item::RotateRight => actions.push(ribbon::rotate_action(doc_id, ids, 90.0, each)),
+        Item::RotateLeft | Item::RotateRight => {
+            let deg = if item == Item::RotateLeft {
+                -90.0
+            } else {
+                90.0
+            };
+            actions.push(
+                super::inside::rotate_action(snap, deg, each)
+                    .unwrap_or_else(|| ribbon::rotate_action(doc_id, ids, deg, each)),
+            );
+        }
         Item::MirrorHorizontal => {
             actions.push(ribbon::mirror_action(doc_id, ids, "horizontal", each));
         }
@@ -588,7 +597,7 @@ pub fn run_item(
             ));
         }
         Item::ExportSelected => actions.push(Action::ExportDialog { doc_id }),
-        Item::Delete => actions.push(ribbon::delete_action(doc_id, ids)),
+        Item::Delete => actions.extend(ribbon::delete_action(snap, ids)),
         Item::Import => actions.push(Action::Import { doc_id }),
         Item::SelectAll => {
             if !super::inside::select_all(st, snap) {

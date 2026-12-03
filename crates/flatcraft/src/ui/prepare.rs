@@ -76,6 +76,10 @@ pub enum Drag {
         /// The snap of this frame, added to `current - start` wherever the
         /// move is read (see `canvas_snap::snap_move_drag`).
         offset: kurbo::Vec2,
+        /// The picked shapes of the object inside (`ids` is that object
+        /// alone) when the drag began: the release changes only them, with
+        /// `shape.*`, whatever the pick or the selection is by then.
+        shapes: Option<Vec<flatcraft_core::shapes::ShapeRef>>,
     },
     /// A handle of the selection box. Several objects scale as one group
     /// (`object.scale` with `group`). See `canvas::Stretch`.
@@ -91,8 +95,9 @@ pub enum Drag {
         current: kurbo::Point,
         /// Keep aspect when the drag began.
         keep: bool,
-        /// Width and height may change apart: one object, turned by a
-        /// multiple of 90 degrees.
+        /// Width and height may change apart (see `canvas::free_aspect`):
+        /// objects turned by a multiple of 90 degrees, or picked shapes
+        /// that lie straight on the mat.
         free: bool,
         /// Shift is held: the opposite of `keep` for this drag.
         flip: bool,
@@ -102,6 +107,10 @@ pub enum Drag {
         /// `canvas_snap::snap_scale_drag`); wherever the stretch is read,
         /// they replace the pointer's.
         snapped: Option<(f64, f64)>,
+        /// The picked shapes of the object inside (`ids` is that object
+        /// alone) when the drag began: the release changes only them, with
+        /// `shape.*`, whatever the pick or the selection is by then.
+        shapes: Option<Vec<flatcraft_core::shapes::ShapeRef>>,
     },
     /// A turn of the selection: from the rotate zone just outside a corner,
     /// or a corner handle with Cmd (macOS) or Ctrl held. One object turns
@@ -120,6 +129,10 @@ pub enum Drag {
         base: Option<f64>,
         /// Shift is held: 15 degree steps.
         snap: bool,
+        /// The picked shapes of the object inside (`ids` is that object
+        /// alone) when the drag began: the release changes only them, with
+        /// `shape.*`, whatever the pick or the selection is by then.
+        shapes: Option<Vec<flatcraft_core::shapes::ShapeRef>>,
     },
     /// A side handle of one test pattern selected on its own: the width
     /// (left, right) or the height (top, bottom) of its page, the
@@ -248,6 +261,9 @@ pub struct FieldEdit {
     /// The test pattern selected on its own, if it is one: W and H then
     /// set its page (`object.set_test_pattern`).
     pub pattern: Option<u64>,
+    /// The picked shapes of the object inside when the editing began: the
+    /// value then goes to them (`shape.*`), not to the whole object.
+    pub shapes: Option<Vec<flatcraft_core::shapes::ShapeRef>>,
 }
 
 /// Edit buffers of the Position and size fields (the ribbon's and the

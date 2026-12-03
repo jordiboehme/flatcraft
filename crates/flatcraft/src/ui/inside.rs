@@ -13,12 +13,13 @@ use flatcraft_engine::commands::shapes::{NOT_TRACED, OUTLINE, PATTERN};
 use flatcraft_engine::shapes::apply::{edit_of, hidden_count};
 use flatcraft_engine::shapes::matching::find_ring;
 use flatcraft_engine::shapes::view::{ShapesView, view_of};
+use kurbo::Affine;
 
 use serde_json::json;
 
 use super::canvas::CanvasView;
 use super::groups::card;
-use super::prepare::{Inside, InsideView, PrepareState, Snapshot};
+use super::prepare::{Drag, Inside, InsideView, PrepareState, SizeField, Snapshot};
 use super::theme::Tokens;
 use super::{Action, metrics};
 
@@ -43,6 +44,21 @@ pub const HIDDEN_HOVER: &str =
 
 /// The card of Select all inside an object.
 pub const SELECT_ALL_INSIDE: &str = "Inside an object: pick every shape.";
+
+/// Why the Snap switch is dimmed inside an object.
+pub const DIM_SNAP: &str =
+    "Inside an object, nudge with the arrow keys or type a position for exact moves.";
+
+/// Why H is dimmed for a picked flat line lying across: `shape.scale`
+/// refuses a height for it.
+pub const FLAT_HEIGHT: &str = "This shape is a flat line, so it has no height to set.";
+
+/// Why W is dimmed for a picked flat line standing up.
+pub const FLAT_WIDTH: &str = "This shape is a flat line, so it has no width to set.";
+
+/// Why Delete waits inside an object with nothing picked.
+pub const DELETE_PICK_FIRST: &str =
+    "Inside an object, Delete hides the picked shapes. Click a shape to pick it first.";
 
 /// The shapes view of the object inside and what it was built from. The
 /// rings and edits are read again only when the geometry or the edits
@@ -424,21 +440,39 @@ pub(crate) fn draw_ghosts(
 
 /// Over the objects: the hidden shapes of the object inside, faint and
 /// dashed without fill; its picked shapes in the selection colour; and
-/// what a click under the pointer would pick, in the hover colour.
+/// what a click under the pointer would pick, in the hover colour. During
+/// a drag of picked shapes (`moving`, see [`shape_drag_preview`]) their
+/// rings are drawn where the drag has them.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each is one input of the drawing"
+)]
 pub(crate) fn draw(
     painter: &egui::Painter,
     view: &CanvasView,
     snap: &Snapshot,
     under: Option<Under>,
+    moving: Option<&(Vec<usize>, Affine)>,
     mat: [u8; 3],
     t: &Tokens,
 ) {
     let Some(v) = &snap.inside else { return };
+    // A ring's points, moved by the drag when it moves.
+    let placed = |ring: usize, closed: bool| -> Vec<egui::Pos2> {
+        let points = &v.view.rings[ring].points;
+        match moving.filter(|(rings, _)| rings.binary_search(&ring).is_ok()) {
+            Some((_, a)) => {
+                let moved: Vec<kurbo::Point> = points.iter().map(|p| *a * *p).collect();
+                screen(view, &moved, closed)
+            }
+            None => screen(view, points, closed),
+        }
+    };
     let faint =
         super::canvas::rgb(flatcraft_core::colour::object_colour(None, mat)).gamma_multiply(FAINT);
     for r in v.view.rings.iter().filter(|r| r.hidden) {
         painter.extend(egui::Shape::dashed_line(
-            &screen(view, &r.points, r.closed),
+            &placed(r.ring, r.closed),
             egui::Stroke::new(1.25, faint),
             5.0,
             4.0,
@@ -447,7 +481,7 @@ pub(crate) fn draw(
     let outline = |rings: Vec<usize>, stroke: egui::Stroke| {
         for ring in rings {
             let r = &v.view.rings[ring];
-            let pts = screen(view, &r.points, false);
+            let pts = placed(ring, false);
             painter.add(if r.closed {
                 egui::Shape::closed_line(pts, stroke)
             } else {
@@ -617,4 +651,197 @@ pub fn banner(
     } else if clear {
         clear_pick(st);
     }
+}
+
+// ---------------------------------------------------------------- changing
+
+/// The object inside and its picked shapes, when shapes are picked: the
+/// selection box, its handles, the Position and size fields, the arrow
+/// keys and Delete then work on them.
+pub fn picks(snap: &Snapshot) -> Option<(&InsideView, &[ShapeRef])> {
+    snap.inside
+        .as_ref()
+        .filter(|v| !v.picked.is_empty())
+        .map(|v| (v, v.picked.as_slice()))
+}
+
+/// The picked shapes, kept with a drag or a field edit when it starts.
+pub fn picks_now(snap: &Snapshot) -> Option<Vec<ShapeRef>> {
+    picks(snap).map(|(_, p)| p.to_vec())
+}
+
+/// Why the Position and size field `field` is dimmed for the picked
+/// shapes: W or H of a flat line, whose box has no width or height to
+/// scale from. `None` when it takes a value.
+pub fn field_why(field: SizeField, snap: &Snapshot) -> Option<&'static str> {
+    let (v, refs) = picks(snap)?;
+    let b = v.view.box_of(refs)?;
+    match field {
+        SizeField::Height if b.height() <= FLAT_MM => Some(FLAT_HEIGHT),
+        SizeField::Width if b.width() <= FLAT_MM => Some(FLAT_WIDTH),
+        _ => None,
+    }
+}
+
+/// A box side this short or shorter, in mm, has no size to set.
+const FLAT_MM: f64 = 1e-9;
+
+/// The params of a `shape.*` command on the shapes `refs` of object `id`,
+/// with the other params of `more` (an object).
+pub fn shape_params(id: u64, refs: &[ShapeRef], more: serde_json::Value) -> serde_json::Value {
+    let mut p = json!({ "id": id, "shapes": refs });
+    if let (Some(p), serde_json::Value::Object(more)) = (p.as_object_mut(), more) {
+        p.extend(more);
+    }
+    p
+}
+
+/// The object and the shapes a drag of picked shapes changes; `None` for
+/// any other drag.
+pub fn drag_shapes(d: &Drag) -> Option<(u64, &[ShapeRef])> {
+    match d {
+        Drag::Move {
+            ids,
+            shapes: Some(refs),
+            ..
+        }
+        | Drag::Scale {
+            ids,
+            shapes: Some(refs),
+            ..
+        }
+        | Drag::Rotate {
+            ids,
+            shapes: Some(refs),
+            ..
+        } => Some((*ids.first()?, refs.as_slice())),
+        _ => None,
+    }
+}
+
+/// Where a drag of picked shapes has them so far, on the mat.
+fn drag_affine(d: &Drag) -> Option<Affine> {
+    match d {
+        Drag::Move {
+            start,
+            current,
+            offset,
+            ..
+        } => Some(Affine::translate(*current - *start + *offset)),
+        Drag::Scale { .. } => super::canvas::drag_stretch(d).map(|s| s.affine()),
+        Drag::Rotate { .. } => super::canvas::drag_turn(d),
+        _ => None,
+    }
+}
+
+/// How a drag of picked shapes is shown before it is sent: the base rings
+/// it moves (`ShapesView::moving` of the shapes picked when it began, in
+/// base order) and the drag's affine on the mat. Only these lines of the
+/// object inside take it, at draw time; the object's other lines, its
+/// cached shape and its outlines stay as they are until the release.
+/// `None` for any other drag, or when the object is no longer inside.
+pub fn shape_drag_preview(drag: Option<&Drag>, snap: &Snapshot) -> Option<(Vec<usize>, Affine)> {
+    let d = drag?;
+    let (id, refs) = drag_shapes(d)?;
+    let v = snap.inside.as_ref().filter(|v| v.id == id)?;
+    Some((v.view.moving(refs), drag_affine(d)?))
+}
+
+/// The box of the shapes a drag of picked shapes changes, where the drag
+/// has them so far: what the selection box and the fields show.
+pub fn drag_box(snap: &Snapshot, d: &Drag) -> Option<kurbo::Rect> {
+    let (id, refs) = drag_shapes(d)?;
+    let v = snap.inside.as_ref().filter(|v| v.id == id)?;
+    let a = drag_affine(d)?;
+    refs.iter()
+        .filter_map(|r| v.view.index.ring_of(*r))
+        .flat_map(|ring| &v.view.rings[ring].points)
+        .map(|p| a * *p)
+        .fold(None, |b: Option<kurbo::Rect>, p| {
+            Some(b.map_or(kurbo::Rect::from_points(p, p), |b| b.union_pt(p)))
+        })
+}
+
+/// What the release of a drag of picked shapes sends: one `shape.move`,
+/// `shape.scale` or `shape.rotate` with the shapes picked when it began,
+/// the same numbers a drag of objects sends for that box. `None` for any
+/// other drag, and for one that changed nothing.
+pub fn release_action(d: &Drag) -> Option<Action> {
+    let (id, refs) = drag_shapes(d)?;
+    let (doc_id, command, more) = match d {
+        Drag::Move {
+            doc_id,
+            start,
+            current,
+            offset,
+            ..
+        } => {
+            let by = *current - *start + *offset;
+            if by.hypot() <= 1e-9 {
+                return None;
+            }
+            (
+                *doc_id,
+                "shape.move",
+                json!({ "dx_mm": by.x, "dy_mm": by.y }),
+            )
+        }
+        Drag::Scale { doc_id, start, .. } => {
+            let s = super::canvas::drag_stretch(d)?;
+            if (s.fx - 1.0).abs() <= 1e-9 && (s.fy - 1.0).abs() <= 1e-9 {
+                return None;
+            }
+            let more = if s.uniform() {
+                json!({ "factor": s.fx, "anchor": s.anchor_name })
+            } else {
+                let mut p = json!({ "keep_aspect": false, "anchor": s.anchor_name });
+                if (s.fx - 1.0).abs() > 1e-9 {
+                    p["width_mm"] = json!(start.width() * s.fx);
+                }
+                if (s.fy - 1.0).abs() > 1e-9 {
+                    p["height_mm"] = json!(start.height() * s.fy);
+                }
+                p
+            };
+            (*doc_id, "shape.scale", more)
+        }
+        Drag::Rotate { doc_id, base, .. } => {
+            let deg = super::canvas::rotate_delta_of(d)?;
+            if deg.abs() <= 1e-9 {
+                return None;
+            }
+            let more = match base {
+                Some(b) => json!({ "angle_deg": super::canvas::normalise_deg(b + deg) }),
+                None => json!({ "degrees": deg }),
+            };
+            (*doc_id, "shape.rotate", more)
+        }
+        _ => return None,
+    };
+    Some(Action::run(doc_id, command, shape_params(id, refs, more)))
+}
+
+/// Rotate left or right inside an object: turns the picked shapes by
+/// `degrees` (`shape.rotate`), as one about their common box, or each
+/// about its own with `each`. `None` with nothing picked: then they turn
+/// the object.
+pub fn rotate_action(snap: &Snapshot, degrees: f64, each: bool) -> Option<Action> {
+    let (v, refs) = picks(snap)?;
+    let about = if each { "each" } else { "group" };
+    Some(Action::run(
+        snap.doc_id,
+        "shape.rotate",
+        shape_params(v.id, refs, json!({ "degrees": degrees, "about": about })),
+    ))
+}
+
+/// Delete inside an object: hides the picked shapes (`shape.hide`).
+/// `None` with nothing picked.
+pub fn hide_action(snap: &Snapshot) -> Option<Action> {
+    let (v, refs) = picks(snap)?;
+    Some(Action::run(
+        snap.doc_id,
+        "shape.hide",
+        shape_params(v.id, refs, json!({})),
+    ))
 }

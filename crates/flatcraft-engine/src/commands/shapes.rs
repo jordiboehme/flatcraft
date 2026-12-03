@@ -24,7 +24,9 @@ use crate::session::{CommandError, Origin, Session};
 use crate::shapes::apply::{edit_of, is_hidden};
 use crate::shapes::edit::{MIN_SHAPE_MM, reset, set_hidden, transform};
 use crate::shapes::part::{MAX_PARTS, hidden_shapes, page_of, part_svg, parts};
-use crate::shapes::view::{PICK_REACH_MM, SAME_TURN_DEG, ShapesView, index_now, view_of};
+use crate::shapes::view::{
+    PICK_REACH_MM, SAME_TURN_DEG, ShapesView, free_aspect, index_now, view_of,
+};
 
 /// Refused: the object is a test pattern.
 pub const PATTERN: &str = "A test pattern is made of its tests, so it has no shapes to edit.";
@@ -422,14 +424,6 @@ fn ratio(target: Option<f64>, have: f64, what: &str) -> Result<Option<f64>, Comm
     }
 }
 
-/// True if the linear part of `m` keeps the axes: no turn but a multiple
-/// of 90 degrees, and no shear.
-fn straight(m: Affine) -> bool {
-    let [a, b, c, d, _, _] = m.as_coeffs();
-    let zero = |v: f64| v.abs() <= 1e-9;
-    (zero(b) && zero(c)) || (zero(a) && zero(d))
-}
-
 fn run_shape_scale(s: &mut Session, p: ShapeScaleParams, _: Origin) -> Result<Value, CommandError> {
     let (id, view, refs) = picked(s, p.id, &p.shapes)?;
     for v in [p.factor, p.width_mm, p.height_mm].into_iter().flatten() {
@@ -464,12 +458,7 @@ fn run_shape_scale(s: &mut Session, p: ShapeScaleParams, _: Origin) -> Result<Va
     // Width and height apart only when every ring that changes is
     // straight on the mat, the holes and islands of the picked shapes too:
     // no shear.
-    if fx != fy
-        && view
-            .moving(&refs)
-            .into_iter()
-            .any(|ring| !straight(view.ring_on_mat(ring)))
-    {
+    if fx != fy && !free_aspect(&view, &refs) {
         return Err(CommandError::Refused(TURNED.into()));
     }
     for r in &refs {

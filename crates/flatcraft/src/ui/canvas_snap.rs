@@ -237,6 +237,22 @@ pub fn snaps(drag: Option<&Drag>) -> bool {
     )
 }
 
+/// Inside an object nothing snaps (the arrow keys and the fields give
+/// exact moves), and neither does a drag of picked shapes: true then, and
+/// this frame has no lines.
+fn no_snap_inside(st: &mut PrepareState) -> bool {
+    let inside = st.inside.is_some()
+        || st
+            .drag
+            .as_ref()
+            .and_then(super::inside::drag_shapes)
+            .is_some();
+    if inside {
+        st.snap_matches.clear();
+    }
+    inside
+}
+
 /// Drops the targets and the lines of the last drag: it ended or was
 /// cancelled, so the next one starts from what is on screen then.
 pub fn forget(st: &mut PrepareState) {
@@ -265,6 +281,9 @@ fn snapped_box(st: &PrepareState, cache: Option<&SnapCache>) -> Option<kurbo::Re
 /// pointer, snapped as one box. Writes the drag's `offset` and this
 /// frame's lines; while snapping is not active, no offset and no lines.
 pub fn snap_move_drag(snap: &Snapshot, st: &mut PrepareState, mods: egui::Modifiers) {
+    if no_snap_inside(st) {
+        return;
+    }
     let Some(Drag::Move {
         ids,
         start,
@@ -302,6 +321,9 @@ pub fn snap_move_drag(snap: &Snapshot, st: &mut PrepareState, mods: egui::Modifi
 /// they scale along. Writes the drag's `snapped` and this frame's lines;
 /// while snapping is not active, neither.
 pub fn snap_scale_drag(snap: &Snapshot, st: &mut PrepareState, mods: egui::Modifiers) {
+    if no_snap_inside(st) {
+        return;
+    }
     let Some(
         d @ Drag::Scale {
             ids,

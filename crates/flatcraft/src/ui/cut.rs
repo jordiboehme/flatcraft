@@ -2098,6 +2098,7 @@ fn cut_canvas(
         None,
         &[],
         |_| None,
+        None,
     );
     if sim_view {
         sim_canvas(ui, &painter, rect, snap, st, t, (mat_rgb, contrast));

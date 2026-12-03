@@ -1159,6 +1159,12 @@ impl Tool {
                     None
                 }
             }
+            // Inside an object Delete hides the picked shapes.
+            Act::Delete
+                if snap.inside.is_some() && super::inside::picks(snap).is_none() =>
+            {
+                Some(super::inside::DELETE_PICK_FIRST)
+            }
             Act::Duplicate | Act::Delete | Act::MoveCopy | Act::Align(_, AlignTo::Area) => {
                 (n == 0).then_some(SELECT)
             }
@@ -1218,7 +1224,11 @@ impl Tool {
             }
             Act::Export => push(actions, Action::ExportDialog { doc_id }),
             Act::Duplicate => push(actions, ribbon::duplicate_action(doc_id, &ids)),
-            Act::Delete => push(actions, ribbon::delete_action(doc_id, &ids)),
+            Act::Delete => {
+                if let Some(a) = ribbon::delete_action(snap, &ids) {
+                    push(actions, a);
+                }
+            }
             Act::Reload => {
                 if let Some(ids) = ribbon::reload_ids(snap) {
                     push(actions, ribbon::reload_action(doc_id, ids));
@@ -1232,8 +1242,18 @@ impl Tool {
             Act::CircularPattern => arrange::open(st, snap, PanelKind::CircularPattern),
             Act::Offset => arrange::open(st, snap, PanelKind::Offset),
             Act::AutoArrangePanel => arrange::open(st, snap, PanelKind::AutoArrange),
-            Act::RotateLeft => push(actions, ribbon::rotate_action(doc_id, &ids, -90.0, each)),
-            Act::RotateRight => push(actions, ribbon::rotate_action(doc_id, &ids, 90.0, each)),
+            Act::RotateLeft | Act::RotateRight => {
+                let deg = if self.act == Act::RotateLeft {
+                    -90.0
+                } else {
+                    90.0
+                };
+                push(
+                    actions,
+                    super::inside::rotate_action(snap, deg, each)
+                        .unwrap_or_else(|| ribbon::rotate_action(doc_id, &ids, deg, each)),
+                );
+            }
             Act::MirrorHorizontal => push(
                 actions,
                 ribbon::mirror_action(doc_id, &ids, "horizontal", each),

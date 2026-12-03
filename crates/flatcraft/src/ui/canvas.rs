@@ -257,8 +257,12 @@ pub fn selection_look(snap: &Snapshot) -> SelectionLook {
 }
 
 /// The common box of the selected objects, in mm: the shown ones, or all
-/// when every one is hidden.
+/// when every one is hidden. Inside an object with shapes picked, the box
+/// of the picked shapes: their handles scale and turn them.
 pub fn selection_box(snap: &Snapshot) -> Option<kurbo::Rect> {
+    if let Some((v, refs)) = inside::picks(snap) {
+        return v.view.box_of(refs);
+    }
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
     drag_box(snap, &ids)
 }
@@ -423,7 +427,9 @@ pub enum Grips {
 /// The handles of the selection of `snap`.
 pub fn grips(snap: &Snapshot) -> Grips {
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
-    if snap.lone_pattern(&ids).is_some() {
+    if inside::picks(snap).is_some() {
+        Grips::All
+    } else if snap.lone_pattern(&ids).is_some() {
         Grips::Sides
     } else if snap.pattern_why(&ids).is_some() {
         Grips::None
@@ -458,6 +464,14 @@ fn grip_shown(grips: Grips, i: usize, screen: Rect) -> bool {
 /// The selection box as it is right now: during a drag, where the drag
 /// has it. The Position and size fields and the selection frame show it.
 pub fn live_box(snap: &Snapshot, st: &PrepareState) -> Option<kurbo::Rect> {
+    // Picked shapes inside an object: where the drag has them.
+    if let Some(d) = st
+        .drag
+        .as_ref()
+        .filter(|d| inside::drag_shapes(d).is_some())
+    {
+        return inside::drag_box(snap, d);
+    }
     // A move shows the box of the drag's own objects (a deep pick drags
     // one member while the selection may still be the group). The snap
     // and its guides may use a larger box, when outlines move along.
@@ -507,8 +521,12 @@ fn turned_box(snap: &Snapshot, ids: &[u64], a: kurbo::Affine) -> Option<kurbo::R
 /// are turned different ways (the field says Mixed) or nothing is
 /// selected.
 pub fn live_angle(snap: &Snapshot, st: &PrepareState) -> Option<f64> {
-    // A whole group shows its own angle.
-    let common = common_angle(snap.units().into_iter().filter_map(|u| snap.unit_angle(u)))?;
+    // Picked shapes show their turn since the trace or import; a whole
+    // group shows its own angle.
+    let common = match inside::picks(snap) {
+        Some((v, refs)) => v.view.angle_of(refs)?,
+        None => common_angle(snap.units().into_iter().filter_map(|u| snap.unit_angle(u)))?,
+    };
     let turn = match &st.drag {
         Some(d @ Drag::Rotate { .. }) => rotate_delta_of(d).unwrap_or(0.0),
         _ => 0.0,
@@ -563,7 +581,7 @@ pub fn rotate_delta(
 }
 
 /// The turn of a rotate drag so far, in degrees.
-fn rotate_delta_of(d: &Drag) -> Option<f64> {
+pub(crate) fn rotate_delta_of(d: &Drag) -> Option<f64> {
     match d {
         Drag::Rotate {
             pivot,
@@ -578,7 +596,7 @@ fn rotate_delta_of(d: &Drag) -> Option<f64> {
 }
 
 /// The affine of a rotate drag so far: the turn about its pivot.
-fn drag_turn(d: &Drag) -> Option<kurbo::Affine> {
+pub(crate) fn drag_turn(d: &Drag) -> Option<kurbo::Affine> {
     let deg = rotate_delta_of(d)?;
     let Drag::Rotate { pivot, .. } = d else {
         return None;
@@ -593,9 +611,22 @@ fn drag_turn(d: &Drag) -> Option<kurbo::Affine> {
 
 /// A rotate drag of the selection that starts at `start` (mm): one
 /// object turns about its own centre, several about the mean of their
-/// centres, as `object.rotate` does.
+/// centres, as `object.rotate` does. Picked shapes inside an object turn
+/// about the centre of their common box, as `shape.rotate` does.
 fn rotate_drag(snap: &Snapshot, start: kurbo::Point) -> Option<Drag> {
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
+    if let Some((v, refs)) = inside::picks(snap) {
+        return Some(Drag::Rotate {
+            doc_id: snap.doc_id,
+            ids: vec![v.id],
+            pivot: v.view.box_of(refs)?.center(),
+            start,
+            current: start,
+            base: v.view.angle_of(refs),
+            snap: false,
+            shapes: Some(refs.to_vec()),
+        });
+    }
     // A whole group turns as one piece about its box centre, and so does
     // a linked outline with its sources.
     let units = snap.units_of(&ids);
@@ -617,12 +648,16 @@ fn rotate_drag(snap: &Snapshot, start: kurbo::Point) -> Option<Drag> {
         current: start,
         base,
         snap: false,
+        shapes: None,
     })
 }
 
 /// The `object.rotate` a rotate drag sends when it ends, if it turned
 /// anything: one object gets its new angle, several turn as one group.
 fn rotate_action(d: &Drag) -> Option<Action> {
+    if inside::drag_shapes(d).is_some() {
+        return inside::release_action(d);
+    }
     let Drag::Rotate {
         doc_id, ids, base, ..
     } = d
@@ -653,11 +688,17 @@ pub fn live_percent(st: &PrepareState) -> Option<f64> {
         .map(|s| s.fx * 100.0)
 }
 
-/// Why the width and height of these objects cannot change apart, and
-/// what to do about it, or `None` when they can. `object.scale` changes
+/// Why the width and height of these objects (or, inside an object, of
+/// the picked shapes) cannot change apart, and what to do about it, or
+/// `None` when they can. `object.scale` changes
 /// them apart only for objects turned by a multiple of 90 degrees, and
 /// linked copies (which share one scale) must be turned the same way.
 pub fn aspect_lock(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
+    // Picked shapes inside an object: the rule of `shape.scale`.
+    if let Some((v, refs)) = inside::picks(snap) {
+        return (!flatcraft_engine::shapes::view::free_aspect(&v.view, refs))
+            .then_some(flatcraft_engine::commands::shapes::TURNED);
+    }
     let objects: Vec<_> = ids.iter().filter_map(|id| snap.object(*id)).collect();
     let quarter = |deg: f64| {
         let q = deg / 90.0;
@@ -815,7 +856,7 @@ pub(crate) fn raw_stretch(d: &Drag) -> Option<Stretch> {
 
 /// The stretch of a handle drag so far: the pointer's, with the snapped
 /// factors of this frame when it snapped.
-fn drag_stretch(d: &Drag) -> Option<Stretch> {
+pub(crate) fn drag_stretch(d: &Drag) -> Option<Stretch> {
     let s = raw_stretch(d)?;
     Some(match d {
         Drag::Scale {
@@ -900,8 +941,10 @@ struct HitKey {
     /// The selection and every object's shape (its cached allocation) and
     /// centre, hashed.
     state: u64,
-    /// The object one is inside: it has no handles there.
+    /// The object one is inside: it has no handles there, its picked
+    /// shapes have.
     inside: Option<u64>,
+    picked: Vec<flatcraft_core::shapes::ShapeRef>,
 }
 
 impl HitKey {
@@ -923,6 +966,10 @@ impl HitKey {
             at,
             state: h.finish(),
             inside: snap.inside.as_ref().map(|v| v.id),
+            picked: snap
+                .inside
+                .as_ref()
+                .map_or_else(Vec::new, |v| v.picked.clone()),
         }
     }
 }
@@ -943,10 +990,10 @@ fn hit_test_memo(snap: &Snapshot, view: &CanvasView, memo: &HitMemo, at: Pos2) -
 
 fn hit_test(snap: &Snapshot, view: &CanvasView, at: Pos2) -> Hit {
     // A hidden selection has no handles and no rotate zone, and the
-    // object one is inside has none of its own.
+    // object one is inside has none of its own: its picked shapes have.
     if let Some(b) = selection_box(snap)
         && selection_look(snap) == SelectionLook::Handles
-        && snap.inside.is_none()
+        && (snap.inside.is_none() || inside::picks(snap).is_some())
     {
         let screen = view.rect_to_screen(b);
         let grips = grips(snap);
@@ -1185,9 +1232,16 @@ pub fn under_inside(snap: &Snapshot, st: &mut PrepareState, at: Pos2) -> Option<
 /// of whose sources move stays put: it is made again at the drop. A move
 /// and a turn are exact; a scale is close (the outline keeps its
 /// distance, it does not scale).
+///
+/// A drag of picked shapes inside an object moves no object: see
+/// [`inside::shape_drag_preview`].
 pub fn drag_preview(drag: Option<&Drag>, snap: &Snapshot, id: u64) -> Option<kurbo::Affine> {
     let moves = |ids: &[u64]| snap.links.follows(ids, id);
-    match drag? {
+    let drag = drag?;
+    if inside::drag_shapes(drag).is_some() {
+        return None;
+    }
+    match drag {
         Drag::Move {
             ids,
             start,
@@ -1445,6 +1499,7 @@ pub fn show(
         super::offset_preview::greyed(snap, p, &st.offset_preview)
     });
     inside::draw_ghosts(&painter, &view, snap, mat_rgb);
+    let shape_drag = inside::shape_drag_preview(st.drag.as_ref(), snap);
     st.canvas_drawn = draw_objects(
         &painter,
         snap,
@@ -1458,11 +1513,20 @@ pub fn show(
         },
         &uncut,
         |id| drag_preview(st.drag.as_ref(), snap, id),
+        shape_drag.as_ref(),
     );
     if let Some(d @ Drag::PatternSize { id, .. }) = &st.drag {
         draw_pattern_drag(&painter, snap, &view, mat_rgb, *id, d);
     }
-    inside::draw(&painter, &view, snap, st.under, mat_rgb, t);
+    inside::draw(
+        &painter,
+        &view,
+        snap,
+        st.under,
+        shape_drag.as_ref(),
+        mat_rgb,
+        t,
+    );
     let mut did_not_fit = Vec::new();
     if let Some(p) = st.panel.as_ref() {
         // Packed once per change, for the ghosts, the fixed objects and
@@ -1616,8 +1680,10 @@ pub(crate) enum ObjectLayer<'a> {
 /// dimmed with a dashed outline in its own colour (contrast rule), or not
 /// at all under the toolpaths. `hidden` is left out (a test pattern being
 /// sized: its tests are drawn where they go). `uncut` are drawn faint as
-/// they will be (the originals an open Offset card leaves uncut). Returns
-/// what was drawn.
+/// they will be (the originals an open Offset card leaves uncut).
+/// `shape_drag` moves the lines of the given base rings of the object
+/// inside by its affine (a drag of picked shapes, see
+/// [`inside::shape_drag_preview`]). Returns what was drawn.
 #[allow(
     clippy::too_many_arguments,
     reason = "each is one input of the drawing"
@@ -1632,6 +1698,7 @@ pub(crate) fn draw_objects(
     hidden: Option<u64>,
     uncut: &[u64],
     extra: impl Fn(u64) -> Option<kurbo::Affine>,
+    shape_drag: Option<&(Vec<usize>, kurbo::Affine)>,
 ) -> super::cutview::Drawn {
     use super::cutview::Look;
     let (cut_preview, cut) = match layer {
@@ -1700,7 +1767,23 @@ pub(crate) fn draw_objects(
         };
         let base = kurbo::Affine::translate(o.transform.center_mm.to_vec2());
         let place = drag.map_or(base, |p| p * base);
+        // The picked shapes being dragged inside this object, and the
+        // base ring of each line.
+        let shapes = shape_drag
+            .filter(|_| snap.inside.as_ref().is_some_and(|v| v.id == o.id))
+            .zip(o.shape.ring_map.as_ref());
         for line in &o.shape.lines {
+            let place = match shapes {
+                Some(((rings, a), map))
+                    if map
+                        .get(line.path)
+                        .and_then(|r| r.get(line.ring))
+                        .is_some_and(|ring| rings.binary_search(ring).is_ok()) =>
+                {
+                    *a * place
+                }
+                _ => place,
+            };
             // As cut: what is cut is in the cut colour, the rest keeps
             // its own.
             let colour = if as_cut && o.is_cut() && !faint {
@@ -2086,35 +2169,50 @@ fn draw_selection(
         let r = st.view.rect_to_screen(gb).expand(4.0);
         dashed_rect(painter, r, Stroke::new(1.0, pick.gamma_multiply(0.8)));
     }
-    let b = live_box(snap, st)?;
-    let r = st.view.rect_to_screen(b);
-    // Inside an object: its box dashed, the picked shapes' box solid,
-    // and no handles.
-    if let Some(v) = &snap.inside {
+    // Inside an object: its box dashed, and the picked shapes' box (where
+    // a drag has it) with the handles.
+    if snap.inside.is_some() {
+        let ids: Vec<u64> = snap.selection.iter().copied().collect();
+        let r = st.view.rect_to_screen(snap.box_of(&ids)?);
         dashed_rect(painter, r, Stroke::new(1.0, pick.gamma_multiply(0.8)));
-        if let Some(p) = v.view.box_of(&v.picked) {
-            let p = st.view.rect_to_screen(p);
-            painter.rect_stroke(
-                p,
-                0.0,
-                Stroke::new(SELECTION_STROKE, pick),
-                egui::StrokeKind::Outside,
-            );
+        if inside::picks(snap).is_some()
+            && let Some(b) = live_box(snap, st)
+        {
+            draw_handles(painter, snap, st, b, pick);
         }
         return Some(r);
     }
+    let b = live_box(snap, st)?;
+    let r = st.view.rect_to_screen(b);
     if selection_look(snap) == SelectionLook::Hidden {
         // Hidden: a dashed box to find it by, nothing to grab.
         let r = hidden_box(r);
         dashed_rect(painter, r, Stroke::new(1.5, pick));
         return Some(r);
     }
+    draw_handles(painter, snap, st, b, pick);
+    Some(r)
+}
+
+/// The selection box `b` (mm), solid, with the handles it has.
+fn draw_handles(
+    painter: &egui::Painter,
+    snap: &Snapshot,
+    st: &PrepareState,
+    b: kurbo::Rect,
+    pick: Color32,
+) {
+    let r = st.view.rect_to_screen(b);
     painter.rect_stroke(
         r,
         0.0,
         Stroke::new(SELECTION_STROKE, pick),
         egui::StrokeKind::Outside,
     );
+    // A hidden object inside has no handles for its shapes either.
+    if selection_look(snap) != SelectionLook::Handles {
+        return;
+    }
     let grips = grips(snap);
     for (i, c) in handle_points(b).into_iter().enumerate() {
         if grip_shown(grips, i, r) {
@@ -2122,7 +2220,6 @@ fn draw_selection(
             painter.rect_filled(h, 1.0, pick);
         }
     }
-    Some(r)
 }
 
 /// A rectangle drawn dashed, side by side, each side starting with a
@@ -2166,8 +2263,12 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
         return;
     }
     let Some(at) = resp.hover_pos() else { return };
-    // Inside an object, over a hidden shape: how to bring it back.
-    if let (Some(inside::Under::Shape(r)), Some(v)) = (st.under, &snap.inside) {
+    let hit = hit_test_memo(snap, &st.view, &st.hit_memo, at);
+    // Inside an object, over a hidden shape: how to bring it back. The
+    // handles of the picked shapes come first.
+    if let (Some(inside::Under::Shape(r)), Some(v)) = (st.under, &snap.inside)
+        && !matches!(hit, Hit::Handle(_) | Hit::Rotate(_))
+    {
         if v.view
             .index
             .ring_of(r)
@@ -2177,7 +2278,6 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
         }
         return;
     }
-    let hit = hit_test_memo(snap, &st.view, &st.hit_memo, at);
     match look(hit, ui.input(|i| i.modifiers)) {
         Look::Resize(i) => ui.ctx().set_cursor_icon(handle_cursor(i)),
         Look::Rotate => st.rotate_cursor = Some(at),
@@ -2344,7 +2444,9 @@ fn nudge_step(key: egui::Key, modifiers: egui::Modifiers) -> Option<kurbo::Vec2>
 /// The arrow keys move the selection through `object.move`. The presses
 /// of one frame add up to one move. A held key (key repeat) and presses
 /// less than [`NUDGE_BURST`] apart on the same objects share one
-/// `coalesce_key`, so the engine keeps the burst as one undo step. The
+/// `coalesce_key`, so the engine keeps the burst as one undo step. Inside
+/// an object they move the picked shapes (`shape.move`, whose coalesce
+/// also compares the shapes), and nothing while none is picked. The
 /// caller checks that no text field has the keyboard.
 pub(crate) fn nudge_keys(
     ctx: &egui::Context,
@@ -2382,6 +2484,10 @@ pub(crate) fn nudge_keys(
     let Some(repeat) = first_repeat else {
         return;
     };
+    let shapes = inside::picks(snap);
+    if snap.inside.is_some() && shapes.is_none() {
+        return;
+    }
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
     let burst = match &st.nudge {
         Some(n)
@@ -2400,18 +2506,26 @@ pub(crate) fn nudge_keys(
         burst,
         last: now,
     });
-    if delta.hypot() > 1e-12 {
-        actions.push(Action::run(
-            snap.doc_id,
-            "object.move",
-            json!({
-                "ids": ids,
-                "dx_mm": delta.x,
-                "dy_mm": delta.y,
-                "coalesce_key": format!("nudge-{burst}"),
-            }),
-        ));
+    if delta.hypot() <= 1e-12 {
+        return;
     }
+    let by = json!({
+        "dx_mm": delta.x,
+        "dy_mm": delta.y,
+        "coalesce_key": format!("nudge-{burst}"),
+    });
+    actions.push(match shapes {
+        Some((v, refs)) => Action::run(
+            snap.doc_id,
+            "shape.move",
+            inside::shape_params(v.id, refs, by),
+        ),
+        None => {
+            let mut p = by;
+            p["ids"] = json!(ids);
+            Action::run(snap.doc_id, "object.move", p)
+        }
+    });
 }
 
 // ---------------------------------------------------------------- pointer
@@ -2538,7 +2652,31 @@ fn pointer(
             .or(resp.interact_pointer_pos())
             .unwrap_or_default();
         let mm = st.view.screen_to_mm(origin);
-        let hit = hit_test_memo(snap, &st.view, &st.hit_memo, origin);
+        let mut hit = hit_test_memo(snap, &st.view, &st.hit_memo, origin);
+        // Inside an object a press picks what a click there picks (see
+        // `click_at`); the handles and the rotate zone of the picked
+        // shapes come first.
+        let mut inside_drag = None;
+        if st.inside.is_some()
+            && snap.inside.is_some()
+            && !matches!(hit, Hit::Handle(_) | Hit::Rotate(_))
+        {
+            match under_inside(snap, st, origin) {
+                // On the banner: nothing drags.
+                None => inside_drag = Some(None),
+                Some(inside::Under::Shape(r)) => {
+                    let toggle = help::held(mods, PrepareKey::ToggleInSelection);
+                    inside_drag = Some(shape_move_drag(snap, st, r, toggle, mm));
+                }
+                // A drag from the empty mat picks nothing (see the drop).
+                Some(inside::Under::Mat) => hit = Hit::Nothing,
+                // Over another object: leave, and drag it as outside.
+                Some(inside::Under::Other { leaf, .. }) => {
+                    inside::leave(st);
+                    hit = Hit::Object(leaf);
+                }
+            }
+        }
         let lasso_tool = st.select_tool == SelectTool::Lasso;
         // The box or lasso: Option (Alt) at the start draws a lasso; Shift
         // flips what it picks.
@@ -2551,71 +2689,77 @@ fn pointer(
                 lasso: lasso.then(|| vec![mm]),
             })
         };
-        st.drag = match hit {
-            // The Lasso tool lassos from over objects too, so a packed
-            // layout can be picked from; handles and the rotate zone keep
-            // their meaning.
-            Hit::Object(_) if lasso_tool => frame(true),
-            // The rotate zone, or a corner with Cmd (macOS) or Ctrl held.
-            Hit::Rotate(_) | Hit::Handle(_) if look(hit, mods) == Look::Rotate => {
-                rotate_drag(snap, mm)
-            }
-            Hit::Handle(i) if grips(snap) == Grips::Sides => {
-                let b = selection_box(snap).expect("a handle needs a selection");
-                let id = *snap.selection.iter().next().expect("one pattern");
-                let d = Drag::PatternSize {
-                    doc_id,
-                    id,
-                    handle: i,
-                    start: b,
-                    current: handle_points(b)[i],
-                    snapped: None,
-                };
-                // Builds the width table if no command has yet (once per
-                // test set); every later frame only looks it up.
-                pattern_drag_layout(snap, &d);
-                Some(d)
-            }
-            Hit::Handle(i) => {
-                let b = selection_box(snap).expect("a handle needs a selection");
-                let ids: Vec<u64> = snap.selection.iter().copied().collect();
-                Some(Drag::Scale {
-                    doc_id,
-                    free: free_aspect(snap, &ids),
-                    ids,
-                    handle: i,
-                    start: b,
-                    current: handle_points(b)[i],
-                    keep: st.fields.keep_aspect,
-                    flip: false,
-                    centre: false,
-                    snapped: None,
-                })
-            }
-            Hit::Object(id) => {
-                // Cmd (Ctrl) picks one member and drags it alone, even out
-                // of a selected group.
-                let ids: Vec<u64> = if snap.selection.contains(&id) && !deep_click(mods) {
-                    snap.selection.iter().copied().collect()
-                } else {
-                    let (ids, inside) = pick(snap, st, id, deep_click(mods));
-                    st.entered = inside.map(|g| (doc_id, g));
-                    actions.push(Action::run(doc_id, "object.select", json!({ "ids": ids })));
-                    ids
-                };
-                Some(Drag::Move {
-                    doc_id,
-                    ids,
-                    start: mm,
-                    current: mm,
-                    offset: kurbo::Vec2::ZERO,
-                })
-            }
-            // Option (Alt) alone: AltGr on Windows and Linux keyboards
-            // reports Ctrl+Alt and must not start a lasso.
-            Hit::Rotate(_) | Hit::Nothing => frame(
-                lasso_tool || (help::held(mods, PrepareKey::Lasso) && !mods.ctrl && !mods.command),
-            ),
+        st.drag = match inside_drag {
+            Some(d) => d,
+            None => match hit {
+                // The Lasso tool lassos from over objects too, so a packed
+                // layout can be picked from; handles and the rotate zone keep
+                // their meaning.
+                Hit::Object(_) if lasso_tool => frame(true),
+                // The rotate zone, or a corner with Cmd (macOS) or Ctrl held.
+                Hit::Rotate(_) | Hit::Handle(_) if look(hit, mods) == Look::Rotate => {
+                    rotate_drag(snap, mm)
+                }
+                Hit::Handle(i) if grips(snap) == Grips::Sides => {
+                    let b = selection_box(snap).expect("a handle needs a selection");
+                    let id = *snap.selection.iter().next().expect("one pattern");
+                    let d = Drag::PatternSize {
+                        doc_id,
+                        id,
+                        handle: i,
+                        start: b,
+                        current: handle_points(b)[i],
+                        snapped: None,
+                    };
+                    // Builds the width table if no command has yet (once per
+                    // test set); every later frame only looks it up.
+                    pattern_drag_layout(snap, &d);
+                    Some(d)
+                }
+                Hit::Handle(i) => {
+                    let b = selection_box(snap).expect("a handle needs a selection");
+                    let ids: Vec<u64> = snap.selection.iter().copied().collect();
+                    Some(Drag::Scale {
+                        doc_id,
+                        free: free_aspect(snap, &ids),
+                        ids,
+                        handle: i,
+                        start: b,
+                        current: handle_points(b)[i],
+                        keep: st.fields.keep_aspect,
+                        flip: false,
+                        centre: false,
+                        snapped: None,
+                        shapes: inside::picks_now(snap),
+                    })
+                }
+                Hit::Object(id) => {
+                    // Cmd (Ctrl) picks one member and drags it alone, even out
+                    // of a selected group.
+                    let ids: Vec<u64> = if snap.selection.contains(&id) && !deep_click(mods) {
+                        snap.selection.iter().copied().collect()
+                    } else {
+                        let (ids, inside) = pick(snap, st, id, deep_click(mods));
+                        st.entered = inside.map(|g| (doc_id, g));
+                        actions.push(Action::run(doc_id, "object.select", json!({ "ids": ids })));
+                        ids
+                    };
+                    Some(Drag::Move {
+                        doc_id,
+                        ids,
+                        start: mm,
+                        current: mm,
+                        offset: kurbo::Vec2::ZERO,
+                        shapes: None,
+                    })
+                }
+                // Option (Alt) alone: AltGr on Windows and Linux keyboards
+                // reports Ctrl+Alt and must not start a lasso.
+                Hit::Rotate(_) | Hit::Nothing => frame(
+                    lasso_tool
+                        || (help::held(mods, PrepareKey::Lasso) && !mods.ctrl && !mods.command),
+                ),
+            },
         };
     }
     if let Some(p) = resp.interact_pointer_pos() {
@@ -2661,12 +2805,22 @@ fn pointer(
     }
     if resp.drag_stopped() {
         match st.drag.take() {
+            Some(
+                d @ Drag::Move {
+                    shapes: Some(_), ..
+                },
+            ) => {
+                if let Some(a) = inside::release_action(&d) {
+                    actions.push(a);
+                }
+            }
             Some(Drag::Move {
                 doc_id,
                 ids,
                 start,
                 current,
                 offset,
+                shapes: None,
             }) => {
                 let d = current - start + offset;
                 if d.hypot() > 1e-9 {
@@ -2743,6 +2897,37 @@ fn pointer(
     }
 }
 
+/// A drag inside an object that starts on its shape `r` at `mm`: it moves
+/// the picked shapes when `r` is one of them; else `r` is picked first
+/// (with `toggle`, Shift, added to the pick) and moves with the pick.
+fn shape_move_drag(
+    snap: &Snapshot,
+    st: &mut PrepareState,
+    r: flatcraft_core::shapes::ShapeRef,
+    toggle: bool,
+    mm: kurbo::Point,
+) -> Option<Drag> {
+    let v = snap.inside.as_ref()?;
+    let refs = if v.picked.contains(&r) {
+        v.picked.clone()
+    } else {
+        inside::click_shape(st, snap, r, toggle);
+        if toggle {
+            v.picked.iter().copied().chain([r]).collect()
+        } else {
+            vec![r]
+        }
+    };
+    Some(Drag::Move {
+        doc_id: snap.doc_id,
+        ids: vec![v.id],
+        start: mm,
+        current: mm,
+        offset: kurbo::Vec2::ZERO,
+        shapes: Some(refs),
+    })
+}
+
 /// A click at `p`: picks what is under it (`deep` goes into its group),
 /// or clears the selection on the empty mat. With `toggle` (Shift) the
 /// picked object or group flips in or out of the selection instead, and
@@ -2766,6 +2951,15 @@ fn click_at(
     let doc_id = snap.doc_id;
     let mut hit = None;
     if st.inside.is_some() && snap.inside.is_some() {
+        // A click on a handle or the rotate zone of the picked shapes
+        // changes nothing, as outside.
+        if matches!(
+            hit_test_memo(snap, &st.view, &st.hit_memo, p),
+            Hit::Handle(_) | Hit::Rotate(_)
+        ) && !deep
+        {
+            return;
+        }
         match under_inside(snap, st, p) {
             // On the banner.
             None => return,
@@ -2856,6 +3050,9 @@ fn goes_inside(snap: &Snapshot, st: &PrepareState, id: u64) -> bool {
 /// anything: one factor when it keeps the shape (several objects as one
 /// group), else the new width and height of the one object.
 fn scale_action(d: &Drag) -> Option<Action> {
+    if inside::drag_shapes(d).is_some() {
+        return inside::release_action(d);
+    }
     let Drag::Scale {
         doc_id, ids, start, ..
     } = d
