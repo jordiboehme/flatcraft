@@ -62,52 +62,62 @@ fn need(o: &Object) -> Need {
 /// empty leave the base and no edits (`shapes: None`). `Some` only when
 /// the base is new and at least one edit was not found on it.
 pub fn rebuild(o: &mut Object) -> Option<Reset> {
-    let (base, index, edits, reset) = match need(o) {
-        Need::Nothing => return None,
+    let shapes = o.shapes.as_ref()?;
+    match need(o) {
+        Need::Nothing => None,
+        Need::NewBase if shapes.edits.is_empty() => {
+            write_base(o, o.geometry.clone());
+            None
+        }
         Need::NewBase => {
             let base = o.geometry.clone();
             let index = index_of(&base);
-            let old = &o.shapes.as_ref()?.edits;
-            let matched = rematch(old, &index);
+            let matched = rematch(&shapes.edits, &index);
             let reset = (matched.reset > 0).then_some(Reset {
                 reset: matched.reset,
                 kept: matched.kept,
             });
-            (base, index, matched.edits, reset)
+            write(o, base, index, matched.edits);
+            reset
         }
         Need::Edits => {
-            let shapes = o.shapes.as_ref()?;
             let built = shapes.basis.0.as_ref()?;
-            (
-                built.base.clone(),
-                built.index.clone(),
-                shapes.edits.clone(),
-                None,
-            )
+            let (base, index) = (built.base.clone(), built.index.clone());
+            let edits = shapes.edits.clone();
+            write(o, base, index, edits);
+            None
         }
-    };
-    write(o, base, index, edits);
-    reset
+    }
+}
+
+/// Sets a missing frame to the box of `base`. Until the first write the
+/// geometry is the base, so that box is where the object is placed from:
+/// nothing moves.
+fn fix_frame(o: &mut Object, base_bounds: Rect) {
+    if o.frame == Rect::ZERO {
+        o.frame = base_bounds;
+    }
+}
+
+/// Puts `base` back into `o`, anchored to its frame, and drops its edits.
+fn write_base(o: &mut Object, base: Arc<Vec<CutPath>>) {
+    let base_bounds = bounds(&base).unwrap_or(Rect::ZERO);
+    fix_frame(o, base_bounds);
+    o.share_geometry_anchored(base, base_bounds, o.frame);
+    o.shapes = None;
 }
 
 /// Writes `edits` on `base` (whose index is `index`) into `o`, anchored to
 /// its frame; the base itself and no edits when `edits` is empty.
 fn write(o: &mut Object, base: Arc<Vec<CutPath>>, index: Arc<ShapeIndex>, edits: Vec<ShapeEdit>) {
-    let base_bounds = bounds(&base).unwrap_or(Rect::ZERO);
-    if o.frame == Rect::ZERO {
-        // Until the first write the geometry is the base, so its bounds
-        // are where the object is placed from: nothing moves.
-        o.frame = base_bounds;
-    }
-    let frame = o.frame;
     if edits.is_empty() {
-        o.share_geometry_anchored(base, base_bounds, frame);
-        o.shapes = None;
+        write_base(o, base);
         return;
     }
+    fix_frame(o, bounds(&base).unwrap_or(Rect::ZERO));
     let applied = apply(&base, &index, &edits);
     let edited_bounds = bounds(&applied.paths).unwrap_or(Rect::ZERO);
-    o.share_geometry_anchored(Arc::new(applied.paths), edited_bounds, frame);
+    o.share_geometry_anchored(Arc::new(applied.paths), edited_bounds, o.frame);
     let written = o.geometry.clone();
     if let Some(shapes) = o.shapes.as_mut() {
         shapes.edits = edits.clone();
