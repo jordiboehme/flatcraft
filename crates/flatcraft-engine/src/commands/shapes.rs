@@ -1,21 +1,29 @@
 //! The shapes inside one object: `object.shapes` lists them or picks the
 //! one at a point, `shape.move`, `shape.scale` and `shape.rotate` change
 //! them, `shape.hide`, `shape.show` and `shape.reset` hide them or put them
-//! back, and the checks every shape command shares.
+//! back, `object.break_apart` splits objects into one object per shape,
+//! and the checks every shape command shares.
 
-use flatcraft_core::document::{Object, ObjectId, Source};
+use std::sync::Arc;
+
+use flatcraft_core::document::{Document, Object, ObjectId, Source};
+use flatcraft_core::geometry::{self, CutPath};
+use flatcraft_core::offset::OffsetSource;
 use flatcraft_core::shapes::{ShapeEdit, ShapeIndex, ShapeRef, is_identity};
 use flatcraft_path::containment::signed_area;
-use kurbo::{Affine, Point, Rect, Vec2};
+use kurbo::{Affine, Point, Rect, Shape, Vec2};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::object::{About, Anchor, check_angle};
-use super::{command, normalize_deg};
+use super::{command, ids_json, normalize_deg, resolve_ids};
+use crate::memo;
+use crate::offset::object::rebase;
 use crate::session::{CommandError, Origin, Session};
 use crate::shapes::apply::{edit_of, is_hidden};
 use crate::shapes::edit::{MIN_SHAPE_MM, reset, set_hidden, transform};
+use crate::shapes::part::{MAX_PARTS, hidden_shapes, page_of, part_svg, parts};
 use crate::shapes::view::{PICK_REACH_MM, SAME_TURN_DEG, ShapesView, index_now, view_of};
 
 /// Refused: the object is a test pattern.
@@ -32,6 +40,27 @@ pub const GROUP: &str = "Shapes belong to one object. Give the id of an object, 
 pub const TURNED: &str = "A turned shape keeps its proportions: change width and height together, or turn it back to a multiple of 90 degrees first.";
 /// Refused: a factor or size that is not a finite number above 0.
 pub const NOT_POSITIVE: &str = "The new size must be a number above 0.";
+
+/// Not broken apart: the object is a linked outline.
+pub const BREAK_OUTLINE: &str = "An outline follows its original. Detach it first.";
+
+/// Refused: the object `name` has no rings, so no shapes.
+pub fn no_lines(name: &str) -> String {
+    format!("'{name}' has no lines, so it has no shapes.")
+}
+
+/// Not broken apart: the object `name` has one part only.
+pub fn break_single(name: &str) -> String {
+    format!("'{name}' has only one shape, so there is nothing to break apart.")
+}
+
+/// Not broken apart: the object `name` would give `n` parts, more than
+/// [`MAX_PARTS`].
+pub fn break_too_many(name: &str, n: usize) -> String {
+    format!(
+        "'{name}' has {n} shapes. Break apart makes at most {MAX_PARTS} objects. Trace again with a larger despeckle, or hide the small shapes first."
+    )
+}
 
 /// Refused: the change makes a shape of `name` smaller than
 /// [`MIN_SHAPE_MM`].
@@ -89,9 +118,7 @@ pub fn target(s: &Session, id: u64) -> Result<(ObjectId, ShapesView), CommandErr
     if matches!(o.source, Source::Raster { .. }) && o.geometry.is_empty() {
         return Err(CommandError::Refused(NOT_TRACED.into()));
     }
-    let view = view_of(o).ok_or_else(|| {
-        CommandError::Refused(format!("'{}' has no lines, so it has no shapes.", o.name))
-    })?;
+    let view = view_of(o).ok_or_else(|| CommandError::Refused(no_lines(&o.name)))?;
     Ok((oid, view))
 }
 
@@ -730,4 +757,215 @@ command!(
     params: ShapeResetParams,
     run: run_shape_reset,
     description: "Puts shapes or holes of one object back where, how big and how turned the picture or file has them: the ones shapes lists, as object.shapes numbers them ({shape} brings its holes back too, {shape, hole} one hole), or with shapes left out or empty every shape and hole. An island in a hole is a shape of its own and keeps its own change unless it is given too. Hidden ones stay hidden, unless show is true: then they are shown again too, so shape.reset {id, show: true} is Reset all in one step. One undo step; a call that changes nothing records none. Linked copies (see object.copies) share their shapes and change in the same step. Refused, and nothing changes, for a group id, a test pattern, a linked outline, a picture not traced yet, an object without lines, and a shape or hole that does not exist. Returns {id, shapes: [{shape, hole?}] (the shapes given, or with none given the ones that changed), hidden (how many shapes and holes of the object are hidden themselves now)}.",
+);
+
+// ---------------------------------------------------------------- object.break_apart
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BreakApartParams {
+    /// Objects or groups to break apart; a group stands for every object
+    /// in it. Empty or left out means the current selection.
+    #[serde(default)]
+    pub ids: Vec<u64>,
+}
+
+/// The parts of `o`, or why it cannot be broken apart: the checks of
+/// [`target`], then one part only or more than [`MAX_PARTS`].
+fn breakable(o: &Object) -> Result<Vec<Vec<CutPath>>, String> {
+    if o.test_pattern.is_some() {
+        return Err(PATTERN.into());
+    }
+    if o.offset.is_some() {
+        return Err(BREAK_OUTLINE.into());
+    }
+    if matches!(o.source, Source::Raster { .. }) && o.geometry.is_empty() {
+        return Err(NOT_TRACED.into());
+    }
+    if index_now(o).rings.is_empty() {
+        return Err(no_lines(&o.name));
+    }
+    let parts = parts(o);
+    match parts.len() {
+        0 | 1 => Err(break_single(&o.name)),
+        n if n > MAX_PARTS => Err(break_too_many(&o.name, n)),
+        _ => Ok(parts),
+    }
+}
+
+/// One part, ready to become an object.
+struct Part {
+    /// Its number in reading order, 1-based.
+    number: usize,
+    /// Its paths in the original's local mm.
+    paths: Vec<CutPath>,
+    /// Its page in the original's local mm.
+    page: Rect,
+    bytes: Arc<[u8]>,
+    /// The import of `bytes`.
+    import: memo::Svg,
+}
+
+/// An object to break, with its parts in base order.
+struct Breaking {
+    id: ObjectId,
+    parts: Vec<Part>,
+    dropped_hidden: usize,
+}
+
+/// The parts of `o` built and imported, numbered in reading order: by the
+/// placed box of each part's paths (stroke not counted), its top-left
+/// rounded to 0.01 mm, top first, then left.
+fn plan(o: &Object, parts: Vec<Vec<CutPath>>) -> Result<Breaking, CommandError> {
+    let placement = o.transform.affine(o.local_bounds);
+    let mut out = Vec::with_capacity(parts.len());
+    let mut corners = Vec::with_capacity(parts.len());
+    for paths in parts {
+        let bounds = geometry::bounds(&paths).unwrap_or(Rect::ZERO);
+        let page = page_of(bounds);
+        let bytes: Arc<[u8]> = Arc::from(part_svg(&paths, page).into_bytes());
+        let import = memo::svg(&bytes, memo::Fonts::ForDocument).map_err(|e| {
+            CommandError::Failed(format!(
+                "internal: a part of '{}' does not import: {e}",
+                o.name
+            ))
+        })?;
+        let placed = paths
+            .iter()
+            .map(|p| (placement * p.path.clone()).bounding_box())
+            .reduce(|a, b| a.union(b))
+            .unwrap_or(Rect::ZERO);
+        let key = |v: f64| (v * 100.0).round() as i64;
+        corners.push((key(placed.y0), key(placed.x0)));
+        out.push(Part {
+            number: 0,
+            paths,
+            page,
+            bytes,
+            import,
+        });
+    }
+    let mut reading: Vec<usize> = (0..out.len()).collect();
+    reading.sort_by_key(|&k| corners[k]);
+    for (n, k) in reading.into_iter().enumerate() {
+        out[k].number = n + 1;
+    }
+    Ok(Breaking {
+        id: o.id,
+        parts: out,
+        dropped_hidden: hidden_shapes(o),
+    })
+}
+
+/// Replaces the object `b.id` with its parts, in its place in the document
+/// and in a new group named after it, where it was in the tree. Every
+/// linked outline that lists it lists the parts instead. Returns the group
+/// and the parts in base order.
+fn break_one(doc: &mut Document, b: Breaking) -> (ObjectId, Vec<ObjectId>) {
+    let orig = doc.get(b.id).expect("checked above").clone();
+    let placement = orig.transform.affine(orig.local_bounds);
+    let mut ids = Vec::with_capacity(b.parts.len());
+    for part in b.parts {
+        let name = format!("{} {}", orig.name, part.number);
+        let source = Source::Svg {
+            name: format!("{name}.svg"),
+            bytes: part.bytes,
+        };
+        let id = doc.add(name, source, part.paths);
+        let o = doc.get_mut(id).expect("added above");
+        o.transform = orig.transform;
+        o.transform.center_mm = placement * o.local_bounds.center();
+        o.frame = part.page;
+        o.visible = orig.visible;
+        o.cut_enabled = orig.cut_enabled;
+        o.cut = orig.cut;
+        o.keep = orig.keep;
+        o.parent = orig.parent;
+        // Local 0,0 at the page's top-left, then the geometry its own SVG
+        // gives, so an open or a reload builds the same in the same place.
+        rebase(o);
+        let (import, paths) = part.import;
+        let bounds = geometry::bounds(&paths).unwrap_or(Rect::ZERO);
+        o.share_geometry_anchored(paths, bounds, import.page_frame_mm);
+        ids.push(id);
+    }
+    let at = doc
+        .objects
+        .iter()
+        .position(|o| o.id == b.id)
+        .expect("checked above");
+    let parts = doc.objects.split_off(doc.objects.len() - ids.len());
+    doc.objects.splice(at..=at, parts);
+    let group = doc.group(&ids, orig.name.clone());
+    for o in &mut doc.objects {
+        if let Some(offset) = o.offset.as_mut()
+            && offset.sources.iter().any(|s| s.object == b.id)
+        {
+            offset.sources = std::mem::take(&mut offset.sources)
+                .into_iter()
+                .flat_map(|s| {
+                    if s.object == b.id {
+                        ids.iter().map(|&object| OffsetSource { object }).collect()
+                    } else {
+                        vec![s]
+                    }
+                })
+                .collect();
+        }
+    }
+    (group, ids)
+}
+
+fn run_break_apart(s: &mut Session, p: BreakApartParams, _: Origin) -> Result<Value, CommandError> {
+    let given = resolve_ids(s, &p.ids)?;
+    let mut skipped: Vec<(ObjectId, String)> = Vec::new();
+    let mut planned = Vec::new();
+    for id in given {
+        let o = s
+            .doc()
+            .document
+            .get(id)
+            .ok_or_else(|| CommandError::NotFound(format!("no object with id {}", id.0)))?;
+        match breakable(o) {
+            Ok(parts) => planned.push(plan(o, parts)?),
+            Err(why) => skipped.push((id, why)),
+        }
+    }
+    if planned.is_empty() {
+        let why = skipped.into_iter().next().map(|(_, why)| why);
+        return Err(CommandError::Refused(why.unwrap_or_default()));
+    }
+
+    let st = s.doc_mut();
+    let mut broken = Vec::with_capacity(planned.len());
+    let mut selection = std::collections::BTreeSet::new();
+    for b in planned {
+        let (from, dropped) = (b.id, b.dropped_hidden);
+        let (group, parts) = break_one(&mut st.document, b);
+        selection.extend(parts.iter().copied());
+        broken.push(json!({
+            "from": from.0,
+            "group": group.0,
+            "parts": ids_json(&parts),
+            "dropped_hidden": dropped,
+        }));
+    }
+    // A linked copy left alone in its group is linked no more.
+    st.document.dissolve_lonely_groups();
+    st.selection = selection;
+    let skipped: Vec<Value> = skipped
+        .into_iter()
+        .map(|(id, why)| json!({ "id": id.0, "why": why }))
+        .collect();
+    Ok(json!({ "broken": broken, "skipped": skipped }))
+}
+
+command!(
+    ObjectBreakApart,
+    id: "object.break_apart",
+    title: "Break apart",
+    mutates: true,
+    params: BreakApartParams,
+    run: run_break_apart,
+    description: "Splits objects into separate objects, one per shape (as object.shapes lists them), in one undo step (the window's Break apart). ids are objects or groups (a group stands for every object in it, at any depth); an empty list means the current selection. Each object breaks into its own new group named after it, which takes the object's place: in its group, if it had one, and in the drawing order. A part is a shape with its holes, so the cut does not change; an island in a hole is a part of its own; outer lines of one path that cross stay one part. Shape changes are kept in the parts. Hidden shapes are left out and counted; a hidden hole stays filled. Parts are named \"<name> 1\" to \"<name> n\" in reading order on the mat (top to bottom, then left to right), sit in the group in the file's order, and keep the object's cut options, keep mode, visibility and Cut switch. They are plain shapes: no file link, no linked copies, no shape changes, and a retrace or reload no longer applies. Only the given linked copies break; the others stay linked. An outline that follows the object follows all its parts. The parts become the selection. An object that cannot be broken is left as it is and listed in skipped: a test pattern, a linked outline (detach it first), a picture not traced yet, an object without lines, an object with only one shape, and one with more than 500 shapes. Refused, and nothing changes, when none of them can be broken, with the first one's reason. Returns {broken: [{from (the object's id, now gone), group (the new group), parts: [id] (in the file's order), dropped_hidden (hidden shapes left out)}], skipped: [{id, why}]}.",
 );

@@ -4,12 +4,11 @@
 
 mod common;
 
-use common::{DONKEY, dirs, import_svg, run, session};
+use common::{DONKEY, cut_points, dirs, import_svg, move_in, run, session, weed_paths};
 use flatcraft_core::document::ObjectId;
 use flatcraft_engine::export;
-use flatcraft_engine::job::{self, JobInput};
+use flatcraft_engine::job::JobInput;
 use flatcraft_engine::session::Session;
-use flatcraft_path::ToolpathKind;
 use kurbo::{Point, Rect};
 use serde_json::{Value, json};
 
@@ -37,18 +36,6 @@ fn issues(s: &mut Session, code: &str) -> Vec<Value> {
         .collect()
 }
 
-/// Every point the cut toolpaths of the job go through.
-fn cut_points(s: &Session) -> Vec<Point> {
-    job::build(s)
-        .unwrap()
-        .plan
-        .toolpaths
-        .iter()
-        .filter(|t| t.kind == ToolpathKind::Cut)
-        .flat_map(|t| t.points.iter().copied())
-        .collect()
-}
-
 /// Every point the export draws.
 fn export_points(s: &Session) -> Vec<Point> {
     let input = JobInput::of(s).unwrap();
@@ -59,34 +46,6 @@ fn export_points(s: &Session) -> Vec<Point> {
         .flat_map(|o| o.shapes.iter())
         .flat_map(|sh| sh.points.iter().copied())
         .collect()
-}
-
-/// The weed toolpaths of the job, as point lists.
-fn weed_paths(s: &Session) -> Vec<Vec<Point>> {
-    let built = job::build(s).unwrap();
-    assert!(
-        !built.warnings.iter().any(|w| w.starts_with("The weed box")),
-        "{:?}",
-        built.warnings
-    );
-    built
-        .plan
-        .toolpaths
-        .iter()
-        .filter(|t| t.kind == ToolpathKind::Weed)
-        .map(|t| t.points.clone())
-        .collect()
-}
-
-/// Moves object `id` well inside the cutting area, so a weed box fits.
-fn move_in(s: &mut Session, id: u64) {
-    let area = &run(s, "document.state", json!({}))["cutting_area_mm"];
-    let (x, y) = (area["x0"].as_f64().unwrap(), area["y0"].as_f64().unwrap());
-    run(
-        s,
-        "object.move",
-        json!({ "ids": [id], "x_mm": x + 20.0, "y_mm": y + 20.0 }),
-    );
 }
 
 fn weeding_on(s: &mut Session) {

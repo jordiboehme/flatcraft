@@ -82,6 +82,7 @@ static ALL: &[&dyn Command] = &[
     &shapes::ShapeHide,
     &shapes::ShapeShow,
     &shapes::ShapeReset,
+    &shapes::ObjectBreakApart,
     &group::ObjectGroup,
     &group::ObjectUngroup,
     &group::ObjectMoveToGroup,

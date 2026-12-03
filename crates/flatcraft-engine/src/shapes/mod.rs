@@ -25,6 +25,7 @@ pub mod apply;
 pub mod edit;
 pub mod index;
 pub mod matching;
+pub mod part;
 pub mod rebuild;
 pub mod view;
 

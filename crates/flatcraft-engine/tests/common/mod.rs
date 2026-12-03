@@ -158,3 +158,49 @@ pub fn placed_rings_of(o: &flatcraft_core::document::Object) -> Vec<Vec<kurbo::P
     }
     out
 }
+
+/// The cut toolpaths of the job, as point lists.
+pub fn cut_lines(s: &Session) -> Vec<Vec<kurbo::Point>> {
+    flatcraft_engine::job::build(s)
+        .unwrap()
+        .plan
+        .toolpaths
+        .iter()
+        .filter(|t| t.kind == flatcraft_path::ToolpathKind::Cut)
+        .map(|t| t.points.clone())
+        .collect()
+}
+
+/// Every point the cut toolpaths of the job go through.
+pub fn cut_points(s: &Session) -> Vec<kurbo::Point> {
+    cut_lines(s).into_iter().flatten().collect()
+}
+
+/// The weed toolpaths of the job, as point lists. The job must have room
+/// for its weed box.
+pub fn weed_paths(s: &Session) -> Vec<Vec<kurbo::Point>> {
+    let built = flatcraft_engine::job::build(s).unwrap();
+    assert!(
+        !built.warnings.iter().any(|w| w.starts_with("The weed box")),
+        "{:?}",
+        built.warnings
+    );
+    built
+        .plan
+        .toolpaths
+        .iter()
+        .filter(|t| t.kind == flatcraft_path::ToolpathKind::Weed)
+        .map(|t| t.points.clone())
+        .collect()
+}
+
+/// Moves object `id` well inside the cutting area, so a weed box fits.
+pub fn move_in(s: &mut Session, id: u64) {
+    let area = &run(s, "document.state", serde_json::json!({}))["cutting_area_mm"];
+    let (x, y) = (area["x0"].as_f64().unwrap(), area["y0"].as_f64().unwrap());
+    run(
+        s,
+        "object.move",
+        serde_json::json!({ "ids": [id], "x_mm": x + 20.0, "y_mm": y + 20.0 }),
+    );
+}

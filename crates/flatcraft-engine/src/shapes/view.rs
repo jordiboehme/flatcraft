@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use flatcraft_core::document::{Object, ObjectId, Source};
+use flatcraft_core::geometry::CutPath;
 use flatcraft_core::shapes::{ShapeIndex, ShapeRef};
 use flatcraft_path::containment::{point_in_ring, signed_area};
 use kurbo::{Affine, ParamCurveNearest, Point, Rect};
@@ -99,6 +100,16 @@ pub fn index_now(o: &Object) -> Arc<ShapeIndex> {
     match o.shapes.as_ref().and_then(|s| s.basis.0.as_ref()) {
         Some(b) if Arc::ptr_eq(&b.written, &o.geometry) => b.index.clone(),
         _ => index_of(&o.geometry),
+    }
+}
+
+/// The base geometry of `o`: the last build's while the geometry is what
+/// that build wrote, else the geometry itself ([`index_now`] reads its
+/// rings).
+pub fn base_now(o: &Object) -> Arc<Vec<CutPath>> {
+    match o.shapes.as_ref().and_then(|s| s.basis.0.as_ref()) {
+        Some(b) if Arc::ptr_eq(&b.written, &o.geometry) => b.base.clone(),
+        _ => o.geometry.clone(),
     }
 }
 

@@ -269,7 +269,8 @@ fn apart(index: &ShapeIndex, edits: &[ShapeEdit], a: usize, b: usize) -> Vec<Sha
         .collect()
 }
 
-fn bounds_of(points: &[Point]) -> Rect {
+/// The box of `points`, which must not be empty.
+pub(crate) fn bounds_of(points: &[Point]) -> Rect {
     points
         .iter()
         .fold(Rect::from_points(points[0], points[0]), |b, p| {
@@ -286,7 +287,7 @@ fn segments(points: &[Point], closed: bool) -> impl Iterator<Item = (Point, Poin
 /// True if a line of `a` crosses a line of `b`: each meets the other's
 /// line on both of its sides. Lines that only touch or run along each
 /// other do not cross. Only segments within the other's box are tested.
-fn lines_cross(a: &[Point], a_closed: bool, b: &[Point], b_closed: bool) -> bool {
+pub(crate) fn lines_cross(a: &[Point], a_closed: bool, b: &[Point], b_closed: bool) -> bool {
     if a.is_empty() || b.is_empty() {
         return false;
     }
