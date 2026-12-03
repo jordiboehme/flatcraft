@@ -1215,7 +1215,7 @@ fn cut_body(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
 /// The id of the "How to read this test" section.
 pub const GUIDE_SECTION: &str = "cut.guide";
 /// The card of that section.
-pub const GUIDE_CARD: &str = "Shows when the job holds a FlatCraft test sheet. It lists every numbered test: what to look at, what it means, and which setting to change in which direction. The same guide is in the project notes, so you can print it.";
+pub const GUIDE_CARD: &str = "Shows when the job holds a FlatCraft test pattern. It lists every test by its number and name: what it looks like, what to look at, and which setting to change in which direction.";
 
 /// The heading of one test in the guide: "1 Peel test".
 pub fn guide_heading(t: &GuideTest) -> String {

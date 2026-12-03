@@ -231,14 +231,14 @@ pub struct GuideTest {
 /// The guide's title.
 pub const GUIDE_TITLE: &str = "How to read this test";
 /// The guide's first lines.
-pub const GUIDE_INTRO: &str = "Cut the pattern, then play detective: every test has its number cut next to it. Change one setting at a time and cut again on a fresh spot.";
+pub const GUIDE_INTRO: &str = "Cut the pattern, then play detective: you know each test on the sheet by its shape. The numbers are on the screen only, next to each test when the pattern holds several, and are never cut. Change one setting at a time and cut again on a fresh spot.";
 
 const fn gl(seen: &'static str, fix: &'static str, setting: GuideSetting) -> GuideLine {
     GuideLine { seen, fix, setting }
 }
 
 /// How to read each numbered test: the one source of the Cut panel's
-/// card and of the project notes.
+/// guide.
 pub const GUIDE: [GuideTest; 10] = [
     GuideTest {
         number: 1,
