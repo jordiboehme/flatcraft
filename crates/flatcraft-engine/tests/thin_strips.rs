@@ -257,3 +257,48 @@ fn a_visible_outline_reports_the_strip_in_the_check_and_the_job() {
         .count();
     assert_eq!(found, 1, "{preview}");
 }
+
+/// A 250 mm square outline drawn with a point every 0.5 mm, as a trace
+/// gives, with 289 small square hole paths well inside it and one more
+/// hole 0.1 mm above its bottom edge.
+fn many_holes() -> String {
+    let mut outline = String::from("M0 0");
+    for k in 1..=500 {
+        outline.push_str(&format!(" L{} 0", k as f64 * 0.5));
+    }
+    for k in 1..=500 {
+        outline.push_str(&format!(" L250 {}", k as f64 * 0.5));
+    }
+    for k in 1..=500 {
+        outline.push_str(&format!(" L{} 250", 250.0 - k as f64 * 0.5));
+    }
+    for k in 1..500 {
+        outline.push_str(&format!(" L0 {}", 250.0 - k as f64 * 0.5));
+    }
+    outline.push_str(" Z");
+    let mut svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"250mm\" height=\"250mm\" viewBox=\"0 0 250 250\">\n<path d=\"{outline}\" fill=\"#000\"/>\n"
+    );
+    for row in 0..17 {
+        for col in 0..17 {
+            let (x, y) = (10.0 + col as f64 * 12.0, 10.0 + row as f64 * 12.0);
+            svg.push_str(&format!(
+                "<path d=\"M{x} {y}H{}V{}H{x}Z\" fill=\"#000\"/>\n",
+                x + 2.0,
+                y + 2.0
+            ));
+        }
+    }
+    svg.push_str("<path d=\"M230 239.9H240V249.9H230Z\" fill=\"#000\"/>\n</svg>");
+    svg
+}
+
+#[test]
+fn many_hole_paths_find_the_one_strip() {
+    let d = dirs();
+    let mut s = session(&d);
+    import_svg(&mut s, "many", &many_holes());
+    let found = issues(&mut s, "thin_slivers");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["paths"], 1);
+}

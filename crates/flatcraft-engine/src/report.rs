@@ -1358,10 +1358,13 @@ fn thin_slivers(
 /// open and so never take part). A merged outline welds the paths, so
 /// there is no line between them; its thin joins are `weld_split`.
 ///
-/// Cost: the lines are flattened once; only pairs whose boxes, grown by
-/// `min_width`, meet are compared ([`touching_boxes`]), each with the
-/// grid of [`approach`], about linear in their points; the material test
-/// runs once per close pair, over every closed line of the object.
+/// Cost: the lines are flattened once. Only pairs whose boxes, grown by
+/// `min_width`, meet are compared ([`touching_boxes`]). For such a pair
+/// each line is first cut down to its segments near the other's box
+/// ([`near_runs`], a plain scan), so a hole well inside its shape costs one
+/// scan of the shape's line and nothing more; only what is left goes
+/// through the grid of [`approach`]. The material test runs once per close
+/// pair, over every closed line of the object.
 fn thin_strips(pieces: &[CutPiece], mode: CutMode, tolerance: f64, min_width: f64) -> usize {
     if mode == CutMode::MergedOutline || !(min_width.is_finite() && min_width > tolerance.max(0.0))
     {
@@ -1415,13 +1418,55 @@ fn thin_strips(pieces: &[CutPiece], mode: CutMode, tolerance: f64, min_width: f6
     touching_boxes(&boxes)
         .into_iter()
         .filter(|&(i, j)| rings[i].0 != rings[j].0)
-        .filter(
-            |&(i, j)| match approach(&rings[i].1, &rings[j].1, min_width) {
+        .filter(|&(i, j)| {
+            let (a, b) = (&rings[i].1, &rings[j].1);
+            // Only the stretches of each line near the other's box: a hole
+            // well inside its shape leaves nothing of the shape's line.
+            let (Some(a), Some(b)) = (
+                near_runs(a, b.bounds.inflate(min_width, min_width)),
+                near_runs(b, a.bounds.inflate(min_width, min_width)),
+            ) else {
+                return false;
+            };
+            match approach(&a, &b, min_width) {
                 Some((gap, p, q)) if gap > tolerance && gap < min_width => all.holds(p.midpoint(q)),
                 _ => false,
-            },
-        )
+            }
+        })
         .count()
+}
+
+/// The runs of segments of `lines` whose boxes meet `area`, as open
+/// lines; `None` when there is none. The closest approach to anything
+/// inside `area`, up to the distance `area` was grown by, lies on them.
+fn near_runs(lines: &Lines, area: Rect) -> Option<Lines> {
+    let mut runs: Vec<(Vec<Point>, bool)> = Vec::new();
+    for (line, _) in &lines.lines {
+        let mut run: Vec<Point> = Vec::new();
+        for w in line.windows(2) {
+            if Rect::from_points(w[0], w[1]).overlaps(area) {
+                if run.is_empty() {
+                    run.push(w[0]);
+                }
+                run.push(w[1]);
+            } else if !run.is_empty() {
+                runs.push((std::mem::take(&mut run), false));
+            }
+        }
+        if !run.is_empty() {
+            runs.push((run, false));
+        }
+    }
+    let bounds = runs
+        .iter()
+        .flat_map(|(r, _)| r.iter())
+        .fold(None, |b: Option<Rect>, p| {
+            Some(b.map_or(Rect::from_points(*p, *p), |b| b.union_pt(*p)))
+        })?;
+    Some(Lines {
+        lines: runs,
+        bounds,
+    })
 }
 
 /// The hint of [`Code::WeldSplit`].
