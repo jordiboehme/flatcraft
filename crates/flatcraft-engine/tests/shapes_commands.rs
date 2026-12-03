@@ -810,12 +810,59 @@ fn rotate_about_each_turns_each_shape_about_its_own_centre() {
         let turn = Affine::rotate_about(90f64.to_radians(), box_of(&before[r]).center());
         assert_ring(&before, &after, r, |p| turn * p);
     }
+}
+
+#[test]
+fn angle_deg_turns_the_picked_shapes_as_one_unless_each() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "donkey", DONKEY);
+    let both = json!([{ "shape": 2 }, { "shape": 1, "hole": 2 }]);
+    // Both at 0 since the import: they turn as one about their common box.
+    let before = placed_rings(&s, id);
+    let centre = box_of(&before[ISLAND])
+        .union(box_of(&before[BELLY]))
+        .center();
+    run(
+        &mut s,
+        "shape.rotate",
+        json!({ "id": id, "shapes": both, "angle_deg": 90.0 }),
+    );
+    let after = placed_rings(&s, id);
+    let quarter = Affine::rotate_about(90f64.to_radians(), centre);
+    for r in [ISLAND, BELLY] {
+        assert_ring(&before, &after, r, |p| quarter * p);
+    }
+
+    // Turned differently, they have no one angle: refused, unless each.
+    run(
+        &mut s,
+        "shape.rotate",
+        json!({ "id": id, "shapes": [{ "shape": 2 }], "degrees": 10.0 }),
+    );
+    let undo = undo_len(&s);
     let e = refusal(
         &mut s,
         "shape.rotate",
-        json!({ "id": id, "shapes": [{ "shape": 2 }], "angle_deg": 10.0, "about": "group" }),
+        json!({ "id": id, "shapes": both, "angle_deg": 45.0, "about": "group" }),
     );
     assert!(matches!(e, CommandError::InvalidParams(_)), "{e:?}");
+    assert_eq!(undo_len(&s), undo);
+    let before = placed_rings(&s, id);
+    run(
+        &mut s,
+        "shape.rotate",
+        json!({ "id": id, "shapes": both, "angle_deg": 45.0, "about": "each" }),
+    );
+    let after = placed_rings(&s, id);
+    let o = s.doc().document.get(ObjectId(id)).unwrap();
+    let view = view_of(o).unwrap();
+    for (r, by) in [(shape_ref(2, None), -55.0), (shape_ref(1, Some(2)), -45.0)] {
+        assert!((view.angle_of(&[r]).unwrap() - 45.0).abs() < 1e-9, "{r:?}");
+        let ring = if r.hole.is_some() { BELLY } else { ISLAND };
+        let turn = Affine::rotate_about(f64::to_radians(by), box_of(&before[ring]).center());
+        assert_ring(&before, &after, ring, |p| turn * p);
+    }
 }
 
 #[test]

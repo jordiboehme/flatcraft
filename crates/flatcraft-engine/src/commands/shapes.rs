@@ -465,11 +465,11 @@ pub struct ShapeRotateParams {
     #[serde(default)]
     #[schemars(range(min = -360, max = 360))]
     pub degrees: Option<f64>,
-    /// Absolute angle in degrees, clockwise on screen, since the trace or import: every picked shape gets this turn on the mat, each about the centre of its own box. Full turns are removed, so 735 is 15 and -90 is 270. At most 1e9 either way. Give this or degrees.
+    /// Absolute angle in degrees, clockwise on screen: the turn on the mat since the trace or import that the picked shapes get. Full turns are removed, so 735 is 15 and -90 is 270. At most 1e9 either way. Give this or degrees.
     #[serde(default)]
     #[schemars(range(min = -1e9, max = 1e9))]
     pub angle_deg: Option<f64>,
-    /// group (default): turn the picked shapes as one about the centre of their common bounding box. each: turn each about the centre of its own box. With angle_deg only each is allowed.
+    /// group (default): turn the picked shapes as one about the centre of their common bounding box; with angle_deg they must be turned alike. each: turn each about the centre of its own box.
     #[serde(default)]
     pub about: Option<About>,
 }
@@ -480,16 +480,10 @@ fn run_shape_rotate(
     _: Origin,
 ) -> Result<Value, CommandError> {
     let (id, view, refs) = picked(s, p.id, &p.shapes)?;
-    let about = p.about.unwrap_or_default();
+    let each = p.about == Some(About::Each);
     let (degrees, absolute) = match (p.degrees, p.angle_deg) {
         (Some(d), None) => (d, false),
-        (None, Some(a)) if about == About::Each || p.about.is_none() => (a, true),
-        (None, Some(_)) => {
-            return Err(CommandError::InvalidParams(
-                "angle_deg turns each shape about its own centre; leave out about or use about: each"
-                    .into(),
-            ));
-        }
+        (None, Some(a)) => (a, true),
         _ => {
             return Err(CommandError::InvalidParams(
                 "give degrees for a relative turn or angle_deg for an absolute angle, not both"
@@ -498,25 +492,35 @@ fn run_shape_rotate(
         }
     };
     check_angle(degrees)?;
-    let turn = |deg: f64, about: Point| Affine::rotate_about(deg.to_radians(), about);
-    let changes: Vec<(Vec<ShapeRef>, Affine)> = if absolute {
-        let target = normalize_deg(degrees);
-        refs.iter()
-            .filter_map(|r| {
-                let by = target - view.angle_of(&[*r])?;
-                // Already at the angle: no change, so no undo step.
-                let off = by.rem_euclid(360.0);
-                (off.min(360.0 - off) > SAME_TURN_DEG)
-                    .then(|| (vec![*r], turn(by, box_of(&view, &[*r]).center())))
-            })
-            .collect()
-    } else if about == About::Each {
-        refs.iter()
-            .map(|r| (vec![*r], turn(degrees, box_of(&view, &[*r]).center())))
-            .collect()
+    // One change per unit: each shape on its own, or all of them as one
+    // about their common box.
+    let units: Vec<Vec<ShapeRef>> = if each {
+        refs.iter().map(|r| vec![*r]).collect()
     } else {
-        vec![(refs.clone(), turn(degrees, box_of(&view, &refs).center()))]
+        vec![refs.clone()]
     };
+    let mut changes = Vec::with_capacity(units.len());
+    for unit in units {
+        let by = if absolute {
+            let now = view.angle_of(&unit).ok_or_else(|| {
+                CommandError::InvalidParams(
+                    "the picked shapes are turned differently, so they have no one angle to set; use about: each to give each the angle"
+                        .into(),
+                )
+            })?;
+            let by = normalize_deg(degrees) - now;
+            // Already at the angle: no change, so no undo step.
+            let off = by.rem_euclid(360.0);
+            if off.min(360.0 - off) <= SAME_TURN_DEG {
+                continue;
+            }
+            by
+        } else {
+            degrees
+        };
+        let centre = box_of(&view, &unit).center();
+        changes.push((unit, Affine::rotate_about(by.to_radians(), centre)));
+    }
     change(s, id, &changes, &refs)
 }
 
@@ -527,5 +531,5 @@ command!(
     mutates: true,
     params: ShapeRotateParams,
     run: run_shape_rotate,
-    description: "Turns shapes or holes inside one object, as object.rotate turns objects: by degrees, added to their turn, or to angle_deg, the turn on the mat since the trace or import that every picked shape gets about the centre of its own box (give one of the two). Positive is clockwise on screen (y points down). degrees is at most 360 either way, angle_deg at most 1e9 either way; full turns are removed. about (only with degrees): group (default) turns the picked shapes as one about the centre of their common bounding box; each turns each about the centre of its own box. shapes lists them as object.shapes numbers them: {shape} for a shape (with its holes and the islands in them), {shape, hole} for one hole (with the islands in it). The rest of the object stays as it is. Positions in mm, origin the 0,0 of the grid printed on the mat. One undo step; a turn that changes nothing records none. Linked copies (see object.copies) share their shapes and change in the same step. Refused, and nothing changes, for a group id, a test pattern, a linked outline, a picture not traced yet, an object without lines, a shape or hole that does not exist, and a turn that puts a shape more than 1 km away. Returns {id, shapes: [{shape, hole?}], bounds_mm: {x0,y0,x1,y1} (their common box on the mat after the turn, rounded to 0.001 mm)}.",
+    description: "Turns shapes or holes inside one object, as object.rotate turns objects: by degrees, added to their turn, or to angle_deg, the turn on the mat since the trace or import that they get (give one of the two). Positive is clockwise on screen (y points down). degrees is at most 360 either way, angle_deg at most 1e9 either way; full turns are removed. about: group (default) turns the picked shapes as one about the centre of their common bounding box (with angle_deg they must be turned alike; else use each); each turns each about the centre of its own box, and with angle_deg each gets that angle. shapes lists them as object.shapes numbers them: {shape} for a shape (with its holes and the islands in them), {shape, hole} for one hole (with the islands in it). The rest of the object stays as it is. Positions in mm, origin the 0,0 of the grid printed on the mat. One undo step; a turn that changes nothing records none. Linked copies (see object.copies) share their shapes and change in the same step. Refused, and nothing changes, for a group id, a test pattern, a linked outline, a picture not traced yet, an object without lines, a shape or hole that does not exist, angle_deg with about group on shapes turned differently, and a turn that puts a shape more than 1 km away. Returns {id, shapes: [{shape, hole?}], bounds_mm: {x0,y0,x1,y1} (their common box on the mat after the turn, rounded to 0.001 mm)}.",
 );
