@@ -341,7 +341,7 @@ fn typed_percent_of_a_multi_selection_scales_the_group() {
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();
     let f = |v: &Value, k: &str| v[k].as_f64().unwrap();
-    let (oa, ob) = (bounds(&s, a), bounds(&s, b));
+    let oa = bounds(&s, a);
     let before = undo_len(&s);
     // The ribbon sends group: true for several objects. 110 mm wide at
     // 50 %: 55 mm, the gap shrinks with it, one undo step.
