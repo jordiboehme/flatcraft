@@ -1415,8 +1415,17 @@ pub(crate) fn build_planned_with(
             if placed.len() > before {
                 // The issue says the same as the warning just pushed.
                 covered_warnings.push(warnings.len() - 1);
-                issues.extend(report::thin_slivers_issue(input, o, slivers));
             }
+        }
+        if placed.len() > before {
+            // Thin strips between two paths are cut, so only the issue
+            // names them.
+            issues.extend(report::thin_slivers_issue(
+                input,
+                o,
+                slivers,
+                cut.pieces(o.id),
+            ));
         }
         if no_area > 0 {
             let what = if no_area == 1 {

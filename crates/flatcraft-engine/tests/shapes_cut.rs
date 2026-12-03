@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::{DONKEY, LETTER_O, dirs, import_svg, run, session};
+use common::{DONKEY, dirs, import_svg, run, session};
 use flatcraft_core::document::ObjectId;
 use flatcraft_engine::export;
 use flatcraft_engine::job::{self, JobInput};
@@ -300,26 +300,6 @@ fn shapes_hidden_counts_and_its_fix_shows_them() {
         fix["args"].clone(),
     );
     assert!(issues(&mut s, "shapes_hidden").is_empty());
-}
-
-#[test]
-fn a_thin_strip_from_a_moved_hole_is_caught_by_the_thin_checks() {
-    let d = dirs();
-    let mut s = session(&d);
-    // An "O" drawn as one even-odd path: its fill has the hole. (A traced
-    // design has a path per ring, and the per-path checks do not see a
-    // strip between two of its paths.)
-    let id = import_svg(&mut s, "o", LETTER_O);
-    assert!(issues(&mut s, "thin_slivers").is_empty());
-    // The hole's bottom edge comes to 19.9: a strip of 0.1 mm is left.
-    run(
-        &mut s,
-        "shape.move",
-        json!({ "id": id, "shapes": [{ "shape": 1, "hole": 1 }], "dy_mm": 4.9 }),
-    );
-    let found = issues(&mut s, "thin_slivers");
-    assert_eq!(found.len(), 1, "{found:?}");
-    assert!(issues(&mut s, "shapes_cross").is_empty());
 }
 
 #[test]

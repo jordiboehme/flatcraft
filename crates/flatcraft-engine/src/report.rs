@@ -541,6 +541,8 @@ struct Shapes {
     no_area: usize,
     /// Filled shapes dropped as slivers.
     slivers: usize,
+    /// Thin strips of material between two different paths ([`thin_strips`]).
+    strips: usize,
     /// Strokes at least [`WIDE_STROKE_MM`] wide that Auto cuts once.
     cut_once: usize,
 }
@@ -664,6 +666,12 @@ fn measure(input: &JobInput, o: &JobObject, options: &CutOptions, min_feature: f
         hairline_widths: (f64::INFINITY, 0.0),
         no_area: facts.no_area,
         slivers: facts.slivers,
+        strips: thin_strips(
+            &pieces,
+            options.mode,
+            input.tolerance_mm(),
+            input.min_width_mm(),
+        ),
         ..Shapes::default()
     };
     let gap_limit = gap_limit_mm(min_feature);
@@ -1089,8 +1097,14 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
             fixes: fix.into_iter().collect(),
         });
     }
-    if m.slivers > 0 {
-        issues.push(thin_slivers(o, m.slivers, limits, Severity::Warning));
+    if m.slivers > 0 || m.strips > 0 {
+        issues.push(thin_slivers(
+            o,
+            m.slivers,
+            m.strips,
+            limits,
+            Severity::Warning,
+        ));
     }
     // Made by the weld across objects, so read from the shared cut
     // geometry (it holds the weld under its backmost object), never from
@@ -1264,26 +1278,150 @@ fn round_factor(f: f64) -> String {
 /// The hint of [`Code::ThinSlivers`].
 pub const THIN_SLIVERS_HINT: &str = "Both edges of such a thin strip lie inside the swing of the blade tip, so the knife cannot follow them. Make the shapes wider in your drawing app, or give them a stroke: a stroked thin shape is cut once, along its middle. A shape can also be thin in one place only, like a narrow bridge between two wide parts: that bridge is left out, so the shape comes out as several pieces.";
 
-/// The `thin_slivers` issue: `n` filled slivers of `o` are dropped.
-fn thin_slivers(o: &JobObject, n: usize, limits: &Limits, severity: Severity) -> Issue {
-    let (what, verb) = if n == 1 {
-        ("1 filled sliver is".to_string(), "is")
+/// Added to [`THIN_SLIVERS_HINT`] when the issue names strips between
+/// two paths: a stroke does not help those, both edges are cut.
+pub const THIN_STRIPS_HINT: &str = " A strip between two separate paths is cut along both of its edges, so it may tear: move the paths apart in your drawing app, or with Edit shapes.";
+
+/// The `thin_slivers` issue: `slivers` filled slivers of `o` are dropped,
+/// and `strips` thin strips between two of its paths ([`thin_strips`]) are
+/// cut along both edges.
+fn thin_slivers(
+    o: &JobObject,
+    slivers: usize,
+    strips: usize,
+    limits: &Limits,
+    severity: Severity,
+) -> Issue {
+    let width = mm(limits.min_width_mm);
+    let strip_count = |n: usize| {
+        if n == 1 {
+            ("1 strip between two of its paths is".to_string(), "it")
+        } else {
+            (format!("{n} strips between its paths are"), "them")
+        }
+    };
+    let sliver_text = (slivers > 0).then(|| {
+        let (what, verb) = if slivers == 1 {
+            ("1 filled sliver is".to_string(), "is")
+        } else {
+            (format!("{slivers} filled slivers are"), "are")
+        };
+        format!("{what} thinner than {width}, half the blade offset, so {verb} not cut.")
+    });
+    let text = match (sliver_text, strips) {
+        (Some(sliver), 0) => sliver,
+        (Some(sliver), n) => {
+            let (what, them) = strip_count(n);
+            format!("{sliver} {what} that thin too, so the knife cannot cut {them} cleanly.")
+        }
+        (None, n) => {
+            let (what, them) = strip_count(n);
+            format!(
+                "{what} thinner than {width}, half the blade offset, so the knife cannot cut {them} cleanly."
+            )
+        }
+    };
+    let hint = if strips > 0 {
+        format!("{THIN_SLIVERS_HINT}{THIN_STRIPS_HINT}")
     } else {
-        (format!("{n} filled slivers are"), "are")
+        THIN_SLIVERS_HINT.to_string()
     };
     Issue {
         code: Code::ThinSlivers,
         severity,
         object_ids: vec![o.id.0],
-        paths: n,
-        message: format!(
-            "{}: {what} thinner than {}, half the blade offset, so {verb} not cut.",
-            quoted(&o.name),
-            mm(limits.min_width_mm)
-        ),
-        hint: THIN_SLIVERS_HINT.into(),
+        paths: slivers + strips,
+        message: format!("{}: {text}", quoted(&o.name)),
+        hint,
         fixes: Vec::new(),
     }
+}
+
+/// How many thin strips of material lie between two different paths of
+/// one object: places where closed cut lines of two different source
+/// paths come closer than `min_width` (half the blade offset) without
+/// crossing or touching, with material between them. Material is what
+/// the object keeps as a sticker: inside an odd number of its closed cut
+/// lines, the same rule the keep modes read, and the same side the cut
+/// reports for one path (thin waste between two parts is never reported,
+/// as there). One strip per pair of lines.
+///
+/// A strip inside one path is the cut's own business: it drops it as a
+/// sliver and counts it in [`PieceFacts::slivers`]. A strip between two
+/// paths is cut along both edges, so it is only counted here. Lines that
+/// cross or touch are the design (or a shape edit, `shapes_cross`), so
+/// such a pair is never a strip.
+///
+/// Only the modes that cut every path on its own take part: all lines,
+/// object outlines and visible outline (the check measures it as object
+/// outlines; the job reads its clipped pieces, whose cut-off lines are
+/// open and so never take part). A merged outline welds the paths, so
+/// there is no line between them; its thin joins are `weld_split`.
+///
+/// Cost: the lines are flattened once; only pairs whose boxes, grown by
+/// `min_width`, meet are compared ([`touching_boxes`]), each with the
+/// grid of [`approach`], about linear in their points; the material test
+/// runs once per close pair, over every closed line of the object.
+fn thin_strips(pieces: &[CutPiece], mode: CutMode, tolerance: f64, min_width: f64) -> usize {
+    if mode == CutMode::MergedOutline || !(min_width.is_finite() && min_width > tolerance.max(0.0))
+    {
+        return 0;
+    }
+    // Every closed cut line of a source path, on its own.
+    let mut rings: Vec<(usize, Lines)> = Vec::new();
+    for piece in pieces {
+        let Some(source) = piece.source else {
+            continue;
+        };
+        let Some(lines) = Lines::of(std::slice::from_ref(piece), tolerance) else {
+            continue;
+        };
+        for (line, closed) in lines.lines {
+            if !closed || line.len() <= 3 {
+                continue;
+            }
+            let bounds = line
+                .iter()
+                .skip(1)
+                .fold(Rect::from_points(line[0], line[0]), |b, p| b.union_pt(*p));
+            rings.push((
+                source,
+                Lines {
+                    lines: vec![(line, true)],
+                    bounds,
+                },
+            ));
+        }
+    }
+    let sources = rings
+        .iter()
+        .map(|(s, _)| *s)
+        .collect::<std::collections::BTreeSet<_>>();
+    if sources.len() < 2 {
+        return 0;
+    }
+    let half = min_width / 2.0;
+    let boxes: Vec<Rect> = rings
+        .iter()
+        .map(|(_, l)| l.bounds.inflate(half, half))
+        .collect();
+    let all = Lines {
+        lines: rings
+            .iter()
+            .flat_map(|(_, l)| l.lines.iter().cloned())
+            .collect(),
+        bounds: Rect::ZERO,
+    };
+    touching_boxes(&boxes)
+        .into_iter()
+        .filter(|&(i, j)| rings[i].0 != rings[j].0)
+        .filter(
+            |&(i, j)| match approach(&rings[i].1, &rings[j].1, min_width) {
+                Some((gap, p, q)) if gap > tolerance && gap < min_width => all.holds(p.midpoint(q)),
+                _ => false,
+            },
+        )
+        .count()
 }
 
 /// The hint of [`Code::WeldSplit`].
@@ -1313,8 +1451,20 @@ fn weld_split(o: &JobObject, n: usize, limits: &Limits) -> Issue {
 }
 
 /// The `thin_slivers` issue of an object the job does cut.
-pub(crate) fn thin_slivers_issue(input: &JobInput, o: &JobObject, n: usize) -> Option<Issue> {
-    (n > 0).then(|| thin_slivers(o, n, &Limits::of(input), Severity::Warning))
+pub(crate) fn thin_slivers_issue(
+    input: &JobInput,
+    o: &JobObject,
+    slivers: usize,
+    pieces: &[CutPiece],
+) -> Option<Issue> {
+    let strips = thin_strips(
+        pieces,
+        o.cut.mode,
+        input.tolerance_mm(),
+        input.min_width_mm(),
+    );
+    (slivers > 0 || strips > 0)
+        .then(|| thin_slivers(o, slivers, strips, &Limits::of(input), Severity::Warning))
 }
 
 /// The `fill_ignored` issue of an object the job does cut.
@@ -2608,7 +2758,7 @@ pub fn nothing_to_cut(input: &JobInput, facts: &BuildFacts, too_short: bool) -> 
         };
         let slivers = input.cut_geometry().facts(*id).slivers;
         if slivers > 0 {
-            out.push(thin_slivers(o, slivers, &limits, Severity::Error));
+            out.push(thin_slivers(o, slivers, 0, &limits, Severity::Error));
         }
         if slivers > 0 && *no_area == 0 {
             // The slivers are the reason; there is no other path.
