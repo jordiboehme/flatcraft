@@ -96,7 +96,7 @@ all 960 x 600:
 | Slot | What it shows |
 |---|---|
 | `live-offset` | A planet sticker (drawn by the test) with a linked outline; the distance goes 0.5 mm -> 5 mm -> 2 mm in quarter millimetres through `object.set_offset`, the command of the Outline section. The outline takes the two sparkles in and lets them go again, and the Distance field counts along |
-| `shape-edit` | The stencil sample: a double-click on the T goes inside the object with the T picked, then a drag moves the T alone, and the cut lines follow |
+| `shape-edit` | Jordi's donkey drawing (`assets/esel.png`), traced at 80 dpi (about 134 mm wide). The view zooms in on its belly, a double-click goes inside the object, a click picks the belly hole, and a drag moves the hole alone 3 mm up, so the thin strip under it gets thicker. The cut lines follow, and the Hints count one thin strip less |
 | `snap` | Three gift tags: two in a row, the third dragged in from below. Near the row it clicks into place, with the guide lines and the equal gap markers. The film ends with the tag still held there |
 | `test-toggle` | A Quick check 200 mm wide, selected. Real clicks in its inspector section turn 8 Circles and 7 Overcut pair on and 2 Offset and closure off, then pick the Force only and Quick check presets. The pattern re-packs after each click, and the film ends where it began |
 | `test-resize` | A pattern of the peel test, small details, the mirror check and sharp tips at its narrowest, a tall block. A real drag pulls its bottom handle up, and the tests re-pack wider and wider into the thinnest strip that still fits across the cutting area (the least height of this set is wider than the mat). Snapping is off for this film, so every step of the drag shows |

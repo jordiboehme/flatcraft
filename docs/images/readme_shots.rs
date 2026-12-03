@@ -671,44 +671,127 @@ fn double_click(h: &mut AppHarness, p: egui::Pos2) {
     settle(h);
 }
 
-/// Shape editing: the stencil sample, a double-click on its T goes inside
-/// the object with the T picked, and a drag moves the T alone; the cut
-/// lines follow it.
+/// Jordi's donkey: a black drawing on a transparent ground, 422 px
+/// square, with no dpi in the file. Its white belly is a hole in the body
+/// with a thin strip under it.
+fn donkey_png() -> std::path::PathBuf {
+    out_dir().join("assets").join("esel.png")
+}
+
+/// The hole a click at `at` (mat mm) inside object `id` picks: its box.
+fn hole_at(s: &SharedSession, id: u64, at: kurbo::Point) -> kurbo::Rect {
+    let got = run(
+        s,
+        "object.shapes",
+        json!({ "id": id, "at_mm": [at.x, at.y] }),
+    );
+    let b = &got["shapes"][0]["holes"][0]["bounds_mm"];
+    let f = |k: &str| {
+        b[k].as_f64()
+            .unwrap_or_else(|| panic!("no hole at {at:?}: {got}"))
+    };
+    kurbo::Rect::new(f("x0"), f("y0"), f("x1"), f("y1"))
+}
+
+/// A real click at `p`, well after any click before it, so egui sees a
+/// single click.
+fn click_once(h: &mut AppHarness, p: egui::Pos2) {
+    h.input_mut().time = Some(h.ctx.input(|i| i.time) + 2.0);
+    h.hover_at(p);
+    settle(h);
+    common::click_at(h, p);
+    settle(h);
+}
+
+/// Shape editing: the traced donkey, zoomed in on its belly. A
+/// double-click goes inside the object, a click picks the belly hole, and
+/// a drag moves the hole alone 3 mm up, so the thin strip under it gets
+/// thicker. The cut lines follow.
 fn shape_edit(theme: Theme) {
     let dir = tempfile::tempdir().unwrap();
     let s = shot_session(&dir, theme);
-    saved_sample(&dir, &s, "stencil");
-    let id = run(&s, "document.state", json!({}))["objects"][0]["id"]
+    // Imported from a copy named for the object; the link to the temp
+    // file is dropped, so no path shows anywhere.
+    let png = dir.path().join("Donkey.png");
+    std::fs::copy(donkey_png(), &png).unwrap();
+    let id = run(&s, "object.import", json!({ "path": png }))["id"]
         .as_u64()
         .unwrap();
+    // The file has no dpi, so the trace takes 300 and the donkey is
+    // 36 mm wide; that drops the belly hole as too small. At 80 dpi it is
+    // about 134 mm wide.
+    run(
+        &s,
+        "object.retrace",
+        json!({ "id": id, "settings": { "dpi_override": 80.0 } }),
+    );
+    run(&s, "object.unlink", json!({ "ids": [id] }));
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [id], "center_mm": [150.0, 150.0] }),
+    );
+    run(&s, "object.select", json!({ "ids": [] }));
+    let path = dir.path().join("Donkey.flatcraft");
+    run(&s, "project.save", json!({ "path": path }));
     let b = bounds_of(&s, id);
+    assert!(
+        (120.0..150.0).contains(&b.width()),
+        "the donkey is {} mm wide",
+        b.width()
+    );
+    // The belly hole lies at x 131..251, y 238..258 of the drawing's
+    // 422 px, the body around it.
+    let at_px = |x: f64, y: f64| {
+        kurbo::Point::new(
+            b.x0 + (x - 1.0) / 419.0 * b.width(),
+            b.y0 + (y - 1.0) / 419.0 * b.height(),
+        )
+    };
+    let hole = hole_at(&s, id, at_px(191.0, 248.0));
+    let belly = hole.center();
     let mut h = film_harness(&dir, s.clone());
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = f32::INFINITY);
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     settle(&mut h);
     let mut film = Film::new("shape-edit", theme, film_crop());
     let at = film.middle(app(&h).ui.prepare.canvas_rect);
-    let px = 2.9;
-    // The letters a little left of the middle, so the T has room.
-    view_on(&mut h, b.center() + kurbo::Vec2::new(5.0, 0.0), at, px);
-    let view = app(&h).ui.prepare.view;
-    // The T's stem: a fifth of the way in from the right, low down.
-    let stem = kurbo::Point::new(b.x1 - b.width() * 0.105, b.y0 + b.height() * 0.7);
-    let from = view.mm_to_screen(stem);
-    h.hover_at(from);
-    settle(&mut h);
-    film.hold(&mut h, 6);
-    double_click(&mut h, from);
-    // Away from the clicks, so the press of the drag is no third click.
-    h.input_mut().time = Some(h.ctx.input(|i| i.time) + 2.0);
-    settle(&mut h);
-    film.hold(&mut h, 10);
-    h.drag_at(from);
-    settle(&mut h);
-    let to = from + egui::vec2(9.0, -12.0) * px;
+    h.event(egui::Event::PointerGone);
+    // The whole donkey, then a zoom in on the belly, which stays put.
+    let (near, far) = (2.8_f32, 14.0_f32);
+    view_on(&mut h, belly, at, near);
+    film.hold(&mut h, 8);
     let steps = 18;
     for i in 1..=steps {
         let t = i as f32 / steps as f32;
-        // Ease in and out.
+        // Ease in and out, evenly in scale.
+        let e = t * t * (3.0 - 2.0 * t);
+        view_on(&mut h, belly, at, near * (far / near).powf(e));
+        film.frame(&mut h);
+    }
+    film.hold(&mut h, 6);
+    let view = app(&h).ui.prepare.view;
+    // Inside: a double-click on the body above the belly picks the body.
+    let body = view.mm_to_screen(kurbo::Point::new(belly.x, hole.y0 - 4.0));
+    h.hover_at(body);
+    settle(&mut h);
+    film.hold(&mut h, 4);
+    double_click(&mut h, body);
+    film.hold(&mut h, 10);
+    // A click in the belly picks the hole alone.
+    let from = view.mm_to_screen(belly);
+    click_once(&mut h, from);
+    film.hold(&mut h, 10);
+    // Away from the clicks, so the press of the drag is no second click.
+    h.input_mut().time = Some(h.ctx.input(|i| i.time) + 2.0);
+    h.drag_at(from);
+    settle(&mut h);
+    let lift = 3.0;
+    let to = from - egui::vec2(0.0, lift as f32 * far);
+    let steps = 18;
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
         let e = t * t * (3.0 - 2.0 * t);
         h.hover_at(from + (to - from) * e);
         settle(&mut h);
@@ -716,7 +799,12 @@ fn shape_edit(theme: Theme) {
     }
     h.drop_at(to);
     settle(&mut h);
-    film.frame(&mut h);
+    let moved = hole_at(&s, id, belly - kurbo::Vec2::new(0.0, lift));
+    assert!(
+        (hole.y0 - moved.y0 - lift).abs() < 0.2,
+        "the hole went from {hole:?} to {moved:?}"
+    );
+    film.hold(&mut h, 12);
 }
 
 /// Snapping: gift tags in a row, and a third one dragged in from below.
