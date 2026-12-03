@@ -2260,3 +2260,33 @@ fn an_anchor_keeps_that_corner_of_the_page() {
         json!({ "id": id, "anchor": "top_right" }),
     );
 }
+
+/// The `thin_slivers` issues of `document.check` and of `job.preview`.
+fn thin_slivers(s: &mut Session) -> Vec<Value> {
+    let mut found = Vec::new();
+    for command in ["document.check", "job.preview"] {
+        let r = run(s, command, json!({}));
+        found.extend(
+            r["issues"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|i| i["code"] == "thin_slivers")
+                .cloned(),
+        );
+    }
+    found
+}
+
+/// The test pattern is thin on purpose (the frame of the small details
+/// finds the blade's limit), so it gets no thin strip warning.
+#[test]
+fn a_test_pattern_has_no_thin_strip_warning() {
+    for params in [json!({}), json!({ "preset": "everything" })] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(&dir);
+        run(&mut s, "tools.test_patterns", params.clone());
+        let found = thin_slivers(&mut s);
+        assert!(found.is_empty(), "{params}: {found:?}");
+    }
+}

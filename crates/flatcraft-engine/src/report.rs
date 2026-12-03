@@ -1275,14 +1275,33 @@ pub const THIN_SLIVERS_HINT: &str = "Both edges of such a thin strip lie inside 
 /// two shapes ([`thin_strips`]).
 pub const THIN_STRIPS_HINT: &str = "Both edges of such a strip are cut, but it is so thin that it may tear when you weed or lift the piece. Move the shapes apart in your drawing app, or with Edit shapes.";
 
+/// [`THIN_STRIPS_HINT`] for an object that cannot be entered to edit its
+/// shapes (a linked outline): without Edit shapes.
+pub const THIN_STRIPS_HINT_PLAIN: &str = "Both edges of such a strip are cut, but it is so thin that it may tear when you weed or lift the piece. Move the shapes apart in your drawing app.";
+
 /// The hint of [`Code::ThinSlivers`] when it names both slivers and
 /// strips between two shapes.
 pub const THIN_SLIVERS_AND_STRIPS_HINT: &str = "A filled sliver is thinner than half the blade offset: both of its edges lie inside the swing of the blade tip, so the knife cannot follow them and leaves it out. Make such shapes wider in your drawing app, or give them a stroke: a stroked thin shape is cut once, along its middle. A shape can also be thin in one place only, like a narrow bridge between two wide parts: that bridge is left out too. A strip between two separate shapes is different: both of its edges are cut, but it is so thin that it may tear when you weed or lift the piece. Move those shapes apart in your drawing app, or with Edit shapes.";
+
+/// [`THIN_SLIVERS_AND_STRIPS_HINT`] for an object that cannot be entered
+/// to edit its shapes (a linked outline): without Edit shapes.
+pub const THIN_SLIVERS_AND_STRIPS_HINT_PLAIN: &str = "A filled sliver is thinner than half the blade offset: both of its edges lie inside the swing of the blade tip, so the knife cannot follow them and leaves it out. Make such shapes wider in your drawing app, or give them a stroke: a stroked thin shape is cut once, along its middle. A shape can also be thin in one place only, like a narrow bridge between two wide parts: that bridge is left out too. A strip between two separate shapes is different: both of its edges are cut, but it is so thin that it may tear when you weed or lift the piece. Move those shapes apart in your drawing app.";
+
+/// Whether the window can go inside `o` to edit its shapes, as
+/// `shapes::view_of` allows: not a test pattern, not a linked outline.
+fn can_edit_shapes(o: &JobObject) -> bool {
+    o.test_pattern.is_none() && o.outline.is_none()
+}
 
 /// The thin strips between two shapes of `o` ([`thin_strips`]), on the
 /// pieces of its own cut; a visible outline is measured as object
 /// outlines, as [`measure`] does.
 fn object_strips(input: &JobInput, o: &JobObject, limits: &Limits) -> usize {
+    // A test pattern is thin on purpose: its small details find the
+    // blade's limit.
+    if o.test_pattern.is_some() {
+        return 0;
+    }
     let options = if o.cut.mode == CutMode::VisibleOutline {
         CutOptions {
             mode: CutMode::ObjectOutlines,
@@ -1334,9 +1353,24 @@ fn thin_slivers(
             )
         }
     });
+    let edit = can_edit_shapes(o);
     let (text, hint) = match (sliver_text, strip_text) {
-        (Some(sliver), Some(strip)) => (format!("{sliver} {strip}"), THIN_SLIVERS_AND_STRIPS_HINT),
-        (None, Some(strip)) => (strip, THIN_STRIPS_HINT),
+        (Some(sliver), Some(strip)) => (
+            format!("{sliver} {strip}"),
+            if edit {
+                THIN_SLIVERS_AND_STRIPS_HINT
+            } else {
+                THIN_SLIVERS_AND_STRIPS_HINT_PLAIN
+            },
+        ),
+        (None, Some(strip)) => (
+            strip,
+            if edit {
+                THIN_STRIPS_HINT
+            } else {
+                THIN_STRIPS_HINT_PLAIN
+            },
+        ),
         (Some(sliver), None) => (sliver, THIN_SLIVERS_HINT),
         (None, None) => (String::new(), THIN_SLIVERS_HINT),
     };
@@ -1670,13 +1704,18 @@ pub(crate) fn thin_slivers_issue(
     pieces: &[CutPiece],
 ) -> Option<Issue> {
     let limits = Limits::of(input);
-    let strips = thin_strips(
-        pieces,
-        o.cut.mode,
-        o.keep,
-        limits.tolerance_mm,
-        limits.min_feature_mm,
-    );
+    // A test pattern is thin on purpose, as in `object_strips`.
+    let strips = if o.test_pattern.is_some() {
+        0
+    } else {
+        thin_strips(
+            pieces,
+            o.cut.mode,
+            o.keep,
+            limits.tolerance_mm,
+            limits.min_feature_mm,
+        )
+    };
     (slivers > 0 || strips > 0)
         .then(|| thin_slivers(o, slivers, strips, &limits, Severity::Warning))
 }

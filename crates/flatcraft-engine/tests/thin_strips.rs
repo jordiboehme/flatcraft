@@ -5,7 +5,9 @@
 mod common;
 
 use common::{DONKEY, LETTER_O, dirs, import_svg, run, session};
-use flatcraft_engine::report::{THIN_SLIVERS_AND_STRIPS_HINT, THIN_SLIVERS_HINT, THIN_STRIPS_HINT};
+use flatcraft_engine::report::{
+    THIN_SLIVERS_AND_STRIPS_HINT, THIN_SLIVERS_HINT, THIN_STRIPS_HINT, THIN_STRIPS_HINT_PLAIN,
+};
 use flatcraft_engine::session::Session;
 use serde_json::{Value, json};
 
@@ -386,4 +388,49 @@ fn a_halftone_of_close_dots_is_checked_quickly() {
     // The gaps between the dots are waste.
     assert!(found.is_empty(), "{found:?}");
     assert!(took < std::time::Duration::from_secs(1), "took {took:?}");
+}
+
+/// The hints of a thin strip offer Edit shapes only for an object that can
+/// be entered: never for a linked outline.
+#[test]
+fn an_outline_is_never_told_to_use_edit_shapes() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "frame", &frame(1.0));
+    // Both sides at 0.4 mm: two rings 0.8 mm apart, as two paths, with
+    // the outline's material between them.
+    let r = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [id], "distance_mm": 0.4, "side": "both" }),
+    );
+    let outline = r["created"][0].as_u64().unwrap();
+    let mut found = issues(&mut s, "thin_slivers");
+    let preview = run(&mut s, "job.preview", json!({}));
+    found.extend(
+        preview["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["code"] == "thin_slivers")
+            .cloned(),
+    );
+    let of_outline: Vec<&Value> = found
+        .iter()
+        .filter(|i| i["object_ids"] == json!([outline]))
+        .collect();
+    assert!(!of_outline.is_empty(), "{found:?}");
+    for issue in of_outline {
+        let hint = issue["hint"].as_str().unwrap();
+        assert!(!hint.contains("Edit shapes"), "{hint}");
+        assert_eq!(hint, THIN_STRIPS_HINT_PLAIN);
+    }
+    // The frame itself can be entered: its hint offers Edit shapes. (It is
+    // greyed by its outline, so only the check names it.)
+    let of_frame: Vec<&Value> = found
+        .iter()
+        .filter(|i| i["object_ids"] == json!([id]))
+        .collect();
+    assert!(!of_frame.is_empty(), "{found:?}");
+    assert!(of_frame.iter().all(|i| i["hint"] == THIN_STRIPS_HINT));
 }
