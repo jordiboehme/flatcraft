@@ -64,14 +64,11 @@ fn object_json(o: &Object, bounds: Option<Rect>, links: &Links) -> Value {
         });
     }
     if let Some(shapes) = &o.shapes {
-        let count = match shapes.basis.0.as_ref() {
-            Some(b) => b.index.shapes.len(),
-            None => crate::shapes::index_of(&o.geometry).shapes.len(),
-        };
+        let index = crate::shapes::view::index_now(o);
         v["shapes"] = json!({
-            "count": count,
+            "count": index.shapes.len(),
             "edited": shapes.edits.len(),
-            "hidden": shapes.hidden(),
+            "hidden": crate::shapes::apply::hidden_count(&index, &shapes.edits),
         });
     }
     if let Some(outlines) = links.by_source.get(&o.id) {

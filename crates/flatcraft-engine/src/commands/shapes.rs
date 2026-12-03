@@ -203,7 +203,7 @@ fn run_shapes(s: &mut Session, p: ShapesParams, _: Origin) -> Result<Value, Comm
         "id": p.id,
         "shapes": shapes,
         "edited": edits.len(),
-        "hidden": edits.iter().filter(|e| e.hidden).count(),
+        "hidden": looked.hidden_count(&view.index),
     }))
 }
 

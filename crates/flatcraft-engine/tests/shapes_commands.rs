@@ -468,6 +468,30 @@ fn document_state_counts_shapes_only_with_edits() {
     assert!(state_object(&mut s, id).get("shapes").is_none());
 }
 
+/// A hole hidden with its hidden shape counts with the shape, as the
+/// window, the hints and `shape.show` count it.
+#[test]
+fn hidden_counts_a_hole_hidden_with_its_shape_once() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "donkey", DONKEY);
+    run(
+        &mut s,
+        "shape.hide",
+        json!({ "id": id, "shapes": [{ "shape": 1, "hole": 2 }] }),
+    );
+    run(
+        &mut s,
+        "shape.hide",
+        json!({ "id": id, "shapes": [{ "shape": 1 }] }),
+    );
+    assert_eq!(state_object(&mut s, id)["shapes"]["hidden"], json!(1));
+    let listed = run(&mut s, "object.shapes", json!({ "id": id }));
+    assert_eq!(listed["hidden"], json!(1));
+    let shown = run(&mut s, "shape.show", json!({ "id": id, "shapes": [] }));
+    assert_eq!(shown["hidden"], json!(0));
+}
+
 #[test]
 fn the_descriptions_name_the_reply_fields() {
     let shapes = flatcraft_engine::registry::get("object.shapes").unwrap();
