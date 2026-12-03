@@ -5,7 +5,7 @@
 mod common;
 
 use common::{DONKEY, LETTER_O, dirs, import_svg, run, session};
-use flatcraft_engine::report::THIN_SLIVERS_HINT;
+use flatcraft_engine::report::{THIN_SLIVERS_AND_STRIPS_HINT, THIN_SLIVERS_HINT, THIN_STRIPS_HINT};
 use flatcraft_engine::session::Session;
 use serde_json::{Value, json};
 
@@ -58,15 +58,9 @@ fn a_moved_belly_leaves_a_thin_strip_that_is_reported() {
     assert_eq!(issue["paths"], 1);
     assert_eq!(
         issue["message"],
-        "'donkey': 1 strip between two of its paths is thinner than 0.12 mm, half the blade offset, so the knife cannot cut it cleanly."
+        "'donkey': 1 strip between two of its shapes is thinner than 1.5 mm, so it may tear when you cut or weed it."
     );
-    assert!(
-        issue["hint"]
-            .as_str()
-            .unwrap()
-            .starts_with(THIN_SLIVERS_HINT),
-        "{issue}"
-    );
+    assert_eq!(issue["hint"], THIN_STRIPS_HINT);
     assert_eq!(issue["fixes"], json!([]));
     assert!(issues(&mut s, "shapes_cross").is_empty());
 }
@@ -196,8 +190,9 @@ fn a_sliver_and_a_strip_are_counted_together() {
     assert_eq!(found[0]["paths"], 2);
     assert_eq!(
         found[0]["message"],
-        "'both': 1 filled sliver is thinner than 0.12 mm, half the blade offset, so is not cut. 1 strip between two of its paths is that thin too, so the knife cannot cut it cleanly."
+        "'both': 1 filled sliver is thinner than 0.12 mm, half the blade offset, so is not cut. 1 strip between two of its shapes is thinner than 1.5 mm, so it may tear when you cut or weed it."
     );
+    assert_eq!(found[0]["hint"], THIN_SLIVERS_AND_STRIPS_HINT);
 }
 
 #[test]
@@ -233,7 +228,7 @@ fn two_strips_are_counted() {
     assert_eq!(found[0]["paths"], 2);
     assert_eq!(
         found[0]["message"],
-        "'two': 2 strips between its paths are thinner than 0.12 mm, half the blade offset, so the knife cannot cut them cleanly."
+        "'two': 2 strips between its shapes are thinner than 1.5 mm, so they may tear when you cut or weed them."
     );
 }
 
@@ -301,4 +296,94 @@ fn many_hole_paths_find_the_one_strip() {
     let found = issues(&mut s, "thin_slivers");
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0]["paths"], 1);
+}
+
+#[test]
+fn the_limit_is_the_minimum_feature_size() {
+    // 1 mm is wider than half the blade offset but below the 1.5 mm
+    // minimum feature size: the strip may still tear.
+    let d = dirs();
+    let mut s = session(&d);
+    import_svg(&mut s, "frame", &frame(1.0));
+    let found = issues(&mut s, "thin_slivers");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["paths"], 1);
+    let d = dirs();
+    let mut s = session(&d);
+    import_svg(&mut s, "frame", &frame(1.6));
+    assert!(issues(&mut s, "thin_slivers").is_empty());
+}
+
+/// Two squares 0.5 mm apart, as two paths: the strip between them is
+/// waste for stickers and the kept sheet for a stencil.
+const TWO_LETTERS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="30mm" height="10mm" viewBox="0 0 30 10">
+<path d="M0 0H10V10H0Z" fill="#000"/>
+<path d="M10.5 0H20V10H10.5Z" fill="#000"/>
+</svg>"##;
+
+/// The `thin_slivers` count of `svg` imported with the keep mode `keep`.
+fn strips_kept_as(svg: &str, keep: &str) -> usize {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "letters", svg);
+    run(
+        &mut s,
+        "object.set_keep",
+        json!({ "ids": [id], "keep": keep }),
+    );
+    issues(&mut s, "thin_slivers")
+        .first()
+        .map_or(0, |i| i["paths"].as_u64().unwrap() as usize)
+}
+
+#[test]
+fn a_stencil_reports_a_thin_bridge_of_its_sheet() {
+    assert_eq!(strips_kept_as(TWO_LETTERS, "pieces"), 0);
+    assert_eq!(strips_kept_as(TWO_LETTERS, "stencil"), 1);
+    // The strip between the frame and its hole falls out of a stencil.
+    assert_eq!(strips_kept_as(&frame(0.1), "stencil"), 0);
+}
+
+#[test]
+fn keeping_both_sides_reports_either_side() {
+    assert_eq!(strips_kept_as(TWO_LETTERS, "both"), 1);
+    assert_eq!(strips_kept_as(&frame(0.1), "both"), 1);
+}
+
+/// A traced halftone: 45 x 45 round dots 1 mm across, each its own path
+/// of 32 points, 0.1 mm apart.
+fn halftone() -> String {
+    let mut svg = String::from(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"50mm\" height=\"50mm\" viewBox=\"0 0 50 50\">\n",
+    );
+    for row in 0..45 {
+        for col in 0..45 {
+            let (cx, cy) = (1.0 + col as f64 * 1.1, 1.0 + row as f64 * 1.1);
+            let mut d = String::new();
+            for k in 0..32 {
+                let a = k as f64 / 32.0 * std::f64::consts::TAU;
+                let (x, y) = (cx + 0.5 * a.cos(), cy + 0.5 * a.sin());
+                d.push_str(&format!("{}{x:.4} {y:.4}", if k == 0 { "M" } else { " L" }));
+            }
+            svg.push_str(&format!("<path d=\"{d} Z\" fill=\"#000\"/>\n"));
+        }
+    }
+    svg.push_str("</svg>");
+    svg
+}
+
+#[test]
+fn a_halftone_of_close_dots_is_checked_quickly() {
+    let d = dirs();
+    let mut s = session(&d);
+    import_svg(&mut s, "halftone", &halftone());
+    // The first check builds the cut; the second one is the check alone.
+    issues(&mut s, "thin_slivers");
+    let started = std::time::Instant::now();
+    let found = issues(&mut s, "thin_slivers");
+    let took = started.elapsed();
+
+    // The gaps between the dots are waste.
+    assert!(found.is_empty(), "{found:?}");
+    assert!(took < std::time::Duration::from_secs(1), "took {took:?}");
 }
