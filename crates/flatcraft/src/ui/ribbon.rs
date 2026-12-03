@@ -579,7 +579,7 @@ fn size_action(f: &Fields, edit: &FieldEdit, v: f64) -> Option<Action> {
         SizeField::Y => json!({ "ids": ids, "y_mm": v }),
         SizeField::Percent if v > 0.0 => {
             // Each object scales about its own centre when the switch is on.
-            json!({ "ids": ids, "factor": v / 100.0, "group": !single && !f.each })
+            json!({ "ids": ids, "factor": v / 100.0, "group": !single && !f.each, "anchor": "top_left" })
         }
         SizeField::Width | SizeField::Height if v > 0.0 => {
             let key = if edit.field == SizeField::Width {
@@ -590,7 +590,7 @@ fn size_action(f: &Fields, edit: &FieldEdit, v: f64) -> Option<Action> {
             // Several objects scale as one group, so the layout stays: the
             // common box gets the size, with its shape kept or not.
             let keep = f.keep_aspect || !edit.free;
-            json!({ "ids": ids, key: v, "keep_aspect": keep, "group": !single })
+            json!({ "ids": ids, key: v, "keep_aspect": keep, "group": !single, "anchor": "top_left" })
         }
         _ => return None,
     };
@@ -621,7 +621,10 @@ fn shape_size_action(
         SizeField::X => ("shape.move", json!({ "x_mm": v })),
         SizeField::Y => ("shape.move", json!({ "y_mm": v })),
         SizeField::Angle => ("shape.rotate", json!({ "angle_deg": v, "about": "each" })),
-        SizeField::Percent if v > 0.0 => ("shape.scale", json!({ "factor": v / 100.0 })),
+        SizeField::Percent if v > 0.0 => (
+            "shape.scale",
+            json!({ "factor": v / 100.0, "anchor": "top_left" }),
+        ),
         SizeField::Width | SizeField::Height if v > 0.0 => {
             let key = if edit.field == SizeField::Width {
                 "width_mm"
@@ -629,7 +632,10 @@ fn shape_size_action(
                 "height_mm"
             };
             let keep = f.keep_aspect || !edit.free;
-            ("shape.scale", json!({ key: v, "keep_aspect": keep }))
+            (
+                "shape.scale",
+                json!({ key: v, "keep_aspect": keep, "anchor": "top_left" }),
+            )
         }
         _ => return None,
     };

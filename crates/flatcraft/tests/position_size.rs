@@ -357,6 +357,100 @@ fn a_typed_width_stretches_two_straight_objects() {
 }
 
 #[test]
+fn typed_width_keeps_the_top_left_in_the_ribbon_and_the_inspector() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id, mut h, _) = square(&dir);
+    run(
+        &s,
+        "object.scale",
+        json!({ "ids": [id], "width_mm": 20.0, "keep_aspect": true }),
+    );
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [id], "x_mm": 30.0, "y_mm": 40.0 }),
+    );
+    h.run_plan();
+    set_keep(&mut h, true);
+    type_text(&mut h, "Width (mm)", "40");
+    h.key_press(Key::Enter);
+    h.run_plan();
+    let b = bounds(&s, id);
+    assert!(
+        (b.x0 - 30.0).abs() < 1e-6 && (b.y0 - 40.0).abs() < 1e-6,
+        "{b:?}"
+    );
+    assert!((b.width() - 40.0).abs() < 1e-6, "{b:?}");
+    type_text(&mut h, "Height (mm)", "10");
+    h.key_press(Key::Enter);
+    h.run_plan();
+    let b = bounds(&s, id);
+    assert!(
+        (b.x0 - 30.0).abs() < 1e-6 && (b.y0 - 40.0).abs() < 1e-6,
+        "{b:?}"
+    );
+    assert!((b.height() - 10.0).abs() < 1e-6, "{b:?}");
+}
+
+#[test]
+fn typed_percent_keeps_each_top_left_with_each_object_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, a, b, mut h, _) = two_squares(&dir);
+    app_mut(&mut h).ui.prepare.fields.each = true;
+    h.run_plan();
+    let (ba, bb) = (bounds(&s, a), bounds(&s, b));
+    type_text(&mut h, "Scale (%)", "200");
+    h.key_press(Key::Enter);
+    h.run_plan();
+    for (id, before) in [(a, ba), (b, bb)] {
+        let now = bounds(&s, id);
+        assert!(
+            (now.x0 - before.x0).abs() < 1e-6 && (now.y0 - before.y0).abs() < 1e-6,
+            "{before:?} {now:?}"
+        );
+        assert!((now.width() - 2.0 * before.width()).abs() < 1e-6, "{now:?}");
+    }
+}
+
+#[test]
+fn a_shape_typed_inside_keeps_its_top_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id, mut h, _) = square(&dir);
+    let doc_id = s.lock().unwrap().doc().id();
+    {
+        let g = s.lock().unwrap();
+        flatcraft::ui::inside::enter_at(
+            &mut app_mut(&mut h).ui.prepare,
+            &g.doc().document,
+            doc_id,
+            id,
+            kurbo::Point::new(45.0, 45.0),
+            1.0,
+        );
+    }
+    h.run_plan();
+    set_keep(&mut h, true);
+    let before = bounds(&s, id);
+    type_text(&mut h, "Width (mm)", "100");
+    h.key_press(Key::Enter);
+    h.run_plan();
+    let now = bounds(&s, id);
+    assert!(
+        (now.x0 - before.x0).abs() < 1e-6 && (now.y0 - before.y0).abs() < 1e-6,
+        "{before:?} {now:?}"
+    );
+    assert!((now.width() - 100.0).abs() < 1e-6, "{now:?}");
+}
+
+#[test]
+fn size_cards_say_the_top_left_stays() {
+    use flatcraft::ui::tools::Setting;
+    for s in [Setting::Width, Setting::Height, Setting::ScalePercent] {
+        assert!(s.card().contains("The top-left corner stays where it is."));
+    }
+}
+
+#[test]
 fn a_turned_object_locks_keep_aspect_for_the_selection() {
     let dir = tempfile::tempdir().unwrap();
     let (s, a, _b, mut h, _) = two_squares(&dir);

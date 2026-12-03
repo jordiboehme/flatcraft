@@ -1782,13 +1782,13 @@ impl Setting {
                 "How far the top edge of the selection is from the 0 of the grid printed on the mat, in millimetres (down is more). Type a number to move the selection there. It counts when you leave the field (Tab, Enter or a click elsewhere); Esc puts the old value back."
             }
             Setting::Width => {
-                "The width of the selection in millimetres. Type a number, then press Tab or Enter or click elsewhere. Esc puts the old value back."
+                "The width of the selection in millimetres. The top-left corner stays where it is. Type a number, then press Tab or Enter or click elsewhere. Esc puts the old value back."
             }
             Setting::Height => {
-                "The height of the selection in millimetres. Type a number, then press Tab or Enter or click elsewhere. Esc puts the old value back."
+                "The height of the selection in millimetres. The top-left corner stays where it is. Type a number, then press Tab or Enter or click elsewhere. Esc puts the old value back."
             }
             Setting::ScalePercent => {
-                "Scale the selection: 200 makes it twice as big, 50 half as big. Type a number, then press Tab or Enter or click elsewhere. With Each object on, every object grows or shrinks about its own centre."
+                "Scale the selection: 200 makes it twice as big, 50 half as big. The top-left corner stays where it is. Type a number, then press Tab or Enter or click elsewhere. With Each object on, every object grows or shrinks from its own top-left corner."
             }
             Setting::KeepAspect => {
                 "The lock on the bracket beside W and H. Click the lock or the bracket. Closed: width and height change together, so the shape does not get squashed, in the fields and with the handles on the mat. Open: change one without the other. Hold Shift while you drag a handle to get the opposite for that drag."

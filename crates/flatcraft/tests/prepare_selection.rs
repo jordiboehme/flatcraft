@@ -354,10 +354,9 @@ fn typed_percent_of_a_multi_selection_scales_the_group() {
         (f(&nb, "x0") - f(&na, "x1") - 5.0).abs() < 1e-3,
         "{na} {nb}"
     );
-    let centre = |a: &Value, b: &Value| (f(a, "x0") + f(b, "x1")) / 2.0;
     assert!(
-        (centre(&na, &nb) - centre(&oa, &ob)).abs() < 1e-3,
-        "about the group centre"
+        (f(&na, "x0") - f(&oa, "x0")).abs() < 1e-3 && (f(&na, "y0") - f(&oa, "y0")).abs() < 1e-3,
+        "the group's top-left stays"
     );
 }
 
