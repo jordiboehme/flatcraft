@@ -39,7 +39,17 @@
 //! `TOL/2`; its lower clamp is only reached past 40 mm, the end of the
 //! distance range. Sharp corners keep interior angles down to
 //! `2 asin(1/4)` (the SVG miter limit 4); sharper ones are cut off flat.
+//!
+//! [`input_of`] reads the input from objects, [`outline`] keeps the last
+//! outlines in a cache shared by the whole process, and [`object`] makes
+//! the outline object from them.
 
+use std::collections::VecDeque;
+use std::fmt::Write as _;
+use std::sync::{Arc, Mutex};
+
+use flatcraft_core::document::Object;
+use flatcraft_core::geometry::{CutPath, Paint};
 use flatcraft_core::offset::{Corners, DISTANCE_MM, Offset, Side};
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
@@ -48,9 +58,11 @@ use i_overlay::float::overlay::{FloatOverlay, OverlayOptions};
 use i_overlay::mesh::float::outline::offset::OutlineOffset;
 use i_overlay::mesh::float::stroke::offset::StrokeOffset;
 use i_overlay::mesh::float::style::{LineCap, LineJoin, OutlineStyle, StrokeStyle};
-use kurbo::Rect;
+use kurbo::{PathEl, Rect};
 
 use crate::cutgeom::Contour;
+
+pub mod object;
 
 /// The flatten and cleaning tolerance of the outline, in mm.
 pub const TOLERANCE_MM: f64 = flatcraft_path::plan::DEFAULT_TOLERANCE_MM;
@@ -138,6 +150,213 @@ impl Outline {
                 r.y1.max(p[1]),
             )
         }))
+    }
+}
+
+/// The input of an outline around `sources` with `params`, in mat mm: the
+/// painted area and the lines of every path of every source, as the cut
+/// sees them with the default blade. Hidden and uncut sources count too.
+pub fn input_of(sources: &[&Object], params: Params) -> Input {
+    let mut area = Vec::new();
+    let mut lines = Vec::new();
+    for o in sources {
+        let placement = o.transform.affine(o.local_bounds);
+        for path in o.geometry.iter() {
+            let painted =
+                crate::cutgeom::painted(path, &o.cut, placement, TOLERANCE_MM, min_width_mm());
+            area.extend(painted.area);
+            for l in &painted.lines {
+                lines.extend(flattened(l));
+            }
+        }
+    }
+    Input {
+        area,
+        lines,
+        params,
+    }
+}
+
+/// The subpaths of `path` flattened within `TOL/4`. A subpath is closed
+/// when it closes, or when its ends meet within the cut's close tolerance.
+fn flattened(path: &kurbo::BezPath) -> Vec<Line> {
+    let mut out: Vec<Line> = Vec::new();
+    let finish = |out: &mut Vec<Line>| {
+        if let Some(l) = out.last_mut()
+            && !l.closed
+            && l.points.len() > 1
+            && let (Some(a), Some(b)) = (l.points.first(), l.points.last())
+        {
+            l.closed = (a[0] - b[0]).hypot(a[1] - b[1]) < crate::cutgeom::CLOSE_TOLERANCE_MM;
+        }
+    };
+    kurbo::flatten(path, TOLERANCE_MM / 4.0, |el| match el {
+        PathEl::MoveTo(p) => {
+            finish(&mut out);
+            out.push(Line {
+                points: vec![[p.x, p.y]],
+                closed: false,
+            });
+        }
+        PathEl::LineTo(p) => {
+            if let Some(l) = out.last_mut() {
+                l.points.push([p.x, p.y]);
+            }
+        }
+        PathEl::ClosePath => {
+            if let Some(l) = out.last_mut() {
+                l.closed = true;
+            }
+        }
+        // `flatten` only gives moves, lines and closes.
+        PathEl::QuadTo(..) | PathEl::CurveTo(..) => {}
+    });
+    finish(&mut out);
+    out
+}
+
+/// How many outlines the cache keeps.
+const CACHE_LEN: usize = 16;
+
+/// The last outlines, the newest first: a hash of the input, the input and
+/// its outline. Shared by every session in the process, so a scratch
+/// session off the lock and the document find each other's outlines.
+type Cache = VecDeque<(u64, Arc<Input>, Arc<Outline>)>;
+static CACHE: Mutex<Cache> = Mutex::new(VecDeque::new());
+
+/// The outline of `input`: from the cache when an equal input was computed
+/// lately, else computed and kept. The lock is not held while computing.
+pub fn outline(input: &Input) -> Arc<Outline> {
+    let key = hash_of(input);
+    if let Some(found) = cached(key, input) {
+        return found;
+    }
+    let computed = Arc::new(compute(input));
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    // Another thread may have computed the same outline meanwhile.
+    if let Some(k) = cache
+        .iter()
+        .position(|(h, i, _)| *h == key && **i == *input)
+    {
+        let hit = cache.remove(k).expect("the found index");
+        let found = hit.2.clone();
+        cache.push_front(hit);
+        return found;
+    }
+    cache.push_front((key, Arc::new(input.clone()), computed.clone()));
+    cache.truncate(CACHE_LEN);
+    computed
+}
+
+/// The cached outline of `input`, moved to the front.
+fn cached(key: u64, input: &Input) -> Option<Arc<Outline>> {
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let k = cache
+        .iter()
+        .position(|(h, i, _)| *h == key && **i == *input)?;
+    let hit = cache.remove(k)?;
+    let found = hit.2.clone();
+    cache.push_front(hit);
+    Some(found)
+}
+
+/// A hash of every number of `input` (their bits) and its settings.
+fn hash_of(input: &Input) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let point = |h: &mut std::collections::hash_map::DefaultHasher, p: &[f64; 2]| {
+        p[0].to_bits().hash(h);
+        p[1].to_bits().hash(h);
+    };
+    input.area.len().hash(&mut h);
+    for c in &input.area {
+        c.len().hash(&mut h);
+        c.iter().for_each(|p| point(&mut h, p));
+    }
+    input.lines.len().hash(&mut h);
+    for l in &input.lines {
+        l.closed.hash(&mut h);
+        l.points.len().hash(&mut h);
+        l.points.iter().for_each(|p| point(&mut h, p));
+    }
+    let p = input.params;
+    p.distance_mm.to_bits().hash(&mut h);
+    p.side.key().hash(&mut h);
+    p.corners.key().hash(&mut h);
+    p.fill_holes.hash(&mut h);
+    h.finish()
+}
+
+/// The source name of an outline object.
+pub const SOURCE_NAME: &str = "offset.svg";
+
+/// The rings of `o` as cut paths: one closed polyline each, unpainted, with
+/// no colour and no label.
+pub fn paths_of(o: &Outline) -> Vec<CutPath> {
+    o.rings
+        .iter()
+        .map(|ring| {
+            let mut path = kurbo::BezPath::new();
+            for (k, p) in ring.iter().enumerate() {
+                let p = (p[0], p[1]);
+                if k == 0 {
+                    path.move_to(p);
+                } else {
+                    path.line_to(p);
+                }
+            }
+            path.close_path();
+            CutPath {
+                path,
+                color: None,
+                label: None,
+                paint: Paint {
+                    fill: None,
+                    stroke: None,
+                },
+            }
+        })
+        .collect()
+}
+
+/// The source bytes of an outline object: an SVG page around the outline
+/// with one path per ring, drawn with a 0.1 mm hairline (as the test
+/// patterns are), so the importer keeps the paths. The viewBox starts at
+/// the outline's box: an import gives the rings moved by minus its
+/// origin, on a page frame from (0, 0) (see [`object::rebase`]). An empty
+/// outline is a 1 mm page without paths. The same outline gives the same
+/// bytes.
+pub fn cache_svg(o: &Outline) -> String {
+    let mut svg = String::new();
+    let (x0, y0, w, h) = match o.bounds() {
+        Some(b) => (b.x0, b.y0, b.width(), b.height()),
+        None => (0.0, 0.0, 1.0, 1.0),
+    };
+    let (x0, y0, w, h) = (num(x0), num(y0), num(w), num(h));
+    let _ = write!(
+        svg,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}mm" height="{h}mm" viewBox="{x0} {y0} {w} {h}" fill="none" stroke="#000000" stroke-width="0.1">"##
+    );
+    for ring in &o.rings {
+        svg.push_str(r#"<path d=""#);
+        for (k, p) in ring.iter().enumerate() {
+            let op = if k == 0 { "M" } else { " L" };
+            let _ = write!(svg, "{op} {} {}", num(p[0]), num(p[1]));
+        }
+        svg.push_str(r#" Z"/>"#);
+    }
+    svg.push_str("</svg>");
+    svg
+}
+
+/// A number for the cache SVG: 6 decimals, no trailing zeros, never `-0`.
+fn num(v: f64) -> String {
+    let s = format!("{v:.6}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    if s == "-0" || s.is_empty() {
+        "0".into()
+    } else {
+        s.into()
     }
 }
 

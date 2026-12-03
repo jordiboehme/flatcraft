@@ -1,8 +1,16 @@
 //! The offset geometry: outside, inside, both sides, lines as bands, holes,
 //! lost parts, determinism and speed.
 
+mod common;
+
+use std::sync::Arc;
+
+use flatcraft_core::document::ObjectId;
 use flatcraft_core::offset::{Corners, Side};
+use flatcraft_engine::offset::object::{apply, rebase, transform_of};
 use flatcraft_engine::offset::*;
+use flatcraft_engine::session::Session;
+use serde_json::json;
 
 fn square(x: f64, y: f64, s: f64) -> Vec<[f64; 2]> {
     // Clockwise with y up. The first union reads it with the non-zero
@@ -390,4 +398,322 @@ fn a_smooth_polygon_is_offset_quickly() {
     ));
     assert_eq!(o.rings.len(), 1);
     assert!(took < std::time::Duration::from_millis(50), "{took:?}");
+}
+
+// ------------------------------------------------- objects, cache and SVG
+
+/// Imports `body` on a `size` mm page and puts it at `x`, `y`.
+fn svg_object(s: &mut Session, name: &str, size: f64, body: &str, x: f64, y: f64) -> u64 {
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{size}mm" height="{size}mm" viewBox="0 0 {size} {size}">{body}</svg>"#
+    );
+    let id = common::run(s, "object.import_svg", json!({ "name": name, "svg": svg }))["id"]
+        .as_u64()
+        .unwrap();
+    common::run(
+        s,
+        "object.move",
+        json!({ "ids": [id], "x_mm": x, "y_mm": y }),
+    );
+    id
+}
+
+/// A filled square `size` mm wide at `x`, `y`.
+fn square_object(s: &mut Session, name: &str, size: f64, x: f64, y: f64) -> u64 {
+    let body = format!(r#"<rect x="0" y="0" width="{size}" height="{size}"/>"#);
+    svg_object(s, name, size, &body, x, y)
+}
+
+fn fonts() -> Arc<usvg::fontdb::Database> {
+    Arc::new(usvg::fontdb::Database::new())
+}
+
+#[test]
+fn a_filled_square_object_gives_its_area_and_a_stroked_line_its_band() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square_object(&mut s, "a", 20.0, 10.0, 10.0);
+    let l = svg_object(
+        &mut s,
+        "l",
+        20.0,
+        r#"<path d="M 0 10 L 20 10" fill="none" stroke="black" stroke-width="0.1"/>"#,
+        100.0,
+        10.0,
+    );
+    let doc = &s.doc().document;
+    let o = doc.get(ObjectId(a)).unwrap();
+    let i = input_of(&[o], params(3.0, Side::Outside, Corners::Round, true));
+    assert!(!i.area.is_empty() && i.lines.is_empty());
+    let b = outline(&i).bounds().unwrap();
+    assert!(close(b.x0, 7.0, 0.02) && close(b.x1, 33.0, 0.02), "{b:?}");
+
+    let line = doc.get(ObjectId(l)).unwrap();
+    let i = input_of(&[line], params(3.0, Side::Outside, Corners::Round, true));
+    assert!(i.area.is_empty(), "{:?}", i.area);
+    assert_eq!(i.lines.len(), 1);
+    assert!(!i.lines[0].closed);
+    let b = outline(&i).bounds().unwrap();
+    assert!(close(b.height(), 6.0, 0.02), "a band 2 d across: {b:?}");
+    assert!(close(b.width(), 26.0, 0.02), "round caps of d: {b:?}");
+}
+
+#[test]
+fn a_hidden_source_still_counts() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square_object(&mut s, "a", 20.0, 10.0, 10.0);
+    let mut o = s.doc().document.get(ObjectId(a)).unwrap().clone();
+    o.visible = false;
+    o.cut_enabled = false;
+    let i = input_of(&[&o], params(3.0, Side::Outside, Corners::Round, true));
+    assert!(!i.area.is_empty());
+}
+
+#[test]
+fn the_cache_hands_back_the_same_outline() {
+    let i = input(
+        vec![square(0.0, 0.0, 10.0)],
+        params(1.5, Side::Outside, Corners::Round, true),
+    );
+    assert!(Arc::ptr_eq(&outline(&i), &outline(&i.clone())));
+    assert_eq!(*outline(&i), compute(&i));
+}
+
+#[test]
+fn the_cache_keeps_sixteen_outlines() {
+    let at = |k: usize| {
+        input(
+            vec![square(1000.0 + k as f64, 0.0, 10.0)],
+            params(1.5, Side::Outside, Corners::Round, true),
+        )
+    };
+    let first = outline(&at(0));
+    for k in 1..16 {
+        outline(&at(k));
+    }
+    assert!(Arc::ptr_eq(&first, &outline(&at(0))), "16 entries hold it");
+    for k in 100..116 {
+        outline(&at(k));
+    }
+    assert!(
+        !Arc::ptr_eq(&first, &outline(&at(0))),
+        "16 newer ones push it out"
+    );
+}
+
+#[test]
+fn the_cache_svg_is_the_same_bytes_and_imports_to_the_same_lines() {
+    let o = compute(&input(
+        vec![square(10.0, 10.0, 20.0)],
+        params(3.0, Side::Outside, Corners::Round, true),
+    ));
+    assert_eq!(cache_svg(&o), cache_svg(&o.clone()));
+    let paths = flatcraft_import::svg::import_svg(cache_svg(&o).as_bytes(), fonts())
+        .unwrap()
+        .paths;
+    assert_eq!(paths.len(), 1);
+    let b = flatcraft_core::geometry::bounds(&paths).unwrap();
+    assert!(
+        close(b.width(), 26.0, 1e-4) && close(b.height(), 26.0, 1e-4),
+        "{b:?}"
+    );
+}
+
+#[test]
+fn an_empty_outline_writes_a_page_without_paths() {
+    let svg = cache_svg(&Outline {
+        rings: vec![],
+        parts_lost: 0,
+    });
+    assert!(
+        svg.contains(r#"viewBox="0 0 1 1""#) && !svg.contains("<path"),
+        "{svg}"
+    );
+}
+
+#[test]
+fn transform_of_rebuilds_any_rigid_affine() {
+    let local = kurbo::Rect::new(-3.0, 2.0, 40.0, 17.0);
+    for (deg, flip) in [(0.0, false), (37.0, false), (200.0, true), (90.0, true)] {
+        let m = if flip {
+            kurbo::Affine::FLIP_X
+        } else {
+            kurbo::Affine::IDENTITY
+        };
+        let d = kurbo::Affine::translate((12.0, -5.0))
+            * kurbo::Affine::rotate(f64::to_radians(deg))
+            * m;
+        let t = transform_of(d, local);
+        let got = t.affine(local).as_coeffs();
+        for (g, w) in got.iter().zip(d.as_coeffs()) {
+            assert!(close(*g, w, 1e-9), "{deg} {flip}: {got:?}");
+        }
+    }
+}
+
+#[test]
+fn apply_makes_an_unpainted_outline_object_built_at_identity() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square_object(&mut s, "a", 20.0, 10.0, 10.0);
+    let src = s.doc().document.get(ObjectId(a)).unwrap().clone();
+    let mut o = src.clone();
+    o.cut.overcut_mm = Some(1.0);
+    o.cut.mode = flatcraft_core::document::CutMode::MergedOutline;
+    o.offset = Some(flatcraft_core::offset::Offset {
+        sources: vec![flatcraft_core::offset::OffsetSource { object: src.id }],
+        distance_mm: 3.0,
+        side: Side::Outside,
+        corners: Corners::Round,
+        fill_holes: true,
+        cut_original: false,
+        basis: Default::default(),
+    });
+    flatcraft_engine::offset::object::build(&mut o, &[&src]);
+    let b = kurbo::Rect::new(7.0, 7.0, 33.0, 33.0);
+    for (got, want) in [(o.local_bounds, b), (o.frame, b)] {
+        assert!(
+            close(got.x0, want.x0, 0.02) && close(got.y1, want.y1, 0.02),
+            "{got:?}"
+        );
+    }
+    assert_eq!(o.frame, o.local_bounds);
+    assert_eq!(o.transform.center_mm, o.local_bounds.center());
+    assert_eq!(o.transform.affine(o.local_bounds), kurbo::Affine::IDENTITY);
+    assert!(
+        o.geometry
+            .iter()
+            .all(|p| p.paint.fill.is_none() && p.paint.stroke.is_none())
+    );
+    assert_eq!(
+        o.cut.mode,
+        flatcraft_core::document::CutMode::ObjectOutlines
+    );
+    assert_eq!(o.cut.auto_threshold_mm, None);
+    assert_eq!(o.cut.overcut_mm, Some(1.0), "the overcut stays");
+    assert!(
+        matches!(&o.source, flatcraft_core::document::Source::Svg { name, .. } if name == SOURCE_NAME)
+    );
+    let built = o.offset.as_ref().unwrap().basis.0.as_ref().unwrap();
+    assert_eq!(built.sources.len(), 1);
+    assert_eq!(built.sources[0].id, src.id);
+    assert!(Arc::ptr_eq(&built.sources[0].geometry, &src.geometry));
+    assert_eq!(
+        built.sources[0].placement,
+        src.transform.affine(src.local_bounds)
+    );
+    assert!(!built.facts.vanished);
+
+    // A distance that leaves nothing: the geometry empties and the
+    // transform stays.
+    let before = o.transform;
+    let gone = Outline {
+        rings: vec![],
+        parts_lost: 1,
+    };
+    apply(&mut o, &gone, &[&src]);
+    assert!(o.geometry.is_empty());
+    assert_eq!(o.local_bounds, kurbo::Rect::ZERO);
+    assert_eq!(o.transform, before);
+    let facts = &o.offset.as_ref().unwrap().basis.0.as_ref().unwrap().facts;
+    assert!(facts.vanished && facts.parts_lost == 1);
+}
+
+#[test]
+fn a_rebased_outline_stays_in_place_and_matches_its_cache_svg() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square_object(&mut s, "a", 20.0, 10.0, 10.0);
+    common::run(
+        &mut s,
+        "object.rotate",
+        json!({ "ids": [a], "degrees": 30 }),
+    );
+    let src = s.doc().document.get(ObjectId(a)).unwrap().clone();
+    let mut o = src.clone();
+    let out = outline(&input_of(
+        &[&src],
+        params(3.0, Side::Outside, Corners::Sharp, true),
+    ));
+    apply(&mut o, &out, &[&src]);
+    // Turn the outline too, so the re-base is tested with a real transform.
+    o.transform.rotation_deg = 15.0;
+    o.transform.mirror = true;
+    let placed = |o: &flatcraft_core::document::Object| -> Vec<kurbo::Point> {
+        let m = o.transform.affine(o.local_bounds);
+        o.geometry
+            .iter()
+            .flat_map(|p| {
+                p.path
+                    .elements()
+                    .iter()
+                    .filter_map(|e| e.end_point())
+                    .collect::<Vec<_>>()
+            })
+            .map(|q| m * q)
+            .collect()
+    };
+    let before = placed(&o);
+    let transform = o.transform;
+    rebase(&mut o);
+    assert_eq!(o.transform, transform);
+    for (p, q) in before.iter().zip(placed(&o)) {
+        assert!(p.distance(q) < 1e-9, "{p:?} {q:?}");
+    }
+    let Some(bytes) = (match &o.source {
+        flatcraft_core::document::Source::Svg { bytes, .. } => Some(bytes.clone()),
+        _ => None,
+    }) else {
+        panic!("an SVG source");
+    };
+    let import = flatcraft_import::svg::import_svg(&bytes, fonts()).unwrap();
+    let b = flatcraft_core::geometry::bounds(&import.paths).unwrap();
+    for (p, q) in [
+        (b.x0, o.local_bounds.x0),
+        (b.y0, o.local_bounds.y0),
+        (b.x1, o.local_bounds.x1),
+        (b.y1, o.local_bounds.y1),
+    ] {
+        assert!(close(p, q, 1e-5), "{b:?} {:?}", o.local_bounds);
+    }
+    let f = import.page_frame_mm;
+    for (p, q) in [
+        (f.x0, o.frame.x0),
+        (f.y0, o.frame.y0),
+        (f.x1, o.frame.x1),
+        (f.y1, o.frame.y1),
+    ] {
+        assert!(close(p, q, 1e-5), "{f:?} {:?}", o.frame);
+    }
+}
+
+#[test]
+fn a_dense_trace_at_the_ends_of_the_range_is_clean() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    (flatcraft_engine::bench::case(flatcraft_engine::bench::DENSE_TRACE)
+        .unwrap()
+        .build)(&mut s);
+    let o = s.doc().document.objects.last().unwrap().clone();
+    let mut wide = None;
+    for p in [
+        params(40.0, Side::Outside, Corners::Round, true),
+        params(1.0, Side::Inside, Corners::Sharp, false),
+    ] {
+        let i = input_of(&[&o], p);
+        let a = compute(&i);
+        assert_eq!(
+            cache_svg(&a),
+            cache_svg(&compute(&i)),
+            "the same bytes twice"
+        );
+        assert!(
+            a.rings
+                .iter()
+                .all(|r| r.len() >= 3 && r.iter().all(|q| q[0].is_finite() && q[1].is_finite()))
+        );
+        wide.get_or_insert(a);
+    }
+    assert_eq!(wide.unwrap().rings.len(), 1, "40 mm merges every island");
 }
