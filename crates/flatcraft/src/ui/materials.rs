@@ -240,6 +240,19 @@ pub fn grouped_combo(
     (r.response, picked)
 }
 
+/// The notice after a new material cleared the values set by hand.
+/// `cleared` are the names in the order they went back ("force", "passes").
+pub fn material_toast(cleared: &[&str], material: &str) -> String {
+    let names = match cleared {
+        [] => String::new(),
+        [a] => (*a).to_string(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    };
+    format!(
+        "Fresh material, fresh settings: the {names} you set by hand went back to {material}'s values."
+    )
+}
+
 /// The card of the material picker, with the picked material's card.
 pub fn picker_card(snap: &Snapshot) -> String {
     let current = &snap.job.primary().material_id;

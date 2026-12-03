@@ -519,3 +519,79 @@ fn notices_keep_the_banner_free() {
     assert!(!stack.intersects(banner), "{stack:?} over {banner:?}");
     assert!(stack.bottom() <= canvas.bottom(), "{stack:?}");
 }
+
+#[test]
+fn material_toast_reads_plainly() {
+    use flatcraft::ui::materials::material_toast;
+    assert_eq!(
+        material_toast(&["force", "passes"], "Cardstock"),
+        "Fresh material, fresh settings: the force and passes you set by hand went back to Cardstock's values."
+    );
+    assert!(material_toast(&["speed"], "Vinyl").contains("the speed you"));
+    assert!(
+        material_toast(&["speed", "force", "passes"], "Vinyl").contains("speed, force and passes")
+    );
+}
+
+#[test]
+fn a_material_change_with_overrides_says_so_with_undo() {
+    use flatcraft::ui::materials::material_toast;
+    use flatcraft::ui::toasts::{ToastAction, UNDO, UNDO_MATERIAL_CARD};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    let ctx = h.ctx.clone();
+    let doc = s.lock().unwrap().doc().id();
+    let material = |h: &mut AppHarness, id: &str| {
+        let act = Action::run(doc, "job.set_material", serde_json::json!({ "id": id }));
+        app_mut(h).apply(&ctx, vec![act]);
+        h.run_plan();
+    };
+    material(&mut h, "cardstock");
+    s.lock()
+        .unwrap()
+        .execute(
+            "job.set_overrides",
+            serde_json::json!({ "force": 20 }),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap();
+    h.run_plan();
+    // A same material: no toast.
+    material(&mut h, "cardstock");
+    assert!(app(&h).ui.toasts.is_empty());
+    material(&mut h, "copy-paper");
+    let name = s
+        .lock()
+        .unwrap()
+        .profiles
+        .material("copy-paper")
+        .unwrap()
+        .name;
+    let t = app(&h).ui.toasts.last().expect("a toast").clone();
+    assert_eq!(t.text, material_toast(&["force"], &name));
+    let a = t.action.expect("an Undo");
+    assert!(matches!(a, ToastAction::Undo { .. }));
+    assert_eq!(a.label(), UNDO);
+    assert_eq!(a.card(), UNDO_MATERIAL_CARD);
+    let at = h
+        .query_all_by_role_and_label(Role::Button, UNDO)
+        .map(|n| n.rect())
+        .max_by(|a, b| a.min.y.total_cmp(&b.min.y))
+        .expect("an Undo button");
+    let p = at.center();
+    h.hover_at(p);
+    h.run_plan();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    h.run_plan();
+    let force = s.lock().unwrap().doc().document.job.primary().force;
+    assert_eq!(force, Some(20));
+}

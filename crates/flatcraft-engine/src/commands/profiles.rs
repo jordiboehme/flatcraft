@@ -132,9 +132,25 @@ command!(
 
 fn run_set_material(s: &mut Session, p: IdParams, _: Origin) -> Result<Value, CommandError> {
     let material = s.profiles.material(&p.id).map_err(profile_error)?;
+    if s.doc().document.job.primary().material_id == material.id {
+        // The same material again: nothing changes, so the session
+        // records no undo step and leaves the revision alone.
+        return Ok(json!({ "material_id": material.id, "cleared_overrides": [] }));
+    }
     let job = &mut s.doc_mut().document.job;
-    job.primary_mut().material_id = material.id.clone();
-    Ok(json!({ "material_id": job.primary().material_id }))
+    let primary = job.primary_mut();
+    primary.material_id = material.id.clone();
+    let mut cleared = Vec::new();
+    if primary.speed.take().is_some() {
+        cleared.push("speed");
+    }
+    if primary.force.take().is_some() {
+        cleared.push("force");
+    }
+    if primary.passes.take().is_some() {
+        cleared.push("passes");
+    }
+    Ok(json!({ "material_id": material.id, "cleared_overrides": cleared }))
 }
 
 command!(
@@ -144,7 +160,7 @@ command!(
     mutates: true,
     params: IdParams,
     run: run_set_material,
-    description: "Sets the material preset of the active document. The material gives speed, force and passes unless job.set_overrides overrides them. Returns {material_id}.",
+    description: "Sets the material preset of the active document. The material gives speed, force and passes unless job.set_overrides overrides them. A different material clears the speed, force and passes overrides, in the same undo step; the same material again changes nothing. Returns {material_id, cleared_overrides: [name]}, in the order speed, force, passes.",
 );
 
 fn run_set_media(s: &mut Session, p: IdParams, _: Origin) -> Result<Value, CommandError> {

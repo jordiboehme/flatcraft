@@ -1200,3 +1200,39 @@ fn a_job_name_drops_bidi_and_format_characters() {
         "Anhänger 👩\u{200D}🔧"
     );
 }
+
+#[test]
+fn a_new_material_clears_the_overrides_in_one_step() {
+    let d = dirs();
+    let mut s = session(&d);
+    run(&mut s, "job.set_material", json!({ "id": "cardstock" }));
+    run(
+        &mut s,
+        "job.set_overrides",
+        json!({ "force": 20, "passes": 2 }),
+    );
+    let steps = s.doc().undo.undo_len();
+    let r = run(&mut s, "job.set_material", json!({ "id": "copy-paper" }));
+    assert_eq!(r["cleared_overrides"], json!(["force", "passes"]));
+    assert_eq!(r["material_id"], "copy-paper");
+    let p = s.doc().document.job.primary().clone();
+    assert_eq!((p.speed, p.force, p.passes), (None, None, None));
+    assert_eq!(s.doc().undo.undo_len(), steps + 1);
+    run(&mut s, "edit.undo", json!({}));
+    let p = s.doc().document.job.primary().clone();
+    assert_eq!(p.material_id, "cardstock");
+    assert_eq!((p.force, p.passes), (Some(20), Some(2)));
+}
+
+#[test]
+fn the_same_material_again_changes_nothing() {
+    let d = dirs();
+    let mut s = session(&d);
+    run(&mut s, "job.set_material", json!({ "id": "cardstock" }));
+    run(&mut s, "job.set_overrides", json!({ "force": 20 }));
+    let steps = s.doc().undo.undo_len();
+    let r = run(&mut s, "job.set_material", json!({ "id": "cardstock" }));
+    assert_eq!(r["cleared_overrides"], json!([]));
+    assert_eq!(s.doc().document.job.primary().force, Some(20));
+    assert_eq!(s.doc().undo.undo_len(), steps);
+}

@@ -44,7 +44,10 @@ pub const PICK_FOLDER_CARD: &str = "Opens the folder picker. The job saves its f
 /// The button of a notice whose step can be taken back.
 pub const UNDO: &str = "Undo";
 /// The hover card of [`UNDO`].
-pub const UNDO_CARD: &str = "Takes back this step, with the shape changes it reset.";
+pub const UNDO_RESET_CARD: &str = "Takes back this step, with the shape changes it reset.";
+/// The hover card of [`UNDO`] on the notice of a material change.
+pub const UNDO_MATERIAL_CARD: &str =
+    "Takes back the material change, with the values you set by hand.";
 
 /// What the button of a toast does.
 #[derive(Debug, Clone, PartialEq)]
@@ -55,8 +58,13 @@ pub enum ToastAction {
     StartCheck(flatcraft_engine::jobs::JobId),
     /// Takes back the last step of document `doc_id` (`edit.undo`), only
     /// while the document is still at `revision`: the window drops the
-    /// button as soon as anything else changed.
-    Undo { doc_id: u64, revision: u64 },
+    /// button as soon as anything else changed. `card` is the button's
+    /// hover card, which says what this step took.
+    Undo {
+        doc_id: u64,
+        revision: u64,
+        card: &'static str,
+    },
 }
 
 impl ToastAction {
@@ -74,7 +82,7 @@ impl ToastAction {
         match self {
             Self::PickFolder(_) => PICK_FOLDER_CARD,
             Self::StartCheck(_) => super::start_check::OPEN_AGAIN_CARD,
-            Self::Undo { .. } => UNDO_CARD,
+            Self::Undo { card, .. } => card,
         }
     }
 }

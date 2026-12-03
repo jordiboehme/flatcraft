@@ -1704,7 +1704,36 @@ impl FlatCraftApp {
                 p.report =
                     report::ImportCard::from_result(doc_id, format!("Imported '{name}'"), result);
             }
-            "object.set_keep" | "job.set_material" => self.stencil_hint(doc_id),
+            "object.set_keep" => self.stencil_hint(doc_id),
+            "job.set_material" => {
+                self.stencil_hint(doc_id);
+                let cleared: Vec<&str> = result["cleared_overrides"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                if !cleared.is_empty() {
+                    let (revision, name) = {
+                        let s = lock(&self.session);
+                        let id = result["material_id"].as_str().unwrap_or_default();
+                        let name = s
+                            .profiles
+                            .material(id)
+                            .map_or_else(|_| id.to_string(), |m| m.name.clone());
+                        (s.doc().revision(), name)
+                    };
+                    self.toast(
+                        Toast::info(materials::material_toast(&cleared, &name)).with_action(
+                            toasts::ToastAction::Undo {
+                                doc_id,
+                                revision,
+                                card: toasts::UNDO_MATERIAL_CARD,
+                            },
+                        ),
+                    );
+                }
+            }
             "object.reload" => {
                 let done: Vec<u64> = [&result["reloaded"], &result["unchanged"]]
                     .into_iter()
@@ -1882,7 +1911,11 @@ impl FlatCraftApp {
         self.toast(
             Toast::warning(inside::reset_notice(n, from_file))
                 .sticky()
-                .with_action(toasts::ToastAction::Undo { doc_id, revision }),
+                .with_action(toasts::ToastAction::Undo {
+                    doc_id,
+                    revision,
+                    card: toasts::UNDO_RESET_CARD,
+                }),
         );
     }
 
@@ -1903,7 +1936,9 @@ impl FlatCraftApp {
         let s = lock(&self.session);
         let doc = |doc_id: u64| s.doc_index(doc_id).ok().map(|i| &s.docs[i]);
         for t in &mut self.ui.toasts {
-            if let Some(toasts::ToastAction::Undo { doc_id, revision }) = t.action
+            if let Some(toasts::ToastAction::Undo {
+                doc_id, revision, ..
+            }) = t.action
                 && doc(doc_id).is_none_or(|d| d.revision() != revision)
             {
                 t.action = None;
@@ -3670,7 +3705,12 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                 app.ui.start_check.ask(job);
                 ctx.request_repaint();
             }
-            toasts::Event::Action(id, toasts::ToastAction::Undo { doc_id, revision }) => {
+            toasts::Event::Action(
+                id,
+                toasts::ToastAction::Undo {
+                    doc_id, revision, ..
+                },
+            ) => {
                 // Only while nothing else changed: an agent's step may have
                 // landed since the frame drew the button.
                 let current = {
