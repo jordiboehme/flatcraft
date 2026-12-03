@@ -267,7 +267,14 @@ pub fn cases() -> Vec<BenchCase> {
                 ) {
                     panic!("bench: the offset trace failed: {e}");
                 }
-                let id = s.doc().document.objects.last().map(|o| o.id.0);
+                let id = s
+                    .doc()
+                    .document
+                    .objects
+                    .last()
+                    .expect("bench: the offset trace added an object")
+                    .id
+                    .0;
                 // Room for the 3 mm band inside the cutting area.
                 run(
                     s,
@@ -1042,7 +1049,8 @@ per mm, so the numbers include the rounding the plotter really gets.
   washers.
 - **dense-trace**: a picture of 196 small shapes, some with holes, traced
   into cut lines with the default trace settings.
-- **offset-trace**: the dense-trace picture with a 3 mm round outline outside it, cut instead of the picture.
+- **offset-trace**: the dense-trace picture with a 3 mm round outline
+  outside it, cut instead of the picture.
 
 The files are in `tests/fixtures/bench`. They were drawn for FlatCraft.
 

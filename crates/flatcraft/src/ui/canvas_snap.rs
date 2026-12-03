@@ -262,8 +262,8 @@ fn snapped_box(st: &PrepareState, cache: Option<&SnapCache>) -> Option<kurbo::Re
 
 /// Snaps a move drag for this frame: the dragged box (the drag's own ids
 /// and what moves along, see [`SnapCache::start_box`]) moved by the
-/// pointer, snapped as one box. Writes the drag's `offset` and this frame's lines; while snapping
-/// is not active, no offset and no lines.
+/// pointer, snapped as one box. Writes the drag's `offset` and this
+/// frame's lines; while snapping is not active, no offset and no lines.
 pub fn snap_move_drag(snap: &Snapshot, st: &mut PrepareState, mods: egui::Modifiers) {
     let Some(Drag::Move {
         ids,
