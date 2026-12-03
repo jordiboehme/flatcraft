@@ -210,11 +210,49 @@ fn file_output_asks(s: &SharedSession) {
     g.machines = fresh;
 }
 
-/// Prepare: the gift tags and a traced rocket on the mat.
+/// The rocket of the gift tags gets a 3 mm outline, the project is saved
+/// again and nothing is selected. Gives the outline's id. Only the Prepare
+/// shots use it: Cut, simulation, machines, trace and materials keep the
+/// rocket as it is.
+fn rocket_outline(dir: &tempfile::TempDir, s: &SharedSession) -> u64 {
+    let st = run(s, "document.state", json!({}));
+    let rocket = st["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["name"] == "Rocket")
+        .expect("the traced rocket")["id"]
+        .clone();
+    let made = run(
+        s,
+        "object.offset",
+        json!({ "ids": [rocket], "distance_mm": 3 }),
+    );
+    run(s, "object.select", json!({ "ids": [] }));
+    let path = dir.path().join("Rocket tags.flatcraft");
+    run(s, "project.save", json!({ "path": path }));
+    made["created"][0].as_u64().expect("the outline")
+}
+
+/// Prepare: the gift tags and a traced rocket with its outline on the mat.
 fn prepare(theme: Theme, out: Out) {
     let dir = tempfile::tempdir().unwrap();
     let s = shot_session(&dir, theme);
     rocket_tags(&dir, &s, None);
+    rocket_outline(&dir, &s);
+    let mut h = harness(&dir, s);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    put(&mut h, out, theme);
+}
+
+/// Prepare with the rocket's outline selected: the rocket greyed out
+/// inside it, and the Outline section in the inspector.
+fn offset_shot(theme: Theme, out: Out) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = shot_session(&dir, theme);
+    rocket_tags(&dir, &s, None);
+    let outline = rocket_outline(&dir, &s);
+    run(&s, "object.select", json!({ "ids": [outline] }));
     let mut h = harness(&dir, s);
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     put(&mut h, out, theme);
@@ -545,7 +583,7 @@ fn readme_shots() {
 }
 
 /// The website's slots, light and dark. The slots of features that are
-/// not built yet (offset, text, steps, auto-bridges) keep
+/// not built yet (text, steps, auto-bridges) keep
 /// their placeholder SVG; see `docs/images/README.md`.
 #[test]
 #[ignore = "renders the website screenshots: cargo xtask readme-shots"]
@@ -560,6 +598,7 @@ fn site_shots() {
         test_strip(theme, Out::Site("test-strip"), false);
         test_strip(theme, Out::Site("test-guide"), true);
         mat_snap(theme, Out::Site("mat"));
+        offset_shot(theme, Out::Site("offset"));
         sample(theme, "gift-tags", Out::Site("sample-gift-tags"));
         sample(theme, "iron-on-shirt", Out::Site("sample-iron-on-shirt"));
         sample(theme, "stencil", Out::Site("sample-stencil"));

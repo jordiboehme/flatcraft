@@ -36,6 +36,8 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
 - Each shot uses its own temp config dir: no recent files, no personal paths, the theme set in the
   preferences. The project is the bundled `gift-tags` sample with a traced rocket (a PNG drawn by
   the test, imported, then unlinked so no file path shows), saved as `Rocket tags` in the temp dir.
+  The Prepare shots (`prepare.png`, `hero`, `offset`) give the rocket a 3 mm outline first; the
+  others show the rocket alone.
   The simulation shot uses a File Output preset with host knife compensation, "Host steering", so it has a grade.
 - The clock stands still (`with_clock`), so the time left and every "ago" stay the same.
 - The Machines and start check shots turn on the Developer switch in their own temp config and use
@@ -47,7 +49,7 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
 
 | File | What it shows |
 |---|---|
-| `prepare.png` | Prepare, Layout tab, nothing selected |
+| `prepare.png` | Prepare, Layout tab, nothing selected; the rocket wears a 3 mm outline |
 | `cut.png` | Cut, with the cut order, the start arrows and the travel |
 | `simulation.png` | Cut with the simulation open: the grade, the numbers and the three cut orders |
 | `home.png` | Home with the samples |
@@ -65,19 +67,20 @@ README and to this table.
 
 | Slot | What it shows |
 |---|---|
-| `hero` | Prepare with the gift tags and the traced rocket |
+| `hero` | Prepare with the gift tags and the traced rocket in its 3 mm outline |
 | `cut` | Cut with the cut order and the travel |
 | `machines` | The Machines panel, as `machines.png` |
 | `trace` | The Trace dialog on the rocket with its preview |
 | `mat` | A drag in progress: a rocket snapping into a row, with guide lines and equal gap markers |
+| `offset` | Prepare with the rocket's 3 mm outline selected: the rocket greyed out inside it, the Outline section in the inspector |
 | `weeding` | The iron-on shirt sample in Cut with a weed box and weed lines |
 | `materials` | The Materials page of Settings |
 | `test-strip` | A test pattern in Cut, up close, without the Cut panel |
 | `test-guide` | A test pattern in Cut with the reading guide in the Cut panel |
 | `sample-gift-tags`, `sample-iron-on-shirt`, `sample-stencil` | The samples in Prepare |
 
-These slots are still placeholder SVGs, because their features are not built yet: `offset`, `text`,
-`steps` and `auto-bridges`. The task that builds one of these
+These slots are still placeholder SVGs, because their features are not built yet: `text`, `steps`
+and `auto-bridges`. The task that builds one of these
 features adds its shot to `site_shots`, writes the PNGs, switches the slot in `site/index.html` from
 `.svg` to `.png` with an alt text that says what the picture shows, deletes the placeholder SVGs and
 moves the slot into the table above.
