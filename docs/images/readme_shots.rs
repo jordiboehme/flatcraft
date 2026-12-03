@@ -245,19 +245,6 @@ fn prepare(theme: Theme, out: Out) {
     put(&mut h, out, theme);
 }
 
-/// Prepare with the rocket's outline selected: the rocket greyed out
-/// inside it, and the Outline section in the inspector.
-fn offset_shot(theme: Theme, out: Out) {
-    let dir = tempfile::tempdir().unwrap();
-    let s = shot_session(&dir, theme);
-    rocket_tags(&dir, &s, None);
-    let outline = rocket_outline(&dir, &s);
-    run(&s, "object.select", json!({ "ids": [outline] }));
-    let mut h = harness(&dir, s);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
-    put(&mut h, out, theme);
-}
-
 /// Cut: the same job with its planned path, order numbers and travel.
 fn cut(theme: Theme, out: Out) {
     let dir = tempfile::tempdir().unwrap();
@@ -499,72 +486,6 @@ fn test_strip(theme: Theme, out: Out, guide: bool) {
         settle(&mut h);
         // The pointer leaves, so no hover card shows.
         h.event(egui::Event::PointerGone);
-        settle(&mut h);
-    }
-    put(&mut h, out, theme);
-}
-
-/// A drag in progress on the mat: two rockets in a row and a third one
-/// held by the pointer, a hair off the equal gap. The gap markers show,
-/// and the guide lines of the tops and centres it lines up with.
-fn mat_snap(theme: Theme, out: Out) {
-    use flatcraft::ui::canvas::CanvasView;
-    let dir = tempfile::tempdir().unwrap();
-    let s = shot_session(&dir, theme);
-    // Rockets are 71 mm; a 14 mm gap between the first two.
-    let first = add_rocket(&dir, &s, 30.0, 120.0);
-    let second = add_rocket(&dir, &s, 115.0, 120.0);
-    let third = add_rocket(&dir, &s, 214.0, 126.0);
-    let path = dir.path().join("Rocket row.flatcraft");
-    run(&s, "project.save", json!({ "path": path }));
-    let mut h = harness(&dir, s.clone());
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
-    settle(&mut h);
-    let bounds = |s: &SharedSession, id: u64| {
-        let st = run(s, "document.state", json!({}));
-        let o = st["objects"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|o| o["id"] == id)
-            .unwrap()
-            .clone();
-        let f = |k: &str| o["bounds_mm"][k].as_f64().unwrap();
-        kurbo::Rect::new(f("x0"), f("y0"), f("x1"), f("y1"))
-    };
-    let (a, b) = (bounds(&s, first), bounds(&s, second));
-    let start = bounds(&s, third);
-    // Zoom on the row.
-    let rect = app(&h).ui.prepare.canvas_rect;
-    let centre = kurbo::Point::new((a.x0 + start.x1) / 2.0, (a.y0 + a.y1) / 2.0);
-    let px = 3.6_f32;
-    let view = CanvasView {
-        offset: rect.center().to_vec2() - egui::vec2(centre.x as f32, centre.y as f32) * px,
-        px_per_mm: px,
-    };
-    let p = &mut app_mut(&mut h).ui.prepare;
-    p.view = view;
-    p.fit_pending = false;
-    settle(&mut h);
-    run(&s, "object.select", json!({ "ids": [third] }));
-    settle(&mut h);
-    // Drag it to 2 mm off the spot where its gap equals the first gap.
-    let gap = b.x0 - a.x1;
-    let want_x = b.x1 + gap;
-    let dx = want_x - start.x0 + 1.5;
-    let dy = a.y0 - start.y0 + 1.5;
-    let from_mm = kurbo::Point::new(
-        (start.x0 + start.x1) / 2.0,
-        (start.y0 + start.y1) / 2.0 + 10.0,
-    );
-    let from = view.mm_to_screen(from_mm);
-    let to = view.mm_to_screen(kurbo::Point::new(from_mm.x + dx, from_mm.y + dy));
-    h.hover_at(from);
-    settle(&mut h);
-    h.drag_at(from);
-    settle(&mut h);
-    for t in [0.25, 0.5, 0.75, 1.0] {
-        h.hover_at(from + (to - from) * t);
         settle(&mut h);
     }
     put(&mut h, out, theme);
