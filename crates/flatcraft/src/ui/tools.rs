@@ -1298,8 +1298,10 @@ impl Tool {
                 }
             }
             Act::Reload => {
-                if let Some(ids) = ribbon::reload_ids(snap) {
-                    push(actions, ribbon::reload_action(doc_id, ids));
+                if let Some(a) = ribbon::reload_ids(snap)
+                    .and_then(|ids| ribbon::reload_or_ask(snap, st, doc_id, ids))
+                {
+                    push(actions, a);
                 }
             }
             Act::Copies | Act::RectangularPattern => {

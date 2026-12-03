@@ -11,7 +11,9 @@
 //! when clicked. A toast that asks the person to do something (an
 //! agent's job waits for a folder) has a button for it and stays until
 //! it is answered or closed, at the bottom of the stack, below newer
-//! toasts. With reduced motion the ring is not drawn;
+//! toasts. A notice that must not be missed (shape changes a reload
+//! reset) stays until closed, also once its Undo is gone. With reduced
+//! motion the ring is not drawn;
 //! the lifetime stays the same.
 
 use crate::ui::metrics;
@@ -39,6 +41,11 @@ pub const PICK_FOLDER: &str = "Pick a folder";
 /// The hover card of [`PICK_FOLDER`].
 pub const PICK_FOLDER_CARD: &str = "Opens the folder picker. The job saves its file into the folder you pick and goes on. A machine that remembers its folder keeps this one for next time. Cancel in the picker cancels the job.";
 
+/// The button of a notice whose step can be taken back.
+pub const UNDO: &str = "Undo";
+/// The hover card of [`UNDO`].
+pub const UNDO_CARD: &str = "Takes back this step, with the shape changes it reset.";
+
 /// What the button of a toast does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToastAction {
@@ -46,6 +53,10 @@ pub enum ToastAction {
     PickFolder(flatcraft_engine::jobs::JobId),
     /// Opens the start check of this job again, put off with "Not now".
     StartCheck(flatcraft_engine::jobs::JobId),
+    /// Takes back the last step of document `doc_id` (`edit.undo`), only
+    /// while the document is still at `revision`: the window drops the
+    /// button as soon as anything else changed.
+    Undo { doc_id: u64, revision: u64 },
 }
 
 impl ToastAction {
@@ -54,6 +65,7 @@ impl ToastAction {
         match self {
             Self::PickFolder(_) => PICK_FOLDER,
             Self::StartCheck(_) => super::start_check::OPEN_AGAIN,
+            Self::Undo { .. } => UNDO,
         }
     }
 
@@ -62,6 +74,7 @@ impl ToastAction {
         match self {
             Self::PickFolder(_) => PICK_FOLDER_CARD,
             Self::StartCheck(_) => super::start_check::OPEN_AGAIN_CARD,
+            Self::Undo { .. } => UNDO_CARD,
         }
     }
 }
@@ -103,6 +116,8 @@ pub struct Toast {
     /// The button under the text, if any. Such a toast stays until it
     /// is answered or closed.
     pub action: Option<ToastAction>,
+    /// It stays until closed, also when its button is gone.
+    pub sticky: bool,
     /// How long the pointer rested on it before, which does not count.
     pub paused: Duration,
     /// The pointer rests on it since then.
@@ -136,6 +151,7 @@ impl Toast {
             created: None,
             reveal: None,
             action: None,
+            sticky: false,
             paused: Duration::ZERO,
             hovered_since: None,
         }
@@ -159,10 +175,16 @@ impl Toast {
         self
     }
 
-    /// How long it stays; `None` for an error or a toast with a button,
-    /// which stay until closed (or answered).
+    /// It stays until closed (see [`Toast::sticky`]).
+    pub fn sticky(mut self) -> Self {
+        self.sticky = true;
+        self
+    }
+
+    /// How long it stays; `None` for an error, a sticky toast or a toast
+    /// with a button, which stay until closed (or answered).
     pub fn lifetime(&self) -> Option<Duration> {
-        if self.action.is_some() {
+        if self.action.is_some() || self.sticky {
             return None;
         }
         match self.kind {

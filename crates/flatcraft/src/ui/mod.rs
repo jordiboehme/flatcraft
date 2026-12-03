@@ -1525,6 +1525,7 @@ impl FlatCraftApp {
             Toast::warning(text)
         };
         self.toast(toast.with_detail("The report shows when you open its tab."));
+        self.shape_resets(command, doc_id, v);
     }
 
     /// Asks for a check of the selected objects for the object
@@ -1804,6 +1805,116 @@ impl FlatCraftApp {
             "object.delete" => p.sources.forget(&ids(&result["deleted"])),
             _ => {}
         }
+        self.shape_resets(command, doc_id, result);
+    }
+
+    /// After a retrace, reload or relink of document `doc_id`: the notes
+    /// of the objects it gave a new base go, and when it reset shape edits
+    /// (`shape_edits_reset`), one notice for the command, which stays
+    /// until closed, with an Undo while nothing else changed, and a note
+    /// for the Hints of each object. Linked copies share their edits, so
+    /// the reply lists each member with the same reset: the notice counts
+    /// a group once.
+    fn shape_resets(&mut self, command: &str, doc_id: u64, result: &Value) {
+        let from_file = match command {
+            "object.retrace" => false,
+            "object.reload" | "object.relink" => true,
+            _ => return,
+        };
+        let entries: Vec<(u64, usize)> = result[flatcraft_engine::shapes::RESET_KEY]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| {
+                Some((
+                    e["id"].as_u64()?,
+                    usize::try_from(e["reset"].as_u64()?).ok()?,
+                ))
+            })
+            .collect();
+        let touched: Vec<u64> = [&result["reloaded"], &result["unchanged"]]
+            .into_iter()
+            .filter_map(Value::as_array)
+            .flatten()
+            .chain(std::iter::once(&result["id"]))
+            .filter_map(Value::as_u64)
+            .chain(entries.iter().map(|(id, _)| *id))
+            .collect();
+        self.ui
+            .prepare
+            .resets
+            .retain(|n| n.doc_id != doc_id || !touched.contains(&n.id));
+        if entries.is_empty() {
+            return;
+        }
+        let (revision, notes, n) = {
+            let s = lock(&self.session);
+            let Ok(i) = s.doc_index(doc_id) else {
+                return;
+            };
+            let st = &s.docs[i];
+            let revision = st.revision();
+            let mut counted = std::collections::HashSet::new();
+            let mut n = 0;
+            let mut notes = Vec::new();
+            for (id, reset) in entries {
+                let o = st.document.get(flatcraft_core::document::ObjectId(id));
+                let unit = match o.and_then(|o| o.link_group) {
+                    Some(g) => (true, g.0),
+                    None => (false, id),
+                };
+                if counted.insert(unit) {
+                    n += reset;
+                }
+                if let Some(o) = o {
+                    notes.push(prepare::ResetNote {
+                        doc_id,
+                        id,
+                        n: reset,
+                        from_file,
+                        revision,
+                        geometry: o.geometry.clone(),
+                    });
+                }
+            }
+            (revision, notes, n)
+        };
+        self.ui.prepare.resets.extend(notes);
+        self.toast(
+            Toast::warning(inside::reset_notice(n, from_file))
+                .sticky()
+                .with_action(toasts::ToastAction::Undo { doc_id, revision }),
+        );
+    }
+
+    /// Keeps the reset notes and the Undo of the reset notices current:
+    /// an Undo goes once its document changed (or closed), a note once
+    /// its document closed, its object is gone or its geometry changed
+    /// (a change of its shapes, an undo past the reset, its next retrace
+    /// or reload). Every frame calls it.
+    pub fn keep_resets_current(&mut self) {
+        let undoable = self
+            .ui
+            .toasts
+            .iter()
+            .any(|t| matches!(t.action, Some(toasts::ToastAction::Undo { .. })));
+        if !undoable && self.ui.prepare.resets.is_empty() {
+            return;
+        }
+        let s = lock(&self.session);
+        let doc = |doc_id: u64| s.doc_index(doc_id).ok().map(|i| &s.docs[i]);
+        for t in &mut self.ui.toasts {
+            if let Some(toasts::ToastAction::Undo { doc_id, revision }) = t.action
+                && doc(doc_id).is_none_or(|d| d.revision() != revision)
+            {
+                t.action = None;
+            }
+        }
+        self.ui.prepare.resets.retain(|n| {
+            doc(n.doc_id)
+                .and_then(|d| d.document.get(flatcraft_core::document::ObjectId(n.id)))
+                .is_some_and(|o| std::sync::Arc::ptr_eq(&o.geometry, &n.geometry))
+        });
     }
 
     fn apply_one(&mut self, ctx: &egui::Context, action: Action) {
@@ -2651,6 +2762,7 @@ impl FlatCraftApp {
                                 bytes: bytes.clone(),
                                 settings: trace.clone(),
                                 rev: import_dialog::SourceRev::of(bytes, trace, &o.geometry),
+                                shapes: o.shapes.clone(),
                                 blade_offset_mm:
                                     flatcraft_engine::commands::object::blade_offset_mm(&s),
                             })
@@ -3496,6 +3608,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     }
     let now = (app.clock)();
     app.check_sources(&ctx, now);
+    app.keep_resets_current();
     let next = toasts::prune(&mut app.ui.toasts, now);
     let reduce = !app.ui.toasts.is_empty() && (app.reduce_motion)();
     let t = app.tokens;
@@ -3558,6 +3671,21 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
                 app.ui.start_check.ask(job);
                 ctx.request_repaint();
             }
+            toasts::Event::Action(id, toasts::ToastAction::Undo { doc_id, revision }) => {
+                // Only while nothing else changed: an agent's step may have
+                // landed since the frame drew the button.
+                let current = {
+                    let s = lock(&app.session);
+                    s.doc_index(doc_id).ok().map(|i| s.docs[i].revision())
+                };
+                if let Some(t) = app.ui.toasts.iter_mut().find(|t| t.id == id) {
+                    t.action = None;
+                }
+                if current == Some(revision) {
+                    app.apply(&ctx, vec![Action::Undo(doc_id)]);
+                }
+                ctx.request_repaint();
+            }
         }
     }
     app.ui.machines.keys_taken = ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(&ctx);
@@ -3616,6 +3744,7 @@ pub(crate) fn other_modal_open(ui: &UiState) -> bool {
         || ui.show_settings
         || ui.trace.is_some()
         || ui.prepare.rename.is_some()
+        || ui.prepare.reload_ask.is_some()
         || ui.unsaved.is_some()
         || ui.export.is_some()
         || ui.troubleshoot.open

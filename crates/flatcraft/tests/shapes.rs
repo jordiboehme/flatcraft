@@ -2565,3 +2565,478 @@ fn reset_shape_waits_until_the_pick_was_changed() {
     );
     assert!(disabled(&h, shape::RESET));
 }
+
+// ---------------------------------------------------------------- reload and retrace
+
+/// The donkey without its belly hole: a reload of it resets an edit of
+/// the belly.
+fn donkey_without_belly() -> String {
+    DONKEY.replace(r##"<path d="M30 40H50V46H30Z" fill="#000"/>"##, "")
+}
+
+/// The donkey with its line 2 mm lower: a reload of it keeps every edit.
+fn donkey_line_lower() -> String {
+    DONKEY.replace("M60 10L75 10", "M60 12L75 12")
+}
+
+/// The donkey imported from a file in `dir`, linked to it, selected.
+fn file_donkey(dir: &tempfile::TempDir, s: &SharedSession) -> (u64, std::path::PathBuf) {
+    let file = dir.path().join("donkey.svg");
+    std::fs::write(&file, DONKEY).unwrap();
+    let id = import_file(s, &file);
+    select(s, &[id]);
+    (id, file)
+}
+
+/// Moves the donkey's belly hole up 2 mm.
+fn move_belly(s: &SharedSession, id: u64) {
+    run(
+        s,
+        "shape.move",
+        json!({ "id": id, "shapes": [{ "shape": 1, "hole": 2 }], "dy_mm": -2.0 }),
+    );
+}
+
+/// Reload, as the ribbon, the menu bar and search run it.
+fn reload_tool(h: &mut AppHarness) {
+    let ctx = h.ctx.clone();
+    app_mut(h).apply(&ctx, vec![Action::Menu(Cmd::Tool("reload"))]);
+    h.run_plan();
+}
+
+fn reload_ask(h: &AppHarness) -> bool {
+    app(h).ui.prepare.reload_ask.is_some()
+}
+
+/// Answers the reload question with its default, Reload, and waits for the
+/// reload.
+fn answer_reload(h: &mut AppHarness) {
+    assert!(reload_ask(h));
+    press(h, Modifiers::NONE, Key::Enter);
+    wait_for_long(h);
+    assert!(!reload_ask(h));
+}
+
+fn belly_edited(s: &SharedSession, id: u64) -> bool {
+    edited(s, id).contains(&(1, Some(2), true))
+}
+
+#[test]
+fn reload_asks_only_with_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let (donkey, file) = file_donkey(&dir, &s);
+    let mut h = rig(&dir, &s, donkey);
+
+    // No edits: Reload runs at once.
+    std::fs::write(&file, donkey_line_lower()).unwrap();
+    let steps = undo_len(&s);
+    reload_tool(&mut h);
+    wait_for_long(&mut h);
+    assert!(!reload_ask(&h));
+    assert_eq!(undo_len(&s), steps + 1);
+
+    // With an edit: the question first.
+    move_belly(&s, donkey);
+    std::fs::write(&file, DONKEY).unwrap();
+    h.run_plan();
+    let steps = undo_len(&s);
+    reload_tool(&mut h);
+    assert!(reload_ask(&h));
+    h.get_by_label("Reload 'donkey'?");
+    h.get_by_label(prepare::RELOAD_ASK_BODY);
+    // Not now changes nothing.
+    h.get_by_role_and_label(Role::Button, "Not now").click();
+    h.run_plan();
+    wait_for_long(&mut h);
+    assert!(!reload_ask(&h));
+    assert_eq!(undo_len(&s), steps);
+
+    // The context menu asks too; Reload reloads, one step, and the edit
+    // stays on the belly it finds again.
+    let body = at(&h, &s, donkey, BODY.0, BODY.1);
+    right_click_at(&mut h, body);
+    h.get_by_role(Role::Menu)
+        .get_by_label(Item::Reload.label())
+        .click();
+    h.run_plan();
+    answer_reload(&mut h);
+    assert_eq!(undo_len(&s), steps + 1);
+    assert!(belly_edited(&s, donkey));
+
+    // Nothing selected: every linked object; one has edits, so it asks.
+    select(&s, &[]);
+    std::fs::write(&file, donkey_line_lower()).unwrap();
+    h.run_plan();
+    reload_tool(&mut h);
+    assert!(reload_ask(&h));
+    h.get_by_role_and_label(Role::Button, "Not now").click();
+    h.run_plan();
+
+    // The status pill asks too.
+    focus_window(&mut h);
+    assert_eq!(app(&h).ui.prepare.sources.changed, [donkey]);
+    h.get_by_label("Reload changed files").click();
+    h.run_plan();
+    assert!(reload_ask(&h));
+    answer_reload(&mut h);
+    assert_eq!(undo_len(&s), steps + 2);
+    assert!(belly_edited(&s, donkey));
+}
+
+#[test]
+fn reload_inside_keeps_the_object_inside() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let (donkey, file) = file_donkey(&dir, &s);
+    move_belly(&s, donkey);
+    let mut h = rig(&dir, &s, donkey);
+    go_inside(&mut h, &s, donkey);
+    std::fs::write(&file, donkey_line_lower()).unwrap();
+    reload_tool(&mut h);
+    answer_reload(&mut h);
+    assert_eq!(inside_id(&h), Some(donkey));
+    assert!(belly_edited(&s, donkey));
+}
+
+#[test]
+fn automatic_reload_passes_by_edited_objects() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    s.lock().unwrap().prefs.auto_reload = true;
+    let (donkey, file) = file_donkey(&dir, &s);
+    let square_file = dir.path().join("square.svg");
+    write_square(&square_file, 20.0);
+    let square = import_file(&s, &square_file);
+    move_belly(&s, donkey);
+    let geometry = |s: &SharedSession| {
+        s.lock()
+            .unwrap()
+            .doc()
+            .document
+            .get(ObjectId(donkey))
+            .unwrap()
+            .geometry
+            .clone()
+    };
+    let before = geometry(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    std::fs::write(&file, donkey_line_lower()).unwrap();
+    write_square(&square_file, 33.0);
+    focus_window(&mut h);
+    wait_for_long(&mut h);
+
+    assert!((width(&s, square) - 33.0).abs() < 1e-6);
+    assert_eq!(app(&h).ui.prepare.sources.auto_reloaded, [square]);
+    // The edited donkey keeps its "changed" status and the Reload offer.
+    assert_eq!(app(&h).ui.prepare.sources.changed, [donkey]);
+    h.get_by_label("1 source file changed");
+    h.get_by_label("Reload changed files");
+    assert!(Arc::ptr_eq(&before, &geometry(&s)));
+    assert!(!reload_ask(&h));
+}
+
+/// The text of the reset notice after a reload or relink that reset `n`.
+fn file_notice(n: usize) -> String {
+    format!(
+        "FlatCraft could not find {n} of your changed shapes in the new file, so they are back as in the file. Undo brings them back."
+    )
+}
+
+/// The notices with `text`, and whether each has its Undo.
+fn notices(h: &AppHarness, text: &str) -> Vec<bool> {
+    app(h)
+        .ui
+        .toasts
+        .iter()
+        .filter(|t| t.text == text)
+        .map(|t| {
+            assert_eq!(t.kind, flatcraft::ui::toasts::ToastKind::Warning);
+            matches!(
+                t.action,
+                Some(flatcraft::ui::toasts::ToastAction::Undo { .. })
+            )
+        })
+        .collect()
+}
+
+/// Clicks the Undo of the notice: the lowest "Undo" button in the window
+/// (the notices sit at the bottom, the app bar's Undo at the top).
+fn click_notice_undo(h: &mut AppHarness) {
+    let at = h
+        .query_all_by_role_and_label(Role::Button, flatcraft::ui::toasts::UNDO)
+        .map(|n| n.rect())
+        .max_by(|a, b| a.min.y.total_cmp(&b.min.y))
+        .expect("an Undo button");
+    let p = at.center();
+    h.hover_at(p);
+    h.run_plan();
+    h.event(Event::PointerButton {
+        pos: p,
+        button: PointerButton::Primary,
+        pressed: true,
+        modifiers: Modifiers::NONE,
+    });
+    h.event(Event::PointerButton {
+        pos: p,
+        button: PointerButton::Primary,
+        pressed: false,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_plan();
+}
+
+/// The donkey with its belly moved, reloaded from a file without the
+/// belly: the edit was reset. A square sits beside it.
+fn reset_by_reload(dir: &tempfile::TempDir) -> (SharedSession, u64, AppHarness) {
+    let s = session(dir);
+    import_square(&s);
+    let (donkey, file) = file_donkey(dir, &s);
+    move_belly(&s, donkey);
+    let mut h = rig(dir, &s, donkey);
+    std::fs::write(&file, donkey_without_belly()).unwrap();
+    reload_tool(&mut h);
+    answer_reload(&mut h);
+    assert!(!belly_edited(&s, donkey));
+    (s, donkey, h)
+}
+
+#[test]
+fn a_reset_shows_a_notice_whose_undo_brings_the_edit_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, mut h) = reset_by_reload(&dir);
+    assert_eq!(notices(&h, &file_notice(1)), [true]);
+    h.run_plan();
+    let steps = undo_len(&s);
+    click_notice_undo(&mut h);
+    assert_eq!(undo_len(&s), steps - 1);
+    assert!(belly_edited(&s, donkey));
+
+    // Linked copies share one reset: the notice counts it once.
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let (donkey, file) = file_donkey(&dir, &s);
+    move_belly(&s, donkey);
+    let ids = linked_copies(&s, donkey, 1);
+    select(&s, &ids);
+    let mut h = rig(&dir, &s, donkey);
+    std::fs::write(&file, donkey_without_belly()).unwrap();
+    reload_tool(&mut h);
+    h.get_by_label("Reload 2 objects?");
+    answer_reload(&mut h);
+    assert_eq!(notices(&h, &file_notice(1)), [true]);
+    let noted: Vec<u64> = app(&h).ui.prepare.resets.iter().map(|n| n.id).collect();
+    assert_eq!(noted, ids);
+}
+
+#[test]
+fn the_notice_undo_does_nothing_after_a_later_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, mut h) = reset_by_reload(&dir);
+    assert_eq!(notices(&h, &file_notice(1)), [true]);
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [donkey], "dx_mm": 5.0, "dy_mm": 0.0 }),
+    );
+    h.run_plan();
+    // The Undo is gone, the notice stays.
+    assert_eq!(notices(&h, &file_notice(1)), [false]);
+    assert!(
+        h.query_all_by_role_and_label(Role::Button, flatcraft::ui::toasts::UNDO)
+            .all(|n| n.rect().min.y < 100.0),
+        "an Undo button is still in a notice"
+    );
+    let steps = undo_len(&s);
+    h.run_plan();
+    assert_eq!(undo_len(&s), steps);
+}
+
+#[test]
+fn the_reset_notice_stays_until_closed_and_hints_say_it_too() {
+    use flatcraft::ui::toasts::{self, WARNING_LIFETIME};
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, mut h) = reset_by_reload(&dir);
+    let square = s.lock().unwrap().doc().document.objects[0].id.0;
+    assert_ne!(square, donkey);
+    assert_eq!(notices(&h, &file_notice(1)), [true]);
+    // A move of another object drops its Undo; it stays anyway.
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [square], "dx_mm": 5.0, "dy_mm": 0.0 }),
+    );
+    h.run_plan();
+    assert_eq!(notices(&h, &file_notice(1)), [false]);
+    let later = std::time::Instant::now() + WARNING_LIFETIME * 2;
+    toasts::prune(&mut app_mut(&mut h).ui.toasts, later);
+    assert_eq!(notices(&h, &file_notice(1)), [false]);
+
+    // The donkey's Hints have the line, until an undo goes back past the
+    // reset.
+    open_inspector(&mut h);
+    h.run_plan();
+    let line = "1 changed shapes were not found in the new file and are back as in the file. Undo brings them back.";
+    assert!(
+        painted_texts(&h).iter().any(|t| t == line),
+        "{:?}",
+        painted_texts(&h)
+    );
+    run(&s, "edit.undo", json!({}));
+    h.run_plan();
+    assert!(painted_texts(&h).iter().any(|t| t == line));
+    run(&s, "edit.undo", json!({}));
+    h.run_plan();
+    assert!(belly_edited(&s, donkey));
+    assert!(!painted_texts(&h).iter().any(|t| t == line));
+    assert!(app(&h).ui.prepare.resets.is_empty());
+}
+
+/// Steps the window until `done` holds, at most 10 s of real time.
+fn step_until(h: &mut AppHarness, what: &str, done: impl Fn(&AppHarness) -> bool) {
+    let start = std::time::Instant::now();
+    while !done(h) {
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "timed out: {what}"
+        );
+        h.step();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.run_plan();
+}
+
+fn has_preview(h: &AppHarness) -> bool {
+    app(h)
+        .ui
+        .trace
+        .as_ref()
+        .is_some_and(|d| d.preview.is_some() && !d.busy())
+}
+
+/// Opens Trace again for `id` and waits for its preview.
+fn open_trace(h: &mut AppHarness, s: &SharedSession, id: u64) {
+    let ctx = h.ctx.clone();
+    let doc_id = doc_id(s);
+    app_mut(h).apply(&ctx, vec![Action::TraceDialog { doc_id, id }]);
+    h.run_steps(3); // run: fixed frames, the preview worker keeps repainting
+    step_until(h, "the trace preview", has_preview);
+}
+
+/// The boxes of the preview's lines, in image mm.
+fn preview_boxes(h: &AppHarness) -> Vec<kurbo::Rect> {
+    let d = app(h).ui.trace.as_ref().unwrap();
+    d.preview
+        .as_ref()
+        .unwrap()
+        .lines
+        .iter()
+        .map(|l| {
+            l.iter()
+                .fold(kurbo::Rect::from_points(l[0], l[0]), |r, p| r.union_pt(*p))
+        })
+        .collect()
+}
+
+/// The smallest preview box that holds `p`.
+fn box_at(h: &AppHarness, p: kurbo::Point) -> kurbo::Rect {
+    preview_boxes(h)
+        .into_iter()
+        .filter(|b| b.contains(p))
+        .min_by(|a, b| a.area().total_cmp(&b.area()))
+        .expect("no line there")
+}
+
+fn note(h: &AppHarness) -> Option<String> {
+    app(h).ui.trace.as_ref().unwrap().note()
+}
+
+#[test]
+fn the_trace_preview_shows_the_edits_and_notes_only_resets() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let png = dir.path().join("donkey.png");
+    picture_png(&png);
+    let donkey = import_file(&s, &png);
+    select(&s, &[donkey]);
+    let mm = |px: f64, py: f64| kurbo::Point::new(px / PICTURE_PX_PER_MM, py / PICTURE_PX_PER_MM);
+    let belly_at = mm(225.0, 240.0);
+    let speck_at = mm(462.0, 62.0);
+    let mut h = rig(&dir, &s, donkey);
+
+    // As traced: the belly where the picture has it.
+    open_trace(&mut h, &s, donkey);
+    let belly = box_at(&h, belly_at);
+    assert_eq!(note(&h), None);
+    h.key_press(Key::Escape);
+    h.run_plan();
+    assert!(app(&h).ui.trace.is_none());
+
+    // The belly up 2 mm and the speck moved.
+    let belly_ref = command_pick(&s, donkey, belly_at.x, belly_at.y)
+        .into_iter()
+        .find(|(_, holes)| !holes.is_empty())
+        .unwrap();
+    let speck_ref = command_pick(&s, donkey, speck_at.x, speck_at.y)[0].0;
+    run(
+        &s,
+        "shape.move",
+        json!({ "id": donkey, "shapes": [{ "shape": belly_ref.0, "hole": belly_ref.1[0] }], "dy_mm": -2.0 }),
+    );
+    run(
+        &s,
+        "shape.move",
+        json!({ "id": donkey, "shapes": [{ "shape": speck_ref }], "dx_mm": 1.0 }),
+    );
+
+    // The same settings: the preview shows the belly 2 mm up, no note.
+    open_trace(&mut h, &s, donkey);
+    let boxes = preview_boxes(&h);
+    let near = |a: kurbo::Rect, b: kurbo::Rect| close(a, b, 1e-6);
+    assert!(
+        boxes
+            .iter()
+            .any(|b| near(*b, belly + kurbo::Vec2::new(0.0, -2.0)))
+    );
+    assert!(!boxes.iter().any(|b| near(*b, belly)));
+    assert_eq!(note(&h), None);
+    assert!(
+        h.query_by_label_contains("do not fit this trace").is_none()
+            && h.query_by_label_contains("does not fit this trace")
+                .is_none()
+    );
+
+    // A despeckle that removes the speck: its change does not fit.
+    type_into(&mut h, "Despeckle (mm²)", "8");
+    h.run_steps(3); // run: fixed frames, the preview worker keeps repainting
+    step_until(&mut h, "the despeckled preview", |h| {
+        has_preview(h)
+            && app(h)
+                .ui
+                .trace
+                .as_ref()
+                .is_some_and(|d| d.preview.as_ref().unwrap().despeckled > 0)
+    });
+    let text = "1 of your shape changes does not fit this trace, so that shape goes back as traced. The preview shows the rest in place.";
+    assert_eq!(note(&h).as_deref(), Some(text));
+    h.get_by_label(text);
+    let boxes = preview_boxes(&h);
+    assert!(
+        boxes
+            .iter()
+            .any(|b| near(*b, belly + kurbo::Vec2::new(0.0, -2.0)))
+    );
+}
+
+#[test]
+fn the_trace_note_counts_every_change_that_does_not_fit() {
+    use flatcraft::ui::import_dialog::trace_note;
+    assert_eq!(trace_note(0), None);
+    assert_eq!(
+        trace_note(3).as_deref(),
+        Some(
+            "3 of your shape changes do not fit this trace, so those shapes go back as traced. The preview shows the rest in place."
+        )
+    );
+}

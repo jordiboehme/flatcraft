@@ -17,6 +17,7 @@ use egui::{Color32, Pos2, Rect, Sense, Stroke, Ui, vec2};
 use flatcraft_core::document::TraceSettings;
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::numexpr::{Field, Kind};
+use flatcraft_core::shapes::ShapeEdits;
 use flatcraft_engine::commands::sources::{FileKind, IMPORT_TYPES, is_importable};
 use flatcraft_import::ImportError;
 use flatcraft_import::trace::TraceResult;
@@ -122,6 +123,9 @@ pub struct Preview {
     pub despeckled: usize,
     /// Width and height of the whole image, mm.
     pub size_mm: (f64, f64),
+    /// How many of the object's shape edits do not fit this trace and
+    /// would be reset by Apply.
+    pub reset: usize,
 }
 
 struct Job {
@@ -138,22 +142,28 @@ enum Reply {
     },
 }
 
-/// The polylines of a trace result.
-fn preview_of(generation: u64, auto_threshold: bool, t: TraceResult) -> Preview {
-    let lines = t
-        .paths
-        .iter()
-        .map(|p| {
-            p.path
-                .elements()
-                .iter()
-                .filter_map(|el| match el {
-                    kurbo::PathEl::MoveTo(pt) | kurbo::PathEl::LineTo(pt) => Some(*pt),
-                    _ => None,
-                })
-                .collect()
-        })
-        .collect();
+/// The polylines of `paths` (the paths of `t`, or them with the object's
+/// shape edits applied), one per subpath, with the numbers of `t`.
+fn preview_of(
+    generation: u64,
+    auto_threshold: bool,
+    t: TraceResult,
+    paths: &[CutPath],
+    reset: usize,
+) -> Preview {
+    let mut lines: Vec<Vec<kurbo::Point>> = Vec::new();
+    for p in paths {
+        for el in p.path.elements() {
+            match el {
+                kurbo::PathEl::MoveTo(pt) => lines.push(vec![*pt]),
+                kurbo::PathEl::LineTo(pt) => match lines.last_mut() {
+                    Some(line) => line.push(*pt),
+                    None => lines.push(vec![*pt]),
+                },
+                _ => {}
+            }
+        }
+    }
     Preview {
         generation,
         lines,
@@ -162,6 +172,7 @@ fn preview_of(generation: u64, auto_threshold: bool, t: TraceResult) -> Preview 
         dropped_small: t.dropped_small,
         despeckled: t.despeckled,
         size_mm: t.size_mm,
+        reset,
     }
 }
 
@@ -185,6 +196,8 @@ struct WorkerInput {
     bytes: Arc<[u8]>,
     blade_offset_mm: f64,
     tracer: Tracer,
+    /// The object's shape edits: the preview shows them on each trace.
+    shapes: Option<ShapeEdits>,
     /// Set when the dialog closes: nothing more is decoded or traced.
     cancel: Arc<AtomicBool>,
     ctx: egui::Context,
@@ -198,6 +211,7 @@ fn worker(input: WorkerInput, jobs: mpsc::Receiver<Job>, replies: mpsc::Sender<R
         bytes,
         blade_offset_mm,
         tracer,
+        shapes,
         cancel,
         ctx,
     } = input;
@@ -211,8 +225,16 @@ fn worker(input: WorkerInput, jobs: mpsc::Receiver<Job>, replies: mpsc::Sender<R
             return;
         }
         let auto = job.settings.threshold.is_none();
+        // The trace is the object's new base: its edits are found again
+        // on it as Apply would find them, in the same image mm.
         let result = tracer(&bytes, &job.settings, blade_offset_mm)
-            .map(|t| preview_of(job.generation, auto, t))
+            .map(|mut t| {
+                let (paths, reset) = match &shapes {
+                    Some(edits) => flatcraft_engine::shapes::preview(edits, &t.paths),
+                    None => (std::mem::take(&mut t.paths), 0),
+                };
+                preview_of(job.generation, auto, t, &paths, reset)
+            })
             .map_err(|e| e.to_string());
         let reply = Reply::Traced {
             generation: job.generation,
@@ -303,6 +325,8 @@ pub struct TraceSource {
     pub blade_offset_mm: f64,
     /// Taken from the object's own bytes, not the copy.
     pub rev: SourceRev,
+    /// The object's shape edits, if any: the preview shows them.
+    pub shapes: Option<ShapeEdits>,
 }
 
 /// The open Trace dialog for one raster object.
@@ -364,6 +388,7 @@ impl TraceDialog {
             bytes: src.bytes,
             blade_offset_mm: src.blade_offset_mm,
             tracer,
+            shapes: src.shapes,
             cancel: cancel.clone(),
             ctx: ctx.clone(),
         };
@@ -437,6 +462,12 @@ impl TraceDialog {
         )
     }
 
+    /// The note under the preview when some shape edits do not fit the
+    /// previewed trace ([`trace_note`]).
+    pub fn note(&self) -> Option<String> {
+        trace_note(self.preview.as_ref()?.reset)
+    }
+
     /// The params of the `object.retrace` that Apply sends. Fields the
     /// dialog does not show (dpi) keep their stored values.
     pub fn retrace_params(&self) -> serde_json::Value {
@@ -499,6 +530,16 @@ impl TraceDialog {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait));
             }
         }
+    }
+}
+
+/// The note of the Trace dialog when `n` shape edits do not fit the trace
+/// and Apply would reset them; `None` when every edit fits.
+pub fn trace_note(n: usize) -> Option<String> {
+    match n {
+        0 => None,
+        1 => Some("1 of your shape changes does not fit this trace, so that shape goes back as traced. The preview shows the rest in place.".into()),
+        n => Some(format!("{n} of your shape changes do not fit this trace, so those shapes go back as traced. The preview shows the rest in place.")),
     }
 }
 
@@ -568,6 +609,9 @@ pub fn show(
                 t.text_dim
             };
             ui.label(egui::RichText::new(status).color(colour));
+            if let Some(note) = d.note() {
+                ui.label(egui::RichText::new(note).color(t.warn));
+            }
             // Linked copies share the trace settings: say that Apply
             // retraces them all, though the preview shows one.
             if let Some(n) = snap
@@ -830,6 +874,7 @@ mod tests {
             settings: TraceSettings::default(),
             blade_offset_mm: 0.25,
             rev: SourceRev::of(&[], &TraceSettings::default(), &Arc::default()),
+            shapes: None,
         };
         let mut d = TraceDialog::open(&ctx, src, tracer);
         // The first preview goes out at once.
@@ -866,6 +911,7 @@ mod tests {
             settings: TraceSettings::default(),
             blade_offset_mm: 0.25,
             rev: SourceRev::of(&[], &TraceSettings::default(), &Arc::default()),
+            shapes: None,
         };
         let mut d = TraceDialog::open(&ctx, src, tracer);
         assert_eq!(started_rx.recv_timeout(Duration::from_secs(5)), Ok(false));

@@ -282,3 +282,36 @@ pub fn on_mat(s: &SharedSession, id: u64, x: f64, y: f64) -> kurbo::Point {
     let o = g.doc().document.get(ObjectId(id)).unwrap();
     o.transform.affine(o.local_bounds) * kurbo::Point::new(x, y)
 }
+
+/// Pixels per mm of [`picture_png`] (a PNG without a dpi is traced at
+/// 300 dpi).
+pub const PICTURE_PX_PER_MM: f64 = 300.0 / 25.4;
+
+/// The donkey drawn as a 500 x 320 px picture, as the engine tests draw it
+/// (x, y, w, h in px, black or white): a body with a window hole, an
+/// island in the window and a belly hole, and a speck of 25 x 25 px (about
+/// 4.5 mm²) beside it, which a despeckle of 8 mm² removes.
+pub const PICTURE: [(u32, u32, u32, u32, bool); 5] = [
+    (25, 25, 400, 250, true),
+    (50, 50, 100, 100, false),
+    (75, 75, 50, 50, true),
+    (175, 225, 100, 30, false),
+    (450, 50, 25, 25, true),
+];
+
+/// Writes [`PICTURE`] as a PNG to `path`.
+pub fn picture_png(path: &Path) {
+    let mut px = tiny_skia::Pixmap::new(500, 320).unwrap();
+    px.fill(tiny_skia::Color::WHITE);
+    let mut paint = tiny_skia::Paint::default();
+    for (x, y, w, h, black) in PICTURE {
+        paint.set_color(if black {
+            tiny_skia::Color::BLACK
+        } else {
+            tiny_skia::Color::WHITE
+        });
+        let r = tiny_skia::Rect::from_xywh(x as f32, y as f32, w as f32, h as f32).unwrap();
+        px.fill_rect(r, &paint, tiny_skia::Transform::identity(), None);
+    }
+    px.save_png(path).unwrap();
+}

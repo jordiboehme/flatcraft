@@ -1348,16 +1348,34 @@ pub fn more_hints(n: usize) -> String {
     }
 }
 
+/// The info lines of the selected objects whose shape edits the last
+/// retrace, reload or relink reset (`PrepareState::resets`), each text
+/// once: linked copies share one reset.
+pub fn reset_lines(st: &PrepareState, snap: &Snapshot) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for n in &st.resets {
+        if n.doc_id != snap.doc_id || !snap.selection.contains(&n.id) {
+            continue;
+        }
+        let line = super::super::inside::reset_hint(n.n, n.from_file);
+        if !lines.contains(&line) {
+            lines.push(line);
+        }
+    }
+    lines
+}
+
 fn hints(ui: &mut Ui, st: &PrepareState, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
     let view = st.object_hints.view(snap);
     let (issues, on_card) = hint_issues(st, snap, &view);
+    let resets = reset_lines(st, snap);
     // A running check says so in the header's one line, so the cards
     // below (the last check, faded) never move while it runs. Open, the
     // header says nothing else: the body shows the hints.
     let summary = if view.checking {
         CHECKING.to_string()
     } else {
-        hints_summary(issues.len() + on_card)
+        hints_summary(issues.len() + on_card + resets.len())
     };
     let live = if view.checking { CHECKING } else { "" };
     blocks::section_live(ui, HINTS, "Hints", HINTS_CARD, &summary, live, true, |ui| {
@@ -1368,7 +1386,7 @@ fn hints(ui: &mut Ui, st: &PrepareState, snap: &Snapshot, t: &Tokens, actions: &
             CANNOT_CHECK
         } else if on_card > 0 {
             ""
-        } else if view.issues.is_some_and(|_| issues.is_empty()) {
+        } else if view.issues.is_some_and(|_| issues.is_empty()) && resets.is_empty() {
             NO_HINTS
         } else {
             ""
@@ -1383,6 +1401,9 @@ fn hints(ui: &mut Ui, st: &PrepareState, snap: &Snapshot, t: &Tokens, actions: &
             }
             if on_card > 0 {
                 blocks::note(ui, &on_the_card(on_card), t.text_dim);
+            }
+            for line in &resets {
+                blocks::note(ui, line, t.text);
             }
             for (n, issue) in issues.iter().take(MAX_CARDS).enumerate() {
                 if n > 0 {

@@ -1254,6 +1254,32 @@ pub(crate) fn reload_action(doc_id: u64, ids: Vec<u64>) -> Action {
     Action::run(doc_id, "object.reload", json!({ "ids": ids }))
 }
 
+/// Reload of `ids` (empty: every linked object) from the window: the
+/// `object.reload` to run now, or `None` when an object among them has
+/// shape edits, after the question was put in `st` (its Reload runs it).
+/// Every Reload of the window comes here; an agent's never asks.
+pub fn reload_or_ask(
+    snap: &Snapshot,
+    st: &mut super::prepare::PrepareState,
+    doc_id: u64,
+    ids: Vec<u64>,
+) -> Option<Action> {
+    let targets: Vec<&super::prepare::ObjView> = if ids.is_empty() {
+        snap.objects.iter().filter(|o| o.link.is_some()).collect()
+    } else {
+        ids.iter().filter_map(|id| snap.object(*id)).collect()
+    };
+    if !targets.iter().any(|o| o.shape_edits) {
+        return Some(reload_action(doc_id, ids));
+    }
+    let title = match targets.as_slice() {
+        [one] => format!("Reload '{}'?", one.name),
+        many => format!("Reload {} objects?", many.len()),
+    };
+    st.reload_ask = Some(super::prepare::ReloadAsk { doc_id, ids, title });
+    None
+}
+
 /// A switch that is not an action ("Keep aspect", "Each object"): an
 /// icon toggle whose icon shows its state (`icons.0` on, `icons.1` off),
 /// with its text only in a list. It is a checkbox named `text` with its

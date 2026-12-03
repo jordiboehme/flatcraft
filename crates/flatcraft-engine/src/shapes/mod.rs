@@ -31,3 +31,17 @@ pub mod view;
 
 pub use index::{compute, index_of, subpaths};
 pub use rebuild::{RESET_KEY, Reset, rebuild, rebuild_all};
+
+use flatcraft_core::geometry::CutPath;
+use flatcraft_core::shapes::ShapeEdits;
+
+/// What `edits` make of a new base `base` (a trace not applied yet), as a
+/// retrace would build it: the edits are found again on `base` and
+/// applied. Returns the shown, edited paths (hidden shapes left out) and
+/// how many edits would be reset.
+pub fn preview(edits: &ShapeEdits, base: &[CutPath]) -> (Vec<CutPath>, usize) {
+    let index = compute(base);
+    let matched = matching::rematch(&edits.edits, &index);
+    let applied = apply::apply(base, &index, &matched.edits);
+    (applied.paths, matched.reset)
+}

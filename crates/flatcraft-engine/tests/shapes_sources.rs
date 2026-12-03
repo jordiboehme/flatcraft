@@ -340,3 +340,39 @@ fn the_end_pass_reports_a_reset_in_a_linked_group_for_every_member() {
         .collect();
     assert_eq!(r["shape_edits_reset"], json!(want), "{r}");
 }
+
+#[test]
+fn the_trace_preview_counts_the_resets_a_retrace_reports() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = picture(&mut s, d.out.path());
+    let speck = ring_at(&s, id, SPECK_PX);
+    let window = ring_at(&s, id, WINDOW_PX);
+    put_edit(&mut s, id, speck, up(3.0), false);
+    put_edit(&mut s, id, window, up(1.0), false);
+    let edits = obj(&s, id).shapes.clone().unwrap();
+    let bytes = match &obj(&s, id).source {
+        flatcraft_core::document::Source::Raster { bytes, .. } => bytes.clone(),
+        _ => panic!("not a picture"),
+    };
+    let blade = flatcraft_engine::commands::object::blade_offset_mm(&s);
+    let trace = |despeckle_mm2: f64| {
+        let settings = flatcraft_core::document::TraceSettings {
+            despeckle_mm2,
+            ..Default::default()
+        };
+        flatcraft_import::trace::trace(&bytes, &settings, blade).unwrap()
+    };
+
+    // The same trace: every edit fits, and the preview is the object.
+    let t = trace(flatcraft_core::document::TraceSettings::default().despeckle_mm2);
+    let (paths, reset) = flatcraft_engine::shapes::preview(&edits, &t.paths);
+    assert_eq!(reset, 0);
+    assert_eq!(&paths, &*obj(&s, id).geometry);
+
+    // The speck gone: one reset, as the retrace says.
+    let (_, reset) = flatcraft_engine::shapes::preview(&edits, &trace(8.0).paths);
+    assert_eq!(reset, 1);
+    let r = retrace(&mut s, id, json!({ "despeckle_mm2": 8.0 }));
+    assert_eq!(r["shape_edits_reset"][0]["reset"], json!(reset));
+}

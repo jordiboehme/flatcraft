@@ -440,6 +440,11 @@ pub struct PrepareState {
     pub rotate_cursor: Option<Pos2>,
     /// The open Rename dialog.
     pub rename: Option<RenameDialog>,
+    /// The open question before a reload of objects with shape edits.
+    pub reload_ask: Option<ReloadAsk>,
+    /// The objects whose shape edits the last retrace, reload or relink
+    /// of each reset, for their Hints. Window state only, never saved.
+    pub resets: Vec<ResetNote>,
     /// Where the ribbon drew its tab row, its panel and its tools row,
     /// last frame (see `ribbon::show`).
     pub ribbon_layout: Option<super::ribbon::Layout>,
@@ -536,6 +541,32 @@ pub struct RenameDialog {
     pub name: String,
 }
 
+/// The question before a reload of objects with shape edits: the
+/// document and the ids `object.reload` gets (empty: every linked object).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReloadAsk {
+    pub doc_id: u64,
+    pub ids: Vec<u64>,
+    /// "Reload 'donkey'?", "Reload 3 objects?".
+    pub title: String,
+}
+
+/// Shape edits of one object a retrace, reload or relink could not find
+/// again: `n` of them, after a reload or relink when `from_file`, with the
+/// document's revision after that command. The Hints of the object say so
+/// while its geometry is still `geometry`: a change of its shapes, an
+/// undo past the reset or its next retrace or reload replaces it.
+#[derive(Debug, Clone)]
+pub struct ResetNote {
+    pub doc_id: u64,
+    pub id: u64,
+    pub n: usize,
+    pub from_file: bool,
+    pub revision: u64,
+    /// The object's geometry right after the reset.
+    pub geometry: Arc<Vec<CutPath>>,
+}
+
 /// The speed attempt above the maximum: the document, plotter and
 /// material it was made for and the clamped value it became.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -620,6 +651,8 @@ impl Default for PrepareState {
             hit_memo: Default::default(),
             rotate_cursor: None,
             rename: None,
+            reload_ask: None,
+            resets: Vec::new(),
             ribbon_layout: None,
             objects_filter: None,
             objects_filter_keys: false,
@@ -1253,6 +1286,9 @@ pub struct ObjView {
     /// object, on the worker): [`ObjView::shape`] and [`ObjView::shapes`]
     /// are an older one or empty until it lands.
     pub shapes_pending: bool,
+    /// It has shape edits (`Object::shapes`): moved, resized, turned or
+    /// hidden shapes inside it.
+    pub shape_edits: bool,
 }
 
 impl ObjView {
@@ -1976,6 +2012,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                     .and_then(|_| flatcraft_engine::commands::placed_frame(o)),
                 shapes: shape.counts,
                 shapes_pending,
+                shape_edits: o.shapes.is_some(),
                 shape,
             });
         }
@@ -2303,11 +2340,27 @@ impl FlatCraftApp {
         src.missing = ids(&result.missing);
         src.unreadable = ids(&result.unreadable);
         src.checked_at = Some(now);
-        let auto = lock(&self.session).prefs.auto_reload;
-        let src = &mut self.ui.prepare.sources;
-        if auto && !src.changed.is_empty() {
-            let changed = src.changed.clone();
-            src.auto_reloaded = changed.clone();
+        // Objects with shape edits are passed by: nothing is reset without
+        // a person's click. They keep their "changed" status and the
+        // Reload offer.
+        let changed: Vec<u64> = {
+            let s = lock(&self.session);
+            let doc = s.doc_index(result.doc_id).ok().map(|i| &s.docs[i].document);
+            if s.prefs.auto_reload {
+                src.changed
+                    .iter()
+                    .copied()
+                    .filter(|id| {
+                        doc.and_then(|d| d.get(ObjectId(*id)))
+                            .is_some_and(|o| o.shapes.is_none())
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        };
+        if !changed.is_empty() {
+            self.ui.prepare.sources.auto_reloaded = changed.clone();
             self.apply(
                 ctx,
                 vec![Action::run(
@@ -2444,6 +2497,59 @@ pub fn show(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
         });
     let p = &mut app.ui.prepare;
     rename_window(ui.ctx(), &mut p.rename, snap, &t, actions);
+    reload_window(ui.ctx(), &mut p.reload_ask, snap, &t, actions);
+}
+
+/// The body of the question before a reload of objects with shape edits.
+pub const RELOAD_ASK_BODY: &str = "You changed shapes inside it. FlatCraft keeps your changes on every shape it finds again in the new file. A shape that changed too much goes back to how the file has it. Undo brings everything back.";
+/// The card of its Reload button.
+pub const RELOAD_ASK_HINT: &str = "Read the file again now. Your shape changes stay on every shape FlatCraft finds again; the others go back to how the file has them. Undo takes the whole reload back.";
+/// The card of its Not now button.
+pub const RELOAD_NOT_NOW_HINT: &str =
+    "Keep everything as it is. The file stays marked as changed, so you can reload it later.";
+
+/// The question before a reload of objects with shape edits (the shared
+/// [`super::dialog`]). Reload, the default, runs the `object.reload`; Not
+/// now, Escape and × close it. It closes by itself when its document is no
+/// longer shown or its objects are gone.
+fn reload_window(
+    ctx: &egui::Context,
+    slot: &mut Option<ReloadAsk>,
+    snap: &Snapshot,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) {
+    let Some(ask) = slot else {
+        return;
+    };
+    let gone = !ask.ids.is_empty() && ask.ids.iter().all(|id| snap.object(*id).is_none());
+    if ask.doc_id != snap.doc_id || gone {
+        *slot = None;
+        return;
+    }
+    let answer =
+        super::dialog::Dialog::new("reload", super::dialog::Kind::Warning, ask.title.clone())
+            .about(ask.doc_id)
+            .body(RELOAD_ASK_BODY)
+            .primary("Reload")
+            .primary_hint(RELOAD_ASK_HINT)
+            .cancel("Not now")
+            .cancel_hint(RELOAD_NOT_NOW_HINT)
+            .show(ctx, t, |_| {});
+    match answer {
+        Some(super::dialog::Answer::Primary) => {
+            let ids: Vec<u64> = ask
+                .ids
+                .iter()
+                .copied()
+                .filter(|id| snap.object(*id).is_some())
+                .collect();
+            actions.push(super::ribbon::reload_action(ask.doc_id, ids));
+            *slot = None;
+        }
+        Some(_) => *slot = None,
+        None => {}
+    }
 }
 
 /// The card of the Rename dialog's Rename button.
@@ -2531,6 +2637,8 @@ fn pills(
         rect.max - egui::vec2(metrics::SPACE_8, metrics::SPACE_8),
     );
     let doc_id = snap.doc_id;
+    // The changed files to reload, asked for this frame.
+    let mut reload: Option<Vec<u64>> = None;
     let src = &mut st.sources;
     let shown = ui.scope_builder(
         egui::UiBuilder::new()
@@ -2589,7 +2697,7 @@ fn pills(
                         .on_hover_text("Fresh from the workshop. Pull in the new version.")
                         .clicked()
                     {
-                        actions.push(Action::run(doc_id, "object.reload", json!({ "ids": ids })));
+                        reload = Some(ids.clone());
                     }
                 });
             }
@@ -2653,6 +2761,9 @@ fn pills(
     );
     // An empty bottom-up scope still reports a point: no pills then.
     st.pills_rect = Some(shown.response.rect).filter(|r| r.height() >= 1.0);
+    if let Some(a) = reload.and_then(|ids| super::ribbon::reload_or_ask(snap, st, doc_id, ids)) {
+        actions.push(a);
+    }
 }
 
 #[cfg(test)]

@@ -589,8 +589,10 @@ pub fn run_item(
             }
         }
         Item::Reload => {
-            if let Some(ids) = ribbon::reload_ids_of(snap, &st.sources, ids) {
-                actions.push(ribbon::reload_action(doc_id, ids));
+            if let Some(a) = ribbon::reload_ids_of(snap, &st.sources, ids)
+                .and_then(|ids| ribbon::reload_or_ask(snap, st, doc_id, ids))
+            {
+                actions.push(a);
             }
         }
         Item::Reconnect => {
