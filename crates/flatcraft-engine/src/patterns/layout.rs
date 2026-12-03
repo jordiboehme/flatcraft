@@ -241,10 +241,10 @@ pub fn layout(p: &TestPattern) -> Layout {
 /// font is needed).
 pub fn pattern_svg(p: &TestPattern) -> (String, Layout) {
     let l = layout(p);
-    let numbered = super::numbered(&p.tests);
+    let labelled = super::labelled(&p.tests);
     let mut parts: Vec<Part> = Vec::new();
     for place in &l.places {
-        let unit = item_unit(place.test, place.index, &p.ladder, place.turned, numbered);
+        let unit = item_unit(place.test, place.index, &p.ladder, place.turned, labelled);
         parts.extend(unit.parts.iter().map(|part| {
             Part {
                 label: part.label.clone(),
@@ -257,6 +257,26 @@ pub fn pattern_svg(p: &TestPattern) -> (String, Layout) {
         }));
     }
     (svg_of(parts.iter(), l.page.x, l.page.y), l)
+}
+
+/// Where each test's number is shown on screen, for the pattern `p`
+/// packed as `layout` (its own [`layout`], or a live one while it is
+/// sized): one `(test number, box)` per placed item, in page mm (the
+/// object's own coordinates), the box the digits would take,
+/// [`super::NUMBER_MM`] high, left of the item's test and upright also
+/// when the item is turned. Empty for a pattern with a single test. The
+/// numbers are never cut: they are not among the pattern's paths.
+pub fn number_labels(p: &TestPattern, layout: &Layout) -> Vec<(u8, Rect)> {
+    let labelled = super::labelled(&p.tests);
+    layout
+        .places
+        .iter()
+        .filter_map(|place| {
+            let unit = item_unit(place.test, place.index, &p.ladder, place.turned, labelled);
+            let b = unit.number?;
+            Some((place.test.number(), b + place.origin.to_vec2()))
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------- SVG text

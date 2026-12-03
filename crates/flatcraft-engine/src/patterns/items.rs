@@ -1,7 +1,8 @@
 //! The geometry of each test, as the items the pattern packs: a test (or
-//! one half of a split test) with its number left of it (none when the
-//! pattern holds a single test), laid out from (0, 0), as it is and turned
-//! a quarter turn clockwise.
+//! one half of a split test) with the room for its on-screen number left
+//! of it (none when the pattern holds a single test), laid out from
+//! (0, 0), as it is and turned a quarter turn clockwise. The number itself
+//! is never cut.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -482,44 +483,47 @@ fn turned(test: Test) -> Test {
     }
 }
 
-/// A test with its number left of it (or without one), from (0, 0), and
-/// the size of its box. The labels are `<number>-<part>`.
+/// A test with the room for its number left of it (or without one),
+/// from (0, 0), and the size of its box. The labels are
+/// `<number>-<part>`.
 #[derive(Debug, Clone)]
 pub(super) struct Unit {
     pub(super) parts: Vec<Part>,
     pub(super) size: Vec2,
+    /// Where the test's number is shown on screen: the box the digits
+    /// would take, [`NUMBER_MM`] high, at the unit's top-left. `None`
+    /// when the pattern holds a single test.
+    pub(super) number: Option<Rect>,
 }
 
-/// Puts the number left of the test, [`NUMBER_GAP_MM`] away, its top on
-/// the test's top. The number is always upright. Without `numbered` the
-/// test stands alone, with no digits and no gap.
-fn unit(test: Test, numbered: bool) -> Unit {
+/// Keeps the room for the number left of the test, [`NUMBER_GAP_MM`]
+/// away, its top on the test's top, and notes where the number goes. The
+/// number is never cut: the window draws it (always upright). Without
+/// `labelled` the test stands alone, with no room and no gap.
+fn unit(test: Test, labelled: bool) -> Unit {
     let tb = test.bounds();
-    let mut parts = Vec::new();
-    let (tx, number_height) = if numbered {
-        let digits = digits(&test.number.to_string());
-        let nb = bounds_of(&digits);
-        parts.push(part(
-            format!("{}-number", test.number),
-            digits.iter().map(|m| m.moved(-nb.x0, -nb.y0)).collect(),
-        ));
-        (nb.width() + NUMBER_GAP_MM, nb.height())
-    } else {
-        (0.0, 0.0)
-    };
-    for p in test.parts {
-        parts.push(Part {
+    let number = labelled.then(|| {
+        let nb = bounds_of(&digits(&test.number.to_string()));
+        Rect::new(0.0, 0.0, nb.width(), nb.height())
+    });
+    let (tx, number_height) =
+        number.map_or((0.0, 0.0), |n| (n.width() + NUMBER_GAP_MM, n.height()));
+    let parts = test
+        .parts
+        .into_iter()
+        .map(|p| Part {
             label: format!("{}-{}", test.number, p.label),
             marks: p
                 .marks
                 .iter()
                 .map(|m| m.moved(tx - tb.x0, -tb.y0))
                 .collect(),
-        });
-    }
+        })
+        .collect();
     Unit {
         parts,
         size: Vec2::new(tx + tb.width(), number_height.max(tb.height())),
+        number,
     }
 }
 
@@ -534,8 +538,8 @@ pub(super) fn ladder_key(tests: &BTreeSet<PatternTest>, ladder: &Ladder) -> Opti
 }
 
 /// An item's cache key: the test, the index, the ladder (force ladder
-/// only), turned, numbered. The number is part of it, so a numbered item
-/// is never reused for a single test.
+/// only), turned, labelled. The label room is part of it, so an item with
+/// room for its number is never reused for a single test.
 type UnitKey = (PatternTest, u8, Option<(u8, u8, u8)>, bool, bool);
 
 fn unit_cache() -> &'static Mutex<BTreeMap<UnitKey, Arc<Unit>>> {
@@ -559,26 +563,26 @@ pub(super) fn clear_item_caches() {
         .clear();
 }
 
-fn unit_key(test: PatternTest, index: u8, ladder: &Ladder, turn: bool, numbered: bool) -> UnitKey {
+fn unit_key(test: PatternTest, index: u8, ladder: &Ladder, turn: bool, labelled: bool) -> UnitKey {
     let ladder = (test == PatternTest::ForceLadder).then_some((
         ladder.start_force,
         ladder.step,
         ladder.count,
     ));
-    (test, index, ladder, turn, numbered)
+    (test, index, ladder, turn, labelled)
 }
 
-/// The item `index` of `test`, with its number when `numbered`, as it is
-/// or turned (cached). An index the test does not have gives an empty
-/// unit.
+/// The item `index` of `test`, with the room for its number when
+/// `labelled`, as it is or turned (cached). An index the test does not
+/// have gives an empty unit.
 pub(super) fn item_unit(
     test: PatternTest,
     index: u8,
     ladder: &Ladder,
     turn: bool,
-    numbered: bool,
+    labelled: bool,
 ) -> Arc<Unit> {
-    let key = unit_key(test, index, ladder, turn, numbered);
+    let key = unit_key(test, index, ladder, turn, labelled);
     if let Some(found) = unit_cache()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -588,11 +592,12 @@ pub(super) fn item_unit(
     }
     let made = Arc::new(if index < item_count(test) {
         let t = test_of(test, index, ladder);
-        unit(if turn { turned(t) } else { t }, numbered)
+        unit(if turn { turned(t) } else { t }, labelled)
     } else {
         Unit {
             parts: Vec::new(),
             size: Vec2::ZERO,
+            number: None,
         }
     });
     unit_cache()
@@ -604,10 +609,10 @@ pub(super) fn item_unit(
 }
 
 /// One box the pattern packs: a test, or one half of a split test (the
-/// tips and the details), with its number when the pattern has more than
-/// one test ([`super::numbered`]). `size` is its box as it is,
-/// `turned_size` its box turned a quarter turn clockwise with the number
-/// still upright, when the test may turn.
+/// tips and the details), with the room for its on-screen number when the
+/// pattern has more than one test ([`super::labelled`]). `size` is its
+/// box as it is, `turned_size` its box turned a quarter turn clockwise
+/// with the number's room still upright, when the test may turn.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Item {
     pub test: PatternTest,
@@ -617,28 +622,29 @@ pub struct Item {
     pub turned_size: Option<Vec2>,
 }
 
-/// The items of `tests`, in [`PatternTest`] order, then by index,
-/// numbered when there is more than one test.
+/// The items of `tests`, in [`PatternTest`] order, then by index, with
+/// the room for their numbers when there is more than one test.
 pub fn items(tests: &BTreeSet<PatternTest>, ladder: &Ladder) -> Vec<Item> {
-    let numbered = super::numbered(tests);
+    let labelled = super::labelled(tests);
     tests
         .iter()
         .flat_map(|&test| {
             (0..item_count(test)).map(move |index| Item {
                 test,
                 index,
-                size: item_unit(test, index, ladder, false, numbered).size,
+                size: item_unit(test, index, ladder, false, labelled).size,
                 turned_size: test
                     .may_turn()
-                    .then(|| item_unit(test, index, ladder, true, numbered).size),
+                    .then(|| item_unit(test, index, ladder, true, labelled).size),
             })
         })
         .collect()
 }
 
-/// The paths of one item, as it is or `turned`, with its number when
-/// `numbered` (pass [`super::numbered`] of the pattern's tests), from
-/// (0, 0), labelled as on the pattern (`flatcraft-sheet-<number>-<part>`).
+/// The paths of one item, as it is or `turned`, with the room for its
+/// number when `labelled` (pass [`super::labelled`] of the pattern's
+/// tests), from (0, 0), labelled as on the pattern
+/// (`flatcraft-sheet-<number>-<part>`). The number is not among them.
 /// They are the pattern's own paths: made from the same SVG text, so what
 /// the window draws for an item is what is cut. Cached.
 pub fn item_paths(
@@ -646,9 +652,9 @@ pub fn item_paths(
     index: u8,
     ladder: &Ladder,
     turned: bool,
-    numbered: bool,
+    labelled: bool,
 ) -> Arc<Vec<CutPath>> {
-    let key = unit_key(test, index, ladder, turned, numbered);
+    let key = unit_key(test, index, ladder, turned, labelled);
     if let Some(found) = paths_cache()
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -656,7 +662,7 @@ pub fn item_paths(
     {
         return found.clone();
     }
-    let u = item_unit(test, index, ladder, turned, numbered);
+    let u = item_unit(test, index, ladder, turned, labelled);
     let svg = super::layout::svg_of(u.parts.iter(), u.size.x, u.size.y);
     let paths = Arc::new(super::layout::import(&svg));
     paths_cache()

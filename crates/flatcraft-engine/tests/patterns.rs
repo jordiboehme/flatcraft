@@ -11,8 +11,8 @@ use flatcraft_device::ProfileStore;
 use flatcraft_device::gpgl::quantize::to_device;
 use flatcraft_engine::job;
 use flatcraft_engine::patterns::{
-    self, GAP_MM, Item, Layout, MARGIN_MM, NUMBER_MM, TIP_ANGLES, frontier, item_paths, items,
-    layout, pattern_svg,
+    self, GAP_MM, Item, ItemPlace, Layout, MARGIN_MM, NUMBER_GAP_MM, NUMBER_MM, TIP_ANGLES,
+    frontier, item_paths, items, layout, number_labels, pattern_svg,
 };
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::preview::{PreviewKind, render_png};
@@ -175,7 +175,7 @@ fn all_layouts() -> Vec<(BTreeSet<PatternTest>, Layout)> {
 // ---------------------------------------------------------------- items
 
 #[test]
-fn every_test_keeps_its_number_and_labels() {
+fn every_test_keeps_its_labels_and_cuts_no_number() {
     for t in PatternTest::ALL {
         for index in 0..parts_of(t) {
             for turned in [false, true] {
@@ -189,7 +189,7 @@ fn every_test_keeps_its_number_and_labels() {
                     assert_eq!(patterns::test_number(l), Some(t.number()), "{l}");
                 }
                 let ls = labels(&paths);
-                assert!(ls.contains(&format!("{}-number", t.number())), "{ls:?}");
+                assert!(!ls.iter().any(|l| l.ends_with("-number")), "{ls:?}");
             }
         }
     }
@@ -200,19 +200,14 @@ fn every_test_keeps_its_number_and_labels() {
         .enumerate()
     {
         let tips = ls(PatternTest::Tips, index as u8);
-        let want: BTreeSet<String> = std::iter::once("6-number".to_string())
-            .chain(pair.iter().map(|a| format!("6-tip-{a}")))
-            .collect();
+        let want: BTreeSet<String> = pair.iter().map(|a| format!("6-tip-{a}")).collect();
         assert_eq!(tips, want, "tips item {index}");
     }
     let want = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>();
-    assert_eq!(
-        ls(PatternTest::Details, 0),
-        want(&["3-number", "3-slits", "3-bars"])
-    );
+    assert_eq!(ls(PatternTest::Details, 0), want(&["3-slits", "3-bars"]));
     assert_eq!(
         ls(PatternTest::Details, 1),
-        want(&["3-number", "3-islands", "3-letters"])
+        want(&["3-islands", "3-letters"])
     );
     let pair = ls(PatternTest::OvercutPair, 0);
     assert!(pair.contains("7-overcut-0") && pair.contains("7-overcut-material"));
@@ -235,19 +230,34 @@ fn every_test_keeps_its_number_and_labels() {
 
 #[test]
 fn item_paths_fill_their_item_box() {
-    // The packed box is the real geometry: what the window draws and what
-    // is cut lies exactly in it.
+    // The packed box is the real geometry and the room for the number:
+    // what the window draws and what is cut lies exactly in it, right of
+    // the room the on-screen number takes (its digits and 2 mm).
     let all: BTreeSet<PatternTest> = PatternTest::ALL.into();
     for item in items(&all, &LADDER) {
         for (turned, size) in [(false, Some(item.size)), (true, item.turned_size)] {
             let Some(size) = size else { continue };
             let b = bounds(&item_paths(item.test, item.index, &LADDER, turned, true)).unwrap();
+            let room = b.x0;
             assert!(
-                b.x0.abs() < 1e-3
+                room > NUMBER_GAP_MM
+                    && room < NUMBER_GAP_MM + 2.0 * NUMBER_MM
                     && b.y0.abs() < 1e-3
-                    && (b.width() - size.x).abs() < 1e-3
-                    && (b.height() - size.y).abs() < 1e-3,
+                    && (b.x1 - size.x).abs() < 1e-3
+                    && b.y1 <= size.y + 1e-3
+                    && ((b.y1 - size.y).abs() < 1e-3 || b.height() < NUMBER_MM + 0.3),
                 "{:?} {} turned {turned}: {b:?} vs {size:?}",
+                item.test,
+                item.index
+            );
+            // Without the room (a single test), the box is the test.
+            let bare = bounds(&item_paths(item.test, item.index, &LADDER, turned, false)).unwrap();
+            assert!(
+                bare.x0.abs() < 1e-3
+                    && bare.y0.abs() < 1e-3
+                    && (bare.width() - b.width()).abs() < 1e-3
+                    && (bare.height() - b.height()).abs() < 1e-3,
+                "{:?} {} turned {turned}: {bare:?} vs {b:?}",
                 item.test,
                 item.index
             );
@@ -255,33 +265,63 @@ fn item_paths_fill_their_item_box() {
     }
 }
 
+/// A pattern of `tests` with the given places, for [`number_labels`].
+fn placed(tests: &[PatternTest], places: Vec<ItemPlace>) -> (TestPattern, Layout) {
+    let p = TestPattern {
+        tests: tests.iter().copied().collect(),
+        size: PatternSize::Width(300.0),
+        ladder: LADDER,
+    };
+    (
+        p,
+        Layout {
+            page: Vec2::new(300.0, 300.0),
+            places,
+        },
+    )
+}
+
 #[test]
 fn numbers_stay_upright_when_a_test_turns() {
-    let plain = item_paths(PatternTest::Peel, 0, &LADDER, false, true);
-    let turned = item_paths(PatternTest::Peel, 0, &LADDER, true, true);
+    let at = |turned| ItemPlace {
+        test: PatternTest::Peel,
+        index: 0,
+        origin: Point::new(10.0, 20.0),
+        turned,
+    };
+    let tests = [PatternTest::Peel, PatternTest::Mirror];
+    let (p, plain_l) = placed(&tests, vec![at(false)]);
+    let (_, turned_l) = placed(&tests, vec![at(true)]);
+    let plain = number_labels(&p, &plain_l);
+    let turned = number_labels(&p, &turned_l);
+    assert_eq!(plain.len(), 1);
+    assert_eq!(turned.len(), 1);
+    let (a, b) = (plain[0].1, turned[0].1);
+    assert_eq!(plain[0].0, 1);
+    assert_eq!(turned[0].0, 1);
+    assert!(
+        (a.width() - b.width()).abs() < 1e-9 && (a.height() - b.height()).abs() < 1e-9,
+        "{a:?} {b:?}"
+    );
+    let paths = |turned| item_paths(PatternTest::Peel, 0, &LADDER, turned, true);
     let size = |paths: &[CutPath], l: &str| {
         let b = bounds_of(&labelled(paths, l));
         Vec2::new(b.width(), b.height())
     };
     // (The importer works in f32: 1e-4 mm is far below a blade's width.)
-    let (a, b) = (size(&plain, "1-number"), size(&turned, "1-number"));
-    assert!((a - b).hypot() < 1e-4, "{a:?} {b:?}");
-    let (a, b) = (size(&plain, "1-peel"), size(&turned, "1-peel"));
+    let (pa, pb) = (size(&paths(false), "1-peel"), size(&paths(true), "1-peel"));
     assert!(
-        (a.x - b.y).abs() < 1e-4 && (a.y - b.x).abs() < 1e-4,
-        "{a:?} {b:?}"
+        (pa.x - pb.y).abs() < 1e-4 && (pa.y - pb.x).abs() < 1e-4,
+        "{pa:?} {pb:?}"
     );
     // The number stays left of the test, at its top.
-    let nb = bounds_of(&labelled(&turned, "1-number"));
-    let tb = bounds_of(&labelled(&turned, "1-peel"));
-    assert!(
-        nb.x1 < tb.x0 && (nb.y0 - tb.y0).abs() < 1e-4,
-        "{nb:?} {tb:?}"
-    );
+    let turned_paths = paths(true);
+    let tb = bounds_of(&labelled(&turned_paths, "1-peel")) + Vec2::new(10.0, 20.0);
+    assert!(b.x1 < tb.x0 && (b.y0 - tb.y0).abs() < 1e-4, "{b:?} {tb:?}");
     // A quarter turn clockwise: the first square (the one with the
     // triangle) ends up on top, the one with the circle below it.
     let inner = |size: f64| {
-        labelled(&turned, "1-peel")
+        labelled(&turned_paths, "1-peel")
             .into_iter()
             .map(|p| p.path.bounding_box())
             .find(|r| (r.width() - size).abs() < 1e-3)
@@ -356,43 +396,53 @@ fn tests_keep_their_true_size() {
 }
 
 #[test]
-fn every_item_has_its_number_left_of_it() {
-    let all: BTreeSet<PatternTest> = PatternTest::ALL.into();
-    for item in items(&all, &LADDER) {
-        let paths = item_paths(item.test, item.index, &LADDER, false, true);
-        let n = item.test.number();
-        let number = labelled(&paths, &format!("{n}-number"));
-        assert!(!number.is_empty(), "{:?}: no number", item.test);
-        // Small digits, about 4 mm high.
-        let nb = bounds_of(&number);
-        assert!(
-            (nb.height() - NUMBER_MM).abs() < 0.3,
-            "{:?}: {nb:?}",
-            item.test
-        );
-        // Left of its test, 2 mm away, at its top.
-        let test: Vec<&CutPath> = paths
-            .iter()
-            .filter(|p| !p.label.as_deref().unwrap().ends_with("-number"))
-            .collect();
-        let tb = bounds_of(&test);
-        assert!(
-            nb.x1 <= tb.x0 && (tb.x0 - nb.x1 - 2.0).abs() < 1e-3 && (nb.y0 - tb.y0).abs() < 1e-3,
-            "{:?}: number {nb:?}, test {tb:?}",
-            item.test
-        );
+fn every_item_has_its_number_left_of_it_on_screen_only() {
+    // Every preset, Everything with the force ladder too.
+    let mut sets: Vec<BTreeSet<PatternTest>> = vec![PatternTest::ALL.into()];
+    for available in [false, true] {
+        sets.extend(Preset::ALL.map(|pr| pr.tests(available)));
     }
-    // The digits are the right ones: "1" is one ring, "6" has a hole.
-    let rings = |t: PatternTest| {
-        let paths = item_paths(t, 0, &LADDER, false, true);
-        labelled(&paths, &format!("{}-number", t.number()))
-            .iter()
-            .flat_map(|p| p.path.elements().iter())
-            .filter(|e| matches!(e, PathEl::MoveTo(_)))
-            .count()
-    };
-    assert_eq!(rings(PatternTest::Peel), 1);
-    assert_eq!(rings(PatternTest::Tips), 2);
+    for tests in sets {
+        let p = TestPattern {
+            tests: tests.clone(),
+            size: PatternSize::Width(300.0),
+            ladder: LADDER,
+        };
+        let (svg, l) = pattern_svg(&p);
+        // No cut path carries a test number: no number group, and every
+        // path belongs to a test part.
+        assert!(!svg.contains("-number"), "{tests:?}: {svg}");
+        let labels_ = number_labels(&p, &l);
+        if tests.len() < 2 {
+            assert!(labels_.is_empty(), "{tests:?}: a single test has no number");
+            continue;
+        }
+        // One number per placed item, turned items too.
+        assert_eq!(labels_.len(), l.places.len(), "{tests:?}");
+        for ((n, rect), place) in labels_.iter().zip(&l.places) {
+            assert_eq!(*n, place.test.number());
+            // About 4 mm high, where the digits sat: left of its test,
+            // 2 mm away, at its top.
+            assert!((rect.height() - NUMBER_MM).abs() < 0.3, "{n}: {rect:?}");
+            assert!(
+                rect.width() > 0.5 && rect.width() < 2.0 * NUMBER_MM,
+                "{n}: {rect:?}"
+            );
+            let paths = item_paths(place.test, place.index, &LADDER, place.turned, true);
+            let tb = bounds(&paths).unwrap() + place.origin.to_vec2();
+            assert!(
+                (tb.x0 - rect.x1 - NUMBER_GAP_MM).abs() < 1e-3
+                    && (rect.y0 - tb.y0).abs() < 1e-3
+                    && (rect.x0 - place.origin.x).abs() < 1e-9,
+                "{n}: number {rect:?}, test {tb:?}"
+            );
+        }
+        // The one- and two-digit numbers: "10" is wider than "1".
+        if tests.contains(&PatternTest::ForceLadder) {
+            let w = |k: u8| labels_.iter().find(|(n, _)| *n == k).unwrap().1.width();
+            assert!(w(10) > w(1), "{labels_:?}");
+        }
+    }
 }
 
 #[test]
@@ -718,7 +768,7 @@ fn pattern_svg_paths_match_the_layout() {
                 place.index,
                 &p.ladder,
                 place.turned,
-                patterns::numbered(&p.tests),
+                patterns::labelled(&p.tests),
             )
             .iter()
             {
@@ -756,19 +806,24 @@ fn tp<const N: usize>(tests: [PatternTest; N]) -> TestPattern {
 }
 
 #[test]
-fn a_single_test_has_no_number_and_two_keep_theirs() {
-    let one = pattern_svg(&tp([PatternTest::Peel])).0;
-    assert!(!one.contains("flatcraft-sheet-1-number"), "{one}");
-    assert!(one.contains("flatcraft-sheet-1-peel"), "{one}");
-    let two = pattern_svg(&tp([PatternTest::Peel, PatternTest::Mirror])).0;
-    assert!(two.contains("flatcraft-sheet-1-number") && two.contains("flatcraft-sheet-4-number"));
+fn a_single_test_has_no_number_and_two_keep_theirs_on_screen() {
+    let one = tp([PatternTest::Peel]);
+    let (svg, l) = pattern_svg(&one);
+    assert!(svg.contains("flatcraft-sheet-1-peel"), "{svg}");
+    assert!(number_labels(&one, &l).is_empty());
+    let two = tp([PatternTest::Peel, PatternTest::Mirror]);
+    let (svg, l) = pattern_svg(&two);
+    assert!(!svg.contains("-number"), "{svg}");
+    let numbers: Vec<u8> = number_labels(&two, &l).iter().map(|(n, _)| *n).collect();
+    assert_eq!(numbers, vec![1, 4]);
     // Both rulers are two switches, so they keep their numbers.
-    let rulers = pattern_svg(&tp([PatternTest::RulerX, PatternTest::RulerY])).0;
-    assert!(rulers.contains("flatcraft-sheet-5-number"));
-    assert!(patterns::numbered(
+    let rulers = tp([PatternTest::RulerX, PatternTest::RulerY]);
+    let (_, l) = pattern_svg(&rulers);
+    assert_eq!(number_labels(&rulers, &l).len(), 2);
+    assert!(patterns::labelled(
         &[PatternTest::Peel, PatternTest::Mirror].into()
     ));
-    assert!(!patterns::numbered(&[PatternTest::Peel].into()));
+    assert!(!patterns::labelled(&[PatternTest::Peel].into()));
     // The bare peel test is 45 x 20 mm, its page 53 x 28 mm.
     let list = items(&[PatternTest::Peel].into(), &LADDER);
     assert_eq!(list.len(), 1);
@@ -782,23 +837,20 @@ fn a_single_test_has_no_number_and_two_keep_theirs() {
 }
 
 #[test]
-fn a_numbered_item_is_never_reused_for_a_single_test() {
-    let numbered = item_paths(PatternTest::Peel, 0, &LADDER, false, true);
-    let bare = item_paths(PatternTest::Peel, 0, &LADDER, false, false);
-    assert!(labels(&numbered).iter().any(|l| l.ends_with("-number")));
-    assert!(!labels(&bare).iter().any(|l| l.ends_with("-number")));
+fn an_item_with_number_room_is_never_reused_for_a_single_test() {
+    let x0 = |turned, labelled| {
+        bounds(&item_paths(PatternTest::Peel, 0, &LADDER, turned, labelled))
+            .unwrap()
+            .x0
+    };
+    let roomy = x0(false, true);
+    let bare = x0(false, false);
+    assert!(roomy > NUMBER_GAP_MM, "{roomy}");
     // The bare item starts at (0, 0) like every item.
-    let b = bounds(&bare).unwrap();
-    assert!(b.x0.abs() < 1e-3 && b.y0.abs() < 1e-3, "{b:?}");
+    assert!(bare.abs() < 1e-3, "{bare}");
     // Asked again in the other order, the caches still keep them apart.
-    let bare_again = item_paths(PatternTest::Peel, 0, &LADDER, true, false);
-    let numbered_again = item_paths(PatternTest::Peel, 0, &LADDER, true, true);
-    assert!(!labels(&bare_again).iter().any(|l| l.ends_with("-number")));
-    assert!(
-        labels(&numbered_again)
-            .iter()
-            .any(|l| l.ends_with("-number"))
-    );
+    assert!(x0(true, false).abs() < 1e-3);
+    assert!(x0(true, true) > NUMBER_GAP_MM);
 }
 
 // ---------------------------------------------------------------- commands

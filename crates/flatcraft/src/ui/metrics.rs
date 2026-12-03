@@ -148,6 +148,17 @@ pub const TEXT_TITLE: f32 = 16.0;
 /// The one big line of a page: Home's greeting, the About name (semibold).
 pub const TEXT_DISPLAY: f32 = 24.0;
 
+/// IBM Plex Sans's cap height (the height of its digits) per point of
+/// font size. A label drawn into the canvas at a size in mm (a test
+/// pattern's number, `patterns::NUMBER_MM` high) gets its font size from
+/// it, so it grows and shrinks with the zoom like the drawing.
+pub const PLEX_CAP_HEIGHT: f32 = 0.698;
+/// The smallest font size a zoomed canvas label is drawn at: below it,
+/// zoomed far out, the label is left out (too small to read).
+pub const CANVAS_LABEL_MIN: f32 = 6.0;
+/// The largest font size a zoomed canvas label is drawn at, zoomed far in.
+pub const CANVAS_LABEL_MAX: f32 = 96.0;
+
 pub fn small() -> FontId {
     FontId::proportional(TEXT_SMALL)
 }

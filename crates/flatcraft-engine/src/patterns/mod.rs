@@ -3,21 +3,24 @@
 //! guide that says how to read it.
 //!
 //! A pattern holds tests, not fixed paths. Each test is packed as one or
-//! two items ([`items`]): a box with the test and its number. The pattern
-//! packs them with the Auto arrange packer to fit the width or the height
-//! the person set ([`layout`]); the tests keep their size.
+//! more items ([`items`]): a box with the test and the room for its
+//! number. The pattern packs them with the Auto arrange packer to fit the
+//! width or the height the person set ([`layout`]); the tests keep their
+//! size.
 //!
-//! With two or more tests, every test is numbered: its number is cut as
-//! small digits (about [`NUMBER_MM`] high) left of it, and [`GUIDE`] says
-//! what to look at for each number. The numbers never change, whichever
-//! tests are on. A pattern with a single test cuts no number
-//! ([`numbered`]): there is nothing to tell apart.
+//! With two or more tests, every test is numbered, and [`GUIDE`] says
+//! what to look at for each number. The numbers are never cut: 4 mm
+//! digits cut badly, and each test is told by its own shape. They are
+//! shown on screen only, about [`NUMBER_MM`] high left of each test; the
+//! layout keeps their room, and [`number_labels`] says where they go. The
+//! numbers never change, whichever tests are on. A pattern with a single
+//! test has no number and no room for one ([`labelled`]): there is
+//! nothing to tell apart.
 //!
 //! Every part is one `<g id>` group, which the importer keeps as
-//! `CutPath.label`: `flatcraft-sheet-<number>-<part>`, and
-//! `flatcraft-sheet-<number>-number` for the digits. The digits and letters
-//! are outlines of IBM Plex Sans, made when the pattern is made, so the SVG
-//! holds paths only and needs no font.
+//! `CutPath.label`: `flatcraft-sheet-<number>-<part>`. The letters and the
+//! force ladder's values are outlines of IBM Plex Sans, made when the
+//! pattern is made, so the SVG holds paths only and needs no font.
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
@@ -31,7 +34,8 @@ pub mod object;
 
 pub use items::{Item, item_paths, items};
 pub use layout::{
-    Frontier, ItemPlace, Layout, build_frontier, clear_cache, frontier, layout, pattern_svg,
+    Frontier, ItemPlace, Layout, build_frontier, clear_cache, frontier, layout, number_labels,
+    pattern_svg,
 };
 
 /// Name of the object a test pattern is added as.
@@ -53,9 +57,10 @@ pub const NO_OVERCUT_PART: &str = "overcut-0";
 /// The full label of that square's path.
 pub const NO_OVERCUT_LABEL: &str = "flatcraft-sheet-7-overcut-0";
 
-/// Height of the digits next to each test, mm.
+/// Height of the digits next to each test (shown on screen, never cut),
+/// and of the force ladder's values (cut), mm.
 pub const NUMBER_MM: f64 = 4.0;
-/// Room between a test's number and the test, mm.
+/// Room between a test's on-screen number and the test, mm.
 pub const NUMBER_GAP_MM: f64 = 2.0;
 
 /// Apex angles of the V tips, degrees: the first half is one item, the
@@ -115,9 +120,10 @@ pub const TEST_SHAPE_NAME: &str = "Test shape";
 /// tells the test shape from an object the person named "Test shape".
 pub const TEST_SHAPE_LABEL: &str = "flatcraft-test-shape";
 
-/// Whether the tests of a pattern holding `tests` get their numbers: only
-/// when there is more than one. Both rulers are two switches, so two.
-pub fn numbered(tests: &BTreeSet<PatternTest>) -> bool {
+/// Whether the tests of a pattern holding `tests` get their on-screen
+/// numbers and the room for them: only when there is more than one. Both
+/// rulers are two switches, so two.
+pub fn labelled(tests: &BTreeSet<PatternTest>) -> bool {
     tests.len() > 1
 }
 

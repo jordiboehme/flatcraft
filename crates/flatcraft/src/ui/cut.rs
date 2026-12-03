@@ -2100,6 +2100,11 @@ fn cut_canvas(
         |_| None,
         None,
     );
+    // The test numbers, to read the guide against; never in the
+    // simulation, which shows only what the knife does.
+    if !sim_view {
+        canvas::draw_pattern_numbers(&painter, snap, &view, t, true, None, |_| None);
+    }
     if sim_view {
         sim_canvas(ui, &painter, rect, snap, st, t, (mat_rgb, contrast));
     } else if let Some(job) = &job {

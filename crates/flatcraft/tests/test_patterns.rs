@@ -1522,3 +1522,162 @@ fn cut_mode_and_strokes_are_dimmed_for_a_pattern() {
         h.run_plan();
     }
 }
+
+// ---------------------------------------------------------------- numbers
+
+/// The test numbers painted last frame inside `page` (screen): the text,
+/// the top-left of its digits on screen and its colour.
+fn painted_numbers(
+    h: &common::AppHarness,
+    page: egui::Rect,
+) -> Vec<(String, egui::Pos2, egui::Color32)> {
+    common::painted(h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) => {
+                let text = t.galley.text().to_string();
+                text.parse::<u8>().ok().filter(|n| (1..=10).contains(n))?;
+                let row = &t.galley.rows[0];
+                let g = row.row.glyphs.first()?;
+                let size = t.galley.job.sections.first()?.format.font_id.size;
+                let colour = t.galley.job.sections.first()?.format.color;
+                let top = egui::pos2(
+                    t.pos.x + row.pos.x + g.pos.x,
+                    t.pos.y + row.pos.y + g.pos.y - size * flatcraft::ui::metrics::PLEX_CAP_HEIGHT,
+                );
+                page.contains(top).then_some((text, top, colour))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The screen rect of `r` (mm) in `v`.
+fn on_screen(v: &CanvasView, r: kurbo::Rect) -> egui::Rect {
+    egui::Rect::from_min_max(
+        v.mm_to_screen(kurbo::Point::new(r.x0, r.y0)),
+        v.mm_to_screen(kurbo::Point::new(r.x1, r.y1)),
+    )
+}
+
+/// Checks that the numbers of `tp` laid out as `layout` on `page` are
+/// painted where the engine keeps their room, in the dim text colour.
+fn assert_numbers_at(
+    h: &common::AppHarness,
+    v: &CanvasView,
+    tp: &flatcraft_core::test_pattern::TestPattern,
+    layout: &Layout,
+    page: kurbo::Rect,
+) {
+    let want = flatcraft_engine::patterns::number_labels(tp, layout);
+    assert!(!want.is_empty());
+    let shown = painted_numbers(h, on_screen(v, page));
+    assert_eq!(shown.len(), want.len(), "{shown:?} vs {want:?}");
+    let dim = app(h).tokens.text_dim;
+    // The glyph's origin, before its left side bearing.
+    let near = 0.6 * v.px_per_mm;
+    for (n, rect) in &want {
+        let at = v.mm_to_screen(page.origin() + rect.origin().to_vec2());
+        assert!(
+            shown.iter().any(|(text, top, c)| {
+                *text == n.to_string()
+                    && *c == dim
+                    && (top.x - at.x).abs() < near
+                    && (top.y - at.y).abs() < near
+            }),
+            "number {n} at {at:?}: {shown:?}"
+        );
+    }
+}
+
+#[test]
+fn test_numbers_are_drawn_next_to_each_test_and_never_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = pattern_window(&dir, |_, _| {});
+    let page = page_of(&s, id);
+    let tp = tp_of(&s, id);
+    let v = view_around(&mut h, page);
+    let layout = flatcraft_engine::patterns::layout(&tp);
+    assert_numbers_at(&h, &v, &tp, &layout, page);
+    // Every item has its number: the tips are four items, the details two.
+    let shown = painted_numbers(&h, on_screen(&v, page));
+    let count = |n: &str| shown.iter().filter(|(t, _, _)| t == n).count();
+    assert_eq!((count("6"), count("3"), count("1")), (4, 2, 1), "{shown:?}");
+    // They are no part of the object, so of no job, export or simulation.
+    let st = s.lock().unwrap();
+    let o = st
+        .doc()
+        .document
+        .get(flatcraft_core::document::ObjectId(id))
+        .unwrap();
+    assert!(
+        o.geometry
+            .iter()
+            .all(|p| !p.label.as_deref().unwrap_or("").ends_with("-number")),
+        "a number is cut"
+    );
+}
+
+#[test]
+fn test_numbers_follow_the_live_page_while_a_side_is_dragged() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = pattern_window(&dir, |_, _| {});
+    let before = page_of(&s, id);
+    let tp = tp_of(&s, id);
+    let v = view_around(&mut h, before);
+    let from = grip(&v, before, 5);
+    let to = from - egui::vec2(60.0 * v.px_per_mm, 0.0);
+    hold_drag(&mut h, from, to);
+    let (live_page, layout) = live(&mut h);
+    assert_ne!(
+        layout,
+        flatcraft_engine::patterns::layout(&tp),
+        "it repacks"
+    );
+    assert_numbers_at(&h, &v, &tp, &layout, live_page);
+    release(&mut h, to);
+}
+
+#[test]
+fn the_cut_view_shows_the_numbers_and_a_single_test_has_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = cut_with(&dir, |s| {
+        s.execute("tools.test_patterns", json!({}), Origin::User)
+            .unwrap();
+    });
+    h.run_plan();
+    // In the dim text colour: the cut order's numbers are drawn in the
+    // mat's contrast colour.
+    let dim = app(&h).tokens.text_dim;
+    let canvas_rect = app(&h).ui.cut.canvas_rect;
+    let inner = canvas_rect.shrink(canvas::RULER + 1.0);
+    let shown = painted_numbers(&h, inner);
+    for n in ["1", "2", "3", "4", "5", "6"] {
+        assert!(
+            shown.iter().any(|(t, _, c)| t == n && *c == dim),
+            "{n}: {shown:?}"
+        );
+    }
+    // The simulation shows only what the knife does.
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![flatcraft::ui::Action::ShowSimulation]);
+    h.run_plan();
+    assert!(app(&h).ui.cut.sim_view);
+    let shown = painted_numbers(&h, inner);
+    assert!(!shown.iter().any(|(_, _, c)| *c == dim), "{shown:?}");
+    // The peel test alone has nothing to tell apart.
+    let dir = tempfile::tempdir().unwrap();
+    let h = cut_with(&dir, |s| {
+        s.execute(
+            "tools.test_patterns",
+            json!({ "preset": "peel_test" }),
+            Origin::User,
+        )
+        .unwrap();
+    });
+    let dim = app(&h).tokens.text_dim;
+    let canvas_rect = app(&h).ui.cut.canvas_rect;
+    let inner = canvas_rect.shrink(canvas::RULER + 1.0);
+    let shown = painted_numbers(&h, inner);
+    assert!(!shown.iter().any(|(_, _, c)| *c == dim), "{shown:?}");
+}

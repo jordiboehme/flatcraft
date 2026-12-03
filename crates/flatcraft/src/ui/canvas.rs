@@ -1534,8 +1534,20 @@ pub fn show(
         |id| drag_preview(st.drag.as_ref(), snap, id),
         shape_drag.as_ref(),
     );
+    draw_pattern_numbers(
+        &painter,
+        snap,
+        &view,
+        t,
+        false,
+        match &st.drag {
+            Some(Drag::PatternSize { id, .. }) => Some(*id),
+            _ => None,
+        },
+        |id| drag_preview(st.drag.as_ref(), snap, id),
+    );
     if let Some(d @ Drag::PatternSize { id, .. }) = &st.drag {
-        draw_pattern_drag(&painter, snap, &view, mat_rgb, *id, d);
+        draw_pattern_drag(&painter, snap, &view, mat_rgb, t, *id, d);
     }
     inside::draw(
         &painter,
@@ -1836,13 +1848,14 @@ pub(crate) fn draw_objects(
 }
 
 /// The tests of a pattern being sized, each at its place on the live
-/// page, in the colour the pattern is drawn in. Their outlines are cached
-/// per item; a frame only moves them.
+/// page, in the colour the pattern is drawn in, with their numbers. Their
+/// outlines are cached per item; a frame only moves them.
 fn draw_pattern_drag(
     painter: &egui::Painter,
     snap: &Snapshot,
     view: &CanvasView,
     mat_rgb: [u8; 3],
+    t: &Tokens,
     id: u64,
     d: &Drag,
 ) {
@@ -1856,19 +1869,92 @@ fn draw_pattern_drag(
         rgb(object_colour(None, mat_rgb)).gamma_multiply(0.6)
     };
     let stroke = Stroke::new(1.25, colour);
+    let labelled = flatcraft_engine::patterns::labelled(&tp.tests);
     for place in &layout.places {
         let paths = flatcraft_engine::patterns::item_paths(
             place.test,
             place.index,
             &tp.ladder,
             place.turned,
-            flatcraft_engine::patterns::numbered(&tp.tests),
+            labelled,
         );
         let at = page.origin().to_vec2() + place.origin.to_vec2();
         for line in item_outline(&paths).iter() {
             let pts: Vec<Pos2> = line.iter().map(|p| view.mm_to_screen(*p + at)).collect();
             painter.add(egui::Shape::line(pts, stroke));
         }
+    }
+    let labels = flatcraft_engine::patterns::number_labels(tp, &layout);
+    let at = kurbo::Affine::translate(page.origin().to_vec2());
+    paint_numbers(painter, view, t.text_dim, &labels, at);
+}
+
+/// The number of each test of the test patterns shown, next to its test
+/// where the pattern keeps room for it (`patterns::number_labels`). The
+/// numbers are never cut: they are only painted, in the dim text colour,
+/// about `patterns::NUMBER_MM` high at any zoom (part of the drawing, like
+/// the mat), so nothing picks them and no job or simulation holds them.
+/// `only_cut` leaves out patterns that are not cut (the Cut view draws
+/// only what is cut). `hidden` is a pattern being sized: its numbers
+/// follow its live page in `draw_pattern_drag`. `extra` moves an object
+/// being dragged, as in [`draw_objects`].
+pub(crate) fn draw_pattern_numbers(
+    painter: &egui::Painter,
+    snap: &Snapshot,
+    view: &CanvasView,
+    t: &Tokens,
+    only_cut: bool,
+    hidden: Option<u64>,
+    extra: impl Fn(u64) -> Option<kurbo::Affine>,
+) {
+    for o in snap
+        .objects
+        .iter()
+        .filter(|o| o.visible && Some(o.id) != hidden && (!only_cut || o.is_cut()))
+    {
+        let (Some(tp), Some(page)) = (&o.test_pattern, o.page) else {
+            continue;
+        };
+        let labels =
+            flatcraft_engine::patterns::number_labels(tp, &flatcraft_engine::patterns::layout(tp));
+        let at = extra(o.id).unwrap_or(kurbo::Affine::IDENTITY)
+            * kurbo::Affine::translate(page.origin().to_vec2());
+        paint_numbers(painter, view, t.text_dim, &labels, at);
+    }
+}
+
+/// Paints `labels` (test number, box in page mm) moved by `at` onto the
+/// mat: each number's digits fill its box's height, at its top-left.
+/// Below [`metrics::CANVAS_LABEL_MIN`] (zoomed far out) they are left
+/// out; above [`metrics::CANVAS_LABEL_MAX`] they stay at that size.
+fn paint_numbers(
+    painter: &egui::Painter,
+    view: &CanvasView,
+    colour: Color32,
+    labels: &[(u8, kurbo::Rect)],
+    at: kurbo::Affine,
+) {
+    for (number, rect) in labels {
+        let top_left = view.mm_to_screen(at * rect.origin());
+        let height = rect.height() as f32 * view.px_per_mm;
+        // Whole points, so a zoom makes only a few font sizes.
+        let size = (height / metrics::PLEX_CAP_HEIGHT)
+            .round()
+            .min(metrics::CANVAS_LABEL_MAX);
+        if size < metrics::CANVAS_LABEL_MIN {
+            continue;
+        }
+        let font = fonts::medium(size);
+        let galley = painter.layout_no_wrap(number.to_string(), font, colour);
+        // A line's top lies above the digits: lift the text so the
+        // digits' top (the baseline less the cap height) sits on the box's.
+        let above = galley.rows.first().map_or(0.0, |r| {
+            r.row
+                .glyphs
+                .first()
+                .map_or(0.0, |g| r.pos.y + g.pos.y - size * metrics::PLEX_CAP_HEIGHT)
+        });
+        painter.galley(top_left - vec2(0.0, above), galley, colour);
     }
 }
 
