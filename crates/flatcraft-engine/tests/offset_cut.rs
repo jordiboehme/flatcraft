@@ -306,3 +306,54 @@ fn an_export_of_only_a_greyed_original_does_not_call_it_skipped() {
     // Ticking include_skipped would export nothing more.
     assert!(!err.contains("skipped"), "{err}");
 }
+
+/// The object ids the job's listing cuts, in order, each once.
+fn cut_objects(job: &serde_json::Value) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    for note in job["listing"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|l| l["note"].as_str())
+    {
+        let id = note
+            .strip_prefix("object ")
+            .and_then(|n| n.split(' ').next())
+            .and_then(|id| id.parse::<u64>().ok());
+        if let Some(id) = id.filter(|id| !out.contains(id)) {
+            out.push(id);
+        }
+    }
+    out
+}
+
+#[test]
+fn switching_cut_the_original_too_alone_changes_the_built_job() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 20.0, 20.0);
+    let o = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [a], "distance_mm": 3 }),
+    )["created"][0]
+        .as_u64()
+        .unwrap();
+    // Built once, so the cut geometry and the job are cached.
+    assert_eq!(cut_objects(&run(&mut s, "job.preview", json!({}))), vec![o]);
+    run(
+        &mut s,
+        "object.set_offset",
+        json!({ "id": o, "cut_original": true }),
+    );
+    assert_eq!(
+        cut_objects(&run(&mut s, "job.preview", json!({}))),
+        vec![a, o]
+    );
+    run(
+        &mut s,
+        "object.set_offset",
+        json!({ "id": o, "cut_original": false }),
+    );
+    assert_eq!(cut_objects(&run(&mut s, "job.preview", json!({}))), vec![o]);
+}

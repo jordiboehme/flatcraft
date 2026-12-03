@@ -168,13 +168,24 @@ pub fn links(doc: &Document) -> Links {
 /// (its `cut_original` off). An object several outlines list is cut only
 /// when all of them say "Cut the original too", so one greying outline is
 /// enough.
+/// Only the sources [`sources_of`] gives count: they exist and are not
+/// outlines.
 pub fn greyed(doc: &Document) -> BTreeMap<ObjectId, ObjectId> {
     let mut out = BTreeMap::new();
+    if !doc.objects.iter().any(|o| o.offset.is_some()) {
+        return out;
+    }
+    let plain: std::collections::BTreeSet<ObjectId> = doc
+        .objects
+        .iter()
+        .filter(|o| o.offset.is_none())
+        .map(|o| o.id)
+        .collect();
     for o in &doc.objects {
         let Some(offset) = o.offset.as_ref().filter(|f| !f.cut_original) else {
             continue;
         };
-        for s in &offset.sources {
+        for s in offset.sources.iter().filter(|s| plain.contains(&s.object)) {
             out.entry(s.object).or_insert(o.id);
         }
     }

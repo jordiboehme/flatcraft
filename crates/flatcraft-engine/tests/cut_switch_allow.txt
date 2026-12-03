@@ -1,31 +1,31 @@
-# Lines under crates/flatcraft-core/src and crates/flatcraft-engine/src that
+# Lines under crates/{flatcraft-core,flatcraft-engine,flatcraft-mcp,flatcraft-sim}/src that
 # name cut_enabled, on purpose. One per line:
-#   file (under crates/) | trimmed line as the guard prints it | reason
+#   file (under crates/) | trimmed line as the guard prints it | how many times it is in the file | reason
 # The JobObject lines read its cut_enabled, which is object_is_cut already.
-flatcraft-core/src/document.rs | pub cut_enabled: bool, | The person's Cut switch itself (Skip cutting), saved in the project.
-flatcraft-core/src/document.rs | cut_enabled: true, | Struct literals: a new object starts with its Cut switch on.
-flatcraft-engine/src/calibrate.rs | cut_enabled: true, | Struct literal of a calibration tile JobObject: always cut, never greyed.
-flatcraft-engine/src/patterns/object.rs | cut_enabled: true, | Struct literal: a new test pattern object starts with its Cut switch on.
-flatcraft-engine/src/commands/object.rs | object_mut(doc, *id)?.cut_enabled = p.cut; | object.set_cut writes the person's switch.
-flatcraft-engine/src/offset/links.rs | o.visible && o.cut_enabled && !greyed.contains_key(&o.id) | is_cut: the one rule of what is cut (object_is_cut uses it).
-flatcraft-engine/src/offset/links.rs | && src.cut_enabled | Detach turns the switch off only where it is on, to report what it changed.
-flatcraft-engine/src/offset/links.rs | src.cut_enabled = false; | Detach writes the person's switch so what is cut stays the same.
-flatcraft-engine/src/session.rs | && x.cut_enabled == y.cut_enabled | same_except_links compares the person's switch of two documents.
-flatcraft-engine/src/commands/project.rs | "cut_enabled": o.cut_enabled, | document.state reports the person's switch as it is (cut_by_outline tells the greying).
-flatcraft-engine/src/job.rs | pub cut_enabled: bool, | The JobObject field: whether the object is cut, derived once.
-flatcraft-engine/src/job.rs | cut_enabled: crate::offset::links::is_cut(o, &greyed), | The JobObject derivation from object_is_cut's rule.
-flatcraft-engine/src/job.rs | && self.cut_enabled == other.cut_enabled | JobObject's PartialEq compares the derived value.
-flatcraft-engine/src/job.rs | if !o.cut_enabled { | The skipped warning reads the derived JobObject value, after the greyed case.
-flatcraft-engine/src/cutgeom.rs | cut_enabled: bool, | The cut geometry cache's Flags field, copied from a JobObject.
-flatcraft-engine/src/cutgeom.rs | cut_enabled: o.cut_enabled, | The cut geometry cache key reads the derived JobObject value.
-flatcraft-engine/src/cutgeom/cross.rs | o.cut.mode == CutMode::MergedOutline && o.visible && o.cut_enabled | Merged outline welds only cut objects: reads the derived JobObject value.
-flatcraft-engine/src/cutgeom/cross.rs | let region = (o.visible && o.cut_enabled && !region.is_empty()).then_some(region); | Visible outline region of a cut object: reads the derived JobObject value.
-flatcraft-engine/src/cutgeom/cross.rs | if !(a.visible && a.cut_enabled && b.visible && b.cut_enabled) || a.keep != b.keep { | would_weld reads the derived JobObject values.
-flatcraft-engine/src/export/mod.rs | o.cut_enabled, | is_exported gets the derived JobObject value (and greyed_by on its own).
-flatcraft-engine/src/report.rs | .filter(|o| o.visible && o.cut_enabled) | Pair hints between cut objects: reads the derived JobObject value.
-flatcraft-engine/src/troubleshoot.rs | && o.cut_enabled | The mirror check counts cut objects: reads the derived JobObject value.
-flatcraft-engine/src/troubleshoot.rs | .filter(|o| !o.cut_enabled && o.greyed_by.is_none()) | Counts only the person's skips: derived JobObject value without the greyed ones.
-flatcraft-engine/src/troubleshoot.rs | let only_shape = n == 0 && shapes.iter().any(|o| o.cut_enabled); | The test shape alone is cut: reads the derived JobObject value.
-flatcraft-engine/src/troubleshoot.rs | .any(|o| crate::patterns::brings_peel(o.visible, o.cut_enabled, o.test_pattern.as_ref())) | A cut test pattern brings the peel test: reads the derived JobObject value.
-flatcraft-engine/src/troubleshoot.rs | .filter(|o| o.visible && o.cut_enabled && !is_test_shape(&o.name, &o.geometry)) | Cut only the test shape skips the other cut objects: reads the derived JobObject value.
-flatcraft-engine/src/troubleshoot.rs | Some(o) if !(o.visible && o.cut_enabled) => it.blocked.push(blocked( | Whether the test shape is cut: reads the derived JobObject value.
+flatcraft-core/src/document.rs | pub cut_enabled: bool, | 1 | The person's Cut switch itself (Skip cutting), saved in the project.
+flatcraft-core/src/document.rs | cut_enabled: true, | 2 | Struct literals: a new object starts with its Cut switch on.
+flatcraft-engine/src/calibrate.rs | cut_enabled: true, | 1 | Struct literal of a calibration tile JobObject: always cut, never greyed.
+flatcraft-engine/src/patterns/object.rs | cut_enabled: true, | 1 | Struct literal: a new test pattern object starts with its Cut switch on.
+flatcraft-engine/src/commands/object.rs | object_mut(doc, *id)?.cut_enabled = p.cut; | 1 | object.set_cut writes the person's switch.
+flatcraft-engine/src/offset/links.rs | o.visible && o.cut_enabled && !greyed.contains_key(&o.id) | 1 | is_cut: the one rule of what is cut (object_is_cut uses it).
+flatcraft-engine/src/offset/links.rs | && src.cut_enabled | 1 | Detach turns the switch off only where it is on, to report what it changed.
+flatcraft-engine/src/offset/links.rs | src.cut_enabled = false; | 1 | Detach writes the person's switch so what is cut stays the same.
+flatcraft-engine/src/session.rs | && x.cut_enabled == y.cut_enabled | 1 | same_except_links compares the person's switch of two documents.
+flatcraft-engine/src/commands/project.rs | "cut_enabled": o.cut_enabled, | 1 | document.state reports the person's switch as it is (cut_by_outline tells the greying).
+flatcraft-engine/src/job.rs | pub cut_enabled: bool, | 1 | The JobObject field: whether the object is cut, derived once.
+flatcraft-engine/src/job.rs | cut_enabled: crate::offset::links::is_cut(o, &greyed), | 1 | The JobObject derivation from object_is_cut's rule.
+flatcraft-engine/src/job.rs | && self.cut_enabled == other.cut_enabled | 1 | JobObject's PartialEq compares the derived value.
+flatcraft-engine/src/job.rs | if !o.cut_enabled { | 1 | The skipped warning reads the derived JobObject value, after the greyed case.
+flatcraft-engine/src/cutgeom.rs | cut_enabled: bool, | 1 | The cut geometry cache's Flags field, copied from a JobObject.
+flatcraft-engine/src/cutgeom.rs | cut_enabled: o.cut_enabled, | 1 | The cut geometry cache key reads the derived JobObject value.
+flatcraft-engine/src/cutgeom/cross.rs | o.cut.mode == CutMode::MergedOutline && o.visible && o.cut_enabled | 1 | Merged outline welds only cut objects: reads the derived JobObject value.
+flatcraft-engine/src/cutgeom/cross.rs | let region = (o.visible && o.cut_enabled && !region.is_empty()).then_some(region); | 1 | Visible outline region of a cut object: reads the derived JobObject value.
+flatcraft-engine/src/cutgeom/cross.rs | if !(a.visible && a.cut_enabled && b.visible && b.cut_enabled) || a.keep != b.keep { | 1 | would_weld reads the derived JobObject values.
+flatcraft-engine/src/export/mod.rs | o.cut_enabled, | 1 | is_exported gets the derived JobObject value (and greyed_by on its own).
+flatcraft-engine/src/report.rs | .filter(|o| o.visible && o.cut_enabled) | 1 | Pair hints between cut objects: reads the derived JobObject value.
+flatcraft-engine/src/troubleshoot.rs | && o.cut_enabled | 1 | The mirror check counts cut objects: reads the derived JobObject value.
+flatcraft-engine/src/troubleshoot.rs | .filter(|o| !o.cut_enabled && o.greyed_by.is_none()) | 1 | Counts only the person's skips: derived JobObject value without the greyed ones.
+flatcraft-engine/src/troubleshoot.rs | let only_shape = n == 0 && shapes.iter().any(|o| o.cut_enabled); | 1 | The test shape alone is cut: reads the derived JobObject value.
+flatcraft-engine/src/troubleshoot.rs | .any(|o| crate::patterns::brings_peel(o.visible, o.cut_enabled, o.test_pattern.as_ref())) | 1 | A cut test pattern brings the peel test: reads the derived JobObject value.
+flatcraft-engine/src/troubleshoot.rs | .filter(|o| o.visible && o.cut_enabled && !is_test_shape(&o.name, &o.geometry)) | 1 | Cut only the test shape skips the other cut objects: reads the derived JobObject value.
+flatcraft-engine/src/troubleshoot.rs | Some(o) if !(o.visible && o.cut_enabled) => it.blocked.push(blocked( | 1 | Whether the test shape is cut: reads the derived JobObject value.
