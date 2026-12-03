@@ -7,9 +7,11 @@
 //! packs them with the Auto arrange packer to fit the width or the height
 //! the person set ([`layout`]); the tests keep their size.
 //!
-//! Every test is numbered: its number is cut as small digits (about
-//! [`NUMBER_MM`] high) left of it, and [`GUIDE`] says what to look at for
-//! each number. The numbers never change, whichever tests are on.
+//! With two or more tests, every test is numbered: its number is cut as
+//! small digits (about [`NUMBER_MM`] high) left of it, and [`GUIDE`] says
+//! what to look at for each number. The numbers never change, whichever
+//! tests are on. A pattern with a single test cuts no number
+//! ([`numbered`]): there is nothing to tell apart.
 //!
 //! Every part is one `<g id>` group, which the importer keeps as
 //! `CutPath.label`: `flatcraft-sheet-<number>-<part>`, and
@@ -21,6 +23,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write;
 
 use flatcraft_core::geometry::CutPath;
+use flatcraft_core::test_pattern::PatternTest;
 
 mod items;
 mod layout;
@@ -111,6 +114,12 @@ pub const TEST_SHAPE_NAME: &str = "Test shape";
 /// The group id (and so the path label) of the test shape's paths. It
 /// tells the test shape from an object the person named "Test shape".
 pub const TEST_SHAPE_LABEL: &str = "flatcraft-test-shape";
+
+/// Whether the tests of a pattern holding `tests` get their numbers: only
+/// when there is more than one. Both rulers are two switches, so two.
+pub fn numbered(tests: &BTreeSet<PatternTest>) -> bool {
+    tests.len() > 1
+}
 
 /// The test number of a sheet label (`flatcraft-sheet-3-slits` is 3).
 pub fn test_number(label: &str) -> Option<u8> {

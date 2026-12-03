@@ -241,9 +241,10 @@ pub fn layout(p: &TestPattern) -> Layout {
 /// font is needed).
 pub fn pattern_svg(p: &TestPattern) -> (String, Layout) {
     let l = layout(p);
+    let numbered = super::numbered(&p.tests);
     let mut parts: Vec<Part> = Vec::new();
     for place in &l.places {
-        let unit = item_unit(place.test, place.index, &p.ladder, place.turned);
+        let unit = item_unit(place.test, place.index, &p.ladder, place.turned, numbered);
         parts.extend(unit.parts.iter().map(|part| {
             Part {
                 label: part.label.clone(),

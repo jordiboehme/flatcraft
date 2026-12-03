@@ -40,6 +40,18 @@ fn presets_match_the_spec() {
     assert_eq!(Preset::Everything.tests(false), all);
     assert_eq!(Preset::ForceOnly.tests(false), set(&[Peel]));
     assert_eq!(Preset::ForceOnly.tests(true), set(&[Peel, ForceLadder]));
+    assert_eq!(Preset::PeelTest.tests(false), set(&[Peel]));
+    assert_eq!(Preset::PeelTest.tests(true), set(&[Peel]));
+    assert_eq!(Preset::PeelTest.name(), "Peel test");
+    assert_eq!(
+        Preset::ALL,
+        [
+            Preset::PeelTest,
+            Preset::QuickCheck,
+            Preset::Everything,
+            Preset::ForceOnly
+        ]
+    );
 }
 
 #[test]
@@ -49,6 +61,16 @@ fn matching_names_the_preset_or_none() {
         Some(Preset::QuickCheck)
     );
     assert_eq!(Preset::matching(&set(&[Peel, Circles]), false), None);
+    // While the ladder waits, Force only gives the peel test alone: the
+    // Peel test preset is the one marked.
+    assert_eq!(
+        Preset::matching(&set(&[Peel]), false),
+        Some(Preset::PeelTest)
+    );
+    assert_eq!(
+        Preset::matching(&set(&[Peel, ForceLadder]), true),
+        Some(Preset::ForceOnly)
+    );
 }
 
 #[test]

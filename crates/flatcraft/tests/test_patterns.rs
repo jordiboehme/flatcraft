@@ -353,7 +353,7 @@ fn the_arrange_preview_never_turns_a_pattern() {
 use egui::accesskit::Toggled;
 use egui_kittest::kittest::NodeT as _;
 use flatcraft::ui::inspector::pattern::{
-    self, LADDER_WAITS, LAST_TEST, SECTION_CARD, preset_card, test_card,
+    self, FORCE_ONLY_WAITS, LADDER_WAITS, LAST_TEST, SECTION_CARD, preset_card, test_card,
 };
 use flatcraft_core::test_pattern::PatternTest;
 use flatcraft_engine::commands::object::{
@@ -544,6 +544,70 @@ fn presets_show_which_one_matches() {
     h.run_plan();
     assert!(!tests_of(&s, id).contains(&PatternTest::Circles));
     assert_eq!(picked(&h), Vec::<Preset>::new());
+    // The Peel test preset: one step, the peel test alone on its lowest
+    // page, and Peel test is the one marked.
+    let undo = common::undo_len(&s);
+    h.get_by_role_and_label(Role::Button, Preset::PeelTest.name())
+        .click();
+    h.run_plan();
+    h.run_plan();
+    assert_eq!(tests_of(&s, id), [PatternTest::Peel].into());
+    assert_eq!(common::undo_len(&s), undo + 1);
+    assert_eq!(picked(&h), vec![Preset::PeelTest]);
+    let state = pattern_state(&s, id);
+    assert!(
+        (state["width_mm"].as_f64().unwrap() - 53.0).abs() < 0.5
+            && (state["height_mm"].as_f64().unwrap() - 28.0).abs() < 0.5,
+        "{state}"
+    );
+}
+
+#[test]
+fn four_presets_in_order_and_force_only_waits() {
+    // Once Steps exists, Force only is no longer dimmed.
+    const { assert!(!LADDER_AVAILABLE) };
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, id) = pattern_window(&dir, |_, _| {});
+    let names = ["Peel test", "Quick check", "Everything", "Force only"];
+    // In reading order: the row wraps, so by line, then left to right.
+    let mut row: Vec<(f32, f32, &str)> = names
+        .iter()
+        .map(|n| {
+            let r = h.get_by_role_and_label(Role::Button, n).rect();
+            (r.min.y, r.min.x, *n)
+        })
+        .collect();
+    row.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    let order: Vec<&str> = row.iter().map(|r| r.2).collect();
+    assert_eq!(order, names);
+    let force_only = h.get_by_role_and_label(Role::Button, "Force only");
+    assert!(force_only.accesskit_node().is_disabled());
+    assert!(!FORCE_ONLY_WAITS.contains('\u{2014}'));
+    assert!(card_says(
+        &mut h,
+        Role::Button,
+        "Force only",
+        FORCE_ONLY_WAITS
+    ));
+    // Clicking it does nothing.
+    let before = tests_of(&s, id);
+    h.get_by_role_and_label(Role::Button, "Force only").click();
+    h.run_plan();
+    h.run_plan();
+    assert_eq!(tests_of(&s, id), before);
+    // A pattern with the peel test alone marks Peel test, not Force only.
+    run(
+        &s,
+        "object.set_test_pattern",
+        json!({ "id": id, "disable": ["offset", "details", "mirror", "ruler_x", "tips"] }),
+    );
+    h.run_plan();
+    h.run_plan();
+    assert_eq!(tests_of(&s, id), [PatternTest::Peel].into());
+    let peel = h.get_by_role_and_label(Role::Button, "Peel test");
+    assert_eq!(peel.accesskit_node().toggled(), Some(Toggled::True));
+    let force_only = h.get_by_role_and_label(Role::Button, "Force only");
+    assert_ne!(force_only.accesskit_node().toggled(), Some(Toggled::True));
 }
 
 #[test]

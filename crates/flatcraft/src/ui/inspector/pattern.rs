@@ -36,6 +36,10 @@ pub const SECTION_CARD: &str = "The tests this pattern holds and the piece of ma
 /// has Steps.
 pub const LADDER_WAITS: &str = "The force ladder cuts each square at its own force, so it needs Steps, which FlatCraft does not have yet. Use the peel test for now and change the force by hand.";
 
+/// Why the Force only preset is dimmed until FlatCraft has Steps: it
+/// would give the same switches as Peel test.
+pub const FORCE_ONLY_WAITS: &str = "Force only adds the force ladder to the peel test, and the ladder needs Steps, which FlatCraft does not have yet. Pick Peel test.";
+
 /// Why the ladder's fields are dimmed while its switch is off.
 pub const LADDER_OFF: &str =
     "Switch on the force ladder first. These values only shape its squares.";
@@ -111,6 +115,9 @@ pub fn test_card(t: PatternTest) -> &'static str {
 /// The hover card of the preset `p`.
 pub fn preset_card(p: Preset) -> &'static str {
     match p {
+        Preset::PeelTest => {
+            "Only the peel test: two squares that tell you if the blade cuts through but not the backing. The smallest test, for a scrap or the corner of your sheet. Small but mighty, like Yoda."
+        }
         Preset::QuickCheck => {
             "The usual check before a job: peel test, offset and closure, small details, the F, the ruler across and the sharp tips. Like a sound check before the gig."
         }
@@ -142,6 +149,11 @@ pub fn summary(tests: usize, width: f64, height: f64) -> String {
         format!("{tests} tests")
     };
     format!("{n} · {} x {} mm", short(width), short(height))
+}
+
+/// Why the preset `p` is dimmed, or `None` when it can be clicked.
+pub fn preset_why(p: Preset) -> Option<&'static str> {
+    (p == Preset::ForceOnly && !LADDER_AVAILABLE).then_some(FORCE_ONLY_WAITS)
 }
 
 /// Why the switch of `t` is dimmed, or `None` when it can be clicked.
@@ -199,9 +211,13 @@ fn body(
     let mut picked = None;
     blocks::actions_row(ui, "Presets", PRESETS_CARD, |ui| {
         for p in Preset::ALL {
-            let r = ui.add(egui::Button::selectable(matching == Some(p), p.name()));
-            groups::card(&r, p.name(), preset_card(p), None, false);
-            if r.clicked() && matching != Some(p) {
+            let why = preset_why(p);
+            let r = ui.add_enabled(
+                why.is_none(),
+                egui::Button::selectable(matching == Some(p), p.name()),
+            );
+            groups::card(&r, p.name(), preset_card(p), why, false);
+            if r.clicked() && why.is_none() && matching != Some(p) {
                 picked = Some(p);
             }
         }

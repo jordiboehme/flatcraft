@@ -53,7 +53,7 @@ pub const MAX_OFFSET_MM: f64 = 1.0;
 
 /// How far the row keeps from every object of the document, mm: the
 /// test shape's gap.
-pub const GAP_MM: f64 = crate::troubleshoot::TEST_SHAPE_GAP_MM;
+pub const GAP_MM: f64 = crate::troubleshoot::FREE_SPOT_GAP_MM;
 
 /// The job name of a series sent to the plotter.
 pub const SERIES_NAME: &str = "offset-series";

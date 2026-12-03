@@ -29,21 +29,34 @@ fn default_true() -> bool {
     true
 }
 
+/// Where `tools.test_patterns` puts the page on the mat.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaceParam {
+    /// The page's top-left at the top-left of the cutting area.
+    #[default]
+    TopLeft,
+    /// The first free spot of the cutting area, read from the top-left row by row, 5 mm away from every object.
+    FreeSpot,
+}
+
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TestPatternsParams {
-    /// The tests to start with: quick_check (default), everything or force_only. tests wins over it.
+    /// The tests to start with: peel_test, quick_check (default), everything or force_only. tests wins over it.
     #[schemars(with = "Option<PresetParam>")]
     pub preset: Option<Preset>,
     /// The tests by key, instead of a preset: peel, offset, details, mirror, ruler_x, ruler_y, tips, overcut_pair, circles, s_curve (force_ladder waits for Steps).
     pub tests: Option<Vec<String>>,
-    /// The page's width in mm; the height follows. Default: the width of the cutting area. Not with height_mm.
+    /// The page's width in mm; the height follows. Default: the width of the cutting area, or for a single test its lowest page. Not with height_mm.
     pub width_mm: Option<f64>,
     /// The page's height in mm; the width follows. Not with width_mm.
     pub height_mm: Option<f64>,
     /// Add the pattern to the active document (default true).
     #[serde(default = "default_true")]
     pub add_to_document: bool,
+    /// Where the added pattern goes: top_left (default, the top-left of the cutting area) or free_spot (the first free spot, 5 mm away from every object). Needs add_to_document.
+    pub place: Option<PlaceParam>,
     /// Also write the pattern as an SVG file at this path.
     pub svg_path: Option<PathBuf>,
 }
@@ -65,6 +78,11 @@ fn run_test_patterns(
     if !p.add_to_document && p.svg_path.is_none() {
         return Err(CommandError::InvalidParams(
             "nothing to do: add_to_document is false and no svg_path is given".into(),
+        ));
+    }
+    if p.place.is_some() && !p.add_to_document {
+        return Err(CommandError::InvalidParams(
+            "place needs add_to_document: a pattern only written as a file is not placed".into(),
         ));
     }
     let size = size_param(p.width_mm, p.height_mm)?;
@@ -95,8 +113,8 @@ fn run_test_patterns(
         None => None,
     };
     // Placing on the mat and the default width need the cutting area; a
-    // sized pattern written as a file needs none.
-    let area = if p.add_to_document || size.is_none() {
+    // sized pattern (or a single test) written as a file needs none.
+    let area = if p.add_to_document || (size.is_none() && tests.len() > 1) {
         Some(cutting_area(s)?)
     } else {
         None
@@ -111,6 +129,11 @@ fn run_test_patterns(
             check_pattern_size(&pattern, size)?;
             size
         }
+        // A single test starts on its lowest page, one row: the
+        // narrowest would stand it up (the peel test may turn).
+        (None, _) if pattern.tests.len() == 1 => {
+            PatternSize::Height(patterns::frontier(&pattern.tests, &pattern.ladder).min_height())
+        }
         // Not set on purpose: a narrower area holds it at the smallest.
         (None, Some(area)) => PatternSize::Width(area.width()),
         (None, None) => {
@@ -121,14 +144,20 @@ fn run_test_patterns(
         }
     };
     let (svg, layout) = patterns::pattern_svg(&pattern);
+    // Found before anything is written, so a refusal leaves no file.
+    let at = match (p.add_to_document, area, p.place.unwrap_or_default()) {
+        (true, Some(_), PlaceParam::FreeSpot) => Some(free_spot(s, &pattern, layout.page)?),
+        (true, Some(area), PlaceParam::TopLeft) => Some(Point::new(area.x0, area.y0)),
+        _ => None,
+    };
     let mut id = None;
     if let (Some(path), Some(target)) = (&p.svg_path, &target) {
         write_atomic(path, target, &svg)?;
     }
-    if let (true, Some(area)) = (p.add_to_document, area) {
+    if let Some(at) = at {
         let doc = &mut s.doc_mut().document;
         let new = doc.take_id();
-        let o = patterns::object::new_object(new, pattern.clone(), Point::new(area.x0, area.y0));
+        let o = patterns::object::new_object(new, pattern.clone(), at);
         doc.objects.push(o);
         let st = s.doc_mut();
         st.selection.clear();
@@ -142,6 +171,31 @@ fn run_test_patterns(
     Ok(Value::Object(out))
 }
 
+/// The first free spot for a page `page` mm on the mat, away from every
+/// object (hidden, skipped and cut-alone ones too: they may be cut later).
+/// Refused, with the size it needs, when there is none.
+fn free_spot(s: &Session, pattern: &TestPattern, page: kurbo::Vec2) -> Result<Point, CommandError> {
+    let input = crate::job::JobInput::of(s)?;
+    let taken: Vec<kurbo::Rect> = input
+        .objects
+        .iter()
+        .filter_map(|o| crate::report::object_bounds(&input, o))
+        .collect();
+    crate::troubleshoot::free_spot_for(&input.plotter, &input.job, &taken, page).ok_or_else(|| {
+        let what = if pattern.tests.len() == 1 && pattern.tests.contains(&PatternTest::Peel) {
+            "the peel test"
+        } else {
+            "the test pattern"
+        };
+        CommandError::Refused(format!(
+            "There is no free spot for {what}: it needs {} x {} with {} around it. Move your design closer together, or pick a larger mat.",
+            crate::report::mm(page.x).trim_end_matches(" mm"),
+            crate::report::mm(page.y),
+            crate::report::mm(crate::troubleshoot::FREE_SPOT_GAP_MM)
+        ))
+    })
+}
+
 command!(
     ToolsTestPatterns,
     id: "tools.test_patterns",
@@ -149,21 +203,21 @@ command!(
     mutates: true,
     params: TestPatternsParams,
     run: run_test_patterns,
-    description: "Adds a test pattern, to cut on a real machine before the real job: one object named 'Test pattern' that holds numbered tests. Every test has its number cut next to it in small digits (4 mm), and the numbers never change. The tests, by key and number: peel 1 (two 20 mm squares, one with a 10 mm triangle inside, one with a 12 mm circle), offset 2 (a 30 mm square, a 25 mm circle and an 8-point star 40 mm wide), details 3 (slits and bars 0.3 to 1.5 mm, islands of 1 to 5 mm in a 15 mm frame, letters 4 to 10 mm high in IBM Plex Sans), mirror 4 (an asymmetric F, stem on the left, arms pointing right, 20 mm tall), ruler_x 5 (a 100 mm ruler across, 10 mm ticks), ruler_y 5 (a 100 mm ruler along the feed), tips 6 (V tips of 15 to 170 degrees, legs 20 mm), overcut_pair 7 (two 25 mm squares, the left one cut with no overcut whatever the material says; the right one when the material is cut mirrored), circles 8 (radius 0.5 to 25 mm), s_curve 9 (an S curve) and force_ladder 10 (small squares each cut at its own force; it needs Steps, which FlatCraft does not have yet, so it is refused for now). preset picks the tests: quick_check (default: 1, 2, 3, 4, ruler_x and 6, the usual check before a job), everything (every test, for a new machine or blade) or force_only (the peel test); tests (a list of keys) wins over preset. Size: the tests keep their size and are packed onto a page; give width_mm (the height follows: the least height for that width) or height_mm (the width follows: the least width for that height), not both. The default is the width of the cutting area. A width or height below the smallest the tests allow is refused, and the refusal names the smallest (the widest test plus a 4 mm border; the ruler across makes about 113 mm). With add_to_document (default true) the pattern is added with its page's top-left at the top-left of the cutting area and selected. The Cut panel shows the guide to reading its tests (what to look at, which setting to change and which way); the project notes are left as they are. A pattern is always cut with All lines (every line on its own, so the overcut pair keeps its square without overcut), at its true size and the right way round: object.scale, object.rotate, object.mirror, object.circular_copies, object.link and linked copies refuse it, and object.set_cut_options refuses a change of its mode, strokes or threshold (its overcut can change). Change its tests, ladder or size with object.set_test_pattern. A pattern larger than the cutting area cannot be cut; it is never scaled. With svg_path the pattern is also written as an SVG file (agents may not write inside the FlatCraft config directory); the square without overcut does not travel with the file. A file with width_mm or height_mm needs no plotter. Returns {id (when added), width_mm, height_mm, tests: [key], min_width_mm, min_height_mm, svg_path (when written)}.",
+    description: "Adds a test pattern, to cut on a real machine before the real job: one object named 'Test pattern' that holds numbered tests. With two or more tests, every test has its number cut next to it in small digits (4 mm), and the numbers never change; a pattern with a single test cuts no number (both rulers count as two). The tests, by key and number: peel 1 (two 20 mm squares, one with a 10 mm triangle inside, one with a 12 mm circle), offset 2 (a 30 mm square, a 25 mm circle and an 8-point star 40 mm wide), details 3 (slits and bars 0.3 to 1.5 mm, islands of 1 to 5 mm in a 15 mm frame, letters 4 to 10 mm high in IBM Plex Sans), mirror 4 (an asymmetric F, stem on the left, arms pointing right, 20 mm tall), ruler_x 5 (a 100 mm ruler across, 10 mm ticks), ruler_y 5 (a 100 mm ruler along the feed), tips 6 (V tips of 15 to 170 degrees, legs 20 mm), overcut_pair 7 (two 25 mm squares, the left one cut with no overcut whatever the material says; the right one when the material is cut mirrored), circles 8 (radius 0.5 to 25 mm), s_curve 9 (an S curve) and force_ladder 10 (small squares each cut at its own force; it needs Steps, which FlatCraft does not have yet, so it is refused for now). preset picks the tests: peel_test (the peel test alone, 45 x 20 mm, so a 53 x 28 mm page: the smallest test, for a scrap or the corner of a sheet), quick_check (default: 1, 2, 3, 4, ruler_x and 6, the usual check before a job), everything (every test, for a new machine or blade) or force_only (the peel test, and the force ladder once FlatCraft has Steps; for now the same tests as peel_test); tests (a list of keys) wins over preset. Size: the tests keep their size and are packed onto a page; give width_mm (the height follows: the least height for that width) or height_mm (the width follows: the least width for that height), not both. The default is the width of the cutting area; a single test starts on its lowest page instead (one row, landscape). A width or height below the smallest the tests allow is refused, and the refusal names the smallest (the widest test plus a 4 mm border; the ruler across makes about 113 mm). With add_to_document (default true) the pattern is added and selected, its page's top-left at the top-left of the cutting area (place top_left, the default) or at the first free spot of the cutting area, read from the top-left row by row, 5 mm away from every object, hidden, skipped and cut-alone ones too (place free_spot; refused with the size it needs when there is no room, and then nothing is added or written). place needs add_to_document. The Cut panel shows the guide to reading its tests (what to look at, which setting to change and which way); the project notes are left as they are. A pattern is always cut with All lines (every line on its own, so the overcut pair keeps its square without overcut), at its true size and the right way round: object.scale, object.rotate, object.mirror, object.circular_copies, object.link and linked copies refuse it, and object.set_cut_options refuses a change of its mode, strokes or threshold (its overcut can change). Change its tests, ladder or size with object.set_test_pattern. A pattern larger than the cutting area cannot be cut; it is never scaled. With svg_path the pattern is also written as an SVG file (agents may not write inside the FlatCraft config directory); the square without overcut does not travel with the file. A file with width_mm or height_mm needs no plotter. Returns {id (when added), width_mm, height_mm, tests: [key], min_width_mm, min_height_mm, svg_path (when written)}.",
 );
 
 // ---------------------------------------------------------------- tools.test_shape
 
 fn run_test_shape(s: &mut Session, _: super::NoParams, _: Origin) -> Result<Value, CommandError> {
     use crate::patterns::{TEST_SHAPE_NAME, is_test_shape, test_shape_svg};
-    use crate::troubleshoot::TEST_SHAPE_GAP_MM;
+    use crate::troubleshoot::FREE_SPOT_GAP_MM;
     let input = crate::job::JobInput::of(s)?;
     let Some(spot) = crate::troubleshoot::test_shape_spot(&input) else {
         return Err(CommandError::Refused(format!(
             "There is no free spot for the test shape: it needs {} x {} with {} around it inside the cutting area. Move your design closer together, or pick a larger mat.",
             crate::report::mm(crate::patterns::PEEL_WIDTH_MM),
             crate::report::mm(crate::patterns::PEEL_SQUARE_MM),
-            crate::report::mm(TEST_SHAPE_GAP_MM)
+            crate::report::mm(FREE_SPOT_GAP_MM)
         )));
     };
     let existing = s

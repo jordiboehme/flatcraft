@@ -108,16 +108,23 @@ impl PatternTest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Preset {
+    PeelTest,
     QuickCheck,
     Everything,
     ForceOnly,
 }
 
 impl Preset {
-    pub const ALL: [Preset; 3] = [Preset::QuickCheck, Preset::Everything, Preset::ForceOnly];
+    pub const ALL: [Preset; 4] = [
+        Preset::PeelTest,
+        Preset::QuickCheck,
+        Preset::Everything,
+        Preset::ForceOnly,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::PeelTest => "Peel test",
             Self::QuickCheck => "Quick check",
             Self::Everything => "Everything",
             Self::ForceOnly => "Force only",
@@ -129,6 +136,7 @@ impl Preset {
     pub fn tests(self, ladder_available: bool) -> BTreeSet<PatternTest> {
         use PatternTest::*;
         let mut tests: BTreeSet<PatternTest> = match self {
+            Self::PeelTest => [Peel].into(),
             Self::QuickCheck => [Peel, Offset, Details, Mirror, RulerX, Tips].into(),
             Self::Everything => PatternTest::ALL.into(),
             Self::ForceOnly => [Peel, ForceLadder].into(),
@@ -139,7 +147,9 @@ impl Preset {
         tests
     }
 
-    /// The preset whose switches equal `tests`, if any.
+    /// The preset whose switches equal `tests`, if any: the first in
+    /// [`Preset::ALL`], so while the ladder waits for Steps the peel test
+    /// alone is Peel test, not Force only.
     pub fn matching(tests: &BTreeSet<PatternTest>, ladder_available: bool) -> Option<Preset> {
         Self::ALL
             .into_iter()

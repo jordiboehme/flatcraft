@@ -182,7 +182,7 @@ fn every_test_keeps_its_number_and_labels() {
                 if turned && !t.may_turn() {
                     continue;
                 }
-                let paths = item_paths(t, index, &LADDER, turned);
+                let paths = item_paths(t, index, &LADDER, turned, true);
                 assert!(!paths.is_empty(), "{t:?} {index}");
                 for p in paths.iter() {
                     let l = p.label.as_deref().unwrap();
@@ -193,7 +193,7 @@ fn every_test_keeps_its_number_and_labels() {
             }
         }
     }
-    let ls = |t, i| labels(&item_paths(t, i, &LADDER, false));
+    let ls = |t, i| labels(&item_paths(t, i, &LADDER, false, true));
     // The tips are four items of two, in angle order.
     for (index, pair) in [[15, 30], [45, 60], [90, 120], [150, 170]]
         .into_iter()
@@ -241,7 +241,7 @@ fn item_paths_fill_their_item_box() {
     for item in items(&all, &LADDER) {
         for (turned, size) in [(false, Some(item.size)), (true, item.turned_size)] {
             let Some(size) = size else { continue };
-            let b = bounds(&item_paths(item.test, item.index, &LADDER, turned)).unwrap();
+            let b = bounds(&item_paths(item.test, item.index, &LADDER, turned, true)).unwrap();
             assert!(
                 b.x0.abs() < 1e-3
                     && b.y0.abs() < 1e-3
@@ -257,8 +257,8 @@ fn item_paths_fill_their_item_box() {
 
 #[test]
 fn numbers_stay_upright_when_a_test_turns() {
-    let plain = item_paths(PatternTest::Peel, 0, &LADDER, false);
-    let turned = item_paths(PatternTest::Peel, 0, &LADDER, true);
+    let plain = item_paths(PatternTest::Peel, 0, &LADDER, false, true);
+    let turned = item_paths(PatternTest::Peel, 0, &LADDER, true, true);
     let size = |paths: &[CutPath], l: &str| {
         let b = bounds_of(&labelled(paths, l));
         Vec2::new(b.width(), b.height())
@@ -294,7 +294,7 @@ fn numbers_stay_upright_when_a_test_turns() {
 
 #[test]
 fn ladder_squares_carry_their_force() {
-    let paths = item_paths(PatternTest::ForceLadder, 0, &LADDER, false);
+    let paths = item_paths(PatternTest::ForceLadder, 0, &LADDER, false, true);
     let ls = labels(&paths);
     for force in [12, 14, 16, 18, 20] {
         assert!(ls.contains(&format!("10-ladder-{force}")), "{ls:?}");
@@ -317,7 +317,7 @@ fn ladder_squares_carry_their_force() {
 
 #[test]
 fn tests_keep_their_true_size() {
-    let one = |t| item_paths(t, 0, &LADDER, false);
+    let one = |t| item_paths(t, 0, &LADDER, false, true);
     let rx = bounds_of(&labelled(&one(PatternTest::RulerX), "5-ruler-x"));
     assert!((rx.width() - 100.0).abs() < 1e-3, "{rx:?}");
     let ry = bounds_of(&labelled(&one(PatternTest::RulerY), "5-ruler-y"));
@@ -359,7 +359,7 @@ fn tests_keep_their_true_size() {
 fn every_item_has_its_number_left_of_it() {
     let all: BTreeSet<PatternTest> = PatternTest::ALL.into();
     for item in items(&all, &LADDER) {
-        let paths = item_paths(item.test, item.index, &LADDER, false);
+        let paths = item_paths(item.test, item.index, &LADDER, false, true);
         let n = item.test.number();
         let number = labelled(&paths, &format!("{n}-number"));
         assert!(!number.is_empty(), "{:?}: no number", item.test);
@@ -384,7 +384,7 @@ fn every_item_has_its_number_left_of_it() {
     }
     // The digits are the right ones: "1" is one ring, "6" has a hole.
     let rings = |t: PatternTest| {
-        let paths = item_paths(t, 0, &LADDER, false);
+        let paths = item_paths(t, 0, &LADDER, false, true);
         labelled(&paths, &format!("{}-number", t.number()))
             .iter()
             .flat_map(|p| p.path.elements().iter())
@@ -401,7 +401,7 @@ fn rulers_are_twelve_separate_paths_with_10_mm_ticks() {
         (PatternTest::RulerX, "5-ruler-x", true),
         (PatternTest::RulerY, "5-ruler-y", false),
     ] {
-        let paths = item_paths(test, 0, &LADDER, false);
+        let paths = item_paths(test, 0, &LADDER, false, true);
         let rs = labelled(&paths, label);
         assert_eq!(rs.len(), 12, "{label}: 1 line + 11 ticks");
         for r in &rs {
@@ -468,7 +468,7 @@ fn apex_angle(p: &CutPath) -> f64 {
 #[test]
 fn the_tips_hold_eight_angles_pointing_up() {
     let paths: Vec<CutPath> = (0..4)
-        .flat_map(|i| item_paths(PatternTest::Tips, i, &LADDER, false).to_vec())
+        .flat_map(|i| item_paths(PatternTest::Tips, i, &LADDER, false, true).to_vec())
         .collect();
     let tips: Vec<&CutPath> = paths
         .iter()
@@ -689,6 +689,11 @@ fn pattern_svg_paths_match_the_layout() {
             size: PatternSize::Width(60.0),
             ladder: LADDER,
         },
+        TestPattern {
+            tests: [PatternTest::Peel].into(),
+            size: PatternSize::Width(60.0),
+            ladder: LADDER,
+        },
     ] {
         let (svg, l) = pattern_svg(&p);
         assert_eq!(l, layout(&p));
@@ -708,7 +713,15 @@ fn pattern_svg_paths_match_the_layout() {
         // places: what the window draws is what is cut.
         let mut want: Vec<CutPath> = Vec::new();
         for place in &l.places {
-            for path in item_paths(place.test, place.index, &p.ladder, place.turned).iter() {
+            for path in item_paths(
+                place.test,
+                place.index,
+                &p.ladder,
+                place.turned,
+                patterns::numbered(&p.tests),
+            )
+            .iter()
+            {
                 let mut moved = path.clone();
                 moved
                     .path
@@ -731,6 +744,61 @@ fn pattern_svg_paths_match_the_layout() {
             );
         }
     }
+}
+
+/// A pattern of `tests`, 200 mm wide.
+fn tp<const N: usize>(tests: [PatternTest; N]) -> TestPattern {
+    TestPattern {
+        tests: tests.into(),
+        size: PatternSize::Width(200.0),
+        ladder: LADDER,
+    }
+}
+
+#[test]
+fn a_single_test_has_no_number_and_two_keep_theirs() {
+    let one = pattern_svg(&tp([PatternTest::Peel])).0;
+    assert!(!one.contains("flatcraft-sheet-1-number"), "{one}");
+    assert!(one.contains("flatcraft-sheet-1-peel"), "{one}");
+    let two = pattern_svg(&tp([PatternTest::Peel, PatternTest::Mirror])).0;
+    assert!(two.contains("flatcraft-sheet-1-number") && two.contains("flatcraft-sheet-4-number"));
+    // Both rulers are two switches, so they keep their numbers.
+    let rulers = pattern_svg(&tp([PatternTest::RulerX, PatternTest::RulerY])).0;
+    assert!(rulers.contains("flatcraft-sheet-5-number"));
+    assert!(patterns::numbered(
+        &[PatternTest::Peel, PatternTest::Mirror].into()
+    ));
+    assert!(!patterns::numbered(&[PatternTest::Peel].into()));
+    // The bare peel test is 45 x 20 mm, its page 53 x 28 mm.
+    let list = items(&[PatternTest::Peel].into(), &LADDER);
+    assert_eq!(list.len(), 1);
+    assert!(
+        (list[0].size - Vec2::new(45.0, 20.0)).hypot() < 1e-6,
+        "{list:?}"
+    );
+    let f = frontier(&[PatternTest::Peel].into(), &LADDER);
+    assert!((f.min_height() - 28.0).abs() < 1e-6, "{}", f.min_height());
+    assert!((f.min_width() - 28.0).abs() < 1e-6, "{}", f.min_width());
+}
+
+#[test]
+fn a_numbered_item_is_never_reused_for_a_single_test() {
+    let numbered = item_paths(PatternTest::Peel, 0, &LADDER, false, true);
+    let bare = item_paths(PatternTest::Peel, 0, &LADDER, false, false);
+    assert!(labels(&numbered).iter().any(|l| l.ends_with("-number")));
+    assert!(!labels(&bare).iter().any(|l| l.ends_with("-number")));
+    // The bare item starts at (0, 0) like every item.
+    let b = bounds(&bare).unwrap();
+    assert!(b.x0.abs() < 1e-3 && b.y0.abs() < 1e-3, "{b:?}");
+    // Asked again in the other order, the caches still keep them apart.
+    let bare_again = item_paths(PatternTest::Peel, 0, &LADDER, true, false);
+    let numbered_again = item_paths(PatternTest::Peel, 0, &LADDER, true, true);
+    assert!(!labels(&bare_again).iter().any(|l| l.ends_with("-number")));
+    assert!(
+        labels(&numbered_again)
+            .iter()
+            .any(|l| l.ends_with("-number"))
+    );
 }
 
 // ---------------------------------------------------------------- commands
@@ -920,6 +988,7 @@ fn test_patterns_takes_a_preset() {
         ("quick_check", Preset::QuickCheck),
         ("everything", Preset::Everything),
         ("force_only", Preset::ForceOnly),
+        ("peel_test", Preset::PeelTest),
     ] {
         let r = run(&mut s, "tools.test_patterns", json!({ "preset": preset }));
         let p = pattern_of(&s, r["id"].as_u64().unwrap());
@@ -946,9 +1015,211 @@ fn test_patterns_takes_a_preset() {
         .unwrap()
         .params_schema();
     let text = serde_json::to_string(&schema).unwrap();
-    for word in ["quick_check", "everything", "force_only"] {
+    for word in [
+        "quick_check",
+        "everything",
+        "force_only",
+        "peel_test",
+        "top_left",
+        "free_spot",
+    ] {
         assert!(text.contains(word), "{word}: {text}");
     }
+}
+
+#[test]
+fn the_peel_test_preset_is_first_and_small() {
+    assert_eq!(Preset::ALL[0], Preset::PeelTest);
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let v = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "preset": "peel_test" }),
+    );
+    assert_eq!(v["tests"], json!(["peel"]));
+    // 45 x 20 mm plus the 4 mm border on each side.
+    assert!((v["width_mm"].as_f64().unwrap() - 53.0).abs() < 0.5, "{v}");
+    assert!((v["height_mm"].as_f64().unwrap() - 28.0).abs() < 0.5, "{v}");
+    assert_eq!(
+        Preset::matching(&[PatternTest::Peel].into(), false),
+        Some(Preset::PeelTest)
+    );
+    // Added at the top-left of the cutting area, as before.
+    let area = area_of(&mut s);
+    let at = page_top_left(&s, v["id"].as_u64().unwrap());
+    assert!((at - area.origin()).hypot() < 1e-9, "{at:?} {area:?}");
+}
+
+#[test]
+fn a_single_test_starts_on_its_lowest_page_not_its_narrowest() {
+    let peel: BTreeSet<PatternTest> = [PatternTest::Peel].into();
+    let f = frontier(&peel, &LADDER);
+    // The narrowest page is the turned peel test, standing up.
+    let narrow = f.for_width(f.min_width());
+    assert!(narrow.page.y > narrow.page.x, "{:?}", narrow.page);
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let v = run(&mut s, "tools.test_patterns", json!({ "tests": ["peel"] }));
+    let (w, h) = (
+        v["width_mm"].as_f64().unwrap(),
+        v["height_mm"].as_f64().unwrap(),
+    );
+    assert!(w > h, "a landscape page: {v}");
+    assert!((h - f.min_height()).abs() < 1e-9, "{v}");
+    let p = pattern_of(&s, v["id"].as_u64().unwrap());
+    assert_eq!(p.size, PatternSize::Height(f.min_height()));
+    // Two tests (both rulers too) still start at the area's width.
+    let area = area_of(&mut s);
+    let v = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "tests": ["ruler_x", "ruler_y"] }),
+    );
+    assert_eq!(v["width_mm"].as_f64().unwrap(), area.width(), "{v}");
+}
+
+/// The page of the pattern object `id` on the mat.
+fn page_rect(s: &Session, id: u64) -> Rect {
+    let o = s.doc().document.get(ObjectId(id)).unwrap();
+    Rect::from_origin_size(page_top_left(s, id), o.frame.size())
+}
+
+/// A square of `side` mm with its top-left at `at`.
+fn square_at(s: &mut Session, side: f64, at: Point) -> u64 {
+    let id = add_square(s, side);
+    run(
+        s,
+        "object.move",
+        json!({ "ids": [id], "x_mm": at.x, "y_mm": at.y }),
+    );
+    id
+}
+
+#[test]
+fn free_spot_places_the_peel_test_away_from_the_design() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let area = area_of(&mut s);
+    let square = square_at(&mut s, 100.0, area.origin());
+    // Hidden objects count too: they may be shown and cut later.
+    let hidden = square_at(&mut s, 30.0, Point::new(area.x0 + 110.0, area.y0));
+    run(
+        &mut s,
+        "object.set_visible",
+        json!({ "ids": [hidden], "visible": false }),
+    );
+    let v = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "preset": "peel_test", "place": "free_spot" }),
+    );
+    let id = v["id"].as_u64().unwrap();
+    let page = page_rect(&s, id);
+    assert!((page.width() - 53.0).abs() < 0.5 && (page.height() - 28.0).abs() < 0.5);
+    for other in [square, hidden] {
+        let o = s.doc().document.get(ObjectId(other)).unwrap();
+        let b = bounds(&o.placed_paths()).unwrap().inflate(5.0, 5.0);
+        let overlap = b.intersect(page);
+        assert!(
+            overlap.width() <= 1e-6 || overlap.height() <= 1e-6,
+            "{page:?} overlaps {b:?}"
+        );
+    }
+    assert!(
+        page.x0 >= area.x0 - 1e-6
+            && page.y0 >= area.y0 - 1e-6
+            && page.x1 <= area.x1 + 1e-6
+            && page.y1 <= area.y1 + 1e-6,
+        "{page:?} {area:?}"
+    );
+    assert_eq!(
+        s.doc().selection.iter().map(|i| i.0).collect::<Vec<_>>(),
+        vec![id]
+    );
+    // One undo step takes it back.
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.doc().document.get(ObjectId(id)).is_none());
+}
+
+#[test]
+fn no_room_for_the_peel_test_is_refused_with_its_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let area = area_of(&mut s);
+    square_at(&mut s, area.width().min(area.height()), area.origin());
+    let before = doc_key(&s);
+    let out = tempfile::tempdir().unwrap();
+    let svg = out.path().join("peel.svg");
+    match s.execute(
+        "tools.test_patterns",
+        json!({ "preset": "peel_test", "place": "free_spot", "svg_path": svg }),
+        Origin::User,
+    ) {
+        Err(CommandError::Refused(text)) => assert_eq!(
+            text,
+            "There is no free spot for the peel test: it needs 53 x 28 mm with 5 mm around it. Move your design closer together, or pick a larger mat."
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert!(doc_key(&s) == before, "a refusal changes nothing");
+    assert!(!svg.exists(), "a refusal writes no file");
+}
+
+#[test]
+fn place_needs_the_pattern_added() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let e = s
+        .execute(
+            "tools.test_patterns",
+            json!({
+                "preset": "peel_test",
+                "place": "free_spot",
+                "add_to_document": false,
+                "svg_path": dir.path().join("p.svg"),
+            }),
+            Origin::User,
+        )
+        .unwrap_err();
+    assert!(matches!(e, CommandError::InvalidParams(_)), "{e}");
+}
+
+#[test]
+fn setting_the_peel_test_preset_shrinks_the_page() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let area = area_of(&mut s);
+    let id = add_quick(&mut s);
+    assert_eq!(page_rect(&s, id).width(), area.width());
+    let v = run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "preset": "peel_test" }),
+    );
+    assert_eq!(v["tests"], json!(["peel"]));
+    let page = page_rect(&s, id);
+    assert!(
+        (page.width() - 53.0).abs() < 0.5 && (page.height() - 28.0).abs() < 0.5,
+        "{page:?}"
+    );
+    assert!(
+        (page.origin() - area.origin()).hypot() < 1e-9,
+        "keeps its top-left"
+    );
+    // A size given with it wins.
+    let v = run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "preset": "quick_check", "width_mm": 200.0 }),
+    );
+    assert_eq!(v["width_mm"].as_f64().unwrap(), 200.0);
+    let v = run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "preset": "peel_test", "width_mm": 100.0 }),
+    );
+    assert_eq!(v["width_mm"].as_f64().unwrap(), 100.0);
 }
 
 #[test]
@@ -1597,6 +1868,8 @@ fn the_description_names_presets_sizes_and_refusals() {
         "quick_check",
         "everything",
         "force_only",
+        "peel_test",
+        "free_spot",
         "width_mm",
         "height_mm",
         "All lines",
@@ -1717,7 +1990,7 @@ fn the_test_shape_is_the_peel_test() {
     assert!((3..=4).contains(&corners));
     // The pattern's peel test is the same shape.
     let peel = bounds_of(&labelled(
-        &item_paths(PatternTest::Peel, 0, &LADDER, false),
+        &item_paths(PatternTest::Peel, 0, &LADDER, false, true),
         "1-peel",
     ));
     let shape = bounds(&o.geometry).unwrap();

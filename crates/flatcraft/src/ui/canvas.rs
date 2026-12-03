@@ -1862,6 +1862,7 @@ fn draw_pattern_drag(
             place.index,
             &tp.ladder,
             place.turned,
+            flatcraft_engine::patterns::numbered(&tp.tests),
         );
         let at = page.origin().to_vec2() + place.origin.to_vec2();
         for line in item_outline(&paths).iter() {

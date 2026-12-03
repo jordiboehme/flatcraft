@@ -26,8 +26,9 @@ use crate::job::{JobInput, JobObject};
 use crate::patterns::{PEEL_SQUARE_MM, PEEL_WIDTH_MM, is_test_shape};
 use crate::report::{self, Code, Fix};
 
-/// How far the test shape keeps from every object, mm.
-pub const TEST_SHAPE_GAP_MM: f64 = 5.0;
+/// How far a free spot keeps from every object, mm: the test shape, the
+/// Peel test placed with `place: free_spot` and the offset series.
+pub const FREE_SPOT_GAP_MM: f64 = 5.0;
 /// How much "Force +2" and "Force -2" change the force.
 pub const FORCE_STEP: u32 = 2;
 /// How much "Slower" lowers the speed.
@@ -390,13 +391,27 @@ pub fn test_shape_spot_among(
     job: &flatcraft_core::document::JobSettings,
     taken: &[Rect],
 ) -> Option<kurbo::Point> {
-    let area = cutting_area(plotter, job)?;
-    crate::placement::free_spot(
-        area,
+    free_spot_for(
+        plotter,
+        job,
         taken,
         Vec2::new(PEEL_WIDTH_MM, PEEL_SQUARE_MM),
-        TEST_SHAPE_GAP_MM,
     )
+}
+
+/// The top-left of the first free spot of `size` in the cutting area,
+/// read from the top-left row by row, [`FREE_SPOT_GAP_MM`] away from every
+/// box in `taken` (the caller's cut-aware object boxes; hidden, skipped
+/// and cut-alone objects count too, they may be cut later). `None` when
+/// there is no room or no cutting area.
+pub fn free_spot_for(
+    plotter: &flatcraft_device::PlotterProfile,
+    job: &flatcraft_core::document::JobSettings,
+    taken: &[Rect],
+    size: Vec2,
+) -> Option<kurbo::Point> {
+    let area = cutting_area(plotter, job)?;
+    crate::placement::free_spot(area, taken, size, FREE_SPOT_GAP_MM)
 }
 
 fn cutting_area(
@@ -1137,7 +1152,7 @@ fn test_shape(input: &JobInput) -> Option<Item> {
             description: format!(
                 "Adds the peel test, two {} squares with a triangle and a circle inside, at least {} away from every object, as the object '{}'. If it is already there, it moves to the free spot. Undo takes it back.",
                 report::mm(PEEL_SQUARE_MM),
-                report::mm(TEST_SHAPE_GAP_MM),
+                report::mm(FREE_SPOT_GAP_MM),
                 crate::patterns::TEST_SHAPE_NAME
             ),
             command: "tools.test_shape".into(),
@@ -1150,7 +1165,7 @@ fn test_shape(input: &JobInput) -> Option<Item> {
                 "There is no free spot for the peel test ({} x {}) with {} around it. Move your design closer together, or pick a larger mat.",
                 report::mm(PEEL_WIDTH_MM),
                 report::mm(PEEL_SQUARE_MM),
-                report::mm(TEST_SHAPE_GAP_MM)
+                report::mm(FREE_SPOT_GAP_MM)
             ),
         ));
     }
