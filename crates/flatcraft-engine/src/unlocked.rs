@@ -32,7 +32,7 @@ use flatcraft_core::document::Document;
 use serde_json::Value;
 
 use crate::commands::export::{ExportParams, PreparedExport, prepare_export};
-use crate::commands::project::{OpenParams, install_open, load_open, load_open_bytes};
+use crate::commands::project::{LoadNotes, OpenParams, install_open, load_open, load_open_bytes};
 use crate::registry::Command;
 use crate::session::{CommandError, Origin, Session, internal_error};
 
@@ -872,7 +872,7 @@ fn open(
         if matches!(load, Load::File(_)) && s.profiles.revision() != profiles.revision() {
             continue;
         }
-        let (document, warnings) = match loaded {
+        let (document, notes) = match loaded {
             Ok(l) => l,
             Err(e) => {
                 return Err(e);
@@ -883,7 +883,7 @@ fn open(
             Load::Bytes(..) => None,
         };
         let install = Install {
-            opened: Mutex::new(Some((path, document, warnings))),
+            opened: Mutex::new(Some((path, document, notes))),
         };
         return s.run_prepared(&install, origin);
     }
@@ -898,8 +898,8 @@ pub fn profiles_changed(what: &str) -> CommandError {
 }
 
 /// A project read and rebuilt off the lock: its file (none for bytes),
-/// the document and the warnings.
-type Opened = (Option<PathBuf>, Document, Vec<String>);
+/// the document and what to say about it.
+type Opened = (Option<PathBuf>, Document, LoadNotes);
 
 /// A project read and rebuilt off the lock, opened as the command
 /// `project.open` (its id, so its errors read the same).
@@ -927,13 +927,13 @@ impl Command for Install {
         true
     }
     fn run(&self, s: &mut Session, _: Value, _: Origin) -> Result<Value, CommandError> {
-        let (path, document, warnings) = self
+        let (path, document, notes) = self
             .opened
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take()
             .ok_or_else(|| internal_error("project.open"))?;
-        Ok(install_open(s, path, document, warnings))
+        Ok(install_open(s, path, document, notes))
     }
 }
 

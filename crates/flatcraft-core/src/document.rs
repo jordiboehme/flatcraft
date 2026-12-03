@@ -426,14 +426,20 @@ impl Object {
 
     /// True if `self` and `other` hold equal values in every shared field
     /// (see [`Object::shares_with`]), whether or not they share `Arc`s.
-    /// The geometry is not compared: a loaded project has none yet.
+    /// The geometry is not compared: a loaded project has none yet. Shape
+    /// edits damaged the same way in every member are equal: open drops
+    /// them from the whole group.
     pub fn shared_values_eq(&self, other: &Object) -> bool {
+        let same_shapes = match (&self.shapes, &other.shapes) {
+            (Some(a), Some(b)) => a.same_values(b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
         self.source == other.source
             && self.cut == other.cut
             && self.keep == other.keep
             && self.link == other.link
             && self.test_pattern == other.test_pattern
-            && self.shapes == other.shapes
+            && same_shapes
             && self.local_bounds == other.local_bounds
             && self.frame == other.frame
             && self.transform.scale_x == other.transform.scale_x
@@ -899,6 +905,7 @@ impl Document {
                 Some(lead) => {
                     o.source = lead.source.clone();
                     o.geometry = lead.geometry.clone();
+                    o.shapes = lead.shapes.clone();
                 }
                 None => leads.push(o.clone()),
             }

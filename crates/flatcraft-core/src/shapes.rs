@@ -66,6 +66,18 @@ impl ShapeEdit {
     pub fn affine(&self) -> kurbo::Affine {
         kurbo::Affine::new(self.affine)
     }
+
+    /// Why this edit cannot be used on its own, if it cannot: a number
+    /// that is not finite, or an affine that flattens its shape.
+    fn fault(&self) -> Option<&'static str> {
+        if !self.affine.iter().all(|v| v.is_finite()) || !self.ring.is_finite() {
+            Some("has a number that is not finite")
+        } else if self.affine().determinant().abs() <= MIN_DETERMINANT {
+            Some("flattens its shape")
+        } else {
+            None
+        }
+    }
 }
 
 /// The shape edits of one object. At most one edit per ring, and none that
@@ -84,11 +96,8 @@ impl ShapeEdits {
     pub fn check(&self) -> Result<(), String> {
         for (n, e) in self.edits.iter().enumerate() {
             let n = n + 1;
-            if !e.affine.iter().all(|v| v.is_finite()) || !e.ring.is_finite() {
-                return Err(format!("shape edit {n} has a number that is not finite"));
-            }
-            if e.affine().determinant().abs() <= MIN_DETERMINANT {
-                return Err(format!("shape edit {n} flattens its shape"));
+            if let Some(why) = e.fault() {
+                return Err(format!("shape edit {n} {why}"));
             }
             if is_identity(&e.affine) && !e.hidden {
                 return Err(format!("shape edit {n} changes nothing"));
@@ -98,6 +107,55 @@ impl ShapeEdits {
             }
         }
         Ok(())
+    }
+
+    /// Cuts the edits down to the ones [`ShapeEdits::check`] accepts: an
+    /// edit with a number that is not finite or an affine that flattens
+    /// its shape, and a second edit of one ring, are dropped and counted;
+    /// an edit that changes nothing is dropped without counting. Returns
+    /// how many were dropped as unreadable.
+    pub fn keep_usable(&mut self) -> usize {
+        let mut unreadable = 0;
+        let mut kept: Vec<ShapeEdit> = Vec::with_capacity(self.edits.len());
+        for e in std::mem::take(&mut self.edits) {
+            if e.fault().is_some() || kept.iter().any(|k| k.ring == e.ring) {
+                unreadable += 1;
+            } else if e.hidden || !is_identity(&e.affine) {
+                kept.push(e);
+            }
+        }
+        self.edits = kept;
+        unreadable
+    }
+
+    /// True if both hold the same edits number for number, where a number
+    /// that is not a number equals another such: two copies of one damaged
+    /// file entry are the same edits.
+    pub fn same_values(&self, other: &ShapeEdits) -> bool {
+        fn same(a: &[f64], b: &[f64]) -> bool {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(x, y)| x == y || (x.is_nan() && y.is_nan()))
+        }
+        let numbers = |e: &ShapeEdit| {
+            let k = &e.ring;
+            [
+                k.centre_mm[0],
+                k.centre_mm[1],
+                k.size_mm[0],
+                k.size_mm[1],
+                k.measure,
+            ]
+        };
+        self.edits.len() == other.edits.len()
+            && self.edits.iter().zip(&other.edits).all(|(a, b)| {
+                a.ring.hole == b.ring.hole
+                    && a.ring.closed == b.ring.closed
+                    && a.hidden == b.hidden
+                    && same(&a.affine, &b.affine)
+                    && same(&numbers(a), &numbers(b))
+            })
     }
 
     /// How many edits hide their ring.

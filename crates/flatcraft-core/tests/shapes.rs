@@ -330,3 +330,43 @@ fn an_object_without_edits_writes_no_field_and_take_shared_brings_the_basis() {
             .contains(r#""shapes":{"edits""#)
     );
 }
+
+#[test]
+fn keep_usable_drops_what_cannot_be_read_and_counts_it() {
+    let mut e = sample();
+    assert_eq!(e.keep_usable(), 0);
+    assert_eq!(e, sample());
+
+    let mut e = sample();
+    let mut nan = e.edits[0].clone();
+    nan.ring = key(9.0);
+    nan.affine[4] = f64::NAN;
+    let mut flat = e.edits[0].clone();
+    flat.ring = key(12.0);
+    flat.affine = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0];
+    let mut second = e.edits[0].clone();
+    second.affine[5] = -5.0;
+    let mut same = e.edits[0].clone();
+    same.ring = key(15.0);
+    same.affine = IDENTITY;
+    e.edits.extend([nan, flat, second, same]);
+    assert_eq!(e.keep_usable(), 3, "not finite, flat and a second edit");
+    assert_eq!(e, sample(), "the first edit of the ring stays");
+    assert!(e.check().is_ok());
+}
+
+#[test]
+fn same_values_takes_two_damaged_numbers_as_one() {
+    let mut a = sample();
+    a.edits[0].affine[4] = f64::NAN;
+    a.edits[0].ring.measure = f64::NAN;
+    assert_ne!(a, a.clone(), "NaN is never equal");
+    assert!(a.same_values(&a.clone()));
+    let mut b = a.clone();
+    b.edits[0].affine[5] = 1.0;
+    assert!(!a.same_values(&b));
+    assert!(sample().same_values(&sample()));
+    let mut c = sample();
+    c.edits[0].hidden = true;
+    assert!(!sample().same_values(&c));
+}

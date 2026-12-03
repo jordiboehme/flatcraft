@@ -123,12 +123,17 @@ pub fn base_of(
 /// read through the last build's `ring_map`; empty for a hidden ring.
 /// Without edits the geometry is the base, ring for ring.
 pub fn placed_rings(s: &Session, id: u64) -> Vec<Vec<kurbo::Point>> {
+    placed_rings_of(
+        s.doc()
+            .document
+            .get(flatcraft_core::document::ObjectId(id))
+            .unwrap(),
+    )
+}
+
+/// [`placed_rings`] of an object of any document.
+pub fn placed_rings_of(o: &flatcraft_core::document::Object) -> Vec<Vec<kurbo::Point>> {
     use flatcraft_engine::shapes::subpaths;
-    let o = s
-        .doc()
-        .document
-        .get(flatcraft_core::document::ObjectId(id))
-        .unwrap();
     let index = flatcraft_engine::shapes::index_of(&base_of(o));
     let placement = o.transform.affine(o.local_bounds);
     let mut out = vec![Vec::new(); index.rings.len()];

@@ -3,7 +3,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use flatcraft_core::document::{CutOptions, GroupId, Object, Source};
+use flatcraft_core::document::{CutOptions, GroupId, Object, ObjectId, Source};
 use flatcraft_core::geometry::{CutPath, bounds};
 use flatcraft_core::project::{self, ProjectError};
 use flatcraft_core::test_pattern::TestPattern;
@@ -17,6 +17,7 @@ use super::sources::{project_dir, relink_for_save, restore_links};
 use super::{NoParams, command, cutting_area, ids_json, point_arr, rect_json};
 use crate::offset::links::Links;
 use crate::session::{CommandError, DocState, Origin, Session};
+use crate::shapes::Reset;
 
 // ---------------------------------------------------------------- document.state
 
@@ -779,18 +780,18 @@ fn bounds_differ(a: Rect, b: Rect) -> bool {
 }
 
 fn run_open(s: &mut Session, p: OpenParams, _: Origin) -> Result<Value, CommandError> {
-    let (document, warnings) = load_open(&s.profiles, &p.path)?;
-    Ok(install_open(s, Some(p.path), document, warnings))
+    let (document, notes) = load_open(&s.profiles, &p.path)?;
+    Ok(install_open(s, Some(p.path), document, notes))
 }
 
 /// The slow part of `project.open`, which needs no session: reads the
 /// file and rebuilds its shapes (an SVG import or a trace per source)
 /// with the blade offset of the document's plotter in `profiles`.
-/// Returns the document, ready to open, and the warnings.
+/// Returns the document, ready to open, and what to say about it.
 pub(crate) fn load_open(
     profiles: &flatcraft_device::ProfileStore,
     path: &Path,
-) -> Result<(flatcraft_core::document::Document, Vec<String>), CommandError> {
+) -> Result<(flatcraft_core::document::Document, LoadNotes), CommandError> {
     let (mut document, unlinked) = project::load_report(path).map_err(|e| match e {
         ProjectError::Io(io) if io.kind() == std::io::ErrorKind::NotFound => {
             CommandError::NotFound(format!("file {}", path.display()))
@@ -805,24 +806,25 @@ pub(crate) fn load_open(
         )),
     })?;
     let blade = blade_offset_in(profiles, &document.job.plotter_id);
-    let warnings = rebuild_loaded(&mut document, &unlinked, blade, &path.display().to_string())?;
+    let notes = rebuild_loaded(&mut document, &unlinked, blade, &path.display().to_string())?;
     // A relative path in a project file is relative to that file.
     let anchor = project_dir(Some(path));
     for link in document.objects.iter_mut().filter_map(|o| o.link.as_mut()) {
         link.anchor_dir = anchor.clone();
     }
-    Ok((document, warnings))
+    Ok((document, notes))
 }
 
 /// The quick part of `project.open`: the loaded document becomes the
 /// active one. It replaces the active document only if that one is
 /// pristine at this moment. A document from bytes ([`open_bytes`]) has
-/// no path, and its result names none.
+/// no path, and its result names none. Shape edits not found again are
+/// listed under `shape_edits_reset`.
 pub(crate) fn install_open(
     s: &mut Session,
     path: Option<PathBuf>,
     document: flatcraft_core::document::Document,
-    warnings: Vec<String>,
+    notes: LoadNotes,
 ) -> Value {
     let objects = document.objects.len();
     let mut st = DocState::new(document);
@@ -836,11 +838,12 @@ pub(crate) fn install_open(
     let mut out = json!({
         "index": s.active,
         "objects": objects,
-        "warnings": warnings,
+        "warnings": notes.warnings,
     });
     if let Some(path) = path {
         out["path"] = json!(path);
     }
+    crate::shapes::rebuild::add_to_reply(&mut out, &notes.resets);
     out
 }
 
@@ -852,8 +855,8 @@ pub(crate) fn install_open(
 /// registry command: only the window offers samples. Returns {index,
 /// objects, warnings} like `project.open`.
 pub fn open_bytes(s: &mut Session, bytes: &[u8], what: &str) -> Result<Value, CommandError> {
-    let (document, warnings) = load_open_bytes(&s.profiles, bytes, what)?;
-    Ok(install_open(s, None, document, warnings))
+    let (document, notes) = load_open_bytes(&s.profiles, bytes, what)?;
+    Ok(install_open(s, None, document, notes))
 }
 
 /// The slow part of [`open_bytes`], which needs no session.
@@ -861,12 +864,12 @@ pub(crate) fn load_open_bytes(
     profiles: &flatcraft_device::ProfileStore,
     bytes: &[u8],
     what: &str,
-) -> Result<(flatcraft_core::document::Document, Vec<String>), CommandError> {
+) -> Result<(flatcraft_core::document::Document, LoadNotes), CommandError> {
     let (mut document, unlinked) =
         project::load_report_bytes(bytes).map_err(|e| CommandError::Failed(e.to_string()))?;
     let blade = blade_offset_in(profiles, &document.job.plotter_id);
-    let warnings = rebuild_loaded(&mut document, &unlinked, blade, what)?;
-    Ok((document, warnings))
+    let notes = rebuild_loaded(&mut document, &unlinked, blade, what)?;
+    Ok((document, notes))
 }
 
 /// Loads a project file and rebuilds its shapes without opening it, for
@@ -898,7 +901,7 @@ pub fn load_rebuilt_bytes(
 fn rebuilt(
     profiles: &flatcraft_device::ProfileStore,
     mut document: flatcraft_core::document::Document,
-    unlinked: &[flatcraft_core::document::ObjectId],
+    unlinked: &[ObjectId],
     what: &str,
 ) -> Result<flatcraft_core::document::Document, CommandError> {
     let blade = profiles
@@ -909,15 +912,25 @@ fn rebuilt(
     Ok(document)
 }
 
+/// What [`rebuild_loaded`] says about a loaded document: the warnings
+/// and the objects whose shape edits were not found again.
+#[derive(Debug, Default)]
+pub(crate) struct LoadNotes {
+    pub warnings: Vec<String>,
+    pub resets: Vec<(ObjectId, Reset)>,
+}
+
 /// Rebuilds the shapes of a loaded document from its embedded sources and
 /// checks its placement. `unlinked` are the linked copies loading split
-/// off; `what` names the project in errors. Returns the warnings.
+/// off; `what` names the project in errors. Shape edits are built on the
+/// rebuilt base before linked outlines, as the end of every command does,
+/// so the first command after an open has nothing left to build.
 fn rebuild_loaded(
     document: &mut flatcraft_core::document::Document,
-    unlinked: &[flatcraft_core::document::ObjectId],
+    unlinked: &[ObjectId],
     blade: f64,
     what: &str,
-) -> Result<Vec<String>, CommandError> {
+) -> Result<LoadNotes, CommandError> {
     for o in &document.objects {
         if !o.transform.is_valid() {
             return Err(CommandError::Failed(format!(
@@ -934,9 +947,13 @@ fn rebuild_loaded(
     // A linked outline is built from its sources after the loop; one that
     // cannot be is a plain shape from here on and rebuilt from its bytes.
     crate::offset::links::detach_broken_on_open(document, &mut warnings);
+    keep_usable_edits(document, &mut warnings);
     // Linked copies share one source: it is rebuilt once per group, and the
-    // members share the geometry `Arc`.
+    // members share the geometry `Arc`. The first member's shape edits are
+    // built once too; the others take the result.
     let mut groups: Vec<(GroupId, Option<Shared>)> = Vec::new();
+    let mut leads: Vec<Object> = Vec::new();
+    let mut resets: Vec<(ObjectId, Reset)> = Vec::new();
     for o in &mut document.objects {
         // A test pattern is always made from its own tests, never from a
         // group's geometry.
@@ -969,12 +986,19 @@ fn rebuild_loaded(
                 shared
             }
         };
+        // What the file says, for the fonts check once the edits are built.
+        let saved_bounds = o.local_bounds;
+        let mut fonts_check = false;
         if let Some((geometry, local_bounds, frame)) = rebuilt {
             let saved = o.local_bounds != Rect::ZERO || o.frame != Rect::ZERO;
             let mut anchored = None;
             if saved && rect_is_sane(o.local_bounds) && rect_is_sane(o.frame) {
                 // The saved bounds and frame are what the transform was
                 // made against: keep the frame in place, as reload does.
+                // Shape edits are in the local mm of their saved frame
+                // (set by the first edit, maybe to the base's box), so the
+                // base keeps that frame and its local mm.
+                let frame = if o.shapes.is_some() { o.frame } else { frame };
                 let mut a = o.clone();
                 a.share_geometry_anchored(geometry.clone(), local_bounds, frame);
                 let c = a.transform.center_mm;
@@ -984,24 +1008,8 @@ fn rebuild_loaded(
             }
             match anchored {
                 Some(a) => {
-                    // Text in an SVG is set with the fonts of this
-                    // computer; other fonts give other shapes. A test
-                    // pattern is made of paths only, from its tests.
-                    let svg = matches!(o.source, Source::Svg { .. }) && o.test_pattern.is_none();
-                    // A member unlinked on load was edited by hand; its
-                    // saved bounds may belong to another source.
-                    if first
-                        && svg
-                        && !unlinked.contains(&o.id)
-                        && o.local_bounds != Rect::ZERO
-                        && bounds_differ(o.local_bounds, a.local_bounds)
-                    {
-                        warnings.push(format!(
-                            "{} looks different on this computer (missing fonts?)",
-                            o.name
-                        ));
-                    }
                     *o = a;
+                    fonts_check = true;
                 }
                 None => {
                     if saved && first {
@@ -1018,7 +1026,50 @@ fn rebuild_loaded(
                 }
             }
         }
+        if o.shapes.is_some() {
+            match o
+                .link_group
+                .and_then(|g| leads.iter().find(|l| l.link_group == Some(g)))
+            {
+                Some(lead) if !first => o.take_shared(lead),
+                _ => {
+                    if let Some(reset) = crate::shapes::rebuild(o) {
+                        warnings.push(format!(
+                            "'{}': {} shape changes no longer fit its shapes on this computer, so those shapes are back as imported.",
+                            o.name, reset.reset
+                        ));
+                        resets.push((o.id, reset));
+                    }
+                    if o.link_group.is_some() {
+                        leads.push(o.clone());
+                    }
+                }
+            }
+        }
+        // Text in an SVG is set with the fonts of this computer; other
+        // fonts give other shapes. A test pattern is made of paths only,
+        // from its tests. A member unlinked on load was edited by hand;
+        // its saved bounds may belong to another source. The saved bounds
+        // are those of the edited shapes.
+        let svg = matches!(o.source, Source::Svg { .. }) && o.test_pattern.is_none();
+        if fonts_check
+            && first
+            && svg
+            && !unlinked.contains(&o.id)
+            && saved_bounds != Rect::ZERO
+            && bounds_differ(saved_bounds, o.local_bounds)
+        {
+            warnings.push(format!(
+                "{} looks different on this computer (missing fonts?)",
+                o.name
+            ));
+        }
     }
+    // Members share their edits, so they lost the same ones.
+    let resets = resets
+        .into_iter()
+        .flat_map(|(id, reset)| crate::shapes::rebuild::for_members(document, id, reset))
+        .collect();
     // Every source has its shapes now, wherever it is in the file.
     crate::offset::links::rebuild_on_open(document);
     // Loading already unlinked members whose own fields differ, so the
@@ -1035,7 +1086,41 @@ fn rebuild_loaded(
             o.name
         )));
     }
-    Ok(warnings)
+    Ok(LoadNotes { warnings, resets })
+}
+
+/// Cuts every object's saved shape edits down to the ones it can use
+/// ([`flatcraft_core::shapes::ShapeEdits::keep_usable`]); the shapes of
+/// the others are back as imported, and a warning says so once per group
+/// of linked copies. Nothing else about the object changes.
+fn keep_usable_edits(
+    document: &mut flatcraft_core::document::Document,
+    warnings: &mut Vec<String>,
+) {
+    let mut told: Vec<GroupId> = Vec::new();
+    for o in &mut document.objects {
+        let Some(shapes) = o.shapes.as_mut() else {
+            continue;
+        };
+        let dropped = shapes.keep_usable();
+        if shapes.edits.is_empty() {
+            o.shapes = None;
+        }
+        let first = match o.link_group {
+            Some(g) if told.contains(&g) => false,
+            Some(g) => {
+                told.push(g);
+                true
+            }
+            None => true,
+        };
+        if dropped > 0 && first {
+            warnings.push(format!(
+                "'{}': {dropped} saved shape changes could not be read, so those shapes are back as imported.",
+                o.name
+            ));
+        }
+    }
 }
 
 /// Geometry rebuilt from a source: the paths, their local bounds and the
@@ -1122,7 +1207,7 @@ command!(
     session: true,
     params: OpenParams,
     run: run_open,
-    description: "Opens a project file and makes it the active document. It replaces the active document only if that one is empty and untouched; otherwise it opens as an extra document. The cut shapes are rebuilt from the embedded sources, so a project opens even when the imported files are gone; use document.check_sources to see which linked files changed or are missing. Returns {index, path, objects (count), warnings: [text]}.",
+    description: "Opens a project file and makes it the active document. It replaces the active document only if that one is empty and untouched; otherwise it opens as an extra document. The cut shapes are rebuilt from the embedded sources, so a project opens even when the imported files are gone; use document.check_sources to see which linked files changed or are missing. Shape edits (see shape.move) are saved and built again on the rebuilt shapes; an edit that cannot be read, or whose shape is no longer found (other fonts can change text shapes), is dropped, its shape is back as imported and a warning says so. Returns {index, path, objects (count), warnings: [text], shape_edits_reset: [{id, reset (edits reset), kept (edits kept)}] (only when an edit was reset; one entry per object, linked copies included)}.",
 );
 
 #[cfg(test)]
