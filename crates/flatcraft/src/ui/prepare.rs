@@ -1209,8 +1209,9 @@ impl OutlineLinks {
 
     /// What moves when `ids` are dragged: `ids`, the sources of the
     /// outlines among them (a command on an outline moves its sources),
-    /// and every outline of those (it follows them). Each once, `ids`
-    /// first.
+    /// and every outline all of whose sources move (it is carried along).
+    /// An outline only some of whose sources move is not among them: it
+    /// is made again at the drop. Each once, `ids` first.
     pub fn followers(&self, ids: &[u64]) -> Vec<u64> {
         let mut out: Vec<u64> = Vec::with_capacity(ids.len());
         let push = |id: u64, out: &mut Vec<u64>| {
@@ -1226,9 +1227,12 @@ impl OutlineLinks {
                 push(*s, &mut out);
             }
         }
-        for i in 0..out.len() {
-            for o in self.by_source.get(&out[i]).cloned().into_iter().flatten() {
-                push(o, &mut out);
+        let moved = out.clone();
+        for s in &moved {
+            for o in self.by_source.get(s).into_iter().flatten() {
+                if self.by_outline[o].iter().all(|x| moved.contains(x)) {
+                    push(*o, &mut out);
+                }
             }
         }
         out
@@ -1238,25 +1242,21 @@ impl OutlineLinks {
     /// ([`OutlineLinks::followers`]), without building the list: the
     /// canvas asks this for every object in every frame of a drag.
     pub fn follows(&self, ids: &[u64], id: u64) -> bool {
-        if ids.contains(&id) {
-            return true;
-        }
-        let dragged_outline_lists = |s: u64| {
-            self.by_source
-                .get(&s)
-                .is_some_and(|outlines| outlines.iter().any(|o| ids.contains(o)))
+        // Dragged, or a source of a dragged outline.
+        let moved = |s: u64| {
+            ids.contains(&s)
+                || self
+                    .by_source
+                    .get(&s)
+                    .is_some_and(|outlines| outlines.iter().any(|o| ids.contains(o)))
         };
-        // A source of a dragged outline.
-        if dragged_outline_lists(id) {
+        if moved(id) {
             return true;
         }
-        // An outline of a dragged source, or of a source a dragged
-        // outline moves.
-        self.by_outline.get(&id).is_some_and(|sources| {
-            sources
-                .iter()
-                .any(|s| ids.contains(s) || dragged_outline_lists(*s))
-        })
+        // An outline all of whose sources move.
+        self.by_outline
+            .get(&id)
+            .is_some_and(|sources| !sources.is_empty() && sources.iter().all(|s| moved(*s)))
     }
 }
 
@@ -1281,9 +1281,9 @@ impl Snapshot {
         self.objects.iter().find(|o| o.id == id)
     }
 
-    /// What moves when `ids` are dragged: `ids` with the outlines that
-    /// follow them and the sources of the outlines among them (see
-    /// [`OutlineLinks::followers`]).
+    /// What moves when `ids` are dragged: `ids` with the sources of the
+    /// outlines among them and the outlines all of whose sources move
+    /// (see [`OutlineLinks::followers`]).
     pub fn followers(&self, ids: &[u64]) -> Vec<u64> {
         self.links.followers(ids)
     }
@@ -1407,6 +1407,14 @@ impl Snapshot {
                     leaves.iter().all(|l| copied.contains(l))
                 }
         })
+    }
+
+    /// Whether `ids` are several units joined by outline links into one
+    /// piece ([`Snapshot::pieces_of`]), such as an original with two of
+    /// its outlines.
+    pub fn one_outlined_piece(&self, ids: &[u64]) -> bool {
+        let units = self.units_of(ids);
+        units.len() > 1 && self.pieces_of(&units).len() == 1
     }
 
     /// The units of `units` that `object.rotate` turns as one piece:

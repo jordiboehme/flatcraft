@@ -310,8 +310,7 @@ fn cut(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec<Ac
 }
 
 /// Why Cut mode and Strokes are dimmed for a linked outline.
-pub const OUTLINE_CUT: &str =
-    "An outline is cut along its line, so there is nothing to choose here.";
+pub const OUTLINE_CUT: &str = "An outline is cut along its line, so there is nothing to choose here. Change these on the original.";
 
 fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec<Action>) {
     let doc_id = snap.doc_id;

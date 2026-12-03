@@ -293,22 +293,50 @@ pub fn greyed_reason(outline: &str) -> String {
     )
 }
 
+/// Why a greyed original is not cut while its outline `outline` is
+/// hidden: neither is cut.
+pub fn greyed_hidden_reason(outline: &str) -> String {
+    format!(
+        "Its outline '{outline}' is hidden, so neither is cut. Show the outline, or switch on 'Cut the original too' on it."
+    )
+}
+
+/// Why a greyed original is not cut while its outline `outline` is set
+/// to skip cutting: neither is cut.
+pub fn greyed_skipped_reason(outline: &str) -> String {
+    format!(
+        "Its outline '{outline}' is set to skip cutting, so neither is cut. Turn the outline's cut back on, or switch on 'Cut the original too' on it."
+    )
+}
+
 /// The greyed originals of `objects` (`ObjView::is_greyed`), each with
-/// [`greyed_reason`]. They are drawn faint whether there is a cut
-/// geometry or not, and this reason comes before any other.
+/// why: [`greyed_reason`], or while the greying outline is not cut
+/// itself [`greyed_hidden_reason`] or [`greyed_skipped_reason`]. They
+/// are drawn faint whether there is a cut geometry or not, and this
+/// reason comes before any other.
 pub fn greyed_reasons(objects: &[ObjView]) -> HashMap<u64, String> {
     if !objects.iter().any(ObjView::is_greyed) {
         return HashMap::new();
     }
-    let names: HashMap<u64, &str> = objects
+    let outlines: HashMap<u64, &ObjView> = objects
         .iter()
         .filter(|o| o.is_outline())
-        .map(|o| (o.id, o.name.as_str()))
+        .map(|o| (o.id, o))
         .collect();
     objects
         .iter()
         .filter(|o| o.is_greyed())
-        .filter_map(|o| Some((o.id, greyed_reason(names.get(&o.greyed_by?)?))))
+        .filter_map(|o| {
+            let outline = outlines.get(&o.greyed_by?)?;
+            let why = if !outline.visible {
+                greyed_hidden_reason(&outline.name)
+            } else if !outline.is_cut() {
+                greyed_skipped_reason(&outline.name)
+            } else {
+                greyed_reason(&outline.name)
+            };
+            Some((o.id, why))
+        })
         .collect()
 }
 

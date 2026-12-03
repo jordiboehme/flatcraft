@@ -1103,10 +1103,15 @@ impl Tool {
                 .is_none()
                 .then_some("Select an object imported from a file first. Only those have a file to read again."),
             // An original and its outline are copied as one.
-            Act::Copies | Act::RectangularPattern => snap
-                .copies_unit(ids)
-                .is_none()
-                .then_some("Select one object first. The pattern copies one object at a time."),
+            Act::Copies | Act::RectangularPattern => {
+                if snap.copies_unit(ids).is_some() {
+                    None
+                } else if snap.one_outlined_piece(ids) {
+                    Some(COPIES_GROUP_FIRST)
+                } else {
+                    Some("Select one object first. The pattern copies one object at a time.")
+                }
+            }
             Act::Align(_, AlignTo::Selection) => {
                 (n < 2).then_some("Select 2 or more objects first. They line up with each other.")
             }
@@ -1261,6 +1266,10 @@ impl Tool {
         }
     }
 }
+
+/// Why Copies is dimmed for an original with several of its outlines:
+/// they are more than one object, and one group copies them all.
+pub const COPIES_GROUP_FIRST: &str = "An original with several outlines is more than one object to copy. Group them first, then make copies of the group.";
 
 /// Why Show kept and waste has nothing to show: no object, or none that
 /// is cut. `None` when a job may be planned (a plan that still fails says

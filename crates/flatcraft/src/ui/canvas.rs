@@ -1102,9 +1102,11 @@ fn object_at(snap: &Snapshot, view: &CanvasView, at: Pos2) -> Option<u64> {
 /// shows the linked copies of the scaled objects that are not dragged:
 /// they take the scale and keep their own centre, as `object.scale` does.
 /// Linked outlines and their sources move together (see
-/// `Snapshot::followers`): an outline of a dragged source, and the sources
-/// of a dragged outline, take the drag too. A move and a turn are exact;
-/// a scale is close (the outline keeps its distance, it does not scale).
+/// `Snapshot::followers`): the sources of a dragged outline take the drag,
+/// and so does an outline all of whose sources move. An outline only some
+/// of whose sources move stays put: it is made again at the drop. A move
+/// and a turn are exact; a scale is close (the outline keeps its
+/// distance, it does not scale).
 pub fn drag_preview(drag: Option<&Drag>, snap: &Snapshot, id: u64) -> Option<kurbo::Affine> {
     let moves = |ids: &[u64]| snap.links.follows(ids, id);
     match drag? {

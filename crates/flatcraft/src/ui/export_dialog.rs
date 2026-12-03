@@ -54,7 +54,7 @@ pub const ALL_HIDDEN: &str =
     "Hidden objects are never exported, as they are never cut. Show them first.";
 /// Why: every visible object in scope is an original its linked outline
 /// greys. Including the skipped ones does not change that.
-pub const ALL_GREYED: &str = "These originals are greyed out: their outline is cut and exported instead. Select the outline too, or switch on 'Cut the original too' on it.";
+pub const ALL_GREYED: &str = "These originals are greyed out by their outline, so they are not cut and not exported. Switch on 'Cut the original too' on the outline to export them as well.";
 /// Why: every visible object in scope is skipped and the box is off.
 pub const ALL_SKIPPED: &str = "These objects are set to Skip cutting. Tick \"Include objects that are not cut\" to export them anyway.";
 /// Why the checkbox is dimmed.

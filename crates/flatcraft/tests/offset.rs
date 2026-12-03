@@ -394,3 +394,103 @@ fn the_move_card_previews_the_original_moving_with_its_outline() {
         "{ghosts:?} want {want:?}"
     );
 }
+
+#[test]
+fn an_outline_around_two_stays_put_when_only_one_of_them_is_dragged() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let b = square_at(&s, 80.0);
+    let o = run(
+        &s,
+        "object.offset",
+        json!({ "ids": [a, b], "distance_mm": 3.0, "one_outline": true }),
+    )["created"][0]
+        .as_u64()
+        .unwrap();
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    let snap = snap(&mut h);
+    let drag = |ids: Vec<u64>| Drag::Move {
+        doc_id: snap.doc_id,
+        ids,
+        start: kurbo::Point::ORIGIN,
+        current: kurbo::Point::new(12.0, 5.0),
+        offset: kurbo::Vec2::ZERO,
+    };
+    let want = Some(kurbo::Affine::translate((12.0, 5.0)));
+    // One of its two sources: it is made again at the drop.
+    assert_eq!(canvas::drag_preview(Some(&drag(vec![a])), &snap, o), None);
+    assert_eq!(snap.followers(&[a]), vec![a]);
+    // Both: it is carried along.
+    assert_eq!(
+        canvas::drag_preview(Some(&drag(vec![a, b])), &snap, o),
+        want
+    );
+    assert_eq!(snap.followers(&[a, b]), vec![a, b, o]);
+    // The outline itself: both its sources come.
+    assert_eq!(canvas::drag_preview(Some(&drag(vec![o])), &snap, b), want);
+}
+
+#[test]
+fn a_greyed_original_of_a_hidden_or_skipped_outline_says_neither_is_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let o = offset(&s, &[a], 3.0);
+    run(&s, "object.set_cut", json!({ "ids": [o], "cut": false }));
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    let got = snap(&mut h);
+    assert_eq!(
+        got.nothing_cut.get(&a).unwrap(),
+        &cutview::greyed_skipped_reason("square outline")
+    );
+    run(&s, "object.set_cut", json!({ "ids": [o], "cut": true }));
+    run(
+        &s,
+        "object.set_visible",
+        json!({ "ids": [o], "visible": false }),
+    );
+    h.run_plan();
+    let got = snap(&mut h);
+    assert_eq!(
+        got.nothing_cut.get(&a).unwrap(),
+        &cutview::greyed_hidden_reason("square outline")
+    );
+    for t in [
+        cutview::greyed_skipped_reason("x"),
+        cutview::greyed_hidden_reason("x"),
+    ] {
+        assert!(
+            !t.contains('\u{2014}') && t.contains("neither is cut"),
+            "{t}"
+        );
+    }
+}
+
+#[test]
+fn copies_of_an_original_with_two_outlines_say_to_group_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let o1 = offset(&s, &[a], 3.0);
+    let o2 = offset(&s, &[a], 6.0);
+    select(&s, &[a, o1, o2]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    let snap = snap(&mut h);
+    let tool = flatcraft::ui::tools::TOOLS
+        .iter()
+        .find(|t| t.title == "Copies...")
+        .unwrap();
+    assert_eq!(
+        tool.blocked_for(&snap, &[a, o1, o2]),
+        Some(flatcraft::ui::tools::COPIES_GROUP_FIRST)
+    );
+    assert!(
+        flatcraft::ui::inspector::object::OUTLINE_CUT.ends_with("Change these on the original.")
+    );
+}
