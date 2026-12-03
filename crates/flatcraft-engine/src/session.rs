@@ -626,6 +626,7 @@ fn same_except_links(a: &Document, b: &Document) -> bool {
                 && x.link_group == y.link_group
                 && x.offset == y.offset
                 && x.test_pattern == y.test_pattern
+                && x.shapes == y.shapes
         })
         && pairs().all(|(x, y)| {
             std::sync::Arc::ptr_eq(&x.geometry, &y.geometry) || x.geometry == y.geometry
@@ -2054,6 +2055,65 @@ mod tests {
             !same_except_links(&a, &d),
             "a test pattern change alone is an undo step"
         );
+    }
+
+    #[test]
+    fn a_change_of_the_shape_edits_alone_is_a_change() {
+        use flatcraft_core::shapes::*;
+        let mut a = Document::new(JobSettings::single("p", "m", "mat"));
+        a.add(
+            "o".into(),
+            Source::Svg {
+                name: "o".into(),
+                bytes: Vec::new().into(),
+            },
+            Vec::new(),
+        );
+        let key = RingKey {
+            hole: false,
+            closed: true,
+            centre_mm: [1.0, 1.0],
+            size_mm: [1.0, 1.0],
+            measure: 1.0,
+        };
+        a.objects[0].shapes = Some(ShapeEdits {
+            edits: vec![ShapeEdit {
+                ring: key,
+                affine: IDENTITY,
+                hidden: true,
+            }],
+            basis: Basis::default(),
+        });
+        let mut b = a.clone();
+        b.objects[0].shapes.as_mut().unwrap().edits[0].hidden = false;
+        b.objects[0].shapes.as_mut().unwrap().edits[0].affine[4] = 1.0;
+        assert!(
+            !same_except_links(&a, &b),
+            "a show and move is an undo step"
+        );
+        let mut hidden = b.clone();
+        hidden.objects[0].shapes.as_mut().unwrap().edits[0].hidden = true;
+        assert!(
+            !same_except_links(&b, &hidden),
+            "a hide alone is an undo step"
+        );
+        let mut none = a.clone();
+        none.objects[0].shapes = None;
+        assert!(
+            !same_except_links(&a, &none),
+            "a reset of all is an undo step"
+        );
+        let mut c = a.clone();
+        c.objects[0].shapes.as_mut().unwrap().basis = Basis(Some(Built {
+            base: Default::default(),
+            index: Default::default(),
+            edits: vec![],
+            written: Default::default(),
+            ring_map: Default::default(),
+            hidden: Default::default(),
+            crossing: vec![],
+        }));
+        assert!(same_except_links(&a, &c), "the basis is not a change");
     }
 
     #[test]

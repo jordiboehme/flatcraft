@@ -1,0 +1,297 @@
+//! The data of shape edits: per-ring changes (move, scale, turn, hide) on
+//! top of an object's base geometry, and the plain index of its rings and
+//! shapes. Reading rings, nesting, applying and matching live in the
+//! engine; this module only holds the data.
+
+use std::sync::Arc;
+
+use serde::{Deserialize, Deserializer, Serialize};
+
+use crate::geometry::CutPath;
+
+/// The affine that changes nothing, as kurbo's six coefficients.
+pub const IDENTITY: [f64; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+
+/// Below this, an affine flattens a shape to a line or a point.
+const MIN_DETERMINANT: f64 = 1e-12;
+
+/// True if every coefficient is within `1e-9` of [`IDENTITY`].
+pub fn is_identity(a: &[f64; 6]) -> bool {
+    a.iter().zip(IDENTITY).all(|(v, i)| (v - i).abs() <= 1e-9)
+}
+
+/// Which ring of the base geometry an edit belongs to, found again after a
+/// retrace or reload by kind, place and size. All in the object's local mm.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct RingKey {
+    pub hole: bool,
+    pub closed: bool,
+    /// The area centroid of a closed ring, the box centre of an open one.
+    pub centre_mm: [f64; 2],
+    /// The box width and height.
+    pub size_mm: [f64; 2],
+    /// The area in mm² of a closed ring, the length in mm of an open one.
+    pub measure: f64,
+}
+
+impl RingKey {
+    fn is_finite(&self) -> bool {
+        self.centre_mm
+            .iter()
+            .chain(&self.size_mm)
+            .chain([&self.measure])
+            .all(|v| v.is_finite())
+    }
+}
+
+/// The edit of one ring: an affine in the object's local mm (identity when
+/// it is only hidden) and whether it is hidden.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShapeEdit {
+    pub ring: RingKey,
+    /// kurbo's six coefficients. Read leniently, so a damaged number does
+    /// not stop a project from opening: it reads as not finite and
+    /// [`ShapeEdits::check`] drops the edit.
+    #[serde(deserialize_with = "lenient_affine")]
+    pub affine: [f64; 6],
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
+}
+
+impl ShapeEdit {
+    pub fn affine(&self) -> kurbo::Affine {
+        kurbo::Affine::new(self.affine)
+    }
+}
+
+/// The shape edits of one object. At most one edit per ring, and none that
+/// is identity and shown.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShapeEdits {
+    pub edits: Vec<ShapeEdit>,
+    #[serde(skip)]
+    pub basis: Basis,
+}
+
+impl ShapeEdits {
+    /// Ok if the edits are ones a project may hold: every number finite,
+    /// every affine keeps an area, at most one edit per ring, and no edit
+    /// that changes nothing.
+    pub fn check(&self) -> Result<(), String> {
+        for (n, e) in self.edits.iter().enumerate() {
+            let n = n + 1;
+            if !e.affine.iter().all(|v| v.is_finite()) || !e.ring.is_finite() {
+                return Err(format!("shape edit {n} has a number that is not finite"));
+            }
+            if e.affine().determinant().abs() <= MIN_DETERMINANT {
+                return Err(format!("shape edit {n} flattens its shape"));
+            }
+            if is_identity(&e.affine) && !e.hidden {
+                return Err(format!("shape edit {n} changes nothing"));
+            }
+            if self.edits[..n - 1].iter().any(|o| o.ring == e.ring) {
+                return Err(format!("shape edit {n} is a second edit of one ring"));
+            }
+        }
+        Ok(())
+    }
+
+    /// How many edits hide their ring.
+    pub fn hidden(&self) -> usize {
+        self.edits.iter().filter(|e| e.hidden).count()
+    }
+
+    /// How many edits move, scale or turn their ring.
+    pub fn moved(&self) -> usize {
+        self.edits
+            .iter()
+            .filter(|e| !is_identity(&e.affine))
+            .count()
+    }
+}
+
+/// A number of an affine as a project file may hold it: a number, or a
+/// damaged value that reads as not finite.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum LenientNumber {
+    Number(f64),
+    Text(String),
+    Other(serde::de::IgnoredAny),
+}
+
+impl LenientNumber {
+    fn value(self) -> f64 {
+        match self {
+            LenientNumber::Number(v) => v,
+            LenientNumber::Text(t) => match t.as_str() {
+                "inf" => f64::INFINITY,
+                "-inf" => f64::NEG_INFINITY,
+                _ => f64::NAN,
+            },
+            LenientNumber::Other(_) => f64::NAN,
+        }
+    }
+}
+
+/// Six numbers, or `NaN`s where the value is damaged: a string ("NaN",
+/// "inf", "-inf", anything else reads as NaN), `null`, or a list of another
+/// length.
+fn lenient_affine<'de, D: Deserializer<'de>>(d: D) -> Result<[f64; 6], D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum List {
+        List(Vec<LenientNumber>),
+        Other(serde::de::IgnoredAny),
+    }
+    let mut out = [f64::NAN; 6];
+    if let List::List(numbers) = List::deserialize(d)?
+        && numbers.len() == 6
+    {
+        for (slot, n) in out.iter_mut().zip(numbers) {
+            *slot = n.value();
+        }
+    }
+    Ok(out)
+}
+
+/// A shape or one of its holes as agents name it: 1-based numbers, shapes
+/// in base order, holes in their shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ShapeRef {
+    pub shape: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hole: Option<usize>,
+}
+
+/// One subpath of the base geometry.
+#[derive(Debug, Clone)]
+pub struct Ring {
+    /// The path of the base geometry it is in.
+    pub path: usize,
+    /// Its subpath within that path.
+    pub sub: usize,
+    pub closed: bool,
+    pub hole: bool,
+    /// How many closed rings hold it.
+    pub depth: usize,
+    /// The nearest closed ring that holds it: a hole's outer, an island's
+    /// hole.
+    pub parent: Option<usize>,
+    /// The 0-based index into [`ShapeIndex::shapes`] of the shape it
+    /// belongs to; for a hole, its outer's shape.
+    pub shape: usize,
+    pub key: RingKey,
+    /// Flattened points, in local mm.
+    pub flat: Vec<kurbo::Point>,
+    pub bounds: kurbo::Rect,
+}
+
+/// One outer ring with its holes (ring indices).
+#[derive(Debug, Clone)]
+pub struct Shape {
+    pub outer: usize,
+    pub holes: Vec<usize>,
+}
+
+/// The rings and shapes of a base geometry, rings in base order.
+#[derive(Debug, Clone, Default)]
+pub struct ShapeIndex {
+    pub rings: Vec<Ring>,
+    pub shapes: Vec<Shape>,
+}
+
+impl ShapeIndex {
+    /// The ring a reference names, `None` when it is out of range.
+    pub fn ring_of(&self, r: ShapeRef) -> Option<usize> {
+        let shape = self.shapes.get(r.shape.checked_sub(1)?)?;
+        match r.hole {
+            None => Some(shape.outer),
+            Some(h) => shape.holes.get(h.checked_sub(1)?).copied(),
+        }
+    }
+
+    /// The reference of a ring: `{shape}` for an outer ring or a line,
+    /// `{shape, hole}` for a hole.
+    pub fn ref_of(&self, ring: usize) -> ShapeRef {
+        let r = &self.rings[ring];
+        let hole = r.hole.then(|| {
+            self.shapes[r.shape]
+                .holes
+                .iter()
+                .position(|&h| h == ring)
+                .map_or(0, |p| p + 1)
+        });
+        ShapeRef {
+            shape: r.shape + 1,
+            hole,
+        }
+    }
+
+    /// The rings that hold `ring`, outermost first.
+    pub fn holders(&self, ring: usize) -> Vec<usize> {
+        let mut chain = Vec::new();
+        let mut at = self.rings[ring].parent;
+        while let Some(p) = at {
+            chain.push(p);
+            at = self.rings[p].parent;
+        }
+        chain.reverse();
+        chain
+    }
+
+    /// Every ring `ring` holds, however deep, in base order.
+    pub fn descendants(&self, ring: usize) -> Vec<usize> {
+        (0..self.rings.len())
+            .filter(|&r| {
+                let mut at = self.rings[r].parent;
+                while let Some(p) = at {
+                    if p == ring {
+                        return true;
+                    }
+                    at = self.rings[p].parent;
+                }
+                false
+            })
+            .collect()
+    }
+
+    /// The box of every ring, `None` when there is none.
+    pub fn bounds(&self) -> Option<kurbo::Rect> {
+        self.rings
+            .iter()
+            .map(|r| r.bounds)
+            .reduce(|a, b| a.union(b))
+    }
+}
+
+/// What the edited geometry was last built from, so a change can be told
+/// from none. Never saved and never part of a comparison.
+#[derive(Debug, Clone, Default)]
+pub struct Basis(pub Option<Built>);
+
+impl PartialEq for Basis {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// The inputs and results of the last build.
+#[derive(Debug, Clone)]
+pub struct Built {
+    /// The base geometry: the import or trace before edits.
+    pub base: Arc<Vec<CutPath>>,
+    pub index: Arc<ShapeIndex>,
+    /// The edits it was built with.
+    pub edits: Vec<ShapeEdit>,
+    /// The edited geometry it wrote into the object.
+    pub written: Arc<Vec<CutPath>>,
+    /// `ring_map[p][s]` is the base ring of subpath `s` of path `p` of
+    /// `written`.
+    pub ring_map: Arc<Vec<Vec<usize>>>,
+    /// The hidden rings at their placed spot in local mm, for drawing
+    /// inside the object.
+    pub hidden: Arc<Vec<CutPath>>,
+    /// The shapes whose lines cross after the edits.
+    pub crossing: Vec<ShapeRef>,
+}

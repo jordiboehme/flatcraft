@@ -299,8 +299,9 @@ pub struct Object {
     pub frame: Rect,
     /// The group of linked copies this object belongs to. Members share
     /// the source (with the trace settings), the geometry, the cut options,
-    /// the keep mode, the scale and the file link; each keeps its own
-    /// position, rotation, mirror, name, visibility and whether it is cut.
+    /// the keep mode, the scale, the file link and the shape edits; each
+    /// keeps its own position, rotation, mirror, name, visibility and
+    /// whether it is cut.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_group: Option<GroupId>,
     /// The group ([`crate::nodes::GroupNode`]) this object is in, `None` at
@@ -316,6 +317,11 @@ pub struct Object {
     /// every other object. Its source and geometry are made again from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<crate::offset::Offset>,
+    /// The per-ring edits on top of the base geometry (the import or
+    /// trace); `geometry` is rebuilt from the source plus these. `None`
+    /// when no shape is edited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shapes: Option<crate::shapes::ShapeEdits>,
 }
 
 impl Object {
@@ -348,6 +354,7 @@ impl Object {
             parent: None,
             test_pattern: None,
             offset: None,
+            shapes: None,
         }
     }
 
@@ -398,7 +405,7 @@ impl Object {
     /// True if `self` and `other` agree on every field linked copies share:
     /// the same geometry and source bytes (one `Arc` each), the same source
     /// with its trace settings, cut options, keep mode, file link, local
-    /// bounds, frame and scale.
+    /// bounds, frame, scale and shape edits.
     pub fn shares_with(&self, other: &Object) -> bool {
         let bytes = |o: &Object| match &o.source {
             Source::Svg { bytes, .. } | Source::Raster { bytes, .. } => bytes.clone(),
@@ -410,6 +417,7 @@ impl Object {
             && self.keep == other.keep
             && self.link == other.link
             && self.test_pattern == other.test_pattern
+            && self.shapes == other.shapes
             && self.local_bounds == other.local_bounds
             && self.frame == other.frame
             && self.transform.scale_x == other.transform.scale_x
@@ -425,6 +433,7 @@ impl Object {
             && self.keep == other.keep
             && self.link == other.link
             && self.test_pattern == other.test_pattern
+            && self.shapes == other.shapes
             && self.local_bounds == other.local_bounds
             && self.frame == other.frame
             && self.transform.scale_x == other.transform.scale_x
@@ -435,6 +444,8 @@ impl Object {
     /// keeps its own place: new geometry stays anchored to its frame, as a
     /// reload does, and a new scale keeps its own centre. Position,
     /// rotation, mirror, name, visibility, cut flag and group stay its own.
+    /// The shape edits come with their `Basis`, so the members keep one
+    /// edited geometry.
     pub fn take_shared(&mut self, from: &Object) {
         if !Arc::ptr_eq(&self.geometry, &from.geometry)
             || self.local_bounds != from.local_bounds
@@ -447,6 +458,7 @@ impl Object {
         self.keep = from.keep;
         self.link = from.link.clone();
         self.test_pattern = from.test_pattern.clone();
+        self.shapes = from.shapes.clone();
         self.transform.scale_x = from.transform.scale_x;
         self.transform.scale_y = from.transform.scale_y;
     }
@@ -790,6 +802,7 @@ impl Document {
             parent: None,
             test_pattern: None,
             offset: None,
+            shapes: None,
         };
         object.local_bounds = bounds(&geometry).unwrap_or(Rect::ZERO);
         object.geometry = geometry;

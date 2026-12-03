@@ -10,6 +10,7 @@ pub mod nodes;
 pub mod numexpr;
 pub mod offset;
 pub mod project;
+pub mod shapes;
 pub mod test_pattern;
 pub mod transform;
 pub mod undo;
