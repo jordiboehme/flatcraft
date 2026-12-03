@@ -1,18 +1,21 @@
 //! The shapes inside one object: `object.shapes` lists them or picks the
-//! one at a point, and the checks every shape command shares.
+//! one at a point, `shape.move`, `shape.scale` and `shape.rotate` change
+//! them, and the checks every shape command shares.
 
 use flatcraft_core::document::{ObjectId, Source};
 use flatcraft_core::shapes::{ShapeEdit, ShapeIndex, ShapeRef};
 use flatcraft_path::containment::signed_area;
-use kurbo::Point;
+use kurbo::{Affine, Point, Rect, Vec2};
 use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{command, rect_json};
+use super::object::{About, Anchor, check_angle};
+use super::{command, normalize_deg};
 use crate::session::{CommandError, Origin, Session};
 use crate::shapes::apply::edit_of;
-use crate::shapes::view::{PICK_REACH_MM, ShapesView, view_of};
+use crate::shapes::edit::{MIN_SHAPE_MM, transform};
+use crate::shapes::view::{PICK_REACH_MM, SAME_TURN_DEG, ShapesView, view_of};
 
 /// Refused: the object is a test pattern.
 pub const PATTERN: &str = "A test pattern is made of its tests, so it has no shapes to edit.";
@@ -23,6 +26,17 @@ pub const OUTLINE: &str =
 pub const NOT_TRACED: &str = "Trace the picture first, then its shapes can be edited.";
 /// Refused: the id is a group's.
 pub const GROUP: &str = "Shapes belong to one object. Give the id of an object, not a group (double-click goes into a group).";
+/// Refused: width and height apart on a shape not turned by a multiple of
+/// 90 degrees on the mat.
+pub const TURNED: &str = "A turned shape keeps its proportions: change width and height together, or turn it back to a multiple of 90 degrees first.";
+/// Refused: a factor or size that is not a finite number above 0.
+pub const NOT_POSITIVE: &str = "The new size must be a number above 0.";
+
+/// Refused: the change makes a shape of `name` smaller than
+/// [`MIN_SHAPE_MM`].
+pub fn too_small(name: &str) -> String {
+    format!("That makes a shape of '{name}' smaller than 0.1 mm. Pick a larger size.")
+}
 
 /// Refused: `r` names no shape or hole of the object `name`, whose shapes
 /// `index` holds.
@@ -164,7 +178,7 @@ fn shape_json(view: &ShapesView, edits: &[ShapeEdit], n: usize, only: Option<usi
         (
             edit_of(index, edits, r).is_some(),
             ring(r).hidden,
-            view.box_of(&[ring(r).at]).map(rect_json),
+            view.box_of(&[ring(r).at]).map(box_json),
         )
     };
     let holes: Vec<Value> = shape
@@ -188,11 +202,21 @@ fn shape_json(view: &ShapesView, edits: &[ShapeEdit], n: usize, only: Option<usi
         "shape": n,
         "kind": if outer.closed { "shape" } else { "line" },
         "bounds_mm": bounds,
-        "area_mm2": area,
+        "area_mm2": round3(area),
         "edited": edited,
         "hidden": hidden,
         "holes": holes,
     })
+}
+
+/// `v` rounded to 0.001, never `-0`.
+fn round3(v: f64) -> f64 {
+    (v * 1000.0).round() / 1000.0 + 0.0
+}
+
+/// A box on the mat as replies give it, each side rounded to 0.001 mm.
+fn box_json(r: Rect) -> Value {
+    json!({ "x0": round3(r.x0), "y0": round3(r.y0), "x1": round3(r.x1), "y1": round3(r.y1) })
 }
 
 command!(
@@ -202,5 +226,306 @@ command!(
     mutates: false,
     params: ShapesParams,
     run: run_shapes,
-    description: "Lists the shapes inside one object (reads only). A shape is one closed outer line with its holes, or an open line; an island inside a hole is a shape of its own. Shapes are numbered from 1 in the order of the file or trace, holes from 1 in their shape; the shape commands take these numbers, and a retrace or reload can renumber them. With at_mm ([x, y] on the mat) only what a click there would pick is listed: on a line within 0.5 mm, the shape of that line, or the hole alone when it is a hole's line; else the shape whose fill holds the point, or the hole alone when the point is inside a hole; hidden shapes are picked too; nothing there gives shapes: []. Refused, and nothing changes, for a group id, a test pattern, a linked outline, a picture not traced yet and an object without lines. Returns {id, shapes: [{shape, kind: shape|line, bounds_mm: {x0,y0,x1,y1} (on the mat, where it is now, of its outer line), area_mm2 (inside its outer line, holes not taken off; 0 for a line), edited (it has a change of its own: moved, resized, turned or hidden), hidden (not cut: hidden itself or with the shape or hole that holds it), holes: [{hole, bounds_mm, edited, hidden}] (with at_mm on a hole: only that hole)}], edited (how many shapes and holes have a change of their own), hidden (how many of them are hidden themselves)}.",
+    description: "Lists the shapes inside one object (reads only). A shape is one closed outer line with its holes, or an open line; an island inside a hole is a shape of its own. Shapes are numbered from 1 in the order of the file or trace, holes from 1 in their shape; the shape commands take these numbers, and a retrace or reload can renumber them. With at_mm ([x, y] on the mat) only what a click there would pick is listed: on a line within 0.5 mm, the shape of that line, or the hole alone when it is a hole's line; else the shape whose fill holds the point, or the hole alone when the point is inside a hole; hidden shapes are picked too; nothing there gives shapes: []. Refused, and nothing changes, for a group id, a test pattern, a linked outline, a picture not traced yet and an object without lines. Returns {id, shapes: [{shape, kind: shape|line, bounds_mm: {x0,y0,x1,y1} (on the mat, where it is now, of its outer line; rounded to 0.001 mm), area_mm2 (inside its outer line, holes not taken off; 0 for a line; rounded to 0.001), edited (it has a change of its own: moved, resized, turned or hidden), hidden (not cut: hidden itself or with the shape or hole that holds it), holes: [{hole, bounds_mm, edited, hidden}] (with at_mm on a hole: only that hole)}], edited (how many shapes and holes have a change of their own), hidden (how many of them are hidden themselves)}.",
+);
+
+// ---------------------------------------------------------------- shape edits
+
+/// The object `id` with the view of its shapes and `shapes` resolved
+/// against it ([`resolve`]); refused for an empty list.
+fn picked(
+    s: &Session,
+    id: u64,
+    shapes: &[ShapeRefParam],
+) -> Result<(ObjectId, ShapesView, Vec<ShapeRef>), CommandError> {
+    let (oid, view) = target(s, id)?;
+    if shapes.is_empty() {
+        return Err(CommandError::InvalidParams(
+            "give at least one shape in shapes; object.shapes lists them".into(),
+        ));
+    }
+    let refs: Vec<ShapeRef> = shapes.iter().map(|&r| r.into()).collect();
+    let refs = resolve(&view, &refs)?;
+    Ok((oid, view, refs))
+}
+
+/// The box of `refs` in `view`; every resolved ref names a ring, so there
+/// is one.
+fn box_of(view: &ShapesView, refs: &[ShapeRef]) -> Rect {
+    view.box_of(refs).unwrap_or(Rect::ZERO)
+}
+
+/// Applies each `(refs, m)` change to object `id` ([`transform`]), gives
+/// the edits to its linked copies, and builds the reply: the object, the
+/// shapes `picked` and their box on the mat after the change.
+fn change(
+    s: &mut Session,
+    id: ObjectId,
+    changes: &[(Vec<ShapeRef>, Affine)],
+    picked: &[ShapeRef],
+) -> Result<Value, CommandError> {
+    let doc = &mut s.doc_mut().document;
+    let o = doc
+        .get_mut(id)
+        .ok_or_else(|| CommandError::NotFound(format!("no object with id {}", id.0)))?;
+    for (refs, m) in changes {
+        transform(o, refs, *m);
+    }
+    doc.spread_shared(id);
+    let o = doc.get(id).expect("changed above");
+    let bounds = view_of(o).and_then(|v| v.box_of(picked)).map(box_json);
+    Ok(json!({ "id": id.0, "shapes": picked, "bounds_mm": bounds }))
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShapeMoveParams {
+    /// The object.
+    pub id: u64,
+    /// The shapes and holes to move, as object.shapes lists them. A hole or
+    /// island given with the shape or hole that holds it moves once, with it.
+    pub shapes: Vec<ShapeRefParam>,
+    /// Relative move along x in mm (right is positive), at most 10000 either way.
+    #[schemars(range(min = -10000, max = 10000))]
+    pub dx_mm: Option<f64>,
+    /// Relative move along y in mm (down is positive), at most 10000 either way.
+    #[schemars(range(min = -10000, max = 10000))]
+    pub dy_mm: Option<f64>,
+    /// Absolute target [x, y] in mm for the centre of the shapes' common bounding box. Do not combine with dx_mm/dy_mm or x_mm/y_mm. At most 1 km (1000000 mm) either way.
+    #[schemars(inner(range(min = -1e6, max = 1e6)))]
+    pub center_mm: Option<[f64; 2]>,
+    /// Absolute target in mm for the left edge of the shapes' common bounding box. A missing y_mm keeps the box's top where it is. Do not combine with dx_mm/dy_mm or center_mm. At most 1 km (1000000 mm) either way.
+    #[schemars(range(min = -1e6, max = 1e6))]
+    pub x_mm: Option<f64>,
+    /// Absolute target in mm for the top edge of the shapes' common bounding box. A missing x_mm keeps the box's left edge where it is. At most 1 km (1000000 mm) either way.
+    #[schemars(range(min = -1e6, max = 1e6))]
+    pub y_mm: Option<f64>,
+    /// Merges this move into the undo step of the move just before it when that one had the same key, the same object and the same shapes, and nothing else changed the document in between. For a burst of small moves (arrow-key nudges) that the person undoes as one.
+    pub coalesce_key: Option<String>,
+}
+
+fn run_shape_move(s: &mut Session, p: ShapeMoveParams, _: Origin) -> Result<Value, CommandError> {
+    let (id, view, refs) = picked(s, p.id, &p.shapes)?;
+    let relative = p.dx_mm.is_some() || p.dy_mm.is_some();
+    let corner = p.x_mm.is_some() || p.y_mm.is_some();
+    let common = box_of(&view, &refs);
+    let delta = match (relative, p.center_mm, corner) {
+        (false, None, false) => {
+            return Err(CommandError::InvalidParams(
+                "give dx_mm/dy_mm for a relative move, or center_mm or x_mm/y_mm for an absolute one"
+                    .into(),
+            ));
+        }
+        (true, None, false) => Vec2::new(p.dx_mm.unwrap_or(0.0), p.dy_mm.unwrap_or(0.0)),
+        (false, Some([x, y]), false) => Point::new(x, y) - common.center(),
+        (false, None, true) => Vec2::new(
+            p.x_mm.map_or(0.0, |x| x - common.x0),
+            p.y_mm.map_or(0.0, |y| y - common.y0),
+        ),
+        _ => {
+            return Err(CommandError::InvalidParams(
+                "give only one of dx_mm/dy_mm, center_mm and x_mm/y_mm".into(),
+            ));
+        }
+    };
+    if !(delta.x.is_finite() && delta.y.is_finite()) {
+        return Err(CommandError::InvalidParams(
+            "the target must be a finite number".into(),
+        ));
+    }
+    let reply = change(s, id, &[(refs.clone(), Affine::translate(delta))], &refs)?;
+    if let Some(key) = p.coalesce_key {
+        // Nudges of other shapes start a step of their own.
+        s.coalesce_with(format!("{key}|{refs:?}"), vec![id]);
+    }
+    Ok(reply)
+}
+
+command!(
+    ShapeMove,
+    id: "shape.move",
+    title: "Move shape",
+    mutates: true,
+    params: ShapeMoveParams,
+    run: run_shape_move,
+    description: "Moves shapes or holes inside one object, as object.move moves objects: relative with dx_mm and dy_mm (a missing one is 0), or absolute: center_mm [x, y] puts the centre of the picked shapes' common bounding box there, and x_mm and/or y_mm put its top-left corner there (a missing one keeps that edge). shapes lists them as object.shapes numbers them: {shape} for a shape (it brings its holes and the islands in them), {shape, hole} for one hole (it brings the islands in it). The rest of the object stays where it is; the object stays one object, with its settings and linked copies. Units mm, origin the 0,0 of the grid printed on the mat, x right, y down. One undo step, except with coalesce_key: a move with the same key, the same object and the same shapes as the move just before it, with no other change of the document in between, joins that move's undo step (the window's arrow-key nudges do this). Linked copies (see object.copies) share their shapes: all of them change in the same step, each as it lies. Refused, and nothing changes, for a group id, a test pattern, a linked outline, a picture not traced yet, an object without lines, a shape or hole that does not exist, and a move that would put a shape more than 1 km away. Returns {id, shapes: [{shape, hole?}] (the shapes moved; one held by another given one is left out), bounds_mm: {x0,y0,x1,y1} (their common box on the mat after the move, rounded to 0.001 mm)}.",
+);
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShapeScaleParams {
+    /// The object.
+    pub id: u64,
+    /// The shapes and holes to resize, as object.shapes lists them. A hole
+    /// or island given with the shape or hole that holds it changes once, with it.
+    pub shapes: Vec<ShapeRefParam>,
+    /// Uniform scale factor, for example 2 doubles the size. Do not combine with width_mm/height_mm.
+    pub factor: Option<f64>,
+    /// Target width in mm of the shapes' common bounding box on the mat.
+    pub width_mm: Option<f64>,
+    /// Target height in mm of the shapes' common bounding box on the mat.
+    pub height_mm: Option<f64>,
+    /// Keep the proportions (default true). With only one of width_mm/height_mm the shapes scale uniformly; with both they fit inside them. With false only the given sides change, which needs every picked shape turned on the mat by a multiple of 90 degrees.
+    #[serde(default = "default_true")]
+    pub keep_aspect: bool,
+    /// Point of the common bounding box that stays fixed (default center).
+    #[serde(default)]
+    pub anchor: Anchor,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// A scale ratio: `target` over `have`, refused when there is no size to
+/// scale from.
+fn ratio(target: Option<f64>, have: f64, what: &str) -> Result<Option<f64>, CommandError> {
+    match target {
+        None => Ok(None),
+        Some(_) if have <= 1e-12 => Err(CommandError::InvalidParams(format!(
+            "the picked shapes have no {what}, so their {what} cannot be set"
+        ))),
+        Some(t) => Ok(Some(t / have)),
+    }
+}
+
+/// True if the linear part of `m` keeps the axes: no turn but a multiple
+/// of 90 degrees, and no shear.
+fn straight(m: Affine) -> bool {
+    let [a, b, c, d, _, _] = m.as_coeffs();
+    let zero = |v: f64| v.abs() <= 1e-9;
+    (zero(b) && zero(c)) || (zero(a) && zero(d))
+}
+
+fn run_shape_scale(s: &mut Session, p: ShapeScaleParams, _: Origin) -> Result<Value, CommandError> {
+    let (id, view, refs) = picked(s, p.id, &p.shapes)?;
+    for v in [p.factor, p.width_mm, p.height_mm].into_iter().flatten() {
+        if !(v.is_finite() && v > 0.0) {
+            return Err(CommandError::InvalidParams(NOT_POSITIVE.into()));
+        }
+    }
+    let sized = p.width_mm.is_some() || p.height_mm.is_some();
+    if p.factor.is_some() == sized {
+        return Err(CommandError::InvalidParams(
+            "give either factor, or width_mm and/or height_mm".into(),
+        ));
+    }
+    let old = box_of(&view, &refs);
+    let (fx, fy) = match p.factor {
+        Some(f) => (f, f),
+        None => {
+            let rw = ratio(p.width_mm, old.width(), "width")?;
+            let rh = ratio(p.height_mm, old.height(), "height")?;
+            if p.keep_aspect {
+                let f = match (rw, rh) {
+                    (Some(a), Some(b)) => a.min(b),
+                    (Some(a), None) | (None, Some(a)) => a,
+                    (None, None) => 1.0,
+                };
+                (f, f)
+            } else {
+                (rw.unwrap_or(1.0), rh.unwrap_or(1.0))
+            }
+        }
+    };
+    // Width and height apart only for shapes straight on the mat: no shear.
+    if fx != fy && refs.iter().any(|r| !view.on_mat(*r).is_some_and(straight)) {
+        return Err(CommandError::Refused(TURNED.into()));
+    }
+    for r in &refs {
+        let b = box_of(&view, &[*r]);
+        if (b.width() * fx).max(b.height() * fy) < MIN_SHAPE_MM {
+            return Err(CommandError::Refused(too_small(&view.name)));
+        }
+    }
+    let at = p.anchor.point(old).to_vec2();
+    let m = Affine::translate(at) * Affine::scale_non_uniform(fx, fy) * Affine::translate(-at);
+    change(s, id, &[(refs.clone(), m)], &refs)
+}
+
+command!(
+    ShapeScale,
+    id: "shape.scale",
+    title: "Resize shape",
+    mutates: true,
+    params: ShapeScaleParams,
+    run: run_shape_scale,
+    description: "Resizes shapes or holes inside one object, as object.scale with group true resizes objects: the picked shapes' common bounding box on the mat scales about its anchor (center, top_left, top_right, bottom_left, bottom_right, or the middle of one edge: top, bottom, left, right; default center). Either a uniform factor, or width_mm and/or height_mm for that box in mm. keep_aspect (default true) scales uniformly: with one size given it follows that size, with both it fits inside them. With keep_aspect false only the given sides change; this needs every picked shape turned on the mat by a multiple of 90 degrees, else it is refused (a shape is never sheared). shapes lists them as object.shapes numbers them: {shape} for a shape (with its holes and the islands in them), {shape, hole} for one hole (with the islands in it). The rest of the object stays as it is. Origin the 0,0 of the grid printed on the mat, y down. One undo step. Linked copies (see object.copies) share their shapes and change in the same step. Refused, and nothing changes, for a group id, a test pattern, a linked outline, a picture not traced yet, an object without lines, a shape or hole that does not exist, a factor or size that is not a number above 0, a size that makes a picked shape smaller than 0.1 mm (its larger side on the mat), and one that puts a shape more than 1 km away. Returns {id, shapes: [{shape, hole?}], bounds_mm: {x0,y0,x1,y1} (their common box on the mat after the change, rounded to 0.001 mm)}.",
+);
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShapeRotateParams {
+    /// The object.
+    pub id: u64,
+    /// The shapes and holes to turn, as object.shapes lists them. A hole or
+    /// island given with the shape or hole that holds it turns once, with it.
+    pub shapes: Vec<ShapeRefParam>,
+    /// Angle in degrees, clockwise on screen, added to the shapes' turn, at most 360 either way. Give this or angle_deg.
+    #[serde(default)]
+    #[schemars(range(min = -360, max = 360))]
+    pub degrees: Option<f64>,
+    /// Absolute angle in degrees, clockwise on screen, since the trace or import: every picked shape gets this turn on the mat, each about the centre of its own box. Full turns are removed, so 735 is 15 and -90 is 270. At most 1e9 either way. Give this or degrees.
+    #[serde(default)]
+    #[schemars(range(min = -1e9, max = 1e9))]
+    pub angle_deg: Option<f64>,
+    /// group (default): turn the picked shapes as one about the centre of their common bounding box. each: turn each about the centre of its own box. With angle_deg only each is allowed.
+    #[serde(default)]
+    pub about: Option<About>,
+}
+
+fn run_shape_rotate(
+    s: &mut Session,
+    p: ShapeRotateParams,
+    _: Origin,
+) -> Result<Value, CommandError> {
+    let (id, view, refs) = picked(s, p.id, &p.shapes)?;
+    let about = p.about.unwrap_or_default();
+    let (degrees, absolute) = match (p.degrees, p.angle_deg) {
+        (Some(d), None) => (d, false),
+        (None, Some(a)) if about == About::Each || p.about.is_none() => (a, true),
+        (None, Some(_)) => {
+            return Err(CommandError::InvalidParams(
+                "angle_deg turns each shape about its own centre; leave out about or use about: each"
+                    .into(),
+            ));
+        }
+        _ => {
+            return Err(CommandError::InvalidParams(
+                "give degrees for a relative turn or angle_deg for an absolute angle, not both"
+                    .into(),
+            ));
+        }
+    };
+    check_angle(degrees)?;
+    let turn = |deg: f64, about: Point| Affine::rotate_about(deg.to_radians(), about);
+    let changes: Vec<(Vec<ShapeRef>, Affine)> = if absolute {
+        let target = normalize_deg(degrees);
+        refs.iter()
+            .filter_map(|r| {
+                let by = target - view.angle_of(&[*r])?;
+                // Already at the angle: no change, so no undo step.
+                let off = by.rem_euclid(360.0);
+                (off.min(360.0 - off) > SAME_TURN_DEG)
+                    .then(|| (vec![*r], turn(by, box_of(&view, &[*r]).center())))
+            })
+            .collect()
+    } else if about == About::Each {
+        refs.iter()
+            .map(|r| (vec![*r], turn(degrees, box_of(&view, &[*r]).center())))
+            .collect()
+    } else {
+        vec![(refs.clone(), turn(degrees, box_of(&view, &refs).center()))]
+    };
+    change(s, id, &changes, &refs)
+}
+
+command!(
+    ShapeRotate,
+    id: "shape.rotate",
+    title: "Turn shape",
+    mutates: true,
+    params: ShapeRotateParams,
+    run: run_shape_rotate,
+    description: "Turns shapes or holes inside one object, as object.rotate turns objects: by degrees, added to their turn, or to angle_deg, the turn on the mat since the trace or import that every picked shape gets about the centre of its own box (give one of the two). Positive is clockwise on screen (y points down). degrees is at most 360 either way, angle_deg at most 1e9 either way; full turns are removed. about (only with degrees): group (default) turns the picked shapes as one about the centre of their common bounding box; each turns each about the centre of its own box. shapes lists them as object.shapes numbers them: {shape} for a shape (with its holes and the islands in them), {shape, hole} for one hole (with the islands in it). The rest of the object stays as it is. Positions in mm, origin the 0,0 of the grid printed on the mat. One undo step; a turn that changes nothing records none. Linked copies (see object.copies) share their shapes and change in the same step. Refused, and nothing changes, for a group id, a test pattern, a linked outline, a picture not traced yet, an object without lines, a shape or hole that does not exist, and a turn that puts a shape more than 1 km away. Returns {id, shapes: [{shape, hole?}], bounds_mm: {x0,y0,x1,y1} (their common box on the mat after the turn, rounded to 0.001 mm)}.",
 );

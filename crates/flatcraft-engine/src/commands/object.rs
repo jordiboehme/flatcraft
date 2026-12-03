@@ -1556,7 +1556,7 @@ pub enum Anchor {
 }
 
 impl Anchor {
-    fn point(self, r: Rect) -> Point {
+    pub(crate) fn point(self, r: Rect) -> Point {
         match self {
             Anchor::Center => r.center(),
             Anchor::TopLeft => Point::new(r.x0, r.y0),

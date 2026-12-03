@@ -17,7 +17,7 @@ use super::index::index_of;
 pub const PICK_REACH_MM: f64 = 0.5;
 
 /// How far apart two turns may be, in degrees, and still be one.
-const SAME_TURN_DEG: f64 = 1e-6;
+pub(crate) const SAME_TURN_DEG: f64 = 1e-6;
 
 /// One ring of the base geometry as it lies on the mat.
 #[derive(Debug, Clone)]
@@ -57,13 +57,8 @@ pub fn view_of(o: &Object) -> Option<ShapesView> {
     {
         return None;
     }
-    // The last build's base while the geometry is what it wrote; else the
-    // geometry is the base.
     let shapes = o.shapes.as_ref();
-    let index = match shapes.and_then(|s| s.basis.0.as_ref()) {
-        Some(b) if Arc::ptr_eq(&b.written, &o.geometry) => b.index.clone(),
-        _ => index_of(&o.geometry),
-    };
+    let index = index_now(o);
     if index.rings.is_empty() {
         return None;
     }
@@ -96,6 +91,15 @@ pub fn view_of(o: &Object) -> Option<ShapesView> {
         placement,
         placed,
     })
+}
+
+/// The rings and shapes of `o`'s base: the last build's while the
+/// geometry is what that build wrote, else the geometry's own.
+pub fn index_now(o: &Object) -> Arc<ShapeIndex> {
+    match o.shapes.as_ref().and_then(|s| s.basis.0.as_ref()) {
+        Some(b) if Arc::ptr_eq(&b.written, &o.geometry) => b.index.clone(),
+        _ => index_of(&o.geometry),
+    }
 }
 
 impl ShapesView {
@@ -154,6 +158,15 @@ impl ShapesView {
         out
     }
 
+    /// Where the ring `r` names lies on the mat: from its base in local mm
+    /// through its edits and the object's placement. `None` when `r` names
+    /// no ring.
+    pub fn on_mat(&self, r: ShapeRef) -> Option<Affine> {
+        self.index
+            .ring_of(r)
+            .map(|ring| self.placement * self.placed[ring])
+    }
+
     /// The turn on the mat since the trace or import that the rings `refs`
     /// name have in common, in degrees `0..360`; `None` when they name none
     /// or are turned differently.
@@ -161,8 +174,8 @@ impl ShapesView {
         let inverse = self.placement.inverse();
         let mut turns = refs
             .iter()
-            .filter_map(|r| self.index.ring_of(*r))
-            .map(|r| turn_deg(self.placement * self.placed[r] * inverse));
+            .filter_map(|r| self.on_mat(*r))
+            .map(|m| turn_deg(m * inverse));
         let first = turns.next()?;
         turns
             .all(|t| {
