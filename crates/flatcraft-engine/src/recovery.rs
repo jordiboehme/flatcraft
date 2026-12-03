@@ -56,6 +56,8 @@ pub const CLAIM_BIT: u64 = 1 << 63;
 const LOCK_EXT: &str = "lock";
 const ARCHIVE_EXT: &str = "flatcraft";
 const SIDECAR_EXT: &str = "json";
+/// Marks a claimed copy that must outlive a normal exit (`<id>.keep`).
+const KEEP_EXT: &str = "keep";
 /// A lock file without its folder is removed only when it is older than
 /// this: a starting process makes the folder right after its lock.
 const ORPHAN_LOCK_AGE: Duration = Duration::from_secs(60);
@@ -117,15 +119,51 @@ impl Instance {
     }
 
     /// Deletes the folder with every copy in it, then unlocks and deletes
-    /// the lock file: a normal exit.
+    /// the lock file: a normal exit. A recovered copy that could not go
+    /// back to its folder after a failed open (marked `<id>.keep`) stays:
+    /// then only the other files go, and the folder, without its lock, is
+    /// found on the next start like the folder of a crash.
     pub fn remove(self) -> io::Result<()> {
         let Self { dir, lock } = self;
-        let removed = remove_dir(&dir);
+        let kept = kept_in(&dir);
+        let removed = if kept.is_empty() {
+            remove_dir(&dir)
+        } else {
+            remove_all_but(&dir, &kept)
+        };
         let _ = lock.unlock();
         drop(lock);
         let _ = fs::remove_file(lock_of(&dir));
         removed
     }
+}
+
+/// The ids of the copies in `dir` marked to stay (`<id>.keep`).
+fn kept_in(dir: &Path) -> BTreeSet<u64> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return BTreeSet::new();
+    };
+    entries
+        .filter_map(|e| {
+            let path = e.ok()?.path();
+            if path.extension()? != KEEP_EXT {
+                return None;
+            }
+            path.file_stem()?.to_str()?.parse().ok()
+        })
+        .collect()
+}
+
+/// Removes every file in `dir` except the copies of `kept`.
+fn remove_all_but(dir: &Path, kept: &BTreeSet<u64>) -> io::Result<()> {
+    for e in fs::read_dir(dir)?.filter_map(Result::ok) {
+        let path = e.path();
+        if copy_file(&path).is_some_and(|(id, _)| kept.contains(&id)) {
+            continue;
+        }
+        remove_file(&path)?;
+    }
+    Ok(())
 }
 
 fn remove_dir(dir: &Path) -> io::Result<()> {
@@ -435,9 +473,20 @@ pub(crate) struct Claimed {
     pub written: Option<SystemTime>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Makes [`link_or_copy`] copy, as on a file system without links.
+    static NO_LINKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Links `from` to `to` (one file, two names), or copies it where links
-/// are not possible.
+/// are not possible ([`copy_new`]). Never replaces a file at `to`
+/// (`AlreadyExists`).
 fn link_or_copy(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if NO_LINKS.get() {
+        return copy_new(from, to);
+    }
     match fs::hard_link(from, to) {
         Ok(()) => Ok(()),
         Err(e)
@@ -448,8 +497,27 @@ fn link_or_copy(from: &Path, to: &Path) -> io::Result<()> {
         {
             Err(e)
         }
-        Err(_) => fs::copy(from, to).map(|_| ()),
+        Err(_) => copy_new(from, to),
     }
+}
+
+/// Copies `from` to a new file `to` (`create_new`, so a file there, such
+/// as a newer autosave copy, is never replaced), with the modified time of
+/// `from`, so the age check of the original still compares with the time
+/// the copy was written. A copy that fails half way is removed. A half
+/// written archive is never offered: its sidecar comes only after it.
+fn copy_new(from: &Path, to: &Path) -> io::Result<()> {
+    let mut src = File::open(from)?;
+    let modified = src.metadata()?.modified()?;
+    let mut dst = File::options().write(true).create_new(true).open(to)?;
+    let done = io::copy(&mut src, &mut dst)
+        .and_then(|_| dst.set_modified(modified))
+        .and_then(|()| dst.sync_all());
+    if done.is_err() {
+        drop(dst);
+        let _ = fs::remove_file(to);
+    }
+    done
 }
 
 /// Claims `r` for this process: its archive is linked into `own` under a
@@ -467,7 +535,8 @@ pub(crate) fn claim_copy(r: &Recovered, own: &Instance) -> io::Result<Claimed> {
         return Err(e);
     }
     let _ = remove_file(&r.archive());
-    remove_if_empty(&r.folder);
+    // The old folder stays until the open worked, so a failed open can
+    // put the copy back into it.
     Ok(Claimed {
         from: r.clone(),
         dir: own.dir().to_path_buf(),
@@ -483,28 +552,49 @@ impl Claimed {
     }
 
     /// The open failed: the copy goes back where it was, to be offered
-    /// again. Best effort.
+    /// again. A folder that is gone meanwhile is not made again (it would
+    /// have no lock file); then, and when a step fails, the copy stays in
+    /// this process's folder, marked to outlive a normal exit
+    /// ([`Instance::remove`]), and is offered on the next start.
     pub fn put_back(self) {
         let r = &self.from;
-        let _ = fs::create_dir_all(&r.folder);
-        if link_or_copy(&self.archive(), &r.archive()).is_ok()
-            && fs::rename(sidecar_in(&self.dir, self.id), r.sidecar()).is_ok()
-        {
-            let _ = fs::remove_file(self.archive());
+        let archive = self.archive();
+        let back = r.folder.is_dir()
+            && match link_or_copy(&archive, &r.archive()) {
+                Ok(()) => {
+                    let moved = fs::rename(sidecar_in(&self.dir, self.id), r.sidecar()).is_ok();
+                    if !moved {
+                        let _ = fs::remove_file(r.archive());
+                    }
+                    moved
+                }
+                Err(_) => false,
+            };
+        if back {
+            let _ = fs::remove_file(&archive);
+        } else {
+            let _ = File::create(self.dir.join(format!("{}.{KEEP_EXT}", self.id)));
         }
     }
 
     /// The copy was opened as the document `doc_id`: it becomes that
     /// document's copy in this process's folder (with `entry`), so a crash
     /// right after the open loses nothing. A copy autosave wrote for the
-    /// document meanwhile wins. Best effort.
+    /// document meanwhile wins (`AlreadyExists`). When a step fails, the
+    /// claimed copy stays as it is (it is removed at a normal exit, when
+    /// the open document was saved or thrown away).
     pub fn adopt(self, doc_id: u64, entry: &Entry) {
+        remove_if_empty(&self.from.folder);
         let archive = archive_in(&self.dir, doc_id);
-        if link_or_copy(&self.archive(), &archive).is_ok()
-            && write_sidecar(&self.dir, doc_id, entry).is_err()
-        {
-            let _ = fs::remove_file(&archive);
-            return;
+        match link_or_copy(&self.archive(), &archive) {
+            Ok(()) => {
+                if write_sidecar(&self.dir, doc_id, entry).is_err() {
+                    let _ = fs::remove_file(&archive);
+                    return;
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(_) => return,
         }
         let _ = remove_copy(&self.dir, self.id);
     }
@@ -530,4 +620,121 @@ pub fn flush(session: &Mutex<Session>, dir: &Path, now_unix_s: u64) -> usize {
         pending.iter().filter(|p| p.write(dir).is_ok()).count()
     }))
     .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A dead process folder in `cfg` with one copy (doc id 5), written at
+    /// `written`.
+    fn dead_copy(cfg: &Path, written: SystemTime) -> Recovered {
+        let folder = cfg.join(DIR).join("1-1");
+        fs::create_dir_all(&folder).unwrap();
+        let entry = Entry {
+            name: "p".into(),
+            original: None,
+            saved_unix_s: 1,
+            objects: 0,
+        };
+        fs::write(archive_in(&folder, 5), b"archive").unwrap();
+        File::options()
+            .write(true)
+            .open(archive_in(&folder, 5))
+            .unwrap()
+            .set_modified(written)
+            .unwrap();
+        write_sidecar(&folder, 5, &entry).unwrap();
+        Recovered {
+            folder,
+            doc_id: 5,
+            entry,
+        }
+    }
+
+    fn mtime(path: &Path) -> SystemTime {
+        fs::metadata(path).unwrap().modified().unwrap()
+    }
+
+    fn files(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn without_links_a_claim_copies_and_keeps_the_written_time() {
+        let cfg = tempfile::tempdir().unwrap();
+        let written = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let r = dead_copy(cfg.path(), written);
+        let own = claim(cfg.path(), 2).unwrap();
+        NO_LINKS.set(true);
+        let c = claim_copy(&r, &own).unwrap();
+        assert_eq!(c.written, Some(written));
+        assert_eq!(mtime(&c.archive()), written, "the copy keeps its time");
+        c.adopt(9, &r.entry);
+        NO_LINKS.set(false);
+        assert_eq!(files(own.dir()), ["9.flatcraft", "9.json"]);
+        assert_eq!(mtime(&archive_in(own.dir(), 9)), written);
+        assert_eq!(fs::read(archive_in(own.dir(), 9)).unwrap(), b"archive");
+        assert!(!r.folder.exists(), "the emptied old folder goes");
+    }
+
+    #[test]
+    fn a_copy_never_replaces_a_newer_autosave_copy() {
+        let cfg = tempfile::tempdir().unwrap();
+        let r = dead_copy(cfg.path(), SystemTime::now());
+        let own = claim(cfg.path(), 2).unwrap();
+        for links in [true, false] {
+            NO_LINKS.set(!links);
+            let c = claim_copy(&r, &own).unwrap();
+            // Autosave wrote the opened document's copy meanwhile.
+            fs::write(archive_in(own.dir(), 9), b"newer").unwrap();
+            write_sidecar(own.dir(), 9, &r.entry).unwrap();
+            c.adopt(9, &r.entry);
+            NO_LINKS.set(false);
+            assert_eq!(fs::read(archive_in(own.dir(), 9)).unwrap(), b"newer");
+            assert_eq!(files(own.dir()), ["9.flatcraft", "9.json"]);
+            // The next round claims a fresh copy.
+            let _ = fs::remove_file(archive_in(own.dir(), 9));
+            let _ = fs::remove_file(sidecar_in(own.dir(), 9));
+            let _ = dead_copy(cfg.path(), SystemTime::now());
+        }
+    }
+
+    #[test]
+    fn a_failed_open_puts_the_copy_back_without_links() {
+        let cfg = tempfile::tempdir().unwrap();
+        let written = SystemTime::UNIX_EPOCH + Duration::from_secs(2_000_000);
+        let r = dead_copy(cfg.path(), written);
+        let own = claim(cfg.path(), 2).unwrap();
+        NO_LINKS.set(true);
+        let c = claim_copy(&r, &own).unwrap();
+        c.put_back();
+        NO_LINKS.set(false);
+        assert!(files(own.dir()).is_empty());
+        assert_eq!(mtime(&r.archive()), written);
+        assert_eq!(found(cfg.path(), Some(own.dir())), vec![r]);
+    }
+
+    #[test]
+    fn a_copy_that_cannot_go_back_outlives_a_normal_exit() {
+        let cfg = tempfile::tempdir().unwrap();
+        let r = dead_copy(cfg.path(), SystemTime::now());
+        let own = claim(cfg.path(), 2).unwrap();
+        let c = claim_copy(&r, &own).unwrap();
+        // Another window removed the emptied old folder meanwhile.
+        fs::remove_dir_all(&r.folder).unwrap();
+        c.put_back();
+        assert!(!r.folder.exists(), "a dead folder is never made again");
+        let dir = own.dir().to_path_buf();
+        own.remove().unwrap();
+        let list = found(cfg.path(), None);
+        assert_eq!(list.len(), 1, "offered on the next start");
+        assert_eq!(list[0].folder, dir);
+        assert_eq!(list[0].entry, r.entry);
+    }
 }
