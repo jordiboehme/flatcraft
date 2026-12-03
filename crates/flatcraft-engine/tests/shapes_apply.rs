@@ -64,6 +64,34 @@ fn points(p: &kurbo::BezPath) -> Vec<Point> {
 }
 
 #[test]
+fn ring_edits_look_up_what_each_ring_would_find() {
+    let (_, ix) = donkey();
+    let turn = ShapeEdit {
+        ring: ix.rings[0].key,
+        affine: Affine::rotate(0.5).as_coeffs(),
+        hidden: false,
+    };
+    for edits in [
+        vec![],
+        vec![moved(&ix, 3, 0.0, -2.0), turn.clone()],
+        vec![
+            moved(&ix, 2, 1.0, 0.0),
+            hidden(&ix, 1),
+            moved(&ix, 1, 0.0, 1.0),
+        ],
+        vec![hidden(&ix, 0), hidden(&ix, 3), moved(&ix, 4, 1.0, 1.0)],
+    ] {
+        let looked = RingEdits::new(&ix, &edits);
+        for r in 0..ix.rings.len() {
+            assert_eq!(looked.own(r), edit_of(&ix, &edits, r), "ring {r}");
+            assert_affine(looked.placed(r), placed_affine(&ix, &edits, r));
+            assert_eq!(looked.hidden(r), is_hidden(&ix, &edits, r), "ring {r}");
+        }
+        assert_eq!(looked.hidden_count(&ix), hidden_count(&ix, &edits));
+    }
+}
+
+#[test]
 fn a_hole_edit_follows_a_later_shape_edit() {
     let (_, ix) = donkey();
     let edits = [moved(&ix, 3, 0.0, -2.0), moved(&ix, 0, 10.0, 0.0)];

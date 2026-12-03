@@ -369,6 +369,89 @@ fn undo_inside_drops_a_pick_that_is_gone() {
     assert_eq!(picked(&mut h), vec![shape(2)]);
 }
 
+/// A halftone-like design: `n` x `n` squares 3 mm wide, 4 mm apart, each
+/// with a square hole: `n * n` shapes, twice as many rings.
+fn dense_squares(n: usize) -> String {
+    let mut svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}mm" height="{w}mm" viewBox="0 0 {w} {w}">"#,
+        w = n * 4
+    );
+    for i in 0..n {
+        for j in 0..n {
+            let (x, y) = (i * 4, j * 4);
+            svg.push_str(&format!(
+                r##"<path fill="#000" fill-rule="evenodd" d="M{x} {y}h3v3h-3Z M{a} {b}h1v1h-1Z"/>"##,
+                a = x + 1,
+                b = y + 1
+            ));
+        }
+    }
+    svg.push_str("</svg>");
+    svg
+}
+
+#[test]
+fn a_nudge_of_every_shape_of_a_dense_design_is_quick() {
+    // Cmd+A inside a design of 5,625 shapes (11,250 rings), then a nudge:
+    // every shape gets an edit. Timed: the nudge the arrow key sends (with
+    // its end pass) and the next snapshot (the view built again, the picks
+    // found again, the counts): 14 ms in a debug build, 1.1 s before
+    // the edits were looked up per pass. Drawing the rings is
+    // not timed, it does not depend on the edits.
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": dense_squares(75), "name": "dots" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let mut h = rig(&dir, &s, id);
+    select(&s, &[id]);
+    // A big design's shapes are read off the window's thread.
+    step_until(&mut h, "the shapes read", |h| {
+        app(h).ui.prepare.cache.building() == 0
+    });
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert_eq!(inside_id(&h), Some(id));
+    press(&mut h, Modifiers::COMMAND, Key::A);
+    let picks = picked(&mut h);
+    assert_eq!(picks.len(), 5625);
+    let edits = |s: &SharedSession| {
+        s.lock()
+            .unwrap()
+            .doc()
+            .document
+            .get(ObjectId(id))
+            .unwrap()
+            .shapes
+            .as_ref()
+            .map_or(0, |e| e.edits.len())
+    };
+
+    let refs: Vec<Value> = picks.iter().map(|r| json!({ "shape": r.shape })).collect();
+    let limit = if cfg!(debug_assertions) { 200 } else { 40 };
+    let t = std::time::Instant::now();
+    run(
+        &s,
+        "shape.move",
+        json!({ "id": id, "shapes": refs, "dx_mm": 0.1 }),
+    );
+    let after = picked(&mut h);
+    let took = t.elapsed();
+    assert_eq!(after, picks);
+    assert_eq!(edits(&s), picks.len());
+    assert!(took.as_millis() <= limit, "{took:?}");
+
+    // The arrow key moves them all too, and keeps them picked.
+    let steps = undo_len(&s);
+    press(&mut h, Modifiers::NONE, Key::ArrowRight);
+    assert_eq!(undo_len(&s), steps + 1);
+    assert_eq!(picked(&mut h), picks);
+    assert_eq!(edits(&s), picks.len());
+}
+
 #[test]
 fn select_all_inside_picks_every_shape() {
     let dir = tempfile::tempdir().unwrap();

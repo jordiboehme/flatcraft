@@ -1203,15 +1203,16 @@ fn shape_counts(o: &Object) -> (Option<ShapeCounts>, Option<RingMap>) {
         return (None, None);
     }
     let edits = o.shapes.as_ref().map_or(&[][..], |s| &s.edits[..]);
+    let looked = apply::RingEdits::new(&index, edits);
     let counts = ShapeCounts {
         count: index.shapes.len(),
         shown: index
             .shapes
             .iter()
-            .filter(|sh| !apply::is_hidden(&index, edits, sh.outer))
+            .filter(|sh| !looked.hidden(sh.outer))
             .count(),
         edited: o.shapes.as_ref().map_or(0, |s| s.moved()),
-        hidden: apply::hidden_count(&index, edits),
+        hidden: looked.hidden_count(&index),
     };
     // The last build's map while the geometry is what it wrote; else the
     // geometry is the base itself and each subpath is its own ring.

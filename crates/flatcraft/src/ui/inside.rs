@@ -12,8 +12,8 @@ use flatcraft_core::shapes::{RingKey, ShapeEdit, ShapeIndex, ShapeRef, is_identi
 use flatcraft_engine::commands::shapes::{
     BREAK_OUTLINE, NOT_TRACED, OUTLINE, PATTERN, break_single, no_lines,
 };
-use flatcraft_engine::shapes::apply::{edit_of, hidden_count};
-use flatcraft_engine::shapes::matching::find_ring;
+use flatcraft_engine::shapes::apply::{RingEdits, hidden_count};
+use flatcraft_engine::shapes::matching::RingFinder;
 use flatcraft_engine::shapes::view::{ShapesView, view_of};
 use kurbo::Affine;
 
@@ -145,9 +145,11 @@ pub struct ViewCache {
     /// See [`InsideView::edited`].
     edited: Arc<Vec<usize>>,
     hidden: usize,
+    /// Finds the picks' rings by key in [`Self::view`]'s rings.
+    finder: Arc<RingFinder>,
     /// The last picks found again: the keys asked for, the ones found and
-    /// their references. Finding a key reads every ring, so it is done
-    /// once per change of the picks or the rings.
+    /// their references. Kept while the base rings stay the same, as
+    /// after a shape edit; found again when the picks or the rings change.
     found: Option<(Vec<RingKey>, Vec<RingKey>, Vec<ShapeRef>)>,
     builds: usize,
 }
@@ -177,8 +179,9 @@ fn edits_of(o: &Object) -> &[ShapeEdit] {
 /// The base rings of `index` that have an edit of their own that moves,
 /// resizes or turns them, in base order.
 fn edited_rings(index: &ShapeIndex, edits: &[ShapeEdit]) -> Vec<usize> {
+    let edits = RingEdits::new(index, edits);
     (0..index.rings.len())
-        .filter(|&r| edit_of(index, edits, r).is_some_and(|e| !is_identity(&e.affine)))
+        .filter(|&r| edits.own(r).is_some_and(|e| !is_identity(&e.affine)))
         .collect()
 }
 
@@ -209,8 +212,18 @@ fn view_for(cache: &mut Option<ViewCache>, doc_id: u64, o: &Object) -> Option<Vi
         }
         return Some((c.view.clone(), c.ghosts.clone(), c.edited.clone(), c.hidden));
     }
-    let builds = cache.take().map_or(0, |c| c.builds) + 1;
+    let old = cache.take();
+    let builds = old.as_ref().map_or(0, |c| c.builds) + 1;
     let view = Arc::new(view_of(o)?);
+    // The same base rings (a shape edit): the picks found stay found.
+    let (finder, found) = match old {
+        Some(c)
+            if c.doc_id == doc_id && c.id == o.id.0 && Arc::ptr_eq(&c.view.index, &view.index) =>
+        {
+            (c.finder, c.found)
+        }
+        _ => (Arc::new(RingFinder::new(&view.index)), None),
+    };
     let edits = edits_of(o);
     let hidden = hidden_count(&view.index, edits);
     let ghosts = Arc::new(ghosts_of(&view, edits));
@@ -224,7 +237,8 @@ fn view_for(cache: &mut Option<ViewCache>, doc_id: u64, o: &Object) -> Option<Vi
         ghosts: ghosts.clone(),
         edited: edited.clone(),
         hidden,
-        found: None,
+        finder,
+        found,
         builds,
     });
     Some((view, ghosts, edited, hidden))
@@ -313,7 +327,7 @@ pub fn view_now(
             let mut kept = Vec::new();
             let mut refs = Vec::new();
             for key in &i.picked {
-                if let Some(ring) = find_ring(key, &view.index) {
+                if let Some(ring) = c.finder.find(key, &view.index) {
                     kept.push(*key);
                     refs.push(view.index.ref_of(ring));
                 }

@@ -11,7 +11,7 @@ use flatcraft_core::shapes::{ShapeIndex, ShapeRef};
 use flatcraft_path::containment::{point_in_ring, signed_area};
 use kurbo::{Affine, ParamCurveNearest, Point, Rect};
 
-use super::apply::{is_hidden, placed_affine};
+use super::apply::RingEdits;
 use super::index::index_of;
 
 /// How far from a line, in mat mm, a pick still hits it.
@@ -69,9 +69,8 @@ pub fn view_of(o: &Object) -> Option<ShapesView> {
     }
     let edits = shapes.map_or(&[][..], |s| &s.edits[..]);
     let placement = o.transform.affine(o.local_bounds);
-    let placed: Vec<Affine> = (0..index.rings.len())
-        .map(|r| placed_affine(&index, edits, r))
-        .collect();
+    let looked = RingEdits::new(&index, edits);
+    let placed: Vec<Affine> = (0..index.rings.len()).map(|r| looked.placed(r)).collect();
     let rings = index
         .rings
         .iter()
@@ -84,7 +83,7 @@ pub fn view_of(o: &Object) -> Option<ShapesView> {
                 points: r.flat.iter().map(|p| m * *p).collect(),
                 closed: r.closed,
                 hole: r.hole,
-                hidden: is_hidden(&index, edits, i),
+                hidden: looked.hidden(i),
             }
         })
         .collect();

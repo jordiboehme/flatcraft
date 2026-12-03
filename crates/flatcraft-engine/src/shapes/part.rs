@@ -13,7 +13,7 @@ use flatcraft_core::document::Object;
 use flatcraft_core::geometry::{Cap, CutPath, FillRule, Join};
 use kurbo::{BezPath, Point, Rect};
 
-use super::apply::{bounds_of, is_hidden, lines_cross, placed_affine};
+use super::apply::{RingEdits, bounds_of, lines_cross};
 use super::index::subpaths;
 use super::view::{base_now, index_now};
 
@@ -42,12 +42,11 @@ pub fn parts(o: &Object) -> Vec<Vec<CutPath>> {
     let base = base_now(o);
     let index = index_now(o);
     let edits = o.shapes.as_ref().map_or(&[][..], |s| &s.edits[..]);
+    let edits = RingEdits::new(&index, edits);
     let shown: Vec<usize> = (0..index.shapes.len())
-        .filter(|&s| !is_hidden(&index, edits, index.shapes[s].outer))
+        .filter(|&s| !edits.hidden(index.shapes[s].outer))
         .collect();
-    let placed: Vec<_> = (0..index.rings.len())
-        .map(|r| placed_affine(&index, edits, r))
-        .collect();
+    let placed: Vec<_> = (0..index.rings.len()).map(|r| edits.placed(r)).collect();
 
     // Shown closed outer rings of one base path whose lines cross are
     // joined. Per path, boxes first.
@@ -88,13 +87,7 @@ pub fn parts(o: &Object) -> Vec<Vec<CutPath>> {
     for k in 0..shown.len() {
         let shape = &index.shapes[shown[k]];
         let rings = std::iter::once(shape.outer)
-            .chain(
-                shape
-                    .holes
-                    .iter()
-                    .copied()
-                    .filter(|&h| !is_hidden(&index, edits, h)),
-            )
+            .chain(shape.holes.iter().copied().filter(|&h| !edits.hidden(h)))
             .collect::<Vec<_>>();
         let r = find(&mut root, k);
         match groups.iter_mut().find(|(g, _)| *g == r) {
@@ -149,10 +142,11 @@ fn find(root: &mut [usize], mut a: usize) -> usize {
 pub fn hidden_shapes(o: &Object) -> usize {
     let index = index_now(o);
     let edits = o.shapes.as_ref().map_or(&[][..], |s| &s.edits[..]);
+    let edits = RingEdits::new(&index, edits);
     index
         .shapes
         .iter()
-        .filter(|s| is_hidden(&index, edits, s.outer))
+        .filter(|s| edits.hidden(s.outer))
         .count()
 }
 

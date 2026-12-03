@@ -252,3 +252,19 @@ fn an_edit_never_jumps_to_a_twin_ring() {
     let m = rematch(&[hide(old.rings[2].key)], &new);
     assert_eq!((m.reset, m.kept), (0, 1));
 }
+
+#[test]
+fn an_exact_key_takes_its_own_ring_not_a_near_twin_before_it() {
+    // Two lines with the same centre and nearly the same length: each is
+    // a candidate for the other's key at distance 0.
+    let ix = index(&["M0 0L10 0", "M0.05 0L9.95 0"]);
+    let short = ix.rings[1].key;
+    let m = rematch(&[edit(short, 1.0)], &ix);
+    assert_eq!(m.reset, 0);
+    assert_eq!(m.edits[0].ring, short);
+    assert_eq!(RingFinder::new(&ix).find(&short, &ix), Some(1));
+    // A key that is no ring's exactly is still found the tolerant way.
+    let near = shifted(short, 0.01);
+    assert_eq!(RingFinder::new(&ix).find(&near, &ix), find_ring(&near, &ix));
+    assert!(find_ring(&near, &ix).is_some());
+}

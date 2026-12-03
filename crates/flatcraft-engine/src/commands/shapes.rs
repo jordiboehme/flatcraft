@@ -21,7 +21,7 @@ use super::{command, ids_json, normalize_deg, resolve_ids};
 use crate::memo;
 use crate::offset::object::rebase;
 use crate::session::{CommandError, Origin, Session};
-use crate::shapes::apply::{edit_of, is_hidden};
+use crate::shapes::apply::RingEdits;
 use crate::shapes::edit::{MIN_SHAPE_MM, reset, set_hidden, transform};
 use crate::shapes::part::{MAX_PARTS, hidden_shapes, page_of, part_svg, parts};
 use crate::shapes::view::{
@@ -131,15 +131,17 @@ pub fn target(s: &Session, id: u64) -> Result<(ObjectId, ShapesView), CommandErr
 pub fn resolve(view: &ShapesView, refs: &[ShapeRef]) -> Result<Vec<ShapeRef>, CommandError> {
     let index = &view.index;
     let mut rings = Vec::with_capacity(refs.len());
+    let mut given = vec![false; index.rings.len()];
     for r in refs {
         let ring = index
             .ring_of(*r)
             .ok_or_else(|| CommandError::Refused(out_of_range(&view.name, *r, index)))?;
         rings.push(ring);
+        given[ring] = true;
     }
     let mut out: Vec<ShapeRef> = rings
         .iter()
-        .filter(|&&ring| !index.holders(ring).iter().any(|h| rings.contains(h)))
+        .filter(|&&ring| !index.holders(ring).iter().any(|&h| given[h]))
         .map(|&ring| index.ref_of(ring))
         .collect();
     out.sort_unstable();
@@ -186,13 +188,14 @@ fn run_shapes(s: &mut Session, p: ShapesParams, _: Origin) -> Result<Value, Comm
     let (id, view) = target(s, p.id)?;
     let o = s.doc().document.get(id).expect("target found it");
     let edits = o.shapes.as_ref().map_or(&[][..], |e| &e.edits[..]);
+    let looked = RingEdits::new(&view.index, edits);
     let shapes: Vec<Value> = match p.at_mm {
         None => (1..=view.index.shapes.len())
-            .map(|n| shape_json(&view, edits, n, None))
+            .map(|n| shape_json(&view, &looked, n, None))
             .collect(),
         Some([x, y]) => view
             .pick_at(Point::new(x, y), PICK_REACH_MM)
-            .map(|r| shape_json(&view, edits, r.shape, r.hole))
+            .map(|r| shape_json(&view, &looked, r.shape, r.hole))
             .into_iter()
             .collect(),
     };
@@ -205,13 +208,13 @@ fn run_shapes(s: &mut Session, p: ShapesParams, _: Origin) -> Result<Value, Comm
 }
 
 /// Shape `n` (1-based) of `view` with its holes, or with only hole `only`.
-fn shape_json(view: &ShapesView, edits: &[ShapeEdit], n: usize, only: Option<usize>) -> Value {
+fn shape_json(view: &ShapesView, edits: &RingEdits, n: usize, only: Option<usize>) -> Value {
     let index = &view.index;
     let shape = &index.shapes[n - 1];
     let ring = |r: usize| &view.rings[r];
     let flags = |r: usize| {
         (
-            edit_of(index, edits, r).is_some(),
+            edits.own(r).is_some(),
             ring(r).hidden,
             view.box_of(&[ring(r).at]).map(box_json),
         )
@@ -597,8 +600,9 @@ fn with_edit(
 ) -> Vec<ShapeRef> {
     let o = s.doc().document.get(id).expect("target found it");
     let edits = o.shapes.as_ref().map_or(&[][..], |e| &e.edits[..]);
+    let edits = RingEdits::new(&view.index, edits);
     let mut out: Vec<ShapeRef> = (0..view.index.rings.len())
-        .filter(|&r| edit_of(&view.index, edits, r).is_some_and(&pick))
+        .filter(|&r| edits.own(r).is_some_and(&pick))
         .map(|r| view.index.ref_of(r))
         .collect();
     out.sort_unstable();
@@ -610,10 +614,8 @@ fn with_edit(
 fn has_shown_shape(o: &Object) -> bool {
     let index = index_now(o);
     let edits = o.shapes.as_ref().map_or(&[][..], |e| &e.edits[..]);
-    index
-        .shapes
-        .iter()
-        .any(|shape| !is_hidden(&index, edits, shape.outer))
+    let edits = RingEdits::new(&index, edits);
+    index.shapes.iter().any(|shape| !edits.hidden(shape.outer))
 }
 
 /// Changes the edits of object `id` with `edit`, refused with `refuse`

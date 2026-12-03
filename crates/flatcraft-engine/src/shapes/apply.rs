@@ -5,7 +5,7 @@
 use flatcraft_core::geometry::CutPath;
 use std::borrow::Cow;
 
-use flatcraft_core::shapes::{Ring, ShapeEdit, ShapeIndex, ShapeRef, is_identity};
+use flatcraft_core::shapes::{Ring, RingKey, ShapeEdit, ShapeIndex, ShapeRef, is_identity};
 use flatcraft_path::containment::point_in_ring;
 use kurbo::{Affine, BezPath, Point, Rect};
 
@@ -44,6 +44,110 @@ pub fn is_hidden(index: &ShapeIndex, edits: &[ShapeEdit], ring: usize) -> bool {
         .any(|r| edit_of(index, edits, r).is_some_and(|e| e.hidden))
 }
 
+/// A ring key as bits, so keys can be hashed: two finite keys that are
+/// equal give the same bits (a negative zero reads as zero).
+pub type KeyBits = (bool, bool, [u64; 5]);
+
+/// The bits of `key`; `None` when a number is not finite (such a key
+/// equals no key).
+pub fn key_bits(key: &RingKey) -> Option<KeyBits> {
+    let n = [
+        key.centre_mm[0],
+        key.centre_mm[1],
+        key.size_mm[0],
+        key.size_mm[1],
+        key.measure,
+    ];
+    n.iter()
+        .all(|v| v.is_finite())
+        .then(|| (key.hole, key.closed, n.map(|v| (v + 0.0).to_bits())))
+}
+
+/// The edits of every ring of an index, looked up once: a pass over all
+/// rings reads its edit, where it is placed and whether it is hidden
+/// without searching the edits again. It gives what [`edit_of`],
+/// [`placed_affine`] and [`is_hidden`] give for each ring.
+#[derive(Debug, Clone)]
+pub struct RingEdits<'a> {
+    own: Vec<Option<&'a ShapeEdit>>,
+    placed: Vec<Affine>,
+    hidden: Vec<bool>,
+}
+
+impl<'a> RingEdits<'a> {
+    pub fn new(index: &ShapeIndex, edits: &'a [ShapeEdit]) -> Self {
+        let n = index.rings.len();
+        let own: Vec<Option<&ShapeEdit>> = if edits.is_empty() {
+            vec![None; n]
+        } else {
+            // The first edit with a key wins, as in `edit_of`.
+            let mut by_key = std::collections::HashMap::with_capacity(edits.len());
+            for e in edits {
+                if let Some(bits) = key_bits(&e.ring) {
+                    by_key.entry(bits).or_insert(e);
+                }
+            }
+            index
+                .rings
+                .iter()
+                .map(|r| key_bits(&r.key).and_then(|b| by_key.get(&b).copied()))
+                .collect()
+        };
+        let mut placed = vec![Affine::IDENTITY; n];
+        let mut hidden = vec![false; n];
+        // Each ring after its holders: walk up to a ring already done (or
+        // the top), then down again.
+        let mut done = vec![false; n];
+        let mut chain = Vec::new();
+        for r in 0..n {
+            let mut at = Some(r);
+            while let Some(c) = at.filter(|&c| !done[c]) {
+                chain.push(c);
+                at = index.rings[c].parent;
+            }
+            let (mut affine, mut hid) =
+                at.map_or((Affine::IDENTITY, false), |p| (placed[p], hidden[p]));
+            while let Some(c) = chain.pop() {
+                if let Some(e) = own[c] {
+                    affine *= e.affine();
+                    hid |= e.hidden;
+                }
+                placed[c] = affine;
+                hidden[c] = hid;
+                done[c] = true;
+            }
+        }
+        RingEdits {
+            own,
+            placed,
+            hidden,
+        }
+    }
+
+    /// The edit of `ring` itself.
+    pub fn own(&self, ring: usize) -> Option<&'a ShapeEdit> {
+        self.own[ring]
+    }
+
+    /// Where the edits put `ring` ([`placed_affine`]).
+    pub fn placed(&self, ring: usize) -> Affine {
+        self.placed[ring]
+    }
+
+    /// True if `ring` or a ring that holds it is hidden ([`is_hidden`]).
+    pub fn hidden(&self, ring: usize) -> bool {
+        self.hidden[ring]
+    }
+
+    /// How many shapes and holes are hidden themselves ([`hidden_count`]).
+    pub fn hidden_count(&self, index: &ShapeIndex) -> usize {
+        (0..self.own.len())
+            .filter(|&r| self.own[r].is_some_and(|e| e.hidden))
+            .filter(|&r| index.rings[r].parent.is_none_or(|p| !self.hidden[p]))
+            .count()
+    }
+}
+
 /// The base geometry with its edits applied.
 #[derive(Debug, Clone, Default)]
 pub struct Applied {
@@ -74,17 +178,13 @@ pub fn apply(base: &[CutPath], index: &ShapeIndex, edits: &[ShapeEdit]) -> Appli
         subs[r.sub] = Some(i);
     }
 
+    let looked = RingEdits::new(index, edits);
     let mut out = Applied::default();
     for (p, cut) in base.iter().enumerate() {
         // Per subpath: its ring, where it is placed and whether it is hidden.
         let placed: Vec<Option<(usize, Affine, bool)>> = ring_at[p]
             .iter()
-            .map(|r| {
-                r.map(|r| {
-                    let affine = placed_affine(index, edits, r);
-                    (r, affine, is_hidden(index, edits, r))
-                })
-            })
+            .map(|r| r.map(|r| (r, looked.placed(r), looked.hidden(r))))
             .collect();
         if placed
             .iter()
@@ -122,7 +222,7 @@ pub fn apply(base: &[CutPath], index: &ShapeIndex, edits: &[ShapeEdit]) -> Appli
             out.ring_map.push(map);
         }
     }
-    out.crossing = crossing(index, edits);
+    out.crossing = crossing_of(index, &looked);
     out
 }
 
@@ -155,14 +255,19 @@ struct Placed<'a> {
 /// edits place them apart are named: the edits the two do not share. A
 /// point on a line counts as no change. Sorted, each once.
 pub fn crossing(index: &ShapeIndex, edits: &[ShapeEdit]) -> Vec<ShapeRef> {
-    if edits.is_empty() {
+    crossing_of(index, &RingEdits::new(index, edits))
+}
+
+/// [`crossing`] with the edits looked up already.
+fn crossing_of(index: &ShapeIndex, edits: &RingEdits) -> Vec<ShapeRef> {
+    if edits.own.iter().all(Option::is_none) {
         return Vec::new();
     }
     let shown: Vec<Placed> = (0..index.rings.len())
-        .filter(|&r| !is_hidden(index, edits, r) && !index.rings[r].flat.is_empty())
+        .filter(|&r| !edits.hidden(r) && !index.rings[r].flat.is_empty())
         .map(|r| {
             let base = &index.rings[r];
-            let affine = placed_affine(index, edits, r);
+            let affine = edits.placed(r);
             if affine == Affine::IDENTITY {
                 return Placed {
                     ring: r,
@@ -184,6 +289,24 @@ pub fn crossing(index: &ShapeIndex, edits: &[ShapeEdit]) -> Vec<ShapeRef> {
         })
         .collect();
 
+    // The shown rings in groups of the same placement: a pair within a
+    // group keeps the base's answer and is never visited, so moving every
+    // shape together costs nothing here.
+    let bits = |a: Affine| a.as_coeffs().map(|v| (v + 0.0).to_bits());
+    let mut order: Vec<usize> = (0..shown.len()).collect();
+    order.sort_by_key(|&i| bits(shown[i].affine));
+    let mut group = vec![0; shown.len()];
+    let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
+    for (at, &i) in order.iter().enumerate() {
+        let same = at > 0 && bits(shown[order[at - 1]].affine) == bits(shown[i].affine);
+        if !same {
+            groups.push(at..at);
+        }
+        let last = groups.len() - 1;
+        groups[last].end = at + 1;
+        group[i] = last;
+    }
+
     let mut named = Vec::new();
     // Per shown ring: the closed rings whose holding of its first point
     // changed. Each one changes its depth by one.
@@ -192,13 +315,15 @@ pub fn crossing(index: &ShapeIndex, edits: &[ShapeEdit]) -> Vec<ShapeRef> {
     for &i in &moved {
         let a = &shown[i];
         // Each pair once: a moved ring with every unmoved one, and with
-        // the moved ones after it.
-        for (j, b) in shown
+        // the moved ones after it, placed differently.
+        let others = groups
             .iter()
             .enumerate()
-            .filter(|(_, b)| !b.moved || b.ring > a.ring)
-            .filter(|(_, b)| b.affine != a.affine)
-        {
+            .filter(|&(g, _)| g != group[i])
+            .flat_map(|(_, range)| order[range.clone()].iter().copied())
+            .filter(|&j| !shown[j].moved || shown[j].ring > a.ring);
+        for j in others {
+            let b = &shown[j];
             let (ra, rb) = (&index.rings[a.ring], &index.rings[b.ring]);
             if a.bounds.overlaps(b.bounds)
                 && lines_cross(&a.points, ra.closed, &b.points, rb.closed)
@@ -255,20 +380,13 @@ fn depth_changed(inner: &Placed, ri: &Ring, outer: &Placed, ro: &Ring) -> bool {
 /// How many shapes and holes are hidden themselves: a hidden ring that no
 /// hidden ring holds. A hole hidden with its shape counts with the shape.
 pub fn hidden_count(index: &ShapeIndex, edits: &[ShapeEdit]) -> usize {
-    (0..index.rings.len())
-        .filter(|&r| edit_of(index, edits, r).is_some_and(|e| e.hidden))
-        .filter(|&r| {
-            index.rings[r]
-                .parent
-                .is_none_or(|p| !is_hidden(index, edits, p))
-        })
-        .count()
+    RingEdits::new(index, edits).hidden_count(index)
 }
 
 /// The rings with an edit that places `a` and `b` apart: those holding (or
 /// being) one of the two but not the other, whose edit moves, scales or
 /// turns. An edit both share moves them together.
-fn apart(index: &ShapeIndex, edits: &[ShapeEdit], a: usize, b: usize) -> Vec<ShapeRef> {
+fn apart(index: &ShapeIndex, edits: &RingEdits, a: usize, b: usize) -> Vec<ShapeRef> {
     let chain = |r: usize| {
         let mut c = index.holders(r);
         c.push(r);
@@ -278,7 +396,7 @@ fn apart(index: &ShapeIndex, edits: &[ShapeEdit], a: usize, b: usize) -> Vec<Sha
     ca.iter()
         .filter(|r| !cb.contains(r))
         .chain(cb.iter().filter(|r| !ca.contains(r)))
-        .filter(|&&r| edit_of(index, edits, r).is_some_and(|e| !is_identity(&e.affine)))
+        .filter(|&&r| edits.own(r).is_some_and(|e| !is_identity(&e.affine)))
         .map(|&r| index.ref_of(r))
         .collect()
 }
