@@ -557,6 +557,31 @@ fn refusals() {
 }
 
 #[test]
+fn too_many_parts_are_refused_quickly() {
+    // 22,500 squares, one path each: far more than 500 parts. The refusal
+    // does not pair every shape with every other first.
+    let mut svg = String::from(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="300mm" height="300mm" viewBox="0 0 300 300">"#,
+    );
+    for k in 0..22_500 {
+        let (x, y) = ((k % 150) * 2, (k / 150) * 2);
+        svg.push_str(&format!(r#"<path d="M{x} {y}h1v1h-1Z"/>"#));
+    }
+    svg.push_str("</svg>");
+    let d = dirs();
+    let mut s = session(&d);
+    let many = import_svg(&mut s, "many", &svg);
+    // The first call reads the rings; the second is the refusal alone.
+    refused(&mut s, &[many]);
+    let limit = if cfg!(debug_assertions) { 100 } else { 20 };
+    let t = std::time::Instant::now();
+    let why = refused(&mut s, &[many]);
+    let took = t.elapsed();
+    assert_eq!(why, break_too_many("many", 22_500));
+    assert!(took.as_millis() <= limit, "{took:?}");
+}
+
+#[test]
 fn five_hundred_parts_break() {
     let d = dirs();
     let mut s = session(&d);

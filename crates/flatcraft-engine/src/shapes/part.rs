@@ -39,6 +39,13 @@ const HAIRLINE_MM: f64 = 0.1;
 /// hidden hole is left out (it fills). Shown outer rings of the same base
 /// path whose placed lines cross are one part, with all their holes.
 pub fn parts(o: &Object) -> Vec<Vec<CutPath>> {
+    parts_at_most(o, usize::MAX).unwrap_or_default()
+}
+
+/// [`parts`], or the number of shown shapes when they make more than `max`
+/// parts. Shapes of different base paths are never one part, so with more
+/// such paths than `max` it says so before pairing any shapes.
+pub fn parts_at_most(o: &Object, max: usize) -> Result<Vec<Vec<CutPath>>, usize> {
     let base = base_now(o);
     let index = index_now(o);
     let edits = o.shapes.as_ref().map_or(&[][..], |s| &s.edits[..]);
@@ -46,10 +53,18 @@ pub fn parts(o: &Object) -> Vec<Vec<CutPath>> {
     let shown: Vec<usize> = (0..index.shapes.len())
         .filter(|&s| !edits.hidden(index.shapes[s].outer))
         .collect();
+    let path_of = |k: usize| index.rings[index.shapes[shown[k]].outer].path;
+    let mut paths: Vec<usize> = (0..shown.len()).map(path_of).collect();
+    paths.sort_unstable();
+    paths.dedup();
+    if paths.len() > max {
+        return Err(shown.len());
+    }
     let placed: Vec<_> = (0..index.rings.len()).map(|r| edits.placed(r)).collect();
 
     // Shown closed outer rings of one base path whose lines cross are
-    // joined. Per path, boxes first.
+    // joined. Per path, left to right: a ring is only tested against the
+    // ones that start before its box ends.
     let mut root: Vec<usize> = (0..shown.len()).collect();
     let ring_of = |k: usize| index.shapes[shown[k]].outer;
     let flat = |k: usize| -> Option<(Vec<Point>, Rect)> {
@@ -63,18 +78,22 @@ pub fn parts(o: &Object) -> Vec<Vec<CutPath>> {
         Some((points, bounds))
     };
     let outers: Vec<Option<(Vec<Point>, Rect)>> = (0..shown.len()).map(flat).collect();
-    for a in 0..shown.len() {
-        let Some((pa, ba)) = &outers[a] else {
-            continue;
-        };
-        for b in a + 1..shown.len() {
-            let Some((pb, bb)) = &outers[b] else {
-                continue;
-            };
-            if index.rings[ring_of(a)].path == index.rings[ring_of(b)].path
-                && ba.overlaps(*bb)
-                && lines_cross(pa, true, pb, true)
-            {
+    let mut order: Vec<(usize, &[Point], Rect)> = outers
+        .iter()
+        .enumerate()
+        .filter_map(|(k, o)| o.as_ref().map(|(p, b)| (k, &p[..], *b)))
+        .collect();
+    order.sort_by(|a, b| {
+        path_of(a.0)
+            .cmp(&path_of(b.0))
+            .then(a.2.x0.total_cmp(&b.2.x0))
+    });
+    for (i, &(a, pa, ba)) in order.iter().enumerate() {
+        for &(b, pb, bb) in &order[i + 1..] {
+            if path_of(b) != path_of(a) || bb.x0 > ba.x1 {
+                break;
+            }
+            if ba.overlaps(bb) && lines_cross(pa, true, pb, true) {
                 let (ra, rb) = (find(&mut root, a), find(&mut root, b));
                 root[ra.max(rb)] = ra.min(rb);
             }
@@ -96,8 +115,11 @@ pub fn parts(o: &Object) -> Vec<Vec<CutPath>> {
         }
     }
 
+    if groups.len() > max {
+        return Err(shown.len());
+    }
     let subs: Vec<Vec<(BezPath, bool)>> = base.iter().map(|p| subpaths(&p.path)).collect();
-    groups
+    Ok(groups
         .into_iter()
         .map(|(_, mut rings)| {
             rings.sort_unstable();
@@ -124,7 +146,7 @@ pub fn parts(o: &Object) -> Vec<Vec<CutPath>> {
             }
             out
         })
-        .collect()
+        .collect())
 }
 
 /// The root of `a` in the union-find `root`.

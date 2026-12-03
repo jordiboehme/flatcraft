@@ -23,7 +23,7 @@ use crate::offset::object::rebase;
 use crate::session::{CommandError, Origin, Session};
 use crate::shapes::apply::RingEdits;
 use crate::shapes::edit::{MIN_SHAPE_MM, reset, set_hidden, transform};
-use crate::shapes::part::{MAX_PARTS, hidden_shapes, page_of, part_svg, parts};
+use crate::shapes::part::{MAX_PARTS, hidden_shapes, page_of, part_svg, parts_at_most};
 use crate::shapes::view::{
     PICK_REACH_MM, SAME_TURN_DEG, ShapesView, free_aspect, index_now, view_of,
 };
@@ -56,8 +56,8 @@ pub fn break_single(name: &str) -> String {
     format!("'{name}' has only one shape, so there is nothing to break apart.")
 }
 
-/// Not broken apart: the object `name` would give `n` parts, more than
-/// [`MAX_PARTS`].
+/// Not broken apart: the object `name` has `n` shown shapes, which make
+/// more than [`MAX_PARTS`] parts.
 pub fn break_too_many(name: &str, n: usize) -> String {
     format!(
         "'{name}' has {n} shapes. Break apart makes at most {MAX_PARTS} objects. Trace again with a larger despeckle, or hide the small shapes first."
@@ -776,11 +776,10 @@ fn breakable(o: &Object) -> Result<Vec<Vec<CutPath>>, String> {
     if index_now(o).rings.is_empty() {
         return Err(no_lines(&o.name));
     }
-    let parts = parts(o);
-    match parts.len() {
-        0 | 1 => Err(break_single(&o.name)),
-        n if n > MAX_PARTS => Err(break_too_many(&o.name, n)),
-        _ => Ok(parts),
+    match parts_at_most(o, MAX_PARTS) {
+        Err(shapes) => Err(break_too_many(&o.name, shapes)),
+        Ok(parts) if parts.len() <= 1 => Err(break_single(&o.name)),
+        Ok(parts) => Ok(parts),
     }
 }
 
