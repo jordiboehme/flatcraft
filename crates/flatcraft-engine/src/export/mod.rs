@@ -229,7 +229,11 @@ pub fn collect(
             include_skipped,
             o.greyed_by.is_some(),
         ) {
-            skipped += 1;
+            // A greyed original is not one of the skipped ones: including
+            // them would not export it.
+            if o.greyed_by.is_none() {
+                skipped += 1;
+            }
             continue;
         }
         let mut placed = Vec::new();

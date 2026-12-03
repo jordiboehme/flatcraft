@@ -282,3 +282,27 @@ fn a_greyed_original_still_covers_in_visible_outline() {
     let after = cut_of(&s);
     assert!((after - before).abs() < 1e-6, "{before} {after}");
 }
+
+#[test]
+fn an_export_of_only_a_greyed_original_does_not_call_it_skipped() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 20.0, 20.0);
+    run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [a], "distance_mm": 4, "side": "inside" }),
+    );
+    run(&mut s, "object.scale", json!({ "ids": [a], "factor": 0.3 }));
+    let out = d.out.path().join("x.svg");
+    let err = s
+        .execute(
+            "document.export",
+            json!({ "path": out, "format": "svg", "scope": "all" }),
+            flatcraft_engine::session::Origin::Agent,
+        )
+        .unwrap_err()
+        .to_string();
+    // Ticking include_skipped would export nothing more.
+    assert!(!err.contains("skipped"), "{err}");
+}
