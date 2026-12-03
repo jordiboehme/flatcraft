@@ -920,6 +920,9 @@ fn rebuild_loaded(
         .filter_map(|id| document.get(*id))
         .map(|o| project::unlinked_warning(&o.name))
         .collect();
+    // A linked outline is built from its sources after the loop; one that
+    // cannot be is a plain shape from here on and rebuilt from its bytes.
+    crate::offset::links::detach_broken_on_open(document, &mut warnings);
     // Linked copies share one source: it is rebuilt once per group, and the
     // members share the geometry `Arc`.
     let mut groups: Vec<(GroupId, Option<Shared>)> = Vec::new();
@@ -940,6 +943,10 @@ fn rebuild_loaded(
                     o.name
                 ));
             }
+        }
+        if o.offset.is_some() {
+            // Built from its sources below, never from its cache SVG.
+            continue;
         }
         let rebuilt = match known {
             Some((_, shared)) => shared,
@@ -1001,6 +1008,8 @@ fn rebuild_loaded(
             }
         }
     }
+    // Every source has its shapes now, wherever it is in the file.
+    crate::offset::links::rebuild_on_open(document);
     // Loading already unlinked members whose own fields differ, so the
     // members agree. Should the rebuild still leave one apart, it is
     // unlinked too and keeps its own design: open never overwrites it.

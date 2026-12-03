@@ -317,3 +317,86 @@ pub fn remap_copies(doc: &mut Document, pairs: &[(ObjectId, ObjectId)]) {
         }
     }
 }
+
+/// Before the shapes of an opened document are rebuilt: every linked
+/// outline this FlatCraft cannot follow becomes a plain shape, with a
+/// warning in `warnings`. That is one whose source list is empty, names an
+/// object that is not there, names one twice or names a linked outline
+/// ("lost its original"), and one whose settings [`Offset::check`]
+/// refuses (never clamped). Nothing is written to its sources. Its local
+/// mm are [`rebase`]d (when its saved box and frame are usable numbers),
+/// so its saved bytes rebuild it like any SVG, in the same place.
+/// Decided on the document as loaded, so the order in the file does not
+/// matter.
+///
+/// [`Offset::check`]: flatcraft_core::offset::Offset::check
+/// [`rebase`]: super::object::rebase
+pub fn detach_broken_on_open(doc: &mut Document, warnings: &mut Vec<String>) {
+    let linked: std::collections::BTreeSet<ObjectId> = doc
+        .objects
+        .iter()
+        .filter(|o| o.offset.is_some())
+        .map(|o| o.id)
+        .collect();
+    let all: std::collections::BTreeSet<ObjectId> = doc.objects.iter().map(|o| o.id).collect();
+    let mut broken: Vec<(ObjectId, String)> = Vec::new();
+    for o in &doc.objects {
+        let Some(offset) = o.offset.as_ref() else {
+            continue;
+        };
+        let ids = offset.source_ids();
+        let lost = ids.is_empty()
+            || ids
+                .iter()
+                .enumerate()
+                .any(|(i, id)| !all.contains(id) || linked.contains(id) || ids[..i].contains(id));
+        let warning = if lost {
+            format!(
+                "'{}' lost its original, so it is a plain shape now.",
+                o.name
+            )
+        } else if let Err(why) = offset.check() {
+            format!(
+                "'{}' has outline settings this FlatCraft cannot use ({why}), so it is a plain shape now.",
+                o.name
+            )
+        } else {
+            continue;
+        };
+        broken.push((o.id, warning));
+    }
+    for (id, warning) in broken {
+        if let Some(o) = doc.get_mut(id) {
+            o.offset = None;
+            if usable(o.local_bounds) && usable(o.frame) {
+                super::object::rebase(o);
+            }
+        }
+        warnings.push(warning);
+    }
+}
+
+/// A saved box whose corners are finite.
+fn usable(r: kurbo::Rect) -> bool {
+    [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite())
+}
+
+/// After the shapes of an opened document are rebuilt: every linked
+/// outline is built from its sources ([`build`]), so it has its geometry
+/// and the record of its build right after the open, and the first
+/// command finds nothing to catch up with. An outline is never a source
+/// ([`detach_broken_on_open`] ran first), so one level is enough and the
+/// order in the file does not matter.
+///
+/// [`build`]: super::object::build
+pub fn rebuild_on_open(doc: &mut Document) {
+    for i in 0..doc.objects.len() {
+        if doc.objects[i].offset.is_none() {
+            continue;
+        }
+        let mut o = doc.objects[i].clone();
+        let sources = sources_of(doc, &o);
+        super::object::build(&mut o, &sources);
+        doc.objects[i] = o;
+    }
+}
