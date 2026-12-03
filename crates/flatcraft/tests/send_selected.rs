@@ -12,8 +12,8 @@ use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::Workspace;
 use flatcraft::ui::cut::{
-    CUT_SELECTED, NOTHING_SELECTED, NOTHING_SELECTED_CUT, SEND_MENU, SIMULATOR_WHOLE,
-    cut_selected_card, selected_gate,
+    CUT_SELECTED, CUT_SELECTED_NONE_CARD, NOTHING_SELECTED, NOTHING_SELECTED_CUT, SEND_MENU,
+    SIMULATOR_WHOLE, cut_selected_card, selected_gate,
 };
 use flatcraft::ui::materials::{LEFT_OUT_BUTTON, LEFT_OUT_TITLE};
 use flatcraft_core::document::ObjectId;
@@ -156,29 +156,57 @@ fn cut_selected_only_says_why_it_is_dimmed() {
     select(&s, &[]);
     let mut h = harness(&dir, s.clone(), false);
     to_cut(&mut h);
-    open_menu(&mut h);
-    assert!(item_disabled(&h));
-    assert_eq!(reason(&mut h), Err(NOTHING_SELECTED));
+    shows_reason(&mut h, NOTHING_SELECTED);
+    // Its card does not count nothing.
+    assert!(h.query_by_label_contains("0 objects").is_none());
+    h.get_by_label(CUT_SELECTED_NONE_CARD);
     // Only a hidden object.
     select(&s, &[b]);
-    h.run_plan();
-    assert_eq!(reason(&mut h), Err(NOTHING_SELECTED_CUT));
+    shows_reason(&mut h, NOTHING_SELECTED_CUT);
     // Set to Skip cutting is the same.
     run(&s, "object.set_cut", json!({ "ids": [a], "cut": false }));
     select(&s, &[a]);
-    h.run_plan();
-    assert_eq!(reason(&mut h), Err(NOTHING_SELECTED_CUT));
+    shows_reason(&mut h, NOTHING_SELECTED_CUT);
     run(&s, "object.set_cut", json!({ "ids": [a], "cut": true }));
     h.run_plan();
     assert_eq!(reason(&mut h), Ok(()));
-    // The simulator plays the whole job.
+    hover_item(&mut h);
+    assert!(!item_disabled(&h));
+    h.get_by_label(&cut_selected_card(&["a".to_string()]));
+    // The simulator plays the whole job: the window's text points at the
+    // Cut bar.
     run(
         &s,
         "job.set_plotter",
         json!({ "id": "simulator:silhouette-cameo-2" }),
     );
+    shows_reason(&mut h, SIMULATOR_WHOLE);
+    assert!(SIMULATOR_WHOLE.contains("Pick a machine in the Cut bar"));
+}
+
+/// Opens the Send menu if it is not open, and hovers Cut selected only.
+fn hover_item(h: &mut AppHarness) {
     h.run_plan();
-    assert_eq!(reason(&mut h), Err(SIMULATOR_WHOLE));
+    if h.query_by_role_and_label(Role::Button, CUT_SELECTED)
+        .is_none()
+    {
+        open_menu(h);
+    }
+    let at = h
+        .get_by_role_and_label(Role::Button, CUT_SELECTED)
+        .rect()
+        .center();
+    h.hover_at(at);
+    h.run_plan();
+    h.run_plan();
+}
+
+/// Cut selected only is dimmed, and its hover card gives `why`.
+fn shows_reason(h: &mut AppHarness, why: &str) {
+    hover_item(h);
+    assert!(item_disabled(h), "{why}");
+    assert_eq!(reason(h), Err(why));
+    h.get_by_label(why);
 }
 
 #[test]
@@ -225,6 +253,7 @@ fn the_menu_item_card_names_the_selection() {
     assert!(cut_selected_card(&names(3)).contains("once: 3 objects (Tag 1, Tag 2 and Tag 3)."));
     let mut six = vec!["Rocket".to_string()];
     six.extend(names(5));
+    assert_eq!(cut_selected_card(&[]), CUT_SELECTED_NONE_CARD);
     assert_eq!(
         cut_selected_card(&six),
         "Cuts only what you selected in Prepare, once: 6 objects (Rocket, Tag 1, Tag 2 and 3 more). Skip cutting stays as it is on every object. A test pattern cut this way is left out of your next full Send."
@@ -344,4 +373,165 @@ fn the_file_menu_item_sends_the_selection_only_in_cut() {
     h.run_plan();
     wait_until(&mut h, |a| a.sends.busy() || listed_in(&out).is_empty());
     assert_eq!(listed_in(&out), BTreeSet::from([a]));
+}
+
+#[test]
+fn several_tests_left_out_are_counted_on_the_card() {
+    use flatcraft::ui::materials::{left_out_text, left_out_text_of};
+    let n = |v: &[&str]| -> Vec<String> { v.iter().map(|x| x.to_string()).collect() };
+    assert_eq!(
+        left_out_text_of(&n(&["Peel test"])),
+        left_out_text("Peel test")
+    );
+    assert_eq!(
+        left_out_text_of(&n(&["A", "B"])),
+        "'A' and 'B' were cut on their own, so Send leaves them out and cuts the rest. Put them back to cut them with the next Send."
+    );
+    assert_eq!(
+        left_out_text_of(&n(&["A", "B", "C"])),
+        "'A' and 2 more tests were cut on their own, so Send leaves them out and cuts the rest. Put them back to cut them with the next Send."
+    );
+    // In the window: two peel tests sent alone, one card naming both.
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    square_at(&s, "a", 10.0);
+    let peel = || {
+        run(
+            &s,
+            "tools.test_patterns",
+            json!({ "preset": "peel_test", "place": "free_spot" }),
+        )["id"]
+            .as_u64()
+            .unwrap()
+    };
+    let (p, q) = (peel(), peel());
+    run(&s, "object.rename", json!({ "id": q, "name": "Second" }));
+    run(&s, "job.send", json!({ "ids": [p, q] }));
+    assert!(cut_alone(&s, p) && cut_alone(&s, q));
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    let name = |id| {
+        s.lock()
+            .unwrap()
+            .doc()
+            .document
+            .get(ObjectId(id))
+            .unwrap()
+            .name
+            .clone()
+    };
+    let text = left_out_text_of(&[name(p), name(q)]);
+    assert!(text.contains("'Second'"), "{text}");
+    h.get_by_label(&text);
+    h.get_by_role_and_label(Role::Button, LEFT_OUT_BUTTON)
+        .click();
+    h.run_plan();
+    assert!(!cut_alone(&s, p) && !cut_alone(&s, q));
+}
+
+/// The filled chevron keeps its magenta under the pointer and with the
+/// keyboard focus, and paints one icon: both parts read as one button.
+#[test]
+fn the_send_chevron_stays_one_button_under_the_pointer() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    square_at(&s, "a", 10.0);
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    let t = app(&h).tokens;
+    let chevron = h.get_by_role_and_label(Role::Button, SEND_MENU).rect();
+    let main = h
+        .get_by_role_and_label(Role::Button, "Send to File Output")
+        .rect();
+    let rects = |h: &AppHarness, inside: egui::Rect| -> Vec<egui::epaint::RectShape> {
+        common::painted(h)
+            .into_iter()
+            .filter_map(|s| match s {
+                egui::Shape::Rect(r) if inside.expand(0.5).contains_rect(r.rect) => Some(r),
+                _ => None,
+            })
+            .collect()
+    };
+    let hovered_grey = h.ctx.global_style().visuals.widgets.hovered.weak_bg_fill;
+    for hover in [false, true] {
+        if hover {
+            h.hover_at(chevron.center());
+            h.run_plan();
+            h.run_plan();
+        }
+        let here = rects(&h, chevron);
+        let first = here
+            .iter()
+            .find(|r| r.fill.a() > 0)
+            .unwrap_or_else(|| panic!("{here:?}"));
+        assert_eq!(first.fill, t.accent_cut, "hover {hover}: {here:?}");
+        assert!(
+            here.iter().all(|r| r.fill != hovered_grey),
+            "hover {hover}: no grey button on it: {here:?}"
+        );
+        // Square where the parts meet.
+        assert_eq!((first.corner_radius.nw, first.corner_radius.sw), (0, 0));
+        let m = rects(&h, main)
+            .into_iter()
+            .find(|r| r.fill == t.accent_cut)
+            .unwrap();
+        assert_eq!((m.corner_radius.ne, m.corner_radius.se), (0, 0));
+        // One icon.
+        let icons = common::painted(&h)
+            .into_iter()
+            .filter(|s| match s {
+                egui::Shape::Mesh(m) => {
+                    m.texture_id != egui::TextureId::default()
+                        && chevron.expand(0.5).contains_rect(m.calc_bounds())
+                }
+                egui::Shape::Rect(r) => {
+                    r.brush.is_some() && chevron.expand(0.5).contains_rect(r.rect)
+                }
+                _ => false,
+            })
+            .count();
+        assert_eq!(icons, 1, "hover {hover}");
+    }
+}
+
+/// A knife one-off: the window lands its first reply (at the start
+/// check) and its finished one, which marks the test as cut alone.
+#[test]
+fn a_knife_one_off_marks_the_test_when_it_is_done() {
+    use common::held;
+    let mut w = held::held_window();
+    let p = run(
+        &w.s,
+        "tools.test_patterns",
+        json!({ "preset": "peel_test", "place": "free_spot" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    select(&w.s, &[p]);
+    to_cut(&mut w.h);
+    open_menu(&mut w.h);
+    assert!(!item_disabled(&w.h), "{:?}", reason(&mut w.h));
+    w.h.get_by_role_and_label(Role::Button, CUT_SELECTED)
+        .click();
+    held::step_until(&mut w.h, "the start check opens", |h| {
+        app(h).ui.start_check.open.is_some()
+    });
+    assert!(!cut_alone(&w.s, p), "not marked before it is done");
+    let runner = held::runner(&w.s);
+    let job = runner.jobs().last().unwrap().id;
+    runner
+        .start(job, flatcraft_engine::session::Origin::User, false)
+        .unwrap();
+    w.hold.release();
+    let s = w.s.clone();
+    held::step_until(&mut w.h, "the done reply lands", move |_| {
+        s.lock()
+            .unwrap()
+            .doc()
+            .document
+            .get(ObjectId(p))
+            .unwrap()
+            .cut_alone
+    });
+    held::step_until(&mut w.h, "no send is out", |h| !app(h).sends.busy());
 }

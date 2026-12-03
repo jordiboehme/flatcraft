@@ -708,6 +708,85 @@ pub fn chevron(ui: &mut Ui, name: &str, enabled: bool, height: f32) -> Response 
     .inner
 }
 
+/// How the chevron part of a split button whose main part is an
+/// `egui::Button` looks ([`joined_chevron`]): the main part's own frame,
+/// so the two read as one button.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChevronFrame {
+    /// The fill, as the main part's.
+    pub fill: egui::Color32,
+    /// The outline, as the main part's (none for a filled button).
+    pub stroke: egui::Stroke,
+    /// The chevron's colour: the main part's text colour. `None` draws
+    /// the icon in its own colours.
+    pub ink: Option<egui::Color32>,
+    /// The main part is dimmed: the frame and the icon are faded like it.
+    pub faded: bool,
+}
+
+/// The corner radius of the main part of a split button whose chevron
+/// part ([`joined_chevron`]) sits on its right: square where they meet.
+pub fn main_part_corners(ui: &Ui) -> egui::CornerRadius {
+    let r = ui.visuals().widgets.inactive.corner_radius;
+    egui::CornerRadius { ne: 0, se: 0, ..r }
+}
+
+/// A chevron part [`metrics::SPLIT_CHEVRON`] wide and `height` tall that
+/// joins the main part on its left: square corners there, the main
+/// part's fill and outline (`frame`), and one chevron in its ink. Hover
+/// and keyboard focus tint its own fill, so it never turns into another
+/// button. Named `name`; always clickable.
+pub fn joined_chevron(ui: &mut Ui, name: &str, height: f32, frame: ChevronFrame) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(metrics::SPLIT_CHEVRON, height),
+        egui::Sense::click(),
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Button, true, name));
+    if ui.is_rect_visible(rect) {
+        let v = ui.visuals();
+        let fade = |c: egui::Color32| if frame.faded { v.disable(c) } else { c };
+        let r = v.widgets.inactive.corner_radius;
+        let corners = egui::CornerRadius { nw: 0, sw: 0, ..r };
+        let mut stroke = frame.stroke;
+        stroke.color = fade(stroke.color);
+        ui.painter().rect(
+            rect,
+            corners,
+            fade(frame.fill),
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+        // Hover and focus: a tint of the ink over the fill.
+        if resp.hovered() || resp.has_focus() {
+            let tint = frame.ink.unwrap_or(v.widgets.hovered.fg_stroke.color);
+            ui.painter()
+                .rect_filled(rect, corners, tint.gamma_multiply(HOVER_TINT));
+        }
+        let size = metrics::ICON_SMALL;
+        let at = egui::Rect::from_center_size(rect.center(), egui::Vec2::splat(size));
+        let icon = match frame.ink {
+            Some(ink) => {
+                let tex = icons::texture_colored(ui.ctx(), Icon::ChevronDown, size, fade(ink));
+                egui::Image::from_texture(egui::load::SizedTexture::new(
+                    tex.id(),
+                    egui::Vec2::splat(size),
+                ))
+            }
+            None => image(ui, Icon::ChevronDown, size),
+        };
+        let icon = if frame.faded {
+            icon.tint(v.disable(egui::Color32::WHITE))
+        } else {
+            icon
+        };
+        icon.paint_at(ui, at);
+    }
+    resp
+}
+
+/// How strong the hover tint of a [`joined_chevron`] is.
+const HOVER_TINT: f32 = 0.18;
+
 /// The heading of a section of the list. Align also asks what to line up
 /// with; switching it switches the rows under it at once.
 fn heading(ui: &mut Ui, section: Section, st: &mut PrepareState) {

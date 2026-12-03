@@ -1759,14 +1759,8 @@ pub fn send_button(
         // The two parts touch: one button to the eye.
         ui.spacing_mut().item_spacing.x = 0.0;
         let main = send_main(ui, snap, gate, w - metrics::SPLIT_CHEVRON, t, actions);
-        send_chevron(
-            ui,
-            snap,
-            gate.is_ok() || selected.is_ok(),
-            selected,
-            t,
-            actions,
-        );
+        let filled = gate.is_ok() || selected.is_ok();
+        send_chevron(ui, snap, filled, gate.is_err(), selected, t, actions);
         main
     })
     .inner
@@ -1783,13 +1777,23 @@ pub const CUT_SELECTED: &str = "Cut selected only";
 pub use flatcraft_engine::commands::job::NOTHING_SELECTED;
 /// Why Cut selected only is dimmed while nothing selected is cut.
 pub use flatcraft_engine::job::NOTHING_SELECTED_IS_CUT as NOTHING_SELECTED_CUT;
-/// Why Cut selected only is dimmed for a simulator.
-pub use flatcraft_engine::unlocked::SIMULATOR_WHOLE;
+/// Why Cut selected only is dimmed for a simulator. The engine refuses
+/// it with its own text for agents (`unlocked::SIMULATOR_WHOLE`), which
+/// have no Cut bar to look at.
+pub const SIMULATOR_WHOLE: &str =
+    "The simulator plays the whole job. Pick a machine in the Cut bar to cut just the selection.";
+
+/// The card of Cut selected only while nothing is selected (its reason,
+/// [`NOTHING_SELECTED`], says what to do).
+pub const CUT_SELECTED_NONE_CARD: &str = "Cuts only what you selected in Prepare, once. Skip cutting stays as it is on every object. A test pattern cut this way is left out of your next full Send.";
 
 /// The card of Cut selected only, naming what it cuts: up to three names,
 /// then how many more ("Rocket, Tag 1, Tag 2 and 3 more").
 pub fn cut_selected_card(names: &[String]) -> String {
     let n = names.len();
+    if n == 0 {
+        return CUT_SELECTED_NONE_CARD.to_string();
+    }
     let count = if n == 1 {
         "1 object".to_string()
     } else {
@@ -1840,14 +1844,15 @@ pub fn selected_gate(_st: &CutState, snap: &Snapshot) -> Result<(), &'static str
     if p.transport == TransportSpec::Simulator {
         return Err(SIMULATOR_WHOLE);
     }
+    // USB before the machine, as the Send button says it.
+    if matches!(p.transport, TransportSpec::Usb { .. }) {
+        return Err(USB_SOON);
+    }
     if snap.choice.machine.is_none() {
         return Err(NO_MACHINE);
     }
     if let Some(why) = snap.send_rest {
         return Err(why);
-    }
-    if matches!(p.transport, TransportSpec::Usb { .. }) {
-        return Err(USB_SOON);
     }
     let picked = selected_objects(snap);
     if picked.is_empty() {
@@ -1912,40 +1917,44 @@ fn cut_selected_item(
 }
 
 /// The chevron part of the Send button: [`metrics::SPLIT_CHEVRON`] wide,
-/// as tall as the button, in the cut magenta while `filled`, with a
-/// hairline on its left like the ribbon's split buttons. A click opens
-/// the Send menu.
+/// as tall as the button, joined to the main part. In the cut magenta
+/// while `filled` (Send or Cut selected only can be pressed), else framed
+/// like the plain main part, faded with it while it is `dimmed`. A click
+/// opens the Send menu.
 fn send_chevron(
     ui: &mut Ui,
     snap: &Snapshot,
     filled: bool,
+    dimmed: bool,
     selected: Result<(), &'static str>,
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
-    // The fill goes under the chevron the part paints itself.
-    let slot = ui.painter().add(egui::Shape::Noop);
-    let r = super::groups::chevron(ui, SEND_MENU, true, metrics::CONTROL);
     let (fill, ink) = t.cut_button();
-    if filled {
-        let radius = ui.visuals().widgets.inactive.corner_radius;
-        ui.painter()
-            .set(slot, egui::Shape::rect_filled(r.rect, radius, fill));
-        // The chevron again in the dark ink of the main part.
-        let size = metrics::ICON_SMALL;
-        let tex =
-            super::icons::texture_colored(ui.ctx(), super::icons::Icon::ChevronDown, size, ink);
-        let at = Rect::from_center_size(r.rect.center(), Vec2::splat(size));
-        egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), Vec2::splat(size)))
-            .paint_at(ui, at);
-    }
+    let plain = ui.visuals().widgets.inactive;
+    let frame = if filled {
+        super::groups::ChevronFrame {
+            fill,
+            stroke: Stroke::NONE,
+            ink: Some(ink),
+            faded: false,
+        }
+    } else {
+        super::groups::ChevronFrame {
+            fill: plain.weak_bg_fill,
+            stroke: plain.bg_stroke,
+            ink: None,
+            faded: dimmed,
+        }
+    };
+    let r = super::groups::joined_chevron(ui, SEND_MENU, metrics::CONTROL, frame);
     // A hairline between the two parts.
     let line = r.rect.shrink2(Vec2::new(0.0, metrics::SPACE_4));
-    let border = if filled { ink } else { t.border };
+    let colour = if filled { ink } else { t.border };
     ui.painter().vline(
         line.left(),
         line.y_range(),
-        Stroke::new(metrics::HAIRLINE, border.gamma_multiply(0.5)),
+        Stroke::new(metrics::HAIRLINE, colour.gamma_multiply(0.5)),
     );
     super::groups::card(&r, SEND_MENU, SEND_MENU_CARD, None, false);
     egui::Popup::menu(&r)
@@ -1989,7 +1998,9 @@ fn send_main(
             RichText::new(shown.as_str())
         },
     )
-    .min_size(Vec2::new(w, metrics::CONTROL));
+    .min_size(Vec2::new(w, metrics::CONTROL))
+    // Square where the chevron part joins it.
+    .corner_radius(super::groups::main_part_corners(ui));
     if ready {
         button = button.fill(fill).stroke(egui::Stroke::new(1.0, fill));
     }

@@ -616,15 +616,40 @@ pub fn left_out_text(name: &str) -> String {
     )
 }
 
+/// The left-out card's text for the tests `names` (at least one): the
+/// spec's text for one, and for more the first name and how many more
+/// ("'Peel test' and 2 more tests were cut on their own, ...").
+pub fn left_out_text_of(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => left_out_text(one),
+        [a, b] => left_out_many(&format!("'{a}' and '{b}'")),
+        [first, rest @ ..] => left_out_many(&format!("'{first}' and {} more tests", rest.len())),
+    }
+}
+
+/// [`left_out_text_of`] for several tests, named by `who`.
+fn left_out_many(who: &str) -> String {
+    format!(
+        "{who} were cut on their own, so Send leaves them out and cuts the rest. Put them back to cut them with the next Send."
+    )
+}
+
 /// The Cut panel's card while a test was cut on its own with Cut selected
 /// only (`Object::cut_alone`): Send leaves it out, and Put it back
 /// (`job.put_back`) brings every such test back into the next Send. It
-/// names the first of them.
+/// names the first of them and says how many more there are.
 pub fn left_out_card(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
-    let Some(o) = snap.objects.iter().find(|o| o.cut_alone) else {
+    let names: Vec<String> = snap
+        .objects
+        .iter()
+        .filter(|o| o.cut_alone)
+        .map(|o| o.name.clone())
+        .collect();
+    if names.is_empty() {
         return;
-    };
-    let text = left_out_text(&o.name);
+    }
+    let text = left_out_text_of(&names);
     let button = HintButton {
         label: LEFT_OUT_BUTTON,
         card: LEFT_OUT_BUTTON_CARD,
