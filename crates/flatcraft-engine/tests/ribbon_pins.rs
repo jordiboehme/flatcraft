@@ -13,17 +13,18 @@ fn write(dir: &tempfile::TempDir, text: &str) {
     std::fs::write(dir.path().join("preferences.toml"), text).unwrap();
 }
 
-/// The pins of a new install since Task 58, in table order: the buttons
-/// the ribbon showed (Rectangular pattern now in Edit; Move / Copy, the
-/// quarter turns and both mirrors in Transform), Auto arrange and Group
-/// for Arrange. The Files group shows Import, Trace and Reload.
-const NEW_INSTALL: [&str; 22] = [
+/// The pins of a new install, in table order: the buttons the ribbon
+/// showed (Rectangular pattern now in Edit; Move / Copy, the quarter
+/// turns and both mirrors in Transform), Offset in Edit, Auto arrange and
+/// Group for Arrange. The Files group shows Import, Trace and Reload.
+const NEW_INSTALL: [&str; 23] = [
     "import",
     "trace",
     "reload",
     "duplicate",
     "copies",
     "pattern.rectangular",
+    "offset",
     "delete",
     "move_copy",
     "rotate.left",

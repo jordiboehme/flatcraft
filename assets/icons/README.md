@@ -113,6 +113,7 @@ except the two files below.
 | Send to back | send-to-back |
 | Machines (app bar) | printer |
 | Magnet | magnet |
+| Offset | squircle-dashed |
 
 The Align directions "to the cutting area" use the Align icons above. The app draws
 them smaller inside a dashed frame at render time; the files are not changed.

@@ -18,7 +18,7 @@ use super::canvas::{CanvasView, PX_PER_MM_100};
 use super::collapse::Fold;
 use super::help::PrepareKey;
 use super::icons::Icon;
-use super::prepare::{PrepareState, RibbonTab, Snapshot};
+use super::prepare::{ObjView, PrepareState, RibbonTab, Snapshot};
 use super::rails::SidePanel;
 use super::{Action, ribbon};
 use flatcraft_engine::commands::group::ReorderTo;
@@ -69,7 +69,7 @@ pub const GROUPS: [GroupDef; 8] = [
         tab: RibbonTab::Layout,
         title: "Edit",
         icon: Icon::Pencil,
-        description: "Pick what to work on, then copy or remove it: one copy, many copies, or copies in rows or around a centre. The Select and Lasso switches decide what a drag on the empty mat draws: a box or a free shape. Undo takes back any step.",
+        description: "Pick what to work on, then copy, outline or remove it: one copy, many copies, copies in rows or around a centre, or an offset outline. The Select and Lasso switches decide what a drag on the empty mat draws: a box or a free shape. Undo takes back any step.",
         fold: fold(5, Some(7)),
     },
     GroupDef {
@@ -233,6 +233,8 @@ pub enum Act {
     Order(ReorderTo),
     RectangularPattern,
     CircularPattern,
+    /// Opens the Offset card: a linked outline around the selection.
+    Offset,
     AutoArrangePanel,
     AutoArrange,
     ZoomFit,
@@ -368,7 +370,7 @@ use Style::{Big, Small};
 
 /// Every action, in the order of the ribbon and of the lists. The ids are
 /// `flatcraft_engine::prefs::RIBBON_PIN_IDS`, in the same order.
-pub const TOOLS: [Tool; 45] = [
+pub const TOOLS: [Tool; 46] = [
     tool(
         "import",
         Act::Import,
@@ -446,6 +448,18 @@ pub const TOOLS: [Tool; 45] = [
             "Copies around a centre point, like the numbers on a clock.",
         ),
         "Circular",
+    ),
+    labelled(
+        tool(
+            "offset",
+            Act::Offset,
+            "Offset...",
+            Icon::Offset,
+            G::Edit,
+            Big,
+            "Draw a new outline at a set distance around the selection: outside for a sticker border, inside to slim it down, or both sides for a band. The outline follows its original until you detach it. (Not the blade offset: that one lives in your plotter's settings.) Make it so!",
+        ),
+        "Offset",
     ),
     tool(
         "delete",
@@ -823,7 +837,7 @@ pub const TOOLS: [Tool; 45] = [
 /// the one accent part that tells what happens, in the accent colour.
 /// Every other child is ink. Every icon of an action, a group or a
 /// switch has an entry; the framed Align icons use their base icon's.
-pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 58] = [
+pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 59] = [
     (Icon::Import, &[2], &[0, 1]),
     // Like Import: the tray is paper, the arrow (out) the accent.
     (Icon::Export, &[2], &[0, 1]),
@@ -850,6 +864,8 @@ pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 58] = [
     (Icon::DistributeVertical, &[4, 5], &[0, 1, 2, 3]),
     (Icon::RectangularPattern, &[0], &[1, 2]),
     (Icon::CircularPattern, &[1], &[0]),
+    // The dashed outline is all there is: the new outline.
+    (Icon::Offset, &[], &[0, 1, 2, 3, 4, 5, 6, 7]),
     (Icon::Arrange, &[0, 2], &[1, 3]),
     (Icon::ZoomFit, &[], &[0, 1, 2, 3]),
     (Icon::ZoomActual, &[], &[0]),
@@ -1024,6 +1040,7 @@ impl Tool {
             Act::Ungroup => "object.ungroup",
             Act::Order(_) => "object.reorder",
             Act::CircularPattern => "object.circular_copies",
+            Act::Offset => "object.offset",
             Act::AutoArrangePanel | Act::AutoArrange => "arrange.auto",
             _ => return None,
         })
@@ -1104,7 +1121,7 @@ impl Tool {
                 .then_some("Select an object imported from a file first. Only those have a file to read again."),
             // An original and its outline are copied as one.
             Act::Copies | Act::RectangularPattern => {
-                if snap.copies_unit(ids).is_some() {
+                if snap.copy_unit(ids).is_some() {
                     None
                 } else if snap.one_outlined_piece(ids) {
                     Some(COPIES_GROUP_FIRST)
@@ -1112,6 +1129,7 @@ impl Tool {
                     Some("Select one object first. The pattern copies one object at a time.")
                 }
             }
+            Act::Offset => offset_blocked(snap, ids),
             Act::Align(_, AlignTo::Selection) => {
                 (n < 2).then_some("Select 2 or more objects first. They line up with each other.")
             }
@@ -1212,6 +1230,7 @@ impl Tool {
             Act::MoveCopy => arrange::open(st, snap, PanelKind::MoveCopy),
             Act::Rotate => arrange::open(st, snap, PanelKind::Rotate),
             Act::CircularPattern => arrange::open(st, snap, PanelKind::CircularPattern),
+            Act::Offset => arrange::open(st, snap, PanelKind::Offset),
             Act::AutoArrangePanel => arrange::open(st, snap, PanelKind::AutoArrange),
             Act::RotateLeft => push(actions, ribbon::rotate_action(doc_id, &ids, -90.0, each)),
             Act::RotateRight => push(actions, ribbon::rotate_action(doc_id, &ids, 90.0, each)),
@@ -1265,6 +1284,22 @@ impl Tool {
             Act::DebugPanel => *show_debug = !*show_debug,
         }
     }
+}
+
+/// Why Offset is dimmed: nothing selected, or only linked outlines (an
+/// outline is never the source of another; a group counts by its
+/// objects).
+fn offset_blocked(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
+    if ids.is_empty() {
+        return Some("Select the objects to outline first.");
+    }
+    let only_outlines = ids
+        .iter()
+        .flat_map(|id| snap.leaves_of(*id))
+        .all(|l| snap.object(l).is_some_and(ObjView::is_outline));
+    only_outlines.then_some(
+        "These are outlines already. Select the original and offset it again with a bigger distance.",
+    )
 }
 
 /// Why Copies is dimmed for an original with several of its outlines:
@@ -1996,6 +2031,36 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
         "object.circular_copies",
         "linked",
         "The copies share the source, the cut options, the keep mode and the scale with their original. Each keeps its own place, rotation and mirror.",
+    ),
+    (
+        "object.offset",
+        "distance_mm",
+        "How far the outline sits from the edge of the original. 2 to 3 mm makes a good sticker border.",
+    ),
+    (
+        "object.offset",
+        "side",
+        "Where the new outline goes. Outside: around the outside, a bit bigger: a sticker border or a backing piece. Inside: inside the edge, a bit smaller: thinner letters or an inset. Thin parts can disappear. Both sides: two cuts, one outside and one inside: a band that follows the edge, like a frame.",
+    ),
+    (
+        "object.offset",
+        "corners",
+        "Round turns corners into smooth arcs, kind to the blade and easy to peel. Sharp keeps them pointed like the original; a very sharp tip is cut off flat so it does not shoot out. Round is the safe bet for stickers.",
+    ),
+    (
+        "object.offset",
+        "fill_holes",
+        "Ignores the holes of the original, like the middle of an O, so the outline goes only around the outside. Keep it on for stickers that peel off in one piece.",
+    ),
+    (
+        "object.offset",
+        "one_outline",
+        "One outline around everything selected instead of one per object. Pieces closer than twice the distance merge into one shape. Use it for a design made of several pieces that should become one sticker. Together we stand.",
+    ),
+    (
+        "object.offset",
+        "cut_original",
+        "Off: only the outline is cut, and the original shows greyed out as a guide. On: the original is cut too, inside its outline. Later a pen can draw the original while the blade cuts the outline; for now the blade cuts both.",
     ),
     (
         "arrange.auto",

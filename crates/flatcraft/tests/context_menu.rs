@@ -162,9 +162,10 @@ fn name(item: Item) -> String {
     }
 }
 
-const ALL: [Item; 34] = [
+const ALL: [Item; 35] = [
     Item::Duplicate,
     Item::Copies,
+    Item::Offset,
     Item::LinkCopies,
     Item::UnlinkCopies,
     Item::RotateLeft,
@@ -370,6 +371,7 @@ fn the_menu_of_one_object() {
         vec![
             Duplicate,
             Copies,
+            Offset,
             LinkCopies,
             RotateLeft,
             RotateRight,
@@ -455,6 +457,7 @@ fn the_menu_of_two_objects() {
         vec![
             Duplicate,
             Copies,
+            Offset,
             LinkCopies,
             RotateLeft,
             RotateRight,

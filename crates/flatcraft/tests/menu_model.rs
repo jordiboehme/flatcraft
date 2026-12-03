@@ -142,6 +142,7 @@ fn the_menus_and_their_items_come_in_order() {
             "Copies...",
             "Rectangular pattern...",
             "Circular pattern...",
+            "Offset...",
             "Transform >",
             "Arrange >",
             "-",

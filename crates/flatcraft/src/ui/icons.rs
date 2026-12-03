@@ -143,6 +143,8 @@ pub enum Icon {
     Machines,
     /// The Snap switch of the Arrange group.
     Magnet,
+    /// "Offset...": a dashed outline around a shape.
+    Offset,
 }
 
 macro_rules! svg {
@@ -152,7 +154,7 @@ macro_rules! svg {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 99] = [
+    pub const ALL: [Icon; 100] = [
         Icon::Import,
         Icon::Trace,
         Icon::Duplicate,
@@ -252,6 +254,7 @@ impl Icon {
         Icon::WeedBox,
         Icon::Machines,
         Icon::Magnet,
+        Icon::Offset,
     ];
 
     /// The plain icon a framed "to the cutting area" icon is made from.
@@ -317,6 +320,7 @@ impl Icon {
             Icon::PanelLeftClose => svg!("panel-left-close"),
             Icon::Machines => svg!("printer"),
             Icon::Magnet => svg!("magnet"),
+            Icon::Offset => svg!("squircle-dashed"),
             Icon::RotateLeft => svg!("rotate-ccw"),
             Icon::ZoomActual => svg!("percent"),
             Icon::Copies => svg!("copy-plus"),

@@ -31,6 +31,8 @@ use flatcraft_engine::commands::group::ReorderTo;
 pub enum Item {
     Duplicate,
     Copies,
+    /// "Offset...": the Offset card on the objects.
+    Offset,
     LinkCopies,
     UnlinkCopies,
     RotateLeft,
@@ -79,6 +81,7 @@ impl Item {
         let act = match self {
             Item::Duplicate => Act::Duplicate,
             Item::Copies => Act::Copies,
+            Item::Offset => Act::Offset,
             Item::RotateLeft => Act::RotateLeft,
             Item::RotateRight => Act::RotateRight,
             Item::MirrorHorizontal => Act::MirrorHorizontal,
@@ -328,7 +331,7 @@ pub fn items(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Vec<Item>> 
         ]];
     }
 
-    let mut g = vec![Item::Duplicate, Item::Copies];
+    let mut g = vec![Item::Duplicate, Item::Copies, Item::Offset];
     let all_one_group =
         objs[0].link_group.is_some() && objs.iter().all(|o| o.link_group == objs[0].link_group);
     // Linked already: Unlink instead. Objects of different designs can
@@ -497,6 +500,8 @@ pub fn run_item(
             // (see `target`).
             arrange::open(st, snap, arrange::PanelKind::RectangularPattern);
         }
+        // The card works on the selection, which is `ids` by now.
+        Item::Offset => arrange::open(st, snap, arrange::PanelKind::Offset),
         Item::LinkCopies => actions.push(Action::run(doc_id, "object.link", json!({ "ids": ids }))),
         Item::UnlinkCopies => actions.push(Action::run(
             doc_id,

@@ -1392,7 +1392,7 @@ impl Snapshot {
     /// the single unit of `ids`, or, when `ids` are a linked outline's unit
     /// and the units of its sources, the outline's unit, so the outline
     /// comes along. `None` for anything else.
-    pub fn copies_unit(&self, ids: &[u64]) -> Option<u64> {
+    pub fn copy_unit(&self, ids: &[u64]) -> Option<u64> {
         let units = self.units_of(ids);
         if let [one] = units.as_slice() {
             return Some(*one);

@@ -238,7 +238,7 @@ impl Preferences {
 /// Every id `ribbon_pins` can hold, in the order of the ribbon's table
 /// (`flatcraft::ui::tools::TOOLS`). An Align id carries what it lines up
 /// with: `align.left.selection` and `align.left.area` are two pins.
-pub const RIBBON_PIN_IDS: [&str; 45] = [
+pub const RIBBON_PIN_IDS: [&str; 46] = [
     "import",
     "trace",
     "reload",
@@ -247,6 +247,7 @@ pub const RIBBON_PIN_IDS: [&str; 45] = [
     "copies",
     "pattern.rectangular",
     "pattern.circular",
+    "offset",
     "delete",
     "move_copy",
     "rotate",
@@ -288,15 +289,17 @@ pub const RIBBON_PIN_IDS: [&str; 45] = [
 
 /// The pins of a new install, in table order: the buttons the ribbon
 /// showed before pins were there for every group (nothing a person used
-/// disappears), plus Auto arrange and Group for the Arrange group. The
-/// Files group shows Import, Trace and Reload; Export waits in its list.
-const DEFAULT_PINS: [&str; 22] = [
+/// disappears), plus Offset for the Edit group and Auto arrange and Group
+/// for the Arrange group. The Files group shows Import, Trace and Reload;
+/// Export waits in its list.
+const DEFAULT_PINS: [&str; 23] = [
     "import",
     "trace",
     "reload",
     "duplicate",
     "copies",
     "pattern.rectangular",
+    "offset",
     "delete",
     "move_copy",
     "rotate.left",
@@ -316,8 +319,8 @@ const DEFAULT_PINS: [&str; 22] = [
 ];
 
 /// The pins of a new install: the buttons the ribbon showed before pins
-/// were there for every group, so nothing disappears, plus Auto arrange
-/// and Group.
+/// were there for every group, so nothing disappears, plus Offset, Auto
+/// arrange and Group.
 pub fn default_ribbon_pins() -> Vec<String> {
     DEFAULT_PINS.map(String::from).to_vec()
 }

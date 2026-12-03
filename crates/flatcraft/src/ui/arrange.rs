@@ -37,15 +37,17 @@ pub enum PanelKind {
     Rotate,
     RectangularPattern,
     CircularPattern,
+    Offset,
     AutoArrange,
 }
 
 /// Every card.
-pub const KINDS: [PanelKind; 5] = [
+pub const KINDS: [PanelKind; 6] = [
     PanelKind::MoveCopy,
     PanelKind::Rotate,
     PanelKind::RectangularPattern,
     PanelKind::CircularPattern,
+    PanelKind::Offset,
     PanelKind::AutoArrange,
 ];
 
@@ -64,6 +66,7 @@ impl PanelKind {
             PanelKind::Rotate => Act::Rotate,
             PanelKind::RectangularPattern => Act::RectangularPattern,
             PanelKind::CircularPattern => Act::CircularPattern,
+            PanelKind::Offset => Act::Offset,
             PanelKind::AutoArrange => Act::AutoArrangePanel,
         })
     }
@@ -79,6 +82,7 @@ impl PanelKind {
             PanelKind::Rotate => &["object.rotate"],
             PanelKind::RectangularPattern => &["object.copies"],
             PanelKind::CircularPattern => &["object.circular_copies"],
+            PanelKind::Offset => &["object.offset"],
             PanelKind::AutoArrange => &["arrange.auto"],
         }
     }
@@ -98,6 +102,9 @@ impl PanelKind {
             }
             PanelKind::CircularPattern => {
                 "Instances count the original. Only a full turn (360 deg) shares the copies out evenly."
+            }
+            PanelKind::Offset => {
+                "Distance and side of the new outline. The original stays as it is."
             }
             PanelKind::AutoArrange => {
                 "Hidden objects stay where they are. Objects that do not fit stay too."
@@ -164,7 +171,7 @@ impl ArrangePanel {
         // One object, or one whole group; an outline with its sources is
         // copied through the outline, so it comes along.
         let unit = snap
-            .copies_unit(&ids)
+            .copy_unit(&ids)
             .or_else(|| snap.units().first().copied());
         let out = (card.command(), card.params(&ids, unit));
         *self.cache.0.borrow_mut() = Some((key, out.clone()));
@@ -338,12 +345,34 @@ struct PlanKey {
     allow_turning: bool,
 }
 
+/// What packs as one item, as `arrange.auto` has it: the key of each
+/// object of the snapshot (in its order) and the keys chosen to pack. A
+/// whole group packs as one, and a linked outline packs with its sources
+/// (`placement::join_outlines`).
+fn auto_keys(snap: &Snapshot) -> (Vec<ObjectId>, Vec<ObjectId>) {
+    let order: Vec<ObjectId> = snap.objects.iter().map(|o| ObjectId(o.id)).collect();
+    let picked: Vec<ObjectId> = snap.selection.iter().map(|i| ObjectId(*i)).collect();
+    let (mut keys, mut chosen) = placement::auto_keys(&snap.tree, &order, &picked);
+    // In document order, as the command reads them: outlines with a
+    // shared source take the first one's key.
+    let links: Vec<(ObjectId, Vec<ObjectId>)> = snap
+        .objects
+        .iter()
+        .filter_map(|o| {
+            let sources = snap.links.by_outline.get(&o.id)?;
+            Some((
+                ObjectId(o.id),
+                sources.iter().map(|s| ObjectId(*s)).collect(),
+            ))
+        })
+        .collect();
+    placement::join_outlines(&mut keys, &mut chosen, &order, &links);
+    (keys, chosen)
+}
+
 impl PlanKey {
     fn of(snap: &Snapshot, spacing_mm: f64, allow_turning: bool) -> Option<Self> {
-        // What packs as one item, as `arrange.auto` has it.
-        let order: Vec<ObjectId> = snap.objects.iter().map(|o| ObjectId(o.id)).collect();
-        let picked: Vec<ObjectId> = snap.selection.iter().map(|i| ObjectId(*i)).collect();
-        let (keys, units) = placement::auto_keys(&snap.tree, &order, &picked);
+        let (keys, units) = auto_keys(snap);
         let leaves: Vec<(u64, placement::AutoObject<u64>)> = snap
             .objects
             .iter()
@@ -613,16 +642,20 @@ pub fn ghosts_with(
 }
 
 /// The would-be objects of an Auto arrange plan, as [`ghosts`] has them:
-/// a packed group moves all its members, and a turned one first turns
+/// a packed group moves all its members (a linked outline its sources
+/// too, as they pack as one item), and a turned one first turns
 /// about its box centre with the same `placement::auto_turn` as
 /// `arrange.auto`, so the preview is where OK puts them, to the last bit.
 pub fn auto_ghosts(snap: &Snapshot, plan: &placement::AutoPlan<u64>) -> Vec<(u64, Affine)> {
     let mut out = Vec::new();
+    let (keys, _) = auto_keys(snap);
     for (id, d) in plan.moves.iter().copied() {
         let leaves: Vec<&ObjView> = snap
-            .leaves_of(id)
+            .objects
             .iter()
-            .filter_map(|l| snap.object(*l))
+            .zip(&keys)
+            .filter(|(_, k)| k.0 == id)
+            .map(|(o, _)| o)
             .collect();
         let centres: Vec<Point> = leaves.iter().map(|o| o.transform.center_mm).collect();
         let (centres, deg) = match plan.turn_of(&id) {
@@ -687,7 +720,21 @@ pub const SPECIALS: &[Special] = &[
         load: None,
         store: None,
     },
+    Special {
+        name: "one_outline",
+        command: "object.offset",
+        paths: &["one_outline"],
+        labels: &[ONE_OUTLINE_LABEL],
+        owner: "object.offset",
+        draw: draw_one_outline,
+        sync: None,
+        load: None,
+        store: None,
+    },
 ];
+
+/// The label of Offset's One outline switch: the engine's.
+const ONE_OUTLINE_LABEL: &str = "One outline around all";
 
 /// Whether the value `k` is one a special opens with a preference.
 pub fn loaded_by_a_special(k: &str) -> bool {
@@ -704,6 +751,17 @@ fn draw_about(ui: &mut Ui, card: &mut CardState, snap: &Snapshot) {
     };
     let why = (snap.units().len() < 2)
         .then_some("Select 2 or more objects first. One object always turns about its own centre.");
+    tool_card::field_row(ui, &s, card, why);
+}
+
+/// "One outline around all": the switch, dimmed for one object (or one
+/// whole group), which gets one outline anyway.
+fn draw_one_outline(ui: &mut Ui, card: &mut CardState, snap: &Snapshot) {
+    let Some(s) = tool_card::spec("object.offset", "one_outline") else {
+        return;
+    };
+    let why = (snap.units().len() < 2)
+        .then_some("Only one object is selected, so it gets one outline anyway.");
     tool_card::field_row(ui, &s, card, why);
 }
 

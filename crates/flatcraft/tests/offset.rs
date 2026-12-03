@@ -494,3 +494,203 @@ fn copies_of_an_original_with_two_outlines_say_to_group_them() {
         flatcraft::ui::inspector::object::OUTLINE_CUT.ends_with("Change these on the original.")
     );
 }
+
+#[test]
+fn offset_sits_in_edit_after_circular_and_opens_its_card() {
+    let ids: Vec<&str> = flatcraft::ui::tools::GroupId::Edit
+        .tools()
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            "duplicate",
+            "copies",
+            "pattern.rectangular",
+            "pattern.circular",
+            "offset",
+            "delete"
+        ]
+    );
+    assert!(flatcraft_engine::prefs::default_ribbon_pins().contains(&"offset".to_string()));
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    select_none(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    assert!(disabled(&h, "Offset"), "nothing selected");
+    select(&s, &[a]);
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Offset").click();
+    h.run_plan();
+    assert_eq!(
+        app(&h).ui.prepare.panel.as_ref().map(|p| p.kind),
+        Some(arrange::PanelKind::Offset)
+    );
+    for label in [
+        "Distance",
+        "Side",
+        "Corners",
+        "Fill holes",
+        "One outline around all",
+        "Cut the original too",
+    ] {
+        h.get_by_label(label);
+    }
+    assert!(disabled(&h, "One outline around all"), "one unit");
+    h.get_by_label("One outline around all").hover();
+    h.run_plan();
+    assert!(
+        h.query_by_label_contains("Only one object is selected")
+            .is_some()
+    );
+}
+
+#[test]
+fn offset_is_dimmed_for_outlines_alone_and_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let o = offset(&s, &[a], 3.0);
+    select(&s, &[o]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    let snap = snap(&mut h);
+    let t = flatcraft::ui::tools::by_act(flatcraft::ui::tools::Act::Offset);
+    assert_eq!(
+        t.blocked(&snap),
+        Some(
+            "These are outlines already. Select the original and offset it again with a bigger distance."
+        )
+    );
+    assert_eq!(
+        t.blocked_for(&snap, &[]),
+        Some("Select the objects to outline first.")
+    );
+    assert_eq!(t.blocked_for(&snap, &[a]), None);
+    assert!(disabled(&h, "Offset"));
+}
+
+#[test]
+fn ok_is_one_undo_step_and_selects_the_outline_and_cancel_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    select(&s, &[a]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    let before = document_bytes(&s);
+    h.get_by_role_and_label(Role::Button, "Offset").click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, &cancel_name())
+        .click();
+    h.run_plan();
+    assert_eq!(document_bytes(&s), before);
+    let undo = undo_len(&s);
+    h.get_by_role_and_label(Role::Button, "Offset").click();
+    h.run_plan();
+    click_ok(&mut h);
+    assert_eq!(undo_len(&s), undo + 1);
+    let sel = selection(&s);
+    assert_eq!(sel.len(), 1);
+    assert_ne!(sel[0], a);
+}
+
+#[test]
+fn the_card_opens_with_the_values_it_last_ran_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let b = square_at(&s, 80.0);
+    select(&s, &[a]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    h.get_by_role_and_label(Role::Button, "Offset").click();
+    h.run_plan();
+    values(&mut h).set("object.offset", "distance_mm", 5.0);
+    values(&mut h).set("object.offset", "corners", "sharp");
+    click_ok(&mut h);
+    select(&s, &[b]);
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Offset").click();
+    h.run_plan();
+    assert_eq!(
+        values(&mut h).f64("object.offset", "distance_mm"),
+        Some(5.0)
+    );
+    assert_eq!(
+        values(&mut h).str("object.offset", "corners"),
+        Some("sharp")
+    );
+    let stored = flatcraft_engine::prefs::Preferences::load(&app(&h).config_dir);
+    assert_eq!(stored.tool_cards["object.offset distance_mm"], "5.0");
+}
+
+#[test]
+fn the_context_menu_opens_the_offset_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    select(&s, &[a]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    let snap = snap(&mut h);
+    let items = flatcraft::ui::context_menu::items(&snap, &app(&h).ui.prepare, &[a]);
+    use flatcraft::ui::context_menu::Item;
+    assert_eq!(items[0][..3], [Item::Duplicate, Item::Copies, Item::Offset]);
+    assert_eq!(Item::Offset.label(), "Offset...");
+    let mut actions = Vec::new();
+    let st = &mut app_mut(&mut h).ui.prepare;
+    flatcraft::ui::context_menu::run_item(Item::Offset, &snap, st, &[a], &mut actions);
+    assert_eq!(
+        st.panel.as_ref().map(|p| p.kind),
+        Some(arrange::PanelKind::Offset)
+    );
+}
+
+#[test]
+fn the_auto_arrange_preview_packs_an_outline_with_its_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let o = offset(&s, &[a], 3.0);
+    let b = square_at(&s, 80.0);
+    select(&s, &[a, b]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    let sn = snap(&mut h);
+    arrange::open(
+        &mut app_mut(&mut h).ui.prepare,
+        &sn,
+        arrange::PanelKind::AutoArrange,
+    );
+    h.run_plan();
+    let sn = snap(&mut h);
+    let p = app(&h).ui.prepare.panel.clone().unwrap();
+    let ghosts = arrange::ghosts(&sn, &p);
+    let ids: Vec<u64> = ghosts.iter().map(|g| g.0).collect();
+    assert!(
+        ids.contains(&a) && ids.contains(&o) && ids.contains(&b),
+        "{ids:?}"
+    );
+    click_ok(&mut h);
+    let centre = |id: u64| {
+        let g = s.lock().unwrap();
+        g.doc()
+            .document
+            .get(flatcraft_core::document::ObjectId(id))
+            .unwrap()
+            .transform
+            .center_mm
+    };
+    for (id, g) in ghosts {
+        let at = g * kurbo::Point::ZERO;
+        let c = centre(id);
+        assert!(
+            (at.x - c.x).abs() < 1e-9 && (at.y - c.y).abs() < 1e-9,
+            "{id}: preview {at:?}, after OK {c:?}"
+        );
+    }
+}

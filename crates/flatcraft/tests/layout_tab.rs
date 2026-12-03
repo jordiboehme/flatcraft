@@ -96,6 +96,7 @@ fn each_action_is_in_its_group_in_order() {
             "copies",
             "pattern.rectangular",
             "pattern.circular",
+            "offset",
             "delete"
         ]
     );
