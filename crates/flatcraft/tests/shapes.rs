@@ -1089,3 +1089,21 @@ fn hidden_shapes_show_only_inside_and_can_be_shown_again() {
     );
     assert_eq!(inside_id(&h), Some(donkey));
 }
+
+#[test]
+fn going_inside_without_moving_the_pointer_takes_the_handles_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, _) = donkey_and_square(&dir);
+    let mut h = rig(&dir, &s, donkey);
+    select(&s, &[donkey]);
+    h.run_plan();
+    // The pointer rests on the top left handle, then Enter goes inside.
+    let corner = screen_bounds(&h, &s, donkey).left_top();
+    h.hover_at(corner);
+    h.run_plan();
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert_eq!(inside_id(&h), Some(donkey));
+    let before = width(&s, donkey);
+    drag(&mut h, corner, corner - egui::vec2(20.0, 20.0));
+    assert!((width(&s, donkey) - before).abs() < 1e-9);
+}

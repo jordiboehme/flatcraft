@@ -900,6 +900,8 @@ struct HitKey {
     /// The selection and every object's shape (its cached allocation) and
     /// centre, hashed.
     state: u64,
+    /// The object one is inside: it has no handles there.
+    inside: Option<u64>,
 }
 
 impl HitKey {
@@ -920,6 +922,7 @@ impl HitKey {
             view: *view,
             at,
             state: h.finish(),
+            inside: snap.inside.as_ref().map(|v| v.id),
         }
     }
 }

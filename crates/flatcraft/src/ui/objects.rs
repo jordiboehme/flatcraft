@@ -1018,7 +1018,7 @@ fn object_row(
             }
             if editing {
                 note(ui, EDITING_NOTE, EDITING_NOTE_CARD, t);
-            } else if let Some(n) = o.shapes.map(|c| c.hidden).filter(|n| *n > 0) {
+            } else if let Some(n) = o.shapes.map(|c| c.hidden).filter(|n| *n > 0 && !waits) {
                 note(ui, &format!("{n} hidden"), HIDDEN_NOTE_CARD, t);
             }
             let src = &st.sources;
