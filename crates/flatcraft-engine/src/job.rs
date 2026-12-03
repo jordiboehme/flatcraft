@@ -528,9 +528,10 @@ pub struct JobObject {
     /// hidden object, one the person set to skip, and an original a linked
     /// outline greys. The one value every reader of the input goes by.
     pub cut_enabled: bool,
-    /// The linked outline (id and name) that leaves this original uncut
-    /// ([`crate::offset::links::greyed`]); `None` when no outline greys it.
-    pub greyed_by: Option<(ObjectId, String)>,
+    /// The linked outline (id, name and what it does on the cut) that
+    /// leaves this original uncut ([`crate::offset::links::greyed`]);
+    /// `None` when no outline greys it.
+    pub greyed_by: Option<crate::offset::links::GreyedBy>,
     pub transform: Transform,
     pub local_bounds: kurbo::Rect,
     pub cut: CutOptions,
@@ -1009,7 +1010,7 @@ impl JobInput {
                 cut_enabled: crate::offset::links::is_cut(o, &greyed),
                 greyed_by: greyed
                     .get(&o.id)
-                    .map(|g| (*g, doc.get(*g).map(|x| x.name.clone()).unwrap_or_default())),
+                    .map(|g| crate::offset::links::GreyedBy::of(doc, *g)),
                 transform: o.transform,
                 local_bounds: o.local_bounds,
                 cut: o.cut,
@@ -1334,14 +1335,21 @@ pub(crate) fn build_planned_with(
             ));
             continue;
         }
-        if let Some((_, outline)) = &o.greyed_by {
+        if let Some(by) = &o.greyed_by {
             facts.greyed.push(o.id);
             choice_warnings += 1;
-            warnings.push(format!(
-                "'{}' is not cut itself: its outline '{}' is cut instead.",
-                one_line(&o.name),
-                one_line(outline)
-            ));
+            let outline = one_line(&by.name);
+            warnings.push(match by.outline {
+                crate::offset::links::OutlineCut::Cut => format!(
+                    "'{}' is not cut itself: its outline '{outline}' is cut instead.",
+                    one_line(&o.name)
+                ),
+                state => format!(
+                    "'{}' is not cut. {}",
+                    one_line(&o.name),
+                    crate::offset::links::greyed_reason(&outline, state)
+                ),
+            });
             continue;
         }
         if !o.cut_enabled {

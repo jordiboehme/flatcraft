@@ -204,6 +204,95 @@ pub fn is_cut(o: &Object, greyed: &BTreeMap<ObjectId, ObjectId>) -> bool {
     o.visible && o.cut_enabled && !greyed.contains_key(&o.id)
 }
 
+/// What the linked outline that greys an original does on the cut. The
+/// original is never cut, so its reason ([`greyed_reason`]) says whether
+/// the outline is cut in its place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutlineCut {
+    /// The outline is cut instead of the original.
+    Cut,
+    /// The outline is hidden: neither is cut.
+    Hidden,
+    /// The outline is set to skip cutting: neither is cut.
+    Skipped,
+    /// The outline's last build left nothing of it: neither is cut.
+    Empty,
+}
+
+impl OutlineCut {
+    /// The state of an outline that is shown (`visible`), cut when shown
+    /// (`is_cut`, the one rule of [`is_cut`]) with its settings `offset`,
+    /// whose last build may have left nothing. Hidden comes first, then
+    /// skipped, then empty.
+    pub fn from_parts(
+        visible: bool,
+        is_cut: bool,
+        offset: Option<&flatcraft_core::offset::Offset>,
+    ) -> Self {
+        let vanished = offset
+            .and_then(|f| f.basis.0.as_ref())
+            .is_some_and(|b| b.facts.vanished);
+        if !visible {
+            Self::Hidden
+        } else if !is_cut {
+            Self::Skipped
+        } else if vanished {
+            Self::Empty
+        } else {
+            Self::Cut
+        }
+    }
+
+    /// The state of the linked outline `outline` (never greyed itself).
+    pub fn of(outline: &Object) -> Self {
+        Self::from_parts(
+            outline.visible,
+            is_cut(outline, &BTreeMap::new()),
+            outline.offset.as_ref(),
+        )
+    }
+}
+
+/// The linked outline that leaves an original uncut ([`greyed`]): its id,
+/// its name and what it does on the cut.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GreyedBy {
+    pub id: ObjectId,
+    pub name: String,
+    pub outline: OutlineCut,
+}
+
+impl GreyedBy {
+    /// The outline `id` of `doc` that greys an original.
+    pub fn of(doc: &Document, id: ObjectId) -> Self {
+        let o = doc.get(id);
+        Self {
+            id,
+            name: o.map(|o| o.name.clone()).unwrap_or_default(),
+            outline: o.map_or(OutlineCut::Cut, OutlineCut::of),
+        }
+    }
+}
+
+/// Why a greyed original is not cut, for the job's warning and the
+/// window's hover cards alike: `outline` is the greying outline's name.
+pub fn greyed_reason(outline: &str, state: OutlineCut) -> String {
+    match state {
+        OutlineCut::Cut => format!(
+            "Its outline '{outline}' is cut instead. Switch on 'Cut the original too' on the outline to cut both."
+        ),
+        OutlineCut::Hidden => format!(
+            "Its outline '{outline}' is hidden, so neither is cut. Show the outline, or switch on 'Cut the original too' on it."
+        ),
+        OutlineCut::Skipped => format!(
+            "Its outline '{outline}' is set to skip cutting, so neither is cut. Turn the outline's cut back on, or switch on 'Cut the original too' on it."
+        ),
+        OutlineCut::Empty => format!(
+            "Its outline '{outline}' has nothing left to cut, so neither is cut. Change the outline's distance or side, or switch on 'Cut the original too' on it."
+        ),
+    }
+}
+
 /// Makes the linked outline `id` a plain shape: it stops following, and its
 /// shape, place, name and cache bytes stay (its local mm are [`rebase`]d,
 /// so it matches its cache SVG). So that what is cut stays the same, every

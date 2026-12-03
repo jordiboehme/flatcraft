@@ -472,6 +472,30 @@ fn a_greyed_original_of_a_hidden_or_skipped_outline_says_neither_is_cut() {
 }
 
 #[test]
+fn a_greyed_original_of_an_empty_outline_says_neither_is_cut_like_the_job() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let o = offset(&s, &[a], 3.0);
+    run(
+        &s,
+        "object.set_offset",
+        json!({ "id": o, "side": "inside", "distance_mm": 10 }),
+    );
+    run(&s, "object.scale", json!({ "ids": [a], "factor": 0.2 }));
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    let got = snap(&mut h);
+    let want = cutview::greyed_empty_reason("square outline");
+    assert_eq!(got.nothing_cut.get(&a).unwrap(), &want);
+    assert!(!want.contains('\u{2014}') && want.contains("neither is cut"));
+    // The job's warning says the same words.
+    let job = run(&s, "job.preview", json!({}));
+    assert!(job["warnings"].to_string().contains(&want), "{job}");
+}
+
+#[test]
 fn copies_of_an_original_with_two_outlines_say_to_group_them() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);

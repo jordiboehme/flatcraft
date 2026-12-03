@@ -7,6 +7,7 @@ mod common;
 use common::run;
 use flatcraft_core::document::ObjectId;
 use flatcraft_engine::job::{JobInput, JobObject};
+use flatcraft_engine::offset::links::OutlineCut;
 use flatcraft_engine::session::Session;
 use serde_json::json;
 
@@ -46,7 +47,11 @@ fn a_greyed_original_is_not_cut_and_not_exported_and_says_why() {
     let objs = job_objects(&s);
     let src = objs.iter().find(|x| x.id.0 == a).unwrap();
     assert!(!src.cut_enabled);
-    assert_eq!(src.greyed_by, Some((ObjectId(o), "a outline".to_string())));
+    let by = src.greyed_by.as_ref().unwrap();
+    assert_eq!(
+        (by.id, by.name.as_str(), by.outline),
+        (ObjectId(o), "a outline", OutlineCut::Cut)
+    );
     let outline = objs.iter().find(|x| x.id.0 == o).unwrap();
     assert!(outline.cut_enabled && outline.greyed_by.is_none());
     assert!(
@@ -579,4 +584,68 @@ fn one_outline_can_have_lost_parts_and_a_thin_band() {
     assert!(c.iter().any(|c| c == "offset_band_thin"), "{c:?}");
     let i = issue(&mut s, "offset_parts_lost").expect("parts lost");
     assert_eq!(i["message"], "2 parts of 'two' have no outline.");
+}
+
+/// The job's warnings of `s`, with a plain square beside so there is
+/// always something to cut.
+fn warnings(s: &mut Session) -> Vec<String> {
+    let r = run(s, "job.preview", json!({}));
+    r["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w.as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn the_greyed_warning_says_what_the_outline_does() {
+    use flatcraft_engine::offset::links::greyed_reason;
+    for state in [OutlineCut::Hidden, OutlineCut::Skipped, OutlineCut::Empty] {
+        let d = common::dirs();
+        let mut s = common::session(&d);
+        square(&mut s, "b", 10.0, 100.0, 20.0);
+        let a = square(&mut s, "a", 20.0, 20.0, 20.0);
+        let side = if state == OutlineCut::Empty {
+            "inside"
+        } else {
+            "outside"
+        };
+        let o = run(
+            &mut s,
+            "object.offset",
+            json!({ "ids": [a], "distance_mm": 3, "side": side }),
+        )["created"][0]
+            .as_u64()
+            .unwrap();
+        match state {
+            OutlineCut::Hidden => {
+                run(
+                    &mut s,
+                    "object.set_visible",
+                    json!({ "ids": [o], "visible": false }),
+                );
+            }
+            OutlineCut::Skipped => {
+                run(&mut s, "object.set_cut", json!({ "ids": [o], "cut": false }));
+            }
+            _ => {
+                run(&mut s, "object.scale", json!({ "ids": [a], "factor": 0.2 }));
+            }
+        }
+        let src = job_objects(&s).into_iter().find(|x| x.id.0 == a).unwrap();
+        let by = src.greyed_by.expect("still greyed");
+        assert_eq!((by.id, by.outline), (ObjectId(o), state));
+        let w = warnings(&mut s);
+        let reason = greyed_reason("a outline", state);
+        assert!(
+            w.iter().any(|w| w.starts_with("'a' is not cut") && w.contains(&reason)),
+            "{state:?}: {w:?}"
+        );
+        assert!(
+            w.iter().all(|w| !w.contains("is cut instead")),
+            "{state:?}: {w:?}"
+        );
+        assert!(!reason.contains('\u{2014}'));
+    }
 }

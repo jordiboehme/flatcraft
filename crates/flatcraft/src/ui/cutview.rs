@@ -21,6 +21,7 @@ use flatcraft_core::geometry::CutPath;
 use flatcraft_core::transform::Transform;
 use flatcraft_engine::cutgeom::{CutGeometry, CutPiece};
 use flatcraft_engine::job::{JobInput, JobObject};
+use flatcraft_engine::offset::links::{self, OutlineCut};
 
 use super::prepare::ObjView;
 
@@ -286,34 +287,36 @@ impl Shown {
 }
 
 /// Why a greyed original is not cut: its linked outline `outline` (the
-/// outline's name) is cut instead.
+/// outline's name) is cut instead. The engine's words
+/// ([`flatcraft_engine::offset::links::greyed_reason`]), as the job's
+/// warning says them.
 pub fn greyed_reason(outline: &str) -> String {
-    format!(
-        "Its outline '{outline}' is cut instead. Switch on 'Cut the original too' on the outline to cut both."
-    )
+    links::greyed_reason(outline, OutlineCut::Cut)
 }
 
 /// Why a greyed original is not cut while its outline `outline` is
 /// hidden: neither is cut.
 pub fn greyed_hidden_reason(outline: &str) -> String {
-    format!(
-        "Its outline '{outline}' is hidden, so neither is cut. Show the outline, or switch on 'Cut the original too' on it."
-    )
+    links::greyed_reason(outline, OutlineCut::Hidden)
 }
 
 /// Why a greyed original is not cut while its outline `outline` is set
 /// to skip cutting: neither is cut.
 pub fn greyed_skipped_reason(outline: &str) -> String {
-    format!(
-        "Its outline '{outline}' is set to skip cutting, so neither is cut. Turn the outline's cut back on, or switch on 'Cut the original too' on it."
-    )
+    links::greyed_reason(outline, OutlineCut::Skipped)
+}
+
+/// Why a greyed original is not cut while its outline `outline` has
+/// nothing left to cut: neither is cut.
+pub fn greyed_empty_reason(outline: &str) -> String {
+    links::greyed_reason(outline, OutlineCut::Empty)
 }
 
 /// The greyed originals of `objects` (`ObjView::is_greyed`), each with
-/// why: [`greyed_reason`], or while the greying outline is not cut
-/// itself [`greyed_hidden_reason`] or [`greyed_skipped_reason`]. They
-/// are drawn faint whether there is a cut geometry or not, and this
-/// reason comes before any other.
+/// why: the engine's [`links::greyed_reason`] for what the greying
+/// outline does on the cut ([`OutlineCut::from_parts`], the engine's own
+/// order). They are drawn faint whether there is a cut geometry or not,
+/// and this reason comes before any other.
 pub fn greyed_reasons(objects: &[ObjView]) -> HashMap<u64, String> {
     if !objects.iter().any(ObjView::is_greyed) {
         return HashMap::new();
@@ -328,14 +331,12 @@ pub fn greyed_reasons(objects: &[ObjView]) -> HashMap<u64, String> {
         .filter(|o| o.is_greyed())
         .filter_map(|o| {
             let outline = outlines.get(&o.greyed_by?)?;
-            let why = if !outline.visible {
-                greyed_hidden_reason(&outline.name)
-            } else if !outline.is_cut() {
-                greyed_skipped_reason(&outline.name)
-            } else {
-                greyed_reason(&outline.name)
-            };
-            Some((o.id, why))
+            let state = OutlineCut::from_parts(
+                outline.visible,
+                outline.is_cut(),
+                outline.offset.as_ref(),
+            );
+            Some((o.id, links::greyed_reason(&outline.name, state)))
         })
         .collect()
 }
