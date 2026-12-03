@@ -136,9 +136,14 @@ fn step(doc: &Document, index: usize) -> Step {
         return Step::Build;
     }
     if built.facts.vanished {
-        // An outline with nothing in it has no box to carry; a rigid move
-        // of its sources leaves it empty.
-        return Step::Leave;
+        // An outline with nothing in it has no box to carry, and a rigid
+        // move of its sources leaves it empty: it keeps the transform last
+        // written, also when a command moved it by itself.
+        return if o.transform == built.transform {
+            Step::Leave
+        } else {
+            Step::Carry(built.transform)
+        };
     }
     Step::Carry(transform_of(d0, o.local_bounds))
 }

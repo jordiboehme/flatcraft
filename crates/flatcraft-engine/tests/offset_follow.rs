@@ -154,6 +154,11 @@ fn a_hundred_turns_and_flips_leave_no_drift() {
         }
     }
     let carried = placed_box(&s, o);
+    let centre = placed_box(&s, a).center();
+    assert!(
+        (carried.center() - centre).hypot() < 1e-6,
+        "{carried:?} {centre:?}"
+    );
     // A fresh build from the source as it is now.
     let doc = &s.doc().document;
     let src = doc.get(ObjectId(a)).unwrap();
@@ -247,6 +252,33 @@ fn deleting_sources_rebuilds_then_detaches_in_the_same_step() {
         s.doc().document.get(ObjectId(o)).unwrap().offset.is_some(),
         "undo links it again"
     );
+    let r = run(&mut s, "edit.redo", json!({}));
+    assert!(
+        s.doc().document.get(ObjectId(o)).unwrap().offset.is_none(),
+        "redo detaches it again: {r}"
+    );
+    let again = placed_box(&s, o);
+    assert!(
+        (again.center() - placed.center()).hypot() < 1e-9,
+        "{again:?}"
+    );
+}
+
+/// An outline that vanished (Inside, deeper than the shape) keeps the
+/// transform last written: a rigid move of its source leaves it alone, and
+/// a move of the outline itself is put back.
+#[test]
+fn a_vanished_outline_keeps_its_transform() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 10.0, 50.0, 50.0);
+    let o = outline_of(&mut s, &[a], 6.0, Side::Inside);
+    let t = s.doc().document.get(ObjectId(o)).unwrap().transform;
+    assert!(geometry(&s, o).is_empty(), "nothing is left inside");
+    run(&mut s, "object.move", json!({ "ids": [a], "dx_mm": 4.0 }));
+    assert_eq!(s.doc().document.get(ObjectId(o)).unwrap().transform, t);
+    run(&mut s, "object.move", json!({ "ids": [o], "dx_mm": 4.0 }));
+    assert_eq!(s.doc().document.get(ObjectId(o)).unwrap().transform, t);
 }
 
 #[test]

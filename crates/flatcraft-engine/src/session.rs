@@ -1330,7 +1330,23 @@ impl Session {
         if result.is_ok() {
             // Linked outlines follow their sources; one whose last source
             // is gone is a plain shape now, and the reply says so.
-            let followed = crate::offset::follow::follow(&mut self.docs[index].document);
+            // A panic here is a panic of the command: the document goes
+            // back to how it was.
+            let document = &mut self.docs[index].document;
+            let followed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let followed = crate::offset::follow::follow(document);
+                #[cfg(test)]
+                if tests::PANIC_IN_FOLLOW.with(std::cell::Cell::get) {
+                    panic!("test: the follow pass panics after it ran");
+                }
+                followed
+            }));
+            let Ok(followed) = followed else {
+                let state = &mut self.docs[index];
+                state.restore_document(before);
+                state.prune_selection();
+                return Err(internal_error(command.id()));
+            };
             if !followed.detached.is_empty()
                 && let Ok(serde_json::Value::Object(reply)) = &mut result
             {
@@ -1580,6 +1596,8 @@ mod tests {
         pub(super) static SOURCE_COMPARES: Cell<usize> = const { Cell::new(0) };
         /// The command that panics right after it ran (it did all its work).
         pub(super) static PANIC_AFTER: Cell<Option<&'static str>> = const { Cell::new(None) };
+        /// The follow pass panics right after it ran.
+        pub(super) static PANIC_IN_FOLLOW: Cell<bool> = const { Cell::new(false) };
     }
 
     const SQUARE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><rect x="20" y="20" width="30" height="30"/></svg>"#;
@@ -1619,6 +1637,68 @@ mod tests {
 
     fn ids(s: &Session) -> Vec<u64> {
         s.docs.iter().map(DocState::id).collect()
+    }
+
+    /// A panic in the follow pass is a panic of the command: the document
+    /// is as it was, no undo step is recorded, and the next command works.
+    #[test]
+    fn a_panicking_follow_pass_puts_the_document_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = two_documents(&dir);
+        ok(&mut s, "document.switch", serde_json::json!({ "index": 0 }));
+        let sq = s.doc().document.objects[0].id;
+        let doc = &mut s.doc_mut().document;
+        let o = doc.add(
+            "outline".into(),
+            Source::Svg {
+                name: "offset.svg".into(),
+                bytes: std::sync::Arc::from(vec![]),
+            },
+            vec![],
+        );
+        doc.get_mut(o).unwrap().offset = Some(flatcraft_core::offset::Offset {
+            sources: vec![flatcraft_core::offset::OffsetSource { object: sq }],
+            distance_mm: 3.0,
+            side: flatcraft_core::offset::Side::Outside,
+            corners: flatcraft_core::offset::Corners::Round,
+            fill_holes: true,
+            cut_original: false,
+            basis: Default::default(),
+        });
+        ok(
+            &mut s,
+            "object.rename",
+            serde_json::json!({ "id": o.0, "name": "outline" }),
+        );
+        let (before, undo, dirty) = (
+            s.doc().document.clone(),
+            s.doc().undo.undo_len(),
+            s.doc().dirty,
+        );
+        let mv = serde_json::json!({ "ids": [sq.0], "dx_mm": 5.0 });
+        PANIC_IN_FOLLOW.with(|p| p.set(true));
+        let e = s
+            .execute("object.move", mv.clone(), Origin::User)
+            .unwrap_err();
+        PANIC_IN_FOLLOW.with(|p| p.set(false));
+        assert!(e.to_string().contains("internal error"), "{e}");
+        assert!(
+            same_document(&s.doc().document, &before),
+            "the document is back"
+        );
+        assert_eq!(s.doc().undo.undo_len(), undo, "no undo step");
+        assert_eq!(s.doc().dirty, dirty);
+        ok(&mut s, "object.move", mv);
+        let doc = &s.doc().document;
+        let (a, b) = (doc.get(sq).unwrap(), doc.get(o).unwrap());
+        let placed = |x| {
+            crate::cutgeom::cut_bounds(x, Default::default())
+                .unwrap()
+                .center()
+        };
+        let gap = placed(a) - placed(b);
+        assert!(gap.hypot() < 1e-6, "the outline follows again: {gap:?}");
+        assert_eq!(s.doc().undo.undo_len(), undo + 1);
     }
 
     #[test]
