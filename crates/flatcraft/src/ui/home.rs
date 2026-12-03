@@ -999,6 +999,25 @@ pub const THROW_IT_AWAY: &str = "Throw it away";
 /// Their cards.
 pub const KEEP_IT_CARD: &str = "Closes this question. The recovered copy stays on Home.";
 pub const THROW_IT_AWAY_CARD: &str = "Deletes the recovered copy for good. There is no undo for it. Your saved project file stays as it is.";
+/// [`THROW_IT_AWAY_CARD`] for a copy without a project file.
+pub const THROW_IT_AWAY_UNSAVED_CARD: &str =
+    "Deletes the recovered copy for good. There is no undo for it.";
+/// The line of the Discard question for a copy with a project file.
+pub const DISCARD_BODY: &str = "There is no undo for it. Your saved project file stays as it is.";
+/// The line of the Discard question for a copy without one.
+pub const DISCARD_UNSAVED_BODY: &str = "There is no undo for it.";
+
+/// The card of a recovered row.
+pub fn recovered_row_card(entry: &flatcraft_engine::recovery::Entry) -> String {
+    let name = &entry.name;
+    match &entry.original {
+        Some(path) => format!(
+            "A copy of {name} with changes that were never saved. Its project file: {}",
+            path.display()
+        ),
+        None => format!("A copy of {name} that has no project file yet."),
+    }
+}
 
 /// The Discard question's title.
 pub fn discard_question(name: &str) -> String {
@@ -1029,11 +1048,16 @@ pub fn recovered_line(now: u64, saved: u64) -> String {
 
 /// Reads the copies a crash left behind again (none without autosave:
 /// they could not be opened).
+/// A copy whose Open runs or waits is left out: it is on its way to a
+/// tab, and a second click would only find it gone.
 pub fn refresh_recovered(app: &mut FlatCraftApp) {
-    app.ui.home.recovered = match &app.autosave.instance {
+    let mut list = match &app.autosave.instance {
         Some(own) => flatcraft_engine::recovery::found(&app.config_dir, Some(own.dir())),
         None => Vec::new(),
     };
+    let opening = app.long.recovering();
+    list.retain(|r| !opening.contains(r));
+    app.ui.home.recovered = list;
 }
 
 /// The recovered copies, one row each: the picture, the name, when it
@@ -1055,7 +1079,7 @@ fn recovered(
         .stroke(egui::Stroke::new(1.0, t.border))
         .corner_radius(t.ribbon_radius)
         .show(ui, |ui| {
-            ui.set_width(width - 2.0);
+            ui.set_width(width - 2.0 * metrics::HAIRLINE);
             ui.spacing_mut().item_spacing.y = 0.0;
             for (i, r) in list.iter().enumerate() {
                 if i > 0 {
@@ -1089,7 +1113,10 @@ fn recovered_row(
     resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, name));
     let painter = ui.painter().clone();
     let tile = Rect::from_min_size(
-        egui::pos2(rect.left() + 10.0, rect.center().y - THUMB_BOX / 2.0),
+        egui::pos2(
+            rect.left() + metrics::SPACE_12,
+            rect.center().y - THUMB_BOX / 2.0,
+        ),
         Vec2::splat(THUMB_BOX),
     );
     picture(ui, &painter, t, tile, thumb, false);
@@ -1105,14 +1132,15 @@ fn recovered_row(
     let open = discard.translate(Vec2::new(-(button.x + metrics::SPACE_8), 0.0));
 
     let x = tile.right() + metrics::SPACE_12;
-    let text_w = (open.left() - metrics::SPACE_12 - x).max(60.0);
+    let text_w = (open.left() - metrics::SPACE_12 - x).max(metrics::BUTTON_MIN_W);
     let name_g = painter.layout_job(trunc(name, metrics::heading(), t.text, text_w));
     let line = recovered_line(now, r.entry.saved_unix_s);
     let line_g = painter.layout_job(trunc(&line, metrics::secondary(), t.text_dim, text_w));
-    let top = rect.center().y - (name_g.size().y + 2.0 + line_g.size().y) / 2.0;
+    let gap = metrics::SPACE_2;
+    let top = rect.center().y - (name_g.size().y + gap + line_g.size().y) / 2.0;
     painter.galley(egui::pos2(x, top), name_g.clone(), t.text);
     painter.galley(
-        egui::pos2(x, top + name_g.size().y + 2.0),
+        egui::pos2(x, top + name_g.size().y + gap),
         line_g,
         t.text_dim,
     );
@@ -1128,14 +1156,7 @@ fn recovered_row(
         actions.push(Action::DiscardRecovered(i));
     }
 
-    let hint = match &r.entry.original {
-        Some(path) => format!(
-            "A copy of {name} with changes that were never saved. Its project file: {}",
-            path.display()
-        ),
-        None => format!("A copy of {name}, a project that was never saved."),
-    };
-    groups::card(&resp, name, &hint, None, false);
+    groups::card(&resp, name, &recovered_row_card(&r.entry), None, false);
 }
 
 /// "Throw away the recovered '<name>'?": "Keep it" keeps the copy,
@@ -1144,28 +1165,30 @@ pub fn discard_dialog(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut
     let Some(r) = app.ui.home.discard.clone() else {
         return;
     };
+    let saved = r.entry.original.is_some();
     let d = super::dialog::Dialog::new(
         "recovered-discard",
         super::dialog::Kind::Warning,
         discard_question(&r.entry.name),
     )
     .about(r.doc_id)
-    .body("There is no undo for it. Your saved project file stays as it is.")
+    .body(if saved {
+        DISCARD_BODY
+    } else {
+        DISCARD_UNSAVED_BODY
+    })
     .secondary(THROW_IT_AWAY, false)
-    .secondary_hint(THROW_IT_AWAY_CARD)
+    .secondary_hint(if saved {
+        THROW_IT_AWAY_CARD
+    } else {
+        THROW_IT_AWAY_UNSAVED_CARD
+    })
     .cancel(KEEP_IT)
     .cancel_hint(KEEP_IT_CARD);
     let t = app.tokens;
     match d.show(ctx, &t, |_| {}) {
         Some(super::dialog::Answer::Secondary) => {
-            let i = app
-                .ui
-                .home
-                .recovered
-                .iter()
-                .position(|x| *x == r)
-                .unwrap_or(usize::MAX);
-            actions.push(Action::DiscardRecoveredConfirmed(i));
+            actions.push(Action::DiscardRecoveredConfirmed);
         }
         Some(_) => app.ui.home.discard = None,
         None => {}
@@ -1479,6 +1502,9 @@ mod tests {
                 THROW_IT_AWAY,
                 KEEP_IT_CARD,
                 THROW_IT_AWAY_CARD,
+                THROW_IT_AWAY_UNSAVED_CARD,
+                DISCARD_BODY,
+                DISCARD_UNSAVED_BODY,
             ]
             .map(String::from),
         );

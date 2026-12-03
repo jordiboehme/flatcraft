@@ -229,6 +229,19 @@ impl LongJobs {
         usize::from(self.running.is_some()) + self.queue.len()
     }
 
+    /// The recovered copies whose Open runs or waits.
+    pub fn recovering(&self) -> Vec<flatcraft_engine::recovery::Recovered> {
+        self.running
+            .iter()
+            .map(|(j, _)| j)
+            .chain(self.queue.iter())
+            .filter_map(|j| match &j.work {
+                Work::Recover { recovered, .. } => Some(recovered.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// True while a send of the document `doc_id` runs or waits.
     pub fn sending(&self, doc_id: u64) -> bool {
         self.running

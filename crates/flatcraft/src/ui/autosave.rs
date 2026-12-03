@@ -37,6 +37,9 @@ pub struct Autosave {
     worker: Option<Receiver<HashMap<u64, u64>>>,
     /// The documents the running pass writes.
     in_flight: BTreeSet<u64>,
+    /// The panic hook's flush count last seen
+    /// ([`crate::recovery_hook::flushes`]).
+    flushes_seen: u64,
     /// Passes are written within the frame (tests).
     pub inline: bool,
 }
@@ -135,7 +138,18 @@ pub fn pump(app: &mut FlatCraftApp, ctx: &egui::Context) {
 /// (of documents that may have been saved since).
 fn prune(app: &mut FlatCraftApp, dir: &Path, dirty: &BTreeSet<u64>) {
     let a = &mut app.autosave;
-    let flushed = crate::recovery_hook::take_flushed();
+    let flushes = crate::recovery_hook::flushes();
+    let flushed = flushes != a.flushes_seen;
+    a.flushes_seen = flushes;
+    if flushed {
+        // The hook wrote a copy of every dirty document, also of ones no
+        // pass wrote yet: they are tracked now, so their copy goes when
+        // they are saved or closed, and the next pass writes it again
+        // (with the name the window knows).
+        for id in dirty {
+            a.written.entry(*id).or_insert(u64::MAX);
+        }
+    }
     let stale = a
         .written
         .keys()

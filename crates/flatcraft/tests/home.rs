@@ -649,8 +649,10 @@ fn sample_cards_do_not_cover_their_neighbours() {
 // ---------------------------------------------------------------- recovered
 
 use flatcraft::ui::home::{
-    DISCARD_RECOVERED_CARD, KEEP_IT, OPEN_RECOVERED_CARD, RECOVERED, RECOVERED_CARD, THROW_IT_AWAY,
-    discard_question, recovered_gone, recovered_toast,
+    DISCARD_BODY, DISCARD_RECOVERED_CARD, DISCARD_UNSAVED_BODY, KEEP_IT, KEEP_IT_CARD,
+    OPEN_RECOVERED_CARD, RECOVERED, RECOVERED_CARD, THROW_IT_AWAY, THROW_IT_AWAY_CARD,
+    THROW_IT_AWAY_UNSAVED_CARD, discard_question, recovered_gone, recovered_row_card,
+    recovered_toast,
 };
 use flatcraft_engine::recovery;
 
@@ -894,4 +896,109 @@ fn a_recovered_copy_without_a_path_keeps_its_name_in_later_copies() {
     assert_eq!(entry.saved_unix_s, NOW, "written again by autosave");
     assert_eq!(entry.name, "Rocket tags");
     assert_eq!(entry.original, None);
+}
+
+#[test]
+fn the_row_and_the_discard_buttons_have_cards() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    crashed(&dir, out.path());
+    let s = session(&dir);
+    let mut h = recovering(&dir, &s);
+    let entry = app(&h).ui.home.recovered[0].entry.clone();
+    let row_card = recovered_row_card(&entry);
+    assert!(row_card.contains("Rocket tags.flatcraft"), "{row_card}");
+    let row = h.get_by_label("Rocket tags").rect();
+    hover(&mut h, row.left_center() + egui::vec2(80.0, 0.0));
+    assert!(shows(&h, &row_card), "no row card");
+
+    h.get_by_role_and_label(Role::Button, "Discard").click();
+    h.run_plan();
+    assert!(shows(&h, DISCARD_BODY));
+    for (button, card) in [(KEEP_IT, KEEP_IT_CARD), (THROW_IT_AWAY, THROW_IT_AWAY_CARD)] {
+        let at = h
+            .get_all_by_role_and_label(Role::Button, button)
+            .last()
+            .unwrap()
+            .rect()
+            .center();
+        hover(&mut h, at);
+        assert!(shows(&h, card), "no card on {button}");
+    }
+}
+
+#[test]
+fn a_copy_without_a_project_file_never_mentions_one() {
+    let dir = tempfile::tempdir().unwrap();
+    {
+        let gone = session(&dir);
+        common::import_square(&gone);
+        let instance = recovery::claim(dir.path(), 1).unwrap();
+        let st = gone.lock().unwrap();
+        for p in recovery::copies(&st, &Default::default(), NOW - 60) {
+            p.write(instance.dir()).unwrap();
+        }
+    }
+    let s = session(&dir);
+    let mut h = recovering(&dir, &s);
+    let entry = app(&h).ui.home.recovered[0].entry.clone();
+    assert_eq!(entry.original, None);
+    assert!(!recovered_row_card(&entry).contains("project file:"));
+    assert!(!recovered_row_card(&entry).contains("never saved"));
+    let name = entry.name.clone();
+    h.get_by_role_and_label(Role::Button, "Discard").click();
+    h.run_plan();
+    assert!(shows(&h, &discard_question(&name)));
+    assert!(shows(&h, DISCARD_UNSAVED_BODY));
+    assert!(!shows(&h, DISCARD_BODY));
+    let at = h
+        .get_all_by_role_and_label(Role::Button, THROW_IT_AWAY)
+        .last()
+        .unwrap()
+        .rect()
+        .center();
+    hover(&mut h, at);
+    assert!(shows(&h, THROW_IT_AWAY_UNSAVED_CARD));
+    assert!(!shows(&h, THROW_IT_AWAY_CARD));
+}
+
+#[test]
+fn a_focus_while_a_copy_opens_does_not_bring_its_row_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    crashed(&dir, out.path());
+    let s = session(&dir);
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    let wait = std::sync::Mutex::new(wait);
+    let instance = recovery::claim(dir.path(), 2).unwrap();
+    let mut h = harness_with(&dir, s.clone(), |a| {
+        let mut a = a
+            .with_wall_clock(fixed_clock)
+            .with_recovery(Arc::new(instance))
+            .with_inline_autosave();
+        // The open waits until the test lets it go.
+        a.long.set_runner(move |session, work| {
+            let _ = wait.lock().unwrap().recv();
+            flatcraft::ui::long::run(session, work)
+        });
+        a
+    });
+    h.get_by_role_and_label(Role::Button, "Open").click();
+    h.step();
+    h.step();
+    assert!(app(&h).long.busy(), "the open still runs");
+    assert!(app(&h).ui.home.recovered.is_empty(), "the row went");
+    h.event(egui::Event::WindowFocused(true));
+    h.step();
+    assert!(app(&h).ui.home.recovered.is_empty(), "and stays away");
+    go.send(()).unwrap();
+    wait_for_long(&mut h);
+    assert!(s.lock().unwrap().doc().dirty, "it opened");
+    assert!(
+        !app(&h)
+            .ui
+            .toasts
+            .iter()
+            .any(|t| t.text == recovered_gone("Rocket tags"))
+    );
 }

@@ -190,3 +190,60 @@ fn a_normal_exit_removes_the_folder_and_its_lock() {
     assert!(!lock.exists(), "and its lock");
     assert!(app_mut(&mut w.h).autosave.instance.is_none());
 }
+
+#[test]
+fn a_copy_the_panic_hook_wrote_goes_after_a_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = window(&dir);
+    import_square(&w.s);
+    w.h.run_plan();
+    // A caught panic before the first pass: only the hook wrote a copy.
+    assert_eq!(flatcraft::recovery_hook::flush_now(&w.s, &w.copies, 1), 1);
+    w.h.step();
+    assert_eq!(
+        copies(&w.copies).len(),
+        1,
+        "the hook's copy stays while dirty"
+    );
+    let out = tempfile::tempdir().unwrap();
+    w.s.lock()
+        .unwrap()
+        .execute(
+            "project.save",
+            json!({ "path": out.path().join("tags.flatcraft") }),
+            Origin::User,
+        )
+        .unwrap();
+    w.h.step();
+    assert!(copies(&w.copies).is_empty(), "gone in the next frame");
+}
+
+#[test]
+fn a_copy_written_for_a_document_saved_meanwhile_goes_when_it_lands() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let instance = recovery::claim(dir.path(), 1).unwrap();
+    let folder = instance.dir().to_path_buf();
+    let clock = Arc::new(Mutex::new(Instant::now()));
+    let c = clock.clone();
+    let mut h = harness_with(&dir, s.clone(), |a| {
+        a.with_clock(move || *c.lock().unwrap())
+            .with_recovery(Arc::new(instance))
+    });
+    import_square(&s);
+    *clock.lock().unwrap() += Duration::from_secs(31);
+    h.step();
+    // Saved while the pass may still write.
+    let out = tempfile::tempdir().unwrap();
+    s.lock()
+        .unwrap()
+        .execute(
+            "project.save",
+            json!({ "path": out.path().join("tags.flatcraft") }),
+            Origin::User,
+        )
+        .unwrap();
+    common::wait_until(&mut h, |a| a.autosave.writing());
+    h.step();
+    assert!(copies(&folder).is_empty());
+}

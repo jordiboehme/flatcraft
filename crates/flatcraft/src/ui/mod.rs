@@ -430,9 +430,8 @@ pub enum Action {
     DiscardRecovered(usize),
     /// The answer "Throw it away": throws away the copy the question was
     /// asked about ([`home::HomeState::discard`], kept when it was asked,
-    /// so a list read again meanwhile never changes which one). The index
-    /// is the one it had then.
-    DiscardRecoveredConfirmed(usize),
+    /// so a list read again meanwhile never changes which one).
+    DiscardRecoveredConfirmed,
     /// The "+" tab: always a new document.
     NewDocument,
     /// Home's New and Cmd+N: reuse the active document if it is pristine,
@@ -2358,7 +2357,7 @@ impl FlatCraftApp {
             Action::DiscardRecovered(i) => {
                 self.ui.home.discard = self.ui.home.recovered.get(i).cloned();
             }
-            Action::DiscardRecoveredConfirmed(_) => {
+            Action::DiscardRecoveredConfirmed => {
                 if let Some(r) = self.ui.home.discard.take() {
                     if let Err(e) = flatcraft_engine::recovery::discard(&r) {
                         self.toast(Toast::error(format!(
