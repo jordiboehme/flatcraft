@@ -976,3 +976,106 @@ fn an_outline_made_again_by_set_offset_is_carried_on_a_move() {
     );
     assert!((x0(&mut s, o) - (before + 9.0)).abs() < 1e-6);
 }
+
+// ------------------------------------------------------ files and cut options
+
+/// Writes a 20 mm square SVG into `dir` and returns its path.
+fn square_file(dir: &std::path::Path) -> std::path::PathBuf {
+    let file = dir.join("square.svg");
+    std::fs::write(
+        &file,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 20 20"><rect width="20" height="20"/></svg>"#,
+    )
+    .unwrap();
+    file
+}
+
+fn refused_by(s: &mut Session, id: &str, p: Value) -> String {
+    s.execute(id, p, Origin::Agent).unwrap_err().to_string()
+}
+
+#[test]
+fn relink_refuses_an_outline() {
+    use flatcraft_engine::commands::object::OUTLINE_NO_FILE;
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 20.0, 20.0);
+    let o = outline(&mut s, json!({ "ids": [a], "distance_mm": 3 }));
+    let file = square_file(d.out.path());
+    let before = serde_json::to_value(&s.doc().document).unwrap();
+    let e = refused_by(&mut s, "object.relink", json!({ "id": o, "path": file }));
+    assert!(e.contains(OUTLINE_NO_FILE), "{e}");
+    // In a list, it is one failed item and the others still relink.
+    let r = run(
+        &mut s,
+        "object.relink",
+        json!({ "items": [{ "id": o, "path": file }, { "id": a, "path": file }] }),
+    );
+    assert_eq!(r["failed"][0]["id"], o, "{r}");
+    assert!(
+        r["failed"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains(OUTLINE_NO_FILE),
+        "{r}"
+    );
+    assert!(s.doc().document.get(ObjectId(o)).unwrap().link.is_none());
+    assert_ne!(serde_json::to_value(&s.doc().document).unwrap(), before);
+    assert_eq!(
+        OUTLINE_NO_FILE,
+        "An outline is made from its original, not from a file. Detach it first."
+    );
+}
+
+#[test]
+fn reload_refuses_a_named_outline_and_passes_it_by_otherwise() {
+    use flatcraft_engine::commands::object::OUTLINE_NO_FILE;
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 20.0, 20.0);
+    let o = outline(&mut s, json!({ "ids": [a], "distance_mm": 3 }));
+    let file = square_file(d.out.path());
+    run(&mut s, "object.relink", json!({ "id": a, "path": file }));
+    // An outline with a link (a hand-edited file) is never read from it.
+    let link = s.doc().document.get(ObjectId(a)).unwrap().link.clone();
+    s.doc_mut().document.get_mut(ObjectId(o)).unwrap().link = link;
+    let before = serde_json::to_value(&s.doc().document).unwrap();
+    let e = refused_by(&mut s, "object.reload", json!({ "ids": [o] }));
+    assert!(e.contains(OUTLINE_NO_FILE), "{e}");
+    assert_eq!(serde_json::to_value(&s.doc().document).unwrap(), before);
+    let r = run(&mut s, "object.reload", json!({}));
+    for list in ["reloaded", "unchanged", "missing", "failed"] {
+        assert!(
+            !r[list].as_array().unwrap().contains(&json!(o)),
+            "{list}: {r}"
+        );
+    }
+    assert!(
+        r["unchanged"].as_array().unwrap().contains(&json!(a)),
+        "{r}"
+    );
+}
+
+#[test]
+fn a_threshold_on_an_outline_is_refused() {
+    use flatcraft_engine::commands::object::OUTLINE_CUT_FIXED;
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 20.0, 20.0);
+    let o = outline(&mut s, json!({ "ids": [a], "distance_mm": 3 }));
+    let before = serde_json::to_value(&s.doc().document).unwrap();
+    for t in [json!(1.0), json!("blade")] {
+        let e = refused_by(
+            &mut s,
+            "object.set_cut_options",
+            json!({ "ids": [o], "auto_threshold_mm": t }),
+        );
+        assert!(e.contains(OUTLINE_CUT_FIXED), "{e}");
+    }
+    assert_eq!(serde_json::to_value(&s.doc().document).unwrap(), before);
+    run(
+        &mut s,
+        "object.set_cut_options",
+        json!({ "ids": [o], "overcut_mm": 1.0 }),
+    );
+}
