@@ -645,6 +645,17 @@ fn the_shortcuts_page_lists_going_inside_and_out() {
     assert_eq!(rows[1].trigger, help::Trigger::DoubleClick);
     assert_eq!(rows[1].keys(), "Double-click");
     assert_eq!(help::hint(EnterObject), "Enter");
+    // Cmd+A picks every shape inside an object: a second row of Select all,
+    // after the first, so the menus keep "Select all objects".
+    let select_all: Vec<_> = SHORTCUTS
+        .iter()
+        .filter(|s| s.prepare == Some(help::PrepareKey::SelectAll))
+        .collect();
+    assert_eq!(select_all.len(), 2);
+    assert_eq!(select_all[0].what, "Select all objects");
+    assert_eq!(select_all[1].what, "Inside an object: pick every shape");
+    assert_eq!(select_all[1].key(), Some(Key::A));
+    assert_eq!(select_all[1].modifiers, select_all[0].modifiers);
     let esc = SHORTCUTS
         .iter()
         .find(|s| s.prepare == Some(ClearSelection))
@@ -659,4 +670,5 @@ fn the_shortcuts_page_lists_going_inside_and_out() {
     h.get_by_label("Double-click");
     h.get_by_label(rows[0].what);
     h.get_by_label(rows[1].what);
+    h.get_by_label(select_all[1].what);
 }

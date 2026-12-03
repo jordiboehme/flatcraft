@@ -554,7 +554,7 @@ const fn on_double_click(what: &'static str, action: PrepareKey) -> Shortcut {
 /// Every shortcut the app has. The key handler runs the entries with a
 /// `run`, in this order (a Shift variant before its plain key), and the
 /// Shortcuts page of Settings lists all of them.
-pub const SHORTCUTS: [Shortcut; 44] = [
+pub const SHORTCUTS: [Shortcut; 45] = [
     global(
         CMD_SHIFT,
         Key::S,
@@ -600,6 +600,13 @@ pub const SHORTCUTS: [Shortcut; 44] = [
     global(CMD, Key::Y, "Redo", Action::Redo, false),
     global(CMD, Key::Z, "Undo", Action::Undo, true),
     prepare(CMD, Key::A, "Select all objects", PrepareKey::SelectAll),
+    // After the row above: the menus show the first row of a key.
+    prepare(
+        CMD,
+        Key::A,
+        "Inside an object: pick every shape",
+        PrepareKey::SelectAll,
+    ),
     prepare(CMD, Key::I, "Import a design", PrepareKey::Import).for_tool("import"),
     prepare(
         CMD,

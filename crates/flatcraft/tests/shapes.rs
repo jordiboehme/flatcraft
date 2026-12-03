@@ -1945,7 +1945,7 @@ fn break_apart_is_dimmed_with_its_reason() {
     assert_eq!(app(&h).ui.prepare.entered, Some((doc_id(&s), g)));
     assert!(
         toasts(&h).contains(
-            &"Split into 3 parts, kept together in the group 'donkey'. Click a part to move it alone. 1 could not be split and stay as they are."
+            &"Split into 3 parts, kept together in the group 'donkey'. Click a part to move it alone. 1 could not be split and stays as it is."
                 .to_string()
         ),
         "{:?}",
@@ -3038,5 +3038,69 @@ fn the_trace_note_counts_every_change_that_does_not_fit() {
         Some(
             "3 of your shape changes do not fit this trace, so those shapes go back as traced. The preview shows the rest in place."
         )
+    );
+}
+
+#[test]
+fn trace_again_inside_keeps_the_object_inside_and_finds_the_picks_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let png = dir.path().join("donkey.png");
+    picture_png(&png);
+    let donkey = import_file(&s, &png);
+    select(&s, &[donkey]);
+    let mm = |px: f64, py: f64| kurbo::Point::new(px / PICTURE_PX_PER_MM, py / PICTURE_PX_PER_MM);
+    let island_at = mm(100.0, 100.0);
+    let mut h = rig(&dir, &s, donkey);
+    go_inside(&mut h, &s, donkey);
+    let island =
+        |s: &SharedSession| shape(command_pick(s, donkey, island_at.x, island_at.y)[0].0 as usize);
+    let p = at(&h, &s, donkey, island_at.x, island_at.y);
+    click_with(&mut h, p, Modifiers::NONE);
+    assert_eq!(picked(&mut h), vec![island(&s)]);
+    let steps = undo_len(&s);
+
+    // Trace again with a despeckle that removes the speck: the island
+    // stays and is still picked.
+    open_trace(&mut h, &s, donkey);
+    type_into(&mut h, "Despeckle (mm²)", "8");
+    h.run_steps(3); // run: fixed frames, the preview worker keeps repainting
+    step_until(&mut h, "the despeckled preview", |h| {
+        has_preview(h)
+            && app(h)
+                .ui
+                .trace
+                .as_ref()
+                .is_some_and(|d| d.preview.as_ref().unwrap().despeckled > 0)
+    });
+    h.get_by_role_and_label(Role::Button, "Apply").click();
+    h.run_plan();
+    wait_for_long(&mut h);
+
+    assert!(app(&h).ui.trace.is_none(), "Apply closes the dialog");
+    assert_eq!(undo_len(&s), steps + 1, "the trace ran");
+    assert_eq!(inside_id(&h), Some(donkey));
+    assert_eq!(selection(&s), vec![donkey]);
+    assert_eq!(picked(&mut h), vec![island(&s)]);
+}
+
+#[test]
+fn the_break_notice_counts_what_could_not_be_split() {
+    let reply = |skipped: usize| {
+        json!({
+            "broken": [{ "group": 9, "parts": [1, 2] }],
+            "skipped": (0..skipped).map(|n| json!({ "id": n })).collect::<Vec<_>>(),
+        })
+    };
+    let first =
+        "Split into 2 parts, kept together in the group 'tag'. Click a part to move it alone.";
+    assert_eq!(inside::break_notice(&reply(0), "tag"), first);
+    assert_eq!(
+        inside::break_notice(&reply(1), "tag"),
+        format!("{first} 1 could not be split and stays as it is.")
+    );
+    assert_eq!(
+        inside::break_notice(&reply(2), "tag"),
+        format!("{first} 2 could not be split and stay as they are.")
     );
 }

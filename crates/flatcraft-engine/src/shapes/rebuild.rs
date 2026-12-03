@@ -181,6 +181,10 @@ pub fn add_to_reply(reply: &mut serde_json::Value, resets: &[(ObjectId, Reset)])
         return;
     };
     for entry in reset_json(resets).as_array().into_iter().flatten() {
+        // One entry per object, and the first one wins: the command adds
+        // its resets before the end pass does, and its entry counts the
+        // edits the object had before the call. A later entry for the same
+        // object could only count what was left after that reset.
         if !list.iter().any(|e| e["id"] == entry["id"]) {
             list.push(entry.clone());
         }

@@ -279,6 +279,66 @@ fn reload_and_relink_report_shape_edits_reset() {
     assert_eq!(edits(&s, id), 1, "undo brings the edit back");
 }
 
+/// Not an SVG any more: the importer cannot read it.
+const BROKEN: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\"><path d=";
+
+#[test]
+fn a_failed_reload_keeps_the_edits() {
+    let d = dirs();
+    let mut s = session(&d);
+    let path = donkey_file(d.out.path());
+    let id = import_file(&mut s, &path);
+    put_edit(&mut s, id, BELLY, up(2.0), false);
+    let before = placed_rings(&s, id);
+    let edits_before = obj(&s, id).shapes.clone();
+
+    std::fs::write(&path, BROKEN).unwrap();
+    let r = run(&mut s, "object.reload", json!({ "ids": [id] }));
+
+    assert_eq!(r["failed"], json!([id]), "{r}");
+    assert!(r.get("shape_edits_reset").is_none(), "{r}");
+    assert_eq!(obj(&s, id).shapes, edits_before);
+    assert_same_rings(&before, &placed_rings(&s, id));
+    nothing_to_build(&s, id);
+}
+
+#[test]
+fn a_failed_relink_keeps_the_edits() {
+    let d = dirs();
+    let mut s = session(&d);
+    let path = donkey_file(d.out.path());
+    let id = import_file(&mut s, &path);
+    put_edit(&mut s, id, BELLY, up(2.0), false);
+    let before = placed_rings(&s, id);
+    let edits_before = obj(&s, id).shapes.clone();
+    let undo = s.doc().undo.undo_len();
+
+    let other = d.out.path().join("broken.svg");
+    std::fs::write(&other, BROKEN).unwrap();
+    let r = s.execute(
+        "object.relink",
+        json!({ "id": id, "path": other }),
+        flatcraft_engine::session::Origin::User,
+    );
+
+    assert!(r.is_err(), "a broken file fails the call: {r:?}");
+    assert_eq!(s.doc().undo.undo_len(), undo, "no undo step");
+    assert_eq!(obj(&s, id).shapes, edits_before);
+    assert_same_rings(&before, &placed_rings(&s, id));
+    nothing_to_build(&s, id);
+
+    // With items the call goes on and lists the item as failed.
+    let r = run(
+        &mut s,
+        "object.relink",
+        json!({ "items": [{ "id": id, "path": other }] }),
+    );
+    assert_eq!(r["failed"][0]["id"], json!(id), "{r}");
+    assert!(r.get("shape_edits_reset").is_none(), "{r}");
+    assert_eq!(obj(&s, id).shapes, edits_before);
+    assert_same_rings(&before, &placed_rings(&s, id));
+}
+
 #[test]
 fn a_reset_in_a_linked_group_is_reported_for_every_member() {
     let d = dirs();

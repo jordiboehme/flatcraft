@@ -370,3 +370,44 @@ fn same_values_takes_two_damaged_numbers_as_one() {
     c.edits[0].hidden = true;
     assert!(!sample().same_values(&c));
 }
+
+#[test]
+fn share_link_groups_gives_every_member_the_lead_s_edits_with_its_basis() {
+    use flatcraft_core::document::{Document, GroupId, JobSettings, Source};
+    let mut doc = Document::new(JobSettings::single("cameo2", "cardstock", "a4"));
+    let source = Source::Svg {
+        name: "a.svg".into(),
+        bytes: b"<svg/>".to_vec().into(),
+    };
+    let ids: Vec<_> = (0..4)
+        .map(|n| doc.add(format!("m{n}"), source.clone(), vec![]))
+        .collect();
+    for (n, &id) in ids.iter().enumerate() {
+        let o = doc.get_mut(id).unwrap();
+        o.link_group = Some(GroupId(1));
+        // As a project loads them: equal values, each its own copy, no
+        // basis. The lead alone has been built already.
+        let mut e = sample();
+        if n == 0 {
+            e.basis = some_basis();
+        }
+        if n == 3 {
+            e.edits[0].affine[5] = -7.0;
+        }
+        o.shapes = Some(e);
+    }
+
+    let unlinked = doc.share_link_groups();
+
+    assert_eq!(unlinked, vec![ids[3]], "other edits leave the group");
+    let last = doc.get(ids[3]).unwrap();
+    assert!(last.link_group.is_none());
+    assert_eq!(last.shapes.as_ref().unwrap().edits[0].affine[5], -7.0);
+    for &id in &ids[..3] {
+        let o = doc.get(id).unwrap();
+        assert_eq!(o.link_group, Some(GroupId(1)));
+        let e = o.shapes.as_ref().unwrap();
+        assert_eq!(*e, sample(), "member {id:?}");
+        assert!(e.basis.0.is_some(), "member {id:?} takes the lead's basis");
+    }
+}

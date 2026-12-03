@@ -491,7 +491,9 @@ pub fn break_notice(reply: &serde_json::Value, first_group: &str) -> String {
         )
     };
     let skipped = reply["skipped"].as_array().map_or(0, Vec::len);
-    if skipped > 0 {
+    if skipped == 1 {
+        text.push_str(" 1 could not be split and stays as it is.");
+    } else if skipped > 1 {
         text.push_str(&format!(
             " {skipped} could not be split and stay as they are."
         ));

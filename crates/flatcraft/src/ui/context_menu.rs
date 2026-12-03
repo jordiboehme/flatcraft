@@ -174,9 +174,7 @@ impl Item {
             Item::UnlinkFile => {
                 "Forget the file these objects were imported from. The objects stay as they are; FlatCraft no longer watches the file or reads it again. One step to undo."
             }
-            Item::SelectAll => {
-                "Select every visible object on the mat. Inside an object it picks every shape."
-            }
+            Item::SelectAll => "Select every visible object on the mat.",
             Item::ExportSelected => super::export_dialog::SELECTED_HINT,
             _ => unreachable!("the other items are ribbon actions"),
         }
