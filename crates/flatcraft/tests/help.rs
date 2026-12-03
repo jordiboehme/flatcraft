@@ -217,6 +217,33 @@ fn every_prepare_key_does_what_the_shortcuts_page_says() {
         to_prepare(&mut h);
         let undo_before = common::undo_len(&sess);
         let who = format!("{} {}", s.keys(), s.what);
+        // A double-click on an object goes inside it.
+        if s.trigger == help::Trigger::DoubleClick {
+            common::settle(&mut h);
+            let r = common::prepare::screen_bounds(&h, &sess, id);
+            // Two clicks 20 ms apart by the input clock, so egui sees a
+            // double-click whatever the step time.
+            let p = r.center();
+            h.event(egui::Event::PointerMoved(p));
+            h.run_plan();
+            let mut t = h.ctx.input(|i| i.time) + 2.0;
+            for _ in 0..2 {
+                for pressed in [true, false] {
+                    t += 0.02;
+                    h.input_mut().time = Some(t);
+                    h.event(egui::Event::PointerButton {
+                        pos: p,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Modifiers::NONE,
+                    });
+                    h.step();
+                }
+            }
+            h.run_plan();
+            assert!(app(&h).ui.prepare.inside.is_some(), "{who}");
+            continue;
+        }
         // Held while dragging a handle; see `tests/position_size.rs`.
         let Some(key) = s.key() else { continue };
         h.key_press_modifiers(s.modifiers, key);
@@ -232,6 +259,8 @@ fn every_prepare_key_does_what_the_shortcuts_page_says() {
             }
             Key::Delete | Key::Backspace => assert_eq!(objects(), 1, "{who}"),
             Key::Escape => assert_eq!(selection(), 0, "{who}"),
+            // Inside the one selected object, nothing picked.
+            Key::Enter => assert!(app(&h).ui.prepare.inside.is_some(), "{who}"),
             Key::L => assert_eq!(app(&h).ui.prepare.select_tool, SelectTool::Lasso, "{who}"),
             // From the Lasso tool back to Select.
             Key::V => {
@@ -599,4 +628,35 @@ fn every_help_item_has_a_hover_card() {
         h.key_press(Key::Escape);
         h.run_plan();
     }
+}
+
+/// Enter and a double-click go inside an object; Escape leaves it.
+#[test]
+fn the_shortcuts_page_lists_going_inside_and_out() {
+    use help::PrepareKey::{ClearSelection, EnterObject};
+    let rows: Vec<_> = SHORTCUTS
+        .iter()
+        .filter(|s| s.prepare == Some(EnterObject))
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].key(), Some(Key::Enter));
+    assert_eq!(rows[0].modifiers, Modifiers::NONE);
+    assert_eq!(rows[0].tool, Some("edit_shapes"));
+    assert_eq!(rows[1].trigger, help::Trigger::DoubleClick);
+    assert_eq!(rows[1].keys(), "Double-click");
+    assert_eq!(help::hint(EnterObject), "Enter");
+    let esc = SHORTCUTS
+        .iter()
+        .find(|s| s.prepare == Some(ClearSelection))
+        .unwrap();
+    assert_eq!(
+        esc.what,
+        "Close the panel, cancel the lasso, go back to the Select tool, leave the object, leave the group, or clear the selection"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, session(&dir), false);
+    open_shortcuts(&mut h);
+    h.get_by_label("Double-click");
+    h.get_by_label(rows[0].what);
+    h.get_by_label(rows[1].what);
 }

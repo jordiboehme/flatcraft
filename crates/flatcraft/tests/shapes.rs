@@ -1713,3 +1713,562 @@ fn each_object_and_the_rotate_card_follow_the_picks_inside() {
     let v = snap(&mut h).inside.unwrap().view;
     assert!((v.angle_of(&[shape(2)]).unwrap() - 90.0).abs() < 1e-6);
 }
+
+// --------------------------------------------- Break apart, the menus, dimmed
+
+/// One shape, a ring with its hole.
+const LETTER_O: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 20 20">
+<path d="M0 0H20V20H0Z M5 5V15H15V5Z" fill="#000" fill-rule="evenodd"/>
+</svg>"##;
+
+/// Imports [`LETTER_O`] as `name`, moved `dx` mm right and 150 mm down.
+fn import_o(s: &SharedSession, name: &str, dx: f64) -> u64 {
+    let id = run(
+        s,
+        "object.import_svg",
+        json!({ "svg": LETTER_O, "name": name }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        s,
+        "object.move",
+        json!({ "ids": [id], "dx_mm": dx, "dy_mm": 150.0 }),
+    );
+    id
+}
+
+fn open_list(h: &mut AppHarness, group: &str) {
+    h.get_by_role_and_label(Role::Button, group).click();
+    h.run_plan();
+}
+
+fn parent_of(s: &SharedSession, id: u64) -> Option<u64> {
+    let g = s.lock().unwrap();
+    g.doc()
+        .document
+        .get(ObjectId(id))
+        .and_then(|o| o.parent.map(|p| p.0))
+}
+
+fn group_name(s: &SharedSession, group: u64) -> String {
+    let g = s.lock().unwrap();
+    let tree = g.doc().document.tree();
+    tree.group(ObjectId(group)).unwrap().name.clone()
+}
+
+fn toasts(h: &AppHarness) -> Vec<String> {
+    app(h).ui.toasts.iter().map(|t| t.text.clone()).collect()
+}
+
+/// The reason Break apart shows for the selection.
+fn break_why(h: &mut AppHarness, s: &SharedSession) -> Option<String> {
+    let sn = snap(h);
+    inside::break_apart_why(&sn, &selection(s))
+}
+
+#[test]
+fn break_apart_sits_in_the_edit_list_and_selects_the_parts() {
+    use flatcraft::ui::tools::GroupId;
+    let ids: Vec<&str> = GroupId::Edit.tools().map(|t| t.id).collect();
+    assert_eq!(
+        ids[ids.len() - 4..],
+        ["offset", "edit_shapes", "break_apart", "delete"]
+    );
+    let pins = flatcraft_engine::prefs::default_ribbon_pins();
+    assert!(
+        !pins
+            .iter()
+            .any(|p| p == "edit_shapes" || p == "break_apart")
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, _square) = donkey_and_square(&dir);
+    let mut h = rig(&dir, &s, donkey);
+    let doc = doc_id(&s);
+    select(&s, &[donkey]);
+    h.run_plan();
+    let steps = undo_len(&s);
+    open_list(&mut h, "Edit");
+    h.get_by_label("Break apart (Edit)").click();
+    h.run_plan();
+    assert_eq!(undo_len(&s), steps + 1);
+    let parts = selection(&s);
+    assert_eq!(parts.len(), 3);
+    let g = parent_of(&s, parts[0]).expect("a new group");
+    assert!(parts.iter().all(|p| parent_of(&s, *p) == Some(g)));
+    assert_eq!(group_name(&s, g), "donkey");
+    // Its group is entered: a click picks one part.
+    assert_eq!(app(&h).ui.prepare.entered, Some((doc, g)));
+    assert!(
+        toasts(&h).contains(
+            &"Split into 3 parts, kept together in the group 'donkey'. Click a part to move it alone."
+                .to_string()
+        ),
+        "{:?}",
+        toasts(&h)
+    );
+
+    // Two donkeys: both groups selected, none entered.
+    let a = import_donkey(&s);
+    let b = import_donkey(&s);
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [b], "dx_mm": 0.0, "dy_mm": 120.0 }),
+    );
+    select(&s, &[a, b]);
+    h.run_plan();
+    app_mut(&mut h).ui.toasts.clear();
+    let steps = undo_len(&s);
+    open_list(&mut h, "Edit");
+    h.get_by_label("Break apart (Edit)").click();
+    h.run_plan();
+    assert_eq!(undo_len(&s), steps + 1);
+    let parts = selection(&s);
+    assert_eq!(parts.len(), 6);
+    let mut groups: Vec<u64> = parts.iter().filter_map(|p| parent_of(&s, *p)).collect();
+    groups.dedup();
+    assert_eq!(groups.len(), 2, "{groups:?}");
+    assert_eq!(app(&h).ui.prepare.entered, None);
+    assert!(
+        toasts(&h).contains(
+            &"Split 2 objects into 6 parts, each kept together in a group named after it. Click a part to move it alone."
+                .to_string()
+        ),
+        "{:?}",
+        toasts(&h)
+    );
+}
+
+#[test]
+fn search_finds_the_tools_by_other_words() {
+    use flatcraft::ui::ribbon::{Hit, search};
+    let ids = |q: &str| -> Vec<&'static str> {
+        search(q, 1)
+            .iter()
+            .filter_map(|h| match h {
+                Hit::Tool(t) => Some(t.id),
+                Hit::Command { .. } => None,
+            })
+            .collect()
+    };
+    let contour = ids("contour");
+    assert!(contour.contains(&"edit_shapes"), "{contour:?}");
+    assert!(contour.contains(&"break_apart"), "{contour:?}");
+    for q in ["hole", "isolate"] {
+        assert!(ids(q).contains(&"edit_shapes"), "{q}: {:?}", ids(q));
+    }
+    for q in ["release", "separate", "split"] {
+        assert!(ids(q).contains(&"break_apart"), "{q}: {:?}", ids(q));
+    }
+    let ungroup = ids("ungroup");
+    assert_eq!(ungroup[0], "ungroup", "{ungroup:?}");
+    assert!(ungroup.contains(&"break_apart"), "{ungroup:?}");
+    // The titles still find them first.
+    assert_eq!(ids("edit shapes")[0], "edit_shapes");
+    assert_eq!(ids("break apart")[0], "break_apart");
+}
+
+#[test]
+fn ungroup_on_one_shapely_object_says_what_to_do() {
+    use flatcraft::ui::tools::{Act, by_act};
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, square) = donkey_and_square(&dir);
+    let mut h = rig(&dir, &s, donkey);
+    h.ctx
+        .global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+    select(&s, &[donkey]);
+    h.run_plan();
+    assert_eq!(
+        by_act(Act::Ungroup).blocked(&snap(&mut h)),
+        Some(inside::UNGROUP_SHAPES)
+    );
+    open_list(&mut h, "Arrange");
+    assert!(disabled(&h, "Ungroup (Arrange)"));
+    assert!(card_says(
+        &mut h,
+        "Ungroup (Arrange)",
+        inside::UNGROUP_SHAPES
+    ));
+    // One shape: the usual reason.
+    select(&s, &[square]);
+    h.run_plan();
+    assert_eq!(
+        by_act(Act::Ungroup).blocked(&snap(&mut h)),
+        Some(flatcraft_engine::commands::group::UNGROUP_REFUSAL)
+    );
+}
+
+#[test]
+fn break_apart_is_dimmed_with_its_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, _square) = donkey_and_square(&dir);
+    let o = import_o(&s, "o", 0.0);
+    let q = import_o(&s, "q", 40.0);
+    let mut h = rig(&dir, &s, donkey);
+    h.ctx
+        .global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+    let one = "'o' has only one shape, so there is nothing to break apart.";
+    select(&s, &[o]);
+    h.run_plan();
+    assert_eq!(break_why(&mut h, &s).as_deref(), Some(one));
+    open_list(&mut h, "Edit");
+    assert!(disabled(&h, "Break apart (Edit)"));
+    assert!(card_says(&mut h, "Break apart (Edit)", one));
+    h.key_press(Key::Escape);
+    h.run_plan();
+    // Two of them: the first one's reason.
+    select(&s, &[o, q]);
+    h.run_plan();
+    assert_eq!(break_why(&mut h, &s).as_deref(), Some(one));
+    // A test pattern: its own reason.
+    run(&s, "tools.test_patterns", json!({}));
+    let pattern = *selection(&s).first().unwrap();
+    select(&s, &[pattern]);
+    h.run_plan();
+    assert_eq!(
+        break_why(&mut h, &s).as_deref(),
+        Some(flatcraft_engine::commands::shapes::PATTERN)
+    );
+    // The donkey and an o: the donkey can break, the o is skipped.
+    select(&s, &[donkey, o]);
+    h.run_plan();
+    assert_eq!(break_why(&mut h, &s), None);
+    open_list(&mut h, "Edit");
+    assert!(!disabled(&h, "Break apart (Edit)"));
+    h.get_by_label("Break apart (Edit)").click();
+    h.run_plan();
+    let parts = selection(&s);
+    assert_eq!(parts.len(), 3);
+    let g = parent_of(&s, parts[0]).unwrap();
+    assert_eq!(app(&h).ui.prepare.entered, Some((doc_id(&s), g)));
+    assert!(
+        toasts(&h).contains(
+            &"Split into 3 parts, kept together in the group 'donkey'. Click a part to move it alone. 1 could not be split and stay as they are."
+                .to_string()
+        ),
+        "{:?}",
+        toasts(&h)
+    );
+}
+
+/// Whether the open context menu shows the item named `label` dimmed, with
+/// `text` on its card.
+fn menu_item_says(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    let node = h.get_by_role(Role::Menu).get_by_label(label);
+    let dim = egui_kittest::kittest::NodeT::accesskit_node(&node).is_disabled();
+    let at = node.rect().center();
+    h.hover_at(egui::pos2(at.x, at.y));
+    h.run_plan();
+    h.run_plan();
+    dim && h.query_all_by_label_contains(text).next().is_some()
+}
+
+fn right_click_at(h: &mut AppHarness, p: Pos2) {
+    h.event(Event::PointerMoved(p));
+    h.run_plan();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos: p,
+            button: PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run_plan();
+    h.run_plan();
+}
+
+#[test]
+fn every_dimmed_action_inside_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, mut h) = inside_rig(&dir);
+    h.ctx
+        .global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+    // The context menu on a shape.
+    let p = at(&h, &s, donkey, ISLAND.0, ISLAND.1);
+    right_click_at(&mut h, p);
+    assert_eq!(inside_id(&h), Some(donkey));
+    let hint = |item: Item| match item.hint() {
+        Some(k) => format!("{} {k}", item.label()),
+        None => item.label().to_string(),
+    };
+    for (item, text) in [
+        (Item::Duplicate, inside::COPIES_INSIDE),
+        (Item::Copies, inside::COPIES_INSIDE),
+        (Item::Offset, inside::OFFSET_INSIDE),
+        (Item::EditShapes, inside::EDIT_INSIDE),
+        (Item::BreakApart, inside::BREAK_INSIDE),
+        (Item::MirrorHorizontal, inside::MIRROR_INSIDE),
+        (Item::Align, inside::ALIGN_INSIDE),
+        (Item::Distribute, inside::ALIGN_INSIDE),
+        (Item::Group, inside::GROUP_INSIDE),
+        (Item::Ungroup, inside::GROUP_INSIDE),
+        (Item::BringToFront, inside::GROUP_INSIDE),
+        (Item::PickKeep, inside::KEEP_INSIDE),
+    ] {
+        assert!(menu_item_says(&mut h, &hint(item), text), "{item:?}");
+    }
+    // Rotate left turns the picked shape.
+    let rotate_name = hint(Item::RotateLeft);
+    let rotate = h.get_by_role(Role::Menu).get_by_label(&rotate_name);
+    assert!(!egui_kittest::kittest::NodeT::accesskit_node(&rotate).is_disabled());
+    h.key_press(Key::Escape);
+    h.run_plan();
+    assert_eq!(inside_id(&h), Some(donkey));
+
+    // The ribbon's lists.
+    for (group, rows) in [
+        (
+            "Edit",
+            vec![
+                ("Duplicate (Edit)", inside::COPIES_INSIDE),
+                ("Rectangular pattern... (Edit)", inside::COPIES_INSIDE),
+                ("Circular pattern... (Edit)", inside::COPIES_INSIDE),
+                ("Offset... (Edit)", inside::OFFSET_INSIDE),
+                ("Edit shapes (Edit)", inside::EDIT_INSIDE),
+                ("Break apart (Edit)", inside::BREAK_INSIDE),
+            ],
+        ),
+        (
+            "Arrange",
+            vec![
+                ("Align left (Arrange)", inside::ALIGN_INSIDE),
+                ("Auto arrange (Arrange)", inside::ALIGN_INSIDE),
+            ],
+        ),
+        (
+            "Transform",
+            vec![
+                ("Move / Copy... (Transform)", inside::MOVE_COPY_INSIDE),
+                ("Mirror horizontally (Transform)", inside::MIRROR_INSIDE),
+            ],
+        ),
+    ] {
+        for (row, text) in rows {
+            open_list(&mut h, group);
+            assert!(disabled(&h, row), "{row}");
+            assert!(card_says(&mut h, row, text), "{row}");
+            h.key_press(Key::Escape);
+            h.run_plan();
+        }
+    }
+    assert_eq!(inside_id(&h), Some(donkey));
+
+    // The keys of whole objects do nothing inside.
+    let objects = || s.lock().unwrap().doc().document.objects.len();
+    let (n, steps) = (objects(), undo_len(&s));
+    for (m, k) in [
+        (Modifiers::COMMAND, Key::D),
+        (Modifiers::COMMAND, Key::G),
+        (
+            Modifiers {
+                command: true,
+                shift: true,
+                ..Modifiers::NONE
+            },
+            Key::CloseBracket,
+        ),
+    ] {
+        press(&mut h, m, k);
+    }
+    assert_eq!(objects(), n);
+    assert_eq!(undo_len(&s), steps);
+    assert_eq!(inside_id(&h), Some(donkey));
+}
+
+#[test]
+fn edit_shapes_goes_inside_from_the_context_menu_and_the_menu_bar() {
+    use flatcraft::ui::menu_model::{Entry, MenuInput, MenuModel};
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, _square) = donkey_and_square(&dir);
+    let mut h = rig(&dir, &s, donkey);
+    h.ctx
+        .global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+    let leave = |h: &mut AppHarness| {
+        h.key_press(Key::Escape);
+        h.run_plan();
+        assert_eq!(inside_id(h), None);
+    };
+
+    // The context menu.
+    let body = at(&h, &s, donkey, BODY.0, BODY.1);
+    right_click_at(&mut h, body);
+    let name = format!(
+        "{} {}",
+        Item::EditShapes.label(),
+        Item::EditShapes.hint().unwrap()
+    );
+    h.get_by_role(Role::Menu).get_by_label(&name).click();
+    h.run_plan();
+    assert_eq!(inside_id(&h), Some(donkey));
+    assert_eq!(picked(&mut h), Vec::<ShapeRef>::new());
+    leave(&mut h);
+
+    // The menu bar's Object menu, after Offset...
+    let model = |h: &mut AppHarness| {
+        let sn = snap(h);
+        let a = app(h);
+        let m = MenuModel::build(&MenuInput {
+            workspace: a.ui.workspace,
+            snap: Some(&sn),
+            prepare: &a.ui.prepare,
+            show_debug: false,
+            can_undo: false,
+            can_redo: false,
+            text_focused: false,
+            send_ready: false,
+            recent: &[],
+            modal: false,
+        });
+        let object = m.menus.iter().find(|s| s.id == "object").unwrap();
+        object
+            .entries
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Item(l) => Some((l.title.clone(), l.enabled)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    select(&s, &[donkey]);
+    h.run_plan();
+    let items = model(&mut h);
+    let at_title = |t: &str| items.iter().position(|(x, _)| x == t).unwrap();
+    assert_eq!(at_title("Edit shapes"), at_title("Offset...") + 1);
+    assert_eq!(at_title("Break apart"), at_title("Offset...") + 2);
+    assert!(items[at_title("Edit shapes")].1);
+    assert!(items[at_title("Break apart")].1);
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![Action::Menu(Cmd::Tool("edit_shapes"))]);
+    h.run_plan();
+    assert_eq!(inside_id(&h), Some(donkey));
+    assert_eq!(picked(&mut h), Vec::<ShapeRef>::new());
+    leave(&mut h);
+
+    // A test pattern: neither.
+    run(&s, "tools.test_patterns", json!({}));
+    let pattern = *selection(&s).first().unwrap();
+    select(&s, &[pattern]);
+    h.run_plan();
+    let items = model(&mut h);
+    let enabled = |t: &str| items.iter().find(|(x, _)| x == t).unwrap().1;
+    assert!(!enabled("Edit shapes"));
+    assert!(!enabled("Break apart"));
+
+    // The Edit list; inside it waits.
+    select(&s, &[donkey]);
+    h.run_plan();
+    open_list(&mut h, "Edit");
+    h.get_by_label("Edit shapes (Edit)").click();
+    h.run_plan();
+    assert_eq!(inside_id(&h), Some(donkey));
+    assert_eq!(picked(&mut h), Vec::<ShapeRef>::new());
+    open_list(&mut h, "Edit");
+    assert!(disabled(&h, "Edit shapes (Edit)"));
+    assert!(card_says(&mut h, "Edit shapes (Edit)", inside::EDIT_INSIDE));
+}
+
+#[test]
+fn right_click_inside_picks_the_shape_under_the_pointer_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, mut h) = inside_rig(&dir);
+    // Picks 1 and 2.
+    let body = at(&h, &s, donkey, BODY.0, BODY.1);
+    click_with(&mut h, body, Modifiers::NONE);
+    let island = at(&h, &s, donkey, ISLAND.0, ISLAND.1);
+    click_with(&mut h, island, Modifiers::SHIFT);
+    assert_eq!(picked(&mut h), vec![shape(1), shape(2)]);
+    // A right-click on a picked one keeps the picks.
+    right_click_at(&mut h, island);
+    assert_eq!(picked(&mut h), vec![shape(1), shape(2)]);
+    h.key_press(Key::Escape);
+    h.run_plan();
+    // On the line (shape 3): it alone, and Delete hides only it.
+    let line = at(&h, &s, donkey, 67.5, 10.0);
+    right_click_at(&mut h, line);
+    assert_eq!(picked(&mut h), vec![shape(3)]);
+    let name = format!("{} {}", Item::Delete.label(), Item::Delete.hint().unwrap());
+    h.get_by_role(Role::Menu).get_by_label(&name).click();
+    h.run_plan();
+    let reply = shapes_reply(&s, donkey);
+    assert_eq!(reply["shapes"][0]["hidden"], false);
+    assert_eq!(reply["shapes"][1]["hidden"], false);
+    assert_eq!(reply["shapes"][2]["hidden"], true);
+    assert_eq!(inside_id(&h), Some(donkey));
+}
+
+#[test]
+fn an_open_tool_card_closes_when_going_inside() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, _square) = donkey_and_square(&dir);
+    let mut h = rig(&dir, &s, donkey);
+    select(&s, &[donkey]);
+    h.run_plan();
+    open_panel(&mut h, "Rotate...");
+    assert!(app(&h).ui.prepare.panel.is_some());
+    let body = at(&h, &s, donkey, BODY.0, BODY.1);
+    double_click(&mut h, body);
+    assert_eq!(inside_id(&h), Some(donkey));
+    assert!(app(&h).ui.prepare.panel.is_none());
+}
+
+/// A design of `n` small squares in one path: more path elements than the
+/// window builds in the frame.
+fn big_design(n: usize) -> String {
+    let mut d = String::new();
+    for i in 0..n {
+        let (x, y) = ((i % 100) as f64 * 2.0, (i / 100) as f64 * 2.0);
+        d.push_str(&format!("M{x} {y}h1v1h-1Z"));
+    }
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="40mm" viewBox="0 0 200 40"><path d="{d}" fill="#000"/></svg>"##
+    )
+}
+
+#[test]
+fn edit_shapes_on_a_design_still_being_read_says_so() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    let go = Arc::new(AtomicBool::new(false));
+    let g = go.clone();
+    app_mut(&mut h).ui.prepare.cache.set_builder(move |input| {
+        while !g.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        prepare::build_shape(input)
+    });
+    let big = run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": big_design(1200), "name": "dots" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    select(&s, &[big]);
+    h.run_plan();
+    let sn = snap(&mut h);
+    assert!(
+        sn.object(big).unwrap().shapes_pending,
+        "built on the worker"
+    );
+    assert_eq!(inside::can_enter(&sn, &[big]), Err(inside::EDIT_READING));
+    // Break apart leaves it to the engine meanwhile.
+    assert_eq!(inside::break_apart_why(&sn, &[big]), None);
+    go.store(true, Ordering::SeqCst);
+    for _ in 0..200 {
+        h.run_plan();
+        if app(&h).ui.prepare.cache.building() == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.run_plan();
+    let sn = snap(&mut h);
+    assert!(!sn.object(big).unwrap().shapes_pending);
+    assert_eq!(inside::can_enter(&sn, &[big]), Ok(big));
+}

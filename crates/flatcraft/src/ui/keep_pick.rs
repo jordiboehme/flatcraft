@@ -162,6 +162,10 @@ pub fn hover_text(hit: Option<RegionHit>, both: bool, os: Os) -> String {
 
 /// Why picking cannot start on the selection, if it cannot.
 pub fn why_not(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
+    // Keep belongs to the whole object.
+    if snap.inside.is_some() {
+        return Some(super::inside::KEEP_INSIDE);
+    }
     let objs: Vec<_> = ids.iter().filter_map(|id| snap.object(*id)).collect();
     if objs.is_empty() {
         return Some(NOTHING_SELECTED);

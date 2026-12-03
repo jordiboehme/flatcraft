@@ -9,7 +9,9 @@ use flatcraft_core::document::{Document, Object, ObjectId};
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::nodes::Tree;
 use flatcraft_core::shapes::{RingKey, ShapeEdit, ShapeIndex, ShapeRef, is_identity};
-use flatcraft_engine::commands::shapes::{NOT_TRACED, OUTLINE, PATTERN};
+use flatcraft_engine::commands::shapes::{
+    BREAK_OUTLINE, NOT_TRACED, OUTLINE, PATTERN, break_single, no_lines,
+};
 use flatcraft_engine::shapes::apply::{edit_of, hidden_count};
 use flatcraft_engine::shapes::matching::find_ring;
 use flatcraft_engine::shapes::view::{ShapesView, view_of};
@@ -21,6 +23,7 @@ use super::canvas::CanvasView;
 use super::groups::card;
 use super::prepare::{Drag, Inside, InsideView, PrepareState, SizeField, Snapshot};
 use super::theme::Tokens;
+use super::tools::Act;
 use super::{Action, metrics};
 
 /// The name of the action that goes inside an object.
@@ -34,6 +37,49 @@ pub const EDIT_SEVERAL: &str = "Select one object to edit its shapes.";
 
 /// Why Edit shapes waits: the object has no lines.
 pub const EDIT_NO_LINES: &str = "Select an object with lines to edit its shapes.";
+
+/// Why Edit shapes waits: the shapes of a big object are still being read
+/// (built off the window's thread).
+pub const EDIT_READING: &str =
+    "FlatCraft is still reading the shapes of this big design. Give it a moment, then try again.";
+
+/// Why Edit shapes and Enter wait inside an object.
+pub const EDIT_INSIDE: &str =
+    "You are already inside this object. Done or Esc brings you back out.";
+
+/// The name of Break apart, and its card.
+pub const BREAK_APART: &str = "Break apart";
+pub const BREAK_APART_CARD: &str = "Split this design into separate objects, one per shape, kept together in a new group. Holes stay with their shape, so the cut does not change. The parts are plain shapes: they no longer follow the picture or file. Hidden shapes are left out. Divide and conquer!";
+
+/// Why Break apart is dimmed when no reason with a name fits (the cards
+/// show [`break_apart_why`]).
+pub const BREAK_NOTHING: &str = "Nothing here can be broken apart.";
+
+/// Why Break apart waits with nothing selected.
+pub const BREAK_SELECT: &str = "Select the objects to break apart first.";
+
+/// Why Ungroup is dimmed on one object with more than one shape.
+pub const UNGROUP_SHAPES: &str = "This is one object, not a group. Double-click it (Edit shapes) to move or hide one shape, or use Break apart for separate objects.";
+
+// Why the actions on whole objects wait inside an object.
+
+/// Duplicate, Copies and the patterns.
+pub const COPIES_INSIDE: &str = "Copies are made of whole objects. Leave the object (Esc) first.";
+/// Break apart.
+pub const BREAK_INSIDE: &str = "Leave the object (Esc) first, then break it apart.";
+/// Mirror.
+pub const MIRROR_INSIDE: &str = "Inside an object you move, resize and turn shapes. To mirror, leave the object (Esc) and mirror all of it.";
+/// Offset.
+pub const OFFSET_INSIDE: &str = "Outlines go around whole objects. Leave the object (Esc), or break it apart and outline the part.";
+/// Align, Distribute and Auto arrange.
+pub const ALIGN_INSIDE: &str = "These line up whole objects. Leave the object (Esc) first.";
+/// Group, Ungroup and the stacking order.
+pub const GROUP_INSIDE: &str =
+    "Shapes stay in their object. Leave it (Esc) to group or reorder objects.";
+/// The keep picker.
+pub const KEEP_INSIDE: &str = "Keep belongs to the whole object. Leave it (Esc) first.";
+/// The Move / Copy card.
+pub const MOVE_COPY_INSIDE: &str = "The Move / Copy card moves whole objects. Inside an object, nudge with the arrow keys or type X and Y in Position and size.";
 
 /// The card of Done on the banner.
 pub const DONE_CARD: &str = "Back to the whole object. Esc does the same.";
@@ -173,8 +219,11 @@ fn view_for(
 }
 
 /// Goes inside object `id` of document `doc_id` with `picked` picked. The
-/// caller selects the object alone.
+/// caller selects the object alone. An open tool card closes, and the
+/// keep picker stops: they work on whole objects.
 pub fn enter(st: &mut PrepareState, doc_id: u64, id: u64, picked: Vec<RingKey>) {
+    st.panel = None;
+    st.keep_pick = None;
     st.inside = Some(Inside {
         doc_id,
         id,
@@ -286,6 +335,9 @@ pub fn view_now(
 /// The object Edit shapes goes inside for the selection `ids`, or why it
 /// cannot.
 pub fn can_enter(snap: &Snapshot, ids: &[u64]) -> Result<u64, &'static str> {
+    if snap.inside.is_some() {
+        return Err(EDIT_INSIDE);
+    }
     let [id] = ids else {
         return Err(EDIT_SEVERAL);
     };
@@ -296,11 +348,114 @@ pub fn can_enter(snap: &Snapshot, ids: &[u64]) -> Result<u64, &'static str> {
         Err(OUTLINE)
     } else if o.raster && o.geometry.is_empty() {
         Err(NOT_TRACED)
+    } else if o.shapes.is_none() && o.shapes_pending {
+        // Its shape is still built off the window's thread.
+        Err(EDIT_READING)
     } else if o.shapes.is_none() {
         Err(EDIT_NO_LINES)
     } else {
         Ok(*id)
     }
+}
+
+/// Why the action `act` waits inside an object, as the person reads it:
+/// the actions on whole objects (copies, mirror, outlines, lining up,
+/// groups and the stacking order, Break apart, Edit shapes itself). `None`
+/// for the ones that work inside (on the picked shapes or the object).
+pub fn inside_blocked(act: Act) -> Option<&'static str> {
+    Some(match act {
+        Act::Duplicate | Act::Copies | Act::RectangularPattern | Act::CircularPattern => {
+            COPIES_INSIDE
+        }
+        Act::MoveCopy => MOVE_COPY_INSIDE,
+        Act::BreakApart => BREAK_INSIDE,
+        Act::EditShapes => EDIT_INSIDE,
+        Act::MirrorHorizontal | Act::MirrorVertical => MIRROR_INSIDE,
+        Act::Offset => OFFSET_INSIDE,
+        Act::Align(..)
+        | Act::DistributeHorizontal
+        | Act::DistributeVertical
+        | Act::AutoArrange
+        | Act::AutoArrangePanel => ALIGN_INSIDE,
+        Act::Group | Act::Ungroup | Act::Order(_) => GROUP_INSIDE,
+        _ => return None,
+    })
+}
+
+/// Whether `ids` is one object with more than one shape: Ungroup then
+/// says how to work on its shapes.
+pub fn shapely(snap: &Snapshot, ids: &[u64]) -> bool {
+    matches!(ids, [id] if snap.object(*id).and_then(|o| o.shapes).is_some_and(|c| c.count > 1))
+}
+
+/// Why Break apart cannot split anything of `ids` (objects, or groups for
+/// all the objects in them), as the engine says it: `None` when one of
+/// them can be split. Several objects wait only when none can be split,
+/// with the first one's reason. Read from the cached shape counts, so it
+/// is cheap every frame; the engine stays the judge of what it cannot
+/// see here (overlapping outer lines of one path are one part, and more
+/// than 500 parts), and of shapes still being read.
+pub fn break_apart_why(snap: &Snapshot, ids: &[u64]) -> Option<String> {
+    if snap.inside.is_some() {
+        return Some(BREAK_INSIDE.to_string());
+    }
+    let mut first: Option<String> = None;
+    let mut any = false;
+    for id in ids {
+        for leaf in snap.leaves_of(*id) {
+            let Some(o) = snap.object(leaf) else { continue };
+            any = true;
+            let why = if o.is_pattern() {
+                PATTERN.to_string()
+            } else if o.is_outline() {
+                BREAK_OUTLINE.to_string()
+            } else if o.raster && o.geometry.is_empty() {
+                NOT_TRACED.to_string()
+            } else if o.shapes_pending {
+                return None;
+            } else {
+                match o.shapes {
+                    None => no_lines(&o.name),
+                    Some(c) if c.shown <= 1 => break_single(&o.name),
+                    Some(_) => return None,
+                }
+            };
+            first.get_or_insert(why);
+        }
+    }
+    if any {
+        first
+    } else {
+        Some(BREAK_SELECT.to_string())
+    }
+}
+
+/// The notice after Break apart, from the reply of `object.break_apart`
+/// (`{broken: [{group, parts}], skipped}`) and the name of the group of
+/// the first object broken.
+pub fn break_notice(reply: &serde_json::Value, first_group: &str) -> String {
+    let broken = reply["broken"].as_array().map_or(&[][..], Vec::as_slice);
+    let parts: usize = broken
+        .iter()
+        .map(|b| b["parts"].as_array().map_or(0, Vec::len))
+        .sum();
+    let mut text = if broken.len() == 1 {
+        format!(
+            "Split into {parts} parts, kept together in the group '{first_group}'. Click a part to move it alone."
+        )
+    } else {
+        format!(
+            "Split {} objects into {parts} parts, each kept together in a group named after it. Click a part to move it alone.",
+            broken.len()
+        )
+    };
+    let skipped = reply["skipped"].as_array().map_or(0, Vec::len);
+    if skipped > 0 {
+        text.push_str(&format!(
+            " {skipped} could not be split and stay as they are."
+        ));
+    }
+    text
 }
 
 /// Select all inside an object: picks every shown shape (its holes and
@@ -320,18 +475,6 @@ pub fn select_all(st: &mut PrepareState, snap: &Snapshot) -> bool {
             .collect();
     }
     true
-}
-
-/// Enter was pressed without a modifier (Cmd+Enter sends the job); takes
-/// the key.
-pub fn enter_pressed(ctx: &egui::Context) -> bool {
-    ctx.input_mut(|i| {
-        let at = i.events.iter().position(|e| {
-            matches!(e, egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. }
-                if modifiers.is_none())
-        });
-        at.map(|k| i.events.remove(k)).is_some()
-    })
 }
 
 // ---------------------------------------------------------------- picking

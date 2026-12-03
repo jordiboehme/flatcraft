@@ -143,6 +143,8 @@ fn the_menus_and_their_items_come_in_order() {
             "Rectangular pattern...",
             "Circular pattern...",
             "Offset...",
+            "Edit shapes",
+            "Break apart",
             "Transform >",
             "Arrange >",
             "-",

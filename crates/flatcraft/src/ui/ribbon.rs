@@ -760,6 +760,29 @@ fn candidates(doc_id: u64) -> Vec<Hit> {
     out
 }
 
+/// Other words search knows for some actions (by pin id): the words
+/// people know from other apps.
+pub const SEARCH_WORDS: &[(&str, &[&str])] = &[
+    ("edit_shapes", &["contour", "isolate", "hole"]),
+    (
+        "break_apart",
+        &["release", "separate", "ungroup", "split", "contour"],
+    ),
+];
+
+/// How well `query` matches one of the other words of `hit`
+/// ([`SEARCH_WORDS`]): a little below the same match on a title or id,
+/// so those still come first.
+fn word_score(query: &str, hit: &Hit) -> Option<i32> {
+    let Hit::Tool(t) = hit else { return None };
+    let (_, words) = SEARCH_WORDS.iter().find(|(id, _)| *id == t.id)?;
+    words
+        .iter()
+        .filter_map(|w| fuzzy_score(query, w))
+        .max()
+        .map(|s| s - 2)
+}
+
 /// What matches the query, best first.
 pub fn search(query: &str, doc_id: u64) -> Vec<Hit> {
     let mut hits: Vec<(i32, String, Hit)> = candidates(doc_id)
@@ -770,7 +793,9 @@ pub fn search(query: &str, doc_id: u64) -> Vec<Hit> {
                 .command()
                 .and_then(|id| fuzzy_score(query, id))
                 .map(|s| s - 1);
-            let score = fuzzy_score(query, &title).max(by_id);
+            let score = fuzzy_score(query, &title)
+                .max(by_id)
+                .max(word_score(query, &h));
             score.map(|s| (s, title, h))
         })
         .collect();

@@ -186,6 +186,9 @@ pub enum PrepareKey {
     /// Held while clicking or while drawing a box or lasso: each picked
     /// object flips in or out of the selection.
     ToggleInSelection,
+    /// Goes inside the selected object to work on its shapes (Enter, and
+    /// a double-click on the object).
+    EnterObject,
 }
 
 /// The systems FlatCraft names keys for. Each has its own table of drag
@@ -368,6 +371,8 @@ pub enum Trigger {
     /// Dragging a handle of the selection: only the modifiers count, held
     /// while dragging (see [`held`]).
     Drag,
+    /// A double-click on the canvas (`canvas::pointer` handles it).
+    DoubleClick,
 }
 
 /// One keyboard shortcut of the window.
@@ -421,7 +426,7 @@ impl Shortcut {
     pub fn key(&self) -> Option<Key> {
         match self.trigger {
             Trigger::Key(k) => Some(k),
-            Trigger::Drag => None,
+            Trigger::Drag | Trigger::DoubleClick => None,
         }
     }
 
@@ -530,10 +535,26 @@ const fn while_dragging(what: &'static str, action: PrepareKey) -> Shortcut {
     }
 }
 
+/// A row for a double-click on the canvas.
+const fn on_double_click(what: &'static str, action: PrepareKey) -> Shortcut {
+    Shortcut {
+        modifiers: Modifiers::NONE,
+        trigger: Trigger::DoubleClick,
+        what,
+        run: None,
+        prepare: Some(action),
+        cut: None,
+        menu_on_macos: false,
+        tool: None,
+        mac_only: false,
+        when_menu_dimmed: false,
+    }
+}
+
 /// Every shortcut the app has. The key handler runs the entries with a
 /// `run`, in this order (a Shift variant before its plain key), and the
 /// Shortcuts page of Settings lists all of them.
-pub const SHORTCUTS: [Shortcut; 42] = [
+pub const SHORTCUTS: [Shortcut; 44] = [
     global(
         CMD_SHIFT,
         Key::S,
@@ -666,8 +687,20 @@ pub const SHORTCUTS: [Shortcut; 42] = [
     prepare(
         Modifiers::NONE,
         Key::Escape,
-        "Close the panel, cancel the lasso, go back to the Select tool, leave the group, or clear the selection",
+        "Close the panel, cancel the lasso, go back to the Select tool, leave the object, leave the group, or clear the selection",
         PrepareKey::ClearSelection,
+    ),
+    // Enter before the double-click: the menus show the first row's key.
+    prepare(
+        Modifiers::NONE,
+        Key::Enter,
+        "Go inside the selected object to work on its shapes (Edit shapes)",
+        PrepareKey::EnterObject,
+    )
+    .for_tool("edit_shapes"),
+    on_double_click(
+        "Double-click an object: go inside it and work on its shapes",
+        PrepareKey::EnterObject,
     ),
     prepare(
         Modifiers::NONE,
@@ -835,6 +868,10 @@ impl Shortcut {
             Trigger::Key(key) => key,
             Trigger::Drag => {
                 s.push_str("drag");
+                return s;
+            }
+            Trigger::DoubleClick => {
+                s.push_str("Double-click");
                 return s;
             }
         };

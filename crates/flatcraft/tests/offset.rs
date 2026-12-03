@@ -537,6 +537,8 @@ fn offset_sits_in_edit_after_circular_and_opens_its_card() {
             "pattern.rectangular",
             "pattern.circular",
             "offset",
+            "edit_shapes",
+            "break_apart",
             "delete"
         ]
     );

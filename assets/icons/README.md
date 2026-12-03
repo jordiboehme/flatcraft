@@ -114,6 +114,8 @@ except the two files below.
 | Machines (app bar) | printer |
 | Magnet | magnet |
 | Offset | squircle-dashed |
+| Edit shapes | square-dashed-mouse-pointer |
+| Break apart | split |
 
 The Align directions "to the cutting area" use the Align icons above. The app draws
 them smaller inside a dashed frame at render time; the files are not changed.

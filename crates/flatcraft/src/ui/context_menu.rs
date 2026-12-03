@@ -33,6 +33,10 @@ pub enum Item {
     Copies,
     /// "Offset...": the Offset card on the objects.
     Offset,
+    /// Goes inside the object to work on its shapes, nothing picked.
+    EditShapes,
+    /// Splits the objects into one object per shape.
+    BreakApart,
     LinkCopies,
     UnlinkCopies,
     RotateLeft,
@@ -82,6 +86,8 @@ impl Item {
             Item::Duplicate => Act::Duplicate,
             Item::Copies => Act::Copies,
             Item::Offset => Act::Offset,
+            Item::EditShapes => Act::EditShapes,
+            Item::BreakApart => Act::BreakApart,
             Item::RotateLeft => Act::RotateLeft,
             Item::RotateRight => Act::RotateRight,
             Item::MirrorHorizontal => Act::MirrorHorizontal,
@@ -168,7 +174,9 @@ impl Item {
             Item::UnlinkFile => {
                 "Forget the file these objects were imported from. The objects stay as they are; FlatCraft no longer watches the file or reads it again. One step to undo."
             }
-            Item::SelectAll => "Select every visible object on the mat.",
+            Item::SelectAll => {
+                "Select every visible object on the mat. Inside an object it picks every shape."
+            }
             Item::ExportSelected => super::export_dialog::SELECTED_HINT,
             _ => unreachable!("the other items are ribbon actions"),
         }
@@ -217,7 +225,8 @@ impl Item {
                 .pattern_why(ids)
                 .or_else(|| snap.outline_why_no_link(ids))
                 .or((n < 2).then_some("Select 2 or more copies of one design first.")),
-            Item::Align => None,
+            // Inside an object, see `inside::inside_blocked`.
+            Item::Align => snap.inside.is_some().then_some(super::inside::ALIGN_INSIDE),
             Item::Distribute => tools::by_act(Act::DistributeHorizontal).blocked_for(snap, ids),
             Item::SelectAll => snap
                 .objects
@@ -334,7 +343,13 @@ pub fn items(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Vec<Item>> 
         ]];
     }
 
-    let mut g = vec![Item::Duplicate, Item::Copies, Item::Offset];
+    let mut g = vec![
+        Item::Duplicate,
+        Item::Copies,
+        Item::Offset,
+        Item::EditShapes,
+        Item::BreakApart,
+    ];
     let all_one_group =
         objs[0].link_group.is_some() && objs.iter().all(|o| o.link_group == objs[0].link_group);
     // Linked already: Unlink instead. Objects of different designs can
@@ -476,7 +491,14 @@ fn draw(
         (_, Some(t)) => t.card_title(snap),
         (_, None) => item.label().to_string(),
     };
-    groups::card(&r, &title, item.card_text(snap, ids), why, true);
+    // Break apart's reason names the object.
+    let why = match (item, why) {
+        (Item::BreakApart, Some(w)) => {
+            Some(super::inside::break_apart_why(snap, ids).unwrap_or_else(|| w.to_string()))
+        }
+        (_, w) => w.map(str::to_string),
+    };
+    groups::card(&r, &title, item.card_text(snap, ids), why.as_deref(), true);
     if !r.clicked() {
         return false;
     }
@@ -505,6 +527,13 @@ pub fn run_item(
         }
         // The card works on the selection, which is `ids` by now.
         Item::Offset => arrange::open(st, snap, arrange::PanelKind::Offset),
+        Item::EditShapes => {
+            let Ok(id) = super::inside::can_enter(snap, ids) else {
+                return false;
+            };
+            super::inside::enter(st, doc_id, id, Vec::new());
+        }
+        Item::BreakApart => actions.push(tools::break_apart_action(doc_id, ids)),
         Item::LinkCopies => actions.push(Action::run(doc_id, "object.link", json!({ "ids": ids }))),
         Item::UnlinkCopies => actions.push(Action::run(
             doc_id,

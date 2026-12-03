@@ -1246,6 +1246,10 @@ pub struct ObjView {
     /// Its shapes, when it has shapes to edit, from its built shape
     /// ([`Shape::counts`]).
     pub shapes: Option<ShapeCounts>,
+    /// Its shape for the object as it is now is still being built (a big
+    /// object, on the worker): [`ObjView::shape`] and [`ObjView::shapes`]
+    /// are an older one or empty until it lands.
+    pub shapes_pending: bool,
 }
 
 impl ObjView {
@@ -1933,14 +1937,15 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         let greyed = flatcraft_engine::offset::links::greyed(&st.document);
         let links = OutlineLinks::of(&st.document);
         for (i, o) in st.document.objects.iter().enumerate() {
-            let shape = match cache.current(doc_id, o.id.0, &ShapeKey::of(o, min_width)) {
-                Some(shape) => shape,
-                None => {
-                    let stale = cache.shape(doc_id, o.id.0);
-                    misses.push((i, ShapeInput::of(o, min_width)));
-                    stale.unwrap_or_default()
-                }
-            };
+            let (shape, shapes_pending) =
+                match cache.current(doc_id, o.id.0, &ShapeKey::of(o, min_width)) {
+                    Some(shape) => (shape, false),
+                    None => {
+                        let stale = cache.shape(doc_id, o.id.0);
+                        misses.push((i, ShapeInput::of(o, min_width)));
+                        (stale.unwrap_or_default(), true)
+                    }
+                };
             objects.push(ObjView {
                 id: o.id.0,
                 name: o.name.clone(),
@@ -1967,6 +1972,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                     .as_ref()
                     .and_then(|_| flatcraft_engine::commands::placed_frame(o)),
                 shapes: shape.counts,
+                shapes_pending,
                 shape,
             });
         }
@@ -2111,6 +2117,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             .or_default()
             .insert(id, (input.key(), input.geometry, shape.clone()));
         snap.objects[i].shapes = shape.counts;
+        snap.objects[i].shapes_pending = false;
         snap.objects[i].shape = shape;
     }
     let ids: BTreeSet<u64> = snap.objects.iter().map(|o| o.id).collect();

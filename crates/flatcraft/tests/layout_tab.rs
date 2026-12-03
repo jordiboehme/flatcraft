@@ -97,6 +97,8 @@ fn each_action_is_in_its_group_in_order() {
             "pattern.rectangular",
             "pattern.circular",
             "offset",
+            "edit_shapes",
+            "break_apart",
             "delete"
         ]
     );

@@ -1419,16 +1419,35 @@ pub fn show(
         && resp.secondary_clicked()
         && let Some(p) = resp.interact_pointer_pos()
     {
-        // The same hit test as the left click.
-        st.context = Some(match hit_test_memo(snap, &st.view, &st.hit_memo, p) {
-            // Inside an object the empty mat only clears the pick: its
-            // menu (Select all picks every shape) keeps the selection.
-            Hit::Nothing if st.inside.is_some() => {
-                if let Some(i) = &mut st.inside {
-                    i.picked.clear();
+        // Inside an object the shape under the pointer is picked first
+        // (alone, unless it is picked already), so the menu works on it;
+        // another object leaves, as a click does; the empty mat only
+        // clears the pick (its menu's Select all picks every shape).
+        let mut hit = hit_test_memo(snap, &st.view, &st.hit_memo, p);
+        let mut on_shape = false;
+        // A handle of the picked shapes keeps them, as a click does.
+        let on_handle = matches!(hit, Hit::Handle(_) | Hit::Rotate(_));
+        match under_inside(snap, st, p).filter(|_| !on_handle) {
+            Some(inside::Under::Shape(r)) => {
+                if !snap.inside.as_ref().is_some_and(|v| v.picked.contains(&r)) {
+                    inside::click_shape(st, snap, r, false);
                 }
-                Vec::new()
+                on_shape = true;
             }
+            Some(inside::Under::Other { leaf, .. }) => {
+                inside::leave(st);
+                hit = Hit::Object(leaf);
+            }
+            Some(inside::Under::Mat) => {
+                inside::clear_pick(st);
+                hit = Hit::Nothing;
+            }
+            None => {}
+        }
+        // The same hit test as the left click.
+        st.context = Some(match hit {
+            _ if on_shape => snap.selection.iter().copied().collect(),
+            Hit::Nothing if st.inside.is_some() => Vec::new(),
             Hit::Object(id) => {
                 let (ids, inside) = pick(snap, st, id, false);
                 if !ids.iter().any(|i| snap.selection.contains(i)) {

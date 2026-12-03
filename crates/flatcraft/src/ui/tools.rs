@@ -69,7 +69,7 @@ pub const GROUPS: [GroupDef; 8] = [
         tab: RibbonTab::Layout,
         title: "Edit",
         icon: Icon::Pencil,
-        description: "Pick what to work on, then copy, outline or remove it: one copy, many copies, copies in rows or around a centre, or an offset outline. The Select and Lasso switches decide what a drag on the empty mat draws: a box or a free shape. Undo takes back any step.",
+        description: "Pick what to work on, then copy, outline or remove it: one copy, many copies, copies in rows or around a centre, or an offset outline. Edit shapes goes inside a design to work on one shape. Break apart splits designs into separate objects, one per shape. The Select and Lasso switches decide what a drag on the empty mat draws: a box or a free shape. Undo takes back any step.",
         fold: fold(5, Some(7)),
     },
     GroupDef {
@@ -235,6 +235,10 @@ pub enum Act {
     CircularPattern,
     /// Opens the Offset card: a linked outline around the selection.
     Offset,
+    /// Goes inside the selected object to work on its shapes.
+    EditShapes,
+    /// Splits the selected objects into one object per shape.
+    BreakApart,
     AutoArrangePanel,
     AutoArrange,
     ZoomFit,
@@ -370,7 +374,7 @@ use Style::{Big, Small};
 
 /// Every action, in the order of the ribbon and of the lists. The ids are
 /// `flatcraft_engine::prefs::RIBBON_PIN_IDS`, in the same order.
-pub const TOOLS: [Tool; 46] = [
+pub const TOOLS: [Tool; 48] = [
     tool(
         "import",
         Act::Import,
@@ -460,6 +464,24 @@ pub const TOOLS: [Tool; 46] = [
             "Draw a new outline at a set distance around the selection: outside for a sticker border, inside to slim it down, or both sides for a band. The outline follows its original until you detach it. (Not the blade offset: that one lives in your plotter's settings.) Make it so!",
         ),
         "Offset",
+    ),
+    tool(
+        "edit_shapes",
+        Act::EditShapes,
+        super::inside::EDIT_SHAPES,
+        Icon::EditShapes,
+        G::Edit,
+        Big,
+        super::inside::EDIT_SHAPES_CARD,
+    ),
+    tool(
+        "break_apart",
+        Act::BreakApart,
+        super::inside::BREAK_APART,
+        Icon::BreakApart,
+        G::Edit,
+        Big,
+        super::inside::BREAK_APART_CARD,
     ),
     tool(
         "delete",
@@ -837,7 +859,7 @@ pub const TOOLS: [Tool; 46] = [
 /// the one accent part that tells what happens, in the accent colour.
 /// Every other child is ink. Every icon of an action, a group or a
 /// switch has an entry; the framed Align icons use their base icon's.
-pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 59] = [
+pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 61] = [
     (Icon::Import, &[2], &[0, 1]),
     // Like Import: the tray is paper, the arrow (out) the accent.
     (Icon::Export, &[2], &[0, 1]),
@@ -909,6 +931,10 @@ pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 59] = [
     (Icon::Lasso, &[], &[0]),
     // The two pole tips are what pulls.
     (Icon::Magnet, &[], &[0, 2]),
+    // The pointer goes inside the dashed frame.
+    (Icon::EditShapes, &[], &[0]),
+    // The two arrow heads go apart.
+    (Icon::BreakApart, &[], &[0, 1]),
 ];
 
 /// The paper and accent children of `icon` (see [`ICON_ROLES`]); `None`
@@ -1041,6 +1067,7 @@ impl Tool {
             Act::Order(_) => "object.reorder",
             Act::CircularPattern => "object.circular_copies",
             Act::Offset => "object.offset",
+            Act::BreakApart => "object.break_apart",
             Act::AutoArrangePanel | Act::AutoArrange => "arrange.auto",
             _ => return None,
         })
@@ -1051,6 +1078,19 @@ impl Tool {
     pub fn blocked(&self, snap: &Snapshot) -> Option<&'static str> {
         let ids: Vec<u64> = snap.selection.iter().copied().collect();
         self.blocked_for(snap, &ids)
+    }
+
+    /// Why it cannot run on the objects `ids`, as its card says it:
+    /// [`Self::blocked_for`], with Break apart's reason naming the object
+    /// ([`super::inside::break_apart_why`]).
+    pub fn why_text(&self, snap: &Snapshot, ids: &[u64]) -> Option<String> {
+        let why = self.blocked_for(snap, ids)?;
+        Some(match self.act {
+            Act::BreakApart => {
+                super::inside::break_apart_why(snap, ids).unwrap_or_else(|| why.to_string())
+            }
+            _ => why.to_string(),
+        })
     }
 
     /// The title it shows for the objects `ids`: Ungroup says what it will
@@ -1078,6 +1118,12 @@ impl Tool {
     /// Like [`Self::blocked`], for the objects `ids` (the context menu
     /// works on the objects it was opened for).
     pub fn blocked_for(&self, snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
+        // Inside an object the actions on whole objects wait.
+        if snap.inside.is_some()
+            && let Some(why) = super::inside::inside_blocked(self.act)
+        {
+            return Some(why);
+        }
         // Counted as the engine counts: a whole group is one object.
         let n = if matches!(
             self.act,
@@ -1134,6 +1180,12 @@ impl Tool {
                 }
             }
             Act::Offset => offset_blocked(snap, ids),
+            Act::EditShapes => super::inside::can_enter(snap, ids).err(),
+            // The cards show the reason with the object's name.
+            Act::BreakApart if ids.is_empty() => Some(super::inside::BREAK_SELECT),
+            Act::BreakApart => {
+                super::inside::break_apart_why(snap, ids).map(|_| super::inside::BREAK_NOTHING)
+            }
             Act::Align(_, AlignTo::Selection) => {
                 (n < 2).then_some("Select 2 or more objects first. They line up with each other.")
             }
@@ -1148,9 +1200,13 @@ impl Tool {
                     order_refusal(snap, ids, to)
                 }
             }
-            Act::Ungroup => ungroup_plan(snap, ids)
-                .is_empty()
-                .then_some(flatcraft_engine::commands::group::UNGROUP_REFUSAL),
+            Act::Ungroup => ungroup_plan(snap, ids).is_empty().then(|| {
+                if super::inside::shapely(snap, ids) {
+                    super::inside::UNGROUP_SHAPES
+                } else {
+                    flatcraft_engine::commands::group::UNGROUP_REFUSAL
+                }
+            }),
             Act::AutoArrangePanel | Act::AutoArrange => {
                 if snap.objects.is_empty() {
                     Some("Import something first. There is nothing to arrange yet.")
@@ -1253,6 +1309,12 @@ impl Tool {
             Act::Rotate => arrange::open(st, snap, PanelKind::Rotate),
             Act::CircularPattern => arrange::open(st, snap, PanelKind::CircularPattern),
             Act::Offset => arrange::open(st, snap, PanelKind::Offset),
+            Act::EditShapes => {
+                if let Ok(id) = super::inside::can_enter(snap, &ids) {
+                    super::inside::enter(st, doc_id, id, Vec::new());
+                }
+            }
+            Act::BreakApart => push(actions, break_apart_action(doc_id, &ids)),
             Act::AutoArrangePanel => arrange::open(st, snap, PanelKind::AutoArrange),
             Act::RotateLeft | Act::RotateRight => {
                 let deg = if self.act == Act::RotateLeft {
@@ -1395,6 +1457,11 @@ pub fn ungroup_plan(
 
 /// The card of Ungroup when it takes members out of their group.
 pub const RELEASE_CARD: &str = "Take the picked members out of their group: they stay where they are and act on their own again. The rest of the group stays together. A group left with one member is no group.";
+
+/// The `object.break_apart` of Break apart on `ids`.
+pub fn break_apart_action(doc_id: u64, ids: &[u64]) -> Action {
+    Action::run(doc_id, "object.break_apart", json!({ "ids": ids }))
+}
 
 /// The `object.group` of Group (the ribbon, the context menu, Cmd+G).
 pub fn group_action(doc_id: u64, ids: &[u64]) -> Action {

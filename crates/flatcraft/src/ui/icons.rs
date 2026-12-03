@@ -145,6 +145,10 @@ pub enum Icon {
     Magnet,
     /// "Offset...": a dashed outline around a shape.
     Offset,
+    /// "Edit shapes": a pointer inside a dashed frame.
+    EditShapes,
+    /// "Break apart": a path that splits in two.
+    BreakApart,
 }
 
 macro_rules! svg {
@@ -154,7 +158,7 @@ macro_rules! svg {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 100] = [
+    pub const ALL: [Icon; 102] = [
         Icon::Import,
         Icon::Trace,
         Icon::Duplicate,
@@ -255,6 +259,8 @@ impl Icon {
         Icon::Machines,
         Icon::Magnet,
         Icon::Offset,
+        Icon::EditShapes,
+        Icon::BreakApart,
     ];
 
     /// The plain icon a framed "to the cutting area" icon is made from.
@@ -321,6 +327,8 @@ impl Icon {
             Icon::Machines => svg!("printer"),
             Icon::Magnet => svg!("magnet"),
             Icon::Offset => svg!("squircle-dashed"),
+            Icon::EditShapes => svg!("square-dashed-mouse-pointer"),
+            Icon::BreakApart => svg!("split"),
             Icon::RotateLeft => svg!("rotate-ccw"),
             Icon::ZoomActual => svg!("percent"),
             Icon::Copies => svg!("copy-plus"),

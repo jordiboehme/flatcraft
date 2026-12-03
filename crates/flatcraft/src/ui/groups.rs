@@ -157,7 +157,7 @@ pub fn tool_card(resp: &Response, tool: &Tool, snap: &Snapshot, beside: bool) {
         resp,
         &title,
         tool.live_description(snap, &ids),
-        tool.blocked(snap),
+        tool.why_text(snap, &ids).as_deref(),
         beside,
     );
 }

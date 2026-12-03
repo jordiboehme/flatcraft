@@ -1780,6 +1780,26 @@ impl FlatCraftApp {
                 }
             }
             "job.send" => self.sent(result, None),
+            "object.break_apart" => {
+                // One object broken: its new group is entered, so a click
+                // picks a part (the engine selected the parts). Several:
+                // the new groups stay selected, none entered.
+                let broken = result["broken"].as_array().map_or(&[][..], Vec::as_slice);
+                let group = broken.first().and_then(|b| b["group"].as_u64());
+                let name = group
+                    .and_then(|g| {
+                        let s = lock(&self.session);
+                        let tree = s.doc().document.tree();
+                        tree.group(flatcraft_core::document::ObjectId(g))
+                            .map(|n| n.name.clone())
+                    })
+                    .unwrap_or_default();
+                p.entered = match (broken.len(), group) {
+                    (1, Some(g)) => Some((doc_id, g)),
+                    _ => None,
+                };
+                self.toast(Toast::info(inside::break_notice(result, &name)));
+            }
             "object.unlink" => p.sources.forget(&ids(&result["ids"])),
             "object.delete" => p.sources.forget(&ids(&result["deleted"])),
             _ => {}
@@ -3939,15 +3959,18 @@ fn prepare_keys(
         && st.panel.is_none()
         && !st.text_focus_elsewhere
         && ids.len() == 1
-        && inside::enter_pressed(ctx)
+        && help::pressed(ctx, help::PrepareKey::EnterObject)
     {
         if let Ok(id) = inside::can_enter(snap, &ids) {
             inside::enter(st, snap.doc_id, id, Vec::new());
         }
         return;
     }
+    // Copies are made of whole objects: not inside one.
     if help::pressed(ctx, help::PrepareKey::Duplicate) {
-        actions.push(ribbon::duplicate_action(snap.doc_id, &ids));
+        if st.inside.is_none() {
+            actions.push(ribbon::duplicate_action(snap.doc_id, &ids));
+        }
         return;
     }
     // Shift+Cmd+G first: Cmd+G must not take it.

@@ -238,7 +238,7 @@ impl Preferences {
 /// Every id `ribbon_pins` can hold, in the order of the ribbon's table
 /// (`flatcraft::ui::tools::TOOLS`). An Align id carries what it lines up
 /// with: `align.left.selection` and `align.left.area` are two pins.
-pub const RIBBON_PIN_IDS: [&str; 46] = [
+pub const RIBBON_PIN_IDS: [&str; 48] = [
     "import",
     "trace",
     "reload",
@@ -248,6 +248,8 @@ pub const RIBBON_PIN_IDS: [&str; 46] = [
     "pattern.rectangular",
     "pattern.circular",
     "offset",
+    "edit_shapes",
+    "break_apart",
     "delete",
     "move_copy",
     "rotate",
