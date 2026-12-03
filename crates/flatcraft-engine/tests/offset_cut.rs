@@ -627,7 +627,11 @@ fn the_greyed_warning_says_what_the_outline_does() {
                 );
             }
             OutlineCut::Skipped => {
-                run(&mut s, "object.set_cut", json!({ "ids": [o], "cut": false }));
+                run(
+                    &mut s,
+                    "object.set_cut",
+                    json!({ "ids": [o], "cut": false }),
+                );
             }
             _ => {
                 run(&mut s, "object.scale", json!({ "ids": [a], "factor": 0.2 }));
@@ -639,7 +643,8 @@ fn the_greyed_warning_says_what_the_outline_does() {
         let w = warnings(&mut s);
         let reason = greyed_reason("a outline", state);
         assert!(
-            w.iter().any(|w| w.starts_with("'a' is not cut") && w.contains(&reason)),
+            w.iter()
+                .any(|w| w.starts_with("'a' is not cut") && w.contains(&reason)),
             "{state:?}: {w:?}"
         );
         assert!(

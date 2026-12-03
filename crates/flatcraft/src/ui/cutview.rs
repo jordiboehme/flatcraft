@@ -331,11 +331,8 @@ pub fn greyed_reasons(objects: &[ObjView]) -> HashMap<u64, String> {
         .filter(|o| o.is_greyed())
         .filter_map(|o| {
             let outline = outlines.get(&o.greyed_by?)?;
-            let state = OutlineCut::from_parts(
-                outline.visible,
-                outline.is_cut(),
-                outline.offset.as_ref(),
-            );
+            let state =
+                OutlineCut::from_parts(outline.visible, outline.is_cut(), outline.offset.as_ref());
             Some((o.id, links::greyed_reason(&outline.name, state)))
         })
         .collect()

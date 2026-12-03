@@ -1609,6 +1609,12 @@ fn a_sticker_snaps_by_its_outline() {
         "the drop is what the guides showed"
     );
     assert!(near(bounds(&s, a).x0, 122.0), "{:?}", bounds(&s, a));
+    // Down too: the outline's top at 17 is 3 mm from b's top at 20, and
+    // it snaps there, so the square moves 3 mm down with it.
+    assert!(near(offset.y, 3.0), "{offset:?}");
+    assert!(near(bounds(&s, o).y0, 20.0), "{:?}", bounds(&s, o));
+    assert!(near(bounds(&s, o).y0, shown.y0), "the guides showed it");
+    assert!(near(bounds(&s, a).y0, 23.0), "{:?}", bounds(&s, a));
     let _ = b;
 }
 

@@ -964,14 +964,13 @@ fn a_linked_pattern_gives_each_copy_its_own_outline() {
         .unwrap()
         .link_group
         .expect("the sources are linked copies");
-    let mut sources = Vec::new();
+    let mut sources = std::collections::BTreeSet::new();
     for x in &outlines {
         let src = x.offset.as_ref().unwrap().source_ids();
         assert_eq!(src.len(), 1);
         assert_eq!(doc.get(src[0]).unwrap().link_group, Some(group));
-        sources.push(src[0]);
+        sources.insert(src[0]);
     }
-    sources.dedup();
     assert_eq!(sources.len(), 4, "each outline has its own source");
     for x in &outlines {
         let src = x.offset.as_ref().unwrap().source_ids()[0].0;
@@ -997,6 +996,39 @@ fn a_linked_pattern_gives_each_copy_its_own_outline() {
         err.to_string().contains("never joins linked copies"),
         "{err}"
     );
+}
+
+/// The document of `s` with every object's geometry: what undo and redo
+/// must give back exactly.
+fn doc_key(s: &Session) -> (serde_json::Value, Vec<Vec<CutPath>>) {
+    let doc = &s.doc().document;
+    (
+        serde_json::to_value(doc).unwrap(),
+        doc.objects.iter().map(|o| (*o.geometry).clone()).collect(),
+    )
+}
+
+#[test]
+fn copies_of_an_outline_undo_and_redo_in_one_step() {
+    for linked in [false, true] {
+        let d = common::dirs();
+        let mut s = common::session(&d);
+        let a = square(&mut s, "a", 20.0, 20.0, 20.0);
+        let o = offset(&mut s, &[a], 3.0);
+        let before = doc_key(&s);
+        let undo = s.doc().undo.undo_len();
+        run(
+            &mut s,
+            "object.copies",
+            json!({ "id": o, "count": 2, "linked": linked }),
+        );
+        assert_eq!(s.doc().undo.undo_len(), undo + 1, "linked {linked}");
+        let after = doc_key(&s);
+        run(&mut s, "edit.undo", json!({}));
+        assert!(doc_key(&s) == before, "undo, linked {linked}");
+        run(&mut s, "edit.redo", json!({}));
+        assert!(doc_key(&s) == after, "redo, linked {linked}");
+    }
 }
 
 #[test]
@@ -1074,7 +1106,13 @@ fn a_straight_line_with_an_outline_scales_by_a_factor() {
     // The line has no height, so the factor alone sizes that way; the
     // outline keeps its 2 mm around the line.
     let (na, no) = (placed_box(&s, a), placed_box(&s, o));
-    assert!((na.width() - 2.0 * la.width()).abs() < 0.01, "{la:?} -> {na:?}");
-    assert!((no.width() - (na.width() + 4.0)).abs() < 0.05, "{lo:?} -> {no:?}");
+    assert!(
+        (na.width() - 2.0 * la.width()).abs() < 0.01,
+        "{la:?} -> {na:?}"
+    );
+    assert!(
+        (no.width() - (na.width() + 4.0)).abs() < 0.05,
+        "{lo:?} -> {no:?}"
+    );
     assert!(no.width() <= 2.0 * lo.width() + 0.01, "{lo:?} -> {no:?}");
 }

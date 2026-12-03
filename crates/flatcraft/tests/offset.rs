@@ -1136,7 +1136,7 @@ fn open_offset(dir: &tempfile::TempDir, s: &SharedSession, ids: &[u64]) -> (AppH
 }
 
 #[test]
-fn one_outline_that_vanishes_dims_ok_like_the_engine() {
+fn a_shape_whose_outline_vanishes_dims_ok_for_the_whole_selection() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let a = import_square(&s);
@@ -1360,7 +1360,8 @@ fn every_row_of_the_outline_section_has_its_card_in_plain_words() {
     }
 }
 
-/// Whether hovering `node` shows a card that holds `text`.
+/// Whether hovering the widget labelled `label` shows a card that holds
+/// `text`.
 fn hover_shows(h: &mut AppHarness, label: &str, text: &str) -> bool {
     let before = h.query_all_by_label_contains(text).count();
     h.get_by_label(label).hover();
