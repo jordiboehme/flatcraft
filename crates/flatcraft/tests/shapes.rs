@@ -2878,6 +2878,9 @@ fn automatic_reload_passes_by_edited_objects() {
 
 /// The text of the reset notice after a reload or relink that reset `n`.
 fn file_notice(n: usize) -> String {
+    if n == 1 {
+        return "FlatCraft could not find 1 of your changed shapes in the new file, so it is back as in the file. Undo brings it back.".into();
+    }
     format!(
         "FlatCraft could not find {n} of your changed shapes in the new file, so they are back as in the file. Undo brings them back."
     )
@@ -2993,6 +2996,42 @@ fn the_notice_undo_does_nothing_after_a_later_change() {
 }
 
 #[test]
+fn the_reset_texts_have_a_singular_form() {
+    assert_eq!(
+        inside::reset_hint(1, true),
+        "1 changed shape was not found in the new file and is back as in the file. Undo brings it back."
+    );
+    assert_eq!(
+        inside::reset_hint(1, false),
+        "1 changed shape was not found in the last trace and is back as traced. Undo brings it back."
+    );
+    assert_eq!(
+        inside::reset_hint(2, true),
+        "2 changed shapes were not found in the new file and are back as in the file. Undo brings them back."
+    );
+    assert_eq!(
+        inside::reset_hint(3, false),
+        "3 changed shapes were not found in the last trace and are back as traced. Undo brings them back."
+    );
+    assert_eq!(
+        inside::reset_notice(1, true),
+        "FlatCraft could not find 1 of your changed shapes in the new file, so it is back as in the file. Undo brings it back."
+    );
+    assert_eq!(
+        inside::reset_notice(1, false),
+        "FlatCraft could not find 1 of your changed shapes in the new trace, so it is back as traced. Undo brings it back."
+    );
+    assert_eq!(
+        inside::reset_notice(2, true),
+        "FlatCraft could not find 2 of your changed shapes in the new file, so they are back as in the file. Undo brings them back."
+    );
+    assert_eq!(
+        inside::reset_notice(4, false),
+        "FlatCraft could not find 4 of your changed shapes in the new trace, so they are back as traced. Undo brings them back."
+    );
+}
+
+#[test]
 fn the_reset_notice_stays_until_closed_and_hints_say_it_too() {
     use flatcraft::ui::toasts::{self, WARNING_LIFETIME};
     let dir = tempfile::tempdir().unwrap();
@@ -3016,7 +3055,7 @@ fn the_reset_notice_stays_until_closed_and_hints_say_it_too() {
     // reset.
     open_inspector(&mut h);
     h.run_plan();
-    let line = "1 changed shapes were not found in the new file and are back as in the file. Undo brings them back.";
+    let line = "1 changed shape was not found in the new file and is back as in the file. Undo brings it back.";
     assert!(
         painted_texts(&h).iter().any(|t| t == line),
         "{:?}",

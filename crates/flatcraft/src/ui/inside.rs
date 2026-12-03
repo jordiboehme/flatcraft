@@ -464,13 +464,18 @@ pub fn break_apart_why(snap: &Snapshot, ids: &[u64]) -> Option<String> {
 /// The notice after a retrace (`from_file` false), a reload or a relink
 /// that reset `n` shape edits.
 pub fn reset_notice(n: usize, from_file: bool) -> String {
+    let (back, them) = if n == 1 {
+        ("it is", "it")
+    } else {
+        ("they are", "them")
+    };
     if from_file {
         format!(
-            "FlatCraft could not find {n} of your changed shapes in the new file, so they are back as in the file. Undo brings them back."
+            "FlatCraft could not find {n} of your changed shapes in the new file, so {back} back as in the file. Undo brings {them} back."
         )
     } else {
         format!(
-            "FlatCraft could not find {n} of your changed shapes in the new trace, so they are back as traced. Undo brings them back."
+            "FlatCraft could not find {n} of your changed shapes in the new trace, so {back} back as traced. Undo brings {them} back."
         )
     }
 }
@@ -478,13 +483,18 @@ pub fn reset_notice(n: usize, from_file: bool) -> String {
 /// The info line in the Hints of an object whose `n` shape edits the last
 /// retrace (`from_file` false), reload or relink reset.
 pub fn reset_hint(n: usize, from_file: bool) -> String {
+    let (shapes, were, are, them) = if n == 1 {
+        ("shape", "was", "is", "it")
+    } else {
+        ("shapes", "were", "are", "them")
+    };
     if from_file {
         format!(
-            "{n} changed shapes were not found in the new file and are back as in the file. Undo brings them back."
+            "{n} changed {shapes} {were} not found in the new file and {are} back as in the file. Undo brings {them} back."
         )
     } else {
         format!(
-            "{n} changed shapes were not found in the last trace and are back as traced. Undo brings them back."
+            "{n} changed {shapes} {were} not found in the last trace and {are} back as traced. Undo brings {them} back."
         )
     }
 }
