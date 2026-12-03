@@ -136,7 +136,8 @@ fn write(o: &mut Object, base: Arc<Vec<CutPath>>, index: Arc<ShapeIndex>, edits:
 /// [`rebuild`] for every object with edits, in document order. Of a group
 /// of linked copies only the first member that needs it is built; the
 /// others then take its result ([`Document::spread_shared`]), so they hold
-/// the same `Arc` and need nothing more. Returns the resets.
+/// the same `Arc` and need nothing more. Returns the resets, a reset in a
+/// group of linked copies once for every member.
 pub fn rebuild_all(doc: &mut Document) -> Vec<(ObjectId, Reset)> {
     let mut resets = Vec::new();
     for i in 0..doc.objects.len() {
@@ -145,14 +146,45 @@ pub fn rebuild_all(doc: &mut Document) -> Vec<(ObjectId, Reset)> {
             continue;
         }
         let id = o.id;
-        if let Some(reset) = rebuild(o) {
-            resets.push((id, reset));
-        }
+        let reset = rebuild(o);
         if doc.objects[i].link_group.is_some() {
             doc.spread_shared(id);
         }
+        if let Some(reset) = reset {
+            resets.extend(for_members(doc, id, reset));
+        }
     }
     resets
+}
+
+/// `reset` of `id` for every member of its group of linked copies (just
+/// `id` when it is not linked): the members share its edits, so they lost
+/// the same ones.
+pub fn for_members(doc: &Document, id: ObjectId, reset: Reset) -> Vec<(ObjectId, Reset)> {
+    doc.members(id).into_iter().map(|m| (m, reset)).collect()
+}
+
+/// Adds `resets` to the reply `reply` under [`RESET_KEY`], after the ones
+/// it already lists; an object it lists already is not listed again.
+/// Nothing when `resets` is empty or the reply is not an object.
+pub fn add_to_reply(reply: &mut serde_json::Value, resets: &[(ObjectId, Reset)]) {
+    let serde_json::Value::Object(reply) = reply else {
+        return;
+    };
+    if resets.is_empty() {
+        return;
+    }
+    let list = reply
+        .entry(RESET_KEY)
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    let Some(list) = list.as_array_mut() else {
+        return;
+    };
+    for entry in reset_json(resets).as_array().into_iter().flatten() {
+        if !list.iter().any(|e| e["id"] == entry["id"]) {
+            list.push(entry.clone());
+        }
+    }
 }
 
 /// The resets as a reply lists them: `[{id, reset, kept}]`.
@@ -161,4 +193,26 @@ pub fn reset_json(resets: &[(ObjectId, Reset)]) -> serde_json::Value {
         .iter()
         .map(|(id, r)| serde_json::json!({ "id": id.0, "reset": r.reset, "kept": r.kept }))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_reply_lists_each_object_once() {
+        let r = |reset| Reset { reset, kept: 0 };
+        let mut reply = serde_json::json!({ "id": 1 });
+        add_to_reply(&mut reply, &[]);
+        assert!(reply.get(RESET_KEY).is_none(), "no key without a reset");
+        add_to_reply(&mut reply, &[(ObjectId(1), r(1))]);
+        add_to_reply(&mut reply, &[(ObjectId(1), r(2)), (ObjectId(2), r(3))]);
+        assert_eq!(
+            reply[RESET_KEY],
+            serde_json::json!([
+                { "id": 1, "reset": 1, "kept": 0 },
+                { "id": 2, "reset": 3, "kept": 0 },
+            ])
+        );
+    }
 }

@@ -608,8 +608,14 @@ fn run_retrace_here(s: &mut Session, p: RetraceParams, _: Origin) -> Result<Valu
         local_bounds,
         Rect::new(0.0, 0.0, t.size_mm.0, t.size_mm.1),
     );
-    // Linked copies share the trace settings and the geometry.
+    // Shape edits are found again on the new trace before anything below
+    // reads the geometry, so the reply and the warnings see the edits.
+    let reset = crate::shapes::rebuild(o);
+    // Linked copies share the trace settings, the geometry and the edits.
     s.doc_mut().document.spread_shared(id);
+    let resets = reset.map_or_else(Vec::new, |r| {
+        crate::shapes::rebuild::for_members(&s.doc().document, id, r)
+    });
     let o = object_mut(&mut s.doc_mut().document, id)?;
     // Warn only when the retrace made the shapes grow: a size the user
     // already had was warned about before.
@@ -630,6 +636,7 @@ fn run_retrace_here(s: &mut Session, p: RetraceParams, _: Origin) -> Result<Valu
         "report": report.to_json(),
     });
     merge(&mut out, numbers);
+    crate::shapes::rebuild::add_to_reply(&mut out, &resets);
     Ok(out)
 }
 
@@ -640,7 +647,7 @@ command!(
     mutates: true,
     params: RetraceParams,
     run: run_retrace,
-    description: "Traces a raster object again with new settings and keeps its position, scale, rotation and mirror. Settings (all optional, omitted ones use the defaults): threshold (0-255, null = automatic), invert (cut the light pixels), despeckle_mm2 (default 0.5), corner_threshold_deg (default 60), smoothing (0-10, default 5), min_feature_mm (null = 6 times the blade offset of the plotter), dpi_override (null = dpi of the file, else 300). Only raster objects can be retraced. Linked copies (see object.copies) share the trace settings, so all members of the group are retraced in the same undo step, each keeping its own position, rotation and mirror. Returns {id, bounds_mm, warnings, report: {shapes, issues} (the import report of the object and its linked copies, see document.check), dropped_small (shapes below the minimum feature size), despeckled (specks below the despeckle area), threshold_used, size_mm}. The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
+    description: "Traces a raster object again with new settings and keeps its position, scale, rotation and mirror. Settings (all optional, omitted ones use the defaults): threshold (0-255, null = automatic), invert (cut the light pixels), despeckle_mm2 (default 0.5), corner_threshold_deg (default 60), smoothing (0-10, default 5), min_feature_mm (null = 6 times the blade offset of the plotter), dpi_override (null = dpi of the file, else 300). Only raster objects can be retraced. Linked copies (see object.copies) share the trace settings, so all members of the group are retraced in the same undo step, each keeping its own position, rotation and mirror. Shape edits stay on the shapes the new trace still has, which may be numbered differently now; an edit whose shape is gone or changed too much is reset. Returns {id, bounds_mm, warnings, report: {shapes, issues} (the import report of the object and its linked copies, see document.check), dropped_small (shapes below the minimum feature size), despeckled (specks below the despeckle area), threshold_used, size_mm, shape_edits_reset: [{id, reset (edits reset), kept (edits kept)}] (only when an edit was reset; one entry per object, linked copies included; undo brings the edits back)}; bounds_mm and the report are of the edited shapes. The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
 );
 
 // ---------------------------------------------------------------- select / visible / delete

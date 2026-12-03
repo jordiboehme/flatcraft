@@ -1358,13 +1358,10 @@ impl Session {
                 let ids: Vec<u64> = followed.detached.iter().map(|id| id.0).collect();
                 reply.insert("detached_outlines".into(), serde_json::json!(ids));
             }
-            if !resets.is_empty()
-                && let Ok(serde_json::Value::Object(reply)) = &mut result
-            {
-                reply.insert(
-                    crate::shapes::rebuild::RESET_KEY.into(),
-                    crate::shapes::rebuild::reset_json(&resets),
-                );
+            // A command that built a new base already listed its resets;
+            // the pass adds only objects it did not list.
+            if let Ok(reply) = &mut result {
+                crate::shapes::rebuild::add_to_reply(reply, &resets);
             }
             // A group of one is no group, and members never drift apart:
             // the one place every document change passes. Every open

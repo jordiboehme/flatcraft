@@ -27,4 +27,4 @@ pub mod matching;
 pub mod rebuild;
 
 pub use index::{compute, index_of, subpaths};
-pub use rebuild::{rebuild, rebuild_all};
+pub use rebuild::{RESET_KEY, Reset, rebuild, rebuild_all};
