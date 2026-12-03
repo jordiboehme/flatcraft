@@ -39,7 +39,7 @@ and fixes: a list of {label, description, command, args}; run a fix with execute
 Codes: open_paths, hairline, below_min_feature, fill_ignored, thin_slivers, outside_area, larger_than_area, missing_font, clip_ignored, images_skipped, \
 dashes_ignored, no_paths, nothing_traced, trace_downscaled, dpi_ignored, shapes_dropped, stencil_island, strokes_cut_once, objects_close, objects_overlap, group_objects_close, weld_split, offset_vanished, offset_parts_lost, offset_band_thin, shapes_cross, shapes_hidden (import report and document.check; objects_close, objects_overlap and group_objects_close are hints \
 about close objects, never blocking, with \"Ignore for this object pair\" (document.ignore_issue) or \"Ignore for this group\" (document.ignore_group_hint)); \
-empty_document, hidden, skipped, too_small (job.preview, nothing to cut). describe_command document.check explains each code. \
+empty_document, hidden, skipped, cut_alone, too_small (job.preview, nothing to cut; cut_alone: a test pattern a job.send with ids cut on its own already, put it back with job.put_back). describe_command document.check explains each code. \
 When a cut went wrong, run job.troubleshoot {symptom: not_through, tore_or_dragged, pieces_moved or wrong_place_or_size}: it returns the checklist \
 the window's \"It didn't cut right...\" helper shows, in order, so give the same advice in the same order. Its items have fixes in the same shape; \
 speed, force and passes fixes change only this job's overrides, never the presets. Propose them to the person: you may run them, but the person decides when a cut starts.";

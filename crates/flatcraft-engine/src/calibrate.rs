@@ -269,6 +269,7 @@ fn tile_objects(offsets_mm: &[f64], origin: Point) -> Result<Vec<JobObject>, Com
                 visible: true,
                 cut_enabled: true,
                 greyed_by: None,
+                cut_alone: false,
                 transform: Transform {
                     center_mm: left + frame.center().to_vec2(),
                     ..Transform::default()
@@ -580,8 +581,14 @@ pub fn finish(
 ) -> Result<(Value, Option<crate::jobs::send::Ready>), CommandError> {
     let out = report_json(&run);
     let ready = if send {
-        let click =
-            crate::jobs::send::click(s, s.doc().id(), None, Some(SERIES_NAME.into()), origin)?;
+        let click = crate::jobs::send::click(
+            s,
+            s.doc().id(),
+            None,
+            Some(SERIES_NAME.into()),
+            None,
+            origin,
+        )?;
         Some(click.freeze_built(Arc::new(run.series.job))?)
     } else {
         None

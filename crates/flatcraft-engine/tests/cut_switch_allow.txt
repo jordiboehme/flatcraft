@@ -10,7 +10,7 @@ flatcraft-engine/src/calibrate.rs | cut_enabled: true, | 1 | Struct literal of a
 flatcraft-engine/src/patterns/object.rs | cut_enabled: true, | 1 | Struct literal: a new test pattern object starts with its Cut switch on.
 flatcraft-engine/src/commands/object.rs | object_mut(doc, *id)?.cut_enabled = p.cut; | 1 | object.set_cut writes the person's switch.
 flatcraft-engine/src/commands/shapes.rs | o.cut_enabled = orig.cut_enabled; | 1 | Break apart: each part keeps the person's switch of the object it came from.
-flatcraft-engine/src/offset/links.rs | o.visible && o.cut_enabled && !greyed.contains_key(&o.id) | 1 | is_cut: the one rule of what is cut (object_is_cut uses it).
+flatcraft-engine/src/offset/links.rs | o.visible && o.cut_enabled && !o.cut_alone && !greyed.contains_key(&o.id) | 1 | is_cut: the one rule of what is cut (object_is_cut uses it).
 flatcraft-engine/src/offset/links.rs | && src.cut_enabled | 1 | Detach turns the switch off only where it is on, to report what it changed.
 flatcraft-engine/src/offset/links.rs | src.cut_enabled = false; | 1 | Detach writes the person's switch so what is cut stays the same.
 flatcraft-engine/src/session.rs | && x.cut_enabled == y.cut_enabled | 1 | same_except_links compares the person's switch of two documents.
@@ -27,7 +27,7 @@ flatcraft-engine/src/cutgeom/cross.rs | if !(a.visible && a.cut_enabled && b.vis
 flatcraft-engine/src/export/mod.rs | o.cut_enabled, | 1 | is_exported gets the derived JobObject value (and greyed_by on its own).
 flatcraft-engine/src/report.rs | .filter(|o| o.visible && o.cut_enabled) | 1 | Pair hints between cut objects: reads the derived JobObject value.
 flatcraft-engine/src/troubleshoot.rs | && o.cut_enabled | 1 | The mirror check counts cut objects: reads the derived JobObject value.
-flatcraft-engine/src/troubleshoot.rs | .filter(|o| !o.cut_enabled && o.greyed_by.is_none()) | 1 | Counts only the person's skips: derived JobObject value without the greyed ones.
+flatcraft-engine/src/troubleshoot.rs | .filter(|o| !o.cut_enabled && o.greyed_by.is_none() && !o.cut_alone) | 1 | Counts only the person's skips: derived JobObject value without the greyed and the cut-alone ones.
 flatcraft-engine/src/troubleshoot.rs | let only_shape = n == 0 && shapes.iter().any(|o| o.cut_enabled); | 1 | The test shape alone is cut: reads the derived JobObject value.
 flatcraft-engine/src/troubleshoot.rs | .any(|o| crate::patterns::brings_peel(o.visible, o.cut_enabled, o.test_pattern.as_ref())) | 1 | A cut test pattern brings the peel test: reads the derived JobObject value.
 flatcraft-engine/src/troubleshoot.rs | .filter(|o| o.visible && o.cut_enabled && !is_test_shape(&o.name, &o.geometry)) | 1 | Cut only the test shape skips the other cut objects: reads the derived JobObject value.

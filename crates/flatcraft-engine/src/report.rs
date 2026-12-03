@@ -68,6 +68,10 @@ pub enum Code {
     Hidden,
     /// Nothing to cut: these objects are skipped.
     Skipped,
+    /// Nothing to cut: these test patterns were cut on their own already
+    /// (Cut selected only), so the job leaves them out until they are put
+    /// back.
+    CutAlone,
     /// Nothing to cut: every cut path is shorter than half a plotter step.
     TooSmall,
     /// A Stencil object on a material without a backing sheet (paper,
@@ -112,7 +116,7 @@ pub enum Code {
 
 impl Code {
     /// Every code, in the order the tool description lists them.
-    pub const ALL: [Code; 31] = [
+    pub const ALL: [Code; 32] = [
         Code::OpenPaths,
         Code::Hairline,
         Code::BelowMinFeature,
@@ -132,6 +136,7 @@ impl Code {
         Code::EmptyDocument,
         Code::Hidden,
         Code::Skipped,
+        Code::CutAlone,
         Code::TooSmall,
         Code::StencilIsland,
         Code::StrokesCutOnce,
@@ -168,6 +173,7 @@ impl Code {
             Code::EmptyDocument => "empty_document",
             Code::Hidden => "hidden",
             Code::Skipped => "skipped",
+            Code::CutAlone => "cut_alone",
             Code::TooSmall => "too_small",
             Code::StencilIsland => "stencil_island",
             Code::StrokesCutOnce => "strokes_cut_once",
@@ -205,6 +211,7 @@ impl Code {
             Code::EmptyDocument => "Empty document",
             Code::Hidden => "Hidden objects",
             Code::Skipped => "Skipped objects",
+            Code::CutAlone => "Test cut done",
             Code::TooSmall => "Too tiny to cut",
             Code::StencilIsland => "Stencil middles fall out",
             Code::StrokesCutOnce => "Strokes cut once",
@@ -2892,6 +2899,9 @@ pub struct BuildFacts {
     pub objects: usize,
     pub hidden: Vec<ObjectId>,
     pub skipped: Vec<ObjectId>,
+    /// Test patterns a one-off send cut already, left out until they are
+    /// put back (`Object::cut_alone`).
+    pub cut_alone: Vec<ObjectId>,
     /// Shown originals with their Cut switch on that a linked outline
     /// leaves uncut. Not in `skipped`: turning the switch on would change
     /// nothing.
@@ -2987,6 +2997,33 @@ pub fn nothing_to_cut(input: &JobInput, facts: &BuildFacts, too_short: bool) -> 
                 description: "Turns cutting back on for the skipped objects.".into(),
                 command: "object.set_cut".into(),
                 args: json!({ "ids": ids_value(&ids), "cut": true }),
+            }],
+        });
+    }
+    if !facts.cut_alone.is_empty() {
+        let ids: Vec<u64> = facts.cut_alone.iter().map(|i| i.0).collect();
+        let list: Vec<&str> = facts.cut_alone.iter().map(|i| name_of(*i)).collect();
+        let (verb, its, it) = if ids.len() == 1 {
+            ("was", "its", "it")
+        } else {
+            ("were", "their", "them")
+        };
+        out.push(Issue {
+            code: Code::CutAlone,
+            severity: Severity::Error,
+            object_ids: ids,
+            paths: 0,
+            message: format!(
+                "{} {verb} cut on {its} own already, so the job leaves {it} out.",
+                names(&list)
+            ),
+            hint: format!("Put {it} back to cut {it} again."),
+            fixes: vec![Fix {
+                label: "Put it back".into(),
+                description: "Puts the test back into the job, so the next Send cuts it too."
+                    .into(),
+                command: "job.put_back".into(),
+                args: json!({}),
             }],
         });
     }

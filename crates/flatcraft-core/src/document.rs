@@ -264,6 +264,11 @@ pub struct Object {
     /// true is not written, so they save as they were.
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub cut_enabled: bool,
+    /// A test pattern a one-off send (Cut selected only) cut already: it
+    /// is left out of the full job until it is put back (`job.put_back`).
+    /// Per copy, like `visible`. False is not written.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cut_alone: bool,
     /// Projects from before cut options load with the defaults.
     #[serde(default)]
     pub cut: CutOptions,
@@ -344,6 +349,7 @@ impl Object {
             transform,
             visible: true,
             cut_enabled: true,
+            cut_alone: false,
             cut,
             keep: KeepMode::Pieces,
             link: None,
@@ -798,6 +804,7 @@ impl Document {
             transform: Transform::default(),
             visible: true,
             cut_enabled: true,
+            cut_alone: false,
             cut: CutOptions::default(),
             keep: KeepMode::Pieces,
             link: None,

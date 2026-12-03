@@ -1,5 +1,6 @@
 //! Job building: document -> cut plan -> GPGL bytes, and sending.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -89,6 +90,15 @@ fn one_line(s: &str) -> String {
     s.chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect()
+}
+
+/// The warning of a test pattern left out of the job because a one-off
+/// send cut it on its own already (`Object::cut_alone`).
+pub fn cut_alone_warning(name: &str) -> String {
+    format!(
+        "'{}' was cut on its own already, so it is left out. Put it back to cut it again.",
+        one_line(name)
+    )
 }
 
 /// Listing note of one toolpath. The File Output listing, `job.preview`
@@ -533,6 +543,10 @@ pub struct JobObject {
     /// leaves this original uncut ([`crate::offset::links::greyed`]);
     /// `None` when no outline greys it.
     pub greyed_by: Option<crate::offset::links::GreyedBy>,
+    /// A test pattern a one-off send cut already
+    /// ([`flatcraft_core::document::Object::cut_alone`]): not cut, and
+    /// the build says why, until it is put back.
+    pub cut_alone: bool,
     pub transform: Transform,
     pub local_bounds: kurbo::Rect,
     pub cut: CutOptions,
@@ -636,6 +650,7 @@ impl PartialEq for JobObject {
             && self.visible == other.visible
             && self.cut_enabled == other.cut_enabled
             && self.greyed_by == other.greyed_by
+            && self.cut_alone == other.cut_alone
             && self.transform == other.transform
             && self.local_bounds == other.local_bounds
             && self.cut == other.cut
@@ -1042,6 +1057,7 @@ impl JobInput {
                 greyed_by: greyed
                     .get(&o.id)
                     .map(|g| crate::offset::links::GreyedBy::of(doc, *g)),
+                cut_alone: o.cut_alone,
                 transform: o.transform,
                 local_bounds: o.local_bounds,
                 cut: o.cut,
@@ -1382,6 +1398,12 @@ pub(crate) fn build_planned_with(
                     crate::offset::links::greyed_reason(&outline, state)
                 ),
             });
+            continue;
+        }
+        if o.cut_alone {
+            facts.cut_alone.push(o.id);
+            choice_warnings += 1;
+            warnings.push(cut_alone_warning(&o.name));
             continue;
         }
         if !o.cut_enabled {
@@ -1731,18 +1753,88 @@ pub fn summary(result: &JobResult) -> JobSummary {
     }
 }
 
+/// The refusal of a one-off send whose ids name nothing in the document.
+pub const NOT_IN_DOCUMENT: &str = "None of those objects is in this document.";
+
+/// The refusal of a one-off send where nothing kept is cut.
+pub const NOTHING_SELECTED_IS_CUT: &str =
+    "Nothing you selected is cut: it is hidden or set to Skip cutting.";
+
+/// Narrows `doc` to a one-off send of `ids` (Cut selected only): keeps
+/// the objects in `ids`, the members of the groups in `ids`, and every
+/// object joined to a kept one by an outline link (the linked outlines of
+/// a kept original, the originals of a kept outline, followed until none
+/// is added, so greying stays as it is). Kept objects lose `cut_alone`: a
+/// test cut on its own before is cut again when it is picked. Everything
+/// else is removed, and the groups it leaves empty or alone with it.
+/// Each kept object still follows its own Hidden, Skip cutting and
+/// greying. Returns the kept test patterns that are cut (the ones a done
+/// send marks as cut alone).
+///
+/// Refused with [`NOT_IN_DOCUMENT`] when no id names an object or a
+/// group, and with [`NOTHING_SELECTED_IS_CUT`] when nothing kept is cut.
+pub fn restrict(
+    doc: &mut Document,
+    ids: &BTreeSet<ObjectId>,
+) -> Result<Vec<ObjectId>, CommandError> {
+    let tree = doc.tree();
+    let wanted: Vec<ObjectId> = ids.iter().copied().collect();
+    let mut keep: BTreeSet<ObjectId> = tree.expand(&wanted).into_iter().collect();
+    if keep.is_empty() {
+        return Err(CommandError::Refused(NOT_IN_DOCUMENT.into()));
+    }
+    let mut todo: Vec<ObjectId> = keep.iter().copied().collect();
+    while let Some(id) = todo.pop() {
+        let Some(o) = doc.get(id) else {
+            continue;
+        };
+        let mut partners = crate::offset::links::outlines_of(doc, id);
+        partners.extend(
+            crate::offset::links::sources_of(doc, o)
+                .iter()
+                .map(|s| s.id),
+        );
+        for p in partners {
+            if keep.insert(p) {
+                todo.push(p);
+            }
+        }
+    }
+    doc.objects.retain(|o| keep.contains(&o.id));
+    for o in &mut doc.objects {
+        o.cut_alone = false;
+    }
+    doc.normalize_groups();
+    doc.prune_ignored_pairs();
+    let greyed = crate::offset::links::greyed(doc);
+    let cut: Vec<&flatcraft_core::document::Object> = doc
+        .objects
+        .iter()
+        .filter(|o| crate::offset::links::is_cut(o, &greyed))
+        .collect();
+    if cut.is_empty() {
+        return Err(CommandError::Refused(NOTHING_SELECTED_IS_CUT.into()));
+    }
+    Ok(cut
+        .iter()
+        .filter(|o| o.test_pattern.is_some())
+        .map(|o| o.id)
+        .collect())
+}
+
 /// Sends the active document's job as `job.send` (see
 /// [`crate::jobs::send`]), all under the session lock: to `machine_id`,
 /// else the document's machine, named `name`, else after the project
-/// file.
+/// file. With `only`, a one-off send of those objects ([`restrict`]).
 pub(crate) fn send(
     s: &mut Session,
     name: Option<String>,
     machine_id: Option<String>,
+    only: Option<BTreeSet<ObjectId>>,
     origin: Origin,
 ) -> Result<Value, CommandError> {
     let doc_id = s.doc().id();
-    let click = crate::jobs::send::click(s, doc_id, machine_id.as_deref(), name, origin)?;
+    let click = crate::jobs::send::click(s, doc_id, machine_id.as_deref(), name, only, origin)?;
     if click.simulates() {
         let plotter = s
             .profiles

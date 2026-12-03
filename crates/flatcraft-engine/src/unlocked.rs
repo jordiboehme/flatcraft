@@ -25,10 +25,11 @@
 //! document, so only its rebuild runs without the lock and the document
 //! is placed at store time.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 
-use flatcraft_core::document::Document;
+use flatcraft_core::document::{Document, ObjectId};
 use serde_json::Value;
 
 use crate::commands::export::{ExportParams, PreparedExport, prepare_export};
@@ -308,6 +309,11 @@ fn locked(
 /// clicked for (see [`send_to_simulator`]).
 pub const PLOTTER_CHANGED: &str = "The plotter changed, so nothing was sent.";
 
+/// The refusal of a one-off send (Cut selected only, `job.send` with
+/// `ids`) to a simulator plotter: it plays only the whole job.
+pub const SIMULATOR_WHOLE: &str =
+    "The simulator plays the whole job. Pick a machine to cut just the selection.";
+
 /// `job.send` of the document `doc_id` that only ever simulates: the
 /// window's "Send to Simulator (...)". When the document's plotter is no
 /// longer `plotter_id`, or no longer a simulator, by the time it runs (it
@@ -367,7 +373,10 @@ fn send(
                 return queue_send(session, s, index, params, origin);
             };
             begin(&mut s, origin);
-            let _: crate::commands::job::SendParams = crate::commands::parse(params.clone())?;
+            let p: crate::commands::job::SendParams = crate::commands::parse(params.clone())?;
+            if p.ids.is_some() {
+                return Err(CommandError::Refused(SIMULATOR_WHOLE.into()));
+            }
             let active = std::mem::replace(&mut s.active, index);
             let prepared = crate::job::simulator_prepare(&s, &plotter, origin);
             s.active = active;
@@ -415,7 +424,14 @@ fn queue_send(
     begin(&mut s, origin);
     let p: crate::commands::job::SendParams = crate::commands::parse(params)?;
     let doc_id = s.docs[index].id();
-    let click = crate::jobs::send::click(&s, doc_id, p.machine_id.as_deref(), p.name, origin)?;
+    let click = crate::jobs::send::click(
+        &s,
+        doc_id,
+        p.machine_id.as_deref(),
+        p.name,
+        crate::commands::job::only_of(p.ids),
+        origin,
+    )?;
     let hook = s.unlocked_hook.clone();
     drop(s);
     let sent = compute("job.send", hook, || click.freeze(None)?.send())?;
@@ -432,7 +448,7 @@ fn played(
     run: &crate::simulate::SimRun,
     origin: Origin,
 ) -> Result<Value, CommandError> {
-    let click = crate::jobs::send::click(&s, s.docs[index].id(), None, None, origin)?;
+    let click = crate::jobs::send::click(&s, s.docs[index].id(), None, None, None, origin)?;
     drop(s);
     let sent = click
         .freeze_built(std::sync::Arc::new(run.job.clone()))?
@@ -472,7 +488,7 @@ pub fn queue_window_send(
 ) -> Result<crate::jobs::JobId, CommandError> {
     let (click, planned) = {
         let mut s = lock(session);
-        let click = window_click(&mut s, doc_id, plotter_id, machine_id)?;
+        let click = window_click(&mut s, doc_id, plotter_id, machine_id, None)?;
         let now = crate::job::JobInput::unbuilt(&s)?;
         let planned = planned.filter(|(input, _)| *input == now);
         (click, planned)
@@ -483,15 +499,44 @@ pub fn queue_window_send(
     }
 }
 
+/// The window's Cut selected only: a one-off send of the objects `ids` of
+/// the document `doc_id` (see [`crate::job::restrict`]), clicked for
+/// `plotter_id`, as the person, on the machine picked in the Cut bar
+/// (`machine_id`) or else the document's machine. Every rule of
+/// [`queue_window_send`] holds, and a simulator plotter is refused with
+/// [`SIMULATOR_WHOLE`]. It never reuses the Cut panel's plan: the job is
+/// always queued as Preparing and planned on the runner, so it never
+/// waits for that plan. Returns the id of the queued job; the window
+/// takes the reply later ([`crate::jobs::send::prepared_reply`]) and
+/// lands it, which marks a test pattern cut this way as cut alone.
+pub fn queue_window_send_only(
+    session: &Mutex<Session>,
+    doc_id: u64,
+    plotter_id: &str,
+    machine_id: Option<&str>,
+    ids: BTreeSet<ObjectId>,
+) -> Result<crate::jobs::JobId, CommandError> {
+    let click = window_click(
+        &mut lock(session),
+        doc_id,
+        plotter_id,
+        machine_id,
+        Some(ids),
+    )?;
+    Ok(click.queue_preparing())
+}
+
 /// The click of the window's Send under the held lock: the document must
 /// still be active and on `plotter_id`. `machine_id` is the machine the
 /// person picked in the Cut bar; it counts only while it is a machine of
-/// that plotter preset (else the document's machine is used).
+/// that plotter preset (else the document's machine is used). `only` makes
+/// it a one-off send of those objects.
 fn window_click(
     s: &mut Session,
     doc_id: u64,
     plotter_id: &str,
     machine_id: Option<&str>,
+    only: Option<BTreeSet<ObjectId>>,
 ) -> Result<crate::jobs::send::Click, CommandError> {
     let id = "job.send";
     let origin = Origin::User;
@@ -508,7 +553,7 @@ fn window_click(
             .get(&crate::machines::MachineId((*m).to_string()))
             .is_some_and(|m| m.profile_id == plotter_id)
     });
-    let click = crate::jobs::send::click(s, doc_id, machine_id, None, origin)?;
+    let click = crate::jobs::send::click(s, doc_id, machine_id, None, only, origin)?;
     if click.simulates() {
         return Err(internal_error(id));
     }

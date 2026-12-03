@@ -62,6 +62,7 @@ pub fn new_object(id: ObjectId, p: TestPattern, top_left: Point) -> Object {
         },
         visible: true,
         cut_enabled: true,
+        cut_alone: false,
         cut: CutOptions::default(),
         keep: KeepMode::Pieces,
         link: None,

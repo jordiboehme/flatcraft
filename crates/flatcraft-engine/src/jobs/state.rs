@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use flatcraft_core::document::{Step, Tool};
+use flatcraft_core::document::{ObjectId, Step, Tool};
 use flatcraft_device::PlotterProfile;
 use flatcraft_device::gpgl::CheckedJob;
 use serde::Serialize;
@@ -248,6 +248,10 @@ pub struct FrozenJob {
     /// What the machine had in it last, as remembered at the click. A job
     /// that ran on the machine in this process since says it better.
     pub previous: Setup,
+    /// The test patterns a one-off send cuts (Cut selected only): once the
+    /// job is done they are left out of the full job (`Object::cut_alone`).
+    /// Empty for every other job.
+    pub tests_alone: Vec<ObjectId>,
 }
 
 /// A job as the window and agents see it.

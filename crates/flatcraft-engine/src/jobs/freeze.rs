@@ -1,8 +1,10 @@
 //! Freezing a job at the click: every step planned and checked on the
 //! document as it was then, so a later change never leaks into the job.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use flatcraft_core::document::ObjectId;
 use flatcraft_device::gpgl::CheckedJob;
 use flatcraft_device::{PlotterProfile, Protocol, TransportError, TransportSpec};
 use flatcraft_path::Toolpath;
@@ -37,6 +39,13 @@ pub fn snapshot_of(s: &Session, doc_id: u64) -> Result<Session, CommandError> {
 /// in `s` (one step, same input); otherwise the job is planned here, so
 /// call it on a snapshot ([`snapshot_of`]) off the session lock.
 ///
+/// With `only`, a one-off send of those objects (Cut selected only): the
+/// document is narrowed by [`job::restrict`], `planned` is ignored and the
+/// input gets no seed of the document's cut geometry, so covering in
+/// Visible outline and group welding are worked out for the selection
+/// alone. The test patterns it cuts are in `tests_alone`, and the job is
+/// named `<project>-selection`.
+///
 /// The job is named after the project file (else `flatcraft-job`) and
 /// comes from the person; a caller sets `name` and `origin` when it knows
 /// better. A machine set to ask leaves `folder` empty for the window to
@@ -46,6 +55,7 @@ pub fn freeze(
     doc_id: u64,
     machine: &Machine,
     planned: Option<Planned>,
+    only: Option<&BTreeSet<ObjectId>>,
 ) -> Result<FrozenJob, CommandError> {
     let st = &s.docs[s.doc_index(doc_id)?];
     let profile = s
@@ -58,8 +68,18 @@ pub fn freeze(
     let (mat_id, mat) = (media.id.clone(), media.name.clone());
     let mut page_mm = (0.0, 0.0);
 
-    let seed = st.cached_cut_geometry();
-    let mut planned = planned.filter(|_| doc.job.steps.len() == 1);
+    let tests_alone = match only {
+        Some(ids) => job::restrict(&mut doc, ids)?,
+        None => Vec::new(),
+    };
+    // The document's cut geometry and the Cut panel's plan are of the
+    // whole document: never for a one-off send.
+    let seed = if only.is_some() {
+        None
+    } else {
+        st.cached_cut_geometry()
+    };
+    let mut planned = planned.filter(|_| doc.job.steps.len() == 1 && only.is_none());
     let mut steps = Vec::with_capacity(doc.job.steps.len());
     let mut layers = Vec::new();
     let mut thumbnail = None;
@@ -172,7 +192,12 @@ pub fn freeze(
     let previous = previous_setup(s, machine, &profile);
     Ok(FrozenJob {
         document: stem.unwrap_or_else(|| name.clone()),
-        name,
+        name: if only.is_some() {
+            selection_name(&name)
+        } else {
+            name
+        },
+        tests_alone,
         path: st.path.clone(),
         machine: machine.id.clone(),
         thumbnail: Arc::new(thumbnail.unwrap_or_default()),
@@ -188,6 +213,11 @@ pub fn freeze(
         previous,
         profile,
     })
+}
+
+/// The name of a one-off send of the job named `name`.
+pub(crate) fn selection_name(name: &str) -> String {
+    job::display_name(&format!("{name}-selection"))
 }
 
 /// What `machine` remembers having in it, with names.
@@ -299,6 +329,7 @@ pub fn freeze_built(
         keep_mode,
         previous: previous_setup(s, machine, &profile),
         profile,
+        tests_alone: Vec::new(),
     })
 }
 

@@ -192,8 +192,9 @@ pub fn greyed(doc: &Document) -> BTreeMap<ObjectId, ObjectId> {
     out
 }
 
-/// Whether `o` is cut: shown, its Cut switch on, and not greyed by a
-/// linked outline ([`greyed`]). The one rule of what is cut; a caller
+/// Whether `o` is cut: shown, its Cut switch on, not a test cut on its
+/// own already (`cut_alone`, left out until it is put back), and not
+/// greyed by a linked outline ([`greyed`]). The one rule of what is cut; a caller
 /// that asks for many objects reads [`greyed`] once and uses [`is_cut`].
 pub fn object_is_cut(doc: &Document, o: &Object) -> bool {
     is_cut(o, &greyed(doc))
@@ -201,7 +202,7 @@ pub fn object_is_cut(doc: &Document, o: &Object) -> bool {
 
 /// [`object_is_cut`] with the document's [`greyed`] map read already.
 pub fn is_cut(o: &Object, greyed: &BTreeMap<ObjectId, ObjectId>) -> bool {
-    o.visible && o.cut_enabled && !greyed.contains_key(&o.id)
+    o.visible && o.cut_enabled && !o.cut_alone && !greyed.contains_key(&o.id)
 }
 
 /// What the linked outline that greys an original does on the cut. The

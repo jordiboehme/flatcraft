@@ -618,6 +618,7 @@ fn same_except_links(a: &Document, b: &Document) -> bool {
                 && x.name == y.name
                 && x.visible == y.visible
                 && x.cut_enabled == y.cut_enabled
+                && x.cut_alone == y.cut_alone
                 && x.transform == y.transform
                 && x.cut == y.cut
                 && x.keep == y.keep

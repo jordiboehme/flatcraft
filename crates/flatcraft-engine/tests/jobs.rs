@@ -249,7 +249,7 @@ impl Bench {
 
     /// The active document's job frozen for `machine`, named `name`.
     fn frozen(&self, machine: &str, name: &str) -> FrozenJob {
-        let mut job = freeze(&self.s, self.doc_id(), &self.machine(machine), None)
+        let mut job = freeze(&self.s, self.doc_id(), &self.machine(machine), None, None)
             .unwrap_or_else(|e| panic!("freeze failed: {e}"));
         job.name = name.into();
         job
@@ -655,7 +655,7 @@ fn a_failed_plan_fails_the_job_and_sends_nothing() {
         "empty".into(),
         machine.id.clone(),
         Origin::User,
-        Box::new(move || freeze(&snap, doc, &m, None)),
+        Box::new(move || freeze(&snap, doc, &m, None, None)),
     );
     b.wait_state(id, "failed", |s| matches!(s, JobState::Failed(_)));
     assert!(b.fake.sent().is_empty());
@@ -683,7 +683,7 @@ fn the_job_sends_the_revision_seen_at_the_click() {
         "click".into(),
         machine.id.clone(),
         Origin::User,
-        Box::new(move || freeze(&snap, doc, &m, None)),
+        Box::new(move || freeze(&snap, doc, &m, None, None)),
     );
     b.wait_done(id);
     let bytes = |j: &FrozenJob| match &j.steps[0].payload {
@@ -888,7 +888,7 @@ fn a_preparing_job_keeps_the_origin_of_the_click() {
         "agent".into(),
         machine.id.clone(),
         Origin::Agent,
-        Box::new(move || freeze(&snap, doc, &m, None)),
+        Box::new(move || freeze(&snap, doc, &m, None, None)),
     );
     b.wait_done(id);
     assert_eq!(b.s.jobs.get(id).unwrap().origin, Origin::Agent);
@@ -1051,7 +1051,7 @@ fn a_job_keeps_its_display_name_with_spaces_and_umlauts() {
         .join("Geschenkanhänger Rocket tags.flatcraft");
     b.s.execute("project.save", json!({ "path": project }), Origin::User)
         .unwrap();
-    let job = freeze(&b.s, b.doc_id(), &b.machine("File Output"), None).unwrap();
+    let job = freeze(&b.s, b.doc_id(), &b.machine("File Output"), None, None).unwrap();
     assert_eq!(job.name, "Geschenkanhänger Rocket tags");
     let id = b.s.jobs.submit(job);
     b.wait_done(id);

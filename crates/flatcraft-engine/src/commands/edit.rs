@@ -1,5 +1,8 @@
 //! Undo and redo.
 
+use std::collections::BTreeMap;
+
+use flatcraft_core::document::{Document, ObjectId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -21,13 +24,30 @@ fn history_target(s: &mut Session, doc_id: Option<u64>) -> Result<&mut DocState,
     Ok(&mut s.docs[index])
 }
 
+/// Carries `cut_alone` (a test cut on its own, left out of the job) from
+/// `before`, the document as it is, into `after`, the one undo or redo
+/// brings back, by object id: marking and putting back are no undo
+/// steps, so taking back an unrelated step never brings a test back into
+/// the job, nor leaves one out again. An object only `after` has keeps
+/// its own.
+pub(crate) fn carry_cut_alone(before: &Document, after: &mut Document) {
+    let now: BTreeMap<ObjectId, bool> =
+        before.objects.iter().map(|o| (o.id, o.cut_alone)).collect();
+    for o in &mut after.objects {
+        if let Some(cut_alone) = now.get(&o.id) {
+            o.cut_alone = *cut_alone;
+        }
+    }
+}
+
 fn run_undo(s: &mut Session, p: HistoryParams, _: Origin) -> Result<Value, CommandError> {
     let st = history_target(s, p.doc_id)?;
     let current = st.document.clone();
-    let previous = st
+    let mut previous = st
         .undo
         .undo(current)
         .ok_or_else(|| CommandError::Refused("there is nothing to undo".into()))?;
+    carry_cut_alone(&st.document, &mut previous);
     st.set_document(previous);
     st.dirty = true;
     st.prune_selection();
@@ -48,10 +68,11 @@ command!(
 fn run_redo(s: &mut Session, p: HistoryParams, _: Origin) -> Result<Value, CommandError> {
     let st = history_target(s, p.doc_id)?;
     let current = st.document.clone();
-    let next = st
+    let mut next = st
         .undo
         .redo(current)
         .ok_or_else(|| CommandError::Refused("there is nothing to redo".into()))?;
+    carry_cut_alone(&st.document, &mut next);
     st.set_document(next);
     st.dirty = true;
     st.prune_selection();

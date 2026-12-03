@@ -104,6 +104,7 @@ static ALL: &[&dyn Command] = &[
     &job::JobSimulate,
     &job::JobCompareStrategies,
     &job::JobSend,
+    &job::JobPutBack,
     &job::JobHistory,
     &job::JobTroubleshoot,
     &machines::MachinesList,

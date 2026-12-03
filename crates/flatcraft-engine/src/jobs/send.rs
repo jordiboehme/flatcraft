@@ -17,9 +17,11 @@
 //! [`Session::execute`] runs all four steps under it, for tests and
 //! callers without listeners that lock the session.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
+use flatcraft_core::document::ObjectId;
 use flatcraft_device::{PlotterProfile, TransportSpec};
 use serde_json::{Value, json};
 
@@ -202,6 +204,9 @@ pub struct Click {
     machine: Machine,
     profile: PlotterProfile,
     name: Option<String>,
+    /// The objects of a one-off send (Cut selected only); `None` for the
+    /// whole job.
+    only: Option<BTreeSet<ObjectId>>,
     origin: Origin,
     runner: Arc<JobRunner>,
     snapshot: Session,
@@ -210,23 +215,35 @@ pub struct Click {
 /// Step 1 of a send of the open document `doc_id`, under the session
 /// lock: the machine ([`pick`]) and the refusals at the click, then a
 /// snapshot of the document as it is now. `name` names the job (else the
-/// project file does).
+/// project file does). With `only` it is a one-off send of those objects
+/// ([`job::restrict`], whose refusals come at the click too), which the
+/// Simulator refuses ([`crate::unlocked::SIMULATOR_WHOLE`]).
 pub fn click(
     s: &Session,
     doc_id: u64,
     machine_id: Option<&str>,
     name: Option<String>,
+    only: Option<BTreeSet<ObjectId>>,
     origin: Origin,
 ) -> Result<Click, CommandError> {
     let index = s.doc_index(doc_id)?;
     let plotter_id = s.docs[index].document.job.plotter_id.clone();
     let (machine, profile) = pick(s, &plotter_id, machine_id)?;
+    if only.is_some() && profile.transport == TransportSpec::Simulator {
+        return Err(CommandError::Refused(
+            crate::unlocked::SIMULATOR_WHOLE.into(),
+        ));
+    }
     let machine = refusals(s, machine, &profile, origin)?;
+    if let Some(ids) = &only {
+        job::restrict(&mut s.docs[index].document.clone(), ids)?;
+    }
     Ok(Click {
         doc_id,
         machine,
         profile,
         name: name.map(|n| job::display_name(&n)),
+        only,
         origin,
         runner: Arc::clone(&s.jobs),
         snapshot: super::snapshot_of(s, doc_id)?,
@@ -247,7 +264,13 @@ impl Click {
     /// Step 2, off the lock: the job planned on the snapshot (`planned`,
     /// the plan the Cut panel shows, is used when it still fits).
     pub fn freeze(self, planned: Option<Planned>) -> Result<Ready, CommandError> {
-        let mut job = super::freeze(&self.snapshot, self.doc_id, &self.machine, planned)?;
+        let mut job = super::freeze(
+            &self.snapshot,
+            self.doc_id,
+            &self.machine,
+            planned,
+            self.only.as_ref(),
+        )?;
         self.ready(&mut job);
         Ok(Ready {
             runner: self.runner,
@@ -290,7 +313,12 @@ impl Click {
                 .and_then(|i| self.snapshot.docs[i].path.as_ref())
                 .and_then(|p| p.file_stem())
                 .map(|n| n.to_string_lossy().into_owned());
-            job::display_name(stem.as_deref().unwrap_or(job::DEFAULT_NAME))
+            let name = job::display_name(stem.as_deref().unwrap_or(job::DEFAULT_NAME));
+            if self.only.is_some() {
+                super::freeze::selection_name(&name)
+            } else {
+                name
+            }
         });
         let machine = self.machine.id.clone();
         let origin = self.origin;
@@ -323,6 +351,8 @@ pub struct Sent {
     /// The job the document sent last, once it is queued.
     last: Option<Arc<JobResult>>,
     doc_id: u64,
+    /// The test patterns a one-off send cut ([`FrozenJob::tests_alone`]).
+    tests_alone: Vec<ObjectId>,
 }
 
 impl Ready {
@@ -351,6 +381,7 @@ impl Ready {
         let instant = instant(&job.profile);
         let last = last_of(&job);
         let numbers = numbers(&job);
+        let tests = job.tests_alone.clone();
         let id = runner.submit(job);
         let lost = || CommandError::Failed(format!("internal: job {} is gone", id.0));
         let view = if instant {
@@ -359,7 +390,7 @@ impl Ready {
             runner.wait_placed(id)
         }
         .ok_or_else(lost)?;
-        reply(instant, numbers, last, &view, doc_id)
+        reply(instant, numbers, last, tests, &view, doc_id)
     }
 }
 
@@ -379,6 +410,7 @@ fn reply(
     instant: bool,
     numbers: Value,
     last: Option<Arc<JobResult>>,
+    tests_alone: Vec<ObjectId>,
     view: &JobView,
     doc_id: u64,
 ) -> Result<Sent, CommandError> {
@@ -390,6 +422,7 @@ fn reply(
             value: placed_json(view),
             last,
             doc_id,
+            tests_alone,
         });
     }
     let mut value = match &view.state {
@@ -419,6 +452,7 @@ fn reply(
         value,
         last,
         doc_id,
+        tests_alone,
     })
 }
 
@@ -450,7 +484,14 @@ pub fn prepared_reply(
     if instant && view.state.is_active() && !folder && !runner.waits_behind_person(id) {
         return None;
     }
-    Some(reply(instant, numbers(&job), last_of(&job), &view, doc_id))
+    Some(reply(
+        instant,
+        numbers(&job),
+        last_of(&job),
+        job.tests_alone.clone(),
+        &view,
+        doc_id,
+    ))
 }
 
 /// The reply of a job that ended later than its first reply (one that was
@@ -471,15 +512,41 @@ pub fn finished_reply(
     let Some(job) = runner.frozen(id) else {
         return Some(Err(CommandError::Failed(NOT_FINISHED.into())));
     };
-    Some(reply(true, numbers(&job), last_of(&job), &view, doc_id))
+    Some(reply(
+        true,
+        numbers(&job),
+        last_of(&job),
+        job.tests_alone.clone(),
+        &view,
+        doc_id,
+    ))
 }
 
 impl Sent {
     /// Step 4, under the lock: the job is the document's last sent one
-    /// while the document is open. Returns the reply.
+    /// while the document is open. A one-off send that is done marks the
+    /// test patterns it cut that are still in the document as cut alone
+    /// (`Object::cut_alone`): not an undo step, and the document is no
+    /// more changed than before. Returns the reply.
     pub fn land(self, s: &mut Session) -> Value {
-        if let (Some(last), Ok(index)) = (self.last, s.doc_index(self.doc_id)) {
-            s.docs[index].set_last_sent(last);
+        let Ok(index) = s.doc_index(self.doc_id) else {
+            return self.value;
+        };
+        let st = &mut s.docs[index];
+        if let Some(last) = self.last {
+            st.set_last_sent(last);
+        }
+        if self.value["state"] == "done" && !self.tests_alone.is_empty() {
+            let mut marked = false;
+            for o in &mut st.document.objects {
+                if !o.cut_alone && self.tests_alone.contains(&o.id) {
+                    o.cut_alone = true;
+                    marked = true;
+                }
+            }
+            if marked {
+                st.touch();
+            }
         }
         self.value
     }
