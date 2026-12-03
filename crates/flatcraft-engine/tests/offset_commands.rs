@@ -834,3 +834,41 @@ fn set_and_detach_describe_themselves() {
         assert!(!c.description().contains('\u{2014}'));
     }
 }
+
+#[test]
+fn set_offset_with_the_stored_values_leaves_a_saved_document_clean() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 10.0, 10.0);
+    run(
+        &mut s,
+        "object.rotate",
+        json!({ "ids": [a], "degrees": 33 }),
+    );
+    let o = outline(&mut s, json!({ "ids": [a], "distance_mm": 3 }));
+    let path = d.config.path().join("clean.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    assert!(!s.doc().dirty);
+    let undo = s.doc().undo.undo_len();
+    run(
+        &mut s,
+        "object.set_offset",
+        json!({ "id": o, "distance_mm": 3, "cut_original": false }),
+    );
+    assert!(!s.doc().dirty, "the stored values: not dirty");
+    assert_eq!(s.doc().undo.undo_len(), undo);
+    run(
+        &mut s,
+        "object.set_offset",
+        json!({ "id": o, "cut_original": true }),
+    );
+    assert!(s.doc().dirty);
+    assert_eq!(s.doc().undo.undo_len(), undo + 1);
+}
+
+#[test]
+fn set_offset_takes_the_distance_range_from_its_schema() {
+    let i =
+        flatcraft_engine::commands::meta::param_info("object.set_offset", "distance_mm").unwrap();
+    assert_eq!((i.min, i.max), (Some(0.1), Some(40.0)));
+}
