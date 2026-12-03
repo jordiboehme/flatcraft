@@ -123,6 +123,13 @@ fn run_readme_shots() -> Result<()> {
     }
     std::fs::copy(root.join("docs/images/readme_shots.rs"), &test)
         .with_context(|| format!("copy the screenshot test to {}", test.display()))?;
+    // The copy keeps the source's modification time on macOS, so cargo could
+    // reuse a test binary built from an older copy. Mark it as new.
+    std::fs::File::options()
+        .write(true)
+        .open(&test)
+        .and_then(|f| f.set_modified(std::time::SystemTime::now()))
+        .with_context(|| format!("mark the copy as new: {}", test.display()))?;
     let _remove = RemoveOnDrop(test);
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let status = Command::new(cargo)
