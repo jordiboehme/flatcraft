@@ -2039,12 +2039,15 @@ fn the_overcut_pair_guide_holds_for_mirrored_material() {
 }
 
 #[test]
-fn the_test_shape_is_the_peel_test() {
+fn the_peel_test_pattern_holds_the_peel_test() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
-    run(&mut s, "tools.test_shape", json!({}));
+    run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "preset": "peel_test" }),
+    );
     let o = &s.doc().document.objects[0];
-    assert_eq!(o.name, patterns::TEST_SHAPE_NAME);
     let mut boxes: Vec<Rect> = o.geometry.iter().map(|p| p.path.bounding_box()).collect();
     boxes.sort_by(|a, b| a.x0.total_cmp(&b.x0).then(b.width().total_cmp(&a.width())));
     assert_eq!(boxes.len(), 4, "{boxes:?}");
@@ -2070,19 +2073,29 @@ fn the_test_shape_is_the_peel_test() {
         .filter(|e| matches!(e, PathEl::LineTo(_) | PathEl::MoveTo(_)))
         .count();
     assert!((3..=4).contains(&corners));
-    // The pattern's peel test is the same shape.
-    let peel = bounds_of(&labelled(
-        &item_paths(PatternTest::Peel, 0, &LADDER, false, true),
-        "1-peel",
-    ));
-    let shape = bounds(&o.geometry).unwrap();
-    assert!(
-        (peel.width() - shape.width()).abs() < 1e-3
-            && (peel.height() - shape.height()).abs() < 1e-3
+    // It is the sheet's test 1, and nothing else.
+    assert_eq!(
+        patterns::sheet_tests(o.geometry.iter()),
+        BTreeSet::from([1])
     );
-    // It is told apart from the sheet: the sheet is no test shape, and the
-    // test shape has no sheet tests.
-    assert!(patterns::sheet_tests(o.geometry.iter()).is_empty());
+}
+
+/// The Peel test's lowest page: 53 x 28 mm, landscape, the page a Peel
+/// test pattern is added on (the window measures its room with it).
+#[test]
+fn the_peel_page_is_the_lowest_landscape_page() {
+    let page = patterns::peel_page();
+    assert!((page.x - 53.0).abs() < 1e-6, "{page:?}");
+    assert!((page.y - 28.0).abs() < 1e-6, "{page:?}");
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let v = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "preset": "peel_test" }),
+    );
+    assert_eq!(v["width_mm"].as_f64().unwrap(), page.x, "{v}");
+    assert_eq!(v["height_mm"].as_f64().unwrap(), page.y, "{v}");
 }
 
 #[test]

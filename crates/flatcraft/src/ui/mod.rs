@@ -459,6 +459,11 @@ pub enum Action {
     PutBack {
         doc_id: u64,
     },
+    /// Cut the test: the peel test on the mat of this document, cut on
+    /// its own ([`FlatCraftApp::cut_the_test`]).
+    CutTheTest {
+        doc_id: u64,
+    },
     /// The Cut bar's Add: adds a machine of the plotter preset `preset_id`
     /// (`Machines::add`), saves it and picks it for the document `doc_id`.
     AddMachine {
@@ -1276,6 +1281,60 @@ impl FlatCraftApp {
             }
             Err(e) => self.toast(Toast::error(person_text(&e))),
         }
+    }
+
+    /// Cut the test (the test cut card's button and the troubleshooter's
+    /// test cut item): reuses a Peel test pattern of `doc_id` that is
+    /// shown, cut and not cut alone (and selects it), or adds one on a
+    /// free spot of the mat (`tools.test_patterns {preset: peel_test,
+    /// place: free_spot}`, one undo step, selected). Then it goes to Cut
+    /// and leaves the one-off send of just that pattern to the Cut
+    /// workspace's next frame ([`cut::CutState::pending_selected`]), which
+    /// fires it with Cut selected only's gate. A refusal (no room) is a
+    /// toast, and nothing more happens.
+    pub fn cut_the_test(&mut self, doc_id: u64) {
+        let reuse = {
+            let s = lock(&self.session);
+            let doc = &s.doc().document;
+            (s.doc().id() == doc_id)
+                .then(|| {
+                    doc.objects
+                        .iter()
+                        .find(|o| {
+                            o.test_pattern.as_ref().is_some_and(|p| {
+                                p.tests.len() == 1
+                                    && p.tests
+                                        .contains(&flatcraft_core::test_pattern::PatternTest::Peel)
+                            }) && flatcraft_engine::offset::object_is_cut(doc, o)
+                        })
+                        .map(|o| o.id.0)
+                })
+                .flatten()
+        };
+        let id = match reuse {
+            Some(id) => {
+                if self
+                    .run_on(doc_id, "object.select", json!({ "ids": [id] }))
+                    .is_none()
+                {
+                    return;
+                }
+                id
+            }
+            None => {
+                let added = self.run_on(
+                    doc_id,
+                    "tools.test_patterns",
+                    json!({ "preset": "peel_test", "place": "free_spot" }),
+                );
+                let Some(id) = added.and_then(|v| v["id"].as_u64()) else {
+                    return;
+                };
+                id
+            }
+        };
+        self.ui.workspace = Workspace::Cut;
+        self.ui.cut.pending_selected = Some((doc_id, vec![id]));
     }
 
     /// Takes the replies of the sends the runner prepared (see [`sends`])
@@ -2340,6 +2399,7 @@ impl FlatCraftApp {
             Action::PutBack { doc_id } => {
                 self.run_on(doc_id, "job.put_back", json!({}));
             }
+            Action::CutTheTest { doc_id } => self.cut_the_test(doc_id),
             Action::SendKey(doc_id) => self.send_key(ctx, doc_id),
             Action::AskOutcome(entry) => {
                 let log = lock(&self.session).cut_log();

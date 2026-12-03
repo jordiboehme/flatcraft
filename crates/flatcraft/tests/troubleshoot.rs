@@ -157,8 +157,10 @@ fn a_fix_at_the_limit_is_dimmed_with_its_reason() {
     h.get_by_label("Force is at this plotter's maximum, 33. Add a pass, or check the blade depth.");
 }
 
+/// The test cut item's button is Cut the test, which does what the test
+/// cut card's does: adds the peel test on a free spot and sends only it.
 #[test]
-fn the_test_shape_button_puts_it_beside_the_design() {
+fn the_troubleshooter_cuts_the_test() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let square = import_square(&s);
@@ -176,36 +178,55 @@ fn the_test_shape_button_puts_it_beside_the_design() {
     open_from_send(&mut h);
     pick(&mut h, Symptom::NotThrough);
     let before = undo_len(&s);
+    let label = flatcraft::ui::materials::TEST_CUT_BUTTON;
     // The last item: scroll the list down to it first.
-    h.get_by_role_and_label(Role::Button, "Add a test shape")
-        .scroll_to_me();
+    h.get_by_role_and_label(Role::Button, label).scroll_to_me();
     h.run_plan();
-    h.get_by_role_and_label(Role::Button, "Add a test shape")
-        .click();
+    h.get_by_role_and_label(Role::Button, label).click();
     h.run_plan();
     assert_eq!(undo_len(&s), before + 1);
-    let state = s
-        .lock()
+    // The helper closed, so the person sees the send in Cut.
+    assert!(!app(&h).ui.troubleshoot.open);
+    assert_eq!(app(&h).ui.workspace, Workspace::Cut);
+    let doc = s.lock().unwrap().doc().document.clone();
+    let pattern = doc
+        .objects
+        .iter()
+        .find(|o| o.test_pattern.is_some())
+        .expect("a peel test was added");
+    let tests: Vec<_> = pattern
+        .test_pattern
+        .as_ref()
         .unwrap()
-        .execute("document.state", json!({}), Origin::User)
-        .unwrap();
-    let objects = state["objects"].as_array().unwrap();
-    assert_eq!(objects.len(), 2);
-    let rect = |o: &serde_json::Value| {
-        let b = &o["bounds_mm"];
-        kurbo::Rect::new(
-            b["x0"].as_f64().unwrap(),
-            b["y0"].as_f64().unwrap(),
-            b["x1"].as_f64().unwrap(),
-            b["y1"].as_f64().unwrap(),
-        )
-    };
-    let shape = objects.iter().find(|o| o["name"] == "Test shape").unwrap();
-    let design = objects.iter().find(|o| o["id"] == square).unwrap();
-    let (a, b) = (rect(shape), rect(design));
+        .tests
+        .iter()
+        .copied()
+        .collect();
+    assert_eq!(tests, [flatcraft_core::test_pattern::PatternTest::Peel]);
+    let id = pattern.id.0;
+    let out = dir.path().join("output");
+    wait_until(&mut h, |a| {
+        a.sends.busy() || !out.read_dir().is_ok_and(|mut d| d.next().is_some())
+    });
+    wait_until(&mut h, |_| {
+        !s.lock()
+            .unwrap()
+            .doc()
+            .document
+            .get(flatcraft_core::document::ObjectId(id))
+            .is_some_and(|o| o.cut_alone)
+    });
+    let doc = s.lock().unwrap().doc().document.clone();
     assert!(
-        a.intersect(b.inflate(5.0, 5.0)).area() < 1e-9,
-        "{a:?} too close to {b:?}"
+        doc.get(flatcraft_core::document::ObjectId(id))
+            .unwrap()
+            .cut_alone
+    );
+    assert!(
+        doc.get(flatcraft_core::document::ObjectId(square))
+            .unwrap()
+            .cut_enabled,
+        "Skip cutting stays as it is"
     );
 }
 
@@ -348,56 +369,6 @@ fn mirror_for_iron_on_comes_first_and_a_second_click_does_nothing() {
     assert!(b.accesskit_node().is_disabled());
     h.get_by_label("1. Size");
     assert_eq!(undo_len(&s), before + 1);
-}
-
-#[test]
-fn cut_only_the_test_shape_from_the_helper() {
-    let dir = tempfile::tempdir().unwrap();
-    let s = session(&dir);
-    let square = import_square(&s);
-    s.lock()
-        .unwrap()
-        .execute("tools.test_shape", json!({}), Origin::User)
-        .unwrap();
-    let mut h = harness_sized(&dir, s.clone(), [1400.0, 1200.0], 8, |a| a);
-    // The Cut panel's own test cut card has a button of the same name:
-    // put that tip away first. Its X folds it to one line, the line's X
-    // hides it.
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
-    h.run_plan();
-    for _ in 0..2 {
-        h.get_by_role_and_label(Role::Button, "Hide this tip")
-            .click();
-        h.run_plan();
-    }
-    open_from_send(&mut h);
-    pick(&mut h, Symptom::NotThrough);
-    let before = undo_len(&s);
-    h.get_by_role_and_label(Role::Button, "Cut only the test shape")
-        .scroll_to_me();
-    h.run_plan();
-    h.get_by_role_and_label(Role::Button, "Cut only the test shape")
-        .click();
-    h.run_plan();
-    assert_eq!(undo_len(&s), before + 1);
-    let doc = s.lock().unwrap().doc().document.clone();
-    for o in &doc.objects {
-        assert_eq!(o.cut_enabled, o.id.0 != square, "{}", o.name);
-    }
-    // Undo turns the design back on.
-    h.get_by_role_and_label(Role::Button, "Close").click();
-    h.run_plan();
-    h.get_by_role_and_label(Role::Button, "Undo").click();
-    h.run_plan();
-    assert!(
-        s.lock()
-            .unwrap()
-            .doc()
-            .document
-            .objects
-            .iter()
-            .all(|o| o.cut_enabled)
-    );
 }
 
 #[test]

@@ -241,6 +241,11 @@ pub struct CutState {
         super::cut_bar::ChoiceKey,
         Arc<super::cut_bar::MachineChoice>,
     )>,
+    /// Cut the test's one-off send, left for the next frame of the Cut
+    /// workspace: the document and the objects to cut. It fires once, with
+    /// Cut selected only's own gate, for its own document only
+    /// (`take_pending_selected`).
+    pub pending_selected: Option<(u64, Vec<u64>)>,
 }
 
 impl Default for CutState {
@@ -270,6 +275,7 @@ impl Default for CutState {
             sent_at: None,
             machine_pick: std::collections::HashMap::new(),
             machine_cache: None,
+            pending_selected: None,
         }
     }
 }
@@ -620,6 +626,7 @@ pub fn send_label(snap: &Snapshot) -> String {
 /// Draws the Cut workspace: the Cut panel on the right, the playback bar
 /// under the canvas, and the canvas with the planned cut.
 pub fn show(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut Vec<Action>) {
+    take_pending_selected(app, snap, actions);
     let t = app.tokens;
     super::theme::cut_selection(ui.visuals_mut());
     if app.ui.prepare.panels.collapsed(SidePanel::Cut) {
@@ -665,6 +672,34 @@ pub fn show(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
                 compact_send(ui, rect, app, snap, actions);
             }
         });
+}
+
+/// The start of the notice when Cut the test cannot send its peel test:
+/// the reason Cut selected only gives follows.
+pub const PEEL_ON_MAT: &str = "The peel test is on the mat.";
+
+/// Fires Cut the test's one-off send ([`CutState::pending_selected`]) on
+/// this frame of the Cut workspace, once: with Cut selected only's gate
+/// open, it is sent like that menu item; otherwise the pattern stays on
+/// the mat, selected, and a notice says why. A pending send of another
+/// document is dropped.
+fn take_pending_selected(app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut Vec<Action>) {
+    let Some((doc_id, ids)) = app.ui.cut.pending_selected.take() else {
+        return;
+    };
+    if doc_id != snap.doc_id {
+        return;
+    }
+    match selected_gate(&app.ui.cut, snap) {
+        Ok(()) => actions.push(Action::SendSelected {
+            doc_id,
+            plotter_id: snap.job.plotter_id.clone(),
+            ids,
+        }),
+        Err(why) => app.toast(super::toasts::Toast::warning(format!(
+            "{PEEL_ON_MAT} {why}"
+        ))),
+    }
 }
 
 /// The name of the compact Send block, for tests and screen readers.

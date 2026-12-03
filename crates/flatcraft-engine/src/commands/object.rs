@@ -2136,7 +2136,7 @@ pub struct MirrorParams {
     pub about: About,
     /// Leave out to flip. true or false sets the result instead: only the objects whose mirror state differs flip, so running it again changes nothing.
     pub mirrored: Option<bool>,
-    /// Only with mirrored: objects that flip with the group whenever any object of ids flips, whatever their own mirror state (a symmetric shape such as the test shape, which must keep its place in the layout). Nothing flips when no object of ids needs to.
+    /// Only with mirrored: objects that flip with the group whenever any object of ids flips, whatever their own mirror state (a symmetric shape that must keep its place in the layout). Nothing flips when no object of ids needs to.
     #[serde(default)]
     pub follow: Vec<u64>,
 }

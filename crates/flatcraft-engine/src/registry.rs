@@ -116,7 +116,6 @@ static ALL: &[&dyn Command] = &[
     &jobs::JobsStop,
     &jobs::JobsCancel,
     &tools::ToolsTestPatterns,
-    &tools::ToolsTestShape,
     &tools::ToolsOffsetSeries,
     &tools::DocumentPreview,
     &export::DocumentExport,

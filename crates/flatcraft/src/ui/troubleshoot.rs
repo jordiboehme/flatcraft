@@ -25,7 +25,7 @@ pub const LABEL: &str = "It didn't cut right...";
 /// The dialog's title.
 pub const TITLE: &str = "It didn't cut right?";
 /// The card of the button that opens the helper.
-pub const OPEN_HINT: &str = "Tell FlatCraft what went wrong with a cut, and get a list of what to check, in order. Buttons in the list change only this document (speed, force, passes, cut order, mirror, a test shape), never the material preset, and Undo takes each one back.";
+pub const OPEN_HINT: &str = "Tell FlatCraft what went wrong with a cut, and get a list of what to check, in order. Buttons in the list change only this document (speed, force, passes, cut order, mirror, a test cut), never the material preset, and Undo takes each one back.";
 /// The line under the title.
 pub const ASK: &str = "What happened? Pick the closest.";
 /// Shown before a symptom is picked.
@@ -197,7 +197,8 @@ pub fn show(
 
 /// One item: number and title, the message (its card has the hint), the
 /// marker when it is the likely cause, then its buttons. Returns true when
-/// "Show me" was clicked (it leaves for Prepare, so the helper closes).
+/// "Show me" (it leaves for Prepare) or Cut the test (it goes to Cut to
+/// send the test) was clicked, so the helper closes.
 fn item_row(
     ui: &mut Ui,
     number: usize,
@@ -238,6 +239,20 @@ fn item_row(
         return false;
     }
     ui.horizontal_wrapped(|ui| {
+        // The test cut item's fix adds the peel test; in the window its
+        // button is Cut the test, which also sends it, like the test cut
+        // card's.
+        if it.check == Check::TestCut {
+            let label = super::materials::TEST_CUT_BUTTON;
+            let why = it.blocked.first().map(|b| b.reason.as_str());
+            let r = ui.add_enabled(why.is_none(), egui::Button::new(label));
+            card(&r, label, super::materials::TEST_CUT_CARD, why, false);
+            if r.clicked() {
+                actions.push(Action::CutTheTest { doc_id });
+                leave = true;
+            }
+            return;
+        }
         for fix in &it.fixes {
             // The registry's own id: a fix names a real command.
             let Some(command) = flatcraft_engine::registry::get(&fix.command) else {
@@ -277,9 +292,6 @@ fn item_row(
 /// What a dimmed button would do, under the reason it cannot.
 fn blocked_card(check: Check, label: &str) -> String {
     match check {
-        Check::TestShape => {
-            "Adds a small test shape on a free spot of the mat, or sets everything else to Skip cutting so only the test shape is cut.".into()
-        }
         Check::Mirror if label == "Mirror back" => {
             "Mirrors the whole layout back as one group, so it reads right on material that is not iron-on.".into()
         }

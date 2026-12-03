@@ -23,7 +23,6 @@
 //! pattern is made, so the SVG holds paths only and needs no font.
 
 use std::collections::BTreeSet;
-use std::fmt::Write;
 
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::test_pattern::PatternTest;
@@ -81,7 +80,7 @@ pub const PEEL_TRIANGLE_MM: f64 = 10.0;
 pub const PEEL_CIRCLE_MM: f64 = 12.0;
 /// Room between the two peel squares, mm.
 const PEEL_GAP_MM: f64 = 5.0;
-/// Width of the peel test (and of the test shape), mm.
+/// Width of the peel test, mm.
 pub const PEEL_WIDTH_MM: f64 = 2.0 * PEEL_SQUARE_MM + PEEL_GAP_MM;
 
 /// Side of the offset test's square, mm.
@@ -114,12 +113,6 @@ pub const LADDER_GAP_MM: f64 = 5.0;
 /// Room between a ladder square and the force cut under it, mm.
 pub const LADDER_VALUE_GAP_MM: f64 = 2.0;
 
-/// Name of the object `tools.test_shape` adds.
-pub const TEST_SHAPE_NAME: &str = "Test shape";
-/// The group id (and so the path label) of the test shape's paths. It
-/// tells the test shape from an object the person named "Test shape".
-pub const TEST_SHAPE_LABEL: &str = "flatcraft-test-shape";
-
 /// Whether the tests of a pattern holding `tests` get their on-screen
 /// numbers and the room for them: only when there is more than one. Both
 /// rulers are two switches, so two.
@@ -134,7 +127,7 @@ pub fn test_number(label: &str) -> Option<u8> {
 }
 
 /// The numbers of the tests found in `geometry`, by the labels of its
-/// paths (the way [`is_test_shape`] tells the test shape).
+/// paths.
 pub fn sheet_tests<'a>(geometry: impl IntoIterator<Item = &'a CutPath>) -> BTreeSet<u8> {
     geometry
         .into_iter()
@@ -143,36 +136,23 @@ pub fn sheet_tests<'a>(geometry: impl IntoIterator<Item = &'a CutPath>) -> BTree
         .collect()
 }
 
-// ---------------------------------------------------------------- test shape
+// ---------------------------------------------------------------- peel test
 
-/// The test shape as SVG text: the peel test alone on a page of its own
-/// size. It shows whether the knife cuts through (the squares come off),
-/// cleanly (the triangle and the circle stay behind) and not too deep
-/// (the backing stays whole).
-pub fn test_shape_svg() -> String {
-    let mut s = layout::svg_open(PEEL_WIDTH_MM, PEEL_SQUARE_MM);
-    s.push('\n');
-    let _ = write!(s, r#"<g id="{TEST_SHAPE_LABEL}">"#);
-    for m in items::peel_marks() {
-        layout::write_mark(&mut s, &m);
-    }
-    s.push_str("</g>\n</svg>\n");
-    s
-}
-
-/// True for the object `tools.test_shape` made: its name, and paths that
-/// all carry the test shape's label.
-pub fn is_test_shape(name: &str, geometry: &[CutPath]) -> bool {
-    name == TEST_SHAPE_NAME
-        && !geometry.is_empty()
-        && geometry
-            .iter()
-            .all(|p| p.label.as_deref() == Some(TEST_SHAPE_LABEL))
+/// The Peel test's lowest page, mm: the peel test alone in one row with
+/// the page margin, 53 x 28 mm, landscape. A pattern added with the Peel
+/// test preset starts on it, and the window measures its room with it.
+/// Never the narrowest page, which would stand the test up (28 x 53 mm).
+pub fn peel_page() -> kurbo::Vec2 {
+    let tests = BTreeSet::from([PatternTest::Peel]);
+    // The ladder counts only when the force ladder is on.
+    let ladder = flatcraft_core::test_pattern::Ladder::default_for(16, [1, 33]);
+    let f = frontier(&tests, &ladder);
+    f.for_height(f.min_height()).page
 }
 
 /// Whether an object (shown, cut, holding `pattern`) already brings the
-/// peel test: a test pattern with Peel on. Then the document needs no
-/// separate test shape, so nothing offers one. `cut` is whether the object
+/// peel test: a test pattern with Peel on. Then the document has its test
+/// cut already, so nothing offers another one. `cut` is whether the object
 /// is cut ([`crate::offset::object_is_cut`]).
 pub fn brings_peel(
     visible: bool,

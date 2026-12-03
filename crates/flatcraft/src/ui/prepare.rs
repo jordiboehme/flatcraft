@@ -324,7 +324,7 @@ pub enum Override {
 #[derive(Debug, Clone)]
 pub struct PrepareState {
     pub view: CanvasView,
-    /// Room for the test shape, per document revision (Job card hint).
+    /// Room for the peel test, per document revision (Job card hint).
     pub test_cut_cache: super::materials::TestCutCache,
     /// Where the import report card stood this frame, if it shows: the
     /// notices go below it.
@@ -2205,14 +2205,17 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     if wants_test_cut && !peel_on_mat {
         let measure = || match &snap.plotter {
             Some(p) if snap.material.is_some() => {
-                let taken: Vec<kurbo::Rect> = snap
-                    .objects
-                    .iter()
-                    .filter(|o| !flatcraft_engine::patterns::is_test_shape(&o.name, &o.geometry))
-                    .filter_map(ObjView::bounds)
-                    .collect();
-                flatcraft_engine::troubleshoot::test_shape_spot_among(p, &snap.job, &taken)
-                    .is_some()
+                // Every object counts, hidden, skipped and cut-alone ones
+                // too, as for `tools.test_patterns` with `place: free_spot`.
+                let taken: Vec<kurbo::Rect> =
+                    snap.objects.iter().filter_map(ObjView::bounds).collect();
+                flatcraft_engine::troubleshoot::free_spot_for(
+                    p,
+                    &snap.job,
+                    &taken,
+                    flatcraft_engine::patterns::peel_page(),
+                )
+                .is_some()
             }
             // Without a job the button says why when it runs.
             _ => true,

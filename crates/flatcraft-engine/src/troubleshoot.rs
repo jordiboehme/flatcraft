@@ -23,11 +23,11 @@ use serde_json::json;
 
 use crate::cutlog::CutEntry;
 use crate::job::{JobInput, JobObject};
-use crate::patterns::{PEEL_SQUARE_MM, PEEL_WIDTH_MM, is_test_shape};
+use crate::patterns::{PEEL_SQUARE_MM, peel_page};
 use crate::report::{self, Code, Fix};
 
-/// How far a free spot keeps from every object, mm: the test shape, the
-/// Peel test placed with `place: free_spot` and the offset series.
+/// How far a free spot keeps from every object, mm: the Peel test placed
+/// with `place: free_spot` and the offset series.
 pub const FREE_SPOT_GAP_MM: f64 = 5.0;
 /// How much "Force +2" and "Force -2" change the force.
 pub const FORCE_STEP: u32 = 2;
@@ -133,8 +133,8 @@ pub enum Check {
     Scale,
     /// Where 0,0 is, and the mat's calibration.
     Position,
-    /// Cut a small test shape first.
-    TestShape,
+    /// Cut a test first: the peel test, on its own.
+    TestCut,
 }
 
 impl Check {
@@ -155,7 +155,7 @@ impl Check {
             Check::Mirror => "mirror",
             Check::Scale => "scale",
             Check::Position => "position",
-            Check::TestShape => "test_shape",
+            Check::TestCut => "test_cut",
         }
     }
 }
@@ -263,16 +263,12 @@ pub const MIXED_MIRROR: &str = "Some objects are mirrored and some are not. Turn
 /// The mirror item's hint for a mixed layout on material that is not
 /// iron-on.
 pub const MIXED_MIRROR_PLAIN: &str = "Some objects are mirrored and some are not. Turn the mirrored ones back with Mirror horizontally.";
-/// The mirror item when only the test shape is cut.
-pub const ONLY_TEST_SHAPE: &str =
-    "Only the test shape is set to cut, and it reads the same either way.";
-
 /// Why the mirror fix waits while part of the layout is off the mat.
 pub const OFF_MAT_MIRROR: &str =
     "Part of the design is outside the cutting area. Move it onto the mat in Prepare first.";
 
 /// The lead line of every checklist.
-pub const LEAD: &str = "Work from the top: the first things are the most likely. Change one thing at a time, then cut a test shape.";
+pub const LEAD: &str = "Work from the top: the first things are the most likely. Change one thing at a time, then cut a test.";
 
 /// The words every override fix ends with.
 const OVERRIDE_TAIL: &str = "Only this job changes, not the material preset. Undo takes it back.";
@@ -292,7 +288,7 @@ pub fn order(symptom: Symptom) -> &'static [Check] {
             Speed,
             Mat,
             MaterialFace,
-            TestShape,
+            TestCut,
         ],
         Symptom::TornOrDragged => &[
             Notes,
@@ -304,7 +300,7 @@ pub fn order(symptom: Symptom) -> &'static [Check] {
             TinyDetails,
             Mat,
             MaterialFace,
-            TestShape,
+            TestCut,
         ],
         Symptom::PiecesMoved => &[
             Notes,
@@ -314,11 +310,9 @@ pub fn order(symptom: Symptom) -> &'static [Check] {
             CutOrder,
             TinyDetails,
             Blade,
-            TestShape,
+            TestCut,
         ],
-        Symptom::WrongPlaceOrSize => {
-            &[Notes, Scale, Position, Mirror, MaterialFace, Mat, TestShape]
-        }
+        Symptom::WrongPlaceOrSize => &[Notes, Scale, Position, Mirror, MaterialFace, Mat, TestCut],
     }
 }
 
@@ -368,34 +362,15 @@ pub fn iron_on_reminder(input: &JobInput) -> Option<Item> {
     it.likely.then_some(it)
 }
 
-/// Where the test shape would go now: the top-left of a free spot in the
-/// cutting area, `None` when there is no room. Every object counts (also
-/// hidden and skipped ones: they may be cut later), except the test shape
-/// itself, which moves there.
-pub fn test_shape_spot(input: &JobInput) -> Option<kurbo::Point> {
-    let taken: Vec<Rect> = input
-        .objects
-        .iter()
-        .filter(|o| !is_test_shape(&o.name, &o.geometry))
-        .filter_map(|o| report::object_bounds(input, o))
-        .collect();
-    test_shape_spot_among(&input.plotter, &input.job, &taken)
-}
-
-/// [`test_shape_spot`] with the boxes of what is cut already worked out
-/// by the caller (test shapes left out), so it builds no cut geometry.
-/// The window passes the boxes it keeps per object, which are the same
-/// cut-aware boxes, and calls it in the frame.
-pub fn test_shape_spot_among(
-    plotter: &flatcraft_device::PlotterProfile,
-    job: &flatcraft_core::document::JobSettings,
-    taken: &[Rect],
-) -> Option<kurbo::Point> {
-    free_spot_for(
-        plotter,
-        job,
-        taken,
-        Vec2::new(PEEL_WIDTH_MM, PEEL_SQUARE_MM),
+/// The refusal when there is no free spot for `what` (like "the peel
+/// test") on a page `page` mm: `tools.test_patterns` with `place:
+/// free_spot` and the test cut item's dimmed fix say it alike.
+pub fn no_free_spot(what: &str, page: Vec2) -> String {
+    format!(
+        "There is no free spot for {what}: it needs {} x {} with {} around it. Move your design closer together, or pick a larger mat.",
+        report::mm(page.x).trim_end_matches(" mm"),
+        report::mm(page.y),
+        report::mm(FREE_SPOT_GAP_MM)
     )
 }
 
@@ -532,7 +507,7 @@ fn make(
         Check::Mirror => mirror(input),
         Check::Scale => scale(input),
         Check::Position => position(input),
-        Check::TestShape => test_shape(input)?,
+        Check::TestCut => test_cut(input)?,
     })
 }
 
@@ -676,7 +651,7 @@ fn force(symptom: Symptom, set: &Settings) -> Item {
         let mut it = item(
             Check::Force,
             "Force",
-            format!("{now} Raise it by {FORCE_STEP} and cut a test shape."),
+            format!("{now} Raise it by {FORCE_STEP} and cut a test."),
             hint,
         );
         let label = "Force +2";
@@ -856,17 +831,11 @@ fn cut_order(input: &JobInput) -> Item {
 }
 
 fn mirror(input: &JobInput) -> Item {
-    // The test shape is the same either way round, and a test pattern is
-    // always cut the right way round: neither counts.
+    // A test pattern is always cut the right way round: it never counts.
     let cut: Vec<_> = input
         .objects
         .iter()
-        .filter(|o| {
-            o.visible
-                && o.cut_enabled
-                && o.test_pattern.is_none()
-                && !is_test_shape(&o.name, &o.geometry)
-        })
+        .filter(|o| o.visible && o.cut_enabled && o.test_pattern.is_none())
         .collect();
     let n = cut.len();
     let mirrored: Vec<u64> = cut
@@ -957,8 +926,7 @@ fn mirror(input: &JobInput) -> Item {
     it.likely = likely;
     // Iron-on vinyl is turned over as a whole sheet, so the whole layout
     // flips as one rigid group: every visible object, skipped ones too
-    // (they are cut once Skip is off), and the test shape, which is
-    // symmetric and follows whatever its own flag. The group's box stays
+    // (they are cut once Skip is off). The group's box stays
     // where it was, so nothing lands outside it. The state (none, all or
     // mixed) counts the visible design objects only; a mixed layout gets a
     // hint instead of a button. A test pattern never mirrors
@@ -968,28 +936,21 @@ fn mirror(input: &JobInput) -> Item {
     let design: Vec<&JobObject> = input
         .objects
         .iter()
-        .filter(|o| o.visible && o.test_pattern.is_none() && !is_test_shape(&o.name, &o.geometry))
-        .collect();
-    let shapes: Vec<&JobObject> = input
-        .objects
-        .iter()
-        .filter(|o| o.visible && o.test_pattern.is_none() && is_test_shape(&o.name, &o.geometry))
+        .filter(|o| o.visible && o.test_pattern.is_none())
         .collect();
     let design_ids: Vec<u64> = design.iter().map(|o| o.id.0).collect();
-    let follow: Vec<u64> = shapes.iter().map(|o| o.id.0).collect();
     let none_mirrored = design.iter().all(|o| !o.transform.mirror);
     let all_mirrored = design.iter().all(|o| o.transform.mirror);
     let label = "Mirror for iron-on";
     let back = "Mirror back";
     let shown = if hot { label } else { back };
-    let sheet = design_ids.len() + follow.len();
+    let sheet = design_ids.len();
     // The group mirrors in place (its box stays), so the result is inside
     // the cutting area exactly when the objects are now.
     let off_ids: Vec<u64> = cutting_area(&input.plotter, &input.job)
         .map(|area| {
             design
                 .iter()
-                .chain(&shapes)
                 .filter(|o| {
                     report::object_bounds(input, o)
                         .is_some_and(|b| !crate::commands::inside(b, area))
@@ -1007,17 +968,12 @@ fn mirror(input: &JobInput) -> Item {
         .iter()
         .filter(|o| !o.cut_enabled && o.greyed_by.is_none() && !o.cut_alone)
         .count();
-    let extra = match (skipped > 0, !follow.is_empty()) {
-        (true, true) => ", skipped ones and the test shape too",
-        (true, false) => ", skipped ones too",
-        (false, true) => ", the test shape too",
-        (false, false) => "",
+    let extra = if skipped > 0 {
+        ", skipped ones too"
+    } else {
+        ""
     };
     let mixed = !none_mirrored && !all_mirrored;
-    let only_shape = n == 0 && shapes.iter().any(|o| o.cut_enabled);
-    if only_shape {
-        it.message = ONLY_TEST_SHAPE.into();
-    }
     if likely && mixed {
         let hint = if hot {
             MIXED_MIRROR
@@ -1037,7 +993,7 @@ fn mirror(input: &JobInput) -> Item {
                 objects(sheet)
             ),
             command: "object.mirror".into(),
-            args: json!({ "ids": design_ids, "follow": follow, "axis": "horizontal", "mirrored": true }),
+            args: json!({ "ids": design_ids, "axis": "horizontal", "mirrored": true }),
         });
     } else if likely {
         it.fixes.push(Fix {
@@ -1048,10 +1004,8 @@ fn mirror(input: &JobInput) -> Item {
                 input.material.name
             ),
             command: "object.mirror".into(),
-            args: json!({ "ids": design_ids, "follow": follow, "axis": "horizontal", "mirrored": false }),
+            args: json!({ "ids": design_ids, "axis": "horizontal", "mirrored": false }),
         });
-    } else if only_shape {
-        it.blocked.push(blocked(label, ONLY_TEST_SHAPE.into()));
     } else if n == 0 {
         it.blocked
             .push(blocked(label, "Nothing is set to cut yet.".into()));
@@ -1079,7 +1033,7 @@ fn mirror(input: &JobInput) -> Item {
 fn scale(input: &JobInput) -> Item {
     let p = &input.plotter;
     let mut message = format!(
-        "Check the size of your design in Prepare, on the Layout tab. Some apps save SVG files at 72 or 96 dots per inch, so a design can come in at another size. Then cut the test shape and measure it: each of its two squares is {} wide.",
+        "Check the size of your design in Prepare, on the Layout tab. Some apps save SVG files at 72 or 96 dots per inch, so a design can come in at another size. Then cut the peel test and measure it: each of its two squares is {} wide.",
         report::mm(PEEL_SQUARE_MM)
     );
     if (p.scale_x - 1.0).abs() > 1e-9 || (p.scale_y - 1.0).abs() > 1e-9 {
@@ -1121,9 +1075,12 @@ fn position(input: &JobInput) -> Item {
     }
 }
 
-/// The test shape item; none while a test pattern on the mat already
-/// holds the peel test.
-fn test_shape(input: &JobInput) -> Option<Item> {
+/// The hint of the test cut item.
+pub const TEST_CUT_HINT: &str = "Then send only the test: in the window, Send's menu has Cut selected only; an agent gives job.send the pattern's id in ids. Skip cutting stays as it is.";
+
+/// The test cut item; none while a test pattern on the mat that is shown
+/// and cut already holds the peel test.
+fn test_cut(input: &JobInput) -> Option<Item> {
     if input
         .objects
         .iter()
@@ -1132,8 +1089,8 @@ fn test_shape(input: &JobInput) -> Option<Item> {
         return None;
     }
     let mut it = item(
-        Check::TestShape,
-        "Cut a test shape first",
+        Check::TestCut,
+        "Cut a test first",
         format!(
             "Put the peel test (two {} squares, one with a triangle and one with a circle inside) on a free spot of the mat, away from your design, and cut it first: {}, is it the right size?",
             report::mm(PEEL_SQUARE_MM),
@@ -1144,65 +1101,31 @@ fn test_shape(input: &JobInput) -> Option<Item> {
                 "do the squares come out, do the triangle and the circle drop out"
             }
         ),
-        "Cut only the test shape sets everything else to Skip cutting for the next send. Afterwards, press Undo, or turn Skip cutting off in the Objects list or the right-click menu. Adding the test shape again moves the one already there, so you never get two.",
+        TEST_CUT_HINT,
     );
-    let label = "Add a test shape";
-    if test_shape_spot(input).is_some() {
+    let label = "Add a peel test";
+    let page = peel_page();
+    let taken: Vec<Rect> = input
+        .objects
+        .iter()
+        .filter_map(|o| report::object_bounds(input, o))
+        .collect();
+    if free_spot_for(&input.plotter, &input.job, &taken, page).is_some() {
         it.fixes.push(Fix {
             label: label.into(),
             description: format!(
-                "Adds the peel test, two {} squares with a triangle and a circle inside, at least {} away from every object, as the object '{}'. If it is already there, it moves to the free spot. Undo takes it back.",
+                "Adds a test pattern with the peel test only (two {} squares, one with a triangle and one with a circle inside, on a {} x {} page) on the first free spot of the mat, at least {} away from every object, and selects it. Undo takes it back.",
                 report::mm(PEEL_SQUARE_MM),
-                report::mm(FREE_SPOT_GAP_MM),
-                crate::patterns::TEST_SHAPE_NAME
-            ),
-            command: "tools.test_shape".into(),
-            args: json!({}),
-        });
-    } else {
-        it.blocked.push(blocked(
-            label,
-            format!(
-                "There is no free spot for the peel test ({} x {}) with {} around it. Move your design closer together, or pick a larger mat.",
-                report::mm(PEEL_WIDTH_MM),
-                report::mm(PEEL_SQUARE_MM),
+                report::mm(page.x).trim_end_matches(" mm"),
+                report::mm(page.y),
                 report::mm(FREE_SPOT_GAP_MM)
             ),
-        ));
-    }
-    let only = "Cut only the test shape";
-    let shape = input
-        .objects
-        .iter()
-        .find(|o| is_test_shape(&o.name, &o.geometry));
-    let others: Vec<u64> = input
-        .objects
-        .iter()
-        .filter(|o| o.visible && o.cut_enabled && !is_test_shape(&o.name, &o.geometry))
-        .map(|o| o.id.0)
-        .collect();
-    match shape {
-        None => it.blocked.push(blocked(only, "Add the test shape first.".into())),
-        Some(o) if !(o.visible && o.cut_enabled) => it.blocked.push(blocked(
-            only,
-            "The test shape itself is hidden or set to Skip cutting. Show it and turn Skip cutting off first.".into(),
-        )),
-        Some(_) if others.is_empty() => it.blocked.push(blocked(
-            only,
-            "Only the test shape is set to cut already.".into(),
-        )),
-        Some(_) => {
-            let n = others.len();
-            it.fixes.push(Fix {
-                label: only.into(),
-                description: format!(
-                    "Sets {} to Skip cutting, so the next send cuts only the test shape. To cut your design again, press Undo, or turn Skip cutting off in the Objects list or the right-click menu.",
-                    if n == 1 { "the other object".to_string() } else { format!("the other {n} objects") }
-                ),
-                command: "object.set_cut".into(),
-                args: json!({ "ids": others, "cut": false }),
-            });
-        }
+            command: "tools.test_patterns".into(),
+            args: json!({ "preset": "peel_test", "place": "free_spot" }),
+        });
+    } else {
+        it.blocked
+            .push(blocked(label, no_free_spot("the peel test", page)));
     }
     Some(it)
 }

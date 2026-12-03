@@ -163,13 +163,7 @@ fn the_reading_guide_shows_for_a_test_sheet_only() {
         };
         assert_eq!(shown, want, "{layout}");
     }
-    // The test shape alone is no test sheet.
-    let h = cut_with(&dir, |s| {
-        s.execute("tools.test_shape", json!({}), Origin::User)
-            .unwrap();
-    });
-    assert!(h.query_by_label(GUIDE_TITLE).is_none());
-    // Nor is a plain design.
+    // A plain design is no test sheet.
     let dir2 = tempfile::tempdir().unwrap();
     let s = session(&dir2);
     import_square(&s);

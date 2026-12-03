@@ -7,7 +7,6 @@ use egui::{RichText, Ui};
 use flatcraft_device::{MatTack, MaterialGroup, MaterialProfile, ProfileStore, presets};
 use flatcraft_engine::cutlog::CutLog;
 use flatcraft_engine::troubleshoot::Item;
-use serde_json::json;
 
 use super::Action;
 use super::inspector::blocks::HintButton;
@@ -303,8 +302,10 @@ pub fn skipped_note(ui: &mut Ui, snap: &Snapshot, t: &Tokens) {
 pub const TEST_CUT_TITLE: &str = "Start with a test cut";
 /// The id of the test cut hint, for hiding it (`Preferences.hidden_tips`).
 pub const TEST_CUT_TIP: &str = "job.test_cut";
-/// The test cut hint's button.
-pub const TEST_CUT_BUTTON: &str = "Add a test shape";
+/// The test cut hint's button (and the troubleshooter's test cut item's).
+pub const TEST_CUT_BUTTON: &str = "Cut the test";
+/// The card of [`TEST_CUT_BUTTON`].
+pub const TEST_CUT_CARD: &str = "Puts the peel test on a free spot of the mat, away from your design, and cuts only that: two 20 mm squares, one with a triangle and one with a circle inside. Peel it, look, then send the rest. Your design is not cut yet.";
 
 /// The card of the test cut hint. What a good test cut looks like
 /// depends on the backing sheet: on one, the blade must not go through it.
@@ -315,12 +316,13 @@ pub fn test_cut_text(material: &str, backing: bool) -> String {
         "a good cut goes all the way through: both squares come free and the triangle and the circle drop out. If a corner still hangs on, raise the force a little or cut again"
     };
     format!(
-        "You have not cut {material} on this computer yet, so these are starting values, not your values. Cut a small test shape first and look at it: {good}. A test cut is cheaper than a ruined sheet."
+        "You have not cut {material} on this computer yet, so these are starting values, not your values. Cut the peel test first and look at it: {good}. A test cut is cheaper than a ruined sheet."
     )
 }
 
-/// Why the test shape button is dimmed.
-pub const NO_ROOM: &str = "There is no free spot on the mat for the test shape. Move your design closer together, or pick a larger mat.";
+/// Why the test cut button is dimmed: the engine's refusal of the peel
+/// test on a full mat, word for word.
+pub const NO_ROOM: &str = "There is no free spot for the peel test: it needs 53 x 28 mm with 5 mm around it. Move your design closer together, or pick a larger mat.";
 
 /// The id that folds the test cut card of `material` to its one-line
 /// hint (in `Preferences.hidden_tips`, like a hidden tip): set by the
@@ -347,16 +349,17 @@ pub fn test_cut_line(material: &str) -> String {
     format!("First time on {material}?")
 }
 
-/// The card of that line's link.
-pub const TEST_CUT_LINE_CARD: &str = "Puts the peel test on a free spot of the mat, away from your design: two 20 mm squares, one with a triangle and one with a circle inside. Cut it first, peel it, then cut the rest. Undo takes it back. A test cut is cheaper than a ruined sheet.";
+/// The card of that line's link: the button's own.
+pub const TEST_CUT_LINE_CARD: &str = TEST_CUT_CARD;
 
 /// "Start with a test cut" in the Job panel's Machine and material
 /// section and in the Cut panel, for a material the cut log has never
 /// seen, while the document has something on the mat. The full card shows
 /// once per material; its X or the first Send folds it to one line with
 /// the same button, and that line's X hides the tip for good (Settings
-/// shows it again). The button runs `tools.test_shape`; it is dimmed,
-/// with the reason, when the mat has no room for the shape.
+/// shows it again). The button is Cut the test ([`Action::CutTheTest`]);
+/// it is dimmed, with the reason, when the mat has no room for the peel
+/// test.
 pub fn test_cut_hint(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
     let Some(tc) = &snap.test_cut else {
         return;
@@ -378,17 +381,18 @@ pub fn test_cut_hint(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
     let backing = snap.material.as_ref().is_none_or(|m| m.backing);
     if super::inspector::blocks::tip_hidden(&ctx, &fold) {
         if test_cut_folded(ui, name, backing, why, t) {
-            actions.push(Action::run(snap.doc_id, "tools.test_shape", json!({})));
+            actions.push(Action::CutTheTest {
+                doc_id: snap.doc_id,
+            });
         }
         return;
     }
     let text = test_cut_text(name, backing);
     ui.add_space(metrics::SPACE_4);
-    let issue =
-        format!("You have not cut {name} yet. Cut a small test shape first, then the design.");
+    let issue = format!("You have not cut {name} yet. Cut the peel test first, then the design.");
     let button = super::inspector::blocks::HintButton {
         label: TEST_CUT_BUTTON,
-        card: "Puts the peel test on a free spot of the mat, away from your design: two 20 mm squares, one with a triangle and one with a circle inside. Cut it first, peel it, then cut the rest. Undo takes it back.",
+        card: TEST_CUT_CARD,
         why,
     };
     let clicked = super::inspector::blocks::hint_card(
@@ -400,7 +404,9 @@ pub fn test_cut_hint(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec
         &[button],
     );
     if clicked == Some(0) {
-        actions.push(Action::run(snap.doc_id, "tools.test_shape", json!({})));
+        actions.push(Action::CutTheTest {
+            doc_id: snap.doc_id,
+        });
     }
 }
 
@@ -457,7 +463,7 @@ type RoomKey = (
     Option<MaterialProfile>,
 );
 
-/// Whether the mat has room for the test shape, measured once per
+/// Whether the mat has room for the peel test's page, measured once per
 /// document revision, plotter and material: finding the spot builds a job
 /// input (a copy of the document), which is too much for every frame.
 #[derive(Debug, Clone, Default)]
@@ -493,7 +499,7 @@ impl TestCutCache {
 /// Whether the Job card offers a test cut (see [`test_cut_hint`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TestCut {
-    /// The mat has a free spot for the test shape.
+    /// The mat has a free spot for the peel test's page.
     pub room: bool,
 }
 

@@ -144,16 +144,9 @@ fn a_material_never_cut_suggests_a_test_cut() {
     assert!(!b.accesskit_node().is_disabled());
     b.click();
     h.run_plan();
-    let names: Vec<String> = s
-        .lock()
-        .unwrap()
-        .doc()
-        .document
-        .objects
-        .iter()
-        .map(|o| o.name.clone())
-        .collect();
-    assert!(names.iter().any(|n| n == "Test shape"), "{names:?}");
+    assert!(peel_pattern(&s).is_some());
+    let out = dir.path().join("output");
+    wait_until(&mut h, |a| a.sends.busy() || listed_in(&out).is_empty());
     // After a cut with this material the hint is gone.
     s.lock()
         .unwrap()
@@ -167,8 +160,204 @@ fn a_material_never_cut_suggests_a_test_cut() {
     h.get_by_label(materials::TEST_CUT_TITLE);
 }
 
+/// The Peel test pattern of the active document, if there is one.
+fn peel_pattern(s: &flatcraft_mcp::SharedSession) -> Option<u64> {
+    let peel = std::collections::BTreeSet::from([flatcraft_core::test_pattern::PatternTest::Peel]);
+    s.lock()
+        .unwrap()
+        .doc()
+        .document
+        .objects
+        .iter()
+        .find(|o| o.test_pattern.as_ref().is_some_and(|p| p.tests == peel))
+        .map(|o| o.id.0)
+}
+
+/// The ids of the test patterns of the active document.
+fn patterns(s: &flatcraft_mcp::SharedSession) -> Vec<u64> {
+    s.lock()
+        .unwrap()
+        .doc()
+        .document
+        .objects
+        .iter()
+        .filter(|o| o.test_pattern.is_some())
+        .map(|o| o.id.0)
+        .collect()
+}
+
+fn object(s: &flatcraft_mcp::SharedSession, id: u64) -> flatcraft_core::document::Object {
+    s.lock()
+        .unwrap()
+        .doc()
+        .document
+        .get(flatcraft_core::document::ObjectId(id))
+        .unwrap()
+        .clone()
+}
+
+/// The object ids the readable listings in `dir` name.
+fn listed_in(dir: &std::path::Path) -> std::collections::BTreeSet<u64> {
+    let mut out = std::collections::BTreeSet::new();
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        let p = e.path();
+        if p.extension().is_some_and(|x| x == "txt") {
+            let text = std::fs::read_to_string(&p).unwrap();
+            out.extend(
+                text.lines()
+                    .filter_map(|l| l.split("object ").nth(1))
+                    .filter_map(|n| n.split(' ').next())
+                    .filter_map(|n| n.parse::<u64>().ok()),
+            );
+        }
+    }
+    out
+}
+
 #[test]
-fn the_test_cut_button_is_dimmed_without_room() {
+fn cut_the_test_adds_the_peel_test_and_sends_only_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let square = import_square(&s);
+    let mut h = tall(&dir, &s);
+    job_panel(&mut h, &s);
+    wait_for_workers(&mut h);
+    let before = object(&s, square);
+    let b = h.get_by_role_and_label(Role::Button, materials::TEST_CUT_BUTTON);
+    assert!(!b.accesskit_node().is_disabled());
+    b.click();
+    h.run_plan();
+    assert_eq!(app(&h).ui.workspace, Workspace::Cut);
+    let pattern = peel_pattern(&s).expect("a peel test was added");
+    assert_eq!(patterns(&s), [pattern]);
+    let out = dir.path().join("output");
+    wait_until(&mut h, |a| a.sends.busy() || listed_in(&out).is_empty());
+    assert_eq!(
+        listed_in(&out),
+        std::collections::BTreeSet::from([pattern]),
+        "only the peel test is cut"
+    );
+    wait_until(&mut h, |_| !object(&s, pattern).cut_alone);
+    assert!(object(&s, pattern).cut_alone);
+    // The square's Skip cutting is as it was.
+    assert_eq!(object(&s, square).cut_enabled, before.cut_enabled);
+    assert!(object(&s, square).cut_enabled);
+    h.run_plan();
+    h.get_by_label(materials::LEFT_OUT_TITLE);
+    // It fired once: nothing is left for the next frame.
+    assert!(app(&h).ui.cut.pending_selected.is_none());
+}
+
+/// A Peel test pattern that is shown, cut and not cut alone is cut
+/// again instead of a second one; one cut on its own already is not: a
+/// fresh one goes on the mat.
+#[test]
+fn cut_the_test_reuses_a_peel_test_that_is_not_cut_yet() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    let peel = s
+        .lock()
+        .unwrap()
+        .execute(
+            "tools.test_patterns",
+            json!({ "preset": "peel_test", "place": "free_spot" }),
+            Origin::User,
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    select_none(&s);
+    let mut h = tall(&dir, &s);
+    to_prepare(&mut h);
+    let doc = s.lock().unwrap().doc().id();
+    let undo = s.lock().unwrap().doc().undo.undo_len();
+    app_mut(&mut h).cut_the_test(doc);
+    h.run_plan();
+    assert_eq!(patterns(&s), [peel], "no second one");
+    assert_eq!(s.lock().unwrap().doc().undo.undo_len(), undo);
+    assert_eq!(app(&h).ui.workspace, Workspace::Cut);
+    let selected: Vec<u64> = s
+        .lock()
+        .unwrap()
+        .doc()
+        .selection
+        .iter()
+        .map(|i| i.0)
+        .collect();
+    assert_eq!(selected, [peel]);
+    let out = dir.path().join("output");
+    wait_until(&mut h, |a| a.sends.busy() || listed_in(&out).is_empty());
+    assert_eq!(listed_in(&out), std::collections::BTreeSet::from([peel]));
+    wait_until(&mut h, |_| !object(&s, peel).cut_alone);
+    // Cut on its own already: Cut the test puts a fresh one on the mat.
+    app_mut(&mut h).cut_the_test(doc);
+    h.run_plan();
+    let now = patterns(&s);
+    assert_eq!(now.len(), 2, "{now:?}");
+    let fresh = *now.iter().find(|id| **id != peel).unwrap();
+    let selected: Vec<u64> = s
+        .lock()
+        .unwrap()
+        .doc()
+        .selection
+        .iter()
+        .map(|i| i.0)
+        .collect();
+    assert_eq!(selected, [fresh]);
+}
+
+/// When Cut selected only cannot run (a simulator plays the whole job),
+/// the peel test stays on the mat, selected, and a notice says why.
+#[test]
+fn cut_the_test_on_a_simulator_leaves_the_peel_test_and_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    import_square(&s);
+    s.lock()
+        .unwrap()
+        .execute(
+            "job.set_plotter",
+            json!({ "id": "simulator:silhouette-cameo-2" }),
+            Origin::User,
+        )
+        .unwrap();
+    let mut h = tall(&dir, &s);
+    to_prepare(&mut h);
+    let doc = s.lock().unwrap().doc().id();
+    app_mut(&mut h).cut_the_test(doc);
+    h.run_plan();
+    let peel = peel_pattern(&s).expect("the peel test stays on the mat");
+    let selected: Vec<u64> = s
+        .lock()
+        .unwrap()
+        .doc()
+        .selection
+        .iter()
+        .map(|i| i.0)
+        .collect();
+    assert_eq!(selected, [peel]);
+    assert!(!object(&s, peel).cut_alone);
+    let toasts: Vec<String> = app(&h).ui.toasts.iter().map(|t| t.text.clone()).collect();
+    assert_eq!(
+        toasts,
+        [format!(
+            "{} {}",
+            flatcraft::ui::cut::PEEL_ON_MAT,
+            flatcraft::ui::cut::SIMULATOR_WHOLE
+        )]
+    );
+    assert_eq!(
+        flatcraft::ui::cut::PEEL_ON_MAT,
+        "The peel test is on the mat."
+    );
+    // It fired once.
+    h.run_plan();
+    assert_eq!(app(&h).ui.toasts.len(), 1);
+}
+
+#[test]
+fn cut_the_test_is_dimmed_without_room() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     // A square over nearly the whole cutting area leaves no free spot.
@@ -188,6 +377,21 @@ fn the_test_cut_button_is_dimmed_without_room() {
     b.hover();
     h.run_plan();
     h.get_by_label(materials::NO_ROOM);
+    // The engine's refusal, word for word: it names the peel test's page.
+    assert!(materials::NO_ROOM.contains("53 x 28 mm"));
+    assert_eq!(
+        materials::NO_ROOM,
+        flatcraft_engine::troubleshoot::no_free_spot(
+            "the peel test",
+            flatcraft_engine::patterns::peel_page()
+        )
+    );
+    // Cut the test does nothing on a full mat but say why.
+    let doc = s.lock().unwrap().doc().id();
+    app_mut(&mut h).cut_the_test(doc);
+    h.run_plan();
+    assert!(patterns(&s).is_empty());
+    assert!(app(&h).ui.cut.pending_selected.is_none());
 }
 
 #[test]
@@ -342,6 +546,7 @@ fn the_new_texts_have_no_em_dash() {
         materials::NO_ROOM,
         materials::TEST_CUT_TITLE,
         materials::TEST_CUT_BUTTON,
+        materials::TEST_CUT_CARD,
         materials::MIRROR_TITLE,
         materials::MIRROR_BUTTON,
         materials::backing_text(true),
@@ -358,7 +563,7 @@ fn the_new_texts_have_no_em_dash() {
 }
 
 #[test]
-fn the_test_shape_room_is_measured_once_per_revision() {
+fn the_test_cut_room_is_measured_once_per_revision() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
@@ -510,6 +715,7 @@ fn the_new_texts_name_no_brand() {
         materials::NO_ROOM.into(),
         materials::TEST_CUT_TITLE.into(),
         materials::TEST_CUT_BUTTON.into(),
+        materials::TEST_CUT_CARD.into(),
         materials::MIRROR_TITLE.into(),
         materials::MIRROR_BUTTON.into(),
         materials::backing_text(true).into(),

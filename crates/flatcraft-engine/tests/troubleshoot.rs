@@ -1,6 +1,6 @@
 //! "It didn't cut right": the checklist per symptom, its fixes (job
-//! overrides, never the preset, one undo step each), the test shape and
-//! the last good cut from the cut log, as agents get them through
+//! overrides, never the preset, one undo step each), the test cut item
+//! and the last good cut from the cut log, as agents get them through
 //! `job.troubleshoot`.
 
 use flatcraft_core::document::ObjectId;
@@ -155,7 +155,7 @@ fn each_symptom_has_its_checks_in_order() {
             Speed,
             Mat,
             MaterialFace,
-            TestShape
+            TestCut
         ]
     );
     assert_eq!(
@@ -168,16 +168,16 @@ fn each_symptom_has_its_checks_in_order() {
             TinyDetails,
             Mat,
             MaterialFace,
-            TestShape
+            TestCut
         ]
     );
     assert_eq!(
         checks(&list(&mut s, Symptom::PiecesMoved)),
-        [Mat, Speed, CutOrder, TinyDetails, Blade, TestShape]
+        [Mat, Speed, CutOrder, TinyDetails, Blade, TestCut]
     );
     assert_eq!(
         checks(&list(&mut s, Symptom::WrongPlaceOrSize)),
-        [Scale, Position, Mirror, MaterialFace, Mat, TestShape]
+        [Scale, Position, Mirror, MaterialFace, Mat, TestCut]
     );
     for symptom in Symptom::ALL {
         let c = list(&mut s, symptom);
@@ -365,7 +365,7 @@ fn the_blade_depth_is_only_a_hint() {
 }
 
 #[test]
-fn the_test_shape_avoids_objects_and_stays_inside_the_area() {
+fn the_test_cut_item_adds_a_peel_test_on_a_free_spot() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
     let a = square_at(&mut s, "a", 60.0, 5.0, 5.0);
@@ -377,95 +377,82 @@ fn the_test_shape_avoids_objects_and_stays_inside_the_area() {
         json!({ "ids": [hidden], "visible": false }),
     );
     let c = list(&mut s, Symptom::NotThrough);
+    let it = item(&c, Check::TestCut);
+    assert_eq!(it.title, "Cut a test first");
+    assert_eq!(it.hint, troubleshoot::TEST_CUT_HINT);
+    let fix = &it.fixes[0];
+    assert_eq!(fix.command, "tools.test_patterns");
+    assert_eq!(
+        fix.args,
+        json!({ "preset": "peel_test", "place": "free_spot" })
+    );
     let before = s.doc().undo.undo_len();
-    let out = apply(&mut s, &c, Check::TestShape, "Add a test shape");
+    let out = apply(&mut s, &c, Check::TestCut, "Add a peel test");
     assert_eq!(s.doc().undo.undo_len(), before + 1);
-    assert_eq!(out["added"], true);
+    assert_eq!(out["tests"], json!(["peel"]));
     let id = out["id"].as_u64().unwrap();
+    // One test pattern, holding the peel test only.
+    let patterns: Vec<_> = s
+        .doc()
+        .document
+        .objects
+        .iter()
+        .filter_map(|o| o.test_pattern.as_ref().map(|p| (o.id.0, p.tests.clone())))
+        .collect();
+    assert_eq!(
+        patterns,
+        [(id, [flatcraft_core::test_pattern::PatternTest::Peel].into())]
+    );
     let shape = bounds(&mut s, id);
-    // The peel test: two 20 mm squares side by side.
-    assert!((shape.width() - 45.0).abs() < 1e-3, "{shape:?}");
-    assert!((shape.height() - 20.0).abs() < 1e-3, "{shape:?}");
     let area = area(&mut s);
     assert_eq!(area.x0, 5.0, "an uncalibrated mat keeps 5 mm");
     assert!(
         flatcraft_engine::commands::inside(shape, area),
         "{shape:?} in {area:?}"
     );
+    // 5 mm clear of the design, the hidden square too.
     for other in [a, b, hidden] {
         let o = bounds(&mut s, other);
         let apart = shape.x0 >= o.x1 + 5.0 - 1e-6
             || shape.x1 <= o.x0 - 5.0 + 1e-6
             || shape.y0 >= o.y1 + 5.0 - 1e-6
             || shape.y1 <= o.y0 - 5.0 + 1e-6;
-        assert!(apart, "test shape {shape:?} too close to {o:?}");
+        assert!(apart, "peel test {shape:?} too close to {o:?}");
     }
-    // The first free spot from the top-left: right of the hidden square.
-    assert_eq!((shape.x0, shape.y0), (195.0, 5.0), "{shape:?}");
     assert_eq!(
         s.doc().selection.iter().map(|i| i.0).collect::<Vec<_>>(),
         [id]
     );
+    // With the peel test on the mat, the item is not offered again.
+    assert!(!checks(&list(&mut s, Symptom::NotThrough)).contains(&Check::TestCut));
     run(&mut s, "edit.undo", json!({}));
     assert_eq!(s.doc().document.objects.len(), 3);
 }
 
 #[test]
-fn the_test_shape_moves_instead_of_doubling() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut s = session(&dir);
-    let first = run(&mut s, "tools.test_shape", json!({}));
-    let id = first["id"].as_u64().unwrap();
-    // Running it again changes nothing.
-    let again = run(&mut s, "tools.test_shape", json!({}));
-    assert_eq!(again["id"], id);
-    assert_eq!(again["added"], false);
-    assert_eq!(again["bounds_mm"], first["bounds_mm"]);
-    // A design dropped on top of it: it moves away, still one test shape.
-    let at = bounds(&mut s, id);
-    let design = square_at(&mut s, "design", 50.0, at.x0, at.y0);
-    let moved = run(&mut s, "tools.test_shape", json!({}));
-    assert_eq!(moved["id"], id);
-    let shape = bounds(&mut s, id);
-    let d = bounds(&mut s, design);
-    assert!(
-        shape.x0 >= d.x1 + 5.0 - 1e-6 || shape.y0 >= d.y1 + 5.0 - 1e-6,
-        "{shape:?} {d:?}"
-    );
-    let count = s
-        .doc()
-        .document
-        .objects
-        .iter()
-        .filter(|o| o.name == "Test shape")
-        .count();
-    assert_eq!(count, 1);
+fn there_is_no_test_shape_command_any_more() {
+    assert!(registry::get("tools.test_shape").is_none());
 }
 
 #[test]
-fn an_object_named_test_shape_is_not_taken_for_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut s = session(&dir);
-    let mine = square_at(&mut s, "Test shape", 20.0, 5.0, 5.0);
-    let out = run(&mut s, "tools.test_shape", json!({}));
-    assert_eq!(out["added"], true);
-    assert_ne!(out["id"], mine);
-    let b = bounds(&mut s, mine);
-    assert_eq!((b.x0, b.y0), (5.0, 5.0), "the person's object stays");
-}
-
-#[test]
-fn a_full_mat_has_no_room_for_the_test_shape() {
+fn a_full_mat_has_no_room_for_the_peel_test() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
     let area = area(&mut s);
     let side = area.width().min(area.height());
     square_at(&mut s, "big", side, area.x0, area.y0);
     let c = list(&mut s, Symptom::NotThrough);
-    let why = blocked_reason(&c, Check::TestShape, "Add a test shape");
-    assert!(why.contains("no free spot"), "{why}");
-    match s.execute("tools.test_shape", json!({}), Origin::Agent) {
-        Err(CommandError::Refused(text)) => assert!(text.contains("no free spot"), "{text}"),
+    let why = blocked_reason(&c, Check::TestCut, "Add a peel test");
+    assert_eq!(
+        why,
+        "There is no free spot for the peel test: it needs 53 x 28 mm with 5 mm around it. Move your design closer together, or pick a larger mat."
+    );
+    match s.execute(
+        "tools.test_patterns",
+        json!({ "preset": "peel_test", "place": "free_spot" }),
+        Origin::Agent,
+    ) {
+        Err(CommandError::Refused(text)) => assert_eq!(text, why),
         other => panic!("{other:?}"),
     }
 }
@@ -611,60 +598,6 @@ fn the_cut_order_fix_sets_outlines_last_in_one_step() {
 }
 
 #[test]
-fn cut_only_the_test_shape_skips_the_rest_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut s = session(&dir);
-    let a = square_at(&mut s, "a", 20.0, 10.0, 10.0);
-    let b = square_at(&mut s, "b", 20.0, 50.0, 10.0);
-    let hidden = square_at(&mut s, "hidden", 20.0, 90.0, 10.0);
-    run(
-        &mut s,
-        "object.set_visible",
-        json!({ "ids": [hidden], "visible": false }),
-    );
-    let c = list(&mut s, Symptom::NotThrough);
-    let why = blocked_reason(&c, Check::TestShape, "Cut only the test shape");
-    assert!(why.contains("Add the test shape first"), "{why}");
-    let shape = apply(&mut s, &c, Check::TestShape, "Add a test shape")["id"]
-        .as_u64()
-        .unwrap();
-    let c = list(&mut s, Symptom::NotThrough);
-    let before = s.doc().undo.undo_len();
-    apply(&mut s, &c, Check::TestShape, "Cut only the test shape");
-    assert_eq!(s.doc().undo.undo_len(), before + 1);
-    let cut: Vec<u64> = s
-        .doc()
-        .document
-        .objects
-        .iter()
-        .filter(|o| o.cut_enabled)
-        .map(|o| o.id.0)
-        .collect();
-    assert_eq!(
-        cut,
-        [hidden, shape],
-        "only the test shape is cut (hidden stays as it was)"
-    );
-    // The job cuts only the test shape.
-    let p = run(&mut s, "job.preview", json!({}));
-    assert_eq!(p["toolpaths"], 4, "{p}");
-    // A second click changes nothing.
-    apply(&mut s, &c, Check::TestShape, "Cut only the test shape");
-    assert_eq!(s.doc().undo.undo_len(), before + 1);
-    let c = list(&mut s, Symptom::NotThrough);
-    assert!(blocked_reason(&c, Check::TestShape, "Cut only the test shape").contains("already"));
-    // Undo turns the design back on.
-    run(&mut s, "edit.undo", json!({}));
-    let doc = &s.doc().document;
-    assert!(
-        doc.objects
-            .iter()
-            .filter(|o| o.id.0 == a || o.id.0 == b)
-            .all(|o| o.cut_enabled)
-    );
-}
-
-#[test]
 fn tiny_details_bring_the_report_fixes() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
@@ -735,7 +668,7 @@ fn the_command_returns_what_the_window_shows() {
         "pieces_moved",
         "wrong_place_or_size",
         "blade_depth",
-        "test_shape",
+        "test_cut",
     ] {
         assert!(cmd.description().contains(name), "{name}");
     }
@@ -778,12 +711,6 @@ fn no_text_has_an_em_dash_and_every_fix_is_a_real_command() {
     }
     assert!(
         !registry::get("job.troubleshoot")
-            .unwrap()
-            .description()
-            .contains('\u{2014}')
-    );
-    assert!(
-        !registry::get("tools.test_shape")
             .unwrap()
             .description()
             .contains('\u{2014}')
@@ -845,40 +772,6 @@ fn mirror_for_iron_on_keeps_an_uneven_design_in_place() {
 }
 
 #[test]
-fn the_test_shape_never_counts_for_the_mirror() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut s = session(&dir);
-    let (big, small) = uneven_pair(&mut s, 10.0, 20.0);
-    let shape = run(&mut s, "tools.test_shape", json!({}))["id"]
-        .as_u64()
-        .unwrap();
-    run(
-        &mut s,
-        "job.set_material",
-        json!({ "id": "heat-transfer-vinyl" }),
-    );
-    let c = list(&mut s, Symptom::WrongPlaceOrSize);
-    let it = item(&c, Check::Mirror);
-    assert!(it.message.contains("2 are not mirrored"), "{it:?}");
-    assert!(!it.object_ids.contains(&shape));
-    // The whole layout flips, the test shape with it.
-    assert_eq!(it.fixes[0].args["ids"], json!([big, small]));
-    assert_eq!(it.fixes[0].args["follow"], json!([shape]));
-    let all = [big, small, shape];
-    let before = union(&mut s, &all);
-    apply(&mut s, &c, Check::Mirror, "Mirror for iron-on");
-    assert!(same_box(before, union(&mut s, &all)));
-    assert_no_overlap(&mut s);
-    // No false alarm: everything is mirrored, and the test shape does not
-    // count.
-    let c = list(&mut s, Symptom::WrongPlaceOrSize);
-    let it = item(&c, Check::Mirror);
-    assert!(!it.likely, "{it:?}");
-    assert!(it.message.contains("All 2 objects are mirrored"), "{it:?}");
-    assert_eq!(run(&mut s, "job.preview", json!({}))["ready"], true);
-}
-
-#[test]
 fn a_test_pattern_never_counts_for_the_mirror() {
     // A test pattern is always cut the right way round: it is not counted,
     // and the fix leaves it out, so the fix is never refused.
@@ -907,7 +800,11 @@ fn a_test_pattern_never_counts_for_the_mirror() {
     assert!(it.message.contains("2 are not mirrored"), "{it:?}");
     assert!(!it.object_ids.contains(&pattern));
     assert_eq!(it.fixes[0].args["ids"], json!([big, small]));
-    assert_eq!(it.fixes[0].args["follow"], json!([]));
+    assert!(
+        it.fixes[0].args.get("follow").is_none(),
+        "{:?}",
+        it.fixes[0]
+    );
     apply(&mut s, &c, Check::Mirror, "Mirror for iron-on");
     let o = s.doc().document.get(ObjectId(pattern)).unwrap();
     assert!(!o.transform.mirror);
@@ -949,45 +846,6 @@ fn assert_no_overlap(s: &mut Session) {
     }
 }
 
-/// The reviewer's layout: the test shape sits in the gap between a wide
-/// panel and a small square. Flipping only the design would put the
-/// square on the test shape; the whole layout flips together instead.
-#[test]
-fn the_test_shape_in_the_gap_stays_clear() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut s = session(&dir);
-    let r = run(
-        &mut s,
-        "object.import_svg",
-        json!({ "name": "panel", "svg": svg(200.0, r#"<rect width="200" height="100"/>"#) }),
-    );
-    let big = r["id"].as_u64().unwrap();
-    run(
-        &mut s,
-        "object.move",
-        json!({ "ids": [big], "x_mm": 10.0, "y_mm": 20.0 }),
-    );
-    let small = square_at(&mut s, "dot", 20.0, 270.0, 20.0);
-    let shape = run(&mut s, "tools.test_shape", json!({}))["id"]
-        .as_u64()
-        .unwrap();
-    let t = bounds(&mut s, shape);
-    assert!(
-        t.x0 > 210.0 && t.x1 < 270.0,
-        "the test shape is in the gap: {t:?}"
-    );
-    run(
-        &mut s,
-        "job.set_material",
-        json!({ "id": "heat-transfer-vinyl" }),
-    );
-    let c = list(&mut s, Symptom::WrongPlaceOrSize);
-    apply(&mut s, &c, Check::Mirror, "Mirror for iron-on");
-    assert_no_overlap(&mut s);
-    assert_eq!(run(&mut s, "job.preview", json!({}))["ready"], true);
-    let _ = small;
-}
-
 /// A plain, B mirrored, C plain: no button, the hint says what to do.
 #[test]
 fn a_mixed_layout_gets_the_hint_and_no_button() {
@@ -1018,7 +876,7 @@ fn a_mixed_layout_gets_the_hint_and_no_button() {
 }
 
 /// Property check: random layouts (sizes, places, mirror states, skipped
-/// objects, with or without a test shape, iron-on or not). Whenever a mirror fix is
+/// objects, iron-on or not). Whenever a mirror fix is
 /// offered, running it leaves no two cut objects overlapping and the job
 /// ready.
 #[test]
@@ -1066,18 +924,6 @@ fn any_offered_mirror_fix_keeps_the_layout_clear() {
                 );
             }
             placed.push(r);
-        }
-        let add_shape = rnd(2) == 0;
-        if add_shape
-            && let Ok(v) = s.execute("tools.test_shape", json!({}), Origin::User)
-            && rnd(2) == 0
-        {
-            // Its flag says nothing: it is symmetric.
-            run(
-                &mut s,
-                "object.mirror",
-                json!({ "ids": [v["id"]], "axis": "horizontal", "about": "each" }),
-            );
         }
         let material = if rnd(2) == 0 {
             "heat-transfer-vinyl"
@@ -1149,83 +995,38 @@ fn one_mirrored_object_reads_well() {
     );
 }
 
-/// The reviewer's layout: a panel, the test shape in the gap, a square.
-fn gap_layout(s: &mut Session) -> (u64, u64, u64) {
+/// A design mirrored by hand on paper: a panel and a square, flipped
+/// together.
+#[test]
+fn a_design_mirrored_by_hand_on_paper_goes_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
     let r = run(
-        s,
+        &mut s,
         "object.import_svg",
         json!({ "name": "panel", "svg": svg(200.0, r#"<rect width="200" height="100"/>"#) }),
     );
     let big = r["id"].as_u64().unwrap();
     run(
-        s,
+        &mut s,
         "object.move",
         json!({ "ids": [big], "x_mm": 10.0, "y_mm": 20.0 }),
     );
-    let small = square_at(s, "dot", 20.0, 270.0, 20.0);
-    let shape = run(s, "tools.test_shape", json!({}))["id"]
-        .as_u64()
-        .unwrap();
-    (big, small, shape)
-}
-
-#[test]
-fn a_design_mirrored_by_hand_on_paper_goes_back_with_the_test_shape() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut s = session(&dir);
-    // The design was mirrored by hand, then the test shape was added at
-    // a free spot.
-    let (big, small, _) = gap_layout(&mut s);
-    run(&mut s, "edit.undo", json!({}));
+    let small = square_at(&mut s, "dot", 20.0, 270.0, 20.0);
     run(
         &mut s,
         "object.mirror",
         json!({ "ids": [big, small], "axis": "horizontal" }),
     );
-    let shape = run(&mut s, "tools.test_shape", json!({}))["id"]
-        .as_u64()
-        .unwrap();
     assert_no_overlap(&mut s);
     let c = list(&mut s, Symptom::WrongPlaceOrSize);
     let it = item(&c, Check::Mirror);
     assert!(!it.message.contains("Some objects are mirrored"), "{it:?}");
     assert_eq!(it.fixes[0].label, "Mirror back");
-    assert_eq!(it.fixes[0].args["follow"], json!([shape]));
     apply(&mut s, &c, Check::Mirror, "Mirror back");
     assert_no_overlap(&mut s);
     assert_eq!(run(&mut s, "job.preview", json!({}))["ready"], true);
     assert!(!item(&list(&mut s, Symptom::WrongPlaceOrSize), Check::Mirror).likely);
-}
-
-#[test]
-fn on_iron_on_only_the_test_shape_differing_is_not_mixed() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut s = session(&dir);
-    let (_big, _small, shape) = gap_layout(&mut s);
-    run(
-        &mut s,
-        "object.mirror",
-        json!({ "ids": [shape], "axis": "horizontal" }),
-    );
-    run(
-        &mut s,
-        "job.set_material",
-        json!({ "id": "heat-transfer-vinyl" }),
-    );
-    let c = list(&mut s, Symptom::WrongPlaceOrSize);
-    let it = item(&c, Check::Mirror);
-    assert!(!it.message.contains("Some objects are mirrored"), "{it:?}");
-    let before = bounds(&mut s, shape);
-    apply(&mut s, &c, Check::Mirror, "Mirror for iron-on");
-    // The test shape moved with the group, though its flag already said
-    // mirrored.
-    assert!((bounds(&mut s, shape).x0 - before.x0).abs() > 1.0);
-    assert_no_overlap(&mut s);
-    assert_eq!(run(&mut s, "job.preview", json!({}))["ready"], true);
-    // A second click changes nothing.
-    let undo = s.doc().undo.undo_len();
-    apply(&mut s, &c, Check::Mirror, "Mirror for iron-on");
-    assert_eq!(s.doc().undo.undo_len(), undo);
 }
 
 #[test]
@@ -1266,25 +1067,6 @@ fn skipped_objects_flip_with_the_sheet() {
     };
     assert!(flag(a) && flag(b) && !flag(hidden));
     assert_no_overlap(&mut s);
-}
-
-#[test]
-fn only_the_test_shape_cut_reads_the_same_either_way() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut s = session(&dir);
-    square_at(&mut s, "a", 20.0, 10.0, 10.0);
-    run(&mut s, "tools.test_shape", json!({}));
-    run(
-        &mut s,
-        "job.set_material",
-        json!({ "id": "heat-transfer-vinyl" }),
-    );
-    let c = list(&mut s, Symptom::NotThrough);
-    apply(&mut s, &c, Check::TestShape, "Cut only the test shape");
-    let c = list(&mut s, Symptom::WrongPlaceOrSize);
-    let it = item(&c, Check::Mirror);
-    assert_eq!(it.message, troubleshoot::ONLY_TEST_SHAPE);
-    assert!(!it.likely && it.fixes.is_empty(), "{it:?}");
 }
 
 #[test]
@@ -1351,7 +1133,7 @@ fn follow_ids_must_exist_whatever_the_state() {
 
 #[test]
 fn the_mirror_fix_card_names_only_what_is_there() {
-    let card = |skip: bool, shape: bool| {
+    let card = |skip: bool| {
         let dir = tempfile::tempdir().unwrap();
         let mut s = session(&dir);
         square_at(&mut s, "a", 20.0, 10.0, 10.0);
@@ -1363,9 +1145,6 @@ fn the_mirror_fix_card_names_only_what_is_there() {
                 json!({ "ids": [b], "cut": false }),
             );
         }
-        if shape {
-            run(&mut s, "tools.test_shape", json!({}));
-        }
         run(
             &mut s,
             "job.set_material",
@@ -1374,22 +1153,15 @@ fn the_mirror_fix_card_names_only_what_is_there() {
         let c = list(&mut s, Symptom::WrongPlaceOrSize);
         item(&c, Check::Mirror).fixes[0].description.clone()
     };
-    let plain = card(false, false);
+    let plain = card(false);
     assert!(
         plain.starts_with("Mirrors the whole layout (2 objects) left"),
         "{plain}"
     );
-    let skipped = card(true, false);
+    let skipped = card(true);
     assert!(
         skipped.contains("(2 objects, skipped ones too)"),
         "{skipped}"
-    );
-    let shape = card(false, true);
-    assert!(shape.contains("(3 objects, the test shape too)"), "{shape}");
-    let both = card(true, true);
-    assert!(
-        both.contains("(3 objects, skipped ones and the test shape too)"),
-        "{both}"
     );
 }
 
@@ -1518,13 +1290,13 @@ fn the_profile_command_texts_name_no_brand() {
 }
 
 #[test]
-fn the_test_shape_item_follows_the_backing_sheet() {
+fn the_test_cut_item_follows_the_backing_sheet() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
     square_at(&mut s, "sq", 20.0, 40.0, 40.0);
     run(&mut s, "job.set_material", json!({ "id": "vinyl" }));
     let c = list(&mut s, Symptom::NotThrough);
-    let m = &item(&c, Check::TestShape).message;
+    let m = &item(&c, Check::TestCut).message;
     assert!(
         m.contains("not cut through") && !m.contains("drop out"),
         "{m}"
@@ -1532,22 +1304,22 @@ fn the_test_shape_item_follows_the_backing_sheet() {
     run(&mut s, "job.set_material", json!({ "id": "cardstock" }));
     let c = list(&mut s, Symptom::NotThrough);
     assert!(
-        item(&c, Check::TestShape)
+        item(&c, Check::TestCut)
             .message
             .contains("do the triangle and the circle drop out")
     );
 }
 
 #[test]
-fn a_pattern_with_the_peel_test_needs_no_test_shape() {
+fn a_pattern_with_the_peel_test_needs_no_test_cut() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
     let id = run(&mut s, "tools.test_patterns", json!({}))["id"]
         .as_u64()
         .unwrap();
-    let has = |s: &mut Session| checks(&list(s, Symptom::NotThrough)).contains(&Check::TestShape);
+    let has = |s: &mut Session| checks(&list(s, Symptom::NotThrough)).contains(&Check::TestCut);
     assert!(!has(&mut s), "the pattern brings the peel test");
-    // Without its peel test, the test shape is back.
+    // Without its peel test, the test cut item is back.
     run(
         &mut s,
         "object.set_test_pattern",
