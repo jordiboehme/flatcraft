@@ -638,3 +638,107 @@ fn the_mcp_instructions_say_to_read_the_check_first() {
     );
     assert!(!text.contains('\u{2014}'), "no em-dash");
 }
+
+/// A design with holes: a body, a window hole with an island in it, a belly
+/// hole `{belly}` mm from the top, and an open line.
+fn donkey(belly: u32) -> String {
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="60mm" viewBox="0 0 100 60">
+<path d="M0 0H80V50H0Z" fill="#000"/>
+<path d="M5 5H25V25H5Z" fill="#000"/>
+<path d="M10 10H20V20H10Z" fill="#000"/>
+<path d="M30 {belly}H50V{}H30Z" fill="#000"/>
+<path d="M60 10L75 10" fill="none" stroke="#000" stroke-width="0.5"/>
+</svg>"##,
+        belly + 6
+    )
+}
+
+/// The pixels of a preview's image.
+async fn preview_pixels(f: &Fixture) -> image::RgbaImage {
+    use base64::Engine;
+    let r = call(f, "preview", json!({ "kind": "canvas", "max_px": 1024 })).await;
+    assert_ne!(r.is_error, Some(true), "{}", text(&r));
+    let img = r.content.iter().find_map(|c| c.as_image()).unwrap();
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(&img.data)
+        .unwrap();
+    image::load_from_memory(&bytes).unwrap().to_rgba8()
+}
+
+/// The preview draws a twin of the document off the session lock. With a
+/// shape edit it draws the edited shapes, exactly as a design drawn that
+/// way from the start, and the document itself stays as it was.
+#[tokio::test]
+async fn preview_draws_the_shape_edits_and_leaves_the_document() {
+    use flatcraft_engine::session::UnlockedHook;
+    let f = connect().await;
+    let id = exec(
+        &f,
+        "object.import_svg",
+        json!({ "svg": donkey(40), "name": "donkey" }),
+    )
+    .await["id"]
+        .clone();
+    let unedited = preview_pixels(&f).await;
+    // The belly hole up 2 mm.
+    exec(
+        &f,
+        "shape.move",
+        json!({ "id": id, "shapes": [{ "shape": 1, "hole": 2 }], "dy_mm": -2.0 }),
+    )
+    .await;
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    let weak = Arc::downgrade(&f.session);
+    f.session.lock().unwrap().unlocked_hook = Some(UnlockedHook(Arc::new(move |id: &str| {
+        let s = weak.upgrade().expect("the session lives");
+        assert!(s.try_lock().is_ok(), "the lock is free while {id} draws");
+        log.lock().unwrap().push(id.to_string());
+    })));
+    let before = {
+        let s = f.session.lock().unwrap();
+        let o = &s.doc().document.objects[0];
+        (
+            o.geometry.clone(),
+            o.shapes.clone(),
+            o.transform,
+            s.doc().undo.undo_len(),
+            s.doc().dirty,
+        )
+    };
+    let edited = preview_pixels(&f).await;
+    assert_eq!(
+        *seen.lock().unwrap(),
+        ["document.preview"],
+        "drawn on a twin"
+    );
+    {
+        let s = f.session.lock().unwrap();
+        let o = &s.doc().document.objects[0];
+        assert!(
+            Arc::ptr_eq(&before.0, &o.geometry),
+            "the geometry is the same"
+        );
+        assert_eq!(before.1, o.shapes);
+        assert_eq!(before.2, o.transform);
+        assert_eq!(before.3, s.doc().undo.undo_len());
+        assert_eq!(before.4, s.doc().dirty);
+    }
+
+    // The same design drawn with the belly 2 mm higher from the start.
+    let g = connect().await;
+    exec(
+        &g,
+        "object.import_svg",
+        json!({ "svg": donkey(38), "name": "donkey" }),
+    )
+    .await;
+    let drawn = preview_pixels(&g).await;
+    assert_eq!(edited.dimensions(), drawn.dimensions());
+    assert!(
+        edited == drawn,
+        "the preview shows the edited shapes in place"
+    );
+    assert!(edited != unedited, "the edit shows in the preview");
+}
