@@ -33,3 +33,24 @@ pub fn outlines_of(doc: &Document, id: ObjectId) -> Vec<ObjectId> {
         .map(|o| o.id)
         .collect()
 }
+
+/// Every link of a document at once: for each source, the linked outlines
+/// that list it, in document order.
+#[derive(Debug, Default)]
+pub struct Links {
+    pub by_source: std::collections::BTreeMap<ObjectId, Vec<ObjectId>>,
+}
+
+/// The links of `doc`, read in one pass.
+pub fn links(doc: &Document) -> Links {
+    let mut out = Links::default();
+    for o in &doc.objects {
+        let Some(offset) = o.offset.as_ref() else {
+            continue;
+        };
+        for s in &offset.sources {
+            out.by_source.entry(s.object).or_default().push(o.id);
+        }
+    }
+    out
+}

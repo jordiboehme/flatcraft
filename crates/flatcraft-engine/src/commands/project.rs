@@ -3,7 +3,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use flatcraft_core::document::{CutOptions, GroupId, Object, Source};
+use flatcraft_core::document::{CutOptions, Document, GroupId, Object, Source};
 use flatcraft_core::geometry::{CutPath, bounds};
 use flatcraft_core::project::{self, ProjectError};
 use flatcraft_core::test_pattern::TestPattern;
@@ -15,15 +15,17 @@ use serde_json::{Value, json};
 use super::object::blade_offset_in;
 use super::sources::{project_dir, relink_for_save, restore_links};
 use super::{NoParams, command, cutting_area, ids_json, point_arr, rect_json};
+use crate::offset::links::Links;
 use crate::session::{CommandError, DocState, Origin, Session};
 
 // ---------------------------------------------------------------- document.state
 
-fn object_json(o: &Object, bounds: Option<Rect>) -> Value {
-    let kind = match (&o.test_pattern, &o.source) {
-        (Some(_), _) => "test_pattern",
-        (None, Source::Svg { .. }) => "svg",
-        (None, Source::Raster { .. }) => "raster",
+fn object_json(doc: &Document, o: &Object, bounds: Option<Rect>, links: &Links) -> Value {
+    let kind = match (&o.test_pattern, &o.offset, &o.source) {
+        (Some(_), _, _) => "test_pattern",
+        (None, Some(_), _) => "offset",
+        (None, None, Source::Svg { .. }) => "svg",
+        (None, None, Source::Raster { .. }) => "raster",
     };
     let t = &o.transform;
     let mut v = json!({
@@ -48,6 +50,26 @@ fn object_json(o: &Object, bounds: Option<Rect>) -> Value {
     });
     if let Some(p) = &o.test_pattern {
         v["test_pattern"] = test_pattern_json(o, p);
+    }
+    if let Some(f) = &o.offset {
+        v["offset"] = json!({
+            "sources": ids_json(&f.source_ids()),
+            "distance_mm": f.distance_mm,
+            "side": f.side.key(),
+            "corners": f.corners.key(),
+            "fill_holes": f.fill_holes,
+            "cut_original": f.cut_original,
+            "vanished": f.basis.0.as_ref().is_some_and(|b| b.facts.vanished),
+        });
+    }
+    if let Some(outlines) = links.by_source.get(&o.id) {
+        v["outlines"] = ids_json(outlines);
+        v["cut_by_outline"] = outlines
+            .iter()
+            .filter_map(|id| doc.get(*id))
+            .filter_map(|outline| outline.offset.as_ref())
+            .any(|f| !f.cut_original)
+            .into();
     }
     v
 }
@@ -129,6 +151,7 @@ fn run_state(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandEr
     let st = s.doc();
     let job = &st.document.job;
     let selection: Vec<_> = st.selection.iter().copied().collect();
+    let links = crate::offset::links::links(&st.document);
     Ok(json!({
         "index": s.active,
         "documents": s.docs.len(),
@@ -139,7 +162,7 @@ fn run_state(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandEr
             .objects
             .iter()
             .zip(bounds)
-            .map(|(o, b)| object_json(o, b))
+            .map(|(o, b)| object_json(&st.document, o, b, &links))
             .collect::<Vec<_>>(),
         "groups": groups_json(&st.document),
         "selection": ids_json(&selection),
@@ -172,7 +195,7 @@ command!(
     mutates: false,
     params: NoParams,
     run: run_state,
-    description: "Describes the active document. All lengths are mm; the origin is the 0,0 of the grid printed on the mat, x right, y down; rotation is degrees clockwise. Returns {index, documents, doc_id (stable id of the active document), doc_ids (stable ids of all open documents, in index order), objects: [{id, name, kind: svg|raster, visible, cut_enabled (false: the object is skipped and not cut, see object.set_cut), bounds_mm: {x0,y0,x1,y1} of what is cut (the cut geometry per the cut options, stroke outlines included), transform: {center_mm: [x,y], scale_x, scale_y, rotation_deg, mirror}, cut: {mode: all_lines|object_outlines|merged_outline|visible_outline, strokes: auto|centre_line|outline, auto_threshold_mm (mm, or \"blade\": the minimum feature size of the plotter's blade)} (see object.set_cut_options), keep: pieces|stencil|both (what is kept after cutting, see object.set_keep), link: {path (last known absolute path of the imported file), relative (to the project file, or null)} or null when the object has no linked file, link_group (its linked copies, or null), group (the group it is in, or null)}], groups: [{id, name, parent (the group it is in, or null), rotation_deg (its own angle, 0 when made), members: [id] (objects and groups right in it), objects: [id] (every object in it, at any depth)}] (see object.group; a group id works wherever object ids do), selection: [id] (objects; a selected group lists all its objects), job: {plotter_id, material_id, media_id, speed, force, passes, strategy, weed: {box, margin_mm, per_object, lines, spacing_mm}} (null overrides mean the material value), mat: {id, name, kind: mat|no_mat, width_mm, height_mm (physical), grid: {origin_x_mm, origin_y_mm, width_mm, height_mm}, calibrated, color: \"#RRGGBB\" (the mat's own colour, else the light theme default from Settings, white unless changed: the colour the previews draw), custom_color (true when the mat has a colour of its own, false when it follows the Settings default)} (null when unknown; when the plotter no longer lists job.media_id, hidden or deleted, this is the plotter's first mat, which jobs then use too), cutting_area_mm: {x0,y0,x1,y1} (the grid, minus a 5 mm safety margin while the mat is not calibrated; objects must stay inside it), description (one line, empty when none), notes (the person's project notes, empty when none; see document.notes), dirty, path, can_undo, can_redo, warnings: [text] (for example a mat that is no longer available)}.",
+    description: "Describes the active document. All lengths are mm; the origin is the 0,0 of the grid printed on the mat, x right, y down; rotation is degrees clockwise. Returns {index, documents, doc_id (stable id of the active document), doc_ids (stable ids of all open documents, in index order), objects: [{id, name, kind: svg|raster|test_pattern|offset (offset: a linked outline, see object.offset), visible, cut_enabled (false: the object is skipped and not cut, see object.set_cut), bounds_mm: {x0,y0,x1,y1} of what is cut (the cut geometry per the cut options, stroke outlines included), transform: {center_mm: [x,y], scale_x, scale_y, rotation_deg, mirror}, cut: {mode: all_lines|object_outlines|merged_outline|visible_outline, strokes: auto|centre_line|outline, auto_threshold_mm (mm, or \"blade\": the minimum feature size of the plotter's blade)} (see object.set_cut_options), keep: pieces|stencil|both (what is kept after cutting, see object.set_keep), link: {path (last known absolute path of the imported file), relative (to the project file, or null)} or null when the object has no linked file, link_group (its linked copies, or null), group (the group it is in, or null), offset (only on a linked outline): {sources: [id] (the objects it follows), distance_mm, side: outside|inside|both, corners: round|sharp, fill_holes, cut_original (true: its sources are cut too), vanished (true: nothing is left of it, see object.offset)}, outlines (only on an object that linked outlines follow): [id], cut_by_outline (with outlines: true while one of its outlines leaves it uncut, its cut_original being false)}], groups: [{id, name, parent (the group it is in, or null), rotation_deg (its own angle, 0 when made), members: [id] (objects and groups right in it), objects: [id] (every object in it, at any depth)}] (see object.group; a group id works wherever object ids do), selection: [id] (objects; a selected group lists all its objects), job: {plotter_id, material_id, media_id, speed, force, passes, strategy, weed: {box, margin_mm, per_object, lines, spacing_mm}} (null overrides mean the material value), mat: {id, name, kind: mat|no_mat, width_mm, height_mm (physical), grid: {origin_x_mm, origin_y_mm, width_mm, height_mm}, calibrated, color: \"#RRGGBB\" (the mat's own colour, else the light theme default from Settings, white unless changed: the colour the previews draw), custom_color (true when the mat has a colour of its own, false when it follows the Settings default)} (null when unknown; when the plotter no longer lists job.media_id, hidden or deleted, this is the plotter's first mat, which jobs then use too), cutting_area_mm: {x0,y0,x1,y1} (the grid, minus a 5 mm safety margin while the mat is not calibrated; objects must stay inside it), description (one line, empty when none), notes (the person's project notes, empty when none; see document.notes), dirty, path, can_undo, can_redo, warnings: [text] (for example a mat that is no longer available)}.",
 );
 
 // ---------------------------------------------------------------- document.new / switch / close

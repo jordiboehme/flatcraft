@@ -13,9 +13,12 @@ fn every_tool_param_has_label_unit_and_range() {
         assert!(registry::get(m.command).is_some(), "{what}: no command");
         assert!(!m.label.is_empty(), "{what}: no label");
         assert!(!m.label.contains('\u{2014}'), "{what}: an em-dash");
-        assert!(m.label.len() <= 24, "{what}: a short label");
         let info = meta::param_info(m.command, m.path)
             .unwrap_or_else(|| panic!("{what}: not in the schema"));
+        // A switch's label has its row to itself; a field's sits beside
+        // its value.
+        let longest = if info.kind == ParamKind::Bool { 40 } else { 24 };
+        assert!(m.label.len() <= longest, "{what}: a short label");
         assert!(!info.description.is_empty(), "{what}: no doc comment");
         match &info.kind {
             ParamKind::Number | ParamKind::Integer => {

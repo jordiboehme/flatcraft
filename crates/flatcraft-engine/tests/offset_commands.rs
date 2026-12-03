@@ -1,0 +1,392 @@
+//! `object.offset`: one outline per unit or one around everything, placed
+//! in front of its frontmost source, named, selected, in one undo step;
+//! its refusals; and what `document.state` tells of outlines and sources.
+
+mod common;
+
+use common::run;
+use flatcraft_engine::session::{Origin, Session};
+use serde_json::{Value, json};
+
+/// Imports a square `size` mm wide and puts it at `x`, `y`.
+fn square(s: &mut Session, name: &str, size: f64, x: f64, y: f64) -> u64 {
+    let body = format!(r#"<rect x="0" y="0" width="{size}" height="{size}"/>"#);
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{size}mm" height="{size}mm" viewBox="0 0 {size} {size}">{body}</svg>"#
+    );
+    let id = run(s, "object.import_svg", json!({ "name": name, "svg": svg }))["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        s,
+        "object.move",
+        json!({ "ids": [id], "x_mm": x, "y_mm": y }),
+    );
+    id
+}
+
+fn objects(st: &Value) -> &Vec<Value> {
+    st["objects"].as_array().unwrap()
+}
+
+fn object(st: &Value, id: u64) -> &Value {
+    objects(st).iter().find(|o| o["id"] == id).unwrap()
+}
+
+fn ids(v: &Value) -> Vec<u64> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap())
+        .collect()
+}
+
+fn refused(s: &mut Session, p: Value) -> String {
+    s.execute("object.offset", p, Origin::Agent)
+        .unwrap_err()
+        .to_string()
+}
+
+#[test]
+fn offset_makes_one_outline_per_unit_in_one_step_and_selects_them() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 10.0, 10.0);
+    let b = square(&mut s, "b", 20.0, 60.0, 10.0);
+    let undo = s.doc().undo.undo_len();
+    let r = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [a, b], "distance_mm": 3 }),
+    );
+    let created = ids(&r["created"]);
+    assert_eq!(created.len(), 2);
+    assert_eq!(s.doc().undo.undo_len(), undo + 1);
+    assert_eq!(
+        s.doc().selection.iter().map(|i| i.0).collect::<Vec<_>>(),
+        created
+    );
+    assert_eq!(r["outlines"][0]["id"], created[0]);
+    assert_eq!(r["outlines"][0]["rings"], 1);
+    assert_eq!(r["outlines"][0]["parts_lost"], 0);
+    let b0 = &r["outlines"][0]["bounds_mm"];
+    assert!((b0["x0"].as_f64().unwrap() - 7.0).abs() < 0.02, "{b0}");
+    assert!((b0["x1"].as_f64().unwrap() - 33.0).abs() < 0.02, "{b0}");
+    assert!(r["report"].is_object());
+    let st = run(&mut s, "document.state", json!({}));
+    let o = object(&st, created[0]);
+    assert_eq!(o["kind"], "offset");
+    assert_eq!(o["name"], "a outline");
+    assert_eq!(o["offset"]["sources"], json!([a]));
+    assert_eq!(o["offset"]["side"], "outside");
+    assert_eq!(o["offset"]["corners"], "round");
+    assert_eq!(o["offset"]["distance_mm"], 3.0);
+    assert_eq!(o["offset"]["fill_holes"], true);
+    assert_eq!(o["offset"]["cut_original"], false);
+    assert_eq!(o["offset"]["vanished"], false);
+    assert_eq!(object(&st, created[1])["name"], "b outline");
+    let src = object(&st, a);
+    assert_eq!(src["kind"], "svg");
+    assert_eq!(src["outlines"], json!([created[0]]));
+    assert_eq!(src["cut_by_outline"], true);
+    // In front of its source: the next object in the list.
+    let order: Vec<u64> = objects(&st)
+        .iter()
+        .map(|o| o["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(order, vec![a, created[0], b, created[1]]);
+    // One undo takes both away.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.doc().document.objects.len(), 2);
+}
+
+#[test]
+fn a_plain_object_has_no_outline_fields_and_cut_original_keeps_it_cut() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 10.0, 10.0);
+    let st = run(&mut s, "document.state", json!({}));
+    assert!(object(&st, a).get("outlines").is_none());
+    assert!(object(&st, a).get("cut_by_outline").is_none());
+    assert!(object(&st, a).get("offset").is_none());
+    let r = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [a], "distance_mm": 2, "side": "both", "corners": "sharp", "fill_holes": false, "cut_original": true }),
+    );
+    let o = r["created"][0].as_u64().unwrap();
+    assert_eq!(r["outlines"][0]["rings"], 2);
+    let st = run(&mut s, "document.state", json!({}));
+    assert_eq!(object(&st, a)["cut_by_outline"], false);
+    let f = &object(&st, o)["offset"];
+    assert_eq!(f["side"], "both");
+    assert_eq!(f["corners"], "sharp");
+    assert_eq!(f["fill_holes"], false);
+    assert_eq!(f["cut_original"], true);
+}
+
+#[test]
+fn one_outline_goes_around_the_whole_selection() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 10.0, 0.0, 0.0);
+    let b = square(&mut s, "b", 10.0, 14.0, 0.0);
+    let r = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [a, b], "distance_mm": 3, "one_outline": true }),
+    );
+    assert_eq!(r["outlines"].as_array().unwrap().len(), 1);
+    assert_eq!(r["outlines"][0]["rings"], 1);
+    assert_eq!(r["outlines"][0]["sources"], json!([a, b]));
+    let st = run(&mut s, "document.state", json!({}));
+    assert!(objects(&st).iter().any(|o| o["name"] == "Outline 1"));
+    // In front of the frontmost source.
+    let order: Vec<u64> = objects(&st)
+        .iter()
+        .map(|o| o["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(order[2], r["created"][0].as_u64().unwrap());
+    // The next one takes the next free name; one unit keeps its own name.
+    run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [a, b], "distance_mm": 5, "one_outline": true }),
+    );
+    let r = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [a], "distance_mm": 5, "one_outline": true }),
+    );
+    let st = run(&mut s, "document.state", json!({}));
+    assert!(objects(&st).iter().any(|o| o["name"] == "Outline 2"));
+    assert_eq!(
+        object(&st, r["created"][0].as_u64().unwrap())["name"],
+        "a outline"
+    );
+    assert_eq!(object(&st, a)["outlines"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn a_group_is_one_unit_and_its_leaves_are_the_sources() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 10.0, 0.0, 0.0);
+    let b = square(&mut s, "b", 10.0, 30.0, 0.0);
+    let g = run(
+        &mut s,
+        "object.group",
+        json!({ "ids": [a, b], "name": "Pair" }),
+    )["group_id"]
+        .as_u64()
+        .unwrap();
+    let r = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [g], "distance_mm": 2 }),
+    );
+    assert_eq!(r["outlines"].as_array().unwrap().len(), 1);
+    assert_eq!(r["outlines"][0]["sources"], json!([a, b]));
+    let st = run(&mut s, "document.state", json!({}));
+    let o = objects(&st).iter().find(|o| o["kind"] == "offset").unwrap();
+    assert_eq!(o["group"], g, "in the first source's group");
+    run(&mut s, "object.ungroup", json!({ "ids": [g] }));
+    let st = run(&mut s, "document.state", json!({}));
+    let o = objects(&st).iter().find(|o| o["kind"] == "offset").unwrap();
+    assert_eq!(o["name"], "Pair outline");
+    assert_eq!(
+        o["offset"]["sources"],
+        json!([a, b]),
+        "ungroup has no effect on the link"
+    );
+}
+
+#[test]
+fn a_group_can_be_offset_again_for_layered_borders() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 10.0, 0.0, 0.0);
+    let b = square(&mut s, "b", 10.0, 30.0, 0.0);
+    let g = run(
+        &mut s,
+        "object.group",
+        json!({ "ids": [a, b], "name": "Pair" }),
+    )["group_id"]
+        .as_u64()
+        .unwrap();
+    let first = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [g], "distance_mm": 3 }),
+    );
+    // The window selects a group as all its objects, the outline too.
+    let second = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [g], "distance_mm": 6 }),
+    );
+    assert_eq!(first["outlines"][0]["sources"], json!([a, b]));
+    assert_eq!(second["outlines"][0]["sources"], json!([a, b]));
+    let leaves = s
+        .doc()
+        .document
+        .tree()
+        .leaves_of(flatcraft_core::document::ObjectId(g));
+    assert_eq!(leaves.len(), 4);
+    run(&mut s, "object.select", json!({ "ids": [g] }));
+    let third = run(&mut s, "object.offset", json!({ "distance_mm": 9 }));
+    assert_eq!(third["outlines"][0]["sources"], json!([a, b]));
+}
+
+#[test]
+fn offset_refuses_with_its_reason() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 10.0, 0.0, 0.0);
+    let o = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [a], "distance_mm": 2 }),
+    )["created"][0]
+        .as_u64()
+        .unwrap();
+    let undo = s.doc().undo.undo_len();
+    let e = refused(&mut s, json!({ "ids": [o], "distance_mm": 2 }));
+    assert!(
+        e.contains("'a outline' is an outline already. Detach it first, or offset its original with a bigger distance."),
+        "{e}"
+    );
+    assert!(
+        refused(&mut s, json!({ "ids": [a, o], "distance_mm": 2 }))
+            .contains("is an outline already")
+    );
+    assert!(refused(&mut s, json!({ "ids": [a], "distance_mm": 40.5 })).contains("distance_mm"));
+    assert!(refused(&mut s, json!({ "ids": [a], "distance_mm": 0.05 })).contains("distance_mm"));
+    assert!(refused(&mut s, json!({ "ids": [a] })).contains("distance_mm"));
+    assert!(
+        refused(&mut s, json!({ "ids": [a], "distance_mm": 2, "colour": 1 })).contains("colour")
+    );
+    let e = refused(
+        &mut s,
+        json!({ "ids": [a], "distance_mm": 6, "side": "inside" }),
+    );
+    assert!(
+        e.contains("Nothing would be left: 6 mm inside is more than half of the narrowest part. Use a smaller distance or Outside."),
+        "{e}"
+    );
+    run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "preset": "quick_check" }),
+    );
+    let tp = s
+        .doc()
+        .document
+        .objects
+        .iter()
+        .find(|o| o.test_pattern.is_some())
+        .unwrap();
+    let (tp, tp_name) = (tp.id.0, tp.name.clone());
+    let undo_tp = s.doc().undo.undo_len();
+    let e = refused(&mut s, json!({ "ids": [tp], "distance_mm": 2 }));
+    assert!(
+        e.contains(&format!(
+            "'{tp_name}' is a test pattern. It is always cut as it is, so it gets no outline."
+        )),
+        "{e}"
+    );
+    assert_eq!(undo + 1, undo_tp, "only the test pattern added a step");
+    assert_eq!(s.doc().undo.undo_len(), undo_tp);
+}
+
+#[test]
+fn an_outline_inside_a_group_is_never_a_source() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 10.0, 0.0, 0.0);
+    let b = square(&mut s, "b", 10.0, 30.0, 0.0);
+    let c = square(&mut s, "c", 10.0, 60.0, 0.0);
+    // The outline of c goes into a group with a and b, away from c.
+    let o = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [c], "distance_mm": 2 }),
+    )["created"][0]
+        .as_u64()
+        .unwrap();
+    let g = run(&mut s, "object.group", json!({ "ids": [a, b, o] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let e = refused(&mut s, json!({ "ids": [g], "distance_mm": 2 }));
+    assert!(e.contains("'c outline' is an outline already."), "{e}");
+}
+
+#[test]
+fn an_empty_svg_has_nothing_to_outline() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10"></svg>"#;
+    let id = run(
+        &mut s,
+        "object.import_svg",
+        json!({ "name": "blank", "svg": svg }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let e = refused(&mut s, json!({ "ids": [id], "distance_mm": 2 }));
+    assert!(
+        e.contains("'blank' has nothing to outline: no lines and no area."),
+        "{e}"
+    );
+}
+
+#[test]
+fn an_untraced_picture_is_refused() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let pic = {
+        let doc = &mut s.doc_mut().document;
+        doc.add(
+            "photo".into(),
+            flatcraft_core::document::Source::Raster {
+                name: "photo.png".into(),
+                bytes: std::sync::Arc::from(vec![]),
+                trace: Default::default(),
+            },
+            vec![],
+        )
+        .0
+    };
+    let e = refused(&mut s, json!({ "ids": [pic], "distance_mm": 2 }));
+    assert!(
+        e.contains("'photo' is a picture that is not traced yet. Trace it first, then offset its cut lines."),
+        "{e}"
+    );
+}
+
+#[test]
+fn the_descriptions_name_the_params_and_the_state_fields() {
+    let c = flatcraft_engine::registry::get("object.offset").unwrap();
+    let d = c.description();
+    for word in [
+        "distance_mm",
+        "side",
+        "corners",
+        "fill_holes",
+        "one_outline",
+        "cut_original",
+        "object.detach_offset",
+        "undo step",
+        "created",
+        "parts_lost",
+    ] {
+        assert!(d.contains(word), "object.offset description: {word}");
+    }
+    assert!(!d.contains('\u{2014}'));
+    let st = flatcraft_engine::registry::get("document.state")
+        .unwrap()
+        .description();
+    for word in ["offset", "outlines", "cut_by_outline", "vanished"] {
+        assert!(st.contains(word), "document.state description: {word}");
+    }
+}

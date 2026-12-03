@@ -11,6 +11,7 @@ pub mod machines;
 pub mod meta;
 pub mod notes;
 pub mod object;
+pub mod offset;
 pub mod profiles;
 pub mod project;
 pub mod selection;

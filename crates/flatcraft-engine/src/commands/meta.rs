@@ -158,6 +158,32 @@ pub const PARAMS: &[ParamMeta] = &[
         "Linked copies",
         Unit::None,
     ),
+    from(p("object.offset", "distance_mm", "Distance", Unit::Mm), 3.0),
+    ParamMeta {
+        choices: &[
+            ("outside", "Outside"),
+            ("inside", "Inside"),
+            ("both", "Both sides"),
+        ],
+        ..p("object.offset", "side", "Side", Unit::None)
+    },
+    ParamMeta {
+        choices: &[("round", "Round"), ("sharp", "Sharp")],
+        ..p("object.offset", "corners", "Corners", Unit::None)
+    },
+    p("object.offset", "fill_holes", "Fill holes", Unit::None),
+    p(
+        "object.offset",
+        "one_outline",
+        "One outline around the whole selection",
+        Unit::None,
+    ),
+    p(
+        "object.offset",
+        "cut_original",
+        "Cut the original too",
+        Unit::None,
+    ),
     p("arrange.auto", "spacing_mm", "Spacing", Unit::Mm),
     p("arrange.auto", "allow_turning", "Allow turning", Unit::None),
 ];
