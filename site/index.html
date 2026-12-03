@@ -250,8 +250,10 @@
         </div>
         <figure class="shot">
           <picture>
-            <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/cut-dark.png">
-            <img src="assets/shots/cut-light.png" width="1440" height="900" loading="lazy" alt="The Cut screen with the cut order numbers, the start arrows and the travel path on the mat">
+            <source data-theme-source="dark" data-motion="reduce" media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="assets/shots/knife-sim-dark.png">
+            <source data-theme-source="light" data-motion="reduce" media="(prefers-reduced-motion: reduce)" srcset="assets/shots/knife-sim-light.png">
+            <source data-theme-source="dark" media="(prefers-color-scheme: dark)" srcset="assets/shots/knife-sim-dark.webp" type="image/webp">
+            <img src="assets/shots/knife-sim-light.webp" width="960" height="600" loading="lazy" alt="The simulation in the Cut screen, zoomed in on the middle of a lacy medallion and playing at 0.25x. The blade cuts the last round dots of a ring, then a six-point star in the middle. At every point the holder swings around the corner while the blade tip stays on it, and the green cut line grows behind the blade. The time under the canvas counts along">
           </picture>
         </figure>
       </div>

@@ -45,7 +45,8 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
   into one state after the other (a distance step, a click, a pointer step of a drag) and takes one frame of
   each, once the window holds still, like a still shot. There are no timing tricks: the motion comes
   from the frame rate. Each frame is cropped to 960 x 600 points (the right part of a 1528 x 900
-  window, from the Position and size group of the ribbon to the inspector) and written to
+  window, from the Position and size group of the ribbon to the inspector; the `knife-sim` film is
+  a whole window of 960 x 600 points instead) and written to
   `site/assets/shots/.frames/<slot>-<theme>/0000.png` and on (git-ignored). After the test the
   xtask turns each folder into `<slot>-<theme>.webp` with ffmpeg (`libwebp_anim`, 20 frames a
   second, looping, lossless: the flat colours pack smaller than lossy, and lossy leaves trails
@@ -54,6 +55,10 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
   removed. Each WebP stays well under 1.5 MB. The WebPs are not quantized; the stills are, with the
   recipe above.
 - The clock stands still (`with_clock`), so the time left and every "ago" stay the same.
+- The `knife-sim` film plays the simulation with the app's own playback. Its frames are no settled
+  states: each one sets the window's input time to the next twentieth of a second and takes the
+  frame once two renders at that time match, so the head stands where the playback puts it then
+  and two runs give the same frames.
 - The Machines and start check shots turn on the Developer switch in their own temp config and use
   the test machine, its steps held at 42 % until the shot is done (`tests/common/held.rs`). They add a
   Cameo 2 (not connected) and a Cricut export machine; File Output asks where to save, so no temp
@@ -82,7 +87,6 @@ README and to this table.
 | Slot | What it shows |
 |---|---|
 | `hero` | Prepare with the gift tags and the traced rocket in its 3 mm outline |
-| `cut` | Cut with the cut order and the travel |
 | `machines` | The Machines panel, as `machines.png` |
 | `trace` | The Trace dialog on the rocket with its preview |
 | `weeding` | The iron-on shirt sample in Cut with a weed box and weed lines |
@@ -100,6 +104,7 @@ all 960 x 600:
 | `snap` | Three gift tags: two in a row, the third dragged in from below. Near the row it clicks into place, with the guide lines and the equal gap markers. The film ends with the tag still held there |
 | `test-toggle` | A Quick check 200 mm wide, selected. Real clicks in its inspector section turn 8 Circles and 7 Overcut pair on and 2 Offset and closure off, then pick the Force only and Quick check presets. The pattern re-packs after each click, and the film ends where it began |
 | `test-resize` | A pattern of the peel test, small details, the mirror check and sharp tips at its narrowest, a tall block. A real drag pulls its bottom handle up, and the tests re-pack wider and wider into the thinnest strip that still fits across the cutting area (the least height of this set is wider than the mat). Snapping is off for this film, so every step of the drag shows |
+| `knife-sim` | The knife simulation in Cut, in a window of 960 x 600 points: a lacy medallion (drawn by the test, 42 mm across, with 49 holes) on the Host steering plotter at speed 3, zoomed in on its middle. The app's playback runs at 0.25x: the blade cuts the last dots of a ring, then the six-point star, and the holder swings round every point. The film ends when the star is done |
 
 These slots are still placeholder SVGs, because their features are not built yet: `text`, `steps`
 and `auto-bridges`. The task that builds one of these

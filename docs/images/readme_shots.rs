@@ -503,7 +503,12 @@ impl Film {
 
     /// The window as it is now, as the next frame.
     fn frame(&mut self, h: &mut AppHarness) {
-        let (w, ht, raw) = steady(h);
+        let img = steady(h);
+        self.keep(img);
+    }
+
+    /// A rendered window, cropped, as the next frame.
+    fn keep(&mut self, (w, ht, raw): (u32, u32, Vec<u8>)) {
         let x0 = self.crop.min.x as u32;
         let y0 = self.crop.min.y as u32;
         let (cw, ch) = (self.crop.width() as u32, self.crop.height() as u32);
@@ -1080,6 +1085,219 @@ fn test_resize(theme: Theme) {
     );
 }
 
+/// The medallion of the simulation film, drawn here: 42 mm across, a
+/// twelve-petal outline with sharp tips and valleys, and 49 holes (a
+/// six-point star, round dots, teardrops and diamonds). Many small
+/// curves and sharp corners, so the blade swivels at every turn. It is
+/// drawn in a box of 60 units, shown 42 mm wide.
+fn medallion_svg() -> String {
+    use std::fmt::Write as _;
+    let c = 30.0;
+    // A point `r` units from the centre, `deg` clockwise from the top.
+    let at = |r: f64, deg: f64| {
+        let a = f64::to_radians(deg);
+        (c + r * a.sin(), c - r * a.cos())
+    };
+    let p = |r: f64, deg: f64| {
+        let (x, y) = at(r, deg);
+        format!("{x:.3} {y:.3}")
+    };
+    let mut d = format!("M{}", p(22.0, -15.0));
+    for i in 0..12 {
+        let th = f64::from(i) * 30.0;
+        write!(
+            d,
+            " Q{} {} Q{} {}",
+            p(27.5, th - 11.0),
+            p(29.5, th),
+            p(27.5, th + 11.0),
+            p(22.0, th + 15.0)
+        )
+        .unwrap();
+    }
+    d.push_str(" Z");
+    // The star in the middle.
+    for k in 0..12 {
+        let r = if k % 2 == 0 { 4.5 } else { 2.0 };
+        write!(
+            d,
+            " {}{}",
+            if k == 0 { "M" } else { "L" },
+            p(r, f64::from(k) * 30.0)
+        )
+        .unwrap();
+    }
+    d.push_str(" Z");
+    let dot = |d: &mut String, r: f64, deg: f64, rad: f64| {
+        let (x, y) = at(r, deg);
+        write!(
+            d,
+            " M{:.3} {y:.3} a{rad} {rad} 0 1 0 {} 0 a{rad} {rad} 0 1 0 {} 0 Z",
+            x - rad,
+            2.0 * rad,
+            -2.0 * rad
+        )
+        .unwrap();
+    };
+    for i in 0..12 {
+        let th = f64::from(i) * 30.0;
+        // A dot between the petals near the star, and one in each petal tip.
+        dot(&mut d, 8.0, th + 15.0, 1.0);
+        dot(&mut d, 25.0, th, 0.9);
+        // A teardrop in each petal: round inside, pointed outside.
+        let (r0, rad) = (13.0, 1.7);
+        let side = |s: f64| {
+            let (x, y) = at(r0, th);
+            let a = f64::to_radians(th);
+            format!("{:.3} {:.3}", x + s * rad * a.cos(), y + s * rad * a.sin())
+        };
+        write!(
+            d,
+            " M{} L{} A{rad} {rad} 0 0 1 {} Z",
+            p(20.5, th),
+            side(1.0),
+            side(-1.0)
+        )
+        .unwrap();
+        // A diamond between the petals.
+        let (r1, w) = (17.0, 0.9);
+        let a = f64::to_radians(th + 15.0);
+        let (x, y) = at(r1, th + 15.0);
+        write!(
+            d,
+            " M{} L{:.3} {:.3} L{} L{:.3} {:.3} Z",
+            p(14.5, th + 15.0),
+            x + w * a.cos(),
+            y + w * a.sin(),
+            p(19.5, th + 15.0),
+            x - w * a.cos(),
+            y - w * a.sin()
+        )
+        .unwrap();
+    }
+    format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="42mm" height="42mm" viewBox="0 0 60 60"><path fill-rule="evenodd" d="{d}"/></svg>"#
+    )
+}
+
+/// One frame of a playing simulation at the window time `t`, seconds:
+/// the playback clock reads that time, so the head stands where the
+/// app's own playback puts it then.
+fn frame_at(h: &mut AppHarness, film: &mut Film, t: f64) {
+    let mut last = None;
+    for _ in 0..10 {
+        for _ in 0..3 {
+            h.input_mut().time = Some(t);
+            h.step();
+        }
+        let img = h
+            .render()
+            .expect("rendering needs the wgpu feature: run `cargo xtask readme-shots`");
+        let img = (img.width(), img.height(), img.into_raw());
+        if last.as_ref() == Some(&img) {
+            film.keep(img);
+            return;
+        }
+        last = Some(img);
+    }
+    panic!("the window never held still at {t} s");
+}
+
+/// The knife simulation: the medallion on the host steering plotter, in
+/// the simulation view of a window as small as the film, zoomed in on its
+/// middle. The app's own playback runs at 0.25x, and each frame is the
+/// next twentieth of a second on its clock: the blade cuts the last dots
+/// of the ring, then the star, swivelling round every point, and the cut
+/// grows behind it. The film ends when the star is done.
+fn knife_sim(theme: Theme) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = shot_session(&dir, theme);
+    let id = run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": medallion_svg(), "name": "Medallion" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let mid = kurbo::Point::new(150.0, 150.0);
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [id], "center_mm": [mid.x, mid.y] }),
+    );
+    run(&s, "object.select", json!({ "ids": [] }));
+    run(&s, "job.set_plotter", json!({ "id": "host" }));
+    // Slower than the material's 5, as one cuts fine detail.
+    run(&s, "job.set_overrides", json!({ "speed": 3 }));
+    let path = dir.path().join("Medallion.flatcraft");
+    run(&s, "project.save", json!({ "path": path }));
+    let size = [
+        FILM[0] as f32 + 2.0 * MARGIN as f32,
+        FILM[1] as f32 + 2.0 * MARGIN as f32,
+    ];
+    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
+    let mut h = harness_sized(&dir, s.clone(), size, 8, move |a| {
+        a.with_clock(move || *clock.lock().unwrap())
+    });
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = f32::INFINITY);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    settle(&mut h);
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![Action::ShowSimulation]);
+    wait_until(&mut h, |a| a.ui.cut.sim.busy());
+    h.event(egui::Event::PointerGone);
+    settle(&mut h);
+    // The whole window: at this width the Cut panel folds to its rail
+    // and a compact Send card sits at the bottom right of the canvas.
+    let crop = egui::Rect::from_min_size(
+        egui::pos2(MARGIN as f32, MARGIN as f32),
+        egui::vec2(FILM[0] as f32, FILM[1] as f32),
+    );
+    let mut film = Film::new("knife-sim", theme, crop);
+    // The ring of dots fills the canvas from top to bottom, left of the
+    // Send card.
+    let canvas = app(&h).ui.cut.canvas_rect;
+    let px = 30.0_f32;
+    let at = egui::pos2(canvas.left() + 400.0, canvas.center().y);
+    {
+        let cut = &mut app_mut(&mut h).ui.cut;
+        cut.view = flatcraft::ui::canvas::CanvasView {
+            offset: at.to_vec2() - egui::vec2(mid.x as f32, mid.y as f32) * px,
+            px_per_mm: px,
+        };
+        cut.fit_pending = false;
+    }
+    settle(&mut h);
+    // Where the blade cuts the star, as head travel: the blade-down
+    // samples near the middle.
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    let cur = app(&h).ui.cut.sim.current(&snap).cloned().unwrap().unwrap();
+    let star: Vec<f64> = cur
+        .run
+        .display
+        .iter()
+        .filter(|d| d.down && d.tip.distance(mid) < 3.5)
+        .map(|d| d.t_mm)
+        .collect();
+    // From a few dots before the star to just after it.
+    let (from, to) = (star[0] - 40.0, star[star.len() - 1] + 2.0);
+    let (speed, step) = (0.25, 0.05);
+    let t0 = h.ctx.input(|i| i.time) + 10.0;
+    let rate = {
+        let c = &mut app_mut(&mut h).ui.cut.sim.clock;
+        c.set_speed(speed, t0);
+        c.t_mm = from;
+        c.play(t0);
+        c.rate()
+    };
+    let frames = ((to - from) / (rate * speed * step)).ceil() as usize;
+    for k in 0..=frames {
+        frame_at(&mut h, &mut film, t0 + step * k as f64);
+    }
+}
+
 #[test]
 #[ignore = "renders the README screenshots: cargo xtask readme-shots"]
 fn readme_shots() {
@@ -1101,7 +1319,6 @@ fn readme_shots() {
 fn site_shots() {
     for theme in [Theme::Light, Theme::Dark] {
         prepare(theme, Out::Site("hero"));
-        cut(theme, Out::Site("cut"));
         machines(theme, Out::Site("machines"));
         trace(theme, Out::Site("trace"));
         weeding(theme, Out::Site("weeding"));
@@ -1124,5 +1341,6 @@ fn site_animations() {
         snap(theme);
         test_toggle(theme);
         test_resize(theme);
+        knife_sim(theme);
     }
 }
