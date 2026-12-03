@@ -10,9 +10,14 @@
 //! 3. Lines: for Outside and Both each line becomes a band of width `2 d`
 //!    (round caps for Round corners, square caps for Sharp). A band is
 //!    already the area within `d` of its line, so it joins the grown area
-//!    and is not grown again. For Inside lines add nothing.
+//!    and is not grown again. A line of one point (a dot) becomes a disc of
+//!    radius `d` (a square of side `2 d` for Sharp). A line adds to the
+//!    outside only: for Inside it adds nothing, and the inner ring of Both
+//!    is the shrunk area alone.
 //! 4. The grown area and the bands are united again, so islands that now
-//!    touch merge; with Fill holes on, only outer contours stay.
+//!    touch merge. With Fill holes on, only outer contours stay here too:
+//!    a gap that merging islands close (a ring of dots) is filled, as a
+//!    sticker wants it.
 //! 5. Inside, and the inner ring of Both, can make parts vanish: a shape
 //!    of step 1 with nothing of the shrunk area in it is a lost part.
 //! 6. Rings with fewer than 3 points or an area below `TOL²` are dropped.
@@ -35,7 +40,7 @@
 //! distance range. Sharp corners keep interior angles down to
 //! `2 asin(1/4)` (the SVG miter limit 4); sharper ones are cut off flat.
 
-use flatcraft_core::offset::{Corners, Offset, Side};
+use flatcraft_core::offset::{Corners, DISTANCE_MM, Offset, Side};
 use i_overlay::core::fill_rule::FillRule;
 use i_overlay::core::overlay_rule::OverlayRule;
 use i_overlay::core::solver::Solver;
@@ -143,6 +148,7 @@ type Shape = Vec<Contour>;
 pub fn compute(input: &Input) -> Outline {
     let p = input.params;
     let d = p.distance_mm;
+    debug_assert!(DISTANCE_MM.contains(&d), "distance {d} out of range");
     let shapes = holes_filled(
         overlay(&input.area, &[], OverlayRule::Subject),
         p.fill_holes,
@@ -205,11 +211,29 @@ fn holes_filled(mut shapes: Vec<Shape>, fill_holes: bool) -> Vec<Shape> {
 /// for the closed ones.
 fn line_areas(lines: &[Line], d: f64, corners: Corners) -> Vec<Contour> {
     let mut out = Vec::new();
-    for closed in [false, true] {
-        let paths: Vec<Contour> = lines
+    // Repeated points say nothing; a line left with one point is a dot.
+    let lines: Vec<(Contour, bool)> = lines
+        .iter()
+        .map(|l| {
+            let mut points = l.points.clone();
+            points.dedup();
+            if l.closed && points.len() > 1 && points.first() == points.last() {
+                points.pop();
+            }
+            (points, l.closed)
+        })
+        .collect();
+    out.extend(
+        lines
             .iter()
-            .filter(|l| l.closed == closed && l.points.len() >= 2)
-            .map(|l| l.points.clone())
+            .filter(|(points, _)| points.len() == 1)
+            .map(|(points, _)| dot(points[0], d, corners)),
+    );
+    for closed in [false, true] {
+        let paths: Vec<&Contour> = lines
+            .iter()
+            .filter(|(points, c)| *c == closed && points.len() >= 2)
+            .map(|(points, _)| points)
             .collect();
         if paths.is_empty() {
             continue;
@@ -225,9 +249,33 @@ fn line_areas(lines: &[Line], d: f64, corners: Corners) -> Vec<Contour> {
             .start_cap(cap.clone())
             .end_cap(cap)
             .line_join(join);
+        let paths: Vec<Contour> = paths.into_iter().cloned().collect();
         out.extend(paths.stroke_as::<i64>(style, closed).into_iter().flatten());
     }
     out
+}
+
+/// The area within `d` of the point `c`: a disc with its points on the
+/// circle, `round_step(d)` apart, or a square of side `2 d` for Sharp.
+/// Counter-clockwise, like the outer contours i_overlay gives.
+fn dot(c: [f64; 2], d: f64, corners: Corners) -> Contour {
+    match corners {
+        Corners::Sharp => vec![
+            [c[0] - d, c[1] - d],
+            [c[0] + d, c[1] - d],
+            [c[0] + d, c[1] + d],
+            [c[0] - d, c[1] + d],
+        ],
+        Corners::Round => {
+            let n = (std::f64::consts::TAU / round_step(d)).ceil() as usize;
+            (0..n)
+                .map(|k| {
+                    let a = k as f64 / n as f64 * std::f64::consts::TAU;
+                    [c[0] + d * a.cos(), c[1] + d * a.sin()]
+                })
+                .collect()
+        }
+    }
 }
 
 /// The shapes of `subj` and `clip` under `rule` (non-zero), with slivers
@@ -236,10 +284,9 @@ fn overlay(subj: &[Contour], clip: &[Contour], rule: OverlayRule) -> Vec<Shape> 
     if subj.is_empty() {
         return Vec::new();
     }
-    let mut options = OverlayOptions::<f64>::default();
+    let mut options = OverlayOptions::<f64, i64>::default();
     options.min_output_area = TOLERANCE_MM * TOLERANCE_MM;
-    let (subj, clip) = (subj.to_vec(), clip.to_vec());
-    FloatOverlay::with_subj_and_clip_custom(&subj, &clip, options, Solver::default())
+    FloatOverlay::<[f64; 2], i64>::from_subj_and_clip_custom(subj, clip, options, Solver::default())
         .overlay(rule, FillRule::NonZero)
 }
 
