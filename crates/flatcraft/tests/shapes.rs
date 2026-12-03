@@ -561,6 +561,31 @@ fn enter_goes_inside_the_selected_object() {
     assert_eq!(inside_id(&h), None);
 }
 
+/// The shape counts of many objects survive a rescale of all of them:
+/// their rings are not read again, however many objects there are.
+#[test]
+fn a_rescale_of_many_objects_reads_no_rings_again() {
+    use flatcraft_engine::shapes::index::computed_here;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let ids: Vec<u64> = (0..20).map(|_| import_donkey(&s)).collect();
+    let mut h = rig(&dir, &s, ids[0]);
+    h.run_plan();
+    for id in &ids {
+        assert_eq!(snap(&mut h).object(*id).unwrap().shapes.unwrap().count, 3);
+    }
+    run(&s, "object.scale", json!({ "ids": ids, "factor": 1.1 }));
+    let before = computed_here();
+    h.run_plan();
+    let sn = snap(&mut h);
+    for id in &ids {
+        let o = sn.object(*id).unwrap();
+        assert!(!o.shapes_pending);
+        assert_eq!(o.shapes.unwrap().count, 3);
+    }
+    assert_eq!(computed_here(), before);
+}
+
 #[test]
 fn objects_know_their_shape_counts() {
     let dir = tempfile::tempdir().unwrap();

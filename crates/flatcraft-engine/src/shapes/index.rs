@@ -244,6 +244,19 @@ const CACHE_LEN: usize = 16;
 type Cache = VecDeque<(Arc<Vec<CutPath>>, Arc<ShapeIndex>)>;
 static CACHE: Mutex<Cache> = Mutex::new(VecDeque::new());
 
+#[cfg(feature = "build-counters")]
+thread_local! {
+    static COMPUTED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many indexes [`index_of`] computed on this thread (not taken from
+/// its cache). Per thread, so tests running at the same time do not count.
+/// Test instrumentation: only with the `build-counters` feature.
+#[cfg(feature = "build-counters")]
+pub fn computed_here() -> u64 {
+    COMPUTED.with(std::cell::Cell::get)
+}
+
 /// The index of `base`: from the cache when the same base (the same `Arc`)
 /// was read lately, else computed and kept. The lock is not held while
 /// computing.
@@ -252,6 +265,8 @@ pub fn index_of(base: &Arc<Vec<CutPath>>) -> Arc<ShapeIndex> {
         return found;
     }
     let computed = Arc::new(compute(base));
+    #[cfg(feature = "build-counters")]
+    COMPUTED.with(|n| n.set(n.get() + 1));
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     // Another thread may have read the same base meanwhile.
     if let Some(found) = take_hit(&mut cache, base) {

@@ -811,6 +811,10 @@ pub struct ShapeInput {
     pub shapes: Option<flatcraft_core::shapes::ShapeEdits>,
     /// It can have shapes to edit (see `has_shapes`).
     pub editable: bool,
+    /// The counts and ring map of the last shape built from the same
+    /// geometry `Arc`: they do not change with the placement, so a rescale
+    /// or turn does not read the rings again.
+    pub counted: Option<(ShapeCounts, RingMap)>,
 }
 
 impl ShapeInput {
@@ -824,6 +828,7 @@ impl ShapeInput {
             min_width,
             shapes: o.shapes.clone(),
             editable: has_shapes(o),
+            counted: None,
         }
     }
 
@@ -992,6 +997,21 @@ impl ShapeCache {
     /// The worker is building shapes of document `doc_id`.
     pub fn building_for(&self, doc_id: u64) -> bool {
         self.pending.keys().any(|(d, _)| *d == doc_id)
+    }
+
+    /// The counts and ring map of the cached shape of object `id`, when it
+    /// was built from `geometry` (the same `Arc`) with shapes to edit.
+    fn counted(
+        &self,
+        doc_id: u64,
+        id: u64,
+        geometry: &Arc<Vec<CutPath>>,
+    ) -> Option<(ShapeCounts, RingMap)> {
+        let (key, built_from, shape) = self.docs.get(&doc_id)?.get(&id)?;
+        if !key.editable || !Arc::ptr_eq(built_from, geometry) {
+            return None;
+        }
+        Some((shape.counts?, shape.ring_map.clone()?))
     }
 
     /// The shape for this key, or `None` when it must be built.
@@ -1175,10 +1195,10 @@ pub fn build_shape(input: &ShapeInput) -> Shape {
             lines.push(l);
         }
     }
-    let (counts, ring_map) = if input.editable {
-        shape_counts(&o)
-    } else {
-        (None, None)
+    let (counts, ring_map) = match &input.counted {
+        _ if !input.editable => (None, None),
+        Some((counts, map)) => (Some(*counts), Some(map.clone())),
+        None => shape_counts(&o),
     };
     Shape {
         lines,
@@ -1981,7 +2001,9 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                     Some(shape) => (shape, false),
                     None => {
                         let stale = cache.shape(doc_id, o.id.0);
-                        misses.push((i, ShapeInput::of(o, min_width)));
+                        let mut input = ShapeInput::of(o, min_width);
+                        input.counted = cache.counted(doc_id, o.id.0, &o.geometry);
+                        misses.push((i, input));
                         (stale.unwrap_or_default(), true)
                     }
                 };
@@ -2797,6 +2819,7 @@ mod tests {
             min_width: Default::default(),
             shapes: None,
             editable: true,
+            counted: None,
         };
         let shape = build_shape(&input);
         assert_eq!(shape.lines.len(), 1);
