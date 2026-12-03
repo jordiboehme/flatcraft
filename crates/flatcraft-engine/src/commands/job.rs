@@ -134,7 +134,7 @@ pub struct SendParams {
     pub name: Option<String>,
     /// The machine to send to (an id from machines.list). Default: the document's machine, the one of its plotter preset that was used last.
     pub machine_id: Option<String>,
-    /// Object or group ids: send only these once (Cut selected only), with the outlines and originals linked to them. Skip cutting stays as it is on every object. Default: the whole job.
+    /// Object or group ids: send only these once (Cut selected only), with the outlines and originals linked to them. Skip cutting stays as it is on every object. An empty list means the current selection. Default: the whole job.
     pub ids: Option<Vec<u64>>,
 }
 
@@ -143,8 +143,34 @@ pub(crate) fn only_of(ids: Option<Vec<u64>>) -> Option<BTreeSet<ObjectId>> {
     ids.map(|ids| ids.into_iter().map(ObjectId).collect())
 }
 
+/// The refusal of a one-off send of the selection when nothing is
+/// selected: the words of the window's dimmed Cut selected only.
+pub const NOTHING_SELECTED: &str =
+    "Select what to cut in Prepare first. Cut selected only sends just that.";
+
+/// The objects of a one-off send of the active document from `ids`: an
+/// empty list means the current selection, refused with
+/// [`NOTHING_SELECTED`] when nothing is selected.
+pub(crate) fn only_in(
+    s: &Session,
+    index: usize,
+    ids: Option<Vec<u64>>,
+) -> Result<Option<BTreeSet<ObjectId>>, CommandError> {
+    match ids {
+        Some(ids) if ids.is_empty() => {
+            let selection = &s.docs[index].selection;
+            if selection.is_empty() {
+                return Err(CommandError::Refused(NOTHING_SELECTED.into()));
+            }
+            Ok(Some(selection.clone()))
+        }
+        ids => Ok(only_of(ids)),
+    }
+}
+
 fn run_send(s: &mut Session, p: SendParams, origin: Origin) -> Result<Value, CommandError> {
-    crate::job::send(s, p.name, p.machine_id, only_of(p.ids), origin)
+    let only = only_in(s, s.active, p.ids)?;
+    crate::job::send(s, p.name, p.machine_id, only, origin)
 }
 
 command!(
@@ -155,7 +181,7 @@ command!(
     session: true,
     params: SendParams,
     run: run_send,
-    description: "Builds the job of the active document (as job.preview) and sends it to a machine: machine_id (see machines.list), else the document's machine (the one of its plotter preset used last). Read the project notes (document.notes or document.state) before a cut. The job is planned on the document as it is now and queued on the machine (see jobs.list); a change made later never reaches it. File Output and export machines (and the simulator) are waited for: File Output writes <name>.<ext> (the exact bytes), <name>.<ext>.txt (a readable listing) and <name>.bytelog.jsonl into the machine's folder, an export machine one file; a taken name gets -2, -3 and so on. They return {files: [path], bytes_sent, toolpaths, cut_mm, travel_mm, warnings: [text], cut_log_entry (the id of its cut log entry, see job.history) or cut_log_error (the log could not be written; the job was still sent), job_id, state: done}. File Output and export machines save into the machine's folder (see machines.list); job.send names only the machine, and FlatCraft never makes that folder at a send. A machine with no usable folder (set to ask on every send, no folder yet, or its folder is gone) still takes the job: it is queued and returns {job_id, state: waiting, check, message: \"Waiting for you: pick a folder\"} until the person picks a folder at the window. jobs.start does not answer that wait; jobs.cancel removes the job. Without a window nobody can pick, so such a send is refused. To avoid the wait, set a folder the person gave you with machines.set_folder before the send (not possible for a machine set to ask on every send: that is the person's choice). Agents may not write into the FlatCraft config directory (checked again when the job writes), and a folder with a '..' after a folder that does not exist is refused. A plotter or the developer's test machine returns at once with {job_id, state (queued, or waiting: then check holds the start check, see jobs.get)}: the knife moves only after the start check is confirmed, by the person at the FlatCraft window, or by an agent with jobs.start while the person turned on 'Allow agents to start cuts'. Without a window an agent's send to such a machine is refused unless that preference is on. Cutting over USB is coming soon: a send to a USB plotter is refused for now. A simulator plotter (simulator:<plotter id>, see profiles.list) writes, cuts and logs nothing: it plans and simulates exactly what the imitated plotter would get, is always allowed and follows the same checks as a real send (material, mat, a job that can be cut); it returns {simulated: true, imitates (the plotter id), toolpaths, cut_mm, travel_mm, warnings: [text], simulation (the report of job.simulate), job_id}. With ids it is a one-off send of just those objects (or the members of those groups) and the outlines and originals linked to them, planned as if they were alone on the mat, named <project>-selection; Skip cutting stays as it is on every object, each kept object still follows its own Hidden and Skip cutting, an object outside the cutting area that is not in ids does not stop it, and the simulator refuses it. A test pattern in such a send that ends done is left out of every later full send (job.preview warns, and nothing else to cut gives the issue cut_alone) until job.put_back puts it back.",
+    description: "Builds the job of the active document (as job.preview) and sends it to a machine: machine_id (see machines.list), else the document's machine (the one of its plotter preset used last). Read the project notes (document.notes or document.state) before a cut. The job is planned on the document as it is now and queued on the machine (see jobs.list); a change made later never reaches it. File Output and export machines (and the simulator) are waited for: File Output writes <name>.<ext> (the exact bytes), <name>.<ext>.txt (a readable listing) and <name>.bytelog.jsonl into the machine's folder, an export machine one file; a taken name gets -2, -3 and so on. They return {files: [path], bytes_sent, toolpaths, cut_mm, travel_mm, warnings: [text], cut_log_entry (the id of its cut log entry, see job.history) or cut_log_error (the log could not be written; the job was still sent), job_id, state: done}. File Output and export machines save into the machine's folder (see machines.list); job.send names only the machine, and FlatCraft never makes that folder at a send. A machine with no usable folder (set to ask on every send, no folder yet, or its folder is gone) still takes the job: it is queued and returns {job_id, state: waiting, check, message: \"Waiting for you: pick a folder\"} until the person picks a folder at the window. jobs.start does not answer that wait; jobs.cancel removes the job. Without a window nobody can pick, so such a send is refused. To avoid the wait, set a folder the person gave you with machines.set_folder before the send (not possible for a machine set to ask on every send: that is the person's choice). Agents may not write into the FlatCraft config directory (checked again when the job writes), and a folder with a '..' after a folder that does not exist is refused. A plotter or the developer's test machine returns at once with {job_id, state (queued, or waiting: then check holds the start check, see jobs.get)}: the knife moves only after the start check is confirmed, by the person at the FlatCraft window, or by an agent with jobs.start while the person turned on 'Allow agents to start cuts'. Without a window an agent's send to such a machine is refused unless that preference is on. Cutting over USB is coming soon: a send to a USB plotter is refused for now. A simulator plotter (simulator:<plotter id>, see profiles.list) writes, cuts and logs nothing: it plans and simulates exactly what the imitated plotter would get, is always allowed and follows the same checks as a real send (material, mat, a job that can be cut); it returns {simulated: true, imitates (the plotter id), toolpaths, cut_mm, travel_mm, warnings: [text], simulation (the report of job.simulate), job_id}. With ids it is a one-off send of just those objects (or the members of those groups; an empty list means the current selection, refused when nothing is selected) and the outlines and originals linked to them, planned as if they were alone on the mat, named <project>-selection; Skip cutting stays as it is on every object, each kept object still follows its own Hidden and Skip cutting, an object outside the cutting area that is not in ids does not stop it, and the simulator refuses it. A test pattern in such a send that ends done is left out of every later full send (the document then has changes to save, but no undo step) (job.preview warns, and nothing else to cut gives the issue cut_alone) until job.put_back puts it back.",
 );
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
@@ -180,8 +206,9 @@ fn run_put_back(s: &mut Session, p: PutBackParams, _: Origin) -> Result<Value, C
         }
     }
     if !back.is_empty() {
-        // Not an undo step and not a change to save: like the mark.
+        // Not an undo step, but a change to save: like the mark.
         st.touch();
+        st.dirty = true;
     }
     Ok(json!({ "put_back": back }))
 }
@@ -194,7 +221,7 @@ command!(
     session: true,
     params: PutBackParams,
     run: run_put_back,
-    description: "Puts test patterns that were cut on their own (a job.send with ids that ended done) back into the job of the active document, so the next full send cuts them too: all of them, or only those in ids (a group id stands for its members; ids of objects that are not left out are skipped). It is not an undo step. Returns {put_back: [ids that were put back]}.",
+    description: "Puts test patterns that were cut on their own (a job.send with ids that ended done) back into the job of the active document, so the next full send cuts them too: all of them, or only those in ids (a group id stands for its members; ids of objects that are not left out are skipped). It is not an undo step, but the document has changes to save. Returns {put_back: [ids that were put back]}.",
 );
 
 /// Most entries `job.history` returns.

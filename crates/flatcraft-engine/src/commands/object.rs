@@ -851,6 +851,8 @@ fn add_copy(doc: &mut Document, id: ObjectId, offset: Vec2) -> Result<ObjectId, 
     let new_id = ObjectId(doc.next_id);
     doc.next_id += 1;
     copy.id = new_id;
+    // A copy was never cut: it is in the next full send.
+    copy.cut_alone = false;
     translate(&mut copy, offset);
     doc.objects.push(copy);
     Ok(new_id)

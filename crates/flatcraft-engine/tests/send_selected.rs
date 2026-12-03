@@ -153,7 +153,6 @@ fn a_test_cut_alone_is_left_out_of_the_full_send_until_put_back() {
     let a = square_at(&mut s, "a", 150.0, 150.0);
     let p = peel_test(&mut s);
     let can_undo = s.doc().undo.can_undo();
-    let dirty = s.doc().dirty;
     let revision = s.doc().revision();
 
     let r = send(&mut s, json!({ "ids": [p] })).unwrap();
@@ -162,7 +161,7 @@ fn a_test_cut_alone_is_left_out_of_the_full_send_until_put_back() {
     assert!(!cut_alone(&s, a));
     assert!(s.doc().document.get(ObjectId(p)).unwrap().cut_enabled);
     assert_eq!(s.doc().undo.can_undo(), can_undo, "not an undo step");
-    assert_eq!(s.doc().dirty, dirty, "not dirty");
+    assert!(s.doc().dirty, "a change to save");
     assert!(s.doc().revision() > revision, "views see the change");
 
     let v = run(&mut s, "job.preview", json!({}));
@@ -471,4 +470,113 @@ fn cut_alone_is_saved_and_not_written_while_false() {
     run(&mut s2, "project.open", json!({ "path": path }));
     assert!(cut_alone(&s2, p));
     assert!(!cut_alone(&s2, a));
+}
+
+#[test]
+fn a_copy_of_a_test_cut_alone_is_in_the_next_full_send() {
+    let d = dirs();
+    let mut s = session(&d);
+    let p = peel_test(&mut s);
+    send(&mut s, json!({ "ids": [p] })).unwrap();
+    assert!(cut_alone(&s, p));
+    let r = run(&mut s, "object.duplicate", json!({ "ids": [p] }));
+    let copy = s
+        .doc()
+        .document
+        .objects
+        .iter()
+        .map(|o| o.id.0)
+        .find(|id| *id != p)
+        .unwrap_or_else(|| panic!("{r}"));
+    assert!(!cut_alone(&s, copy), "the copy was never cut");
+    assert!(cut_alone(&s, p));
+    let v = run(&mut s, "job.preview", json!({}));
+    assert_eq!(listed(&v["listing"]), BTreeSet::from([copy]), "{v}");
+    // Copies too (circular copies turn, which a test pattern refuses).
+    run(&mut s, "object.copies", json!({ "id": p, "count": 1 }));
+    let left_out: Vec<u64> = s
+        .doc()
+        .document
+        .objects
+        .iter()
+        .filter(|o| o.cut_alone)
+        .map(|o| o.id.0)
+        .collect();
+    assert_eq!(left_out, vec![p]);
+}
+
+#[test]
+fn a_clean_project_has_changes_to_save_after_a_test_cut_and_a_put_back() {
+    let d = dirs();
+    let mut s = session(&d);
+    square_at(&mut s, "a", 150.0, 150.0);
+    let p = peel_test(&mut s);
+    let path = d.out.path().join("clean.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    assert!(!s.doc().dirty);
+    let can_undo = s.doc().undo.can_undo();
+    let can_redo = s.doc().undo.can_redo();
+
+    send(&mut s, json!({ "ids": [p] })).unwrap();
+    assert!(cut_alone(&s, p));
+    assert!(s.doc().dirty, "the mark is a change to save");
+    assert_eq!(s.doc().undo.can_undo(), can_undo, "not an undo step");
+    assert_eq!(s.doc().undo.can_redo(), can_redo);
+
+    run(&mut s, "project.save", json!({}));
+    assert!(!s.doc().dirty);
+    run(&mut s, "job.put_back", json!({}));
+    assert!(s.doc().dirty, "put back is a change to save");
+    assert_eq!(s.doc().undo.can_undo(), can_undo, "not an undo step");
+    // Nothing to put back: nothing changes.
+    run(&mut s, "project.save", json!({}));
+    run(&mut s, "job.put_back", json!({}));
+    assert!(!s.doc().dirty);
+}
+
+#[test]
+fn empty_ids_send_the_selection() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = square_at(&mut s, "a", 10.0, 10.0);
+    square_at(&mut s, "b", 50.0, 10.0);
+    run(&mut s, "object.select", json!({ "ids": [a] }));
+    let r = send(&mut s, json!({ "ids": [] })).unwrap();
+    assert_eq!(sent_ids(&r), BTreeSet::from([a]), "{r}");
+
+    run(&mut s, "object.select", json!({ "ids": [] }));
+    let nothing = CommandError::Refused(
+        "Select what to cut in Prepare first. Cut selected only sends just that.".into(),
+    );
+    assert_eq!(send(&mut s, json!({ "ids": [] })).unwrap_err(), nothing);
+    assert_eq!(
+        flatcraft_engine::commands::job::NOTHING_SELECTED,
+        "Select what to cut in Prepare first. Cut selected only sends just that."
+    );
+    // Off the lock, as agents run it.
+    let session = Mutex::new(s);
+    let e =
+        unlocked::execute(&session, "job.send", json!({ "ids": [] }), Origin::Agent).unwrap_err();
+    assert_eq!(e, nothing);
+    session
+        .lock()
+        .unwrap()
+        .execute("object.select", json!({ "ids": [a] }), Origin::User)
+        .unwrap();
+    let r = unlocked::execute(&session, "job.send", json!({ "ids": [] }), Origin::Agent).unwrap();
+    assert_eq!(sent_ids(&r), BTreeSet::from([a]), "{r}");
+}
+
+#[test]
+fn document_state_reports_a_test_cut_alone() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = square_at(&mut s, "a", 150.0, 150.0);
+    let p = peel_test(&mut s);
+    send(&mut s, json!({ "ids": [p] })).unwrap();
+    let v = run(&mut s, "document.state", json!({}));
+    let objects = v["objects"].as_array().unwrap_or_else(|| panic!("{v}"));
+    let of = |id: u64| objects.iter().find(|o| o["id"] == json!(id)).unwrap();
+    assert_eq!(of(p)["cut_alone"], true, "{v}");
+    assert!(of(a).get("cut_alone").is_none(), "{v}");
 }

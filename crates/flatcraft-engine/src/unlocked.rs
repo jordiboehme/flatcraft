@@ -429,7 +429,7 @@ fn queue_send(
         doc_id,
         p.machine_id.as_deref(),
         p.name,
-        crate::commands::job::only_of(p.ids),
+        crate::commands::job::only_in(&s, index, p.ids)?,
         origin,
     )?;
     let hook = s.unlocked_hook.clone();

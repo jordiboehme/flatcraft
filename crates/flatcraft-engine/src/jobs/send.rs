@@ -526,8 +526,9 @@ impl Sent {
     /// Step 4, under the lock: the job is the document's last sent one
     /// while the document is open. A one-off send that is done marks the
     /// test patterns it cut that are still in the document as cut alone
-    /// (`Object::cut_alone`): not an undo step, and the document is no
-    /// more changed than before. Returns the reply.
+    /// (`Object::cut_alone`): not an undo step, but a change to save, so a
+    /// reopened project keeps the test out of the full send. Returns the
+    /// reply.
     pub fn land(self, s: &mut Session) -> Value {
         let Ok(index) = s.doc_index(self.doc_id) else {
             return self.value;
@@ -546,6 +547,7 @@ impl Sent {
             }
             if marked {
                 st.touch();
+                st.dirty = true;
             }
         }
         self.value
