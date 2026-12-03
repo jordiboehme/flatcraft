@@ -1166,3 +1166,169 @@ fn a_picture_not_traced_dims_ok_with_the_engines_reason() {
         );
     }
 }
+
+// ---------------------------------------------------------------- the Offset section
+
+use flatcraft::ui::inspector::offset as section;
+
+/// The linked outline settings of `id` in `document.state`.
+fn offset_state(s: &SharedSession, id: u64) -> Value {
+    state(s)["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["id"] == id)
+        .map(|x| x["offset"].clone())
+        .unwrap()
+}
+
+/// Folds the Offset section, reads what its header says, and opens it
+/// again: the summary shows only while it is folded.
+fn folded_summary(h: &mut AppHarness) -> Vec<String> {
+    h.get_by_role_and_label(Role::Button, section::NAME).click();
+    h.run_plan();
+    let texts = painted_texts(h);
+    h.get_by_role_and_label(Role::Button, section::NAME).click();
+    h.run_plan();
+    texts
+}
+
+#[test]
+fn the_offset_section_changes_one_setting_per_step_and_detaches() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let o = offset(&s, &[a], 3.0);
+    select(&s, &[o]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    assert!(
+        folded_summary(&mut h)
+            .iter()
+            .any(|t| t == "3 mm · Outside · Round")
+    );
+    let undo = undo_len(&s);
+    h.get_by_label("Cut the original too").click();
+    h.run_plan();
+    assert_eq!(undo_len(&s), undo + 1);
+    assert_eq!(offset_state(&s, o)["cut_original"], true);
+    h.get_by_role_and_label(Role::Button, "Select original")
+        .click();
+    h.run_plan();
+    assert_eq!(selection(&s), vec![a]);
+    select(&s, &[o]);
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Detach").click();
+    h.run_plan();
+    let st = state(&s);
+    assert!(
+        st["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|x| x["id"] == o && x["kind"] != "offset")
+    );
+}
+
+#[test]
+fn an_outline_dims_its_size_and_cut_mode_with_the_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let o = offset(&s, &[a], 3.0);
+    select(&s, &[o]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    for label in [
+        "Width (mm)",
+        "Height (mm)",
+        "Scale (%)",
+        "Cut mode",
+        "Strokes",
+        "Keep aspect",
+    ] {
+        assert!(disabled(&h, label), "{label}");
+    }
+    assert!(!disabled(&h, "X (mm)") && !disabled(&h, "Angle (degrees)"));
+    let snap = snap(&mut h);
+    for f in [
+        prepare::SizeField::Width,
+        prepare::SizeField::Height,
+        prepare::SizeField::Percent,
+    ] {
+        assert_eq!(
+            flatcraft::ui::ribbon::field_why(f, &snap),
+            Some(section::OUTLINE_SIZE)
+        );
+    }
+    // The original alone is sized as usual.
+    select(&s, &[a]);
+    h.run_plan();
+    assert!(!disabled(&h, "Width (mm)") && !disabled(&h, "Keep aspect"));
+}
+
+#[test]
+fn the_distance_rebuilds_a_same_value_is_no_step_and_out_of_range_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let o = offset(&s, &[a], 3.0);
+    select(&s, &[o]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    let w = width(&s, o);
+    let undo = undo_len(&s);
+    type_into(&mut h, "Distance", "3");
+    assert_eq!(undo_len(&s), undo, "the same distance makes no step");
+    type_into(&mut h, "Distance", "50");
+    h.key_press(egui::Key::Escape);
+    h.run_plan();
+    assert_eq!(undo_len(&s), undo, "50 mm is refused");
+    assert_eq!(offset_state(&s, o)["distance_mm"], 3.0);
+    type_into(&mut h, "Distance", "5");
+    assert_eq!(undo_len(&s), undo + 1);
+    assert_eq!(offset_state(&s, o)["distance_mm"], 5.0);
+    assert!((width(&s, o) - (w + 4.0)).abs() < 0.05, "made again");
+    assert!(
+        folded_summary(&mut h)
+            .iter()
+            .any(|t| t == "5 mm · Outside · Round")
+    );
+}
+
+#[test]
+fn every_row_of_the_offset_section_has_its_card_in_plain_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let o = offset(&s, &[a], 3.0);
+    select(&s, &[o]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    for (label, card) in section::rows() {
+        assert!(!card.contains("object."), "{label}: {card}");
+        assert!(!card.contains('\u{2014}'), "{label}: {card}");
+        let before = h.query_all_by_label_contains(&card).count();
+        h.get_by_label(label).hover();
+        h.run_plan();
+        h.run_plan();
+        assert!(
+            h.query_all_by_label_contains(&card).count() > before,
+            "{label} shows no card"
+        );
+        h.hover_at(egui::pos2(1.0, 1.0));
+        h.run_plan();
+    }
+    for text in [
+        section::SECTION_CARD,
+        section::SELECT_CARD,
+        section::DETACH_CARD,
+        section::OUTLINE_SIZE,
+    ] {
+        assert!(!text.contains("object."), "{text}");
+        assert!(!text.contains('\u{2014}'), "{text}");
+    }
+}

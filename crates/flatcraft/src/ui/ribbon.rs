@@ -18,7 +18,9 @@ use super::metrics;
 use super::icons::Icon;
 use super::metrics::{FIELD_MARGIN, LOCK_COLUMN, SIZE_GRID_GAP};
 pub use super::metrics::{RIBBON_PAD as PANEL_PAD, SEARCH_WIDTH, TAB_ROW};
-use super::prepare::{FieldEdit, FieldPlace, Fields, PrepareState, RibbonTab, SizeField, Snapshot};
+use super::prepare::{
+    FieldEdit, FieldPlace, Fields, ObjView, PrepareState, RibbonTab, SizeField, Snapshot,
+};
 use super::rails::SidePanel;
 use super::settings::set_name;
 use super::theme::Tokens;
@@ -220,18 +222,35 @@ const SELECT_FIRST: &str = "Select something first.";
 
 /// Why the Position and size field `field` is dimmed now, or `None` when
 /// it takes a value. A test pattern is never scaled or turned: alone, its
-/// W and H set its page; with other objects, W and H are dimmed too.
+/// W and H set its page; with other objects, W and H are dimmed too. A
+/// linked outline takes its size from its original: W, H and % are
+/// dimmed, it still moves and turns.
 pub fn field_why(field: SizeField, snap: &Snapshot) -> Option<&'static str> {
     if snap.selection.is_empty() {
         return Some(SELECT_FIRST);
     }
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
-    let why = snap.pattern_why(&ids)?;
-    match field {
-        SizeField::X | SizeField::Y => None,
-        SizeField::Width | SizeField::Height => snap.lone_pattern(&ids).is_none().then_some(why),
-        SizeField::Percent | SizeField::Angle => Some(why),
+    if let Some(why) = snap.pattern_why(&ids) {
+        return match field {
+            SizeField::X | SizeField::Y => None,
+            SizeField::Width | SizeField::Height => {
+                snap.lone_pattern(&ids).is_none().then_some(why)
+            }
+            SizeField::Percent | SizeField::Angle => Some(why),
+        };
     }
+    match field {
+        SizeField::Width | SizeField::Height | SizeField::Percent => outline_why(snap),
+        SizeField::X | SizeField::Y | SizeField::Angle => None,
+    }
+}
+
+/// Why the selection's size cannot be typed or locked: a linked outline
+/// is among it (as [`canvas::grips`] gives it no scale handles).
+fn outline_why(snap: &Snapshot) -> Option<&'static str> {
+    snap.selected()
+        .any(ObjView::is_outline)
+        .then_some(super::inspector::offset::OUTLINE_SIZE)
 }
 
 /// Draws a number field of the ribbon: its label, then the field. It shows
@@ -1387,7 +1406,10 @@ pub fn keep_aspect(
     } else {
         Setting::KeepAspect
     };
-    let why = pattern.or(forced).or((!any).then_some(SELECT_FIRST));
+    let why = pattern
+        .or_else(|| outline_why(snap))
+        .or(forced)
+        .or((!any).then_some(SELECT_FIRST));
     let enabled = why.is_none();
     let on = forced.is_some() || st.fields.keep_aspect;
 

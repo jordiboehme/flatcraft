@@ -5,6 +5,8 @@
 //!
 //! - A heading that names what is edited ("2 objects", "Group 'Badge'",
 //!   "Star · in group Badge").
+//! - Offset, for one linked outline on its own: its settings, Select
+//!   original and Detach ([`offset`]).
 //! - Cut: cut mode, keep (with the picker on the mat), strokes and
 //!   overcut (the material's, or the object's own).
 //! - Position and size: the ribbon's X, Y, W, H (with the lock), % and
@@ -34,6 +36,7 @@ use super::super::tools::{self, Act, AlignMode, AlignTo, Setting};
 use super::super::{Action, canvas, groups, keep_pick, metrics, report, ribbon};
 use super::blocks::{self, HintButton, SourceValue};
 use super::job;
+use super::offset;
 use super::pattern;
 use flatcraft_engine::commands::group::ReorderTo;
 use flatcraft_engine::commands::object::PATTERN_CUT_FIXED;
@@ -245,6 +248,12 @@ pub fn panel(
         && let Some(o) = snap.selected().find(|o| o.is_pattern())
     {
         pattern::section(ui, snap, o, actions);
+    }
+    // A linked outline on its own: its settings come first.
+    if snap.selection.len() == 1
+        && let Some(o) = snap.selected().find(|o| o.is_outline())
+    {
+        offset::section(ui, snap, o, actions);
     }
     cut(ui, st, snap, actions);
     position(ui, st, snap, actions);
