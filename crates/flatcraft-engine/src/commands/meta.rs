@@ -175,7 +175,7 @@ pub const PARAMS: &[ParamMeta] = &[
     p(
         "object.offset",
         "one_outline",
-        "One outline around the whole selection",
+        "One outline around all",
         Unit::None,
     ),
     p(

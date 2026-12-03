@@ -243,6 +243,7 @@ fn offset_refuses_with_its_reason() {
     let d = common::dirs();
     let mut s = common::session(&d);
     let a = square(&mut s, "a", 10.0, 0.0, 0.0);
+    let small = square(&mut s, "small", 4.0, 100.0, 100.0);
     let o = run(
         &mut s,
         "object.offset",
@@ -270,10 +271,15 @@ fn offset_refuses_with_its_reason() {
         &mut s,
         json!({ "ids": [a], "distance_mm": 6, "side": "inside" }),
     );
-    assert!(
-        e.contains("Nothing would be left: 6 mm inside is more than half of the narrowest part. Use a smaller distance or Outside."),
-        "{e}"
+    assert_eq!(
+        e,
+        "Refused: Nothing would be left: 6 mm inside is more than half of the narrowest part. Use a smaller distance or Outside."
     );
+    let e = refused(
+        &mut s,
+        json!({ "ids": [small], "distance_mm": 2.5, "side": "inside" }),
+    );
+    assert!(e.contains("Nothing would be left: 2.5 mm inside"), "{e}");
     run(
         &mut s,
         "tools.test_patterns",
@@ -389,4 +395,123 @@ fn the_descriptions_name_the_params_and_the_state_fields() {
     for word in ["offset", "outlines", "cut_by_outline", "vanished"] {
         assert!(st.contains(word), "document.state description: {word}");
     }
+}
+
+#[test]
+fn the_range_text_is_the_same_from_the_schema_and_from_the_data() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 10.0, 0.0, 0.0);
+    for distance in [40.5, 0.05] {
+        let e = s
+            .execute(
+                "object.offset",
+                json!({ "ids": [a], "distance_mm": distance }),
+                Origin::Agent,
+            )
+            .unwrap_err();
+        let data = flatcraft_core::offset::Offset {
+            sources: vec![flatcraft_core::offset::OffsetSource {
+                object: flatcraft_core::document::ObjectId(a),
+            }],
+            distance_mm: distance,
+            side: Default::default(),
+            corners: Default::default(),
+            fill_holes: true,
+            cut_original: false,
+            basis: Default::default(),
+        }
+        .check()
+        .unwrap_err();
+        assert_eq!(
+            e,
+            flatcraft_engine::session::CommandError::InvalidParams(data.clone()),
+            "{data}"
+        );
+    }
+}
+
+#[test]
+fn a_nested_group_keeps_its_own_outline_apart() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 10.0, 0.0, 0.0);
+    let b = square(&mut s, "b", 10.0, 30.0, 0.0);
+    let c = square(&mut s, "c", 10.0, 60.0, 0.0);
+    let h = run(
+        &mut s,
+        "object.group",
+        json!({ "ids": [a, b], "name": "Inner" }),
+    )["group_id"]
+        .as_u64()
+        .unwrap();
+    let g = run(
+        &mut s,
+        "object.group",
+        json!({ "ids": [h, c], "name": "Outer" }),
+    )["group_id"]
+        .as_u64()
+        .unwrap();
+    let og = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [g], "distance_mm": 2 }),
+    );
+    assert_eq!(og["outlines"][0]["sources"], json!([a, b, c]));
+    let og = og["created"][0].as_u64().unwrap();
+    let st = run(&mut s, "document.state", json!({}));
+    assert_eq!(object(&st, og)["group"], g, "the outline of G sits in G");
+    let oh = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [h], "distance_mm": 2 }),
+    );
+    assert_eq!(oh["outlines"][0]["sources"], json!([a, b]));
+    let oh = oh["created"][0].as_u64().unwrap();
+    let st = run(&mut s, "document.state", json!({}));
+    assert_eq!(object(&st, oh)["group"], h);
+    // G again: both outlines are its own, so only the originals count.
+    let again = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [g], "distance_mm": 5 }),
+    );
+    assert_eq!(again["outlines"][0]["sources"], json!([a, b, c]));
+}
+
+#[test]
+fn one_outline_over_groups_sits_in_front_and_in_the_first_sources_group() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 10.0, 0.0, 0.0);
+    let a2 = square(&mut s, "a2", 10.0, 0.0, 40.0);
+    let b = square(&mut s, "b", 10.0, 14.0, 0.0);
+    let b2 = square(&mut s, "b2", 10.0, 14.0, 40.0);
+    let ga = run(
+        &mut s,
+        "object.group",
+        json!({ "ids": [a, a2], "name": "Outline 1" }),
+    )["group_id"]
+        .as_u64()
+        .unwrap();
+    let gb = run(&mut s, "object.group", json!({ "ids": [b, b2] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let r = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [a, b], "distance_mm": 3, "one_outline": true }),
+    );
+    let o = r["created"][0].as_u64().unwrap();
+    assert_eq!(r["outlines"][0]["sources"], json!([a, b]));
+    let st = run(&mut s, "document.state", json!({}));
+    let order: Vec<u64> = objects(&st)
+        .iter()
+        .map(|o| o["id"].as_u64().unwrap())
+        .collect();
+    let at = |id: u64| order.iter().position(|i| *i == id).unwrap();
+    assert_eq!(at(o), at(b) + 1, "in front of the frontmost source");
+    assert_eq!(object(&st, o)["group"], ga, "in the first source's group");
+    assert_ne!(ga, gb);
+    assert_eq!(object(&st, o)["name"], "Outline 2", "a group has Outline 1");
 }

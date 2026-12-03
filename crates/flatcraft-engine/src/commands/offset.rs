@@ -110,10 +110,11 @@ pub struct OffsetParams {
     pub cut_original: bool,
 }
 
-/// One outline to make: its name and its sources.
+/// One outline to make: its name, its sources and the group it goes in.
 struct Plan {
     name: String,
     sources: Vec<ObjectId>,
+    parent: Option<ObjectId>,
 }
 
 /// The name of a unit: an object's name or a group's.
@@ -164,11 +165,14 @@ fn sources_of_unit(doc: &Document, unit: ObjectId) -> Result<Vec<ObjectId>, Comm
     Ok(sources)
 }
 
-/// The first of "Outline 1", "Outline 2", ... no object has.
+/// The first of "Outline 1", "Outline 2", ... no object or group has.
 fn free_outline_name(doc: &Document) -> String {
     (1..)
         .map(|n| format!("Outline {n}"))
-        .find(|name| doc.objects.iter().all(|o| o.name != *name))
+        .find(|name| {
+            doc.objects.iter().all(|o| o.name != *name)
+                && doc.groups.iter().all(|g| g.name != *name)
+        })
         .unwrap_or_default()
 }
 
@@ -192,12 +196,22 @@ fn run_offset(s: &mut Session, p: OffsetParams, _: Origin) -> Result<Value, Comm
         if input.area.is_empty() && input.lines.is_empty() {
             return Err(named(NOTHING_TO_OUTLINE, &unit_name(doc, *unit)));
         }
+        // A group's outline goes into the group itself, so it never lands
+        // in a subgroup (which could then not be offset on its own); an
+        // object's goes where the object is.
+        let parent = if doc.group_node(*unit).is_some() {
+            Some(*unit)
+        } else {
+            doc.get(*unit).and_then(|o| o.parent)
+        };
         per_unit.push(Plan {
             name: format!("{} outline", unit_name(doc, *unit)),
             sources,
+            parent,
         });
     }
     let plans = if p.one_outline && per_unit.len() > 1 {
+        let parent = per_unit[0].parent;
         let mut sources = Vec::new();
         for id in per_unit.into_iter().flat_map(|u| u.sources) {
             if !sources.contains(&id) {
@@ -207,6 +221,7 @@ fn run_offset(s: &mut Session, p: OffsetParams, _: Origin) -> Result<Value, Comm
         vec![Plan {
             name: free_outline_name(doc),
             sources,
+            parent,
         }]
     } else {
         per_unit
@@ -237,7 +252,7 @@ fn run_offset(s: &mut Session, p: OffsetParams, _: Origin) -> Result<Value, Comm
             bytes: Arc::from(Vec::new()),
         };
         o.keep = first.keep;
-        o.parent = first.parent;
+        o.parent = plan.parent;
         o.offset = Some(offset);
         crate::offset::object::build(&mut o, &objects);
         if o.geometry.is_empty() {
@@ -295,5 +310,5 @@ command!(
     mutates: true,
     params: OffsetParams,
     run: run_offset,
-    description: "Makes a linked outline at a distance around objects (the window's Offset), in one undo step; the new outlines become the selection. ids are objects or groups; an empty list means the current selection. A group counts as one unit and its objects are the sources (an earlier outline of the same group is left out, so a group can be offset again for layered borders). distance_mm is required, 0.1 to 40 mm; out of range is refused, never clamped. side: outside (default), inside, or both (one ring outside and one inside). corners: round (default) or sharp. fill_holes (default true): holes are left out, so the outline goes only around the outer edge. one_outline (default false): false makes one outline per unit, true one outline around every unit together. cut_original (default false): false leaves the originals uncut while the outline is linked, true cuts them too. Each outline is a new object named \"<name> outline\" (\"Outline N\" for one outline around several units), with the keep mode of its first source, in the first source's group, right in front of its frontmost source. An outline follows its sources: when they move, turn, mirror, scale or change, it is made again, until object.detach_offset makes it a plain shape. Refused, and nothing changes, for: no objects, a test pattern, an outline as a source (detach it first, or offset its original with a bigger distance), a picture that is not traced yet, an object with nothing to outline, a distance out of range, and an inside outline that leaves nothing. Returns {created: [id], outlines: [{id, sources: [id], bounds_mm: {x0,y0,x1,y1}, rings (closed lines of the outline), parts_lost (parts with no inside outline)}], report: {shapes, issues} (see document.check)}.",
+    description: "Makes a linked outline at a distance around objects (the window's Offset), in one undo step; the new outlines become the selection. ids are objects or groups; an empty list means the current selection. A group counts as one unit and its objects are the sources (an earlier outline of the same group is left out, so a group can be offset again for layered borders). distance_mm is required, 0.1 to 40 mm; out of range is refused, never clamped. side: outside (default), inside, or both (one ring outside and one inside). corners: round (default) or sharp. fill_holes (default true): holes are left out, so the outline goes only around the outer edge. one_outline (default false): false makes one outline per unit, true one outline around every unit together. cut_original (default false): false leaves the originals uncut while the outline is linked, true cuts them too. Each outline is a new object named \"<name> outline\" (\"Outline N\" for one outline around several units), with the keep mode of its first source, right in front of its frontmost source. A group's outline goes into that group, an object's into the object's group (one outline around several units: the first unit's). An outline follows its sources: when they move, turn, mirror, scale or change, it is made again, until object.detach_offset makes it a plain shape. Refused, and nothing changes, for: no objects, a test pattern, an outline as a source (detach it first, or offset its original with a bigger distance), a picture that is not traced yet, an object with nothing to outline, a distance out of range, and an inside outline that leaves nothing. Returns {created: [id], outlines: [{id, sources: [id], bounds_mm: {x0,y0,x1,y1}, rings (closed lines of the outline), parts_lost (parts with no inside outline)}], report: {shapes, issues} (see document.check)}.",
 );
