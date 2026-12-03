@@ -5,7 +5,7 @@
 //!
 //! - A heading that names what is edited ("2 objects", "Group 'Badge'",
 //!   "Star · in group Badge").
-//! - Offset, for one linked outline on its own: its settings, Select
+//! - Outline, for one linked outline on its own: its settings, Select
 //!   original and Detach ([`offset`]).
 //! - Cut: cut mode, keep (with the picker on the mat), strokes and
 //!   overcut (the material's, or the object's own).
@@ -319,7 +319,7 @@ fn cut(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec<Ac
 }
 
 /// Why Cut mode and Strokes are dimmed for a linked outline.
-pub const OUTLINE_CUT: &str = "An outline is cut along its line, so there is nothing to choose here. Change these on the original.";
+pub const OUTLINE_CUT: &str = "An outline is cut along its line, so there is nothing to choose here. Its shape follows the cut mode and strokes of the original, so change them there.";
 
 fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec<Action>) {
     let doc_id = snap.doc_id;

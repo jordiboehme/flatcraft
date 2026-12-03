@@ -1,4 +1,4 @@
-//! The Offset section of the object inspector: one linked outline
+//! The Outline section of the object inspector: one linked outline
 //! selected on its own gets it first, above Cut. It holds the outline's
 //! settings (distance, side, corners, fill holes and whether the original
 //! is cut too), then Select original and Detach. Every change is one
@@ -20,12 +20,9 @@ use super::tool_card;
 /// The section's id (its open state is remembered under it).
 pub const OFFSET: &str = "object.offset_section";
 
-/// The section's title.
-pub const TITLE: &str = "Offset";
-
-/// The accessible name of the section's header: the ribbon's Offset
-/// button has the title as its name.
-pub const NAME: &str = "Offset section";
+/// The section's title, also the accessible name of its header (the
+/// ribbon's Offset button is named "Offset").
+pub const TITLE: &str = "Outline";
 
 /// The section's hover card.
 pub const SECTION_CARD: &str = "This outline follows its original: move, turn, resize or retrace the original and the outline comes along. Change its distance and options here.";
@@ -57,8 +54,9 @@ const KEYS: [&str; 5] = [
 /// card's (`tools::FIELD_CARDS`, with the range and the calculation hint
 /// for the distance).
 fn row_of(key: &str) -> (&'static str, String) {
-    tool_card::spec(COMMAND, key)
-        .map_or(("", String::new()), |s| (s.label, tool_card::card_text(&s)))
+    let s = tool_card::spec(COMMAND, key)
+        .unwrap_or_else(|| panic!("{COMMAND} has no parameter {key} in its schema and labels"));
+    (s.label, tool_card::card_text(&s))
 }
 
 /// Every row and button of the section as (accessible name, card).
@@ -84,11 +82,10 @@ pub fn section(ui: &mut Ui, snap: &Snapshot, o: &ObjView, actions: &mut Vec<Acti
     let Some(f) = o.offset.as_ref() else {
         return;
     };
-    blocks::section_named(
+    blocks::section(
         ui,
         OFFSET,
         TITLE,
-        NAME,
         SECTION_CARD,
         &summary(f),
         true,

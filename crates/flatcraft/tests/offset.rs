@@ -491,7 +491,8 @@ fn copies_of_an_original_with_two_outlines_say_to_group_them() {
         Some(flatcraft::ui::tools::COPIES_GROUP_FIRST)
     );
     assert!(
-        flatcraft::ui::inspector::object::OUTLINE_CUT.ends_with("Change these on the original.")
+        flatcraft::ui::inspector::object::OUTLINE_CUT
+            .ends_with("follows the cut mode and strokes of the original, so change them there.")
     );
 }
 
@@ -1167,7 +1168,7 @@ fn a_picture_not_traced_dims_ok_with_the_engines_reason() {
     }
 }
 
-// ---------------------------------------------------------------- the Offset section
+// ---------------------------------------------------------------- the Outline section
 
 use flatcraft::ui::inspector::offset as section;
 
@@ -1182,19 +1183,21 @@ fn offset_state(s: &SharedSession, id: u64) -> Value {
         .unwrap()
 }
 
-/// Folds the Offset section, reads what its header says, and opens it
+/// Folds the Outline section, reads what its header says, and opens it
 /// again: the summary shows only while it is folded.
 fn folded_summary(h: &mut AppHarness) -> Vec<String> {
-    h.get_by_role_and_label(Role::Button, section::NAME).click();
+    h.get_by_role_and_label(Role::Button, section::TITLE)
+        .click();
     h.run_plan();
     let texts = painted_texts(h);
-    h.get_by_role_and_label(Role::Button, section::NAME).click();
+    h.get_by_role_and_label(Role::Button, section::TITLE)
+        .click();
     h.run_plan();
     texts
 }
 
 #[test]
-fn the_offset_section_changes_one_setting_per_step_and_detaches() {
+fn the_outline_section_changes_one_setting_per_step_and_detaches() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let a = import_square(&s);
@@ -1299,7 +1302,7 @@ fn the_distance_rebuilds_a_same_value_is_no_step_and_out_of_range_is_refused() {
 }
 
 #[test]
-fn every_row_of_the_offset_section_has_its_card_in_plain_words() {
+fn every_row_of_the_outline_section_has_its_card_in_plain_words() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let a = import_square(&s);
@@ -1330,5 +1333,138 @@ fn every_row_of_the_offset_section_has_its_card_in_plain_words() {
     ] {
         assert!(!text.contains("object."), "{text}");
         assert!(!text.contains('\u{2014}'), "{text}");
+    }
+}
+
+/// Whether hovering `node` shows a card that holds `text`.
+fn hover_shows(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    let before = h.query_all_by_label_contains(text).count();
+    h.get_by_label(label).hover();
+    h.run_plan();
+    h.run_plan();
+    let shown = h.query_all_by_label_contains(text).count() > before;
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    shown
+}
+
+#[test]
+fn the_dimmed_rows_of_an_outline_say_why_on_hover() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let o = offset(&s, &[a], 3.0);
+    select(&s, &[o]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    use flatcraft::ui::inspector::object::{OUTLINE_CUT, POSITION, SECTIONS};
+    for label in ["Cut mode", "Strokes"] {
+        assert!(hover_shows(&mut h, label, OUTLINE_CUT), "{label}");
+    }
+    for label in ["Width (mm)", "Height (mm)", "Scale (%)"] {
+        assert!(hover_shows(&mut h, label, section::OUTLINE_SIZE), "{label}");
+    }
+    // The inspector's own W and H, in Position and size.
+    let title = SECTIONS.iter().find(|(id, _)| *id == POSITION).unwrap().1;
+    h.get_by_role_and_label(Role::Button, title).scroll_to_me();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, title).click();
+    h.run_plan();
+    for label in ["Width", "Height"] {
+        h.get_by_label(label).scroll_to_me();
+        h.run_plan();
+        assert!(disabled(&h, label), "{label}");
+        assert!(hover_shows(&mut h, label, section::OUTLINE_SIZE), "{label}");
+    }
+}
+
+#[test]
+fn the_shape_of_an_outline_follows_the_strokes_of_its_original() {
+    // What OUTLINE_CUT tells the person: the original's cut mode and
+    // strokes shape its outline.
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="20" y="20" width="50" height="50" fill="none" stroke="black" stroke-width="4"/></svg>"#;
+    let a = run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": svg, "name": "frame" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &s,
+        "object.set_cut_options",
+        json!({ "ids": [a], "strokes": "outline" }),
+    );
+    let o = offset(&s, &[a], 3.0);
+    let wide = width(&s, o);
+    run(
+        &s,
+        "object.set_cut_options",
+        json!({ "ids": [a], "strokes": "centre_line" }),
+    );
+    let thin = width(&s, o);
+    assert!((wide - thin - 4.0).abs() < 0.05, "{wide} {thin}");
+}
+
+#[test]
+fn an_outline_of_a_group_selects_the_groups_objects_and_detaches() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let (g, members) = group_of_two(&s);
+    let o = offset(&s, &[g], 3.0);
+    select(&s, &[o]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    h.get_by_role_and_label(Role::Button, section::TITLE);
+    h.get_by_role_and_label(Role::Button, "Select original")
+        .click();
+    h.run_plan();
+    let mut sel = selection(&s);
+    sel.sort();
+    let mut want = members.to_vec();
+    want.sort();
+    assert_eq!(sel, want);
+    select(&s, &[o]);
+    h.run_plan();
+    let undo = undo_len(&s);
+    h.get_by_role_and_label(Role::Button, "Detach").click();
+    h.run_plan();
+    assert_eq!(undo_len(&s), undo + 1);
+    assert!(outlines(&s).is_empty(), "detached");
+    assert!(h.query_by_label(section::TITLE).is_none(), "no section");
+}
+
+#[test]
+fn the_outline_sections_rows_are_reachable_in_a_small_window() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    s.lock().unwrap().prefs.panel_settings = flatcraft_engine::prefs::PanelUser::Open;
+    let a = import_square(&s);
+    let o = offset(&s, &[a], 3.0);
+    select(&s, &[o]);
+    let mut h = harness_sized(&dir, s.clone(), [900.0, 900.0], 8, |a| a);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    if let Some(rail) = h.query_by_label_contains("Open the Cut and Job panel") {
+        rail.click();
+        h.run_plan();
+    }
+    let window = h.ctx.content_rect();
+    let left = app(&h).ui.prepare.canvas_rect.right();
+    for (label, card) in section::rows() {
+        let found: Vec<_> = h
+            .query_all_by_label(label)
+            .filter(|n| n.rect().left() >= left)
+            .collect();
+        assert_eq!(found.len(), 1, "{label} in the inspector");
+        found[0].scroll_to_me();
+        h.run_plan();
+        let r = h.get_by_label(label).rect();
+        assert!(window.contains_rect(r), "{label} at {r:?} in {window:?}");
+        assert!(hover_shows(&mut h, label, &card), "{label} shows no card");
     }
 }
