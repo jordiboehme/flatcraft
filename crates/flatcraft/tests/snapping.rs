@@ -9,7 +9,7 @@
 mod common;
 use common::RunPlan;
 
-use common::prepare::{linked_copies, select, width};
+use common::prepare::{linked_copies, select, selection, width};
 use common::{
     AppHarness, app, app_mut, harness, import_square, painted, painted_texts, session, snapping_on,
     to_prepare,
@@ -162,6 +162,15 @@ fn cmd() -> Modifiers {
     }
 }
 
+/// The key that places freely: Control on macOS, Ctrl elsewhere.
+fn suspend() -> Modifiers {
+    if cfg!(target_os = "macos") {
+        Modifiers::CTRL
+    } else {
+        Modifiers::CTRL | Modifiers::COMMAND
+    }
+}
+
 #[test]
 fn a_move_snaps_the_left_edge_to_the_grid() {
     let dir = tempfile::tempdir().unwrap();
@@ -196,11 +205,11 @@ fn the_held_key_places_freely_and_letting_go_snaps_again() {
     let dir = tempfile::tempdir().unwrap();
     let (s, id, mut h, v) = square(&dir);
     snapping_on(&mut h);
-    drag(&mut h, mm(&v, 45.0, 45.0), mm(&v, 66.5, 45.0), cmd());
+    drag(&mut h, mm(&v, 45.0, 45.0), mm(&v, 66.5, 45.0), suspend());
     assert!(near(bounds(&s, id).x0, 41.5));
     // Now from 41.5: press without the key, hold it mid-drag, let go before the drop.
     drag_to(&mut h, mm(&v, 66.5, 45.0), mm(&v, 68.5, 45.0));
-    h.event(egui::Event::ModifiersChanged(cmd()));
+    h.event(egui::Event::ModifiersChanged(suspend()));
     h.hover_at(mm(&v, 86.5, 45.0));
     h.run_plan();
     assert!(
@@ -746,7 +755,7 @@ fn a_test_patterns_side_with_the_key_held_does_not_snap() {
     let dir = tempfile::tempdir().unwrap();
     let (s, id, mut h, v, page, line) = pattern_side(&dir);
     let from = mm(&v, page.x1, page.center().y);
-    drag(&mut h, from, mm(&v, line + 1.5, page.center().y), cmd());
+    drag(&mut h, from, mm(&v, line + 1.5, page.center().y), suspend());
     let after = page_of(&s, id);
     assert!(near(after.x1, line + 1.5), "{line} {after:?}");
 }
@@ -820,7 +829,7 @@ fn a_resize_with_the_key_held_does_not_snap() {
     snapping_on(&mut h);
     set_keep(&mut h, false);
     // A side handle: Cmd on a corner turns the selection instead.
-    drag(&mut h, mm(&v, 70.0, 45.0), mm(&v, 91.5, 45.0), cmd());
+    drag(&mut h, mm(&v, 70.0, 45.0), mm(&v, 91.5, 45.0), suspend());
     let b = bounds(&s, id);
     assert!(near(b.x1, 91.5) && near(b.y1, 70.0), "{b:?}");
 }
@@ -1266,7 +1275,7 @@ fn the_held_key_takes_the_guides_away_mid_drag() {
     let x = v.mm_to_screen(kurbo::Point::new(40.0, 0.0)).x;
     let c = teal(&mut h);
     assert!(upright_at(&lines_in(&h, c), x), "it snaps");
-    h.event(egui::Event::ModifiersChanged(cmd()));
+    h.event(egui::Event::ModifiersChanged(suspend()));
     h.hover_at(mm(&v, 66.0, 45.0));
     h.run_plan();
     assert!(app(&h).ui.prepare.drag.is_some(), "still dragging");
@@ -1757,4 +1766,68 @@ fn a_stickers_guide_marks_the_outline_corners() {
     };
     assert!(ticked_at(17.0) && ticked_at(73.0), "{lines:?}");
     drop_at(&mut h, mm(&v, 145.0, 45.0));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn control_held_before_the_press_places_freely() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = import_square(&s);
+    let other = square_moved(&s, 100.0, 0.0);
+    let (mut h, v) = rig(&dir, s.clone(), kurbo::Point::new(100.0, 45.0));
+    only(
+        &mut h,
+        Targets {
+            object_edges: true,
+            ..NONE
+        },
+    );
+    // Control down before the press, held to the drop: the left square
+    // lands 3.5 mm short of the other's left edge and nothing pulls it.
+    drag(
+        &mut h,
+        mm(&v, 45.0, 45.0),
+        mm(&v, 45.0 + 46.5, 45.0),
+        Modifiers::CTRL,
+    );
+    assert!(near(bounds(&s, id).x0, 66.5), "{:?}", bounds(&s, id));
+    assert!(app(&h).ui.prepare.snap_matches.is_empty());
+    assert!(near(bounds(&s, other).x0, 120.0), "the other stays");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn control_click_is_a_plain_click_on_macos() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, id, mut h, v) = square(&dir);
+    run(&s, "object.select", json!({ "ids": [] }));
+    h.run_plan();
+    assert!(selection(&s).is_empty());
+    h.event(egui::Event::ModifiersChanged(Modifiers::CTRL));
+    common::click_at(&mut h, mm(&v, 45.0, 45.0));
+    h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    h.run_plan();
+    assert!(
+        app(&h).ui.prepare.context.is_none(),
+        "no context menu opens"
+    );
+    assert_eq!(selection(&s), vec![id], "the object is selected");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn cmd_still_picks_inside_a_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let b = square_moved(&s, 100.0, 0.0);
+    run(&s, "object.group", json!({ "ids": [a, b] }));
+    run(&s, "object.select", json!({ "ids": [] }));
+    let (mut h, v) = rig(&dir, s.clone(), kurbo::Point::new(100.0, 45.0));
+    h.event(egui::Event::ModifiersChanged(cmd()));
+    common::click_at(&mut h, mm(&v, 145.0, 45.0));
+    h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    h.run_plan();
+    assert_eq!(selection(&s), vec![b]);
 }

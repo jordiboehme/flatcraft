@@ -217,7 +217,8 @@ impl Os {
 /// each system's convention: Shift keeps or frees proportions and snaps
 /// angles everywhere; Option (macOS) or Alt scales from the centre; Cmd
 /// (macOS, as in Keynote and Sketch) or Ctrl (Windows, Linux) on a corner
-/// rotates. The rotate zone needs no key. Key rows get `NONE`.
+/// rotates. Holding Control (macOS, as in Figma) or Ctrl (Windows, Linux)
+/// places freely, without snapping. The rotate zone needs no key. Key rows get `NONE`.
 ///
 /// Selecting follows the apps people know: a drag on the empty canvas
 /// draws a box that takes what is fully inside (Inkscape, LightBurn);
@@ -232,16 +233,17 @@ pub const fn drag_modifiers(os: Os, action: PrepareKey) -> Modifiers {
             Modifiers::SHIFT
         }
         PrepareKey::ScaleFromCentre | PrepareKey::Lasso => Modifiers::ALT,
-        PrepareKey::RotateOnCorner | PrepareKey::SuspendSnap => match os {
+        PrepareKey::RotateOnCorner => match os {
             Os::MacOs => Modifiers::MAC_CMD,
             Os::Windows | Os::Linux => Modifiers::CTRL,
         },
+        PrepareKey::SuspendSnap => Modifiers::CTRL,
         _ => Modifiers::NONE,
     }
 }
 
 /// The names of the modifiers `m` on `os`, joined by "+": "Cmd", "Option",
-/// "Ctrl", "Alt", "Shift". The fonts have no key symbols, so they are
+/// "Control" (macOS) or "Ctrl", "Alt", "Shift". The fonts have no key symbols, so they are
 /// words.
 pub fn modifier_names(m: Modifiers, os: Os) -> String {
     let mac = os == Os::MacOs;
@@ -250,7 +252,7 @@ pub fn modifier_names(m: Modifiers, os: Os) -> String {
         names.push("Cmd");
     }
     if m.ctrl || (!mac && m.command) {
-        names.push("Ctrl");
+        names.push(if mac { "Control" } else { "Ctrl" });
     }
     if m.shift {
         names.push("Shift");
@@ -266,10 +268,14 @@ fn drag_key(os: Os, action: PrepareKey) -> String {
     modifier_names(drag_modifiers(os, action), os)
 }
 
-/// The sentences that tell how to drag without snapping on `os`. The key
-/// counts once the drag has started: held at the press it picks inside a
+/// The sentences that tell how to drag without snapping on `os`. On macOS
+/// Control counts whenever it is held; on the other systems it counts once
+/// the drag has started, because held at the press Ctrl picks inside a
 /// group, or turns on a corner.
 pub fn suspend_sentence(os: Os) -> String {
+    if os == Os::MacOs {
+        return "To place freely, without snapping, hold Control while you drag, before or after you press. Let go of it and snapping is back. A turn never lines up with other things.".to_string();
+    }
     let key = drag_key(os, PrepareKey::SuspendSnap);
     format!(
         "To place freely, without snapping, start the drag and then press {key}. Let go of it mid-drag and snapping is back. Held before you press, {key} picks inside a group or turns on a corner instead. A turn never lines up with other things."

@@ -404,10 +404,10 @@ fn the_shortcuts_page_lists_the_handle_modifiers() {
     };
     let drags: Vec<_> = SHORTCUTS.iter().filter(|s| s.is_drag()).collect();
     assert_eq!(drags.len(), 9);
-    let (option, cmd) = if cfg!(target_os = "macos") {
-        ("Option+drag", "Cmd+drag")
+    let (option, cmd, suspend_keys) = if cfg!(target_os = "macos") {
+        ("Option+drag", "Cmd+drag", "Control+drag")
     } else {
-        ("Alt+drag", "Ctrl+drag")
+        ("Alt+drag", "Ctrl+drag", "Ctrl+drag")
     };
     let keys: Vec<String> = drags.iter().map(|s| s.keys()).collect();
     assert_eq!(
@@ -418,7 +418,7 @@ fn the_shortcuts_page_lists_the_handle_modifiers() {
             option,
             cmd,
             "Shift+drag",
-            cmd,
+            suspend_keys,
             "drag",
             option,
             "Shift+drag"
@@ -464,8 +464,13 @@ fn the_shortcuts_page_lists_the_handle_modifiers() {
     h.get_by_label(
         "While clicking, or drawing a box or lasso: flip objects in or out of the selection",
     );
-    // Cmd (Ctrl) rotates on a corner and suspends snapping.
-    assert_eq!(h.get_all_by_label(cmd).count(), 2);
+    // Cmd (Ctrl) rotates on a corner; Control (Ctrl) suspends snapping.
+    if cfg!(target_os = "macos") {
+        assert_eq!(h.get_all_by_label(cmd).count(), 1);
+        assert_eq!(h.get_all_by_label(suspend_keys).count(), 1);
+    } else {
+        assert_eq!(h.get_all_by_label(cmd).count(), 2);
+    }
     h.get_by_label("While moving or resizing: hold to place freely, without snapping");
     h.get_by_label("While dragging a handle: scale from the centre");
     h.get_by_label("Drag just outside a corner of the selection: rotate it");
@@ -485,7 +490,7 @@ fn each_system_has_its_own_drag_modifiers() {
     assert_eq!(name(Os::MacOs, RotateOnCorner), "Cmd");
     assert_eq!(name(Os::Windows, RotateOnCorner), "Ctrl");
     assert_eq!(name(Os::Linux, RotateOnCorner), "Ctrl");
-    assert_eq!(name(Os::MacOs, SuspendSnap), "Cmd");
+    assert_eq!(name(Os::MacOs, SuspendSnap), "Control");
     assert_eq!(name(Os::Windows, SuspendSnap), "Ctrl");
     assert_eq!(name(Os::Linux, SuspendSnap), "Ctrl");
     assert_eq!(name(Os::MacOs, ScaleFromCentre), "Option");
@@ -501,16 +506,20 @@ fn each_system_has_its_own_drag_modifiers() {
             help::drag_modifiers(os, RotateOnCorner)
         );
     }
-    // The Mac table uses the Command key itself, the others Ctrl.
-    assert!(help::drag_modifiers(Os::MacOs, SuspendSnap).mac_cmd);
+    // The Mac table uses the Command key to rotate and Control to place
+    // freely, the others Ctrl for both.
+    assert!(help::drag_modifiers(Os::MacOs, RotateOnCorner).mac_cmd);
+    assert_eq!(
+        help::drag_modifiers(Os::MacOs, SuspendSnap),
+        Modifiers::CTRL
+    );
     assert_eq!(
         help::drag_modifiers(Os::Windows, SuspendSnap),
         Modifiers::CTRL
     );
-    assert!(
-        help::handle_card(Os::MacOs)
-            .contains("To place freely, without snapping, start the drag and then press Cmd.")
-    );
+    assert!(help::handle_card(Os::MacOs).contains(
+        "To place freely, without snapping, hold Control while you drag, before or after you press."
+    ));
     assert!(
         help::select_card(Os::Windows)
             .contains("To place freely, without snapping, start the drag and then press Ctrl.")
@@ -671,4 +680,30 @@ fn the_shortcuts_page_lists_going_inside_and_out() {
     h.get_by_label(rows[0].what);
     h.get_by_label(rows[1].what);
     h.get_by_label(select_all[1].what);
+}
+
+#[test]
+fn control_skips_snapping_on_macos() {
+    use help::{Os, PrepareKey, drag_modifiers, modifier_names, suspend_sentence};
+    assert_eq!(
+        drag_modifiers(Os::MacOs, PrepareKey::SuspendSnap),
+        Modifiers::CTRL
+    );
+    assert_eq!(
+        drag_modifiers(Os::MacOs, PrepareKey::RotateOnCorner),
+        Modifiers::MAC_CMD
+    );
+    assert_eq!(
+        drag_modifiers(Os::Windows, PrepareKey::SuspendSnap),
+        Modifiers::CTRL
+    );
+    assert_eq!(modifier_names(Modifiers::CTRL, Os::MacOs), "Control");
+    assert_eq!(modifier_names(Modifiers::CTRL, Os::Windows), "Ctrl");
+    let mac = suspend_sentence(Os::MacOs);
+    assert!(
+        mac.contains("hold Control while you drag, before or after you press"),
+        "{mac}"
+    );
+    assert!(!mac.contains("Cmd") && !mac.contains('\u{2014}'));
+    assert!(suspend_sentence(Os::Linux).contains("start the drag and then press Ctrl"));
 }

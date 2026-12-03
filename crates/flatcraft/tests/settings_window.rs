@@ -621,8 +621,13 @@ fn the_keyboard_page_lists_the_drag_modifiers() {
     };
     // Option (Alt) scales from the centre and starts a lasso.
     assert_eq!(h.get_all_by_label(option).count(), 2);
-    // Cmd (Ctrl) rotates on a corner and suspends snapping.
-    assert_eq!(h.get_all_by_label(cmd).count(), 2);
+    // Cmd (Ctrl) rotates on a corner; Control (Ctrl) suspends snapping.
+    if cfg!(target_os = "macos") {
+        assert_eq!(h.get_all_by_label(cmd).count(), 1);
+        assert_eq!(h.get_all_by_label("Control+drag").count(), 1);
+    } else {
+        assert_eq!(h.get_all_by_label(cmd).count(), 2);
+    }
     h.get_by_label("While moving or resizing: hold to place freely, without snapping");
     h.get_by_label("Start a drag on the empty mat: draw a lasso, it selects all it touches");
     h.get_by_label("While dragging a corner handle: rotate instead of resize");
