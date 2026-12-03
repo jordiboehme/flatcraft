@@ -1205,6 +1205,39 @@ fn position_fields_in_the_inspector_apply_like_the_ribbon() {
 }
 
 #[test]
+fn typed_width_and_height_keep_the_top_left_in_the_inspector() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = window(&dir, 1400.0, |s| {
+        let id = selection_all(s)[0];
+        run(s, "object.select", json!({ "ids": [id] }));
+        s.lock()
+            .unwrap()
+            .prefs
+            .panel_sections
+            .insert(object::POSITION.into(), true);
+    });
+    let id = selection_all(&s)[0];
+    let before = snap(&mut h).box_of(&[id]).unwrap();
+    for (label, text) in [("Width", "100"), ("Height", "30")] {
+        in_inspector(&h, label)[0].click();
+        h.run_plan();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+        h.run_plan();
+        h.event(egui::Event::Text(text.into()));
+        h.run_plan();
+        h.key_press(Key::Enter);
+        h.run_plan();
+        let b = snap(&mut h).box_of(&[id]).unwrap();
+        assert!(
+            (b.x0 - before.x0).abs() < 1e-6 && (b.y0 - before.y0).abs() < 1e-6,
+            "{label}: {before:?} {b:?}"
+        );
+    }
+    let b = snap(&mut h).box_of(&[id]).unwrap();
+    assert!((b.height() - 30.0).abs() < 1e-6, "{b:?}");
+}
+
+#[test]
 fn object_overcut_follows_the_material_until_it_is_set() {
     let dir = tempfile::tempdir().unwrap();
     let (s, mut h) = window(&dir, 1400.0, |s| {

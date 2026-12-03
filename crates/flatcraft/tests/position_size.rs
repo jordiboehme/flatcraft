@@ -357,7 +357,7 @@ fn a_typed_width_stretches_two_straight_objects() {
 }
 
 #[test]
-fn typed_width_keeps_the_top_left_in_the_ribbon_and_the_inspector() {
+fn typed_width_and_height_keep_the_top_left_in_the_ribbon() {
     let dir = tempfile::tempdir().unwrap();
     let (s, id, mut h, _) = square(&dir);
     run(

@@ -578,7 +578,7 @@ fn size_action(f: &Fields, edit: &FieldEdit, v: f64) -> Option<Action> {
         SizeField::Angle => json!({ "ids": ids, "angle_deg": v }),
         SizeField::Y => json!({ "ids": ids, "y_mm": v }),
         SizeField::Percent if v > 0.0 => {
-            // Each object scales about its own centre when the switch is on.
+            // Each object scales from its own top-left corner when the switch is on.
             json!({ "ids": ids, "factor": v / 100.0, "group": !single && !f.each, "anchor": "top_left" })
         }
         SizeField::Width | SizeField::Height if v > 0.0 => {

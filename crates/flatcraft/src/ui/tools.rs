@@ -85,7 +85,7 @@ pub const GROUPS: [GroupDef; 8] = [
         tab: RibbonTab::Layout,
         title: "Transform",
         icon: Icon::Transform,
-        description: "Move, turn and flip the selection by exact amounts; scale it in the Position and size fields. The Each object switch decides how scale, rotate and mirror work on several objects: each about its own centre, or the selection as one piece. Moving always moves the selection as one piece. Pin the ones you use most to the ribbon.",
+        description: "Move, turn and flip the selection by exact amounts; scale it in the Position and size fields. The Each object switch decides how scale, rotate and mirror work on several objects: each on its own (scale from its own top-left corner, rotate and mirror about its own centre), or the selection as one piece. Moving always moves the selection as one piece. Pin the ones you use most to the ribbon.",
         fold: fold(3, Some(8)),
     },
     GroupDef {
@@ -1802,7 +1802,7 @@ impl Setting {
             Setting::LassoTool => LASSO_CARD.as_str(),
             Setting::Angle => ANGLE_CARD.as_str(),
             Setting::EachObject => {
-                "Separate shapes (on): the Rotate and Mirror buttons and the % field work on each selected object about its own centre. One dashed frame (off): the selection moves as one piece, like Voltron. A group always counts as one object and turns about its own centre. The Angle field sets the angle of each object on its own, and a group turns as one piece to its own angle. Turning by hand on the mat always turns the selection as one piece."
+                "Separate shapes (on): the Rotate and Mirror buttons and the % field work on each selected object, the % field from its own top-left corner and the others about its own centre. One dashed frame (off): the selection moves as one piece, like Voltron. A group always counts as one object and turns about its own centre. The Angle field sets the angle of each object on its own, and a group turns as one piece to its own angle. Turning by hand on the mat always turns the selection as one piece."
             }
             Setting::Search => {
                 "Type a few letters of what you want to do, then pick it from the list or press Enter."
