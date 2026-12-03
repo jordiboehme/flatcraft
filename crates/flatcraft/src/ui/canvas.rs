@@ -1655,12 +1655,14 @@ pub(crate) fn draw_objects(
             continue;
         }
         let will_be_uncut = uncut.contains(&o.id);
-        // Inside an object, every other object waits outside, faint.
+        // Inside an object, every other object waits outside, faint, and
+        // the object inside shows its own shapes, not what is cut of it
+        // (a weld it is part of draws nothing for it).
         let waits = snap.inside.as_ref().is_some_and(|v| v.id != o.id);
         let look = looks
             .as_ref()
             .and_then(|l| l.get(&o.id))
-            .filter(|_| !will_be_uncut && !waits);
+            .filter(|_| !will_be_uncut && snap.inside.is_none());
         let drag = extra(o.id);
         // A greyed original is drawn faint, with or without a cut
         // geometry: its outline is cut instead.

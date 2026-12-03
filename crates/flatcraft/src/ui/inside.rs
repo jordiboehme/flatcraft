@@ -520,6 +520,11 @@ pub fn banner(
     let mut leave_to: Option<u64> = None;
     let mut clear = false;
     let mut done = false;
+    let frame = egui::Frame::new()
+        .fill(t.surface)
+        .stroke(egui::Stroke::new(1.0, t.accent_prepare))
+        .corner_radius(t.radius)
+        .inner_margin(metrics::CARD_PAD);
     let shown = egui::Area::new(egui::Id::unique("flatcraft-inside-banner"))
         .order(egui::Order::Middle)
         .pivot(egui::Align2::CENTER_TOP)
@@ -530,15 +535,13 @@ pub fn banner(
         .constrain_to(rect)
         .show(ui.ctx(), |ui| {
             ui.style_mut().override_font_id = Some(metrics::body());
-            egui::Frame::new()
-                .fill(t.surface)
-                .stroke(egui::Stroke::new(1.0, t.accent_prepare))
-                .corner_radius(t.radius)
-                .inner_margin(metrics::CARD_PAD)
+            frame
                 .show(ui, |ui| {
                     ui.set_max_width(rect.width() - 2.0 * metrics::SPACE_8);
+                    // Last frame's outer rect, less the frame's padding
+                    // and line on both sides: the same content width.
                     if let Some(r) = rests {
-                        ui.set_min_width(r.width() - 2.0 * metrics::CARD_PAD);
+                        ui.set_min_width(r.width() - frame.total_margin().sum().x);
                     }
                     ui.horizontal(|ui| {
                         for (id, name) in &v.groups {

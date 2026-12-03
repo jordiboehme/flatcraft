@@ -1107,3 +1107,24 @@ fn going_inside_without_moving_the_pointer_takes_the_handles_away() {
     drag(&mut h, corner, corner - egui::vec2(20.0, 20.0));
     assert!((width(&s, donkey) - before).abs() < 1e-9);
 }
+
+#[test]
+fn the_banner_keeps_its_width_while_the_pointer_rests_on_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, _) = donkey_and_square(&dir);
+    let mut h = rig(&dir, &s, donkey);
+    go_inside(&mut h, &s, donkey);
+    // A wide hover line first, then the pointer on the banner.
+    h.hover_at(at(&h, &s, donkey, 40.0, 43.0));
+    h.run_plan();
+    let banner = app(&h).ui.prepare.banner_rect.unwrap();
+    h.hover_at(banner.left_center() + egui::vec2(2.0, 0.0));
+    h.run_plan();
+    let width = app(&h).ui.prepare.banner_rect.unwrap().width();
+    for _ in 0..10 {
+        h.step();
+    }
+    h.run_plan();
+    let now = app(&h).ui.prepare.banner_rect.unwrap().width();
+    assert!((now - width).abs() < 0.5, "{width} became {now}");
+}

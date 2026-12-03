@@ -8,6 +8,7 @@ mod common;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use common::RunPlan;
 use common::{
     AppHarness, app, app_mut, click_at, harness, harness_with, import_square, session, to_prepare,
     wait_for_workers,
@@ -659,4 +660,49 @@ fn the_canvas_and_the_plan_build_one_cold_cut_geometry() {
         (st.doc().id(), st.doc().revision(), st.profiles.revision())
     };
     assert_eq!(flatcraft_engine::job::cut_builds(key), 1);
+}
+
+/// The boxes, in mat mm, of the canvas's lines in the cut colour.
+fn cut_boxes(h: &AppHarness) -> Vec<kurbo::Rect> {
+    cut_lines(h)
+        .into_iter()
+        .filter(|l| !l.is_empty())
+        .map(|l| {
+            l.iter()
+                .fold(kurbo::Rect::from_points(l[0], l[0]), |r, p| r.union_pt(*p))
+        })
+        .collect()
+}
+
+fn near(a: kurbo::Rect, b: kurbo::Rect) -> bool {
+    (a.x0 - b.x0).abs() < 0.1
+        && (a.y0 - b.y0).abs() < 0.1
+        && (a.x1 - b.x1).abs() < 0.1
+        && (a.y1 - b.y1).abs() < 0.1
+}
+
+#[test]
+fn inside_a_merged_outline_the_object_shows_its_own_lines() {
+    for (k, own) in [
+        (1, kurbo::Rect::new(45.0, 45.0, 95.0, 95.0)),
+        (0, kurbo::Rect::new(20.0, 20.0, 70.0, 70.0)),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let ids = overlapping(&s, "merged_outline");
+        let mut h = ready(&dir, s.clone());
+        exec(&s, "object.select", json!({ "ids": [ids[k]] }));
+        h.run_plan();
+        h.key_press(egui::Key::Enter);
+        h.run_plan();
+        wait_for_workers(&mut h);
+        assert_eq!(
+            app(&h).ui.prepare.inside.as_ref().map(|i| i.id),
+            Some(ids[k])
+        );
+        // Its own square, and no line of the weld: the others wait faint.
+        let boxes = cut_boxes(&h);
+        assert!(boxes.iter().any(|b| near(*b, own)), "{k}: {boxes:?}");
+        assert!(boxes.iter().all(|b| near(*b, own)), "{k}: {boxes:?}");
+    }
 }

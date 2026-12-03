@@ -924,7 +924,7 @@ pub const HIDDEN_NOTE_CARD: &str = "Some shapes of this object are hidden, so th
 
 /// Why a row is dimmed while one is inside the object `name`.
 pub fn waits_why(name: &str) -> String {
-    format!("You are inside '{name}'. A click here leaves it and picks this row.")
+    format!("You are inside '{name}'. A click here leaves it.")
 }
 
 /// A short dim note after a row's name, with its card.
