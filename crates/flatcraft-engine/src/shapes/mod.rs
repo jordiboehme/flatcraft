@@ -24,5 +24,7 @@
 pub mod apply;
 pub mod index;
 pub mod matching;
+pub mod rebuild;
 
 pub use index::{compute, index_of, subpaths};
+pub use rebuild::{rebuild, rebuild_all};

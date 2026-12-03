@@ -66,3 +66,90 @@ pub fn import_svg(s: &mut Session, name: &str, svg: &str) -> u64 {
         .as_u64()
         .unwrap()
 }
+
+/// Puts the edit of the ring `r` names straight into object `id`'s shape
+/// edits, keyed by the index of its base geometry, then renames the object
+/// to its own name so the end of the command writes the edited geometry.
+/// An edit that is identity and shown is removed. For tests that need an
+/// edit without the shape commands.
+pub fn put_edit(
+    s: &mut Session,
+    id: u64,
+    r: flatcraft_core::shapes::ShapeRef,
+    affine: [f64; 6],
+    hidden: bool,
+) {
+    use flatcraft_core::shapes::{ShapeEdit, ShapeEdits, is_identity};
+    let o = s
+        .doc_mut()
+        .document
+        .get_mut(flatcraft_core::document::ObjectId(id))
+        .unwrap();
+    let base = base_of(o);
+    let index = flatcraft_engine::shapes::index_of(&base);
+    let ring = index.rings[index.ring_of(r).expect("no such shape")].key;
+    let shapes = o.shapes.get_or_insert_with(|| ShapeEdits {
+        edits: Vec::new(),
+        basis: Default::default(),
+    });
+    shapes.edits.retain(|e| e.ring != ring);
+    if hidden || !is_identity(&affine) {
+        shapes.edits.push(ShapeEdit {
+            ring,
+            affine,
+            hidden,
+        });
+    }
+    let name = o.name.clone();
+    run(
+        s,
+        "object.rename",
+        serde_json::json!({ "id": id, "name": name }),
+    );
+}
+
+/// The base geometry of `o`: the one its edits were last built on, else
+/// its geometry.
+pub fn base_of(
+    o: &flatcraft_core::document::Object,
+) -> std::sync::Arc<Vec<flatcraft_core::geometry::CutPath>> {
+    o.shapes
+        .as_ref()
+        .and_then(|s| s.basis.0.as_ref())
+        .map_or_else(|| o.geometry.clone(), |b| b.base.clone())
+}
+
+/// Per ring of the base geometry, its flattened points placed on the mat,
+/// read through the last build's `ring_map`; empty for a hidden ring.
+/// Without edits the geometry is the base, ring for ring.
+pub fn placed_rings(s: &Session, id: u64) -> Vec<Vec<kurbo::Point>> {
+    use flatcraft_engine::shapes::subpaths;
+    let o = s
+        .doc()
+        .document
+        .get(flatcraft_core::document::ObjectId(id))
+        .unwrap();
+    let index = flatcraft_engine::shapes::index_of(&base_of(o));
+    let placement = o.transform.affine(o.local_bounds);
+    let mut out = vec![Vec::new(); index.rings.len()];
+    let built = o.shapes.as_ref().and_then(|s| s.basis.0.as_ref());
+    for (p, cut) in o.geometry.iter().enumerate() {
+        for (sub, (part, _)) in subpaths(&cut.path).into_iter().enumerate() {
+            let ring = match built {
+                Some(b) => b.ring_map[p][sub],
+                None => index
+                    .rings
+                    .iter()
+                    .position(|r| r.path == p && r.sub == sub)
+                    .unwrap(),
+            };
+            let mut points = Vec::new();
+            kurbo::flatten(&(placement * part), 0.01, |el| match el {
+                kurbo::PathEl::MoveTo(a) | kurbo::PathEl::LineTo(a) => points.push(a),
+                _ => {}
+            });
+            out[ring] = points;
+        }
+    }
+    out
+}

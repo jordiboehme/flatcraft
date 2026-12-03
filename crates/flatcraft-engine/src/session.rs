@@ -1329,20 +1329,24 @@ impl Session {
             return Err(internal_error(command.id()));
         };
         if result.is_ok() {
-            // Linked outlines follow their sources; one whose last source
-            // is gone is a plain shape now, and the reply says so.
-            // A panic here is a panic of the command: the document goes
-            // back to how it was.
+            // Objects with shape edits get their edited geometry, before
+            // linked outlines follow their sources, so an outline follows
+            // an edit in the same undo step. An edit that is not found on
+            // a new base is reset, and the reply says so. Linked outlines
+            // follow; one whose last source is gone is a plain shape now,
+            // and the reply says so too. A panic here is a panic of the
+            // command: the document goes back to how it was.
             let document = &mut self.docs[index].document;
-            let followed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let passes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let resets = crate::shapes::rebuild_all(document);
                 let followed = crate::offset::follow::follow(document);
                 #[cfg(test)]
                 if tests::PANIC_IN_FOLLOW.with(std::cell::Cell::get) {
                     panic!("test: the follow pass panics after it ran");
                 }
-                followed
+                (resets, followed)
             }));
-            let Ok(followed) = followed else {
+            let Ok((resets, followed)) = passes else {
                 let state = &mut self.docs[index];
                 state.restore_document(before);
                 state.prune_selection();
@@ -1353,6 +1357,14 @@ impl Session {
             {
                 let ids: Vec<u64> = followed.detached.iter().map(|id| id.0).collect();
                 reply.insert("detached_outlines".into(), serde_json::json!(ids));
+            }
+            if !resets.is_empty()
+                && let Ok(serde_json::Value::Object(reply)) = &mut result
+            {
+                reply.insert(
+                    crate::shapes::rebuild::RESET_KEY.into(),
+                    crate::shapes::rebuild::reset_json(&resets),
+                );
             }
             // A group of one is no group, and members never drift apart:
             // the one place every document change passes. Every open
