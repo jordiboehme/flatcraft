@@ -1054,3 +1054,27 @@ fn an_outline_keeps_its_cut_mode_but_takes_an_overcut() {
         Some(1.0)
     );
 }
+
+#[test]
+fn a_straight_line_with_an_outline_scales_by_a_factor() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="10mm" viewBox="0 0 40 10"><path d="M0 5 H40" stroke="black" fill="none"/></svg>"#;
+    let a = run(
+        &mut s,
+        "object.import_svg",
+        json!({ "name": "line", "svg": svg }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let o = offset(&mut s, &[a], 2.0);
+    let (la, lo) = (placed_box(&s, a), placed_box(&s, o));
+    assert!(la.height() < 1e-9, "a straight line: {la:?}");
+    run(&mut s, "object.scale", json!({ "ids": [o], "factor": 2.0 }));
+    // The line has no height, so the factor alone sizes that way; the
+    // outline keeps its 2 mm around the line.
+    let (na, no) = (placed_box(&s, a), placed_box(&s, o));
+    assert!((na.width() - 2.0 * la.width()).abs() < 0.01, "{la:?} -> {na:?}");
+    assert!((no.width() - (na.width() + 4.0)).abs() < 0.05, "{lo:?} -> {no:?}");
+    assert!(no.width() <= 2.0 * lo.width() + 0.01, "{lo:?} -> {no:?}");
+}

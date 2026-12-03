@@ -1824,8 +1824,17 @@ fn scale_group(
         // Uniform, the shown box fits inside the factor times its size.
         Some(f) if mx.abs() <= 1e-12 && my.abs() <= 1e-12 => (f, f),
         Some(f) => {
-            let rw = ratio(Some(f * shown.width()), old.width(), mx, "width")?;
-            let rh = ratio(Some(f * shown.height()), old.height(), my, "height")?;
+            // A side with no size (a straight line) has nothing to fit:
+            // the factor alone sizes it.
+            let by = |have: f64, size: f64, margin: f64, what: &str| {
+                if have <= 1e-12 {
+                    Ok(Some(f))
+                } else {
+                    ratio(Some(f * size), have, margin, what)
+                }
+            };
+            let rw = by(old.width(), shown.width(), mx, "width")?;
+            let rh = by(old.height(), shown.height(), my, "height")?;
             let f = match (rw, rh) {
                 (Some(a), Some(b)) => a.min(b),
                 (Some(a), None) | (None, Some(a)) => a,

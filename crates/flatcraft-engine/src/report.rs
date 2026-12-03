@@ -1461,19 +1461,28 @@ fn outline_issues(o: &JobObject, limits: &Limits) -> Vec<Issue> {
     out
 }
 
+/// Why nothing is left of an outline: only an inside distance eats a
+/// shape up; outside, the original itself has nothing to outline.
+fn vanished_hint(f: &crate::job::OutlineFacts) -> String {
+    let original = quoted(&f.source_name);
+    if f.side != flatcraft_core::offset::Side::Inside {
+        return format!("{original} has nothing left to outline.");
+    }
+    format!(
+        "{} inside is more than half of the narrowest part of {original}. Use a smaller distance or Outside. Until then nothing of {original} is cut either.",
+        mm(f.distance_mm)
+    )
+}
+
 /// The issue of an outline that nothing is left of.
 fn vanished_issue(o: &JobObject, f: &crate::job::OutlineFacts) -> Issue {
-    let original = quoted(&f.source_name);
     Issue {
         code: Code::OffsetVanished,
         severity: Severity::Warning,
         object_ids: vec![o.id.0],
         paths: 0,
         message: format!("Nothing is left of the outline {}.", quoted(&o.name)),
-        hint: format!(
-            "{} inside is more than half of the narrowest part of {original}. Use a smaller distance or Outside. Until then nothing of {original} is cut either.",
-            mm(f.distance_mm)
-        ),
+        hint: vanished_hint(f),
         fixes: vec![Fix {
             label: "Delete the outline".into(),
             description: "Removes the empty outline. The original is cut again.".into(),
@@ -2629,6 +2638,27 @@ pub(crate) mod tests {
     }
 
     use super::*;
+
+    /// Only an inside outline blames its distance; outside or both ways
+    /// the original has nothing to outline.
+    #[test]
+    fn a_vanished_outline_says_what_is_true_for_its_side() {
+        use flatcraft_core::offset::Side;
+        let facts = |side| crate::job::OutlineFacts {
+            sources: Vec::new(),
+            source_name: "star".into(),
+            distance_mm: 3.0,
+            side,
+            vanished: true,
+            parts_lost: 0,
+        };
+        let inside = vanished_hint(&facts(Side::Inside));
+        assert!(inside.contains("inside is more than half"), "{inside}");
+        for side in [Side::Outside, Side::Both] {
+            let hint = vanished_hint(&facts(side));
+            assert_eq!(hint, "'star' has nothing left to outline.");
+        }
+    }
 
     /// A huge coordinate saturates the cell numbers: the box is compared
     /// with every other one instead of overflowing or walking all cells.
