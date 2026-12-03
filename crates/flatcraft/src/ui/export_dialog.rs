@@ -52,6 +52,9 @@ pub const NO_OBJECTS: &str = "There is nothing to export yet. Import a design fi
 /// Why: every object in scope is hidden.
 pub const ALL_HIDDEN: &str =
     "Hidden objects are never exported, as they are never cut. Show them first.";
+/// Why: every visible object in scope is an original its linked outline
+/// greys. Including the skipped ones does not change that.
+pub const ALL_GREYED: &str = "These originals are greyed out: their outline is cut and exported instead. Select the outline too, or switch on 'Cut the original too' on it.";
 /// Why: every visible object in scope is skipped and the box is off.
 pub const ALL_SKIPPED: &str = "These objects are set to Skip cutting. Tick \"Include objects that are not cut\" to export them anyway.";
 /// Why the checkbox is dimmed.
@@ -108,30 +111,57 @@ impl ExportDialog {
     }
 }
 
-/// The objects of `snap` in `scope`: (visible, cut_enabled) of each.
-fn in_scope(snap: &Snapshot, scope: ExportScope) -> Vec<(bool, bool)> {
+/// One object as export sees it: shown, its Cut switch (the person's,
+/// which "Include objects that are not cut" overrides), and greyed by a
+/// linked outline (never exported), as `export::is_exported` takes them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Exportable {
+    pub visible: bool,
+    pub cut_enabled: bool,
+    pub greyed: bool,
+}
+
+impl Exportable {
+    pub fn of(o: &super::prepare::ObjView) -> Self {
+        Self {
+            visible: o.visible,
+            cut_enabled: o.cut_enabled,
+            greyed: o.greyed_by.is_some(),
+        }
+    }
+
+    /// Set to Skip cutting by the person: the box would export it.
+    fn skipped(self) -> bool {
+        self.visible && !self.cut_enabled && !self.greyed
+    }
+}
+
+/// The objects of `snap` in `scope`.
+fn in_scope(snap: &Snapshot, scope: ExportScope) -> Vec<Exportable> {
     snap.objects
         .iter()
         .filter(|o| scope == ExportScope::All || snap.selection.contains(&o.id))
-        .map(|o| (o.visible, o.cut_enabled))
+        .map(Exportable::of)
         .collect()
 }
 
-/// Why nothing of these objects (visible, cut_enabled) would be exported,
-/// or `None` when something would.
-pub fn why_nothing(objects: &[(bool, bool)], include_skipped: bool) -> Option<&'static str> {
+/// Why nothing of these objects would be exported, or `None` when
+/// something would.
+pub fn why_nothing(objects: &[Exportable], include_skipped: bool) -> Option<&'static str> {
     use flatcraft_engine::export::is_exported;
     if objects.is_empty() {
         return Some(NO_OBJECTS);
     }
     if objects
         .iter()
-        .any(|(v, c)| is_exported(*v, *c, include_skipped, false))
+        .any(|o| is_exported(o.visible, o.cut_enabled, include_skipped, o.greyed))
     {
         return None;
     }
-    if objects.iter().all(|(v, _)| !v) {
+    if objects.iter().all(|o| !o.visible) {
         Some(ALL_HIDDEN)
+    } else if objects.iter().all(|o| !o.visible || o.greyed) {
+        Some(ALL_GREYED)
     } else {
         Some(ALL_SKIPPED)
     }
@@ -151,10 +181,10 @@ pub fn menu_why(snap: Option<&Snapshot>) -> Option<&'static str> {
 
 /// Why "Export selected..." is dimmed for the objects `ids`.
 pub fn selected_why(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
-    let objects: Vec<(bool, bool)> = ids
+    let objects: Vec<Exportable> = ids
         .iter()
         .filter_map(|id| snap.object(*id))
-        .map(|o| (o.visible, o.cut_enabled))
+        .map(Exportable::of)
         .collect();
     why_nothing(&objects, true)
 }
@@ -231,7 +261,7 @@ fn controls(
     });
     ui.add_space(metrics::SPACE_4);
     let objects = in_scope(snap, d.scope);
-    let any_skipped = objects.iter().any(|(v, c)| *v && !*c);
+    let any_skipped = objects.iter().any(|o| o.skipped());
     let why = (!any_skipped).then_some(NOTHING_SKIPPED);
     let r = ui.add_enabled(
         why.is_none(),
@@ -254,11 +284,41 @@ mod tests {
 
     #[test]
     fn nothing_says_why() {
+        let o = |v: bool, c: bool, g: bool| Exportable {
+            visible: v,
+            cut_enabled: c,
+            greyed: g,
+        };
         assert_eq!(why_nothing(&[], false), Some(NO_OBJECTS));
-        assert_eq!(why_nothing(&[(false, true)], true), Some(ALL_HIDDEN));
-        assert_eq!(why_nothing(&[(true, false)], false), Some(ALL_SKIPPED));
-        assert_eq!(why_nothing(&[(true, false)], true), None);
-        assert_eq!(why_nothing(&[(false, true), (true, true)], false), None);
+        assert_eq!(
+            why_nothing(&[o(false, true, false)], true),
+            Some(ALL_HIDDEN)
+        );
+        assert_eq!(
+            why_nothing(&[o(true, false, false)], false),
+            Some(ALL_SKIPPED)
+        );
+        assert_eq!(why_nothing(&[o(true, false, false)], true), None);
+        assert_eq!(
+            why_nothing(&[o(false, true, false), o(true, true, false)], false),
+            None
+        );
+        // A greyed original is never exported, also with the skipped ones.
+        assert_eq!(why_nothing(&[o(true, true, true)], true), Some(ALL_GREYED));
+        assert_eq!(
+            why_nothing(&[o(true, true, true), o(false, true, false)], true),
+            Some(ALL_GREYED)
+        );
+        // A skipped one beside it: the box exports that one.
+        assert_eq!(
+            why_nothing(&[o(true, true, true), o(true, false, false)], false),
+            Some(ALL_SKIPPED)
+        );
+        assert_eq!(
+            why_nothing(&[o(true, true, true), o(true, false, false)], true),
+            None
+        );
+        assert!(!o(true, false, true).skipped(), "greyed, not skipped");
     }
 
     #[test]
@@ -278,6 +338,7 @@ mod tests {
             NO_OBJECTS,
             ALL_HIDDEN,
             ALL_SKIPPED,
+            ALL_GREYED,
             NOTHING_SKIPPED,
             NOTHING_SELECTED,
             INCLUDE_HINT,

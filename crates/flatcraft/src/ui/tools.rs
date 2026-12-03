@@ -1102,9 +1102,11 @@ impl Tool {
             Act::Reload => ribbon::reload_ids(snap)
                 .is_none()
                 .then_some("Select an object imported from a file first. Only those have a file to read again."),
-            Act::Copies | Act::RectangularPattern => {
-                (n != 1).then_some("Select one object first. The pattern copies one object at a time.")
-            }
+            // An original and its outline are copied as one.
+            Act::Copies | Act::RectangularPattern => snap
+                .copies_unit(ids)
+                .is_none()
+                .then_some("Select one object first. The pattern copies one object at a time."),
             Act::Align(_, AlignTo::Selection) => {
                 (n < 2).then_some("Select 2 or more objects first. They line up with each other.")
             }
@@ -1268,7 +1270,7 @@ pub fn kept_waste_blocked(snap: &Snapshot) -> Option<&'static str> {
         Some(
             "Nothing can be planned yet: import something first. Then this shows what you keep and what is waste.",
         )
-    } else if !snap.objects.iter().any(|o| o.visible && o.cut_enabled) {
+    } else if !snap.objects.iter().any(|o| o.is_cut()) {
         Some(
             "Nothing can be planned yet: every object is hidden or skipped. Show an object or turn its cut back on first.",
         )

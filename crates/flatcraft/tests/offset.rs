@@ -1,0 +1,362 @@
+//! Outlines in the window: a greyed original is drawn faint with its
+//! reason, every "is it cut" question goes through the engine's rule, an
+//! outline moves along with its dragged sources (and they with it), and
+//! an outline's box turns but has no scale handles.
+
+mod common;
+
+use common::prepare::*;
+use common::*;
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable as _;
+use flatcraft::ui::prepare::{self, Drag};
+use flatcraft::ui::{arrange, canvas, cutview, export_dialog};
+use flatcraft_engine::session::Origin;
+use flatcraft_mcp::SharedSession;
+use serde_json::{Value, json};
+
+fn run(s: &SharedSession, id: &str, params: Value) -> Value {
+    s.lock().unwrap().execute(id, params, Origin::User).unwrap()
+}
+
+/// Runs `object.offset` on `ids` at `d` mm and returns the first outline.
+fn offset(s: &SharedSession, ids: &[u64], d: f64) -> u64 {
+    run(s, "object.offset", json!({ "ids": ids, "distance_mm": d }))["created"][0]
+        .as_u64()
+        .unwrap()
+}
+
+fn snap(h: &mut AppHarness) -> prepare::Snapshot {
+    let ctx = h.ctx.clone();
+    prepare::snapshot(app_mut(h), &ctx)
+}
+
+#[test]
+fn a_greyed_original_is_faint_and_its_card_names_the_outline() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let o = offset(&s, &[a], 3.0);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    let snap = snap(&mut h);
+    assert_eq!(snap.object(a).unwrap().greyed_by, Some(o));
+    assert!(!snap.object(a).unwrap().is_cut() && snap.object(a).unwrap().cut_enabled);
+    assert!(snap.object(o).unwrap().is_outline() && snap.object(o).unwrap().is_cut());
+    assert_eq!(
+        snap.nothing_cut.get(&a).unwrap(),
+        &cutview::greyed_reason("square outline")
+    );
+    assert!(!snap.nothing_cut.contains_key(&o));
+}
+
+#[test]
+fn a_greyed_original_is_drawn_faint_and_dashed() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    offset(&s, &[a], 3.0);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    // The original's square is drawn only as dashes: no closed line along
+    // its edge.
+    let r = screen_bounds(&h, &s, a);
+    assert!(
+        object_paths(&h, r).iter().all(|p| !p.closed),
+        "a greyed original is dashed"
+    );
+    assert_eq!(app(&h).ui.prepare.canvas_drawn.faint, 1);
+}
+
+#[test]
+fn a_click_inside_an_outside_outline_picks_the_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let o = offset(&s, &[a], 3.0);
+    select_none(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    let centre = screen_bounds(&h, &s, a).center();
+    click_at(&mut h, centre);
+    assert_eq!(selection(&s), vec![a]);
+    // On the outline's line: the outline. A quarter down its side, away
+    // from the handles of the selected original.
+    let r = screen_bounds(&h, &s, o);
+    let line = egui::pos2(r.left(), r.top() + r.height() / 4.0);
+    click_at(&mut h, line);
+    assert_eq!(selection(&s), vec![o]);
+}
+
+#[test]
+fn the_outline_of_a_dragged_source_moves_along() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let o = offset(&s, &[a], 3.0);
+    let b = square_at(&s, 80.0);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    let snap = snap(&mut h);
+    let drag = Drag::Move {
+        doc_id: snap.doc_id,
+        ids: vec![a],
+        start: kurbo::Point::new(0.0, 0.0),
+        current: kurbo::Point::new(12.0, 5.0),
+        offset: kurbo::Vec2::ZERO,
+    };
+    let want = kurbo::Affine::translate((12.0, 5.0));
+    assert_eq!(canvas::drag_preview(Some(&drag), &snap, o), Some(want));
+    assert_eq!(canvas::drag_preview(Some(&drag), &snap, b), None);
+    let back = Drag::Move {
+        doc_id: snap.doc_id,
+        ids: vec![o],
+        start: kurbo::Point::ORIGIN,
+        current: kurbo::Point::new(12.0, 5.0),
+        offset: kurbo::Vec2::ZERO,
+    };
+    assert_eq!(
+        canvas::drag_preview(Some(&back), &snap, a),
+        Some(want),
+        "and the other way round"
+    );
+    assert_eq!(snap.followers(&[a]), vec![a, o]);
+    assert_eq!(snap.followers(&[o]), vec![o, a]);
+    assert_eq!(snap.followers(&[b]), vec![b]);
+}
+
+#[test]
+fn an_outline_has_the_rotate_zone_but_no_scale_handles() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let o = offset(&s, &[a], 3.0);
+    select(&s, &[o]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    let snap = snap(&mut h);
+    assert_eq!(canvas::grips(&snap), canvas::Grips::RotateOnly);
+    select(&s, &[a]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    let snap = self::snap(&mut h);
+    assert_eq!(canvas::grips(&snap), canvas::Grips::All);
+}
+
+#[test]
+fn turning_an_outline_on_the_canvas_turns_its_original_about_their_box() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let o = offset(&s, &[a], 3.0);
+    select(&s, &[o]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    // Just outside the top-right corner of the selection box: the rotate
+    // zone. A quarter turn about the box centre.
+    let r = screen_bounds(&h, &s, o);
+    let c = r.center();
+    let from = r.right_top() + egui::vec2(8.0, -8.0);
+    let to = c + egui::vec2(-(from.y - c.y), from.x - c.x);
+    drag(&mut h, from, to);
+    wait_for_workers(&mut h);
+    let st = state(&s);
+    let obj = |id: u64| {
+        st["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert!(
+        (obj(a)["transform"]["rotation_deg"].as_f64().unwrap() - 90.0).abs() < 0.5,
+        "{}",
+        obj(a)
+    );
+    // The original stays inside its outline.
+    let (ba, bo) = (bounds(&s, a), bounds(&s, o));
+    for k in ["x0", "y0"] {
+        assert!(ba[k].as_f64().unwrap() > bo[k].as_f64().unwrap());
+    }
+    for k in ["x1", "y1"] {
+        assert!(ba[k].as_f64().unwrap() < bo[k].as_f64().unwrap());
+    }
+}
+
+#[test]
+fn a_greyed_original_alone_is_not_offered_for_export() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let o = offset(&s, &[a], 3.0);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    let snap = snap(&mut h);
+    assert_eq!(
+        export_dialog::selected_why(&snap, &[a]),
+        Some(export_dialog::ALL_GREYED)
+    );
+    assert_eq!(export_dialog::selected_why(&snap, &[a, o]), None);
+    assert_eq!(export_dialog::menu_why(Some(&snap)), None);
+}
+
+#[test]
+fn an_outline_dims_its_cut_mode_strokes_and_link_with_a_plain_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let o = offset(&s, &[a], 3.0);
+    select(&s, &[o]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    for label in ["Cut mode", "Strokes"] {
+        assert!(disabled(&h, label), "{label}");
+    }
+    let snap = snap(&mut h);
+    let why = flatcraft::ui::context_menu::Item::LinkCopies
+        .why(&snap, &app(&h).ui.prepare, &[a, o])
+        .expect("Link copies is dimmed for an outline");
+    assert!(!why.contains("object."), "{why}");
+}
+
+/// The new objects of the document since `before`, as (name, centre).
+fn new_centres(s: &SharedSession, before: &[u64]) -> Vec<(String, kurbo::Point)> {
+    state(s)["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| !before.contains(&x["id"].as_u64().unwrap()))
+        .map(|x| {
+            let id = x["id"].as_u64().unwrap();
+            (
+                x["name"].as_str().unwrap().to_string(),
+                object_centre(s, id),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn copies_of_an_inside_outline_preview_what_ok_makes() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let o = run(
+        &s,
+        "object.offset",
+        json!({ "ids": [a], "distance_mm": 5.0, "side": "inside" }),
+    )["created"][0]
+        .as_u64()
+        .unwrap();
+    select(&s, &[o]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    h.get_by_role_and_label(Role::Button, "Copies").click();
+    h.run_plan();
+    {
+        let r = values(&mut h);
+        r.set("object.copies", "layout.grid.columns", 3);
+        r.set("pattern.rectangular", "rows", 1);
+    }
+    h.run_plan();
+    let ghosts = {
+        let ctx = h.ctx.clone();
+        let app = app_mut(&mut h);
+        let snap = prepare::snapshot(app, &ctx);
+        arrange::ghosts(&snap, app.ui.prepare.panel.as_ref().unwrap())
+    };
+    // Two copies of the original and two of its outline.
+    assert_eq!(ghosts.len(), 4, "{ghosts:?}");
+    click_ok(&mut h);
+    let made = new_centres(&s, &[a, o]);
+    assert_eq!(made.len(), 4);
+    for (id, g) in &ghosts {
+        let at = *g * kurbo::Point::ZERO;
+        assert!(
+            made.iter().any(|(_, c)| (*c - at).hypot() < 1e-6),
+            "ghost of {id} at {at:?}, made {made:?}"
+        );
+    }
+}
+
+#[test]
+fn copies_of_an_original_with_its_outline_bring_the_outline() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let o = offset(&s, &[a], 3.0);
+    select(&s, &[a, o]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    assert!(
+        !disabled(&h, "Copies"),
+        "the original and its outline are one"
+    );
+    h.get_by_role_and_label(Role::Button, "Copies").click();
+    h.run_plan();
+    {
+        let r = values(&mut h);
+        r.set("object.copies", "layout.grid.columns", 2);
+        r.set("pattern.rectangular", "rows", 1);
+    }
+    h.run_plan();
+    click_ok(&mut h);
+    let st = state(&s);
+    let objects = st["objects"].as_array().unwrap();
+    assert_eq!(objects.len(), 4);
+    assert_eq!(
+        objects.iter().filter(|x| x["kind"] == "offset").count(),
+        2,
+        "{st}"
+    );
+}
+
+#[test]
+fn an_outline_turns_about_the_box_of_it_and_its_original_as_the_engine_turns_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    // A right triangle: its box centre is not the centre of its turned
+    // box.
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><path d="M20 20 L80 20 L20 50 Z"/></svg>"#;
+    let a = run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": svg, "name": "wedge" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let o = offset(&s, &[a], 3.0);
+    run(&s, "object.rotate", json!({ "ids": [a], "degrees": 30.0 }));
+    select(&s, &[o]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    let snap = snap(&mut h);
+    let pieces = snap.pieces_of(&snap.units());
+    assert_eq!(pieces, vec![vec![o]]);
+    let pivot = snap.piece_centre(&pieces[0]).unwrap();
+    let own = snap.object(o).unwrap().transform.center_mm;
+    assert!((pivot - own).hypot() > 0.1, "the test tells them apart");
+    let before = object_centre(&s, a);
+    run(&s, "object.rotate", json!({ "ids": [o], "degrees": 90.0 }));
+    let turned = kurbo::Affine::translate(pivot.to_vec2())
+        * kurbo::Affine::rotate(90f64.to_radians())
+        * kurbo::Affine::translate(-pivot.to_vec2());
+    let want = turned * before;
+    assert!(
+        (object_centre(&s, a) - want).hypot() < 1e-6,
+        "{:?} vs {want:?}",
+        object_centre(&s, a)
+    );
+}

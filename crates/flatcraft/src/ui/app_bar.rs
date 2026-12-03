@@ -174,12 +174,16 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
         Some(super::export_dialog::NO_DOCUMENT)
     } else {
         let s = lock(&app.session);
-        let objects: Vec<(bool, bool)> = s
-            .doc()
-            .document
+        let doc = &s.doc().document;
+        let greyed = flatcraft_engine::offset::links::greyed(doc);
+        let objects: Vec<super::export_dialog::Exportable> = doc
             .objects
             .iter()
-            .map(|o| (o.visible, o.cut_enabled))
+            .map(|o| super::export_dialog::Exportable {
+                visible: o.visible,
+                cut_enabled: o.cut_enabled,
+                greyed: greyed.contains_key(&o.id),
+            })
             .collect();
         super::export_dialog::why_nothing(&objects, true)
     };

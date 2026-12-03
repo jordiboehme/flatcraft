@@ -46,7 +46,8 @@ struct Placed {
     local_bounds: kurbo::Rect,
     cut: CutOptions,
     visible: bool,
-    cut_enabled: bool,
+    /// Whether it is cut (`ObjView::is_cut`, the job's derived value).
+    is_cut: bool,
     keep: KeepMode,
 }
 
@@ -58,7 +59,7 @@ impl Placed {
             local_bounds: o.local_bounds,
             cut: o.cut,
             visible: o.visible,
-            cut_enabled: o.cut_enabled,
+            is_cut: o.is_cut(),
             keep: o.keep,
         }
     }
@@ -70,7 +71,7 @@ impl Placed {
             local_bounds: o.local_bounds,
             cut: o.cut,
             visible: o.visible,
-            cut_enabled: o.cut_enabled,
+            is_cut: o.cut_enabled,
             keep: o.keep,
         }
     }
@@ -84,7 +85,7 @@ impl Placed {
             && self.local_bounds == o.local_bounds
             && self.cut == o.cut
             && self.visible == o.visible
-            && self.cut_enabled == o.cut_enabled
+            && self.is_cut == o.is_cut()
             && self.keep == o.keep;
         if !same {
             return None;
@@ -194,7 +195,7 @@ impl Shown {
             self.placed.get(&id)?.moved(o)
         };
         let mut out = HashMap::with_capacity(objects.len());
-        for o in objects.iter().filter(|o| o.visible && o.cut_enabled) {
+        for o in objects.iter().filter(|o| o.is_cut()) {
             let look = match moved(o.id) {
                 None => Look::Plain,
                 Some(_) if dragged(o.id) && o.cut.mode.is_cross_object() => Look::Plain,
@@ -253,14 +254,18 @@ pub const FAINT_CARD: &str = "A ghost in the machine: FlatCraft draws it faint a
 
 impl Shown {
     /// The objects of `objects` drawn faint (nothing of them is cut), each
-    /// with [`Shown::faint_reason`]: for the canvas's hover card, the
-    /// Objects list's row card and the object inspector.
+    /// with [`Shown::faint_reason`], and the greyed originals with
+    /// [`greyed_reason`]: for the canvas's hover card, the Objects list's
+    /// row card and the object inspector.
     pub fn nothing_cut(&self, objects: &[ObjView]) -> HashMap<u64, String> {
-        self.looks(objects, |_| false)
+        let mut out: HashMap<u64, String> = self
+            .looks(objects, |_| false)
             .into_iter()
             .filter(|(_, l)| matches!(l, Look::Faint))
             .map(|(id, _)| (id, self.faint_reason(id)))
-            .collect()
+            .collect();
+        out.extend(greyed_reasons(objects));
+        out
     }
 
     /// Why nothing of object `id` is cut, and what to do, for its hover
@@ -278,6 +283,33 @@ impl Shown {
         }
         "It has nothing to cut around: no filled area and no stroke cut as an outline. Give it a fill or a wider stroke, or pick All lines in its cut options to cut the paths as drawn.".into()
     }
+}
+
+/// Why a greyed original is not cut: its linked outline `outline` (the
+/// outline's name) is cut instead.
+pub fn greyed_reason(outline: &str) -> String {
+    format!(
+        "Its outline '{outline}' is cut instead. Switch on 'Cut the original too' on the outline to cut both."
+    )
+}
+
+/// The greyed originals of `objects` (`ObjView::is_greyed`), each with
+/// [`greyed_reason`]. They are drawn faint whether there is a cut
+/// geometry or not, and this reason comes before any other.
+pub fn greyed_reasons(objects: &[ObjView]) -> HashMap<u64, String> {
+    if !objects.iter().any(ObjView::is_greyed) {
+        return HashMap::new();
+    }
+    let names: HashMap<u64, &str> = objects
+        .iter()
+        .filter(|o| o.is_outline())
+        .map(|o| (o.id, o.name.as_str()))
+        .collect();
+    objects
+        .iter()
+        .filter(|o| o.is_greyed())
+        .filter_map(|o| Some((o.id, greyed_reason(names.get(&o.greyed_by?)?))))
+        .collect()
 }
 
 /// The pieces as polylines.

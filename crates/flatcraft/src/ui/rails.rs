@@ -263,7 +263,7 @@ fn plan_dot(snap: &Snapshot, cut: Option<&CutState>) -> Dot {
             Err(_) => Dot::Warning,
         };
     }
-    if !snap.objects.iter().any(|o| o.visible && o.cut_enabled) {
+    if !snap.objects.iter().any(|o| o.is_cut()) {
         return Dot::Nothing;
     }
     if snap.plotter.is_none()

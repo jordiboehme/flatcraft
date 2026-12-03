@@ -166,7 +166,7 @@ pub fn why_not(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
     if objs.is_empty() {
         return Some(NOTHING_SELECTED);
     }
-    (!objs.iter().any(|o| o.visible && o.cut_enabled)).then_some(NOT_CUT)
+    (!objs.iter().any(|o| o.is_cut())).then_some(NOT_CUT)
 }
 
 /// The keep picker of the Prepare canvas, while it is on.

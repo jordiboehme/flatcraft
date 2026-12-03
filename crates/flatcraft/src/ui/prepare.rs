@@ -983,8 +983,15 @@ pub struct ObjView {
     pub name: String,
     pub raster: bool,
     pub visible: bool,
-    /// False: shown, but left out of the cut.
+    /// The person's Cut switch. False: shown, but left out of the cut.
+    /// Whether the object is cut is [`ObjView::is_cut`]: a linked
+    /// outline may leave it uncut with its switch on.
     pub cut_enabled: bool,
+    /// The linked outline settings when the object is a linked outline.
+    pub offset: Option<flatcraft_core::offset::Offset>,
+    /// The linked outline that leaves this object uncut (its "Cut the
+    /// original too" is off), when one does: the object is greyed.
+    pub greyed_by: Option<u64>,
     pub transform: Transform,
     pub cut: CutOptions,
     /// What is kept after cutting (shared by linked copies).
@@ -1014,6 +1021,25 @@ pub struct ObjView {
 }
 
 impl ObjView {
+    /// Whether the object is cut: shown, its Cut switch on, and not
+    /// greyed by a linked outline. The engine's one rule
+    /// (`flatcraft_engine::offset::object_is_cut`); every "is it cut"
+    /// question of the window asks here.
+    pub fn is_cut(&self) -> bool {
+        self.visible && self.cut_enabled && self.greyed_by.is_none()
+    }
+
+    /// Shown with its Cut switch on, and left uncut only because a linked
+    /// outline greys it: drawn faint, with the outline's name as reason.
+    pub fn is_greyed(&self) -> bool {
+        self.visible && self.cut_enabled && self.greyed_by.is_some()
+    }
+
+    /// True for a linked outline (it follows its sources).
+    pub fn is_outline(&self) -> bool {
+        self.offset.is_some()
+    }
+
     /// True for a test pattern: it keeps its true size and its direction,
     /// so it never turns, scales, mirrors or links.
     pub fn is_pattern(&self) -> bool {
@@ -1142,8 +1168,96 @@ pub struct Snapshot {
     pub cut: Option<Arc<cutview::Shown>>,
     /// The shown, cut objects of which nothing is cut (all slivers, or
     /// covered in visible outline), with why and what to do
-    /// (`cutview::Shown::faint_reason`).
+    /// (`cutview::Shown::faint_reason`), and the greyed originals
+    /// (`cutview::greyed_reason`).
     pub nothing_cut: HashMap<u64, String>,
+    /// Who follows whom: the linked outlines and their sources.
+    pub links: OutlineLinks,
+}
+
+/// The links between linked outlines and their sources in a snapshot,
+/// read once per snapshot.
+#[derive(Debug, Clone, Default)]
+pub struct OutlineLinks {
+    /// Each linked outline's sources that exist and are not outlines
+    /// (`links::sources_of`), in listed order.
+    pub by_outline: HashMap<u64, Vec<u64>>,
+    /// Each source's linked outlines, in document order.
+    pub by_source: HashMap<u64, Vec<u64>>,
+}
+
+impl OutlineLinks {
+    /// The links of `doc`.
+    pub fn of(doc: &flatcraft_core::document::Document) -> Self {
+        let mut out = Self::default();
+        for o in doc.objects.iter().filter(|o| o.offset.is_some()) {
+            let sources: Vec<u64> = flatcraft_engine::offset::links::sources_of(doc, o)
+                .iter()
+                .map(|s| s.id.0)
+                .collect();
+            for s in &sources {
+                out.by_source.entry(*s).or_default().push(o.id.0);
+            }
+            out.by_outline.insert(o.id.0, sources);
+        }
+        out
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_outline.is_empty()
+    }
+
+    /// What moves when `ids` are dragged: `ids`, the sources of the
+    /// outlines among them (a command on an outline moves its sources),
+    /// and every outline of those (it follows them). Each once, `ids`
+    /// first.
+    pub fn followers(&self, ids: &[u64]) -> Vec<u64> {
+        let mut out: Vec<u64> = Vec::with_capacity(ids.len());
+        let push = |id: u64, out: &mut Vec<u64>| {
+            if !out.contains(&id) {
+                out.push(id);
+            }
+        };
+        for id in ids {
+            push(*id, &mut out);
+        }
+        for id in ids {
+            for s in self.by_outline.get(id).into_iter().flatten() {
+                push(*s, &mut out);
+            }
+        }
+        for i in 0..out.len() {
+            for o in self.by_source.get(&out[i]).cloned().into_iter().flatten() {
+                push(o, &mut out);
+            }
+        }
+        out
+    }
+
+    /// Whether `id` moves along when `ids` are dragged
+    /// ([`OutlineLinks::followers`]), without building the list: the
+    /// canvas asks this for every object in every frame of a drag.
+    pub fn follows(&self, ids: &[u64], id: u64) -> bool {
+        if ids.contains(&id) {
+            return true;
+        }
+        let dragged_outline_lists = |s: u64| {
+            self.by_source
+                .get(&s)
+                .is_some_and(|outlines| outlines.iter().any(|o| ids.contains(o)))
+        };
+        // A source of a dragged outline.
+        if dragged_outline_lists(id) {
+            return true;
+        }
+        // An outline of a dragged source, or of a source a dragged
+        // outline moves.
+        self.by_outline.get(&id).is_some_and(|sources| {
+            sources
+                .iter()
+                .any(|s| ids.contains(s) || dragged_outline_lists(*s))
+        })
+    }
 }
 
 impl Snapshot {
@@ -1165,6 +1279,13 @@ impl Snapshot {
 
     pub fn object(&self, id: u64) -> Option<&ObjView> {
         self.objects.iter().find(|o| o.id == id)
+    }
+
+    /// What moves when `ids` are dragged: `ids` with the outlines that
+    /// follow them and the sources of the outlines among them (see
+    /// [`OutlineLinks::followers`]).
+    pub fn followers(&self, ids: &[u64]) -> Vec<u64> {
+        self.links.followers(ids)
     }
 
     /// The test pattern `ids` are, when they are one test pattern on its
@@ -1192,6 +1313,16 @@ impl Snapshot {
         } else {
             PATTERN_IN_MIXED
         })
+    }
+
+    /// Why the objects `ids` cannot become linked copies because a linked
+    /// outline is among them (or in a group among them). `None` without
+    /// one.
+    pub fn outline_why_no_link(&self, ids: &[u64]) -> Option<&'static str> {
+        ids.iter()
+            .flat_map(|id| self.leaves_of(*id))
+            .any(|id| self.object(id).is_some_and(ObjView::is_outline))
+            .then_some(OUTLINE_NO_LINK)
     }
 
     /// What moves as one in the selection: whole groups, and objects
@@ -1229,6 +1360,122 @@ impl Snapshot {
             .filter(|o| o.visible || !any_shown)
             .filter_map(ObjView::bounds)
             .reduce(|a, b| a.union(b))
+    }
+
+    /// The objects `object.copies` of `unit` copies: the unit's, and the
+    /// units of the sources of every linked outline in it, so each copy
+    /// of an outline has copies of its sources to follow
+    /// (`links::with_sources`). The unit's first.
+    pub fn copy_leaves(&self, unit: u64) -> Vec<u64> {
+        let mut held = self.leaves_of(unit);
+        for leaf in self.leaves_of(unit) {
+            let Some(sources) = self.links.by_outline.get(&leaf) else {
+                continue;
+            };
+            let missing: Vec<u64> = sources
+                .iter()
+                .copied()
+                .filter(|s| !held.contains(s))
+                .collect();
+            for u in self.units_of(&missing) {
+                for l in self.leaves_of(u) {
+                    if !held.contains(&l) {
+                        held.push(l);
+                    }
+                }
+            }
+        }
+        held
+    }
+
+    /// The one unit a pattern of `ids` copies (`object.copies` takes one):
+    /// the single unit of `ids`, or, when `ids` are a linked outline's unit
+    /// and the units of its sources, the outline's unit, so the outline
+    /// comes along. `None` for anything else.
+    pub fn copies_unit(&self, ids: &[u64]) -> Option<u64> {
+        let units = self.units_of(ids);
+        if let [one] = units.as_slice() {
+            return Some(*one);
+        }
+        let leaves: Vec<u64> = units.iter().flat_map(|u| self.leaves_of(*u)).collect();
+        units.iter().copied().find(|u| {
+            self.leaves_of(*u)
+                .iter()
+                .any(|l| self.links.by_outline.contains_key(l))
+                && {
+                    let copied = self.copy_leaves(*u);
+                    leaves.iter().all(|l| copied.contains(l))
+                }
+        })
+    }
+
+    /// The units of `units` that `object.rotate` turns as one piece:
+    /// units joined by an outline link (a linked outline in one and one of
+    /// its sources in another, or outlines with a shared source), as the
+    /// engine joins them (`links::joined_units`). In the order of the
+    /// first unit of each piece.
+    pub fn pieces_of(&self, units: &[u64]) -> Vec<Vec<u64>> {
+        let leaves: Vec<Vec<u64>> = units.iter().map(|u| self.leaves_of(*u)).collect();
+        // The sources of the linked outlines in each unit.
+        let sources: Vec<Vec<u64>> = leaves
+            .iter()
+            .map(|l| {
+                l.iter()
+                    .filter_map(|id| self.links.by_outline.get(id))
+                    .flatten()
+                    .copied()
+                    .collect()
+            })
+            .collect();
+        let mut root: Vec<usize> = (0..units.len()).collect();
+        fn find(root: &mut [usize], mut i: usize) -> usize {
+            while root[i] != i {
+                root[i] = root[root[i]];
+                i = root[i];
+            }
+            i
+        }
+        if !self.links.is_empty() {
+            for i in 0..units.len() {
+                for j in 0..units.len() {
+                    let joined = i != j
+                        && sources[i]
+                            .iter()
+                            .any(|s| leaves[j].contains(s) || sources[j].contains(s));
+                    if joined {
+                        let (a, b) = (find(&mut root, i), find(&mut root, j));
+                        root[a.max(b)] = a.min(b);
+                    }
+                }
+            }
+        }
+        let mut out: Vec<(usize, Vec<u64>)> = Vec::new();
+        for (i, u) in units.iter().enumerate() {
+            let r = find(&mut root, i);
+            match out.iter_mut().find(|(k, _)| *k == r) {
+                Some((_, list)) => list.push(*u),
+                None => out.push((r, vec![*u])),
+            }
+        }
+        out.into_iter().map(|(_, list)| list).collect()
+    }
+
+    /// The point a piece of [`Snapshot::pieces_of`] turns about, as
+    /// `object.rotate` has it: a unit's own ([`Snapshot::unit_centre`]),
+    /// or for a piece with a linked outline the centre of the common box
+    /// of its objects and the outlines' sources.
+    pub fn piece_centre(&self, piece: &[u64]) -> Option<kurbo::Point> {
+        let leaves: Vec<u64> = piece.iter().flat_map(|u| self.leaves_of(*u)).collect();
+        match piece {
+            [u] if !self.object(*u).is_some_and(ObjView::is_outline) => self.unit_centre(*u),
+            _ => {
+                let mut shown = leaves.clone();
+                for s in leaves.iter().filter_map(|l| self.links.by_outline.get(l)) {
+                    shown.extend(s.iter().filter(|s| !leaves.contains(s)));
+                }
+                self.box_of(&shown).map(|b| b.center())
+            }
+        }
     }
 
     /// The point a unit turns about on its own, as `object.rotate` has it:
@@ -1302,7 +1549,7 @@ impl Snapshot {
         };
         self.objects
             .iter()
-            .filter(|o| o.visible && o.cut_enabled)
+            .filter(|o| o.is_cut())
             .filter_map(ObjView::bounds)
             .filter(|b| !flatcraft_engine::commands::inside(*b, a))
             .count()
@@ -1327,7 +1574,7 @@ impl Snapshot {
         let grid = kurbo::Rect::new(0.0, 0.0, m.grid.width_mm, m.grid.height_mm);
         self.objects
             .iter()
-            .filter(|o| o.visible && o.cut_enabled)
+            .filter(|o| o.is_cut())
             .filter_map(ObjView::bounds)
             .filter(|b| !flatcraft_engine::commands::inside(*b, a) && b.overlaps(grid))
             .count()
@@ -1348,6 +1595,9 @@ pub fn mat_card(snap: &Snapshot) -> String {
 
 /// What an uncalibrated mat means, in the mat's card.
 pub const UNCALIBRATED_NOTE: &str = "This mat is not calibrated yet, so FlatCraft keeps every cut 5 mm inside its printed grid, to be safe. That is plenty of room for most designs; the calibration wizard is coming soon.";
+
+/// Why Link copies is dimmed for a linked outline.
+pub const OUTLINE_NO_LINK: &str = "An outline follows its original, so it never becomes a linked copy. Select only the originals to link them.";
 
 /// The warning when an object reaches into that 5 mm band.
 pub const INSET_BAND_WARNING: &str = "Too close to the edge of an uncalibrated mat";
@@ -1440,6 +1690,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         });
         let mut objects = Vec::with_capacity(st.document.objects.len());
         let min_width = flatcraft_engine::commands::knife_of(&s);
+        let greyed = flatcraft_engine::offset::links::greyed(&st.document);
+        let links = OutlineLinks::of(&st.document);
         for (i, o) in st.document.objects.iter().enumerate() {
             let input = ShapeInput::of(o, min_width);
             let shape = match cache.current(doc_id, o.id.0, &input.key()) {
@@ -1456,6 +1708,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 raster: matches!(o.source, Source::Raster { .. }),
                 visible: o.visible,
                 cut_enabled: o.cut_enabled,
+                offset: o.offset.clone(),
+                greyed_by: greyed.get(&o.id).map(|g| g.0),
                 transform: o.transform,
                 cut: o.cut,
                 keep: o.keep,
@@ -1585,6 +1839,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 .cloned(),
             cut: None,
             nothing_cut: HashMap::new(),
+            links,
         }
     };
     // The runner's jobs are read off the session lock, only when the
@@ -1621,7 +1876,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     // worker, their boxes may be old, so the answer is not kept.
     // A test pattern with the peel test already is the test cut.
     let peel_on_mat = snap.objects.iter().any(|o| {
-        flatcraft_engine::patterns::brings_peel(o.visible, o.cut_enabled, o.test_pattern.as_ref())
+        flatcraft_engine::patterns::brings_peel(o.visible, o.is_cut(), o.test_pattern.as_ref())
     });
     if wants_test_cut && !peel_on_mat {
         let measure = || match &snap.plotter {
@@ -1655,11 +1910,11 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     snap.cut = (snap.plotter.is_some() && snap.material.is_some())
         .then(|| cut_view.shown_for(doc_id))
         .flatten();
-    snap.nothing_cut = snap
-        .cut
-        .as_deref()
-        .map(|c| c.nothing_cut(&snap.objects))
-        .unwrap_or_default();
+    // A greyed original says why also before the first cut geometry.
+    snap.nothing_cut = snap.cut.as_deref().map_or_else(
+        || cutview::greyed_reasons(&snap.objects),
+        |c| c.nothing_cut(&snap.objects),
+    );
 
     let p = &mut app.ui.prepare;
     let src = &mut p.sources;

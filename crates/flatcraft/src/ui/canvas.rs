@@ -407,9 +407,12 @@ fn pattern_size_action(snap: &Snapshot, d: &Drag) -> Option<Action> {
 
 /// Which handles the selection box has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Grips {
+pub enum Grips {
     /// Corners, sides and the rotate zone.
     All,
+    /// A linked outline is selected: the rotate zone only. Its size comes
+    /// from its sources, so it has no scale handles.
+    RotateOnly,
     /// One test pattern on its own: the four sides, which set its width
     /// or height. No corners, no rotate zone.
     Sides,
@@ -417,12 +420,15 @@ enum Grips {
     None,
 }
 
-fn grips(snap: &Snapshot) -> Grips {
+/// The handles of the selection of `snap`.
+pub fn grips(snap: &Snapshot) -> Grips {
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
     if snap.lone_pattern(&ids).is_some() {
         Grips::Sides
     } else if snap.pattern_why(&ids).is_some() {
         Grips::None
+    } else if snap.selected().any(ObjView::is_outline) {
+        Grips::RotateOnly
     } else {
         Grips::All
     }
@@ -445,7 +451,7 @@ fn grip_shown(grips: Grips, i: usize, screen: Rect) -> bool {
     match grips {
         Grips::All => handle_shown(i, screen),
         Grips::Sides => i >= 4,
-        Grips::None => false,
+        Grips::RotateOnly | Grips::None => false,
     }
 }
 
@@ -589,9 +595,14 @@ fn drag_turn(d: &Drag) -> Option<kurbo::Affine> {
 /// centres, as `object.rotate` does.
 fn rotate_drag(snap: &Snapshot, start: kurbo::Point) -> Option<Drag> {
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
-    // A whole group turns as one piece about its box centre.
+    // A whole group turns as one piece about its box centre, and so does
+    // a linked outline with its sources.
     let units = snap.units_of(&ids);
-    let centres: Vec<kurbo::Point> = units.iter().filter_map(|u| snap.unit_centre(*u)).collect();
+    let centres: Vec<kurbo::Point> = snap
+        .pieces_of(&units)
+        .iter()
+        .filter_map(|p| snap.piece_centre(p))
+        .collect();
     let pivot = placement::mean_centre(&centres)?;
     let base = match units.as_slice() {
         [one] => snap.unit_angle(*one),
@@ -943,7 +954,7 @@ fn hit_test(snap: &Snapshot, view: &CanvasView, at: Pos2) -> Hit {
         // inside its own pick area (above). An object that is not selected
         // wins over the zone only near one of its outlines, and never one
         // that lies behind the whole selection (a backing piece).
-        if grips == Grips::All && !screen.contains(at) {
+        if matches!(grips, Grips::All | Grips::RotateOnly) && !screen.contains(at) {
             for (i, c) in handle_points(b).into_iter().take(4).enumerate() {
                 if view.mm_to_screen(c).distance(at) <= ROTATE_REACH {
                     return outline_at(snap, view, at, b).map_or(Hit::Rotate(i), Hit::Object);
@@ -1090,7 +1101,12 @@ fn object_at(snap: &Snapshot, view: &CanvasView, at: Pos2) -> Option<u64> {
 /// How a dragged object is shown before the drag is sent. A scale also
 /// shows the linked copies of the scaled objects that are not dragged:
 /// they take the scale and keep their own centre, as `object.scale` does.
-fn drag_preview(drag: Option<&Drag>, snap: &Snapshot, id: u64) -> Option<kurbo::Affine> {
+/// Linked outlines and their sources move together (see
+/// `Snapshot::followers`): an outline of a dragged source, and the sources
+/// of a dragged outline, take the drag too. A move and a turn are exact;
+/// a scale is close (the outline keeps its distance, it does not scale).
+pub fn drag_preview(drag: Option<&Drag>, snap: &Snapshot, id: u64) -> Option<kurbo::Affine> {
+    let moves = |ids: &[u64]| snap.links.follows(ids, id);
     match drag? {
         Drag::Move {
             ids,
@@ -1098,10 +1114,10 @@ fn drag_preview(drag: Option<&Drag>, snap: &Snapshot, id: u64) -> Option<kurbo::
             current,
             offset,
             ..
-        } if ids.contains(&id) => Some(kurbo::Affine::translate(*current - *start + *offset)),
+        } if moves(ids) => Some(kurbo::Affine::translate(*current - *start + *offset)),
         d @ Drag::Scale { ids, .. } => {
             let st = drag_stretch(d)?;
-            if ids.contains(&id) {
+            if moves(ids) {
                 return Some(st.affine());
             }
             let o = snap.object(id)?;
@@ -1115,7 +1131,7 @@ fn drag_preview(drag: Option<&Drag>, snap: &Snapshot, id: u64) -> Option<kurbo::
                 .then(|| own.affine())
         }
         // Linked copies keep their own rotation: only the turned objects.
-        d @ Drag::Rotate { ids, .. } if ids.contains(&id) => drag_turn(d),
+        d @ Drag::Rotate { ids, .. } if moves(ids) => drag_turn(d),
         _ => None,
     }
 }
@@ -1512,12 +1528,14 @@ pub(crate) fn draw_objects(
         .iter()
         .filter(|o| o.visible && Some(o.id) != hidden)
     {
-        if cut_preview && !o.cut_enabled {
+        if cut_preview && !o.is_cut() {
             continue;
         }
         let look = looks.as_ref().and_then(|l| l.get(&o.id));
         let drag = extra(o.id);
-        let faint = matches!(look, Some(Look::Faint));
+        // A greyed original is drawn faint, with or without a cut
+        // geometry: its outline is cut instead.
+        let faint = matches!(look, Some(Look::Faint)) || o.is_greyed();
         match look {
             Some(Look::Nothing) => continue,
             Some(Look::Pieces(moved, lines, n)) => {
@@ -1539,11 +1557,12 @@ pub(crate) fn draw_objects(
                 continue;
             }
             Some(Look::Faint) => drawn.faint += 1,
-            Some(Look::Plain) | None => drawn.plain += usize::from(o.cut_enabled),
+            _ if faint => drawn.faint += 1,
+            Some(Look::Plain) | None => drawn.plain += usize::from(o.is_cut()),
         }
         let alpha = if faint {
             alpha * 0.35
-        } else if o.cut_enabled {
+        } else if o.is_cut() {
             alpha
         } else {
             alpha * 0.6
@@ -1553,7 +1572,7 @@ pub(crate) fn draw_objects(
         for line in &o.shape.lines {
             // As cut: what is cut is in the cut colour, the rest keeps
             // its own.
-            let colour = if as_cut && o.cut_enabled && !faint {
+            let colour = if as_cut && o.is_cut() && !faint {
                 cut_rgb
             } else {
                 rgb(object_colour(line.colour, mat_rgb))
@@ -1565,7 +1584,7 @@ pub(crate) fn draw_objects(
                 .map(|p| view.mm_to_screen(place * *p))
                 .collect();
             let stroke = Stroke::new(1.25, colour);
-            if !o.cut_enabled || faint {
+            if !o.is_cut() || faint {
                 let mut pts = pts;
                 if line.closed
                     && let Some(first) = pts.first().copied()
@@ -1598,7 +1617,7 @@ fn draw_pattern_drag(
         return;
     };
     let Some(tp) = &o.test_pattern else { return };
-    let colour = if o.cut_enabled {
+    let colour = if o.is_cut() {
         rgb(cut_colour(mat_rgb))
     } else {
         rgb(object_colour(None, mat_rgb)).gamma_multiply(0.6)

@@ -1,7 +1,9 @@
-# Lines under crates/{flatcraft-core,flatcraft-engine,flatcraft-mcp,flatcraft-sim}/src that
-# name cut_enabled, on purpose. One per line:
+# Lines under crates/{flatcraft-core,flatcraft-engine,flatcraft-mcp,flatcraft-sim,flatcraft}/src
+# that name cut_enabled, on purpose. One per line:
 #   file (under crates/) | trimmed line as the guard prints it | how many times it is in the file | reason
 # The JobObject lines read its cut_enabled, which is object_is_cut already.
+# The window asks ObjView::is_cut; the lines below keep the person's switch
+# where the switch itself is shown or flipped.
 flatcraft-core/src/document.rs | pub cut_enabled: bool, | 1 | The person's Cut switch itself (Skip cutting), saved in the project.
 flatcraft-core/src/document.rs | cut_enabled: true, | 2 | Struct literals: a new object starts with its Cut switch on.
 flatcraft-engine/src/calibrate.rs | cut_enabled: true, | 1 | Struct literal of a calibration tile JobObject: always cut, never greyed.
@@ -29,3 +31,21 @@ flatcraft-engine/src/troubleshoot.rs | let only_shape = n == 0 && shapes.iter().
 flatcraft-engine/src/troubleshoot.rs | .any(|o| crate::patterns::brings_peel(o.visible, o.cut_enabled, o.test_pattern.as_ref())) | 1 | A cut test pattern brings the peel test: reads the derived JobObject value.
 flatcraft-engine/src/troubleshoot.rs | .filter(|o| o.visible && o.cut_enabled && !is_test_shape(&o.name, &o.geometry)) | 1 | Cut only the test shape skips the other cut objects: reads the derived JobObject value.
 flatcraft-engine/src/troubleshoot.rs | Some(o) if !(o.visible && o.cut_enabled) => it.blocked.push(blocked( | 1 | Whether the test shape is cut: reads the derived JobObject value.
+flatcraft/src/ui/prepare.rs | pub cut_enabled: bool, | 1 | ObjView's copy of the person's Cut switch (is_cut tells what is cut).
+flatcraft/src/ui/prepare.rs | cut_enabled: o.cut_enabled, | 1 | The snapshot copies the person's switch into ObjView.
+flatcraft/src/ui/prepare.rs | self.visible && self.cut_enabled && self.greyed_by.is_none() | 1 | ObjView::is_cut: object_is_cut's rule, with greyed_by from links::greyed.
+flatcraft/src/ui/prepare.rs | self.visible && self.cut_enabled && self.greyed_by.is_some() | 1 | ObjView::is_greyed: switch on, uncut only because an outline greys it.
+flatcraft/src/ui/cutview.rs | is_cut: o.cut_enabled, | 1 | The cut geometry key from a JobObject reads its derived value (is_cut already).
+flatcraft/src/ui/context_menu.rs | g.push(if objs[0].cut_enabled { | 1 | Skip cutting or Cut again flips the person's switch, so it shows the switch.
+flatcraft/src/ui/menu_model.rs | Some(o) if !o.cut_enabled => Obj::CutAgain, | 1 | The menu bar's Skip cutting / Cut again shows the person's switch.
+flatcraft/src/ui/objects.rs | let cut = objs.iter().any(|o| o.cut_enabled); | 1 | A group row's Cut toggle shows the person's switches of its members.
+flatcraft/src/ui/objects.rs | let (hint, name) = if o.cut_enabled { | 1 | An object row's Cut toggle names what a click on the person's switch does.
+flatcraft/src/ui/objects.rs | !o.cut_enabled, | 1 | An object row's Cut toggle shows the person's switch as on or off.
+flatcraft/src/ui/objects.rs | json!({ "ids": ids, "cut": !o.cut_enabled }), | 1 | toggle_cut flips the person's switch with object.set_cut.
+flatcraft/src/ui/rails.rs | let skipped = snap.objects.iter().filter(|o| !o.cut_enabled).count(); | 1 | The Objects rail counts the person's skips; greyed originals are not skipped.
+flatcraft/src/ui/app_bar.rs | cut_enabled: o.cut_enabled, | 1 | Export's dimming reads the person's switch (the box overrides it), greyed apart.
+flatcraft/src/ui/export_dialog.rs | pub cut_enabled: bool, | 1 | Exportable holds the person's switch, which "Include objects that are not cut" overrides.
+flatcraft/src/ui/export_dialog.rs | cut_enabled: o.cut_enabled, | 1 | Exportable::of copies the person's switch; greyed comes on its own.
+flatcraft/src/ui/export_dialog.rs | .any(|o| is_exported(o.visible, o.cut_enabled, include_skipped, o.greyed)) | 1 | The engine's is_exported with the switch and greyed apart, as export collects.
+flatcraft/src/ui/export_dialog.rs | self.visible && !self.cut_enabled && !self.greyed | 1 | Set to Skip cutting by the person, not greyed: the box would export it.
+flatcraft/src/ui/export_dialog.rs | cut_enabled: c, | 1 | Unit test of why_nothing builds an Exportable.

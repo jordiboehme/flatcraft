@@ -731,8 +731,10 @@ fn group_row(
     let over = row.contains_pointer();
     let objs: Vec<&ObjView> = leaves.iter().filter_map(|l| snap.object(*l)).collect();
     let visible = objs.iter().any(|o| o.visible);
+    // The group's switches show the person's settings; it looks quiet
+    // when nothing of it is cut.
     let cut = objs.iter().any(|o| o.cut_enabled);
-    let quiet = !(visible && cut);
+    let quiet = !objs.iter().any(|o| o.is_cut());
     let parent = snap
         .tree
         .parent(flatcraft_core::document::ObjectId(id))
@@ -945,7 +947,7 @@ fn object_row(
         )
     });
     let over = row.contains_pointer();
-    let quiet = !(o.visible && o.cut_enabled);
+    let quiet = !o.is_cut();
     let hover = drag_and_drop(&row, snap, o.id, o.parent, false, actions);
     if ui.is_rect_visible(rect) {
         let fill = if selected {

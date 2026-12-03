@@ -161,8 +161,11 @@ impl ArrangePanel {
         let mut card = self.card.clone();
         card.sync(snap);
         let ids: Vec<u64> = snap.selection.iter().copied().collect();
-        // One object, or one whole group.
-        let unit = snap.units().first().copied();
+        // One object, or one whole group; an outline with its sources is
+        // copied through the outline, so it comes along.
+        let unit = snap
+            .copies_unit(&ids)
+            .or_else(|| snap.units().first().copied());
         let out = (card.command(), card.params(&ids, unit));
         *self.cache.0.borrow_mut() = Some((key, out.clone()));
         out
@@ -279,8 +282,13 @@ fn not_ready(snap: &Snapshot, p: &ArrangePanel) -> Option<String> {
     {
         return Some(flatcraft_engine::commands::object::PATTERN_NO_LINKED_COPIES.into());
     }
-    // Copies are counted per unit: a whole group is copied as one.
-    let n = snap.units().len() as u64;
+    // Copies are counted per unit: a whole group is copied as one, and
+    // a pattern copies one unit (an outline with its sources).
+    let n = if command == "object.copies" {
+        1
+    } else {
+        snap.units().len() as u64
+    };
     let too_many = |copies: u64| {
         (copies.saturating_mul(n) > u64::from(MAX_COPIES))
             .then(|| format!("That is more than {MAX_COPIES} copies. Even Kamino has limits."))
@@ -530,8 +538,14 @@ pub fn ghosts_with(
             }
         }
         "object.copies" => {
-            // One object, or a whole group laid out by its common box.
-            let ids: Vec<u64> = objs.iter().map(|o| o.id).collect();
+            // One object, or a whole group laid out by its common box. A
+            // linked outline comes with its sources, measured together,
+            // as the command copies them.
+            let Some(unit) = params["id"].as_u64() else {
+                return out;
+            };
+            let ids = snap.copy_leaves(unit);
+            let objs: Vec<&ObjView> = ids.iter().filter_map(|id| snap.object(*id)).collect();
             // No box yet (a big shape still building): no preview rather
             // than a wrong one.
             if objs.iter().any(|o| o.bounds().is_none()) {
@@ -551,7 +565,11 @@ pub fn ghosts_with(
                 num(&params, "gap_x_mm"),
                 num(&params, "gap_y_mm"),
             );
-            shifted(offsets, &mut out);
+            for off in offsets {
+                for o in &objs {
+                    out.push((o.id, at(o.transform.center_mm + off)));
+                }
+            }
         }
         "object.circular_copies" => {
             let Some([x, y]) = pair(&params, "center_mm") else {

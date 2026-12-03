@@ -25,7 +25,7 @@ use serde_json::json;
 
 use super::super::context_menu::{self, Item};
 use super::super::icons::Icon;
-use super::super::prepare::{FieldPlace, PrepareState, SizeField, Snapshot};
+use super::super::prepare::{FieldPlace, ObjView, PrepareState, SizeField, Snapshot};
 use super::super::settings::{
     CUT_MODES, keep_hint, keep_name, mode_hint, mode_name, set_name, strokes_name,
 };
@@ -309,18 +309,27 @@ fn cut(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec<Ac
     );
 }
 
+/// Why Cut mode and Strokes are dimmed for a linked outline.
+pub const OUTLINE_CUT: &str =
+    "An outline is cut along its line, so there is nothing to choose here.";
+
 fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec<Action>) {
     let doc_id = snap.doc_id;
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
     let h = metrics::CONTROL;
     blocks::labels(ui, &["Cut mode", "Keep", "Strokes", "Overcut"]);
 
-    // A test pattern is always cut with All lines: its cut mode and its
-    // strokes stay as they are.
+    // A test pattern is always cut with All lines, and a linked outline
+    // along its line: their cut mode and strokes stay as they are.
     let fixed = snap
         .selected()
         .any(|o| o.test_pattern.is_some())
-        .then_some(PATTERN_CUT_FIXED);
+        .then_some(PATTERN_CUT_FIXED)
+        .or_else(|| {
+            snap.selected()
+                .any(ObjView::is_outline)
+                .then_some(OUTLINE_CUT)
+        });
     let mode = common(snap.selected().map(|o| o.cut.mode));
     let modes = CUT_MODES.map(|m| (m, mode_name(m).to_string()));
     let mut picked = None;

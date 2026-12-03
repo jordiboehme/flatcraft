@@ -209,6 +209,7 @@ impl Item {
             Item::TraceAgain => (n > 1).then_some("Select only one picture to trace it again."),
             Item::LinkCopies => snap
                 .pattern_why(ids)
+                .or_else(|| snap.outline_why_no_link(ids))
                 .or((n < 2).then_some("Select 2 or more copies of one design first.")),
             Item::Align => None,
             Item::Distribute => tools::by_act(Act::DistributeHorizontal).blocked_for(snap, ids),

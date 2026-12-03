@@ -146,7 +146,7 @@ pub const SHEET_KEPT_NO_WEEDING: &str =
 pub fn sheet_kept(snap: &Snapshot) -> bool {
     snap.objects
         .iter()
-        .any(|o| o.visible && o.cut_enabled && o.keep != KeepMode::Pieces)
+        .any(|o| o.is_cut() && o.keep != KeepMode::Pieces)
 }
 
 /// The card of the Weeding heading.

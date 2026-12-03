@@ -1,18 +1,19 @@
 //! The person's Cut switch (`Object::cut_enabled`) is read only where the
 //! allow-list says. Everything else asks whether an object is cut through
 //! `flatcraft_engine::offset::object_is_cut` (or reads a `JobObject`, whose
-//! `cut_enabled` is that value), so an original a linked outline greys is
-//! left out everywhere alike.
+//! `cut_enabled` is that value, or in the window `ObjView::is_cut`), so an
+//! original a linked outline greys is left out everywhere alike.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// The source trees the guard walks, under `crates/`.
-const TREES: [&str; 4] = [
+const TREES: [&str; 5] = [
     "flatcraft-core/src",
     "flatcraft-engine/src",
     "flatcraft-mcp/src",
     "flatcraft-sim/src",
+    "flatcraft/src",
 ];
 
 /// (file relative to `crates/`, trimmed line) with how often it is there.
@@ -78,9 +79,9 @@ fn found() -> Lines {
     let mut files = Vec::new();
     for tree in TREES {
         let dir = crates.join(tree);
-        if dir.is_dir() {
-            sources(&dir, &mut files);
-        }
+        // A tree moved or renamed must not leave the guard walking nothing.
+        assert!(dir.is_dir(), "the guard walks {tree}, which is not there");
+        sources(&dir, &mut files);
     }
     let mut out = Lines::new();
     for f in files {
@@ -118,7 +119,8 @@ fn only_the_allowed_lines_read_the_cut_switch() {
     assert!(
         wrong.is_empty(),
         "Read whether an object is cut with flatcraft_engine::offset::object_is_cut \
-         (or links::greyed and links::is_cut in a loop), not with cut_enabled. \
+         (or links::greyed and links::is_cut in a loop, or ObjView::is_cut in the window), \
+         not with cut_enabled. \
          tests/cut_switch_allow.txt is off:\n{}",
         wrong.join("\n")
     );
