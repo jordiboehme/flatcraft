@@ -1671,3 +1671,45 @@ fn snap_to_is_dimmed_inside_too() {
     assert!(egui_kittest::kittest::NodeT::accesskit_node(&chevron).is_disabled());
     assert!(card_says(&mut h, "Snap to", inside::DIM_SNAP));
 }
+
+#[test]
+fn each_object_and_the_rotate_card_follow_the_picks_inside() {
+    use flatcraft::ui::tools::{Act, by_act};
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, mut h) = inside_rig(&dir);
+    // Nothing picked: both wait.
+    assert!(disabled(&h, "Each object"));
+    assert!(card_says(&mut h, "Each object", inside::PICK_FIRST));
+    assert_eq!(
+        by_act(Act::Rotate).blocked(&snap(&mut h)),
+        Some(inside::ROTATE_CARD_INSIDE)
+    );
+    // One shape: it always turns about its own centre.
+    {
+        let p = at(&h, &s, donkey, ISLAND.0, ISLAND.1);
+        click_with(&mut h, p, Modifiers::NONE);
+    }
+    assert!(disabled(&h, "Each object"));
+    assert!(card_says(&mut h, "Each object", inside::EACH_ONE_SHAPE));
+    assert_eq!(
+        by_act(Act::Rotate).blocked(&snap(&mut h)),
+        Some(inside::ROTATE_CARD_INSIDE)
+    );
+    // Two shapes: Each object applies, and Rotate +90 turns each alone.
+    {
+        let p = at(&h, &s, donkey, 67.5, 10.0);
+        click_with(&mut h, p, Modifiers::SHIFT);
+    }
+    assert_eq!(picked(&mut h).len(), 2);
+    assert!(!disabled(&h, "Each object"));
+    let island = shape_box(&s, donkey, 2, None);
+    h.get_by_label("Each object").click();
+    h.run_plan();
+    assert!(app(&h).ui.prepare.fields.each);
+    h.get_by_role_and_label(Role::Button, "Rotate +90").click();
+    h.run_plan();
+    // About its own centre: the square island stays where it was.
+    assert!(close(shape_box(&s, donkey, 2, None), island, 1e-6));
+    let v = snap(&mut h).inside.unwrap().view;
+    assert!((v.angle_of(&[shape(2)]).unwrap() - 90.0).abs() < 1e-6);
+}

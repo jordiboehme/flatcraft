@@ -70,6 +70,13 @@ pub const ROTATE_LEFT_INSIDE: &str = "Inside an object: a quarter turn anticlock
 /// The card of Rotate +90 inside an object.
 pub const ROTATE_RIGHT_INSIDE: &str = "Inside an object: a quarter turn clockwise of the picked shapes, about the middle of their box. With Each object on, every shape turns about its own centre.";
 
+/// Why Each object waits inside an object with one shape picked.
+pub const EACH_ONE_SHAPE: &str =
+    "Pick 2 or more shapes first (Shift-click). One shape always turns about its own centre.";
+
+/// Why the Rotate card waits inside an object.
+pub const ROTATE_CARD_INSIDE: &str = "The Rotate card turns whole objects. Inside an object, type the angle in the Angle field, or use Rotate -90 and +90.";
+
 /// Why Delete waits inside an object with nothing picked.
 pub const DELETE_PICK_FIRST: &str =
     "Inside an object, Delete hides the picked shapes. Click a shape to pick it first.";

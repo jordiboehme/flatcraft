@@ -1169,6 +1169,8 @@ impl Tool {
             {
                 Some(super::inside::DELETE_PICK_FIRST)
             }
+            // Its card turns whole objects.
+            Act::Rotate if snap.inside.is_some() => Some(super::inside::ROTATE_CARD_INSIDE),
             // Inside an object they turn the picked shapes.
             Act::RotateLeft | Act::RotateRight
                 if snap.inside.is_some() && super::inside::picks(snap).is_none() =>

@@ -1576,9 +1576,17 @@ fn linked_note(ui: &mut Ui, mode: Mode, cx: &mut Cx) {
 fn each_switch(ui: &mut Ui, mode: Mode, cx: &mut Cx) {
     // Several objects turn and flip as one piece, or each on its own. A
     // whole group counts as one object.
-    let several = cx.snap.units().len() > 1;
-    let why = (!several)
-        .then_some("Select 2 or more objects first. One object, or one group, always turns about its own centre.");
+    // Inside an object it is about the picked shapes.
+    let why = if cx.snap.inside.is_some() {
+        match super::inside::picks(cx.snap) {
+            None => Some(super::inside::PICK_FIRST),
+            Some((_, [_])) => Some(super::inside::EACH_ONE_SHAPE),
+            Some(_) => None,
+        }
+    } else {
+        let several = cx.snap.units().len() > 1;
+        (!several).then_some("Select 2 or more objects first. One object, or one group, always turns about its own centre.")
+    };
     let f = &mut cx.st.fields;
     if switch(
         ui,
