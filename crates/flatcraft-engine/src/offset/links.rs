@@ -201,3 +201,80 @@ pub fn detach(doc: &mut Document, id: ObjectId) -> Vec<ObjectId> {
     }
     skipped
 }
+
+/// `units` with the units that hold the sources of every linked outline in
+/// them, joined as [`joined`] does: what a pattern of those units copies
+/// as one piece, so that each copy of an outline has copies of its sources
+/// to follow. In the order of the first unit of each entry; the units of
+/// an entry keep the order they were given in, the added ones last.
+pub(crate) fn with_sources(doc: &Document, units: &[ObjectId]) -> Vec<Vec<ObjectId>> {
+    use crate::commands::{unit_leaves, units_of};
+    let mut all = units.to_vec();
+    let mut held: Vec<ObjectId> = units.iter().flat_map(|u| unit_leaves(doc, *u)).collect();
+    for unit in units {
+        for leaf in unit_leaves(doc, *unit) {
+            let Some(o) = doc.get(leaf).filter(|o| o.offset.is_some()) else {
+                continue;
+            };
+            let sources: Vec<ObjectId> = sources_of(doc, o)
+                .iter()
+                .map(|s| s.id)
+                .filter(|id| !held.contains(id))
+                .collect();
+            for u in units_of(doc, &sources) {
+                held.extend(unit_leaves(doc, u));
+                all.push(u);
+            }
+        }
+    }
+    joined(doc, &all)
+}
+
+/// Brings the linked outlines among the copies of one copy step along:
+/// `pairs` are (original, copy) of every object the step made. A copy of
+/// an outline whose sources were all copied in the step follows those
+/// copies: its sources and the record of its last build name them, it
+/// has no link group, and its transform is the original outline's, so the
+/// follow pass carries it by the motion of the source copies (a rigid
+/// copy keeps the original's geometry, with no new build). A copy of an
+/// outline without all its sources becomes a plain shape, [`rebase`]d so
+/// it stays where it is.
+///
+/// [`rebase`]: super::object::rebase
+pub fn remap_copies(doc: &mut Document, pairs: &[(ObjectId, ObjectId)]) {
+    let copy_of = |id: ObjectId| pairs.iter().find(|(o, _)| *o == id).map(|(_, c)| *c);
+    for &(original, copy) in pairs {
+        let Some(sources) = doc
+            .get(copy)
+            .and_then(|o| o.offset.as_ref())
+            .map(|f| f.source_ids())
+        else {
+            continue;
+        };
+        let copied: Option<Vec<ObjectId>> = sources.iter().map(|s| copy_of(*s)).collect();
+        let transform = doc.get(original).map(|o| o.transform);
+        let Some(o) = doc.get_mut(copy) else {
+            continue;
+        };
+        let (Some(copied), Some(transform)) = (copied, transform) else {
+            o.offset = None;
+            super::object::rebase(o);
+            continue;
+        };
+        o.link_group = None;
+        o.transform = transform;
+        let Some(offset) = o.offset.as_mut() else {
+            continue;
+        };
+        for (s, c) in offset.sources.iter_mut().zip(copied) {
+            s.object = c;
+        }
+        if let Some(built) = offset.basis.0.as_mut() {
+            for at in &mut built.sources {
+                if let Some(c) = copy_of(at.id) {
+                    at.id = c;
+                }
+            }
+        }
+    }
+}

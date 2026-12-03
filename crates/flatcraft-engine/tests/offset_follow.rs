@@ -870,3 +870,187 @@ fn distribute_says_why_an_outline_and_its_original_count_as_one() {
         "{e}"
     );
 }
+
+#[test]
+fn copies_of_an_outline_and_its_source_follow_each_other() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 20.0, 20.0);
+    let o = offset(&mut s, &[a], 3.0);
+    let g = geometry(&s, o);
+    let ids = run(
+        &mut s,
+        "object.duplicate",
+        json!({ "ids": [a, o], "offset_mm": [40, 0] }),
+    )["ids"]
+        .clone();
+    let (a2, o2) = (ids[0].as_u64().unwrap(), ids[1].as_u64().unwrap());
+    let doc = &s.doc().document;
+    let copy = doc.get(ObjectId(o2)).unwrap();
+    assert_eq!(
+        copy.offset.as_ref().unwrap().source_ids(),
+        vec![ObjectId(a2)]
+    );
+    assert!(
+        Arc::ptr_eq(&g, &copy.geometry),
+        "a rigid copy shares the geometry"
+    );
+    assert!((placed_box(&s, a2).center() - placed_box(&s, o2).center()).hypot() < 1e-6);
+    // The copy follows its own source, and the original stays.
+    let before = placed_box(&s, o);
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [a2], "x_mm": 120.0, "y_mm": 80.0 }),
+    );
+    assert!((placed_box(&s, a2).center() - placed_box(&s, o2).center()).hypot() < 1e-6);
+    assert_eq!(placed_box(&s, o), before);
+}
+
+#[test]
+fn a_copy_of_the_outline_alone_is_plain_and_a_copy_of_the_source_alone_has_none() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 20.0, 20.0);
+    let o = offset(&mut s, &[a], 3.0);
+    let o2 = run(&mut s, "object.duplicate", json!({ "ids": [o] }))["ids"][0]
+        .as_u64()
+        .unwrap();
+    assert!(s.doc().document.get(ObjectId(o2)).unwrap().offset.is_none());
+    // It stays where it was put: the original's box, moved by the offset.
+    let want = placed_box(&s, o) + kurbo::Vec2::new(10.0, 10.0);
+    let got = placed_box(&s, o2);
+    assert!((got.center() - want.center()).hypot() < 1e-6);
+    assert!((got.width() - want.width()).abs() < 1e-6);
+    let count = |s: &Session| {
+        s.doc()
+            .document
+            .objects
+            .iter()
+            .filter(|x| x.offset.is_some())
+            .count()
+    };
+    let before = count(&s);
+    run(&mut s, "object.duplicate", json!({ "ids": [a] }));
+    assert_eq!(count(&s), before);
+}
+
+#[test]
+fn a_linked_pattern_gives_each_copy_its_own_outline() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 20.0, 20.0);
+    let o = offset(&mut s, &[a], 3.0);
+    let r = run(
+        &mut s,
+        "object.copies",
+        json!({ "id": o, "count": 3, "linked": true }),
+    );
+    let doc = &s.doc().document;
+    let copies: Vec<ObjectId> = r["ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| ObjectId(v.as_u64().unwrap()))
+        .collect();
+    assert_eq!(copies.len(), 3);
+    assert!(copies.iter().all(|c| doc.get(*c).unwrap().offset.is_some()));
+    let outlines: Vec<&flatcraft_core::document::Object> =
+        doc.objects.iter().filter(|x| x.offset.is_some()).collect();
+    assert_eq!(outlines.len(), 4);
+    assert!(outlines.iter().all(|x| x.link_group.is_none()));
+    let group = doc
+        .get(ObjectId(a))
+        .unwrap()
+        .link_group
+        .expect("the sources are linked copies");
+    let mut sources = Vec::new();
+    for x in &outlines {
+        let src = x.offset.as_ref().unwrap().source_ids();
+        assert_eq!(src.len(), 1);
+        assert_eq!(doc.get(src[0]).unwrap().link_group, Some(group));
+        sources.push(src[0]);
+    }
+    sources.dedup();
+    assert_eq!(sources.len(), 4, "each outline has its own source");
+    for x in &outlines {
+        let src = x.offset.as_ref().unwrap().source_ids()[0].0;
+        assert!((placed_box(&s, src).center() - placed_box(&s, x.id.0).center()).hypot() < 1e-6);
+    }
+    // A shared change rebuilds every outline.
+    let before: Vec<_> = outlines.iter().map(|x| x.geometry.clone()).collect();
+    run(&mut s, "object.scale", json!({ "ids": [a], "factor": 1.2 }));
+    let after: Vec<_> = s
+        .doc()
+        .document
+        .objects
+        .iter()
+        .filter(|x| x.offset.is_some())
+        .map(|x| x.geometry.clone())
+        .collect();
+    assert_eq!(after.len(), 4);
+    assert!(before.iter().zip(&after).all(|(b, a)| !Arc::ptr_eq(b, a)));
+    let err = s
+        .execute("object.link", json!({ "ids": [o, a] }), Origin::Agent)
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("never joins linked copies"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_circular_pattern_of_an_outline_brings_its_source_along() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 60.0, 60.0);
+    let o = offset(&mut s, &[a], 3.0);
+    let g = geometry(&s, o);
+    let r = run(
+        &mut s,
+        "object.circular_copies",
+        json!({ "ids": [o], "count": 4, "center_mm": [120.0, 120.0] }),
+    );
+    let doc = &s.doc().document;
+    let copies: Vec<u64> = r["ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap())
+        .collect();
+    assert_eq!(copies.len(), 3);
+    assert_eq!(doc.objects.iter().filter(|x| x.offset.is_some()).count(), 4);
+    for c in copies {
+        let copy = doc.get(ObjectId(c)).unwrap();
+        let src = copy.offset.as_ref().unwrap().source_ids()[0];
+        assert_ne!(src, ObjectId(a));
+        assert!(Arc::ptr_eq(&g, &copy.geometry), "a turned copy is carried");
+        assert!((placed_box(&s, src.0).center() - placed_box(&s, c).center()).hypot() < 1e-6);
+    }
+}
+
+#[test]
+fn an_outline_keeps_its_cut_mode_but_takes_an_overcut() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 20.0, 20.0);
+    let o = offset(&mut s, &[a], 3.0);
+    for p in [
+        json!({ "ids": [o], "mode": "all_lines" }),
+        json!({ "ids": [o], "strokes": "outline", "overcut_mm": 1.0 }),
+    ] {
+        let err = s
+            .execute("object.set_cut_options", p, Origin::Agent)
+            .unwrap_err();
+        assert!(err.to_string().contains("cut along its line"), "{err}");
+    }
+    run(
+        &mut s,
+        "object.set_cut_options",
+        json!({ "ids": [o], "overcut_mm": 1.0 }),
+    );
+    assert_eq!(
+        s.doc().document.get(ObjectId(o)).unwrap().cut.overcut_mm,
+        Some(1.0)
+    );
+}

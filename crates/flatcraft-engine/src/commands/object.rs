@@ -25,7 +25,7 @@ use super::{
     unit_leaves, units_of,
 };
 use crate::commands::normalize_deg;
-use crate::offset::links::redirect;
+use crate::offset::links::{linked, redirect, remap_copies, with_sources};
 use crate::patterns::{self, OPEN_HEIGHT_MM};
 use crate::placement;
 use crate::report::{self, Code, Issue, Report};
@@ -915,6 +915,7 @@ fn run_duplicate(s: &mut Session, p: DuplicateParams, _: Origin) -> Result<Value
     let mut new_ids = Vec::new();
     let mut selection = Vec::new();
     for (k, step) in offsets.iter().enumerate() {
+        let mut pairs = Vec::new();
         for unit in &units {
             let mut valid = true;
             let new_id = copy_unit(&mut st.document, *unit, &mut |o| {
@@ -928,8 +929,15 @@ fn run_duplicate(s: &mut Session, p: DuplicateParams, _: Origin) -> Result<Value
                 )));
             }
             new_ids.push(new_id);
-            selection.extend(unit_leaves(&st.document, new_id));
+            let copied = unit_leaves(&st.document, new_id);
+            pairs.extend(
+                unit_leaves(&st.document, *unit)
+                    .into_iter()
+                    .zip(copied.iter().copied()),
+            );
+            selection.extend(copied);
         }
+        remap_copies(&mut st.document, &pairs);
     }
     st.selection = selection.into_iter().collect();
     Ok(json!({ "ids": ids_json(&new_ids) }))
@@ -942,7 +950,7 @@ command!(
     mutates: true,
     params: DuplicateParams,
     run: run_duplicate,
-    description: "Copies objects and moves the copies by offset_mm [dx, dy] (default [10, 10]; mm, origin the 0,0 of the grid printed on the mat, y down), in one undo step. count (default 1) makes that many copies of each object, copy k moved by k times offset_mm, 500 copies in all at most; if a copy would land more than 1 km away, it refuses the whole call and adds nothing. The copies become the selection. A group is copied whole, with its nested groups, as a new group (its id is returned); a copy of an object inside a group joins that group. A copy of a linked copy is a linked copy too: it joins the original's group and shares its source, geometry, trace settings, cut options, scale and file link (object.unlink_copies makes it independent). An empty ids list means the current selection. Returns {ids: [new id]}: the first copies of the originals in their order, then the second copies, and so on.",
+    description: "Copies objects and moves the copies by offset_mm [dx, dy] (default [10, 10]; mm, origin the 0,0 of the grid printed on the mat, y down), in one undo step. count (default 1) makes that many copies of each object, copy k moved by k times offset_mm, 500 copies in all at most; if a copy would land more than 1 km away, it refuses the whole call and adds nothing. The copies become the selection. A group is copied whole, with its nested groups, as a new group (its id is returned); a copy of an object inside a group joins that group. A copy of a linked copy is a linked copy too: it joins the original's group and shares its source, geometry, trace settings, cut options, scale and file link (object.unlink_copies makes it independent). A linked outline (see object.offset) copied in the same call as all its sources follows their copies; a copy of an outline without all its sources is a plain shape, and a copy of a source alone has no outline. An empty ids list means the current selection. Returns {ids: [new id]}: the first copies of the originals in their order, then the second copies, and so on.",
 );
 
 // ---------------------------------------------------------------- copies
@@ -1021,11 +1029,14 @@ fn run_copies(s: &mut Session, p: CopiesParams, _: Origin) -> Result<Value, Comm
     }
     let unit = ObjectId(p.id);
     check_node(&s.doc().document, unit)?;
+    // A linked outline is copied with its sources, so each copy has
+    // sources to follow. `unit` comes first.
+    let units: Vec<ObjectId> = with_sources(&s.doc().document, &[unit]).concat();
     // Linked copies share one source and one size; a pattern's size is
     // its own.
     if p.linked {
         let doc = &s.doc().document;
-        let leaves = unit_leaves(doc, unit);
+        let leaves: Vec<ObjectId> = units.iter().flat_map(|u| unit_leaves(doc, *u)).collect();
         refuse_patterns(doc, &leaves).map_err(|e| {
             if leaves.len() > 1 {
                 CommandError::Refused(PATTERN_NO_LINKED_COPIES.into())
@@ -1036,11 +1047,15 @@ fn run_copies(s: &mut Session, p: CopiesParams, _: Origin) -> Result<Value, Comm
     }
     let area = cutting_area(s).ok();
     let st = s.doc_mut();
-    let leaves = unit_leaves(&st.document, unit);
-    // Linked copies: each object links to its own original.
+    let leaves: Vec<ObjectId> = units
+        .iter()
+        .flat_map(|u| unit_leaves(&st.document, *u))
+        .collect();
+    // Linked copies: each object links to its own original. An outline
+    // never joins a link group: each copy of it follows its own sources.
     let mut link_of = std::collections::BTreeMap::new();
     for leaf in &leaves {
-        let group = p.linked.then(|| {
+        let group = (p.linked && !linked(&st.document, *leaf)).then(|| {
             st.document
                 .get(*leaf)
                 .and_then(|o| o.link_group)
@@ -1067,23 +1082,32 @@ fn run_copies(s: &mut Session, p: CopiesParams, _: Origin) -> Result<Value, Comm
     let mut selection = Vec::new();
     let mut outside = Vec::new();
     for (k, offset) in (1..).zip(offsets) {
-        let mut valid = true;
-        let new_id = copy_unit(&mut st.document, unit, &mut |copy| {
-            // Without linked, a copy is independent, even of a linked copy.
-            copy.link_group = None;
-            translate(copy, offset);
-            valid &= copy.placement_is_valid();
-        })?;
-        if !valid {
-            return Err(CommandError::Refused(format!(
-                "Copy {k} would land more than 1 km from the mat. Make fewer copies or a smaller gap."
-            )));
+        let mut copied = Vec::new();
+        let mut new_id = None;
+        for u in &units {
+            let mut valid = true;
+            let id = copy_unit(&mut st.document, *u, &mut |copy| {
+                // Without linked, a copy is independent, even of a linked copy.
+                copy.link_group = None;
+                translate(copy, offset);
+                valid &= copy.placement_is_valid();
+            })?;
+            if !valid {
+                return Err(CommandError::Refused(format!(
+                    "Copy {k} would land more than 1 km from the mat. Make fewer copies or a smaller gap."
+                )));
+            }
+            new_id.get_or_insert(id);
+            copied.extend(unit_leaves(&st.document, id));
         }
+        let new_id = new_id.expect("at least the unit itself");
         // The copies of the objects come in the order of `leaves`.
-        let copied = unit_leaves(&st.document, new_id);
-        for (leaf, copy) in leaves.iter().zip(&copied) {
+        let pairs: Vec<(ObjectId, ObjectId)> =
+            leaves.iter().copied().zip(copied.iter().copied()).collect();
+        for (leaf, copy) in &pairs {
             object_mut(&mut st.document, *copy)?.link_group = link_of[leaf];
         }
+        remap_copies(&mut st.document, &pairs);
         if let Some(area) = area
             && measured.iter().any(|m| !inside(*m + offset, area))
         {
@@ -1121,7 +1145,7 @@ command!(
     mutates: true,
     params: CopiesParams,
     run: run_copies,
-    description: "Adds count copies (1 to 500) of one object or group in one undo step (a group is copied whole, with its nested groups, and laid out by its common box), laid out next to it by its bounding box plus gap_mm (default 5); gap_x_mm and gap_y_mm set the gap between columns and between rows on their own (each defaults to gap_mm). layout \"row\" (default) puts them in a row to the right of the original. layout {\"grid\": {\"columns\": n}} fills rows of n cells left to right, then goes down; the original is the first cell, so copy k sits in column k mod n and row k div n. Units mm, origin the 0,0 of the grid printed on the mat, x right, y down. Copies that land outside the cutting area are still added; they are listed in outside_area and get a warning. If a copy would land more than 1 km away, it refuses the whole call and adds nothing. Copies keep the original's file link, so a reload of that file updates all of them. linked: true (default false) makes linked copies: they and the original share the source, the geometry, the trace settings, the cut options, the keep mode, the scale and the file link, stored once in the project, so a change of one of these on any of them (object.scale, object.set_cut_options, object.set_keep, object.retrace, object.reload, object.relink, object.unlink) changes all of them in the same undo step; each keeps its own position, rotation, mirror, name and visibility. Copies of a linked copy join its group. object.unlink_copies makes copies independent again. With linked, a test pattern is refused: linked copies share one size, and a pattern's size is its own; without linked a copy of a pattern is a pattern of its own. The copies become the selection. Returns {ids: [new id], outside_area: [id], warnings}.",
+    description: "Adds count copies (1 to 500) of one object or group in one undo step (a group is copied whole, with its nested groups, and laid out by its common box), laid out next to it by its bounding box plus gap_mm (default 5); gap_x_mm and gap_y_mm set the gap between columns and between rows on their own (each defaults to gap_mm). layout \"row\" (default) puts them in a row to the right of the original. layout {\"grid\": {\"columns\": n}} fills rows of n cells left to right, then goes down; the original is the first cell, so copy k sits in column k mod n and row k div n. Units mm, origin the 0,0 of the grid printed on the mat, x right, y down. Copies that land outside the cutting area are still added; they are listed in outside_area and get a warning. If a copy would land more than 1 km away, it refuses the whole call and adds nothing. Copies keep the original's file link, so a reload of that file updates all of them. linked: true (default false) makes linked copies: they and the original share the source, the geometry, the trace settings, the cut options, the keep mode, the scale and the file link, stored once in the project, so a change of one of these on any of them (object.scale, object.set_cut_options, object.set_keep, object.retrace, object.reload, object.relink, object.unlink) changes all of them in the same undo step; each keeps its own position, rotation, mirror, name and visibility. Copies of a linked copy join its group. object.unlink_copies makes copies independent again. A linked outline (see object.offset) as id is copied together with its sources, laid out by their common box, and each copy of it follows its own copies of the sources; with linked the sources become linked copies and the outline copies never join a link group. ids then lists the outline copies. With linked, a test pattern is refused: linked copies share one size, and a pattern's size is its own; without linked a copy of a pattern is a pattern of its own. The copies become the selection. Returns {ids: [new id], outside_area: [id], warnings}.",
 );
 
 // ---------------------------------------------------------------- circular copies
@@ -1191,11 +1215,18 @@ fn run_circular_copies(
     let mut new_ids = Vec::new();
     let mut selection = Vec::new();
     let mut outside = Vec::new();
-    for unit in &units {
-        let leaves = unit_leaves(&st.document, *unit);
+    // A linked outline is copied with its sources as one piece, so each
+    // copy has sources to follow.
+    let entries = with_sources(&st.document, &units);
+    for entry in &entries {
+        let leaves: Vec<ObjectId> = entry
+            .iter()
+            .flat_map(|u| unit_leaves(&st.document, *u))
+            .collect();
         let mut link_of = std::collections::BTreeMap::new();
         for leaf in &leaves {
-            let group = p.linked.then(|| {
+            // An outline never joins a link group.
+            let group = (p.linked && !linked(&st.document, *leaf)).then(|| {
                 st.document
                     .get(*leaf)
                     .and_then(|o| o.link_group)
@@ -1207,7 +1238,12 @@ fn run_circular_copies(
             link_of.insert(*leaf, group);
         }
         let doc = &st.document;
-        let centre = unit_centre(doc, *unit, mw);
+        let centre = match entry.as_slice() {
+            [unit] => unit_centre(doc, *unit, mw),
+            _ => common_box(doc, &leaves, mw)
+                .map(|b| b.center())
+                .unwrap_or_default(),
+        };
         // Measured once; a copy that does not turn is the original, moved.
         let measured: Option<Vec<Rect>> = (!p.rotate_copies).then(|| {
             leaves
@@ -1221,25 +1257,37 @@ fn run_circular_copies(
         let turned =
             placement::circular_copies(centre, pivot, p.count, p.total_deg, p.rotate_copies);
         for (k, t) in (1..).zip(turned) {
-            let mut valid = true;
-            let new_id = copy_unit(&mut st.document, *unit, &mut |copy| {
-                copy.link_group = None;
-                let c = copy.transform.center_mm;
-                copy.transform.center_mm = placement::carried(c, centre, t);
-                copy.transform.rotation_deg =
-                    normalize_deg(copy.transform.rotation_deg + t.rotate_deg);
-                valid &= copy.placement_is_valid();
-            })?;
-            if !valid {
-                return Err(CommandError::Refused(format!(
-                    "Copy {k} would land more than 1 km from the mat. Make fewer copies or pick a centre closer to the objects."
-                )));
+            let mut copied = Vec::new();
+            // The copies of the units given in ids; added sources are not
+            // listed.
+            let mut given = Vec::new();
+            for unit in entry {
+                let mut valid = true;
+                let new_id = copy_unit(&mut st.document, *unit, &mut |copy| {
+                    copy.link_group = None;
+                    let c = copy.transform.center_mm;
+                    copy.transform.center_mm = placement::carried(c, centre, t);
+                    copy.transform.rotation_deg =
+                        normalize_deg(copy.transform.rotation_deg + t.rotate_deg);
+                    valid &= copy.placement_is_valid();
+                })?;
+                if !valid {
+                    return Err(CommandError::Refused(format!(
+                        "Copy {k} would land more than 1 km from the mat. Make fewer copies or pick a centre closer to the objects."
+                    )));
+                }
+                turn_groups(&mut st.document, new_id, t.rotate_deg);
+                copied.extend(unit_leaves(&st.document, new_id));
+                if units.contains(unit) {
+                    given.push(new_id);
+                }
             }
-            turn_groups(&mut st.document, new_id, t.rotate_deg);
-            let copied = unit_leaves(&st.document, new_id);
-            for (leaf, copy) in leaves.iter().zip(&copied) {
+            let pairs: Vec<(ObjectId, ObjectId)> =
+                leaves.iter().copied().zip(copied.iter().copied()).collect();
+            for (leaf, copy) in &pairs {
                 object_mut(&mut st.document, *copy)?.link_group = link_of[leaf];
             }
+            remap_copies(&mut st.document, &pairs);
             if let Some(area) = area {
                 let offset = t.center - centre;
                 let doc = &st.document;
@@ -1253,10 +1301,10 @@ fn run_circular_copies(
                         .any(|b| !inside(b, area)),
                 };
                 if off {
-                    outside.push(new_id);
+                    outside.extend(&given);
                 }
             }
-            new_ids.push(new_id);
+            new_ids.extend(&given);
             selection.extend(copied);
         }
     }
@@ -1301,7 +1349,7 @@ command!(
     mutates: true,
     params: CircularCopiesParams,
     run: run_circular_copies,
-    description: "Copies objects around a circle in one undo step, like the numbers on a clock. count is the number of instances with the original (2 or more; 500 copies in all at most). total_deg (default 360, not 0, at most 360 either way) is the angle they spread over, clockwise on screen with y down: a full turn divides by count, so 4 over 360 puts copies at 90, 180 and 270; a smaller arc divides by count - 1, so the last copy sits at its end (3 over 180 puts copies at 90 and 180). center_mm [x, y] is the centre of the circle; the default is the centre of the objects' common bounding box. Units mm, origin the 0,0 of the grid printed on the mat, x right, y down. Each object's centre turns about the centre of the circle; a whole group is copied as a new group and turns as one piece about the centre of its box. rotate_copies (default true) also turns each copy by its angle; false keeps the original's rotation. linked (default false) makes linked copies with the same rules as object.copies: a copy shares the source, the geometry, the trace settings, the cut options, the keep mode, the scale and the file link with its original, and keeps its own position, rotation, mirror, name and visibility; copies of a linked copy join its group. Without linked the copies are independent. Copies outside the cutting area are still added; they are listed in outside_area and get a warning. If a copy would land more than 1 km away, it refuses the whole call and adds nothing. An empty ids list means the current selection. The copies become the selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. Returns {ids: [new id], center_mm: [x, y], outside_area: [id], warnings}.",
+    description: "Copies objects around a circle in one undo step, like the numbers on a clock. count is the number of instances with the original (2 or more; 500 copies in all at most). total_deg (default 360, not 0, at most 360 either way) is the angle they spread over, clockwise on screen with y down: a full turn divides by count, so 4 over 360 puts copies at 90, 180 and 270; a smaller arc divides by count - 1, so the last copy sits at its end (3 over 180 puts copies at 90 and 180). center_mm [x, y] is the centre of the circle; the default is the centre of the objects' common bounding box. Units mm, origin the 0,0 of the grid printed on the mat, x right, y down. Each object's centre turns about the centre of the circle; a whole group is copied as a new group and turns as one piece about the centre of its box. rotate_copies (default true) also turns each copy by its angle; false keeps the original's rotation. linked (default false) makes linked copies with the same rules as object.copies: a copy shares the source, the geometry, the trace settings, the cut options, the keep mode, the scale and the file link with its original, and keeps its own position, rotation, mirror, name and visibility; copies of a linked copy join its group. Without linked the copies are independent. A linked outline (see object.offset) in ids is copied together with its sources as one piece about the centre of their common box, and each copy of it follows its own copies of the sources; with linked the sources become linked copies and the outline copies never join a link group. ids lists the copies of the objects and groups given in ids, not of sources added this way. Copies outside the cutting area are still added; they are listed in outside_area and get a warning. If a copy would land more than 1 km away, it refuses the whole call and adds nothing. An empty ids list means the current selection. The copies become the selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. Returns {ids: [new id], center_mm: [x, y], outside_area: [id], warnings}.",
 );
 
 // ---------------------------------------------------------------- link copies
@@ -1327,6 +1375,9 @@ fn run_link(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, CommandEr
                 all.push(m);
             }
         }
+    }
+    if all.iter().any(|id| linked(doc, *id)) {
+        return Err(CommandError::Refused(OUTLINE_NO_LINK.into()));
     }
     if all.len() < 2 {
         return Err(CommandError::InvalidParams(
@@ -1363,7 +1414,7 @@ command!(
     mutates: true,
     params: IdsParams,
     run: run_link,
-    description: "Makes objects linked copies of the first one in ids, in one undo step. They must have the same source (the same SVG or image content, for example copies or two imports of one file); otherwise it refuses and changes nothing. Every object takes the first one's shared fields: the source with its trace settings, the geometry, the cut options, the keep mode, the scale and the file link. Each keeps its own position, rotation, mirror, name and visibility; new geometry stays anchored to the object's page frame and a new scale keeps the object's own centre (mm, origin the 0,0 of the grid printed on the mat, y down). Objects that are linked copies already bring their whole group along. From then on a change of a shared field on one member (object.scale, object.set_cut_options, object.set_keep, object.retrace, object.reload, object.relink, object.unlink) changes all of them. Needs 2 or more objects. An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. Returns {group, ids: [every member]}.",
+    description: "Makes objects linked copies of the first one in ids, in one undo step. They must have the same source (the same SVG or image content, for example copies or two imports of one file); otherwise it refuses and changes nothing. Every object takes the first one's shared fields: the source with its trace settings, the geometry, the cut options, the keep mode, the scale and the file link. Each keeps its own position, rotation, mirror, name and visibility; new geometry stays anchored to the object's page frame and a new scale keeps the object's own centre (mm, origin the 0,0 of the grid printed on the mat, y down). Objects that are linked copies already bring their whole group along. From then on a change of a shared field on one member (object.scale, object.set_cut_options, object.set_keep, object.retrace, object.reload, object.relink, object.unlink) changes all of them. Needs 2 or more objects. An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. Refused when ids hold a linked outline (see object.offset): it follows its original and never joins linked copies. Returns {group, ids: [every member]}.",
 );
 
 fn run_unlink_copies(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, CommandError> {
@@ -2364,6 +2415,11 @@ fn run_set_cut_options(
         ));
     }
     let ids = resolve_ids(s, &p.ids)?;
+    if (p.mode.is_some() || p.strokes.is_some())
+        && ids.iter().any(|id| linked(&s.doc().document, *id))
+    {
+        return Err(CommandError::Refused(OUTLINE_CUT_FIXED.into()));
+    }
     // A test pattern keeps All lines with no override of strokes or
     // threshold; a value it has already is no change.
     let threshold = p.auto_threshold_mm.map(|t| match t {
@@ -2428,7 +2484,7 @@ command!(
     mutates: true,
     params: SetCutOptionsParams,
     run: run_set_cut_options,
-    description: "Sets what is cut of each object (one undo step). mode: all_lines cuts every path as drawn (its centre line), whatever its fill or stroke; object_outlines (default) cuts the outline of every visible shape: fills, plus strokes as set by strokes; merged_outline welds: shown, cut objects in merged_outline whose painted shapes overlap (also through a chain of others) and that have the same keep mode are cut as one outline around all of them, so the lines where they overlap are not cut and holes stay holes, and lines without area (centre-line strokes) are cut only where they leave the merged shape; all its pieces belong to the backmost object of the weld (the first in document order), so that object's keep mode counts, and objects with another keep mode do not weld; use it for overlapping letters or shapes that should come out as one piece; visible_outline cuts only what is seen: objects later in the document lie in front (and later paths of one object in front of its earlier ones; object.reorder changes the order of objects), every shown object with painted area (fill, or a stroke cut as outline) covers what lies behind it whatever its own mode, also when it is skipped, and only objects in visible_outline leave the covered parts out, so an edge two shapes share is cut once, by the one in front; a ring nothing covers stays closed, clipped rings become open paths; use it for layered designs like a sticker with a front layer. Merging and covering work across any objects, grouped or not, linked copies too; hidden objects never weld or cover. strokes: auto (default) cuts strokes at least auto_threshold_mm wide (default \"blade\": the minimum feature size of the plotter's blade, 6 blade offsets, 1.5 mm for a 0.25 mm blade, so a stroke outlined by default is never a hairline in document.check, and it follows a change of plotter; or a number from 0.05 to 10; measured after scaling) around their outline and thinner ones as centre line; centre_line cuts the path itself; outline cuts around the visible stroke shape with its corner and end style (sharp miter corners stay sharp). A path with a fill and an outline stroke is cut along the edge of fill and stroke together; holes stay holes. In all_lines and object_outlines, different paths that overlap are each cut completely. overcut_mm: how far the blade cuts past the start of each closed ring of the object so the cut closes for sure, 0 to 5 mm, or \"material\" (the default) to take the material's overcut. A test pattern (see tools.test_patterns) is always cut in all_lines with strokes auto and the blade threshold: a change of mode, strokes or auto_threshold_mm on it is refused (the whole call), its overcut_mm can change. Fields you omit keep their value; give at least one. Traced images are fills; the cut mode only normalises their outlines (direction and start point), what is cut stays the same. A filled path with a centre-line stroke is cut along the edge of its fill. Linked copies (see object.copies) share their cut options, so setting them on one sets them on all members of its group, in the same undo step. An empty ids list means the current selection. Returns {objects: [{id, cut: {mode, strokes, auto_threshold_mm, overcut_mm}}]}, with every changed object, linked copies included.",
+    description: "Sets what is cut of each object (one undo step). mode: all_lines cuts every path as drawn (its centre line), whatever its fill or stroke; object_outlines (default) cuts the outline of every visible shape: fills, plus strokes as set by strokes; merged_outline welds: shown, cut objects in merged_outline whose painted shapes overlap (also through a chain of others) and that have the same keep mode are cut as one outline around all of them, so the lines where they overlap are not cut and holes stay holes, and lines without area (centre-line strokes) are cut only where they leave the merged shape; all its pieces belong to the backmost object of the weld (the first in document order), so that object's keep mode counts, and objects with another keep mode do not weld; use it for overlapping letters or shapes that should come out as one piece; visible_outline cuts only what is seen: objects later in the document lie in front (and later paths of one object in front of its earlier ones; object.reorder changes the order of objects), every shown object with painted area (fill, or a stroke cut as outline) covers what lies behind it whatever its own mode, also when it is skipped, and only objects in visible_outline leave the covered parts out, so an edge two shapes share is cut once, by the one in front; a ring nothing covers stays closed, clipped rings become open paths; use it for layered designs like a sticker with a front layer. Merging and covering work across any objects, grouped or not, linked copies too; hidden objects never weld or cover. strokes: auto (default) cuts strokes at least auto_threshold_mm wide (default \"blade\": the minimum feature size of the plotter's blade, 6 blade offsets, 1.5 mm for a 0.25 mm blade, so a stroke outlined by default is never a hairline in document.check, and it follows a change of plotter; or a number from 0.05 to 10; measured after scaling) around their outline and thinner ones as centre line; centre_line cuts the path itself; outline cuts around the visible stroke shape with its corner and end style (sharp miter corners stay sharp). A path with a fill and an outline stroke is cut along the edge of fill and stroke together; holes stay holes. In all_lines and object_outlines, different paths that overlap are each cut completely. overcut_mm: how far the blade cuts past the start of each closed ring of the object so the cut closes for sure, 0 to 5 mm, or \"material\" (the default) to take the material's overcut. A test pattern (see tools.test_patterns) is always cut in all_lines with strokes auto and the blade threshold: a change of mode, strokes or auto_threshold_mm on it is refused (the whole call), its overcut_mm can change. Fields you omit keep their value; give at least one. Traced images are fills; the cut mode only normalises their outlines (direction and start point), what is cut stays the same. A filled path with a centre-line stroke is cut along the edge of its fill. Linked copies (see object.copies) share their cut options, so setting them on one sets them on all members of its group, in the same undo step. A linked outline (see object.offset) is cut along its line: mode or strokes on one is refused and nothing changes; its overcut_mm can be set. An empty ids list means the current selection. Returns {objects: [{id, cut: {mode, strokes, auto_threshold_mm, overcut_mm}}]}, with every changed object, linked copies included.",
 );
 
 // ---------------------------------------------------------------- keep
@@ -2705,6 +2761,12 @@ pub const LADDER_NEEDS_STEPS: &str =
 
 /// Why a group that holds a test pattern gets no linked copies.
 pub const PATTERN_NO_LINKED_COPIES: &str = "One of these objects is a test pattern, and a test pattern cannot have linked copies: linked copies share one size, and a pattern's size is its own. Make copies without Linked.";
+
+/// Why a linked outline cannot join linked copies.
+pub const OUTLINE_NO_LINK: &str = "An outline follows its original and never joins linked copies. Detach it first (object.detach_offset).";
+
+/// Why the cut mode and strokes of a linked outline stay as they are.
+pub const OUTLINE_CUT_FIXED: &str = "An outline is cut along its line, so its cut mode and strokes stay as they are. overcut_mm works.";
 
 /// Why a test pattern cannot be linked to a file or reloaded from one.
 pub const PATTERN_NO_FILE: &str = "A test pattern is made from its tests, not from a file, so it cannot be linked to a file or reloaded. Change its tests or its size instead.";
