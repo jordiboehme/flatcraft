@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="900" viewBox="0 0 1440 900" role="img" aria-label="Placeholder: Auto-arrange and Auto-copy groups, dark theme">
+<rect width="1440" height="900" fill="#15171A"/><rect width="1440" height="32" fill="#1D2024"/><path d="M0 32.5 H1440" stroke="#2E3339"/><text x="20" y="21" font-size="13" font-family="'IBM Plex Sans', system-ui, sans-serif" fill="#9AA1AB">Home</text><text x="110" y="21" font-size="13" font-family="'IBM Plex Sans', system-ui, sans-serif" fill="#2BB3A3">Prepare</text><text x="200" y="21" font-size="13" font-family="'IBM Plex Sans', system-ui, sans-serif" fill="#9AA1AB">Cut</text><rect y="33" width="1440" height="92" fill="#1D2024"/><path d="M0 125.5 H1440" stroke="#2E3339"/><rect x="110" y="46" width="56" height="50" rx="6" fill="#272B30"/><rect x="188" y="46" width="56" height="50" rx="6" fill="#272B30"/><rect x="266" y="46" width="56" height="50" rx="6" fill="#272B30"/><rect x="344" y="46" width="56" height="50" rx="6" fill="#272B30"/><rect x="422" y="46" width="56" height="50" rx="6" fill="#272B30"/><rect x="500" y="46" width="56" height="50" rx="6" fill="#272B30"/><rect x="578" y="46" width="56" height="50" rx="6" fill="#272B30"/><rect x="656" y="46" width="56" height="50" rx="6" fill="#272B30"/><rect x="734" y="46" width="56" height="50" rx="6" fill="#272B30"/><rect x="14" y="44" width="80" height="70" rx="6" fill="#2BB3A3" fill-opacity="0.18" stroke="#2BB3A3"/><rect y="126" width="224" height="774" fill="#1D2024"/><path d="M224.5 126 V900" stroke="#2E3339"/><rect x="1144" y="126" width="296" height="774" fill="#1D2024"/><path d="M1143.5 126 V900" stroke="#2E3339"/><rect x="12" y="140" width="150" height="14" rx="4" fill="#272B30"/><rect x="1156" y="140" width="80" height="14" rx="4" fill="#272B30"/><rect x="1250" y="136" width="178" height="22" rx="6" fill="#272B30"/><rect x="12" y="168" width="120" height="14" rx="4" fill="#272B30"/><rect x="1156" y="168" width="80" height="14" rx="4" fill="#272B30"/><rect x="1250" y="164" width="178" height="22" rx="6" fill="#272B30"/><rect x="12" y="196" width="90" height="14" rx="4" fill="#272B30"/><rect x="1156" y="196" width="80" height="14" rx="4" fill="#272B30"/><rect x="1250" y="192" width="178" height="22" rx="6" fill="#272B30"/><rect x="12" y="224" width="150" height="14" rx="4" fill="#272B30"/><rect x="1156" y="224" width="80" height="14" rx="4" fill="#272B30"/><rect x="1250" y="220" width="178" height="22" rx="6" fill="#272B30"/><rect x="12" y="252" width="120" height="14" rx="4" fill="#272B30"/><rect x="1156" y="252" width="80" height="14" rx="4" fill="#272B30"/><rect x="1250" y="248" width="178" height="22" rx="6" fill="#272B30"/><rect x="12" y="280" width="90" height="14" rx="4" fill="#272B30"/><rect x="1156" y="280" width="80" height="14" rx="4" fill="#272B30"/><rect x="1250" y="276" width="178" height="22" rx="6" fill="#272B30"/><rect x="12" y="308" width="150" height="14" rx="4" fill="#272B30"/><rect x="1156" y="308" width="80" height="14" rx="4" fill="#272B30"/><rect x="1250" y="304" width="178" height="22" rx="6" fill="#272B30"/><rect x="12" y="336" width="120" height="14" rx="4" fill="#272B30"/><rect x="1156" y="336" width="80" height="14" rx="4" fill="#272B30"/><rect x="1250" y="332" width="178" height="22" rx="6" fill="#272B30"/><rect x="300" y="170" width="800" height="680" fill="#E8E9EB"/><g stroke="#C9CDD2" stroke-width="1"><path d="M300.0 170 V850" stroke-opacity="0.9"/><path d="M333.3 170 V850" stroke-opacity="0.45"/><path d="M366.6 170 V850" stroke-opacity="0.45"/><path d="M399.9 170 V850" stroke-opacity="0.45"/><path d="M433.2 170 V850" stroke-opacity="0.45"/><path d="M466.5 170 V850" stroke-opacity="0.9"/><path d="M499.8 170 V850" stroke-opacity="0.45"/><path d="M533.1 170 V850" stroke-opacity="0.45"/><path d="M566.4 170 V850" stroke-opacity="0.45"/><path d="M599.7 170 V850" stroke-opacity="0.45"/><path d="M633.0 170 V850" stroke-opacity="0.9"/><path d="M666.3 170 V850" stroke-opacity="0.45"/><path d="M699.6 170 V850" stroke-opacity="0.45"/><path d="M732.9 170 V850" stroke-opacity="0.45"/><path d="M766.2 170 V850" stroke-opacity="0.45"/><path d="M799.5 170 V850" stroke-opacity="0.9"/><path d="M832.8 170 V850" stroke-opacity="0.45"/><path d="M866.1 170 V850" stroke-opacity="0.45"/><path d="M899.4 170 V850" stroke-opacity="0.45"/><path d="M932.7 170 V850" stroke-opacity="0.45"/><path d="M966.0 170 V850" stroke-opacity="0.9"/><path d="M999.3 170 V850" stroke-opacity="0.45"/><path d="M1032.6 170 V850" stroke-opacity="0.45"/><path d="M1065.9 170 V850" stroke-opacity="0.45"/><path d="M1099.2 170 V850" stroke-opacity="0.45"/><path d="M300 170.0 H1100" stroke-opacity="0.9"/><path d="M300 203.3 H1100" stroke-opacity="0.45"/><path d="M300 236.6 H1100" stroke-opacity="0.45"/><path d="M300 269.9 H1100" stroke-opacity="0.45"/><path d="M300 303.2 H1100" stroke-opacity="0.45"/><path d="M300 336.5 H1100" stroke-opacity="0.9"/><path d="M300 369.8 H1100" stroke-opacity="0.45"/><path d="M300 403.1 H1100" stroke-opacity="0.45"/><path d="M300 436.4 H1100" stroke-opacity="0.45"/><path d="M300 469.7 H1100" stroke-opacity="0.45"/><path d="M300 503.0 H1100" stroke-opacity="0.9"/><path d="M300 536.3 H1100" stroke-opacity="0.45"/><path d="M300 569.6 H1100" stroke-opacity="0.45"/><path d="M300 602.9 H1100" stroke-opacity="0.45"/><path d="M300 636.2 H1100" stroke-opacity="0.45"/><path d="M300 669.5 H1100" stroke-opacity="0.9"/><path d="M300 702.8 H1100" stroke-opacity="0.45"/><path d="M300 736.1 H1100" stroke-opacity="0.45"/><path d="M300 769.4 H1100" stroke-opacity="0.45"/><path d="M300 802.7 H1100" stroke-opacity="0.45"/><path d="M300 836.0 H1100" stroke-opacity="0.9"/></g>
+  <g font-family="'IBM Plex Sans', system-ui, sans-serif" font-size="15" font-weight="600">
+    <rect x="328" y="186" width="128" height="24" rx="5" fill="#2BB3A3" fill-opacity="0.18" stroke="#2BB3A3" stroke-width="1.5"/>
+    <text x="338" y="203" fill="#2BB3A3">Auto-arrange</text>
+    <rect x="720" y="186" width="104" height="24" rx="5" fill="#2BB3A3" fill-opacity="0.18" stroke="#2BB3A3" stroke-width="1.5"/>
+    <text x="730" y="203" fill="#2BB3A3">Auto-copy</text>
+  </g>
+  <g fill="none" stroke="#2BB3A3" stroke-width="3" stroke-dasharray="14 9">
+    <rect x="328" y="214" width="364" height="612" rx="6"/>
+    <rect x="720" y="214" width="360" height="612" rx="6"/>
+  </g>
+  <path d="M328 230 V810" stroke="#2BB3A3" stroke-width="7" stroke-linecap="round"/>
+  <g fill="none" stroke="#2BB3A3" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M658 362 H578 M596 348 L578 362 L596 376"/>
+    <path d="M658 548 H578 M596 534 L578 548 L596 562"/>
+  </g>
+  <path d="M558 700 l48 -28 48 28 v56 l-48 28 -48 -28z" fill="#5E6670" fill-opacity="0.25" stroke="#5E6670" stroke-width="4.2"/>
+  <g fill="none" stroke-width="4.2" stroke="#2BB3A3">
+    <circle cx="394" cy="282" r="48"/>
+    <rect x="460" y="234" width="120" height="96" rx="10"/>
+    <path d="M394.0 546.0 L408.3 580.3 L445.4 583.3 L417.1 607.5 L425.7 643.7 L394.0 624.3 L362.3 643.7 L370.9 607.5 L342.6 583.3 L379.7 580.3z" stroke="#FF3D8B"/>
+    <rect x="460" y="560" width="78" height="78" rx="8"/>
+    <path d="M394.0 785.0 C329.0 740.0 349.0 690.0 394.0 717.5 C439.0 690.0 459.0 740.0 394.0 785.0z"/>
+    <circle cx="500" cy="746" r="40"/>
+    <circle cx="628" cy="282" r="34"/>
+  </g>
+  <g fill="none" stroke-width="4.2" stroke="#2BB3A3">
+    <path d="M790.0 238.0 L803.8 271.1 L839.5 273.9 L812.3 297.2 L820.6 332.1 L790.0 313.4 L759.4 332.1 L767.7 297.2 L740.5 273.9 L776.2 271.1z"/>
+    <path d="M900.0 238.0 L913.8 271.1 L949.5 273.9 L922.3 297.2 L930.6 332.1 L900.0 313.4 L869.4 332.1 L877.7 297.2 L850.5 273.9 L886.2 271.1z" stroke-opacity="0.7"/>
+    <path d="M1010.0 238.0 L1023.8 271.1 L1059.5 273.9 L1032.3 297.2 L1040.6 332.1 L1010.0 313.4 L979.4 332.1 L987.7 297.2 L960.5 273.9 L996.2 271.1z" stroke-opacity="0.7"/>
+    <path d="M790.0 391.0 L803.8 424.1 L839.5 426.9 L812.3 450.2 L820.6 485.1 L790.0 466.4 L759.4 485.1 L767.7 450.2 L740.5 426.9 L776.2 424.1z" stroke-opacity="0.7"/>
+    <path d="M900.0 391.0 L913.8 424.1 L949.5 426.9 L922.3 450.2 L930.6 485.1 L900.0 466.4 L869.4 485.1 L877.7 450.2 L850.5 426.9 L886.2 424.1z" stroke-opacity="0.7"/>
+    <path d="M1010.0 391.0 L1023.8 424.1 L1059.5 426.9 L1032.3 450.2 L1040.6 485.1 L1010.0 466.4 L979.4 485.1 L987.7 450.2 L960.5 426.9 L996.2 424.1z" stroke-opacity="0.7"/>
+    <path d="M790.0 544.0 L803.8 577.1 L839.5 579.9 L812.3 603.2 L820.6 638.1 L790.0 619.4 L759.4 638.1 L767.7 603.2 L740.5 579.9 L776.2 577.1z" stroke-opacity="0.7"/>
+    <path d="M900.0 544.0 L913.8 577.1 L949.5 579.9 L922.3 603.2 L930.6 638.1 L900.0 619.4 L869.4 638.1 L877.7 603.2 L850.5 579.9 L886.2 577.1z" stroke-opacity="0.7"/>
+    <path d="M1010.0 544.0 L1023.8 577.1 L1059.5 579.9 L1032.3 603.2 L1040.6 638.1 L1010.0 619.4 L979.4 638.1 L987.7 603.2 L960.5 579.9 L996.2 577.1z" stroke-opacity="0.7"/>
+    <path d="M790.0 697.0 L803.8 730.1 L839.5 732.9 L812.3 756.2 L820.6 791.1 L790.0 772.4 L759.4 791.1 L767.7 756.2 L740.5 732.9 L776.2 730.1z" stroke-opacity="0.7"/>
+    <path d="M900.0 697.0 L913.8 730.1 L949.5 732.9 L922.3 756.2 L930.6 791.1 L900.0 772.4 L869.4 791.1 L877.7 756.2 L850.5 732.9 L886.2 730.1z" stroke-opacity="0.7"/>
+    <path d="M1010.0 697.0 L1023.8 730.1 L1059.5 732.9 L1032.3 756.2 L1040.6 791.1 L1010.0 772.4 L979.4 791.1 L987.7 756.2 L960.5 732.9 L996.2 730.1z" stroke-opacity="0.7"/>
+  </g>
+  <g font-family="'IBM Plex Sans', system-ui, sans-serif" text-anchor="middle">
+    <circle cx="1080" cy="214" r="24" fill="#2BB3A3"/>
+    <text x="1080" y="221" font-size="19" font-weight="700" fill="#FFFFFF">12</text>
+  </g>
+<rect width="1440" height="900" fill="#15171A" fill-opacity="0.35"/>
+  <g font-family="'IBM Plex Sans', system-ui, sans-serif" text-anchor="middle">
+    <rect x="340.0" y="375.0" width="760" height="150" rx="10" fill="#1D2024" stroke="#FF3D8B" stroke-width="3" stroke-dasharray="12 8"/>
+    <text x="720.0" y="416.0" font-size="16" font-weight="600" letter-spacing="3" fill="#9AA1AB">PLACEHOLDER SCREENSHOT</text>
+    <text x="720.0" y="456.0" font-size="32" font-weight="600" fill="#E6E8EB">Auto-arrange and Auto-copy groups</text>
+    <text x="720.0" y="490.0" font-size="17" fill="#9AA1AB">Packed frame lined up left, frame full of linked copies - dark theme - 2880 x 1800 px</text>
+  </g>
+</svg>
