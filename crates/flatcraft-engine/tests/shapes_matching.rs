@@ -4,11 +4,20 @@ use flatcraft_core::geometry::CutPath;
 use flatcraft_core::shapes::{IDENTITY, RingKey, ShapeEdit, ShapeIndex};
 use flatcraft_engine::shapes::index::compute;
 use flatcraft_engine::shapes::matching::*;
-use kurbo::Affine;
+use kurbo::{Affine, BezPath, Circle, Shape};
 
 fn cut(svg: &str) -> CutPath {
     CutPath {
         path: kurbo::BezPath::from_svg(svg).unwrap(),
+        color: None,
+        label: None,
+        paint: Default::default(),
+    }
+}
+
+fn circle(x: f64, y: f64, r: f64) -> CutPath {
+    CutPath {
+        path: BezPath::from_iter(Circle::new((x, y), r).path_elements(0.001)),
         color: None,
         label: None,
         paint: Default::default(),
@@ -160,13 +169,16 @@ fn limits_are_the_named_constants() {
     let big = index(&["M0 0H300V400H0Z"]);
     assert!((place_limit(&big) - MATCH_PLACE_FRACTION * 500.0).abs() < 1e-9);
 
-    // The measure alone: 6 % larger resets, 4 % keeps.
-    let ring = &old.rings[0];
+    // The measure alone, on a ring large enough that the fraction is above
+    // the edge-shift floor: 6 % larger resets, 4 % keeps.
+    let large = index(&["M0 0H100V100H0Z"]);
+    let ring = &large.rings[0];
     let mut key = ring.key;
     key.measure = ring.key.measure / 1.06;
     assert_eq!(candidate(&key, ring, MATCH_PLACE_MIN_MM), None);
     key.measure = ring.key.measure / 1.04;
     assert_eq!(candidate(&key, ring, MATCH_PLACE_MIN_MM), Some(0.0));
+    let ring = &old.rings[0];
 
     // The box sides: a fraction of the key's side on a large ring (here
     // the key's side k is chosen so 10 - k is the limit -/+ 0.01 mm), at
@@ -183,4 +195,60 @@ fn limits_are_the_named_constants() {
     assert_eq!(candidate(&key, ring, MATCH_PLACE_MIN_MM), None);
     key.size_mm[1] = ring.key.size_mm[1] + MATCH_SIZE_MIN_MM - 0.01;
     assert_eq!(candidate(&key, ring, MATCH_PLACE_MIN_MM), Some(0.0));
+}
+
+#[test]
+fn an_even_edge_shift_keeps_small_and_thin_rings() {
+    // A 3 mm round eye hole whose edge grows evenly by 0.08 mm: its area
+    // grows by about 11 %, yet it keeps its edit.
+    let body = cut("M0 0H80V50H0Z");
+    let old = compute(&[body.clone(), circle(20.0, 20.0, 1.5)]);
+    assert!(old.rings[1].key.hole);
+    let new = compute(&[body.clone(), circle(20.0, 20.0, 1.58)]);
+    let edits = [hide(old.rings[1].key)];
+    let m = rematch(&edits, &new);
+    assert_eq!((m.reset, m.kept), (0, 1));
+    assert_eq!(m.edits[0].ring, new.rings[1].key);
+
+    // A 1 x 50 mm stroke grown evenly by 0.08 mm: about 16 % more area.
+    let old = index(&[BODY, "M10 10H60V11H10Z"]);
+    let new = index(&[BODY, "M9.92 9.92H60.08V11.08H9.92Z"]);
+    let m = rematch(&[hide(old.rings[1].key)], &new);
+    assert_eq!((m.reset, m.kept), (0, 1));
+
+    // A 2 mm open line grown by 0.08 mm at each end: 8 % longer.
+    let old = index(&[BODY, "M60 10L62 10"]);
+    let new = index(&[BODY, "M59.92 10L62.08 10"]);
+    let m = rematch(&[hide(old.rings[1].key)], &new);
+    assert_eq!((m.reset, m.kept), (0, 1));
+
+    // A hole whose area doubles still resets.
+    let eye = compute(&[body, circle(20.0, 20.0, 1.5)]);
+    let ring = &eye.rings[1];
+    let mut key = ring.key;
+    key.measure = ring.key.measure / 2.0;
+    assert_eq!(candidate(&key, ring, 1e9), None);
+    let m = rematch(&[hide(key)], &eye);
+    assert_eq!((m.reset, m.kept), (1, 0));
+}
+
+#[test]
+fn an_edit_never_jumps_to_a_twin_ring() {
+    // Two identical 2 mm eyes 8 mm apart on a 300 x 400 design, where the
+    // design-based place limit is 10 mm. The edited eye is gone in the new
+    // base: its edit is reset, not moved to the other eye.
+    let body = cut("M0 0H300V400H0Z");
+    let old = compute(&[
+        body.clone(),
+        circle(100.0, 100.0, 1.0),
+        circle(108.0, 100.0, 1.0),
+    ]);
+    let new = compute(&[body, circle(108.0, 100.0, 1.0)]);
+    assert!(place_limit(&new) > 8.0);
+    let m = rematch(&[hide(old.rings[1].key)], &new);
+    assert_eq!((m.reset, m.kept), (1, 0));
+    assert_eq!(find_ring(&old.rings[1].key, &new), None);
+    // The other eye's edit still finds it.
+    let m = rematch(&[hide(old.rings[2].key)], &new);
+    assert_eq!((m.reset, m.kept), (0, 1));
 }

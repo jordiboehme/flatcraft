@@ -10,15 +10,20 @@
 
 use flatcraft_core::shapes::{Ring, RingKey, ShapeEdit, ShapeIndex};
 
-/// The least distance in mm a ring's centre may move and still match.
-/// Tunable; a wrong reset is covered by the notice with Undo.
+/// The least distance in mm a ring's centre may move and still match. The
+/// ring's own larger side caps the design-based limit, but never below
+/// this. Tunable; a wrong reset is covered by the notice with Undo.
 pub const MATCH_PLACE_MIN_MM: f64 = 0.5;
 /// The part of the new base box's diagonal a ring's centre may move and
 /// still match, when that is more than [`MATCH_PLACE_MIN_MM`]. Tunable; a
 /// wrong reset is covered by the notice with Undo.
 pub const MATCH_PLACE_FRACTION: f64 = 0.02;
-/// The least change in mm of each box side that still matches. Tunable; a
-/// wrong reset is covered by the notice with Undo.
+/// The least change in mm of each box side that still matches. It also
+/// sets the least measure change: an edge moved evenly by this much (a
+/// closed ring's area by this times its perimeter, a line's length by twice
+/// this) still matches, so small and thin rings survive a retrace that
+/// shifts every edge a little. Tunable; a wrong reset is covered by the
+/// notice with Undo.
 pub const MATCH_SIZE_MIN_MM: f64 = 0.2;
 /// The part of the edit's box side that side may change and still match,
 /// when that is more than [`MATCH_SIZE_MIN_MM`]. Tunable; a wrong reset is
@@ -39,8 +44,10 @@ pub struct Matched {
 }
 
 /// The centre distance from `key` to `ring` when the ring still matches
-/// it: the same `hole` and `closed`, the centre within `place_mm`, each box
-/// side and the measure within their limits. `None` otherwise, and always
+/// it: the same `hole` and `closed`, each box side and the measure within
+/// their limits, and the centre within `place_mm`, capped by the key's
+/// larger side (at least [`MATCH_PLACE_MIN_MM`]) so an edit never jumps to
+/// a twin ring a few of its own sizes away. `None` otherwise, and always
 /// for a key with a number that is not finite.
 pub fn candidate(key: &RingKey, ring: &Ring, place_mm: f64) -> Option<f64> {
     let new = &ring.key;
@@ -52,9 +59,16 @@ pub fn candidate(key: &RingKey, ring: &Ring, place_mm: f64) -> Option<f64> {
         let limit = MATCH_SIZE_MIN_MM.max(MATCH_SIZE_FRACTION * key.size_mm[i].abs());
         (new.size_mm[i] - key.size_mm[i]).abs() <= limit
     });
-    let measure_ok =
-        (new.measure - key.measure).abs() <= MATCH_MEASURE_FRACTION * key.measure.abs();
-    (distance <= place_mm && size_ok && measure_ok).then_some(distance)
+    let [w, h] = key.size_mm.map(f64::abs);
+    let measure_floor = if key.closed {
+        MATCH_SIZE_MIN_MM * 2.0 * (w + h)
+    } else {
+        2.0 * MATCH_SIZE_MIN_MM
+    };
+    let measure_limit = (MATCH_MEASURE_FRACTION * key.measure.abs()).max(measure_floor);
+    let measure_ok = (new.measure - key.measure).abs() <= measure_limit;
+    let place = place_mm.min(w.max(h).max(MATCH_PLACE_MIN_MM));
+    (distance <= place && size_ok && measure_ok).then_some(distance)
 }
 
 /// How far a ring's centre may move and still match on the base `index`:
