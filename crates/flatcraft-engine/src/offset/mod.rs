@@ -19,6 +19,11 @@
 //!    Each ring starts at its smallest point, and the rings are sorted, so
 //!    the same input gives the same rings whatever its order.
 //!
+//! Speed: a smooth 5 000-point shape takes a few milliseconds, but a star
+//! of 2 500 needles that all merge takes about 250 ms in release, because
+//! i_overlay builds a round join at every corner and unites all the
+//! overlapping pieces.
+//!
 //! All offsets and booleans use i_overlay's Integer math with `i64`, so
 //! the result is the same on every platform.
 //!

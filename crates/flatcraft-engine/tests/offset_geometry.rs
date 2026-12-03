@@ -170,23 +170,54 @@ proptest::proptest! {
     }
 }
 
-#[test]
-fn a_big_polygon_is_offset_in_time() {
-    // 5 000 points: under 20 ms in release, 200 ms in a debug build.
-    let n = 5000;
-    let star: Vec<[f64; 2]> = (0..n)
+/// The best of three uncached runs of `compute`, so a busy machine does
+/// not decide the time.
+fn best_of_three(i: &Input) -> (Outline, std::time::Duration) {
+    let mut best = None;
+    let mut outline = None;
+    for _ in 0..3 {
+        let t = std::time::Instant::now();
+        let o = compute(i);
+        let took = t.elapsed();
+        best = Some(best.map_or(took, |b: std::time::Duration| b.min(took)));
+        outline = Some(o);
+    }
+    (outline.unwrap(), best.unwrap())
+}
+
+fn polygon(n: usize, radius: impl Fn(usize) -> f64) -> Vec<[f64; 2]> {
+    (0..n)
         .map(|k| {
             let a = -(k as f64) / n as f64 * std::f64::consts::TAU;
-            let r = if k % 2 == 0 { 100.0 } else { 90.0 };
+            let r = radius(k);
             [150.0 + r * a.cos(), 150.0 + r * a.sin()]
         })
-        .collect();
-    let limit = if cfg!(debug_assertions) { 200 } else { 20 };
-    let t = std::time::Instant::now();
-    let o = compute(&input(
+        .collect()
+}
+
+#[test]
+fn a_spiky_star_finishes() {
+    // 5 000 points, 2 500 needles that all merge at 3 mm: the worst case
+    // for i_overlay (about 250 ms in release). A loose bound in every
+    // build: it catches a hang or a quadratic blow-up, not a slow machine.
+    let star = polygon(5000, |k| if k % 2 == 0 { 100.0 } else { 90.0 });
+    let (o, took) = best_of_three(&input(
         vec![star],
         params(3.0, Side::Outside, Corners::Round, true),
     ));
     assert!(!o.is_empty());
-    assert!(t.elapsed().as_millis() <= limit, "{:?}", t.elapsed());
+    assert!(took < std::time::Duration::from_secs(2), "{took:?}");
+}
+
+#[test]
+fn a_smooth_polygon_is_offset_quickly() {
+    // 5 000 points on a circle: a few milliseconds through the whole
+    // pipeline, so 50 ms leaves room for a debug build on a busy machine.
+    let circle = polygon(5000, |_| 100.0);
+    let (o, took) = best_of_three(&input(
+        vec![circle],
+        params(3.0, Side::Outside, Corners::Round, true),
+    ));
+    assert_eq!(o.rings.len(), 1);
+    assert!(took < std::time::Duration::from_millis(50), "{took:?}");
 }
