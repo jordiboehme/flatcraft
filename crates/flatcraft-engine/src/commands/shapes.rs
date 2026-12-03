@@ -365,7 +365,7 @@ pub struct ShapeScaleParams {
     pub width_mm: Option<f64>,
     /// Target height in mm of the shapes' common bounding box on the mat.
     pub height_mm: Option<f64>,
-    /// Keep the proportions (default true). With only one of width_mm/height_mm the shapes scale uniformly; with both they fit inside them. With false only the given sides change, which needs every picked shape turned on the mat by a multiple of 90 degrees.
+    /// Keep the proportions (default true). With only one of width_mm/height_mm the shapes scale uniformly; with both they fit inside them. With false only the given sides change, which needs every picked shape, and every hole and island that changes with it, turned on the mat by a multiple of 90 degrees.
     #[serde(default = "default_true")]
     pub keep_aspect: bool,
     /// Point of the common bounding box that stays fixed (default center).
@@ -428,8 +428,15 @@ fn run_shape_scale(s: &mut Session, p: ShapeScaleParams, _: Origin) -> Result<Va
             }
         }
     };
-    // Width and height apart only for shapes straight on the mat: no shear.
-    if fx != fy && refs.iter().any(|r| !view.on_mat(*r).is_some_and(straight)) {
+    // Width and height apart only when every ring that changes is
+    // straight on the mat, the holes and islands of the picked shapes too:
+    // no shear.
+    if fx != fy
+        && view
+            .moving(&refs)
+            .into_iter()
+            .any(|ring| !straight(view.ring_on_mat(ring)))
+    {
         return Err(CommandError::Refused(TURNED.into()));
     }
     for r in &refs {
@@ -450,7 +457,7 @@ command!(
     mutates: true,
     params: ShapeScaleParams,
     run: run_shape_scale,
-    description: "Resizes shapes or holes inside one object, as object.scale with group true resizes objects: the picked shapes' common bounding box on the mat scales about its anchor (center, top_left, top_right, bottom_left, bottom_right, or the middle of one edge: top, bottom, left, right; default center). Either a uniform factor, or width_mm and/or height_mm for that box in mm. keep_aspect (default true) scales uniformly: with one size given it follows that size, with both it fits inside them. With keep_aspect false only the given sides change; this needs every picked shape turned on the mat by a multiple of 90 degrees, else it is refused (a shape is never sheared). shapes lists them as object.shapes numbers them: {shape} for a shape (with its holes and the islands in them), {shape, hole} for one hole (with the islands in it). The rest of the object stays as it is. Origin the 0,0 of the grid printed on the mat, y down. One undo step. Linked copies (see object.copies) share their shapes and change in the same step. Refused, and nothing changes, for a group id, a test pattern, a linked outline, a picture not traced yet, an object without lines, a shape or hole that does not exist, a factor or size that is not a number above 0, a size that makes a picked shape smaller than 0.1 mm (its larger side on the mat), and one that puts a shape more than 1 km away. Returns {id, shapes: [{shape, hole?}], bounds_mm: {x0,y0,x1,y1} (their common box on the mat after the change, rounded to 0.001 mm)}.",
+    description: "Resizes shapes or holes inside one object, as object.scale with group true resizes objects: the picked shapes' common bounding box on the mat scales about its anchor (center, top_left, top_right, bottom_left, bottom_right, or the middle of one edge: top, bottom, left, right; default center). Either a uniform factor, or width_mm and/or height_mm for that box in mm. keep_aspect (default true) scales uniformly: with one size given it follows that size, with both it fits inside them. With keep_aspect false only the given sides change; this needs every picked shape, and every hole and island that changes with it, turned on the mat by a multiple of 90 degrees, else it is refused (a shape is never sheared). shapes lists them as object.shapes numbers them: {shape} for a shape (with its holes and the islands in them), {shape, hole} for one hole (with the islands in it). The rest of the object stays as it is. Origin the 0,0 of the grid printed on the mat, y down. One undo step. Linked copies (see object.copies) share their shapes and change in the same step. Refused, and nothing changes, for a group id, a test pattern, a linked outline, a picture not traced yet, an object without lines, a shape or hole that does not exist, a factor or size that is not a number above 0, a size that makes a picked shape smaller than 0.1 mm (its larger side on the mat), and one that puts a shape more than 1 km away. Returns {id, shapes: [{shape, hole?}], bounds_mm: {x0,y0,x1,y1} (their common box on the mat after the change, rounded to 0.001 mm)}.",
 );
 
 #[derive(Debug, Deserialize, JsonSchema)]

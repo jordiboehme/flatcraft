@@ -677,6 +677,44 @@ fn the_island_comes_along_and_can_be_edited_alone() {
     );
 }
 
+/// A hole turned on its own would be sheared by a free width and height
+/// of the shape that holds it: refused, though the shape itself is straight.
+#[test]
+fn free_width_and_height_of_a_shape_with_a_turned_hole_are_refused() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "donkey", DONKEY);
+    run(
+        &mut s,
+        "shape.rotate",
+        json!({ "id": id, "shapes": [{ "shape": 1, "hole": 1 }], "degrees": 30.0 }),
+    );
+    let undo = undo_len(&s);
+    let (geometry, shapes) = {
+        let o = s.doc().document.get(ObjectId(id)).unwrap();
+        (o.geometry.clone(), o.shapes.clone())
+    };
+    let e = refusal(
+        &mut s,
+        "shape.scale",
+        json!({ "id": id, "shapes": [{ "shape": 1 }], "width_mm": 100.0, "keep_aspect": false }),
+    );
+    match e {
+        CommandError::Refused(t) => assert_eq!(t, TURNED),
+        e => panic!("{e:?}"),
+    }
+    assert_eq!(undo_len(&s), undo);
+    let o = s.doc().document.get(ObjectId(id)).unwrap();
+    assert!(Arc::ptr_eq(&geometry, &o.geometry));
+    assert_eq!(shapes, o.shapes);
+    // A uniform size is fine: nothing is sheared.
+    run(
+        &mut s,
+        "shape.scale",
+        json!({ "id": id, "shapes": [{ "shape": 1 }], "width_mm": 100.0 }),
+    );
+}
+
 #[test]
 fn free_width_and_height_of_a_turned_shape_are_refused() {
     let d = dirs();
@@ -966,7 +1004,14 @@ fn bad_sizes_and_far_places_are_refused_whole() {
         NOT_POSITIVE
     );
     // JSON has no NaN: it arrives as null, a factor not given at all.
-    refusal(&mut s, "shape.scale", scale(json!({ "factor": f64::NAN })));
+    assert_eq!(
+        text(refusal(
+            &mut s,
+            "shape.scale",
+            scale(json!({ "factor": f64::NAN }))
+        )),
+        "give either factor, or width_mm and/or height_mm"
+    );
     assert_eq!(
         text(refusal(
             &mut s,
@@ -981,7 +1026,14 @@ fn bad_sizes_and_far_places_are_refused_whole() {
     );
     assert_eq!(MIN_SHAPE_MM, 0.1);
     // Just under 0.1 mm (the island is 10 mm) is refused too.
-    refusal(&mut s, "shape.scale", scale(json!({ "factor": 0.0099 })));
+    assert_eq!(
+        text(refusal(
+            &mut s,
+            "shape.scale",
+            scale(json!({ "factor": 0.0099 }))
+        )),
+        too_small("donkey")
+    );
 
     // Past the schema's range, and past the 1 km placement limit.
     refusal(

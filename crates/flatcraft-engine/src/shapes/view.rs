@@ -162,9 +162,12 @@ impl ShapesView {
     /// through its edits and the object's placement. `None` when `r` names
     /// no ring.
     pub fn on_mat(&self, r: ShapeRef) -> Option<Affine> {
-        self.index
-            .ring_of(r)
-            .map(|ring| self.placement * self.placed[ring])
+        self.index.ring_of(r).map(|ring| self.ring_on_mat(ring))
+    }
+
+    /// Where base ring `ring` lies on the mat (see [`ShapesView::on_mat`]).
+    pub fn ring_on_mat(&self, ring: usize) -> Affine {
+        self.placement * self.placed[ring]
     }
 
     /// The turn on the mat since the trace or import that the rings `refs`
