@@ -166,8 +166,15 @@ fn page(ui: &mut Ui, app: &mut FlatCraftApp, t: &Tokens, width: f32, actions: &m
     );
     ui.add_space(metrics::SPACE_24);
 
-    heading(ui, t, "Recent");
     let mut missing = Vec::new();
+    if !app.ui.home.recovered.is_empty() {
+        let resp = heading(ui, t, RECOVERED);
+        groups::card(&resp, RECOVERED, RECOVERED_CARD, None, false);
+        recovered(ui, app, t, &mut missing, actions);
+        ui.add_space(metrics::SPACE_24);
+    }
+
+    heading(ui, t, "Recent");
     recent(ui, app, t, &mut missing, actions);
     ui.add_space(metrics::SPACE_24);
 
@@ -177,13 +184,14 @@ fn page(ui: &mut Ui, app: &mut FlatCraftApp, t: &Tokens, width: f32, actions: &m
 }
 
 /// A section heading: small, dim capitals.
-fn heading(ui: &mut Ui, t: &Tokens, text: &str) {
-    ui.label(
+fn heading(ui: &mut Ui, t: &Tokens, text: &str) -> egui::Response {
+    let resp = ui.label(
         RichText::new(text.to_uppercase())
             .font(metrics::caption())
             .color(t.text_dim),
     );
     ui.add_space(metrics::SPACE_8);
+    resp
 }
 
 /// Lays out `n` cards in rows of `cols`, each `height` tall, filling
@@ -368,6 +376,13 @@ pub struct HomeState {
     /// Each recent file's description, with the version it was read from:
     /// read again only when the file changed.
     pub descriptions: std::collections::HashMap<PathBuf, (String, String)>,
+    /// The copies a crash left behind, newest first: read at start, after
+    /// an Open or a Discard of one, and when the window gets the focus
+    /// ([`refresh_recovered`]).
+    pub recovered: Vec<flatcraft_engine::recovery::Recovered>,
+    /// The recovered copy "Throw away the recovered '<name>'?" asks
+    /// about.
+    pub discard: Option<flatcraft_engine::recovery::Recovered>,
 }
 
 impl HomeState {
@@ -764,41 +779,7 @@ fn recent_row(
         egui::pos2(rect.left() + 10.0, rect.center().y - THUMB_BOX / 2.0),
         Vec2::splat(THUMB_BOX),
     );
-    painter.rect_filled(tile, t.ribbon_radius, t.surface);
-    match thumb {
-        Some(Thumb::Ready(tex)) => {
-            let [w, h] = tex.size();
-            let s = (THUMB_BOX - 4.0) / (w.max(h) as f32);
-            let img = Rect::from_center_size(tile.center(), Vec2::new(w as f32 * s, h as f32 * s));
-            painter.image(
-                tex.id(),
-                img,
-                Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
-            painter.rect_stroke(
-                img,
-                0,
-                egui::Stroke::new(1.0, t.border),
-                egui::StrokeKind::Outside,
-            );
-        }
-        _ => {
-            let icon = if gone {
-                Icon::BrokenLink
-            } else {
-                Icon::SvgFile
-            };
-            let color = if gone { t.warn } else { t.text_dim };
-            let tex = icons::texture_colored(ui.ctx(), icon, 20.0, color);
-            painter.image(
-                tex.id(),
-                Rect::from_center_size(tile.center(), Vec2::splat(20.0)),
-                Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        }
-    }
+    picture(ui, &painter, t, tile, thumb, gone);
     let x = tile.right() + 12.0;
     let right_room = if gone { 250.0 } else { 150.0 };
     let text_w = (rect.right() - right_room - x).max(60.0);
@@ -950,6 +931,245 @@ fn recent_row(
             ui.close();
         }
     });
+}
+
+/// The picture of a row on its tile, fitted in its box; a plain icon
+/// while there is none (a broken link icon when the file is `gone`).
+fn picture(
+    ui: &Ui,
+    painter: &egui::Painter,
+    t: &Tokens,
+    tile: Rect,
+    thumb: Option<Thumb>,
+    gone: bool,
+) {
+    painter.rect_filled(tile, t.ribbon_radius, t.surface);
+    match thumb {
+        Some(Thumb::Ready(tex)) => {
+            let [w, h] = tex.size();
+            let s = (THUMB_BOX - 4.0) / (w.max(h) as f32);
+            let img = Rect::from_center_size(tile.center(), Vec2::new(w as f32 * s, h as f32 * s));
+            painter.image(
+                tex.id(),
+                img,
+                Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            painter.rect_stroke(
+                img,
+                0,
+                egui::Stroke::new(1.0, t.border),
+                egui::StrokeKind::Outside,
+            );
+        }
+        _ => {
+            let icon = if gone {
+                Icon::BrokenLink
+            } else {
+                Icon::SvgFile
+            };
+            let color = if gone { t.warn } else { t.text_dim };
+            let tex = icons::texture_colored(ui.ctx(), icon, 20.0, color);
+            painter.image(
+                tex.id(),
+                Rect::from_center_size(tile.center(), Vec2::splat(20.0)),
+                Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------- recovered
+
+/// The heading of the recovered copies.
+pub const RECOVERED: &str = "Recovered";
+/// The heading's card.
+pub const RECOVERED_CARD: &str =
+    "FlatCraft closed before these were saved. Open one to keep working, then save it.";
+/// The card of a recovered row's Open.
+pub const OPEN_RECOVERED_CARD: &str =
+    "Opens the recovered copy in a tab, with its changes not saved yet. Save it to keep it.";
+/// The card of a recovered row's Discard.
+pub const DISCARD_RECOVERED_CARD: &str =
+    "Throws the recovered copy away. Your saved project file stays as it is.";
+/// The buttons of the Discard question.
+pub const KEEP_IT: &str = "Keep it";
+pub const THROW_IT_AWAY: &str = "Throw it away";
+/// Their cards.
+pub const KEEP_IT_CARD: &str = "Closes this question. The recovered copy stays on Home.";
+pub const THROW_IT_AWAY_CARD: &str = "Deletes the recovered copy for good. There is no undo for it. Your saved project file stays as it is.";
+
+/// The Discard question's title.
+pub fn discard_question(name: &str) -> String {
+    format!("Throw away the recovered '{name}'?")
+}
+
+/// The toast after an Open of a recovered copy.
+pub fn recovered_toast(name: &str) -> String {
+    format!("Recovered '{name}'. Save it to keep it.")
+}
+
+/// The notice when a recovered copy is no longer there to open.
+pub fn recovered_gone(name: &str) -> String {
+    format!(
+        "The recovered '{name}' is gone: another FlatCraft window opened or threw it away first."
+    )
+}
+
+/// "Recovered 12 minutes ago": the second line of a recovered row.
+pub fn recovered_line(now: u64, saved: u64) -> String {
+    let when = ago(now, saved);
+    let mut chars = when.chars();
+    match chars.next() {
+        Some(first) => format!("{RECOVERED} {}{}", first.to_lowercase(), chars.as_str()),
+        None => RECOVERED.to_string(),
+    }
+}
+
+/// Reads the copies a crash left behind again (none without autosave:
+/// they could not be opened).
+pub fn refresh_recovered(app: &mut FlatCraftApp) {
+    app.ui.home.recovered = match &app.autosave.instance {
+        Some(own) => flatcraft_engine::recovery::found(&app.config_dir, Some(own.dir())),
+        None => Vec::new(),
+    };
+}
+
+/// The recovered copies, one row each: the picture, the name, when it
+/// was recovered, and Open and Discard.
+fn recovered(
+    ui: &mut Ui,
+    app: &mut FlatCraftApp,
+    t: &Tokens,
+    missing: &mut Vec<Wanted>,
+    actions: &mut Vec<Action>,
+) {
+    let now = (app.wall_clock)()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let list = app.ui.home.recovered.clone();
+    let width = ui.available_width();
+    egui::Frame::new()
+        .fill(t.panel)
+        .stroke(egui::Stroke::new(1.0, t.border))
+        .corner_radius(t.ribbon_radius)
+        .show(ui, |ui| {
+            ui.set_width(width - 2.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (i, r) in list.iter().enumerate() {
+                if i > 0 {
+                    let y = ui.cursor().top();
+                    let x = ui.max_rect().x_range();
+                    ui.painter().hline(x, y, egui::Stroke::new(1.0, t.border));
+                }
+                let archive = r.archive();
+                let thumb = app.ui.home.version(&archive).map(|v| {
+                    let id = flatcraft_engine::thumbnails::project_id(&archive);
+                    thumb_for(app, id, &v, Source::File(archive.clone()), missing)
+                });
+                recovered_row(ui, t, i, r, thumb, now, actions);
+            }
+        });
+}
+
+/// One recovered row.
+fn recovered_row(
+    ui: &mut Ui,
+    t: &Tokens,
+    i: usize,
+    r: &flatcraft_engine::recovery::Recovered,
+    thumb: Option<Thumb>,
+    now: u64,
+    actions: &mut Vec<Action>,
+) {
+    let name = &r.entry.name;
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_HEIGHT), Sense::hover());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Label, true, name));
+    let painter = ui.painter().clone();
+    let tile = Rect::from_min_size(
+        egui::pos2(rect.left() + 10.0, rect.center().y - THUMB_BOX / 2.0),
+        Vec2::splat(THUMB_BOX),
+    );
+    picture(ui, &painter, t, tile, thumb, false);
+
+    let button = Vec2::new(metrics::BUTTON_MIN_W, metrics::CONTROL);
+    let discard = Rect::from_min_size(
+        egui::pos2(
+            rect.right() - metrics::SPACE_12 - button.x,
+            rect.center().y - button.y / 2.0,
+        ),
+        button,
+    );
+    let open = discard.translate(Vec2::new(-(button.x + metrics::SPACE_8), 0.0));
+
+    let x = tile.right() + metrics::SPACE_12;
+    let text_w = (open.left() - metrics::SPACE_12 - x).max(60.0);
+    let name_g = painter.layout_job(trunc(name, metrics::heading(), t.text, text_w));
+    let line = recovered_line(now, r.entry.saved_unix_s);
+    let line_g = painter.layout_job(trunc(&line, metrics::secondary(), t.text_dim, text_w));
+    let top = rect.center().y - (name_g.size().y + 2.0 + line_g.size().y) / 2.0;
+    painter.galley(egui::pos2(x, top), name_g.clone(), t.text);
+    painter.galley(
+        egui::pos2(x, top + name_g.size().y + 2.0),
+        line_g,
+        t.text_dim,
+    );
+
+    let o = ui.place(open, egui::Button::new("Open"));
+    groups::card(&o, "Open", OPEN_RECOVERED_CARD, None, false);
+    if o.clicked() {
+        actions.push(Action::OpenRecovered(i));
+    }
+    let d = ui.place(discard, egui::Button::new("Discard"));
+    groups::card(&d, "Discard", DISCARD_RECOVERED_CARD, None, false);
+    if d.clicked() {
+        actions.push(Action::DiscardRecovered(i));
+    }
+
+    let hint = match &r.entry.original {
+        Some(path) => format!(
+            "A copy of {name} with changes that were never saved. Its project file: {}",
+            path.display()
+        ),
+        None => format!("A copy of {name}, a project that was never saved."),
+    };
+    groups::card(&resp, name, &hint, None, false);
+}
+
+/// "Throw away the recovered '<name>'?": "Keep it" keeps the copy,
+/// "Throw it away" deletes it. There is no undo for it.
+pub fn discard_dialog(ctx: &egui::Context, app: &mut FlatCraftApp, actions: &mut Vec<Action>) {
+    let Some(r) = app.ui.home.discard.clone() else {
+        return;
+    };
+    let d = super::dialog::Dialog::new(
+        "recovered-discard",
+        super::dialog::Kind::Warning,
+        discard_question(&r.entry.name),
+    )
+    .about(r.doc_id)
+    .body("There is no undo for it. Your saved project file stays as it is.")
+    .secondary(THROW_IT_AWAY, false)
+    .secondary_hint(THROW_IT_AWAY_CARD)
+    .cancel(KEEP_IT)
+    .cancel_hint(KEEP_IT_CARD);
+    let t = app.tokens;
+    match d.show(ctx, &t, |_| {}) {
+        Some(super::dialog::Answer::Secondary) => {
+            let i = app
+                .ui
+                .home
+                .recovered
+                .iter()
+                .position(|x| *x == r)
+                .unwrap_or(usize::MAX);
+            actions.push(Action::DiscardRecoveredConfirmed(i));
+        }
+        Some(_) => app.ui.home.discard = None,
+        None => {}
+    }
 }
 
 /// One line of text cut with "…" at `width`.
@@ -1173,6 +1393,9 @@ mod tests {
         assert_eq!(ago(now, now - 400 * 86_400), "Over a year ago");
         // A clock that went back is "Just now", not a panic.
         assert_eq!(ago(now, now + 50), "Just now");
+        assert_eq!(recovered_line(now, now - 5), "Recovered just now");
+        assert_eq!(recovered_line(now, now - 120), "Recovered 2 minutes ago");
+        assert_eq!(recovered_line(now, 0), "Recovered");
     }
 
     #[test]
@@ -1246,6 +1469,25 @@ mod tests {
                 x.hint.to_string(),
             ]);
         }
+        all.extend(
+            [
+                RECOVERED,
+                RECOVERED_CARD,
+                OPEN_RECOVERED_CARD,
+                DISCARD_RECOVERED_CARD,
+                KEEP_IT,
+                THROW_IT_AWAY,
+                KEEP_IT_CARD,
+                THROW_IT_AWAY_CARD,
+            ]
+            .map(String::from),
+        );
+        all.extend([
+            discard_question("x"),
+            recovered_toast("x"),
+            recovered_gone("x"),
+            recovered_line(100, 40),
+        ]);
         for s in all {
             assert!(!s.contains('\u{2014}'), "em-dash in {s}");
             assert!(

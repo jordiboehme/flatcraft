@@ -4,6 +4,7 @@
 pub mod about;
 pub mod app_bar;
 pub mod arrange;
+pub mod autosave;
 pub mod calc;
 pub mod canvas;
 pub mod canvas_snap;
@@ -215,6 +216,10 @@ pub struct UiState {
     pub jobs_question_since: Option<Instant>,
     pub about: about::AboutState,
     pub home: home::HomeState,
+    /// The names of recovered copies that opened without a path (their
+    /// original changed, is gone or is open in another tab), by doc id:
+    /// the tab reads "<name> (recovered)".
+    pub recovered_names: std::collections::HashMap<u64, String>,
     /// Documents "Close other tabs" still has to ask about, after the one
     /// the unsaved-changes dialog asks about now.
     pub close_queue: Vec<u64>,
@@ -273,8 +278,19 @@ pub enum UnsavedChoice {
 }
 
 impl UiState {
+    /// The name of a document without a path: "<name> (recovered)" for a
+    /// recovered copy, else "Untitled N".
+    pub fn untitled_name(&self, doc_id: u64) -> String {
+        if let Some(name) = self.recovered_names.get(&doc_id) {
+            return format!("{name} (recovered)");
+        }
+        let n = self.untitled.get(&doc_id).copied().unwrap_or(1);
+        format!("Untitled {n}")
+    }
+
     /// Numbers documents seen for the first time and forgets closed ones.
     pub fn number_documents(&mut self, open: &[u64]) {
+        self.recovered_names.retain(|id, _| open.contains(id));
         self.untitled.retain(|id, _| open.contains(id));
         for id in open {
             if !self.untitled.contains_key(id) {
@@ -407,6 +423,16 @@ pub enum Action {
     OpenSample(usize),
     /// Home: switch to the open document with this id, in this workspace.
     ShowOpen(u64, Workspace),
+    /// Home: open the recovered copy with this index in
+    /// [`home::HomeState::recovered`] in a tab, with its changes unsaved.
+    OpenRecovered(usize),
+    /// Home: ask before throwing away the recovered copy with this index.
+    DiscardRecovered(usize),
+    /// The answer "Throw it away": throws away the copy the question was
+    /// asked about ([`home::HomeState::discard`], kept when it was asked,
+    /// so a list read again meanwhile never changes which one). The index
+    /// is the one it had then.
+    DiscardRecoveredConfirmed(usize),
     /// The "+" tab: always a new document.
     NewDocument,
     /// Home's New and Cmd+N: reuse the active document if it is pristine,
@@ -621,6 +647,9 @@ pub struct FlatCraftApp {
     /// to know whether the window asks first; `main` gives it
     /// [`crate::os_quit::SYSTEM`] (see [`Self::pump_os_quit`]).
     pub os_quit: Option<&'static crate::os_quit::OsQuit>,
+    /// The recovery copies of documents with unsaved changes (see
+    /// [`autosave`]); off until [`Self::with_recovery`].
+    pub autosave: autosave::Autosave,
     /// The macOS menu bar; it must live as long as the app.
     #[cfg(target_os = "macos")]
     menu: Option<menu::AppMenu>,
@@ -685,6 +714,7 @@ impl FlatCraftApp {
             inline_pictures: false,
             awake: crate::awake::KeepAwake::default(),
             os_quit: None,
+            autosave: autosave::Autosave::default(),
             #[cfg(target_os = "macos")]
             menu: None,
         }
@@ -722,6 +752,24 @@ impl FlatCraftApp {
     /// thread (tests).
     pub fn with_inline_pictures(mut self, on: bool) -> Self {
         self.inline_pictures = on;
+        self
+    }
+
+    /// Writes recovery copies into `instance`, this process's recovery
+    /// folder, and reads the copies a crash left behind for Home.
+    pub fn with_recovery(
+        mut self,
+        instance: std::sync::Arc<flatcraft_engine::recovery::Instance>,
+    ) -> Self {
+        self.autosave.instance = Some(instance);
+        home::refresh_recovered(&mut self);
+        self
+    }
+
+    /// Writes the recovery copies within the frame instead of on a worker
+    /// thread (tests), like [`Self::with_inline_pictures`].
+    pub fn with_inline_autosave(mut self) -> Self {
+        self.autosave.inline = true;
         self
     }
 
@@ -1520,6 +1568,18 @@ impl FlatCraftApp {
     /// under the lock.
     fn finish_long(&mut self, job: long::LongJob, result: Result<Value, CommandError>) {
         let command = job.command();
+        // A recovered copy that did not open: another window may have
+        // taken it, or it went back to its folder. The list shows what is
+        // there now.
+        if let (long::Work::Recover { recovered, .. }, Err(e)) = (&job.work, &result) {
+            let name = recovered.entry.name.clone();
+            home::refresh_recovered(self);
+            match e {
+                CommandError::NotFound(_) => self.toast(Toast::info(home::recovered_gone(&name))),
+                other => self.toast(Toast::error(person_text(other))),
+            }
+            return;
+        }
         let v = match result {
             Err(e) if e == flatcraft_engine::unlocked::not_active() => {
                 self.toast(Toast::warning(flatcraft_engine::unlocked::NOT_ACTIVE));
@@ -1574,6 +1634,7 @@ impl FlatCraftApp {
                 }
                 self.ui.workspace = Workspace::Prepare;
             }
+            long::Then::Recovered => self.recovered(&job.work, &v),
         }
     }
 
@@ -2276,6 +2337,35 @@ impl FlatCraftApp {
                 self.open_project(&path, None);
             }
             Action::RemoveRecent(path) => self.remove_recent(&path),
+            Action::OpenRecovered(i) => {
+                let (Some(recovered), Some(own)) = (
+                    self.ui.home.recovered.get(i).cloned(),
+                    self.autosave.instance.clone(),
+                ) else {
+                    return;
+                };
+                self.run_long(long::LongJob {
+                    work: long::Work::Recover {
+                        recovered,
+                        own: long::Own(own),
+                    },
+                    then: long::Then::Recovered,
+                });
+            }
+            Action::DiscardRecovered(i) => {
+                self.ui.home.discard = self.ui.home.recovered.get(i).cloned();
+            }
+            Action::DiscardRecoveredConfirmed(_) => {
+                if let Some(r) = self.ui.home.discard.take() {
+                    if let Err(e) = flatcraft_engine::recovery::discard(&r) {
+                        self.toast(Toast::error(format!(
+                            "Cannot throw away the recovered '{}': {e}",
+                            r.entry.name
+                        )));
+                    }
+                    home::refresh_recovered(self);
+                }
+            }
             Action::OpenSample(i) => {
                 let Some(sample) = home::SAMPLES.get(i) else {
                     return;
@@ -2889,10 +2979,9 @@ impl FlatCraftApp {
                 .ok()
                 .and_then(|i| s.docs[i].path.clone())
         };
-        path.as_deref().map(project_name).unwrap_or_else(|| {
-            let n = self.ui.untitled.get(&doc_id).copied().unwrap_or(1);
-            format!("Untitled {n}")
-        })
+        path.as_deref()
+            .map(project_name)
+            .unwrap_or_else(|| self.ui.untitled_name(doc_id))
     }
 
     /// Imports dropped files into the active document, as one command.
@@ -2969,6 +3058,10 @@ impl FlatCraftApp {
                 .ok()
                 .and_then(|i| s.docs[i].path.clone())
         };
+        if current.is_none() && self.ui.recovered_names.contains_key(&doc_id) {
+            let name = self.ui.untitled_name(doc_id);
+            return (format!("{name}.{PROJECT_EXTENSION}"), None);
+        }
         match (current, self.ui.untitled.get(&doc_id)) {
             (Some(path), _) => (display_name(&path), path.parent().map(Path::to_path_buf)),
             (None, Some(n)) => (format!("Untitled {n}.{PROJECT_EXTENSION}"), None),
@@ -3167,6 +3260,39 @@ impl FlatCraftApp {
                 self.toast(Toast::warning(w.to_string()));
             }
         }
+        self.ui.workspace = Workspace::Prepare;
+        self.ui.prepare.sources.check_pending = true;
+    }
+
+    /// A recovered copy opened (`v`, the reply of `project.open`): its
+    /// tab keeps the copy's name when it has no path, its copy in this
+    /// window's folder is autosave's from now on, the toast says to save
+    /// it, and Home's list is read again.
+    fn recovered(&mut self, work: &long::Work, v: &Value) {
+        let long::Work::Recover { recovered, .. } = work else {
+            return;
+        };
+        let name = recovered.entry.name.clone();
+        for w in v["warnings"].as_array().into_iter().flatten() {
+            if let Some(w) = w.as_str() {
+                self.toast(Toast::warning(w.to_string()));
+            }
+        }
+        let doc = {
+            let s = lock(&self.session);
+            v["index"]
+                .as_u64()
+                .and_then(|i| s.docs.get(usize::try_from(i).ok()?))
+                .map(|d| d.id())
+        };
+        if let Some(doc) = doc {
+            if v["path"].is_null() {
+                self.ui.recovered_names.insert(doc, name.clone());
+            }
+            self.autosave.adopted(doc);
+        }
+        self.toast(Toast::info(home::recovered_toast(&name)));
+        home::refresh_recovered(self);
         self.ui.workspace = Workspace::Prepare;
         self.ui.prepare.sources.check_pending = true;
     }
@@ -3519,6 +3645,8 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     });
     if focused {
         app.ui.prepare.sources.check_pending = true;
+        // Another window may have opened or thrown away a recovered copy.
+        home::refresh_recovered(app);
     }
 
     let workspace = app.ui.workspace;
@@ -3751,6 +3879,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app.tell_agent_gone();
     app.skip_settled_quit_question(&ctx);
     unsaved_modal(&ctx, app, &mut actions);
+    home::discard_dialog(&ctx, app, &mut actions);
 
     app.note_workspace();
     if app.ui.workspace != Workspace::Home {
@@ -3775,6 +3904,9 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         ctx.request_repaint();
     }
     app.apply(&ctx, actions);
+    // After the actions: a Save or a Discard of this frame removes its
+    // recovery copy in this frame.
+    autosave::pump(app, &ctx);
 
     // A reveal command that failed after it started (the file manager
     // said no) shows why.
@@ -3932,6 +4064,7 @@ pub(crate) fn other_modal_open(ui: &UiState) -> bool {
         || ui.machines.stop.is_some()
         || ui.manage.open
         || ui.manage.remove.is_some()
+        || ui.home.discard.is_some()
 }
 
 /// Keeps the window open while documents have unsaved changes, a long
@@ -4358,6 +4491,14 @@ impl eframe::App for FlatCraftApp {
         self.quit_when_stopped(ctx);
         self.pump_awake();
         self.pump_os_quit(ctx);
+        // Also while the window is hidden.
+        autosave::pump(self, ctx);
+    }
+
+    /// A normal exit: every document was saved or thrown away, so this
+    /// window's recovery folder goes.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.autosave.exit();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {

@@ -645,3 +645,219 @@ fn sample_cards_do_not_cover_their_neighbours() {
         }
     }
 }
+
+// ---------------------------------------------------------------- recovered
+
+use flatcraft::ui::home::{
+    DISCARD_RECOVERED_CARD, KEEP_IT, OPEN_RECOVERED_CARD, RECOVERED, RECOVERED_CARD, THROW_IT_AWAY,
+    discard_question, recovered_gone, recovered_toast,
+};
+use flatcraft_engine::recovery;
+
+/// A crash left a copy of "Rocket tags" behind in `dir`: the project was
+/// saved to `<out>/Rocket tags.flatcraft`, changed, copied by a window
+/// that is gone. Returns the project's path.
+fn crashed(dir: &tempfile::TempDir, out: &Path) -> PathBuf {
+    let path = out.join("Rocket tags.flatcraft");
+    let gone = session(dir);
+    {
+        let mut st = gone.lock().unwrap();
+        st.execute(
+            "object.import_svg",
+            json!({ "svg": SQUARE_SVG, "name": "square" }),
+            Origin::User,
+        )
+        .unwrap();
+        st.execute("project.save", json!({ "path": path }), Origin::User)
+            .unwrap();
+        st.execute(
+            "object.import_svg",
+            json!({ "svg": SQUARE_SVG, "name": "second" }),
+            Origin::User,
+        )
+        .unwrap();
+        let instance = recovery::claim(dir.path(), 1).unwrap();
+        for p in recovery::copies(&st, &Default::default(), NOW - 12 * 60) {
+            p.write(instance.dir()).unwrap();
+        }
+        // Dropped without removing: as a crash leaves it.
+    }
+    path
+}
+
+/// A window on Home with its own recovery folder.
+fn recovering(dir: &tempfile::TempDir, s: &flatcraft_mcp::SharedSession) -> common::AppHarness {
+    let instance = recovery::claim(dir.path(), 2).unwrap();
+    harness_with(dir, s.clone(), |a| {
+        a.with_wall_clock(fixed_clock)
+            .with_recovery(Arc::new(instance))
+            .with_inline_autosave()
+    })
+}
+
+fn hover(h: &mut common::AppHarness, at: egui::Pos2) {
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    h.hover_at(at);
+    for _ in 0..6 {
+        h.run_plan();
+    }
+}
+
+fn shows(h: &common::AppHarness, text: &str) -> bool {
+    h.query_by_label(text).is_some()
+}
+
+#[test]
+fn recovered_copies_show_above_recent_with_open_and_discard() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    crashed(&dir, out.path());
+    let s = session(&dir);
+    let mut h = recovering(&dir, &s);
+    let heading = h.get_by_label(&RECOVERED.to_uppercase()).rect();
+    let recent = h.get_by_label("RECENT").rect();
+    assert!(heading.bottom() < recent.top(), "above Recent");
+    let row = h.get_by_label("Rocket tags").rect();
+    assert!(row.top() > heading.bottom() && row.bottom() < recent.top());
+    assert!(
+        texts(&h).contains(&"Recovered 12 minutes ago".to_string()),
+        "{:?}",
+        texts(&h)
+    );
+    let open = h.get_by_role_and_label(Role::Button, "Open").rect();
+    let discard = h.get_by_role_and_label(Role::Button, "Discard").rect();
+    assert!(row.contains_rect(open) && row.contains_rect(discard));
+    assert!(open.right() < discard.left(), "Open, then Discard");
+    for (at, card) in [
+        (heading.center(), RECOVERED_CARD),
+        (open.center(), OPEN_RECOVERED_CARD),
+        (discard.center(), DISCARD_RECOVERED_CARD),
+    ] {
+        assert!(!shows(&h, card), "{card}");
+        hover(&mut h, at);
+        assert!(shows(&h, card), "no card: {card}");
+    }
+}
+
+#[test]
+fn open_recovered_opens_a_dirty_tab_and_the_row_goes() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let path = crashed(&dir, out.path());
+    let s = session(&dir);
+    let mut h = recovering(&dir, &s);
+    h.get_by_role_and_label(Role::Button, "Open").click();
+    wait_for_source_check(&mut h);
+    {
+        let st = s.lock().unwrap();
+        assert!(st.doc().dirty);
+        assert_eq!(st.doc().path.as_deref(), Some(path.as_path()));
+        assert_eq!(st.doc().document.objects.len(), 2);
+    }
+    assert_eq!(app(&h).ui.workspace, Workspace::Prepare);
+    let dirty_tab = flatcraft::ui::app_bar::tab_label("Rocket tags", true);
+    assert!(shows(&h, &dirty_tab), "the tab shows the dirty dot");
+    assert!(
+        app(&h)
+            .ui
+            .toasts
+            .iter()
+            .any(|t| t.text == recovered_toast("Rocket tags"))
+    );
+    app_mut(&mut h).ui.workspace = Workspace::Home;
+    h.run_plan();
+    assert!(app(&h).ui.home.recovered.is_empty());
+    assert!(!shows(&h, &RECOVERED.to_uppercase()), "the section is gone");
+    assert!(!shows(&h, "Rocket tags"));
+}
+
+#[test]
+fn a_copy_whose_original_changed_opens_without_its_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let path = crashed(&dir, out.path());
+    // The original was saved again after the crash.
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(SystemTime::now() + Duration::from_secs(3600))
+        .unwrap();
+    let s = session(&dir);
+    let mut h = recovering(&dir, &s);
+    h.get_by_role_and_label(Role::Button, "Open").click();
+    wait_for_source_check(&mut h);
+    let id = {
+        let st = s.lock().unwrap();
+        assert!(st.doc().dirty);
+        assert_eq!(st.doc().path, None, "never written over");
+        st.doc().id()
+    };
+    let name = app(&h).doc_name(id);
+    assert_eq!(name, "Rocket tags (recovered)");
+    let dirty_tab = flatcraft::ui::app_bar::tab_label(&name, true);
+    assert!(shows(&h, &dirty_tab));
+    assert_eq!(
+        app(&h).save_as_suggestion(id).0,
+        "Rocket tags (recovered).flatcraft"
+    );
+}
+
+#[test]
+fn a_copy_another_window_took_says_so_and_goes() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    crashed(&dir, out.path());
+    let s = session(&dir);
+    let mut h = recovering(&dir, &s);
+    // Another window threw it away meanwhile.
+    recovery::discard(&app(&h).ui.home.recovered[0]).unwrap();
+    h.get_by_role_and_label(Role::Button, "Open").click();
+    wait_for_long(&mut h);
+    let toast = app(&h).ui.toasts.last().unwrap();
+    assert_eq!(toast.text, recovered_gone("Rocket tags"));
+    assert_eq!(toast.kind, flatcraft::ui::toasts::ToastKind::Info);
+    assert!(app(&h).ui.home.recovered.is_empty());
+    assert!(!s.lock().unwrap().doc().dirty, "nothing opened");
+}
+
+#[test]
+fn discard_asks_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let path = crashed(&dir, out.path());
+    let s = session(&dir);
+    let mut h = recovering(&dir, &s);
+    let archive = app(&h).ui.home.recovered[0].archive();
+    let question = discard_question("Rocket tags");
+    assert_eq!(question, "Throw away the recovered 'Rocket tags'?");
+
+    h.get_by_role_and_label(Role::Button, "Discard").click();
+    h.run_plan();
+    assert!(shows(&h, &question));
+    h.get_by_role_and_label(Role::Button, KEEP_IT).click();
+    h.run_plan();
+    assert!(!shows(&h, &question));
+    assert!(archive.is_file(), "kept");
+    assert!(shows(&h, "Rocket tags"), "the row stays");
+
+    h.get_by_role_and_label(Role::Button, "Discard").click();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, THROW_IT_AWAY).click();
+    h.run_plan();
+    assert!(!shows(&h, &question));
+    assert!(!archive.exists(), "thrown away");
+    assert!(app(&h).ui.home.recovered.is_empty());
+    assert!(!shows(&h, &RECOVERED.to_uppercase()));
+    assert!(path.is_file(), "the saved project file stays");
+}
+
+#[test]
+fn no_recovered_section_without_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let h = recovering(&dir, &s);
+    assert!(!shows(&h, &RECOVERED.to_uppercase()));
+    assert!(shows(&h, "RECENT"));
+}

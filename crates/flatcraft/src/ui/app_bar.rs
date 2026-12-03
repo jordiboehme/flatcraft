@@ -103,7 +103,8 @@ pub fn system_double_click() -> DoubleClick {
 /// One open document as the tabs show it.
 struct Tab {
     id: u64,
-    /// The project name without ".flatcraft", or "Untitled N".
+    /// The project name without ".flatcraft", or "Untitled N" (a recovered
+    /// copy without a path: "<name> (recovered)").
     name: String,
     /// The file, for the hover card.
     path: Option<std::path::PathBuf>,
@@ -157,10 +158,11 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
             .iter()
             .map(|d| Tab {
                 id: d.id(),
-                name: d.path.as_deref().map(project_name).unwrap_or_else(|| {
-                    let n = app.ui.untitled.get(&d.id()).copied().unwrap_or(1);
-                    format!("Untitled {n}")
-                }),
+                name: d
+                    .path
+                    .as_deref()
+                    .map(project_name)
+                    .unwrap_or_else(|| app.ui.untitled_name(d.id())),
                 path: d.path.clone(),
                 description: d.document.description.clone(),
                 dirty: d.dirty,

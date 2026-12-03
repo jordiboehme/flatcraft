@@ -99,6 +99,22 @@ fn run_window(
         Ok(icon) => viewport = viewport.with_icon(icon),
         Err(e) => eprintln!("warning: cannot load the app icon: {e}"),
     }
+    // This window's recovery folder: copies of unsaved work go there, and
+    // the panic hook writes them once more. Without it the window runs
+    // without recovery.
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+    let recovery = match flatcraft_engine::recovery::claim(&config_dir, now_ms) {
+        Ok(instance) => {
+            flatcraft::recovery_hook::install(session.clone(), instance.dir().to_path_buf());
+            Some(Arc::new(instance))
+        }
+        Err(e) => {
+            eprintln!("warning: no recovery copies, the folder cannot be made: {e}");
+            None
+        }
+    };
     let options = eframe::NativeOptions {
         viewport,
         renderer: eframe::Renderer::Glow,
@@ -115,6 +131,9 @@ fn run_window(
             // The folder picker of a machine without a folder starts here.
             if let Some(documents) = flatcraft_engine::prefs::documents_dir() {
                 app = app.with_documents_dir(documents);
+            }
+            if let Some(instance) = recovery {
+                app = app.with_recovery(instance);
             }
             #[cfg(target_os = "macos")]
             app.install_menu(&cc.egui_ctx);

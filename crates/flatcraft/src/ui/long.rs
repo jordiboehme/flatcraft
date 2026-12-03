@@ -52,6 +52,23 @@ pub enum Work {
     /// sent ([`flatcraft_engine::unlocked::send_to_simulator`]). A
     /// simulation is no test cut: it folds no test cut card.
     SimulatorSend { doc_id: u64, plotter_id: String },
+    /// Home's Open of a recovered copy
+    /// ([`flatcraft_engine::unlocked::open_recovered`]): the copy moves
+    /// into this window's own recovery folder `own` and opens dirty.
+    Recover {
+        recovered: flatcraft_engine::recovery::Recovered,
+        own: Own,
+    },
+}
+
+/// This window's recovery folder, for [`Work::Recover`].
+#[derive(Clone)]
+pub struct Own(pub Arc<flatcraft_engine::recovery::Instance>);
+
+impl std::fmt::Debug for Own {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Own").field(&self.0.dir()).finish()
+    }
 }
 
 impl Work {
@@ -83,6 +100,9 @@ pub enum Then {
     },
     /// The warnings and Prepare.
     Sample,
+    /// The warnings, Prepare, the "Recovered" toast and a fresh Recovered
+    /// list on Home.
+    Recovered,
 }
 
 /// A long command and what follows it.
@@ -97,7 +117,7 @@ impl LongJob {
     pub fn command(&self) -> &'static str {
         match &self.work {
             Work::Command { command, .. } => command,
-            Work::Open(_) | Work::Sample { .. } => "project.open",
+            Work::Open(_) | Work::Sample { .. } | Work::Recover { .. } => "project.open",
             Work::SimulatorSend { .. } => "job.send",
         }
     }
@@ -301,5 +321,6 @@ pub fn run(session: &SharedSession, work: Work) -> Result<Value, CommandError> {
         Work::SimulatorSend {
             doc_id, plotter_id, ..
         } => unlocked::send_to_simulator(session, doc_id, &plotter_id, Origin::User),
+        Work::Recover { recovered, own } => unlocked::open_recovered(session, &own.0, &recovered),
     }
 }
