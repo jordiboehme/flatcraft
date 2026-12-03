@@ -399,26 +399,39 @@ command!(
     mutates: true,
     params: SetOffsetParams,
     run: run_set_offset,
-    description: "Changes the settings of one linked outline (the window's Offset section), in one undo step; a change of cut_original alone is one undo step too, and the stored values change nothing and record no step. id is the outline. Give at least one of distance_mm (0.1 to 40 mm; out of range is refused, never clamped), side (outside, inside or both), corners (round or sharp), fill_holes and cut_original (see object.offset); the others stay. Its sources and one_outline cannot change: make a new outline with object.offset for that. The outline is made again from its sources with the new settings. Refused, and nothing changes, for: no setting given, an id that is not a linked outline, a distance out of range, and an inside outline that leaves nothing. Returns {created: [] (always empty), outlines: [{id, sources: [id], bounds_mm: {x0,y0,x1,y1}, rings, parts_lost}], report: {shapes, issues} (see document.check)}.",
+    description: "Changes the settings of one linked outline (the window's Offset section), in one undo step; a change of cut_original alone is one undo step too, and the stored values change nothing and record no step. id is the outline. Give at least one of distance_mm (0.1 to 40 mm; out of range is refused, never clamped), side (outside, inside or both), corners (round or sharp), fill_holes and cut_original (see object.offset); the others stay. Its sources and one_outline cannot change: make a new outline with object.offset for that. A change of distance, side, corners or fill_holes makes the outline again from its sources; cut_original alone does not. Refused, and nothing changes, for: no setting given, an id that is not a linked outline, a distance out of range, and an inside outline that leaves nothing. Returns {created: [] (always empty), outlines: [{id, sources: [id], bounds_mm: {x0,y0,x1,y1}, rings, parts_lost}], report: {shapes, issues} (see document.check)}.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DetachOffsetParams {
-    /// Linked outline ids (or groups of them); empty means the current selection.
+    /// Linked outline ids, or groups (the linked outlines in them); empty means the linked outlines of the current selection.
     #[serde(default)]
     pub ids: Vec<u64>,
 }
+
+/// Refused: a group or selection without a linked outline.
+const NO_OUTLINE: &str = "there is no linked outline among the given objects";
 
 fn run_detach_offset(
     s: &mut Session,
     p: DetachOffsetParams,
     _: Origin,
 ) -> Result<Value, CommandError> {
-    let ids = resolve_ids(s, &p.ids)?;
+    let resolved = resolve_ids(s, &p.ids)?;
     let doc = &s.doc().document;
-    if let Some(id) = ids.iter().find(|id| !linked(doc, **id)) {
-        return Err(CommandError::InvalidParams(not_linked(id.0)));
+    // An object id given as such must be a linked outline; a group or the
+    // selection stands for the linked outlines among its objects.
+    if let Some(raw) = p
+        .ids
+        .iter()
+        .find(|raw| doc.get(ObjectId(**raw)).is_some() && !linked(doc, ObjectId(**raw)))
+    {
+        return Err(CommandError::InvalidParams(not_linked(*raw)));
+    }
+    let ids: Vec<ObjectId> = resolved.into_iter().filter(|id| linked(doc, *id)).collect();
+    if ids.is_empty() {
+        return Err(CommandError::InvalidParams(NO_OUTLINE.into()));
     }
     let doc = &mut s.doc_mut().document;
     let mut skipped = Vec::new();
@@ -442,5 +455,5 @@ command!(
     mutates: true,
     params: DetachOffsetParams,
     run: run_detach_offset,
-    description: "Makes linked outlines plain shapes (the window's Detach), in one undo step: they stop following their sources and keep their shape, place and name. What is cut stays the same: an original an outline left uncut (its cut_original false) gets Skip cutting (cut_enabled false, see object.set_cut), unless another linked outline still leaves it uncut. Undo links them again. ids are linked outlines (a group id stands for its objects); an empty list means the current selection. Refused, and nothing changes, when an id is not a linked outline. Not to be confused with object.unlink (the link to an imported file) or object.unlink_copies (linked copies). Returns {detached: [id], skipped_originals: [id] (the originals whose Cut switch it turned off)}.",
+    description: "Makes linked outlines plain shapes (the window's Detach), in one undo step: they stop following their sources and keep their shape, place and name. What is cut stays the same: an original an outline left uncut (its cut_original false) gets Skip cutting (cut_enabled false, see object.set_cut), unless another linked outline still leaves it uncut. Undo links them again. ids are linked outlines, or groups: a group stands for the linked outlines in it, at any depth; an empty list means the linked outlines of the current selection. Refused, and nothing changes, when an object id given is not a linked outline, or when the groups or the selection hold no linked outline. Not to be confused with object.unlink (the link to an imported file) or object.unlink_copies (linked copies). Returns {detached: [id], skipped_originals: [id] (the originals whose Cut switch it turned off)}.",
 );

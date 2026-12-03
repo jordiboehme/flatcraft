@@ -872,3 +872,107 @@ fn set_offset_takes_the_distance_range_from_its_schema() {
         flatcraft_engine::commands::meta::param_info("object.set_offset", "distance_mm").unwrap();
     assert_eq!((i.min, i.max), (Some(0.1), Some(40.0)));
 }
+
+fn x0(s: &mut Session, id: u64) -> f64 {
+    let st = run(s, "document.state", json!({}));
+    object(&st, id)["bounds_mm"]["x0"].as_f64().unwrap()
+}
+
+#[test]
+fn detach_by_a_group_or_the_selection_takes_the_outlines_in_it() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 10.0, 10.0);
+    let b = square(&mut s, "b", 20.0, 60.0, 10.0);
+    let c = square(&mut s, "c", 20.0, 110.0, 10.0);
+    let g = run(&mut s, "object.group", json!({ "ids": [a, b] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let o = outline(&mut s, json!({ "ids": [g], "distance_mm": 3 }));
+    let oc = outline(&mut s, json!({ "ids": [c], "distance_mm": 3 }));
+    let undo = s.doc().undo.undo_len();
+    let e = s
+        .execute("object.detach_offset", json!({ "ids": [c] }), Origin::Agent)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.ends_with(&format!("object {c} is not a linked outline")),
+        "{e}"
+    );
+    let r = run(&mut s, "object.detach_offset", json!({ "ids": [g] }));
+    assert_eq!(r["detached"], json!([o]));
+    assert_eq!(r["skipped_originals"], json!([a, b]));
+    let e = s
+        .execute("object.detach_offset", json!({ "ids": [g] }), Origin::Agent)
+        .unwrap_err()
+        .to_string();
+    assert!(e.contains("no linked outline"), "{e}");
+    // The selection: the outline and its source, only the outline detaches.
+    run(&mut s, "object.select", json!({ "ids": [c, oc] }));
+    let r = run(&mut s, "object.detach_offset", json!({}));
+    assert_eq!(r["detached"], json!([oc]));
+    assert_eq!(r["skipped_originals"], json!([c]));
+    assert_eq!(s.doc().undo.undo_len(), undo + 2);
+    run(&mut s, "object.select", json!({ "ids": [a] }));
+    assert!(
+        s.execute("object.detach_offset", json!({}), Origin::Agent)
+            .unwrap_err()
+            .to_string()
+            .contains("no linked outline")
+    );
+}
+
+#[test]
+fn an_undone_detach_follows_again_and_redo_detaches_again() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 10.0, 10.0);
+    let o = outline(&mut s, json!({ "ids": [a], "distance_mm": 3 }));
+    run(&mut s, "object.detach_offset", json!({ "ids": [o] }));
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "edit.redo", json!({}));
+    let doc = &s.doc().document;
+    assert!(
+        doc.get(ObjectId(o)).unwrap().offset.is_none(),
+        "redo detaches"
+    );
+    assert!(!doc.get(ObjectId(a)).unwrap().cut_enabled);
+    let at = x0(&mut s, o);
+    run(&mut s, "object.move", json!({ "ids": [a], "dx_mm": 7 }));
+    assert!((x0(&mut s, o) - at).abs() < 1e-9, "a plain shape stays");
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.doc().document.get(ObjectId(a)).unwrap().cut_enabled);
+    let before = x0(&mut s, o);
+    run(&mut s, "object.move", json!({ "ids": [a], "dx_mm": 7 }));
+    assert!(
+        (x0(&mut s, o) - (before + 7.0)).abs() < 1e-6,
+        "linked again"
+    );
+}
+
+#[test]
+fn an_outline_made_again_by_set_offset_is_carried_on_a_move() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 10.0, 10.0);
+    run(
+        &mut s,
+        "object.rotate",
+        json!({ "ids": [a], "degrees": 25 }),
+    );
+    let o = outline(&mut s, json!({ "ids": [a], "distance_mm": 3 }));
+    run(
+        &mut s,
+        "object.set_offset",
+        json!({ "id": o, "distance_mm": 5, "corners": "sharp" }),
+    );
+    let g = s.doc().document.get(ObjectId(o)).unwrap().geometry.clone();
+    let before = x0(&mut s, o);
+    run(&mut s, "object.move", json!({ "ids": [a], "dx_mm": 9 }));
+    assert!(
+        std::sync::Arc::ptr_eq(&g, &s.doc().document.get(ObjectId(o)).unwrap().geometry),
+        "carried, not made again"
+    );
+    assert!((x0(&mut s, o) - (before + 9.0)).abs() < 1e-6);
+}
