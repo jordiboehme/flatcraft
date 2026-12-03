@@ -2508,3 +2508,60 @@ fn the_shapes_row_waits_while_a_big_design_is_read() {
     assert!(texts.iter().any(|t| t == "Shapes: 1200"), "{texts:?}");
     assert!(!disabled(&h, inside::EDIT_SHAPES));
 }
+
+#[test]
+fn reset_shape_waits_until_the_pick_was_changed() {
+    use flatcraft::ui::inspector::shape;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, mut h) = inside_rig(&dir);
+    open_inspector(&mut h);
+    let body = at(&h, &s, donkey, BODY.0, BODY.1);
+    let eye = at(&h, &s, donkey, 7.0, 7.0);
+    // The body, as imported: nothing to reset.
+    click_with(&mut h, body, Modifiers::NONE);
+    assert_eq!(picked(&mut h), vec![shape(1)]);
+    assert!(disabled(&h, shape::RESET));
+    assert!(card_says(&mut h, shape::RESET, shape::RESET_NOTHING));
+    // Hidden is no change Reset shape puts back.
+    run(
+        &s,
+        "shape.hide",
+        json!({ "id": donkey, "shapes": [{ "shape": 1, "hole": 1 }] }),
+    );
+    h.run_plan();
+    assert!(disabled(&h, shape::RESET));
+    run(&s, "shape.show", json!({ "id": donkey }));
+    // A moved island is its own shape: the eye that holds it stays as it
+    // is, and so does the body.
+    run(
+        &s,
+        "shape.move",
+        json!({ "id": donkey, "shapes": [{ "shape": 2 }], "dx_mm": 1.0 }),
+    );
+    h.run_plan();
+    assert!(disabled(&h, shape::RESET));
+    click_with(&mut h, eye, Modifiers::NONE);
+    assert_eq!(picked(&mut h), vec![hole(1, 1)]);
+    assert!(disabled(&h, shape::RESET));
+    // A moved hole: the body brings it back, so Reset shape works.
+    run(
+        &s,
+        "shape.move",
+        json!({ "id": donkey, "shapes": [{ "shape": 1, "hole": 2 }], "dy_mm": -1.0 }),
+    );
+    click_with(&mut h, body, Modifiers::NONE);
+    assert_eq!(picked(&mut h), vec![shape(1)]);
+    assert!(!disabled(&h, shape::RESET));
+    let steps = undo_len(&s);
+    h.get_by_role_and_label(Role::Button, shape::RESET).click();
+    h.run_plan();
+    assert_eq!(undo_len(&s), steps + 1);
+    assert_eq!(
+        edited(&s, donkey)
+            .into_iter()
+            .filter(|(.., e)| *e)
+            .collect::<Vec<_>>(),
+        vec![(2, None, true)]
+    );
+    assert!(disabled(&h, shape::RESET));
+}

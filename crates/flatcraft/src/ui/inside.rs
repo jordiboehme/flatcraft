@@ -142,6 +142,8 @@ pub struct ViewCache {
     /// Where the moved, resized or turned rings came from, on the mat
     /// (see [`InsideView::ghosts`]).
     ghosts: Ghosts,
+    /// See [`InsideView::edited`].
+    edited: Arc<Vec<usize>>,
     hidden: usize,
     /// The last picks found again: the keys asked for, the ones found and
     /// their references. Finding a key reads every ring, so it is done
@@ -172,38 +174,47 @@ fn edits_of(o: &Object) -> &[ShapeEdit] {
     o.shapes.as_ref().map_or(&[][..], |s| &s.edits[..])
 }
 
+/// The base rings of `index` that have an edit of their own that moves,
+/// resizes or turns them, in base order.
+fn edited_rings(index: &ShapeIndex, edits: &[ShapeEdit]) -> Vec<usize> {
+    (0..index.rings.len())
+        .filter(|&r| edit_of(index, edits, r).is_some_and(|e| !is_identity(&e.affine)))
+        .collect()
+}
+
 /// The base rings of `view` that have an edit of their own that moves,
 /// resizes or turns them, each where the base has it, on the mat.
 fn ghosts_of(view: &ShapesView, edits: &[ShapeEdit]) -> Vec<Vec<kurbo::Point>> {
     let index = &view.index;
     let placement = view.placement();
-    (0..index.rings.len())
-        .filter(|&r| edit_of(index, edits, r).is_some_and(|e| !is_identity(&e.affine)))
+    edited_rings(index, edits)
+        .into_iter()
         .map(|r| index.rings[r].flat.iter().map(|p| placement * *p).collect())
         .collect()
 }
 
-/// The shapes view of `o`, its ghosts and its hidden count, from `cache`
-/// when it still fits (placed again when the object moved); `None` when
-/// `o` has no shapes to edit.
-fn view_for(
-    cache: &mut Option<ViewCache>,
-    doc_id: u64,
-    o: &Object,
-) -> Option<(Arc<ShapesView>, Ghosts, usize)> {
+/// What [`view_for`] gives: the view, its ghosts, its edited rings and
+/// its hidden count.
+type ViewParts = (Arc<ShapesView>, Ghosts, Arc<Vec<usize>>, usize);
+
+/// The shapes view of `o`, its ghosts, edited rings and hidden count, from
+/// `cache` when it still fits (placed again when the object moved);
+/// `None` when `o` has no shapes to edit.
+fn view_for(cache: &mut Option<ViewCache>, doc_id: u64, o: &Object) -> Option<ViewParts> {
     let placement = o.transform.affine(o.local_bounds);
     if let Some(c) = cache.as_mut().filter(|c| c.fits(doc_id, o)) {
         if c.view.placement() != placement {
             c.view = Arc::new(c.view.placed_at(placement));
             c.ghosts = Arc::new(ghosts_of(&c.view, &c.edits));
         }
-        return Some((c.view.clone(), c.ghosts.clone(), c.hidden));
+        return Some((c.view.clone(), c.ghosts.clone(), c.edited.clone(), c.hidden));
     }
     let builds = cache.take().map_or(0, |c| c.builds) + 1;
     let view = Arc::new(view_of(o)?);
     let edits = edits_of(o);
     let hidden = hidden_count(&view.index, edits);
     let ghosts = Arc::new(ghosts_of(&view, edits));
+    let edited = Arc::new(edited_rings(&view.index, edits));
     *cache = Some(ViewCache {
         doc_id,
         id: o.id.0,
@@ -211,11 +222,12 @@ fn view_for(
         edits: edits.to_vec(),
         view: view.clone(),
         ghosts: ghosts.clone(),
+        edited: edited.clone(),
         hidden,
         found: None,
         builds,
     });
-    Some((view, ghosts, hidden))
+    Some((view, ghosts, edited, hidden))
 }
 
 /// Goes inside object `id` of document `doc_id` with `picked` picked. The
@@ -293,7 +305,7 @@ pub fn view_now(
         return None;
     };
     let o = doc.get(ObjectId(i.id))?;
-    let (view, ghosts, hidden) = view_for(cache, doc_id, o)?;
+    let (view, ghosts, edited, hidden) = view_for(cache, doc_id, o)?;
     let c = cache.as_mut()?;
     let (kept, picked) = match &c.found {
         Some((asked, kept, refs)) if *asked == i.picked => (kept.clone(), refs.clone()),
@@ -327,6 +339,7 @@ pub fn view_now(
         view,
         picked,
         ghosts,
+        edited,
         hidden,
         linked: o.link_group.is_some(),
     })

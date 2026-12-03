@@ -92,6 +92,36 @@ pub fn hidden_why(v: &InsideView) -> Option<String> {
     (!left).then(|| last_shape(&v.name))
 }
 
+/// Why Reset shape waits: nothing of the picks was moved, resized or
+/// turned.
+pub const RESET_NOTHING: &str =
+    "This shape is where, how big and how turned the picture or file has it. Nothing to reset.";
+
+/// Why Reset shape cannot change anything: `shape.reset` (without show)
+/// puts back the own edit of each picked ring and, for a shape, of its
+/// holes; an island keeps its own, and a hidden one stays hidden. `None`
+/// when one of those rings was moved, resized or turned.
+pub fn reset_why(v: &InsideView) -> Option<&'static str> {
+    let index = &v.view.index;
+    let changed = v.picked.iter().any(|r| {
+        let Some(ring) = index.ring_of(*r) else {
+            return false;
+        };
+        let holes = match r.hole {
+            None => r
+                .shape
+                .checked_sub(1)
+                .and_then(|s| index.shapes.get(s))
+                .map_or(&[][..], |sh| &sh.holes[..]),
+            Some(_) => &[],
+        };
+        std::iter::once(ring)
+            .chain(holes.iter().copied())
+            .any(|ring| v.edited.binary_search(&ring).is_ok())
+    });
+    (!changed).then_some(RESET_NOTHING)
+}
+
 /// The Shape section, for the object inside `v` with shapes picked.
 pub fn section(ui: &mut Ui, snap: &Snapshot, v: &InsideView, actions: &mut Vec<Action>) {
     let Some(summary) = inside::picks_name(&v.picked) else {
@@ -123,8 +153,9 @@ fn body(ui: &mut Ui, snap: &Snapshot, v: &InsideView, actions: &mut Vec<Action>)
             inside::shape_params(v.id, &v.picked, json!({})),
         ));
     }
+    let why = reset_why(v);
     blocks::buttons_line(ui, |ui| {
-        if button(ui, RESET, Setting::ShapeReset.card(), None).clicked() {
+        if button(ui, RESET, Setting::ShapeReset.card(), why).clicked() && why.is_none() {
             actions.push(Action::run(
                 doc_id,
                 "shape.reset",
