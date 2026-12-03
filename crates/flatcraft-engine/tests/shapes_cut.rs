@@ -176,6 +176,45 @@ fn shapes_cross_names_the_moved_shape_whose_lines_cross() {
 }
 
 #[test]
+fn an_island_moved_from_one_hole_into_another_does_not_cross() {
+    // A body with two holes side by side; an island in the left hole.
+    const TWO_HOLES: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="60mm" viewBox="0 0 100 60">
+<path d="M0 0H80V50H0Z" fill="#000"/>
+<path d="M5 5H25V25H5Z" fill="#000"/>
+<path d="M10 10H20V20H10Z" fill="#000"/>
+<path d="M40 5H60V25H40Z" fill="#000"/>
+</svg>"##;
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "plate", TWO_HOLES);
+    let shapes = run(&mut s, "object.shapes", json!({ "id": id }));
+    assert_eq!(shapes["shapes"].as_array().unwrap().len(), 2, "{shapes}");
+    assert!(issues(&mut s, "shapes_cross").is_empty());
+
+    // Into the right hole: still an island in a hole, nothing crosses.
+    run(
+        &mut s,
+        "shape.move",
+        json!({ "id": id, "shapes": [{ "shape": 2 }], "dx_mm": 35 }),
+    );
+    assert!(issues(&mut s, "shapes_cross").is_empty());
+
+    // Down into the solid between the holes and the bottom edge: it lies
+    // in the body's solid now, so it is reported.
+    run(
+        &mut s,
+        "shape.move",
+        json!({ "id": id, "shapes": [{ "shape": 2 }], "dx_mm": -35, "dy_mm": 25 }),
+    );
+    let found = issues(&mut s, "shapes_cross");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        found[0]["fixes"][0]["args"],
+        json!({ "id": id, "shapes": [{ "shape": 2 }] })
+    );
+}
+
+#[test]
 fn shapes_that_crossed_in_the_file_are_not_reported() {
     // Two squares that overlap in the file, and one apart.
     const OVERLAP: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="60mm" viewBox="0 0 100 60">

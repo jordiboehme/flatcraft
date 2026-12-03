@@ -140,10 +140,14 @@ struct Placed<'a> {
 /// object meet, from the flattened rings, in local mm:
 ///
 /// - two rings whose lines cross now where the base's did not;
-/// - a closed ring whose first point lies in another closed ring now and
-///   did not in the base, or the other way round: its depth changed, like
-///   a hole moved out of its shape or into another one, or a shape moved
-///   into the solid of another.
+/// - a closed ring whose depth changed from odd to even or back: its first
+///   point lies in an odd number of the closed rings it entered or left,
+///   like a hole moved out of its shape, or a shape moved into the solid
+///   of another. An island moved from one hole into another hole keeps its
+///   depth and is not named;
+/// - a hole that entered or left a shape's outer ring, like a hole moved
+///   into an island: its depth may keep its parity, but it is a hole of
+///   another shape now.
 ///
 /// Only pairs with a moved ring and placed differently are tested (the
 /// same placement keeps the base's answer), boxes first, so a nudge costs
@@ -181,37 +185,47 @@ pub fn crossing(index: &ShapeIndex, edits: &[ShapeEdit]) -> Vec<ShapeRef> {
         .collect();
 
     let mut named = Vec::new();
-    for a in shown.iter().filter(|p| p.moved) {
+    // Per shown ring: the closed rings whose holding of its first point
+    // changed. Each one changes its depth by one.
+    let mut entered: Vec<Vec<usize>> = vec![Vec::new(); shown.len()];
+    let moved: Vec<usize> = (0..shown.len()).filter(|&i| shown[i].moved).collect();
+    for &i in &moved {
+        let a = &shown[i];
         // Each pair once: a moved ring with every unmoved one, and with
         // the moved ones after it.
-        for b in shown
+        for (j, b) in shown
             .iter()
-            .filter(|b| !b.moved || b.ring > a.ring)
-            .filter(|b| b.affine != a.affine)
+            .enumerate()
+            .filter(|(_, b)| !b.moved || b.ring > a.ring)
+            .filter(|(_, b)| b.affine != a.affine)
         {
-            if pair_changed(index, a, b) {
+            let (ra, rb) = (&index.rings[a.ring], &index.rings[b.ring]);
+            if a.bounds.overlaps(b.bounds)
+                && lines_cross(&a.points, ra.closed, &b.points, rb.closed)
+                && !lines_cross(&ra.flat, ra.closed, &rb.flat, rb.closed)
+            {
                 named.extend(apart(index, edits, a.ring, b.ring));
+            }
+            if depth_changed(a, ra, b, rb) {
+                entered[i].push(j);
+            }
+            if depth_changed(b, rb, a, ra) {
+                entered[j].push(i);
+            }
+        }
+    }
+    for (i, outers) in entered.iter().enumerate() {
+        let hole = index.rings[shown[i].ring].hole;
+        let owner_changed = hole && outers.iter().any(|&j| !index.rings[shown[j].ring].hole);
+        if outers.len() % 2 == 1 || owner_changed {
+            for &j in outers {
+                named.extend(apart(index, edits, shown[i].ring, shown[j].ring));
             }
         }
     }
     named.sort();
     named.dedup();
     named
-}
-
-/// True if the placed rings `a` and `b`, placed differently, meet in
-/// another way than their base rings: their lines cross now and did not,
-/// or the first point of one lies in the other now and did not (or the
-/// other way round).
-fn pair_changed(index: &ShapeIndex, a: &Placed, b: &Placed) -> bool {
-    let (ra, rb) = (&index.rings[a.ring], &index.rings[b.ring]);
-    if a.bounds.overlaps(b.bounds)
-        && lines_cross(&a.points, ra.closed, &b.points, rb.closed)
-        && !lines_cross(&ra.flat, ra.closed, &rb.flat, rb.closed)
-    {
-        return true;
-    }
-    depth_changed(a, ra, b, rb) || depth_changed(b, rb, a, ra)
 }
 
 /// True if the first point of the closed ring `inner` lies in the closed
