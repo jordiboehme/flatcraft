@@ -357,3 +357,198 @@ fn switching_cut_the_original_too_alone_changes_the_built_job() {
     );
     assert_eq!(cut_objects(&run(&mut s, "job.preview", json!({}))), vec![o]);
 }
+
+fn codes(s: &mut Session) -> Vec<String> {
+    let r = run(s, "document.check", json!({}));
+    r["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["code"].as_str().unwrap().to_string())
+        .collect()
+}
+
+fn issue(s: &mut Session, code: &str) -> Option<serde_json::Value> {
+    run(s, "document.check", json!({}))["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["code"] == code)
+        .cloned()
+}
+
+#[test]
+fn an_outline_and_its_original_never_overlap_as_a_hint() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 20.0, 20.0);
+    run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [a], "distance_mm": 0.2, "cut_original": true }),
+    );
+    let c = codes(&mut s);
+    assert!(
+        !c.iter()
+            .any(|c| c == "objects_overlap" || c == "objects_close"),
+        "{c:?}"
+    );
+}
+
+#[test]
+fn an_outline_still_counts_against_other_objects() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 20.0, 20.0);
+    run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [a], "distance_mm": 3 }),
+    );
+    // Its outline reaches to 17 mm; a neighbour at 16 mm overlaps it.
+    square(&mut s, "b", 20.0, 36.0, 20.0);
+    let c = codes(&mut s);
+    assert!(c.iter().any(|c| c == "objects_overlap"), "{c:?}");
+}
+
+#[test]
+fn the_outline_hints_vanished_and_thin_band() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 20.0, 20.0);
+    let o = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [a], "distance_mm": 4, "side": "inside" }),
+    )["created"][0]
+        .as_u64()
+        .unwrap();
+    run(&mut s, "object.scale", json!({ "ids": [a], "factor": 0.3 }));
+    let v = issue(&mut s, "offset_vanished").expect("vanished");
+    assert_eq!(v["message"], "Nothing is left of the outline 'a outline'.");
+    assert_eq!(v["severity"], "warning");
+    assert!(
+        v["hint"]
+            .as_str()
+            .unwrap()
+            .contains("Until then nothing of 'a' is cut either."),
+        "{v}"
+    );
+    assert_eq!(v["fixes"][0]["command"], "object.delete");
+    assert_eq!(v["fixes"][0]["args"]["ids"], json!([o]));
+    run(&mut s, "object.delete", json!({ "ids": [o] }));
+    assert!(issue(&mut s, "offset_vanished").is_none());
+    let b = square(&mut s, "b", 20.0, 80.0, 20.0);
+    run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [b], "distance_mm": 0.1, "side": "both" }),
+    );
+    let t = issue(&mut s, "offset_band_thin").expect("thin band");
+    assert_eq!(t["message"], "The band of 'b outline' is 0.2 mm wide.");
+    assert_eq!(t["severity"], "info");
+}
+
+#[test]
+fn a_job_of_only_a_greyed_original_says_the_outline_vanished() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 20.0, 20.0);
+    run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [a], "distance_mm": 4, "side": "inside" }),
+    );
+    run(&mut s, "object.scale", json!({ "ids": [a], "factor": 0.3 }));
+    let p = run(&mut s, "job.preview", json!({}));
+    assert_eq!(p["nothing_to_cut"], true, "{p}");
+    let codes: Vec<&str> = p["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["code"].as_str().unwrap())
+        .collect();
+    assert!(codes.contains(&"offset_vanished"), "{codes:?}");
+}
+
+#[test]
+fn parts_without_an_outline_are_counted() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="30mm" viewBox="0 0 60 30"><rect x="0" y="0" width="20" height="20"/><rect x="30" y="0" width="20" height="2"/></svg>"#;
+    let id = run(
+        &mut s,
+        "object.import_svg",
+        json!({ "name": "two", "svg": svg }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [id], "x_mm": 20.0, "y_mm": 20.0 }),
+    );
+    run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [id], "distance_mm": 3, "side": "inside" }),
+    );
+    let i = issue(&mut s, "offset_parts_lost").expect("parts lost");
+    assert_eq!(i["message"], "1 parts of 'two' have no outline.");
+    assert_eq!(i["severity"], "info");
+    assert!(issue(&mut s, "offset_vanished").is_none());
+}
+
+#[test]
+fn an_outline_past_the_mat_says_to_move_the_original() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 20.0, 20.0);
+    run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [a], "distance_mm": 3 }),
+    );
+    // The original fits the mat at x = 0; its outline sticks out.
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [a], "x_mm": 0.5, "y_mm": 20.0 }),
+    );
+    let r = run(&mut s, "document.check", json!({}));
+    let i = r["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| {
+            i["code"] == "outside_area" && i["message"].as_str().unwrap().contains("a outline")
+        })
+        .expect("outside");
+    assert_eq!(
+        i["hint"],
+        "The outline reaches past the cutting area. Move the original, or use a smaller distance."
+    );
+    assert_eq!(i["fixes"][0]["command"], "object.move");
+}
+
+#[test]
+fn keep_at_on_a_greyed_original_names_the_outline_way_out() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 20.0, 20.0);
+    run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [a], "distance_mm": 3 }),
+    );
+    let err = s
+        .execute(
+            "object.keep_at",
+            json!({ "ids": [a], "points": [{ "x_mm": 30.0, "y_mm": 30.0 }] }),
+            flatcraft_engine::session::Origin::Agent,
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Cut the original too"), "{err}");
+    assert!(!err.contains('\u{2014}'));
+}

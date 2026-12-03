@@ -92,11 +92,20 @@ pub enum Code {
     /// the knife's narrowest feature: the strip is not cut, so they come
     /// out as separate pieces. Information only.
     WeldSplit,
+    /// A linked outline that nothing is left of (its original became too
+    /// thin for the distance), so the original is not cut either.
+    OffsetVanished,
+    /// Parts of the originals that have no outline, because they are
+    /// thinner than twice the distance. Information only.
+    OffsetPartsLost,
+    /// The band of a two-sided outline is narrower than the blade cuts
+    /// cleanly. Information only.
+    OffsetBandThin,
 }
 
 impl Code {
     /// Every code, in the order the tool description lists them.
-    pub const ALL: [Code; 26] = [
+    pub const ALL: [Code; 29] = [
         Code::OpenPaths,
         Code::Hairline,
         Code::BelowMinFeature,
@@ -123,6 +132,9 @@ impl Code {
         Code::ObjectsOverlap,
         Code::GroupObjectsClose,
         Code::WeldSplit,
+        Code::OffsetVanished,
+        Code::OffsetPartsLost,
+        Code::OffsetBandThin,
     ];
 
     /// The code as agents see it, like `open_paths`.
@@ -154,6 +166,9 @@ impl Code {
             Code::ObjectsOverlap => "objects_overlap",
             Code::GroupObjectsClose => "group_objects_close",
             Code::WeldSplit => "weld_split",
+            Code::OffsetVanished => "offset_vanished",
+            Code::OffsetPartsLost => "offset_parts_lost",
+            Code::OffsetBandThin => "offset_band_thin",
         }
     }
 
@@ -186,6 +201,9 @@ impl Code {
             Code::ObjectsOverlap => "Objects overlap",
             Code::GroupObjectsClose => "Close objects in a group",
             Code::WeldSplit => "Merged outline in pieces",
+            Code::OffsetVanished => "Outline is empty",
+            Code::OffsetPartsLost => "Parts without an outline",
+            Code::OffsetBandThin => "Thin band",
         }
     }
 
@@ -906,6 +924,14 @@ pub fn check_selection_until(
     Some((check_until(&narrow, Some(ids), stop)?, false))
 }
 
+/// True when `outline` is a linked outline that lists `source`.
+fn follows(outline: &JobObject, source: &JobObject) -> bool {
+    outline
+        .outline
+        .as_ref()
+        .is_some_and(|f| f.sources.contains(&source.id))
+}
+
 /// The ids of `o` and its linked copies (only `o` when it is not linked),
 /// in document order: a fix of shared settings changes all of them.
 fn members(input: &JobInput, o: &JobObject) -> Vec<u64> {
@@ -1106,6 +1132,7 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
     if let (Some(area), Some(b)) = (limits.area, bounds) {
         issues.extend(area_issue(o, b, area, &shared));
     }
+    issues.extend(outline_issues(o, limits));
     if o.keep == KeepMode::Stencil && !input.material.backing {
         let n = islands(input.cut_geometry().pieces(o.id), limits.tolerance_mm);
         if n > 0 {
@@ -1381,6 +1408,77 @@ fn fit_pattern_width(o: &JobObject, area: Rect) -> Option<Fix> {
     })
 }
 
+/// The hint of an outline that does not fit the cutting area: the
+/// originals decide where it lies, so they are what to move.
+const OUTLINE_AREA_HINT: &str =
+    "The outline reaches past the cutting area. Move the original, or use a smaller distance.";
+
+/// The hints of a linked outline: nothing left of it, parts of the
+/// originals without one, and a band thinner than the blade cuts.
+fn outline_issues(o: &JobObject, limits: &Limits) -> Vec<Issue> {
+    let Some(f) = &o.outline else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    if f.vanished {
+        out.push(vanished_issue(o, f));
+        return out;
+    }
+    if f.parts_lost > 0 {
+        let original = quoted(&f.source_name);
+        out.push(Issue {
+            code: Code::OffsetPartsLost,
+            severity: Severity::Info,
+            object_ids: vec![o.id.0],
+            paths: f.parts_lost,
+            message: format!("{} parts of {original} have no outline.", f.parts_lost),
+            hint: format!(
+                "They are thinner than twice {}, so an inside outline leaves nothing of them. Use a smaller distance if you need them.",
+                mm(f.distance_mm)
+            ),
+            fixes: Vec::new(),
+        });
+    }
+    let width = 2.0 * f.distance_mm;
+    if f.side == flatcraft_core::offset::Side::Both && width < limits.min_feature_mm {
+        out.push(Issue {
+            code: Code::OffsetBandThin,
+            severity: Severity::Info,
+            object_ids: vec![o.id.0],
+            paths: 0,
+            message: format!("The band of {} is {} wide.", quoted(&o.name), mm(width)),
+            hint: format!(
+                "That is below the smallest detail your blade cuts cleanly ({}), so it may tear while you weed. Use a bigger distance.",
+                mm(limits.min_feature_mm)
+            ),
+            fixes: Vec::new(),
+        });
+    }
+    out
+}
+
+/// The issue of an outline that nothing is left of.
+fn vanished_issue(o: &JobObject, f: &crate::job::OutlineFacts) -> Issue {
+    let original = quoted(&f.source_name);
+    Issue {
+        code: Code::OffsetVanished,
+        severity: Severity::Warning,
+        object_ids: vec![o.id.0],
+        paths: 0,
+        message: format!("Nothing is left of the outline {}.", quoted(&o.name)),
+        hint: format!(
+            "{} inside is more than half of the narrowest part of {original}. Use a smaller distance or Outside. Until then nothing of {original} is cut either.",
+            mm(f.distance_mm)
+        ),
+        fixes: vec![Fix {
+            label: "Delete the outline".into(),
+            description: "Removes the empty outline. The original is cut again.".into(),
+            command: "object.delete".into(),
+            args: json!({ "ids": [o.id.0] }),
+        }],
+    }
+}
+
 /// The issue of an object with bounds `b` that is larger than `area` or
 /// does not lie inside it.
 fn area_issue(o: &JobObject, b: Rect, area: Rect, shared: &[u64]) -> Option<Issue> {
@@ -1401,6 +1499,19 @@ fn area_issue(o: &JobObject, b: Rect, area: Rect, shared: &[u64]) -> Option<Issu
         // Test patterns only tell the truth at their true size: no
         // scaling for them. A pattern object can be packed narrower; tests
         // brought in from a file cannot.
+        if o.outline.is_some() {
+            // Scaling the originals keeps the distance, so the scaled
+            // outline would not fit by the same factor: no scale fix.
+            return Some(Issue {
+                code: Code::LargerThanArea,
+                severity: Severity::Error,
+                object_ids: vec![id],
+                paths: 0,
+                message,
+                hint: OUTLINE_AREA_HINT.into(),
+                fixes: Vec::new(),
+            });
+        }
         if !crate::patterns::sheet_tests(o.geometry.iter()).is_empty() {
             return Some(Issue {
                 code: Code::LargerThanArea,
@@ -1466,7 +1577,11 @@ fn area_issue(o: &JobObject, b: Rect, area: Rect, shared: &[u64]) -> Option<Issu
         object_ids: vec![id],
         paths: 0,
         message,
-        hint: "The knife only reaches the cutting area. Move it onto the mat.".into(),
+        hint: if o.outline.is_some() {
+            OUTLINE_AREA_HINT.into()
+        } else {
+            "The knife only reaches the cutting area. Move it onto the mat.".into()
+        },
         fixes: vec![Fix {
             label: "Move onto the mat".into(),
             description: "Moves the object the shortest way into the cutting area. Its size stays."
@@ -1853,6 +1968,9 @@ fn pair_issues(
         }
         let (a, b) = (cuttable[i].0, cuttable[j].0);
         if !wanted(a) && !wanted(b) {
+            continue;
+        }
+        if follows(a, b) || follows(b, a) {
             continue;
         }
         let (Some(la), Some(lb)) = (lines_of(i), lines_of(j)) else {
@@ -2381,7 +2499,22 @@ pub fn nothing_to_cut(input: &JobInput, facts: &BuildFacts, too_short: bool) -> 
             }],
         });
     }
+    // An outline nothing is left of: the reason for the empty job, and
+    // for the greyed original that is not cut either.
+    let mut told = Vec::new();
+    for o in &input.objects {
+        if !o.visible {
+            continue;
+        }
+        if let Some(f) = o.outline.as_ref().filter(|f| f.vanished) {
+            out.push(vanished_issue(o, f));
+            told.push(o.id);
+        }
+    }
     for (id, no_area) in &facts.nothing_placed {
+        if told.contains(id) {
+            continue;
+        }
         let Some(o) = input.objects.iter().find(|o| o.id == *id) else {
             continue;
         };

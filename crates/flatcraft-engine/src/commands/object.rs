@@ -2604,9 +2604,12 @@ fn run_keep_at(s: &mut Session, p: KeepAtParams, _: Origin) -> Result<Value, Com
             .is_some_and(|o| crate::offset::links::is_cut(o, &greyed))
     };
     if !ids.iter().any(cut) {
-        return Err(CommandError::Failed(
-            "these objects are hidden or skipped, so nothing of them is cut: show them or cut them again first".into(),
-        ));
+        let by_outline = ids.iter().any(|id| greyed.contains_key(id));
+        return Err(CommandError::Failed(if by_outline {
+            "these objects are hidden, skipped or cut by their outline instead, so nothing of them is cut: show them or cut them again, switch on \"Cut the original too\" for the outline, or detach the outline first".into()
+        } else {
+            "these objects are hidden or skipped, so nothing of them is cut: show them or cut them again first".into()
+        }));
     }
     // The window's picker reads the same plan: its rings and its sheet.
     let job = crate::job::build(s).map_err(|e| {

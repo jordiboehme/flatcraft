@@ -1249,6 +1249,7 @@ fn objects(doc: &Document) -> Vec<job::JobObject> {
             link_group: o.link_group,
             unit: tops.get(&o.id).copied().unwrap_or(o.id),
             test_pattern: o.test_pattern.clone(),
+            outline: None,
         })
         .collect()
 }

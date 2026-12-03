@@ -549,6 +549,50 @@ pub struct JobObject {
     /// without overcut is cut without overcut ([`JobInput::piece_overcuts`]),
     /// and the report offers to fit its width to the cutting area.
     pub test_pattern: Option<flatcraft_core::test_pattern::TestPattern>,
+    /// What the hints need of a linked outline; `None` for any other
+    /// object.
+    pub outline: Option<OutlineFacts>,
+}
+
+/// A linked outline as the hints read it: what it is made from and what
+/// its last build found.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutlineFacts {
+    /// The originals it follows that still exist, in listed order.
+    pub sources: Vec<ObjectId>,
+    /// Their names joined with ", ", for the hints that name the original.
+    pub source_name: String,
+    pub distance_mm: f64,
+    pub side: flatcraft_core::offset::Side,
+    /// The build left nothing of the outline.
+    pub vanished: bool,
+    /// How many parts of the originals have no outline.
+    pub parts_lost: usize,
+}
+
+impl OutlineFacts {
+    fn of(doc: &Document, o: &flatcraft_core::document::Object) -> Option<Self> {
+        let offset = o.offset.as_ref()?;
+        let sources = crate::offset::links::sources_of(doc, o);
+        let facts = offset
+            .basis
+            .0
+            .as_ref()
+            .map(|b| b.facts.clone())
+            .unwrap_or_default();
+        Some(Self {
+            sources: sources.iter().map(|s| s.id).collect(),
+            source_name: sources
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            distance_mm: offset.distance_mm,
+            side: offset.side,
+            vanished: facts.vanished,
+            parts_lost: facts.parts_lost,
+        })
+    }
 }
 
 /// Two inputs are equal when the same geometry `Arc` is placed the same
@@ -569,6 +613,7 @@ impl PartialEq for JobObject {
             && self.link_group == other.link_group
             && self.unit == other.unit
             && self.test_pattern == other.test_pattern
+            && self.outline == other.outline
     }
 }
 
@@ -973,6 +1018,7 @@ impl JobInput {
                 link_group: o.link_group,
                 unit: tops.get(&o.id).copied().unwrap_or(o.id),
                 test_pattern: o.test_pattern.clone(),
+                outline: OutlineFacts::of(doc, o),
             })
             .collect()
     }
