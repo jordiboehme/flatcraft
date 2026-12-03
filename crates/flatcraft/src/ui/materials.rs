@@ -550,13 +550,14 @@ pub fn iron_on_reminder(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut 
 }
 
 /// True if every object `item` names, in "Show me" and in its fixes'
-/// arguments, is in the snapshot's document.
+/// `ids`, is in the snapshot's document.
 fn names_only_objects_of(item: &Item, snap: &Snapshot) -> bool {
     let exists = |id: u64| snap.objects.iter().any(|o| o.id == id);
     let in_args = item.fixes.iter().flat_map(|f| {
-        ["ids", "follow"]
+        f.args
+            .get("ids")
+            .and_then(serde_json::Value::as_array)
             .into_iter()
-            .filter_map(|k| f.args.get(k).and_then(serde_json::Value::as_array))
             .flatten()
             .filter_map(serde_json::Value::as_u64)
             .collect::<Vec<_>>()

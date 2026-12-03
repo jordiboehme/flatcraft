@@ -1633,13 +1633,6 @@ fn transform_commands_refuse_a_test_pattern() {
     run(&mut s, "object.select", json!({ "ids": [id] }));
     let e = refused(&mut s, "object.mirror", json!({ "axis": "vertical" }));
     assert!(e.contains(PATTERN_LOCKED), "{e}");
-    // mirror's follow list counts too.
-    let e = refused(
-        &mut s,
-        "object.mirror",
-        json!({ "ids": [other], "axis": "horizontal", "mirrored": true, "follow": [id] }),
-    );
-    assert!(e.contains(PATTERN_IN_MIXED), "{e}");
     // The texts are plain words.
     for t in [PATTERN_LOCKED, PATTERN_IN_MIXED] {
         assert!(!t.contains('\u{2014}'), "{t}");

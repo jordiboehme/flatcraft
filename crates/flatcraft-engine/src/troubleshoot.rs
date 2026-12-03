@@ -263,6 +263,10 @@ pub const MIXED_MIRROR: &str = "Some objects are mirrored and some are not. Turn
 /// The mirror item's hint for a mixed layout on material that is not
 /// iron-on.
 pub const MIXED_MIRROR_PLAIN: &str = "Some objects are mirrored and some are not. Turn the mirrored ones back with Mirror horizontally.";
+/// Why the mirror fix waits while the flipped design would land on a
+/// test pattern: a test pattern never flips, and it may be cut already.
+pub const PATTERN_IN_THE_WAY: &str = "The flipped design would land on the test pattern, where the material may be cut already. Move the test pattern out of the design's way in Prepare first.";
+
 /// Why the mirror fix waits while part of the layout is off the mat.
 pub const OFF_MAT_MIRROR: &str =
     "Part of the design is outside the cutting area. Move it onto the mat in Prepare first.";
@@ -930,9 +934,10 @@ fn mirror(input: &JobInput) -> Item {
     // where it was, so nothing lands outside it. The state (none, all or
     // mixed) counts the visible design objects only; a mixed layout gets a
     // hint instead of a button. A test pattern never mirrors
-    // (object.mirror refuses it): it stays out of the group and in place.
-    // Not checked: a pattern inside the design's combined box may be
-    // covered by the flipped design.
+    // (object.mirror refuses it): it stays out of the group and in place,
+    // so the fix waits while the flipped design would land on a shown one
+    // (Cut the test puts the peel test in a gap of the design, and it may
+    // be cut there already).
     let design: Vec<&JobObject> = input
         .objects
         .iter()
@@ -960,6 +965,7 @@ fn mirror(input: &JobInput) -> Item {
         })
         .unwrap_or_default();
     let off_area = !off_ids.is_empty();
+    let in_the_way = patterns_in_the_way(input, &design);
     // What the whole layout holds besides the cut design, for the fix's
     // card: only what is there.
     // Only the person's skips: a greyed original goes with its outline,
@@ -985,6 +991,8 @@ fn mirror(input: &JobInput) -> Item {
         it.blocked.push(blocked(shown, hint.into()));
     } else if likely && off_area {
         it.blocked.push(blocked(shown, OFF_MAT_MIRROR.into()));
+    } else if likely && !in_the_way.is_empty() {
+        it.blocked.push(blocked(shown, PATTERN_IN_THE_WAY.into()));
     } else if likely && hot {
         it.fixes.push(Fix {
             label: label.into(),
@@ -1021,13 +1029,48 @@ fn mirror(input: &JobInput) -> Item {
             ),
         ));
     }
-    // Off the mat: Show me points at what has to move.
+    // Off the mat, or a test pattern in the way: Show me points at what
+    // has to move.
     it.object_ids = if likely && off_area && !mixed {
         off_ids
+    } else if likely && !mixed && !in_the_way.is_empty() {
+        in_the_way
     } else {
         ids
     };
     it
+}
+
+/// The shown test patterns the design would land on when it flips left
+/// and right as one group across the middle of its combined box, which
+/// stays in place (the mirror fix). Touching is fine.
+fn patterns_in_the_way(input: &JobInput, design: &[&JobObject]) -> Vec<u64> {
+    let boxes: Vec<Rect> = design
+        .iter()
+        .filter_map(|o| report::object_bounds(input, o))
+        .collect();
+    let Some(whole) = boxes.iter().copied().reduce(|a, b| a.union(b)) else {
+        return Vec::new();
+    };
+    let flip = whole.x0 + whole.x1;
+    let flipped: Vec<Rect> = boxes
+        .iter()
+        .map(|b| Rect::new(flip - b.x1, b.y0, flip - b.x0, b.y1))
+        .collect();
+    input
+        .objects
+        .iter()
+        .filter(|o| o.visible && o.test_pattern.is_some())
+        .filter(|o| {
+            report::object_bounds(input, o).is_some_and(|p| {
+                flipped.iter().any(|f| {
+                    let x = p.intersect(*f);
+                    x.width() > 1e-6 && x.height() > 1e-6
+                })
+            })
+        })
+        .map(|o| o.id.0)
+        .collect()
 }
 
 fn scale(input: &JobInput) -> Item {

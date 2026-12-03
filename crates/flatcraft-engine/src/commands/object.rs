@@ -2136,23 +2136,11 @@ pub struct MirrorParams {
     pub about: About,
     /// Leave out to flip. true or false sets the result instead: only the objects whose mirror state differs flip, so running it again changes nothing.
     pub mirrored: Option<bool>,
-    /// Only with mirrored: objects that flip with the group whenever any object of ids flips, whatever their own mirror state (a symmetric shape that must keep its place in the layout). Nothing flips when no object of ids needs to.
-    #[serde(default)]
-    pub follow: Vec<u64>,
 }
 
 fn run_mirror(s: &mut Session, p: MirrorParams, _: Origin) -> Result<Value, CommandError> {
     let mut ids = resolve_ids(s, &p.ids)?;
-    if !p.follow.is_empty() && p.mirrored.is_none() {
-        return Err(CommandError::InvalidParams(
-            "follow needs mirrored (true or false)".into(),
-        ));
-    }
-    // follow is checked like ids, whatever happens next.
-    let follow = super::expand_ids(&s.doc().document, &p.follow)?;
-    let mut all = ids.clone();
-    all.extend(follow.into_iter().filter(|id| !ids.contains(id)));
-    refuse_patterns(&s.doc().document, &all)?;
+    refuse_patterns(&s.doc().document, &ids)?;
     if let Some(want) = p.mirrored {
         let doc = &s.doc().document;
         // A whole group flips as one when any member needs to, so its
@@ -2171,14 +2159,6 @@ fn run_mirror(s: &mut Session, p: MirrorParams, _: Origin) -> Result<Value, Comm
             }
         }
         ids = keep;
-        // An empty follow list means none (not the selection).
-        if !ids.is_empty() && !p.follow.is_empty() {
-            for id in resolve_ids(s, &p.follow)? {
-                if !ids.contains(&id) {
-                    ids.push(id);
-                }
-            }
-        }
     }
     let units = units_of(&s.doc().document, &ids);
     let mw = knife_of(s);
@@ -2289,7 +2269,7 @@ command!(
     mutates: true,
     params: MirrorParams,
     run: run_mirror,
-    description: "Mirrors objects along a screen axis, in one undo step. horizontal flips left and right, vertical flips top and bottom. about: group | each, default group. With group, the objects mirror as one group across the middle of their combined box (of what is cut), and that box stays where it was: the layout flips with them and the design keeps its place on the mat (the window does this for a selection). With each, every object mirrors across its own centre and the centres stay; a whole group counts as one object and mirrors across the middle of its own box, which stays where it was. Positions in mm, origin the 0,0 of the grid printed on the mat, y down. Linked copies (see object.copies) keep their own mirror: only the objects in ids flip. Use horizontal for iron-on vinyl, which is cut from the back. mirrored: true or false makes it absolute: only objects whose mirror state differs flip (a whole group flips as one piece when any of its members differs) (as one group with about group), so a second run changes nothing; leave it out to flip every object. follow (only with mirrored) lists objects that flip with the group whenever any of ids flips, whatever their own state. A linked outline (see object.offset) flips through its sources: they flip as one piece across the middle of their combined box, as a group does, also with about each, and the outline follows them. With mirrored they flip only when the outline's own mirror state differs from it. An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. Returns {ids} (the objects that flipped).",
+    description: "Mirrors objects along a screen axis, in one undo step. horizontal flips left and right, vertical flips top and bottom. about: group | each, default group. With group, the objects mirror as one group across the middle of their combined box (of what is cut), and that box stays where it was: the layout flips with them and the design keeps its place on the mat (the window does this for a selection). With each, every object mirrors across its own centre and the centres stay; a whole group counts as one object and mirrors across the middle of its own box, which stays where it was. Positions in mm, origin the 0,0 of the grid printed on the mat, y down. Linked copies (see object.copies) keep their own mirror: only the objects in ids flip. Use horizontal for iron-on vinyl, which is cut from the back. mirrored: true or false makes it absolute: only objects whose mirror state differs flip (a whole group flips as one piece when any of its members differs) (as one group with about group), so a second run changes nothing; leave it out to flip every object. A linked outline (see object.offset) flips through its sources: they flip as one piece across the middle of their combined box, as a group does, also with about each, and the outline follows them. With mirrored they flip only when the outline's own mirror state differs from it. An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. Returns {ids} (the objects that flipped).",
 );
 
 // ---------------------------------------------------------------- cut options

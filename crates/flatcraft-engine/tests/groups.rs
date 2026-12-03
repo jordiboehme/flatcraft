@@ -795,9 +795,7 @@ fn id_call(cmd: &str, id: u64) -> Option<Value> {
         "object.move" => json!({ "ids": [id], "dx_mm": 1.0 }),
         "object.scale" => json!({ "ids": [id], "factor": 1.5 }),
         "object.rotate" => json!({ "ids": [id], "degrees": 10.0 }),
-        "object.mirror" => {
-            json!({ "ids": [id], "axis": "horizontal", "mirrored": true, "follow": [id] })
-        }
+        "object.mirror" => json!({ "ids": [id], "axis": "horizontal", "mirrored": true }),
         "object.set_cut_options" => json!({ "ids": [id], "mode": "all_lines" }),
         "object.set_keep" => json!({ "ids": [id], "keep": "stencil" }),
         // A point on the sheet, away from every object of the test.
@@ -838,9 +836,7 @@ fn every_command_that_takes_object_ids_takes_a_group_id() {
             v.get("type") == Some(&json!("integer"))
                 || v.pointer("/items/type") == Some(&json!("integer"))
         };
-        let takes = ["ids", "id", "follow"]
-            .iter()
-            .any(|k| props.get(*k).is_some_and(int));
+        let takes = ["ids", "id"].iter().any(|k| props.get(*k).is_some_and(int));
         // The jobs commands take a job's id, not an object's.
         if !takes || one_object.contains(&c.id()) || c.id().starts_with("jobs.") {
             continue;

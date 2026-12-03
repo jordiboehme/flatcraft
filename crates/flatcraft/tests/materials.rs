@@ -356,6 +356,24 @@ fn cut_the_test_on_a_simulator_leaves_the_peel_test_and_says_why() {
     assert_eq!(app(&h).ui.toasts.len(), 1);
 }
 
+/// A pending Cut the test send of another document (the active one
+/// changed meanwhile) is dropped: nothing is sent, nothing is said.
+#[test]
+fn a_pending_test_send_of_another_document_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let square = import_square(&s);
+    let mut h = tall(&dir, &s);
+    to_cut(&mut h);
+    let doc = s.lock().unwrap().doc().id();
+    app_mut(&mut h).ui.cut.pending_selected = Some((doc + 1000, vec![square]));
+    h.run_plan();
+    assert!(app(&h).ui.cut.pending_selected.is_none());
+    assert!(app(&h).ui.toasts.is_empty());
+    assert!(!app(&h).sends.busy());
+    assert!(listed_in(&dir.path().join("output")).is_empty());
+}
+
 #[test]
 fn cut_the_test_is_dimmed_without_room() {
     let dir = tempfile::tempdir().unwrap();
@@ -547,6 +565,7 @@ fn the_new_texts_have_no_em_dash() {
         materials::TEST_CUT_TITLE,
         materials::TEST_CUT_BUTTON,
         materials::TEST_CUT_CARD,
+        flatcraft::ui::cut::PEEL_ON_MAT,
         materials::MIRROR_TITLE,
         materials::MIRROR_BUTTON,
         materials::backing_text(true),
@@ -716,6 +735,7 @@ fn the_new_texts_name_no_brand() {
         materials::TEST_CUT_TITLE.into(),
         materials::TEST_CUT_BUTTON.into(),
         materials::TEST_CUT_CARD.into(),
+        flatcraft::ui::cut::PEEL_ON_MAT.into(),
         materials::MIRROR_TITLE.into(),
         materials::MIRROR_BUTTON.into(),
         materials::backing_text(true).into(),

@@ -228,6 +228,57 @@ fn the_troubleshooter_cuts_the_test() {
             .cut_enabled,
         "Skip cutting stays as it is"
     );
+    // The listing names only the peel test.
+    let mut listed = Vec::new();
+    for e in std::fs::read_dir(&out).unwrap().flatten() {
+        if e.path().extension().is_some_and(|x| x == "txt") {
+            let text = std::fs::read_to_string(e.path()).unwrap();
+            listed.extend(
+                text.lines()
+                    .filter_map(|l| l.split("object ").nth(1))
+                    .filter_map(|n| n.split(' ').next())
+                    .filter_map(|n| n.parse::<u64>().ok()),
+            );
+        }
+    }
+    listed.sort_unstable();
+    listed.dedup();
+    assert_eq!(listed, [id]);
+}
+
+/// On a full mat the troubleshooter's Cut the test is dimmed, and its
+/// card says why: the no-room text of the peel test.
+#[test]
+fn the_troubleshooters_cut_the_test_is_dimmed_without_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let id = import_square(&s);
+    s.lock()
+        .unwrap()
+        .execute(
+            "object.scale",
+            json!({ "ids": [id], "width_mm": 270.0, "anchor": "top_left" }),
+            Origin::User,
+        )
+        .unwrap();
+    let mut h = harness_sized(&dir, s.clone(), [1400.0, 1200.0], 8, |a| a);
+    app_mut(&mut h).ui.workspace = Workspace::Cut;
+    h.run_plan();
+    for _ in 0..2 {
+        h.get_by_role_and_label(Role::Button, "Hide this tip")
+            .click();
+        h.run_plan();
+    }
+    open_from_send(&mut h);
+    pick(&mut h, Symptom::NotThrough);
+    let label = flatcraft::ui::materials::TEST_CUT_BUTTON;
+    h.get_by_role_and_label(Role::Button, label).scroll_to_me();
+    h.run_plan();
+    let b = h.get_by_role_and_label(Role::Button, label);
+    assert!(b.accesskit_node().is_disabled());
+    b.hover();
+    h.run_plan();
+    h.get_by_label(flatcraft::ui::materials::NO_ROOM);
 }
 
 #[test]

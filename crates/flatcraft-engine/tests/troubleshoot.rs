@@ -419,6 +419,11 @@ fn the_test_cut_item_adds_a_peel_test_on_a_free_spot() {
             || shape.y1 <= o.y0 - 5.0 + 1e-6;
         assert!(apart, "peel test {shape:?} too close to {o:?}");
     }
+    // The first free spot from the top-left, read row by row: right of
+    // the hidden square, on the top edge of the area.
+    let o = s.doc().document.get(ObjectId(id)).unwrap();
+    let page = o.transform.affine(o.local_bounds) * o.frame.origin();
+    assert_eq!((page.x, page.y), (195.0, 5.0), "{page:?}");
     assert_eq!(
         s.doc().selection.iter().map(|i| i.0).collect::<Vec<_>>(),
         [id]
@@ -846,6 +851,69 @@ fn assert_no_overlap(s: &mut Session) {
     }
 }
 
+/// The reviewer's layout: a wide panel and a small square, with the peel
+/// test on the first free spot, in the gap between them. Flipping the
+/// design would put the panel on the peel test, which may be cut already:
+/// the fix waits and Show me points at the pattern. Moved out of the way,
+/// the fix flips the layout and nothing overlaps.
+#[test]
+fn the_mirror_fix_waits_for_a_test_pattern_in_the_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let r = run(
+        &mut s,
+        "object.import_svg",
+        json!({ "name": "panel", "svg": svg(200.0, r#"<rect width="200" height="100"/>"#) }),
+    );
+    let big = r["id"].as_u64().unwrap();
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [big], "x_mm": 10.0, "y_mm": 20.0 }),
+    );
+    let small = square_at(&mut s, "dot", 20.0, 275.0, 20.0);
+    let peel = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "preset": "peel_test", "place": "free_spot" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let t = bounds(&mut s, peel);
+    assert!(
+        t.x0 > 210.0 && t.x1 < 275.0,
+        "the peel test is in the gap: {t:?}"
+    );
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "heat-transfer-vinyl" }),
+    );
+    let c = list(&mut s, Symptom::WrongPlaceOrSize);
+    let it = item(&c, Check::Mirror);
+    assert!(it.likely, "{it:?}");
+    assert_eq!(
+        blocked_reason(&c, Check::Mirror, "Mirror for iron-on"),
+        troubleshoot::PATTERN_IN_THE_WAY
+    );
+    assert_eq!(it.object_ids, [peel], "Show me points at the pattern");
+    assert!(!troubleshoot::PATTERN_IN_THE_WAY.contains('\u{2014}'));
+    // Out of the way, under the panel: the fix is back and keeps clear.
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [peel], "x_mm": 10.0, "y_mm": 200.0 }),
+    );
+    let c = list(&mut s, Symptom::WrongPlaceOrSize);
+    apply(&mut s, &c, Check::Mirror, "Mirror for iron-on");
+    assert_no_overlap(&mut s);
+    assert_eq!(run(&mut s, "job.preview", json!({}))["ready"], true);
+    let doc = &s.doc().document;
+    assert!(doc.get(ObjectId(big)).unwrap().transform.mirror);
+    assert!(doc.get(ObjectId(small)).unwrap().transform.mirror);
+    assert!(!doc.get(ObjectId(peel)).unwrap().transform.mirror);
+}
+
 /// A plain, B mirrored, C plain: no button, the hint says what to do.
 #[test]
 fn a_mixed_layout_gets_the_hint_and_no_button() {
@@ -876,7 +944,7 @@ fn a_mixed_layout_gets_the_hint_and_no_button() {
 }
 
 /// Property check: random layouts (sizes, places, mirror states, skipped
-/// objects, iron-on or not). Whenever a mirror fix is
+/// objects, a peel test on a free spot or not, iron-on or not). Whenever a mirror fix is
 /// offered, running it leaves no two cut objects overlapping and the job
 /// ready.
 #[test]
@@ -924,6 +992,15 @@ fn any_offered_mirror_fix_keeps_the_layout_clear() {
                 );
             }
             placed.push(r);
+        }
+        // Sometimes the peel test, on the first free spot: it never
+        // flips, so the fix must never put the design on it.
+        if rnd(2) == 0 {
+            let _ = s.execute(
+                "tools.test_patterns",
+                json!({ "preset": "peel_test", "place": "free_spot" }),
+                Origin::User,
+            );
         }
         let material = if rnd(2) == 0 {
             "heat-transfer-vinyl"
@@ -1099,36 +1176,6 @@ fn a_skipped_object_off_the_mat_blocks_the_flip_and_show_me_finds_it() {
     );
     assert_eq!(it.object_ids, [off], "Show me points at the object to move");
     let _ = a;
-}
-
-#[test]
-fn follow_ids_must_exist_whatever_the_state() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut s = session(&dir);
-    let a = square_at(&mut s, "a", 20.0, 10.0, 10.0);
-    run(
-        &mut s,
-        "object.mirror",
-        json!({ "ids": [a], "axis": "horizontal" }),
-    );
-    // Nothing would flip (a is mirrored already), yet an unknown follow id
-    // is refused.
-    for params in [
-        json!({ "ids": [a], "follow": [999], "axis": "horizontal", "mirrored": true }),
-        json!({ "ids": [a], "follow": [999], "axis": "horizontal", "mirrored": false }),
-    ] {
-        assert!(
-            matches!(
-                s.execute("object.mirror", params.clone(), Origin::Agent),
-                Err(CommandError::NotFound(_)) | Err(CommandError::InvalidParams(_))
-            ),
-            "{params}"
-        );
-    }
-    assert!(
-        s.doc().document.objects[0].transform.mirror,
-        "nothing changed"
-    );
 }
 
 #[test]
