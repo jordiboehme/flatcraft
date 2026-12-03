@@ -222,3 +222,30 @@ fn rings_that_hold_each_others_first_point_have_depth_but_no_parent() {
     assert!(ix.holders(0).is_empty() && ix.holders(1).is_empty());
     assert!(ix.descendants(0).is_empty() && ix.descendants(1).is_empty());
 }
+
+#[test]
+fn crossing_on_a_dense_trace_with_one_ring_moved_is_quick() {
+    // The end pass runs the crossing check after every shape edit: on the
+    // dense trace with one ring moved, 16 ms in release.
+    use flatcraft_core::shapes::ShapeEdit;
+    use flatcraft_engine::shapes::apply::crossing;
+    let d = dirs();
+    let mut s = session(&d);
+    let png = d.out.path().join("dense.png");
+    std::fs::write(&png, flatcraft_engine::bench::dense_trace_png()).unwrap();
+    run(&mut s, "object.import", serde_json::json!({ "path": png }));
+    let g = s.doc().document.objects.last().unwrap().geometry.clone();
+    let ix = compute(&g);
+    let ring = ix.shapes[ix.shapes.len() / 2].outer;
+    let edits = vec![ShapeEdit {
+        ring: ix.rings[ring].key,
+        affine: kurbo::Affine::translate((0.3, -0.2)).as_coeffs(),
+        hidden: false,
+    }];
+    let limit = if cfg!(debug_assertions) { 400 } else { 16 };
+    let t = std::time::Instant::now();
+    let named = crossing(&ix, &edits);
+    let took = t.elapsed();
+    assert!(named.len() <= ix.rings.len());
+    assert!(took.as_millis() <= limit, "{took:?}");
+}
