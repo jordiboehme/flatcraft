@@ -1,18 +1,21 @@
 //! Recovery copies: written per window process, found after a crash,
-//! opened dirty with their path, flushed by the panic hook.
+//! claimed by one window, opened dirty with their path, flushed by the
+//! panic hook.
 
 mod common;
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
-use std::path::Path;
-use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
 
 use common::{dirs, import_svg, run, session};
 use flatcraft_core::document::ObjectId;
 use flatcraft_engine::Session;
-use flatcraft_engine::recovery::{self, Entry, UNTITLED, copies, discard, flush, found, prune};
+use flatcraft_engine::recovery::{
+    self, CLAIM_BIT, Entry, UNTITLED, copies, discard, flush, found, prune,
+};
 use flatcraft_engine::unlocked::open_recovered;
 use serde_json::json;
 
@@ -28,14 +31,13 @@ fn names(dir: &Path) -> Vec<String> {
     v
 }
 
-fn mtime_s(path: &Path) -> u64 {
-    fs::metadata(path)
+fn set_mtime(path: &Path, t: SystemTime) {
+    fs::File::options()
+        .write(true)
+        .open(path)
         .unwrap()
-        .modified()
-        .unwrap()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_secs()
+        .set_modified(t)
+        .unwrap();
 }
 
 /// Writes every pending copy of `s` into `dir`.
@@ -45,6 +47,10 @@ fn write_all(s: &Session, dir: &Path, now: u64) -> usize {
         p.write(dir).unwrap();
     }
     pending.len()
+}
+
+fn pair(id: u64) -> Vec<String> {
+    vec![format!("{id}.flatcraft"), format!("{id}.json")]
 }
 
 #[test]
@@ -74,18 +80,12 @@ fn a_dirty_document_gets_a_copy_and_a_clean_one_does_not() {
     let inst = recovery::claim(cfg, 7).unwrap();
     p.write(inst.dir()).unwrap();
     let id = p.doc_id;
-    assert_eq!(
-        names(inst.dir()),
-        vec![
-            format!("{id}.flatcraft"),
-            format!("{id}.json"),
-            "instance.lock".to_string()
-        ]
-    );
-    // One process folder, nothing else in the recovery folder.
+    assert_eq!(names(inst.dir()), pair(id));
+    // One process folder and its lock beside it, nothing else.
+    let folder = format!("7-{}", std::process::id());
     assert_eq!(
         names(&cfg.join(recovery::DIR)),
-        vec![format!("7-{}", std::process::id())]
+        vec![folder.clone(), format!("{folder}.lock")]
     );
     let sidecar: Entry =
         serde_json::from_slice(&fs::read(inst.dir().join(format!("{id}.json"))).unwrap()).unwrap();
@@ -93,7 +93,7 @@ fn a_dirty_document_gets_a_copy_and_a_clean_one_does_not() {
 }
 
 #[test]
-fn a_saved_document_is_named_after_its_file_and_a_saved_one_has_no_copy() {
+fn a_saved_document_is_named_after_its_file_and_a_clean_one_has_no_copy() {
     let d = dirs();
     let mut s = session(&d);
     import_svg(&mut s, "square", SQUARE);
@@ -132,15 +132,15 @@ fn prune_removes_copies_of_closed_or_saved_documents() {
     assert_ne!(first, second);
     let inst = recovery::claim(d.config.path(), 1).unwrap();
     assert_eq!(write_all(&s, inst.dir(), 1), 2);
+    // A claimed copy (one being opened) stays.
+    let claimed = CLAIM_BIT | 3;
+    fs::write(inst.dir().join(format!("{claimed}.flatcraft")), b"x").unwrap();
+    fs::write(inst.dir().join(format!("{claimed}.json")), b"{}").unwrap();
     prune(inst.dir(), &BTreeSet::from([second])).unwrap();
-    assert_eq!(
-        names(inst.dir()),
-        vec![
-            format!("{second}.flatcraft"),
-            format!("{second}.json"),
-            "instance.lock".to_string()
-        ]
-    );
+    let mut want = pair(second);
+    want.extend(pair(claimed));
+    want.sort();
+    assert_eq!(names(inst.dir()), want);
 }
 
 #[test]
@@ -164,6 +164,34 @@ fn a_live_instance_is_never_listed_and_a_dead_one_is() {
     assert!(list[0].archive().is_file());
     // b's own copy is never listed, not even without `own`: it is locked.
     assert_eq!(found(cfg, None).len(), 1);
+}
+
+#[test]
+fn a_folder_without_its_lock_file_is_dead() {
+    let d = dirs();
+    let cfg = d.config.path();
+    let mut s = session(&d);
+    import_svg(&mut s, "square", SQUARE);
+    let dead = cfg.join(recovery::DIR).join("5-1");
+    fs::create_dir_all(&dead).unwrap();
+    write_all(&s, &dead, 5);
+    assert_eq!(found(cfg, None).len(), 1);
+}
+
+#[test]
+fn an_old_lock_file_without_its_folder_is_removed() {
+    let d = dirs();
+    let cfg = d.config.path();
+    let root = cfg.join(recovery::DIR);
+    fs::create_dir_all(&root).unwrap();
+    let old = root.join("1-1.lock");
+    let new = root.join("2-1.lock");
+    fs::write(&old, b"").unwrap();
+    fs::write(&new, b"").unwrap();
+    set_mtime(&old, SystemTime::now() - Duration::from_secs(3600));
+    assert!(found(cfg, None).is_empty());
+    assert!(!old.exists(), "a crash before the folder was made");
+    assert!(new.exists(), "a process may be making its folder right now");
 }
 
 #[test]
@@ -197,15 +225,18 @@ fn an_empty_dead_folder_is_removed() {
     assert!(dir.is_dir());
     assert!(found(cfg, None).is_empty());
     assert!(!dir.exists(), "a dead folder with no copy is removed");
+    assert!(names(&cfg.join(recovery::DIR)).is_empty(), "and its lock");
 }
 
 #[test]
-fn a_normal_exit_removes_the_folder() {
+fn a_normal_exit_removes_the_folder_and_its_lock() {
     let d = dirs();
-    let a = recovery::claim(d.config.path(), 1).unwrap();
+    let cfg = d.config.path();
+    let a = recovery::claim(cfg, 1).unwrap();
     let dir = a.dir().to_path_buf();
     a.remove().unwrap();
     assert!(!dir.exists());
+    assert!(names(&cfg.join(recovery::DIR)).is_empty());
 }
 
 #[test]
@@ -228,16 +259,14 @@ fn discard_removes_the_copy_and_then_the_folder() {
     assert_eq!(found(cfg, None), vec![list[1].clone()]);
     discard(&list[1]).unwrap();
     assert!(!dir.exists(), "no copy left: the folder goes");
+    assert!(names(&cfg.join(recovery::DIR)).is_empty(), "and its lock");
+    // Another window threw it away first: no error.
     discard(&list[1]).unwrap();
 }
 
-/// Saves `s`'s document to `p`, changes it, and leaves a dead recovery
-/// folder with its copy taken at `saved`. Returns the recovered copy.
-fn crashed_with_a_copy(
-    d: &common::Dirs,
-    p: &Path,
-    saved: impl Fn(&Path) -> u64,
-) -> recovery::Recovered {
+/// Saves a document to `p`, changes it, and leaves a dead recovery folder
+/// with its copy. Returns the recovered copy.
+fn crashed_with_a_copy(d: &common::Dirs, p: &Path) -> recovery::Recovered {
     let cfg = d.config.path();
     let mut s = session(d);
     let id = import_svg(&mut s, "square", SQUARE);
@@ -253,21 +282,29 @@ fn crashed_with_a_copy(
         .unwrap()
         .cut_alone = true;
     let a = recovery::claim(cfg, 1).unwrap();
-    write_all(&s, a.dir(), saved(p));
+    write_all(&s, a.dir(), 1000);
     drop(a);
     let list = found(cfg, None);
     assert_eq!(list.len(), 1);
     list.into_iter().next().unwrap()
 }
 
+/// A window: its session and its own recovery folder.
+fn window(d: &common::Dirs, ms: u64) -> (Mutex<Session>, recovery::Instance) {
+    (
+        Mutex::new(session(d)),
+        recovery::claim(d.config.path(), ms).unwrap(),
+    )
+}
+
 #[test]
 fn open_recovered_is_dirty_with_its_path() {
     let d = dirs();
     let p = d.out.path().join("p.flatcraft");
-    let r = crashed_with_a_copy(&d, &p, |p| mtime_s(p) + 1);
+    let r = crashed_with_a_copy(&d, &p);
     assert_eq!(r.entry.objects, 2);
-    let fresh = Mutex::new(session(&d));
-    let out = open_recovered(&fresh, &r).unwrap();
+    let (fresh, own) = window(&d, 2);
+    let out = open_recovered(&fresh, &own, &r).unwrap();
     assert_eq!(out["recovered"], json!(true));
     assert_eq!(out["path"], json!(p));
     assert_eq!(out["objects"], json!(2));
@@ -279,26 +316,60 @@ fn open_recovered_is_dirty_with_its_path() {
     assert!(s.doc().document.objects[0].cut_alone);
     let link = s.doc().document.objects[1].link.as_ref().unwrap();
     assert_eq!(link.anchor_dir.as_deref(), Some(d.out.path()));
-    assert!(!r.archive().exists(), "the copy is gone");
-    assert!(!r.folder.exists(), "and its folder with it");
+    assert!(!r.archive().exists(), "the copy left its old folder");
+    assert!(!r.folder.exists(), "and the folder with it");
     assert!(p.is_file(), "the person's file is untouched");
+    // The copy is the opened document's copy in this window's folder now.
+    let id = s.doc().id();
+    assert_eq!(names(own.dir()), pair(id));
+    let entry: Entry =
+        serde_json::from_slice(&fs::read(own.dir().join(format!("{id}.json"))).unwrap()).unwrap();
+    assert_eq!(entry.original.as_deref(), Some(p.as_path()));
+    assert_eq!(entry.objects, 2);
+}
+
+#[test]
+fn a_crash_right_after_the_open_loses_nothing() {
+    let d = dirs();
+    let p = d.out.path().join("p.flatcraft");
+    let r = crashed_with_a_copy(&d, &p);
+    let (fresh, own) = window(&d, 2);
+    open_recovered(&fresh, &own, &r).unwrap();
+    drop(own); // A second crash before the first autosave.
+    let list = found(d.config.path(), None);
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].entry.objects, 2);
+    assert_eq!(list[0].entry.name, "p");
+}
+
+#[test]
+fn two_windows_never_open_the_same_copy() {
+    let d = dirs();
+    let p = d.out.path().join("p.flatcraft");
+    let r = crashed_with_a_copy(&d, &p);
+    let (first, first_own) = window(&d, 2);
+    let (second, second_own) = window(&d, 3);
+    open_recovered(&first, &first_own, &r).unwrap();
+    assert!(matches!(
+        open_recovered(&second, &second_own, &r),
+        Err(flatcraft_engine::CommandError::NotFound(_))
+    ));
+    assert!(second.lock().unwrap().doc().is_pristine());
+    assert!(names(second_own.dir()).is_empty(), "nothing was claimed");
+    // And a discard after the open finds nothing to throw away.
+    discard(&r).unwrap();
+    assert_eq!(names(first_own.dir()).len(), 2, "the open copy stays");
 }
 
 #[test]
 fn a_changed_original_opens_without_its_path() {
     let d = dirs();
     let p = d.out.path().join("p.flatcraft");
-    let r = crashed_with_a_copy(&d, &p, mtime_s);
-    // The original was saved again after the copy was taken.
-    let later = SystemTime::now() + Duration::from_secs(60);
-    fs::File::options()
-        .write(true)
-        .open(&p)
-        .unwrap()
-        .set_modified(later)
-        .unwrap();
-    let fresh = Mutex::new(session(&d));
-    let out = open_recovered(&fresh, &r).unwrap();
+    let r = crashed_with_a_copy(&d, &p);
+    // The original was saved again after the copy was written.
+    set_mtime(&p, SystemTime::now() + Duration::from_secs(60));
+    let (fresh, own) = window(&d, 2);
+    let out = open_recovered(&fresh, &own, &r).unwrap();
     assert_eq!(out["recovered"], json!(true));
     assert!(out.get("path").is_none());
     let s = fresh.lock().unwrap();
@@ -311,26 +382,71 @@ fn a_changed_original_opens_without_its_path() {
 fn a_gone_original_opens_without_its_path() {
     let d = dirs();
     let p = d.out.path().join("p.flatcraft");
-    let r = crashed_with_a_copy(&d, &p, |p| mtime_s(p) + 1);
+    let r = crashed_with_a_copy(&d, &p);
     fs::remove_file(&p).unwrap();
-    let fresh = Mutex::new(session(&d));
-    let out = open_recovered(&fresh, &r).unwrap();
+    let (fresh, own) = window(&d, 2);
+    let out = open_recovered(&fresh, &own, &r).unwrap();
     assert!(out.get("path").is_none());
     assert!(fresh.lock().unwrap().doc().dirty);
 }
 
 #[test]
-fn a_copy_another_window_took_is_not_found() {
+fn an_original_open_in_another_tab_opens_without_its_path() {
     let d = dirs();
     let p = d.out.path().join("p.flatcraft");
-    let r = crashed_with_a_copy(&d, &p, |p| mtime_s(p) + 1);
+    let r = crashed_with_a_copy(&d, &p);
+    let (fresh, own) = window(&d, 2);
+    run(
+        &mut fresh.lock().unwrap(),
+        "project.open",
+        json!({ "path": p }),
+    );
+    let out = open_recovered(&fresh, &own, &r).unwrap();
+    assert!(out.get("path").is_none());
+    let s = fresh.lock().unwrap();
+    assert_eq!(s.docs.len(), 2);
+    assert_eq!(s.docs[0].path.as_deref(), Some(p.as_path()));
+    assert!(!s.docs[0].dirty, "the open tab is untouched");
+    assert!(s.doc().dirty);
+    assert_eq!(s.doc().path, None);
+    let link = s.doc().document.objects[1].link.as_ref().unwrap();
+    assert_eq!(
+        link.anchor_dir.as_deref(),
+        Some(d.out.path()),
+        "links still point to the original folder"
+    );
+    let id = s.doc().id();
+    let entry: Entry =
+        serde_json::from_slice(&fs::read(own.dir().join(format!("{id}.json"))).unwrap()).unwrap();
+    assert_eq!(entry.original, None);
+}
+
+#[test]
+fn a_copy_another_window_threw_away_is_not_found() {
+    let d = dirs();
+    let p = d.out.path().join("p.flatcraft");
+    let r = crashed_with_a_copy(&d, &p);
     discard(&r).unwrap();
-    let fresh = Mutex::new(session(&d));
+    let (fresh, own) = window(&d, 2);
     assert!(matches!(
-        open_recovered(&fresh, &r),
+        open_recovered(&fresh, &own, &r),
         Err(flatcraft_engine::CommandError::NotFound(_))
     ));
     assert!(fresh.lock().unwrap().doc().is_pristine());
+    assert!(names(own.dir()).is_empty());
+}
+
+#[test]
+fn a_failed_open_puts_the_copy_back() {
+    let d = dirs();
+    let p = d.out.path().join("p.flatcraft");
+    let r = crashed_with_a_copy(&d, &p);
+    fs::write(r.archive(), b"not a project").unwrap();
+    let (fresh, own) = window(&d, 2);
+    assert!(open_recovered(&fresh, &own, &r).is_err());
+    assert!(fresh.lock().unwrap().doc().is_pristine());
+    assert!(names(own.dir()).is_empty(), "nothing stays in this window");
+    assert_eq!(found(d.config.path(), Some(own.dir())), vec![r]);
 }
 
 #[test]
@@ -345,7 +461,7 @@ fn flush_writes_every_dirty_document() {
     let inst = recovery::claim(d.config.path(), 1).unwrap();
     let shared = Mutex::new(s);
     assert_eq!(flush(&shared, inst.dir(), 1), 2);
-    assert_eq!(names(inst.dir()).len(), 5, "two copies and the lock");
+    assert_eq!(names(inst.dir()).len(), 4, "two copies");
 }
 
 #[test]
@@ -354,9 +470,19 @@ fn flush_does_not_wait_for_a_held_lock() {
     let mut s = session(&d);
     import_svg(&mut s, "square", SQUARE);
     let inst = recovery::claim(d.config.path(), 1).unwrap();
-    let shared = Mutex::new(s);
-    let _held = shared.lock().unwrap();
-    assert_eq!(flush(&shared, inst.dir(), 1), 0); // Returns at once.
+    let dir: PathBuf = inst.dir().to_path_buf();
+    let shared = Arc::new(Mutex::new(s));
+    let held = shared.lock().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let other = Arc::clone(&shared);
+    std::thread::spawn(move || {
+        let _ = tx.send(flush(&other, &dir, 1));
+    });
+    let written = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("flush returns at once");
+    assert_eq!(written, 0);
+    drop(held);
 }
 
 #[test]

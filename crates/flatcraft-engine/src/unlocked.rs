@@ -687,60 +687,112 @@ pub fn open_bytes(
 }
 
 /// Opens a recovery copy ([`crate::recovery::found`]) like `project.open`
-/// opens a file, with its rebuild off the lock: the document is dirty,
-/// its links resolve against the original's folder, and it keeps the
-/// original's path, so Save writes there, unless that file is gone or
-/// changed after the copy was taken (then it has no path and Save asks
-/// where). The copy is thrown away once the document is open. Replies as
-/// `project.open` with `"recovered": true`, and `"path"` only when the
-/// path was kept.
+/// opens a file, with its rebuild off the lock. The document is dirty, its
+/// links resolve against the original's folder, and it keeps the
+/// original's path, so Save writes there, unless that file is gone,
+/// changed after the copy was written, or open in another tab (then it has
+/// no path and Save asks where).
+///
+/// The copy is first claimed for this window: moved into `own`, the
+/// window's folder, in one step only one process can win, so two windows
+/// never open the same copy (the loser gets `NotFound` and nothing
+/// changes). Once the document is open, the moved copy becomes its
+/// recovery copy in `own`, so a crash right after the open loses nothing;
+/// a failed open puts the copy back. Replies as `project.open` with
+/// `"recovered": true`, and `"path"` only when the path was kept.
 pub fn open_recovered(
     session: &Mutex<Session>,
+    own: &crate::recovery::Instance,
     r: &crate::recovery::Recovered,
 ) -> Result<Value, CommandError> {
-    let bytes: std::sync::Arc<[u8]> = match std::fs::read(r.archive()) {
-        Ok(b) => b.into(),
-        // Another window opened or threw it away first.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(CommandError::NotFound(format!(
-                "the recovered '{}'",
-                r.entry.name
-            )));
+    let name = r.entry.name.clone();
+    let cannot = |e: std::io::Error| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            // Another window opened or threw it away first.
+            CommandError::NotFound(format!("the recovered '{name}'"))
+        } else {
+            CommandError::Failed(format!("cannot read the recovered '{name}': {e}"))
         }
+    };
+    let claimed = crate::recovery::claim_copy(r, own).map_err(cannot)?;
+    let bytes: std::sync::Arc<[u8]> = match std::fs::read(claimed.archive()) {
+        Ok(b) => b.into(),
         Err(e) => {
-            return Err(CommandError::Failed(format!(
-                "cannot read the recovered '{}': {e}",
-                r.entry.name
-            )));
+            claimed.put_back();
+            return Err(cannot(e));
         }
     };
     let original = r.entry.original.clone();
     let anchor = crate::commands::sources::project_dir(original.as_deref());
+    let written = claimed.written;
     let saved = r.entry.saved_unix_s;
-    let name = r.entry.name.clone();
-    let out = open(session, Origin::User, "the copy was recovered", move || {
-        Ok(Load::Recovered {
-            bytes: bytes.clone(),
-            name: name.clone(),
-            path: original.clone().filter(|p| unchanged_since(p, saved)),
-            anchor: anchor.clone(),
-        })
-    })?;
-    // Best effort: the document is open now, with a copy of its own
-    // soon. A copy left here shows again on the next start.
-    let _ = crate::recovery::discard(r);
-    Ok(out)
+    let slot: RecoveredSlot = Default::default();
+    let opened = open(session, Origin::User, "the copy was recovered", {
+        let name = name.clone();
+        let slot = slot.clone();
+        move || {
+            Ok(Load::Recovered {
+                bytes: bytes.clone(),
+                name: name.clone(),
+                path: original
+                    .clone()
+                    .filter(|p| unchanged_since(p, written, saved)),
+                anchor: anchor.clone(),
+                slot: slot.clone(),
+            })
+        }
+    });
+    let taken = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
+    match (opened, taken) {
+        (Ok(out), Some((doc_id, path))) => {
+            let entry = crate::recovery::Entry {
+                original: path,
+                ..r.entry.clone()
+            };
+            claimed.adopt(doc_id, &entry);
+            Ok(out)
+        }
+        (Ok(out), None) => {
+            // Not reached: an open that worked filled the slot.
+            claimed.put_back();
+            Ok(out)
+        }
+        (Err(e), _) => {
+            claimed.put_back();
+            Err(e)
+        }
+    }
 }
 
-/// True when the file at `path` is there and was not modified after
-/// `saved_unix_s` (whole seconds, so a save in the same second as the
-/// copy counts as before it).
-fn unchanged_since(path: &std::path::Path, saved_unix_s: u64) -> bool {
-    std::fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .is_some_and(|d| d.as_secs() <= saved_unix_s)
+/// Where [`Install`] leaves the id and the path of a recovered document.
+type RecoveredSlot = std::sync::Arc<Mutex<Option<(u64, Option<PathBuf>)>>>;
+
+/// True when the file at `path` is there and was not modified after the
+/// copy was written: `written`, the copy's own modified time, compared at
+/// full precision, else `saved_unix_s` in whole seconds.
+fn unchanged_since(
+    path: &std::path::Path,
+    written: Option<std::time::SystemTime>,
+    saved_unix_s: u64,
+) -> bool {
+    let Ok(modified) = std::fs::metadata(path).and_then(|m| m.modified()) else {
+        return false;
+    };
+    match written {
+        Some(w) => modified <= w,
+        None => modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .is_ok_and(|d| d.as_secs() <= saved_unix_s),
+    }
+}
+
+/// True when `a` and `b` name the same file.
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    a == b
+        || matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(x), Ok(y)) if x == y
+        )
 }
 
 /// The three steps of the module doc: `run` on a snapshot without the
@@ -951,6 +1003,8 @@ enum Load {
         name: String,
         path: Option<PathBuf>,
         anchor: Option<PathBuf>,
+        /// Where the install leaves the new document's id and path.
+        slot: RecoveredSlot,
     },
 }
 
@@ -1002,11 +1056,10 @@ fn open(
                 return Err(e);
             }
         };
-        let recovered = matches!(load, Load::Recovered { .. });
-        let path = match load {
-            Load::File(path) => Some(path),
-            Load::Bytes(..) => None,
-            Load::Recovered { path, .. } => path,
+        let (path, recovered) = match load {
+            Load::File(path) => (Some(path), None),
+            Load::Bytes(..) => (None, None),
+            Load::Recovered { path, slot, .. } => (path, Some(slot)),
         };
         let install = Install {
             opened: Mutex::new(Some((path, document, notes))),
@@ -1032,8 +1085,9 @@ type Opened = (Option<PathBuf>, Document, LoadNotes);
 /// `project.open` (its id, so its errors read the same).
 struct Install {
     opened: Mutex<Option<Opened>>,
-    /// A recovery copy: it opens dirty and its reply says so.
-    recovered: bool,
+    /// A recovery copy: it opens dirty, its reply says so, and its id
+    /// and path go here.
+    recovered: Option<RecoveredSlot>,
 }
 
 impl Command for Install {
@@ -1062,12 +1116,21 @@ impl Command for Install {
             .unwrap_or_else(PoisonError::into_inner)
             .take()
             .ok_or_else(|| internal_error("project.open"))?;
-        let mut out = install_open(s, path, document, notes);
-        if self.recovered {
-            // Its changes were never saved.
-            s.doc_mut().dirty = true;
-            out["recovered"] = serde_json::json!(true);
-        }
+        let Some(slot) = &self.recovered else {
+            return Ok(install_open(s, path, document, notes));
+        };
+        // The original open in another tab keeps its path alone, so a
+        // save of the copy never writes over that tab's file.
+        let path = path.filter(|p| {
+            !s.docs
+                .iter()
+                .any(|d| d.path.as_deref().is_some_and(|q| same_file(p, q)))
+        });
+        let mut out = install_open(s, path.clone(), document, notes);
+        // Its changes were never saved.
+        s.doc_mut().dirty = true;
+        out["recovered"] = serde_json::json!(true);
+        *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some((s.doc().id(), path));
         Ok(out)
     }
 }
