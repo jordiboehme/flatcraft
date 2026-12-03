@@ -702,6 +702,46 @@ pub fn status_line(ui: &mut Ui, text: &str, color: Color32) -> Response {
     resp
 }
 
+/// A line of text in normal ink, one row high, with its hover card: a
+/// count or a state to read, not a control. For screen readers it is a
+/// read-only field named `name` whose value is `text`, as in
+/// [`value_row`]. The text is cut short on its one line.
+pub fn text_line(ui: &mut Ui, name: &str, text: &str, card: &str) -> Response {
+    let w = ui.available_width();
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, metrics::ROW), Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, name));
+    set_name(ui, &resp, name);
+    ui.ctx().accesskit_node_builder(resp.id, |node| {
+        node.set_read_only();
+        node.set_value(text);
+    });
+    let ink = tokens(ui).text;
+    one_line(
+        ui.painter(),
+        text,
+        metrics::body(),
+        ink,
+        egui::pos2(rect.left(), rect.center().y),
+        w,
+        Align::LEFT,
+    );
+    groups::card(&resp, name, card, None, false);
+    resp
+}
+
+/// A line of text buttons from the section's left edge, one row high
+/// (more rows when the panel is narrow), for actions that belong to the
+/// line above it.
+pub fn buttons_line(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let pad = (metrics::ROW - metrics::CONTROL) / 2.0;
+    ui.add_space(pad);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(metrics::SPACE_4, pad + pad);
+        add(ui);
+    });
+    ui.add_space(pad);
+}
+
 /// A short dimmed line inside a section (an explanation, a "why").
 pub fn note(ui: &mut Ui, text: &str, color: Color32) -> Response {
     ui.add(

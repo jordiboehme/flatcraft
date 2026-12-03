@@ -15,6 +15,7 @@ pub mod job;
 pub mod object;
 pub mod offset;
 pub mod pattern;
+pub mod shape;
 pub mod tool_card;
 
 use egui::Ui;

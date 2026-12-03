@@ -1642,10 +1642,13 @@ pub enum Setting {
     SnapEqualSpacing,
     SnapMatchingSizes,
     SnapDistance,
+    ShapeHidden,
+    ShapeReset,
+    ShapesEdited,
 }
 
 impl Setting {
-    pub const ALL: [Setting; 96] = [
+    pub const ALL: [Setting; 99] = [
         Setting::PositionX,
         Setting::PositionY,
         Setting::Width,
@@ -1742,6 +1745,9 @@ impl Setting {
         Setting::SnapEqualSpacing,
         Setting::SnapMatchingSizes,
         Setting::SnapDistance,
+        Setting::ShapeHidden,
+        Setting::ShapeReset,
+        Setting::ShapesEdited,
     ];
 
     /// The kind of number a field of this setting holds, for the
@@ -2021,6 +2027,9 @@ impl Setting {
             Setting::SnapDistance => {
                 "How close, in screen pixels, a dragged edge or centre has to come to a line before it snaps onto it. Pixels on the screen, not millimetres, so it feels the same at every zoom. Bigger catches sooner, smaller lets you place closer to a line without snapping. 8 is the default."
             }
+            Setting::ShapeHidden => super::inspector::shape::HIDDEN_CARD,
+            Setting::ShapeReset => super::inspector::shape::RESET_CARD,
+            Setting::ShapesEdited => super::inspector::shape::SHAPES_EDITED_CARD,
             Setting::MaterialGroup => {
                 "Where this material shows in the material picker: Vinyl, Iron-on, Paper and card, or Film and other. Iron-on materials are cut mirrored, so the Cut panel reminds you to mirror the design when nothing is mirrored."
             }

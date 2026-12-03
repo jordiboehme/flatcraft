@@ -5,10 +5,15 @@
 //!
 //! - A heading that names what is edited ("2 objects", "Group 'Badge'",
 //!   "Star · in group Badge").
+//! - Shape, inside an object with shapes picked: Hidden and Reset shape
+//!   ([`shape`]). Inside, the heading reads "Object: <name>" and Position
+//!   and size is titled "Shape position and size".
 //! - Outline, for one linked outline on its own: its settings, Select
 //!   original and Detach ([`offset`]).
-//! - Cut: cut mode, keep (with the picker on the mat), strokes and
-//!   overcut (the material's, or the object's own).
+//! - Cut: for one object with shapes, the Shapes line first (how many,
+//!   what changed, Edit shapes and Reset all); cut mode, keep (with the
+//!   picker on the mat), strokes and overcut (the material's, or the
+//!   object's own).
 //! - Position and size: the ribbon's X, Y, W, H (with the lock), % and
 //!   Angle fields, the same fields with the same rules.
 //! - Arrange: align, distribute, order and groups, as small buttons.
@@ -38,6 +43,7 @@ use super::blocks::{self, HintButton, SourceValue};
 use super::job;
 use super::offset;
 use super::pattern;
+use super::shape;
 use flatcraft_engine::commands::group::ReorderTo;
 use flatcraft_engine::commands::object::PATTERN_CUT_FIXED;
 
@@ -52,14 +58,39 @@ pub const ARRANGE: &str = "object.arrange";
 pub const SOURCE: &str = "object.source";
 pub const HINTS: &str = "object.hints";
 
+/// The section of the picked shapes, first while inside an object with
+/// shapes picked (see [`shape`]).
+pub const SHAPE: &str = shape::SHAPE;
+
 /// The accessible names of the sections' headers (their titles, but
-/// Arrange), in the panel's order, with their ids.
+/// Arrange), in the panel's order, with their ids. Inside an object the
+/// Shape section comes first ([`INSIDE_SECTIONS`]) and Position and size
+/// is titled [`POSITION_INSIDE`].
 pub const SECTIONS: [(&str, &str); 5] = [
     (CUT, "Cut"),
     (POSITION, "Position and size"),
     (ARRANGE, ARRANGE_NAME),
     (SOURCE, "Source"),
     (HINTS, "Hints"),
+];
+
+/// The sections only shown inside an object with shapes picked.
+pub const INSIDE_SECTIONS: [(&str, &str); 1] = [(SHAPE, shape::TITLE)];
+
+/// The title of Position and size inside an object: it shows the picked
+/// shapes.
+pub const POSITION_INSIDE: &str = "Shape position and size";
+
+/// The rows of the Shape section, inside an object with shapes picked,
+/// for the reachability test.
+pub const SHAPE_SETTINGS: [(&str, &str); 2] = [(SHAPE, shape::HIDDEN), (SHAPE, shape::RESET)];
+
+/// The buttons of the Shapes line at the top of Cut, for the reachability
+/// test: shown for one object with more than one shape, Reset all only
+/// when its shapes were changed or hidden.
+pub const SHAPES_ROW: [(&str, &str); 2] = [
+    (CUT, super::super::inside::EDIT_SHAPES),
+    (CUT, shape::RESET_ALL),
 ];
 
 /// The labels of the Position and size rows, by field.
@@ -112,6 +143,7 @@ pub const ALIGN_TO_AREA: &str = "Align to the cutting area";
 /// The cards of the sections.
 pub const CUT_CARD: &str = "What is cut of the selected objects, and which side of the cut you keep. Each change is one step to undo.";
 pub const POSITION_CARD: &str = "Where the selection sits on the mat and how big it is: the same fields as Position and size in the ribbon. Type a number or a calculation, then press Tab or Enter or click elsewhere. Esc puts the old value back.";
+pub const POSITION_INSIDE_CARD: &str = "Where the picked shapes sit on the mat and how big they are: the same fields as Position and size in the ribbon. Type a number or a calculation, then press Tab or Enter or click elsewhere. Esc puts the old value back.";
 pub const ARRANGE_CARD: &str = "Line the objects up, space them evenly, put them in front of or behind others, or group them so they act as one.";
 pub const SOURCE_CARD: &str = "The file the objects were imported from. FlatCraft keeps its own copy in the project, so a change in the file only shows after you read it again.";
 pub const HINTS_CARD: &str = "What FlatCraft noticed about these objects before you cut: things that will not cut well, and objects very close to or over each other. A button fixes it, Ignore keeps it the way it is.";
@@ -182,7 +214,14 @@ pub fn heading(snap: &Snapshot) -> (String, String) {
             if let Some(g) = snap.object(*one).and_then(|o| o.link_group) {
                 sub.push(format!("1 of {} linked copies", snap.group_size(g)));
             }
-            snap.name_of(*one).unwrap_or_default()
+            let name = snap.name_of(*one).unwrap_or_default();
+            // Inside, the sections below work on the object and its
+            // picked shapes: the heading says which object.
+            if snap.inside.as_ref().is_some_and(|v| v.id == *one) {
+                format!("Object: {name}")
+            } else {
+                name
+            }
         }
         many => {
             if let Some(n) = snap.linked_reach() {
@@ -220,6 +259,9 @@ pub fn count_units(snap: &Snapshot, units: &[u64]) -> String {
 /// The card of the heading.
 pub const HEADING_CARD: &str = "What the panel below changes: the selected objects. Click the job line above to see the job instead.";
 
+/// The card of the heading inside an object.
+pub const HEADING_INSIDE_CARD: &str = "You are inside this object. Shape and Shape position and size change the picked shapes; Cut, Source and Hints change the whole object. Click the job line above to see the job instead.";
+
 /// The sentence on linked copies in the heading's and the sections'
 /// cards, when the selection has some.
 pub fn linked_note(snap: &Snapshot) -> Option<String> {
@@ -238,11 +280,20 @@ pub fn panel(
     actions: &mut Vec<Action>,
 ) {
     let (title, sub) = heading(snap);
+    let base = if snap.inside.is_some() {
+        HEADING_INSIDE_CARD
+    } else {
+        HEADING_CARD
+    };
     let card = match linked_note(snap) {
-        Some(n) => format!("{HEADING_CARD} {n}"),
-        None => HEADING_CARD.to_string(),
+        Some(n) => format!("{base} {n}"),
+        None => base.to_string(),
     };
     blocks::heading(ui, &title, &sub, &card);
+    // Inside an object with shapes picked: the picked shapes come first.
+    if let Some((v, _)) = super::super::inside::picks(snap) {
+        shape::section(ui, snap, v, actions);
+    }
     // A test pattern on its own: its tests and its size come first.
     if snap.selection.len() == 1
         && let Some(o) = snap.selected().find(|o| o.is_pattern())
@@ -325,6 +376,8 @@ fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
     let doc_id = snap.doc_id;
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
     let h = metrics::CONTROL;
+    // One object with shapes: how many, and what changed inside it.
+    shape::shapes_row(ui, st, snap, actions);
     blocks::labels(ui, &["Cut mode", "Keep", "Strokes", "Overcut"]);
 
     // A test pattern is always cut with All lines, and a linked outline
@@ -538,13 +591,18 @@ pub fn position_summary(snap: &Snapshot, st: &PrepareState) -> String {
 
 fn position(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut Vec<Action>) {
     let summary = position_summary(snap, st);
+    let (title, card) = if snap.inside.is_some() {
+        (POSITION_INSIDE, POSITION_INSIDE_CARD)
+    } else {
+        ("Position and size", POSITION_CARD)
+    };
     blocks::section(
         ui,
         POSITION,
-        "Position and size",
+        title,
         &match linked_note(snap) {
-            Some(n) => format!("{POSITION_CARD} {n}"),
-            None => POSITION_CARD.to_string(),
+            Some(n) => format!("{card} {n}"),
+            None => card.to_string(),
         },
         &summary,
         false,

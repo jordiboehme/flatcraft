@@ -961,6 +961,7 @@ fn reachable_objects(h: &mut AppHarness, settings: &[(&str, &str)]) {
     for &(section, label) in settings {
         let title = object::SECTIONS
             .iter()
+            .chain(&object::INSIDE_SECTIONS)
             .find(|(id, _)| *id == section)
             .unwrap()
             .1;
@@ -1047,6 +1048,37 @@ fn every_object_setting_is_reachable() {
         job_line(&h).click();
         h.run_plan();
         reachable(&mut h, &[(job::VALUES, "Speed"), (job::VALUES, "Force")]);
+        drop(s);
+    }
+}
+
+#[test]
+fn every_shape_row_is_reachable() {
+    for w in [900.0, 1920.0] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut donkey = 0;
+        let (s, mut h) = window(&dir, w, |s| {
+            s.lock().unwrap().prefs.panel_settings = PanelUser::None;
+            donkey = common::prepare::import_donkey(s);
+            // A changed shape: Reset all shows too.
+            run(
+                s,
+                "shape.move",
+                json!({ "id": donkey, "shapes": [{ "shape": 2 }], "dx_mm": 1.0 }),
+            );
+            run(s, "object.select", json!({ "ids": [donkey] }));
+        });
+        wait_for_workers(&mut h);
+        open_right_panel(&mut h);
+        // Outside: the Shapes line's buttons, at the top of Cut.
+        reachable_objects(&mut h, &object::SHAPES_ROW);
+        // Inside, every shape picked: the Shape section first.
+        h.key_press(Key::Enter);
+        h.run_plan();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+        h.run_plan();
+        assert_eq!(snap(&mut h).inside.map(|v| v.picked.len()), Some(3));
+        reachable_objects(&mut h, &object::SHAPE_SETTINGS);
         drop(s);
     }
 }

@@ -2272,3 +2272,239 @@ fn edit_shapes_on_a_design_still_being_read_says_so() {
     assert!(!sn.object(big).unwrap().shapes_pending);
     assert_eq!(inside::can_enter(&sn, &[big]), Ok(big));
 }
+
+// ---------------------------------------------------------------- the inspector
+
+/// Opens the right panel when it is folded to its rail.
+fn open_inspector(h: &mut AppHarness) {
+    if let Some(rail) = h.query_by_label_contains("Open the Cut and Job panel") {
+        rail.click();
+        h.run_plan();
+    }
+}
+
+/// Every text painted last frame.
+fn painted_texts(h: &AppHarness) -> Vec<String> {
+    painted(h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_shape_section_hides_and_resets_the_pick() {
+    use flatcraft::ui::inspector::shape;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, mut h) = inside_rig(&dir);
+    open_inspector(&mut h);
+    let belly = shape_box(&s, donkey, 1, Some(2));
+    run(
+        &s,
+        "shape.move",
+        json!({ "id": donkey, "shapes": [{ "shape": 1, "hole": 2 }], "dy_mm": -2.0 }),
+    );
+    h.run_plan();
+    // Nothing picked: no Shape section.
+    assert!(h.query_by_label(shape::TITLE).is_none());
+    let p = at(&h, &s, donkey, 40.0, 41.0);
+    click_with(&mut h, p, Modifiers::NONE);
+    assert_eq!(picked(&mut h), vec![hole(1, 2)]);
+    assert!(h.query_by_label(shape::TITLE).is_some());
+    assert!(card_says(&mut h, shape::TITLE, "Now: Hole 2 of shape 1."));
+    assert!(card_says(
+        &mut h,
+        shape::TITLE,
+        "The shape you picked inside 'donkey'."
+    ));
+    // Inside, the heading names the object and Position and size the shapes.
+    assert!(h.query_by_label("Object: donkey").is_some());
+    assert!(h.query_by_label("Shape position and size").is_some());
+    assert!(h.query_by_label("Position and size").is_none());
+
+    // Reset shape: one step, the hole back where it was.
+    assert!(card_says(&mut h, shape::RESET, shape::RESET_CARD));
+    let steps = undo_len(&s);
+    h.get_by_role_and_label(Role::Button, shape::RESET).click();
+    h.run_plan();
+    assert_eq!(undo_len(&s), steps + 1);
+    assert!(close(shape_box(&s, donkey, 1, Some(2)), belly, 1e-9));
+    assert!(edited(&s, donkey).iter().all(|(.., e)| !e));
+    assert_eq!(picked(&mut h), vec![hole(1, 2)]);
+
+    // Hidden: on hides the pick, off shows it again; one step each.
+    assert!(card_says(&mut h, shape::HIDDEN, shape::HIDDEN_CARD));
+    let node = h.get_by_role_and_label(Role::CheckBox, shape::HIDDEN);
+    assert!(!egui_kittest::kittest::NodeT::accesskit_node(&node).is_disabled());
+    h.get_by_label(shape::HIDDEN).click();
+    h.run_plan();
+    assert_eq!(undo_len(&s), steps + 2);
+    assert_eq!(
+        snap(&mut h).object(donkey).unwrap().shapes.unwrap().hidden,
+        1
+    );
+    assert_eq!(inside_id(&h), Some(donkey));
+    h.get_by_label(shape::HIDDEN).click();
+    h.run_plan();
+    assert_eq!(undo_len(&s), steps + 3);
+    assert_eq!(
+        snap(&mut h).object(donkey).unwrap().shapes.unwrap().hidden,
+        0
+    );
+}
+
+#[test]
+fn hidden_is_dimmed_on_the_last_shown_shape() {
+    use flatcraft::ui::inspector::shape;
+    use flatcraft_engine::commands::shapes::last_shape;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, mut h) = inside_rig(&dir);
+    open_inspector(&mut h);
+    run(
+        &s,
+        "shape.hide",
+        json!({ "id": donkey, "shapes": [{ "shape": 2 }, { "shape": 3 }] }),
+    );
+    h.run_plan();
+    let p = at(&h, &s, donkey, BODY.0, BODY.1);
+    click_with(&mut h, p, Modifiers::NONE);
+    assert_eq!(picked(&mut h), vec![shape(1)]);
+    assert!(disabled(&h, shape::HIDDEN));
+    assert!(card_says(&mut h, shape::HIDDEN, &last_shape("donkey")));
+    // A hole of it can still be hidden: a hole is no shape.
+    let p = at(&h, &s, donkey, 40.0, 43.0);
+    click_with(&mut h, p, Modifiers::NONE);
+    assert_eq!(picked(&mut h), vec![hole(1, 2)]);
+    assert!(!disabled(&h, shape::HIDDEN));
+    // The island, hidden, can be shown again.
+    let p = at(&h, &s, donkey, ISLAND.0, ISLAND.1);
+    click_with(&mut h, p, Modifiers::NONE);
+    assert_eq!(picked(&mut h), vec![shape(2)]);
+    assert!(!disabled(&h, shape::HIDDEN));
+}
+
+#[test]
+fn outside_the_shapes_row_says_what_changed_and_reset_all_is_one_step() {
+    use flatcraft::ui::inspector::shape;
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, square) = donkey_and_square(&dir);
+    let mut h = rig(&dir, &s, donkey);
+    open_inspector(&mut h);
+    select(&s, &[donkey]);
+    h.run_plan();
+    let texts = painted_texts(&h);
+    assert!(texts.iter().any(|t| t == "Shapes: 3"), "{texts:?}");
+    assert!(h.query_by_label(inside::EDIT_SHAPES).is_some());
+    assert!(h.query_by_label(shape::RESET_ALL).is_none());
+    assert!(card_says(&mut h, shape::SHAPES, &shape::shapes_card(3)));
+    assert!(card_says(
+        &mut h,
+        inside::EDIT_SHAPES,
+        inside::EDIT_SHAPES_CARD
+    ));
+    // A one-shape square: no row.
+    select(&s, &[square]);
+    h.run_plan();
+    assert!(!painted_texts(&h).iter().any(|t| t.starts_with("Shapes:")));
+    assert!(h.query_by_label(inside::EDIT_SHAPES).is_none());
+
+    run(
+        &s,
+        "shape.move",
+        json!({ "id": donkey, "shapes": [{ "shape": 2 }], "dx_mm": 1.0 }),
+    );
+    run(
+        &s,
+        "shape.hide",
+        json!({ "id": donkey, "shapes": [{ "shape": 3 }] }),
+    );
+    select(&s, &[donkey]);
+    h.run_plan();
+    let texts = painted_texts(&h);
+    assert!(
+        texts
+            .iter()
+            .any(|t| t == "Shapes: 3 \u{b7} 1 moved \u{b7} 1 hidden"),
+        "{texts:?}"
+    );
+    assert!(card_says(&mut h, shape::SHAPES, shape::SHAPES_EDITED_CARD));
+    assert!(card_says(&mut h, shape::RESET_ALL, shape::RESET_ALL_CARD));
+
+    // Edit shapes goes inside, nothing picked.
+    h.get_by_role_and_label(Role::Button, inside::EDIT_SHAPES)
+        .click();
+    h.run_plan();
+    assert_eq!(inside_id(&h), Some(donkey));
+    assert_eq!(picked(&mut h), Vec::<ShapeRef>::new());
+    // Inside there is no Shapes row.
+    assert!(h.query_by_label(shape::RESET_ALL).is_none());
+    h.key_press(Key::Escape);
+    h.run_plan();
+    assert_eq!(inside_id(&h), None);
+
+    // Reset all: one step, every edit gone.
+    let steps = undo_len(&s);
+    h.get_by_role_and_label(Role::Button, shape::RESET_ALL)
+        .click();
+    h.run_plan();
+    assert_eq!(undo_len(&s), steps + 1);
+    assert!(
+        s.lock()
+            .unwrap()
+            .doc()
+            .document
+            .get(ObjectId(donkey))
+            .unwrap()
+            .shapes
+            .is_none()
+    );
+    let texts = painted_texts(&h);
+    assert!(texts.iter().any(|t| t == "Shapes: 3"), "{texts:?}");
+}
+
+#[test]
+fn the_shapes_row_waits_while_a_big_design_is_read() {
+    use flatcraft::ui::inspector::shape;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    open_inspector(&mut h);
+    let go = Arc::new(AtomicBool::new(false));
+    let g = go.clone();
+    app_mut(&mut h).ui.prepare.cache.set_builder(move |input| {
+        while !g.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        prepare::build_shape(input)
+    });
+    let big = run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": big_design(1200), "name": "dots" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    select(&s, &[big]);
+    h.run_plan();
+    // No count yet: the row says it is reading, and Edit shapes waits.
+    let texts = painted_texts(&h);
+    assert!(texts.iter().any(|t| t == shape::READING), "{texts:?}");
+    assert!(disabled(&h, inside::EDIT_SHAPES));
+    assert!(card_says(&mut h, inside::EDIT_SHAPES, inside::EDIT_READING));
+    go.store(true, Ordering::SeqCst);
+    for _ in 0..200 {
+        h.run_plan();
+        if app(&h).ui.prepare.cache.building() == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.run_plan();
+    let texts = painted_texts(&h);
+    assert!(texts.iter().any(|t| t == "Shapes: 1200"), "{texts:?}");
+    assert!(!disabled(&h, inside::EDIT_SHAPES));
+}
