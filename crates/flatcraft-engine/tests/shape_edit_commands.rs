@@ -1,5 +1,6 @@
 //! The shape edit commands: `shape.move`, `shape.scale` and `shape.rotate`
-//! change single shapes of an object, one undo step each, and spread to
+//! change single shapes of an object, `shape.hide`, `shape.show` and
+//! `shape.reset` hide them or put them back; one undo step each, spread to
 //! linked copies.
 
 mod common;
@@ -1148,4 +1149,40 @@ fn hide_show_and_reset_refuse_what_the_shape_commands_refuse() {
         }
         assert!(c.mutates_document(), "{cmd}");
     }
+}
+
+#[test]
+fn a_hide_and_the_outline_that_follows_are_one_step() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "donkey", DONKEY);
+    let outline = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [id], "distance_mm": 2.0 }),
+    )["created"][0]
+        .as_u64()
+        .unwrap();
+    let geometry = |s: &Session, id: u64| object(s, id).geometry.clone();
+    let (src0, out0) = (geometry(&s, id), geometry(&s, outline));
+    let undo = undo_len(&s);
+    run(
+        &mut s,
+        "shape.hide",
+        json!({ "id": id, "shapes": [{ "shape": 1 }] }),
+    );
+    assert_eq!(undo_len(&s), undo + 1, "the hide and the outline: one step");
+    let (src1, out1) = (geometry(&s, id), geometry(&s, outline));
+    assert!(!Arc::ptr_eq(&out0, &out1), "the outline followed");
+    // Only the line is left: its outline is about 19 x 4 mm.
+    let b = flatcraft_engine::cutgeom::cut_bounds(object(&s, outline), Default::default()).unwrap();
+    assert!(b.width() < 20.0 && b.height() < 5.0, "{b:?}");
+
+    // Undo and redo put back what was there, built nothing new.
+    run(&mut s, "edit.undo", json!({}));
+    assert!(Arc::ptr_eq(&src0, &geometry(&s, id)));
+    assert!(Arc::ptr_eq(&out0, &geometry(&s, outline)));
+    run(&mut s, "edit.redo", json!({}));
+    assert!(Arc::ptr_eq(&src1, &geometry(&s, id)));
+    assert!(Arc::ptr_eq(&out1, &geometry(&s, outline)));
 }
