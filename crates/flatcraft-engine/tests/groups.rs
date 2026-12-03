@@ -781,6 +781,7 @@ fn id_call(cmd: &str, id: u64) -> Option<Value> {
         | "document.check"
         | "object.reload"
         | "object.unlink"
+        | "object.detach_offset"
         | "arrange.auto" => json!({ "ids": [id] }),
         "object.reorder" => json!({ "ids": [id], "to": "front" }),
         "object.set_visible" => json!({ "ids": [id], "visible": true }),
@@ -803,14 +804,21 @@ fn id_call(cmd: &str, id: u64) -> Option<Value> {
         "arrange.distribute" => json!({ "ids": [id], "axis": "horizontal" }),
         "document.export" => return None,
         // One object by nature (see `one_object_commands`).
-        "object.retrace" | "object.relink" | "object.set_test_pattern" => return None,
+        "object.retrace" | "object.relink" | "object.set_test_pattern" | "object.set_offset" => {
+            return None;
+        }
         _ => return None,
     })
 }
 
 #[test]
 fn every_command_that_takes_object_ids_takes_a_group_id() {
-    let one_object = ["object.retrace", "object.relink", "object.set_test_pattern"];
+    let one_object = [
+        "object.retrace",
+        "object.relink",
+        "object.set_test_pattern",
+        "object.set_offset",
+    ];
     let d = dirs();
     for c in flatcraft_engine::registry::all() {
         let schema = serde_json::to_value(c.params_schema()).unwrap();
@@ -868,6 +876,12 @@ fn one_object_commands_say_a_group_is_a_group() {
         &mut s,
         "object.set_test_pattern",
         json!({ "id": g, "preset": "everything" }),
+    );
+    assert!(e.to_string().contains("is a group"), "{e}");
+    let e = fails(
+        &mut s,
+        "object.set_offset",
+        json!({ "id": g, "distance_mm": 2.0 }),
     );
     assert!(e.to_string().contains("is a group"), "{e}");
 }

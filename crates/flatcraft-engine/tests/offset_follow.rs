@@ -363,6 +363,13 @@ fn a_command_that_changes_nothing_leaves_a_turned_outline_alone() {
     // `object.reload` of an object without a file says it changed nothing.
     run(&mut s, "object.reload", json!({ "ids": [a] }));
     assert_eq!(undo_len(&s), undo, "a reload with nothing to read");
+    let same = json!({ "id": o, "distance_mm": 3.0, "side": "outside", "corners": "round", "fill_holes": true, "cut_original": false });
+    run(&mut s, "object.set_offset", same.clone());
+    assert_eq!(
+        undo_len(&s),
+        undo,
+        "object.set_offset with the stored values"
+    );
     // After a carry too.
     run(
         &mut s,
@@ -376,6 +383,7 @@ fn a_command_that_changes_nothing_leaves_a_turned_outline_alone() {
         "object.rename",
         json!({ "id": o, "name": "outline" }),
     );
+    run(&mut s, "object.set_offset", same);
     assert_eq!(undo_len(&s), undo);
 }
 

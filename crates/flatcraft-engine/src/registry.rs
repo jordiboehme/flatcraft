@@ -73,6 +73,8 @@ static ALL: &[&dyn Command] = &[
     &object::ObjectSetKeep,
     &object::ObjectKeepAt,
     &offset::ObjectOffset,
+    &offset::ObjectSetOffset,
+    &offset::ObjectDetachOffset,
     &group::ObjectGroup,
     &group::ObjectUngroup,
     &group::ObjectMoveToGroup,

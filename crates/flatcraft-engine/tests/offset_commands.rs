@@ -5,6 +5,7 @@
 mod common;
 
 use common::run;
+use flatcraft_core::document::ObjectId;
 use flatcraft_engine::session::{Origin, Session};
 use serde_json::{Value, json};
 
@@ -514,4 +515,322 @@ fn one_outline_over_groups_sits_in_front_and_in_the_first_sources_group() {
     assert_eq!(object(&st, o)["group"], ga, "in the first source's group");
     assert_ne!(ga, gb);
     assert_eq!(object(&st, o)["name"], "Outline 2", "a group has Outline 1");
+}
+
+// ------------------------------------------------- set_offset and detach
+
+fn outline(s: &mut Session, p: Value) -> u64 {
+    run(s, "object.offset", p)["created"][0].as_u64().unwrap()
+}
+
+/// The lines `id` cuts, placed on the mat, as points every few tenths of
+/// a mm.
+fn cut_points(s: &Session, id: u64) -> Vec<kurbo::Point> {
+    let o = s.doc().document.get(ObjectId(id)).unwrap();
+    let knife = flatcraft_engine::cutgeom::Knife::default();
+    let placed = o.transform.affine(o.local_bounds);
+    let mut out = Vec::new();
+    for path in
+        flatcraft_engine::cutgeom::cut_paths(o, placed, knife.tolerance_mm, knife.min_width_mm)
+    {
+        kurbo::flatten(&path, 0.01, |el| match el {
+            kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) => out.push(p),
+            _ => {}
+        });
+    }
+    out
+}
+
+/// True when every point of `a` lies within `eps` of a point of `b` and
+/// the other way round.
+fn same_lines(a: &[kurbo::Point], b: &[kurbo::Point], eps: f64) -> bool {
+    let near = |p: &kurbo::Point, q: &[kurbo::Point]| q.iter().any(|x| (*x - *p).hypot() <= eps);
+    !a.is_empty() && a.iter().all(|p| near(p, b)) && b.iter().all(|p| near(p, a))
+}
+
+#[test]
+fn set_offset_changes_one_setting_in_one_step() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 10.0, 10.0);
+    let o = outline(&mut s, json!({ "ids": [a], "distance_mm": 3 }));
+    let undo = s.doc().undo.undo_len();
+    let r = run(
+        &mut s,
+        "object.set_offset",
+        json!({ "id": o, "cut_original": true }),
+    );
+    assert_eq!(
+        s.doc().undo.undo_len(),
+        undo + 1,
+        "a settings change alone is an undo step"
+    );
+    assert_eq!(r["created"], json!([]));
+    assert_eq!(r["outlines"][0]["id"], o);
+    assert!(s.doc().dirty);
+    run(
+        &mut s,
+        "object.set_offset",
+        json!({ "id": o, "cut_original": true }),
+    );
+    assert_eq!(s.doc().undo.undo_len(), undo + 1, "the same value: no step");
+    let r = run(
+        &mut s,
+        "object.set_offset",
+        json!({ "id": o, "distance_mm": 5 }),
+    );
+    assert!((r["outlines"][0]["bounds_mm"]["x0"].as_f64().unwrap() - 5.0).abs() < 0.02);
+    assert_eq!(s.doc().undo.undo_len(), undo + 2);
+    let st = run(&mut s, "document.state", json!({}));
+    let f = &object(&st, o)["offset"];
+    assert_eq!(f["distance_mm"], 5.0);
+    assert_eq!(f["cut_original"], true);
+    assert_eq!(f["sources"], json!([a]));
+    let r = run(
+        &mut s,
+        "object.set_offset",
+        json!({ "id": o, "side": "both", "corners": "sharp", "fill_holes": false }),
+    );
+    assert_eq!(r["outlines"][0]["rings"], 2);
+    run(&mut s, "edit.undo", json!({}));
+    let st = run(&mut s, "document.state", json!({}));
+    assert_eq!(object(&st, o)["offset"]["side"], "outside");
+    assert!(
+        s.execute(
+            "object.set_offset",
+            json!({ "id": o, "one_outline": true }),
+            Origin::Agent
+        )
+        .is_err()
+    );
+    assert!(
+        s.execute(
+            "object.set_offset",
+            json!({ "id": o, "sources": [a] }),
+            Origin::Agent
+        )
+        .is_err()
+    );
+    assert!(
+        s.execute(
+            "object.set_offset",
+            json!({ "id": a, "distance_mm": 2 }),
+            Origin::Agent
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn set_offset_refuses_with_its_reason() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 10.0, 0.0, 0.0);
+    let o = outline(&mut s, json!({ "ids": [a], "distance_mm": 2 }));
+    let undo = s.doc().undo.undo_len();
+    let e = |s: &mut Session, p: Value| {
+        s.execute("object.set_offset", p, Origin::Agent)
+            .unwrap_err()
+            .to_string()
+    };
+    assert_eq!(
+        e(&mut s, json!({ "id": o })),
+        "Invalid parameters: give at least one of distance_mm, side, corners, fill_holes and cut_original"
+    );
+    assert_eq!(
+        e(&mut s, json!({ "id": a, "distance_mm": 2 })),
+        format!("Invalid parameters: object {a} is not a linked outline; object.offset makes one")
+    );
+    assert!(e(&mut s, json!({ "id": 9999, "distance_mm": 2 })).contains("9999"));
+    assert!(e(&mut s, json!({ "id": o, "distance_mm": 40.5 })).contains("distance_mm"));
+    assert!(e(&mut s, json!({ "id": o, "distance_mm": 0.05 })).contains("distance_mm"));
+    assert_eq!(
+        e(
+            &mut s,
+            json!({ "id": o, "distance_mm": 6, "side": "inside" })
+        ),
+        "Refused: Nothing would be left: 6 mm inside is more than half of the narrowest part. Use a smaller distance or Outside."
+    );
+    assert_eq!(s.doc().undo.undo_len(), undo, "nothing changed");
+    let st = run(&mut s, "document.state", json!({}));
+    assert_eq!(object(&st, o)["offset"]["distance_mm"], 2.0);
+}
+
+#[test]
+fn a_vanished_outline_can_still_cut_its_original() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 10.0, 0.0, 0.0);
+    let o = outline(
+        &mut s,
+        json!({ "ids": [a], "distance_mm": 3, "side": "inside" }),
+    );
+    run(&mut s, "object.scale", json!({ "ids": [a], "factor": 0.5 }));
+    let st = run(&mut s, "document.state", json!({}));
+    assert_eq!(object(&st, o)["offset"]["vanished"], true);
+    let undo = s.doc().undo.undo_len();
+    run(
+        &mut s,
+        "object.set_offset",
+        json!({ "id": o, "cut_original": true }),
+    );
+    assert_eq!(s.doc().undo.undo_len(), undo + 1);
+    let st = run(&mut s, "document.state", json!({}));
+    assert_eq!(object(&st, a)["cut_by_outline"], false);
+}
+
+#[test]
+fn detach_keeps_the_shape_and_what_is_cut() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 10.0, 10.0);
+    let b = square(&mut s, "b", 20.0, 60.0, 10.0);
+    let o = outline(
+        &mut s,
+        json!({ "ids": [a, b], "distance_mm": 3, "one_outline": true }),
+    );
+    let o2 = outline(&mut s, json!({ "ids": [b], "distance_mm": 6 }));
+    let lines = cut_points(&s, o);
+    let name = s.doc().document.get(ObjectId(o)).unwrap().name.clone();
+    let undo = s.doc().undo.undo_len();
+    let r = run(&mut s, "object.detach_offset", json!({ "ids": [o] }));
+    assert_eq!(r["detached"], json!([o]));
+    assert_eq!(
+        r["skipped_originals"],
+        json!([a]),
+        "b is still greyed by its other outline"
+    );
+    assert_eq!(s.doc().undo.undo_len(), undo + 1);
+    let doc = &s.doc().document;
+    let plain = doc.get(ObjectId(o)).unwrap();
+    assert!(plain.offset.is_none());
+    assert_eq!(plain.name, name);
+    assert!(
+        same_lines(&lines, &cut_points(&s, o), 1e-9),
+        "the same lines in the same place"
+    );
+    let doc = &s.doc().document;
+    assert!(!doc.get(ObjectId(a)).unwrap().cut_enabled);
+    assert!(doc.get(ObjectId(b)).unwrap().cut_enabled);
+    let st = run(&mut s, "document.state", json!({}));
+    assert_eq!(object(&st, o)["kind"], "svg");
+    assert_eq!(object(&st, b)["outlines"], json!([o2]));
+    assert!(object(&st, a).get("outlines").is_none());
+    // A move of the original leaves the plain shape where it is.
+    run(&mut s, "object.move", json!({ "ids": [a], "dx_mm": 5 }));
+    assert!(same_lines(&lines, &cut_points(&s, o), 1e-9));
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "edit.undo", json!({}));
+    let doc = &s.doc().document;
+    assert!(
+        doc.get(ObjectId(o)).unwrap().offset.is_some(),
+        "undo links it again"
+    );
+    assert!(doc.get(ObjectId(a)).unwrap().cut_enabled);
+}
+
+#[test]
+fn detach_takes_the_selection_and_refuses_a_plain_object() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 10.0, 10.0);
+    let b = square(&mut s, "b", 20.0, 60.0, 10.0);
+    let o = outline(
+        &mut s,
+        json!({ "ids": [a], "distance_mm": 3, "cut_original": true }),
+    );
+    let o2 = outline(&mut s, json!({ "ids": [b], "distance_mm": 3 }));
+    let undo = s.doc().undo.undo_len();
+    let e = s
+        .execute(
+            "object.detach_offset",
+            json!({ "ids": [o, a] }),
+            Origin::Agent,
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.ends_with(&format!("object {a} is not a linked outline")),
+        "{e}"
+    );
+    assert_eq!(s.doc().undo.undo_len(), undo);
+    assert!(s.doc().document.get(ObjectId(o)).unwrap().offset.is_some());
+    run(&mut s, "object.select", json!({ "ids": [o, o2] }));
+    let r = run(&mut s, "object.detach_offset", json!({}));
+    assert_eq!(r["detached"], json!([o, o2]));
+    assert_eq!(
+        r["skipped_originals"],
+        json!([b]),
+        "a was cut with its outline"
+    );
+    let doc = &s.doc().document;
+    assert!(doc.get(ObjectId(a)).unwrap().cut_enabled);
+    assert!(!doc.get(ObjectId(b)).unwrap().cut_enabled);
+    assert!(doc.objects.iter().all(|o| o.offset.is_none()));
+}
+
+#[test]
+fn a_detached_outline_reopens_with_the_same_lines() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 10.0, 10.0);
+    run(
+        &mut s,
+        "object.rotate",
+        json!({ "ids": [a], "degrees": 30 }),
+    );
+    let o = outline(
+        &mut s,
+        json!({ "ids": [a], "distance_mm": 3, "corners": "sharp" }),
+    );
+    run(&mut s, "object.move", json!({ "ids": [a], "dx_mm": 12 }));
+    run(&mut s, "object.detach_offset", json!({ "ids": [o] }));
+    let lines = cut_points(&s, o);
+    let path = d.config.path().join("detached.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    let mut s2 = common::session(&d);
+    let r = run(&mut s2, "project.open", json!({ "path": path }));
+    assert_eq!(r["warnings"], json!([]));
+    assert!(s2.doc().document.get(ObjectId(o)).unwrap().offset.is_none());
+    assert!(
+        same_lines(&lines, &cut_points(&s2, o), 0.01),
+        "the same lines after a reopen"
+    );
+    assert!(!s2.doc().document.get(ObjectId(a)).unwrap().cut_enabled);
+}
+
+#[test]
+fn set_and_detach_describe_themselves() {
+    let set = flatcraft_engine::registry::get("object.set_offset").unwrap();
+    assert_eq!(set.title(), "Offset");
+    let d = set.description();
+    for word in [
+        "distance_mm",
+        "side",
+        "corners",
+        "fill_holes",
+        "cut_original",
+        "one_outline",
+        "undo step",
+        "created",
+    ] {
+        assert!(d.contains(word), "object.set_offset description: {word}");
+    }
+    let detach = flatcraft_engine::registry::get("object.detach_offset").unwrap();
+    assert_eq!(detach.title(), "Detach outline");
+    let d = detach.description();
+    for word in [
+        "undo step",
+        "shape, place and name",
+        "Skip",
+        "Undo links",
+        "object.unlink",
+        "object.unlink_copies",
+        "skipped_originals",
+    ] {
+        assert!(d.contains(word), "object.detach_offset description: {word}");
+    }
+    for c in [set, detach] {
+        assert!(!c.description().contains('\u{2014}'));
+    }
 }
