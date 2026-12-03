@@ -18,7 +18,7 @@ use flatcraft::ui::inside;
 use flatcraft::ui::menu_model::Cmd;
 use flatcraft::ui::prepare::{self, ShapeCounts, Snapshot};
 use flatcraft::ui::{Action, Workspace};
-use flatcraft_core::document::Object;
+use flatcraft_core::document::{Object, ObjectId};
 use flatcraft_core::geometry::{CutPath, Paint};
 use flatcraft_core::shapes::ShapeRef;
 use flatcraft_engine::session::Origin;
@@ -201,6 +201,11 @@ fn escape_leaves_at_once_and_keeps_the_object_selected() {
     double_click(&mut h, body);
     double_click(&mut h, body);
     assert_eq!(inside_id(&h), Some(donkey));
+    let sn = snap(&mut h);
+    let group = sn.tree.group(ObjectId(g)).unwrap().name.clone();
+    let shown = sn.inside.unwrap();
+    assert_eq!(shown.breadcrumb, format!("{group} > donkey"));
+    assert_eq!((shown.hidden, shown.linked), (0, false));
 
     h.key_press(Key::Escape);
     h.run_plan();
@@ -514,6 +519,34 @@ fn objects_know_their_shape_counts() {
     let sn = snap(&mut h);
     let o = sn.object(square).unwrap();
     assert_eq!(o.shape.ring_map.as_deref(), Some(&vec![vec![0]]));
+    // With the eye, its island and the line hidden, the edited geometry
+    // draws the body and the belly: its lines name those base rings.
+    let index = {
+        let g = s.lock().unwrap();
+        let o = g.doc().document.get(ObjectId(donkey)).unwrap();
+        flatcraft_engine::shapes::view::index_now(o)
+    };
+    let ring_at = |x: f64, y: f64| {
+        index
+            .rings
+            .iter()
+            .position(|r| r.bounds.contains(kurbo::Point::new(x, y)) && r.bounds.width() < 30.0)
+            .unwrap()
+    };
+    let belly = ring_at(40.0, 43.0);
+    let body = (0..index.rings.len())
+        .max_by(|a, b| {
+            let w = |r: &usize| index.rings[*r].bounds.width();
+            w(a).total_cmp(&w(b))
+        })
+        .unwrap();
+    let o = sn.object(donkey).unwrap();
+    let map = o.shape.ring_map.clone().unwrap();
+    let mut drawn: Vec<usize> = o.shape.lines.iter().map(|l| map[l.path][l.ring]).collect();
+    drawn.sort_unstable();
+    let mut want = vec![body, belly];
+    want.sort_unstable();
+    assert_eq!(drawn, want);
 }
 
 /// The lines of one path, with the ring each says it is.
