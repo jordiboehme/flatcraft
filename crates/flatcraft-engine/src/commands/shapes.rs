@@ -1,9 +1,10 @@
 //! The shapes inside one object: `object.shapes` lists them or picks the
 //! one at a point, `shape.move`, `shape.scale` and `shape.rotate` change
-//! them, and the checks every shape command shares.
+//! them, `shape.hide`, `shape.show` and `shape.reset` hide them or put them
+//! back, and the checks every shape command shares.
 
-use flatcraft_core::document::{ObjectId, Source};
-use flatcraft_core::shapes::{ShapeEdit, ShapeIndex, ShapeRef};
+use flatcraft_core::document::{Object, ObjectId, Source};
+use flatcraft_core::shapes::{ShapeEdit, ShapeIndex, ShapeRef, is_identity};
 use flatcraft_path::containment::signed_area;
 use kurbo::{Affine, Point, Rect, Vec2};
 use schemars::JsonSchema;
@@ -13,9 +14,9 @@ use serde_json::{Value, json};
 use super::object::{About, Anchor, check_angle};
 use super::{command, normalize_deg};
 use crate::session::{CommandError, Origin, Session};
-use crate::shapes::apply::edit_of;
-use crate::shapes::edit::{MIN_SHAPE_MM, transform};
-use crate::shapes::view::{PICK_REACH_MM, SAME_TURN_DEG, ShapesView, view_of};
+use crate::shapes::apply::{edit_of, is_hidden};
+use crate::shapes::edit::{MIN_SHAPE_MM, reset, set_hidden, transform};
+use crate::shapes::view::{PICK_REACH_MM, SAME_TURN_DEG, ShapesView, index_now, view_of};
 
 /// Refused: the object is a test pattern.
 pub const PATTERN: &str = "A test pattern is made of its tests, so it has no shapes to edit.";
@@ -36,6 +37,11 @@ pub const NOT_POSITIVE: &str = "The new size must be a number above 0.";
 /// [`MIN_SHAPE_MM`].
 pub fn too_small(name: &str) -> String {
     format!("That makes a shape of '{name}' smaller than 0.1 mm. Pick a larger size.")
+}
+
+/// Refused: hiding would leave no shape of `name` shown.
+pub fn last_shape(name: &str) -> String {
+    format!("That is the last shape of '{name}'. Delete the object instead.")
 }
 
 /// Refused: `r` names no shape or hole of the object `name`, whose shapes
@@ -539,4 +545,189 @@ command!(
     params: ShapeRotateParams,
     run: run_shape_rotate,
     description: "Turns shapes or holes inside one object, as object.rotate turns objects: by degrees, added to their turn, or to angle_deg, the turn on the mat since the trace or import that they get (give one of the two). Positive is clockwise on screen (y points down). degrees is at most 360 either way, angle_deg at most 1e9 either way; full turns are removed. about: group (default) turns the picked shapes as one about the centre of their common bounding box (with angle_deg they must be turned alike; else use each); each turns each about the centre of its own box, and with angle_deg each gets that angle. shapes lists them as object.shapes numbers them: {shape} for a shape (with its holes and the islands in them), {shape, hole} for one hole (with the islands in it). The rest of the object stays as it is. Positions in mm, origin the 0,0 of the grid printed on the mat. One undo step; a turn that changes nothing records none. Linked copies (see object.copies) share their shapes and change in the same step. Refused, and nothing changes, for a group id, a test pattern, a linked outline, a picture not traced yet, an object without lines, a shape or hole that does not exist, angle_deg with about group on shapes turned differently, and a turn that puts a shape more than 1 km away. Returns {id, shapes: [{shape, hole?}], bounds_mm: {x0,y0,x1,y1} (their common box on the mat after the turn, rounded to 0.001 mm)}.",
+);
+
+// ---------------------------------------------------------------- hide, show, reset
+
+/// `refs` checked against `view`, sorted and without repeats; unlike
+/// [`resolve`], a ref held by another given one stays: showing or putting
+/// back a shape does not show or put back the islands in it. Refused,
+/// naming the first, when a ref is out of range.
+fn checked(view: &ShapesView, refs: &[ShapeRefParam]) -> Result<Vec<ShapeRef>, CommandError> {
+    let mut out = Vec::with_capacity(refs.len());
+    for &r in refs {
+        let r = ShapeRef::from(r);
+        if view.index.ring_of(r).is_none() {
+            return Err(CommandError::Refused(out_of_range(
+                &view.name,
+                r,
+                &view.index,
+            )));
+        }
+        out.push(r);
+    }
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
+}
+
+/// The refs of the rings of `view` whose own edit `pick` takes, in base
+/// order.
+fn with_edit(
+    s: &Session,
+    id: ObjectId,
+    view: &ShapesView,
+    pick: impl Fn(&ShapeEdit) -> bool,
+) -> Vec<ShapeRef> {
+    let o = s.doc().document.get(id).expect("target found it");
+    let edits = o.shapes.as_ref().map_or(&[][..], |e| &e.edits[..]);
+    let mut out: Vec<ShapeRef> = (0..view.index.rings.len())
+        .filter(|&r| edit_of(&view.index, edits, r).is_some_and(&pick))
+        .map(|r| view.index.ref_of(r))
+        .collect();
+    out.sort_unstable();
+    out
+}
+
+/// True if at least one shape of `o` is shown: its outer ring or line is
+/// not hidden, by itself or by a ring that holds it. A hole is no shape.
+fn has_shown_shape(o: &Object) -> bool {
+    let index = index_now(o);
+    let edits = o.shapes.as_ref().map_or(&[][..], |e| &e.edits[..]);
+    index
+        .shapes
+        .iter()
+        .any(|shape| !is_hidden(&index, edits, shape.outer))
+}
+
+/// Changes the edits of object `id` with `edit`, refused with `refuse`
+/// when it says no to the result, gives them to its linked copies, and
+/// builds the reply: the object, the shapes `listed` and how many shapes
+/// and holes are hidden themselves.
+fn change_edits(
+    s: &mut Session,
+    id: ObjectId,
+    listed: &[ShapeRef],
+    edit: impl FnOnce(&mut Object),
+    refuse: impl FnOnce(&Object) -> Option<String>,
+) -> Result<Value, CommandError> {
+    let doc = &mut s.doc_mut().document;
+    let o = doc
+        .get_mut(id)
+        .ok_or_else(|| CommandError::NotFound(format!("no object with id {}", id.0)))?;
+    let mut trial = o.clone();
+    edit(&mut trial);
+    if let Some(why) = refuse(&trial) {
+        return Err(CommandError::Refused(why));
+    }
+    o.shapes = trial.shapes;
+    let hidden = o
+        .shapes
+        .as_ref()
+        .map_or(0, |e| e.edits.iter().filter(|e| e.hidden).count());
+    doc.spread_shared(id);
+    Ok(json!({ "id": id.0, "shapes": listed, "hidden": hidden }))
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShapeHideParams {
+    /// The object.
+    pub id: u64,
+    /// The shapes and holes to hide, as object.shapes lists them. A hole or
+    /// island given with the shape or hole that holds it hides once, with it.
+    pub shapes: Vec<ShapeRefParam>,
+}
+
+fn run_shape_hide(s: &mut Session, p: ShapeHideParams, _: Origin) -> Result<Value, CommandError> {
+    let (id, view, refs) = picked(s, p.id, &p.shapes)?;
+    let name = view.name.clone();
+    change_edits(
+        s,
+        id,
+        &refs,
+        |o| set_hidden(o, &refs, true),
+        |o| (!has_shown_shape(o)).then(|| last_shape(&name)),
+    )
+}
+
+command!(
+    ShapeHide,
+    id: "shape.hide",
+    title: "Hide shape",
+    mutates: true,
+    params: ShapeHideParams,
+    run: run_shape_hide,
+    description: "Hides shapes or holes inside one object: a hidden shape is not cut, exported or weeded and is not in the object's box, yet it stays in the object, so shape.show or shape.reset with show brings it back. shapes lists them as object.shapes numbers them: {shape} hides a shape with its holes and the islands in them; {shape, hole} hides one hole, which fills it, and the islands in it. The object stays one object, with its settings and linked copies. One undo step; hiding what is hidden already records none. Linked copies (see object.copies) share their shapes and change in the same step. Refused, and nothing changes, for a group id, a test pattern, a linked outline, a picture not traced yet, an object without lines, an empty shapes list, a shape or hole that does not exist, and hiding the last shown shape (a hole is no shape; delete the object instead). Returns {id, shapes: [{shape, hole?}] (the shapes hidden; one held by another given one is left out), hidden (how many shapes and holes of the object are hidden themselves now)}.",
+);
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShapeShowParams {
+    /// The object.
+    pub id: u64,
+    /// The hidden shapes and holes to show, as object.shapes lists them;
+    /// leave it out or empty for every hidden one.
+    #[serde(default)]
+    pub shapes: Vec<ShapeRefParam>,
+}
+
+fn run_shape_show(s: &mut Session, p: ShapeShowParams, _: Origin) -> Result<Value, CommandError> {
+    let (id, view) = target(s, p.id)?;
+    let refs = if p.shapes.is_empty() {
+        with_edit(s, id, &view, |e| e.hidden)
+    } else {
+        checked(&view, &p.shapes)?
+    };
+    change_edits(s, id, &refs, |o| set_hidden(o, &refs, false), |_| None)
+}
+
+command!(
+    ShapeShow,
+    id: "shape.show",
+    title: "Show shape",
+    mutates: true,
+    params: ShapeShowParams,
+    run: run_shape_show,
+    description: "Shows hidden shapes or holes of one object again, so they are cut again: the ones shapes lists, as object.shapes numbers them ({shape} or {shape, hole}), or with shapes left out or empty every hidden one. A shape or hole hidden with the shape or hole that holds it stays hidden until that one is shown. Its place, size and turn stay as they were. One undo step; a call that shows nothing records none. Linked copies (see object.copies) share their shapes and change in the same step. Refused, and nothing changes, for a group id, a test pattern, a linked outline, a picture not traced yet, an object without lines, and a shape or hole that does not exist. Returns {id, shapes: [{shape, hole?}] (the shapes given, or with none given the ones that were hidden), hidden (how many shapes and holes of the object are hidden themselves now)}.",
+);
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShapeResetParams {
+    /// The object.
+    pub id: u64,
+    /// The shapes and holes to put back, as object.shapes lists them; a
+    /// shape brings its holes. Leave it out or empty for every shape.
+    #[serde(default)]
+    pub shapes: Vec<ShapeRefParam>,
+    /// Also show them again when hidden (default false). With no shapes
+    /// given this is Reset all in one step.
+    #[serde(default)]
+    pub show: bool,
+}
+
+fn run_shape_reset(s: &mut Session, p: ShapeResetParams, _: Origin) -> Result<Value, CommandError> {
+    let (id, view) = target(s, p.id)?;
+    let show = p.show;
+    let (refs, listed) = if p.shapes.is_empty() {
+        let changed = with_edit(s, id, &view, |e| {
+            !is_identity(&e.affine) || (show && e.hidden)
+        });
+        (Vec::new(), changed)
+    } else {
+        let refs = checked(&view, &p.shapes)?;
+        (refs.clone(), refs)
+    };
+    change_edits(s, id, &listed, |o| reset(o, &refs, show), |_| None)
+}
+
+command!(
+    ShapeReset,
+    id: "shape.reset",
+    title: "Reset shape",
+    mutates: true,
+    params: ShapeResetParams,
+    run: run_shape_reset,
+    description: "Puts shapes or holes of one object back where, how big and how turned the picture or file has them: the ones shapes lists, as object.shapes numbers them ({shape} brings its holes back too, {shape, hole} one hole), or with shapes left out or empty every shape and hole. An island in a hole is a shape of its own and keeps its own change unless it is given too. Hidden ones stay hidden, unless show is true: then they are shown again too, so shape.reset {id, show: true} is Reset all in one step. One undo step; a call that changes nothing records none. Linked copies (see object.copies) share their shapes and change in the same step. Refused, and nothing changes, for a group id, a test pattern, a linked outline, a picture not traced yet, an object without lines, and a shape or hole that does not exist. Returns {id, shapes: [{shape, hole?}] (the shapes given, or with none given the ones that changed), hidden (how many shapes and holes of the object are hidden themselves now)}.",
 );

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use common::{DONKEY, dirs, import_svg, placed_rings, run, session};
 use flatcraft_core::document::ObjectId;
 use flatcraft_core::shapes::ShapeRef;
-use flatcraft_engine::commands::shapes::{GROUP, NOT_POSITIVE, TURNED, too_small};
+use flatcraft_engine::commands::shapes::{GROUP, NOT_POSITIVE, TURNED, last_shape, too_small};
 use flatcraft_engine::session::{CommandError, Origin, Session};
 use flatcraft_engine::shapes::edit::MIN_SHAPE_MM;
 use flatcraft_engine::shapes::view::view_of;
@@ -797,5 +797,355 @@ fn the_shape_commands_name_their_reply_and_limits() {
             assert!(c.description().contains(word), "{id}: {word}");
         }
         assert!(c.mutates_document(), "{id}");
+    }
+}
+
+// ---------------------------------------------------------------- hide, show, reset
+
+/// The object `id` as the document holds it.
+fn object(s: &Session, id: u64) -> &flatcraft_core::document::Object {
+    s.doc().document.get(ObjectId(id)).unwrap()
+}
+
+/// The subpath count of each path of `id`'s geometry.
+fn subpath_counts(s: &Session, id: u64) -> Vec<usize> {
+    object(s, id)
+        .geometry
+        .iter()
+        .map(|c| flatcraft_engine::shapes::subpaths(&c.path).len())
+        .collect()
+}
+
+#[test]
+fn hiding_a_shape_takes_it_out_of_the_geometry_and_show_brings_it_back() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "donkey", DONKEY);
+    let geometry = object(&s, id).geometry.clone();
+    let before = placed_rings(&s, id);
+    let reply = run(
+        &mut s,
+        "shape.hide",
+        json!({ "id": id, "shapes": [{ "shape": 2 }] }),
+    );
+    assert_eq!(
+        reply,
+        json!({ "id": id, "shapes": [{ "shape": 2 }], "hidden": 1 })
+    );
+    let after = placed_rings(&s, id);
+    assert!(
+        after[ISLAND].is_empty(),
+        "the island is not in the geometry"
+    );
+    for r in [BODY, WINDOW, BELLY, LINE] {
+        assert_ring(&before, &after, r, |p| p);
+    }
+    let o = object(&s, id);
+    let built = o.shapes.as_ref().unwrap().basis.0.as_ref().unwrap();
+    assert_eq!(built.hidden.len(), 1, "the island is drawn inside only");
+    let listed = run(&mut s, "object.shapes", json!({ "id": id }));
+    assert_eq!(listed["shapes"][1]["hidden"], json!(true));
+    assert_eq!(listed["hidden"], json!(1));
+
+    let reply = run(&mut s, "shape.show", json!({ "id": id }));
+    assert_eq!(
+        reply,
+        json!({ "id": id, "shapes": [{ "shape": 2 }], "hidden": 0 })
+    );
+    let o = object(&s, id);
+    assert!(o.shapes.is_none(), "no edit left");
+    assert_eq!(*o.geometry, *geometry, "back as imported");
+    assert_moved(&before, &placed_rings(&s, id), [(0.0, 0.0); 5]);
+}
+
+#[test]
+fn a_hidden_hole_is_filled() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "donkey", DONKEY);
+    let paths = object(&s, id).geometry.len();
+    run(
+        &mut s,
+        "shape.hide",
+        json!({ "id": id, "shapes": [{ "shape": 1, "hole": 2 }] }),
+    );
+    // The donkey's rings are paths of their own: the belly's path is gone.
+    assert_eq!(object(&s, id).geometry.len(), paths - 1);
+    assert!(placed_rings(&s, id)[BELLY].is_empty());
+    let listed = run(&mut s, "object.shapes", json!({ "id": id }));
+    let shape = &listed["shapes"][0];
+    assert_eq!(shape["hidden"], json!(false));
+    assert_eq!(shape["holes"][0]["hidden"], json!(false));
+    assert_eq!(shape["holes"][1]["hidden"], json!(true));
+
+    // One path with two subpaths: hiding the hole leaves one subpath.
+    let o_id = import_svg(&mut s, "o", common::LETTER_O);
+    assert_eq!(subpath_counts(&s, o_id), [2]);
+    run(
+        &mut s,
+        "shape.hide",
+        json!({ "id": o_id, "shapes": [{ "shape": 1, "hole": 1 }] }),
+    );
+    assert_eq!(subpath_counts(&s, o_id), [1]);
+}
+
+#[test]
+fn hiding_the_last_shown_shape_is_refused() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "donkey", DONKEY);
+    run(
+        &mut s,
+        "shape.hide",
+        json!({ "id": id, "shapes": [{ "shape": 2 }, { "shape": 3 }] }),
+    );
+    let (shapes, undo) = (object(&s, id).shapes.clone(), undo_len(&s));
+    let e = refusal(
+        &mut s,
+        "shape.hide",
+        json!({ "id": id, "shapes": [{ "shape": 1 }] }),
+    );
+    assert!(
+        matches!(&e, CommandError::Refused(t) if *t == last_shape("donkey")),
+        "{e:?}"
+    );
+    assert_eq!(object(&s, id).shapes, shapes, "nothing changed");
+    assert_eq!(undo_len(&s), undo);
+
+    // The island goes with shape 1, so it does not count as shown.
+    let fresh = import_svg(&mut s, "donkey", DONKEY);
+    run(
+        &mut s,
+        "shape.hide",
+        json!({ "id": fresh, "shapes": [{ "shape": 3 }] }),
+    );
+    let e = refusal(
+        &mut s,
+        "shape.hide",
+        json!({ "id": fresh, "shapes": [{ "shape": 1 }] }),
+    );
+    assert!(
+        matches!(&e, CommandError::Refused(t) if *t == last_shape("donkey")),
+        "{e:?}"
+    );
+    // Holes are not shapes: hiding every hole still leaves the body.
+    run(
+        &mut s,
+        "shape.hide",
+        json!({ "id": fresh, "shapes": [{ "shape": 1, "hole": 1 }, { "shape": 1, "hole": 2 }] }),
+    );
+    assert_eq!(
+        last_shape("donkey"),
+        "That is the last shape of 'donkey'. Delete the object instead."
+    );
+}
+
+#[test]
+fn hide_alone_is_one_undo_step_and_reset_all_shows_too() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "donkey", DONKEY);
+    let geometry = object(&s, id).geometry.clone();
+    let before = placed_rings(&s, id);
+    let undo = undo_len(&s);
+    run(
+        &mut s,
+        "shape.hide",
+        json!({ "id": id, "shapes": [{ "shape": 3 }] }),
+    );
+    assert_eq!(undo_len(&s), undo + 1);
+    run(
+        &mut s,
+        "shape.move",
+        json!({ "id": id, "shapes": [{ "shape": 2 }], "dx_mm": 1.0 }),
+    );
+    let undo = undo_len(&s);
+    let reply = run(&mut s, "shape.reset", json!({ "id": id, "show": true }));
+    assert_eq!(undo_len(&s), undo + 1, "Reset all is one step");
+    assert_eq!(
+        reply,
+        json!({ "id": id, "shapes": [{ "shape": 2 }, { "shape": 3 }], "hidden": 0 })
+    );
+    let o = object(&s, id);
+    assert!(o.shapes.is_none());
+    assert_eq!(*o.geometry, *geometry, "the geometry is the base");
+    assert_moved(&before, &placed_rings(&s, id), [(0.0, 0.0); 5]);
+}
+
+#[test]
+fn a_call_that_changes_nothing_records_no_step() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "donkey", DONKEY);
+    let undo = undo_len(&s);
+    for (cmd, params) in [
+        ("shape.show", json!({ "id": id })),
+        (
+            "shape.show",
+            json!({ "id": id, "shapes": [{ "shape": 1 }] }),
+        ),
+        ("shape.reset", json!({ "id": id })),
+        ("shape.reset", json!({ "id": id, "show": true })),
+    ] {
+        let reply = run(&mut s, cmd, params);
+        assert_eq!(undo_len(&s), undo, "{cmd}: {reply}");
+        assert_eq!(reply["hidden"], json!(0), "{cmd}");
+    }
+    assert_eq!(
+        run(&mut s, "shape.show", json!({ "id": id }))["shapes"],
+        json!([])
+    );
+    run(
+        &mut s,
+        "shape.hide",
+        json!({ "id": id, "shapes": [{ "shape": 3 }] }),
+    );
+    let undo = undo_len(&s);
+    run(
+        &mut s,
+        "shape.hide",
+        json!({ "id": id, "shapes": [{ "shape": 3 }] }),
+    );
+    assert_eq!(undo_len(&s), undo, "already hidden");
+}
+
+#[test]
+fn reset_puts_a_shape_and_its_holes_back_and_keeps_it_hidden_unless_show() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "donkey", DONKEY);
+    let before = placed_rings(&s, id);
+    // The belly up, then the body right with its holes and island; the
+    // island also moved alone; the line hidden.
+    for params in [
+        json!({ "id": id, "shapes": [{ "shape": 1, "hole": 2 }], "dy_mm": -2.0 }),
+        json!({ "id": id, "shapes": [{ "shape": 1 }], "dx_mm": 5.0 }),
+        json!({ "id": id, "shapes": [{ "shape": 2 }], "dy_mm": 1.0 }),
+    ] {
+        run(&mut s, "shape.move", params);
+    }
+    run(
+        &mut s,
+        "shape.hide",
+        json!({ "id": id, "shapes": [{ "shape": 1, "hole": 1 }, { "shape": 3 }] }),
+    );
+    // Shape 1 and its holes go back; the window stays hidden; the island
+    // keeps its own move, hidden with the window.
+    let reply = run(
+        &mut s,
+        "shape.reset",
+        json!({ "id": id, "shapes": [{ "shape": 1 }] }),
+    );
+    assert_eq!(
+        reply,
+        json!({ "id": id, "shapes": [{ "shape": 1 }], "hidden": 2 })
+    );
+    let after = placed_rings(&s, id);
+    assert_ring(&before, &after, BODY, |p| p);
+    assert_ring(&before, &after, BELLY, |p| p);
+    assert!(after[WINDOW].is_empty() && after[ISLAND].is_empty() && after[LINE].is_empty());
+
+    // With show the window comes back, and the island with it, still moved.
+    run(
+        &mut s,
+        "shape.reset",
+        json!({ "id": id, "shapes": [{ "shape": 1, "hole": 1 }], "show": true }),
+    );
+    let after = placed_rings(&s, id);
+    assert_ring(&before, &after, WINDOW, |p| p);
+    assert_ring(&before, &after, ISLAND, |p| p + Vec2::new(0.0, 1.0));
+    assert!(after[LINE].is_empty());
+
+    // Shape 2 given alone, also when its holder is given too: it is reset.
+    run(
+        &mut s,
+        "shape.reset",
+        json!({ "id": id, "shapes": [{ "shape": 1 }, { "shape": 2 }] }),
+    );
+    assert_ring(&before, &placed_rings(&s, id), ISLAND, |p| p);
+    // The line was hidden alone: shown, nothing is left.
+    run(
+        &mut s,
+        "shape.show",
+        json!({ "id": id, "shapes": [{ "shape": 3 }] }),
+    );
+    assert!(object(&s, id).shapes.is_none());
+}
+
+#[test]
+fn hide_show_and_reset_spread_to_linked_copies() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "donkey", DONKEY);
+    let copies: Vec<u64> = run(
+        &mut s,
+        "object.copies",
+        json!({ "id": id, "count": 1, "linked": true }),
+    )["ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap())
+        .collect();
+    let same = |s: &Session| {
+        let (a, b) = (object(s, id), object(s, copies[0]));
+        assert!(Arc::ptr_eq(&a.geometry, &b.geometry));
+        assert_eq!(a.shapes, b.shapes);
+    };
+    let undo = undo_len(&s);
+    run(
+        &mut s,
+        "shape.hide",
+        json!({ "id": copies[0], "shapes": [{ "shape": 3 }] }),
+    );
+    same(&s);
+    assert!(placed_rings(&s, id)[LINE].is_empty());
+    run(&mut s, "shape.show", json!({ "id": copies[0] }));
+    same(&s);
+    run(
+        &mut s,
+        "shape.hide",
+        json!({ "id": id, "shapes": [{ "shape": 2 }] }),
+    );
+    run(
+        &mut s,
+        "shape.reset",
+        json!({ "id": copies[0], "show": true }),
+    );
+    same(&s);
+    assert!(object(&s, id).shapes.is_none());
+    assert_eq!(undo_len(&s), undo + 4, "one step each");
+}
+
+#[test]
+fn hide_show_and_reset_refuse_what_the_shape_commands_refuse() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "donkey", DONKEY);
+    let e = refusal(&mut s, "shape.hide", json!({ "id": id, "shapes": [] }));
+    assert!(matches!(e, CommandError::InvalidParams(_)), "{e:?}");
+    for cmd in ["shape.hide", "shape.show", "shape.reset"] {
+        let e = refusal(&mut s, cmd, json!({ "id": id, "shapes": [{ "shape": 9 }] }));
+        assert!(
+            matches!(&e, CommandError::Refused(t) if t.contains("There is no shape 9")),
+            "{cmd}: {e:?}"
+        );
+        let e = refusal(
+            &mut s,
+            cmd,
+            json!({ "id": id, "shapes": [{ "shape": 1 }], "other": 1 }),
+        );
+        assert!(matches!(e, CommandError::InvalidParams(_)), "{cmd}: {e:?}");
+        let e = refusal(
+            &mut s,
+            cmd,
+            json!({ "id": 9999, "shapes": [{ "shape": 1 }] }),
+        );
+        assert!(matches!(e, CommandError::NotFound(_)), "{cmd}: {e:?}");
+        let c = flatcraft_engine::registry::get(cmd).unwrap();
+        for word in ["shapes", "hidden", "object.shapes", "undo", "Linked copies"] {
+            assert!(c.description().contains(word), "{cmd}: {word}");
+        }
+        assert!(c.mutates_document(), "{cmd}");
     }
 }
