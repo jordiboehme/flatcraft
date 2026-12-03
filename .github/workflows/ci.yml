@@ -35,7 +35,8 @@ jobs:
   # Everything else counts as code, including .github/workflows/** (a
   # workflow change has to exercise itself), markdown deeper in the tree,
   # and the documents the tests read: README.md, DESIGN.md, docs/** (a test
-  # scans all of it) and site/assets/css/** (the brand colours). A change
+  # scans all of it), site/assets/css/** (the brand colours) and
+  # site/assets/shots/.frames/** (git-ignored; the xtask reads it). A change
   # to one of them runs every test, so it cannot merge green and leave
   # main red. crates/flatcraft/tests/ci_paths.rs keeps this list true: it
   # fails when a test reads a file this classifier calls documentation.
@@ -121,7 +122,7 @@ jobs:
             [ -n "$f" ] || continue
             case "$f" in
               .github/workflows/*) verdict=code ;;
-              README.md|DESIGN.md|docs/*|site/assets/css/*) verdict=code ;;
+              README.md|DESIGN.md|docs/*|site/assets/css/*|site/assets/shots/.frames*) verdict=code ;;
               release-notes/*)     verdict=docs ;;
               site/*)              verdict=docs ;;
               LICENSE|LICENSE.md|LICENSE.txt) verdict=docs ;;
