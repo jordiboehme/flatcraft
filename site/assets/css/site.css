@@ -345,6 +345,7 @@ section { padding: 88px 0; }
 /* ---------- Tools ---------- */
 .cards { grid-template-columns: repeat(4, 1fr); }
 .cards.cards-3 { grid-template-columns: repeat(3, 1fr); }
+.cards.cards-2 { grid-template-columns: repeat(2, 1fr); }
 .card-tag { font-family: var(--mono); letter-spacing: 0.1em; text-transform: uppercase; }
 .card-body .card-tag { font-size: 0.75rem; color: var(--text-dim); margin: 0 0 8px; }
 .also { list-style: none; padding: 0; margin: 32px 0 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px 28px; }
@@ -467,7 +468,7 @@ section { padding: 88px 0; }
 @media (max-width: 600px) {
   :root { --gutter: 16px; }
   body { font-size: 16px; }
-  .steps, .cards, .cards.cards-3, .help, .also, .footer-grid, .agent-verbs { grid-template-columns: 1fr; }
+  .steps, .cards, .cards.cards-3, .cards.cards-2, .help, .also, .footer-grid, .agent-verbs { grid-template-columns: 1fr; }
   .hero { padding-top: 44px; }
   .btn { width: 100%; justify-content: center; }
   /* The drawing shrinks on a phone, so its labels grow to stay readable. */

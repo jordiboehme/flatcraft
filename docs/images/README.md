@@ -38,7 +38,7 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
 - Each shot uses its own temp config dir: no recent files, no personal paths, the theme set in the
   preferences. The project is the bundled `gift-tags` sample with a traced rocket (a PNG drawn by
   the test, imported, then unlinked so no file path shows), saved as `Rocket tags` in the temp dir.
-  The Prepare shots (`prepare.png`, `hero`, `offset`) give the rocket a 3 mm outline first; the
+  The Prepare shots (`prepare.png`, `hero`) give the rocket a 3 mm outline first; the
   others show the rocket alone.
   The simulation shot uses a File Output preset with host knife compensation, "Host steering", so it has a grade.
 - The animated website shots are made in frames. The test `site_animations` brings the window
@@ -85,8 +85,6 @@ README and to this table.
 | `cut` | Cut with the cut order and the travel |
 | `machines` | The Machines panel, as `machines.png` |
 | `trace` | The Trace dialog on the rocket with its preview |
-| `mat` | A drag in progress: a rocket snapping into a row, with guide lines and equal gap markers |
-| `offset` | Prepare with the rocket's 3 mm outline selected: the rocket greyed out inside it, the Outline section in the inspector |
 | `weeding` | The iron-on shirt sample in Cut with a weed box and weed lines |
 | `materials` | The Materials page of Settings |
 | `test-strip` | A test pattern in Cut, up close, without the Cut panel |

@@ -924,8 +924,6 @@ fn site_shots() {
         materials(theme, Out::Site("materials"));
         test_strip(theme, Out::Site("test-strip"), false);
         test_strip(theme, Out::Site("test-guide"), true);
-        mat_snap(theme, Out::Site("mat"));
-        offset_shot(theme, Out::Site("offset"));
         sample(theme, "gift-tags", Out::Site("sample-gift-tags"));
         sample(theme, "iron-on-shirt", Out::Site("sample-iron-on-shirt"));
         sample(theme, "stencil", Out::Site("sample-stencil"));

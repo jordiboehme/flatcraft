@@ -30,16 +30,27 @@
   }
 
   // A <picture> source with media="(prefers-color-scheme: dark)" follows the
-  // system, not the toggle. When the visitor picked a theme, point every dark
-  // source at that choice; otherwise give the system query back.
+  // system, not the toggle. So the media of every source is built from two
+  // attributes: data-theme-source names its theme ("dark" or "light"; empty
+  // means "dark", like the stills), and data-motion="reduce" marks the still
+  // shown instead of an animation. A picked theme replaces the system query,
+  // the motion part always stays.
+  function sourceMedia(s, choice) {
+    var theme = s.getAttribute("data-theme-source") === "light" ? "light" : "dark";
+    var parts = [];
+    if (s.getAttribute("data-motion") === "reduce") parts.push("(prefers-reduced-motion: reduce)");
+    if (choice) {
+      if (choice !== theme) return "not all";
+    } else if (theme === "dark") {
+      parts.push("(prefers-color-scheme: dark)");
+    }
+    return parts.length ? parts.join(" and ") : "all";
+  }
+
   function syncPictures(choice) {
     var sources = document.querySelectorAll("source[data-theme-source]");
     for (var i = 0; i < sources.length; i++) {
-      var s = sources[i];
-      if (!s.hasAttribute("data-media")) s.setAttribute("data-media", s.getAttribute("media") || "");
-      if (choice === "dark") s.setAttribute("media", "all");
-      else if (choice === "light") s.setAttribute("media", "not all");
-      else s.setAttribute("media", s.getAttribute("data-media"));
+      sources[i].setAttribute("media", sourceMedia(sources[i], choice));
     }
   }
 

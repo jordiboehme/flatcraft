@@ -74,11 +74,11 @@
         <span class="word">Flat<span class="craft">Craft</span></span>
       </a>
       <nav id="site-nav" class="nav" aria-label="Main">
-        <a href="#features">Features</a>
-        <a href="#steps">Pen and blade</a>
-        <a href="#bridges">Bridges</a>
-        <a href="#agents">Agents</a>
         <a href="#simulator">Simulator</a>
+        <a href="#outlines">Outlines</a>
+        <a href="#shape-editing">Shapes</a>
+        <a href="#snapping">Snapping</a>
+        <a href="#agents">Agents</a>
         <a href="https://github.com/jordiboehme/flatcraft#readme">Docs</a>
         <a class="nav-cta" href="#download">Download</a>
       </nav>
@@ -174,9 +174,70 @@
       </div>
     </section>
 
-    <!-- 3. Deep feature: the cut -->
-    <section id="features" aria-labelledby="cut-title">
-      <div class="wrap spot flip">
+    <!-- 3. Under the hood: the knife simulator -->
+    <section id="simulator" aria-labelledby="sim-title">
+      <div class="wrap spot">
+        <figure class="diagram">
+          <svg viewBox="40 20 440 290" role="img" aria-labelledby="diagram-title diagram-desc">
+            <title id="diagram-title">How a drag knife trails its holder</title>
+            <desc id="diagram-desc">An L-shaped line is the cut. The holder runs d ahead of the tip on the same line; at a corner it passes the corner by d and swings on an arc around it while the tip stays on the corner.</desc>
+            <defs>
+              <pattern id="dgrid" width="20" height="20" patternUnits="userSpaceOnUse">
+                <path d="M20 0H0V20" fill="none" class="d-grid"/>
+              </pattern>
+            </defs>
+            <rect x="40" y="20" width="440" height="290" fill="url(#dgrid)"/>
+            <!-- The cut: the line the blade tip has to follow. -->
+            <path d="M80 290V100H300" class="d-cut"/>
+            <!-- The holder centre: d ahead of the tip, a quarter arc of radius d around the corner. -->
+            <path d="M80 254V64A36 36 0 0 1 116 100H336" class="d-holder-path"/>
+            <!-- The radius d during the swivel. -->
+            <path d="M80 100L105.46 74.54" class="d-radius"/>
+            <!-- On the straight edge: tip, holder and the d between them. -->
+            <circle cx="80" cy="220" r="5" class="d-tip"/>
+            <circle cx="80" cy="184" r="5" class="d-holder"/>
+            <path d="M92 184H100M96 184V220M92 220H100" class="d-dim"/>
+            <text x="104" y="207" class="d-d">d</text>
+            <!-- At the corner: tip on the corner, holder arriving above and leaving to the right. -->
+            <circle cx="80" cy="64" r="5" class="d-holder"/>
+            <circle cx="116" cy="100" r="5" class="d-holder"/>
+            <circle cx="80" cy="100" r="5" class="d-tip"/>
+            <!-- At the end. -->
+            <circle cx="336" cy="100" r="5" class="d-holder"/>
+            <circle cx="300" cy="100" r="5" class="d-tip"/>
+            <g class="d-label">
+              <text x="130" y="42">the holder swings around the</text>
+              <text x="130" y="62">corner, the tip stays on it</text>
+              <text x="296" y="130" text-anchor="end">blade tip</text>
+              <text x="322" y="130">holder centre</text>
+              <text x="130" y="198">the tip trails the holder</text>
+              <text x="130" y="218">by the blade offset</text>
+              <text x="130" y="268">offset: about 0.25 mm,</text>
+              <text x="130" y="288">drawn much bigger</text>
+            </g>
+          </svg>
+          <figcaption>A drag knife works like a caster wheel: the tip trails the holder. The thin solid magenta line is the cut, the thick dashed teal line is the holder centre. Drawing not to scale.</figcaption>
+        </figure>
+        <div class="spot-text">
+          <p class="eyebrow">Knife simulator</p>
+          <h2 id="sim-title">A knife simulator,<br>measured not guessed.</h2>
+          <p>FlatCraft follows the blade tip along the planned path, checks how far it strays and grades the job. The worst spots show up on the mat, and a quiet check speaks up only when a job is worth a look.</p>
+          <figure class="quote">
+            <blockquote><p>"Failure is always an option."</p></blockquote>
+            <figcaption>- <cite>Adam Savage</cite></figcaption>
+            <p class="quote-after">A ruined sheet of vinyl doesn't have to be.</p>
+          </figure>
+          <ul class="rules-mini" aria-label="Safety rules">
+            <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#shield-check"/></svg>No commands that change a plotter's factory calibration</li>
+            <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#ruler"/></svg>The blade offset is corrected in one place, never twice</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3a. Deep feature: the cut -->
+    <section id="cut" class="alt" aria-labelledby="cut-title">
+      <div class="wrap spot">
         <div class="spot-text">
           <p class="eyebrow">Cut order and path</p>
           <h2 id="cut-title">See every move.<br>Before the <span class="nw">blade does.</span></h2>
@@ -196,72 +257,79 @@
       </div>
     </section>
 
-    <!-- 3b. Stand-out feature: Steps -->
-    <section id="steps" class="alt" aria-labelledby="steps-title">
-      <div class="wrap spot">
-        <div class="spot-text">
-          <h2 id="steps-title"><span class="nw">Pen first.</span> <span class="nw">Blade second.</span> <span class="nw">One project.</span></h2>
-          <p>Split a job into steps, each with its own tool, material, force and speed. FlatCraft pauses between them and tells you what to swap.</p>
-          <ol class="substeps">
-            <li><span class="step-num">01</span><div><h3>Draw, then cut.</h3><p>Write the numbers with a pen, swap to the blade, cut the stars around them.</p></div></li>
-            <li><span class="step-num">02</span><div><h3>Cut, weed, tape, cut again.</h3><p>Cut the vinyl, weed it, put on transfer tape, then cut the outlines.</p></div></li>
-            <li><span class="step-num">03</span><div><h3>One shape, many steps.</h3><p>An object can sit in several steps and stays linked. Move it once and every step follows.</p></div></li>
-          </ol>
-          <p class="spot-note">The step switcher shows one step and dims the rest, so stacked shapes stay easy to grab. In Cut, a pause card says exactly what to change before you press on.</p>
-        </div>
-        <figure class="shot">
-          <picture>
-            <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/steps-dark.svg">
-            <img src="assets/shots/steps-light.svg" width="1440" height="900" loading="lazy" alt="The step switcher with a pen step and a blade step, the other step dimmed on the mat (placeholder until the screenshot is ready)">
-          </picture>
-        </figure>
-      </div>
-    </section>
-
-    <!-- 3c. Stand-out feature: Bridges -->
-    <section id="bridges" aria-labelledby="bridges-title">
+    <!-- 4. Live outlines -->
+    <section id="outlines" aria-labelledby="outlines-title">
       <div class="wrap spot flip">
         <div class="spot-text">
-          <p class="eyebrow">Stencil bridges</p>
-          <h2 id="bridges-title">Keep the hole<br>in the doughnut.</h2>
-          <p>Cut a stencil and the middle of every O, A and B wants to fall out. Bridges keep those islands tied to the sheet.</p>
+          <p class="eyebrow">Live outlines</p>
+          <h2 id="outlines-title">Turn the number.<br>Watch it <span class="nw">grow.</span></h2>
+          <p>Give a design an outline and set the distance. Change it and the outline grows or shrinks right there on the mat. A sticker border in seconds.</p>
           <ol class="substeps">
-            <li><span class="step-num">01</span><div><h3>Draw a bridge.</h3><p>It snaps to your shapes, Shift keeps it to 15 degree steps, and it is 2 mm wide unless you say otherwise. It only shows up where it crosses waste.</p></div></li>
-            <li><span class="step-num">02</span><div><h3>Or let Auto bridges do it.</h3><p>Pick the width, the direction and one or two bridges per island, and watch the live preview.</p></div></li>
-            <li><span class="step-num">03</span><div><h3>No floating islands.</h3><p>A check finds every piece that would drop out, before the blade finds it for you.</p></div></li>
+            <li><span class="step-num">01</span><div><h3>Outside, inside or both.</h3><p>With round corners for a soft sticker edge, or sharp ones when every point counts.</p></div></li>
+            <li><span class="step-num">02</span><div><h3>It sticks like Robin to Batman.</h3><p>Move, turn, resize or retrace the original and the outline comes along. It keeps its distance.</p></div></li>
+            <li><span class="step-num">03</span><div><h3>Cut the outline, not the art.</h3><p>The original shows greyed out and stays out of the cut, unless you want both. Select a few designs and one outline goes around all of them.</p></div></li>
           </ol>
         </div>
         <figure class="shot">
           <picture>
-            <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/auto-bridges-dark.svg">
-            <img src="assets/shots/auto-bridges-light.svg" width="1440" height="900" loading="lazy" alt="The Auto bridges tool card with its live preview on a lettering stencil (placeholder until the screenshot is ready)">
+            <source data-theme-source="dark" data-motion="reduce" media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="assets/shots/live-offset-dark.png">
+            <source data-theme-source="light" data-motion="reduce" media="(prefers-reduced-motion: reduce)" srcset="assets/shots/live-offset-light.png">
+            <source data-theme-source="dark" media="(prefers-color-scheme: dark)" srcset="assets/shots/live-offset-dark.webp" type="image/webp">
+            <img src="assets/shots/live-offset-light.webp" width="960" height="600" loading="lazy" alt="A planet sticker with a ringed planet and two sparkles. Its outline grows from 0.5 to 5 mm and swallows the sparkles, then shrinks back to 2 mm, while the Distance field in the Outline section counts along">
           </picture>
         </figure>
       </div>
     </section>
 
-    <!-- 3d. Stand-out feature: Machines and jobs -->
-    <section id="machines" class="alt" aria-labelledby="machines-title">
+    <!-- 5. Shape editing -->
+    <section id="shape-editing" class="alt" aria-labelledby="shapes-title">
       <div class="wrap spot">
         <div class="spot-text">
-          <p class="eyebrow">Machines and jobs</p>
-          <h2 id="machines-title">Send it.<br>Keep <span class="nw">working.</span></h2>
-          <p>Every plotter and every file target is a machine with its own queue, like printers. Send a job and go on with the next design. The Machines panel shows what each machine is doing, from anywhere in the app.</p>
+          <p class="eyebrow">Shape editing</p>
+          <h2 id="shapes-title">Step inside a design.<br>Move just <span class="nw">one shape.</span></h2>
+          <p>An SVG or a traced picture is one object full of shapes. Double-click it to go inside, pick one letter, star or hole and change only that. Done or Esc takes you back out.</p>
           <ol class="substeps">
-            <li><span class="step-num">01</span><div><h3>A check before the knife moves.</h3><p>Machine, mat, material and blade on one card. The cut starts with your click, or with a setting you turned on yourself.</p></div></li>
-            <li><span class="step-num">02</span><div><h3>Pause, resume, stop.</h3><p>Stop asks first. Quitting with jobs asks too, and the computer stays awake while a knife moves.</p></div></li>
-            <li><span class="step-num">03</span><div><h3>Your plotter, even if FlatCraft can't drive it.</h3><p>Export machines write files for Cricut Design Space, Silhouette Studio Basic and ScanNCut. The jobs list keeps every job.</p></div></li>
+            <li><span class="step-num">01</span><div><h3>Move, resize, turn or hide.</h3><p>With the handles or the Position and size fields. A hidden shape is not cut.</p></div></li>
+            <li><span class="step-num">02</span><div><h3>Changed your mind?</h3><p>Reset shape puts it back where the picture or file had it. Your edits stay when you trace again or reload, as long as the shapes still match.</p></div></li>
+            <li><span class="step-num">03</span><div><h3>Or break it apart, like Voltron.</h3><p>Break apart makes separate objects, one per shape, kept together in a group. Holes stay with their shape, so the cut does not change.</p></div></li>
           </ol>
         </div>
         <figure class="shot">
           <picture>
-            <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/machines-dark.png">
-            <img src="assets/shots/machines-light.png" width="1440" height="900" loading="lazy" alt="The Machines panel next to the Cut screen: a test machine cutting at 42 % with a job queued behind it, a Cameo 2 that is not connected, File Output and a Cricut export machine">
+            <source data-theme-source="dark" data-motion="reduce" media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="assets/shots/shape-edit-dark.png">
+            <source data-theme-source="light" data-motion="reduce" media="(prefers-reduced-motion: reduce)" srcset="assets/shots/shape-edit-light.png">
+            <source data-theme-source="dark" media="(prefers-color-scheme: dark)" srcset="assets/shots/shape-edit-dark.webp" type="image/webp">
+            <img src="assets/shots/shape-edit-light.webp" width="960" height="600" loading="lazy" alt="The stencil sample with the letters CUT. A double-click goes inside the object with the T picked, and the banner reads Stencil, Shape 3, with Done. The T is dragged up and to the right on its own, and its cut lines follow">
           </picture>
         </figure>
       </div>
     </section>
-    <!-- 4. Agents -->
+
+    <!-- 6. Snapping -->
+    <section id="snapping" aria-labelledby="snapping-title">
+      <div class="wrap spot flip">
+        <div class="spot-text">
+          <p class="eyebrow">Snapping</p>
+          <h2 id="snapping-title">Drag it close.<br>It clicks <span class="nw">into place.</span></h2>
+          <p>Snap lines things up while you drag, and thin guide lines show what it found. Click, like a LEGO brick.</p>
+          <ol class="substeps">
+            <li><span class="step-num">01</span><div><h3>Six things to snap to.</h3><p>The mat grid, the centres and edges of other objects, the mat's edges, equal gaps in a row and matching sizes. Switch each one on or off.</p></div></li>
+            <li><span class="step-num">02</span><div><h3>Guides show what clicked.</h3><p>A line marks the edge or centre it lined up with, and gap markers show the equal spacing in mm.</p></div></li>
+            <li><span class="step-num">03</span><div><h3>Freestyle when you want it.</h3><p>Start the drag, then hold Cmd (Ctrl on Windows and Linux) to place freely. Let go of the key and it snaps again.</p></div></li>
+          </ol>
+        </div>
+        <figure class="shot">
+          <picture>
+            <source data-theme-source="dark" data-motion="reduce" media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="assets/shots/snap-dark.png">
+            <source data-theme-source="light" data-motion="reduce" media="(prefers-reduced-motion: reduce)" srcset="assets/shots/snap-light.png">
+            <source data-theme-source="dark" media="(prefers-color-scheme: dark)" srcset="assets/shots/snap-dark.webp" type="image/webp">
+            <img src="assets/shots/snap-light.webp" width="960" height="600" loading="lazy" alt="Three gift tags. Two sit in a row, and the third is dragged in from below. Near the row it jumps into place, with guide lines along the tops, centres and bottoms and two 12 mm equal gap markers">
+          </picture>
+        </figure>
+      </div>
+    </section>
+
+    <!-- 7. Agents -->
     <section id="agents" class="agents" aria-labelledby="agents-title">
       <div class="wrap agents-grid">
         <div>
@@ -321,145 +389,30 @@
       </div>
     </section>
 
-    <!-- 5. Tools -->
-    <section id="tools" aria-labelledby="tools-title">
-      <div class="wrap">
-        <div class="section-head">
-          <h2 id="tools-title">Import, write, offset and snap.</h2>
-        </div>
-        <div class="cards cards-3">
-          <article class="card">
-            <picture>
-              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/trace-dark.png">
-              <img src="assets/shots/trace-light.png" width="800" height="500" loading="lazy" alt="The Trace dialog with its live preview of a rocket traced from a picture">
-            </picture>
-            <div class="card-body">
-              <h3>Import and trace.</h3>
-              <p>SVG in px, mm or inches at the right size. PNG, JPEG, WebP and GIF become cut lines, without the dust specks.</p>
-            </div>
-          </article>
-          <article class="card">
-            <picture>
-              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/text-dark.svg">
-              <img src="assets/shots/text-light.svg" width="800" height="500" loading="lazy" alt="A text object in a system font, drawn as an outline and as a centre line (placeholder)">
-            </picture>
-            <div class="card-body">
-              <h3>Text in your own fonts.</h3>
-              <p>Any installed font, editable while it is text. Cut it as an outline or draw it as a centre line with a pen. Single-line pen fonts are spotted and drawn once per stroke. The outlines are saved, so the project opens on any computer.</p>
-            </div>
-          </article>
-          <article class="card">
-            <picture>
-              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/offset-dark.png">
-              <img src="assets/shots/offset-light.png" width="800" height="500" loading="lazy" alt="A traced rocket with a 3 mm sticker outline around it; the rocket shows greyed out and the inspector shows the outline's settings in its Outline section">
-            </picture>
-            <div class="card-body">
-              <h3>Offset that follows.</h3>
-              <p>Outside, inside or both, with round or sharp corners. The offset sticks to its source like Robin to Batman, and the source stays out of the cut. One contour around a whole selection makes a sticker.</p>
-            </div>
-          </article>
-          <article class="card">
-            <picture>
-              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/mat-dark.png">
-              <img src="assets/shots/mat-light.png" width="800" height="500" loading="lazy" alt="A rocket dragged into a row on the mat, with guide lines and two equal gap markers of 40.1 mm showing what it snapped to">
-            </picture>
-            <div class="card-body">
-              <h3>Snap to what matters.</h3>
-              <p>The mat grid, object centres and edges, the mat's edges, equal gaps in a row and matching sizes. One switch, a choice per target, a key you press once the drag has started to skip it (let go and it snaps again), and guide lines that show what clicked.</p>
-            </div>
-          </article>
-          <article class="card">
-            <picture>
-              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/weeding-dark.png">
-              <img src="assets/shots/weeding-light.png" width="800" height="500" loading="lazy" alt="The iron-on shirt sample in Cut, mirrored, with a weed box and weed lines around the letters">
-            </picture>
-            <div class="card-body">
-              <h3>Weeding planned.</h3>
-              <p>A weed box and weed lines, so the waste vinyl peels off in strips instead of in tears.</p>
-            </div>
-          </article>
-          <article class="card">
-            <picture>
-              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/materials-dark.png">
-              <img src="assets/shots/materials-light.png" width="800" height="500" loading="lazy" alt="The material database on the Materials page of Settings, with speed, force and passes of a material">
-            </picture>
-            <div class="card-body">
-              <h3>A material database.</h3>
-              <p>Every material sits on a cut-resistance scale from 0 to 1, and FlatCraft turns that into force and speed for your kind of machine. Found a setting that works for something new? One click opens a ready GitHub issue to share it.</p>
-            </div>
-          </article>
-        </div>
-        <ul class="also" aria-label="Also inside">
-          <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#flask-conical"/></svg><a href="#test-patterns">Test patterns that tell you what to change</a></li>
-          <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#lightbulb"/></svg>A hover card on every button, in plain words</li>
-          <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#layers"/></svg>Several jobs per project, each with its own device</li>
-          <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#square-dashed"/></svg>Double-click a design to move or hide one shape, or break it apart like Voltron</li>
-        </ul>
-      </div>
-    </section>
-
-    <!-- 6. Under the hood: the knife simulator -->
-    <section id="simulator" class="alt" aria-labelledby="sim-title">
+    <!-- 8. Machines and jobs -->
+    <section id="machines" aria-labelledby="machines-title">
       <div class="wrap spot">
-        <figure class="diagram">
-          <svg viewBox="40 20 440 290" role="img" aria-labelledby="diagram-title diagram-desc">
-            <title id="diagram-title">How a drag knife trails its holder</title>
-            <desc id="diagram-desc">An L-shaped line is the cut. The holder runs d ahead of the tip on the same line; at a corner it passes the corner by d and swings on an arc around it while the tip stays on the corner.</desc>
-            <defs>
-              <pattern id="dgrid" width="20" height="20" patternUnits="userSpaceOnUse">
-                <path d="M20 0H0V20" fill="none" class="d-grid"/>
-              </pattern>
-            </defs>
-            <rect x="40" y="20" width="440" height="290" fill="url(#dgrid)"/>
-            <!-- The cut: the line the blade tip has to follow. -->
-            <path d="M80 290V100H300" class="d-cut"/>
-            <!-- The holder centre: d ahead of the tip, a quarter arc of radius d around the corner. -->
-            <path d="M80 254V64A36 36 0 0 1 116 100H336" class="d-holder-path"/>
-            <!-- The radius d during the swivel. -->
-            <path d="M80 100L105.46 74.54" class="d-radius"/>
-            <!-- On the straight edge: tip, holder and the d between them. -->
-            <circle cx="80" cy="220" r="5" class="d-tip"/>
-            <circle cx="80" cy="184" r="5" class="d-holder"/>
-            <path d="M92 184H100M96 184V220M92 220H100" class="d-dim"/>
-            <text x="104" y="207" class="d-d">d</text>
-            <!-- At the corner: tip on the corner, holder arriving above and leaving to the right. -->
-            <circle cx="80" cy="64" r="5" class="d-holder"/>
-            <circle cx="116" cy="100" r="5" class="d-holder"/>
-            <circle cx="80" cy="100" r="5" class="d-tip"/>
-            <!-- At the end. -->
-            <circle cx="336" cy="100" r="5" class="d-holder"/>
-            <circle cx="300" cy="100" r="5" class="d-tip"/>
-            <g class="d-label">
-              <text x="130" y="42">the holder swings around the</text>
-              <text x="130" y="62">corner, the tip stays on it</text>
-              <text x="296" y="130" text-anchor="end">blade tip</text>
-              <text x="322" y="130">holder centre</text>
-              <text x="130" y="198">the tip trails the holder</text>
-              <text x="130" y="218">by the blade offset</text>
-              <text x="130" y="268">offset: about 0.25 mm,</text>
-              <text x="130" y="288">drawn much bigger</text>
-            </g>
-          </svg>
-          <figcaption>A drag knife works like a caster wheel: the tip trails the holder. The thin solid magenta line is the cut, the thick dashed teal line is the holder centre. Drawing not to scale.</figcaption>
-        </figure>
         <div class="spot-text">
-          <h2 id="sim-title">A knife simulator,<br>measured not guessed.</h2>
-          <p>FlatCraft follows the blade tip along the planned path, checks how far it strays and grades the job. The worst spots show up on the mat, and a quiet check speaks up only when a job is worth a look.</p>
-          <figure class="quote">
-            <blockquote><p>"Failure is always an option."</p></blockquote>
-            <figcaption>- <cite>Adam Savage</cite></figcaption>
-            <p class="quote-after">A ruined sheet of vinyl doesn't have to be.</p>
-          </figure>
-          <ul class="rules-mini" aria-label="Safety rules">
-            <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#shield-check"/></svg>No commands that change a plotter's factory calibration</li>
-            <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#ruler"/></svg>The blade offset is corrected in one place, never twice</li>
-          </ul>
+          <p class="eyebrow">Machines and jobs</p>
+          <h2 id="machines-title">Send it.<br>Keep <span class="nw">working.</span></h2>
+          <p>Every plotter and every file target is a machine with its own queue, like printers. Send a job and go on with the next design. The Machines panel shows what each machine is doing, from anywhere in the app.</p>
+          <ol class="substeps">
+            <li><span class="step-num">01</span><div><h3>A check before the knife moves.</h3><p>Machine, mat, material and blade on one card. The cut starts with your click, or with a setting you turned on yourself.</p></div></li>
+            <li><span class="step-num">02</span><div><h3>Pause, resume, stop.</h3><p>Stop asks first. Quitting with jobs asks too, and the computer stays awake while a knife moves.</p></div></li>
+            <li><span class="step-num">03</span><div><h3>Your plotter, even if FlatCraft can't drive it.</h3><p>Export machines write files for Cricut Design Space, Silhouette Studio Basic and ScanNCut. The jobs list keeps every job.</p></div></li>
+          </ol>
         </div>
+        <figure class="shot">
+          <picture>
+            <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/machines-dark.png">
+            <img src="assets/shots/machines-light.png" width="1440" height="900" loading="lazy" alt="The Machines panel next to the Cut screen: a test machine cutting at 42 % with a job queued behind it, a Cameo 2 that is not connected, File Output and a Cricut export machine">
+          </picture>
+        </figure>
       </div>
     </section>
 
-    <!-- 6b. Test patterns -->
-    <section id="test-patterns" aria-labelledby="tests-title">
+    <!-- 9. Test patterns -->
+    <section id="test-patterns" class="alt" aria-labelledby="tests-title">
       <div class="wrap">
         <div class="section-head">
           <h2 id="tests-title">The test cut,<br>minus the excuses.</h2>
@@ -531,7 +484,107 @@
       </div>
     </section>
 
-    <!-- 7. Samples -->
+    <!-- 10. Tools -->
+    <section id="tools" aria-labelledby="tools-title">
+      <div class="wrap">
+        <div class="section-head">
+          <h2 id="tools-title">Trace, write, weed and dial it in.</h2>
+        </div>
+        <div class="cards cards-2">
+          <article class="card">
+            <picture>
+              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/trace-dark.png">
+              <img src="assets/shots/trace-light.png" width="800" height="500" loading="lazy" alt="The Trace dialog with its live preview of a rocket traced from a picture">
+            </picture>
+            <div class="card-body">
+              <h3>Import and trace.</h3>
+              <p>SVG in px, mm or inches at the right size. PNG, JPEG, WebP and GIF become cut lines, without the dust specks.</p>
+            </div>
+          </article>
+          <article class="card">
+            <picture>
+              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/text-dark.svg">
+              <img src="assets/shots/text-light.svg" width="800" height="500" loading="lazy" alt="A text object in a system font, drawn as an outline and as a centre line (placeholder)">
+            </picture>
+            <div class="card-body">
+              <h3>Text in your own fonts.</h3>
+              <p>Any installed font, editable while it is text. Cut it as an outline or draw it as a centre line with a pen. Single-line pen fonts are spotted and drawn once per stroke. The outlines are saved, so the project opens on any computer.</p>
+            </div>
+          </article>
+          <article class="card">
+            <picture>
+              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/weeding-dark.png">
+              <img src="assets/shots/weeding-light.png" width="800" height="500" loading="lazy" alt="The iron-on shirt sample in Cut, mirrored, with a weed box and weed lines around the letters">
+            </picture>
+            <div class="card-body">
+              <h3>Weeding planned.</h3>
+              <p>A weed box and weed lines, so the waste vinyl peels off in strips instead of in tears.</p>
+            </div>
+          </article>
+          <article class="card">
+            <picture>
+              <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/materials-dark.png">
+              <img src="assets/shots/materials-light.png" width="800" height="500" loading="lazy" alt="The material database on the Materials page of Settings, with speed, force and passes of a material">
+            </picture>
+            <div class="card-body">
+              <h3>A material database.</h3>
+              <p>Every material sits on a cut-resistance scale from 0 to 1, and FlatCraft turns that into force and speed for your kind of machine. Found a setting that works for something new? One click opens a ready GitHub issue to share it.</p>
+            </div>
+          </article>
+        </div>
+        <ul class="also" aria-label="Also inside">
+          <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#flask-conical"/></svg><a href="#test-patterns">Test patterns that tell you what to change</a></li>
+          <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#lightbulb"/></svg>A hover card on every button, in plain words</li>
+          <li><svg class="icon" aria-hidden="true"><use href="assets/icons/lucide.svg#layers"/></svg>Several jobs per project, each with its own device</li>
+        </ul>
+      </div>
+    </section>
+
+    <!-- 11. Steps (placeholder picture until the feature is built) -->
+    <section id="steps" class="alt" aria-labelledby="steps-title">
+      <div class="wrap spot">
+        <div class="spot-text">
+          <h2 id="steps-title"><span class="nw">Pen first.</span> <span class="nw">Blade second.</span> <span class="nw">One project.</span></h2>
+          <p>Split a job into steps, each with its own tool, material, force and speed. FlatCraft pauses between them and tells you what to swap.</p>
+          <ol class="substeps">
+            <li><span class="step-num">01</span><div><h3>Draw, then cut.</h3><p>Write the numbers with a pen, swap to the blade, cut the stars around them.</p></div></li>
+            <li><span class="step-num">02</span><div><h3>Cut, weed, tape, cut again.</h3><p>Cut the vinyl, weed it, put on transfer tape, then cut the outlines.</p></div></li>
+            <li><span class="step-num">03</span><div><h3>One shape, many steps.</h3><p>An object can sit in several steps and stays linked. Move it once and every step follows.</p></div></li>
+          </ol>
+          <p class="spot-note">The step switcher shows one step and dims the rest, so stacked shapes stay easy to grab. In Cut, a pause card says exactly what to change before you press on.</p>
+        </div>
+        <figure class="shot">
+          <picture>
+            <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/steps-dark.svg">
+            <img src="assets/shots/steps-light.svg" width="1440" height="900" loading="lazy" alt="The step switcher with a pen step and a blade step, the other step dimmed on the mat (placeholder until the screenshot is ready)">
+          </picture>
+        </figure>
+      </div>
+    </section>
+
+    <!-- 12. Bridges (placeholder picture until the feature is built) -->
+    <section id="bridges" aria-labelledby="bridges-title">
+      <div class="wrap spot flip">
+        <div class="spot-text">
+          <p class="eyebrow">Stencil bridges</p>
+          <h2 id="bridges-title">Keep the hole<br>in the doughnut.</h2>
+          <p>Cut a stencil and the middle of every O, A and B wants to fall out. Bridges keep those islands tied to the sheet.</p>
+          <ol class="substeps">
+            <li><span class="step-num">01</span><div><h3>Draw a bridge.</h3><p>It snaps to your shapes, Shift keeps it to 15 degree steps, and it is 2 mm wide unless you say otherwise. It only shows up where it crosses waste.</p></div></li>
+            <li><span class="step-num">02</span><div><h3>Or let Auto bridges do it.</h3><p>Pick the width, the direction and one or two bridges per island, and watch the live preview.</p></div></li>
+            <li><span class="step-num">03</span><div><h3>No floating islands.</h3><p>A check finds every piece that would drop out, before the blade finds it for you.</p></div></li>
+          </ol>
+        </div>
+        <figure class="shot">
+          <picture>
+            <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/auto-bridges-dark.svg">
+            <img src="assets/shots/auto-bridges-light.svg" width="1440" height="900" loading="lazy" alt="The Auto bridges tool card with its live preview on a lettering stencil (placeholder until the screenshot is ready)">
+          </picture>
+        </figure>
+      </div>
+    </section>
+
+    <!-- 13. Samples -->
     <section id="samples" class="alt" aria-labelledby="samples-title">
       <div class="wrap">
         <div class="section-head">
@@ -575,7 +628,7 @@
       </div>
     </section>
 
-    <!-- 8. Latest release -->
+    <!-- 14. Latest release -->
     <section id="release" aria-labelledby="release-title">
       <div class="wrap release">
         <div>
@@ -595,7 +648,7 @@
       </div>
     </section>
 
-    <!-- 9. Contribute -->
+    <!-- 15. Contribute -->
     <section id="contribute" class="alt" aria-labelledby="contribute-title">
       <div class="wrap">
         <div class="section-head">
@@ -623,7 +676,7 @@
       </div>
     </section>
 
-    <!-- 10. Download and install -->
+    <!-- 16. Download and install -->
     <section id="download" aria-labelledby="download-title">
       <div class="wrap">
         <div class="section-head">
@@ -737,7 +790,7 @@ cargo build --release
         <div>
           <h2>Product</h2>
           <ul>
-            <li><a href="#features">Features</a></li>
+            <li><a href="#simulator">Features</a></li>
             <li><a href="#download">Downloads</a></li>
             <li><a href="https://github.com/jordiboehme/flatcraft/releases">Releases</a></li>
           </ul>
