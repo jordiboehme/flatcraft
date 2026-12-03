@@ -1903,6 +1903,8 @@ impl FlatCraftApp {
                     .filter_map(Value::as_str)
                     .collect();
                 if !cleared.is_empty() {
+                    // The revision of the document the material was set
+                    // on, which need not be the active one.
                     let (revision, name) = {
                         let s = lock(&self.session);
                         let id = result["material_id"].as_str().unwrap_or_default();
@@ -1910,17 +1912,18 @@ impl FlatCraftApp {
                             .profiles
                             .material(id)
                             .map_or_else(|_| id.to_string(), |m| m.name.clone());
-                        (s.doc().revision(), name)
+                        let revision = s.doc_index(doc_id).ok().map(|i| s.docs[i].revision());
+                        (revision, name)
                     };
-                    self.toast(
-                        Toast::info(materials::material_toast(&cleared, &name)).with_action(
-                            toasts::ToastAction::Undo {
-                                doc_id,
-                                revision,
-                                card: toasts::UNDO_MATERIAL_CARD,
-                            },
-                        ),
-                    );
+                    let toast = Toast::info(materials::material_toast(&cleared, &name));
+                    self.toast(match revision {
+                        Some(revision) => toast.with_action(toasts::ToastAction::Undo {
+                            doc_id,
+                            revision,
+                            card: toasts::UNDO_MATERIAL_CARD,
+                        }),
+                        None => toast,
+                    });
                 }
             }
             "object.reload" => {

@@ -244,6 +244,43 @@ fn the_troubleshooter_cuts_the_test() {
     listed.sort_unstable();
     listed.dedup();
     assert_eq!(listed, [id]);
+    // The test went through but did not cut right: the helper offers the
+    // next test again, and it lands on a fresh spot, not on the cut one.
+    // A person looks at the test for longer than Send's short pause.
+    app_mut(&mut h).ui.cut.sent_at = None;
+    open_from_send(&mut h);
+    pick(&mut h, Symptom::NotThrough);
+    h.get_by_role_and_label(Role::Button, label).scroll_to_me();
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, label).click();
+    h.run_plan();
+    let peel_tests = |s: &flatcraft_mcp::SharedSession| -> Vec<(u64, kurbo::Rect)> {
+        let st = s.lock().unwrap();
+        st.doc()
+            .document
+            .objects
+            .iter()
+            .filter(|o| o.test_pattern.is_some())
+            .map(|o| (o.id.0, flatcraft_engine::commands::placed_frame(o).unwrap()))
+            .collect()
+    };
+    let both = peel_tests(&s);
+    assert_eq!(both.len(), 2, "a second peel test was added");
+    let (new, new_page) = *both.iter().find(|(i, _)| *i != id).unwrap();
+    let old_page = both.iter().find(|(i, _)| *i == id).unwrap().1;
+    let x = old_page.intersect(new_page);
+    assert!(
+        x.width() <= 0.0 || x.height() <= 0.0,
+        "{old_page:?} {new_page:?}"
+    );
+    wait_until(&mut h, |_| {
+        !s.lock()
+            .unwrap()
+            .doc()
+            .document
+            .get(flatcraft_core::document::ObjectId(new))
+            .is_some_and(|o| o.cut_alone)
+    });
 }
 
 /// On a full mat the troubleshooter's Cut the test is dimmed, and its

@@ -1886,13 +1886,30 @@ fn draw_pattern_drag(
     }
     let labels = flatcraft_engine::patterns::number_labels(tp, &layout);
     let at = kurbo::Affine::translate(page.origin().to_vec2());
-    paint_numbers(painter, view, t.text_dim, &labels, at);
+    let colour = t.text_dim.gamma_multiply(number_fade(snap, o));
+    paint_numbers(painter, view, colour, &labels, at);
+}
+
+/// How much a test pattern's numbers fade, the way [`draw_objects`]
+/// fades the pattern itself: faint (0.35) while it waits outside the
+/// object being edited or is greyed, dimmed (0.6) while it is not cut
+/// (skipped, or left out after Cut selected only), else not at all.
+/// Bright numbers on a dimmed pattern would read as "this is cut".
+pub(crate) fn number_fade(snap: &Snapshot, o: &super::prepare::ObjView) -> f32 {
+    let waits = snap.inside.as_ref().is_some_and(|v| v.id != o.id);
+    if waits || o.is_greyed() {
+        0.35
+    } else if o.is_cut() {
+        1.0
+    } else {
+        0.6
+    }
 }
 
 /// The number of each test of the test patterns shown, next to its test
 /// where the pattern keeps room for it (`patterns::number_labels`). The
-/// numbers are never cut: they are only painted, in the dim text colour,
-/// about `patterns::NUMBER_MM` high at any zoom (part of the drawing, like
+/// numbers are never cut: they are only painted, in the dim text colour
+/// (faded with the pattern, [`number_fade`]), about `patterns::NUMBER_MM` high at any zoom (part of the drawing, like
 /// the mat), so nothing picks them and no job or simulation holds them.
 /// `only_cut` leaves out patterns that are not cut (the Cut view draws
 /// only what is cut). `hidden` is a pattern being sized: its numbers
@@ -1919,7 +1936,8 @@ pub(crate) fn draw_pattern_numbers(
             flatcraft_engine::patterns::number_labels(tp, &flatcraft_engine::patterns::layout(tp));
         let at = extra(o.id).unwrap_or(kurbo::Affine::IDENTITY)
             * kurbo::Affine::translate(page.origin().to_vec2());
-        paint_numbers(painter, view, t.text_dim, &labels, at);
+        let colour = t.text_dim.gamma_multiply(number_fade(snap, o));
+        paint_numbers(painter, view, colour, &labels, at);
     }
 }
 

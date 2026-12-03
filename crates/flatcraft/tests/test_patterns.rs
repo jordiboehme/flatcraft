@@ -1614,6 +1614,41 @@ fn test_numbers_are_drawn_next_to_each_test_and_never_cut() {
     );
 }
 
+/// A pattern drawn dimmed (skipped, or left out after Cut selected only)
+/// has its numbers dimmed with it: bright numbers would read as cut.
+#[test]
+fn test_numbers_fade_with_a_pattern_that_is_not_cut() {
+    for left_out in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, mut h, id) = pattern_window(&dir, |s, id| {
+            if left_out {
+                let r = run(s, "job.send", json!({ "ids": [id] }));
+                assert_eq!(r["state"], "done", "{r}");
+            } else {
+                run(s, "object.set_cut", json!({ "ids": [id], "cut": false }));
+            }
+        });
+        {
+            let st = s.lock().unwrap();
+            let o = st
+                .doc()
+                .document
+                .get(flatcraft_core::document::ObjectId(id))
+                .unwrap();
+            assert_eq!((o.cut_enabled, o.cut_alone), (left_out, left_out));
+        }
+        let page = page_of(&s, id);
+        let v = view_around(&mut h, page);
+        let shown = painted_numbers(&h, on_screen(&v, page));
+        assert!(!shown.is_empty());
+        let faded = app(&h).tokens.text_dim.gamma_multiply(0.6);
+        assert!(
+            shown.iter().all(|(_, _, c)| *c == faded),
+            "left out {left_out}: {shown:?}"
+        );
+    }
+}
+
 #[test]
 fn test_numbers_follow_the_live_page_while_a_side_is_dragged() {
     let dir = tempfile::tempdir().unwrap();
