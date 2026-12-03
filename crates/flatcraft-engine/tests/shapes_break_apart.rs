@@ -89,6 +89,42 @@ fn assert_same_lines(a: &[Vec<Point>], b: &[Vec<Point>], what: &str) {
     assert_on_lines(b, a, &format!("{what}, after"));
 }
 
+/// The length of all lines of `lines`, in mm.
+fn total_length(lines: &[Vec<Point>]) -> f64 {
+    lines
+        .iter()
+        .flat_map(|l| l.windows(2).map(|w| w[0].distance(w[1])))
+        .sum()
+}
+
+/// `a` and `b` are the same toolpaths: the same points
+/// ([`assert_same_lines`]), as many lines and the same length, so a line
+/// cut twice or an extra line along another one shows.
+fn assert_same_cut(a: &[Vec<Point>], b: &[Vec<Point>], what: &str) {
+    assert_same_lines(a, b, what);
+    assert_eq!(a.len(), b.len(), "{what}: toolpath count");
+    let (la, lb) = (total_length(a), total_length(b));
+    assert!(
+        (la - lb).abs() < 1e-3,
+        "{what}: length {la} before, {lb} after"
+    );
+}
+
+#[test]
+fn a_line_cut_twice_is_not_the_same_cut() {
+    let cut = vec![
+        vec![Point::new(0.0, 0.0), Point::new(10.0, 0.0)],
+        vec![Point::new(0.0, 5.0), Point::new(10.0, 5.0)],
+    ];
+    let mut twice = cut.clone();
+    twice.push(cut[0].clone());
+    // The same points: only the count and length tell them apart.
+    assert_same_lines(&cut, &twice, "twice");
+    let caught = std::panic::catch_unwind(|| assert_same_cut(&cut, &twice, "twice"));
+    assert!(caught.is_err());
+    assert_same_cut(&cut, &cut, "same");
+}
+
 /// Every non-empty ring of `a` has a ring in `b` with the same points
 /// within 1e-4 mm, each used once, and none is left over.
 fn assert_same_rings(a: &[Vec<Point>], b: &[Vec<Point>], what: &str) {
@@ -183,11 +219,14 @@ fn check_cut_kept(s: &mut Session, id: u64) -> u64 {
                 with_line.extend(placed_rings(s, parts[2]));
                 assert_on_lines(&cut, &after, &format!("{what}, before"));
                 assert_on_lines(&after, &with_line, &format!("{what}, after"));
+                assert_eq!(after.len(), with_line.len(), "{what}: toolpath count");
+                let (la, lb) = (total_length(&with_line), total_length(&after));
+                assert!((la - lb).abs() < 1e-3, "{what}: length {la}, {lb} after");
             } else {
-                assert_same_lines(&cut, &cut_lines(s), &what);
+                assert_same_cut(&cut, &cut_lines(s), &what);
             }
             if let Some(weeds) = weeds {
-                assert_same_lines(&weeds, &weed_paths(s), &format!("{what}: weed"));
+                assert_same_cut(&weeds, &weed_paths(s), &format!("{what}: weed"));
             }
             assert_same_rings(&rings, &rings_of(s, &parts), &what);
             if !(weed && mode == "visible_outline") {
