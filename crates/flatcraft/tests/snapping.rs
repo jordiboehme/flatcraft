@@ -1547,3 +1547,174 @@ fn snap_texts_have_no_em_dash() {
         assert!(!s.card().contains('\u{2014}'), "{s:?}");
     }
 }
+
+/// A linked outline 3 mm around `ids` (one around all of them), its id.
+fn outline(s: &SharedSession, ids: &[u64]) -> u64 {
+    let r = s
+        .lock()
+        .unwrap()
+        .execute(
+            "object.offset",
+            json!({ "ids": ids, "distance_mm": 3, "one_outline": true }),
+            Origin::User,
+        )
+        .unwrap();
+    r["created"][0].as_u64().unwrap()
+}
+
+/// Whether a line of this frame comes from one of `ids`.
+fn lines_from(h: &AppHarness, ids: &[u64]) -> bool {
+    app(h)
+        .ui
+        .prepare
+        .snap_matches
+        .iter()
+        .any(|m| matches!(m.line.source, flatcraft_engine::snapping::Source::Object(id) if ids.contains(&id)))
+}
+
+#[test]
+fn a_sticker_snaps_by_its_outline() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s); // 20..70
+    let o = outline(&s, &[a]); // 17..73
+    let b = square_moved(&s, 155.0, 0.0); // left edge at 175
+    select(&s, &[a]);
+    let (mut h, v) = rig(&dir, s.clone(), kurbo::Point::new(120.0, 45.0));
+    only(
+        &mut h,
+        Targets {
+            object_edges: true,
+            ..NONE
+        },
+    );
+    // The outline's right edge to 173, 2 mm short of b: it snaps to 175.
+    drag_to(&mut h, mm(&v, 45.0, 45.0), mm(&v, 145.0, 45.0));
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    let offset = match &app(&h).ui.prepare.drag {
+        Some(flatcraft::ui::prepare::Drag::Move {
+            start,
+            current,
+            offset,
+            ..
+        }) => *current - *start + *offset,
+        d => panic!("{d:?}"),
+    };
+    let shown = snap.box_of(&[o]).unwrap() + offset;
+    drop_at(&mut h, mm(&v, 145.0, 45.0));
+    assert!(near(bounds(&s, o).x1, 175.0), "{:?}", bounds(&s, o));
+    assert!(
+        near(bounds(&s, o).x1, shown.x1),
+        "the drop is what the guides showed"
+    );
+    assert!(near(bounds(&s, a).x0, 122.0), "{:?}", bounds(&s, a));
+    let _ = b;
+}
+
+#[test]
+fn an_outline_of_the_dragged_source_is_no_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, a, mut h, v) = square(&dir);
+    let o = outline(&s, &[a]);
+    select(&s, &[a]);
+    only(
+        &mut h,
+        Targets {
+            object_edges: true,
+            object_centres: true,
+            ..NONE
+        },
+    );
+    // 72.5 would line up with the outline's old right edge, 73.
+    drag_to(&mut h, mm(&v, 45.0, 45.0), mm(&v, 47.5, 45.0));
+    assert!(
+        !lines_from(&h, &[a, o]),
+        "{:?}",
+        app(&h).ui.prepare.snap_matches
+    );
+    drop_at(&mut h, mm(&v, 47.5, 45.0));
+}
+
+#[test]
+fn a_dragged_outline_takes_its_source_out_of_the_targets() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, a, mut h, v) = square(&dir);
+    let o = outline(&s, &[a]); // 17..73
+    only(
+        &mut h,
+        Targets {
+            object_edges: true,
+            ..NONE
+        },
+    );
+    // Pressed on the ring, outside the square: the outline is picked. Its
+    // left edge to 19, 1 mm short of the source's old left edge.
+    drag_to(&mut h, mm(&v, 18.5, 45.0), mm(&v, 20.5, 45.0));
+    assert!(
+        !lines_from(&h, &[a, o]),
+        "{:?}",
+        app(&h).ui.prepare.snap_matches
+    );
+    drop_at(&mut h, mm(&v, 20.5, 45.0));
+    assert!(near(bounds(&s, o).x0, 19.0), "{:?}", bounds(&s, o));
+    assert!(near(bounds(&s, a).x0, 22.0), "the source moves along");
+}
+
+#[test]
+fn an_outline_that_stays_is_a_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s); // 20..70
+    let b = square_moved(&s, 120.0, 0.0); // 140..190
+    let ob = outline(&s, &[b]); // 137..193
+    select(&s, &[a]);
+    let (mut h, v) = rig(&dir, s.clone(), kurbo::Point::new(100.0, 45.0));
+    only(
+        &mut h,
+        Targets {
+            object_edges: true,
+            ..NONE
+        },
+    );
+    // a's right edge to 135, 2 mm short of the outline's left edge.
+    drag(
+        &mut h,
+        mm(&v, 45.0, 45.0),
+        mm(&v, 110.0, 45.0),
+        Modifiers::NONE,
+    );
+    assert!(
+        near(bounds(&s, a).x1, 137.0),
+        "{:?} {:?}",
+        bounds(&s, a),
+        bounds(&s, ob)
+    );
+}
+
+#[test]
+fn an_outline_of_a_partly_dragged_pair_is_no_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s); // 20..70
+    let c = square_moved(&s, 0.0, 100.0); // 120..170 down
+    let o = outline(&s, &[a, c]); // 17..73 across
+    select(&s, &[a]);
+    let (mut h, v) = rig(&dir, s.clone(), kurbo::Point::new(45.0, 95.0));
+    only(
+        &mut h,
+        Targets {
+            object_edges: true,
+            ..NONE
+        },
+    );
+    // a's right edge to 72.5: the outline's 73 stays where it is only
+    // until the drop, which makes it again around the new place.
+    drag_to(&mut h, mm(&v, 45.0, 45.0), mm(&v, 47.5, 45.0));
+    assert!(
+        !lines_from(&h, &[o]),
+        "{:?}",
+        app(&h).ui.prepare.snap_matches
+    );
+    drop_at(&mut h, mm(&v, 47.5, 45.0));
+}

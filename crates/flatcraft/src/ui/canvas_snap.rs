@@ -42,9 +42,12 @@ pub struct SnapCache {
     pub index: TargetIndex,
     /// The box of each candidate by id, for the feedback of a frame.
     pub boxes: HashMap<u64, kurbo::Rect>,
-    /// The box of the dragged objects when the targets were built (as
+    /// The box of the dragged objects and what moves along with them
+    /// ([`Snapshot::followers`]) when the targets were built (as
     /// [`canvas::drag_box`] has it), so a move does not work it out again
-    /// every frame. Set by [`index`]; `None` from [`SnapCache::new`].
+    /// every frame. A resize snaps the edges of its own box instead (an
+    /// outline keeps its distance, it does not scale). Set by [`index`];
+    /// `None` from [`SnapCache::new`].
     pub start_box: Option<kurbo::Rect>,
 }
 
@@ -84,7 +87,8 @@ impl SnapCache {
 /// The targets of the drag of `dragged`: the cached ones, or new ones built
 /// and stored when the document, its revision, the dragged objects or the
 /// kind of drag differ. Every counted object goes in (a group's box needs
-/// all its members); the core then keeps what touches the visible canvas.
+/// all its members) except linked outlines that change with the drag; the
+/// core then keeps what touches the visible canvas and is not dragged.
 pub fn index(
     snap: &Snapshot,
     st: &mut PrepareState,
@@ -105,11 +109,26 @@ pub fn index(
     } else {
         BTreeSet::new()
     };
+    // What moves along: the sources of a dragged outline, and an outline
+    // all of whose sources move. None of it is a target, and a move snaps
+    // their box, so a sticker lines up by its border.
+    let moving = snap.followers(dragged);
+    // An outline only some of whose sources move stays put during the
+    // drag, but it is made again at the drop: its old box is no place to
+    // line up with either.
+    let remade: HashSet<u64> = moving
+        .iter()
+        .filter_map(|id| snap.links.by_source.get(id))
+        .flatten()
+        .copied()
+        .filter(|o| !moving.contains(o))
+        .collect();
     let boxes: Vec<(ObjectId, kurbo::Rect)> = snap
         .objects
         .iter()
         .filter(|o| counts_as_target(o))
         .filter(|o| !o.link_group.is_some_and(|g| links.contains(&g)))
+        .filter(|o| !remade.contains(&o.id))
         .filter_map(|o| Some((ObjectId(o.id), target_box(o)?)))
         .collect();
     // What lies under the rulers is not on screen.
@@ -120,7 +139,7 @@ pub fn index(
     let screen = r.is_positive().then(|| {
         kurbo::Rect::from_points(st.view.screen_to_mm(r.min), st.view.screen_to_mm(r.max))
     });
-    let ids: Vec<ObjectId> = dragged.iter().map(|id| ObjectId(*id)).collect();
+    let ids: Vec<ObjectId> = moving.iter().map(|id| ObjectId(*id)).collect();
     let candidates = snapping::candidates(&snap.tree, &boxes, &ids, screen);
     let mut cache = SnapCache::new(
         snap.doc_id,
@@ -129,7 +148,7 @@ pub fn index(
         resize,
         TargetIndex::new(candidates, snap.area),
     );
-    cache.start_box = canvas::drag_box(snap, dragged);
+    cache.start_box = canvas::drag_box(snap, &moving);
     let cache = Arc::new(cache);
     st.snap_cache = Some(Arc::clone(&cache));
     cache
@@ -225,9 +244,9 @@ pub fn forget(st: &mut PrepareState) {
     st.snap_matches.clear();
 }
 
-/// Snaps a move drag for this frame: the dragged box (the drag's own ids,
-/// as [`canvas::drag_box`] has it) moved by the pointer, snapped as one
-/// box. Writes the drag's `offset` and this frame's lines; while snapping
+/// Snaps a move drag for this frame: the dragged box (the drag's own ids
+/// and what moves along, see [`SnapCache::start_box`]) moved by the
+/// pointer, snapped as one box. Writes the drag's `offset` and this frame's lines; while snapping
 /// is not active, no offset and no lines.
 pub fn snap_move_drag(snap: &Snapshot, st: &mut PrepareState, mods: egui::Modifiers) {
     let Some(Drag::Move {
