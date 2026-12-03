@@ -1718,3 +1718,34 @@ fn an_outline_of_a_partly_dragged_pair_is_no_target() {
     );
     drop_at(&mut h, mm(&v, 47.5, 45.0));
 }
+
+#[test]
+fn a_stickers_guide_marks_the_outline_corners() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s); // 20..70
+    outline(&s, &[a]); // 17..73
+    // Left edge at 175, 30..80 down: too far for y to snap.
+    square_moved(&s, 155.0, 10.0);
+    select(&s, &[a]);
+    let (mut h, v) = rig(&dir, s.clone(), kurbo::Point::new(120.0, 45.0));
+    only(
+        &mut h,
+        Targets {
+            object_edges: true,
+            ..NONE
+        },
+    );
+    drag_to(&mut h, mm(&v, 45.0, 45.0), mm(&v, 145.0, 45.0));
+    // The guide at x = 175 ticks where the snapped box meets it: the
+    // outline's corners at y = 17 and 73, not the square's at 20 and 70.
+    let lines = teal_lines(&mut h);
+    let ticked_at = |y: f64| {
+        let p = mm(&v, 175.0, y);
+        lines
+            .iter()
+            .any(|l| (((l[0] + l[1].to_vec2()) / 2.0) - p).length() < 0.5)
+    };
+    assert!(ticked_at(17.0) && ticked_at(73.0), "{lines:?}");
+    drop_at(&mut h, mm(&v, 145.0, 45.0));
+}

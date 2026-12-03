@@ -244,6 +244,22 @@ pub fn forget(st: &mut PrepareState) {
     st.snap_matches.clear();
 }
 
+/// The box a move snaps this frame, where the snap put it: the box of the
+/// dragged objects and what moves along ([`SnapCache::start_box`]) moved
+/// by the pointer and the snap. `None` for any other drag.
+fn snapped_box(st: &PrepareState, cache: Option<&SnapCache>) -> Option<kurbo::Rect> {
+    let Some(Drag::Move {
+        start,
+        current,
+        offset,
+        ..
+    }) = &st.drag
+    else {
+        return None;
+    };
+    Some(cache?.start_box? + (*current - *start + *offset))
+}
+
 /// Snaps a move drag for this frame: the dragged box (the drag's own ids
 /// and what moves along, see [`SnapCache::start_box`]) moved by the
 /// pointer, snapped as one box. Writes the drag's `offset` and this frame's lines; while snapping
@@ -552,12 +568,12 @@ pub fn draw(
     if st.snap_matches.is_empty() {
         return;
     }
-    let Some(moving) = canvas::live_box(snap, st) else {
+    let cache = st.snap_cache.as_deref();
+    let Some(moving) = snapped_box(st, cache).or_else(|| canvas::live_box(snap, st)) else {
         return;
     };
     let pick = canvas::rgb(canvas::selection_colour(mat_rgb));
     let stroke = Stroke::new(metrics::HAIRLINE, pick);
-    let cache = st.snap_cache.as_deref();
     let target = |id: u64| cache.and_then(|c| c.boxes.get(&id).copied());
     let matches = &st.snap_matches;
 

@@ -458,8 +458,9 @@ fn grip_shown(grips: Grips, i: usize, screen: Rect) -> bool {
 /// The selection box as it is right now: during a drag, where the drag
 /// has it. The Position and size fields and the selection frame show it.
 pub fn live_box(snap: &Snapshot, st: &PrepareState) -> Option<kurbo::Rect> {
-    // A move shows the box it snaps: the drag's own objects (a deep pick
-    // drags one member while the selection may still be the group).
+    // A move shows the box of the drag's own objects (a deep pick drags
+    // one member while the selection may still be the group). The snap
+    // and its guides may use a larger box, when outlines move along.
     if let Some(Drag::Move {
         ids,
         start,
