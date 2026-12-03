@@ -246,6 +246,7 @@ fn model(h: &mut AppHarness, workspace: Workspace) -> MenuModel {
         can_redo: false,
         text_focused: false,
         send_ready: false,
+        selected_ready: false,
         recent: &[],
         modal: false,
     })

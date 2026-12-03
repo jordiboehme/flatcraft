@@ -445,6 +445,20 @@ pub enum Action {
         doc_id: u64,
         plotter_id: String,
     },
+    /// Cut selected only: a one-off send of the objects `ids` of this
+    /// document to the plotter `plotter_id` (`job.send` with `ids`).
+    /// Skip cutting stays as it is; a test pattern in it is left out of
+    /// the next full send once it is done.
+    SendSelected {
+        doc_id: u64,
+        plotter_id: String,
+        ids: Vec<u64>,
+    },
+    /// Put it back: the tests of this document that were cut on their own
+    /// go back into the next full send (`job.put_back`).
+    PutBack {
+        doc_id: u64,
+    },
     /// The Cut bar's Add: adds a machine of the plotter preset `preset_id`
     /// (`Machines::add`), saves it and picks it for the document `doc_id`.
     AddMachine {
@@ -871,6 +885,7 @@ impl FlatCraftApp {
             text_focused: ctx.text_edit_focused(),
             // The Send button's own gate: no item that the button dims.
             send_ready: snap.is_some_and(|sn| cut::send_gate(&self.ui.cut, sn).is_ok()),
+            selected_ready: snap.is_some_and(|sn| cut::selected_gate(&self.ui.cut, sn).is_ok()),
             recent: &recent,
             modal: modal_open(self),
         })
@@ -919,6 +934,22 @@ impl FlatCraftApp {
                     Action::Redo(active)
                 };
                 self.apply_one(ctx, a);
+            }
+            // Like the Send menu's item: only in Cut, and only while its
+            // gate lets it run (a late click does nothing).
+            Cmd::SendSelected => {
+                if self.ui.workspace != Workspace::Cut || text {
+                    return;
+                }
+                let snap = prepare::snapshot(self, ctx);
+                if cut::selected_gate(&self.ui.cut, &snap).is_ok() {
+                    let a = Action::SendSelected {
+                        doc_id: snap.doc_id,
+                        plotter_id: snap.job.plotter_id.clone(),
+                        ids: snap.selection.iter().copied().collect(),
+                    };
+                    self.apply_one(ctx, a);
+                }
             }
             Cmd::Cut => ctx.send_viewport_cmd(egui::ViewportCommand::RequestCut),
             Cmd::Copy => ctx.send_viewport_cmd(egui::ViewportCommand::RequestCopy),
@@ -1195,6 +1226,45 @@ impl FlatCraftApp {
             plotter_id,
             machine.as_deref(),
             planned,
+        ) {
+            Ok(id) => {
+                self.sends.watch(sends::Pending {
+                    id,
+                    doc_id,
+                    material,
+                });
+                self.pump_sends(ctx);
+            }
+            Err(e) => self.toast(Toast::error(person_text(&e))),
+        }
+    }
+
+    /// Cut selected only: a one-off send of the objects `ids` of `doc_id`
+    /// to the plotter `plotter_id`, like [`Self::send`]: nothing goes out
+    /// while Send rests, it goes to the machine picked in the Cut bar, and
+    /// it is always planned on the runner for the selection alone
+    /// ([`flatcraft_engine::unlocked::queue_window_send_only`]). A
+    /// refusal (a simulator, nothing selected is cut) is a toast.
+    fn send_selected(&mut self, ctx: &egui::Context, doc_id: u64, plotter_id: &str, ids: &[u64]) {
+        if self.send_rest(ctx, doc_id).is_some() {
+            return;
+        }
+        let material = lock(&self.session)
+            .docs
+            .iter()
+            .find(|d| d.id() == doc_id)
+            .map(|d| d.document.job.primary().material_id.clone());
+        let machine = self.ui.cut.machine_pick.get(&doc_id).map(|m| m.0.clone());
+        let ids = ids
+            .iter()
+            .map(|id| flatcraft_core::document::ObjectId(*id))
+            .collect();
+        match flatcraft_engine::unlocked::queue_window_send_only(
+            &self.session,
+            doc_id,
+            plotter_id,
+            machine.as_deref(),
+            ids,
         ) {
             Ok(id) => {
                 self.sends.watch(sends::Pending {
@@ -2258,6 +2328,17 @@ impl FlatCraftApp {
                 // a send to the simulator (a simulation is no test cut).
                 self.send(ctx, doc_id, &plotter_id);
                 self.fold_sent(ctx);
+            }
+            Action::SendSelected {
+                doc_id,
+                plotter_id,
+                ids,
+            } => {
+                self.send_selected(ctx, doc_id, &plotter_id, &ids);
+                self.fold_sent(ctx);
+            }
+            Action::PutBack { doc_id } => {
+                self.run_on(doc_id, "job.put_back", json!({}));
             }
             Action::SendKey(doc_id) => self.send_key(ctx, doc_id),
             Action::AskOutcome(entry) => {

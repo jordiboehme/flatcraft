@@ -108,6 +108,7 @@ fn no_ribbon_or_menu_entry_adds_the_sheet() {
             can_redo: false,
             text_focused: false,
             send_ready: false,
+            selected_ready: false,
             recent: &[],
             modal: false,
         });
@@ -893,6 +894,7 @@ fn every_way_to_turn_or_scale_a_pattern_is_dimmed() {
             can_redo: false,
             text_focused: false,
             send_ready: false,
+            selected_ready: false,
             recent: &[],
             modal: false,
         });

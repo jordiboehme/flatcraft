@@ -216,7 +216,9 @@ fn no_flicker_while_planned_again(widen: f32) {
     if widen > 0.0 {
         resize_cut_panel(&mut h, -widen);
     }
-    let room = h.get_by_label("Send to File Output").rect().width();
+    // The Send block: the main part and the Send menu's chevron.
+    let room = h.get_by_label("Send to File Output").rect().width()
+        + flatcraft::ui::metrics::SPLIT_CHEVRON;
     if widen > 0.0 {
         assert!((360.0..=420.0).contains(&room), "widened to {room}");
     }
@@ -1036,8 +1038,30 @@ fn send_is_the_one_filled_button_in_cut() {
         // The workspace tile's thin colour bar is no button.
         .filter(|(c, r)| *c == t.accent_cut && r.height() >= flatcraft::ui::metrics::ICON_BUTTON)
         .collect();
-    assert_eq!(filled.len(), 1, "{filled:?}");
-    assert!(filled[0].1.intersects(send), "{filled:?} is not {send:?}");
+    // The split button's two parts are one button to the eye: every
+    // filled rect lies in the Send block (the main part and the chevron
+    // that opens the Send menu), and the main part is filled.
+    let chevron = h
+        .get_by_role_and_label(Role::Button, flatcraft::ui::cut::SEND_MENU)
+        .rect();
+    assert!(
+        (chevron.left() - send.right()).abs() < 1.0,
+        "the chevron touches the main part: {chevron:?} {send:?}"
+    );
+    let block = send.union(chevron).expand(0.5);
+    assert_eq!(filled.len(), 2, "{filled:?}");
+    assert!(
+        filled.iter().all(|(_, r)| block.contains_rect(*r)),
+        "{filled:?} outside {block:?}"
+    );
+    assert!(
+        filled.iter().any(|(_, r)| r.intersects(send)),
+        "{filled:?} is not {send:?}"
+    );
+    assert!(
+        filled.iter().any(|(_, r)| r.intersects(chevron)),
+        "the chevron is filled too: {filled:?}"
+    );
     // Its text is the dark ink, never white.
     let texts = common::painted(&h);
     assert!(texts.iter().any(|s| matches!(s,

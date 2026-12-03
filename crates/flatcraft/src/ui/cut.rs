@@ -716,7 +716,8 @@ fn compact_send(
                     // A fixed slot, so the button does not jump when the
                     // line wraps differently.
                     send_line(ui, &line, &compact_lines(), w, &t);
-                    send_button(ui, snap, gate, w, &t, actions);
+                    let selected = selected_gate(&app.ui.cut, snap);
+                    send_button(ui, snap, gate, selected, w, &t, actions);
                     if app.ui.cut.sim_view {
                         let b = ui.add(
                             egui::Button::new(BACK_TO_JOB).min_size(Vec2::new(w, metrics::CONTROL)),
@@ -1153,13 +1154,22 @@ fn cut_body(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
             problem(ui, st, e, snap.doc_id, &t, actions);
             ui.add_space(metrics::SPACE_8);
         }
-        Some(Ok(job)) if hint_cards(ui, job, snap.doc_id, &t, actions) => {
+        Some(Ok(job)) if hint_cards(ui, job, snap, &t, actions) => {
             ui.add_space(metrics::SPACE_8);
         }
         Some(Ok(_)) | None => {}
     }
     quality_card(ui, st, snap, &t, actions);
     super::materials::iron_on_reminder(ui, snap, &t, actions);
+    // While nothing else is cut, the plan's own card says it (the issue
+    // `cut_alone`, with the same title and button).
+    let said = st
+        .issues
+        .iter()
+        .any(|i| i.code == flatcraft_engine::report::Code::CutAlone);
+    if !said {
+        super::materials::left_out_card(ui, snap, &t, actions);
+    }
     super::materials::test_cut_hint(ui, snap, &t, actions);
     guide_section(ui, snap, &t, actions);
     details_section(ui, st, snap, &t, actions);
@@ -1309,16 +1319,26 @@ fn guide_section(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Act
 fn hint_cards(
     ui: &mut Ui,
     job: &JobResult,
-    doc_id: u64,
+    snap: &Snapshot,
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) -> bool {
+    let doc_id = snap.doc_id;
+    // A test cut on its own has its own card with Put it back
+    // ([`super::materials::left_out_card`]).
+    let left_out: Vec<String> = snap
+        .objects
+        .iter()
+        .filter(|o| o.cut_alone)
+        .map(|o| flatcraft_engine::job::cut_alone_warning(&o.name))
+        .collect();
     let warnings: Vec<&String> = job
         .warnings
         .iter()
         .enumerate()
         .filter(|(i, _)| !job.covered_warnings.contains(i))
         .map(|(_, w)| w)
+        .filter(|w| !left_out.contains(w))
         .collect();
     for (i, w) in warnings.iter().enumerate() {
         if i > 0 {
@@ -1648,7 +1668,7 @@ fn send_block(ui: &mut Ui, st: &CutState, snap: &Snapshot, t: &Tokens, actions: 
     let w = ui.available_width();
     send_line(ui, &line, &SEND_LINES, w, t);
     ui.add_space(metrics::SPACE_4);
-    send_button(ui, snap, gate, w, t, actions);
+    send_button(ui, snap, gate, selected_gate(st, snap), w, t, actions);
 }
 
 /// The line under a Send button, `w` wide. It keeps the height of the
@@ -1720,7 +1740,223 @@ fn compact_lines() -> Vec<&'static str> {
 /// in the cut magenta with dark text while it can be pressed, a plain
 /// dimmed button with its reason in the card while it cannot. The Cut
 /// panel and the compact Send of a narrow window both use it.
+///
+/// It is a split button: the main part sends (`gate`), the chevron part
+/// on its right opens the Send menu ([`send_menu`], `selected` is Cut
+/// selected only's gate). The chevron is filled like the main part while
+/// either can be pressed, and it always opens, so a dimmed item still
+/// says why. Returns the main part.
 pub fn send_button(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    gate: Result<(), &'static str>,
+    selected: Result<(), &'static str>,
+    w: f32,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) -> egui::Response {
+    ui.horizontal(|ui| {
+        // The two parts touch: one button to the eye.
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let main = send_main(ui, snap, gate, w - metrics::SPLIT_CHEVRON, t, actions);
+        send_chevron(
+            ui,
+            snap,
+            gate.is_ok() || selected.is_ok(),
+            selected,
+            t,
+            actions,
+        );
+        main
+    })
+    .inner
+}
+
+/// The name of the Send button's chevron part, which opens the Send menu.
+pub const SEND_MENU: &str = "Send menu";
+/// Its card.
+pub const SEND_MENU_CARD: &str = "More ways to send: cut only the selection.";
+/// The Send menu's one item.
+pub const CUT_SELECTED: &str = "Cut selected only";
+
+/// Why Cut selected only is dimmed while nothing is selected.
+pub use flatcraft_engine::commands::job::NOTHING_SELECTED;
+/// Why Cut selected only is dimmed while nothing selected is cut.
+pub use flatcraft_engine::job::NOTHING_SELECTED_IS_CUT as NOTHING_SELECTED_CUT;
+/// Why Cut selected only is dimmed for a simulator.
+pub use flatcraft_engine::unlocked::SIMULATOR_WHOLE;
+
+/// The card of Cut selected only, naming what it cuts: up to three names,
+/// then how many more ("Rocket, Tag 1, Tag 2 and 3 more").
+pub fn cut_selected_card(names: &[String]) -> String {
+    let n = names.len();
+    let count = if n == 1 {
+        "1 object".to_string()
+    } else {
+        format!("{n} objects")
+    };
+    let listed = match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first @ .., last] if n <= 3 => format!("{} and {last}", first.join(", ")),
+        _ => format!("{} and {} more", names[..3].join(", "), n - 3),
+    };
+    format!(
+        "Cuts only what you selected in Prepare, once: {count} ({listed}). Skip cutting stays as it is on every object. A test pattern cut this way is left out of your next full Send."
+    )
+}
+
+/// The objects Cut selected only would send: the selected objects and the
+/// members of selected groups, in document order.
+fn selected_objects(snap: &Snapshot) -> Vec<&super::prepare::ObjView> {
+    use flatcraft_core::document::ObjectId;
+    let ids: Vec<ObjectId> = snap.selection.iter().map(|id| ObjectId(*id)).collect();
+    let leaves: std::collections::BTreeSet<u64> =
+        snap.tree.expand(&ids).into_iter().map(|id| id.0).collect();
+    snap.objects
+        .iter()
+        .filter(|o| leaves.contains(&o.id))
+        .collect()
+}
+
+/// Why Cut selected only cannot run now, or `Ok` when it can: the Send
+/// gate's own lines for the plotter, the mat, the material, the machine,
+/// the rest and USB, a simulator (it plays the whole job), and the
+/// selection: something must be selected, and something it keeps must be
+/// cut. Like [`flatcraft_engine::job::restrict`], a selected object brings
+/// its linked outlines and their sources, and a test cut on its own
+/// before is cut again. It never reads the plan: the one-off is planned
+/// on the runner for the selection alone.
+pub fn selected_gate(_st: &CutState, snap: &Snapshot) -> Result<(), &'static str> {
+    let Some(p) = &snap.plotter else {
+        return Err(NO_PLOTTER);
+    };
+    if snap.mat.is_none() {
+        return Err(NO_MAT);
+    }
+    if snap.material.is_none() {
+        return Err(NO_MATERIAL);
+    }
+    if p.transport == TransportSpec::Simulator {
+        return Err(SIMULATOR_WHOLE);
+    }
+    if snap.choice.machine.is_none() {
+        return Err(NO_MACHINE);
+    }
+    if let Some(why) = snap.send_rest {
+        return Err(why);
+    }
+    if matches!(p.transport, TransportSpec::Usb { .. }) {
+        return Err(USB_SOON);
+    }
+    let picked = selected_objects(snap);
+    if picked.is_empty() {
+        return Err(NOTHING_SELECTED);
+    }
+    // The linked partners the one-off keeps with them, followed until
+    // none is added.
+    let mut keep: std::collections::BTreeSet<u64> = picked.iter().map(|o| o.id).collect();
+    let mut todo: Vec<u64> = keep.iter().copied().collect();
+    while let Some(id) = todo.pop() {
+        let partners = snap
+            .links
+            .by_source
+            .get(&id)
+            .into_iter()
+            .chain(snap.links.by_outline.get(&id))
+            .flatten();
+        for p in partners {
+            if keep.insert(*p) {
+                todo.push(*p);
+            }
+        }
+    }
+    let cut = snap
+        .objects
+        .iter()
+        .any(|o| keep.contains(&o.id) && o.cut_when_selected());
+    if !cut {
+        return Err(NOTHING_SELECTED_CUT);
+    }
+    Ok(())
+}
+
+/// Cut selected only, with its card naming the selection, dimmed with
+/// [`selected_gate`]'s reason.
+fn cut_selected_item(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    selected: Result<(), &'static str>,
+    actions: &mut Vec<Action>,
+) {
+    let r = ui.add_enabled(selected.is_ok(), egui::Button::new(CUT_SELECTED));
+    let names: Vec<String> = selected_objects(snap)
+        .iter()
+        .map(|o| o.name.clone())
+        .collect();
+    super::groups::card(
+        &r,
+        CUT_SELECTED,
+        &cut_selected_card(&names),
+        selected.err(),
+        true,
+    );
+    settings::set_name(ui, &r, CUT_SELECTED);
+    if r.clicked() {
+        actions.push(Action::SendSelected {
+            doc_id: snap.doc_id,
+            plotter_id: snap.job.plotter_id.clone(),
+            ids: snap.selection.iter().copied().collect(),
+        });
+    }
+}
+
+/// The chevron part of the Send button: [`metrics::SPLIT_CHEVRON`] wide,
+/// as tall as the button, in the cut magenta while `filled`, with a
+/// hairline on its left like the ribbon's split buttons. A click opens
+/// the Send menu.
+fn send_chevron(
+    ui: &mut Ui,
+    snap: &Snapshot,
+    filled: bool,
+    selected: Result<(), &'static str>,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) {
+    // The fill goes under the chevron the part paints itself.
+    let slot = ui.painter().add(egui::Shape::Noop);
+    let r = super::groups::chevron(ui, SEND_MENU, true, metrics::CONTROL);
+    let (fill, ink) = t.cut_button();
+    if filled {
+        let radius = ui.visuals().widgets.inactive.corner_radius;
+        ui.painter()
+            .set(slot, egui::Shape::rect_filled(r.rect, radius, fill));
+        // The chevron again in the dark ink of the main part.
+        let size = metrics::ICON_SMALL;
+        let tex =
+            super::icons::texture_colored(ui.ctx(), super::icons::Icon::ChevronDown, size, ink);
+        let at = Rect::from_center_size(r.rect.center(), Vec2::splat(size));
+        egui::Image::from_texture(egui::load::SizedTexture::new(tex.id(), Vec2::splat(size)))
+            .paint_at(ui, at);
+    }
+    // A hairline between the two parts.
+    let line = r.rect.shrink2(Vec2::new(0.0, metrics::SPACE_4));
+    let border = if filled { ink } else { t.border };
+    ui.painter().vline(
+        line.left(),
+        line.y_range(),
+        Stroke::new(metrics::HAIRLINE, border.gamma_multiply(0.5)),
+    );
+    super::groups::card(&r, SEND_MENU, SEND_MENU_CARD, None, false);
+    egui::Popup::menu(&r)
+        .style(super::theme::tight_menu)
+        .show(|ui| {
+            cut_selected_item(ui, snap, selected, actions);
+        });
+}
+
+/// The main part of the Send button, `w` wide.
+fn send_main(
     ui: &mut Ui,
     snap: &Snapshot,
     gate: Result<(), &'static str>,

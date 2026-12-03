@@ -34,7 +34,7 @@ flatcraft-engine/src/troubleshoot.rs | .filter(|o| o.visible && o.cut_enabled &&
 flatcraft-engine/src/troubleshoot.rs | Some(o) if !(o.visible && o.cut_enabled) => it.blocked.push(blocked( | 1 | Whether the test shape is cut: reads the derived JobObject value.
 flatcraft/src/ui/prepare.rs | pub cut_enabled: bool, | 1 | ObjView's copy of the person's Cut switch (is_cut tells what is cut).
 flatcraft/src/ui/prepare.rs | cut_enabled: o.cut_enabled, | 1 | The snapshot copies the person's switch into ObjView.
-flatcraft/src/ui/prepare.rs | self.visible && self.cut_enabled && self.greyed_by.is_none() | 1 | ObjView::is_cut: object_is_cut's rule, with greyed_by from links::greyed.
+flatcraft/src/ui/prepare.rs | self.visible && self.cut_enabled && self.greyed_by.is_none() | 1 | ObjView::cut_when_selected: object_is_cut's rule without cut_alone (Cut selected only cuts a left-out test again); is_cut adds !cut_alone.
 flatcraft/src/ui/prepare.rs | self.visible && self.cut_enabled && self.greyed_by.is_some() | 1 | ObjView::is_greyed: switch on, uncut only because an outline greys it.
 flatcraft/src/ui/cutview.rs | is_cut: o.cut_enabled, | 1 | The cut geometry key from a JobObject reads its derived value (is_cut already).
 flatcraft/src/ui/context_menu.rs | g.push(if objs[0].cut_enabled { | 1 | Skip cutting or Cut again flips the person's switch, so it shows the switch.

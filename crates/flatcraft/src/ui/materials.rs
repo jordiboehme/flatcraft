@@ -600,3 +600,51 @@ fn show_reminder(ui: &mut Ui, item: &Item, doc_id: u64, t: &Tokens, actions: &mu
     }
     ui.add_space(metrics::SPACE_4);
 }
+
+/// The left-out card's heading.
+pub const LEFT_OUT_TITLE: &str = "Test cut done";
+/// The left-out card's button.
+pub const LEFT_OUT_BUTTON: &str = "Put it back";
+/// The card of that button.
+pub const LEFT_OUT_BUTTON_CARD: &str =
+    "Puts the test back into the job, so the next Send cuts it too.";
+
+/// The left-out card's text for the test `name`.
+pub fn left_out_text(name: &str) -> String {
+    format!(
+        "'{name}' was cut on its own, so Send leaves it out and cuts the rest. Put it back to cut it with the next Send."
+    )
+}
+
+/// The Cut panel's card while a test was cut on its own with Cut selected
+/// only (`Object::cut_alone`): Send leaves it out, and Put it back
+/// (`job.put_back`) brings every such test back into the next Send. It
+/// names the first of them.
+pub fn left_out_card(ui: &mut Ui, snap: &Snapshot, t: &Tokens, actions: &mut Vec<Action>) {
+    let Some(o) = snap.objects.iter().find(|o| o.cut_alone) else {
+        return;
+    };
+    let text = left_out_text(&o.name);
+    let button = HintButton {
+        label: LEFT_OUT_BUTTON,
+        card: LEFT_OUT_BUTTON_CARD,
+        why: None,
+    };
+    ui.add_space(metrics::SPACE_4);
+    let clicked = super::inspector::blocks::tone_card(
+        ui,
+        t,
+        None,
+        Some((LEFT_OUT_TITLE, &text)),
+        &text,
+        &[],
+        None,
+        super::inspector::blocks::Tone::Info,
+        &[button],
+    );
+    if clicked == Some(0) {
+        actions.push(Action::PutBack {
+            doc_id: snap.doc_id,
+        });
+    }
+}

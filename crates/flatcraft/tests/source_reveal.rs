@@ -99,6 +99,7 @@ fn model(r: &mut Rig) -> MenuModel {
         can_redo: false,
         text_focused: false,
         send_ready: false,
+        selected_ready: false,
         recent: &[],
         modal: false,
     })

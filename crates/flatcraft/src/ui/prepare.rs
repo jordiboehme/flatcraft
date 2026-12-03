@@ -1273,6 +1273,9 @@ pub struct ObjView {
     /// The linked outline that leaves this object uncut (its "Cut the
     /// original too" is off), when one does: the object is greyed.
     pub greyed_by: Option<u64>,
+    /// A test cut on its own with Cut selected only: the full Send leaves
+    /// it out until Put it back (`Object::cut_alone`).
+    pub cut_alone: bool,
     pub transform: Transform,
     pub cut: CutOptions,
     /// What is kept after cutting (shared by linked copies).
@@ -1317,6 +1320,13 @@ impl ObjView {
     /// (`flatcraft_engine::offset::object_is_cut`); every "is it cut"
     /// question of the window asks here.
     pub fn is_cut(&self) -> bool {
+        self.cut_when_selected() && !self.cut_alone
+    }
+
+    /// Whether Cut selected only cuts the object when it is picked: as
+    /// [`ObjView::is_cut`], but a test cut on its own before is cut again
+    /// (`flatcraft_engine::job::restrict` clears `cut_alone`).
+    pub fn cut_when_selected(&self) -> bool {
         self.visible && self.cut_enabled && self.greyed_by.is_none()
     }
 
@@ -2015,6 +2025,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 cut_enabled: o.cut_enabled,
                 offset: o.offset.clone(),
                 greyed_by: greyed.get(&o.id).map(|g| g.0),
+                cut_alone: o.cut_alone,
                 transform: o.transform,
                 cut: o.cut,
                 keep: o.keep,

@@ -50,6 +50,7 @@ fn model_of(h: &mut AppHarness, recent: &[PathBuf]) -> MenuModel {
         can_redo: false,
         text_focused: false,
         send_ready: false,
+        selected_ready: false,
         recent,
         modal: false,
     })
@@ -66,6 +67,7 @@ fn home_model(h: &AppHarness) -> MenuModel {
         can_redo: false,
         text_focused: false,
         send_ready: false,
+        selected_ready: false,
         recent: &[],
         modal: false,
     })
@@ -128,7 +130,8 @@ fn the_menus_and_their_items_come_in_order() {
             "Close",
             "-",
             "Import...",
-            "Send to File Output"
+            "Send to File Output",
+            "Cut Selected Only"
         ]
     );
     assert_eq!(
@@ -413,6 +416,7 @@ fn the_cut_workspace_dims_the_prepare_items_and_enables_send() {
         can_redo: true,
         text_focused: false,
         send_ready,
+        selected_ready: false,
         recent: &[],
         modal: false,
     };
@@ -448,6 +452,7 @@ fn edit_items_work_for_text_fields() {
             can_redo: false,
             text_focused,
             send_ready: false,
+            selected_ready: false,
             recent: &[],
             modal: false,
         })
@@ -789,6 +794,7 @@ fn the_edit_items_reach_a_text_field_in_a_dialog() {
         can_redo: false,
         text_focused: true,
         send_ready: false,
+        selected_ready: false,
         recent: &[],
         modal: false,
     });
@@ -837,6 +843,7 @@ fn a_text_field_keeps_the_keys_of_duplicate_import_and_delete() {
             can_redo: true,
             text_focused,
             send_ready: false,
+            selected_ready: false,
             recent: &[],
             modal: false,
         })
@@ -1045,6 +1052,7 @@ fn every_enabled_menu_item_does_something_when_clicked() {
             can_redo: false,
             text_focused: false,
             send_ready: false,
+            selected_ready: false,
             recent: &probe.recent,
             modal: false,
         })
@@ -1160,5 +1168,49 @@ fn workspaces_and_send_have_keys() {
     for what in [SHOW_HOME, SHOW_PREPARE, SHOW_CUT, SEND_JOB] {
         let row = SHORTCUTS.iter().find(|s| s.what == what).unwrap();
         assert!(row.modifiers.command && !row.modifiers.shift, "{what}");
+    }
+}
+
+/// File > Cut Selected Only sits right after the Send item and follows
+/// Cut selected only's gate: dimmed outside Cut, while typing, and while
+/// the gate says no.
+#[test]
+fn file_menu_has_cut_selected_only() {
+    let prepare = flatcraft::ui::prepare::PrepareState::default();
+    let input = |workspace, selected_ready, text_focused| MenuInput {
+        workspace,
+        snap: None,
+        prepare: &prepare,
+        show_debug: false,
+        can_undo: false,
+        can_redo: false,
+        text_focused,
+        send_ready: true,
+        selected_ready,
+        recent: &[],
+        modal: false,
+    };
+    let m = MenuModel::build(&input(Workspace::Cut, true, false));
+    let leaves = m.leaves();
+    let at = leaves
+        .iter()
+        .position(|l| l.cmd == Cmd::SendToFile)
+        .unwrap();
+    assert_eq!(leaves[at + 1].cmd, Cmd::SendSelected);
+    assert_eq!(leaves[at + 1].title, "Cut Selected Only");
+    assert!(leaves[at + 1].enabled);
+    assert!(leaves[at + 1].accel.is_none(), "no key for it yet");
+    assert_eq!(Cmd::parse(&Cmd::SendSelected.id()), Some(Cmd::SendSelected));
+    for (w, ready, text) in [
+        (Workspace::Prepare, true, false),
+        (Workspace::Home, true, false),
+        (Workspace::Cut, false, false),
+        (Workspace::Cut, true, true),
+    ] {
+        let m = MenuModel::build(&input(w, ready, text));
+        assert!(
+            !leaf(&m, &Cmd::SendSelected).enabled,
+            "{w:?} ready {ready} typing {text}"
+        );
     }
 }

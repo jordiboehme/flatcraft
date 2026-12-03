@@ -2227,6 +2227,7 @@ fn edit_shapes_goes_inside_from_the_context_menu_and_the_menu_bar() {
             can_redo: false,
             text_focused: false,
             send_ready: false,
+            selected_ready: false,
             recent: &[],
             modal: false,
         });

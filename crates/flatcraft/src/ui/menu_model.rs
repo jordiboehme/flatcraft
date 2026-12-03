@@ -85,6 +85,9 @@ pub enum Cmd {
     Export,
     Close,
     SendToFile,
+    /// File > Cut Selected Only: the Send menu's one-off send of the
+    /// selection.
+    SendSelected,
     Undo,
     Redo,
     Cut,
@@ -124,6 +127,7 @@ impl Cmd {
             Cmd::Export => "export",
             Cmd::Close => "close",
             Cmd::SendToFile => "send",
+            Cmd::SendSelected => "send-selected",
             Cmd::Undo => "undo",
             Cmd::Redo => "redo",
             Cmd::Cut => "cut",
@@ -180,6 +184,7 @@ impl Cmd {
             Cmd::Export,
             Cmd::Close,
             Cmd::SendToFile,
+            Cmd::SendSelected,
             Cmd::Undo,
             Cmd::Redo,
             Cmd::Cut,
@@ -310,6 +315,8 @@ pub struct MenuInput<'a> {
     pub text_focused: bool,
     /// The Cut workspace has a job that can be sent.
     pub send_ready: bool,
+    /// Cut selected only can run (`cut::selected_gate`).
+    pub selected_ready: bool,
     pub recent: &'a [PathBuf],
     /// A dialog owns the keyboard (see `ui::modal_open`): only Quit, and
     /// the Edit items of a focused text field, stay enabled. A dimmed
@@ -657,6 +664,12 @@ fn file_menu(inp: &MenuInput) -> Sub {
                     // A value still being typed would not count yet.
                     inp.workspace == Workspace::Cut && inp.send_ready && !inp.text_focused,
                     Accel::of(help::SEND_JOB),
+                ),
+                item(
+                    Cmd::SendSelected,
+                    "Cut Selected Only",
+                    inp.workspace == Workspace::Cut && inp.selected_ready && !inp.text_focused,
+                    None,
                 ),
             ],
         )
