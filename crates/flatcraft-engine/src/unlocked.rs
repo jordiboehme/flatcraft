@@ -686,6 +686,63 @@ pub fn open_bytes(
     })
 }
 
+/// Opens a recovery copy ([`crate::recovery::found`]) like `project.open`
+/// opens a file, with its rebuild off the lock: the document is dirty,
+/// its links resolve against the original's folder, and it keeps the
+/// original's path, so Save writes there, unless that file is gone or
+/// changed after the copy was taken (then it has no path and Save asks
+/// where). The copy is thrown away once the document is open. Replies as
+/// `project.open` with `"recovered": true`, and `"path"` only when the
+/// path was kept.
+pub fn open_recovered(
+    session: &Mutex<Session>,
+    r: &crate::recovery::Recovered,
+) -> Result<Value, CommandError> {
+    let bytes: std::sync::Arc<[u8]> = match std::fs::read(r.archive()) {
+        Ok(b) => b.into(),
+        // Another window opened or threw it away first.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(CommandError::NotFound(format!(
+                "the recovered '{}'",
+                r.entry.name
+            )));
+        }
+        Err(e) => {
+            return Err(CommandError::Failed(format!(
+                "cannot read the recovered '{}': {e}",
+                r.entry.name
+            )));
+        }
+    };
+    let original = r.entry.original.clone();
+    let anchor = crate::commands::sources::project_dir(original.as_deref());
+    let saved = r.entry.saved_unix_s;
+    let name = r.entry.name.clone();
+    let out = open(session, Origin::User, "the copy was recovered", move || {
+        Ok(Load::Recovered {
+            bytes: bytes.clone(),
+            name: name.clone(),
+            path: original.clone().filter(|p| unchanged_since(p, saved)),
+            anchor: anchor.clone(),
+        })
+    })?;
+    // Best effort: the document is open now, with a copy of its own
+    // soon. A copy left here shows again on the next start.
+    let _ = crate::recovery::discard(r);
+    Ok(out)
+}
+
+/// True when the file at `path` is there and was not modified after
+/// `saved_unix_s` (whole seconds, so a save in the same second as the
+/// copy counts as before it).
+fn unchanged_since(path: &std::path::Path, saved_unix_s: u64) -> bool {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .is_some_and(|d| d.as_secs() <= saved_unix_s)
+}
+
 /// The three steps of the module doc: `run` on a snapshot without the
 /// lock, the check and the store under it, then `finish` (a file write)
 /// without it again, only for a result that was stored.
@@ -886,6 +943,15 @@ impl Command for FinishSimulatorSend {
 enum Load {
     File(PathBuf),
     Bytes(std::sync::Arc<[u8]>, String),
+    /// A recovery copy's bytes ([`open_recovered`]): the name it goes by,
+    /// the path the document keeps (none when the original is gone or
+    /// changed) and the folder of the original, for its links.
+    Recovered {
+        bytes: std::sync::Arc<[u8]>,
+        name: String,
+        path: Option<PathBuf>,
+        anchor: Option<PathBuf>,
+    },
 }
 
 /// `project.open` off the lock: the file is read and its shapes rebuilt
@@ -909,12 +975,25 @@ fn open(
         let loaded = compute(id, hook, || match &load {
             Load::File(path) => load_open(&profiles, path),
             Load::Bytes(bytes, name) => load_open_bytes(&profiles, bytes, name),
+            Load::Recovered {
+                bytes,
+                name,
+                anchor,
+                ..
+            } => load_open_bytes(&profiles, bytes, name).map(|(mut document, notes)| {
+                // A relative link is relative to the original's folder.
+                for link in document.objects.iter_mut().filter_map(|o| o.link.as_mut()) {
+                    link.anchor_dir = anchor.clone();
+                }
+                (document, notes)
+            }),
         });
         let mut s = lock(session);
         // A file's rebuild is stale when the profiles changed (the blade
-        // offset of its traces). A sample built into the window opens
-        // anyway: it is never stale, the person asked for that sample.
-        if matches!(load, Load::File(_)) && s.profiles.revision() != profiles.revision() {
+        // offset of its traces), and so is a recovered copy's. A sample
+        // built into the window opens anyway: it is never stale, the
+        // person asked for that sample.
+        if !matches!(load, Load::Bytes(..)) && s.profiles.revision() != profiles.revision() {
             continue;
         }
         let (document, notes) = match loaded {
@@ -923,12 +1002,15 @@ fn open(
                 return Err(e);
             }
         };
+        let recovered = matches!(load, Load::Recovered { .. });
         let path = match load {
             Load::File(path) => Some(path),
             Load::Bytes(..) => None,
+            Load::Recovered { path, .. } => path,
         };
         let install = Install {
             opened: Mutex::new(Some((path, document, notes))),
+            recovered,
         };
         return s.run_prepared(&install, origin);
     }
@@ -950,6 +1032,8 @@ type Opened = (Option<PathBuf>, Document, LoadNotes);
 /// `project.open` (its id, so its errors read the same).
 struct Install {
     opened: Mutex<Option<Opened>>,
+    /// A recovery copy: it opens dirty and its reply says so.
+    recovered: bool,
 }
 
 impl Command for Install {
@@ -978,7 +1062,13 @@ impl Command for Install {
             .unwrap_or_else(PoisonError::into_inner)
             .take()
             .ok_or_else(|| internal_error("project.open"))?;
-        Ok(install_open(s, path, document, notes))
+        let mut out = install_open(s, path, document, notes);
+        if self.recovered {
+            // Its changes were never saved.
+            s.doc_mut().dirty = true;
+            out["recovered"] = serde_json::json!(true);
+        }
+        Ok(out)
     }
 }
 

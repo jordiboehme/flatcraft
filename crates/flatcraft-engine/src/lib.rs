@@ -19,6 +19,7 @@ pub mod patterns;
 pub mod placement;
 pub mod prefs;
 pub mod preview;
+pub mod recovery;
 pub mod registry;
 pub mod report;
 pub mod session;
