@@ -861,3 +861,37 @@ fn no_recovered_section_without_copies() {
     assert!(!shows(&h, &RECOVERED.to_uppercase()));
     assert!(shows(&h, "RECENT"));
 }
+
+#[test]
+fn a_recovered_copy_without_a_path_keeps_its_name_in_later_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = tempfile::tempdir().unwrap();
+    let path = crashed(&dir, out.path());
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(SystemTime::now() + Duration::from_secs(3600))
+        .unwrap();
+    let s = session(&dir);
+    let instance = recovery::claim(dir.path(), 2).unwrap();
+    let folder = instance.dir().to_path_buf();
+    let clock = Arc::new(std::sync::Mutex::new(std::time::Instant::now()));
+    let c = clock.clone();
+    let mut h = harness_with(&dir, s.clone(), |a| {
+        a.with_wall_clock(fixed_clock)
+            .with_clock(move || *c.lock().unwrap())
+            .with_recovery(Arc::new(instance))
+            .with_inline_autosave()
+    });
+    h.get_by_role_and_label(Role::Button, "Open").click();
+    wait_for_source_check(&mut h);
+    let id = s.lock().unwrap().doc().id();
+    *clock.lock().unwrap() += Duration::from_secs(31);
+    h.run_plan();
+    let entry: recovery::Entry =
+        serde_json::from_slice(&std::fs::read(folder.join(format!("{id}.json"))).unwrap()).unwrap();
+    assert_eq!(entry.saved_unix_s, NOW, "written again by autosave");
+    assert_eq!(entry.name, "Rocket tags");
+    assert_eq!(entry.original, None);
+}

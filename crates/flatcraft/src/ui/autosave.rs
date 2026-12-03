@@ -156,10 +156,19 @@ fn write_pass(app: &mut FlatCraftApp, ctx: &egui::Context, dir: &Path) {
     let now_s = (app.wall_clock)()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let pending = {
+    let mut pending = {
         let s = lock(&app.session);
         recovery::copies(&s, &app.autosave.written, now_s)
     };
+    // A recovered copy that opened without a path keeps its name, so a
+    // second crash still shows it by name.
+    for p in &mut pending {
+        if p.entry.original.is_none()
+            && let Some(name) = app.ui.recovered_names.get(&p.doc_id)
+        {
+            p.entry.name.clone_from(name);
+        }
+    }
     if pending.is_empty() {
         return;
     }

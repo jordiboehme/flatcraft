@@ -2344,6 +2344,9 @@ impl FlatCraftApp {
                 ) else {
                     return;
                 };
+                // The row goes while it opens, so a second click never
+                // opens it twice; a failed open reads the list again.
+                self.ui.home.recovered.remove(i);
                 self.run_long(long::LongJob {
                     work: long::Work::Recover {
                         recovered,

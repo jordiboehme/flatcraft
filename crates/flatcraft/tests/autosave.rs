@@ -146,3 +146,47 @@ fn nothing_is_written_next_to_the_project_file() {
     assert_eq!(entry.original.as_deref(), Some(project.as_path()));
     assert_eq!(names(out.path()), ["tags.flatcraft"]);
 }
+
+#[test]
+fn the_worker_writes_the_copy_and_a_save_removes_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let instance = recovery::claim(dir.path(), 1).unwrap();
+    let folder = instance.dir().to_path_buf();
+    let clock = Arc::new(Mutex::new(Instant::now()));
+    let c = clock.clone();
+    let mut h = harness_with(&dir, s.clone(), |a| {
+        a.with_clock(move || *c.lock().unwrap())
+            .with_recovery(Arc::new(instance))
+    });
+    import_square(&s);
+    *clock.lock().unwrap() += Duration::from_secs(31);
+    common::wait_until(&mut h, |a| a.autosave.writing());
+    assert_eq!(copies(&folder).len(), 1, "written on the worker");
+    let out = tempfile::tempdir().unwrap();
+    s.lock()
+        .unwrap()
+        .execute(
+            "project.save",
+            json!({ "path": out.path().join("tags.flatcraft") }),
+            Origin::User,
+        )
+        .unwrap();
+    h.step();
+    assert!(copies(&folder).is_empty());
+}
+
+#[test]
+fn a_normal_exit_removes_the_folder_and_its_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut w = window(&dir);
+    import_square(&w.s);
+    w.wait(31);
+    assert_eq!(copies(&w.copies).len(), 1);
+    let lock = w.copies.with_extension("lock");
+    assert!(lock.is_file());
+    app_mut(&mut w.h).autosave.exit();
+    assert!(!w.copies.exists(), "the folder goes");
+    assert!(!lock.exists(), "and its lock");
+    assert!(app_mut(&mut w.h).autosave.instance.is_none());
+}
