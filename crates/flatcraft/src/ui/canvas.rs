@@ -939,9 +939,11 @@ fn hit_test_memo(snap: &Snapshot, view: &CanvasView, memo: &HitMemo, at: Pos2) -
 }
 
 fn hit_test(snap: &Snapshot, view: &CanvasView, at: Pos2) -> Hit {
-    // A hidden selection has no handles and no rotate zone.
+    // A hidden selection has no handles and no rotate zone, and the
+    // object one is inside has none of its own.
     if let Some(b) = selection_box(snap)
         && selection_look(snap) == SelectionLook::Handles
+        && snap.inside.is_none()
     {
         let screen = view.rect_to_screen(b);
         let grips = grips(snap);
@@ -989,6 +991,10 @@ fn outline_at(snap: &Snapshot, view: &CanvasView, at: Pos2, selection: kurbo::Re
 
 /// How far from an object's line a click still hits it, in points.
 pub const LINE_PICK: f32 = 4.0;
+
+/// The width of the selection box's line, and of the picked shapes'
+/// outlines inside an object, in points.
+pub const SELECTION_STROKE: f32 = 1.5;
 
 /// The segments of a drawn line, closing ones included, in object space.
 fn line_segments(
@@ -1097,6 +1103,74 @@ fn object_at(snap: &Snapshot, view: &CanvasView, at: Pos2) -> Option<u64> {
             })
         })
         .map(|o| o.id)
+}
+
+/// The last answer of [`under_inside`] and what it read: the hover asks
+/// every frame, and finding the nearest line reads every ring.
+#[derive(Debug, Clone, Default)]
+pub struct UnderMemo(Option<(UnderKey, Option<inside::Under>)>);
+
+#[derive(Debug, Clone, PartialEq)]
+struct UnderKey {
+    doc_id: u64,
+    doc_rev: u64,
+    view: CanvasView,
+    at: Pos2,
+    /// The shapes view of the object inside (its allocation).
+    shapes: usize,
+    selection: Vec<u64>,
+    entered: Option<(u64, u64)>,
+    banner: Option<Rect>,
+}
+
+/// What a click at `at` does inside an object: picks the shape or hole of
+/// the object inside that `ShapesView::pick_at` finds within the line
+/// reach (hidden ones too, drawn faint), else leaves and picks another
+/// object hit there, else clears the pick. `None` when not inside, or on
+/// the banner.
+pub fn under_inside(snap: &Snapshot, st: &mut PrepareState, at: Pos2) -> Option<inside::Under> {
+    let v = snap.inside.as_ref().filter(|_| st.inside.is_some())?;
+    let key = UnderKey {
+        doc_id: snap.doc_id,
+        doc_rev: snap.doc_rev,
+        view: st.view,
+        at,
+        shapes: std::sync::Arc::as_ptr(&v.view) as usize,
+        selection: snap.selection.iter().copied().collect(),
+        entered: st.entered,
+        banner: st.banner_rect,
+    };
+    if let Some((k, under)) = &st.under_memo.0
+        && *k == key
+    {
+        return *under;
+    }
+    let under = if st.banner_rect.is_some_and(|r| r.contains(at)) {
+        None
+    } else {
+        let mm = st.view.screen_to_mm(at);
+        let reach = f64::from(LINE_PICK / st.view.px_per_mm);
+        Some(if let Some(r) = v.view.pick_at(mm, reach) {
+            inside::Under::Shape(r)
+        } else if let Some(o) = snap
+            .objects
+            .iter()
+            .rev()
+            .filter(|o| o.visible && o.id != v.id)
+            .find(|o| hits(o, mm, reach))
+        {
+            let (ids, _) = pick(snap, st, o.id, false);
+            let unit = match snap.units_of(&ids).as_slice() {
+                [unit] => *unit,
+                _ => o.id,
+            };
+            inside::Under::Other { leaf: o.id, unit }
+        } else {
+            inside::Under::Mat
+        })
+    };
+    st.under_memo.0 = Some((key, under));
+    under
 }
 
 /// How a dragged object is shown before the drag is sent. A scale also
@@ -1218,6 +1292,7 @@ pub fn show(
 ) {
     st.canvas_rect = rect;
     st.rotate_cursor = None;
+    st.under = None;
     if st.view_doc != Some(snap.doc_id) {
         st.view_doc = Some(snap.doc_id);
         st.fit_pending = true;
@@ -1275,6 +1350,12 @@ pub fn show(
         }
     } else {
         pointer(ui, &resp, snap, st, actions);
+        // What a click under the pointer would do inside an object: the
+        // banner says it, the canvas outlines it.
+        st.under = match resp.hover_pos() {
+            Some(at) if st.drag.is_none() => under_inside(snap, st, at),
+            _ => None,
+        };
         handle_card(ui, &resp, snap, st);
     }
     if !picking
@@ -1360,6 +1441,7 @@ pub fn show(
     let uncut = st.panel.as_ref().map_or_else(Vec::new, |p| {
         super::offset_preview::greyed(snap, p, &st.offset_preview)
     });
+    inside::draw_ghosts(&painter, &view, snap, mat_rgb);
     st.canvas_drawn = draw_objects(
         &painter,
         snap,
@@ -1377,6 +1459,7 @@ pub fn show(
     if let Some(d @ Drag::PatternSize { id, .. }) = &st.drag {
         draw_pattern_drag(&painter, snap, &view, mat_rgb, *id, d);
     }
+    inside::draw(&painter, &view, snap, st.under, mat_rgb, t);
     let mut did_not_fit = Vec::new();
     if let Some(p) = st.panel.as_ref() {
         // Packed once per change, for the ghosts, the fixed objects and
@@ -1413,7 +1496,8 @@ pub fn show(
     }
     // Over the selection box, which would hide the outline otherwise.
     draw_did_not_fit(&painter, snap, &view, t.danger, &did_not_fit);
-    match &st.drag {
+    // Inside an object a drag on the empty mat picks nothing: no frame.
+    match st.drag.as_ref().filter(|_| st.inside.is_none()) {
         Some(Drag::Frame {
             start,
             current,
@@ -1568,14 +1652,16 @@ pub(crate) fn draw_objects(
             continue;
         }
         let will_be_uncut = uncut.contains(&o.id);
+        // Inside an object, every other object waits outside, faint.
+        let waits = snap.inside.as_ref().is_some_and(|v| v.id != o.id);
         let look = looks
             .as_ref()
             .and_then(|l| l.get(&o.id))
-            .filter(|_| !will_be_uncut);
+            .filter(|_| !will_be_uncut && !waits);
         let drag = extra(o.id);
         // A greyed original is drawn faint, with or without a cut
         // geometry: its outline is cut instead.
-        let faint = matches!(look, Some(Look::Faint)) || o.is_greyed() || will_be_uncut;
+        let faint = matches!(look, Some(Look::Faint)) || o.is_greyed() || will_be_uncut || waits;
         match look {
             Some(Look::Nothing) => continue,
             Some(Look::Pieces(moved, lines, n)) => {
@@ -1997,13 +2083,33 @@ fn draw_selection(
     }
     let b = live_box(snap, st)?;
     let r = st.view.rect_to_screen(b);
+    // Inside an object: its box dashed, the picked shapes' box solid,
+    // and no handles.
+    if let Some(v) = &snap.inside {
+        dashed_rect(painter, r, Stroke::new(1.0, pick.gamma_multiply(0.8)));
+        if let Some(p) = v.view.box_of(&v.picked) {
+            let p = st.view.rect_to_screen(p);
+            painter.rect_stroke(
+                p,
+                0.0,
+                Stroke::new(SELECTION_STROKE, pick),
+                egui::StrokeKind::Outside,
+            );
+        }
+        return Some(r);
+    }
     if selection_look(snap) == SelectionLook::Hidden {
         // Hidden: a dashed box to find it by, nothing to grab.
         let r = hidden_box(r);
         dashed_rect(painter, r, Stroke::new(1.5, pick));
         return Some(r);
     }
-    painter.rect_stroke(r, 0.0, Stroke::new(1.5, pick), egui::StrokeKind::Outside);
+    painter.rect_stroke(
+        r,
+        0.0,
+        Stroke::new(SELECTION_STROKE, pick),
+        egui::StrokeKind::Outside,
+    );
     let grips = grips(snap);
     for (i, c) in handle_points(b).into_iter().enumerate() {
         if grip_shown(grips, i, r) {
@@ -2055,6 +2161,17 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
         return;
     }
     let Some(at) = resp.hover_pos() else { return };
+    // Inside an object, over a hidden shape: how to bring it back.
+    if let (Some(inside::Under::Shape(r)), Some(v)) = (st.under, &snap.inside) {
+        if v.view
+            .index
+            .ring_of(r)
+            .is_some_and(|ring| v.view.rings[ring].hidden)
+        {
+            super::groups::card_at_pointer(resp, HIDDEN_TITLE, inside::HIDDEN_HOVER, None, false);
+        }
+        return;
+    }
     let hit = hit_test_memo(snap, &st.view, &st.hit_memo, at);
     match look(hit, ui.input(|i| i.modifiers)) {
         Look::Resize(i) => ui.ctx().set_cursor_icon(handle_cursor(i)),
@@ -2588,6 +2705,10 @@ fn pointer(
                     click_at(snap, st, at, false, false, toggle, actions);
                     return;
                 }
+                // Inside an object there is no box or lasso pick.
+                if st.inside.is_some() {
+                    return;
+                }
                 let shape = match &lasso {
                     Some(_) => Lasso::new(points),
                     None => Lasso::rect(kurbo::Rect::from_points(start, current)),
@@ -2621,34 +2742,60 @@ fn pointer(
 /// or clears the selection on the empty mat. With `toggle` (Shift) the
 /// picked object or group flips in or out of the selection instead, and
 /// the empty mat changes nothing. A `double` click on an object not in a
-/// group, or whose group is entered, goes inside it; on the empty mat it
-/// leaves the object inside. Inside an object, a click on the empty mat
-/// only clears the pick.
+/// group, or whose group is entered, goes inside it.
+///
+/// Inside an object (see [`under_inside`]) a click picks a shape or a
+/// hole of it, Shift adds or removes one; on the empty mat it only
+/// clears the pick, a double-click there leaves. A click on another
+/// object, Shift or not, leaves and picks that object alone as a click
+/// outside does.
 fn click_at(
     snap: &Snapshot,
     st: &mut PrepareState,
     p: Pos2,
     deep: bool,
     double: bool,
-    toggle: bool,
+    mut toggle: bool,
     actions: &mut Vec<Action>,
 ) {
     let doc_id = snap.doc_id;
-    let hit = match hit_test_memo(snap, &st.view, &st.hit_memo, p) {
+    let mut hit = None;
+    if st.inside.is_some() && snap.inside.is_some() {
+        match under_inside(snap, st, p) {
+            // On the banner.
+            None => return,
+            Some(inside::Under::Shape(r)) => {
+                // The second click of a Shift double-click changes nothing.
+                if !(double && toggle) {
+                    inside::click_shape(st, snap, r, toggle);
+                }
+                return;
+            }
+            Some(inside::Under::Mat) => {
+                if double && !toggle {
+                    inside::leave(st);
+                } else if !toggle {
+                    inside::clear_pick(st);
+                }
+                return;
+            }
+            Some(inside::Under::Other { leaf, .. }) => {
+                inside::leave(st);
+                toggle = false;
+                hit = Some(Hit::Object(leaf));
+            }
+        }
+    }
+    let hit = hit.unwrap_or_else(|| match hit_test_memo(snap, &st.view, &st.hit_memo, p) {
         // Inside the selection box a double-click still reaches the
         // object under the pointer.
         Hit::Handle(_) | Hit::Rotate(_) if deep => {
             object_at(snap, &st.view, p).map_or(Hit::Nothing, Hit::Object)
         }
         other => other,
-    };
-    let inside_id = st.inside.as_ref().map(|i| i.id);
+    });
     if double && !toggle {
         match hit {
-            Hit::Nothing if inside_id.is_some() => {
-                inside::leave(st);
-                return;
-            }
             Hit::Object(id) if goes_inside(snap, st, id) => {
                 actions.push(Action::run(doc_id, "object.select", json!({ "ids": [id] })));
                 actions.push(Action::GoInside {
@@ -2659,21 +2806,6 @@ fn click_at(
                 });
                 return;
             }
-            _ => {}
-        }
-    }
-    if let Some(inside_id) = inside_id
-        && !toggle
-    {
-        match hit {
-            Hit::Nothing => {
-                if let Some(i) = &mut st.inside {
-                    i.picked.clear();
-                }
-                return;
-            }
-            // The object stays selected alone.
-            Hit::Object(id) if id == inside_id => return,
             _ => {}
         }
     }

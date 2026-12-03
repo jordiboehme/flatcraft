@@ -734,7 +734,9 @@ fn group_row(
     // The group's switches show the person's settings; it looks quiet
     // when nothing of it is cut.
     let cut = objs.iter().any(|o| o.cut_enabled);
-    let quiet = !objs.iter().any(|o| o.is_cut());
+    // Inside an object, the group rows wait, dimmed.
+    let waits = snap.inside.as_ref();
+    let quiet = !objs.iter().any(|o| o.is_cut()) || waits.is_some();
     let parent = snap
         .tree
         .parent(flatcraft_core::document::ObjectId(id))
@@ -889,6 +891,7 @@ fn group_row(
     {
         actions.push(set_visible_action(doc_id, &[id], !visible));
     }
+    let why = waits.map(|v| waits_why(&v.name));
     super::groups::card(
         &row,
         &name,
@@ -896,7 +899,7 @@ fn group_row(
             "{GROUP_ROW_HINT} {GROUP_MEMBER_HINT} {}",
             LIST_KEYS.as_str()
         ),
-        None,
+        why.as_deref(),
         false,
     );
     if row.clicked() && !fold.clicked() {
@@ -910,6 +913,28 @@ fn group_row(
         st.context = Some(context_menu::target(snap, Some(leaves.clone()), actions));
     }
     row.context_menu(|ui| context_menu::show(ui, snap, st, actions));
+}
+
+/// The note on the row of the object one is inside.
+pub const EDITING_NOTE: &str = "editing shapes";
+/// Its card.
+pub const EDITING_NOTE_CARD: &str = "You are inside this object, working on its shapes one by one. Done or Esc brings you back out.";
+/// The card of the "<n> hidden" note on a row.
+pub const HIDDEN_NOTE_CARD: &str = "Some shapes of this object are hidden, so they are not cut. Edit shapes shows them faintly, and you can bring them back there.";
+
+/// Why a row is dimmed while one is inside the object `name`.
+pub fn waits_why(name: &str) -> String {
+    format!("You are inside '{name}'. A click here leaves it and picks this row.")
+}
+
+/// A short dim note after a row's name, with its card.
+fn note(ui: &mut Ui, text: &str, card: &str, t: &Tokens) {
+    let r = ui.add(
+        egui::Label::new(RichText::new(text).color(t.text_dim))
+            .selectable(false)
+            .sense(egui::Sense::hover()),
+    );
+    super::groups::card(&r, text, card, None, false);
 }
 
 /// The height of a row: a panel row, as in the inspector.
@@ -947,7 +972,11 @@ fn object_row(
         )
     });
     let over = row.contains_pointer();
-    let quiet = !o.is_cut();
+    // Inside an object, the other rows wait, dimmed.
+    let inside = snap.inside.as_ref();
+    let editing = inside.is_some_and(|v| v.id == o.id);
+    let waits = inside.is_some() && !editing;
+    let quiet = !o.is_cut() || waits;
     let hover = drag_and_drop(&row, snap, o.id, o.parent, false, actions);
     if ui.is_rect_visible(rect) {
         let fill = if selected {
@@ -986,6 +1015,11 @@ fn object_row(
             );
             if o.link_group.is_some() {
                 badge(ui, Icon::Linked, "Linked copy", t.text_dim);
+            }
+            if editing {
+                note(ui, EDITING_NOTE, EDITING_NOTE_CARD, t);
+            } else if let Some(n) = o.shapes.map(|c| c.hidden).filter(|n| *n > 0) {
+                note(ui, &format!("{n} hidden"), HIDDEN_NOTE_CARD, t);
             }
             let src = &st.sources;
             if src.changed.contains(&o.id) {
@@ -1062,11 +1096,16 @@ fn object_row(
         .nothing_cut
         .get(&o.id)
         .map(|why| format!("{}. {why}", super::cutview::FAINT_TITLE));
+    let why = if waits {
+        inside.map(|v| waits_why(&v.name))
+    } else {
+        nothing_cut
+    };
     super::groups::card(
         &row,
         &o.name,
         &format!("{OBJECT_ROW_HINT} {}", LIST_KEYS.as_str()),
-        nothing_cut.as_deref(),
+        why.as_deref(),
         false,
     );
     if row.clicked() {

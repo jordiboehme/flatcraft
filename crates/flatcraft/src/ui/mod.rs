@@ -3486,6 +3486,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             report: app.ui.prepare.report_rect,
             pills: app.ui.prepare.pills_rect,
             bar: app.ui.prepare.keep_pick.as_ref().and_then(|k| k.bar_rect()),
+            banner: app.ui.prepare.banner_rect,
         }),
         Workspace::Cut => Some(toasts::Place {
             canvas: app.ui.cut.canvas_rect,
@@ -3493,6 +3494,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             pills: None,
             // The compact Send of a narrow window, bottom right.
             bar: app.ui.cut.compact_send_rect,
+            banner: None,
         }),
         // Home has no canvas: the bottom-right corner, unless the
         // Machines panel covers it (its footer holds Manage machines...);
@@ -3505,6 +3507,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             report: None,
             pills: None,
             bar: None,
+            banner: None,
         }),
     };
     // The Machines panel covers the right side of the canvas: the

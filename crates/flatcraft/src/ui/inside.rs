@@ -8,13 +8,19 @@ use std::sync::Arc;
 use flatcraft_core::document::{Document, Object, ObjectId};
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::nodes::Tree;
-use flatcraft_core::shapes::{RingKey, ShapeEdit, ShapeRef, is_identity};
+use flatcraft_core::shapes::{RingKey, ShapeEdit, ShapeIndex, ShapeRef, is_identity};
 use flatcraft_engine::commands::shapes::{NOT_TRACED, OUTLINE, PATTERN};
 use flatcraft_engine::shapes::apply::{edit_of, hidden_count};
 use flatcraft_engine::shapes::matching::find_ring;
 use flatcraft_engine::shapes::view::{ShapesView, view_of};
 
+use serde_json::json;
+
+use super::canvas::CanvasView;
+use super::groups::card;
 use super::prepare::{Inside, InsideView, PrepareState, Snapshot};
+use super::theme::Tokens;
+use super::{Action, metrics};
 
 /// The name of the action that goes inside an object.
 pub const EDIT_SHAPES: &str = "Edit shapes";
@@ -27,6 +33,13 @@ pub const EDIT_SEVERAL: &str = "Select one object to edit its shapes.";
 
 /// Why Edit shapes waits: the object has no lines.
 pub const EDIT_NO_LINES: &str = "Select an object with lines to edit its shapes.";
+
+/// The card of Done on the banner.
+pub const DONE_CARD: &str = "Back to the whole object. Esc does the same.";
+
+/// The card over a hidden shape inside the object.
+pub const HIDDEN_HOVER: &str =
+    "Hidden: this shape is not cut. Pick it and switch Hidden off to bring it back.";
 
 /// The card of Select all inside an object.
 pub const SELECT_ALL_INSIDE: &str = "Inside an object: pick every shape.";
@@ -212,17 +225,19 @@ pub fn view_now(
         }
     };
     i.picked = kept;
-    let mut crumbs: Vec<String> = tree
+    let groups: Vec<(u64, String)> = tree
         .ancestors(o.id)
         .iter()
         .rev()
-        .filter_map(|g| tree.group(*g).map(|g| g.name.clone()))
+        .filter_map(|g| tree.group(*g).map(|n| (g.0, n.name.clone())))
         .collect();
+    let mut crumbs: Vec<String> = groups.iter().map(|(_, n)| n.clone()).collect();
     crumbs.push(o.name.clone());
     Some(InsideView {
         id: i.id,
         name: o.name.clone(),
         breadcrumb: crumbs.join(" > "),
+        groups,
         view,
         picked,
         ghosts,
@@ -280,4 +295,323 @@ pub fn enter_pressed(ctx: &egui::Context) -> bool {
         });
         at.map(|k| i.events.remove(k)).is_some()
     })
+}
+
+// ---------------------------------------------------------------- picking
+
+/// What a click inside an object does at a point of the canvas.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Under {
+    /// Picks this shape or hole of the object inside.
+    Shape(ShapeRef),
+    /// Leaves and picks another object: `leaf` is the object under the
+    /// pointer, `unit` what a click picks (it, or its group).
+    Other { leaf: u64, unit: u64 },
+    /// Clears the pick.
+    Mat,
+}
+
+/// The banner's second line: what a click on `under` does.
+pub fn hover_line(snap: &Snapshot, under: Under) -> String {
+    match under {
+        Under::Shape(ShapeRef { shape, hole: None }) => format!("Click: shape {shape}"),
+        Under::Shape(ShapeRef {
+            shape,
+            hole: Some(h),
+        }) => format!("Click: hole {h} of shape {shape}"),
+        Under::Other { unit, .. } => format!(
+            "Click: leave and pick '{}'",
+            snap.name_of(unit).unwrap_or_default()
+        ),
+        Under::Mat => "Click: clear the pick".to_string(),
+    }
+}
+
+/// The name of the picks, the banner's last segment: "Shape 3", "Hole 1
+/// of shape 3" or "3 shapes"; `None` without a pick.
+pub fn picks_name(picked: &[ShapeRef]) -> Option<String> {
+    match picked {
+        [] => None,
+        [ShapeRef { shape, hole: None }] => Some(format!("Shape {shape}")),
+        [
+            ShapeRef {
+                shape,
+                hole: Some(h),
+            },
+        ] => Some(format!("Hole {h} of shape {shape}")),
+        more => Some(format!("{} shapes", more.len())),
+    }
+}
+
+/// The base rings a pick of `r` outlines: a hole alone, a shape with its
+/// holes.
+pub fn outlined(index: &ShapeIndex, r: ShapeRef) -> Vec<usize> {
+    match (
+        r.hole,
+        r.shape.checked_sub(1).and_then(|s| index.shapes.get(s)),
+    ) {
+        (None, Some(sh)) => std::iter::once(sh.outer)
+            .chain(sh.holes.iter().copied())
+            .collect(),
+        _ => index.ring_of(r).into_iter().collect(),
+    }
+}
+
+/// A click inside the object on its shape `r`: picks it alone, or with
+/// `toggle` (Shift) adds it to the pick or takes it out.
+pub fn click_shape(st: &mut PrepareState, snap: &Snapshot, r: ShapeRef, toggle: bool) {
+    let (Some(inside), Some(v)) = (&mut st.inside, snap.inside.as_ref()) else {
+        return;
+    };
+    let Some(ring) = v.view.index.ring_of(r) else {
+        return;
+    };
+    let key = v.view.index.rings[ring].key;
+    if !toggle {
+        inside.picked = vec![key];
+    } else if let Some(at) = inside.picked.iter().position(|k| *k == key) {
+        inside.picked.remove(at);
+    } else {
+        inside.picked.push(key);
+    }
+}
+
+/// Clears the pick and stays inside.
+pub fn clear_pick(st: &mut PrepareState) {
+    if let Some(i) = &mut st.inside {
+        i.picked.clear();
+    }
+}
+
+// ---------------------------------------------------------------- drawing
+
+/// How the rings a click would pick are outlined.
+pub fn hover_stroke(t: &Tokens) -> egui::Stroke {
+    egui::Stroke::new(super::canvas::SELECTION_STROKE, t.accent_prepare)
+}
+
+/// How much of its colour a faint line keeps: other objects, hidden
+/// shapes and ghosts inside an object.
+const FAINT: f32 = 0.35;
+
+fn screen(view: &CanvasView, points: &[kurbo::Point], closed: bool) -> Vec<egui::Pos2> {
+    let mut pts: Vec<egui::Pos2> = points.iter().map(|p| view.mm_to_screen(*p)).collect();
+    if closed && let Some(first) = pts.first().copied() {
+        pts.push(first);
+    }
+    pts
+}
+
+/// Where the moved, resized or turned shapes came from: thin, faint and
+/// dashed, drawn under the objects.
+pub(crate) fn draw_ghosts(
+    painter: &egui::Painter,
+    view: &CanvasView,
+    snap: &Snapshot,
+    mat: [u8; 3],
+) {
+    let Some(v) = &snap.inside else { return };
+    let stroke = egui::Stroke::new(1.0, super::canvas::ghost_colour(mat).gamma_multiply(FAINT));
+    for ring in v.ghosts.iter() {
+        painter.extend(egui::Shape::dashed_line(
+            &screen(view, ring, true),
+            stroke,
+            4.0,
+            3.0,
+        ));
+    }
+}
+
+/// Over the objects: the hidden shapes of the object inside, faint and
+/// dashed without fill; its picked shapes in the selection colour; and
+/// what a click under the pointer would pick, in the hover colour.
+pub(crate) fn draw(
+    painter: &egui::Painter,
+    view: &CanvasView,
+    snap: &Snapshot,
+    under: Option<Under>,
+    mat: [u8; 3],
+    t: &Tokens,
+) {
+    let Some(v) = &snap.inside else { return };
+    let faint =
+        super::canvas::rgb(flatcraft_core::colour::object_colour(None, mat)).gamma_multiply(FAINT);
+    for r in v.view.rings.iter().filter(|r| r.hidden) {
+        painter.extend(egui::Shape::dashed_line(
+            &screen(view, &r.points, r.closed),
+            egui::Stroke::new(1.25, faint),
+            5.0,
+            4.0,
+        ));
+    }
+    let outline = |rings: Vec<usize>, stroke: egui::Stroke| {
+        for ring in rings {
+            let r = &v.view.rings[ring];
+            let pts = screen(view, &r.points, false);
+            painter.add(if r.closed {
+                egui::Shape::closed_line(pts, stroke)
+            } else {
+                egui::Shape::line(pts, stroke)
+            });
+        }
+    };
+    let pick = super::canvas::rgb(flatcraft_core::colour::selection_colour(mat));
+    for r in &v.picked {
+        outline(
+            outlined(&v.view.index, *r),
+            egui::Stroke::new(super::canvas::SELECTION_STROKE, pick),
+        );
+    }
+    if let Some(Under::Shape(r)) = under {
+        outline(outlined(&v.view.index, r), hover_stroke(t));
+    }
+}
+
+// ---------------------------------------------------------------- banner
+
+/// The card of the banner's path.
+pub fn banner_card(name: &str) -> String {
+    format!(
+        "You are inside '{name}'. Click a shape to pick it, or click in a hole to pick just the hole. Everything else waits outside."
+    )
+}
+
+/// Show all on the banner, and its card.
+pub const SHOW_ALL: &str = "Show all";
+pub const SHOW_ALL_CARD: &str = "Bring back every hidden shape of this object.";
+
+/// The banner's note on an object with linked copies, and its card.
+pub const LINKED: &str = "Linked copies change too";
+pub const LINKED_CARD: &str = "This object has linked copies. They share their shapes, so every change here shows on all of them.";
+
+/// Done on the banner.
+pub const DONE: &str = "Done";
+
+/// The card of a group's name in the banner's path.
+pub const GROUP_CRUMB_CARD: &str = "Leave the object and pick this whole group.";
+
+/// The card of the object's name in the banner's path.
+pub const OBJECT_CRUMB_CARD: &str = "Clear the pick and stay inside.";
+
+/// The banner over the top of the canvas `rect` while inside an object,
+/// only as wide as its content and centred: the path (its groups, the
+/// object and the picks), the hidden shapes with Show all, the linked
+/// note and Done; below them what a click under the pointer does. Nothing
+/// on the canvas moves for it. Sets `st.banner_rect`.
+pub fn banner(
+    ui: &mut egui::Ui,
+    rect: egui::Rect,
+    snap: &Snapshot,
+    st: &mut PrepareState,
+    t: &Tokens,
+    actions: &mut Vec<Action>,
+) {
+    // While the pointer rests on the banner it does not shrink under it
+    // (it has no hover line then, and it is centred).
+    let rests = st
+        .banner_rect
+        .filter(|r| ui.ctx().pointer_hover_pos().is_some_and(|p| r.contains(p)));
+    st.banner_rect = None;
+    let (Some(v), Some(_)) = (snap.inside.as_ref(), st.inside.as_ref()) else {
+        return;
+    };
+    let doc_id = snap.doc_id;
+    let under = st.under;
+    let mut leave_to: Option<u64> = None;
+    let mut clear = false;
+    let mut done = false;
+    let shown = egui::Area::new(egui::Id::unique("flatcraft-inside-banner"))
+        .order(egui::Order::Middle)
+        .pivot(egui::Align2::CENTER_TOP)
+        .fixed_pos(egui::pos2(
+            rect.center().x,
+            rect.top() + super::canvas::RULER + metrics::SPACE_8,
+        ))
+        .constrain_to(rect)
+        .show(ui.ctx(), |ui| {
+            ui.style_mut().override_font_id = Some(metrics::body());
+            egui::Frame::new()
+                .fill(t.surface)
+                .stroke(egui::Stroke::new(1.0, t.accent_prepare))
+                .corner_radius(t.radius)
+                .inner_margin(metrics::CARD_PAD)
+                .show(ui, |ui| {
+                    ui.set_max_width(rect.width() - 2.0 * metrics::SPACE_8);
+                    if let Some(r) = rests {
+                        ui.set_min_width(r.width() - 2.0 * metrics::CARD_PAD);
+                    }
+                    ui.horizontal(|ui| {
+                        for (id, name) in &v.groups {
+                            let b = ui.add(egui::Button::new(name).frame(false));
+                            card(&b, name, GROUP_CRUMB_CARD, None, false);
+                            if b.clicked() {
+                                leave_to = Some(*id);
+                            }
+                            ui.label(">");
+                        }
+                        let last = picks_name(&v.picked);
+                        let crumb = if let Some(last) = &last {
+                            let b = ui.add(egui::Button::new(&v.name).frame(false));
+                            card(&b, &v.name, OBJECT_CRUMB_CARD, None, false);
+                            clear |= b.clicked();
+                            ui.label(">");
+                            last.as_str()
+                        } else {
+                            v.name.as_str()
+                        };
+                        let r = ui.add(
+                            egui::Label::new(egui::RichText::new(crumb).color(t.text))
+                                .selectable(false)
+                                .sense(egui::Sense::hover()),
+                        );
+                        card(&r, crumb, &banner_card(&v.name), None, false);
+                        if v.hidden > 0 {
+                            ui.add_space(metrics::SPACE_8);
+                            ui.label(format!("Hidden: {}", v.hidden));
+                            ui.label("\u{b7}");
+                            let b = ui.button(SHOW_ALL);
+                            card(&b, SHOW_ALL, SHOW_ALL_CARD, None, false);
+                            if b.clicked() {
+                                actions.push(Action::run(
+                                    doc_id,
+                                    "shape.show",
+                                    json!({ "id": v.id }),
+                                ));
+                            }
+                        }
+                        if v.linked {
+                            ui.add_space(metrics::SPACE_8);
+                            let r = ui.add(
+                                egui::Label::new(LINKED)
+                                    .selectable(false)
+                                    .sense(egui::Sense::hover()),
+                            );
+                            card(&r, LINKED, LINKED_CARD, None, false);
+                        }
+                        ui.add_space(metrics::SPACE_8);
+                        let b = ui.button(DONE);
+                        card(&b, DONE, DONE_CARD, None, false);
+                        done = b.clicked();
+                    });
+                    if let Some(under) = under {
+                        ui.label(egui::RichText::new(hover_line(snap, under)).color(t.text_dim));
+                    }
+                })
+                .response
+                .rect
+        });
+    st.banner_rect = Some(shown.inner);
+    if let Some(g) = leave_to {
+        leave(st);
+        st.entered = snap.tree.parent(ObjectId(g)).map(|p| (doc_id, p.0));
+        actions.push(Action::run(
+            doc_id,
+            "object.select",
+            json!({ "ids": snap.leaves_of(g) }),
+        ));
+    } else if done {
+        leave(st);
+    } else if clear {
+        clear_pick(st);
+    }
 }

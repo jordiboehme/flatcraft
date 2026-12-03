@@ -234,14 +234,17 @@ pub enum Event {
 
 /// Where the notices go: the canvas, and what already sits on it that
 /// they must leave free: the import report card (`report`, top right),
-/// the status pills (`pills`, bottom left) and the keep pick bar (`bar`,
-/// bottom right).
+/// the status pills (`pills`, bottom left), the keep pick bar (`bar`,
+/// bottom right) and the banner of the object inside (`banner`, top
+/// centre).
 #[derive(Debug, Clone, Copy)]
 pub struct Place {
     pub canvas: egui::Rect,
     pub report: Option<egui::Rect>,
     pub pills: Option<egui::Rect>,
     pub bar: Option<egui::Rect>,
+    /// The banner of the object inside, top centre.
+    pub banner: Option<egui::Rect>,
 }
 
 /// The smallest height the stack needs for one notice. With less room
@@ -286,7 +289,8 @@ pub fn stack_rect(ctx: &egui::Context) -> Option<egui::Rect> {
 /// status pills) when there is one, else in the window's bottom-right
 /// corner. Designs mostly sit at the top left of the mat, so the bottom
 /// left covers the least. Over a canvas the stack never reaches past it,
-/// onto the keep pick bar or onto the import report card: a taller stack
+/// onto the keep pick bar, the import report card or the banner of the
+/// object inside: a taller stack
 /// scrolls, with the newest notice in view. `reduce_motion` leaves out
 /// the rings. Returns what was clicked.
 pub fn show(
@@ -329,12 +333,14 @@ pub fn show(
             {
                 bottom = bottom.min(o.top() - metrics::SPACE_8);
             }
-            let top = p
-                .report
+            // Below the import report card and the banner of the object
+            // inside, where they are over the stack's column.
+            let top = [p.report, p.banner]
+                .into_iter()
+                .flatten()
                 .filter(across)
-                .map_or(r.top() + super::canvas::RULER + gap, |o| {
-                    o.bottom() + metrics::SPACE_8
-                });
+                .map(|o| o.bottom() + metrics::SPACE_8)
+                .fold(r.top() + super::canvas::RULER + gap, f32::max);
             let room = bottom - top;
             cramped = room < MIN_STACK_HEIGHT;
             folded = cramped && !opened;
@@ -344,7 +350,9 @@ pub fn show(
                 // included, never past the top.
                 let bottom = r.bottom() - gap;
                 let button = ctx.global_style().spacing.interact_size.y + metrics::SPACE_8;
-                let full = bottom - (r.top() + metrics::SPACE_8) - button;
+                // Never onto the banner of the object inside.
+                let roof = p.banner.filter(across).map_or(r.top(), |b| b.bottom());
+                let full = bottom - (roof + metrics::SPACE_8) - button;
                 (
                     area.pivot(egui::Align2::LEFT_BOTTOM)
                         .fixed_pos(egui::pos2(left, bottom)),

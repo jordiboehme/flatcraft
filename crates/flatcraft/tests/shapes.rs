@@ -668,3 +668,424 @@ fn going_inside_waits_for_the_object_to_be_selected_alone() {
     assert_eq!((i.id, i.confirmed), (donkey, true));
     assert_eq!(picked(&mut h), vec![shape(1)]);
 }
+
+// ------------------------------------------------- picking and drawing inside
+
+fn hole(shape: usize, hole: usize) -> ShapeRef {
+    ShapeRef {
+        shape,
+        hole: Some(hole),
+    }
+}
+
+/// Puts the donkey's own point `x`, `y` at the canvas centre, at `px` points
+/// per mm.
+fn view_at(h: &mut AppHarness, s: &SharedSession, id: u64, x: f64, y: f64, px: f32) {
+    let mm = on_mat(s, id, x, y);
+    let rect = app(h).ui.prepare.canvas_rect;
+    let p = &mut app_mut(h).ui.prepare;
+    p.view = flatcraft::ui::canvas::CanvasView {
+        offset: rect.center().to_vec2() - egui::vec2(mm.x as f32, mm.y as f32) * px,
+        px_per_mm: px,
+    };
+    p.fit_pending = false;
+    h.run_plan();
+}
+
+/// Selects `id` alone and goes inside it with Enter, nothing picked.
+fn go_inside(h: &mut AppHarness, s: &SharedSession, id: u64) {
+    select(s, &[id]);
+    h.run_plan();
+    press(h, Modifiers::NONE, Key::Enter);
+    assert_eq!(inside_id(h), Some(id));
+}
+
+/// What `object.shapes {at_mm}` gives at the object's own point `x`, `y`:
+/// each shape with its listed holes.
+fn command_pick(s: &SharedSession, id: u64, x: f64, y: f64) -> Vec<(u64, Vec<u64>)> {
+    let p = on_mat(s, id, x, y);
+    let reply = run(s, "object.shapes", json!({ "id": id, "at_mm": [p.x, p.y] }));
+    reply["shapes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|sh| {
+            let holes = sh["holes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|h| h["hole"].as_u64().unwrap())
+                .collect();
+            (sh["shape"].as_u64().unwrap(), holes)
+        })
+        .collect()
+}
+
+/// The square, moved to sit 10 mm right of the donkey, top aligned.
+fn square_beside(s: &SharedSession, donkey: u64) -> u64 {
+    let square = import_square(s);
+    let d = bounds(s, donkey);
+    let q = bounds(s, square);
+    run(
+        s,
+        "object.move",
+        json!({
+            "ids": [square],
+            "dx_mm": d["x1"].as_f64().unwrap() + 10.0 - q["x0"].as_f64().unwrap(),
+            "dy_mm": d["y0"].as_f64().unwrap() - q["y0"].as_f64().unwrap(),
+        }),
+    );
+    select(s, &[]);
+    square
+}
+
+/// The texts painted inside the banner, in the order they were painted.
+fn banner_texts(h: &AppHarness) -> Vec<String> {
+    let banner = app(h).ui.prepare.banner_rect.expect("a banner");
+    painted(h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Text(t) if banner.contains(t.pos) => Some(t.galley.text().to_string()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The painted lines (paths and dashes) that lie within `area` (screen).
+fn lines_within(h: &AppHarness, area: egui::Rect) -> Vec<(egui::Rect, egui::Color32, f32)> {
+    painted(h)
+        .into_iter()
+        .filter_map(|s| match s {
+            egui::Shape::Path(p) => {
+                let colour = match p.stroke.color {
+                    egui::epaint::ColorMode::Solid(c) => c,
+                    _ => egui::Color32::TRANSPARENT,
+                };
+                Some((egui::Rect::from_points(&p.points), colour, p.stroke.width))
+            }
+            egui::Shape::LineSegment { points, stroke } => {
+                Some((egui::Rect::from_points(&points), stroke.color, stroke.width))
+            }
+            _ => None,
+        })
+        .filter(|(r, ..)| area.contains_rect(*r))
+        .collect()
+}
+
+/// The screen box of the donkey's own box `x0`, `y0` .. `x1`, `y1`.
+fn screen_box(
+    h: &AppHarness,
+    s: &SharedSession,
+    id: u64,
+    x0: f64,
+    y0: f64,
+    x1: f64,
+    y1: f64,
+) -> egui::Rect {
+    egui::Rect::from_two_pos(at(h, s, id, x0, y0), at(h, s, id, x1, y1))
+}
+
+#[test]
+fn the_window_and_object_shapes_pick_the_same() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, _) = donkey_and_square(&dir);
+    let mut h = rig(&dir, &s, donkey);
+    view_at(&mut h, &s, donkey, 40.0, 25.0, 4.0);
+    go_inside(&mut h, &s, donkey);
+    // Every point is at least 2 mm from every line. (15,7) lies in the
+    // eye, a filled path of its own: hole 1 alone.
+    let cases = [
+        ((50.0, 20.0), vec![shape(1)], vec![(1, vec![1, 2])]),
+        ((15.0, 7.0), vec![hole(1, 1)], vec![(1, vec![1])]),
+        ((15.0, 15.0), vec![shape(2)], vec![(2, vec![])]),
+        ((40.0, 43.0), vec![hole(1, 2)], vec![(1, vec![2])]),
+    ];
+    for ((x, y), window, command) in cases {
+        let p = at(&h, &s, donkey, x, y);
+        click_with(&mut h, p, Modifiers::NONE);
+        assert_eq!(picked(&mut h), window, "window at {x},{y}");
+        assert_eq!(
+            command_pick(&s, donkey, x, y),
+            command,
+            "command at {x},{y}"
+        );
+        assert_eq!(inside_id(&h), Some(donkey));
+        assert_eq!(selection(&s), vec![donkey]);
+    }
+    // Shift adds and removes.
+    let p = at(&h, &s, donkey, 15.0, 15.0);
+    click_with(&mut h, p, Modifiers::SHIFT);
+    assert_eq!(picked(&mut h), vec![hole(1, 2), shape(2)]);
+    click_with(&mut h, p, Modifiers::SHIFT);
+    assert_eq!(picked(&mut h), vec![hole(1, 2)]);
+
+    // Two squares sharing a line, the first hidden: on the shared line
+    // the shown one is picked, by the window and by the command.
+    let twins = s
+        .lock()
+        .unwrap()
+        .execute(
+            "object.import_svg",
+            json!({ "name": "twins", "svg": r##"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="10mm" viewBox="0 0 20 10"><path d="M0 0H10V10H0Z" fill="#000"/><path d="M10 0H20V10H10Z" fill="#000"/></svg>"## }),
+            Origin::User,
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &s,
+        "shape.hide",
+        json!({ "id": twins, "shapes": [{ "shape": 1 }] }),
+    );
+    view_at(&mut h, &s, twins, 10.0, 5.0, 4.0);
+    go_inside(&mut h, &s, twins);
+    let p = at(&h, &s, twins, 10.0, 5.0);
+    click_with(&mut h, p, Modifiers::NONE);
+    assert_eq!(picked(&mut h), vec![shape(2)]);
+    assert_eq!(command_pick(&s, twins, 10.0, 5.0), vec![(2, vec![])]);
+}
+
+#[test]
+fn a_click_on_another_object_leaves_and_selects_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let donkey = import_donkey(&s);
+    let square = square_beside(&s, donkey);
+    let mut h = rig(&dir, &s, donkey);
+    view_at(&mut h, &s, donkey, 60.0, 25.0, 2.0);
+    let square_box = screen_bounds(&h, &s, square);
+    let on_square = square_box.center();
+    assert!(app(&h).ui.prepare.canvas_rect.contains(on_square));
+    // Outside, the square is drawn as one solid line.
+    let dashes = |h: &AppHarness| {
+        lines_within(h, square_box.expand(2.0))
+            .into_iter()
+            .filter(|(r, c, _)| r.width().max(r.height()) < square_box.width() / 2.0 && c.a() < 255)
+            .count()
+    };
+    assert_eq!(dashes(&h), 0);
+
+    // Inside the donkey: the square waits, faint and dashed, its row
+    // dimmed with the reason; a drag over it from the empty mat picks
+    // nothing.
+    go_inside(&mut h, &s, donkey);
+    assert!(dashes(&h) > 4);
+    h.get_by_role_and_label(Role::Button, "square").hover();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(&flatcraft::ui::objects::waits_why("donkey"))
+            .next()
+            .is_some()
+    );
+    let empty = at(&h, &s, donkey, 40.0, 100.0);
+    drag(&mut h, empty, on_square + egui::vec2(40.0, 40.0));
+    assert_eq!(inside_id(&h), Some(donkey));
+    assert_eq!(selection(&s), vec![donkey]);
+    h.key_press(Key::Escape);
+    h.run_plan();
+    assert_eq!(inside_id(&h), None);
+
+    for mods in [Modifiers::NONE, Modifiers::SHIFT] {
+        go_inside(&mut h, &s, donkey);
+        h.hover_at(on_square);
+        h.run_plan();
+        assert!(
+            banner_texts(&h).contains(&"Click: leave and pick 'square'".to_string()),
+            "{:?}",
+            banner_texts(&h)
+        );
+        click_with(&mut h, on_square, mods);
+        assert_eq!(inside_id(&h), None, "{mods:?}");
+        assert_eq!(selection(&s), vec![square], "{mods:?}");
+    }
+}
+
+#[test]
+fn hover_outlines_what_a_click_picks() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, _) = donkey_and_square(&dir);
+    let mut h = rig(&dir, &s, donkey);
+    go_inside(&mut h, &s, donkey);
+    let accent = app(&h).tokens.accent_prepare;
+    let eye = screen_box(&h, &s, donkey, 5.0, 5.0, 25.0, 25.0);
+    let hovered = |h: &AppHarness| {
+        lines_within(h, eye.expand(2.0))
+            .into_iter()
+            .any(|(r, c, w)| {
+                c == accent
+                    && w == 1.5
+                    && (r.min - eye.min).length() < 2.0
+                    && (r.max - eye.max).length() < 2.0
+            })
+    };
+    assert!(!hovered(&h));
+
+    h.hover_at(at(&h, &s, donkey, 15.0, 7.0));
+    h.run_plan();
+    assert!(banner_texts(&h).contains(&"Click: hole 1 of shape 1".to_string()));
+    assert!(hovered(&h));
+
+    h.hover_at(at(&h, &s, donkey, 40.0, 100.0));
+    h.run_plan();
+    assert!(banner_texts(&h).contains(&"Click: clear the pick".to_string()));
+    assert!(!hovered(&h));
+
+    h.hover_at(at(&h, &s, donkey, 15.0, 15.0));
+    h.run_plan();
+    assert!(banner_texts(&h).contains(&"Click: shape 2".to_string()));
+}
+
+/// The donkey and the square in "Group 1", nothing selected.
+fn grouped_donkey(dir: &tempfile::TempDir) -> (SharedSession, u64, u64) {
+    let s = session(dir);
+    let donkey = import_donkey(&s);
+    let square = square_beside(&s, donkey);
+    run(&s, "object.group", json!({ "ids": [donkey, square] }));
+    select(&s, &[]);
+    (s, donkey, square)
+}
+
+#[test]
+fn breadcrumb_segments_and_the_ghost() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, square) = grouped_donkey(&dir);
+    let mut h = rig(&dir, &s, donkey);
+    go_inside(&mut h, &s, donkey);
+    let belly = at(&h, &s, donkey, 40.0, 43.0);
+    click_with(&mut h, belly, Modifiers::NONE);
+    assert_eq!(picked(&mut h), vec![hole(1, 2)]);
+
+    // The object's name clears the pick and stays inside.
+    h.get_by_role_and_label(Role::Button, "donkey").click();
+    h.run_plan();
+    assert_eq!(inside_id(&h), Some(donkey));
+    assert_eq!(picked(&mut h), Vec::<ShapeRef>::new());
+
+    // The group's name leaves and picks the whole group.
+    h.get_by_role_and_label(Role::Button, "Group 1").click();
+    h.run_plan();
+    assert_eq!(inside_id(&h), None);
+    assert_eq!(selection(&s), vec![donkey, square]);
+
+    // A moved hole shows where it was traced; Reset takes the ghost away.
+    go_inside(&mut h, &s, donkey);
+    assert!(snap(&mut h).inside.unwrap().ghosts.is_empty());
+    run(
+        &s,
+        "shape.move",
+        json!({ "id": donkey, "shapes": [{ "shape": 1, "hole": 2 }], "dy_mm": -2.0 }),
+    );
+    h.run_plan();
+    let ghosts = snap(&mut h).inside.unwrap().ghosts;
+    assert_eq!(ghosts.len(), 1);
+    let traced = kurbo::Rect::from_points(
+        on_mat(&s, donkey, 30.0, 40.0),
+        on_mat(&s, donkey, 50.0, 46.0),
+    );
+    for p in ghosts[0].iter() {
+        assert!(
+            traced.inflate(1e-3, 1e-3).contains(*p),
+            "{p:?} off {traced:?}"
+        );
+    }
+    // Drawn dashed in the traced place.
+    let place = screen_box(&h, &s, donkey, 30.0, 40.0, 50.0, 46.0);
+    assert!(
+        lines_within(&h, place.expand(1.0))
+            .iter()
+            .filter(|(r, ..)| r.width().max(r.height()) < place.width() / 2.0)
+            .count()
+            > 4
+    );
+    run(
+        &s,
+        "shape.reset",
+        json!({ "id": donkey, "shapes": [{ "shape": 1, "hole": 2 }] }),
+    );
+    h.run_plan();
+    assert!(snap(&mut h).inside.unwrap().ghosts.is_empty());
+}
+
+#[test]
+fn the_banner_shows_the_path_and_done_leaves() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, _) = grouped_donkey(&dir);
+    let mut h = rig(&dir, &s, donkey);
+    assert!(app(&h).ui.prepare.banner_rect.is_none());
+    go_inside(&mut h, &s, donkey);
+    let belly = at(&h, &s, donkey, 40.0, 43.0);
+    click_with(&mut h, belly, Modifiers::NONE);
+    // The segments are painted one by one, left to right.
+    let texts = banner_texts(&h).join(" ");
+    assert!(
+        texts.contains("Group 1 > donkey > Hole 2 of shape 1"),
+        "{texts}"
+    );
+    // Centred at the top of the canvas.
+    let banner = app(&h).ui.prepare.banner_rect.unwrap();
+    let canvas = app(&h).ui.prepare.canvas_rect;
+    assert!((banner.center().x - canvas.center().x).abs() < 1.0);
+    assert!(banner.top() >= canvas.top() && banner.top() < canvas.top() + 40.0);
+    assert!(banner.width() < canvas.width() * 0.9);
+
+    h.get_by_role_and_label(Role::Button, "Done").hover();
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(inside::DONE_CARD)
+            .next()
+            .is_some()
+    );
+    h.get_by_role_and_label(Role::Button, "Done").click();
+    h.run_plan();
+    assert_eq!(inside_id(&h), None);
+    assert_eq!(selection(&s), vec![donkey]);
+    assert!(app(&h).ui.prepare.banner_rect.is_none());
+}
+
+#[test]
+fn hidden_shapes_show_only_inside_and_can_be_shown_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, _) = donkey_and_square(&dir);
+    run(
+        &s,
+        "shape.hide",
+        json!({ "id": donkey, "shapes": [{ "shape": 2 }] }),
+    );
+    let mut h = rig(&dir, &s, donkey);
+    let island = screen_box(&h, &s, donkey, 10.0, 10.0, 20.0, 20.0);
+    // Lines of the island's size or less, in its box.
+    let island_lines = |h: &AppHarness| lines_within(h, island.expand(2.0));
+
+    // Outside: not drawn; its row says it.
+    assert!(island_lines(&h).is_empty(), "{:?}", island_lines(&h));
+    assert!(h.query_by_label_contains("1 hidden").is_some());
+
+    // Inside: faint and dashed, and it can be picked.
+    go_inside(&mut h, &s, donkey);
+    assert!(h.query_by_label_contains("editing shapes").is_some());
+    h.hover_at(at(&h, &s, donkey, 40.0, 100.0));
+    h.run_plan();
+    let lines = island_lines(&h);
+    assert!(lines.len() > 4, "{lines:?}");
+    assert!(lines.iter().all(|(_, c, _)| c.a() < 255));
+    let centre = at(&h, &s, donkey, ISLAND.0, ISLAND.1);
+    h.hover_at(centre);
+    h.run_plan();
+    assert!(
+        h.query_all_by_label_contains(inside::HIDDEN_HOVER)
+            .next()
+            .is_some()
+    );
+    click_with(&mut h, centre, Modifiers::NONE);
+    assert_eq!(picked(&mut h), vec![shape(2)]);
+    assert!(banner_texts(&h).iter().any(|t| t.contains("Hidden: 1")));
+    assert!(h.query_by_label_contains("1 hidden").is_none());
+
+    h.get_by_role_and_label(Role::Button, "Show all").click();
+    h.run_plan();
+    assert_eq!(
+        snap(&mut h).object(donkey).unwrap().shapes.unwrap().hidden,
+        0
+    );
+    assert_eq!(inside_id(&h), Some(donkey));
+}

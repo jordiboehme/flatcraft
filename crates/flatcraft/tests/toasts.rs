@@ -471,3 +471,51 @@ fn the_zoom_hint_moves_above_the_notices() {
     let at = hint(&h).unwrap();
     assert!(!at.intersects(stack), "{at:?} under {stack:?}");
 }
+
+#[test]
+fn notices_keep_the_banner_free() {
+    use flatcraft::ui::toasts::{self, Place};
+    // A short canvas with the banner of the object inside at its top,
+    // across the notices' column.
+    let canvas = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(700.0, 220.0));
+    let banner = egui::Rect::from_min_max(egui::pos2(150.0, 26.0), egui::pos2(550.0, 80.0));
+    let ctx = egui::Context::default();
+    flatcraft::ui::fonts::install(&ctx);
+    let mut notices: Vec<Toast> = (0..3)
+        .map(|i| Toast::error(format!("notice {i}")).with_detail("/a/long/path/".repeat(6)))
+        .collect();
+    let t = flatcraft::ui::theme::Tokens::dark();
+    let place = Place {
+        canvas,
+        report: None,
+        pills: None,
+        bar: None,
+        banner: Some(banner),
+    };
+    let input = || egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            egui::vec2(800.0, 400.0),
+        )),
+        ..Default::default()
+    };
+    for _ in 0..4 {
+        let mut out = ctx.run_ui(input(), |ui| {
+            toasts::show(
+                ui.ctx(),
+                &mut notices,
+                &t,
+                Instant::now(),
+                true,
+                Some(place),
+            );
+        });
+        // Nothing renders here: the font atlas is not uploaded.
+        out.textures_delta.clear();
+    }
+    let stack = ctx
+        .memory(|m| m.area_rect(egui::Id::unique("flatcraft-toasts")))
+        .unwrap();
+    assert!(!stack.intersects(banner), "{stack:?} over {banner:?}");
+    assert!(stack.bottom() <= canvas.bottom(), "{stack:?}");
+}

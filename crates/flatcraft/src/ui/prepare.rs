@@ -315,6 +315,10 @@ pub struct PrepareState {
     pub report_rect: Option<Rect>,
     /// Where the status pills stood this frame: the notices go above.
     pub pills_rect: Option<Rect>,
+    /// Where the banner of the object inside stood this frame, if it
+    /// shows: the notices keep clear of it, and the canvas takes no hover
+    /// or click under it.
+    pub banner_rect: Option<Rect>,
     /// The material picker's entries (see `materials::CardsCache`).
     pub cards_cache: super::materials::CardsCache,
     /// Fit the mat into the canvas on the next frame.
@@ -410,6 +414,11 @@ pub struct PrepareState {
     pub list_anchor: Option<(u64, u64)>,
     /// The canvas's last hit test (see `canvas::HitMemo`).
     pub hit_memo: super::canvas::HitMemo,
+    /// What a click under the pointer would do inside an object, this
+    /// frame (`None` outside, while dragging, or off the canvas).
+    pub under: Option<super::inside::Under>,
+    /// The last answer of `canvas::under_inside`.
+    pub under_memo: super::canvas::UnderMemo,
     /// Where the canvas painted its rotate cursor last frame (egui has no
     /// rotate cursor, so it hides the pointer and paints one), if it did.
     pub rotate_cursor: Option<Pos2>,
@@ -470,6 +479,8 @@ pub struct InsideView {
     pub name: String,
     /// The groups it is in, outermost first, and its name, joined by " > ".
     pub breadcrumb: String,
+    /// The groups it is in, outermost first: id and name.
+    pub groups: Vec<(u64, String)>,
     pub view: Arc<flatcraft_engine::shapes::view::ShapesView>,
     /// The picks found again in this geometry, in pick order.
     pub picked: Vec<flatcraft_core::shapes::ShapeRef>,
@@ -545,6 +556,7 @@ impl Default for PrepareState {
             cards_cache: Default::default(),
             report_rect: None,
             pills_rect: None,
+            banner_rect: None,
             fit_pending: true,
             view_doc: None,
             canvas_rect: Rect::NOTHING,
@@ -582,6 +594,8 @@ impl Default for PrepareState {
             entered: None,
             inside: None,
             inside_view: None,
+            under: None,
+            under_memo: Default::default(),
             open_groups: BTreeSet::new(),
             list_anchor: None,
             hit_memo: Default::default(),
@@ -2383,6 +2397,7 @@ pub fn show(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
                 actions,
             );
             pills(ui, rect, snap, &mut app.ui.prepare, &t, actions);
+            super::inside::banner(ui, rect, snap, &mut app.ui.prepare, &t, actions);
             let job = app.ui.cut.job();
             let p = &mut app.ui.prepare;
             if let Some(pick) = &mut p.keep_pick {
