@@ -570,6 +570,128 @@ fn offset_is_dimmed_for_outlines_alone_and_says_why() {
     );
     assert_eq!(t.blocked_for(&snap, &[a]), None);
     assert!(disabled(&h, "Offset"));
+    // An outline with its original: dimmed, and the card says what to do.
+    select(&s, &[a, o]);
+    h.run_plan();
+    assert!(disabled(&h, "Offset"));
+    assert_eq!(
+        t.blocked_for(&snap, &[a, o]),
+        Some(flatcraft::ui::tools::OFFSET_OUTLINE_AMONG)
+    );
+    h.get_by_label("Offset").hover();
+    h.run_plan();
+    assert!(
+        h.query_by_label_contains("An outline is part of the selection")
+            .is_some()
+    );
+    // Objects that are gone count as nothing selected.
+    assert_eq!(
+        t.blocked_for(&snap, &[9999]),
+        Some("Select the objects to outline first.")
+    );
+}
+
+#[test]
+fn offset_is_dimmed_for_a_test_pattern_and_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    s.lock()
+        .unwrap()
+        .execute("tools.test_patterns", json!({}), Origin::User)
+        .unwrap();
+    let p = selection(&s)[0];
+    let refused = s
+        .lock()
+        .unwrap()
+        .execute(
+            "object.offset",
+            json!({ "ids": [p], "distance_mm": 3.0 }),
+            Origin::User,
+        )
+        .is_err();
+    assert!(refused, "the engine refuses a test pattern");
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    let snap = snap(&mut h);
+    let t = flatcraft::ui::tools::by_act(flatcraft::ui::tools::Act::Offset);
+    assert_eq!(
+        t.blocked_for(&snap, &[p]),
+        Some(flatcraft::ui::tools::OFFSET_PATTERN)
+    );
+    assert!(disabled(&h, "Offset"));
+}
+
+/// A group of two squares, selected; returns the group and its squares.
+fn group_of_two(s: &SharedSession) -> (u64, [u64; 2]) {
+    let a = import_square(s);
+    let b = square_at(s, 80.0);
+    let g = run(s, "object.group", json!({ "ids": [a, b] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    select(s, &[a, b]);
+    (g, [a, b])
+}
+
+/// The outlines of the document with their sources, in document order.
+fn outlines(s: &SharedSession) -> Vec<(u64, Vec<u64>)> {
+    let g = s.lock().unwrap();
+    let doc = &g.doc().document;
+    doc.objects
+        .iter()
+        .filter(|o| o.offset.is_some())
+        .map(|o| {
+            let mut src: Vec<u64> = flatcraft_engine::offset::links::sources_of(doc, o)
+                .iter()
+                .map(|x| x.id.0)
+                .collect();
+            src.sort();
+            (o.id.0, src)
+        })
+        .collect()
+}
+
+#[test]
+fn a_selected_group_gets_one_outline_around_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let (_, [a, b]) = group_of_two(&s);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    h.get_by_role_and_label(Role::Button, "Offset").click();
+    h.run_plan();
+    click_ok(&mut h);
+    let mut want = vec![a, b];
+    want.sort();
+    let made = outlines(&s);
+    assert_eq!(made.len(), 1, "{made:?}");
+    assert_eq!(made[0].1, want);
+}
+
+#[test]
+fn a_group_offset_once_stays_enabled_and_makes_a_second_outline() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let (_, [a, b]) = group_of_two(&s);
+    run(
+        &s,
+        "object.offset",
+        json!({ "ids": [a, b], "distance_mm": 3.0 }),
+    );
+    // The group now holds its own outline; select the whole group.
+    let first = outlines(&s)[0].0;
+    select(&s, &[a, b, first]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    assert!(!disabled(&h, "Offset"));
+    h.get_by_role_and_label(Role::Button, "Offset").click();
+    h.run_plan();
+    values(&mut h).set("object.offset", "distance_mm", 6.0);
+    click_ok(&mut h);
+    let mut want = vec![a, b];
+    want.sort();
+    let made = outlines(&s);
+    assert_eq!(made.len(), 2, "{made:?}");
+    assert!(made.iter().all(|(_, src)| *src == want), "{made:?}");
 }
 
 #[test]

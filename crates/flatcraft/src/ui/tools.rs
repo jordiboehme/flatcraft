@@ -1286,21 +1286,46 @@ impl Tool {
     }
 }
 
-/// Why Offset is dimmed: nothing selected, or only linked outlines (an
-/// outline is never the source of another; a group counts by its
-/// objects).
+/// Why Offset is dimmed, as the engine refuses: nothing selected (or
+/// only objects that are gone), a test pattern, or a unit that is a
+/// linked outline (an outline is never the source of another; a group
+/// that holds its own outline is offset by its other objects).
 fn offset_blocked(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
-    if ids.is_empty() {
-        return Some("Select the objects to outline first.");
+    let units = snap.units_of(ids);
+    let leaf_is = |l: u64, f: fn(&ObjView) -> bool| snap.object(l).is_some_and(f);
+    // A unit that is an outline: an outline on its own, or a group of
+    // nothing but outlines.
+    let outline = |u: &u64| {
+        let leaves = snap.leaves_of(*u);
+        !leaves.is_empty() && leaves.iter().all(|l| leaf_is(*l, ObjView::is_outline))
+    };
+    let pattern = |u: &u64| {
+        snap.leaves_of(*u)
+            .iter()
+            .any(|l| leaf_is(*l, ObjView::is_pattern))
+    };
+    if units.is_empty() {
+        Some(OFFSET_SELECT)
+    } else if units.iter().any(pattern) {
+        Some(OFFSET_PATTERN)
+    } else if units.iter().all(outline) {
+        Some(OFFSET_ONLY_OUTLINES)
+    } else if units.iter().any(outline) {
+        Some(OFFSET_OUTLINE_AMONG)
+    } else {
+        None
     }
-    let only_outlines = ids
-        .iter()
-        .flat_map(|id| snap.leaves_of(*id))
-        .all(|l| snap.object(l).is_some_and(ObjView::is_outline));
-    only_outlines.then_some(
-        "These are outlines already. Select the original and offset it again with a bigger distance.",
-    )
 }
+
+/// Why Offset is dimmed with nothing selected.
+pub const OFFSET_SELECT: &str = "Select the objects to outline first.";
+/// Why Offset is dimmed with only outlines selected.
+pub const OFFSET_ONLY_OUTLINES: &str =
+    "These are outlines already. Select the original and offset it again with a bigger distance.";
+/// Why Offset is dimmed with an outline among other objects.
+pub const OFFSET_OUTLINE_AMONG: &str = "An outline is part of the selection. Detach it first, or offset its original with a bigger distance.";
+/// Why Offset is dimmed with a test pattern selected (the engine's reason).
+pub const OFFSET_PATTERN: &str = "A test pattern cannot get an outline: it is always cut as it is. Select only your own designs to outline them.";
 
 /// Why Copies is dimmed for an original with several of its outlines:
 /// they are more than one object, and one group copies them all.

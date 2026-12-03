@@ -338,6 +338,9 @@ pub fn auto_arrange_plan(
 /// Everything an Auto arrange plan depends on.
 #[derive(Debug, Clone, PartialEq)]
 struct PlanKey {
+    /// The packing key of each object of the snapshot, in its order
+    /// ([`auto_keys`]): what moves with each packed item.
+    keys: Vec<u64>,
     objects: Vec<placement::AutoObject<u64>>,
     chosen: Vec<u64>,
     area: Rect,
@@ -373,10 +376,11 @@ fn auto_keys(snap: &Snapshot) -> (Vec<ObjectId>, Vec<ObjectId>) {
 impl PlanKey {
     fn of(snap: &Snapshot, spacing_mm: f64, allow_turning: bool) -> Option<Self> {
         let (keys, units) = auto_keys(snap);
+        let keys: Vec<u64> = keys.into_iter().map(|k| k.0).collect();
         let leaves: Vec<(u64, placement::AutoObject<u64>)> = snap
             .objects
             .iter()
-            .zip(keys)
+            .zip(keys.iter().copied())
             .map(|(o, key)| {
                 let item = placement::AutoObject {
                     key: o.id,
@@ -391,11 +395,12 @@ impl PlanKey {
                         None
                     },
                 };
-                (key.0, item)
+                (key, item)
             })
             .collect();
         let chosen: Vec<u64> = units.into_iter().map(|u| u.0).collect();
         Some(Self {
+            keys,
             objects: placement::auto_units(&leaves),
             chosen,
             area: snap.area?,
@@ -429,6 +434,16 @@ impl AutoPlanCache {
     /// The plan of the open card `p`, `None` when it is not Auto
     /// arrange or cannot run.
     pub fn get(&mut self, snap: &Snapshot, p: &ArrangePanel) -> Option<&placement::AutoPlan<u64>> {
+        self.preview(snap, p).map(|(plan, _)| plan)
+    }
+
+    /// [`Self::get`] with the packing key of each object of the snapshot,
+    /// in its order, for [`ghosts_with`].
+    pub fn preview(
+        &mut self,
+        snap: &Snapshot,
+        p: &ArrangePanel,
+    ) -> Option<(&placement::AutoPlan<u64>, &[u64])> {
         if p.kind != PanelKind::AutoArrange || not_ready(snap, p).is_some() {
             return None;
         }
@@ -437,7 +452,7 @@ impl AutoPlanCache {
             self.plan = Some(key.plan());
             self.key = Some(key);
         }
-        self.plan.as_ref()
+        Some((self.plan.as_ref()?, &self.key.as_ref()?.keys))
     }
 }
 
@@ -497,7 +512,7 @@ pub fn fixed(snap: &Snapshot, p: &ArrangePanel) -> Vec<u64> {
 /// and the affine from its centre-relative shape to mat mm. Built from the
 /// params OK sends, with the same `placement` functions as the commands.
 pub fn ghosts(snap: &Snapshot, p: &ArrangePanel) -> Vec<(u64, Affine)> {
-    ghosts_with(snap, p, AutoPlanCache::default().get(snap, p))
+    ghosts_with(snap, p, AutoPlanCache::default().preview(snap, p))
 }
 
 /// [`ghosts`] with the Auto arrange plan already made (see
@@ -505,7 +520,7 @@ pub fn ghosts(snap: &Snapshot, p: &ArrangePanel) -> Vec<(u64, Affine)> {
 pub fn ghosts_with(
     snap: &Snapshot,
     p: &ArrangePanel,
-    auto: Option<&placement::AutoPlan<u64>>,
+    auto: Option<(&placement::AutoPlan<u64>, &[u64])>,
 ) -> Vec<(u64, Affine)> {
     if not_ready(snap, p).is_some() {
         return Vec::new();
@@ -632,8 +647,8 @@ pub fn ghosts_with(
             }
         }
         "arrange.auto" => {
-            if let Some(plan) = auto {
-                out = auto_ghosts(snap, plan);
+            if let Some((plan, keys)) = auto {
+                out = auto_ghosts_by(snap, plan, keys);
             }
         }
         _ => {}
@@ -647,14 +662,24 @@ pub fn ghosts_with(
 /// about its box centre with the same `placement::auto_turn` as
 /// `arrange.auto`, so the preview is where OK puts them, to the last bit.
 pub fn auto_ghosts(snap: &Snapshot, plan: &placement::AutoPlan<u64>) -> Vec<(u64, Affine)> {
+    let keys: Vec<u64> = auto_keys(snap).0.into_iter().map(|k| k.0).collect();
+    auto_ghosts_by(snap, plan, &keys)
+}
+
+/// [`auto_ghosts`] with the packing key of each object of the snapshot
+/// already made (see [`AutoPlanCache::preview`]).
+fn auto_ghosts_by(
+    snap: &Snapshot,
+    plan: &placement::AutoPlan<u64>,
+    keys: &[u64],
+) -> Vec<(u64, Affine)> {
     let mut out = Vec::new();
-    let (keys, _) = auto_keys(snap);
     for (id, d) in plan.moves.iter().copied() {
         let leaves: Vec<&ObjView> = snap
             .objects
             .iter()
-            .zip(&keys)
-            .filter(|(_, k)| k.0 == id)
+            .zip(keys)
+            .filter(|(_, k)| **k == id)
             .map(|(o, _)| o)
             .collect();
         let centres: Vec<Point> = leaves.iter().map(|o| o.transform.center_mm).collect();
