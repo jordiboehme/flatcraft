@@ -1,0 +1,26 @@
+//! Shapes inside an object: the rings of its base geometry and how they
+//! nest.
+//!
+//! The base geometry (the import or trace, before edits) is read as rings:
+//! every subpath of every cut path, closed or open. Rings are flattened
+//! only to find their nesting; edits move the real curves.
+//!
+//! Holes are decided by nesting depth: the depth of a closed ring is the
+//! number of other closed rings that hold its first point. Even depth: an
+//! outer ring. Odd depth: a hole of the nearest outer ring holding it. An
+//! island in a hole (depth 2) is a shape of its own, and every ring follows
+//! the rings that hold it. A shape is one outer ring with its holes; an
+//! open ring is a shape of its own (a line), never a hole.
+//!
+//! Paint does not decide it: a traced hole is a path of its own and an SVG
+//! "O" is one path with two subpaths, and the same rule finds both. An
+//! inner ring of a non-zero path that runs the same way as its outer paints
+//! solid, yet it still counts as a hole: it moves like one, and its cut is
+//! what it was.
+//!
+//! Shapes are numbered in base order (the order of their outer ring), holes
+//! in their shape.
+
+pub mod index;
+
+pub use index::{compute, index_of, subpaths};

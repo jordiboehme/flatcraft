@@ -22,6 +22,7 @@ pub mod preview;
 pub mod registry;
 pub mod report;
 pub mod session;
+pub mod shapes;
 pub mod simulate;
 pub mod snapping;
 pub mod thumbnails;
