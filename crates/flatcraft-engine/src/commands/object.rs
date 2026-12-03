@@ -3040,6 +3040,10 @@ fn run_set_test_pattern(
     }
     let enable = pattern_tests(&p.enable)?;
     let disable = pattern_tests(&p.disable)?;
+    // A single test sits on its lowest page, one row. That size means
+    // nothing for more tests (one long row, wider than the mat), so tests
+    // switched on from there start at the size of a fresh pattern.
+    let was_single = tp.tests.len() == 1;
     // In this order: preset, enable, disable, ladder, size.
     if let Some(preset) = p.preset {
         tp.tests = preset.tests(LADDER_AVAILABLE);
@@ -3071,6 +3075,12 @@ fn run_set_test_pattern(
         // on a page as wide as the mat. With more tests switched on, one
         // row could be wider than the mat, so the size stays.
         tp.size = PatternSize::Height(patterns::frontier(&tp.tests, &tp.ladder).min_height());
+    } else if was_single
+        && tp.tests.len() > 1
+        && let Ok(area) = cutting_area(s)
+    {
+        // As tools.test_patterns sizes a new one: the cutting area's width.
+        tp.size = PatternSize::Width(area.width());
     }
     if s.doc()
         .document
@@ -3104,5 +3114,5 @@ command!(
     mutates: true,
     params: SetTestPatternParams,
     run: run_set_test_pattern,
-    description: "Changes a test pattern object (see tools.test_patterns) in one undo step: which tests it holds, its force ladder and its size. Give at least one field; they apply in this order: preset (peel_test, quick_check, everything or force_only: sets the switches; peel_test without width_mm or height_mm also sets the page to its lowest, one row, 53 x 28 mm, when the peel test is the only test left after enable and disable), enable (test keys to switch on), disable (test keys to switch off), ladder ({start_force, step, count}), then width_mm or height_mm (not both), with anchor (top_left, the default, top_right, bottom_left or bottom_right: the corner of the page that stays put). The keys are peel, offset, details, mirror, ruler_x, ruler_y, tips, overcut_pair, circles, s_curve and force_ladder. The tests keep their size and their numbers, which are shown on screen and never cut (a pattern with a single test has none): a width packs them for the least height, a height for the least width, and the other side follows. The page keeps its top-left corner on the mat, or the corner anchor names (mm, origin the 0,0 of the grid printed on the mat, y down). Refused: an object that is no test pattern; an unknown key; switching off the last test; force_ladder, because the force ladder needs Steps, which FlatCraft does not have yet; ladder values outside their ranges (start_force inside the plotter's force range, step 1 to 10, count 2 to 7, and the highest force start_force + step * (count - 1) inside the plotter's force range); a width or height below the smallest the tests allow (the refusal names it; document.state lists min_width_mm and min_height_mm). A smaller stored size after tests are switched on is held at the smallest, not refused. Returns {id, width_mm, height_mm, tests: [key], min_width_mm, min_height_mm}.",
+    description: "Changes a test pattern object (see tools.test_patterns) in one undo step: which tests it holds, its force ladder and its size. Give at least one field; they apply in this order: preset (peel_test, quick_check, everything or force_only: sets the switches; peel_test without width_mm or height_mm also sets the page to its lowest, one row, 53 x 28 mm, when the peel test is the only test left after enable and disable; when a pattern with a single test gets more tests without width_mm or height_mm, the page takes the cutting area's width, as a new pattern does), enable (test keys to switch on), disable (test keys to switch off), ladder ({start_force, step, count}), then width_mm or height_mm (not both), with anchor (top_left, the default, top_right, bottom_left or bottom_right: the corner of the page that stays put). The keys are peel, offset, details, mirror, ruler_x, ruler_y, tips, overcut_pair, circles, s_curve and force_ladder. The tests keep their size and their numbers, which are shown on screen and never cut (a pattern with a single test has none): a width packs them for the least height, a height for the least width, and the other side follows. The page keeps its top-left corner on the mat, or the corner anchor names (mm, origin the 0,0 of the grid printed on the mat, y down). Refused: an object that is no test pattern; an unknown key; switching off the last test; force_ladder, because the force ladder needs Steps, which FlatCraft does not have yet; ladder values outside their ranges (start_force inside the plotter's force range, step 1 to 10, count 2 to 7, and the highest force start_force + step * (count - 1) inside the plotter's force range); a width or height below the smallest the tests allow (the refusal names it; document.state lists min_width_mm and min_height_mm). A smaller stored size after tests are switched on is held at the smallest, not refused. Returns {id, width_mm, height_mm, tests: [key], min_width_mm, min_height_mm}.",
 );

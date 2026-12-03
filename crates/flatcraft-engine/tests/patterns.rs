@@ -1305,6 +1305,78 @@ fn the_peel_test_preset_with_more_tests_keeps_the_size() {
 }
 
 #[test]
+fn a_preset_after_the_peel_test_gets_the_size_of_a_fresh_one() {
+    for preset in ["quick_check", "everything"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(&dir);
+        let area = area_of(&mut s);
+        let fresh = run(&mut s, "tools.test_patterns", json!({ "preset": preset }));
+        let fresh_id = fresh["id"].as_u64().unwrap();
+        let fresh_size = pattern_of(&s, fresh_id).size;
+        let fresh_page = page_rect(&s, fresh_id);
+        let id = add_quick(&mut s);
+        run(
+            &mut s,
+            "object.set_test_pattern",
+            json!({ "id": id, "preset": "peel_test" }),
+        );
+        let v = run(
+            &mut s,
+            "object.set_test_pattern",
+            json!({ "id": id, "preset": preset }),
+        );
+        assert_eq!(pattern_of(&s, id).size, fresh_size, "{preset}");
+        assert_eq!(v["width_mm"], fresh["width_mm"], "{preset}");
+        assert_eq!(v["height_mm"], fresh["height_mm"], "{preset}");
+        let page = page_rect(&s, id);
+        assert!(
+            (page.width() - fresh_page.width()).abs() < 1e-9
+                && (page.height() - fresh_page.height()).abs() < 1e-9,
+            "{preset}: {page:?} {fresh_page:?}"
+        );
+        assert!(
+            page.x0 >= area.x0 - 1e-9 && page.x1 <= area.x1 + 1e-9 && page.y1 <= area.y1 + 1e-9,
+            "{preset} fits the mat: {page:?} {area:?}"
+        );
+    }
+}
+
+#[test]
+fn a_test_switched_on_next_to_a_single_test_gets_the_area_width() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let area = area_of(&mut s);
+    let id = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "preset": "peel_test" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "enable": ["offset", "details", "mirror", "ruler_x", "tips"] }),
+    );
+    assert_eq!(pattern_of(&s, id).size, PatternSize::Width(area.width()));
+    assert!(page_rect(&s, id).width() <= area.width() + 1e-9);
+    // A size given with it wins.
+    let id = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "preset": "peel_test" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "preset": "quick_check", "width_mm": 200.0 }),
+    );
+    assert_eq!(pattern_of(&s, id).size, PatternSize::Width(200.0));
+}
+
+#[test]
 fn width_and_height_together_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
