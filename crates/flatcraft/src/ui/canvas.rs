@@ -1339,7 +1339,15 @@ pub fn show(
         .panel
         .as_ref()
         .and_then(|p| super::offset_preview::key(snap, p))
-        .and_then(|k| st.offset_preview.shown(&k).map(|(o, _)| o.to_vec()));
+        .and_then(|k| {
+            // An older result only while the next one is made: never for
+            // values that make none (out of range, or the worker died).
+            let busy = st.offset_preview.busy();
+            st.offset_preview
+                .shown(&k)
+                .filter(|(_, exact)| *exact || busy)
+                .map(|(o, _)| o.to_vec())
+        });
     let uncut = st.panel.as_ref().map_or_else(Vec::new, |p| {
         super::offset_preview::greyed(snap, p, &st.offset_preview)
     });

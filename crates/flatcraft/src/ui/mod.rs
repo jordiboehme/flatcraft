@@ -3207,6 +3207,13 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     if let Some((ask, found)) = app.ui.prepare.stencil_check.poll(&ctx) {
         app.stencil_found(&ask, found);
     }
+    // A job that waits is dropped when the Offset card is closed.
+    if !matches!(
+        app.ui.prepare.panel.as_ref().map(|p| p.kind),
+        Some(arrange::PanelKind::Offset)
+    ) {
+        app.ui.prepare.offset_preview.drop_waiting();
+    }
     app.ui.prepare.offset_preview.poll();
     if snap.is_none() {
         if let Some((doc, rev, input)) = app.ui.cut.poll(&ctx) {

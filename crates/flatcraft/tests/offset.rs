@@ -938,8 +938,7 @@ fn the_card_says_working_it_out_and_keeps_the_last_preview_meanwhile() {
 #[test]
 fn the_newest_preview_wins_and_jobs_never_pile_up() {
     use flatcraft::ui::offset_preview::{OffsetPreview, PreviewKey};
-    use flatcraft_core::offset::{Corners, Side};
-    use flatcraft_engine::offset::{Input, Outline, Params};
+    use flatcraft_engine::offset::{Input, Outline};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     let go = Arc::new(AtomicBool::new(false));
@@ -955,25 +954,16 @@ fn the_newest_preview_wins_and_jobs_never_pile_up() {
             parts_lost: i.params.distance_mm as usize,
         })
     });
-    let input = |d: f64| Input {
-        area: vec![vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]],
-        lines: Vec::new(),
-        params: Params {
-            distance_mm: d,
-            side: Side::Outside,
-            corners: Corners::Round,
-            fill_holes: true,
-        },
-    };
+    let input = square_request;
     let key = |d: u64| -> PreviewKey { (1, 1, vec![7], format!("{d}")) };
     let ctx = egui::Context::default();
     for d in 1..=4 {
-        p.ask(&ctx, key(d), vec![input(d as f64)]);
+        p.ask(&ctx, key(d), input(d as f64));
     }
     // Two left to finish, one running, the newest waiting: no more.
     assert_eq!(p.started, 3);
     assert!(p.busy());
-    p.ask(&ctx, key(4), vec![input(4.0)]);
+    p.ask(&ctx, key(4), input(4.0));
     assert_eq!(p.started, 3, "the same ask starts nothing");
     go.store(true, Ordering::SeqCst);
     let start = std::time::Instant::now();
@@ -1016,8 +1006,7 @@ fn the_originals_are_faint_while_the_card_is_open_unless_cut_too() {
 #[test]
 fn going_back_and_forth_between_values_never_piles_up_jobs() {
     use flatcraft::ui::offset_preview::{OffsetPreview, PreviewKey};
-    use flatcraft_core::offset::{Corners, Side};
-    use flatcraft_engine::offset::{Input, Outline, Params};
+    use flatcraft_engine::offset::{Input, Outline};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     let go = Arc::new(AtomicBool::new(true));
@@ -1032,19 +1021,10 @@ fn going_back_and_forth_between_values_never_piles_up_jobs() {
             parts_lost: 0,
         })
     });
-    let input = Input {
-        area: vec![vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]],
-        lines: Vec::new(),
-        params: Params {
-            distance_mm: 1.0,
-            side: Side::Outside,
-            corners: Corners::Round,
-            fill_holes: true,
-        },
-    };
+    let input = square_request(1.0);
     let key = |v: &str| -> PreviewKey { (1, 1, vec![7], v.into()) };
     let ctx = egui::Context::default();
-    p.ask(&ctx, key("shown"), vec![input.clone()]);
+    p.ask(&ctx, key("shown"), input.clone());
     let start = std::time::Instant::now();
     while p.busy() {
         assert!(start.elapsed() < std::time::Duration::from_secs(10));
@@ -1055,9 +1035,134 @@ fn going_back_and_forth_between_values_never_piles_up_jobs() {
     // A slow shape: a switch flipped on and back off, again and again.
     go.store(false, Ordering::SeqCst);
     for _ in 0..5 {
-        p.ask(&ctx, key("flipped"), vec![input.clone()]);
-        p.ask(&ctx, key("shown"), vec![input.clone()]);
+        p.ask(&ctx, key("flipped"), input.clone());
+        p.ask(&ctx, key("shown"), input.clone());
     }
     assert_eq!(p.started, 4, "at most three jobs run at once");
     go.store(true, Ordering::SeqCst);
+}
+
+/// A preview request of the square at `d` mm outside.
+fn square_request(d: f64) -> flatcraft::ui::offset_preview::Request {
+    use flatcraft::ui::offset_preview::{Request, Unit};
+    use flatcraft_core::offset::{Corners, Side};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let o = s
+        .lock()
+        .unwrap()
+        .doc()
+        .document
+        .get(flatcraft_core::document::ObjectId(a))
+        .unwrap()
+        .clone();
+    Request {
+        units: vec![Unit {
+            name: "square".into(),
+            sources: vec![o],
+        }],
+        one_outline: false,
+        params: flatcraft_engine::offset::Params {
+            distance_mm: d,
+            side: Side::Outside,
+            corners: Corners::Round,
+            fill_holes: true,
+        },
+    }
+}
+
+/// Imports a small square (10 mm) at 120,20 mm.
+fn small_square(s: &SharedSession) -> u64 {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="120" y="20" width="10" height="10"/></svg>"#;
+    run(
+        s,
+        "object.import_svg",
+        json!({ "svg": svg, "name": "small" }),
+    )["id"]
+        .as_u64()
+        .unwrap()
+}
+
+/// Imports a blank picture: it has no cut lines, as a picture that is
+/// not traced yet (the engine refuses it the same way).
+fn picture(s: &SharedSession, dir: &tempfile::TempDir) -> u64 {
+    let path = dir.path().join("disc.png");
+    let mut px = tiny_skia::Pixmap::new(100, 100).unwrap();
+    px.fill(tiny_skia::Color::WHITE);
+    px.save_png(&path).unwrap();
+    run(s, "object.import", json!({ "path": path }))["id"]
+        .as_u64()
+        .unwrap()
+}
+
+/// Opens the Offset card on `ids` and waits for its preview. Also gives
+/// how many objects were drawn faint before it opened.
+fn open_offset(dir: &tempfile::TempDir, s: &SharedSession, ids: &[u64]) -> (AppHarness, usize) {
+    select(s, ids);
+    let mut h = harness(dir, s.clone(), false);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    let faint = app(&h).ui.prepare.canvas_drawn.faint;
+    h.get_by_role_and_label(Role::Button, "Offset").click();
+    h.run_plan();
+    wait_for_workers(&mut h);
+    (h, faint)
+}
+
+#[test]
+fn one_outline_that_vanishes_dims_ok_like_the_engine() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let b = small_square(&s);
+    let (mut h, faint) = open_offset(&dir, &s, &[a, b]);
+    values(&mut h).set("object.offset", "side", "inside");
+    values(&mut h).set("object.offset", "distance_mm", 5.0);
+    h.run_plan();
+    wait_for_workers(&mut h);
+    // The big square keeps a ring, the small one has none: OK would be
+    // refused for the whole selection.
+    assert!(disabled(&h, "OK"));
+    assert!(
+        painted_texts(&h)
+            .iter()
+            .any(|t| t.contains("Nothing is left at this distance."))
+    );
+    assert_eq!(
+        app(&h).ui.prepare.canvas_drawn.faint,
+        faint,
+        "nothing greys"
+    );
+}
+
+#[test]
+fn a_picture_not_traced_dims_ok_with_the_engines_reason() {
+    let reason = flatcraft_engine::commands::offset::NOT_TRACED.replace("{name}", "disc");
+    for with_square in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        let pic = picture(&s, &dir);
+        let mut ids = vec![pic];
+        if with_square {
+            ids.push(import_square(&s));
+        }
+        let (h, faint) = open_offset(&dir, &s, &ids);
+        let snap = {
+            let app = app(&h);
+            app.ui.prepare.panel.as_ref().map(|p| p.kind)
+        };
+        assert_eq!(snap, Some(arrange::PanelKind::Offset));
+        assert!(disabled(&h, "OK"), "with square: {with_square}");
+        assert!(
+            painted_texts(&h).iter().any(|t| t.contains(&reason)),
+            "with square: {with_square}: {:?}",
+            painted_texts(&h)
+        );
+        assert_eq!(
+            app(&h).ui.prepare.canvas_drawn.faint,
+            faint,
+            "nothing greys"
+        );
+    }
 }

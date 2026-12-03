@@ -941,15 +941,15 @@ pub fn card_ui(
     let mut note = note(st, snap, &p);
     let mut why = not_ready(snap, &p);
     // Offset's preview: asked for every frame (nothing to do while the
-    // values stay), and OK is dimmed when it has no outline at all.
-    let (working, empty) = if why.is_none() {
+    // values stay), and OK is dimmed when the command would refuse.
+    let (working, refused) = if why.is_none() {
         offset_preview::card_state(ui.ctx(), &mut st.offset_preview, snap, &p)
     } else {
-        (false, false)
+        (false, None)
     };
-    if empty {
-        note = Some(offset_preview::EMPTY.into());
-        why = Some(offset_preview::EMPTY.into());
+    if let Some(r) = &refused {
+        note = Some(r.clone());
+        why = Some(r.clone());
     }
     let tc = ToolCard {
         icon: p.kind.tool().icon,
@@ -967,7 +967,7 @@ pub fn card_ui(
     p.card.sync(snap);
     match outcome {
         Some(Outcome::Ok) => {
-            if let Some(a) = ok_action(snap, &p).filter(|_| !empty) {
+            if let Some(a) = ok_action(snap, &p).filter(|_| refused.is_none()) {
                 actions.push(a);
                 p.card.store_prefs(st, actions);
                 // A field a special opens with a preference (Turn about:
