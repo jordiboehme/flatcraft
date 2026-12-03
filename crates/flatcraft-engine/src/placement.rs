@@ -402,9 +402,10 @@ pub fn auto_keys(
 
 /// Joins each linked outline with its sources for Auto arrange, after
 /// [`auto_keys`]: `order` are the leaves `keys` belongs to, `links` each
-/// linked outline with its sources. Every source leaf takes its outline's
-/// key, so the outline and its sources pack as one item, by the outline's
-/// box, and move as one. Outlines with a shared source share one key (the
+/// linked outline with its sources. Every source leaf, and every leaf
+/// that shares its key (the rest of its group), takes its outline's key,
+/// so the outline and its sources pack as one item, by the outline's box,
+/// and move as one; a group never splits. Outlines with a shared source share one key (the
 /// first one's). A chosen key that no leaf has any more is replaced by the
 /// key that took its leaves, once. The command and the window both use it.
 pub fn join_outlines(
@@ -445,9 +446,14 @@ pub fn join_outlines(
             let Some(si) = at(*s) else {
                 continue;
             };
-            if keys[si] != key {
-                taken.push((keys[si], key));
-                keys[si] = key;
+            // Everything with the source's key comes along, so a group
+            // never splits.
+            let from = keys[si];
+            if from != key {
+                for x in keys.iter_mut().filter(|x| **x == from) {
+                    *x = key;
+                }
+                taken.push((from, key));
             }
             joined.push(*s);
         }
@@ -881,6 +887,14 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(chosen, vec![id(3), id(5)], "1 and 10 left: once by 3");
+        // A chosen group with a source in it packs whole with the outline
+        // outside it: 6 shares the group's key with source 2.
+        let order3 = [id(1), id(2), id(6), id(3)];
+        let mut keys3 = vec![id(1), id(10), id(10), id(3)];
+        let mut chosen3 = vec![id(10)];
+        join_outlines(&mut keys3, &mut chosen3, &order3, &[(id(3), vec![id(2)])]);
+        assert_eq!(keys3, vec![id(1), id(3), id(3), id(3)]);
+        assert_eq!(chosen3, vec![id(3)]);
         // Nothing linked: nothing changes.
         let mut keys2 = vec![id(1), id(10), id(3), id(4), id(5)];
         let mut chosen2 = vec![id(1), id(5)];

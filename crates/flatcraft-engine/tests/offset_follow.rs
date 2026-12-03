@@ -689,3 +689,184 @@ fn delete_and_rename_of_the_outline_act_on_the_outline() {
     assert!(s.doc().document.get(ObjectId(a)).is_some());
     assert!(s.doc().document.get(ObjectId(o)).is_none());
 }
+
+/// Imports a `w` x `h` rectangle with its top-left at `x`, `y`.
+fn rect(s: &mut Session, w: f64, h: f64, x: f64, y: f64) -> u64 {
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="400mm" height="400mm" viewBox="0 0 400 400"><rect x="0" y="0" width="{w}" height="{h}"/></svg>"#
+    );
+    let id = run(
+        s,
+        "object.import_svg",
+        json!({ "name": "rect", "svg": svg }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        s,
+        "object.move",
+        json!({ "ids": [id], "x_mm": x, "y_mm": y }),
+    );
+    id
+}
+
+fn shown_box(s: &Session, ids: &[u64]) -> kurbo::Rect {
+    ids.iter()
+        .map(|i| placed_box(s, *i))
+        .reduce(|a, b| a.union(b))
+        .unwrap()
+}
+
+fn group(s: &mut Session, ids: &[u64]) -> u64 {
+    run(s, "object.group", json!({ "ids": ids }))["group_id"]
+        .as_u64()
+        .unwrap()
+}
+
+#[test]
+fn a_scale_gives_the_shown_box_the_size_asked_for() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 50.0, 50.0);
+    let b = square(&mut s, "b", 10.0, 55.0, 55.0);
+    let g = group(&mut s, &[a, b]);
+    let o = offset(&mut s, &[g], 3.0);
+    let ob = placed_box(&s, o);
+    assert!((ob.width() - 26.0).abs() < 0.01, "W shows 26: {ob:?}");
+    let centre = ob.center();
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [g], "width_mm": 100.0 }),
+    );
+    let ob = placed_box(&s, o);
+    assert!((ob.width() - 100.0).abs() < 0.01, "{ob:?}");
+    assert!((ob.height() - 100.0).abs() < 0.01, "{ob:?}");
+    assert!((ob.center() - centre).hypot() < 0.01, "the anchor stays");
+    run(&mut s, "object.scale", json!({ "ids": [g], "factor": 0.5 }));
+    let ob = placed_box(&s, o);
+    assert!((ob.width() - 50.0).abs() < 0.01, "{ob:?}");
+    assert!((ob.height() - 50.0).abs() < 0.01, "{ob:?}");
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [g], "width_mm": 60.0, "height_mm": 40.0, "keep_aspect": false }),
+    );
+    let ob = placed_box(&s, o);
+    assert!((ob.width() - 60.0).abs() < 0.01, "{ob:?}");
+    assert!((ob.height() - 40.0).abs() < 0.01, "{ob:?}");
+    // The top-left anchor keeps the shown top-left corner; a factor fits
+    // the shown box inside twice its size.
+    let corner = (ob.x0, ob.y0);
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [o], "factor": 2.0, "anchor": "top_left" }),
+    );
+    let ob = placed_box(&s, o);
+    assert!((ob.width() - 120.0).abs() < 0.01, "{ob:?}");
+    assert!(ob.height() <= 80.0 + 0.01, "{ob:?}");
+    assert!((ob.x0 - corner.0).abs() < 0.01 && (ob.y0 - corner.1).abs() < 0.01);
+}
+
+#[test]
+fn a_scale_of_a_selection_with_an_outline_sizes_the_shown_box() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 50.0, 50.0);
+    let o = offset(&mut s, &[a], 3.0);
+    let c = square(&mut s, "c", 10.0, 100.0, 60.0);
+    let before = shown_box(&s, &[o, c]);
+    assert!((before.width() - 63.0).abs() < 0.01, "{before:?}");
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [o, c], "group": true, "width_mm": 150.0 }),
+    );
+    let after = shown_box(&s, &[o, c]);
+    assert!((after.width() - 150.0).abs() < 0.01, "{after:?}");
+    assert!((after.center() - before.center()).hypot() < 0.01);
+}
+
+#[test]
+fn a_mirror_of_a_group_with_a_one_sided_outline_keeps_its_shown_box() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 50.0, 50.0);
+    let b = square(&mut s, "b", 10.0, 100.0, 50.0);
+    let g = group(&mut s, &[a, b]);
+    let o = offset(&mut s, &[a], 3.0);
+    let shown = |s: &Session| shown_box(s, &[a, b, o]);
+    let before = shown(&s);
+    assert!(
+        before.x0 < placed_box(&s, a).x0 - 2.9,
+        "the outline sticks out on the left"
+    );
+    for (axis, about) in [
+        ("horizontal", "group"),
+        ("vertical", "group"),
+        ("horizontal", "each"),
+    ] {
+        run(
+            &mut s,
+            "object.mirror",
+            json!({ "ids": [g], "axis": axis, "about": about }),
+        );
+        let after = shown(&s);
+        for (x, y) in [
+            (after.x0, before.x0),
+            (after.y0, before.y0),
+            (after.x1, before.x1),
+            (after.y1, before.y1),
+        ] {
+            assert!((x - y).abs() < 1e-6, "{axis} {about}: {after:?} {before:?}");
+        }
+        let (src, out) = (placed_box(&s, a), placed_box(&s, o));
+        assert!((src.center() - out.center()).hypot() < 1e-6);
+    }
+}
+
+#[test]
+fn auto_arrange_turns_an_outline_with_its_source() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    // A wall leaves a free column too narrow for the bar unless it turns.
+    rect(&mut s, 80.0, 290.0, 210.0, 5.0);
+    let bar = rect(&mut s, 240.0, 14.0, 10.0, 120.0);
+    let o = offset(&mut s, &[bar], 3.0);
+    let r = run(
+        &mut s,
+        "arrange.auto",
+        json!({ "ids": [o], "allow_turning": true }),
+    );
+    assert_eq!(r["did_not_fit"], json!([]), "{r}");
+    assert_eq!(r["turned"], json!([o]), "{r}");
+    assert!((transform(&s, bar).rotation_deg - 90.0).abs() < 1e-9);
+    let (src, out) = (placed_box(&s, bar), placed_box(&s, o));
+    assert!(
+        (src.center() - out.center()).hypot() < 1e-6,
+        "{src:?} {out:?}"
+    );
+    assert!((out.width() - 20.0).abs() < 0.01, "{out:?}");
+}
+
+#[test]
+fn distribute_says_why_an_outline_and_its_original_count_as_one() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 50.0, 50.0);
+    let o = offset(&mut s, &[a], 3.0);
+    let c = square(&mut s, "c", 10.0, 120.0, 80.0);
+    let e = s
+        .execute(
+            "arrange.distribute",
+            json!({ "ids": [a, o, c], "axis": "horizontal" }),
+            Origin::User,
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(
+        e.contains("An outline and its original count as one."),
+        "{e}"
+    );
+}

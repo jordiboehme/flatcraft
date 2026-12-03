@@ -1564,7 +1564,8 @@ fn run_scale(s: &mut Session, p: ScaleParams, _: Origin) -> Result<Value, Comman
     let mut scaled: Vec<ObjectId> = Vec::new();
     if p.group {
         let moved = redirect(&s.doc().document, &ids);
-        scale_group(s, &moved, factor, width, height, &p, &mut scaled, None)?;
+        let m = measure(&s.doc().document, &ids, &moved, mw)?;
+        scale_group(s, &moved, factor, width, height, &p, &mut scaled, m)?;
         return Ok(json!({ "ids": ids_json(&ids) }));
     }
     // Each piece on its own: a whole group, or an outline's sources,
@@ -1587,20 +1588,11 @@ fn run_scale(s: &mut Session, p: ScaleParams, _: Origin) -> Result<Value, Comman
     // scaled with an earlier group must not move a later group's anchor.
     let mut group_olds = Vec::with_capacity(groups.len());
     for piece in groups {
-        let b = scale_box(&s.doc().document, &piece.leaves, mw)?;
-        group_olds.push((piece.leaves, b));
+        let m = measure(&s.doc().document, &piece.objects, &piece.leaves, mw)?;
+        group_olds.push((piece.leaves, m));
     }
     for (leaves, old) in group_olds {
-        scale_group(
-            s,
-            &leaves,
-            factor,
-            width,
-            height,
-            &p,
-            &mut scaled,
-            Some(old),
-        )?;
+        scale_group(s, &leaves, factor, width, height, &p, &mut scaled, old)?;
     }
     let doc = &mut s.doc_mut().document;
     for (id, &old) in objects.iter().zip(&olds) {
@@ -1710,11 +1702,39 @@ fn scale_box(
     out.ok_or_else(|| CommandError::InvalidParams("no objects to scale".into()))
 }
 
+/// The box a scale measures by: `shown`, what the person sees (the
+/// objects as given, outlines included), and `objects`, the box of what
+/// scales (their sources and the other objects).
+#[derive(Debug, Clone, Copy)]
+struct Measured {
+    shown: Rect,
+    objects: Rect,
+}
+
+/// The [`Measured`] boxes of the objects `given` that scale as
+/// `moving` ([`redirect`] of them).
+fn measure(
+    doc: &Document,
+    given: &[ObjectId],
+    moving: &[ObjectId],
+    mw: crate::cutgeom::Knife,
+) -> Result<Measured, CommandError> {
+    let mut all = given.to_vec();
+    all.extend(moving.iter().filter(|id| !given.contains(id)));
+    Ok(Measured {
+        shown: scale_box(doc, &all, mw)?,
+        objects: scale_box(doc, moving, mw)?,
+    })
+}
+
 /// `object.scale` with `group`: the common bounding box of all objects
 /// scales about its anchor, by one factor, or by a factor along x and one
-/// along y when every object is straight. `measured` is the box measured
-/// before the command changed anything (several groups scale in one
-/// command), else it is measured now.
+/// along y when every object is straight. `measured` are the boxes
+/// measured before the command changed anything (several groups scale in
+/// one command). The shown box hits the factor or the size: a linked
+/// outline in it keeps its distance whatever the scale, so the objects
+/// scale by what is left once its margin is taken off, and the shown
+/// box's anchor stays where it was.
 #[allow(clippy::too_many_arguments)]
 fn scale_group(
     s: &mut Session,
@@ -1724,27 +1744,42 @@ fn scale_group(
     height: Option<f64>,
     p: &ScaleParams,
     scaled: &mut Vec<ObjectId>,
-    measured: Option<Rect>,
+    measured: Measured,
 ) -> Result<(), CommandError> {
     let mw = knife_of(s);
     let doc = &mut s.doc_mut().document;
     let group_box = |doc: &Document| scale_box(doc, ids, mw);
-    let old = match measured {
-        Some(b) => b,
-        None => group_box(doc)?,
-    };
-    let ratio = |target: Option<f64>, have: f64, what: &str| match target {
+    let (old, shown) = (measured.objects, measured.shown);
+    // What an outline adds around the objects, on each side.
+    let (left, top) = (old.x0 - shown.x0, old.y0 - shown.y0);
+    let (right, bottom) = (shown.x1 - old.x1, shown.y1 - old.y1);
+    let ratio = |target: Option<f64>, have: f64, margin: f64, what: &str| match target {
         None => Ok(None),
         Some(_) if have <= 1e-12 => Err(CommandError::InvalidParams(format!(
             "the group has no {what}, so its {what} cannot be set"
         ))),
-        Some(t) => Ok(Some(t / have)),
+        Some(t) if t - margin <= 1e-9 => Err(CommandError::InvalidParams(format!(
+            "the {what} must be more than {margin:.2} mm: the outline alone takes that much"
+        ))),
+        Some(t) => Ok(Some((t - margin) / have)),
     };
+    let (mx, my) = (left + right, top + bottom);
     let (fx, fy) = match factor {
-        Some(f) => (f, f),
+        // Uniform, the shown box fits inside the factor times its size.
+        Some(f) if mx.abs() <= 1e-12 && my.abs() <= 1e-12 => (f, f),
+        Some(f) => {
+            let rw = ratio(Some(f * shown.width()), old.width(), mx, "width")?;
+            let rh = ratio(Some(f * shown.height()), old.height(), my, "height")?;
+            let f = match (rw, rh) {
+                (Some(a), Some(b)) => a.min(b),
+                (Some(a), None) | (None, Some(a)) => a,
+                (None, None) => f,
+            };
+            (f, f)
+        }
         None => {
-            let rw = ratio(width, old.width(), "width")?;
-            let rh = ratio(height, old.height(), "height")?;
+            let rw = ratio(width, old.width(), mx, "width")?;
+            let rh = ratio(height, old.height(), my, "height")?;
             if p.keep_aspect {
                 let f = match (rw, rh) {
                     (Some(a), Some(b)) => a.min(b),
@@ -1813,8 +1848,25 @@ fn scale_group(
         }
     }
     // Cut outlines may not scale exactly (a stroke crossing the auto
-    // threshold): put the anchor back where it was.
-    let d = anchor - p.anchor.point(group_box(doc)?);
+    // threshold): put the anchor back where it was. With an outline the
+    // shown box keeps its anchor: the objects' box goes where the new
+    // shown box, the same margins in, puts it.
+    let want = if shown == old {
+        anchor
+    } else {
+        let (w, h) = (old.width() * fx + mx, old.height() * fy + my);
+        let at = p.anchor.point(shown);
+        let probe = p.anchor.point(Rect::new(0.0, 0.0, w, h));
+        let x0 = at.x - probe.x;
+        let y0 = at.y - probe.y;
+        p.anchor.point(Rect::new(
+            x0 + left,
+            y0 + top,
+            x0 + w - right,
+            y0 + h - bottom,
+        ))
+    };
+    let d = want - p.anchor.point(group_box(doc)?);
     for id in ids {
         translate(object_mut(doc, *id)?, d);
     }
@@ -1828,7 +1880,7 @@ command!(
     mutates: true,
     params: ScaleParams,
     run: run_scale,
-    description: "Scales each object on its own (one undo step for all; a whole group counts as one object and scales as one piece about its own box), or with group true all of them as one group about one anchor of their common bounding box, so their layout stays (the canvas does this for a multi-selection). Either a uniform factor, or width_mm and/or height_mm for the placed bounding box in mm. keep_aspect (default true) scales uniformly: with one size given it follows that size, with both it fits inside them. With keep_aspect false only the given sides change; this needs a rotation that is a multiple of 90 degrees (with group, for every object, and linked copies in ids turned the same way). anchor (center, top_left, top_right, bottom_left, bottom_right, or the middle of one edge: top, bottom, left, right; default center) is the point of each bounding box that stays fixed. Origin the 0,0 of the grid printed on the mat, y down. With strokes on auto (see object.set_cut_options), scaling can move a stroke across the auto threshold (by default the blade's minimum feature size, 1.5 mm for a 0.25 mm blade) and change how it is cut. Linked copies (see object.copies) share the scale: scaling one scales all members of its group in the same undo step, and each other member keeps its own centre, rotation and mirror; a group with several members in ids scales once, by its first member there. A linked outline (see object.offset) scales through its sources: they scale as one piece about their combined box, as a group does, and the outline is made again around them at its distance, so it does not take the factor itself; width_mm, height_mm and anchor apply to the sources' box. An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. Returns {ids}.",
+    description: "Scales each object on its own (one undo step for all; a whole group counts as one object and scales as one piece about its own box), or with group true all of them as one group about one anchor of their common bounding box, so their layout stays (the canvas does this for a multi-selection). Either a uniform factor, or width_mm and/or height_mm for the placed bounding box in mm. keep_aspect (default true) scales uniformly: with one size given it follows that size, with both it fits inside them. With keep_aspect false only the given sides change; this needs a rotation that is a multiple of 90 degrees (with group, for every object, and linked copies in ids turned the same way). anchor (center, top_left, top_right, bottom_left, bottom_right, or the middle of one edge: top, bottom, left, right; default center) is the point of each bounding box that stays fixed. Origin the 0,0 of the grid printed on the mat, y down. With strokes on auto (see object.set_cut_options), scaling can move a stroke across the auto threshold (by default the blade's minimum feature size, 1.5 mm for a 0.25 mm blade) and change how it is cut. Linked copies (see object.copies) share the scale: scaling one scales all members of its group in the same undo step, and each other member keeps its own centre, rotation and mirror; a group with several members in ids scales once, by its first member there. A linked outline (see object.offset) scales through its sources: they scale as one piece, as a group does, and the outline is made again around them at its distance. factor, width_mm, height_mm and anchor apply to the box shown with the outline, so that box gets the size asked for (with a factor, it fits inside the factor times its size). An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. Returns {ids}.",
 );
 
 // ---------------------------------------------------------------- rotate
@@ -1933,9 +1985,13 @@ fn run_rotate(s: &mut Session, p: RotateParams, _: Origin) -> Result<Value, Comm
         .map(|piece| placement::TurnUnit {
             centre: match piece.kind {
                 PieceKind::Object(u) | PieceKind::Group(u) => unit_centre(doc, u, mw),
-                PieceKind::Outline(_) => common_box(doc, &piece.leaves, mw)
-                    .map(|b| b.center())
-                    .unwrap_or_default(),
+                PieceKind::Outline(_) => {
+                    let mut shown = piece.objects.clone();
+                    shown.extend(piece.leaves.iter().filter(|id| !piece.objects.contains(id)));
+                    common_box(doc, &shown, mw)
+                        .map(|b| b.center())
+                        .unwrap_or_default()
+                }
             },
             members: centres(doc, &piece.leaves),
         })
@@ -2057,21 +2113,22 @@ fn run_mirror(s: &mut Session, p: MirrorParams, _: Origin) -> Result<Value, Comm
     // About group: everything as one piece. About each: each piece on its
     // own; a whole group, or an outline's sources, flip across their own
     // box, which stays where it was.
-    let sets: Vec<(Vec<ObjectId>, bool)> = if p.about == About::Group {
-        vec![(redirect(doc, &ids), true)]
+    let sets: Vec<(Vec<ObjectId>, Vec<ObjectId>, bool)> = if p.about == About::Group {
+        vec![(redirect(doc, &ids), ids.clone(), true)]
     } else {
         pieces
             .iter()
             .map(|piece| {
                 (
                     piece.leaves.clone(),
+                    piece.objects.clone(),
                     !matches!(piece.kind, PieceKind::Object(_)),
                 )
             })
             .collect()
     };
-    for (set, keep_box) in &sets {
-        mirror_set(doc, set, p.axis, *keep_box, mw)?;
+    for (set, shown, keep_box) in &sets {
+        mirror_set(doc, set, shown, p.axis, *keep_box, mw)?;
     }
     // A flipped group's own angle flips as an object's does.
     let flipped: BTreeSet<ObjectId> = pieces
@@ -2097,17 +2154,30 @@ fn flipped_deg(deg: f64, axis: MirrorAxis) -> f64 {
 /// Mirrors the objects `ids` along `axis`. Several mirror as one piece
 /// across the middle of their combined box (of what is cut); one mirrors
 /// across its own centre. With `keep_box` the combined box then stays
-/// where it was: the design keeps its place on the mat.
+/// where it was: the design keeps its place on the mat. `shown` are the
+/// objects as given, outlines included: when they show more than `ids`
+/// (a linked outline is carried by the follow pass), `ids` mirror across
+/// the middle of the shown box and land where that box, flipped in place,
+/// puts them.
 fn mirror_set(
     doc: &mut Document,
     ids: &[ObjectId],
+    shown: &[ObjectId],
     axis: MirrorAxis,
     keep_box: bool,
     mw: crate::cutgeom::Knife,
 ) -> Result<(), CommandError> {
     let group_box = |doc: &Document| common_box(doc, ids, mw);
+    let mut all = shown.to_vec();
+    all.extend(ids.iter().filter(|id| !shown.contains(id)));
+    let wider = all.len() > ids.len();
     let before = keep_box.then(|| group_box(doc)).flatten();
-    let centre = before.filter(|_| ids.len() >= 2).map(|b| b.center());
+    let shown_box = keep_box.then(|| common_box(doc, &all, mw)).flatten();
+    let centre = if wider {
+        shown_box.map(|b| b.center())
+    } else {
+        before.filter(|_| ids.len() >= 2).map(|b| b.center())
+    };
     for id in ids {
         let t = &mut object_mut(doc, *id)?.transform;
         if let Some(c) = centre {
@@ -2120,11 +2190,16 @@ fn mirror_set(
         t.rotation_deg = flipped_deg(t.rotation_deg, axis);
     }
     // An object's cut box need not be centred on its centre: move the
-    // flipped group back so its box is where it was.
+    // flipped group so its box is where the flip puts it (where it was,
+    // or across the middle of the shown box).
     if let (Some(b), Some(a)) = (before, group_box(doc)) {
+        let mut want = b.center();
+        if let (true, Some(c)) = (wider, centre) {
+            want = Point::new(2.0 * c.x - want.x, 2.0 * c.y - want.y);
+        }
         let d = match axis {
-            MirrorAxis::Horizontal => kurbo::Vec2::new(b.center().x - a.center().x, 0.0),
-            MirrorAxis::Vertical => kurbo::Vec2::new(0.0, b.center().y - a.center().y),
+            MirrorAxis::Horizontal => kurbo::Vec2::new(want.x - a.center().x, 0.0),
+            MirrorAxis::Vertical => kurbo::Vec2::new(0.0, want.y - a.center().y),
         };
         for id in ids {
             translate(object_mut(doc, *id)?, d);
