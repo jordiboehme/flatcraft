@@ -228,19 +228,17 @@ static CACHE: Mutex<Cache> = Mutex::new(VecDeque::new());
 /// lately, else computed and kept. The lock is not held while computing.
 pub fn outline(input: &Input) -> Arc<Outline> {
     let key = hash_of(input);
-    if let Some(found) = cached(key, input) {
+    if let Some(found) = take_hit(
+        &mut CACHE.lock().unwrap_or_else(|e| e.into_inner()),
+        key,
+        input,
+    ) {
         return found;
     }
     let computed = Arc::new(compute(input));
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     // Another thread may have computed the same outline meanwhile.
-    if let Some(k) = cache
-        .iter()
-        .position(|(h, i, _)| *h == key && **i == *input)
-    {
-        let hit = cache.remove(k).expect("the found index");
-        let found = hit.2.clone();
-        cache.push_front(hit);
+    if let Some(found) = take_hit(&mut cache, key, input) {
         return found;
     }
     cache.push_front((key, Arc::new(input.clone()), computed.clone()));
@@ -248,9 +246,8 @@ pub fn outline(input: &Input) -> Arc<Outline> {
     computed
 }
 
-/// The cached outline of `input`, moved to the front.
-fn cached(key: u64, input: &Input) -> Option<Arc<Outline>> {
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+/// The outline of `input` in `cache`, moved to the front.
+fn take_hit(cache: &mut Cache, key: u64, input: &Input) -> Option<Arc<Outline>> {
     let k = cache
         .iter()
         .position(|(h, i, _)| *h == key && **i == *input)?;

@@ -63,8 +63,9 @@ pub fn apply(o: &mut Object, outline: &Outline, sources: &[&Object]) {
 }
 
 /// Builds the outline object `o` from `sources` with its own settings,
-/// through the shared cache. Does nothing for an object that is not an
-/// outline.
+/// through the shared cache. Calling it on an object that is not an
+/// outline is an internal error: a debug build stops on it, a release
+/// build leaves the object as it is.
 pub fn build(o: &mut Object, sources: &[&Object]) {
     let Some(offset) = o.offset.as_ref() else {
         debug_assert!(false, "object {} is not an outline", o.id.0);

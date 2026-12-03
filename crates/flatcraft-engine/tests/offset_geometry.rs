@@ -446,7 +446,9 @@ fn a_filled_square_object_gives_its_area_and_a_stroked_line_its_band() {
     let i = input_of(&[o], params(3.0, Side::Outside, Corners::Round, true));
     assert!(!i.area.is_empty() && i.lines.is_empty());
     let b = outline(&i).bounds().unwrap();
-    assert!(close(b.x0, 7.0, 0.02) && close(b.x1, 33.0, 0.02), "{b:?}");
+    for (got, want) in [(b.x0, 7.0), (b.y0, 7.0), (b.x1, 33.0), (b.y1, 33.0)] {
+        assert!(close(got, want, 0.02), "{b:?}");
+    }
 
     let line = doc.get(ObjectId(l)).unwrap();
     let i = input_of(&[line], params(3.0, Side::Outside, Corners::Round, true));
@@ -471,6 +473,9 @@ fn a_hidden_source_still_counts() {
 }
 
 #[test]
+// The cache is shared by the whole process: this test needs a process of
+// its own (nextest runs one per test), so no other test fills the cache
+// between its calls.
 fn the_cache_hands_back_the_same_outline() {
     let i = input(
         vec![square(0.0, 0.0, 10.0)],
@@ -481,6 +486,9 @@ fn the_cache_hands_back_the_same_outline() {
 }
 
 #[test]
+// The cache is shared by the whole process: this test needs a process of
+// its own (nextest runs one per test), so no other test fills the cache
+// between its calls.
 fn the_cache_keeps_sixteen_outlines() {
     let at = |k: usize| {
         input(
@@ -658,7 +666,9 @@ fn a_rebased_outline_stays_in_place_and_matches_its_cache_svg() {
     let transform = o.transform;
     rebase(&mut o);
     assert_eq!(o.transform, transform);
-    for (p, q) in before.iter().zip(placed(&o)) {
+    let after = placed(&o);
+    assert_eq!(before.len(), after.len());
+    for (p, q) in before.iter().zip(after) {
         assert!(p.distance(q) < 1e-9, "{p:?} {q:?}");
     }
     let Some(bytes) = (match &o.source {
@@ -716,4 +726,64 @@ fn a_dense_trace_at_the_ends_of_the_range_is_clean() {
         wide.get_or_insert(a);
     }
     assert_eq!(wide.unwrap().rings.len(), 1, "40 mm merges every island");
+}
+
+#[test]
+fn a_closed_line_drawn_back_to_its_start_is_a_clean_band() {
+    // A 20 mm square as a 0.1 mm stroke: once with `L start Z`, once with
+    // its ends 0.005 mm apart and no Z. Both are closed lines and give
+    // the same band as the plain closed square: an outer ring and a hole,
+    // with no spike at the start.
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let stroke =
+        |d: &str| format!(r#"<path d="{d}" fill="none" stroke="black" stroke-width="0.1"/>"#);
+    let plain = svg_object(
+        &mut s,
+        "plain",
+        30.0,
+        &stroke("M 5 5 L 25 5 L 25 25 L 5 25 Z"),
+        10.0,
+        10.0,
+    );
+    let repeat = svg_object(
+        &mut s,
+        "repeat",
+        30.0,
+        &stroke("M 5 5 L 25 5 L 25 25 L 5 25 L 5 5 Z"),
+        10.0,
+        10.0,
+    );
+    let near = svg_object(
+        &mut s,
+        "near",
+        30.0,
+        &stroke("M 5 5 L 25 5 L 25 25 L 5 25 L 5 5.005"),
+        10.0,
+        10.0,
+    );
+    let doc = &s.doc().document;
+    let p = params(2.0, Side::Outside, Corners::Sharp, false);
+    let want = outline(&input_of(&[doc.get(ObjectId(plain)).unwrap()], p));
+    assert_eq!(want.rings.len(), 2, "{:?}", want.rings);
+    let wb = want.bounds().unwrap();
+    for id in [repeat, near] {
+        let i = input_of(&[doc.get(ObjectId(id)).unwrap()], p);
+        assert_eq!(i.lines.len(), 1);
+        assert!(i.lines[0].closed, "{id}: {:?}", i.lines[0]);
+        let got = outline(&i);
+        assert_eq!(got.rings.len(), 2, "{id}: {:?}", got.rings);
+        let gb = got.bounds().unwrap();
+        for (g, w) in [
+            (gb.x0, wb.x0),
+            (gb.y0, wb.y0),
+            (gb.x1, wb.x1),
+            (gb.y1, wb.y1),
+        ] {
+            assert!(close(g, w, 0.02), "{id}: {gb:?} {wb:?}");
+        }
+        for r in &got.rings {
+            assert!(r.len() <= 8, "{id}: a sharp square ring, no spike: {r:?}");
+        }
+    }
 }
