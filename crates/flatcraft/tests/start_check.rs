@@ -371,7 +371,10 @@ fn start_cutting_runs_the_test_machine() {
     h.get_by_role_and_label(Role::Button, "Start cutting")
         .click();
     h.run_plan();
-    assert!(h.query_by_label(&title).is_none());
+    // The check closes once the runner takes the start, on its own thread.
+    step_until(&mut h, "the check closes", |h| {
+        h.query_by_label(&title).is_none()
+    });
     step_until(&mut h, "the test machine runs", |_| {
         jobs(&s)
             .iter()

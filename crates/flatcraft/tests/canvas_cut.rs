@@ -248,10 +248,11 @@ impl Gate {
     }
 }
 
-/// The longest a frame may take, well under the 2.5 s freeze Task 63
-/// found: a frame that built the cut geometry of these documents would
-/// take longer.
-const FRAME_LIMIT: Duration = Duration::from_millis(250);
+/// The longest a frame may take: a frame that built the cut geometry of
+/// these documents would take longer (a cold build takes about 0.8 s on a
+/// fast machine, and each test checks that it does not fit). It leaves room
+/// for a busy CI runner, where an ordinary frame took 273 ms.
+const FRAME_LIMIT: Duration = Duration::from_millis(500);
 
 #[test]
 fn no_frame_waits_on_the_cut_geometry_of_400_merged_objects() {
