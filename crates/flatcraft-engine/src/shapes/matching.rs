@@ -1,0 +1,124 @@
+//! Finding shape edits again on a new base (a new trace, a reloaded or
+//! relinked file, an opened project).
+//!
+//! Each edit is matched on its own, so one changed shape does not cost the
+//! other edits. A ring of the new base is a candidate for an edit when it
+//! is the same kind of ring (`hole` and `closed`), at nearly the same place
+//! and of nearly the same size and measure. Every edit takes its nearest
+//! free candidate, and no two edits take one ring. An edit with no
+//! candidate is reset.
+
+use flatcraft_core::shapes::{Ring, RingKey, ShapeEdit, ShapeIndex};
+
+/// The least distance in mm a ring's centre may move and still match.
+/// Tunable; a wrong reset is covered by the notice with Undo.
+pub const MATCH_PLACE_MIN_MM: f64 = 0.5;
+/// The part of the new base box's diagonal a ring's centre may move and
+/// still match, when that is more than [`MATCH_PLACE_MIN_MM`]. Tunable; a
+/// wrong reset is covered by the notice with Undo.
+pub const MATCH_PLACE_FRACTION: f64 = 0.02;
+/// The least change in mm of each box side that still matches. Tunable; a
+/// wrong reset is covered by the notice with Undo.
+pub const MATCH_SIZE_MIN_MM: f64 = 0.2;
+/// The part of the edit's box side that side may change and still match,
+/// when that is more than [`MATCH_SIZE_MIN_MM`]. Tunable; a wrong reset is
+/// covered by the notice with Undo.
+pub const MATCH_SIZE_FRACTION: f64 = 0.05;
+/// The part of the edit's measure (area of a closed ring, length of an
+/// open one) that may change and still match. Tunable; a wrong reset is
+/// covered by the notice with Undo.
+pub const MATCH_MEASURE_FRACTION: f64 = 0.05;
+
+/// The edits found again on a new base: `kept` of them, with the new
+/// rings' keys, in their old order; `reset` were removed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Matched {
+    pub edits: Vec<ShapeEdit>,
+    pub reset: usize,
+    pub kept: usize,
+}
+
+/// The centre distance from `key` to `ring` when the ring still matches
+/// it: the same `hole` and `closed`, the centre within `place_mm`, each box
+/// side and the measure within their limits. `None` otherwise, and always
+/// for a key with a number that is not finite.
+pub fn candidate(key: &RingKey, ring: &Ring, place_mm: f64) -> Option<f64> {
+    let new = &ring.key;
+    if key.hole != new.hole || key.closed != new.closed {
+        return None;
+    }
+    let distance = (new.centre_mm[0] - key.centre_mm[0]).hypot(new.centre_mm[1] - key.centre_mm[1]);
+    let size_ok = (0..2).all(|i| {
+        let limit = MATCH_SIZE_MIN_MM.max(MATCH_SIZE_FRACTION * key.size_mm[i].abs());
+        (new.size_mm[i] - key.size_mm[i]).abs() <= limit
+    });
+    let measure_ok =
+        (new.measure - key.measure).abs() <= MATCH_MEASURE_FRACTION * key.measure.abs();
+    (distance <= place_mm && size_ok && measure_ok).then_some(distance)
+}
+
+/// How far a ring's centre may move and still match on the base `index`:
+/// [`MATCH_PLACE_FRACTION`] of its box's diagonal, at least
+/// [`MATCH_PLACE_MIN_MM`] (also for an empty or zero box).
+pub fn place_limit(index: &ShapeIndex) -> f64 {
+    let diagonal = index.bounds().map_or(0.0, |b| b.width().hypot(b.height()));
+    MATCH_PLACE_MIN_MM.max(MATCH_PLACE_FRACTION * diagonal)
+}
+
+/// `edits` matched to the new base `new`. All (edit, candidate) pairs are
+/// taken nearest first, then in the new base's ring order, then in edit
+/// order; each edit takes its nearest ring that no other edit took, and
+/// then the ring's key. An edit with no free candidate is removed and
+/// counted in `reset`.
+pub fn rematch(edits: &[ShapeEdit], new: &ShapeIndex) -> Matched {
+    let place = place_limit(new);
+    let mut pairs: Vec<(f64, usize, usize)> = edits
+        .iter()
+        .enumerate()
+        .flat_map(|(e, edit)| {
+            new.rings
+                .iter()
+                .enumerate()
+                .filter_map(move |(r, ring)| Some((candidate(&edit.ring, ring, place)?, r, e)))
+        })
+        .collect();
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+
+    let mut ring_of: Vec<Option<usize>> = vec![None; edits.len()];
+    let mut taken = vec![false; new.rings.len()];
+    for (_, r, e) in pairs {
+        if ring_of[e].is_none() && !taken[r] {
+            ring_of[e] = Some(r);
+            taken[r] = true;
+        }
+    }
+
+    let kept: Vec<ShapeEdit> = edits
+        .iter()
+        .zip(&ring_of)
+        .filter_map(|(edit, r)| {
+            Some(ShapeEdit {
+                ring: new.rings[(*r)?].key,
+                ..edit.clone()
+            })
+        })
+        .collect();
+    Matched {
+        reset: edits.len() - kept.len(),
+        kept: kept.len(),
+        edits: kept,
+    }
+}
+
+/// The ring of `index` nearest to `key` that still matches it, the first in
+/// base order at the same distance; `None` when none does.
+pub fn find_ring(key: &RingKey, index: &ShapeIndex) -> Option<usize> {
+    let place = place_limit(index);
+    index
+        .rings
+        .iter()
+        .enumerate()
+        .filter_map(|(r, ring)| Some((r, candidate(key, ring, place)?)))
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(r, _)| r)
+}

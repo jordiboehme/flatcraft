@@ -23,5 +23,6 @@
 
 pub mod apply;
 pub mod index;
+pub mod matching;
 
 pub use index::{compute, index_of, subpaths};
