@@ -360,3 +360,37 @@ fn an_outline_turns_about_the_box_of_it_and_its_original_as_the_engine_turns_it(
         object_centre(&s, a)
     );
 }
+
+#[test]
+fn the_move_card_previews_the_original_moving_with_its_outline() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let o = offset(&s, &[a], 3.0);
+    select(&s, &[o]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    open_panel(&mut h, "Move / Copy...");
+    {
+        let m = values(&mut h);
+        m.set("object.move", "dx_mm", 10.0);
+        m.set("object.move", "dy_mm", 0.0);
+    }
+    h.run_plan();
+    let ghosts = {
+        let ctx = h.ctx.clone();
+        let app = app_mut(&mut h);
+        let snap = prepare::snapshot(app, &ctx);
+        arrange::ghosts(&snap, app.ui.prepare.panel.as_ref().unwrap())
+    };
+    let mut ids: Vec<u64> = ghosts.iter().map(|(id, _)| *id).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, vec![a, o]);
+    let want = object_centre(&s, a) + kurbo::Vec2::new(10.0, 0.0);
+    let ga = ghosts.iter().find(|(id, _)| *id == a).unwrap().1;
+    assert!(
+        (ga * kurbo::Point::ZERO - want).hypot() < 1e-9,
+        "{ghosts:?} want {want:?}"
+    );
+}

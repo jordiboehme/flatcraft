@@ -495,8 +495,14 @@ pub fn ghosts_with(
     };
     match command {
         "object.move" => {
+            // An outline moves with its sources, and they with it.
             let d = Vec2::new(num(&params, "dx_mm"), num(&params, "dy_mm"));
-            shifted(vec![d], &mut out);
+            let ids: Vec<u64> = objs.iter().map(|o| o.id).collect();
+            for id in snap.followers(&ids) {
+                if let Some(o) = snap.object(id) {
+                    out.push((o.id, at(o.transform.center_mm + d)));
+                }
+            }
         }
         "object.duplicate" => {
             let [dx, dy] = pair(&params, "offset_mm").unwrap_or_default();
