@@ -267,6 +267,11 @@ pub const MIXED_MIRROR_PLAIN: &str = "Some objects are mirrored and some are not
 /// test pattern: a test pattern never flips, and it may be cut already.
 pub const PATTERN_IN_THE_WAY: &str = "The flipped design would land on the test pattern, where the material may be cut already. Move the test pattern out of the design's way in Prepare first.";
 
+/// Why the mirror fix waits while the flipped design would land on a
+/// test pattern that was cut on its own already: moving the pattern on
+/// screen does not move the spot that was cut.
+pub const CUT_TEST_IN_THE_WAY: &str = "The flipped design would land where the test was cut already. Move the design in Prepare so it misses that spot, or use a fresh sheet.";
+
 /// Why the mirror fix waits while part of the layout is off the mat.
 pub const OFF_MAT_MIRROR: &str =
     "Part of the design is outside the cutting area. Move it onto the mat in Prepare first.";
@@ -992,7 +997,16 @@ fn mirror(input: &JobInput) -> Item {
     } else if likely && off_area {
         it.blocked.push(blocked(shown, OFF_MAT_MIRROR.into()));
     } else if likely && !in_the_way.is_empty() {
-        it.blocked.push(blocked(shown, PATTERN_IN_THE_WAY.into()));
+        let cut_already = input
+            .objects
+            .iter()
+            .any(|o| o.cut_alone && in_the_way.contains(&o.id.0));
+        let why = if cut_already {
+            CUT_TEST_IN_THE_WAY
+        } else {
+            PATTERN_IN_THE_WAY
+        };
+        it.blocked.push(blocked(shown, why.into()));
     } else if likely && hot {
         it.fixes.push(Fix {
             label: label.into(),
@@ -1122,13 +1136,16 @@ fn position(input: &JobInput) -> Item {
 pub const TEST_CUT_HINT: &str = "Then send only the test: in the window, Send's menu has Cut selected only; an agent gives job.send the pattern's id in ids. Skip cutting stays as it is.";
 
 /// The test cut item; none while a test pattern on the mat that is shown
-/// and cut already holds the peel test.
+/// and cut (not skipped, not greyed, not cut on its own already) holds
+/// the peel test.
 fn test_cut(input: &JobInput) -> Option<Item> {
-    if input
-        .objects
-        .iter()
-        .any(|o| crate::patterns::brings_peel(o.visible, o.cut_enabled, o.test_pattern.as_ref()))
-    {
+    if input.objects.iter().any(|o| {
+        crate::patterns::brings_peel(
+            o.visible,
+            o.cut_enabled && !o.cut_alone && o.greyed_by.is_none(),
+            o.test_pattern.as_ref(),
+        )
+    }) {
         return None;
     }
     let mut it = item(

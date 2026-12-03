@@ -28,7 +28,7 @@ flatcraft-engine/src/export/mod.rs | o.cut_enabled, | 1 | is_exported gets the d
 flatcraft-engine/src/report.rs | .filter(|o| o.visible && o.cut_enabled) | 1 | Pair hints between cut objects: reads the derived JobObject value.
 flatcraft-engine/src/troubleshoot.rs | .filter(|o| o.visible && o.cut_enabled && o.test_pattern.is_none()) | 1 | The mirror check counts cut objects: reads the derived JobObject value.
 flatcraft-engine/src/troubleshoot.rs | .filter(|o| !o.cut_enabled && o.greyed_by.is_none() && !o.cut_alone) | 1 | Counts only the person's skips: derived JobObject value without the greyed and the cut-alone ones.
-flatcraft-engine/src/troubleshoot.rs | .any(|o| crate::patterns::brings_peel(o.visible, o.cut_enabled, o.test_pattern.as_ref())) | 1 | A cut test pattern brings the peel test: reads the derived JobObject value.
+flatcraft-engine/src/troubleshoot.rs | o.cut_enabled && !o.cut_alone && o.greyed_by.is_none(), | 1 | A cut test pattern brings the peel test: the derived JobObject value without the greyed and the cut-alone ones, as object_is_cut.
 flatcraft/src/ui/prepare.rs | pub cut_enabled: bool, | 1 | ObjView's copy of the person's Cut switch (is_cut tells what is cut).
 flatcraft/src/ui/prepare.rs | cut_enabled: o.cut_enabled, | 1 | The snapshot copies the person's switch into ObjView.
 flatcraft/src/ui/prepare.rs | self.visible && self.cut_enabled && self.greyed_by.is_none() | 1 | ObjView::cut_when_selected: object_is_cut's rule without cut_alone (Cut selected only cuts a left-out test again); is_cut adds !cut_alone.

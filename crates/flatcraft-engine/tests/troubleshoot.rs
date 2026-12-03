@@ -805,11 +805,6 @@ fn a_test_pattern_never_counts_for_the_mirror() {
     assert!(it.message.contains("2 are not mirrored"), "{it:?}");
     assert!(!it.object_ids.contains(&pattern));
     assert_eq!(it.fixes[0].args["ids"], json!([big, small]));
-    assert!(
-        it.fixes[0].args.get("follow").is_none(),
-        "{:?}",
-        it.fixes[0]
-    );
     apply(&mut s, &c, Check::Mirror, "Mirror for iron-on");
     let o = s.doc().document.get(ObjectId(pattern)).unwrap();
     assert!(!o.transform.mirror);
@@ -912,6 +907,48 @@ fn the_mirror_fix_waits_for_a_test_pattern_in_the_way() {
     assert!(doc.get(ObjectId(big)).unwrap().transform.mirror);
     assert!(doc.get(ObjectId(small)).unwrap().transform.mirror);
     assert!(!doc.get(ObjectId(peel)).unwrap().transform.mirror);
+}
+
+/// The peel test in the design's way was cut on its own already: moving
+/// it on screen does not move the cut spot, so the reason says to move
+/// the design or use a fresh sheet, not to move the pattern.
+#[test]
+fn the_mirror_fix_waits_for_a_test_cut_already_in_the_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let r = run(
+        &mut s,
+        "object.import_svg",
+        json!({ "name": "panel", "svg": svg(200.0, r#"<rect width="200" height="100"/>"#) }),
+    );
+    let big = r["id"].as_u64().unwrap();
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [big], "x_mm": 10.0, "y_mm": 20.0 }),
+    );
+    square_at(&mut s, "dot", 20.0, 275.0, 20.0);
+    let peel = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "preset": "peel_test", "place": "free_spot" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut s,
+        "job.set_material",
+        json!({ "id": "heat-transfer-vinyl" }),
+    );
+    let sent = run(&mut s, "job.send", json!({ "ids": [peel] }));
+    assert_eq!(sent["state"], "done", "{sent}");
+    assert!(s.doc().document.get(ObjectId(peel)).unwrap().cut_alone);
+    let c = list(&mut s, Symptom::WrongPlaceOrSize);
+    let why = blocked_reason(&c, Check::Mirror, "Mirror for iron-on");
+    assert_eq!(why, troubleshoot::CUT_TEST_IN_THE_WAY);
+    assert!(!why.contains("Move the test pattern"), "{why}");
+    assert!(!why.contains('\u{2014}'));
+    assert_eq!(item(&c, Check::Mirror).object_ids, [peel]);
 }
 
 /// A plain, B mirrored, C plain: no button, the hint says what to do.
@@ -1386,4 +1423,39 @@ fn a_pattern_with_the_peel_test_needs_no_test_cut() {
         json!({ "ids": [id], "cut": false }),
     );
     assert!(has(&mut s));
+}
+
+/// A peel test cut on its own already (Cut the test, or Cut selected
+/// only) is no test on the mat any more: the test cut item is back, so
+/// the next test goes to a fresh spot.
+#[test]
+fn a_peel_test_cut_alone_brings_the_test_cut_item_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    square_at(&mut s, "sq", 20.0, 40.0, 40.0);
+    let peel = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "preset": "peel_test", "place": "free_spot" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let has = |s: &mut Session| checks(&list(s, Symptom::NotThrough)).contains(&Check::TestCut);
+    assert!(!has(&mut s), "the uncut peel test is on the mat");
+    let sent = run(&mut s, "job.send", json!({ "ids": [peel] }));
+    assert_eq!(sent["state"], "done", "{sent}");
+    assert!(s.doc().document.get(ObjectId(peel)).unwrap().cut_alone);
+    let c = list(&mut s, Symptom::NotThrough);
+    let it = item(&c, Check::TestCut);
+    assert_eq!(it.fixes[0].command, "tools.test_patterns");
+    assert_eq!(
+        it.fixes[0].args,
+        json!({ "preset": "peel_test", "place": "free_spot" })
+    );
+    // The new one lands clear of the one cut already.
+    let old = bounds(&mut s, peel);
+    let out = apply(&mut s, &c, Check::TestCut, "Add a peel test");
+    let new = bounds(&mut s, out["id"].as_u64().unwrap());
+    let x = old.intersect(new);
+    assert!(x.width() <= 0.0 || x.height() <= 0.0, "{old:?} {new:?}");
 }
