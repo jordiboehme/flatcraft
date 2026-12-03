@@ -2684,6 +2684,35 @@ fn reload_asks_only_with_edits() {
     assert!(belly_edited(&s, donkey));
 }
 
+/// The reload question also comes for a file that did not change, so the
+/// card of Not now must be true whether the file changed or not.
+#[test]
+fn the_not_now_card_is_true_for_an_unchanged_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let (donkey, _file) = file_donkey(&dir, &s);
+    move_belly(&s, donkey);
+    let mut h = rig(&dir, &s, donkey);
+    assert!(app(&h).ui.prepare.sources.changed.is_empty());
+    reload_tool(&mut h);
+    assert!(reload_ask(&h));
+    assert_eq!(
+        prepare::RELOAD_NOT_NOW_HINT,
+        "Keep everything as it is. You can reload it later."
+    );
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    let at = h
+        .get_by_role_and_label(Role::Button, "Not now")
+        .rect()
+        .center();
+    h.hover_at(at);
+    for _ in 0..6 {
+        h.run_plan();
+    }
+    h.get_by_label(prepare::RELOAD_NOT_NOW_HINT);
+}
+
 #[test]
 fn reload_inside_keeps_the_object_inside() {
     let dir = tempfile::tempdir().unwrap();

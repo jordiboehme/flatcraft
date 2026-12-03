@@ -2505,8 +2505,7 @@ pub const RELOAD_ASK_BODY: &str = "You changed shapes inside it. FlatCraft keeps
 /// The card of its Reload button.
 pub const RELOAD_ASK_HINT: &str = "Read the file again now. Your shape changes stay on every shape FlatCraft finds again; the others go back to how the file has them. Undo takes the whole reload back.";
 /// The card of its Not now button.
-pub const RELOAD_NOT_NOW_HINT: &str =
-    "Keep everything as it is. The file stays marked as changed, so you can reload it later.";
+pub const RELOAD_NOT_NOW_HINT: &str = "Keep everything as it is. You can reload it later.";
 
 /// The question before a reload of objects with shape edits (the shared
 /// [`super::dialog`]). Reload, the default, runs the `object.reload`; Not
