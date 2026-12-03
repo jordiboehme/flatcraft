@@ -949,21 +949,18 @@ fn click_in_film(h: &mut AppHarness, film: &mut Film, role: Role, label: &str) {
     film.hold(h, 12);
 }
 
-/// The test pattern's switches: a Quick check 200 mm wide, selected in
-/// Prepare. Real clicks in its inspector section turn Circles and the
-/// Overcut pair on and Offset and closure off, then pick Force only and
-/// Quick check again. The pattern re-packs on the canvas after each
-/// click, and the film ends where it began.
+/// The test pattern's switches: a new Quick check, as wide as the cutting
+/// area, selected in Prepare. Real clicks in its inspector section turn
+/// Circles and the Overcut pair on and Offset and closure off, then pick
+/// Peel test and Quick check again. The pattern re-packs on the canvas after each
+/// click, and the film ends where it began: Quick check after the Peel
+/// test comes back at the area's width, like a new one.
 fn test_toggle(theme: Theme) {
     let dir = tempfile::tempdir().unwrap();
     let s = shot_session(&dir, theme);
-    let width = 200.0;
-    let (mut h, id) = pattern_film(
-        &dir,
-        &s,
-        json!({ "preset": "quick_check", "width_mm": width }),
-    );
+    let (mut h, id) = pattern_film(&dir, &s, json!({ "preset": "quick_check" }));
     let page = page_of(&s, id);
+    let width = page.width();
     // The tallest page of the film: Quick check with Circles and the
     // Overcut pair.
     let mut tallest = Preset::QuickCheck.tests(LADDER_AVAILABLE);
@@ -993,7 +990,7 @@ fn test_toggle(theme: Theme) {
     ] {
         click_in_film(&mut h, &mut film, Role::CheckBox, t.label());
     }
-    for p in [Preset::ForceOnly, Preset::QuickCheck] {
+    for p in [Preset::PeelTest, Preset::QuickCheck] {
         click_in_film(&mut h, &mut film, Role::Button, p.name());
     }
     // The pointer leaves, so the last frame matches the first.
