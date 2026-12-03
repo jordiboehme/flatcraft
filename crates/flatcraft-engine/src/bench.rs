@@ -43,6 +43,10 @@ pub const TINY_DOTS: &str = "tiny-dots";
 /// The dense raster case: [`dense_trace_png`] traced with the defaults.
 pub const DENSE_TRACE: &str = "dense-trace";
 
+/// The dense trace with a 3 mm round outline outside it, cut instead of the
+/// picture.
+pub const OFFSET_TRACE: &str = "offset-trace";
+
 /// One job of the suite.
 #[derive(Debug, Clone, Copy)]
 pub struct BenchCase {
@@ -251,6 +255,35 @@ pub fn cases() -> Vec<BenchCase> {
                 ) {
                     panic!("bench: the dense trace failed: {e}");
                 }
+            },
+        },
+        BenchCase {
+            name: OFFSET_TRACE,
+            build: |s| {
+                if let Err(e) = crate::commands::object::add_raster(
+                    s,
+                    OFFSET_TRACE.to_string(),
+                    dense_trace_png().into(),
+                ) {
+                    panic!("bench: the offset trace failed: {e}");
+                }
+                let id = s.doc().document.objects.last().map(|o| o.id.0);
+                // Room for the 3 mm band inside the cutting area.
+                run(
+                    s,
+                    "object.move",
+                    json!({ "ids": [id], "x_mm": 10, "y_mm": 10 }),
+                );
+                run(
+                    s,
+                    "object.offset",
+                    json!({
+                        "ids": [id],
+                        "distance_mm": 3,
+                        "side": "outside",
+                        "corners": "round",
+                    }),
+                );
             },
         },
     ]
@@ -1009,6 +1042,7 @@ per mm, so the numbers include the rounding the plotter really gets.
   washers.
 - **dense-trace**: a picture of 196 small shapes, some with holes, traced
   into cut lines with the default trace settings.
+- **offset-trace**: the dense-trace picture with a 3 mm round outline outside it, cut instead of the picture.
 
 The files are in `tests/fixtures/bench`. They were drawn for FlatCraft.
 

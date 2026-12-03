@@ -28,6 +28,7 @@ per mm, so the numbers include the rounding the plotter really gets.
   washers.
 - **dense-trace**: a picture of 196 small shapes, some with holes, traced
   into cut lines with the default trace settings.
+- **offset-trace**: the dense-trace picture with a 3 mm round outline outside it, cut instead of the picture.
 
 The files are in `tests/fixtures/bench`. They were drawn for FlatCraft.
 
@@ -186,6 +187,17 @@ run took on your machine.
 | passes_chained | 99.71 | good | 0.0489 | 0.0489 | 0.0240 | 0.0000 | 0.0000 | 0 | 952.8 | 65 | 4140 | 32032 | 251 | 173.2 |
 | passes_separate | 99.71 | good | 0.0518 | 0.0518 | 0.0240 | 0.0000 | 0.0000 | 0 | 1131.8 | 67 | 5322 | 32645 | 502 | 217.7 |
 
+### offset-trace
+
+| variant | score | grade | deviation | start | closure gap | into kept | uncut | pushed | travel mm | crossings | entry turn deg | segments | lifts | time s |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| quality | 99.80 | good | 0.0328 | 0.0264 | 0.0202 | 0.0000 | 0.0000 | 0 | 15.8 | 0 | 123 | 1189 | 1 | 5.8 |
+| fast | 99.80 | good | 0.0328 | 0.0264 | 0.0202 | 0.0000 | 0.0000 | 0 | 15.8 | 0 | 123 | 1189 | 1 | 5.8 |
+| outlines_last | 99.80 | good | 0.0328 | 0.0264 | 0.0202 | 0.0000 | 0.0000 | 0 | 15.8 | 0 | 123 | 1189 | 1 | 5.8 |
+| baseline | 99.80 | good | 0.0328 | 0.0264 | 0.0202 | 0.0000 | 0.0000 | 0 | 15.8 | 0 | 123 | 1189 | 1 | 5.8 |
+| passes_chained | 99.80 | good | 0.0328 | 0.0264 | 0.0202 | 0.0000 | 0.0000 | 0 | 15.8 | 0 | 123 | 2364 | 1 | 11.1 |
+| passes_separate | 99.80 | good | 0.0328 | 0.0264 | 0.0361 | 0.0000 | 0.0000 | 0 | 16.3 | 0 | 123 | 2365 | 2 | 11.3 |
+
 ## What the quality order aims for
 
 The quality strategy picks the cut order with the lowest sum of three
@@ -222,6 +234,8 @@ leaves this rule out, since the baseline does not have it.
 | round-holes | baseline | 416.7 | 45.0 | 130.0 | 591.8 |
 | dense-trace | quality | 952.8 | 144.5 | 325.0 | 1422.3 |
 | dense-trace | baseline | 811.0 | 596.4 | 555.0 | 1962.4 |
+| offset-trace | quality | 15.8 | 4.3 | 0.0 | 20.1 |
+| offset-trace | baseline | 15.8 | 4.3 | 0.0 | 20.1 |
 
 ## Travel crossings of the order improvement
 
