@@ -570,6 +570,332 @@ fn mat_snap(theme: Theme, out: Out) {
     put(&mut h, out, theme);
 }
 
+/// A planet with a ring and two sparkles, for the live outline: drawn
+/// here, no third-party art. The sparkles sit about 5 mm off the planet,
+/// so a wide outline takes them in and a narrow one lets them go.
+const PLANET_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="84mm" height="64mm" viewBox="0 0 84 64">
+<circle cx="42" cy="34" r="17"/>
+<path fill-rule="evenodd" transform="rotate(-16 42 34)" d="M8 34 A34 9.5 0 1 0 76 34 A34 9.5 0 1 0 8 34 Z M15 34 A27 5.5 0 1 0 69 34 A27 5.5 0 1 0 15 34 Z"/>
+<path d="M20 5 Q22 11 28 13 Q22 15 20 21 Q18 15 12 13 Q18 11 20 5 Z"/>
+<path d="M67 44 Q68.5 48.5 73 50 Q68.5 51.5 67 56 Q65.5 51.5 61 50 Q65.5 48.5 67 44 Z"/>
+</svg>"#;
+
+/// The size of an animated website shot and its still, in points: the
+/// spotlight sections of the page show them at this size.
+const FILM: [u32; 2] = [960, 600];
+
+/// The frames of one animated website shot. Each state of the window is
+/// one frame, taken once the window holds still (see [`steady`]), cropped
+/// to `crop` (screen points, the harness margin included). The frames go to
+/// `site/assets/shots/.frames/<slot>-<theme>/0000.png` and on (git-ignored);
+/// `cargo xtask readme-shots` turns each folder into `<slot>-<theme>.webp`
+/// and its last frame into the still `<slot>-<theme>.png`.
+struct Film {
+    dir: std::path::PathBuf,
+    crop: egui::Rect,
+    frames: usize,
+}
+
+impl Film {
+    /// A new film of `slot` in `theme`; frames of an earlier run go.
+    fn new(slot: &str, theme: Theme, crop: egui::Rect) -> Self {
+        let theme = match theme {
+            Theme::Dark => "dark",
+            _ => "light",
+        };
+        let dir = site_dir().join(".frames").join(format!("{slot}-{theme}"));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self {
+            dir,
+            crop,
+            frames: 0,
+        }
+    }
+
+    /// The window as it is now, as the next frame.
+    fn frame(&mut self, h: &mut AppHarness) {
+        let (w, ht, raw) = steady(h);
+        let x0 = self.crop.min.x as u32;
+        let y0 = self.crop.min.y as u32;
+        let (cw, ch) = (self.crop.width() as u32, self.crop.height() as u32);
+        assert!(
+            x0 + cw <= w - MARGIN && y0 + ch <= ht - MARGIN,
+            "the crop {:?} leaves the window",
+            self.crop
+        );
+        let mut data = Vec::with_capacity((cw * ch * 4) as usize);
+        for y in y0..y0 + ch {
+            let start = ((y * w + x0) * 4) as usize;
+            data.extend_from_slice(&raw[start..start + (cw * 4) as usize]);
+        }
+        let size = tiny_skia::IntSize::from_wh(cw, ch).unwrap();
+        let pixmap = tiny_skia::Pixmap::from_vec(data, size).unwrap();
+        pixmap
+            .save_png(self.dir.join(format!("{:04}.png", self.frames)))
+            .unwrap();
+        self.frames += 1;
+    }
+
+    /// The window as it is now, `n` times: a pause in the film.
+    fn hold(&mut self, h: &mut AppHarness, n: usize) {
+        for _ in 0..n {
+            self.frame(h);
+        }
+    }
+
+    /// The point of the canvas in the middle of what the film shows.
+    fn middle(&self, canvas: egui::Rect) -> egui::Pos2 {
+        canvas.intersect(self.crop).center()
+    }
+}
+
+/// The crop of the animated shots: the right part of the window, from
+/// the Position and size group of the ribbon down, with the inspector.
+/// The window is this much wider than [`WINDOW`], so the crop starts at
+/// the line in front of that group and keeps the inspector whole.
+const FILM_WINDOW: [f32; 2] = [1528.0, 900.0];
+
+fn film_crop() -> egui::Rect {
+    egui::Rect::from_min_size(
+        egui::pos2(
+            MARGIN as f32 + FILM_WINDOW[0] - FILM[0] as f32,
+            MARGIN as f32,
+        ),
+        egui::vec2(FILM[0] as f32, FILM[1] as f32),
+    )
+}
+
+fn film_harness(dir: &tempfile::TempDir, s: SharedSession) -> AppHarness {
+    let size = [
+        FILM_WINDOW[0] + 2.0 * MARGIN as f32,
+        FILM_WINDOW[1] + 2.0 * MARGIN as f32,
+    ];
+    let clock: Clock = Arc::new(Mutex::new(Instant::now()));
+    harness_sized(dir, s, size, 8, move |a| {
+        a.with_clock(move || *clock.lock().unwrap())
+    })
+}
+
+/// Puts the mat point `mm` at the screen point `at`, `px` points per mm.
+fn view_on(h: &mut AppHarness, mm: kurbo::Point, at: egui::Pos2, px: f32) {
+    let p = &mut app_mut(h).ui.prepare;
+    p.view = flatcraft::ui::canvas::CanvasView {
+        offset: at.to_vec2() - egui::vec2(mm.x as f32, mm.y as f32) * px,
+        px_per_mm: px,
+    };
+    p.fit_pending = false;
+    settle(h);
+}
+
+/// The placed box of object `id`, in mat mm.
+fn bounds_of(s: &SharedSession, id: u64) -> kurbo::Rect {
+    let st = run(s, "document.state", json!({}));
+    let o = st["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == id)
+        .unwrap()
+        .clone();
+    let f = |k: &str| o["bounds_mm"][k].as_f64().unwrap();
+    kurbo::Rect::new(f("x0"), f("y0"), f("x1"), f("y1"))
+}
+
+/// The live outline: a planet sticker gets an outline, and its distance
+/// goes 0.5 mm -> 5 mm -> 2 mm through `object.set_offset`, the command of
+/// the inspector's Outline section. The outline grows around the sparkles
+/// and lets them go again; the Distance field counts along.
+fn live_offset(theme: Theme) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = shot_session(&dir, theme);
+    let planet = run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": PLANET_SVG, "name": "Planet" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [planet], "center_mm": [150.0, 150.0] }),
+    );
+    let made = run(
+        &s,
+        "object.offset",
+        json!({ "ids": [planet], "distance_mm": 0.5 }),
+    );
+    let outline = made["created"][0].as_u64().expect("the outline");
+    run(&s, "object.select", json!({ "ids": [outline] }));
+    let path = dir.path().join("Planet sticker.flatcraft");
+    run(&s, "project.save", json!({ "path": path }));
+    let mut h = film_harness(&dir, s.clone());
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    settle(&mut h);
+    let mut film = Film::new("live-offset", theme, film_crop());
+    let at = film.middle(app(&h).ui.prepare.canvas_rect);
+    view_on(&mut h, kurbo::Point::new(150.0, 150.0), at, 6.0);
+    // The pointer leaves, so no hover card shows.
+    h.event(egui::Event::PointerGone);
+    settle(&mut h);
+    let set = |h: &mut AppHarness, mm: f64| {
+        run(
+            &s,
+            "object.set_offset",
+            json!({ "id": outline, "distance_mm": mm }),
+        );
+        settle(h);
+    };
+    film.frame(&mut h);
+    // Quarter millimetres: 0.5 up to 5, a pause, then down to 2.
+    for q in 3..=20 {
+        set(&mut h, f64::from(q) * 0.25);
+        film.frame(&mut h);
+    }
+    film.hold(&mut h, 8);
+    for q in (8..20).rev() {
+        set(&mut h, f64::from(q) * 0.25);
+        film.frame(&mut h);
+    }
+}
+
+/// A real double-click at `p`: two clicks 20 ms apart by the input clock,
+/// one frame per press and release, well after any click before it, so
+/// egui sees a double-click (not a triple) whatever the step time.
+fn double_click(h: &mut AppHarness, p: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(p));
+    settle(h);
+    let mut t = h.ctx.input(|i| i.time) + 2.0;
+    for _ in 0..2 {
+        for pressed in [true, false] {
+            t += 0.02;
+            h.input_mut().time = Some(t);
+            h.event(egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.step();
+        }
+    }
+    settle(h);
+}
+
+/// Shape editing: the stencil sample, a double-click on its T goes inside
+/// the object with the T picked, and a drag moves the T alone; the cut
+/// lines follow it.
+fn shape_edit(theme: Theme) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = shot_session(&dir, theme);
+    saved_sample(&dir, &s, "stencil");
+    let id = run(&s, "document.state", json!({}))["objects"][0]["id"]
+        .as_u64()
+        .unwrap();
+    let b = bounds_of(&s, id);
+    let mut h = film_harness(&dir, s.clone());
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    settle(&mut h);
+    let mut film = Film::new("shape-edit", theme, film_crop());
+    let at = film.middle(app(&h).ui.prepare.canvas_rect);
+    let px = 2.9;
+    // The letters a little left of the middle, so the T has room.
+    view_on(&mut h, b.center() + kurbo::Vec2::new(5.0, 0.0), at, px);
+    let view = app(&h).ui.prepare.view;
+    // The T's stem: a fifth of the way in from the right, low down.
+    let stem = kurbo::Point::new(b.x1 - b.width() * 0.105, b.y0 + b.height() * 0.7);
+    let from = view.mm_to_screen(stem);
+    h.hover_at(from);
+    settle(&mut h);
+    film.hold(&mut h, 6);
+    double_click(&mut h, from);
+    // Away from the clicks, so the press of the drag is no third click.
+    h.input_mut().time = Some(h.ctx.input(|i| i.time) + 2.0);
+    settle(&mut h);
+    film.hold(&mut h, 10);
+    h.drag_at(from);
+    settle(&mut h);
+    let to = from + egui::vec2(9.0, -12.0) * px;
+    let steps = 18;
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        // Ease in and out.
+        let e = t * t * (3.0 - 2.0 * t);
+        h.hover_at(from + (to - from) * e);
+        settle(&mut h);
+        film.frame(&mut h);
+    }
+    h.drop_at(to);
+    settle(&mut h);
+    film.frame(&mut h);
+}
+
+/// Snapping: gift tags in a row, and a third one dragged in from below.
+/// Near the row it clicks into place: the guide lines of its top and
+/// centre and the equal gap markers show. The film ends with the tag
+/// still held there, so the still keeps the guides.
+fn snap(theme: Theme) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = shot_session(&dir, theme);
+    open_sample(&s, "gift-tags");
+    run(&s, "object.delete", json!({ "ids": [2, 3, 4, 5, 6] }));
+    let first = 1_u64;
+    let copies = run(
+        &s,
+        "object.duplicate",
+        json!({ "ids": [first], "offset_mm": [0.0, 0.0], "count": 2 }),
+    );
+    let second = copies["ids"][0].as_u64().unwrap();
+    let third = copies["ids"][1].as_u64().unwrap();
+    // Tags are 36 mm wide; a 12 mm gap between the first two.
+    for (id, x, y) in [
+        (first, 90.0, 110.0),
+        (second, 138.0, 110.0),
+        (third, 205.0, 150.0),
+    ] {
+        let to = json!({ "ids": [id], "x_mm": x, "y_mm": y });
+        run(&s, "object.move", to);
+    }
+    run(&s, "object.select", json!({ "ids": [] }));
+    let path = dir.path().join("Gift tag row.flatcraft");
+    run(&s, "project.save", json!({ "path": path }));
+    let mut h = film_harness(&dir, s.clone());
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    settle(&mut h);
+    let [a, b, start] = [first, second, third].map(|id| bounds_of(&s, id));
+    let mut film = Film::new("snap", theme, film_crop());
+    let at = film.middle(app(&h).ui.prepare.canvas_rect);
+    let px = 3.6;
+    // The row a little above the middle, the tag below it in view.
+    let centre = kurbo::Point::new((a.x0 + start.x1) / 2.0, a.center().y + 14.0);
+    view_on(&mut h, centre, at, px);
+    let view = app(&h).ui.prepare.view;
+    run(&s, "object.select", json!({ "ids": [third] }));
+    settle(&mut h);
+    // The pointer ends 1.5 mm off the spot where the gaps are equal, so
+    // the tag visibly clicks into place.
+    let want_x = b.x1 + (b.x0 - a.x1);
+    let dx = want_x - start.x0 + 1.5;
+    let dy = a.y0 - start.y0 + 1.5;
+    let from_mm = kurbo::Point::new(start.center().x, start.center().y + 8.0);
+    let from = view.mm_to_screen(from_mm);
+    let to = view.mm_to_screen(kurbo::Point::new(from_mm.x + dx, from_mm.y + dy));
+    h.hover_at(from);
+    settle(&mut h);
+    film.hold(&mut h, 6);
+    h.drag_at(from);
+    settle(&mut h);
+    let steps = 24;
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        let e = t * t * (3.0 - 2.0 * t);
+        h.hover_at(from + (to - from) * e);
+        settle(&mut h);
+        film.frame(&mut h);
+    }
+}
+
 #[test]
 #[ignore = "renders the README screenshots: cargo xtask readme-shots"]
 fn readme_shots() {
@@ -584,7 +910,8 @@ fn readme_shots() {
 
 /// The website's slots, light and dark. The slots of features that are
 /// not built yet (text, steps, auto-bridges) keep
-/// their placeholder SVG; see `docs/images/README.md`.
+/// their placeholder SVG; see `docs/images/README.md`. The animated slots
+/// are in [`site_animations`].
 #[test]
 #[ignore = "renders the website screenshots: cargo xtask readme-shots"]
 fn site_shots() {
@@ -602,5 +929,18 @@ fn site_shots() {
         sample(theme, "gift-tags", Out::Site("sample-gift-tags"));
         sample(theme, "iron-on-shirt", Out::Site("sample-iron-on-shirt"));
         sample(theme, "stencil", Out::Site("sample-stencil"));
+    }
+}
+
+/// The website's animated shots, light and dark: the frames of each
+/// slot, which `cargo xtask readme-shots` turns into an animated WebP and
+/// a still. See `docs/images/README.md`.
+#[test]
+#[ignore = "renders the animated website shots: cargo xtask readme-shots"]
+fn site_animations() {
+    for theme in [Theme::Light, Theme::Dark] {
+        live_offset(theme);
+        shape_edit(theme);
+        snap(theme);
     }
 }

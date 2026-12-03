@@ -8,7 +8,9 @@ be made again whenever the UI changes:
 cargo xtask readme-shots
 ```
 
-This writes every PNG in this folder and in `site/assets/shots/` again. Then make them small (256 colours, no dithering; the
+This writes every PNG in this folder and in `site/assets/shots/` again, and the animated WebPs of
+the website. It needs `ffmpeg` with `libwebp` for the animations (`brew install ffmpeg`); without it
+the run stops before it starts with a message that says so. Then make the PNGs small (256 colours, no dithering; the
 app's flat colours keep their look) and look at each one before you commit it:
 
 ```sh
@@ -39,6 +41,18 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
   The Prepare shots (`prepare.png`, `hero`, `offset`) give the rocket a 3 mm outline first; the
   others show the rocket alone.
   The simulation shot uses a File Output preset with host knife compensation, "Host steering", so it has a grade.
+- The animated website shots are made in frames. The test `site_animations` brings the window
+  into one state after the other (a distance step, a pointer step of a drag) and takes one frame of
+  each, once the window holds still, like a still shot. There are no timing tricks: the motion comes
+  from the frame rate. Each frame is cropped to 960 x 600 points (the right part of a 1528 x 900
+  window, from the Position and size group of the ribbon to the inspector) and written to
+  `site/assets/shots/.frames/<slot>-<theme>/0000.png` and on (git-ignored). After the test the
+  xtask turns each folder into `<slot>-<theme>.webp` with ffmpeg (`libwebp_anim`, 20 frames a
+  second, looping, lossless: the flat colours pack smaller than lossy, and lossy leaves trails
+  behind moving lines). The first frame is held 1 s and the last 1.5 s, so the loop reads. The last
+  frame becomes the still `<slot>-<theme>.png` for reduced motion, and the frames folder is
+  removed. Each WebP stays well under 1.5 MB. The WebPs are not quantized; the stills are, with the
+  recipe above.
 - The clock stands still (`with_clock`), so the time left and every "ago" stay the same.
 - The Machines and start check shots turn on the Developer switch in their own temp config and use
   the test machine, its steps held at 42 % until the shot is done (`tests/common/held.rs`). They add a
@@ -78,6 +92,16 @@ README and to this table.
 | `test-strip` | A test pattern in Cut, up close, without the Cut panel |
 | `test-guide` | A test pattern in Cut with the reading guide in the Cut panel |
 | `sample-gift-tags`, `sample-iron-on-shirt`, `sample-stencil` | The samples in Prepare |
+
+`site_animations` writes the animated slots: `site/assets/shots/<slot>-light.webp` and
+`<slot>-dark.webp`, each with its still `<slot>-light.png` and `<slot>-dark.png` (the last frame),
+all 960 x 600:
+
+| Slot | What it shows |
+|---|---|
+| `live-offset` | A planet sticker (drawn by the test) with a linked outline; the distance goes 0.5 mm -> 5 mm -> 2 mm in quarter millimetres through `object.set_offset`, the command of the Outline section. The outline takes the two sparkles in and lets them go again, and the Distance field counts along |
+| `shape-edit` | The stencil sample: a double-click on the T goes inside the object with the T picked, then a drag moves the T alone, and the cut lines follow |
+| `snap` | Three gift tags: two in a row, the third dragged in from below. Near the row it clicks into place, with the guide lines and the equal gap markers. The film ends with the tag still held there |
 
 These slots are still placeholder SVGs, because their features are not built yet: `text`, `steps`
 and `auto-bridges`. The task that builds one of these

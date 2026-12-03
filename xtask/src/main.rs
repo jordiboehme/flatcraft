@@ -1,7 +1,7 @@
 //! Developer tasks. `cargo xtask capture <file.pcapng>` turns a Wireshark recording into fixtures;
 //! `cargo xtask bench-quality [--write]` runs the quality benchmarks;
 //! `cargo xtask readme-shots` renders the README screenshots into `docs/images/`
-//! and the website's into `site/assets/shots/`.
+//! and the website's into `site/assets/shots/` (the animated ones with ffmpeg).
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -18,6 +18,8 @@ const NO_COMMANDS: &str =
     "warning: no commands found: check SUBMIT/COMPLETE and the device (try --device).";
 const TSHARK_MISSING: &str =
     "tshark not found. Install Wireshark (brew install --cask wireshark-app).";
+const FFMPEG_MISSING: &str =
+    "ffmpeg not found. Install it (brew install ffmpeg) to make the animated website shots.";
 
 #[derive(Parser)]
 #[command(name = "xtask", about = "FlatCraft developer tasks")]
@@ -48,7 +50,8 @@ enum Task {
         #[arg(long)]
         write: bool,
     },
-    /// Render the README screenshots into docs/images (macOS with Metal, or a GPU adapter).
+    /// Render the README screenshots into docs/images and the website's into site/assets/shots
+    /// (macOS with Metal, or a GPU adapter; ffmpeg for the animated ones).
     ReadmeShots,
 }
 
@@ -86,10 +89,30 @@ impl Drop for RemoveOnDrop {
     }
 }
 
+/// Where the screenshot test writes the frames of the animated website
+/// shots, one folder per `<slot>-<theme>` (git-ignored).
+const FRAMES: &str = "site/assets/shots/.frames";
+
+/// Frames per second of the animated shots.
+const FPS: u32 = 20;
+
+/// How long the first and the last frame stay, in seconds, so the loop
+/// reads: a start, the move, an end.
+const HOLD_FIRST: f32 = 1.0;
+const HOLD_LAST: f32 = 1.5;
+
 /// Copies `docs/images/readme_shots.rs` into the flatcraft tests, runs it
-/// with egui_kittest's `wgpu` feature and removes the copy again.
+/// with egui_kittest's `wgpu` feature and removes the copy again. Then
+/// turns the frames of each animated shot into its WebP and its still.
 fn run_readme_shots() -> Result<()> {
     let root = workspace_root();
+    // Before the long run, not after it.
+    ffmpeg_version()?;
+    let frames = root.join(FRAMES);
+    if frames.exists() {
+        std::fs::remove_dir_all(&frames)
+            .with_context(|| format!("remove old frames: {}", frames.display()))?;
+    }
     let test = root.join(SHOTS_TEST);
     // A killed run leaves its copy behind, and then the workspace tests do
     // not build (the copy needs the wgpu feature). Remove it first.
@@ -122,10 +145,105 @@ fn run_readme_shots() -> Result<()> {
     if !status.success() {
         bail!("the screenshot test failed");
     }
+    encode_animations(&frames)?;
+    std::fs::remove_dir_all(&frames)
+        .with_context(|| format!("remove the frames: {}", frames.display()))?;
     println!(
         "wrote the screenshots to {} and the website's next to its page",
         root.join("docs/images").display()
     );
+    Ok(())
+}
+
+/// Fails with [`FFMPEG_MISSING`] when ffmpeg cannot be run.
+fn ffmpeg_version() -> Result<()> {
+    let output = Command::new("ffmpeg")
+        .arg("-version")
+        .output()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                anyhow::anyhow!(FFMPEG_MISSING)
+            } else {
+                anyhow::Error::new(e).context("run ffmpeg")
+            }
+        })?;
+    if !output.status.success() {
+        bail!(FFMPEG_MISSING);
+    }
+    Ok(())
+}
+
+/// Each folder `<slot>-<theme>` of numbered frames (`0000.png` and on)
+/// becomes `<slot>-<theme>.webp` next to the folder of frames, looping,
+/// with the first and the last frame held; its last frame becomes the
+/// still `<slot>-<theme>.png` for reduced motion.
+fn encode_animations(frames: &Path) -> Result<()> {
+    let Ok(entries) = std::fs::read_dir(frames) else {
+        return Ok(());
+    };
+    let shots = frames.parent().context("the folder of the website shots")?;
+    let mut dirs: Vec<PathBuf> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.is_dir())
+        .collect();
+    dirs.sort();
+    for dir in dirs {
+        let name = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .context("a frames folder name")?;
+        let count = std::fs::read_dir(&dir)?
+            .filter_map(Result::ok)
+            .filter(|e| e.path().extension().is_some_and(|x| x == "png"))
+            .count();
+        if count == 0 {
+            bail!("no frames in {}", dir.display());
+        }
+        let last = dir.join(format!("{:04}.png", count - 1));
+        if !last.exists() {
+            bail!("the frames in {} are not numbered 0000 on", dir.display());
+        }
+        let webp = shots.join(format!("{name}.webp"));
+        let status = Command::new("ffmpeg")
+            .args(["-y", "-loglevel", "error", "-framerate", &FPS.to_string(), "-i"])
+            .arg(dir.join("%04d.png"))
+            .args([
+                "-vf",
+                &format!(
+                    "tpad=start_mode=clone:start_duration={HOLD_FIRST}:stop_mode=clone:stop_duration={HOLD_LAST}"
+                ),
+                "-c:v",
+                "libwebp_anim",
+                "-loop",
+                "0",
+                // Lossless: the app's flat colours pack smaller than
+                // lossy, and lossy leaves trails behind moving lines.
+                "-lossless",
+                "1",
+                "-compression_level",
+                "6",
+            ])
+            .arg(&webp)
+            .status()
+            .map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    anyhow::anyhow!(FFMPEG_MISSING)
+                } else {
+                    anyhow::Error::new(e).context("run ffmpeg")
+                }
+            })?;
+        if !status.success() {
+            bail!("ffmpeg could not encode {}", webp.display());
+        }
+        std::fs::copy(&last, shots.join(format!("{name}.png")))
+            .with_context(|| format!("copy the still of {name}"))?;
+        let size = std::fs::metadata(&webp)?.len();
+        println!(
+            "{}: {count} frames, {} kB",
+            webp.display(),
+            size.div_ceil(1024)
+        );
+    }
     Ok(())
 }
 
