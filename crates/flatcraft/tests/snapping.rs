@@ -9,7 +9,9 @@
 mod common;
 use common::RunPlan;
 
-use common::prepare::{linked_copies, select, selection, width};
+#[cfg(target_os = "macos")]
+use common::prepare::selection;
+use common::prepare::{linked_copies, select, width};
 use common::{
     AppHarness, app, app_mut, harness, import_square, painted, painted_texts, session, snapping_on,
     to_prepare,
