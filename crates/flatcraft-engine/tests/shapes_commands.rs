@@ -217,6 +217,26 @@ fn at_mm_picks_a_moved_ring_where_it_is_and_a_hidden_one_too() {
     assert_eq!(picked(&mut s, id, 15.0, 15.0), [(2, vec![])]);
 }
 
+/// Two 10 mm squares side by side that share the line x = 10.
+const TWINS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="10mm" viewBox="0 0 20 10">
+<path d="M0 0H10V10H0Z" fill="#000"/>
+<path d="M10 0H20V10H10Z" fill="#000"/>
+</svg>"##;
+
+#[test]
+fn at_mm_on_a_line_a_hidden_and_a_shown_ring_share_picks_the_shown_one() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "twins", TWINS);
+    // Nothing hidden: the first in base order.
+    assert_eq!(picked(&mut s, id, 10.0, 5.0), [(1, vec![])]);
+    // The first hidden: the shown one wins the tie.
+    put_edit(&mut s, id, shape_ref(1, None), SAME, true);
+    assert_eq!(picked(&mut s, id, 10.0, 5.0), [(2, vec![])]);
+    // Off the shared line, the hidden one is still picked by its fill.
+    assert_eq!(picked(&mut s, id, 5.0, 5.0), [(1, vec![])]);
+}
+
 #[test]
 fn the_view_boxes_moves_and_turns_the_picked_rings() {
     let d = dirs();

@@ -17,6 +17,10 @@ use super::index::index_of;
 /// How far from a line, in mat mm, a pick still hits it.
 pub const PICK_REACH_MM: f64 = 0.5;
 
+/// How much nearer one line may be than another, in mm, and still count
+/// as equally near to a pick (lines that lie on each other).
+pub const SAME_DISTANCE_MM: f64 = 1e-9;
+
 /// How far apart two turns may be, in degrees, and still be one.
 pub(crate) const SAME_TURN_DEG: f64 = 1e-6;
 
@@ -118,15 +122,26 @@ impl ShapesView {
     /// within `reach_mm`, else the deepest closed ring holding `p`. An
     /// outer ring, an island or a line gives its shape; a hole gives the
     /// hole alone. Hidden rings are picked too: inside an object they are
-    /// shown faint, so they can be picked and shown again.
+    /// shown faint, so they can be picked and shown again. Of lines equally
+    /// near (within [`SAME_DISTANCE_MM`]), a shown one wins over a hidden
+    /// one, then the first in base order.
     pub fn pick_at(&self, p: Point, reach_mm: f64) -> Option<ShapeRef> {
-        let near = self
+        let near: Vec<(f64, &ViewRing)> = self
             .rings
             .iter()
             .filter_map(|r| line_distance(p, &r.points, r.closed).map(|d| (d, r)))
             .filter(|(d, _)| *d <= reach_mm)
-            .min_by(|a, b| a.0.total_cmp(&b.0));
-        if let Some((_, r)) = near {
+            .collect();
+        if let Some(least) = near.iter().map(|(d, _)| *d).reduce(f64::min) {
+            let ties = || {
+                near.iter()
+                    .filter(move |(d, _)| *d <= least + SAME_DISTANCE_MM)
+                    .map(|(_, r)| *r)
+            };
+            let r = ties()
+                .find(|r| !r.hidden)
+                .or_else(|| ties().next())
+                .expect("the nearest line is a tie of itself");
             return Some(r.at);
         }
         // The deepest: the most rings holding it, then the smallest.
