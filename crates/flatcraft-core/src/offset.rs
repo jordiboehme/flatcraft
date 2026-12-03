@@ -87,6 +87,9 @@ impl PartialEq for Basis {
 pub struct Built {
     pub sources: Vec<SourceAt>,
     pub facts: Facts,
+    /// The outline's transform as the last build or carry wrote it, so a
+    /// command that changed nothing leaves the outline alone.
+    pub transform: crate::transform::Transform,
 }
 
 /// One source as it was when the outline was built.

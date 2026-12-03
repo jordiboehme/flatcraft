@@ -1318,7 +1318,7 @@ impl Session {
         let caught = run_caught(command, self, params, origin);
         let no_user_change = std::mem::take(&mut self.no_user_change);
         let coalesce = self.coalesce.take();
-        let Ok(result) = caught else {
+        let Ok(mut result) = caught else {
             // A panic: the command may have stopped half way. Put the
             // document back, if it is still open.
             if let Some(state) = self.docs.iter_mut().find(|d| d.id() == doc_id) {
@@ -1328,6 +1328,15 @@ impl Session {
             return Err(internal_error(command.id()));
         };
         if result.is_ok() {
+            // Linked outlines follow their sources; one whose last source
+            // is gone is a plain shape now, and the reply says so.
+            let followed = crate::offset::follow::follow(&mut self.docs[index].document);
+            if !followed.detached.is_empty()
+                && let Ok(serde_json::Value::Object(reply)) = &mut result
+            {
+                let ids: Vec<u64> = followed.detached.iter().map(|id| id.0).collect();
+                reply.insert("detached_outlines".into(), serde_json::json!(ids));
+            }
             // A group of one is no group, and members never drift apart:
             // the one place every document change passes. Every open
             // document is checked, not only the active one.
@@ -1948,6 +1957,7 @@ mod tests {
         c.objects[0].offset.as_mut().unwrap().basis = Basis(Some(Built {
             sources: vec![],
             facts: Facts::default(),
+            transform: Default::default(),
         }));
         assert!(same_except_links(&a, &c), "the basis is not a change");
         let mut d = a.clone();

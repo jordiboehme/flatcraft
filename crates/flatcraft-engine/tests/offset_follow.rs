@@ -1,0 +1,452 @@
+//! The follow pass: a rigid move of the sources carries the outline, any
+//! other change rebuilds it, and an outline whose last source is gone
+//! becomes a plain shape.
+
+mod common;
+
+use std::sync::Arc;
+
+use common::run;
+use flatcraft_core::document::{ObjectId, Source};
+use flatcraft_core::geometry::CutPath;
+use flatcraft_core::offset::{Basis, Corners, Offset, OffsetSource, Side};
+use flatcraft_engine::offset::{Params, input_of, outline};
+use flatcraft_engine::session::{Origin, Session};
+use serde_json::json;
+
+/// Imports a square `size` mm wide and puts it at `x`, `y`.
+fn square(s: &mut Session, name: &str, size: f64, x: f64, y: f64) -> u64 {
+    let body = format!(r#"<rect x="0" y="0" width="{size}" height="{size}"/>"#);
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{size}mm" height="{size}mm" viewBox="0 0 {size} {size}">{body}</svg>"#
+    );
+    let id = run(s, "object.import_svg", json!({ "name": name, "svg": svg }))["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        s,
+        "object.move",
+        json!({ "ids": [id], "x_mm": x, "y_mm": y }),
+    );
+    id
+}
+
+/// Puts a linked outline on `ids` straight into the document and runs a
+/// no-op command so the follow pass builds it.
+fn outline_of(s: &mut Session, ids: &[u64], d: f64, side: Side) -> u64 {
+    let doc = &mut s.doc_mut().document;
+    let id = doc.add(
+        "outline".into(),
+        Source::Svg {
+            name: "offset.svg".into(),
+            bytes: Arc::from(vec![]),
+        },
+        vec![],
+    );
+    doc.get_mut(id).unwrap().offset = Some(Offset {
+        sources: ids
+            .iter()
+            .map(|i| OffsetSource {
+                object: ObjectId(*i),
+            })
+            .collect(),
+        distance_mm: d,
+        side,
+        corners: Corners::Round,
+        fill_holes: true,
+        cut_original: false,
+        basis: Basis::default(),
+    });
+    run(s, "object.rename", json!({ "id": id.0, "name": "outline" }));
+    id.0
+}
+
+fn geometry(s: &Session, id: u64) -> Arc<Vec<CutPath>> {
+    s.doc().document.get(ObjectId(id)).unwrap().geometry.clone()
+}
+
+fn placed_box(s: &Session, id: u64) -> kurbo::Rect {
+    flatcraft_engine::cutgeom::cut_bounds(
+        s.doc().document.get(ObjectId(id)).unwrap(),
+        Default::default(),
+    )
+    .unwrap()
+}
+
+fn undo_len(s: &Session) -> usize {
+    s.doc().undo.undo_len()
+}
+
+#[test]
+fn move_rotate_and_mirror_carry_the_outline_without_a_rebuild() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 50.0, 50.0);
+    let o = outline_of(&mut s, &[a], 3.0, Side::Outside);
+    let g = geometry(&s, o);
+    for (cmd, p) in [
+        (
+            "object.move",
+            json!({ "ids": [a], "dx_mm": 12.5, "dy_mm": -4.0 }),
+        ),
+        ("object.rotate", json!({ "ids": [a], "degrees": 33.0 })),
+        ("object.mirror", json!({ "ids": [a], "axis": "horizontal" })),
+    ] {
+        run(&mut s, cmd, p);
+        assert!(
+            Arc::ptr_eq(&g, &geometry(&s, o)),
+            "{cmd} rebuilt the outline"
+        );
+        let (src, out) = (placed_box(&s, a), placed_box(&s, o));
+        assert!(
+            (src.center() - out.center()).hypot() < 1e-6,
+            "{cmd}: {src:?} {out:?}"
+        );
+    }
+}
+
+#[test]
+fn scale_retrace_and_cut_options_rebuild_it() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 50.0, 50.0);
+    let o = outline_of(&mut s, &[a], 3.0, Side::Outside);
+    let g = geometry(&s, o);
+    run(&mut s, "object.scale", json!({ "ids": [a], "factor": 2.0 }));
+    assert!(!Arc::ptr_eq(&g, &geometry(&s, o)));
+    let b = placed_box(&s, o);
+    assert!(
+        (b.width() - 46.0).abs() < 0.02,
+        "the distance stays 3 mm at any scale: {b:?}"
+    );
+    let g = geometry(&s, o);
+    run(
+        &mut s,
+        "object.set_cut_options",
+        json!({ "ids": [a], "mode": "all_lines" }),
+    );
+    assert!(!Arc::ptr_eq(&g, &geometry(&s, o)));
+}
+
+#[test]
+fn a_hundred_turns_and_flips_leave_no_drift() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 50.0, 50.0);
+    let o = outline_of(&mut s, &[a], 3.0, Side::Outside);
+    for k in 0..100 {
+        run(
+            &mut s,
+            "object.rotate",
+            json!({ "ids": [a], "degrees": 7.3 + k as f64 }),
+        );
+        run(
+            &mut s,
+            "object.move",
+            json!({ "ids": [a], "dx_mm": 0.37, "dy_mm": -0.11 }),
+        );
+        if k % 7 == 0 {
+            run(
+                &mut s,
+                "object.mirror",
+                json!({ "ids": [a], "axis": "vertical" }),
+            );
+        }
+    }
+    let carried = placed_box(&s, o);
+    // A fresh build from the source as it is now.
+    let doc = &s.doc().document;
+    let src = doc.get(ObjectId(a)).unwrap();
+    let fresh = outline(&input_of(
+        &[src],
+        Params {
+            distance_mm: 3.0,
+            side: Side::Outside,
+            corners: Corners::Round,
+            fill_holes: true,
+        },
+    ));
+    let f = fresh.bounds().unwrap();
+    for (x, y) in [
+        (carried.x0, f.x0),
+        (carried.y0, f.y0),
+        (carried.x1, f.x1),
+        (carried.y1, f.y1),
+    ] {
+        assert!((x - y).abs() < 0.02, "{carried:?} {f:?}");
+    }
+}
+
+#[test]
+fn sources_of_one_outline_moved_apart_rebuild_it() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 10.0, 0.0, 0.0);
+    let b = square(&mut s, "b", 10.0, 30.0, 0.0);
+    let o = outline_of(&mut s, &[a, b], 3.0, Side::Outside);
+    let g = geometry(&s, o);
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [a, b], "dx_mm": 5.0 }),
+    );
+    assert!(Arc::ptr_eq(&g, &geometry(&s, o)), "moved together: carried");
+    run(&mut s, "object.move", json!({ "ids": [b], "dx_mm": 5.0 }));
+    assert!(!Arc::ptr_eq(&g, &geometry(&s, o)), "moved apart: rebuilt");
+}
+
+#[test]
+fn deleting_sources_rebuilds_then_detaches_in_the_same_step() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 10.0, 0.0, 0.0);
+    let b = square(&mut s, "b", 10.0, 30.0, 0.0);
+    let o = outline_of(&mut s, &[a, b], 3.0, Side::Outside);
+    let g = geometry(&s, o);
+    run(&mut s, "object.delete", json!({ "ids": [b] }));
+    let doc = &s.doc().document;
+    assert_eq!(
+        doc.get(ObjectId(o))
+            .unwrap()
+            .offset
+            .as_ref()
+            .unwrap()
+            .source_ids(),
+        vec![ObjectId(a)]
+    );
+    assert!(!Arc::ptr_eq(&g, &geometry(&s, o)), "rebuilt around a alone");
+    let placed = placed_box(&s, o);
+    let undo = undo_len(&s);
+    let r = run(&mut s, "object.delete", json!({ "ids": [a] }));
+    assert_eq!(r["detached_outlines"], json!([o]));
+    assert!(
+        s.doc().document.get(ObjectId(o)).unwrap().offset.is_none(),
+        "a plain shape now"
+    );
+    let now = placed_box(&s, o);
+    for (x, y) in [
+        (now.x0, placed.x0),
+        (now.y0, placed.y0),
+        (now.x1, placed.x1),
+        (now.y1, placed.y1),
+    ] {
+        assert!(
+            (x - y).abs() < 1e-9,
+            "it stays in place: {now:?} {placed:?}"
+        );
+    }
+    let plain = s.doc().document.get(ObjectId(o)).unwrap();
+    assert_eq!(
+        plain.frame.origin(),
+        kurbo::Point::ZERO,
+        "re-based to its cache SVG"
+    );
+    assert_eq!(undo_len(&s), undo + 1, "one undo step");
+    run(&mut s, "edit.undo", json!({}));
+    assert!(
+        s.doc().document.get(ObjectId(o)).unwrap().offset.is_some(),
+        "undo links it again"
+    );
+}
+
+#[test]
+fn a_command_without_a_detach_has_no_detached_outlines() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 10.0, 0.0, 0.0);
+    let b = square(&mut s, "b", 10.0, 30.0, 0.0);
+    outline_of(&mut s, &[a], 3.0, Side::Outside);
+    let r = run(&mut s, "object.delete", json!({ "ids": [b] }));
+    assert!(r.get("detached_outlines").is_none(), "{r}");
+}
+
+#[test]
+fn an_agent_command_follows_the_same_way() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 50.0, 50.0);
+    let o = outline_of(&mut s, &[a], 3.0, Side::Outside);
+    s.execute(
+        "object.move",
+        json!({ "ids": [a], "dx_mm": 9.0 }),
+        Origin::Agent,
+    )
+    .unwrap();
+    assert!((placed_box(&s, a).center() - placed_box(&s, o).center()).hypot() < 1e-6);
+}
+
+#[test]
+fn an_off_lock_retrace_brings_the_outline_along() {
+    let d = common::dirs();
+    let s = std::sync::Arc::new(std::sync::Mutex::new(common::session(&d)));
+    let pic = {
+        let mut g = s.lock().unwrap();
+        let case = flatcraft_engine::bench::case(flatcraft_engine::bench::DENSE_TRACE).unwrap();
+        (case.build)(&mut g);
+        g.doc().document.objects.last().unwrap().id.0
+    };
+    let o = outline_of(&mut s.lock().unwrap(), &[pic], 2.0, Side::Outside);
+    let before = geometry(&s.lock().unwrap(), o);
+    flatcraft_engine::unlocked::execute(
+        &s,
+        "object.retrace",
+        json!({ "id": pic, "settings": { "threshold": 100 } }),
+        Origin::Agent,
+    )
+    .unwrap();
+    let g = s.lock().unwrap();
+    assert!(
+        !Arc::ptr_eq(&before, &geometry(&g, o)),
+        "rebuilt from the new trace"
+    );
+    assert_eq!(
+        undo_len(&g),
+        2,
+        "the outline's build and the retrace: no extra step"
+    );
+}
+
+/// A source that was turned: its placement times its inverse is not
+/// exactly the identity, so a command that changes nothing must not
+/// rewrite the outline either (no undo step, and no change under a
+/// command that says it changed nothing).
+#[test]
+fn a_command_that_changes_nothing_leaves_a_turned_outline_alone() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 50.0, 50.0);
+    run(
+        &mut s,
+        "object.rotate",
+        json!({ "ids": [a], "degrees": 33.0 }),
+    );
+    let o = outline_of(&mut s, &[a], 3.0, Side::Outside);
+    let undo = undo_len(&s);
+    run(
+        &mut s,
+        "object.rename",
+        json!({ "id": o, "name": "outline" }),
+    );
+    assert_eq!(undo_len(&s), undo, "a rename to the same name");
+    // `object.reload` of an object without a file says it changed nothing.
+    run(&mut s, "object.reload", json!({ "ids": [a] }));
+    assert_eq!(undo_len(&s), undo, "a reload with nothing to read");
+    // After a carry too.
+    run(
+        &mut s,
+        "object.rotate",
+        json!({ "ids": [a], "degrees": 11.0 }),
+    );
+    let undo = undo_len(&s);
+    run(&mut s, "object.reload", json!({ "ids": [a] }));
+    run(
+        &mut s,
+        "object.rename",
+        json!({ "id": o, "name": "outline" }),
+    );
+    assert_eq!(undo_len(&s), undo);
+}
+
+#[test]
+fn an_outline_moved_by_itself_goes_back_around_its_source() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 50.0, 50.0);
+    run(
+        &mut s,
+        "object.rotate",
+        json!({ "ids": [a], "degrees": 20.0 }),
+    );
+    let o = outline_of(&mut s, &[a], 3.0, Side::Outside);
+    let g = geometry(&s, o);
+    run(&mut s, "object.move", json!({ "ids": [a], "dx_mm": 7.0 }));
+    run(&mut s, "object.move", json!({ "ids": [o], "dx_mm": 5.0 }));
+    run(
+        &mut s,
+        "object.rotate",
+        json!({ "ids": [o], "degrees": 15.0 }),
+    );
+    assert!(Arc::ptr_eq(&g, &geometry(&s, o)), "carried, not rebuilt");
+    assert!((placed_box(&s, a).center() - placed_box(&s, o).center()).hypot() < 1e-6);
+}
+
+#[test]
+fn links_name_the_sources_and_the_outlines() {
+    use flatcraft_engine::offset::links::{linked, outlines_of, sources_of};
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 10.0, 0.0, 0.0);
+    let b = square(&mut s, "b", 10.0, 30.0, 0.0);
+    let o = outline_of(&mut s, &[b, a], 3.0, Side::Outside);
+    let p = outline_of(&mut s, &[a], 6.0, Side::Outside);
+    let doc = &s.doc().document;
+    assert!(linked(doc, ObjectId(o)) && linked(doc, ObjectId(p)));
+    assert!(!linked(doc, ObjectId(a)) && !linked(doc, ObjectId(999)));
+    let ids: Vec<u64> = sources_of(doc, doc.get(ObjectId(o)).unwrap())
+        .iter()
+        .map(|x| x.id.0)
+        .collect();
+    assert_eq!(ids, vec![b, a], "in listed order");
+    assert_eq!(
+        outlines_of(doc, ObjectId(a)),
+        vec![ObjectId(o), ObjectId(p)]
+    );
+    assert_eq!(outlines_of(doc, ObjectId(b)), vec![ObjectId(o)]);
+    assert!(outlines_of(doc, ObjectId(o)).is_empty());
+}
+
+/// The source moves while the retrace runs off the lock: the retrace is
+/// replayed on the document as it is now, and the outline is built
+/// around the new trace where the source is now.
+#[test]
+fn a_retrace_replayed_after_a_move_brings_the_outline_along() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let d = common::dirs();
+    let s = std::sync::Arc::new(std::sync::Mutex::new(common::session(&d)));
+    let pic = {
+        let mut g = s.lock().unwrap();
+        let case = flatcraft_engine::bench::case(flatcraft_engine::bench::DENSE_TRACE).unwrap();
+        (case.build)(&mut g);
+        g.doc().document.objects.last().unwrap().id.0
+    };
+    let o = outline_of(&mut s.lock().unwrap(), &[pic], 2.0, Side::Outside);
+    let before = geometry(&s.lock().unwrap(), o);
+    let tries = std::sync::Arc::new(AtomicUsize::new(0));
+    let (t, weak) = (tries.clone(), std::sync::Arc::downgrade(&s));
+    s.lock().unwrap().unlocked_hook = Some(flatcraft_engine::session::UnlockedHook(
+        std::sync::Arc::new(move |_: &str| {
+            if t.fetch_add(1, Ordering::SeqCst) == 0
+                && let Some(s) = weak.upgrade()
+            {
+                run(
+                    &mut s.lock().unwrap(),
+                    "object.move",
+                    json!({ "ids": [pic], "dx_mm": 15.0 }),
+                );
+            }
+        }),
+    ));
+    flatcraft_engine::unlocked::execute(
+        &s,
+        "object.retrace",
+        json!({ "id": pic, "settings": { "threshold": 100 } }),
+        Origin::Agent,
+    )
+    .unwrap();
+    assert_eq!(tries.load(Ordering::SeqCst), 1, "replayed, not tried again");
+    let g = s.lock().unwrap();
+    assert!(
+        !Arc::ptr_eq(&before, &geometry(&g, o)),
+        "rebuilt from the new trace"
+    );
+    let (src, out) = (placed_box(&g, pic), placed_box(&g, o));
+    assert!(
+        (src.center() - out.center()).hypot() < 0.02,
+        "{src:?} {out:?}"
+    );
+    assert_eq!(
+        undo_len(&g),
+        3,
+        "the outline's build, the move and the retrace"
+    );
+}

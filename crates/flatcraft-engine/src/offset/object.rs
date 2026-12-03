@@ -56,6 +56,7 @@ pub fn apply(o: &mut Object, outline: &Outline, sources: &[&Object]) {
             vanished: outline.is_empty(),
             parts_lost: outline.parts_lost,
         },
+        transform: o.transform,
     };
     if let Some(offset) = o.offset.as_mut() {
         offset.basis = Basis(Some(built));

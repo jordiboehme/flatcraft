@@ -24,6 +24,7 @@ fn an_offset_round_trips_without_its_basis() {
             vanished: true,
             parts_lost: 2,
         },
+        transform: Default::default(),
     }));
     let text = serde_json::to_string(&o).unwrap();
     assert!(

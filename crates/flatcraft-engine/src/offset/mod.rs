@@ -62,6 +62,8 @@ use kurbo::{PathEl, Rect};
 
 use crate::cutgeom::Contour;
 
+pub mod follow;
+pub mod links;
 pub mod object;
 
 /// The flatten and cleaning tolerance of the outline, in mm.
