@@ -1431,9 +1431,13 @@ fn outline_issues(o: &JobObject, limits: &Limits) -> Vec<Issue> {
             severity: Severity::Info,
             object_ids: vec![o.id.0],
             paths: f.parts_lost,
-            message: format!("{} parts of {original} have no outline.", f.parts_lost),
+            message: if f.parts_lost == 1 {
+                format!("1 part of {original} has no outline.")
+            } else {
+                format!("{} parts of {original} have no outline.", f.parts_lost)
+            },
             hint: format!(
-                "They are thinner than twice {}, so an inside outline leaves nothing of them. Use a smaller distance if you need them.",
+                "They are thinner than twice {}, so an outline on the inside leaves nothing of them. Use a smaller distance if you need them.",
                 mm(f.distance_mm)
             ),
             fixes: Vec::new(),

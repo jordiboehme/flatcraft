@@ -494,7 +494,7 @@ fn parts_without_an_outline_are_counted() {
         json!({ "ids": [id], "distance_mm": 3, "side": "inside" }),
     );
     let i = issue(&mut s, "offset_parts_lost").expect("parts lost");
-    assert_eq!(i["message"], "1 parts of 'two' have no outline.");
+    assert_eq!(i["message"], "1 part of 'two' has no outline.");
     assert_eq!(i["severity"], "info");
     assert!(issue(&mut s, "offset_vanished").is_none());
 }
@@ -551,4 +551,32 @@ fn keep_at_on_a_greyed_original_names_the_outline_way_out() {
         .to_string();
     assert!(err.contains("Cut the original too"), "{err}");
     assert!(!err.contains('\u{2014}'));
+}
+
+#[test]
+fn one_outline_can_have_lost_parts_and_a_thin_band() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="30mm" viewBox="0 0 60 30"><rect x="0" y="0" width="20" height="20"/><rect x="30" y="0" width="20" height="0.3"/><rect x="30" y="10" width="20" height="0.3"/></svg>"#;
+    let id = run(
+        &mut s,
+        "object.import_svg",
+        json!({ "name": "two", "svg": svg }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [id], "x_mm": 20.0, "y_mm": 20.0 }),
+    );
+    run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [id], "distance_mm": 0.2, "side": "both" }),
+    );
+    let c = codes(&mut s);
+    assert!(c.iter().any(|c| c == "offset_band_thin"), "{c:?}");
+    let i = issue(&mut s, "offset_parts_lost").expect("parts lost");
+    assert_eq!(i["message"], "2 parts of 'two' have no outline.");
 }
