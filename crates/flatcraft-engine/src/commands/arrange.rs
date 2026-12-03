@@ -5,11 +5,12 @@ use kurbo::{Rect, Vec2};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::object::turn_groups;
 use super::{
-    arrange_bounds, centred_turned_arrange_bounds, command, common_box, cutting_area, ids_json,
-    inside, knife_of, normalize_deg, object_mut, resolve_ids, translate, unit_leaves, units_of,
+    arrange_bounds, centred_turned_arrange_bounds, command, common_box, covered_groups,
+    cutting_area, ids_json, inside, knife_of, normalize_deg, object_mut, resolve_ids, translate,
+    unit_leaves, units_of,
 };
+use crate::offset::links::{joined_units, outline_sources, redirect};
 use crate::placement;
 use crate::session::{CommandError, Origin, Session};
 
@@ -55,10 +56,11 @@ fn run_align(s: &mut Session, p: AlignParams, _: Origin) -> Result<Value, Comman
         AlignTarget::Selection => common_box(&s.doc().document, &ids, mw).unwrap_or(Rect::ZERO),
     };
     // A whole group lines up as one box; its members keep their places.
+    // An outline and its sources line up by their shown box and move
+    // through the sources.
     let units = units_of(&s.doc().document, &ids);
     let doc = &mut s.doc_mut().document;
-    for unit in &units {
-        let leaves = unit_leaves(doc, *unit);
+    for leaves in joined_units(doc, &units) {
         let b = common_box(doc, &leaves, mw).unwrap_or(Rect::ZERO);
         let d = match p.mode {
             AlignMode::Left => Vec2::new(target.x0 - b.x0, 0.0),
@@ -68,8 +70,8 @@ fn run_align(s: &mut Session, p: AlignParams, _: Origin) -> Result<Value, Comman
             AlignMode::Vcenter => Vec2::new(0.0, target.center().y - b.center().y),
             AlignMode::Bottom => Vec2::new(0.0, target.y1 - b.y1),
         };
-        for id in &leaves {
-            translate(object_mut(doc, *id)?, d);
+        for id in redirect(doc, &leaves) {
+            translate(object_mut(doc, id)?, d);
         }
     }
     Ok(json!({ "ids": ids_json(&ids) }))
@@ -82,7 +84,7 @@ command!(
     mutates: true,
     params: AlignParams,
     run: run_align,
-    description: "Aligns the bounding boxes of objects; a whole group lines up as one box and its members keep their places in it. mode: left, hcenter, right, top, vcenter or bottom. relative_to: selection (the common bounding box of the objects, default) or cutting_area (the mat's grid, minus a 5 mm safety margin while the mat is not calibrated; left puts objects at the left edge of that area). Origin the 0,0 of the grid printed on the mat, y down, units mm. An empty ids list means the current selection. Returns {ids}.",
+    description: "Aligns the bounding boxes of objects; a whole group lines up as one box and its members keep their places in it. mode: left, hcenter, right, top, vcenter or bottom. relative_to: selection (the common bounding box of the objects, default) or cutting_area (the mat's grid, minus a 5 mm safety margin while the mat is not calibrated; left puts objects at the left edge of that area). Origin the 0,0 of the grid printed on the mat, y down, units mm. A linked outline (see object.offset) and its sources line up as one box, the outline's as shown; given only the outline, its sources move and it follows them. An empty ids list means the current selection. Returns {ids}.",
 );
 
 #[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
@@ -115,13 +117,15 @@ fn span(r: Rect, axis: DistributeAxis) -> (f64, f64) {
 fn run_distribute(s: &mut Session, p: DistributeParams, _: Origin) -> Result<Value, CommandError> {
     let from_selection = p.ids.is_empty();
     let leaves = resolve_ids(s, &p.ids)?;
-    // A whole group is one item with its common box.
-    let ids = units_of(&s.doc().document, &leaves);
-    if ids.len() < 3 {
+    // A whole group is one item with its common box, and so is an
+    // outline with its sources.
+    let units = units_of(&s.doc().document, &leaves);
+    let entries = joined_units(&s.doc().document, &units);
+    if entries.len() < 3 {
         let have = if from_selection {
-            format!("{} are selected", ids.len())
+            format!("{} are selected", entries.len())
         } else {
-            format!("got {}", ids.len())
+            format!("got {}", entries.len())
         };
         return Err(CommandError::InvalidParams(format!(
             "Distribute needs at least 3 objects, {have}."
@@ -129,24 +133,30 @@ fn run_distribute(s: &mut Session, p: DistributeParams, _: Origin) -> Result<Val
     }
     let mw = knife_of(s);
     let doc = &s.doc().document;
-    let mut items: Vec<(ObjectId, f64, f64)> = Vec::with_capacity(ids.len());
-    for id in &ids {
-        let b = common_box(doc, &unit_leaves(doc, *id), mw)
-            .ok_or_else(|| CommandError::NotFound(format!("no object with id {}", id.0)))?;
+    // Each entry by its first object's unit, with what moves.
+    let mut items: Vec<(ObjectId, Vec<ObjectId>, f64, f64)> = Vec::with_capacity(entries.len());
+    for entry in &entries {
+        let b = common_box(doc, entry, mw)
+            .ok_or_else(|| CommandError::NotFound(format!("no object with id {}", entry[0].0)))?;
         let (lo, hi) = span(b, p.axis);
-        items.push((*id, lo, hi));
+        let unit = units
+            .iter()
+            .copied()
+            .find(|u| unit_leaves(doc, *u).contains(&entry[0]))
+            .unwrap_or(entry[0]);
+        items.push((unit, redirect(doc, entry), lo, hi));
     }
     // Stable: equal centres keep the given order.
-    items.sort_by(|a, b| (a.1 + a.2).total_cmp(&(b.1 + b.2)));
+    items.sort_by(|a, b| (a.2 + a.3).total_cmp(&(b.2 + b.3)));
     let n = items.len();
-    let (start, end) = (items[0].1, items[n - 1].2);
-    let total: f64 = items.iter().map(|(_, lo, hi)| hi - lo).sum();
+    let (start, end) = (items[0].2, items[n - 1].3);
+    let total: f64 = items.iter().map(|(_, _, lo, hi)| hi - lo).sum();
     let gap = (end - start - total) / (n - 1) as f64;
     let doc = &mut s.doc_mut().document;
     // Each start from the fixed first object, never from the previous
     // move, so rounding does not add up. The ends do not move at all.
     let mut before = 0.0;
-    for (k, (id, lo, hi)) in items.iter().enumerate() {
+    for (k, (_, moved, lo, hi)) in items.iter().enumerate() {
         if k > 0 && k < n - 1 {
             let target = start + before + k as f64 * gap;
             let d = target - lo;
@@ -154,13 +164,13 @@ fn run_distribute(s: &mut Session, p: DistributeParams, _: Origin) -> Result<Val
                 DistributeAxis::Horizontal => Vec2::new(d, 0.0),
                 DistributeAxis::Vertical => Vec2::new(0.0, d),
             };
-            for leaf in unit_leaves(doc, *id) {
-                translate(object_mut(doc, leaf)?, d);
+            for leaf in moved {
+                translate(object_mut(doc, *leaf)?, d);
             }
         }
         before += hi - lo;
     }
-    let order: Vec<ObjectId> = items.iter().map(|(id, _, _)| *id).collect();
+    let order: Vec<ObjectId> = items.iter().map(|(id, _, _, _)| *id).collect();
     Ok(json!({ "ids": ids_json(&order), "gap_mm": gap }))
 }
 
@@ -171,7 +181,7 @@ command!(
     mutates: true,
     params: DistributeParams,
     run: run_distribute,
-    description: "Spreads 3 or more objects (a whole group counts as one, with its common box) so the gaps between neighbouring bounding boxes are equal. axis: horizontal (left to right, along x) or vertical (top to bottom, along y down). The objects are ordered by the centre of their bounding box on that axis; equal centres keep the order of ids (for the selection, that is id order). The first and the last object stay where they are, the others move only along the axis. If the objects together are longer than the span, the gaps are negative and they overlap evenly. Units mm, origin the 0,0 of the grid printed on the mat. An empty ids list means the current selection. Refuses fewer than 3 objects. Returns {ids (in the new order), gap_mm}.",
+    description: "Spreads 3 or more objects (a whole group counts as one, with its common box) so the gaps between neighbouring bounding boxes are equal. axis: horizontal (left to right, along x) or vertical (top to bottom, along y down). The objects are ordered by the centre of their bounding box on that axis; equal centres keep the order of ids (for the selection, that is id order). The first and the last object stay where they are, the others move only along the axis. If the objects together are longer than the span, the gaps are negative and they overlap evenly. Units mm, origin the 0,0 of the grid printed on the mat. A linked outline (see object.offset) and its sources count as one object with the outline's box; given only the outline, its sources move and it follows them. An empty ids list means the current selection. Refuses fewer than 3 objects. Returns {ids (in the new order), gap_mm}.",
 );
 
 /// Moves `o` by `d` if it then lies inside `area`. Otherwise it stays
@@ -187,20 +197,36 @@ fn place(o: &mut Object, d: Vec2, area: Rect, mw: crate::cutgeom::Knife) -> bool
     false
 }
 
-/// [`place`] for a unit: a whole group moves by `d` if its box then lies
-/// inside `area` (every member's box), else every member stays exactly
-/// where it was.
+/// What moves when the Auto arrange item `leaves` moves: the objects
+/// with every linked outline replaced by its sources ([`redirect`]), then
+/// the outlines themselves, carried along so their box counts for the fit
+/// (the follow pass sets their place again after the command).
+fn moving(doc: &flatcraft_core::document::Document, leaves: &[ObjectId]) -> Vec<ObjectId> {
+    let mut out = redirect(doc, leaves);
+    for id in leaves {
+        if !out.contains(id) {
+            out.push(*id);
+        }
+    }
+    out
+}
+
+/// [`place`] for a unit: the item `unit` with the objects `leaves` (a
+/// whole group, or an outline and its sources) moves by `d` if its box
+/// then lies inside `area` (every shown object's box), else every object
+/// stays exactly where it was.
 fn place_unit(
     doc: &mut flatcraft_core::document::Document,
     unit: ObjectId,
+    leaves: &[ObjectId],
     d: Vec2,
     area: Rect,
     mw: crate::cutgeom::Knife,
 ) -> Result<bool, CommandError> {
-    if doc.group_node(unit).is_none() {
+    if leaves == [unit] && !crate::offset::links::linked(doc, unit) {
         return Ok(place(object_mut(doc, unit)?, d, area, mw));
     }
-    let leaves = unit_leaves(doc, unit);
+    let leaves = moving(doc, leaves);
     let saved: Vec<kurbo::Point> = leaves
         .iter()
         .filter_map(|id| doc.get(*id))
@@ -252,19 +278,19 @@ struct Saved {
 }
 
 impl Saved {
-    fn of(doc: &flatcraft_core::document::Document, unit: ObjectId) -> Self {
-        let tree = doc.tree();
+    /// What a turn and a move of the item with the objects `leaves`
+    /// change.
+    fn of(doc: &flatcraft_core::document::Document, leaves: &[ObjectId]) -> Self {
+        let leaves = moving(doc, leaves);
         Self {
-            objects: unit_leaves(doc, unit)
+            objects: leaves
                 .iter()
                 .filter_map(|id| doc.get(*id).map(|o| (*id, o.transform)))
                 .collect(),
-            // Only the groups the turn changes: the unit and those in it.
-            groups: doc
-                .groups
-                .iter()
-                .filter(|g| tree.within(g.id, unit))
-                .map(|g| (g.id, g.rotation_deg))
+            // Only the groups the turn changes.
+            groups: covered_groups(doc, &leaves)
+                .into_iter()
+                .filter_map(|g| doc.group_node(g).map(|n| (g, n.rotation_deg)))
                 .collect(),
         }
     }
@@ -282,28 +308,33 @@ impl Saved {
     }
 }
 
-/// Turns `unit` by [`placement::AUTO_TURN_DEG`] about `centre`, the
-/// centre of its box, as `object.rotate` turns one unit: every object's
-/// centre turns about it and its rotation grows by the angle, and a
-/// group's own angle with it.
+/// Turns the item with the objects `leaves` by
+/// [`placement::AUTO_TURN_DEG`] about `centre`, the centre of its box, as
+/// `object.rotate` turns one unit: every object's centre turns about it
+/// and its rotation grows by the angle, and the own angle of every group
+/// it covers with it. An outline turns through its sources.
 fn turn_unit(
     doc: &mut flatcraft_core::document::Document,
-    unit: ObjectId,
+    leaves: &[ObjectId],
     centre: kurbo::Point,
 ) -> Result<(), CommandError> {
-    let leaves = unit_leaves(doc, unit);
+    let leaves = moving(doc, leaves);
     let members: Vec<kurbo::Point> = leaves
         .iter()
         .filter_map(|id| doc.get(*id))
         .map(|o| o.transform.center_mm)
         .collect();
     let moved = placement::auto_turn(centre, &members);
-    for (id, c) in leaves.into_iter().zip(moved) {
-        let t = &mut object_mut(doc, id)?.transform;
+    for (id, c) in leaves.iter().zip(moved) {
+        let t = &mut object_mut(doc, *id)?.transform;
         t.center_mm = c;
         t.rotation_deg = normalize_deg(t.rotation_deg + placement::AUTO_TURN_DEG);
     }
-    turn_groups(doc, unit, placement::AUTO_TURN_DEG);
+    for g in covered_groups(doc, &leaves) {
+        if let Some(n) = doc.group_node_mut(g) {
+            n.rotation_deg = normalize_deg(n.rotation_deg + placement::AUTO_TURN_DEG);
+        }
+    }
     Ok(())
 }
 
@@ -335,12 +366,23 @@ fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandE
     let doc = &mut s.doc_mut().document;
     // A whole group packs as one item, a member picked inside a group
     // alone (see `placement::auto_keys` and `placement::auto_units`).
+    // An outline packs with its sources, by its box (see
+    // `placement::join_outlines`).
     let order: Vec<ObjectId> = doc.objects.iter().map(|o| o.id).collect();
-    let (keys, chosen_units) = placement::auto_keys(&doc.tree(), &order, &chosen);
+    let (mut keys, mut chosen_units) = placement::auto_keys(&doc.tree(), &order, &chosen);
+    placement::join_outlines(&mut keys, &mut chosen_units, &order, &outline_sources(doc));
+    let members = |unit: ObjectId| -> Vec<ObjectId> {
+        order
+            .iter()
+            .zip(&keys)
+            .filter(|(_, k)| **k == unit)
+            .map(|(l, _)| *l)
+            .collect()
+    };
     let leaves: Vec<(ObjectId, placement::AutoObject<ObjectId>)> = doc
         .objects
         .iter()
-        .zip(keys)
+        .zip(keys.iter().copied())
         .map(|(o, key)| {
             let item = placement::AutoObject {
                 key: o.id,
@@ -367,9 +409,10 @@ fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandE
     let mut placed = Vec::new();
     let mut turned = Vec::new();
     for &(id, d) in &plan.moves {
+        let objects = members(id);
         let Some(centre) = plan.turn_of(&id) else {
             // Never report an object as placed unless it really is inside.
-            if place_unit(doc, id, d, area, mw)? {
+            if place_unit(doc, id, &objects, d, area, mw)? {
                 placed.push(id);
             } else {
                 did_not_fit.push(id);
@@ -378,9 +421,9 @@ fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandE
         };
         // The turn, then the move, in this one undo step; when the unit is
         // not inside after all, both are taken back exactly.
-        let saved = Saved::of(doc, id);
-        turn_unit(doc, id, centre)?;
-        if place_unit(doc, id, d, area, mw)? {
+        let saved = Saved::of(doc, &objects);
+        turn_unit(doc, &objects, centre)?;
+        if place_unit(doc, id, &objects, d, area, mw)? {
             placed.push(id);
             turned.push(id);
         } else {
@@ -404,7 +447,7 @@ command!(
     mutates: true,
     params: AutoParams,
     run: run_auto,
-    description: "Packs objects into the cutting area, keeping size, in one undo step. ids are the objects to pack; an empty list means the current selection, and with nothing selected every visible object. Hidden objects are never packed and never obstacles; hidden objects among the ones to pack stay where they are and are listed in hidden. A picture that is not traced yet counts by its image. A whole group packs as one item with the common box of its visible members, and its members keep their places in it; the group's id is listed in the results. Members picked inside a group (some, not all of it) pack on their own, and the rest of their group stays where it is as one obstacle. Groups that are not chosen are obstacles as a whole. Every other visible object stays exactly where it is and is an obstacle: the packed objects fit around it, spacing_mm (default 5) away from it, and never overlap it. Packing works on bounding boxes: it tries a few orders (tallest, widest, largest and longest first; equal ones in id order) and keeps the one that places the most objects, then ends highest, then narrowest. Each object goes to the free spot nearest the top of the cutting area, then nearest its left, with spacing_mm between packed objects. Rotation stays as it is unless allow_turning is true (default false): then an object may also turn by 90 degrees clockwise about the centre of its box (a whole group turns as one piece, its members with it, as object.rotate does), and it turns only when it fits only turned, or when its turned spot is strictly nearer the top, or as high and strictly nearer the left. Leave allow_turning off for material with a direction (wood grain, glitter, brushed metal, patterned or printed vinyl). The turn and the move are part of the one undo step. The same input always gives the same result. Objects that do not fit, or have nothing to place at all, keep their position and rotation and are listed in did_not_fit; they may overlap other objects. Origin the 0,0 of the grid printed on the mat, y down, units mm. Returns {placed: [id], did_not_fit: [id], fixed: [id] (the obstacles), hidden: [id], turned: [id] (the placed ones that turned)}.",
+    description: "Packs objects into the cutting area, keeping size, in one undo step. ids are the objects to pack; an empty list means the current selection, and with nothing selected every visible object. Hidden objects are never packed and never obstacles; hidden objects among the ones to pack stay where they are and are listed in hidden. A picture that is not traced yet counts by its image. A whole group packs as one item with the common box of its visible members, and its members keep their places in it; the group's id is listed in the results. Members picked inside a group (some, not all of it) pack on their own, and the rest of their group stays where it is as one obstacle. Groups that are not chosen are obstacles as a whole. Every other visible object stays exactly where it is and is an obstacle: the packed objects fit around it, spacing_mm (default 5) away from it, and never overlap it. Packing works on bounding boxes: it tries a few orders (tallest, widest, largest and longest first; equal ones in id order) and keeps the one that places the most objects, then ends highest, then narrowest. Each object goes to the free spot nearest the top of the cutting area, then nearest its left, with spacing_mm between packed objects. Rotation stays as it is unless allow_turning is true (default false): then an object may also turn by 90 degrees clockwise about the centre of its box (a whole group turns as one piece, its members with it, as object.rotate does), and it turns only when it fits only turned, or when its turned spot is strictly nearer the top, or as high and strictly nearer the left. Leave allow_turning off for material with a direction (wood grain, glitter, brushed metal, patterned or printed vinyl). The turn and the move are part of the one undo step. The same input always gives the same result. Objects that do not fit, or have nothing to place at all, keep their position and rotation and are listed in did_not_fit; they may overlap other objects. A linked outline (see object.offset) packs with its sources as one item, by the outline's box, whichever of them is chosen; its sources move and it follows them, and the item is listed by the outline's id (or its group's). Origin the 0,0 of the grid printed on the mat, y down, units mm. Returns {placed: [id], did_not_fit: [id], fixed: [id] (the obstacles), hidden: [id], turned: [id] (the placed ones that turned)}.",
 );
 
 #[cfg(test)]

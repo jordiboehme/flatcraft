@@ -400,6 +400,76 @@ pub fn auto_keys(
     (keys, units)
 }
 
+/// Joins each linked outline with its sources for Auto arrange, after
+/// [`auto_keys`]: `order` are the leaves `keys` belongs to, `links` each
+/// linked outline with its sources. Every source leaf takes its outline's
+/// key, so the outline and its sources pack as one item, by the outline's
+/// box, and move as one. Outlines with a shared source share one key (the
+/// first one's). A chosen key that no leaf has any more is replaced by the
+/// key that took its leaves, once. The command and the window both use it.
+pub fn join_outlines(
+    keys: &mut [flatcraft_core::document::ObjectId],
+    chosen: &mut Vec<flatcraft_core::document::ObjectId>,
+    order: &[flatcraft_core::document::ObjectId],
+    links: &[(
+        flatcraft_core::document::ObjectId,
+        Vec<flatcraft_core::document::ObjectId>,
+    )],
+) {
+    use flatcraft_core::document::ObjectId;
+    let at = |id: ObjectId| order.iter().position(|l| *l == id);
+    // Which key took the leaves of which, in the order it happened.
+    let mut taken: Vec<(ObjectId, ObjectId)> = Vec::new();
+    // The sources that took an outline's key already.
+    let mut joined: Vec<ObjectId> = Vec::new();
+    for (outline, sources) in links {
+        let Some(oi) = at(*outline) else {
+            continue;
+        };
+        let mut key = keys[oi];
+        // An outline of a source that joined an earlier outline joins
+        // that one's key, with everything that has its own key.
+        if let Some(k) = sources
+            .iter()
+            .filter(|s| joined.contains(s))
+            .find_map(|s| at(*s).map(|i| keys[i]))
+            && k != key
+        {
+            for x in keys.iter_mut().filter(|x| **x == key) {
+                *x = k;
+            }
+            taken.push((key, k));
+            key = k;
+        }
+        for s in sources {
+            let Some(si) = at(*s) else {
+                continue;
+            };
+            if keys[si] != key {
+                taken.push((keys[si], key));
+                keys[si] = key;
+            }
+            joined.push(*s);
+        }
+    }
+    let old = std::mem::take(chosen);
+    for mut k in old {
+        // Follow what took it until a key some leaf still has.
+        for _ in 0..taken.len() {
+            if keys.contains(&k) {
+                break;
+            }
+            match taken.iter().find(|(from, _)| *from == k) {
+                Some(&(_, to)) => k = to,
+                None => break,
+            }
+        }
+        if !chosen.contains(&k) {
+            chosen.push(k);
+        }
+    }
+}
+
 /// The Auto arrange items of objects that may sit in groups: `leaves`
 /// are the objects in document order with the key of what they pack as
 /// (their top-level group, or themselves). A group packs as one item:
@@ -790,6 +860,33 @@ mod tests {
 
     fn close(a: Point, b: Point) -> bool {
         (a - b).hypot() < 1e-9
+    }
+
+    #[test]
+    fn join_outlines_gives_the_sources_their_outlines_key() {
+        use flatcraft_core::document::ObjectId;
+        let id = ObjectId;
+        // Leaves 1 (source of 3), 2 (source of 3 and 4), 3 and 4 (outlines)
+        // and 5, with 2 in group 10.
+        let order = [id(1), id(2), id(3), id(4), id(5)];
+        let mut keys = vec![id(1), id(10), id(3), id(4), id(5)];
+        let mut chosen = vec![id(1), id(10), id(5)];
+        let links = [(id(3), vec![id(1), id(2)]), (id(4), vec![id(2)])];
+        join_outlines(&mut keys, &mut chosen, &order, &links);
+        assert_eq!(
+            keys,
+            vec![id(3); 4]
+                .into_iter()
+                .chain([id(5)])
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(chosen, vec![id(3), id(5)], "1 and 10 left: once by 3");
+        // Nothing linked: nothing changes.
+        let mut keys2 = vec![id(1), id(10), id(3), id(4), id(5)];
+        let mut chosen2 = vec![id(1), id(5)];
+        join_outlines(&mut keys2, &mut chosen2, &order, &[]);
+        assert_eq!(keys2, vec![id(1), id(10), id(3), id(4), id(5)]);
+        assert_eq!(chosen2, vec![id(1), id(5)]);
     }
 
     #[test]

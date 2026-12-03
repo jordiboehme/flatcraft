@@ -34,6 +34,107 @@ pub fn outlines_of(doc: &Document, id: ObjectId) -> Vec<ObjectId> {
         .collect()
 }
 
+/// `ids` with every linked outline replaced by its sources, each once, in
+/// order. What moves, turns, flips or scales when a command is given an
+/// outline: the outline itself is only ever carried by the follow pass.
+/// An outline with no source left stays itself.
+pub fn redirect(doc: &Document, ids: &[ObjectId]) -> Vec<ObjectId> {
+    let mut out: Vec<ObjectId> = Vec::with_capacity(ids.len());
+    for id in ids {
+        let sources: Vec<ObjectId> = doc
+            .get(*id)
+            .map(|o| sources_of(doc, o).iter().map(|s| s.id).collect())
+            .unwrap_or_default();
+        let got = if sources.is_empty() {
+            vec![*id]
+        } else {
+            sources
+        };
+        for g in got {
+            if !out.contains(&g) {
+                out.push(g);
+            }
+        }
+    }
+    out
+}
+
+/// The units of `units` joined by outline links, as lists of units in the
+/// given order: a unit that holds a linked outline joins every unit that
+/// holds one of its sources, and units holding outlines with a shared
+/// source join too. Joined units are measured as one box and move as one.
+pub(crate) fn joined(doc: &Document, units: &[ObjectId]) -> Vec<Vec<ObjectId>> {
+    let leaves: Vec<Vec<ObjectId>> = units
+        .iter()
+        .map(|u| crate::commands::unit_leaves(doc, *u))
+        .collect();
+    let unit_of = |id: ObjectId| leaves.iter().position(|l| l.contains(&id));
+    let mut root: Vec<usize> = (0..units.len()).collect();
+    fn find(root: &mut [usize], mut i: usize) -> usize {
+        while root[i] != i {
+            root[i] = root[root[i]];
+            i = root[i];
+        }
+        i
+    }
+    // The first unit seen holding an outline of each source.
+    let mut outline_unit: Vec<(ObjectId, usize)> = Vec::new();
+    for (i, unit_leaves) in leaves.iter().enumerate() {
+        for leaf in unit_leaves {
+            let Some(o) = doc.get(*leaf).filter(|o| o.offset.is_some()) else {
+                continue;
+            };
+            for src in sources_of(doc, o) {
+                let mut join = |j: usize| {
+                    let (a, b) = (find(&mut root, i), find(&mut root, j));
+                    root[a.max(b)] = a.min(b);
+                };
+                if let Some(j) = unit_of(src.id) {
+                    join(j);
+                }
+                match outline_unit.iter().find(|(s, _)| *s == src.id) {
+                    Some(&(_, j)) => join(j),
+                    None => outline_unit.push((src.id, i)),
+                }
+            }
+        }
+    }
+    let mut out: Vec<(usize, Vec<ObjectId>)> = Vec::new();
+    for (i, unit) in units.iter().enumerate() {
+        let r = find(&mut root, i);
+        match out.iter_mut().find(|(k, _)| *k == r) {
+            Some((_, list)) => list.push(*unit),
+            None => out.push((r, vec![*unit])),
+        }
+    }
+    out.into_iter().map(|(_, list)| list).collect()
+}
+
+/// The objects of each of `units`, where units joined by an outline link
+/// (a linked outline in one, one of its sources in another, or outlines
+/// with a shared source) are one entry: measured as one box, moved as one
+/// (through [`redirect`]). In the order of the first unit of each entry.
+pub fn joined_units(doc: &Document, units: &[ObjectId]) -> Vec<Vec<ObjectId>> {
+    joined(doc, units)
+        .into_iter()
+        .map(|list| {
+            list.iter()
+                .flat_map(|u| crate::commands::unit_leaves(doc, *u))
+                .collect()
+        })
+        .collect()
+}
+
+/// Each linked outline of `doc` with its sources ([`sources_of`]), in
+/// document order: the input of [`crate::placement::join_outlines`].
+pub fn outline_sources(doc: &Document) -> Vec<(ObjectId, Vec<ObjectId>)> {
+    doc.objects
+        .iter()
+        .filter(|o| o.offset.is_some())
+        .map(|o| (o.id, sources_of(doc, o).iter().map(|s| s.id).collect()))
+        .collect()
+}
+
 /// Every link of a document at once: for each source, the linked outlines
 /// that list it, in document order.
 #[derive(Debug, Default)]

@@ -20,11 +20,12 @@ use serde_json::{Value, json};
 
 use super::sources::{FileKind, ReadError, absolute, clip, file_kind, new_link};
 use super::{
-    check_exists, check_node, command, common_box, cutting_area, ids_json, inside, knife_of,
-    object_mut, placed_bounds, rect_json, resolve_ids, resolve_units, translate, unit_leaves,
-    units_of,
+    PieceKind, check_exists, check_node, command, common_box, cutting_area, ids_json, inside,
+    knife_of, object_mut, pieces, placed_bounds, rect_json, resolve_ids, resolve_units, translate,
+    unit_leaves, units_of,
 };
 use crate::commands::normalize_deg;
+use crate::offset::links::redirect;
 use crate::patterns::{self, OPEN_HEIGHT_MM};
 use crate::placement;
 use crate::report::{self, Code, Issue, Report};
@@ -1449,9 +1450,10 @@ fn run_move(s: &mut Session, p: MoveParams, _: Origin) -> Result<Value, CommandE
             "the target must be a finite number".into(),
         ));
     }
+    // The delta is the shown box's; an outline moves through its sources.
     let doc = &mut s.doc_mut().document;
-    for id in &ids {
-        translate(object_mut(doc, *id)?, delta);
+    for id in redirect(doc, &ids) {
+        translate(object_mut(doc, id)?, delta);
     }
     if let Some(key) = p.coalesce_key {
         s.coalesce_with(key, ids.clone());
@@ -1466,7 +1468,7 @@ command!(
     mutates: true,
     params: MoveParams,
     run: run_move,
-    description: "Moves objects. Either relative with dx_mm and dy_mm (a missing one is 0), or absolute: center_mm [x, y] puts the centre of the objects' common bounding box there, and x_mm and/or y_mm put its top-left corner there (the box of the placed, rotated shapes, as the window's X and Y fields show it; a missing one keeps that edge). For a test pattern on its own the window shows its page instead; use dx_mm and dy_mm to move it by the shown amount. Several objects move as one, so their layout stays. Units mm, origin the 0,0 of the grid printed on the mat, x right, y down. Each move is one undo step, except with coalesce_key: a move with the same key and the same ids as the move just before it, with no other change of the document in between, joins that move's undo step (the window's arrow-key nudges do this). A burst that ends where it started leaves no undo step. An empty ids list means the current selection. Returns {ids, moved_by_mm: [dx, dy]}.",
+    description: "Moves objects. Either relative with dx_mm and dy_mm (a missing one is 0), or absolute: center_mm [x, y] puts the centre of the objects' common bounding box there, and x_mm and/or y_mm put its top-left corner there (the box of the placed, rotated shapes, as the window's X and Y fields show it; a missing one keeps that edge). For a test pattern on its own the window shows its page instead; use dx_mm and dy_mm to move it by the shown amount. Several objects move as one, so their layout stays. Units mm, origin the 0,0 of the grid printed on the mat, x right, y down. Each move is one undo step, except with coalesce_key: a move with the same key and the same ids as the move just before it, with no other change of the document in between, joins that move's undo step (the window's arrow-key nudges do this). A burst that ends where it started leaves no undo step. A linked outline (see object.offset) moves through its sources: the move is worked out from the box of the given objects, the outline's as shown, and then moves its sources; the outline follows them. An empty ids list means the current selection. Returns {ids, moved_by_mm: [dx, dy]}.",
 );
 
 // ---------------------------------------------------------------- scale
@@ -1561,15 +1563,17 @@ fn run_scale(s: &mut Session, p: ScaleParams, _: Origin) -> Result<Value, Comman
     // or not.
     let mut scaled: Vec<ObjectId> = Vec::new();
     if p.group {
-        scale_group(s, &ids, factor, width, height, &p, &mut scaled, None)?;
+        let moved = redirect(&s.doc().document, &ids);
+        scale_group(s, &moved, factor, width, height, &p, &mut scaled, None)?;
         return Ok(json!({ "ids": ids_json(&ids) }));
     }
-    // Each unit on its own: a whole group scales as one piece about its
-    // own box, an object about its own.
+    // Each piece on its own: a whole group, or an outline's sources,
+    // scale as one piece about their own box, an object about its own.
     let units = units_of(&s.doc().document, &ids);
-    let (groups, objects): (Vec<ObjectId>, Vec<ObjectId>) = units
-        .iter()
-        .partition(|u| s.doc().document.group_node(**u).is_some());
+    let (groups, objects): (Vec<_>, Vec<_>) = pieces(&s.doc().document, &units)
+        .into_iter()
+        .partition(|piece| !matches!(piece.kind, PieceKind::Object(_)));
+    let objects: Vec<ObjectId> = objects.into_iter().flat_map(|piece| piece.leaves).collect();
     // Measured first: a linked copy may scale before its turn comes (in a
     // group, or as an object earlier in `ids`).
     let mut olds = Vec::with_capacity(objects.len());
@@ -1582,10 +1586,9 @@ fn run_scale(s: &mut Session, p: ScaleParams, _: Origin) -> Result<Value, Comman
     // Every group's box too, before anything scales: a linked member
     // scaled with an earlier group must not move a later group's anchor.
     let mut group_olds = Vec::with_capacity(groups.len());
-    for g in &groups {
-        let doc = &s.doc().document;
-        let leaves = unit_leaves(doc, *g);
-        group_olds.push((leaves.clone(), scale_box(doc, &leaves, mw)?));
+    for piece in groups {
+        let b = scale_box(&s.doc().document, &piece.leaves, mw)?;
+        group_olds.push((piece.leaves, b));
     }
     for (leaves, old) in group_olds {
         scale_group(
@@ -1825,7 +1828,7 @@ command!(
     mutates: true,
     params: ScaleParams,
     run: run_scale,
-    description: "Scales each object on its own (one undo step for all; a whole group counts as one object and scales as one piece about its own box), or with group true all of them as one group about one anchor of their common bounding box, so their layout stays (the canvas does this for a multi-selection). Either a uniform factor, or width_mm and/or height_mm for the placed bounding box in mm. keep_aspect (default true) scales uniformly: with one size given it follows that size, with both it fits inside them. With keep_aspect false only the given sides change; this needs a rotation that is a multiple of 90 degrees (with group, for every object, and linked copies in ids turned the same way). anchor (center, top_left, top_right, bottom_left, bottom_right, or the middle of one edge: top, bottom, left, right; default center) is the point of each bounding box that stays fixed. Origin the 0,0 of the grid printed on the mat, y down. With strokes on auto (see object.set_cut_options), scaling can move a stroke across the auto threshold (by default the blade's minimum feature size, 1.5 mm for a 0.25 mm blade) and change how it is cut. Linked copies (see object.copies) share the scale: scaling one scales all members of its group in the same undo step, and each other member keeps its own centre, rotation and mirror; a group with several members in ids scales once, by its first member there. An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. Returns {ids}.",
+    description: "Scales each object on its own (one undo step for all; a whole group counts as one object and scales as one piece about its own box), or with group true all of them as one group about one anchor of their common bounding box, so their layout stays (the canvas does this for a multi-selection). Either a uniform factor, or width_mm and/or height_mm for the placed bounding box in mm. keep_aspect (default true) scales uniformly: with one size given it follows that size, with both it fits inside them. With keep_aspect false only the given sides change; this needs a rotation that is a multiple of 90 degrees (with group, for every object, and linked copies in ids turned the same way). anchor (center, top_left, top_right, bottom_left, bottom_right, or the middle of one edge: top, bottom, left, right; default center) is the point of each bounding box that stays fixed. Origin the 0,0 of the grid printed on the mat, y down. With strokes on auto (see object.set_cut_options), scaling can move a stroke across the auto threshold (by default the blade's minimum feature size, 1.5 mm for a 0.25 mm blade) and change how it is cut. Linked copies (see object.copies) share the scale: scaling one scales all members of its group in the same undo step, and each other member keeps its own centre, rotation and mirror; a group with several members in ids scales once, by its first member there. A linked outline (see object.offset) scales through its sources: they scale as one piece about their combined box, as a group does, and the outline is made again around them at its distance, so it does not take the factor itself; width_mm, height_mm and anchor apply to the sources' box. An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. Returns {ids}.",
 );
 
 // ---------------------------------------------------------------- rotate
@@ -1906,38 +1909,50 @@ fn run_rotate(s: &mut Session, p: RotateParams, _: Origin) -> Result<Value, Comm
     let units = units_of(&s.doc().document, &ids);
     let mw = knife_of(s);
     let doc = &mut s.doc_mut().document;
-    // The turn of each unit: relative as given; for an absolute angle an
+    let pieces = super::pieces(doc, &units);
+    // The turn of each piece: relative as given; for an absolute angle an
     // object gets it about its own centre, and a group turns as one piece
-    // until its own angle is the given one.
-    let turns: Vec<f64> = units
+    // until its own angle is the given one. An outline's sources turn by
+    // what the outline's own angle lacks, so the outline shows the angle.
+    let turns: Vec<f64> = pieces
         .iter()
-        .map(|u| match (absolute, doc.group_node(*u)) {
+        .map(|piece| match (absolute, piece.kind) {
             (false, _) => degrees,
-            (true, Some(g)) => normalize_deg(degrees) - g.rotation_deg,
-            (true, None) => 0.0,
+            (true, PieceKind::Group(g)) => {
+                normalize_deg(degrees) - doc.group_node(g).map_or(0.0, |g| g.rotation_deg)
+            }
+            (true, PieceKind::Outline(o)) => {
+                normalize_deg(degrees) - doc.get(o).map_or(0.0, |o| o.transform.rotation_deg)
+            }
+            (true, PieceKind::Object(_)) => 0.0,
         })
         .collect();
     // The window's ghost preview uses the same function.
-    let turn_units: Vec<placement::TurnUnit> = units
+    let turn_units: Vec<placement::TurnUnit> = pieces
         .iter()
-        .map(|u| placement::TurnUnit {
-            centre: unit_centre(doc, *u, mw),
-            members: centres(doc, &unit_leaves(doc, *u)),
+        .map(|piece| placement::TurnUnit {
+            centre: match piece.kind {
+                PieceKind::Object(u) | PieceKind::Group(u) => unit_centre(doc, u, mw),
+                PieceKind::Outline(_) => common_box(doc, &piece.leaves, mw)
+                    .map(|b| b.center())
+                    .unwrap_or_default(),
+            },
+            members: centres(doc, &piece.leaves),
         })
         .collect();
     let mut out = Vec::new();
-    for (k, unit) in units.iter().enumerate() {
+    for (k, piece) in pieces.iter().enumerate() {
         let deg = turns[k];
         let moved = if absolute {
-            // Each unit on its own, by its own turn.
+            // Each piece on its own, by its own turn.
             placement::rotated_units(&turn_units[k..=k], deg, true).remove(0)
         } else {
             placement::rotated_units(&turn_units, deg, about == About::Each).remove(k)
         };
-        for (id, centre) in unit_leaves(doc, *unit).into_iter().zip(moved) {
-            let t = &mut object_mut(doc, id)?.transform;
+        for (id, centre) in piece.leaves.iter().zip(moved) {
+            let t = &mut object_mut(doc, *id)?.transform;
             t.center_mm = centre;
-            t.rotation_deg = if absolute && *unit == id {
+            t.rotation_deg = if absolute && piece.kind == PieceKind::Object(*id) {
                 normalize_deg(degrees)
             } else {
                 normalize_deg(t.rotation_deg + deg)
@@ -1948,7 +1963,11 @@ fn run_rotate(s: &mut Session, p: RotateParams, _: Origin) -> Result<Value, Comm
                 "center_mm": [t.center_mm.x, t.center_mm.y],
             }));
         }
-        turn_groups(doc, *unit, deg);
+        for g in &piece.groups {
+            if let Some(g) = doc.group_node_mut(*g) {
+                g.rotation_deg = normalize_deg(g.rotation_deg + deg);
+            }
+        }
     }
     Ok(json!({ "objects": out }))
 }
@@ -1960,7 +1979,7 @@ command!(
     mutates: true,
     params: RotateParams,
     run: run_rotate,
-    description: "Rotates objects in one undo step: by degrees, relative to their current rotation, or to angle_deg, an absolute angle every object gets about its own centre (the window's Angle field does this; give one of the two). Positive is clockwise on screen (y points down). degrees is at most 360 either way, angle_deg at most 1e9 either way; full turns are removed, so the stored rotation is in [0, 360) (735 is 15, -90 is 270). about (only with degrees): group | each, default group. With group, several objects turn as one group about their common centre, the mean of the selected objects' centres: each centre turns about that point and each object's own rotation grows by the angle, so the layout turns with them (the window does this for a multi-selection). With each, every object turns about its own centre and the centres stay. One object turns about its own centre either way. A whole group counts as one object: it turns as one piece about the centre of its box, and with angle_deg it turns until its own angle (0 when it was made, see document.state groups) is angle_deg. Objects picked inside a group turn on their own. Positions in mm, origin the 0,0 of the grid printed on the mat. Linked copies (see object.copies) keep their own rotation: only the objects in ids turn. The stored rotation is kept in [0, 360). An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. Returns {objects: [{id, rotation_deg, center_mm: [x, y]}]}.",
+    description: "Rotates objects in one undo step: by degrees, relative to their current rotation, or to angle_deg, an absolute angle every object gets about its own centre (the window's Angle field does this; give one of the two). Positive is clockwise on screen (y points down). degrees is at most 360 either way, angle_deg at most 1e9 either way; full turns are removed, so the stored rotation is in [0, 360) (735 is 15, -90 is 270). about (only with degrees): group | each, default group. With group, several objects turn as one group about their common centre, the mean of the selected objects' centres: each centre turns about that point and each object's own rotation grows by the angle, so the layout turns with them (the window does this for a multi-selection). With each, every object turns about its own centre and the centres stay. One object turns about its own centre either way. A whole group counts as one object: it turns as one piece about the centre of its box, and with angle_deg it turns until its own angle (0 when it was made, see document.state groups) is angle_deg. Objects picked inside a group turn on their own. Positions in mm, origin the 0,0 of the grid printed on the mat. Linked copies (see object.copies) keep their own rotation: only the objects in ids turn. The stored rotation is kept in [0, 360). A linked outline (see object.offset) turns through its sources: they turn as one piece about the centre of their combined box, as a group does, also with about each, and the outline follows them. With angle_deg they turn by angle_deg minus the outline's own angle, so the outline ends at angle_deg. An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. Returns {objects: [{id, rotation_deg, center_mm: [x, y]}]}.",
 );
 
 // ---------------------------------------------------------------- mirror
@@ -2008,17 +2027,17 @@ fn run_mirror(s: &mut Session, p: MirrorParams, _: Origin) -> Result<Value, Comm
         let doc = &s.doc().document;
         // A whole group flips as one when any member needs to, so its
         // layout stays; loose objects and members picked inside a group
-        // flip on their own.
+        // flip on their own. An outline's sources flip as one piece when
+        // the outline's own mirror state differs: what it shows changes.
         let flips = |id: &ObjectId| doc.get(*id).is_some_and(|o| o.transform.mirror != want);
         let mut keep = Vec::new();
-        for unit in units_of(doc, &ids) {
-            let leaves = unit_leaves(doc, unit);
-            if leaves.iter().any(flips) {
-                keep.extend(if doc.group_node(unit).is_some() {
-                    leaves
-                } else {
-                    leaves.into_iter().filter(flips).collect()
-                });
+        for piece in pieces(doc, &units_of(doc, &ids)) {
+            let needs = match piece.kind {
+                PieceKind::Object(u) | PieceKind::Outline(u) => flips(&u),
+                PieceKind::Group(_) => piece.objects.iter().any(flips),
+            };
+            if needs {
+                keep.extend(piece.objects);
             }
         }
         ids = keep;
@@ -2034,27 +2053,37 @@ fn run_mirror(s: &mut Session, p: MirrorParams, _: Origin) -> Result<Value, Comm
     let units = units_of(&s.doc().document, &ids);
     let mw = knife_of(s);
     let doc = &mut s.doc_mut().document;
-    // About group: everything as one piece. About each: each unit on its
-    // own; a whole group is one unit and flips across its own box.
+    let pieces = pieces(doc, &units);
+    // About group: everything as one piece. About each: each piece on its
+    // own; a whole group, or an outline's sources, flip across their own
+    // box, which stays where it was.
     let sets: Vec<(Vec<ObjectId>, bool)> = if p.about == About::Group {
-        vec![(ids.clone(), true)]
+        vec![(redirect(doc, &ids), true)]
     } else {
-        units
+        pieces
             .iter()
-            .map(|u| (unit_leaves(doc, *u), doc.group_node(*u).is_some()))
+            .map(|piece| {
+                (
+                    piece.leaves.clone(),
+                    !matches!(piece.kind, PieceKind::Object(_)),
+                )
+            })
             .collect()
     };
     for (set, keep_box) in &sets {
         mirror_set(doc, set, p.axis, *keep_box, mw)?;
     }
     // A flipped group's own angle flips as an object's does.
-    let tree = doc.tree();
+    let flipped: BTreeSet<ObjectId> = pieces
+        .iter()
+        .flat_map(|piece| piece.groups.clone())
+        .collect();
     for g in &mut doc.groups {
-        if units.iter().any(|u| tree.within(g.id, *u)) {
+        if flipped.contains(&g.id) {
             g.rotation_deg = flipped_deg(g.rotation_deg, p.axis);
         }
     }
-    Ok(json!({ "ids": ids_json(&ids) }))
+    Ok(json!({ "ids": ids_json(&redirect(doc, &ids)) }))
 }
 
 /// The angle of a shape turned by `deg` after a mirror along `axis`.
@@ -2111,7 +2140,7 @@ command!(
     mutates: true,
     params: MirrorParams,
     run: run_mirror,
-    description: "Mirrors objects along a screen axis, in one undo step. horizontal flips left and right, vertical flips top and bottom. about: group | each, default group. With group, the objects mirror as one group across the middle of their combined box (of what is cut), and that box stays where it was: the layout flips with them and the design keeps its place on the mat (the window does this for a selection). With each, every object mirrors across its own centre and the centres stay; a whole group counts as one object and mirrors across the middle of its own box, which stays where it was. Positions in mm, origin the 0,0 of the grid printed on the mat, y down. Linked copies (see object.copies) keep their own mirror: only the objects in ids flip. Use horizontal for iron-on vinyl, which is cut from the back. mirrored: true or false makes it absolute: only objects whose mirror state differs flip (a whole group flips as one piece when any of its members differs) (as one group with about group), so a second run changes nothing; leave it out to flip every object. follow (only with mirrored) lists objects that flip with the group whenever any of ids flips, whatever their own state. An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. Returns {ids} (the objects that flipped).",
+    description: "Mirrors objects along a screen axis, in one undo step. horizontal flips left and right, vertical flips top and bottom. about: group | each, default group. With group, the objects mirror as one group across the middle of their combined box (of what is cut), and that box stays where it was: the layout flips with them and the design keeps its place on the mat (the window does this for a selection). With each, every object mirrors across its own centre and the centres stay; a whole group counts as one object and mirrors across the middle of its own box, which stays where it was. Positions in mm, origin the 0,0 of the grid printed on the mat, y down. Linked copies (see object.copies) keep their own mirror: only the objects in ids flip. Use horizontal for iron-on vinyl, which is cut from the back. mirrored: true or false makes it absolute: only objects whose mirror state differs flip (a whole group flips as one piece when any of its members differs) (as one group with about group), so a second run changes nothing; leave it out to flip every object. follow (only with mirrored) lists objects that flip with the group whenever any of ids flips, whatever their own state. A linked outline (see object.offset) flips through its sources: they flip as one piece across the middle of their combined box, as a group does, also with about each, and the outline follows them. With mirrored they flip only when the outline's own mirror state differs from it. An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. Returns {ids} (the objects that flipped).",
 );
 
 // ---------------------------------------------------------------- cut options

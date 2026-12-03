@@ -490,3 +490,202 @@ fn a_retrace_replayed_after_a_move_brings_the_outline_along() {
         "the outline's build, the move and the retrace"
     );
 }
+
+fn transform(s: &Session, id: u64) -> flatcraft_core::transform::Transform {
+    s.doc().document.get(ObjectId(id)).unwrap().transform
+}
+
+fn offset(s: &mut Session, ids: &[u64], d: f64) -> u64 {
+    run(s, "object.offset", json!({ "ids": ids, "distance_mm": d }))["created"][0]
+        .as_u64()
+        .unwrap()
+}
+
+#[test]
+fn each_command_on_the_outline_moves_its_sources_and_never_the_outline_alone() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 50.0, 50.0);
+    let o = offset(&mut s, &[a], 3.0);
+    for (cmd, p) in [
+        (
+            "object.move",
+            json!({ "ids": [o], "x_mm": 100.0, "y_mm": 40.0 }),
+        ),
+        ("object.rotate", json!({ "ids": [o], "degrees": 45.0 })),
+        ("object.mirror", json!({ "ids": [o], "axis": "horizontal" })),
+        ("object.scale", json!({ "ids": [o], "factor": 1.5 })),
+        (
+            "arrange.align",
+            json!({ "ids": [o], "mode": "left", "relative_to": "cutting_area" }),
+        ),
+        ("arrange.auto", json!({ "ids": [o] })),
+    ] {
+        let src_before = transform(&s, a);
+        run(&mut s, cmd, p);
+        let (src, out) = (placed_box(&s, a), placed_box(&s, o));
+        assert!(
+            (src.center() - out.center()).hypot() < 0.05,
+            "{cmd}: the outline stays around its source: {src:?} {out:?}"
+        );
+        assert!(transform(&s, a) != src_before, "{cmd} moved the source");
+    }
+    // Absolute move: the outline's box lands where asked.
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [o], "x_mm": 30.0, "y_mm": 30.0 }),
+    );
+    let b = placed_box(&s, o);
+    assert!(
+        (b.x0 - 30.0).abs() < 1e-6 && (b.y0 - 30.0).abs() < 1e-6,
+        "{b:?}"
+    );
+}
+
+#[test]
+fn align_and_auto_arrange_take_an_outline_and_its_source_as_one() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 50.0, 50.0);
+    let o = offset(&mut s, &[a], 3.0);
+    let c = square(&mut s, "c", 10.0, 120.0, 80.0);
+    run(
+        &mut s,
+        "arrange.align",
+        json!({ "ids": [a, o, c], "mode": "left" }),
+    );
+    assert!(
+        (placed_box(&s, o).x0 - placed_box(&s, c).x0).abs() < 1e-6,
+        "the outline's box lines up"
+    );
+    let r = run(
+        &mut s,
+        "arrange.auto",
+        json!({ "ids": [a, o, c], "spacing_mm": 5 }),
+    );
+    assert_eq!(r["did_not_fit"], json!([]));
+    let (ob, cb) = (placed_box(&s, o), placed_box(&s, c));
+    assert!(
+        ob.intersect(cb).area() <= 0.0,
+        "packed by the outline's box: {ob:?} {cb:?}"
+    );
+}
+
+#[test]
+fn distribute_spreads_an_outline_by_moving_its_source() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let left = square(&mut s, "left", 10.0, 20.0, 50.0);
+    let a = square(&mut s, "a", 20.0, 40.0, 50.0);
+    let o = offset(&mut s, &[a], 3.0);
+    let right = square(&mut s, "right", 10.0, 150.0, 50.0);
+    run(
+        &mut s,
+        "arrange.distribute",
+        json!({ "ids": [left, o, right], "axis": "horizontal" }),
+    );
+    let (l, ob, r) = (
+        placed_box(&s, left),
+        placed_box(&s, o),
+        placed_box(&s, right),
+    );
+    assert!(
+        ((ob.x0 - l.x1) - (r.x0 - ob.x1)).abs() < 1e-6,
+        "equal gaps to the outline's box: {l:?} {ob:?} {r:?}"
+    );
+    let src = placed_box(&s, a);
+    assert!((src.center() - ob.center()).hypot() < 1e-6);
+}
+
+#[test]
+fn layered_outlines_of_one_source_move_it_once() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 50.0, 50.0);
+    let o1 = offset(&mut s, &[a], 3.0);
+    let o2 = offset(&mut s, &[a], 6.0);
+    let c = square(&mut s, "c", 10.0, 120.0, 80.0);
+    run(
+        &mut s,
+        "arrange.align",
+        json!({ "ids": [o1, o2, c], "mode": "right" }),
+    );
+    let (b2, cb) = (placed_box(&s, o2), placed_box(&s, c));
+    assert!((b2.x1 - cb.x1).abs() < 1e-6, "{b2:?} {cb:?}");
+    let before = transform(&s, a);
+    let r = run(
+        &mut s,
+        "arrange.auto",
+        json!({ "ids": [o1, o2, c], "spacing_mm": 5 }),
+    );
+    assert_eq!(r["did_not_fit"], json!([]));
+    assert!(transform(&s, a) != before, "the source packed");
+    let (src, b1, b2, cb) = (
+        placed_box(&s, a),
+        placed_box(&s, o1),
+        placed_box(&s, o2),
+        placed_box(&s, c),
+    );
+    assert!((src.center() - b1.center()).hypot() < 1e-6);
+    assert!((src.center() - b2.center()).hypot() < 1e-6);
+    assert!(b2.intersect(cb).area() <= 0.0, "{b2:?} {cb:?}");
+}
+
+#[test]
+fn an_absolute_angle_on_the_outline_turns_its_source_by_the_difference() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 50.0, 50.0);
+    run(
+        &mut s,
+        "object.rotate",
+        json!({ "ids": [a], "degrees": 30.0 }),
+    );
+    let o = offset(&mut s, &[a], 3.0);
+    assert!(transform(&s, o).rotation_deg.abs() < 1e-9);
+    run(
+        &mut s,
+        "object.rotate",
+        json!({ "ids": [o], "angle_deg": 40.0 }),
+    );
+    assert!((transform(&s, a).rotation_deg - 70.0).abs() < 1e-9);
+    assert!((transform(&s, o).rotation_deg - 40.0).abs() < 1e-6);
+    let (src, out) = (placed_box(&s, a), placed_box(&s, o));
+    assert!((src.center() - out.center()).hypot() < 1e-6);
+}
+
+#[test]
+fn mirrored_on_the_outline_flips_its_source_once() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 50.0, 50.0);
+    let o = offset(&mut s, &[a], 3.0);
+    let p = json!({ "ids": [o], "axis": "horizontal", "mirrored": true });
+    run(&mut s, "object.mirror", p.clone());
+    assert!(transform(&s, a).mirror);
+    assert!(transform(&s, o).mirror, "the outline shows the flip");
+    let steps = undo_len(&s);
+    run(&mut s, "object.mirror", p);
+    assert!(transform(&s, a).mirror, "a second run changes nothing");
+    assert_eq!(undo_len(&s), steps);
+}
+
+#[test]
+fn delete_and_rename_of_the_outline_act_on_the_outline() {
+    let d = common::dirs();
+    let mut s = common::session(&d);
+    let a = square(&mut s, "a", 20.0, 50.0, 50.0);
+    let o = offset(&mut s, &[a], 3.0);
+    run(
+        &mut s,
+        "object.rename",
+        json!({ "id": o, "name": "border" }),
+    );
+    let doc = &s.doc().document;
+    assert_eq!(doc.get(ObjectId(o)).unwrap().name, "border");
+    assert_eq!(doc.get(ObjectId(a)).unwrap().name, "a");
+    run(&mut s, "object.delete", json!({ "ids": [o] }));
+    assert!(s.doc().document.get(ObjectId(a)).is_some());
+    assert!(s.doc().document.get(ObjectId(o)).is_none());
+}

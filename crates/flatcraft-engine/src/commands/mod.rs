@@ -189,6 +189,106 @@ pub(crate) fn unit_leaves(doc: &Document, unit: ObjectId) -> Vec<ObjectId> {
     }
 }
 
+/// What turns, flips or scales as one piece in `object.rotate`,
+/// `object.mirror` and `object.scale`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PieceKind {
+    /// An object on its own, about its own centre.
+    Object(ObjectId),
+    /// A whole group, about the centre of its box.
+    Group(ObjectId),
+    /// A linked outline (the first one) with its sources, joined to any
+    /// unit that holds one of them: the sources turn as one piece about
+    /// the centre of their combined box, as a group does.
+    Outline(ObjectId),
+}
+
+/// One piece of [`pieces`].
+#[derive(Debug, Clone)]
+pub(crate) struct Piece {
+    pub kind: PieceKind,
+    /// The objects of the piece's units, outlines included.
+    pub objects: Vec<ObjectId>,
+    /// The objects that change: the piece's objects with every linked
+    /// outline replaced by its sources ([`redirect`]). An outline is only
+    /// ever carried by the follow pass.
+    ///
+    /// [`redirect`]: crate::offset::links::redirect
+    pub leaves: Vec<ObjectId>,
+    /// The groups whose own angle turns or flips with the piece.
+    pub groups: Vec<ObjectId>,
+}
+
+/// The pieces of `units` (see [`units_of`]): a plain object or a whole
+/// group is one piece; units joined by an outline link
+/// ([`crate::offset::links::joined`]) are one piece of kind
+/// [`PieceKind::Outline`]. In the order of `units`.
+pub(crate) fn pieces(doc: &Document, units: &[ObjectId]) -> Vec<Piece> {
+    use crate::offset::links::{joined, linked, redirect};
+    joined(doc, units)
+        .into_iter()
+        .map(|list| {
+            let all: Vec<ObjectId> = list.iter().flat_map(|u| unit_leaves(doc, *u)).collect();
+            let leaves = redirect(doc, &all);
+            match list.as_slice() {
+                [u] if !linked(doc, *u) && doc.group_node(*u).is_some() => {
+                    let tree = doc.tree();
+                    let groups = doc
+                        .groups
+                        .iter()
+                        .filter(|g| tree.within(g.id, *u))
+                        .map(|g| g.id)
+                        .collect();
+                    Piece {
+                        kind: PieceKind::Group(*u),
+                        objects: all,
+                        leaves,
+                        groups,
+                    }
+                }
+                [u] if !linked(doc, *u) => Piece {
+                    kind: PieceKind::Object(*u),
+                    objects: all,
+                    leaves,
+                    groups: Vec::new(),
+                },
+                _ => {
+                    let outline = all
+                        .iter()
+                        .copied()
+                        .find(|id| linked(doc, *id))
+                        .unwrap_or(list[0]);
+                    let mut covered = all.clone();
+                    covered.extend(leaves.iter().copied());
+                    Piece {
+                        kind: PieceKind::Outline(outline),
+                        groups: covered_groups(doc, &covered),
+                        objects: all,
+                        leaves,
+                    }
+                }
+            }
+        })
+        .collect()
+}
+
+/// The groups every object of which is in `leaves`: they turn and flip
+/// with them.
+pub(crate) fn covered_groups(doc: &Document, leaves: &[ObjectId]) -> Vec<ObjectId> {
+    if doc.groups.is_empty() {
+        return Vec::new();
+    }
+    let tree = doc.tree();
+    doc.groups
+        .iter()
+        .filter(|g| {
+            let l = tree.leaves_of(g.id);
+            !l.is_empty() && l.iter().all(|x| leaves.contains(x))
+        })
+        .map(|g| g.id)
+        .collect()
+}
+
 /// The objects of `ids` that count for their common box: the shown ones,
 /// or all of them when every one is hidden. A hidden member of a group or
 /// a selection is not part of its box, as the window draws it.
