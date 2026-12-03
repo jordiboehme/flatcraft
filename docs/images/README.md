@@ -42,7 +42,7 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
   others show the rocket alone.
   The simulation shot uses a File Output preset with host knife compensation, "Host steering", so it has a grade.
 - The animated website shots are made in frames. The test `site_animations` brings the window
-  into one state after the other (a distance step, a pointer step of a drag) and takes one frame of
+  into one state after the other (a distance step, a click, a pointer step of a drag) and takes one frame of
   each, once the window holds still, like a still shot. There are no timing tricks: the motion comes
   from the frame rate. Each frame is cropped to 960 x 600 points (the right part of a 1528 x 900
   window, from the Position and size group of the ribbon to the inspector) and written to
@@ -87,8 +87,6 @@ README and to this table.
 | `trace` | The Trace dialog on the rocket with its preview |
 | `weeding` | The iron-on shirt sample in Cut with a weed box and weed lines |
 | `materials` | The Materials page of Settings |
-| `test-strip` | A test pattern in Cut, up close, without the Cut panel |
-| `test-guide` | A test pattern in Cut with the reading guide in the Cut panel |
 | `sample-gift-tags`, `sample-iron-on-shirt`, `sample-stencil` | The samples in Prepare |
 
 `site_animations` writes the animated slots: `site/assets/shots/<slot>-light.webp` and
@@ -100,6 +98,8 @@ all 960 x 600:
 | `live-offset` | A planet sticker (drawn by the test) with a linked outline; the distance goes 0.5 mm -> 5 mm -> 2 mm in quarter millimetres through `object.set_offset`, the command of the Outline section. The outline takes the two sparkles in and lets them go again, and the Distance field counts along |
 | `shape-edit` | The stencil sample: a double-click on the T goes inside the object with the T picked, then a drag moves the T alone, and the cut lines follow |
 | `snap` | Three gift tags: two in a row, the third dragged in from below. Near the row it clicks into place, with the guide lines and the equal gap markers. The film ends with the tag still held there |
+| `test-toggle` | A Quick check 200 mm wide, selected. Real clicks in its inspector section turn 8 Circles and 7 Overcut pair on and 2 Offset and closure off, then pick the Force only and Quick check presets. The pattern re-packs after each click, and the film ends where it began |
+| `test-resize` | A pattern of the peel test, small details, the mirror check and sharp tips at its narrowest, a tall block. A real drag pulls its bottom handle up, and the tests re-pack wider and wider into the thinnest strip that still fits across the cutting area (the least height of this set is wider than the mat). Snapping is off for this film, so every step of the drag shows |
 
 These slots are still placeholder SVGs, because their features are not built yet: `text`, `steps`
 and `auto-bridges`. The task that builds one of these

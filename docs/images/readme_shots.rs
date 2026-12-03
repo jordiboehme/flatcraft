@@ -12,7 +12,10 @@ use std::time::{Duration, Instant};
 
 use common::held::{self, Hold, LetGo};
 use common::{AppHarness, app, app_mut, harness_sized, session, settle, wait_until};
+use egui::accesskit::Role;
+use egui_kittest::kittest::Queryable as _;
 use flatcraft::ui::{Action, Workspace, start_check};
+use flatcraft_core::test_pattern::{LADDER_AVAILABLE, PatternTest, Preset};
 use flatcraft_engine::jobs::state::JobState;
 use flatcraft_engine::machines::SaveTo;
 use flatcraft_engine::prefs::Theme;
@@ -455,42 +458,6 @@ fn materials(theme: Theme, out: Out) {
     put(&mut h, out, theme);
 }
 
-/// The test pattern in Cut: with `guide` the reading guide in the Cut panel,
-/// else the pattern up close with every test's number.
-fn test_strip(theme: Theme, out: Out, guide: bool) {
-    let dir = tempfile::tempdir().unwrap();
-    let s = shot_session(&dir, theme);
-    run(&s, "tools.test_patterns", json!({ "preset": "quick_check", "width_mm": 130.0 }));
-    let path = dir.path().join("Test pattern.flatcraft");
-    run(&s, "project.save", json!({ "path": path }));
-    let mut h = harness(&dir, s);
-    app_mut(&mut h).ui.workspace = Workspace::Cut;
-    settle(&mut h);
-    if !guide {
-        // The pattern up close, without the panel: every test and its number.
-        app_mut(&mut h)
-            .ui
-            .prepare
-            .panels
-            .set_collapsed(flatcraft::ui::rails::SidePanel::Cut, true);
-        settle(&mut h);
-        let at = egui::pos2(MARGIN as f32 + 600.0, MARGIN as f32 + 200.0);
-        h.event(egui::Event::PointerMoved(at));
-        h.event(egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Line,
-            delta: egui::vec2(0.0, 3.4),
-            phase: egui::TouchPhase::Move,
-            source: egui::MouseWheelSource::Wheel,
-            modifiers: egui::Modifiers::NONE,
-        });
-        settle(&mut h);
-        // The pointer leaves, so no hover card shows.
-        h.event(egui::Event::PointerGone);
-        settle(&mut h);
-    }
-    put(&mut h, out, theme);
-}
-
 /// A planet with a ring and two sparkles, for the live outline: drawn
 /// here, no third-party art. The sparkles sit about 5 mm off the planet,
 /// so a wide outline takes them in and a narrow one lets them go.
@@ -817,6 +784,214 @@ fn snap(theme: Theme) {
     }
 }
 
+/// A test pattern made by `tools.test_patterns` with `params`, selected
+/// and saved as "Test pattern", in a film window in Prepare. Hover cards
+/// wait for good, so a pointer resting on a switch shows none. Gives the
+/// window and the pattern's id.
+fn pattern_film(dir: &tempfile::TempDir, s: &SharedSession, params: Value) -> (AppHarness, u64) {
+    let id = run(s, "tools.test_patterns", params)["id"]
+        .as_u64()
+        .unwrap();
+    run(s, "object.select", json!({ "ids": [id] }));
+    let path = dir.path().join("Test pattern.flatcraft");
+    run(s, "project.save", json!({ "path": path }));
+    let mut h = film_harness(dir, s.clone());
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = f32::INFINITY);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    settle(&mut h);
+    (h, id)
+}
+
+/// The page of the test pattern `id` on the mat.
+fn page_of(s: &SharedSession, id: u64) -> kurbo::Rect {
+    let g = s.lock().unwrap();
+    let o = g
+        .doc()
+        .document
+        .get(flatcraft_core::document::ObjectId(id))
+        .unwrap();
+    flatcraft_engine::commands::placed_frame(o).unwrap()
+}
+
+/// The width table of a pattern with `tests`, at the default ladder.
+fn frontier_of(
+    s: &SharedSession,
+    id: u64,
+    tests: &std::collections::BTreeSet<PatternTest>,
+) -> std::sync::Arc<flatcraft_engine::patterns::Frontier> {
+    let g = s.lock().unwrap();
+    let o = g
+        .doc()
+        .document
+        .get(flatcraft_core::document::ObjectId(id))
+        .unwrap();
+    let ladder = o.test_pattern.as_ref().unwrap().ladder;
+    flatcraft_engine::patterns::frontier(tests, &ladder)
+}
+
+/// The part of the canvas the film shows.
+fn film_canvas(h: &AppHarness, film: &Film) -> egui::Rect {
+    app(h).ui.prepare.canvas_rect.intersect(film.crop)
+}
+
+/// A real click on the inspector's control `role` named `label`: the
+/// pointer rests on it, presses and lets go, then the window shows the
+/// result for a moment.
+fn click_in_film(h: &mut AppHarness, film: &mut Film, role: Role, label: &str) {
+    let p = h.get_by_role_and_label(role, label).rect().center();
+    h.hover_at(p);
+    settle(h);
+    film.hold(h, 5);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    settle(h);
+    film.hold(h, 12);
+}
+
+/// The test pattern's switches: a Quick check 200 mm wide, selected in
+/// Prepare. Real clicks in its inspector section turn Circles and the
+/// Overcut pair on and Offset and closure off, then pick Force only and
+/// Quick check again. The pattern re-packs on the canvas after each
+/// click, and the film ends where it began.
+fn test_toggle(theme: Theme) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = shot_session(&dir, theme);
+    let width = 200.0;
+    let (mut h, id) = pattern_film(
+        &dir,
+        &s,
+        json!({ "preset": "quick_check", "width_mm": width }),
+    );
+    let page = page_of(&s, id);
+    // The tallest page of the film: Quick check with Circles and the
+    // Overcut pair.
+    let mut tallest = Preset::QuickCheck.tests(LADDER_AVAILABLE);
+    tallest.extend([PatternTest::Circles, PatternTest::OvercutPair]);
+    let high = frontier_of(&s, id, &tallest).for_width(width).page.y;
+    let mut film = Film::new("test-toggle", theme, film_crop());
+    let canvas = film_canvas(&h, &film);
+    let pad = 36.0;
+    let px = ((canvas.height() - 2.0 * pad) / high as f32)
+        .min((canvas.width() - 2.0 * pad) / width as f32);
+    // The page's top stays put while it grows down: under the ruler, the
+    // tallest page centred in the view.
+    let top = canvas.center().y - high as f32 * px / 2.0;
+    view_on(
+        &mut h,
+        kurbo::Point::new(page.center().x, page.y0),
+        egui::pos2(canvas.center().x, top),
+        px,
+    );
+    h.event(egui::Event::PointerGone);
+    settle(&mut h);
+    film.hold(&mut h, 4);
+    for t in [
+        PatternTest::Circles,
+        PatternTest::OvercutPair,
+        PatternTest::Offset,
+    ] {
+        click_in_film(&mut h, &mut film, Role::CheckBox, t.label());
+    }
+    for p in [Preset::ForceOnly, Preset::QuickCheck] {
+        click_in_film(&mut h, &mut film, Role::Button, p.name());
+    }
+    // The pointer leaves, so the last frame matches the first.
+    h.event(egui::Event::PointerGone);
+    settle(&mut h);
+    film.frame(&mut h);
+}
+
+/// The test pattern's side handle: a pattern of the peel test, small
+/// details, the mirror check and sharp tips at its narrowest, a tall
+/// block. A real drag of its bottom handle pulls it up, and the tests
+/// re-pack wider and wider, into the thinnest strip that still fits
+/// across the mat. Snapping is off, so every step of the drag shows.
+fn test_resize(theme: Theme) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = shot_session(&dir, theme);
+    s.lock().unwrap().prefs.snap.on = false;
+    let tests = [
+        PatternTest::Peel,
+        PatternTest::Details,
+        PatternTest::Mirror,
+        PatternTest::Tips,
+    ];
+    let keys: Vec<&str> = tests.iter().map(|t| t.key()).collect();
+    let (mut h, id) = pattern_film(&dir, &s, json!({ "tests": keys, "height_mm": 400.0 }));
+    let set = tests.into_iter().collect();
+    let f = frontier_of(&s, id, &set);
+    run(
+        &s,
+        "object.set_test_pattern",
+        json!({ "id": id, "width_mm": f.min_width() }),
+    );
+    settle(&mut h);
+    let page = page_of(&s, id);
+    // The thinnest strip that fits across the cutting area, 2 mm to spare.
+    let area = {
+        let g = s.lock().unwrap();
+        let job = &g.doc().document.job;
+        let plotter = g.profiles.plotter(&job.plotter_id).unwrap();
+        plotter.cutting_area(&job.media_id).unwrap()
+    };
+    let (end_w, end_h) = f
+        .entries()
+        .iter()
+        .rev()
+        .map(|e| (e.0, e.1))
+        .find(|(w, _)| page.x0 + w <= area.x1 - 2.0)
+        .expect("a strip that fits the mat");
+    let mut film = Film::new("test-resize", theme, film_crop());
+    let canvas = film_canvas(&h, &film);
+    let pad = 36.0;
+    let px = ((canvas.width() - 2.0 * pad) / end_w as f32)
+        .min((canvas.height() - 2.0 * pad) / page.height() as f32);
+    // The left edge stays put: near the left of the view, the tall block
+    // in the middle from top to bottom.
+    let top = canvas.center().y - page.height() as f32 * px / 2.0;
+    view_on(
+        &mut h,
+        kurbo::Point::new(page.x0, page.y0),
+        egui::pos2(canvas.left() + pad, top),
+        px,
+    );
+    let view = app(&h).ui.prepare.view;
+    // The bottom handle, pulled up to just below the strip's height.
+    let from = view.mm_to_screen(kurbo::Point::new(page.center().x, page.y1));
+    let to = view.mm_to_screen(kurbo::Point::new(page.center().x, page.y0 + end_h + 0.5));
+    h.hover_at(from);
+    settle(&mut h);
+    film.hold(&mut h, 6);
+    h.drag_at(from);
+    settle(&mut h);
+    let steps = 40;
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        let e = t * t * (3.0 - 2.0 * t);
+        h.hover_at(from + (to - from) * e);
+        settle(&mut h);
+        film.frame(&mut h);
+    }
+    h.drop_at(to);
+    settle(&mut h);
+    h.event(egui::Event::PointerGone);
+    settle(&mut h);
+    film.frame(&mut h);
+    let end = page_of(&s, id);
+    assert!(
+        end.x1 <= area.x1 && (end.width() - end_w).abs() < 1e-6,
+        "the strip {end:?} fits the cutting area {area:?} at {end_w} mm"
+    );
+}
+
 #[test]
 #[ignore = "renders the README screenshots: cargo xtask readme-shots"]
 fn readme_shots() {
@@ -843,8 +1018,6 @@ fn site_shots() {
         trace(theme, Out::Site("trace"));
         weeding(theme, Out::Site("weeding"));
         materials(theme, Out::Site("materials"));
-        test_strip(theme, Out::Site("test-strip"), false);
-        test_strip(theme, Out::Site("test-guide"), true);
         sample(theme, "gift-tags", Out::Site("sample-gift-tags"));
         sample(theme, "iron-on-shirt", Out::Site("sample-iron-on-shirt"));
         sample(theme, "stencil", Out::Site("sample-stencil"));
@@ -861,5 +1034,7 @@ fn site_animations() {
         live_offset(theme);
         shape_edit(theme);
         snap(theme);
+        test_toggle(theme);
+        test_resize(theme);
     }
 }
