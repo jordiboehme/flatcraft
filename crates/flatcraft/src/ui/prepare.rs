@@ -397,6 +397,12 @@ pub struct PrepareState {
     /// member), with its document: clicks then pick its members one by
     /// one. Escape or a click outside it leaves it (see `canvas::pick`).
     pub entered: Option<(u64, u64)>,
+    /// The object the person went inside to work on its shapes (double-
+    /// click, Enter, Edit shapes), if any (see `inside`).
+    pub inside: Option<Inside>,
+    /// The shapes view of the object inside, kept while its geometry,
+    /// placement and edits stay the same, so it is not built every frame.
+    pub inside_view: Option<super::inside::ViewCache>,
     /// The groups folded open in the Objects panel, with their document.
     pub open_groups: BTreeSet<(u64, u64)>,
     /// The row of the Objects panel a Shift+click selects a range from:
@@ -440,6 +446,52 @@ pub struct PrepareState {
     pub offset_preview: super::offset_preview::OffsetPreview,
     /// What the canvas drew last frame (tests).
     pub canvas_drawn: cutview::Drawn,
+}
+
+/// The object the person is inside: its shapes are picked and changed one
+/// by one, the object stays selected alone.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Inside {
+    pub doc_id: u64,
+    pub id: u64,
+    /// The picked shapes and holes, by the key of their base ring, so a
+    /// retrace, reload or undo finds them again.
+    pub picked: Vec<flatcraft_core::shapes::RingKey>,
+    /// The selection has been exactly this object since going in. Until
+    /// then the selection is not checked: the `object.select` sent with
+    /// going in may not have landed yet.
+    pub confirmed: bool,
+}
+
+/// The object inside as the snapshot shows it.
+#[derive(Debug, Clone)]
+pub struct InsideView {
+    pub id: u64,
+    pub name: String,
+    /// The groups it is in, outermost first, and its name, joined by " > ".
+    pub breadcrumb: String,
+    pub view: Arc<flatcraft_engine::shapes::view::ShapesView>,
+    /// The picks found again in this geometry, in pick order.
+    pub picked: Vec<flatcraft_core::shapes::ShapeRef>,
+    /// How many shapes and holes are hidden (a hole hidden with its shape
+    /// counts once).
+    pub hidden: usize,
+    /// It has linked copies, which share its shapes.
+    pub linked: bool,
+}
+
+/// The shapes of an object, for the rows and reasons that name them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShapeCounts {
+    /// Its shapes in the base geometry, hidden ones too.
+    pub count: usize,
+    /// The shapes whose outer ring is not hidden.
+    pub shown: usize,
+    /// The shown edits that move, resize or turn a ring.
+    pub edited: usize,
+    /// The hidden shapes and holes; a hole hidden with its shape counts
+    /// once.
+    pub hidden: usize,
 }
 
 /// The Rename dialog: its object and the name typed so far.
@@ -524,6 +576,8 @@ impl Default for PrepareState {
             popup_was_open: false,
             context: None,
             entered: None,
+            inside: None,
+            inside_view: None,
             open_groups: BTreeSet::new(),
             list_anchor: None,
             hit_memo: Default::default(),
@@ -561,6 +615,10 @@ pub struct Line {
     pub fill: Option<flatcraft_core::geometry::FillRule>,
     /// The width of the source path's stroke as placed, mm (0 without).
     pub stroke_mm: f64,
+    /// Its subpath within the path, counted as the engine counts rings
+    /// (`shapes::index::subpaths`): every subpath with a segment, drawn
+    /// or not. With [`Shape::ring_map`] it names the base ring.
+    pub ring: usize,
 }
 
 /// An object's placed paths and engine bounds, relative to its centre.
@@ -577,7 +635,16 @@ pub struct Shape {
     /// The same box after Auto arrange's quarter turn, minus the centre:
     /// the engine's `centred_turned_arrange_bounds`.
     pub turned_arrange: Option<kurbo::Rect>,
+    /// Its shapes, when it has shapes to edit (see `shapes::view::view_of`).
+    pub counts: Option<ShapeCounts>,
+    /// `ring_map[path][ring]` is the base ring a line of [`Shape::lines`]
+    /// shows (see [`Line::ring`]); built from the same geometry as the
+    /// lines. `None` when it has no shapes to edit.
+    pub ring_map: Option<RingMap>,
 }
+
+/// The base ring of each subpath of a geometry: `map[path][subpath]`.
+pub type RingMap = Arc<Vec<Vec<usize>>>;
 
 /// Everything a cached shape depends on, except the centre.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -593,6 +660,59 @@ struct ShapeKey {
     /// The knife's tolerance and narrowest feature, as bits: slivers do
     /// not count for the bounds.
     knife: [u64; 2],
+    /// It has shapes to edit, so the counts are built.
+    editable: bool,
+}
+
+impl ShapeKey {
+    /// The key of `o`'s shape, without copying anything of it.
+    fn of(o: &Object, min_width: flatcraft_engine::cutgeom::Knife) -> Self {
+        let mut key = Self::placed(
+            &o.geometry,
+            &o.transform,
+            o.local_bounds,
+            o.frame,
+            o.cut,
+            min_width,
+        );
+        key.editable = has_shapes(o);
+        key
+    }
+
+    /// The key of a shape of `geometry` placed so, without shapes to edit.
+    fn placed(
+        geometry: &Arc<Vec<CutPath>>,
+        t: &Transform,
+        local_bounds: kurbo::Rect,
+        frame: kurbo::Rect,
+        cut: CutOptions,
+        min_width: flatcraft_engine::cutgeom::Knife,
+    ) -> Self {
+        ShapeKey {
+            geometry: Arc::as_ptr(geometry) as usize,
+            scale_x: t.scale_x,
+            scale_y: t.scale_y,
+            rotation_deg: t.rotation_deg,
+            mirror: t.mirror,
+            local_bounds,
+            frame,
+            cut,
+            knife: [
+                min_width.tolerance_mm.to_bits(),
+                min_width.min_width_mm.to_bits(),
+            ],
+            editable: false,
+        }
+    }
+}
+
+/// Whether `o` can have shapes to edit: not a test pattern, not a linked
+/// outline and not a picture that was never traced (as
+/// `shapes::view::view_of` decides).
+fn has_shapes(o: &Object) -> bool {
+    o.test_pattern.is_none()
+        && o.offset.is_none()
+        && !(matches!(o.source, Source::Raster { .. }) && o.geometry.is_empty())
 }
 
 /// A cached shape, its key and the geometry the key points to.
@@ -618,10 +738,14 @@ pub struct ShapeInput {
     /// (`commands::min_width_of`): slivers thinner are not cut and do not
     /// count for the bounds.
     pub min_width: flatcraft_engine::cutgeom::Knife,
+    /// The object's shape edits, with the last build.
+    pub shapes: Option<flatcraft_core::shapes::ShapeEdits>,
+    /// It can have shapes to edit (see `has_shapes`).
+    pub editable: bool,
 }
 
 impl ShapeInput {
-    fn of(o: &Object, min_width: flatcraft_engine::cutgeom::Knife) -> Self {
+    pub fn of(o: &Object, min_width: flatcraft_engine::cutgeom::Knife) -> Self {
         Self {
             geometry: o.geometry.clone(),
             transform: o.transform,
@@ -629,24 +753,22 @@ impl ShapeInput {
             frame: o.frame,
             cut: o.cut,
             min_width,
+            shapes: o.shapes.clone(),
+            editable: has_shapes(o),
         }
     }
 
     fn key(&self) -> ShapeKey {
-        let t = &self.transform;
         ShapeKey {
-            geometry: Arc::as_ptr(&self.geometry) as usize,
-            scale_x: t.scale_x,
-            scale_y: t.scale_y,
-            rotation_deg: t.rotation_deg,
-            mirror: t.mirror,
-            local_bounds: self.local_bounds,
-            frame: self.frame,
-            cut: self.cut,
-            knife: [
-                self.min_width.tolerance_mm.to_bits(),
-                self.min_width.min_width_mm.to_bits(),
-            ],
+            editable: self.editable,
+            ..ShapeKey::placed(
+                &self.geometry,
+                &self.transform,
+                self.local_bounds,
+                self.frame,
+                self.cut,
+                self.min_width,
+            )
         }
     }
 
@@ -663,6 +785,7 @@ impl ShapeInput {
             self.cut,
         );
         o.frame = self.frame;
+        o.shapes = self.shapes.clone();
         o
     }
 }
@@ -915,15 +1038,27 @@ pub fn build_shape(input: &ShapeInput) -> Shape {
         .abs()
         .sqrt();
     for (index, p) in o.placed_paths().into_iter().enumerate() {
-        let start_line = |pt: kurbo::Point| Line {
+        let start_line = |pt: kurbo::Point, ring: usize| Line {
             points: vec![pt],
             closed: false,
             colour: p.color,
             path: index,
             fill: p.paint.fill,
             stroke_mm: p.paint.stroke.map_or(0.0, |st| st.width_mm * scale),
+            ring,
         };
         let mut current: Option<Line> = None;
+        // The engine's ring count: a subpath is a ring when it has a
+        // segment, also one that draws nothing.
+        let mut rings = 0usize;
+        let mut segments = 0usize;
+        let mut end_subpath = |segments: &mut usize| {
+            if *segments > 0 {
+                rings += 1;
+            }
+            *segments = 0;
+            rings
+        };
         kurbo::flatten(
             p.path.elements().iter().copied(),
             DRAW_TOLERANCE_MM,
@@ -934,9 +1069,11 @@ pub fn build_shape(input: &ShapeInput) -> Shape {
                     {
                         lines.push(l);
                     }
-                    current = Some(start_line(pt));
+                    let ring = end_subpath(&mut segments);
+                    current = Some(start_line(pt, ring));
                 }
                 kurbo::PathEl::LineTo(pt) => {
+                    segments += 1;
                     // A repeated point draws nothing.
                     if let Some(l) = &mut current
                         && l.points.last() != Some(&pt)
@@ -945,6 +1082,7 @@ pub fn build_shape(input: &ShapeInput) -> Shape {
                     }
                 }
                 kurbo::PathEl::ClosePath => {
+                    let ring = end_subpath(&mut segments);
                     if let Some(mut l) = current.take() {
                         l.closed = true;
                         let start = l.points[0];
@@ -956,7 +1094,7 @@ pub fn build_shape(input: &ShapeInput) -> Shape {
                         if l.points.len() > 1 {
                             lines.push(l);
                         }
-                        current = Some(start_line(start));
+                        current = Some(start_line(start, ring));
                     }
                 }
                 _ => {}
@@ -968,6 +1106,11 @@ pub fn build_shape(input: &ShapeInput) -> Shape {
             lines.push(l);
         }
     }
+    let (counts, ring_map) = if input.editable {
+        shape_counts(&o)
+    } else {
+        (None, None)
+    };
     Shape {
         lines,
         bounds: placed_bounds(&o, input.min_width),
@@ -976,7 +1119,52 @@ pub fn build_shape(input: &ShapeInput) -> Shape {
             &o,
             input.min_width,
         ),
+        counts,
+        ring_map,
     }
+}
+
+/// The shape counts of `o` and the base ring of each subpath of its
+/// geometry; `None` when it has no rings.
+fn shape_counts(o: &Object) -> (Option<ShapeCounts>, Option<RingMap>) {
+    use flatcraft_engine::shapes::{apply, view};
+    let index = view::index_now(o);
+    if index.rings.is_empty() {
+        return (None, None);
+    }
+    let edits = o.shapes.as_ref().map_or(&[][..], |s| &s.edits[..]);
+    let counts = ShapeCounts {
+        count: index.shapes.len(),
+        shown: index
+            .shapes
+            .iter()
+            .filter(|sh| !apply::is_hidden(&index, edits, sh.outer))
+            .count(),
+        edited: o.shapes.as_ref().map_or(0, |s| s.moved()),
+        hidden: apply::hidden_count(&index, edits),
+    };
+    // The last build's map while the geometry is what it wrote; else the
+    // geometry is the base itself and each subpath is its own ring.
+    let built = o
+        .shapes
+        .as_ref()
+        .and_then(|s| s.basis.0.as_ref())
+        .filter(|b| Arc::ptr_eq(&b.written, &o.geometry));
+    let ring_map = match built {
+        Some(b) => b.ring_map.clone(),
+        None => {
+            let mut map = vec![Vec::new(); o.geometry.len()];
+            for (i, r) in index.rings.iter().enumerate() {
+                let subs: &mut Vec<usize> = &mut map[r.path];
+                if subs.len() <= r.sub {
+                    subs.resize(r.sub + 1, usize::MAX);
+                }
+                subs[r.sub] = i;
+            }
+            Arc::new(map)
+        }
+    };
+    (Some(counts), Some(ring_map))
 }
 
 /// One object as Prepare shows it.
@@ -1021,6 +1209,9 @@ pub struct ObjView {
     /// A test pattern's page on the mat (mm): the tests plus the border,
     /// the box the person sizes. `None` for any other object.
     pub page: Option<kurbo::Rect>,
+    /// Its shapes, when it has shapes to edit, from its built shape
+    /// ([`Shape::counts`]).
+    pub shapes: Option<ShapeCounts>,
 }
 
 impl ObjView {
@@ -1176,6 +1367,8 @@ pub struct Snapshot {
     pub nothing_cut: HashMap<u64, String>,
     /// Who follows whom: the linked outlines and their sources.
     pub links: OutlineLinks,
+    /// The object the person is inside, when it is in this document.
+    pub inside: Option<InsideView>,
 }
 
 /// The links between linked outlines and their sources in a snapshot,
@@ -1635,6 +1828,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     let cache = &mut app.ui.prepare.cache;
     let test_cut_cache = &mut app.ui.prepare.test_cut_cache;
     let cards_cache = &mut app.ui.prepare.cards_cache;
+    let inside = &mut app.ui.prepare.inside;
+    let inside_view = &mut app.ui.prepare.inside_view;
     cache.collect();
     let trace = &mut app.ui.trace;
     // Only Prepare asks for the canvas's cut geometry; Cut's plan builds
@@ -1704,12 +1899,11 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         let greyed = flatcraft_engine::offset::links::greyed(&st.document);
         let links = OutlineLinks::of(&st.document);
         for (i, o) in st.document.objects.iter().enumerate() {
-            let input = ShapeInput::of(o, min_width);
-            let shape = match cache.current(doc_id, o.id.0, &input.key()) {
+            let shape = match cache.current(doc_id, o.id.0, &ShapeKey::of(o, min_width)) {
                 Some(shape) => shape,
                 None => {
                     let stale = cache.shape(doc_id, o.id.0);
-                    misses.push((i, input));
+                    misses.push((i, ShapeInput::of(o, min_width)));
                     stale.unwrap_or_default()
                 }
             };
@@ -1731,7 +1925,6 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 source: match &o.source {
                     Source::Svg { bytes, .. } | Source::Raster { bytes, .. } => bytes.clone(),
                 },
-                shape,
                 geometry: o.geometry.clone(),
                 local_bounds: o.local_bounds,
                 test_pattern: o.test_pattern.clone(),
@@ -1739,8 +1932,12 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                     .test_pattern
                     .as_ref()
                     .and_then(|_| flatcraft_engine::commands::placed_frame(o)),
+                shapes: shape.counts,
+                shape,
             });
         }
+        let tree = st.document.tree();
+        let inside = super::inside::view_now(inside, inside_view, doc_id, &st.document, &tree);
         // The cut geometry the canvas draws: the document's cache when it
         // fits the document now, else an input for the worker. Nothing is
         // built here.
@@ -1784,7 +1981,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             doc_rev: st.revision(),
             profiles_rev: s.profiles.revision(),
             objects,
-            tree: st.document.tree(),
+            tree,
             selection: st.selection.iter().map(|i| i.0).collect(),
             job,
             plotter: plotter.clone(),
@@ -1851,6 +2048,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             cut: None,
             nothing_cut: HashMap::new(),
             links,
+            inside,
         }
     };
     // The runner's jobs are read off the session lock, only when the
@@ -1878,6 +2076,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             .entry(doc_id)
             .or_default()
             .insert(id, (input.key(), input.geometry, shape.clone()));
+        snap.objects[i].shapes = shape.counts;
         snap.objects[i].shape = shape;
     }
     let ids: BTreeSet<u64> = snap.objects.iter().map(|o| o.id).collect();
@@ -1928,6 +2127,12 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     );
 
     let p = &mut app.ui.prepare;
+    // Leaves the object inside when it is gone or no longer selected
+    // alone, before anything reads the snapshot.
+    super::inside::prune(p, &snap);
+    if p.inside.is_none() {
+        snap.inside = None;
+    }
     let src = &mut p.sources;
     if src.doc_id != snap.doc_id {
         // The lists belong to the old document: keep them for a switch
@@ -2435,6 +2640,8 @@ mod tests {
             frame: kurbo::Rect::ZERO,
             cut: CutOptions::default(),
             min_width: Default::default(),
+            shapes: None,
+            editable: true,
         };
         let shape = build_shape(&input);
         assert_eq!(shape.lines.len(), 1);

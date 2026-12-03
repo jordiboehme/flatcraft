@@ -22,6 +22,7 @@ pub mod help;
 pub mod home;
 pub mod icons;
 pub mod import_dialog;
+pub mod inside;
 pub mod inspector;
 pub mod jobs_window;
 pub mod keep_pick;
@@ -341,6 +342,14 @@ pub enum Action {
     /// Ask for a file and import it into this document.
     Import {
         doc_id: u64,
+    },
+    /// Go inside this object of this document with the shape at this
+    /// point on the mat picked (a line within `reach_mm`, else a fill).
+    GoInside {
+        doc_id: u64,
+        id: u64,
+        at_mm: kurbo::Point,
+        reach_mm: f64,
     },
     /// Open the Trace dialog for this raster object.
     TraceDialog {
@@ -940,7 +949,11 @@ impl FlatCraftApp {
                 let ids: Vec<u64> = snap.selection.iter().copied().collect();
                 let mut actions = Vec::new();
                 match cmd {
-                    Cmd::SelectAll => actions.push(context_menu::select_all_action(&snap)),
+                    Cmd::SelectAll => {
+                        if !inside::select_all(&mut self.ui.prepare, &snap) {
+                            actions.push(context_menu::select_all_action(&snap));
+                        }
+                    }
                     Cmd::Tool(id) => {
                         if let Some(t) = tools::by_id(id) {
                             t.run(
@@ -1798,8 +1811,23 @@ impl FlatCraftApp {
                 }
             }
             Action::Import { doc_id } => {
+                // An import selects what it brings: the object inside is
+                // left first, also when the dialog is cancelled.
+                inside::leave(&mut self.ui.prepare);
                 if let Some(path) = self.files.pick_file(&import_dialog::import_request()) {
                     self.run_on(doc_id, "object.import", json!({ "path": path }));
+                }
+            }
+            Action::GoInside {
+                doc_id,
+                id,
+                at_mm,
+                reach_mm,
+            } => {
+                let s = lock(&self.session);
+                if s.doc().id() == doc_id {
+                    let doc = &s.doc().document;
+                    inside::enter_at(&mut self.ui.prepare, doc, doc_id, id, at_mm, reach_mm);
                 }
             }
             Action::TraceDialog { doc_id, id } => self.open_trace(ctx, doc_id, id),
@@ -1976,6 +2004,7 @@ impl FlatCraftApp {
             }
             Action::StartWith(start) => self.start_with(ctx, start),
             Action::Switch(doc_id) => {
+                inside::leave(&mut self.ui.prepare);
                 self.execute("document.switch", json!({ "doc_id": doc_id }));
             }
             Action::Close(doc_id) => {
@@ -3331,6 +3360,8 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         app.ui.trace = None;
         app.ui.prepare.keep_pick = None;
         app.ui.prepare.objects_filter_keys = false;
+        // The object inside belongs to Prepare too.
+        inside::leave(&mut app.ui.prepare);
     }
     match (&snap, workspace) {
         (Some(snap), Workspace::Cut) => {
@@ -3859,9 +3890,17 @@ fn prepare_keys(
         st.select_tool = prepare::SelectTool::Select;
         return;
     }
+    // Escape inside an object leaves it at once; the object stays
+    // selected, and the next Escape leaves its group.
+    if st.inside.is_some() && help::pressed(ctx, help::PrepareKey::ClearSelection) {
+        inside::leave(st);
+        return;
+    }
     let select_all = help::pressed(ctx, help::PrepareKey::SelectAll);
     if select_all {
-        actions.push(context_menu::select_all_action(snap));
+        if !inside::select_all(st, snap) {
+            actions.push(context_menu::select_all_action(snap));
+        }
         return;
     }
     if help::pressed(ctx, help::PrepareKey::Import) {
@@ -3874,6 +3913,19 @@ fn prepare_keys(
         return;
     }
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
+    // Enter goes inside the one selected object (Edit shapes). Not while
+    // a text field had the keys last frame: its Enter only commits it.
+    if st.inside.is_none()
+        && st.panel.is_none()
+        && !st.text_focus_elsewhere
+        && ids.len() == 1
+        && inside::enter_pressed(ctx)
+    {
+        if let Ok(id) = inside::can_enter(snap, &ids) {
+            inside::enter(st, snap.doc_id, id, Vec::new());
+        }
+        return;
+    }
     if help::pressed(ctx, help::PrepareKey::Duplicate) {
         actions.push(ribbon::duplicate_action(snap.doc_id, &ids));
         return;

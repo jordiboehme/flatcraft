@@ -187,6 +187,9 @@ impl Item {
     pub fn card_text(self, snap: &Snapshot, ids: &[u64]) -> &'static str {
         match self.tool() {
             Some(t) => t.live_description(snap, ids),
+            None if self == Item::SelectAll && snap.inside.is_some() => {
+                super::inside::SELECT_ALL_INSIDE
+            }
             None => self.description(),
         }
     }
@@ -587,7 +590,11 @@ pub fn run_item(
         Item::ExportSelected => actions.push(Action::ExportDialog { doc_id }),
         Item::Delete => actions.push(ribbon::delete_action(doc_id, ids)),
         Item::Import => actions.push(Action::Import { doc_id }),
-        Item::SelectAll => actions.push(select_all_action(snap)),
+        Item::SelectAll => {
+            if !super::inside::select_all(st, snap) {
+                actions.push(select_all_action(snap));
+            }
+        }
         Item::AutoArrange => actions.push(tools::auto_arrange_action(snap)),
         Item::ZoomToFit => st.fit_pending = true,
         // Dimmed submenus: a click does nothing.

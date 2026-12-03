@@ -14,7 +14,7 @@ use super::help::{self, PrepareKey};
 use super::prepare::{Drag, NUDGE_BURST, Nudge, ObjView, PrepareState, SelectTool, Snapshot};
 use super::theme::Tokens;
 use super::{Action, fonts};
-use super::{canvas_snap, context_menu};
+use super::{canvas_snap, context_menu, inside};
 use flatcraft_core::document::ObjectId;
 use flatcraft_core::test_pattern::PatternSize;
 use flatcraft_engine::lasso::{self, Lasso, Outlines};
@@ -1283,6 +1283,14 @@ pub fn show(
     {
         // The same hit test as the left click.
         st.context = Some(match hit_test_memo(snap, &st.view, &st.hit_memo, p) {
+            // Inside an object the empty mat only clears the pick: its
+            // menu (Select all picks every shape) keeps the selection.
+            Hit::Nothing if st.inside.is_some() => {
+                if let Some(i) = &mut st.inside {
+                    i.picked.clear();
+                }
+                Vec::new()
+            }
             Hit::Object(id) => {
                 let (ids, inside) = pick(snap, st, id, false);
                 if !ids.iter().any(|i| snap.selection.contains(i)) {
@@ -2577,7 +2585,7 @@ fn pointer(
                 if screen.width() < TINY_LASSO && screen.height() < TINY_LASSO {
                     // Hardly moved: a click where it began.
                     let at = st.view.mm_to_screen(start);
-                    click_at(snap, st, at, false, toggle, actions);
+                    click_at(snap, st, at, false, false, toggle, actions);
                     return;
                 }
                 let shape = match &lasso {
@@ -2596,26 +2604,32 @@ fn pointer(
         canvas_snap::forget(st);
     }
 
-    // A double-click goes into the group: the object alone. The first
-    // click of it already picked the whole group.
-    let deep = deep_click(mods) || resp.double_clicked();
-    if (resp.clicked() || resp.double_clicked())
+    // A double-click goes one level deeper: into the group (the object
+    // alone; the first click of it already picked the whole group), then
+    // inside the object. Cmd-click only goes into the group.
+    let double = resp.double_clicked();
+    let deep = deep_click(mods) || double;
+    if (resp.clicked() || double)
         && let Some(p) = resp.interact_pointer_pos()
     {
         let toggle = help::held(mods, PrepareKey::ToggleInSelection);
-        click_at(snap, st, p, deep, toggle, actions);
+        click_at(snap, st, p, deep, double, toggle, actions);
     }
 }
 
 /// A click at `p`: picks what is under it (`deep` goes into its group),
 /// or clears the selection on the empty mat. With `toggle` (Shift) the
 /// picked object or group flips in or out of the selection instead, and
-/// the empty mat changes nothing.
+/// the empty mat changes nothing. A `double` click on an object not in a
+/// group, or whose group is entered, goes inside it; on the empty mat it
+/// leaves the object inside. Inside an object, a click on the empty mat
+/// only clears the pick.
 fn click_at(
     snap: &Snapshot,
     st: &mut PrepareState,
     p: Pos2,
     deep: bool,
+    double: bool,
     toggle: bool,
     actions: &mut Vec<Action>,
 ) {
@@ -2628,6 +2642,41 @@ fn click_at(
         }
         other => other,
     };
+    let inside_id = st.inside.as_ref().map(|i| i.id);
+    if double && !toggle {
+        match hit {
+            Hit::Nothing if inside_id.is_some() => {
+                inside::leave(st);
+                return;
+            }
+            Hit::Object(id) if goes_inside(snap, st, id) => {
+                actions.push(Action::run(doc_id, "object.select", json!({ "ids": [id] })));
+                actions.push(Action::GoInside {
+                    doc_id,
+                    id,
+                    at_mm: st.view.screen_to_mm(p),
+                    reach_mm: f64::from(LINE_PICK / st.view.px_per_mm),
+                });
+                return;
+            }
+            _ => {}
+        }
+    }
+    if let Some(inside_id) = inside_id
+        && !toggle
+    {
+        match hit {
+            Hit::Nothing => {
+                if let Some(i) = &mut st.inside {
+                    i.picked.clear();
+                }
+                return;
+            }
+            // The object stays selected alone.
+            Hit::Object(id) if id == inside_id => return,
+            _ => {}
+        }
+    }
     let ids: Vec<u64> = match hit {
         Hit::Object(id) => {
             let (picked, inside) = pick(snap, st, id, deep);
@@ -2657,6 +2706,13 @@ fn click_at(
 /// A click with Cmd (macOS) or Ctrl held picks one member of a group.
 fn deep_click(mods: egui::Modifiers) -> bool {
     mods.command
+}
+
+/// A double-click on object `id` goes inside it: it is in no group, or
+/// its group is the one entered, and it has shapes to edit.
+fn goes_inside(snap: &Snapshot, st: &PrepareState, id: u64) -> bool {
+    let parent = snap.tree.parent(ObjectId(id)).map(|g| g.0);
+    (parent.is_none() || parent == entered(snap, st)) && inside::can_enter(snap, &[id]).is_ok()
 }
 
 /// The `object.scale` a handle drag sends when it ends, if it changed

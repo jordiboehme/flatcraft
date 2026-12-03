@@ -248,3 +248,37 @@ pub fn press(h: &mut AppHarness, modifiers: Modifiers, key: egui::Key) {
     h.key_press_modifiers(modifiers, key);
     h.run_plan();
 }
+
+/// A donkey: a body with two holes (the eye at 5,5 with an island in it,
+/// and the belly at 30,40), and an open line. Shapes 1 (the body with
+/// both holes), 2 (the island) and 3 (the line), as the engine tests'
+/// donkey.
+pub const DONKEY: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="60mm" viewBox="0 0 100 60">
+<path d="M0 0H80V50H0Z" fill="#000"/>
+<path d="M5 5H25V25H5Z" fill="#000"/>
+<path d="M10 10H20V20H10Z" fill="#000"/>
+<path d="M30 40H50V46H30Z" fill="#000"/>
+<path d="M60 10L75 10" fill="none" stroke="#000" stroke-width="0.5"/>
+</svg>"##;
+
+/// Imports [`DONKEY`] as "donkey" and returns its id.
+pub fn import_donkey(s: &SharedSession) -> u64 {
+    s.lock()
+        .unwrap()
+        .execute(
+            "object.import_svg",
+            json!({ "svg": DONKEY, "name": "donkey" }),
+            Origin::User,
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap()
+}
+
+/// Where the point `x`, `y` of an object's own drawing (for the donkey,
+/// its SVG units) lies on the mat.
+pub fn on_mat(s: &SharedSession, id: u64, x: f64, y: f64) -> kurbo::Point {
+    let g = s.lock().unwrap();
+    let o = g.doc().document.get(ObjectId(id)).unwrap();
+    o.transform.affine(o.local_bounds) * kurbo::Point::new(x, y)
+}
