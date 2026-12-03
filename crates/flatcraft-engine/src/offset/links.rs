@@ -1,5 +1,7 @@
 //! Who follows whom: the linked outlines of a document and their sources.
 
+use std::collections::BTreeMap;
+
 use flatcraft_core::document::{Document, Object, ObjectId};
 
 /// True when `id` is a linked outline.
@@ -139,12 +141,17 @@ pub fn outline_sources(doc: &Document) -> Vec<(ObjectId, Vec<ObjectId>)> {
 /// that list it, in document order.
 #[derive(Debug, Default)]
 pub struct Links {
-    pub by_source: std::collections::BTreeMap<ObjectId, Vec<ObjectId>>,
+    pub by_source: BTreeMap<ObjectId, Vec<ObjectId>>,
+    /// The objects an outline greys ([`greyed`]).
+    pub greyed: BTreeMap<ObjectId, ObjectId>,
 }
 
 /// The links of `doc`, read in one pass.
 pub fn links(doc: &Document) -> Links {
-    let mut out = Links::default();
+    let mut out = Links {
+        greyed: greyed(doc),
+        ..Links::default()
+    };
     for o in &doc.objects {
         let Some(offset) = o.offset.as_ref() else {
             continue;
@@ -156,14 +163,34 @@ pub fn links(doc: &Document) -> Links {
     out
 }
 
-/// True when a linked outline lists `id` and leaves it uncut (its
-/// `cut_original` off).
-fn greyed(doc: &Document, id: ObjectId) -> bool {
-    doc.objects.iter().any(|o| {
-        o.offset
-            .as_ref()
-            .is_some_and(|f| !f.cut_original && f.sources.iter().any(|s| s.object == id))
-    })
+/// Every object a linked outline greys, with the first such outline in
+/// document order: an outline that lists the object and leaves it uncut
+/// (its `cut_original` off). An object several outlines list is cut only
+/// when all of them say "Cut the original too", so one greying outline is
+/// enough.
+pub fn greyed(doc: &Document) -> BTreeMap<ObjectId, ObjectId> {
+    let mut out = BTreeMap::new();
+    for o in &doc.objects {
+        let Some(offset) = o.offset.as_ref().filter(|f| !f.cut_original) else {
+            continue;
+        };
+        for s in &offset.sources {
+            out.entry(s.object).or_insert(o.id);
+        }
+    }
+    out
+}
+
+/// Whether `o` is cut: shown, its Cut switch on, and not greyed by a
+/// linked outline ([`greyed`]). The one rule of what is cut; a caller
+/// that asks for many objects reads [`greyed`] once and uses [`is_cut`].
+pub fn object_is_cut(doc: &Document, o: &Object) -> bool {
+    is_cut(o, &greyed(doc))
+}
+
+/// [`object_is_cut`] with the document's [`greyed`] map read already.
+pub fn is_cut(o: &Object, greyed: &BTreeMap<ObjectId, ObjectId>) -> bool {
+    o.visible && o.cut_enabled && !greyed.contains_key(&o.id)
 }
 
 /// Makes the linked outline `id` a plain shape: it stops following, and its
@@ -186,10 +213,11 @@ pub fn detach(doc: &mut Document, id: ObjectId) -> Vec<ObjectId> {
     if offset.cut_original {
         return Vec::new();
     }
+    // The outline is plain already, so only another one counts.
+    let still = greyed(doc);
     let mut skipped = Vec::new();
     for s in &offset.sources {
-        // The outline is plain already, so only another one counts.
-        if greyed(doc, s.object) {
+        if still.contains_key(&s.object) {
             continue;
         }
         if let Some(src) = doc.get_mut(s.object)

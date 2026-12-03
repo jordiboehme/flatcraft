@@ -986,7 +986,11 @@ fn mirror(input: &JobInput) -> Item {
     let off_area = !off_ids.is_empty();
     // What the whole layout holds besides the cut design, for the fix's
     // card: only what is there.
-    let skipped = design.iter().filter(|o| !o.cut_enabled).count();
+    // Only the person's skips: a greyed original goes with its outline.
+    let skipped = design
+        .iter()
+        .filter(|o| !o.cut_enabled && o.greyed_by.is_none())
+        .count();
     let extra = match (skipped > 0, !follow.is_empty()) {
         (true, true) => ", skipped ones and the test shape too",
         (true, false) => ", skipped ones too",

@@ -524,8 +524,13 @@ pub struct JobObject {
     pub id: ObjectId,
     pub name: String,
     pub visible: bool,
-    /// False leaves the object out of the cut; it stays visible.
+    /// Whether it is cut ([`crate::offset::object_is_cut`]): false for a
+    /// hidden object, one the person set to skip, and an original a linked
+    /// outline greys. The one value every reader of the input goes by.
     pub cut_enabled: bool,
+    /// The linked outline (id and name) that leaves this original uncut
+    /// ([`crate::offset::links::greyed`]); `None` when no outline greys it.
+    pub greyed_by: Option<(ObjectId, String)>,
     pub transform: Transform,
     pub local_bounds: kurbo::Rect,
     pub cut: CutOptions,
@@ -555,6 +560,7 @@ impl PartialEq for JobObject {
             && self.name == other.name
             && self.visible == other.visible
             && self.cut_enabled == other.cut_enabled
+            && self.greyed_by == other.greyed_by
             && self.transform == other.transform
             && self.local_bounds == other.local_bounds
             && self.cut == other.cut
@@ -948,13 +954,17 @@ impl JobInput {
     /// The objects of `doc` as the build reads them.
     pub(crate) fn objects_of(doc: &Document) -> Vec<JobObject> {
         let tops = doc.tree().top_of_each();
+        let greyed = crate::offset::links::greyed(doc);
         doc.objects
             .iter()
             .map(|o| JobObject {
                 id: o.id,
                 name: o.name.clone(),
                 visible: o.visible,
-                cut_enabled: o.cut_enabled,
+                cut_enabled: crate::offset::links::is_cut(o, &greyed),
+                greyed_by: greyed
+                    .get(&o.id)
+                    .map(|g| (*g, doc.get(*g).map(|x| x.name.clone()).unwrap_or_default())),
                 transform: o.transform,
                 local_bounds: o.local_bounds,
                 cut: o.cut,
@@ -1275,6 +1285,16 @@ pub(crate) fn build_planned_with(
             warnings.push(format!(
                 "'{}' is hidden and will not be cut.",
                 one_line(&o.name)
+            ));
+            continue;
+        }
+        if let Some((_, outline)) = &o.greyed_by {
+            facts.greyed.push(o.id);
+            choice_warnings += 1;
+            warnings.push(format!(
+                "'{}' is not cut itself: its outline '{}' is cut instead.",
+                one_line(&o.name),
+                one_line(outline)
             ));
             continue;
         }
@@ -1728,10 +1748,11 @@ fn send_to_simulator(
 /// the cut log: its name when they all share it, "mixed" when they do
 /// not, `None` when nothing is cut.
 pub(crate) fn keep_mode_of(doc: &Document) -> Option<String> {
+    let greyed = crate::offset::links::greyed(doc);
     let mut modes = doc
         .objects
         .iter()
-        .filter(|o| o.visible && o.cut_enabled)
+        .filter(|o| crate::offset::links::is_cut(o, &greyed))
         .map(|o| o.keep);
     let first = modes.next()?;
     Some(if modes.all(|m| m == first) {

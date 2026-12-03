@@ -1070,10 +1070,11 @@ fn run_copies(s: &mut Session, p: CopiesParams, _: Origin) -> Result<Value, Comm
     // is shown and cut counts for the warning.
     let doc = &st.document;
     let b = common_box(doc, &leaves, mw).unwrap_or(Rect::ZERO);
+    let greyed = crate::offset::links::greyed(doc);
     let measured: Vec<Rect> = leaves
         .iter()
         .filter_map(|id| doc.get(*id))
-        .filter(|o| o.visible && o.cut_enabled)
+        .filter(|o| crate::offset::links::is_cut(o, &greyed))
         .filter_map(|o| placed_bounds(o, mw))
         .collect();
     // The window's ghost preview uses the same function.
@@ -1246,10 +1247,11 @@ fn run_circular_copies(
         };
         // Measured once; a copy that does not turn is the original, moved.
         let measured: Option<Vec<Rect>> = (!p.rotate_copies).then(|| {
+            let greyed = crate::offset::links::greyed(doc);
             leaves
                 .iter()
                 .filter_map(|id| doc.get(*id))
-                .filter(|o| o.visible && o.cut_enabled)
+                .filter(|o| crate::offset::links::is_cut(o, &greyed))
                 .filter_map(|o| placed_bounds(o, mw))
                 .collect()
         });
@@ -1293,12 +1295,15 @@ fn run_circular_copies(
                 let doc = &st.document;
                 let off = match &measured {
                     Some(m) => m.iter().any(|b| !inside(*b + offset, area)),
-                    None => copied
-                        .iter()
-                        .filter_map(|id| doc.get(*id))
-                        .filter(|o| o.visible && o.cut_enabled)
-                        .filter_map(|o| placed_bounds(o, mw))
-                        .any(|b| !inside(b, area)),
+                    None => {
+                        let greyed = crate::offset::links::greyed(doc);
+                        copied
+                            .iter()
+                            .filter_map(|id| doc.get(*id))
+                            .filter(|o| crate::offset::links::is_cut(o, &greyed))
+                            .filter_map(|o| placed_bounds(o, mw))
+                            .any(|b| !inside(b, area))
+                    }
                 };
                 if off {
                     outside.extend(&given);
@@ -2593,7 +2598,11 @@ fn run_keep_at(s: &mut Session, p: KeepAtParams, _: Origin) -> Result<Value, Com
         ));
     }
     let doc = &s.doc().document;
-    let cut = |id: &ObjectId| doc.get(*id).is_some_and(|o| o.visible && o.cut_enabled);
+    let greyed = crate::offset::links::greyed(doc);
+    let cut = |id: &ObjectId| {
+        doc.get(*id)
+            .is_some_and(|o| crate::offset::links::is_cut(o, &greyed))
+    };
     if !ids.iter().any(cut) {
         return Err(CommandError::Failed(
             "these objects are hidden or skipped, so nothing of them is cut: show them or cut them again first".into(),

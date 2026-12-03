@@ -2283,6 +2283,10 @@ pub struct BuildFacts {
     pub objects: usize,
     pub hidden: Vec<ObjectId>,
     pub skipped: Vec<ObjectId>,
+    /// Shown originals with their Cut switch on that a linked outline
+    /// leaves uncut. Not in `skipped`: turning the switch on would change
+    /// nothing.
+    pub greyed: Vec<ObjectId>,
     /// Cut objects without any path to cut, with how many of their
     /// filled paths have no area.
     pub nothing_placed: Vec<(ObjectId, usize)>,

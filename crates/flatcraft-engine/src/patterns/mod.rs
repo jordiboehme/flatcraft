@@ -157,14 +157,15 @@ pub fn is_test_shape(name: &str, geometry: &[CutPath]) -> bool {
 
 /// Whether an object (shown, cut, holding `pattern`) already brings the
 /// peel test: a test pattern with Peel on. Then the document needs no
-/// separate test shape, so nothing offers one.
+/// separate test shape, so nothing offers one. `cut` is whether the object
+/// is cut ([`crate::offset::object_is_cut`]).
 pub fn brings_peel(
     visible: bool,
-    cut_enabled: bool,
+    cut: bool,
     pattern: Option<&flatcraft_core::test_pattern::TestPattern>,
 ) -> bool {
     visible
-        && cut_enabled
+        && cut
         && pattern.is_some_and(|p| {
             p.tests
                 .contains(&flatcraft_core::test_pattern::PatternTest::Peel)

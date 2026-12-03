@@ -66,6 +66,8 @@ pub mod follow;
 pub mod links;
 pub mod object;
 
+pub use links::object_is_cut;
+
 /// The flatten and cleaning tolerance of the outline, in mm.
 pub const TOLERANCE_MM: f64 = flatcraft_path::plan::DEFAULT_TOLERANCE_MM;
 

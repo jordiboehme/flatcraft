@@ -126,7 +126,7 @@ pub fn why_nothing(objects: &[(bool, bool)], include_skipped: bool) -> Option<&'
     }
     if objects
         .iter()
-        .any(|(v, c)| is_exported(*v, *c, include_skipped))
+        .any(|(v, c)| is_exported(*v, *c, include_skipped, false))
     {
         return None;
     }

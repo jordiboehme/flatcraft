@@ -185,9 +185,10 @@ fn weed_shapes(
 }
 
 /// Whether an object is exported: hidden objects never are (as in the
-/// cut), skipped ones only with `include_skipped`.
-pub fn is_exported(visible: bool, cut_enabled: bool, include_skipped: bool) -> bool {
-    visible && (cut_enabled || include_skipped)
+/// cut), skipped ones only with `include_skipped`, and an original a
+/// linked outline greys never (its outline is what is cut).
+pub fn is_exported(visible: bool, cut: bool, include_skipped: bool, greyed: bool) -> bool {
+    visible && !greyed && (cut || include_skipped)
 }
 
 /// The export of `input`: the objects in `ids` (all when `None`) that are
@@ -222,7 +223,12 @@ pub fn collect(
             hidden += 1;
             continue;
         }
-        if !is_exported(o.visible, o.cut_enabled, include_skipped) {
+        if !is_exported(
+            o.visible,
+            o.cut_enabled,
+            include_skipped,
+            o.greyed_by.is_some(),
+        ) {
             skipped += 1;
             continue;
         }
@@ -377,11 +383,14 @@ mod tests {
 
     #[test]
     fn hidden_never_and_skipped_only_when_asked() {
-        assert!(is_exported(true, true, false));
-        assert!(!is_exported(true, false, false));
-        assert!(is_exported(true, false, true));
-        assert!(!is_exported(false, true, true));
-        assert!(!is_exported(false, false, true));
+        assert!(is_exported(true, true, false, false));
+        assert!(!is_exported(true, false, false, false));
+        assert!(is_exported(true, false, true, false));
+        assert!(!is_exported(false, true, true, false));
+        assert!(!is_exported(false, false, true, false));
+        // A greyed original: never, also with the skipped ones.
+        assert!(!is_exported(true, false, true, true));
+        assert!(!is_exported(true, false, false, true));
     }
 
     #[test]

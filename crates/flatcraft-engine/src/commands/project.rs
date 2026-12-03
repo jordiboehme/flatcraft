@@ -3,7 +3,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use flatcraft_core::document::{CutOptions, Document, GroupId, Object, Source};
+use flatcraft_core::document::{CutOptions, GroupId, Object, Source};
 use flatcraft_core::geometry::{CutPath, bounds};
 use flatcraft_core::project::{self, ProjectError};
 use flatcraft_core::test_pattern::TestPattern;
@@ -20,7 +20,7 @@ use crate::session::{CommandError, DocState, Origin, Session};
 
 // ---------------------------------------------------------------- document.state
 
-fn object_json(doc: &Document, o: &Object, bounds: Option<Rect>, links: &Links) -> Value {
+fn object_json(o: &Object, bounds: Option<Rect>, links: &Links) -> Value {
     let kind = match (&o.test_pattern, &o.offset, &o.source) {
         (Some(_), _, _) => "test_pattern",
         (None, Some(_), _) => "offset",
@@ -64,12 +64,7 @@ fn object_json(doc: &Document, o: &Object, bounds: Option<Rect>, links: &Links) 
     }
     if let Some(outlines) = links.by_source.get(&o.id) {
         v["outlines"] = ids_json(outlines);
-        v["cut_by_outline"] = outlines
-            .iter()
-            .filter_map(|id| doc.get(*id))
-            .filter_map(|outline| outline.offset.as_ref())
-            .any(|f| !f.cut_original)
-            .into();
+        v["cut_by_outline"] = links.greyed.contains_key(&o.id).into();
     }
     v
 }
@@ -162,7 +157,7 @@ fn run_state(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandEr
             .objects
             .iter()
             .zip(bounds)
-            .map(|(o, b)| object_json(&st.document, o, b, &links))
+            .map(|(o, b)| object_json(o, b, &links))
             .collect::<Vec<_>>(),
         "groups": groups_json(&st.document),
         "selection": ids_json(&selection),
