@@ -1872,7 +1872,6 @@ impl FlatCraftApp {
                         id,
                         n: reset,
                         from_file,
-                        revision,
                         geometry: o.geometry.clone(),
                     });
                 }

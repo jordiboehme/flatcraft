@@ -552,17 +552,16 @@ pub struct ReloadAsk {
 }
 
 /// Shape edits of one object a retrace, reload or relink could not find
-/// again: `n` of them, after a reload or relink when `from_file`, with the
-/// document's revision after that command. The Hints of the object say so
-/// while its geometry is still `geometry`: a change of its shapes, an
-/// undo past the reset or its next retrace or reload replaces it.
+/// again: `n` of them, after a reload or relink when `from_file`. The
+/// Hints of the object say so while its geometry is still `geometry`: a
+/// change of its shapes, an undo past the reset or its next retrace or
+/// reload replaces it.
 #[derive(Debug, Clone)]
 pub struct ResetNote {
     pub doc_id: u64,
     pub id: u64,
     pub n: usize,
     pub from_file: bool,
-    pub revision: u64,
     /// The object's geometry right after the reset.
     pub geometry: Arc<Vec<CutPath>>,
 }
