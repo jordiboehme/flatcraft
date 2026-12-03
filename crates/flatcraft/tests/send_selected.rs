@@ -275,6 +275,31 @@ fn the_compact_send_has_the_menu_too() {
     assert!(!item_disabled(&h));
 }
 
+/// The compact Send's split button is one row at least a control tall:
+/// both parts share it, and its line keeps the block's gap below it.
+#[test]
+fn the_compact_send_keeps_its_gap_under_the_split_button() {
+    use flatcraft::ui::metrics;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = square_at(&s, "a", 10.0);
+    select(&s, &[a]);
+    let mut h = harness_sized(&dir, s, flatcraft::ui::MIN_WINDOW, 8, |a| a);
+    to_cut(&mut h);
+    h.get_by_label(flatcraft::ui::cut::COMPACT_SEND);
+    let main = h
+        .get_by_role_and_label(Role::Button, "Send to File Output")
+        .rect();
+    let chevron = h.get_by_role_and_label(Role::Button, SEND_MENU).rect();
+    let line = h.get_by_label(flatcraft::ui::cut::READY_FILE).rect();
+    assert_eq!(main.y_range(), chevron.y_range(), "{main:?} {chevron:?}");
+    assert!(main.height() >= metrics::CONTROL - 0.5, "{main:?}");
+    assert!(
+        line.top() >= main.bottom() + metrics::SPACE_4 - 0.5,
+        "{line:?} under {main:?}"
+    );
+}
+
 #[test]
 fn the_left_out_card_puts_the_test_back() {
     let dir = tempfile::tempdir().unwrap();

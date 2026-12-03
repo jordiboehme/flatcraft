@@ -1790,14 +1790,26 @@ pub fn send_button(
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) -> egui::Response {
-    ui.horizontal(|ui| {
-        // The two parts touch: one button to the eye.
-        ui.spacing_mut().item_spacing.x = 0.0;
-        let main = send_main(ui, snap, gate, w - metrics::SPLIT_CHEVRON, t, actions);
-        let filled = gate.is_ok() || selected.is_ok();
-        send_chevron(ui, snap, filled, gate.is_err(), selected, t, actions);
-        main
-    })
+    // The row is as tall as the main part from the start: in the compact
+    // Send's bottom-up layout a row that grows later would grow down,
+    // over the gap to the line under it.
+    let pad = ui.spacing().button_padding.y;
+    let text = ui.text_style_height(&egui::TextStyle::Button);
+    let h = metrics::CONTROL
+        .max(super::ICON_SIZE + 2.0 * pad)
+        .max(text + 2.0 * pad);
+    ui.allocate_ui_with_layout(
+        Vec2::new(w, h),
+        egui::Layout::left_to_right(egui::Align::Center),
+        |ui| {
+            // The two parts touch: one button to the eye.
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let main = send_main(ui, snap, gate, w - metrics::SPLIT_CHEVRON, t, actions);
+            let height = main.rect.height();
+            send_chevron(ui, snap, gate, selected, height, t, actions);
+            main
+        },
+    )
     .inner
 }
 
@@ -1952,19 +1964,21 @@ fn cut_selected_item(
 }
 
 /// The chevron part of the Send button: [`metrics::SPLIT_CHEVRON`] wide,
-/// as tall as the button, joined to the main part. In the cut magenta
-/// while `filled` (Send or Cut selected only can be pressed), else framed
-/// like the plain main part, faded with it while it is `dimmed`. A click
-/// opens the Send menu.
+/// `height` tall (the main part's height), joined to the main part. In
+/// the cut magenta while Send (`gate`) or Cut selected only (`selected`)
+/// can be pressed, else framed like the plain main part and faded with it
+/// while Send cannot be pressed. A click opens the Send menu.
 fn send_chevron(
     ui: &mut Ui,
     snap: &Snapshot,
-    filled: bool,
-    dimmed: bool,
+    gate: Result<(), &'static str>,
     selected: Result<(), &'static str>,
+    height: f32,
     t: &Tokens,
     actions: &mut Vec<Action>,
 ) {
+    let filled = gate.is_ok() || selected.is_ok();
+    let dimmed = gate.is_err();
     let (fill, ink) = t.cut_button();
     let plain = ui.visuals().widgets.inactive;
     let frame = if filled {
@@ -1982,7 +1996,7 @@ fn send_chevron(
             faded: dimmed,
         }
     };
-    let r = super::groups::joined_chevron(ui, SEND_MENU, metrics::CONTROL, frame);
+    let r = super::groups::joined_chevron(ui, SEND_MENU, height, frame);
     // A hairline between the two parts.
     let line = r.rect.shrink2(Vec2::new(0.0, metrics::SPACE_4));
     let colour = if filled { ink } else { t.border };
