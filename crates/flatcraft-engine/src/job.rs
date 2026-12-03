@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use flatcraft_core::document::{CutOptions, Document, GroupId, JobSettings, KeepMode, ObjectId};
 use flatcraft_core::geometry::CutPath;
+use flatcraft_core::shapes::ShapeRef;
 use flatcraft_core::transform::Transform;
 use flatcraft_device::gpgl::{
     CheckedJob, CutSettings, EmitError, EmitPath, EmittedJob, GeometryKind, emit_job,
@@ -553,6 +554,35 @@ pub struct JobObject {
     /// What the hints need of a linked outline; `None` for any other
     /// object.
     pub outline: Option<OutlineFacts>,
+    /// What the hints need of its shape edits; `None` for an object
+    /// without them.
+    pub shapes: Option<ShapeFacts>,
+}
+
+/// The shape edits of an object as the hints read them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShapeFacts {
+    /// How many shapes and holes are hidden themselves (one held by a
+    /// hidden one is not counted again).
+    pub hidden: usize,
+    /// The shapes and holes whose edits make lines cross, or a hole leave
+    /// its shape, where the base did not; sorted.
+    pub crossing: Vec<ShapeRef>,
+}
+
+impl ShapeFacts {
+    fn of(o: &flatcraft_core::document::Object) -> Option<Self> {
+        let shapes = o.shapes.as_ref()?;
+        Some(Self {
+            hidden: shapes.hidden(),
+            crossing: shapes
+                .basis
+                .0
+                .as_ref()
+                .map(|b| b.crossing.clone())
+                .unwrap_or_default(),
+        })
+    }
 }
 
 /// A linked outline as the hints read it: what it is made from and what
@@ -615,6 +645,7 @@ impl PartialEq for JobObject {
             && self.unit == other.unit
             && self.test_pattern == other.test_pattern
             && self.outline == other.outline
+            && self.shapes == other.shapes
     }
 }
 
@@ -1020,6 +1051,7 @@ impl JobInput {
                 unit: tops.get(&o.id).copied().unwrap_or(o.id),
                 test_pattern: o.test_pattern.clone(),
                 outline: OutlineFacts::of(doc, o),
+                shapes: ShapeFacts::of(o),
             })
             .collect()
     }

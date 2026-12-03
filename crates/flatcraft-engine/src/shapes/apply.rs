@@ -4,7 +4,8 @@
 
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::shapes::{ShapeEdit, ShapeIndex, ShapeRef, is_identity};
-use kurbo::{Affine, BezPath};
+use flatcraft_path::containment::point_in_ring;
+use kurbo::{Affine, BezPath, Point, Rect};
 
 use super::index::subpaths;
 
@@ -51,7 +52,9 @@ pub struct Applied {
     pub ring_map: Vec<Vec<usize>>,
     /// One path per hidden ring, placed, in base order.
     pub hidden: Vec<CutPath>,
-    /// The shapes whose lines cross after the edits.
+    /// The shapes and holes whose edits make lines cross, or a hole leave
+    /// its shape or come into another one, where the base did not
+    /// ([`crossing`]).
     pub crossing: Vec<ShapeRef>,
 }
 
@@ -117,7 +120,162 @@ pub fn apply(base: &[CutPath], index: &ShapeIndex, edits: &[ShapeEdit]) -> Appli
             out.ring_map.push(map);
         }
     }
+    out.crossing = crossing(index, edits);
     out
+}
+
+/// One shown ring as [`crossing`] reads it: placed, with its box.
+struct Placed {
+    ring: usize,
+    affine: Affine,
+    points: Vec<Point>,
+    bounds: Rect,
+}
+
+/// The shapes and holes whose edits change how the shown rings of the
+/// object meet, from the flattened rings, in local mm:
+///
+/// - two rings whose lines cross now where the base's did not;
+/// - a hole whose first point is no longer in its shape's outer ring, or
+///   now in another outer ring (or no longer in one it was in).
+///
+/// Only pairs placed differently are tested (the same placement keeps the
+/// base's answer), boxes first. Of each such pair, the rings whose own
+/// edits place them apart are named: the edits the two do not share. A
+/// point on a line counts as no change. Sorted, each once.
+pub fn crossing(index: &ShapeIndex, edits: &[ShapeEdit]) -> Vec<ShapeRef> {
+    if edits.is_empty() {
+        return Vec::new();
+    }
+    let shown: Vec<Placed> = (0..index.rings.len())
+        .filter(|&r| !is_hidden(index, edits, r) && !index.rings[r].flat.is_empty())
+        .map(|r| {
+            let affine = placed_affine(index, edits, r);
+            let points: Vec<Point> = index.rings[r].flat.iter().map(|p| affine * *p).collect();
+            let bounds = bounds_of(&points);
+            Placed {
+                ring: r,
+                affine,
+                points,
+                bounds,
+            }
+        })
+        .collect();
+
+    let mut named = Vec::new();
+    for (i, a) in shown.iter().enumerate() {
+        for b in &shown[i + 1..] {
+            if a.affine == b.affine || !a.bounds.overlaps(b.bounds) {
+                continue;
+            }
+            let ring = |p: &Placed| &index.rings[p.ring];
+            if lines_cross(&a.points, ring(a).closed, &b.points, ring(b).closed)
+                && !lines_cross(&ring(a).flat, ring(a).closed, &ring(b).flat, ring(b).closed)
+            {
+                named.extend(apart(index, edits, a.ring, b.ring));
+            }
+        }
+    }
+
+    // Holes against the outer rings: does the first point lie in it now,
+    // and did it in the base? `None` on a line, where the answer is open;
+    // a point well outside the box is outside.
+    let inside = |p: Point, ring: &[Point], b: Rect| {
+        if b.inflate(1.0, 1.0).contains(p) {
+            point_in_ring(p, ring)
+        } else {
+            Some(false)
+        }
+    };
+    let outer = |p: &&Placed| {
+        let r = &index.rings[p.ring];
+        r.closed && !r.hole && r.flat.len() > 2
+    };
+    for h in shown.iter().filter(|p| index.rings[p.ring].hole) {
+        let first = h.points[0];
+        let base_first = index.rings[h.ring].flat[0];
+        for o in shown.iter().filter(outer) {
+            if o.affine == h.affine {
+                continue;
+            }
+            let base = &index.rings[o.ring];
+            let (Some(now), Some(was)) = (
+                inside(first, &o.points, o.bounds),
+                inside(base_first, &base.flat, base.bounds),
+            ) else {
+                continue;
+            };
+            if now != was {
+                named.extend(apart(index, edits, h.ring, o.ring));
+            }
+        }
+    }
+
+    named.sort();
+    named.dedup();
+    named
+}
+
+/// The rings with an edit that places `a` and `b` apart: those holding (or
+/// being) one of the two but not the other, whose edit moves, scales or
+/// turns. An edit both share moves them together.
+fn apart(index: &ShapeIndex, edits: &[ShapeEdit], a: usize, b: usize) -> Vec<ShapeRef> {
+    let chain = |r: usize| {
+        let mut c = index.holders(r);
+        c.push(r);
+        c
+    };
+    let (ca, cb) = (chain(a), chain(b));
+    ca.iter()
+        .filter(|r| !cb.contains(r))
+        .chain(cb.iter().filter(|r| !ca.contains(r)))
+        .filter(|&&r| edit_of(index, edits, r).is_some_and(|e| !is_identity(&e.affine)))
+        .map(|&r| index.ref_of(r))
+        .collect()
+}
+
+fn bounds_of(points: &[Point]) -> Rect {
+    points
+        .iter()
+        .fold(Rect::from_points(points[0], points[0]), |b, p| {
+            b.union_pt(*p)
+        })
+}
+
+/// The segments of a flattened ring, with the closing one when closed.
+fn segments(points: &[Point], closed: bool) -> impl Iterator<Item = (Point, Point)> + '_ {
+    let closing = (closed && points.len() > 2).then(|| (points[points.len() - 1], points[0]));
+    points.windows(2).map(|w| (w[0], w[1])).chain(closing)
+}
+
+/// True if a line of `a` crosses a line of `b`: each meets the other's
+/// line on both of its sides. Lines that only touch or run along each
+/// other do not cross. Only segments within the other's box are tested.
+fn lines_cross(a: &[Point], a_closed: bool, b: &[Point], b_closed: bool) -> bool {
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    let (box_a, box_b) = (bounds_of(a), bounds_of(b));
+    let near = |s: &(Point, Point), other: Rect| Rect::from_points(s.0, s.1).overlaps(other);
+    let sa: Vec<_> = segments(a, a_closed).filter(|s| near(s, box_b)).collect();
+    if sa.is_empty() {
+        return false;
+    }
+    let sb: Vec<_> = segments(b, b_closed).filter(|s| near(s, box_a)).collect();
+    sa.iter().any(|&(p, q)| {
+        let sp = Rect::from_points(p, q);
+        sb.iter()
+            .any(|&(r, t)| sp.overlaps(Rect::from_points(r, t)) && segments_cross(p, q, r, t))
+    })
+}
+
+/// True if the segments `p`-`q` and `r`-`t` cross at one point inside
+/// both.
+fn segments_cross(p: Point, q: Point, r: Point, t: Point) -> bool {
+    let side = |a: Point, b: Point, c: Point| (b - a).cross(c - a);
+    let (d1, d2) = (side(r, t, p), side(r, t, q));
+    let (d3, d4) = (side(p, q, r), side(p, q, t));
+    d1 * d2 < 0.0 && d3 * d4 < 0.0
 }
 
 /// `edits` without the shown ones that change nothing.

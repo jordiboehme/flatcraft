@@ -281,6 +281,7 @@ fn tile_objects(offsets_mm: &[f64], origin: Point) -> Result<Vec<JobObject>, Com
                 unit: id,
                 test_pattern: None,
                 outline: None,
+                shapes: None,
             }
         })
         .collect())

@@ -101,11 +101,18 @@ pub enum Code {
     /// The band of a two-sided outline is narrower than the blade cuts
     /// cleanly. Information only.
     OffsetBandThin,
+    /// Shapes inside an object whose edits make their lines cross, or move
+    /// a hole out of its shape, where the file did not: the cut gives
+    /// extra pieces.
+    ShapesCross,
+    /// Shapes inside an object that are hidden, so not cut. Information
+    /// only.
+    ShapesHidden,
 }
 
 impl Code {
     /// Every code, in the order the tool description lists them.
-    pub const ALL: [Code; 29] = [
+    pub const ALL: [Code; 31] = [
         Code::OpenPaths,
         Code::Hairline,
         Code::BelowMinFeature,
@@ -135,6 +142,8 @@ impl Code {
         Code::OffsetVanished,
         Code::OffsetPartsLost,
         Code::OffsetBandThin,
+        Code::ShapesCross,
+        Code::ShapesHidden,
     ];
 
     /// The code as agents see it, like `open_paths`.
@@ -169,6 +178,8 @@ impl Code {
             Code::OffsetVanished => "offset_vanished",
             Code::OffsetPartsLost => "offset_parts_lost",
             Code::OffsetBandThin => "offset_band_thin",
+            Code::ShapesCross => "shapes_cross",
+            Code::ShapesHidden => "shapes_hidden",
         }
     }
 
@@ -204,6 +215,8 @@ impl Code {
             Code::OffsetVanished => "Outline is empty",
             Code::OffsetPartsLost => "Parts without an outline",
             Code::OffsetBandThin => "Thin band",
+            Code::ShapesCross => "Shapes cross",
+            Code::ShapesHidden => "Hidden shapes",
         }
     }
 
@@ -1133,6 +1146,7 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
         issues.extend(area_issue(o, b, area, &shared));
     }
     issues.extend(outline_issues(o, limits));
+    issues.extend(shapes_issues(o, &shared));
     if o.keep == KeepMode::Stencil && !input.material.backing {
         let n = islands(input.cut_geometry().pieces(o.id), limits.tolerance_mm);
         if n > 0 {
@@ -1456,6 +1470,67 @@ fn outline_issues(o: &JobObject, limits: &Limits) -> Vec<Issue> {
                 mm(limits.min_feature_mm)
             ),
             fixes: Vec::new(),
+        });
+    }
+    out
+}
+
+/// The hint of [`Code::ShapesCross`].
+pub const SHAPES_CROSS_HINT: &str = "Where lines cross, the blade cuts both and the bits in between come out as extra pieces. A hole moved out of its shape comes out as a piece. Move the shape back, or reset it.";
+
+/// The hint of [`Code::ShapesHidden`].
+pub const SHAPES_HIDDEN_HINT: &str = "Hidden shapes are not cut. Show them again if you need them.";
+
+/// The hints of an object with shape edits: shapes that cross after the
+/// edits, and hidden shapes. Linked copies share their shapes, so each
+/// names every member (`shared`) once.
+fn shapes_issues(o: &JobObject, shared: &[u64]) -> Vec<Issue> {
+    let Some(f) = &o.shapes else {
+        return Vec::new();
+    };
+    let name = quoted(&o.name);
+    let id = o.id.0;
+    let mut out = Vec::new();
+    if !f.crossing.is_empty() {
+        out.push(Issue {
+            code: Code::ShapesCross,
+            severity: Severity::Warning,
+            object_ids: shared.to_vec(),
+            paths: f.crossing.len(),
+            message: format!("Shapes of {name} cross after your edits."),
+            hint: SHAPES_CROSS_HINT.into(),
+            fixes: vec![Fix {
+                label: "Reset these shapes".into(),
+                description: format!(
+                    "Puts the shapes whose edits cross back where, how big and how turned the file has them.{}",
+                    shared_note(shared)
+                ),
+                command: "shape.reset".into(),
+                args: json!({ "id": id, "shapes": f.crossing }),
+            }],
+        });
+    }
+    if f.hidden > 0 {
+        out.push(Issue {
+            code: Code::ShapesHidden,
+            severity: Severity::Info,
+            object_ids: shared.to_vec(),
+            paths: f.hidden,
+            message: if f.hidden == 1 {
+                format!("1 shape of {name} is hidden.")
+            } else {
+                format!("{} shapes of {name} are hidden.", f.hidden)
+            },
+            hint: SHAPES_HIDDEN_HINT.into(),
+            fixes: vec![Fix {
+                label: "Show them".into(),
+                description: format!(
+                    "Shows every hidden shape of this object again, so it is cut again.{}",
+                    shared_note(shared)
+                ),
+                command: "shape.show".into(),
+                args: json!({ "id": id }),
+            }],
         });
     }
     out
