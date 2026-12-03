@@ -185,20 +185,20 @@ impl OffsetPreview {
         }
     }
 
-    /// Starts the waiting job: at once when none runs, else after leaving
-    /// the running one (of an older key) to finish, unless too many left
-    /// ones still run.
+    /// Starts the waiting job, after leaving the running one (of an older
+    /// key) to finish, unless too many left ones still run: then it waits,
+    /// and the running one still lands.
     fn pump(&mut self) {
         self.left.retain(|ended| !ended.load(Ordering::SeqCst));
         if self.queued.is_none() {
             return;
         }
-        if self.running.is_some() {
-            if self.left.len() >= MAX_LEFT {
-                return;
-            }
-            self.leave_running();
+        // Counted whether a job runs or not: a job left when values went
+        // back to the shown ones still runs too.
+        if self.left.len() + usize::from(self.running.is_some()) > MAX_LEFT {
+            return;
         }
+        self.leave_running();
         let (Some((key, inputs)), Some(ctx)) = (self.queued.take(), self.ctx.clone()) else {
             return;
         };
@@ -329,8 +329,12 @@ pub fn inputs(snap: &Snapshot, p: &ArrangePanel) -> Option<Vec<Input>> {
 
 /// The originals the open Offset card leaves uncut (its Cut the original
 /// too is off): they are drawn faint, as they will be. Empty for another
-/// card.
-pub fn greyed(snap: &Snapshot, p: &ArrangePanel) -> Vec<u64> {
+/// card, while Offset is dimmed, and when the preview of these values
+/// has no outline (OK is dimmed then).
+pub fn greyed(snap: &Snapshot, p: &ArrangePanel, preview: &OffsetPreview) -> Vec<u64> {
+    if p.kind.tool().blocked(snap).is_some() || key(snap, p).is_some_and(|k| empty(preview, &k)) {
+        return Vec::new();
+    }
     match offset_params(snap, p) {
         Some((_, op)) if !op.cut_original => {
             plans(snap, op.one_outline).into_iter().flatten().collect()
@@ -359,8 +363,12 @@ pub fn card_state(
     } else {
         preview.ask(ctx, k.clone(), Vec::new());
     }
-    let empty = preview
-        .shown(&k)
-        .is_some_and(|(o, exact)| exact && !o.is_empty() && o.iter().all(|x| x.is_empty()));
-    (preview.busy(), empty)
+    (preview.busy(), empty(preview, &k))
+}
+
+/// The preview of `key` itself is made, and none of its outlines is left.
+fn empty(preview: &OffsetPreview, key: &PreviewKey) -> bool {
+    preview
+        .shown(key)
+        .is_some_and(|(o, exact)| exact && !o.is_empty() && o.iter().all(|x| x.is_empty()))
 }

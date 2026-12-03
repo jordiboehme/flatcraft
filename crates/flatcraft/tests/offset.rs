@@ -914,6 +914,11 @@ fn the_card_says_working_it_out_and_keeps_the_last_preview_meanwhile() {
     assert!(app(&h).ui.prepare.offset_preview.busy());
     assert!(painted_texts(&h).iter().any(|t| t == WORKING));
     assert_eq!(accent_rings(&h), 0, "nothing to show yet");
+    assert_eq!(
+        app(&h).ui.prepare.canvas_drawn.faint,
+        1,
+        "the original is faint from the start"
+    );
     go.store(true, Ordering::SeqCst);
     wait_for_workers(&mut h);
     assert!(!painted_texts(&h).iter().any(|t| t == WORKING));
@@ -1006,4 +1011,53 @@ fn the_originals_are_faint_while_the_card_is_open_unless_cut_too() {
     wait_for_workers(&mut h);
     assert_eq!(app(&h).ui.prepare.canvas_drawn.faint, 0, "cut too");
     assert_eq!(accent_rings(&h), 1);
+}
+
+#[test]
+fn going_back_and_forth_between_values_never_piles_up_jobs() {
+    use flatcraft::ui::offset_preview::{OffsetPreview, PreviewKey};
+    use flatcraft_core::offset::{Corners, Side};
+    use flatcraft_engine::offset::{Input, Outline, Params};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let go = Arc::new(AtomicBool::new(true));
+    let gate = go.clone();
+    let mut p = OffsetPreview::default();
+    p.set_outliner(move |_: &Input| {
+        while !gate.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        Arc::new(Outline {
+            rings: Vec::new(),
+            parts_lost: 0,
+        })
+    });
+    let input = Input {
+        area: vec![vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]],
+        lines: Vec::new(),
+        params: Params {
+            distance_mm: 1.0,
+            side: Side::Outside,
+            corners: Corners::Round,
+            fill_holes: true,
+        },
+    };
+    let key = |v: &str| -> PreviewKey { (1, 1, vec![7], v.into()) };
+    let ctx = egui::Context::default();
+    p.ask(&ctx, key("shown"), vec![input.clone()]);
+    let start = std::time::Instant::now();
+    while p.busy() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        p.poll();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(p.started, 1);
+    // A slow shape: a switch flipped on and back off, again and again.
+    go.store(false, Ordering::SeqCst);
+    for _ in 0..5 {
+        p.ask(&ctx, key("flipped"), vec![input.clone()]);
+        p.ask(&ctx, key("shown"), vec![input.clone()]);
+    }
+    assert_eq!(p.started, 4, "at most three jobs run at once");
+    go.store(true, Ordering::SeqCst);
 }

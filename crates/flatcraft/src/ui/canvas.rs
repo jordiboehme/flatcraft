@@ -1340,10 +1340,9 @@ pub fn show(
         .as_ref()
         .and_then(|p| super::offset_preview::key(snap, p))
         .and_then(|k| st.offset_preview.shown(&k).map(|(o, _)| o.to_vec()));
-    let uncut = match (&offset_rings, st.panel.as_ref()) {
-        (Some(_), Some(p)) => super::offset_preview::greyed(snap, p),
-        _ => Vec::new(),
-    };
+    let uncut = st.panel.as_ref().map_or_else(Vec::new, |p| {
+        super::offset_preview::greyed(snap, p, &st.offset_preview)
+    });
     st.canvas_drawn = draw_objects(
         &painter,
         snap,
