@@ -1067,6 +1067,10 @@ impl Tool {
         match self.act {
             Act::Ungroup if !ungroup_plan(snap, ids).dissolve.is_empty() => self.description,
             Act::Ungroup if !ungroup_plan(snap, ids).release.is_empty() => RELEASE_CARD,
+            // Inside an object they work on the picked shapes.
+            Act::Delete if snap.inside.is_some() => super::inside::DELETE_INSIDE,
+            Act::RotateLeft if snap.inside.is_some() => super::inside::ROTATE_LEFT_INSIDE,
+            Act::RotateRight if snap.inside.is_some() => super::inside::ROTATE_RIGHT_INSIDE,
             _ => self.description,
         }
     }
@@ -1164,6 +1168,12 @@ impl Tool {
                 if snap.inside.is_some() && super::inside::picks(snap).is_none() =>
             {
                 Some(super::inside::DELETE_PICK_FIRST)
+            }
+            // Inside an object they turn the picked shapes.
+            Act::RotateLeft | Act::RotateRight
+                if snap.inside.is_some() && super::inside::picks(snap).is_none() =>
+            {
+                Some(super::inside::PICK_FIRST)
             }
             Act::Duplicate | Act::Delete | Act::MoveCopy | Act::Align(_, AlignTo::Area) => {
                 (n == 0).then_some(SELECT)

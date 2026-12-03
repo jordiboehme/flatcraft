@@ -56,6 +56,20 @@ pub const FLAT_HEIGHT: &str = "This shape is a flat line, so it has no height to
 /// Why W is dimmed for a picked flat line standing up.
 pub const FLAT_WIDTH: &str = "This shape is a flat line, so it has no width to set.";
 
+/// Why the Position and size fields, Keep aspect and Rotate -90/+90 wait
+/// inside an object with nothing picked.
+pub const PICK_FIRST: &str =
+    "Inside an object, these work on the picked shapes. Click a shape to pick it first.";
+
+/// The card of Delete inside an object.
+pub const DELETE_INSIDE: &str = "Inside an object: hide the picked shapes. They are not cut, and Show all on the banner brings them back.";
+
+/// The card of Rotate -90 inside an object.
+pub const ROTATE_LEFT_INSIDE: &str = "Inside an object: a quarter turn anticlockwise of the picked shapes, about the middle of their box. With Each object on, every shape turns about its own centre.";
+
+/// The card of Rotate +90 inside an object.
+pub const ROTATE_RIGHT_INSIDE: &str = "Inside an object: a quarter turn clockwise of the picked shapes, about the middle of their box. With Each object on, every shape turns about its own centre.";
+
 /// Why Delete waits inside an object with nothing picked.
 pub const DELETE_PICK_FIRST: &str =
     "Inside an object, Delete hides the picked shapes. Click a shape to pick it first.";

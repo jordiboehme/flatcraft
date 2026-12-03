@@ -1592,3 +1592,82 @@ fn snap_is_dimmed_inside_with_its_reason() {
     let node = h.get_by_role_and_label(Role::CheckBox, "Snap");
     assert!(!egui_kittest::kittest::NodeT::accesskit_node(&node).is_disabled());
 }
+
+#[test]
+fn with_nothing_picked_the_shape_controls_wait_and_say_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, mut h) = inside_rig(&dir);
+    let fields = [
+        "X (mm)",
+        "Y (mm)",
+        "Width (mm)",
+        "Height (mm)",
+        "Scale (%)",
+        "Angle (degrees)",
+    ];
+    let buttons = ["Rotate -90", "Rotate +90"];
+    for label in fields {
+        assert!(disabled(&h, label), "{label}");
+        assert!(card_says(&mut h, label, inside::PICK_FIRST), "{label}");
+    }
+    let lock = h.get_by_role_and_label(Role::CheckBox, "Keep aspect");
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&lock).is_disabled());
+    assert!(card_says(&mut h, "Keep aspect", inside::PICK_FIRST));
+    let steps = undo_len(&s);
+    for label in buttons {
+        assert!(disabled(&h, label), "{label}");
+        assert!(card_says(&mut h, label, inside::PICK_FIRST), "{label}");
+        h.get_by_role_and_label(Role::Button, label).click();
+        h.run_plan();
+    }
+    assert_eq!(undo_len(&s), steps);
+    assert!(
+        snap(&mut h)
+            .inside
+            .unwrap()
+            .view
+            .angle_of(&[shape(1)])
+            .unwrap()
+            .abs()
+            < 1e-9
+    );
+
+    // A pick: they work, and their cards say what they do inside.
+    {
+        let p = at(&h, &s, donkey, ISLAND.0, ISLAND.1);
+        click_with(&mut h, p, Modifiers::NONE);
+    }
+    for label in fields.into_iter().chain(buttons) {
+        assert!(!disabled(&h, label), "{label}");
+    }
+    assert!(card_says(&mut h, "Rotate +90", inside::ROTATE_RIGHT_INSIDE));
+    assert!(card_says(&mut h, "Rotate -90", inside::ROTATE_LEFT_INSIDE));
+    assert!(card_says(&mut h, "Delete", inside::DELETE_INSIDE));
+}
+
+#[test]
+fn the_delete_button_inside_hides_the_picked_shape() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, mut h) = inside_rig(&dir);
+    {
+        let p = at(&h, &s, donkey, ISLAND.0, ISLAND.1);
+        click_with(&mut h, p, Modifiers::NONE);
+    }
+    let steps = undo_len(&s);
+    h.get_by_role_and_label(Role::Button, "Delete").click();
+    h.run_plan();
+    assert_eq!(undo_len(&s), steps + 1);
+    let reply = shapes_reply(&s, donkey);
+    assert_eq!(reply["shapes"][1]["hidden"], true);
+    assert_eq!(reply["shapes"][0]["hidden"], false);
+    assert_eq!(inside_id(&h), Some(donkey));
+}
+
+#[test]
+fn snap_to_is_dimmed_inside_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, _donkey, mut h) = inside_rig(&dir);
+    let chevron = h.get_by_role_and_label(Role::Button, "Snap to");
+    assert!(egui_kittest::kittest::NodeT::accesskit_node(&chevron).is_disabled());
+    assert!(card_says(&mut h, "Snap to", inside::DIM_SNAP));
+}

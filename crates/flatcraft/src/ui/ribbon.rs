@@ -231,13 +231,16 @@ const SELECT_FIRST: &str = "Select something first.";
 /// linked outline takes its size from its original: W, H and % are
 /// dimmed, it still moves and turns. Inside an object, the picked shapes
 /// take every value but the height of a flat line lying across, or the
-/// width of one standing up.
+/// width of one standing up; with nothing picked every field waits.
 pub fn field_why(field: SizeField, snap: &Snapshot) -> Option<&'static str> {
     if snap.selection.is_empty() {
         return Some(SELECT_FIRST);
     }
-    if super::inside::picks(snap).is_some() {
-        return super::inside::field_why(field, snap);
+    if snap.inside.is_some() {
+        return match super::inside::picks(snap) {
+            Some(_) => super::inside::field_why(field, snap),
+            None => Some(super::inside::PICK_FIRST),
+        };
     }
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
     if let Some(why) = snap.pattern_why(&ids) {
@@ -1464,7 +1467,11 @@ pub fn keep_aspect(
     } else {
         Setting::KeepAspect
     };
-    let why = pattern
+    // Inside an object it works on the picked shapes: none, it waits.
+    let waits = (snap.inside.is_some() && super::inside::picks(snap).is_none())
+        .then_some(super::inside::PICK_FIRST);
+    let why = waits
+        .or(pattern)
         .or_else(|| outline_why(snap))
         .or(forced)
         .or((!any).then_some(SELECT_FIRST));
@@ -1621,7 +1628,8 @@ fn snap_switch(ui: &mut Ui, mode: Mode, cx: &mut Cx) {
     ui.spacing_mut().item_spacing.x = 0.0;
     draw_switch(ui, cx);
     ui.spacing_mut().item_spacing.x = gap;
-    let r = groups::compact_chevron(ui, "Snap to", true);
+    let why = cx.st.inside.is_some().then_some(super::inside::DIM_SNAP);
+    let r = groups::compact_chevron(ui, "Snap to", why.is_none());
     let line = r.rect.shrink2(egui::vec2(0.0, metrics::SPACE_4));
     let border = Tokens::of(ui.visuals()).border;
     ui.painter().vline(
@@ -1629,7 +1637,7 @@ fn snap_switch(ui: &mut Ui, mode: Mode, cx: &mut Cx) {
         line.y_range(),
         egui::Stroke::new(metrics::HAIRLINE, border),
     );
-    groups::card(&r, "Snap to", Setting::SnapTo.card(), None, false);
+    groups::card(&r, "Snap to", Setting::SnapTo.card(), why, false);
     // Ticking a target keeps the popup open, so several can be picked in a
     // row.
     egui::Popup::menu(&r)
