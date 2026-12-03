@@ -147,10 +147,11 @@ pub struct ViewCache {
     hidden: usize,
     /// Finds the picks' rings by key in [`Self::view`]'s rings.
     finder: Arc<RingFinder>,
-    /// The last picks found again: the keys asked for, the ones found and
-    /// their references. Kept while the base rings stay the same, as
-    /// after a shape edit; found again when the picks or the rings change.
-    found: Option<(Vec<RingKey>, Vec<RingKey>, Vec<ShapeRef>)>,
+    /// The last picks found again: the keys of the rings found (the
+    /// picks hold these from then on) and their references. Kept while
+    /// the base rings stay the same, as after a shape edit; found again
+    /// when the picks or the rings change.
+    found: Option<(Vec<RingKey>, Vec<ShapeRef>)>,
     builds: usize,
 }
 
@@ -321,22 +322,25 @@ pub fn view_now(
     let o = doc.get(ObjectId(i.id))?;
     let (view, ghosts, edited, hidden) = view_for(cache, doc_id, o)?;
     let c = cache.as_mut()?;
-    let (kept, picked) = match &c.found {
-        Some((asked, kept, refs)) if *asked == i.picked => (kept.clone(), refs.clone()),
+    let picked = match &c.found {
+        Some((keys, refs)) if *keys == i.picked => refs.clone(),
         _ => {
             let mut kept = Vec::new();
             let mut refs = Vec::new();
             for key in &i.picked {
                 if let Some(ring) = c.finder.find(key, &view.index) {
-                    kept.push(*key);
+                    // The found ring's own key: a later change is measured
+                    // from where the ring is now, so small shifts do not
+                    // add up.
+                    kept.push(view.index.rings[ring].key);
                     refs.push(view.index.ref_of(ring));
                 }
             }
-            c.found = Some((i.picked.clone(), kept.clone(), refs.clone()));
-            (kept, refs)
+            i.picked = kept.clone();
+            c.found = Some((kept, refs.clone()));
+            refs
         }
     };
-    i.picked = kept;
     let groups: Vec<(u64, String)> = tree
         .ancestors(o.id)
         .iter()

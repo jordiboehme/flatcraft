@@ -2796,6 +2796,33 @@ fn the_not_now_card_is_true_for_an_unchanged_file() {
     h.get_by_label(prepare::RELOAD_NOT_NOW_HINT);
 }
 
+/// After a reload that shifts a shape a little, a pick holds the key of
+/// the ring it was found on, so later shifts are measured from there.
+#[test]
+fn a_pick_found_again_takes_the_new_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let (donkey, file) = file_donkey(&dir, &s);
+    let mut h = rig(&dir, &s, donkey);
+    go_inside(&mut h, &s, donkey);
+    press(&mut h, Modifiers::COMMAND, Key::A);
+    let all = picked(&mut h);
+    assert_eq!(all.len(), 3);
+
+    std::fs::write(&file, DONKEY.replace("M60 10L75 10", "M60 10.1L75 10.1")).unwrap();
+    reload_tool(&mut h);
+    wait_for_long(&mut h);
+    assert_eq!(inside_id(&h), Some(donkey));
+    let view = snap(&mut h).inside.unwrap();
+    assert_eq!(view.picked, all);
+    let keys: Vec<_> = view
+        .picked
+        .iter()
+        .map(|r| view.view.index.rings[view.view.index.ring_of(*r).unwrap()].key)
+        .collect();
+    assert_eq!(app(&h).ui.prepare.inside.as_ref().unwrap().picked, keys);
+}
+
 #[test]
 fn reload_inside_keeps_the_object_inside() {
     let dir = tempfile::tempdir().unwrap();
