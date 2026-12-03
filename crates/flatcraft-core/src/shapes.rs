@@ -22,15 +22,19 @@ pub fn is_identity(a: &[f64; 6]) -> bool {
 
 /// Which ring of the base geometry an edit belongs to, found again after a
 /// retrace or reload by kind, place and size. All in the object's local mm.
+/// The numbers are read leniently, as [`ShapeEdit::affine`].
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct RingKey {
     pub hole: bool,
     pub closed: bool,
     /// The area centroid of a closed ring, the box centre of an open one.
+    #[serde(default = "not_finite", deserialize_with = "lenient_numbers")]
     pub centre_mm: [f64; 2],
     /// The box width and height.
+    #[serde(default = "not_finite", deserialize_with = "lenient_numbers")]
     pub size_mm: [f64; 2],
     /// The area in mm² of a closed ring, the length in mm of an open one.
+    #[serde(default = "not_finite_one", deserialize_with = "lenient_number")]
     pub measure: f64,
 }
 
@@ -49,10 +53,10 @@ impl RingKey {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ShapeEdit {
     pub ring: RingKey,
-    /// kurbo's six coefficients. Read leniently, so a damaged number does
-    /// not stop a project from opening: it reads as not finite and
-    /// [`ShapeEdits::check`] drops the edit.
-    #[serde(deserialize_with = "lenient_affine")]
+    /// kurbo's six coefficients. Read leniently, so a damaged or missing
+    /// number does not stop a project from opening: it reads as not finite
+    /// and [`ShapeEdits::check`] drops the edit.
+    #[serde(default = "not_finite", deserialize_with = "lenient_numbers")]
     pub affine: [f64; 6],
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden: bool,
@@ -101,16 +105,17 @@ impl ShapeEdits {
         self.edits.iter().filter(|e| e.hidden).count()
     }
 
-    /// How many edits move, scale or turn their ring.
+    /// How many shown edits move, scale or turn their ring; a hidden one
+    /// counts as hidden only.
     pub fn moved(&self) -> usize {
         self.edits
             .iter()
-            .filter(|e| !is_identity(&e.affine))
+            .filter(|e| !e.hidden && !is_identity(&e.affine))
             .count()
     }
 }
 
-/// A number of an affine as a project file may hold it: a number, or a
+/// A number as a project file may hold it: a number, or a
 /// damaged value that reads as not finite.
 #[derive(Deserialize)]
 #[serde(untagged)]
@@ -134,25 +139,40 @@ impl LenientNumber {
     }
 }
 
-/// Six numbers, or `NaN`s where the value is damaged: a string ("NaN",
+/// `N` numbers, or `NaN`s where the value is damaged: a string ("NaN",
 /// "inf", "-inf", anything else reads as NaN), `null`, or a list of another
 /// length.
-fn lenient_affine<'de, D: Deserializer<'de>>(d: D) -> Result<[f64; 6], D::Error> {
+fn lenient_numbers<'de, D: Deserializer<'de>, const N: usize>(d: D) -> Result<[f64; N], D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
     enum List {
         List(Vec<LenientNumber>),
         Other(serde::de::IgnoredAny),
     }
-    let mut out = [f64::NAN; 6];
+    let mut out = not_finite();
     if let List::List(numbers) = List::deserialize(d)?
-        && numbers.len() == 6
+        && numbers.len() == N
     {
         for (slot, n) in out.iter_mut().zip(numbers) {
             *slot = n.value();
         }
     }
     Ok(out)
+}
+
+/// One number, `NaN` where it is damaged (see [`lenient_numbers`]).
+fn lenient_number<'de, D: Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    Ok(LenientNumber::deserialize(d)?.value())
+}
+
+/// What a missing list of numbers reads as.
+fn not_finite<const N: usize>() -> [f64; N] {
+    [f64::NAN; N]
+}
+
+/// What a missing number reads as.
+fn not_finite_one() -> f64 {
+    f64::NAN
 }
 
 /// A shape or one of its holes as agents name it: 1-based numbers, shapes
@@ -216,11 +236,9 @@ impl ShapeIndex {
     pub fn ref_of(&self, ring: usize) -> ShapeRef {
         let r = &self.rings[ring];
         let hole = r.hole.then(|| {
-            self.shapes[r.shape]
-                .holes
-                .iter()
-                .position(|&h| h == ring)
-                .map_or(0, |p| p + 1)
+            let at = self.shapes[r.shape].holes.iter().position(|&h| h == ring);
+            debug_assert!(at.is_some(), "hole ring {ring} is not in its shape's holes");
+            at.map_or(0, |p| p + 1)
         });
         ShapeRef {
             shape: r.shape + 1,

@@ -89,7 +89,12 @@ fn counts_and_the_kurbo_affine() {
         affine: [2.0, 0.0, 0.0, 2.0, 0.0, 0.0],
         hidden: true,
     });
-    assert_eq!(e.moved(), 2);
+    e.edits.push(ShapeEdit {
+        ring: key(30.0),
+        affine: [1.0, 0.0, 0.0, 1.0, 4.0, 0.0],
+        hidden: false,
+    });
+    assert_eq!(e.moved(), 2, "a hidden edit is not counted as moved");
     assert_eq!(e.hidden(), 2);
     assert_eq!(
         e.edits[0].affine(),
@@ -126,6 +131,45 @@ fn a_broken_affine_reads_as_not_finite_and_check_refuses_it() {
     .unwrap();
     assert_eq!(edit.affine[4], f64::INFINITY);
     assert_eq!(edit.affine[5], f64::NEG_INFINITY);
+}
+
+#[test]
+fn a_missing_affine_or_a_damaged_key_reads_as_not_finite() {
+    let ring = r#"{"hole":false,"closed":true,"centre_mm":[0,0],"size_mm":[1,1],"measure":1}"#;
+    let edit: ShapeEdit = serde_json::from_str(&format!(r#"{{"ring":{ring},"hidden":true}}"#))
+        .expect("a missing affine does not fail the open");
+    assert!(edit.affine.iter().all(|v| v.is_nan()));
+    for (bad, what) in [
+        (
+            r#"{"hole":false,"closed":true,"size_mm":[1,1],"measure":1}"#,
+            "no centre",
+        ),
+        (
+            r#"{"hole":false,"closed":true,"centre_mm":[0,null],"size_mm":[1,1],"measure":1}"#,
+            "a null in the centre",
+        ),
+        (
+            r#"{"hole":false,"closed":true,"centre_mm":[0,0],"size_mm":"x","measure":1}"#,
+            "a size that is no list",
+        ),
+        (
+            r#"{"hole":false,"closed":true,"centre_mm":[0,0],"size_mm":[1],"measure":1}"#,
+            "a short size",
+        ),
+        (
+            r#"{"hole":false,"closed":true,"centre_mm":[0,0],"size_mm":[1,1]}"#,
+            "no measure",
+        ),
+        (
+            r#"{"hole":false,"closed":true,"centre_mm":[0,0],"size_mm":[1,1],"measure":null}"#,
+            "a null measure",
+        ),
+    ] {
+        let text = format!(r#"{{"edits":[{{"ring":{bad},"affine":[1,0,0,1,2,0]}}]}}"#);
+        let e: ShapeEdits =
+            serde_json::from_str(&text).unwrap_or_else(|err| panic!("{what}: {err}"));
+        assert!(e.check().is_err(), "{what}");
+    }
 }
 
 /// An index by hand: shape 1 is an outer ring with a hole that holds an
