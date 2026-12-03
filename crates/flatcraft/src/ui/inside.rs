@@ -45,7 +45,7 @@ pub struct ViewCache {
     view: Arc<ShapesView>,
     /// Where the moved, resized or turned rings came from, on the mat
     /// (see [`InsideView::ghosts`]).
-    ghosts: Arc<Vec<Vec<kurbo::Point>>>,
+    ghosts: Ghosts,
     hidden: usize,
     /// The last picks found again: the keys asked for, the ones found and
     /// their references. Finding a key reads every ring, so it is done
@@ -69,6 +69,9 @@ impl ViewCache {
     }
 }
 
+/// Lines on the mat, each a list of points in mm.
+pub type Ghosts = Arc<Vec<Vec<kurbo::Point>>>;
+
 fn edits_of(o: &Object) -> &[ShapeEdit] {
     o.shapes.as_ref().map_or(&[][..], |s| &s.edits[..])
 }
@@ -91,7 +94,7 @@ fn view_for(
     cache: &mut Option<ViewCache>,
     doc_id: u64,
     o: &Object,
-) -> Option<(Arc<ShapesView>, Arc<Vec<Vec<kurbo::Point>>>, usize)> {
+) -> Option<(Arc<ShapesView>, Ghosts, usize)> {
     let placement = o.transform.affine(o.local_bounds);
     if let Some(c) = cache.as_mut().filter(|c| c.fits(doc_id, o)) {
         if c.view.placement() != placement {
