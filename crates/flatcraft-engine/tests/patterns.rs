@@ -1223,6 +1223,36 @@ fn setting_the_peel_test_preset_shrinks_the_page() {
 }
 
 #[test]
+fn the_peel_test_preset_with_more_tests_keeps_the_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = session(&dir);
+    let area = area_of(&mut s);
+    let id = add_quick(&mut s);
+    // One row of the peel test, the tips and both rulers would be wider
+    // than the mat: the page keeps the area's width.
+    let v = run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "preset": "peel_test", "enable": ["tips", "ruler_x", "ruler_y"] }),
+    );
+    assert_eq!(v["tests"], json!(["peel", "ruler_x", "ruler_y", "tips"]));
+    assert_eq!(pattern_of(&s, id).size, PatternSize::Width(area.width()));
+    assert!(page_rect(&s, id).width() <= area.width() + 1e-9);
+    // Enabled and disabled back to the peel test alone: the lowest page.
+    let v = run(
+        &mut s,
+        "object.set_test_pattern",
+        json!({ "id": id, "preset": "peel_test", "enable": ["tips"], "disable": ["tips"] }),
+    );
+    assert_eq!(v["tests"], json!(["peel"]));
+    let page = page_rect(&s, id);
+    assert!(
+        (page.width() - 53.0).abs() < 0.5 && (page.height() - 28.0).abs() < 0.5,
+        "{page:?}"
+    );
+}
+
+#[test]
 fn width_and_height_together_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(&dir);
