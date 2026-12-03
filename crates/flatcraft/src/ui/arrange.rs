@@ -24,6 +24,7 @@ use super::Action;
 use super::inspector::tool_card::{
     self, CardState, FieldKind, FieldSpec, Mode, Outcome, Special, ToolCard, Values,
 };
+use super::offset_preview;
 use super::prepare::{ObjView, PrepareState, Snapshot};
 use super::theme::Tokens;
 use super::tools::{self, Act, Tool};
@@ -937,13 +938,28 @@ pub fn card_ui(
     // params are made once per change (see `ParamsCache`).
     let mut p = st.panel.take()?;
     let title = panel_title(snap, &p);
-    let note = note(st, snap, &p);
-    let why = not_ready(snap, &p);
+    let mut note = note(st, snap, &p);
+    let mut why = not_ready(snap, &p);
+    // Offset's preview: asked for every frame (nothing to do while the
+    // values stay), and OK is dimmed when it has no outline at all.
+    let (working, empty) = if why.is_none() {
+        offset_preview::card_state(ui.ctx(), &mut st.offset_preview, snap, &p)
+    } else {
+        (false, false)
+    };
+    if empty {
+        note = Some(offset_preview::EMPTY.into());
+        why = Some(offset_preview::EMPTY.into());
+    }
     let tc = ToolCard {
         icon: p.kind.tool().icon,
         title: &title,
         title_card: p.kind.title_card(),
-        description: p.kind.description(),
+        description: if working {
+            offset_preview::WORKING
+        } else {
+            p.kind.description()
+        },
         note: note.as_deref(),
         ok_why: why.as_deref(),
     };
@@ -951,7 +967,7 @@ pub fn card_ui(
     p.card.sync(snap);
     match outcome {
         Some(Outcome::Ok) => {
-            if let Some(a) = ok_action(snap, &p) {
+            if let Some(a) = ok_action(snap, &p).filter(|_| !empty) {
                 actions.push(a);
                 p.card.store_prefs(st, actions);
                 // A field a special opens with a preference (Turn about:

@@ -816,3 +816,194 @@ fn the_auto_arrange_preview_packs_an_outline_with_its_original() {
         );
     }
 }
+
+#[test]
+fn the_preview_appears_after_the_worker_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    select(&s, &[a]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    // The import is one step already: the preview must add none.
+    let undo = undo_len(&s);
+    h.get_by_role_and_label(Role::Button, "Offset").click();
+    h.run_plan();
+    wait_for_workers(&mut h);
+    let accent = app(&h).tokens.accent_prepare;
+    let ghosts = painted(&h)
+        .iter()
+        .filter(|sh| matches!(sh, egui::Shape::Path(p) if p.closed && p.stroke.color == egui::epaint::ColorMode::Solid(accent)))
+        .count();
+    assert_eq!(ghosts, 1, "one closed ring in the Prepare accent");
+    assert_eq!(undo_len(&s), undo, "a preview changes nothing");
+}
+
+#[test]
+fn an_empty_preview_dims_ok_with_its_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    select(&s, &[a]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    h.get_by_role_and_label(Role::Button, "Offset").click();
+    h.run_plan();
+    values(&mut h).set("object.offset", "side", "inside");
+    values(&mut h).set("object.offset", "distance_mm", 30.0);
+    h.run_plan();
+    wait_for_workers(&mut h);
+    assert!(disabled(&h, "OK"));
+    assert!(
+        painted_texts(&h)
+            .iter()
+            .any(|t| t.contains("Nothing is left at this distance."))
+    );
+}
+
+/// An outliner that waits until `go` is set, then makes the real outline.
+fn gated(
+    go: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> impl Fn(&flatcraft_engine::offset::Input) -> std::sync::Arc<flatcraft_engine::offset::Outline>
++ Send
++ Sync
++ 'static {
+    let go = go.clone();
+    move |i| {
+        while !go.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        flatcraft_engine::offset::outline(i)
+    }
+}
+
+/// A few frames, without waiting for any worker.
+fn steps(h: &mut AppHarness) {
+    for _ in 0..3 {
+        h.step();
+    }
+}
+
+fn accent_rings(h: &AppHarness) -> usize {
+    let accent = egui::epaint::ColorMode::Solid(app(h).tokens.accent_prepare);
+    painted(h)
+        .iter()
+        .filter(|sh| matches!(sh, egui::Shape::Path(p) if p.closed && p.stroke.color == accent))
+        .count()
+}
+
+#[test]
+fn the_card_says_working_it_out_and_keeps_the_last_preview_meanwhile() {
+    use flatcraft::ui::offset_preview::WORKING;
+    use std::sync::atomic::Ordering;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    select(&s, &[a]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    let go = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    app_mut(&mut h)
+        .ui
+        .prepare
+        .offset_preview
+        .set_outliner(gated(&go));
+    // `run_plan` waits for the preview: frames are stepped by hand here.
+    h.get_by_role_and_label(Role::Button, "Offset").click();
+    steps(&mut h);
+    assert!(app(&h).ui.prepare.offset_preview.busy());
+    assert!(painted_texts(&h).iter().any(|t| t == WORKING));
+    assert_eq!(accent_rings(&h), 0, "nothing to show yet");
+    go.store(true, Ordering::SeqCst);
+    wait_for_workers(&mut h);
+    assert!(!painted_texts(&h).iter().any(|t| t == WORKING));
+    assert_eq!(accent_rings(&h), 1);
+    // A new distance works again; the last ring stays meanwhile.
+    go.store(false, Ordering::SeqCst);
+    values(&mut h).set("object.offset", "distance_mm", 6.0);
+    steps(&mut h);
+    assert!(painted_texts(&h).iter().any(|t| t == WORKING));
+    assert_eq!(accent_rings(&h), 1, "the last preview stays on screen");
+    go.store(true, Ordering::SeqCst);
+    wait_for_workers(&mut h);
+    assert!(!painted_texts(&h).iter().any(|t| t == WORKING));
+    assert_eq!(accent_rings(&h), 1);
+}
+
+#[test]
+fn the_newest_preview_wins_and_jobs_never_pile_up() {
+    use flatcraft::ui::offset_preview::{OffsetPreview, PreviewKey};
+    use flatcraft_core::offset::{Corners, Side};
+    use flatcraft_engine::offset::{Input, Outline, Params};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let go = Arc::new(AtomicBool::new(false));
+    let gate = go.clone();
+    let mut p = OffsetPreview::default();
+    // Each outline says which distance it was made for.
+    p.set_outliner(move |i: &Input| {
+        while !gate.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        Arc::new(Outline {
+            rings: Vec::new(),
+            parts_lost: i.params.distance_mm as usize,
+        })
+    });
+    let input = |d: f64| Input {
+        area: vec![vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]],
+        lines: Vec::new(),
+        params: Params {
+            distance_mm: d,
+            side: Side::Outside,
+            corners: Corners::Round,
+            fill_holes: true,
+        },
+    };
+    let key = |d: u64| -> PreviewKey { (1, 1, vec![7], format!("{d}")) };
+    let ctx = egui::Context::default();
+    for d in 1..=4 {
+        p.ask(&ctx, key(d), vec![input(d as f64)]);
+    }
+    // Two left to finish, one running, the newest waiting: no more.
+    assert_eq!(p.started, 3);
+    assert!(p.busy());
+    p.ask(&ctx, key(4), vec![input(4.0)]);
+    assert_eq!(p.started, 3, "the same ask starts nothing");
+    go.store(true, Ordering::SeqCst);
+    let start = std::time::Instant::now();
+    while p.busy() {
+        assert!(start.elapsed() < std::time::Duration::from_secs(10));
+        p.poll();
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let (outlines, exact) = p.shown(&key(4)).unwrap();
+    assert!(exact);
+    assert_eq!(outlines[0].parts_lost, 4, "only the newest answer lands");
+    assert_eq!(p.started, 4);
+    // An older key of the same document and selection shows it, not exact.
+    assert!(!p.shown(&key(3)).unwrap().1);
+    // Another selection shows nothing.
+    assert!(p.shown(&(1, 1, vec![8], "4".into())).is_none());
+}
+
+#[test]
+fn the_originals_are_faint_while_the_card_is_open_unless_cut_too() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    select(&s, &[a]);
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    wait_for_workers(&mut h);
+    assert_eq!(app(&h).ui.prepare.canvas_drawn.faint, 0);
+    h.get_by_role_and_label(Role::Button, "Offset").click();
+    h.run_plan();
+    wait_for_workers(&mut h);
+    assert_eq!(app(&h).ui.prepare.canvas_drawn.faint, 1, "left uncut");
+    values(&mut h).set("object.offset", "cut_original", true);
+    h.run_plan();
+    wait_for_workers(&mut h);
+    assert_eq!(app(&h).ui.prepare.canvas_drawn.faint, 0, "cut too");
+    assert_eq!(accent_rings(&h), 1);
+}

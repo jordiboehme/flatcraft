@@ -35,6 +35,7 @@ pub mod menu;
 pub mod menu_model;
 pub mod metrics;
 pub mod objects;
+pub mod offset_preview;
 pub mod outcome;
 pub mod prepare;
 pub mod profiles_window;
@@ -3206,6 +3207,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     if let Some((ask, found)) = app.ui.prepare.stencil_check.poll(&ctx) {
         app.stencil_found(&ask, found);
     }
+    app.ui.prepare.offset_preview.poll();
     if snap.is_none() {
         if let Some((doc, rev, input)) = app.ui.cut.poll(&ctx) {
             lock(&app.session).offer_cut_geometry(doc, rev, &input);

@@ -1333,6 +1333,17 @@ pub fn show(
             t.text_dim,
         );
     }
+    // The Offset card's last preview for this document and selection,
+    // and the originals it leaves uncut, drawn faint as they will be.
+    let offset_rings = st
+        .panel
+        .as_ref()
+        .and_then(|p| super::offset_preview::key(snap, p))
+        .and_then(|k| st.offset_preview.shown(&k).map(|(o, _)| o.to_vec()));
+    let uncut = match (&offset_rings, st.panel.as_ref()) {
+        (Some(_), Some(p)) => super::offset_preview::greyed(snap, p),
+        _ => Vec::new(),
+    };
     st.canvas_drawn = draw_objects(
         &painter,
         snap,
@@ -1344,6 +1355,7 @@ pub fn show(
             Some(Drag::PatternSize { id, .. }) => Some(*id),
             _ => None,
         },
+        &uncut,
         |id| drag_preview(st.drag.as_ref(), snap, id),
     );
     if let Some(d @ Drag::PatternSize { id, .. }) = &st.drag {
@@ -1372,6 +1384,9 @@ pub fn show(
             mat_rgb,
             &super::arrange::ghosts_with(snap, p, preview),
         );
+    }
+    if let Some(rings) = &offset_rings {
+        draw_outline_ghosts(&painter, &view, rings, t.accent_prepare);
     }
     canvas_snap::draw(&painter, &view, snap, st, mat_rgb, contrast);
     draw_area(&painter, snap, &view, t, contrast);
@@ -1497,7 +1512,9 @@ pub(crate) enum ObjectLayer<'a> {
 /// draws toolpaths on top). An object that is skipped (not cut) is drawn
 /// dimmed with a dashed outline in its own colour (contrast rule), or not
 /// at all under the toolpaths. `hidden` is left out (a test pattern being
-/// sized: its tests are drawn where they go). Returns what was drawn.
+/// sized: its tests are drawn where they go). `uncut` are drawn faint as
+/// they will be (the originals an open Offset card leaves uncut). Returns
+/// what was drawn.
 #[allow(
     clippy::too_many_arguments,
     reason = "each is one input of the drawing"
@@ -1510,6 +1527,7 @@ pub(crate) fn draw_objects(
     alpha: f32,
     layer: ObjectLayer<'_>,
     hidden: Option<u64>,
+    uncut: &[u64],
     extra: impl Fn(u64) -> Option<kurbo::Affine>,
 ) -> super::cutview::Drawn {
     use super::cutview::Look;
@@ -1533,11 +1551,15 @@ pub(crate) fn draw_objects(
         if cut_preview && !o.is_cut() {
             continue;
         }
-        let look = looks.as_ref().and_then(|l| l.get(&o.id));
+        let will_be_uncut = uncut.contains(&o.id);
+        let look = looks
+            .as_ref()
+            .and_then(|l| l.get(&o.id))
+            .filter(|_| !will_be_uncut);
         let drag = extra(o.id);
         // A greyed original is drawn faint, with or without a cut
         // geometry: its outline is cut instead.
-        let faint = matches!(look, Some(Look::Faint)) || o.is_greyed();
+        let faint = matches!(look, Some(Look::Faint)) || o.is_greyed() || will_be_uncut;
         match look {
             Some(Look::Nothing) => continue,
             Some(Look::Pieces(moved, lines, n)) => {
@@ -1753,6 +1775,24 @@ pub(crate) fn draw_did_not_fit(
             painter.rect_filled(r, 0.0, danger.gamma_multiply(0.12));
             painter.rect_stroke(r, 0.0, Stroke::new(2.0, danger), egui::StrokeKind::Outside);
         }
+    }
+}
+
+/// Draws the would-be outlines of the Offset card: each ring a closed
+/// line in `colour`, as wide as the cut lines. Their points are mat mm.
+pub(crate) fn draw_outline_ghosts(
+    painter: &egui::Painter,
+    view: &CanvasView,
+    outlines: &[std::sync::Arc<flatcraft_engine::offset::Outline>],
+    colour: Color32,
+) {
+    let stroke = Stroke::new(1.25, colour);
+    for ring in outlines.iter().flat_map(|o| o.rings.iter()) {
+        let pts: Vec<Pos2> = ring
+            .iter()
+            .map(|p| view.mm_to_screen(kurbo::Point::new(p[0], p[1])))
+            .collect();
+        painter.add(egui::Shape::closed_line(pts, stroke));
     }
 }
 

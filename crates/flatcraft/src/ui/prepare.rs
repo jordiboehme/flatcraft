@@ -436,6 +436,8 @@ pub struct PrepareState {
     pub cut_view: cutview::CutView,
     /// The stencil hint's check (see `FlatCraftApp::stencil_hint`).
     pub stencil_check: super::stencil_check::StencilCheck,
+    /// The Offset card's preview, and its worker.
+    pub offset_preview: super::offset_preview::OffsetPreview,
     /// What the canvas drew last frame (tests).
     pub canvas_drawn: cutview::Drawn,
 }
@@ -537,6 +539,7 @@ impl Default for PrepareState {
             object_hints: Default::default(),
             cut_view: Default::default(),
             stencil_check: Default::default(),
+            offset_preview: Default::default(),
             canvas_drawn: Default::default(),
         }
     }
