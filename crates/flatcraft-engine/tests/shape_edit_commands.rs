@@ -1186,3 +1186,35 @@ fn a_hide_and_the_outline_that_follows_are_one_step() {
     assert!(Arc::ptr_eq(&src1, &geometry(&s, id)));
     assert!(Arc::ptr_eq(&out1, &geometry(&s, outline)));
 }
+
+/// What the description of shape.hide says about undo steps holds: hiding
+/// a ring hidden itself records none, hiding one hidden only with its
+/// holder hides it itself, one step.
+#[test]
+fn hiding_what_is_hidden_records_a_step_only_for_a_ring_hidden_by_its_holder() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "donkey", DONKEY);
+    let hide = |s: &mut Session, shapes: Value| {
+        run(s, "shape.hide", json!({ "id": id, "shapes": shapes }));
+    };
+    hide(&mut s, json!([{ "shape": 1, "hole": 1 }]));
+    let steps = undo_len(&s);
+    hide(&mut s, json!([{ "shape": 1, "hole": 1 }]));
+    assert_eq!(undo_len(&s), steps);
+    // The island is hidden with the window, not itself: hiding it is a
+    // step, and it stays hidden when the window is shown.
+    hide(&mut s, json!([{ "shape": 2 }]));
+    assert_eq!(undo_len(&s), steps + 1);
+
+    let description = flatcraft_engine::registry::get("shape.hide")
+        .unwrap()
+        .description();
+    assert!(
+        description.contains(
+            "One undo step; hiding a shape or hole that is hidden itself already records none, while one hidden only with the shape or hole that holds it is hidden itself then, which is a step."
+        ),
+        "{description}"
+    );
+    assert!(!description.contains("hiding what is hidden already records none"));
+}
