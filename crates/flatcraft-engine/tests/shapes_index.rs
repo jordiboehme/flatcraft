@@ -177,3 +177,48 @@ fn rings_of_a_dense_trace_are_read_in_time() {
     assert!(!ix.shapes.is_empty());
     assert!(t.elapsed().as_millis() <= limit, "{:?}", t.elapsed());
 }
+
+fn closed(svg: &str) -> flatcraft_core::geometry::CutPath {
+    flatcraft_core::geometry::CutPath {
+        path: kurbo::BezPath::from_svg(svg).unwrap(),
+        color: None,
+        label: None,
+        paint: Default::default(),
+    }
+}
+
+#[test]
+fn an_overlapping_outer_whose_first_point_is_inside_reads_as_a_hole() {
+    // Two squares that overlap; the second starts inside the first. Only
+    // the first point decides, so today the second is read as a hole of
+    // the first.
+    let base = [closed("M0 0H10V10H0Z"), closed("M5 5H15V15H5Z")];
+    let ix = compute(&base);
+    assert_eq!(
+        ix.rings
+            .iter()
+            .map(|r| (r.depth, r.parent, r.hole))
+            .collect::<Vec<_>>(),
+        [(0, None, false), (1, Some(0), true)]
+    );
+    assert_eq!(ix.shapes.len(), 1);
+    assert_eq!(ix.shapes[0].holes, [1]);
+}
+
+#[test]
+fn rings_that_hold_each_others_first_point_have_depth_but_no_parent() {
+    // Each square starts inside the other: both have depth 1, yet no holder
+    // is shallower, so neither has a parent and both are outer rings.
+    let base = [closed("M10 10H0V0H10Z"), closed("M5 5H15V15H5Z")];
+    let ix = compute(&base);
+    assert_eq!(
+        ix.rings
+            .iter()
+            .map(|r| (r.depth, r.parent, r.hole))
+            .collect::<Vec<_>>(),
+        [(1, None, false), (1, None, false)]
+    );
+    assert_eq!(ix.shapes.len(), 2);
+    assert!(ix.holders(0).is_empty() && ix.holders(1).is_empty());
+    assert!(ix.descendants(0).is_empty() && ix.descendants(1).is_empty());
+}

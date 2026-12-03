@@ -193,7 +193,9 @@ pub struct Ring {
     pub sub: usize,
     pub closed: bool,
     pub hole: bool,
-    /// How many closed rings hold it.
+    /// How many closed rings hold it. Readers use [`Ring::hole`] and
+    /// [`Ring::parent`], never the parity of this: with overlapping rings
+    /// the depth and the parent chain can disagree.
     pub depth: usize,
     /// The nearest closed ring that holds it: a hole's outer, an island's
     /// hole.

@@ -21,6 +21,7 @@
 //! Shapes are numbered in base order (the order of their outer ring), holes
 //! in their shape.
 
+pub mod apply;
 pub mod index;
 
 pub use index::{compute, index_of, subpaths};
