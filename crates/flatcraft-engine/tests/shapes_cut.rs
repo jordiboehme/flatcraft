@@ -361,3 +361,96 @@ fn the_job_input_knows_hidden_and_crossing_shapes() {
         })
     );
 }
+
+#[test]
+fn an_island_moved_into_the_body_is_reported() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "donkey", DONKEY);
+    // The island leaves the window and lands at 40..50 x 10..20, in the
+    // solid body: no line crosses, but the cut takes a piece out.
+    run(
+        &mut s,
+        "shape.move",
+        json!({ "id": id, "shapes": [{ "shape": 2 }], "dx_mm": 30 }),
+    );
+    let found = issues(&mut s, "shapes_cross");
+    assert_eq!(found.len(), 1, "{found:?}");
+    let fix = &found[0]["fixes"][0];
+    assert_eq!(fix["args"], json!({ "id": id, "shapes": [{ "shape": 2 }] }));
+    run(
+        &mut s,
+        fix["command"].as_str().unwrap(),
+        fix["args"].clone(),
+    );
+    assert!(issues(&mut s, "shapes_cross").is_empty());
+}
+
+#[test]
+fn a_hole_moved_into_another_shape_is_reported() {
+    // A body 0..60 x 0..40 with a small hole (shape 1 hole 1) and a big
+    // hole (shape 1 hole 2) holding an island (shape 2).
+    const NEST: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="60mm" viewBox="0 0 100 60">
+<path d="M0 0H60V40H0Z" fill="#000"/>
+<path d="M5 5H10V10H5Z" fill="#000"/>
+<path d="M20 5H55V35H20Z" fill="#000"/>
+<path d="M25 10H50V30H25Z" fill="#000"/>
+</svg>"##;
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "nest", NEST);
+    assert!(issues(&mut s, "shapes_cross").is_empty());
+    // The small hole moves into the island: still in its own body, but now
+    // in another outer ring too, and no line crosses.
+    run(
+        &mut s,
+        "shape.move",
+        json!({ "id": id, "shapes": [{ "shape": 1, "hole": 1 }], "dx_mm": 25, "dy_mm": 10 }),
+    );
+    let found = issues(&mut s, "shapes_cross");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        found[0]["fixes"][0]["args"],
+        json!({ "id": id, "shapes": [{ "shape": 1, "hole": 1 }] })
+    );
+}
+
+#[test]
+fn a_moved_holder_is_named_for_what_follows_it() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "donkey", DONKEY);
+    // The window moves down to 40..60: it and the island in it (45..55)
+    // cross the body's bottom edge. The window's edit does it.
+    run(
+        &mut s,
+        "shape.move",
+        json!({ "id": id, "shapes": [{ "shape": 1, "hole": 1 }], "dy_mm": 35 }),
+    );
+    let found = issues(&mut s, "shapes_cross");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(
+        found[0]["fixes"][0]["args"],
+        json!({ "id": id, "shapes": [{ "shape": 1, "hole": 1 }] })
+    );
+}
+
+#[test]
+fn a_hole_hidden_with_its_shape_counts_once() {
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "donkey", DONKEY);
+    run(
+        &mut s,
+        "shape.hide",
+        json!({ "id": id, "shapes": [{ "shape": 1, "hole": 2 }] }),
+    );
+    run(
+        &mut s,
+        "shape.hide",
+        json!({ "id": id, "shapes": [{ "shape": 1 }] }),
+    );
+    let found = issues(&mut s, "shapes_hidden");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["message"], "1 shape of 'donkey' is hidden.");
+}

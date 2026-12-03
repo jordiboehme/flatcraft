@@ -562,8 +562,9 @@ pub struct JobObject {
 /// The shape edits of an object as the hints read them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ShapeFacts {
-    /// How many shapes and holes are hidden themselves (one held by a
-    /// hidden one is not counted again).
+    /// How many shapes and holes are hidden themselves: one held by a
+    /// hidden one is not counted again. Before the first build every
+    /// hidden edit counts.
     pub hidden: usize,
     /// The shapes and holes whose edits make lines cross, or a hole leave
     /// its shape, where the base did not; sorted.
@@ -573,14 +574,13 @@ pub struct ShapeFacts {
 impl ShapeFacts {
     fn of(o: &flatcraft_core::document::Object) -> Option<Self> {
         let shapes = o.shapes.as_ref()?;
+        let built = shapes.basis.0.as_ref();
         Some(Self {
-            hidden: shapes.hidden(),
-            crossing: shapes
-                .basis
-                .0
-                .as_ref()
-                .map(|b| b.crossing.clone())
-                .unwrap_or_default(),
+            hidden: built.map_or_else(
+                || shapes.hidden(),
+                |b| crate::shapes::apply::hidden_count(&b.index, &b.edits),
+            ),
+            crossing: built.map(|b| b.crossing.clone()).unwrap_or_default(),
         })
     }
 }

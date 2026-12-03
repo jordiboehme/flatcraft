@@ -3,7 +3,9 @@
 //! and hidden with any of them.
 
 use flatcraft_core::geometry::CutPath;
-use flatcraft_core::shapes::{ShapeEdit, ShapeIndex, ShapeRef, is_identity};
+use std::borrow::Cow;
+
+use flatcraft_core::shapes::{Ring, ShapeEdit, ShapeIndex, ShapeRef, is_identity};
 use flatcraft_path::containment::point_in_ring;
 use kurbo::{Affine, BezPath, Point, Rect};
 
@@ -124,11 +126,13 @@ pub fn apply(base: &[CutPath], index: &ShapeIndex, edits: &[ShapeEdit]) -> Appli
     out
 }
 
-/// One shown ring as [`crossing`] reads it: placed, with its box.
-struct Placed {
+/// One shown ring as [`crossing`] reads it: where it is placed, its
+/// points and box there. An unmoved ring borrows its base points.
+struct Placed<'a> {
     ring: usize,
     affine: Affine,
-    points: Vec<Point>,
+    moved: bool,
+    points: Cow<'a, [Point]>,
     bounds: Rect,
 }
 
@@ -136,11 +140,14 @@ struct Placed {
 /// object meet, from the flattened rings, in local mm:
 ///
 /// - two rings whose lines cross now where the base's did not;
-/// - a hole whose first point is no longer in its shape's outer ring, or
-///   now in another outer ring (or no longer in one it was in).
+/// - a closed ring whose first point lies in another closed ring now and
+///   did not in the base, or the other way round: its depth changed, like
+///   a hole moved out of its shape or into another one, or a shape moved
+///   into the solid of another.
 ///
-/// Only pairs placed differently are tested (the same placement keeps the
-/// base's answer), boxes first. Of each such pair, the rings whose own
+/// Only pairs with a moved ring and placed differently are tested (the
+/// same placement keeps the base's answer), boxes first, so a nudge costs
+/// the moved rings times all rings. Of each such pair, the rings whose own
 /// edits place them apart are named: the edits the two do not share. A
 /// point on a line counts as no change. Sorted, each once.
 pub fn crossing(index: &ShapeIndex, edits: &[ShapeEdit]) -> Vec<ShapeRef> {
@@ -150,36 +157,71 @@ pub fn crossing(index: &ShapeIndex, edits: &[ShapeEdit]) -> Vec<ShapeRef> {
     let shown: Vec<Placed> = (0..index.rings.len())
         .filter(|&r| !is_hidden(index, edits, r) && !index.rings[r].flat.is_empty())
         .map(|r| {
+            let base = &index.rings[r];
             let affine = placed_affine(index, edits, r);
-            let points: Vec<Point> = index.rings[r].flat.iter().map(|p| affine * *p).collect();
+            if affine == Affine::IDENTITY {
+                return Placed {
+                    ring: r,
+                    affine,
+                    moved: false,
+                    points: Cow::Borrowed(&base.flat),
+                    bounds: base.bounds,
+                };
+            }
+            let points: Vec<Point> = base.flat.iter().map(|p| affine * *p).collect();
             let bounds = bounds_of(&points);
             Placed {
                 ring: r,
                 affine,
-                points,
+                moved: true,
+                points: Cow::Owned(points),
                 bounds,
             }
         })
         .collect();
 
     let mut named = Vec::new();
-    for (i, a) in shown.iter().enumerate() {
-        for b in &shown[i + 1..] {
-            if a.affine == b.affine || !a.bounds.overlaps(b.bounds) {
-                continue;
-            }
-            let ring = |p: &Placed| &index.rings[p.ring];
-            if lines_cross(&a.points, ring(a).closed, &b.points, ring(b).closed)
-                && !lines_cross(&ring(a).flat, ring(a).closed, &ring(b).flat, ring(b).closed)
-            {
+    for a in shown.iter().filter(|p| p.moved) {
+        // Each pair once: a moved ring with every unmoved one, and with
+        // the moved ones after it.
+        for b in shown
+            .iter()
+            .filter(|b| !b.moved || b.ring > a.ring)
+            .filter(|b| b.affine != a.affine)
+        {
+            if pair_changed(index, a, b) {
                 named.extend(apart(index, edits, a.ring, b.ring));
             }
         }
     }
+    named.sort();
+    named.dedup();
+    named
+}
 
-    // Holes against the outer rings: does the first point lie in it now,
-    // and did it in the base? `None` on a line, where the answer is open;
-    // a point well outside the box is outside.
+/// True if the placed rings `a` and `b`, placed differently, meet in
+/// another way than their base rings: their lines cross now and did not,
+/// or the first point of one lies in the other now and did not (or the
+/// other way round).
+fn pair_changed(index: &ShapeIndex, a: &Placed, b: &Placed) -> bool {
+    let (ra, rb) = (&index.rings[a.ring], &index.rings[b.ring]);
+    if a.bounds.overlaps(b.bounds)
+        && lines_cross(&a.points, ra.closed, &b.points, rb.closed)
+        && !lines_cross(&ra.flat, ra.closed, &rb.flat, rb.closed)
+    {
+        return true;
+    }
+    depth_changed(a, ra, b, rb) || depth_changed(b, rb, a, ra)
+}
+
+/// True if the first point of the closed ring `inner` lies in the closed
+/// ring `outer` now and not in the base, or the other way round. `None`
+/// from the point test (on a line) counts as no change; a point outside
+/// the box is outside.
+fn depth_changed(inner: &Placed, ri: &Ring, outer: &Placed, ro: &Ring) -> bool {
+    if !ri.closed || !ro.closed || ro.flat.len() < 3 {
+        return false;
+    }
     let inside = |p: Point, ring: &[Point], b: Rect| {
         if b.inflate(1.0, 1.0).contains(p) {
             point_in_ring(p, ring)
@@ -187,33 +229,26 @@ pub fn crossing(index: &ShapeIndex, edits: &[ShapeEdit]) -> Vec<ShapeRef> {
             Some(false)
         }
     };
-    let outer = |p: &&Placed| {
-        let r = &index.rings[p.ring];
-        r.closed && !r.hole && r.flat.len() > 2
-    };
-    for h in shown.iter().filter(|p| index.rings[p.ring].hole) {
-        let first = h.points[0];
-        let base_first = index.rings[h.ring].flat[0];
-        for o in shown.iter().filter(outer) {
-            if o.affine == h.affine {
-                continue;
-            }
-            let base = &index.rings[o.ring];
-            let (Some(now), Some(was)) = (
-                inside(first, &o.points, o.bounds),
-                inside(base_first, &base.flat, base.bounds),
-            ) else {
-                continue;
-            };
-            if now != was {
-                named.extend(apart(index, edits, h.ring, o.ring));
-            }
-        }
+    match (
+        inside(inner.points[0], &outer.points, outer.bounds),
+        inside(ri.flat[0], &ro.flat, ro.bounds),
+    ) {
+        (Some(now), Some(was)) => now != was,
+        _ => false,
     }
+}
 
-    named.sort();
-    named.dedup();
-    named
+/// How many shapes and holes are hidden themselves: a hidden ring that no
+/// hidden ring holds. A hole hidden with its shape counts with the shape.
+pub fn hidden_count(index: &ShapeIndex, edits: &[ShapeEdit]) -> usize {
+    (0..index.rings.len())
+        .filter(|&r| edit_of(index, edits, r).is_some_and(|e| e.hidden))
+        .filter(|&r| {
+            index.rings[r]
+                .parent
+                .is_none_or(|p| !is_hidden(index, edits, p))
+        })
+        .count()
 }
 
 /// The rings with an edit that places `a` and `b` apart: those holding (or

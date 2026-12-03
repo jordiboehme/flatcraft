@@ -1502,7 +1502,7 @@ fn shapes_issues(o: &JobObject, shared: &[u64]) -> Vec<Issue> {
             fixes: vec![Fix {
                 label: "Reset these shapes".into(),
                 description: format!(
-                    "Puts the shapes whose edits cross back where, how big and how turned the file has them.{}",
+                    "Puts these shapes back the way the file has them: same place, size and turn.{}",
                     shared_note(shared)
                 ),
                 command: "shape.reset".into(),
