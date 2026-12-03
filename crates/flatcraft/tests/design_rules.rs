@@ -982,6 +982,11 @@ fn the_rules_name_tests_that_exist() {
         "material_leads_its_group_with_the_larger_label",
         "ribbon_labels_and_footers_are_at_least_text_small",
         "the_firmware_card_compares_with_flatcrafts_correction",
+        "double_click_goes_one_level_deeper",
+        "escape_leaves_at_once_and_keeps_the_object_selected",
+        "a_click_on_another_object_leaves_and_selects_it",
+        "every_dimmed_action_inside_says_why",
+        "break_apart_sits_in_the_edit_list_and_selects_the_parts",
     ] {
         assert!(rules.contains(name), "ui-rules.md does not name {name}");
         assert!(all.contains(&format!("fn {name}(")), "no test {name}");
