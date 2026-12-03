@@ -245,9 +245,9 @@ struct Placed<'a> {
 ///   like a hole moved out of its shape, or a shape moved into the solid
 ///   of another. An island moved from one hole into another hole keeps its
 ///   depth and is not named;
-/// - a hole that entered or left a shape's outer ring, like a hole moved
-///   into an island: its depth may keep its parity, but it is a hole of
-///   another shape now.
+/// - a hole that left its own outer ring, or lies in another outer ring
+///   now that does not hold its own, like a hole moved into an island: its
+///   depth may keep its parity, but it is a hole of another shape now.
 ///
 /// Only pairs with a moved ring and placed differently are tested (the
 /// same placement keeps the base's answer), boxes first, so a nudge costs
@@ -339,10 +339,10 @@ fn crossing_of(index: &ShapeIndex, edits: &RingEdits) -> Vec<ShapeRef> {
             }
         }
     }
+    let at: std::collections::HashMap<usize, usize> =
+        shown.iter().enumerate().map(|(i, p)| (p.ring, i)).collect();
     for (i, outers) in entered.iter().enumerate() {
-        let hole = index.rings[shown[i].ring].hole;
-        let owner_changed = hole && outers.iter().any(|&j| !index.rings[shown[j].ring].hole);
-        if outers.len() % 2 == 1 || owner_changed {
+        if outers.len() % 2 == 1 || owner_changed(index, &shown, &at, i, outers) {
             for &j in outers {
                 named.extend(apart(index, edits, shown[i].ring, shown[j].ring));
             }
@@ -351,6 +351,36 @@ fn crossing_of(index: &ShapeIndex, edits: &RingEdits) -> Vec<ShapeRef> {
     named.sort();
     named.dedup();
     named
+}
+
+/// True if the hole `shown[i]`, whose holding changed for the rings
+/// `outers`, belongs to another shape now: it left its own outer ring, or
+/// it lies in an outer ring now that does not hold its own outer ring. A
+/// shape moved with its hole into another shape's hole keeps its hole.
+fn owner_changed(
+    index: &ShapeIndex,
+    shown: &[Placed],
+    at: &std::collections::HashMap<usize, usize>,
+    i: usize,
+    outers: &[usize],
+) -> bool {
+    let ring = &index.rings[shown[i].ring];
+    if !ring.hole {
+        return false;
+    }
+    let own = ring.parent.and_then(|p| at.get(&p)).map(|&p| &shown[p]);
+    outers.iter().any(|&j| {
+        let o = &shown[j];
+        if own.is_some_and(|p| p.ring == o.ring) {
+            return true;
+        }
+        let holds = |p: Point| {
+            o.bounds.inflate(1.0, 1.0).contains(p) && point_in_ring(p, &o.points) == Some(true)
+        };
+        !index.rings[o.ring].hole
+            && holds(shown[i].points[0])
+            && own.is_none_or(|p| !holds(p.points[0]))
+    })
 }
 
 /// True if the first point of the closed ring `inner` lies in the closed

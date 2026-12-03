@@ -215,6 +215,34 @@ fn an_island_moved_from_one_hole_into_another_does_not_cross() {
 }
 
 #[test]
+fn a_shape_with_a_hole_moved_into_another_shapes_hole_does_not_cross() {
+    // A frame (shape 1, its window hole 1) and apart from it a small
+    // square with a hole of its own (shape 2, hole 1).
+    const FRAME_AND_O: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="60mm" viewBox="0 0 100 60">
+<path d="M0 0H50V50H0Z" fill="#000"/>
+<path d="M5 5H45V45H5Z" fill="#000"/>
+<path d="M60 10H70V20H60Z" fill="#000"/>
+<path d="M63 13H67V17H63Z" fill="#000"/>
+</svg>"##;
+    let d = dirs();
+    let mut s = session(&d);
+    let id = import_svg(&mut s, "frame", FRAME_AND_O);
+    let shapes = run(&mut s, "object.shapes", json!({ "id": id }));
+    assert_eq!(shapes["shapes"].as_array().unwrap().len(), 2, "{shapes}");
+    assert_eq!(shapes["shapes"][1]["holes"].as_array().unwrap().len(), 1);
+    assert!(issues(&mut s, "shapes_cross").is_empty());
+
+    // Dropped into the frame's window with its hole: an island with a
+    // hole, nothing crosses.
+    run(
+        &mut s,
+        "shape.move",
+        json!({ "id": id, "shapes": [{ "shape": 2 }], "dx_mm": -40, "dy_mm": 10 }),
+    );
+    assert!(issues(&mut s, "shapes_cross").is_empty());
+}
+
+#[test]
 fn shapes_that_crossed_in_the_file_are_not_reported() {
     // Two squares that overlap in the file, and one apart.
     const OVERLAP: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="60mm" viewBox="0 0 100 60">
