@@ -260,13 +260,17 @@ fn undo_keeps_a_test_left_out() {
     assert!(cut_alone(&s, p));
     run(&mut s, "edit.undo", json!({}));
     assert!(cut_alone(&s, p), "undo keeps it left out");
-    // Redo: the step was undone before the test was cut.
+    // Redo: the step was undone while the test was left out.
     run(&mut s, "job.put_back", json!({}));
+    run(&mut s, "edit.redo", json!({}));
+    assert!(!cut_alone(&s, p), "redo keeps it put back");
+    // Redo: the step was undone before the test was cut.
+    run(&mut s, "edit.undo", json!({}));
     assert!(!cut_alone(&s, p));
     send(&mut s, json!({ "ids": [p] })).unwrap();
     run(&mut s, "edit.redo", json!({}));
     assert!(cut_alone(&s, p), "redo keeps it left out");
-    // And the other way: put back stays put back through undo.
+    // Undo: the step was redone while the test was left out.
     run(&mut s, "job.put_back", json!({}));
     run(&mut s, "edit.undo", json!({}));
     assert!(!cut_alone(&s, p), "undo keeps it put back");
@@ -282,7 +286,7 @@ fn a_selected_object_covered_by_an_unselected_one_gets_its_full_outline() {
     run(
         &mut s,
         "object.set_cut_options",
-        json!({ "ids": [a, b], "mode": "visible_outline" }),
+        json!({ "ids": [a], "mode": "visible_outline" }),
     );
     // The whole outline of a: what is cut of it with b hidden.
     run(
@@ -301,6 +305,10 @@ fn a_selected_object_covered_by_an_unselected_one_gets_its_full_outline() {
     let v = run(&mut s, "job.preview", json!({}));
     let both = v["cut_mm"].as_f64().unwrap();
     assert!(both > whole, "{v}");
+    assert!(
+        both + 1.0 < 2.0 * whole,
+        "b covers part of a in the full job: {v}"
+    );
     assert!(
         s.doc().cached_cut_geometry().is_some(),
         "the cache is filled"
