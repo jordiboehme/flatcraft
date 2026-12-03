@@ -473,6 +473,10 @@ pub struct InsideView {
     pub view: Arc<flatcraft_engine::shapes::view::ShapesView>,
     /// The picks found again in this geometry, in pick order.
     pub picked: Vec<flatcraft_core::shapes::ShapeRef>,
+    /// Where each ring with an edit of its own that moves, resizes or
+    /// turns it lies in the base (as traced or imported), on the mat in
+    /// mm: drawn faint and dashed under the object.
+    pub ghosts: Arc<Vec<Vec<kurbo::Point>>>,
     /// How many shapes and holes are hidden (a hole hidden with its shape
     /// counts once).
     pub hidden: usize,

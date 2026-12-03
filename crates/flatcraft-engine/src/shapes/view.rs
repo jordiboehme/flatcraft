@@ -118,6 +118,43 @@ pub fn base_now(o: &Object) -> Arc<Vec<CutPath>> {
 }
 
 impl ShapesView {
+    /// Where the object's local mm lie on the mat.
+    pub fn placement(&self) -> Affine {
+        self.placement
+    }
+
+    /// The same rings with the object placed by `placement` instead: only
+    /// the points are placed again, the rings and edits are not read.
+    pub fn placed_at(&self, placement: Affine) -> ShapesView {
+        let rings = self
+            .rings
+            .iter()
+            .map(|r| {
+                let m = placement * self.placed[r.ring];
+                ViewRing {
+                    ring: r.ring,
+                    at: r.at,
+                    points: self.index.rings[r.ring]
+                        .flat
+                        .iter()
+                        .map(|p| m * *p)
+                        .collect(),
+                    closed: r.closed,
+                    hole: r.hole,
+                    hidden: r.hidden,
+                }
+            })
+            .collect();
+        ShapesView {
+            id: self.id,
+            name: self.name.clone(),
+            index: self.index.clone(),
+            rings,
+            placement,
+            placed: self.placed.clone(),
+        }
+    }
+
     /// What a click at `p` (mat mm) picks: the ring whose line is nearest
     /// within `reach_mm`, else the deepest closed ring holding `p`. An
     /// outer ring, an island or a line gives its shape; a hole gives the

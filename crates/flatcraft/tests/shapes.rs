@@ -581,3 +581,90 @@ fn build_shape_lines_know_their_ring() {
     // A zero-length subpath draws nothing and keeps its number.
     assert_eq!(rings_of("M0 0L0 0 M5 5L10 5"), vec![1]);
 }
+
+/// How many times the window built the shapes view of the object inside
+/// from its rings and edits.
+fn view_builds(h: &AppHarness) -> usize {
+    app(h)
+        .ui
+        .prepare
+        .inside_view
+        .as_ref()
+        .map_or(0, |c| c.builds())
+}
+
+#[test]
+fn moving_the_object_inside_only_places_its_view_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, _) = donkey_and_square(&dir);
+    let mut h = rig(&dir, &s, donkey);
+    select(&s, &[donkey]);
+    h.run_plan();
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert_eq!(inside_id(&h), Some(donkey));
+    let before = snap(&mut h).inside.unwrap().view;
+    let builds = view_builds(&h);
+    assert!(builds >= 1);
+
+    // An agent nudges it ten times: the rings follow, nothing is built
+    // from the rings again.
+    for _ in 0..10 {
+        agent(
+            &s,
+            "object.move",
+            json!({ "ids": [donkey], "dx_mm": 0.5, "dy_mm": 0.0 }),
+        );
+        h.run_plan();
+    }
+    assert_eq!(inside_id(&h), Some(donkey));
+    assert_eq!(view_builds(&h), builds);
+    let after = snap(&mut h).inside.unwrap().view;
+    for (a, b) in before.rings.iter().zip(&after.rings) {
+        for (p, q) in a.points.iter().zip(&b.points) {
+            assert!((q.x - p.x - 5.0).abs() < 1e-9 && (q.y - p.y).abs() < 1e-9);
+        }
+    }
+    let island = on_mat(&s, donkey, ISLAND.0, ISLAND.1);
+    assert_eq!(after.pick_at(island, 0.5), Some(shape(2)));
+
+    // A shape edit builds it again.
+    run(
+        &s,
+        "shape.hide",
+        json!({ "id": donkey, "shapes": [{ "shape": 3 }] }),
+    );
+    h.run_plan();
+    assert_eq!(view_builds(&h), builds + 1);
+}
+
+#[test]
+fn going_inside_waits_for_the_object_to_be_selected_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, donkey, square) = donkey_and_square(&dir);
+    let mut h = rig(&dir, &s, donkey);
+    let doc = doc_id(&s);
+    let go_inside = Action::GoInside {
+        doc_id: doc,
+        id: donkey,
+        at_mm: on_mat(&s, donkey, BODY.0, BODY.1),
+        reach_mm: 1.0,
+    };
+    let ctx = h.ctx.clone();
+
+    // An agent picked another object between the double-click and going
+    // in: the window stays outside.
+    select(&s, &[square]);
+    app_mut(&mut h).apply(&ctx, vec![go_inside.clone()]);
+    assert_eq!(inside_id(&h), None);
+    h.run_plan();
+    assert_eq!(inside_id(&h), None);
+    assert_eq!(selection(&s), vec![square]);
+
+    // The object alone: inside at once, and the selection is checked from
+    // then on.
+    select(&s, &[donkey]);
+    app_mut(&mut h).apply(&ctx, vec![go_inside]);
+    let i = app(&h).ui.prepare.inside.clone().unwrap();
+    assert_eq!((i.id, i.confirmed), (donkey, true));
+    assert_eq!(picked(&mut h), vec![shape(1)]);
+}

@@ -8,10 +8,9 @@ use std::sync::Arc;
 use flatcraft_core::document::{Document, Object, ObjectId};
 use flatcraft_core::geometry::CutPath;
 use flatcraft_core::nodes::Tree;
-use flatcraft_core::shapes::{RingKey, ShapeEdit, ShapeRef};
-use flatcraft_core::transform::Transform;
+use flatcraft_core::shapes::{RingKey, ShapeEdit, ShapeRef, is_identity};
 use flatcraft_engine::commands::shapes::{NOT_TRACED, OUTLINE, PATTERN};
-use flatcraft_engine::shapes::apply::hidden_count;
+use flatcraft_engine::shapes::apply::{edit_of, hidden_count};
 use flatcraft_engine::shapes::matching::find_ring;
 use flatcraft_engine::shapes::view::{ShapesView, view_of};
 
@@ -32,32 +31,40 @@ pub const EDIT_NO_LINES: &str = "Select an object with lines to edit its shapes.
 /// The card of Select all inside an object.
 pub const SELECT_ALL_INSIDE: &str = "Inside an object: pick every shape.";
 
-/// The shapes view of the object inside and what it was built from: it is
-/// built again only when one of them changes.
+/// The shapes view of the object inside and what it was built from. The
+/// rings and edits are read again only when the geometry or the edits
+/// change; a move, turn or resize of the object only places the points
+/// again.
 #[derive(Debug, Clone)]
 pub struct ViewCache {
     doc_id: u64,
     id: u64,
     /// Held so its address cannot be reused while the cache names it.
     geometry: Arc<Vec<CutPath>>,
-    transform: Transform,
-    local_bounds: kurbo::Rect,
     edits: Vec<ShapeEdit>,
     view: Arc<ShapesView>,
+    /// Where the moved, resized or turned rings came from, on the mat
+    /// (see [`InsideView::ghosts`]).
+    ghosts: Arc<Vec<Vec<kurbo::Point>>>,
     hidden: usize,
     /// The last picks found again: the keys asked for, the ones found and
     /// their references. Finding a key reads every ring, so it is done
-    /// once per change of the picks or the view.
+    /// once per change of the picks or the rings.
     found: Option<(Vec<RingKey>, Vec<RingKey>, Vec<ShapeRef>)>,
+    builds: usize,
 }
 
 impl ViewCache {
+    /// How many times the view was built from the rings and edits.
+    pub fn builds(&self) -> usize {
+        self.builds
+    }
+
+    /// Same object, geometry and edits: the rings are still right.
     fn fits(&self, doc_id: u64, o: &Object) -> bool {
         self.doc_id == doc_id
             && self.id == o.id.0
             && Arc::ptr_eq(&self.geometry, &o.geometry)
-            && self.transform == o.transform
-            && self.local_bounds == o.local_bounds
             && self.edits == edits_of(o)
     }
 }
@@ -66,31 +73,50 @@ fn edits_of(o: &Object) -> &[ShapeEdit] {
     o.shapes.as_ref().map_or(&[][..], |s| &s.edits[..])
 }
 
-/// The shapes view of `o` and its hidden count, from `cache` when it
-/// still fits; `None` when `o` has no shapes to edit.
+/// The base rings of `view` that have an edit of their own that moves,
+/// resizes or turns them, each where the base has it, on the mat.
+fn ghosts_of(view: &ShapesView, edits: &[ShapeEdit]) -> Vec<Vec<kurbo::Point>> {
+    let index = &view.index;
+    let placement = view.placement();
+    (0..index.rings.len())
+        .filter(|&r| edit_of(index, edits, r).is_some_and(|e| !is_identity(&e.affine)))
+        .map(|r| index.rings[r].flat.iter().map(|p| placement * *p).collect())
+        .collect()
+}
+
+/// The shapes view of `o`, its ghosts and its hidden count, from `cache`
+/// when it still fits (placed again when the object moved); `None` when
+/// `o` has no shapes to edit.
 fn view_for(
     cache: &mut Option<ViewCache>,
     doc_id: u64,
     o: &Object,
-) -> Option<(Arc<ShapesView>, usize)> {
-    if let Some(c) = cache.as_ref().filter(|c| c.fits(doc_id, o)) {
-        return Some((c.view.clone(), c.hidden));
+) -> Option<(Arc<ShapesView>, Arc<Vec<Vec<kurbo::Point>>>, usize)> {
+    let placement = o.transform.affine(o.local_bounds);
+    if let Some(c) = cache.as_mut().filter(|c| c.fits(doc_id, o)) {
+        if c.view.placement() != placement {
+            c.view = Arc::new(c.view.placed_at(placement));
+            c.ghosts = Arc::new(ghosts_of(&c.view, &c.edits));
+        }
+        return Some((c.view.clone(), c.ghosts.clone(), c.hidden));
     }
-    *cache = None;
+    let builds = cache.take().map_or(0, |c| c.builds) + 1;
     let view = Arc::new(view_of(o)?);
-    let hidden = hidden_count(&view.index, edits_of(o));
+    let edits = edits_of(o);
+    let hidden = hidden_count(&view.index, edits);
+    let ghosts = Arc::new(ghosts_of(&view, edits));
     *cache = Some(ViewCache {
         doc_id,
         id: o.id.0,
         geometry: o.geometry.clone(),
-        transform: o.transform,
-        local_bounds: o.local_bounds,
-        edits: edits_of(o).to_vec(),
+        edits: edits.to_vec(),
         view: view.clone(),
+        ghosts: ghosts.clone(),
         hidden,
         found: None,
+        builds,
     });
-    Some((view, hidden))
+    Some((view, ghosts, hidden))
 }
 
 /// Goes inside object `id` of document `doc_id` with `picked` picked. The
@@ -118,7 +144,7 @@ pub fn enter_at(
     let picked = doc
         .get(ObjectId(id))
         .and_then(|o| view_for(&mut st.inside_view, doc_id, o))
-        .and_then(|(view, _)| {
+        .and_then(|(view, ..)| {
             let at = view.pick_at(at_mm, reach_mm)?;
             let ring = view.index.ring_of(at)?;
             Some(view.index.rings[ring].key)
@@ -165,7 +191,7 @@ pub fn view_now(
         return None;
     };
     let o = doc.get(ObjectId(i.id))?;
-    let (view, hidden) = view_for(cache, doc_id, o)?;
+    let (view, ghosts, hidden) = view_for(cache, doc_id, o)?;
     let c = cache.as_mut()?;
     let (kept, picked) = match &c.found {
         Some((asked, kept, refs)) if *asked == i.picked => (kept.clone(), refs.clone()),
@@ -196,6 +222,7 @@ pub fn view_now(
         breadcrumb: crumbs.join(" > "),
         view,
         picked,
+        ghosts,
         hidden,
         linked: o.link_group.is_some(),
     })

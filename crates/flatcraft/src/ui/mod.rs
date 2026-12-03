@@ -1824,10 +1824,27 @@ impl FlatCraftApp {
                 at_mm,
                 reach_mm,
             } => {
+                // Only while the object is selected alone: an agent's
+                // selection that landed since the double-click wins.
                 let s = lock(&self.session);
-                if s.doc().id() == doc_id {
-                    let doc = &s.doc().document;
-                    inside::enter_at(&mut self.ui.prepare, doc, doc_id, id, at_mm, reach_mm);
+                let st = s.doc();
+                if st.id() == doc_id
+                    && st.selection.len() == 1
+                    && st
+                        .selection
+                        .contains(&flatcraft_core::document::ObjectId(id))
+                {
+                    inside::enter_at(
+                        &mut self.ui.prepare,
+                        &st.document,
+                        doc_id,
+                        id,
+                        at_mm,
+                        reach_mm,
+                    );
+                    if let Some(i) = &mut self.ui.prepare.inside {
+                        i.confirmed = true;
+                    }
                 }
             }
             Action::TraceDialog { doc_id, id } => self.open_trace(ctx, doc_id, id),
