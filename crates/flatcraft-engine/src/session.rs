@@ -1806,6 +1806,7 @@ mod tests {
                 "document.notes",
                 "document.check_sources",
                 "document.check",
+                "object.shapes",
                 "profiles.list",
                 "profiles.get",
                 "job.preview",

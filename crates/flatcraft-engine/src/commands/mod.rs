@@ -15,6 +15,7 @@ pub mod offset;
 pub mod profiles;
 pub mod project;
 pub mod selection;
+pub mod shapes;
 pub mod sources;
 pub mod tools;
 

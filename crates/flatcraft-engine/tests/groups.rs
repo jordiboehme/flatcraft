@@ -818,6 +818,7 @@ fn every_command_that_takes_object_ids_takes_a_group_id() {
         "object.relink",
         "object.set_test_pattern",
         "object.set_offset",
+        "object.shapes",
     ];
     let d = dirs();
     for c in flatcraft_engine::registry::all() {
