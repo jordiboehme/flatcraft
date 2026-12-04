@@ -69,7 +69,7 @@ pub const GROUPS: [GroupDef; 8] = [
         tab: RibbonTab::Layout,
         title: "Edit",
         icon: Icon::Pencil,
-        description: "Pick what to work on, then copy, outline or remove it: one copy, many copies, copies in rows or around a centre, or an offset outline. Edit shapes goes inside a design to work on one shape. Break apart splits designs into separate objects, one per shape. The Select and Lasso switches decide what a drag on the empty mat draws: a box or a free shape. Undo takes back any step.",
+        description: "Pick what to work on, then copy, outline or remove it: one copy, many copies, copies in rows or around a centre, or an offset outline. Edit shapes goes inside a design to work on one shape. Break apart splits designs into separate objects, one per shape. Cut, Copy and Paste carry objects through the clipboard, also to another project tab. The Select and Lasso switches decide what a drag on the empty mat draws: a box or a free shape. Undo takes back any step.",
         fold: fold(5, Some(7)),
     },
     GroupDef {
@@ -242,6 +242,17 @@ pub enum Act {
     EditShapes,
     /// Splits the selected objects into one object per shape.
     BreakApart,
+    /// Puts the selection on the object clipboard and removes it.
+    CutToClipboard,
+    /// Puts a copy of the selection on the object clipboard.
+    CopyToClipboard,
+    /// Pastes the object clipboard where it was, or a step aside.
+    Paste,
+    /// Pastes the object clipboard exactly where it was.
+    PasteInPlace,
+    /// Pastes the object clipboard at the point of a right-click on the
+    /// mat (the canvas menu); its row is always dimmed.
+    PasteHere,
     ArrangeOncePanel,
     ArrangeOnce,
     ZoomFit,
@@ -377,7 +388,7 @@ use Style::{Big, Small};
 
 /// Every action, in the order of the ribbon and of the lists. The ids are
 /// `flatcraft_engine::prefs::RIBBON_PIN_IDS`, in the same order.
-pub const TOOLS: [Tool; 49] = [
+pub const TOOLS: [Tool; 54] = [
     tool(
         "import",
         Act::Import,
@@ -485,6 +496,51 @@ pub const TOOLS: [Tool; 49] = [
         G::Edit,
         Big,
         super::inside::BREAK_APART_CARD,
+    ),
+    tool(
+        "cut",
+        Act::CutToClipboard,
+        "Cut",
+        Icon::CutToClipboard,
+        G::Edit,
+        Small,
+        "Take the selection off the mat and keep it on the clipboard, ready to paste here or in another project tab. Nothing is sent to the plotter. Undo brings it back.",
+    ),
+    tool(
+        "copy",
+        Act::CopyToClipboard,
+        "Copy",
+        Icon::CopyToClipboard,
+        G::Edit,
+        Small,
+        "Keep a copy of the selection on the clipboard. Paste it here or in another project tab. The original stays put.",
+    ),
+    tool(
+        "paste",
+        Act::Paste,
+        "Paste",
+        Icon::Paste,
+        G::Edit,
+        Small,
+        "Bring in what you copied or cut. It lands where it was, or a step to the side when that spot is taken, and comes in selected. Inside a group you opened, it joins that group.",
+    ),
+    tool(
+        "paste_in_place",
+        Act::PasteInPlace,
+        "Paste in place",
+        Icon::Paste,
+        G::Edit,
+        Small,
+        "Paste exactly where the objects were, even on top of the originals. Handy to move a piece to the same spot in another project tab.",
+    ),
+    tool(
+        "paste_here",
+        Act::PasteHere,
+        "Paste here",
+        Icon::Paste,
+        G::Edit,
+        Small,
+        "Paste with the top-left corner of the objects at the spot you right-clicked.",
     ),
     tool(
         "delete",
@@ -874,7 +930,7 @@ pub const TOOLS: [Tool; 49] = [
 /// the one accent part that tells what happens, in the accent colour.
 /// Every other child is ink. Every icon of an action, a group or a
 /// switch has an entry; the framed Align icons use their base icon's.
-pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 62] = [
+pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 65] = [
     (Icon::Import, &[2], &[0, 1]),
     // Like Import: the tray is paper, the arrow (out) the accent.
     (Icon::Export, &[2], &[0, 1]),
@@ -952,6 +1008,12 @@ pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 62] = [
     (Icon::BreakApart, &[], &[0, 1]),
     // The three bars are the objects the frame keeps in order.
     (Icon::AutoArrangeGroup, &[], &[0, 1, 2]),
+    // The scissors are the accent: the dashed line is cut.
+    (Icon::CutToClipboard, &[], &[0, 1, 2, 3, 4]),
+    // The arrow goes into the clipboard.
+    (Icon::CopyToClipboard, &[], &[3, 4]),
+    // The arrow comes out of the clipboard.
+    (Icon::Paste, &[], &[0, 2]),
 ];
 
 /// The paper and accent children of `icon` (see [`ICON_ROLES`]); `None`
@@ -1086,6 +1148,9 @@ impl Tool {
             Act::CircularPattern => "object.circular_copies",
             Act::Offset => "object.offset",
             Act::BreakApart => "object.break_apart",
+            Act::CutToClipboard => "object.cut",
+            Act::CopyToClipboard => "object.copy",
+            Act::Paste | Act::PasteInPlace | Act::PasteHere => "object.paste",
             Act::ArrangeOncePanel | Act::ArrangeOnce => "arrange.auto",
             _ => return None,
         })
@@ -1157,7 +1222,6 @@ impl Tool {
         } else {
             ids.len()
         };
-        const SELECT: &str = "Select something first.";
         // The engine refuses these without a cutting area.
         let needs_area = matches!(
             self.act,
@@ -1220,9 +1284,18 @@ impl Tool {
             Act::Group => flatcraft_engine::commands::group::group_refusal(n),
             // Its reasons come from `auto_refusal_for` above.
             Act::AutoArrangeGroup => None,
+            Act::CutToClipboard | Act::CopyToClipboard => {
+                ids.is_empty().then_some(super::clipboard::SELECT_OBJECTS)
+            }
+            // It needs the point of a right-click on the mat.
+            Act::PasteHere => Some(super::clipboard::PASTE_HERE_NEEDS_A_SPOT),
+            Act::Paste | Act::PasteInPlace => snap
+                .clipboard
+                .is_none()
+                .then_some(flatcraft_engine::clipboard::NOTHING_TO_PASTE),
             Act::Order(to) => {
                 if n == 0 {
-                    Some(SELECT)
+                    Some(SELECT_FIRST)
                 } else {
                     order_refusal(snap, ids, to)
                 }
@@ -1261,7 +1334,7 @@ impl Tool {
                 Some(super::inside::PICK_FIRST)
             }
             Act::Duplicate | Act::Delete | Act::MoveCopy | Act::Align(_, AlignTo::Area) => {
-                (n == 0).then_some(SELECT)
+                (n == 0).then_some(SELECT_FIRST)
             }
             // A test pattern is never turned or mirrored, nor copied round a
             // circle (each copy turns), as the engine refuses.
@@ -1272,7 +1345,7 @@ impl Tool {
             | Act::MirrorVertical
             | Act::CircularPattern => {
                 if n == 0 {
-                    Some(SELECT)
+                    Some(SELECT_FIRST)
                 } else {
                     snap.pattern_why(ids)
                 }
@@ -1346,6 +1419,24 @@ impl Tool {
                 }
             }
             Act::BreakApart => push(actions, break_apart_action(doc_id, &named)),
+            Act::CutToClipboard => push(
+                actions,
+                Action::run(doc_id, "object.cut", json!({ "ids": named })),
+            ),
+            Act::CopyToClipboard => push(
+                actions,
+                Action::run(doc_id, "object.copy", json!({ "ids": named })),
+            ),
+            Act::Paste => push(
+                actions,
+                super::clipboard::paste_action(snap, st, false, None),
+            ),
+            Act::PasteInPlace => push(
+                actions,
+                super::clipboard::paste_action(snap, st, true, None),
+            ),
+            // The canvas menu pastes at its point (`clipboard::paste_action`).
+            Act::PasteHere => {}
             Act::ArrangeOncePanel => arrange::open(st, snap, PanelKind::ArrangeOnce),
             Act::RotateLeft | Act::RotateRight => {
                 let deg = if self.act == Act::RotateLeft {
@@ -1443,6 +1534,9 @@ fn offset_blocked(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
         None
     }
 }
+
+/// Why an action on the selection is dimmed with nothing selected.
+pub const SELECT_FIRST: &str = "Select something first.";
 
 /// Why Offset is dimmed with nothing selected.
 pub const OFFSET_SELECT: &str = "Select the objects to outline first.";

@@ -90,9 +90,13 @@ pub enum Cmd {
     SendSelected,
     Undo,
     Redo,
+    /// Edit > Cut, Copy and Paste: the text of a focused text field, else
+    /// the objects in Prepare (the clipboard rows of the table).
     Cut,
     Copy,
     Paste,
+    /// Edit > Paste in place: objects only.
+    PasteInPlace,
     SelectAll,
     /// A ribbon action, by [`Tool::id`].
     Tool(&'static str),
@@ -133,6 +137,7 @@ impl Cmd {
             Cmd::Cut => "cut",
             Cmd::Copy => "copy",
             Cmd::Paste => "paste",
+            Cmd::PasteInPlace => "paste-in-place",
             Cmd::SelectAll => "select-all",
             Cmd::LinkCopies => "link-copies",
             Cmd::Unlink => "unlink",
@@ -190,6 +195,7 @@ impl Cmd {
             Cmd::Cut,
             Cmd::Copy,
             Cmd::Paste,
+            Cmd::PasteInPlace,
             Cmd::SelectAll,
             Cmd::LinkCopies,
             Cmd::Unlink,
@@ -676,8 +682,28 @@ fn file_menu(inp: &MenuInput) -> Sub {
     }
 }
 
+/// The clipboard rows of the table: the Edit menu has them as its own
+/// items, so the Object menu leaves them out.
+pub fn is_clipboard(act: Act) -> bool {
+    matches!(
+        act,
+        Act::CutToClipboard
+            | Act::CopyToClipboard
+            | Act::Paste
+            | Act::PasteInPlace
+            | Act::PasteHere
+    )
+}
+
 fn edit_menu(inp: &MenuInput) -> Sub {
     let text = inp.text_focused;
+    // The objects' clipboard row can run.
+    let on = |act: Act| {
+        inp.prepare_open()
+            && inp
+                .snap
+                .is_some_and(|s| tools::by_act(act).blocked(s).is_none())
+    };
     let can_select =
         text || (inp.prepare_open() && inp.snap.is_some_and(|s| !s.objects.is_empty()));
     Sub {
@@ -697,11 +723,33 @@ fn edit_menu(inp: &MenuInput) -> Sub {
                         .and_then(Accel::of_row),
                 ),
                 Entry::Separator,
-                // The keys go to a text field only while it has the focus;
-                // a dimmed item lets the key through to the window.
-                item(Cmd::Cut, "Cut", text, Some(Accel::cmd(Key::X))),
-                item(Cmd::Copy, "Copy", text, Some(Accel::cmd(Key::C))),
-                item(Cmd::Paste, "Paste", text, Some(Accel::cmd(Key::V))),
+                // With a text field focused they work on its text, else on
+                // the objects in Prepare. A dimmed item lets the key through
+                // to the window (`clipboard::route`).
+                item(
+                    Cmd::Cut,
+                    "Cut",
+                    text || on(Act::CutToClipboard),
+                    tool_accel(tools::by_act(Act::CutToClipboard)),
+                ),
+                item(
+                    Cmd::Copy,
+                    "Copy",
+                    text || on(Act::CopyToClipboard),
+                    tool_accel(tools::by_act(Act::CopyToClipboard)),
+                ),
+                item(
+                    Cmd::Paste,
+                    "Paste",
+                    text || on(Act::Paste),
+                    tool_accel(tools::by_act(Act::Paste)),
+                ),
+                item(
+                    Cmd::PasteInPlace,
+                    tools::by_act(Act::PasteInPlace).title,
+                    !text && on(Act::PasteInPlace),
+                    tool_accel(tools::by_act(Act::PasteInPlace)),
+                ),
                 item(
                     Cmd::SelectAll,
                     "Select All",
@@ -771,10 +819,11 @@ fn object_menu(inp: &MenuInput) -> Sub {
     );
     arrange.push(tool_item("auto_arrange_group", inp));
     let arrange = Entry::Sub(sub("arrange", GroupId::Arrange.def().title, arrange));
-    // The Edit group's copy makers (Delete closes the menu).
+    // The Edit group's copy makers (Delete closes the menu; the clipboard
+    // rows are in the Edit menu).
     let mut entries: Vec<Entry> = GroupId::Edit
         .tools()
-        .filter(|t| t.act != Act::Delete)
+        .filter(|t| t.act != Act::Delete && !is_clipboard(t.act))
         .map(|t| tool_item(t.id, inp))
         .collect();
     entries.extend([

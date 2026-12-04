@@ -63,6 +63,21 @@ fn find<'a>(h: &'a AppHarness, role: Role, name: &str) -> Vec<egui_kittest::Node
         .collect()
 }
 
+/// The buttons of the action `t` on the ribbon panel. The app bar's Cut
+/// workspace shares its name with the Cut action.
+fn find_tool<'a>(h: &'a AppHarness, t: &Tool) -> Vec<egui_kittest::Node<'a>> {
+    let panel = app(h)
+        .ui
+        .prepare
+        .ribbon_layout
+        .expect("the ribbon was drawn")
+        .panel;
+    find(h, Role::Button, &t.button_name())
+        .into_iter()
+        .filter(|n| panel.intersects(n.rect()))
+        .collect()
+}
+
 /// The fields and switches of a tab that are not actions.
 fn fields(tab: &str) -> Vec<(Role, &'static str)> {
     match tab {
@@ -114,15 +129,12 @@ fn check_tab(h: &mut AppHarness, tab: &str, width: f32) -> usize {
             "{width} {tab}: {} is cut off at {r:?}",
             def.title
         );
-        let pinned_shown = g
-            .tools()
-            .filter(|t| !find(h, Role::Button, &t.button_name()).is_empty())
-            .count();
+        let pinned_shown = g.tools().filter(|t| !find_tool(h, t).is_empty()).count();
         if pinned_shown == 0 {
             tiles += 1;
         }
         for t in g.tools() {
-            let found = find(h, Role::Button, &t.button_name());
+            let found = find_tool(h, t);
             assert!(found.len() <= 1, "{width}: {} twice", t.button_name());
             for n in found {
                 assert!(
@@ -154,7 +166,7 @@ fn check_tab(h: &mut AppHarness, tab: &str, width: f32) -> usize {
                 .collect();
             for t in want {
                 assert!(
-                    find(h, Role::Button, &t.button_name()).len() <= 1,
+                    find_tool(h, t).len() <= 1,
                     "{width}: {} twice with the list open",
                     t.button_name()
                 );
@@ -264,8 +276,8 @@ fn the_default_pins_are_the_buttons_the_ribbon_had() {
         let mut shown: Vec<String> = tools::TOOLS
             .iter()
             .filter(|t| groups.contains(&t.group))
+            .filter(|t| !find_tool(&h, t).is_empty())
             .map(|t| t.button_name())
-            .filter(|n| !find(&h, Role::Button, n).is_empty())
             .collect();
         shown.sort();
         let mut names: Vec<String> = names.iter().map(|n| n.to_string()).collect();

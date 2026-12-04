@@ -142,6 +142,9 @@ fn every_pinned_action_of_the_add_edit_and_files_groups_is_a_big_button() {
                 .query_all_by_role(Role::Button)
                 .filter(|n| n.accesskit_node().label().as_deref() == Some(&t.button_name()))
                 .map(|n| n.rect())
+                // The app bar's Cut workspace shares its name with the Cut
+                // action.
+                .filter(|r| l.panel.intersects(*r))
                 .collect();
             for r in found {
                 seen += 1;

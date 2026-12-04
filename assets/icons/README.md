@@ -117,6 +117,9 @@ except the two files below.
 | Edit shapes | square-dashed-mouse-pointer |
 | Break apart | split |
 | Auto-arrange group | square-dashed-kanban |
+| Cut to the clipboard | scissors-line-dashed |
+| Copy to the clipboard | clipboard-copy |
+| Paste, Paste in place, Paste here | clipboard-paste |
 
 The Align directions "to the cutting area" use the Align icons above. The app draws
 them smaller inside a dashed frame at render time; the files are not changed.

@@ -99,6 +99,11 @@ fn each_action_is_in_its_group_in_order() {
             "offset",
             "edit_shapes",
             "break_apart",
+            "cut",
+            "copy",
+            "paste",
+            "paste_in_place",
+            "paste_here",
             "delete"
         ]
     );

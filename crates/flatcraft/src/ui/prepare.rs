@@ -1426,6 +1426,9 @@ impl ObjView {
 #[derive(Debug, Clone)]
 pub struct Snapshot {
     pub doc_id: u64,
+    /// What the object clipboard holds (one for every tab), `None` while
+    /// it is empty.
+    pub clipboard: Option<flatcraft_engine::clipboard::ClipboardInfo>,
     /// A long command of the window (import, trace, open, export) runs or
     /// waits (`FlatCraftApp::long`): the actions that start one are dimmed.
     pub busy: bool,
@@ -2216,6 +2219,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         runner = Arc::clone(&s.jobs);
         Snapshot {
             doc_id: st.id(),
+            clipboard: s.clipboard_info(),
             busy,
             send_rest: None,
             doc_rev: st.revision(),

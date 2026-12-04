@@ -148,6 +148,12 @@ pub enum PrepareKey {
     SelectAll,
     Import,
     Duplicate,
+    /// The object clipboard: Cmd+X, Cmd+C, Cmd+V and Shift+Cmd+V
+    /// (`clipboard::take_key` takes them, also in a text field).
+    CutToClipboard,
+    CopyToClipboard,
+    Paste,
+    PasteInPlace,
     Group,
     Ungroup,
     /// The stacking order: Shift+Cmd+], Cmd+], Cmd+[ and Shift+Cmd+[.
@@ -560,7 +566,7 @@ const fn on_double_click(what: &'static str, action: PrepareKey) -> Shortcut {
 /// Every shortcut the app has. The key handler runs the entries with a
 /// `run`, in this order (a Shift variant before its plain key), and the
 /// Shortcuts page of Settings lists all of them.
-pub const SHORTCUTS: [Shortcut; 45] = [
+pub const SHORTCUTS: [Shortcut; 49] = [
     global(
         CMD_SHIFT,
         Key::S,
@@ -621,6 +627,29 @@ pub const SHORTCUTS: [Shortcut; 45] = [
         PrepareKey::Duplicate,
     )
     .for_tool("duplicate"),
+    prepare(
+        CMD,
+        Key::X,
+        "Cut the selection to the clipboard",
+        PrepareKey::CutToClipboard,
+    )
+    .for_tool("cut"),
+    prepare(
+        CMD,
+        Key::C,
+        "Copy the selection to the clipboard",
+        PrepareKey::CopyToClipboard,
+    )
+    .for_tool("copy"),
+    // Shift+Cmd+V before Cmd+V, as the other Shift variants.
+    prepare(
+        CMD_SHIFT,
+        Key::V,
+        "Paste in place, where the objects were",
+        PrepareKey::PasteInPlace,
+    )
+    .for_tool("paste_in_place"),
+    prepare(CMD, Key::V, "Paste from the clipboard", PrepareKey::Paste).for_tool("paste"),
     // Shift+Cmd+G before Cmd+G, as the other Shift variants.
     prepare(
         CMD_SHIFT,
@@ -789,7 +818,7 @@ pub fn cut_pressed(ctx: &egui::Context, action: CutKey) -> bool {
 }
 
 /// The rows of [`SHORTCUTS`] for a Prepare key.
-fn rows(action: PrepareKey) -> impl Iterator<Item = &'static Shortcut> {
+pub(crate) fn rows(action: PrepareKey) -> impl Iterator<Item = &'static Shortcut> {
     SHORTCUTS.iter().filter(move |s| s.prepare == Some(action))
 }
 

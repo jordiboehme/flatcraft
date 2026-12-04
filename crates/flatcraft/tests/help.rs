@@ -246,9 +246,30 @@ fn every_prepare_key_does_what_the_shortcuts_page_says() {
         }
         // Held while dragging a handle; see `tests/position_size.rs`.
         let Some(key) = s.key() else { continue };
+        // A paste needs something on the clipboard.
+        if matches!(
+            s.prepare,
+            Some(help::PrepareKey::Paste | help::PrepareKey::PasteInPlace)
+        ) {
+            sess.lock()
+                .unwrap()
+                .execute(
+                    "object.copy",
+                    serde_json::json!({ "ids": [id] }),
+                    flatcraft_engine::session::Origin::User,
+                )
+                .unwrap();
+        }
         h.key_press_modifiers(s.modifiers, key);
         h.run_plan();
+        let clipboard = || sess.lock().unwrap().clipboard_info().map(|c| c.count);
         match key {
+            Key::X => {
+                assert_eq!(objects(), 1, "{who}");
+                assert_eq!(clipboard(), Some(1), "{who}");
+            }
+            Key::C => assert_eq!(clipboard(), Some(1), "{who}"),
+            Key::V if s.modifiers.command => assert_eq!(objects(), 3, "{who}"),
             Key::A => assert_eq!(selection(), 2, "{who}"),
             Key::D => assert_eq!(objects(), 3, "{who}"),
             Key::I => assert_eq!(picker.requests.lock().unwrap().len(), 1, "{who}"),
@@ -636,6 +657,71 @@ fn every_help_item_has_a_hover_card() {
         h.get_by_label(item.hint());
         h.key_press(Key::Escape);
         h.run_plan();
+    }
+}
+
+/// Cut, Copy and the Pastes of objects, in the table's order: the Shift
+/// row before its plain key.
+#[test]
+fn the_shortcuts_list_has_the_clipboard_keys() {
+    use help::PrepareKey::{CopyToClipboard, CutToClipboard, Paste, PasteInPlace};
+    let rows: Vec<_> = SHORTCUTS
+        .iter()
+        .filter(|s| {
+            matches!(
+                s.prepare,
+                Some(CutToClipboard | CopyToClipboard | Paste | PasteInPlace)
+            )
+        })
+        .collect();
+    let shift = |shift: bool| Modifiers {
+        shift,
+        ..Modifiers::COMMAND
+    };
+    let got: Vec<_> = rows
+        .iter()
+        .map(|s| (s.what, s.key(), s.modifiers, s.tool))
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (
+                "Cut the selection to the clipboard",
+                Some(Key::X),
+                shift(false),
+                Some("cut")
+            ),
+            (
+                "Copy the selection to the clipboard",
+                Some(Key::C),
+                shift(false),
+                Some("copy")
+            ),
+            (
+                "Paste in place, where the objects were",
+                Some(Key::V),
+                shift(true),
+                Some("paste_in_place")
+            ),
+            (
+                "Paste from the clipboard",
+                Some(Key::V),
+                shift(false),
+                Some("paste")
+            ),
+        ]
+    );
+    // Right after Duplicate.
+    let at = |what: &str| SHORTCUTS.iter().position(|s| s.what == what).unwrap();
+    assert_eq!(
+        at("Cut the selection to the clipboard"),
+        at("Duplicate the selection") + 1
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness(&dir, session(&dir), false);
+    open_shortcuts(&mut h);
+    for r in rows {
+        h.get_by_label(r.what);
     }
 }
 

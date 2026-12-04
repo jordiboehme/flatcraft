@@ -118,6 +118,11 @@ fn run_window(
     let options = eframe::NativeOptions {
         viewport,
         renderer: eframe::Renderer::Glow,
+        // The window takes Cmd+X, Cmd+C and Cmd+V itself
+        // (`ui::clipboard::take_key`): a text field gets them back as
+        // egui's own Cut, Copy and Paste, and Cmd+V pastes objects also
+        // when the system clipboard holds no text.
+        clipboard_shortcuts: false,
         ..Default::default()
     };
     eframe::run_native(

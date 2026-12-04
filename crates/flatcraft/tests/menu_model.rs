@@ -136,7 +136,16 @@ fn the_menus_and_their_items_come_in_order() {
     );
     assert_eq!(
         titles(&menu(&m, "edit").entries),
-        ["Undo", "Redo", "-", "Cut", "Copy", "Paste", "Select All"]
+        [
+            "Undo",
+            "Redo",
+            "-",
+            "Cut",
+            "Copy",
+            "Paste",
+            "Paste in place",
+            "Select All"
+        ]
     );
     assert_eq!(
         titles(&menu(&m, "object").entries),
@@ -465,7 +474,14 @@ fn edit_items_work_for_text_fields() {
     };
     let m = build(false, false);
     // A dimmed item lets its key through to the window.
-    for c in [Cmd::Undo, Cmd::Cut, Cmd::Copy, Cmd::Paste, Cmd::SelectAll] {
+    for c in [
+        Cmd::Undo,
+        Cmd::Cut,
+        Cmd::Copy,
+        Cmd::Paste,
+        Cmd::PasteInPlace,
+        Cmd::SelectAll,
+    ] {
         assert!(!leaf(&m, &c).enabled, "{c:?}");
     }
     let m = build(false, true);
@@ -481,6 +497,65 @@ fn edit_items_work_for_text_fields() {
     ] {
         assert!(leaf(&m, &c).enabled, "{c:?}");
     }
+    // Paste in place has no text to paste into a field.
+    assert!(!leaf(&m, &Cmd::PasteInPlace).enabled);
+}
+
+#[test]
+fn the_edit_menu_cuts_copies_and_pastes_objects_in_prepare() {
+    let (_d, s, mut h, ids) = with_selection(1);
+    let enabled = |m: &MenuModel| {
+        [Cmd::Cut, Cmd::Copy, Cmd::Paste, Cmd::PasteInPlace].map(|c| leaf(m, &c).enabled)
+    };
+    // Nothing on the clipboard yet.
+    let m = model_of(&mut h, &[]);
+    assert_eq!(enabled(&m), [true, true, false, false]);
+    s.lock()
+        .unwrap()
+        .execute("object.copy", json!({ "ids": [ids[0]] }), Origin::User)
+        .unwrap();
+    h.run_plan();
+    let m = model_of(&mut h, &[]);
+    assert_eq!(enabled(&m), [true, true, true, true]);
+    // The keys are the table's.
+    let accel = |c: &Cmd| leaf(&m, c).accel.map(|a| (a.key, a.shift));
+    assert_eq!(accel(&Cmd::Cut), Some((egui::Key::X, false)));
+    assert_eq!(accel(&Cmd::Copy), Some((egui::Key::C, false)));
+    assert_eq!(accel(&Cmd::Paste), Some((egui::Key::V, false)));
+    assert_eq!(accel(&Cmd::PasteInPlace), Some((egui::Key::V, true)));
+    // A text field: its text, and no Paste in place.
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    let a = app(&h);
+    let input = |workspace: Workspace, text_focused: bool| MenuInput {
+        workspace,
+        snap: Some(&snap),
+        prepare: &a.ui.prepare,
+        show_debug: false,
+        can_undo: false,
+        can_redo: false,
+        text_focused,
+        send_ready: false,
+        selected_ready: false,
+        recent: &[],
+        modal: false,
+    };
+    let m = MenuModel::build(&input(Workspace::Prepare, true));
+    assert_eq!(enabled(&m), [true, true, true, false]);
+    // The Cut workspace has no objects to cut.
+    let m = MenuModel::build(&input(Workspace::Cut, false));
+    assert_eq!(enabled(&m), [false, false, false, false]);
+    // A dialog: only a text field's items.
+    let m = MenuModel::build(&MenuInput {
+        modal: true,
+        ..input(Workspace::Prepare, false)
+    });
+    assert_eq!(enabled(&m), [false, false, false, false]);
+    let m = MenuModel::build(&MenuInput {
+        modal: true,
+        ..input(Workspace::Prepare, true)
+    });
+    assert_eq!(enabled(&m), [true, true, true, false]);
 }
 
 #[test]
@@ -536,7 +611,9 @@ fn ids_are_unique_and_parse_back() {
 /// The actions the menu lists (the one-click Arrange once and the Debug
 /// panel stay in the ribbon; Export is File > Export..., its own item).
 fn in_menu(t: &tools::Tool) -> bool {
+    // The clipboard rows are the Edit menu's own items.
     !matches!(t.act, Act::ArrangeOnce | Act::DebugPanel | Act::Export)
+        && !flatcraft::ui::menu_model::is_clipboard(t.act)
 }
 
 #[test]
@@ -556,6 +633,10 @@ fn keys_are_the_table_keys_and_never_bare() {
     assert_eq!(accel(&Cmd::Quit), Some((egui::Key::Q, false)));
     assert_eq!(accel(&Cmd::Tool("duplicate")), Some((egui::Key::D, false)));
     assert_eq!(accel(&Cmd::Tool("import")), Some((egui::Key::I, false)));
+    assert_eq!(accel(&Cmd::Cut), Some((egui::Key::X, false)));
+    assert_eq!(accel(&Cmd::Copy), Some((egui::Key::C, false)));
+    assert_eq!(accel(&Cmd::Paste), Some((egui::Key::V, false)));
+    assert_eq!(accel(&Cmd::PasteInPlace), Some((egui::Key::V, true)));
     // Delete, Backspace and the arrows would be taken from text fields.
     assert_eq!(accel(&Cmd::Tool("delete")), None);
     // Every accelerator is a key that a row of the table or the Edit and

@@ -152,6 +152,14 @@ pub enum Icon {
     /// "Auto-arrange group": a dashed frame with bars of different
     /// lengths inside.
     AutoArrangeGroup,
+    /// "Cut" to the clipboard: scissors on a dashed line (plain scissors
+    /// are the Cut workspace).
+    CutToClipboard,
+    /// "Copy" to the clipboard: an arrow into a clipboard.
+    CopyToClipboard,
+    /// "Paste", "Paste in place" and "Paste here": an arrow out of a
+    /// clipboard.
+    Paste,
 }
 
 macro_rules! svg {
@@ -161,7 +169,7 @@ macro_rules! svg {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 103] = [
+    pub const ALL: [Icon; 106] = [
         Icon::Import,
         Icon::Trace,
         Icon::Duplicate,
@@ -265,6 +273,9 @@ impl Icon {
         Icon::EditShapes,
         Icon::BreakApart,
         Icon::AutoArrangeGroup,
+        Icon::CutToClipboard,
+        Icon::CopyToClipboard,
+        Icon::Paste,
     ];
 
     /// The plain icon a framed "to the cutting area" icon is made from.
@@ -334,6 +345,9 @@ impl Icon {
             Icon::EditShapes => svg!("square-dashed-mouse-pointer"),
             Icon::BreakApart => svg!("split"),
             Icon::AutoArrangeGroup => svg!("square-dashed-kanban"),
+            Icon::CutToClipboard => svg!("scissors-line-dashed"),
+            Icon::CopyToClipboard => svg!("clipboard-copy"),
+            Icon::Paste => svg!("clipboard-paste"),
             Icon::RotateLeft => svg!("rotate-ccw"),
             Icon::ZoomActual => svg!("percent"),
             Icon::Copies => svg!("copy-plus"),

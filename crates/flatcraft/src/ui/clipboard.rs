@@ -1,0 +1,184 @@
+//! Cut, Copy and Paste of objects in the window: the texts of the dimmed
+//! rows, the `object.paste` of the Pastes, and the clipboard keys.
+//!
+//! The window takes Cmd+X, Cmd+C, Cmd+V and Shift+Cmd+V itself (egui's own
+//! clipboard shortcuts are off, see `main.rs`), once per frame, and sends
+//! each press to one place ([`route`]): a focused text field gets it back
+//! as egui's own Cut, Copy or Paste, Prepare runs it on the objects, and
+//! otherwise Cut and Copy still copy selected label text while a Paste
+//! says why nothing was pasted.
+
+use egui::{Event, Key, Modifiers, ViewportCommand};
+use serde_json::{Map, Value, json};
+
+use super::Action;
+use super::help::{self, PrepareKey};
+use super::prepare::{PrepareState, Snapshot};
+use super::tools::{self, Act};
+
+/// Why Cut and Copy are dimmed with nothing selected.
+pub const SELECT_OBJECTS: &str = tools::SELECT_FIRST;
+/// Why a Paste key does nothing outside Prepare.
+pub const ONLY_IN_PREPARE: &str = "Switch to Prepare to work with objects.";
+/// Why Cut, Copy and the Pastes wait inside an object.
+pub const INSIDE: &str = "Cut, copy and paste work on whole objects. Leave the object (Esc) first.";
+/// Why the Paste here row is always dimmed: it needs the point of a
+/// right-click on the mat.
+pub const PASTE_HERE_NEEDS_A_SPOT: &str =
+    "Right-click the mat where the objects should go, then pick Paste here.";
+
+/// The `object.paste` of a Paste: where the objects were (or a step aside),
+/// exactly there (`in_place`), or with their top-left at `at_mm`. Inside a
+/// group the person entered, the pasted objects join that group.
+pub fn paste_action(
+    snap: &Snapshot,
+    st: &PrepareState,
+    in_place: bool,
+    at_mm: Option<[f64; 2]>,
+) -> Action {
+    let mut params = Map::new();
+    if in_place {
+        params.insert("in_place".into(), Value::Bool(true));
+    }
+    if let Some(at) = at_mm {
+        params.insert("at_mm".into(), json!(at));
+    }
+    if let Some(g) = super::canvas::entered(snap, st) {
+        params.insert("group_id".into(), json!(g));
+    }
+    Action::run(snap.doc_id, "object.paste", Value::Object(params))
+}
+
+/// A clipboard key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipKey {
+    Cut,
+    Copy,
+    Paste,
+    PasteInPlace,
+}
+
+impl ClipKey {
+    const ALL: [ClipKey; 4] = [
+        ClipKey::Cut,
+        ClipKey::Copy,
+        ClipKey::PasteInPlace,
+        ClipKey::Paste,
+    ];
+
+    /// Its rows in the shortcut table.
+    fn prepare_key(self) -> PrepareKey {
+        match self {
+            ClipKey::Cut => PrepareKey::CutToClipboard,
+            ClipKey::Copy => PrepareKey::CopyToClipboard,
+            ClipKey::Paste => PrepareKey::Paste,
+            ClipKey::PasteInPlace => PrepareKey::PasteInPlace,
+        }
+    }
+
+    /// The ribbon action it runs on objects.
+    pub fn act(self) -> Act {
+        match self {
+            ClipKey::Cut => Act::CutToClipboard,
+            ClipKey::Copy => Act::CopyToClipboard,
+            ClipKey::Paste => Act::Paste,
+            ClipKey::PasteInPlace => Act::PasteInPlace,
+        }
+    }
+
+    /// What a text field does with it.
+    fn text_command(self) -> ViewportCommand {
+        match self {
+            ClipKey::Cut => ViewportCommand::RequestCut,
+            ClipKey::Copy => ViewportCommand::RequestCopy,
+            ClipKey::Paste | ClipKey::PasteInPlace => ViewportCommand::RequestPaste,
+        }
+    }
+
+    /// Whether the pressed `key` with `modifiers` is this clipboard key:
+    /// its rows of the table, and on Windows also Shift+Delete (Cut),
+    /// Ctrl+Insert (Copy) and Shift+Insert (Paste).
+    fn is(self, key: Key, modifiers: Modifiers) -> bool {
+        let row = help::rows(self.prepare_key())
+            .any(|s| s.key() == Some(key) && modifiers.matches_exact(s.modifiers));
+        let windows = cfg!(target_os = "windows")
+            && match self {
+                ClipKey::Cut => key == Key::Delete && modifiers.matches_exact(Modifiers::SHIFT),
+                ClipKey::Copy => key == Key::Insert && modifiers.matches_exact(Modifiers::CTRL),
+                ClipKey::Paste => key == Key::Insert && modifiers.matches_exact(Modifiers::SHIFT),
+                ClipKey::PasteInPlace => false,
+            };
+        row || windows
+    }
+}
+
+/// Takes the first clipboard key pressed in this frame's input, if any.
+pub fn take_key(ctx: &egui::Context) -> Option<ClipKey> {
+    ctx.input_mut(|i| {
+        let (at, k) = i.events.iter().enumerate().find_map(|(at, e)| match e {
+            Event::Key {
+                key,
+                pressed: true,
+                modifiers,
+                ..
+            } => ClipKey::ALL
+                .into_iter()
+                .find(|k| k.is(*key, *modifiers))
+                .map(|k| (at, k)),
+            _ => None,
+        })?;
+        i.events.remove(at);
+        Some(k)
+    })
+}
+
+/// Where a clipboard key goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Route {
+    /// To the focused text field, or to selected label text, as egui's
+    /// own Cut, Copy or Paste.
+    Text(ViewportCommand),
+    /// To the objects: the action's ribbon row runs.
+    Objects(ClipKey),
+    /// Nothing to paste: this says why, as a toast.
+    Notice(&'static str),
+    Nothing,
+}
+
+/// Where the clipboard key `key` goes: to a focused text field first
+/// (`text_focused`, also in a dialog); else, in Prepare (`prepare`) with no
+/// dialog open (`modal`), to the objects when its row can run. Otherwise
+/// Cut and Copy still copy selected label text, and a Paste says why it
+/// did nothing (nothing while a dialog is open).
+pub fn route(
+    key: ClipKey,
+    text_focused: bool,
+    modal: bool,
+    prepare: Option<(&Snapshot, &PrepareState)>,
+) -> Route {
+    if text_focused {
+        return Route::Text(key.text_command());
+    }
+    let why = prepare.map(|(snap, _)| tools::by_act(key.act()).blocked(snap));
+    if !modal && let Some(None) = why {
+        return Route::Objects(key);
+    }
+    match key {
+        ClipKey::Cut | ClipKey::Copy => Route::Text(key.text_command()),
+        ClipKey::Paste | ClipKey::PasteInPlace if modal => Route::Nothing,
+        ClipKey::Paste | ClipKey::PasteInPlace => {
+            Route::Notice(why.flatten().unwrap_or(ONLY_IN_PREPARE))
+        }
+    }
+}
+
+/// Runs the clipboard key `key` on the objects: its ribbon row.
+pub fn run_key(
+    key: ClipKey,
+    snap: &Snapshot,
+    st: &mut PrepareState,
+    show_debug: &mut bool,
+    actions: &mut Vec<Action>,
+) {
+    tools::by_act(key.act()).run(snap, st, show_debug, actions);
+}

@@ -9,6 +9,7 @@ pub mod autosave;
 pub mod calc;
 pub mod canvas;
 pub mod canvas_snap;
+pub mod clipboard;
 pub mod collapse;
 pub mod context_menu;
 pub mod cut;
@@ -517,6 +518,8 @@ pub enum Action {
     },
     /// Show this error as a toast.
     Error(String),
+    /// Show this note as an info toast.
+    Notice(&'static str),
     /// Close every document but this one; each one with unsaved changes
     /// asks first, one after the other.
     CloseOthers(u64),
@@ -1004,9 +1007,34 @@ impl FlatCraftApp {
                     self.apply_one(ctx, a);
                 }
             }
-            Cmd::Cut => ctx.send_viewport_cmd(egui::ViewportCommand::RequestCut),
-            Cmd::Copy => ctx.send_viewport_cmd(egui::ViewportCommand::RequestCopy),
-            Cmd::Paste => ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
+            // The text of a focused text field.
+            Cmd::Cut if text => ctx.send_viewport_cmd(egui::ViewportCommand::RequestCut),
+            Cmd::Copy if text => ctx.send_viewport_cmd(egui::ViewportCommand::RequestCopy),
+            Cmd::Paste if text => ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste),
+            Cmd::PasteInPlace if text => {}
+            // Else the objects in Prepare, as their clipboard rows (a late
+            // click on a row that cannot run does nothing).
+            Cmd::Cut | Cmd::Copy | Cmd::Paste | Cmd::PasteInPlace => {
+                if self.ui.workspace != Workspace::Prepare {
+                    return;
+                }
+                let key = match cmd {
+                    Cmd::Cut => clipboard::ClipKey::Cut,
+                    Cmd::Copy => clipboard::ClipKey::Copy,
+                    Cmd::Paste => clipboard::ClipKey::Paste,
+                    _ => clipboard::ClipKey::PasteInPlace,
+                };
+                let snap = prepare::snapshot(self, ctx);
+                let mut actions = Vec::new();
+                clipboard::run_key(
+                    key,
+                    &snap,
+                    &mut self.ui.prepare,
+                    &mut self.ui.show_debug,
+                    &mut actions,
+                );
+                self.apply(ctx, actions);
+            }
             Cmd::SelectAll
             | Cmd::Tool(_)
             | Cmd::LinkCopies
@@ -2550,6 +2578,7 @@ impl FlatCraftApp {
                 self.close_next_queued();
             }
             Action::Error(text) => self.toast(Toast::error(text)),
+            Action::Notice(text) => self.toast(Toast::info(text)),
             Action::Reveal(file) => {
                 if let Err(e) = self.revealer.reveal(&file) {
                     self.toast(Toast::error(format!(
@@ -3836,6 +3865,30 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         app.ui.prepare.objects_filter_keys = false;
         // The object inside belongs to Prepare too.
         inside::leave(&mut app.ui.prepare);
+    }
+    // The clipboard keys, also with a dialog open: a text field in it
+    // keeps its own Cut, Copy and Paste.
+    if let Some(key) = clipboard::take_key(&ctx) {
+        let prepare = snap
+            .as_ref()
+            .filter(|_| workspace == Workspace::Prepare)
+            .map(|s| (s, &app.ui.prepare));
+        match clipboard::route(key, ctx.text_edit_focused(), modal, prepare) {
+            clipboard::Route::Text(cmd) => ctx.send_viewport_cmd(cmd),
+            clipboard::Route::Objects(key) => {
+                if let Some(snap) = &snap {
+                    clipboard::run_key(
+                        key,
+                        snap,
+                        &mut app.ui.prepare,
+                        &mut app.ui.show_debug,
+                        &mut actions,
+                    );
+                }
+            }
+            clipboard::Route::Notice(text) => actions.push(Action::Notice(text)),
+            clipboard::Route::Nothing => {}
+        }
     }
     match (&snap, workspace) {
         (Some(snap), Workspace::Cut) => {

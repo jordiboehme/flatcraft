@@ -1879,10 +1879,12 @@ fn break_why(h: &mut AppHarness, s: &SharedSession) -> Option<String> {
 fn break_apart_sits_in_the_edit_list_and_selects_the_parts() {
     use flatcraft::ui::tools::GroupId;
     let ids: Vec<&str> = GroupId::Edit.tools().map(|t| t.id).collect();
+    let at = |id: &str| ids.iter().position(|i| *i == id).unwrap();
     assert_eq!(
-        ids[ids.len() - 4..],
-        ["offset", "edit_shapes", "break_apart", "delete"]
+        ids[at("offset")..at("break_apart") + 1],
+        ["offset", "edit_shapes", "break_apart"]
     );
+    assert_eq!(ids.last(), Some(&"delete"));
     let pins = flatcraft_engine::prefs::default_ribbon_pins();
     assert!(
         !pins

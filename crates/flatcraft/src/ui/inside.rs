@@ -391,8 +391,9 @@ pub fn can_enter(snap: &Snapshot, ids: &[u64]) -> Result<u64, &'static str> {
 
 /// Why the action `act` waits inside an object, as the person reads it:
 /// the actions on whole objects (copies, mirror, outlines, lining up,
-/// groups and the stacking order, Break apart, Edit shapes itself). `None`
-/// for the ones that work inside (on the picked shapes or the object).
+/// groups and the stacking order, Break apart, Edit shapes itself, the
+/// clipboard). `None` for the ones that work inside (on the picked shapes
+/// or the object).
 pub fn inside_blocked(act: Act) -> Option<&'static str> {
     Some(match act {
         Act::Duplicate | Act::Copies | Act::RectangularPattern | Act::CircularPattern => {
@@ -409,6 +410,11 @@ pub fn inside_blocked(act: Act) -> Option<&'static str> {
         | Act::ArrangeOnce
         | Act::ArrangeOncePanel => ALIGN_INSIDE,
         Act::Group | Act::Ungroup | Act::AutoArrangeGroup | Act::Order(_) => GROUP_INSIDE,
+        Act::CutToClipboard
+        | Act::CopyToClipboard
+        | Act::Paste
+        | Act::PasteInPlace
+        | Act::PasteHere => super::clipboard::INSIDE,
         _ => return None,
     })
 }
