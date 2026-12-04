@@ -1805,3 +1805,35 @@ fn a_text_tool_click_on_a_missing_font_text_gives_the_toast() {
     );
     assert_eq!(texts(&s).len(), 1);
 }
+
+#[test]
+fn several_texts_share_their_settings() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let a = make_text(&s, "Hi", 50.0, 40.0, json!({}));
+    let b = make_text(&s, "Yo", 50.0, 80.0, json!({ "size_mm": 20.0 }));
+    select(&s, &[a, b]);
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    assert_eq!(in_panel(&h, section::NAME).len(), 1);
+    // The words belong to one text.
+    assert!(in_panel(&h, "Words").is_empty());
+    let before = undo_len(&s);
+    type_in_panel(&mut h, "Size", "15");
+    settle(&mut h);
+    for id in [a, b] {
+        assert_eq!(object_of(&s, id).text.unwrap().size_mm, 15.0);
+    }
+    // One step per text: an undo key joins the steps of one text only.
+    assert_eq!(undo_len(&s), before + 2);
+    // Different fonts: Style waits for one font.
+    run(
+        &s,
+        "object.set_text",
+        json!({ "id": b, "font": { "family": HEBREW, "style": "Regular" } }),
+    );
+    settle(&mut h);
+    assert!(panel_disabled(&mut h, "Style"));
+    assert!(hover_says(&mut h, "Style", section::MIXED_FONTS));
+    assert!(!panel_disabled(&mut h, "Font"));
+}

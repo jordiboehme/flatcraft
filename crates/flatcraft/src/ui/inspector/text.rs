@@ -185,7 +185,7 @@ fn trim_value(t: Trim) -> Value {
 /// The notes on the texts, in their order: the characters the font has
 /// no letter for, the letters too bold for a centre line, Outline in a
 /// single-line font, the 2000 characters, the missing font.
-pub fn notes(snap: &Snapshot, texts: &[(u64, &Text)]) -> Vec<(String, bool)> {
+pub fn notes(snap: &Snapshot, texts: &[(u64, &Text)]) -> Vec<String> {
     let mut out = Vec::new();
     let mut missing: Vec<char> = Vec::new();
     for (_, t) in texts {
@@ -196,29 +196,29 @@ pub fn notes(snap: &Snapshot, texts: &[(u64, &Text)]) -> Vec<(String, bool)> {
         }
     }
     if !missing.is_empty() {
-        out.push((missing_note(&missing), false));
+        out.push(missing_note(&missing));
     }
     let wide: u32 = texts.iter().map(|(_, t)| t.wide_letters).sum();
     if wide > 0 {
-        out.push((flatcraft_engine::text::wide_note(wide), false));
+        out.push(flatcraft_engine::text::wide_note(wide));
     }
     if texts
         .iter()
         .any(|(_, t)| t.single_line && t.draw == Draw::Outline)
     {
-        out.push((SINGLE_LINE_OUTLINE.to_string(), false));
+        out.push(SINGLE_LINE_OUTLINE.to_string());
     }
     if texts
         .iter()
         .any(|(_, t)| t.string.chars().count() >= MAX_CHARS)
     {
-        out.push((TOO_MANY_CHARS.to_string(), false));
+        out.push(TOO_MANY_CHARS.to_string());
     }
     let mut fonts = Vec::new();
     for (_, t) in texts {
         let name = font_name(&t.font);
         if snap.fonts.has(&t.font) == Some(false) && !fonts.contains(&name) {
-            out.push((FONT_MISSING.replace("{font}", &name), true));
+            out.push(FONT_MISSING.replace("{font}", &name));
             fonts.push(name);
         }
     }
@@ -524,9 +524,9 @@ fn body(ui: &mut Ui, snap: &Snapshot, texts: &[(u64, &Text)], actions: &mut Vec<
         send.set(&json!({ "join_letters": !joined }), actions);
     }
 
-    for (note, warn) in notes(snap, texts) {
-        let color = if warn { tk.warn_text } else { tk.text_dim };
-        blocks::note(ui, &note, color);
+    // Notes are secondary text: always text_dim (ui-rules, Type).
+    for note in notes(snap, texts) {
+        blocks::note(ui, &note, tk.text_dim);
     }
 
     blocks::actions_row(ui, "", SECTION_CARD, |ui| {
