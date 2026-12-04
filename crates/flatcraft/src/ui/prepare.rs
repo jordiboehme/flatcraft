@@ -510,7 +510,9 @@ pub struct PrepareState {
     /// when its drag began, for its document, source and revision: each
     /// frame of the drag only counts the copies again (see
     /// `Snapshot::copy_badge`).
-    pub copy_prepared: Option<(u64, u64, u64, FramePrepared)>,
+    /// `None` inside when the source has nothing to count (hidden or
+    /// without a box), so that is not asked again every frame.
+    pub copy_prepared: Option<(u64, u64, u64, Option<FramePrepared>)>,
 }
 
 /// The engine's `pass::Prepared` of a frame resize, shared.
@@ -2268,10 +2270,11 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 .as_ref()
                 .is_some_and(|(d, ps, rev, _)| (*d, *ps, *rev) == key);
             if fresh {
-                *copy_prepared = copies::prepare_source(&st.document, ObjectId(src), min_width)
-                    .map(|p| (key.0, key.1, key.2, FramePrepared(Arc::new(p))));
+                let p = copies::prepare_source(&st.document, ObjectId(src), min_width)
+                    .map(|p| FramePrepared(Arc::new(p)));
+                *copy_prepared = Some((key.0, key.1, key.2, p));
             }
-            if let Some((_, _, _, p)) = copy_prepared.as_ref()
+            if let Some((_, _, _, Some(p))) = copy_prepared.as_ref()
                 && let Some(member) = p.0.members.first()
             {
                 let settings = flatcraft_core::auto_arrange::AutoArrange {

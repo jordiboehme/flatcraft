@@ -1584,9 +1584,11 @@ pub fn show(
                 .filter(|(_, exact)| *exact || busy)
                 .map(|(o, _)| o.to_vec())
         });
-    let uncut = st.panel.as_ref().map_or_else(Vec::new, |p| {
+    let mut uncut = st.panel.as_ref().map_or_else(Vec::new, |p| {
         super::offset_preview::greyed(snap, p, &st.offset_preview)
     });
+    // The copies a frame resize will remove, faint while it lasts.
+    uncut.extend(auto_group::copies_going(snap));
     inside::draw_ghosts(&painter, &view, snap, mat_rgb);
     let shape_drag = inside::shape_drag_preview(st.drag.as_ref(), snap);
     st.canvas_drawn = draw_objects(
@@ -1698,7 +1700,9 @@ pub fn show(
     if let Some(text) = &snap.copy_badge
         && let Some(p) = ui.input(|i| i.pointer.hover_pos())
     {
-        auto_group::draw_copy_badge(&painter, p, text, t);
+        // Inside the canvas, off the rulers.
+        let room = Rect::from_min_max(rect.min + vec2(RULER, RULER), rect.max);
+        auto_group::draw_copy_badge(&painter, p, room, text, t);
     }
     // Inside an object a drag on the empty mat picks nothing: no frame.
     match st.drag.as_ref().filter(|_| st.inside.is_none()) {

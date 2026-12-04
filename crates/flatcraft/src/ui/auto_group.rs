@@ -1102,6 +1102,30 @@ pub fn preview_ghosts(snap: &Snapshot) -> Vec<(u64, Affine)> {
     out
 }
 
+/// The objects of the copies a frame resize of an Auto-copy group will
+/// remove (the frame now holds fewer): the units the preview has no place
+/// for. The canvas draws them faint while the drag lasts.
+pub fn copies_going(snap: &Snapshot) -> Vec<u64> {
+    let Some((g, _, arranged)) = &snap.frame_preview else {
+        return Vec::new();
+    };
+    if snap.copy_badge.is_none() || kind_of(snap, *g) != Some(Kind::Copy) {
+        return Vec::new();
+    }
+    let kept: std::collections::HashSet<u64> = arranged
+        .places
+        .iter()
+        .map(|p| p.key.0)
+        .chain(arranged.overflow.iter().map(|k| k.0))
+        .collect();
+    snap.tree
+        .children(Some(ObjectId(*g)))
+        .into_iter()
+        .filter(|u| !kept.contains(&u.0))
+        .flat_map(|u| snap.leaves_of(u.0))
+        .collect()
+}
+
 /// The frame tool's frame on screen while it is drawn: a dashed box in
 /// the accent colour, and the prompt at the canvas's top left.
 pub fn draw_tool(
@@ -1134,16 +1158,21 @@ pub fn draw_tool(
 /// The count badge of an Auto-copy group's frame while it is drawn or
 /// resized ("12 copies"): a small box right of and below the pointer
 /// `at`.
-pub fn draw_copy_badge(painter: &egui::Painter, at: Pos2, text: &str, t: &Tokens) {
-    use super::metrics::{HAIRLINE, SPACE_4, SPACE_8, SPACE_12, TEXT_SECONDARY};
+pub fn draw_copy_badge(
+    painter: &egui::Painter,
+    at: Pos2,
+    within: egui::Rect,
+    text: &str,
+    t: &Tokens,
+) {
+    use super::metrics::{HAIRLINE, SPACE_4, SPACE_8, TEXT_SECONDARY};
     let galley = painter.layout_no_wrap(
         text.to_owned(),
         super::fonts::medium(TEXT_SECONDARY),
         t.text,
     );
     let pad = egui::vec2(SPACE_8, SPACE_4);
-    let corner = at + egui::Vec2::splat(SPACE_12);
-    let rect = egui::Rect::from_min_size(corner, galley.size() + 2.0 * pad);
+    let rect = copy_badge_rect(at, galley.size() + 2.0 * pad, within);
     painter.rect(
         rect,
         t.radius,
@@ -1151,7 +1180,21 @@ pub fn draw_copy_badge(painter: &egui::Painter, at: Pos2, text: &str, t: &Tokens
         Stroke::new(HAIRLINE, t.border),
         egui::StrokeKind::Inside,
     );
-    painter.galley(corner + pad, galley, t.text);
+    painter.galley(rect.min + pad, galley, t.text);
+}
+
+/// Where the count badge of `size` goes for the pointer `at`:
+/// [`SPACE_12`](super::metrics::SPACE_12) right of and below it, moved
+/// back inside `within` (the canvas) when it would stick out.
+pub fn copy_badge_rect(at: Pos2, size: egui::Vec2, within: egui::Rect) -> egui::Rect {
+    let r = egui::Rect::from_min_size(at + egui::Vec2::splat(super::metrics::SPACE_12), size);
+    let dx = (within.max.x - r.max.x)
+        .min(0.0)
+        .max(within.min.x - r.min.x);
+    let dy = (within.max.y - r.max.y)
+        .min(0.0)
+        .max(within.min.y - r.min.y);
+    r.translate(egui::vec2(dx, dy))
 }
 
 /// The pointer while the frame tool waits: a drag draws the frame, a

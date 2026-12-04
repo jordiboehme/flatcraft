@@ -2744,3 +2744,254 @@ fn a_hidden_source_shows_the_plain_preview_and_no_badge() {
     assert_eq!(arranged, plan(&s, g, live));
     assert_eq!(sn.copy_badge, None);
 }
+
+/// A 60 x 20 mm bar at 20,20.
+fn import_bar(s: &SharedSession) -> u64 {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="20" y="20" width="60" height="20"/></svg>"#;
+    exec(s, "object.import_svg", json!({ "svg": svg, "name": "bar" }))["id"]
+        .as_u64()
+        .unwrap()
+}
+
+/// The angle of `a`'s linear part, degrees in 0..360.
+fn angle_of(a: kurbo::Affine) -> f64 {
+    let c = a.as_coeffs();
+    c[1].atan2(c[0]).to_degrees().rem_euclid(360.0)
+}
+
+#[test]
+fn new_copies_of_a_turned_source_show_as_the_pass_makes_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_bar(&s);
+    // Only turned does the bar fit: two copies, both turned.
+    let frame = Rect::new(10.0, 10.0, 40.0, 140.0);
+    let g = copy_group(&s, a, frame, None);
+    assert_eq!(units(&s, g).len(), 2);
+    assert_eq!(settings(&s, g).turned.len(), 2);
+    let all = leaves(&s, g);
+    select(&s, &all);
+    let (mut h, v) = rig(&dir, s.clone());
+    let to = at(&v, 64.0, 75.0);
+    hold_drag(&mut h, at(&v, 40.0, 75.0), to);
+    let sn = snap(&mut h);
+    let (_, live, _) = sn.frame_preview.clone().expect("a preview");
+    let want = copy_plan(&s, g, live);
+    assert!(want.count > 2, "{}", want.count);
+    // New copies that lie turned, as the source does.
+    assert!(
+        want.arranged.places.iter().any(|p| p.key >= 2 && p.turned),
+        "{:?}",
+        want.arranged.places
+    );
+    let ghosts = auto_group::preview_ghosts(&sn);
+    assert_eq!(ghosts.len(), want.arranged.places.len());
+    // A ghost is the object's shape now (its own angle drawn in) moved
+    // by the ghost's map.
+    let before: std::collections::HashMap<u64, f64> = sn
+        .objects
+        .iter()
+        .map(|o| (o.id, o.transform.rotation_deg))
+        .collect();
+    h.drop_at(to);
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    let after = units(&s, g);
+    assert_eq!(after.len() as u32, want.count);
+    let guard = s.lock().unwrap();
+    let doc = &guard.doc().document;
+    for (p, (leaf, ghost)) in want.arranged.places.iter().zip(&ghosts) {
+        let o = doc.get(ObjectId(after[p.key as usize])).unwrap();
+        let real = o.transform;
+        let at = *ghost * kurbo::Point::ZERO;
+        assert!(
+            (at - real.center_mm).hypot() < 1e-6,
+            "unit {}: ghost at {at:?}, real at {:?}",
+            p.key,
+            real.center_mm
+        );
+        let ghost_deg = (before[leaf] + angle_of(*ghost)).rem_euclid(360.0);
+        let real_deg = real.rotation_deg.rem_euclid(360.0);
+        let d = (ghost_deg - real_deg).rem_euclid(360.0);
+        assert!(
+            d < 1e-6 || d > 360.0 - 1e-6,
+            "unit {}: ghost {ghost_deg}, real {real_deg}",
+            p.key
+        );
+    }
+}
+
+#[test]
+fn the_frame_tool_counts_around_the_same_obstacles_as_the_pass() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, _] = squares(&s);
+    // A linked outline of the source: it goes with the source, it is no
+    // obstacle. b sits next to the frame and takes room.
+    let outline = exec(
+        &s,
+        "object.offset",
+        json!({ "ids": [a], "distance_mm": 3.0 }),
+    )["created"][0]
+        .as_u64()
+        .unwrap();
+    exec(&s, "object.move", json!({ "ids": [b], "dy_mm": 60.0 }));
+    exec(&s, "object.select", json!({ "ids": [] }));
+    let frame = Rect::new(10.0, 10.0, 240.0, 150.0);
+    let sorted = |mut v: Vec<Rect>| {
+        v.sort_by(|p, q| p.x0.total_cmp(&q.x0).then(p.y0.total_cmp(&q.y0)));
+        v
+    };
+    let before = {
+        let guard = s.lock().unwrap();
+        let knife = flatcraft_engine::commands::knife_of(&guard);
+        let doc = &guard.doc().document;
+        let p =
+            flatcraft_engine::auto_group::copies::prepare_source(doc, ObjectId(a), knife).unwrap();
+        let outline_box =
+            flatcraft_engine::commands::arrange_bounds(doc.get(ObjectId(outline)).unwrap(), knife)
+                .unwrap();
+        assert!(!p.obstacles.contains(&outline_box));
+        sorted(p.obstacles)
+    };
+    let badge = new_copy_badge(&s, a, frame);
+    let g = copy_group(&s, a, frame, None);
+    let after = {
+        let guard = s.lock().unwrap();
+        let knife = flatcraft_engine::commands::knife_of(&guard);
+        sorted(pass::prepare(&guard.doc().document, ObjectId(g), knife).obstacles)
+    };
+    assert_eq!(before.len(), after.len(), "{before:?} {after:?}");
+    for (p, q) in before.iter().zip(&after) {
+        assert!(near_rect(*p, *q, 1e-6), "{p:?} {q:?}");
+    }
+    assert_eq!(format!("{} copies", units(&s, g).len()), badge);
+}
+
+#[test]
+fn copies_a_shrink_removes_are_drawn_faint() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    // Three copies in a row; the drag leaves room for one.
+    let g = copy_group(&s, a, Rect::new(10.0, 10.0, 190.0, 70.0), None);
+    let m = units(&s, g);
+    assert_eq!(m.len(), 3);
+    let all = leaves(&s, g);
+    select(&s, &all);
+    let (mut h, v) = rig(&dir, s.clone());
+    let faint_before = app(&h).ui.prepare.canvas_drawn.faint;
+    hold_drag(&mut h, at(&v, 190.0, 40.0), at(&v, 80.0, 40.0));
+    let sn = snap(&mut h);
+    assert_eq!(sn.copy_badge.as_deref(), Some("1 copy"));
+    let mut going = auto_group::copies_going(&sn);
+    going.sort_unstable();
+    let mut want: Vec<u64> = m[1..].iter().flat_map(|u| leaves(&s, *u)).collect();
+    want.sort_unstable();
+    assert_eq!(going, want);
+    assert_eq!(
+        app(&h).ui.prepare.canvas_drawn.faint,
+        faint_before + want.len()
+    );
+    // After the release the copies are gone and nothing is faint.
+    h.drop_at(at(&v, 80.0, 40.0));
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    assert_eq!(units(&s, g).len(), 1);
+    assert!(auto_group::copies_going(&snap(&mut h)).is_empty());
+}
+
+#[test]
+fn the_badge_stays_inside_the_canvas() {
+    let within = egui::Rect::from_min_max(egui::pos2(20.0, 20.0), egui::pos2(400.0, 300.0));
+    let size = egui::vec2(90.0, 24.0);
+    // Room enough: right of and below the pointer.
+    let r = auto_group::copy_badge_rect(egui::pos2(100.0, 100.0), size, within);
+    assert_eq!(r.min, egui::pos2(112.0, 112.0));
+    // At the right and bottom edges: moved back in.
+    for p in [
+        egui::pos2(395.0, 100.0),
+        egui::pos2(100.0, 295.0),
+        egui::pos2(399.0, 299.0),
+    ] {
+        let r = auto_group::copy_badge_rect(p, size, within);
+        assert!(within.contains_rect(r), "{p:?} {r:?}");
+        assert_eq!(r.size(), size);
+    }
+}
+
+#[test]
+fn esc_while_a_copy_frame_is_drawn_or_resized_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    select(&s, &[a]);
+    let (mut h, _) = rig(&dir, s.clone());
+    let steps = undo_len(&s);
+    // The frame tool.
+    open_panel(&mut h, "Auto-copy group");
+    let v = known_view(&mut h, kurbo::Point::new(120.0, 60.0));
+    let to = at(&v, 240.0, 100.0);
+    hold_drag(&mut h, at(&v, 10.0, 10.0), to);
+    assert!(snap(&mut h).copy_badge.is_some());
+    h.key_press(Key::Escape);
+    h.run_plan();
+    assert!(app(&h).ui.prepare.frame_tool.is_none());
+    assert_eq!(snap(&mut h).copy_badge, None);
+    assert!(app(&h).ui.prepare.copy_prepared.is_none());
+    h.drop_at(to);
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    assert_eq!(undo_len(&s), steps);
+    assert!(auto_groups(&s).is_empty());
+    // A resize.
+    let g = copy_group(&s, a, COPY_FRAME, None);
+    let all = leaves(&s, g);
+    select(&s, &all);
+    h.run_plan();
+    let steps = undo_len(&s);
+    let v = known_view(&mut h, kurbo::Point::new(120.0, 60.0));
+    let to = at(&v, 240.0, 40.0);
+    hold_drag(&mut h, at(&v, COPY_FRAME.x1, 40.0), to);
+    assert!(snap(&mut h).copy_badge.is_some());
+    h.key_press(Key::Escape);
+    h.run_plan();
+    assert!(app(&h).ui.prepare.drag.is_none());
+    let sn = snap(&mut h);
+    assert!(sn.frame_preview.is_none());
+    assert_eq!(sn.copy_badge, None);
+    h.drop_at(to);
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    assert_eq!(undo_len(&s), steps);
+    assert_eq!(auto_groups(&s), vec![(g, COPY_FRAME)]);
+    assert_eq!(units(&s, g).len(), 2);
+}
+
+#[test]
+fn a_source_with_nothing_to_count_is_prepared_once_per_drag() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    select(&s, &[a]);
+    let (mut h, _) = rig(&dir, s.clone());
+    open_panel(&mut h, "Auto-copy group");
+    let mut tool = app(&h).ui.prepare.frame_tool.clone().unwrap();
+    // The source hidden while the tool waits: it has nothing to count.
+    exec(
+        &s,
+        "object.set_visible",
+        json!({ "ids": [a], "visible": false }),
+    );
+    tool.drag = Some((
+        kurbo::Point::new(10.0, 10.0),
+        kurbo::Point::new(200.0, 100.0),
+    ));
+    app_mut(&mut h).ui.prepare.frame_tool = Some(tool);
+    let sn = snap(&mut h);
+    assert_eq!(sn.copy_badge, None);
+    let doc = s.lock().unwrap().doc().id();
+    let (d, src, _, p) = app(&h).ui.prepare.copy_prepared.clone().unwrap();
+    assert_eq!((d, src), (doc, a));
+    assert!(p.is_none(), "the answer is kept");
+}
