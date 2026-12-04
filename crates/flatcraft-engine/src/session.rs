@@ -717,6 +717,9 @@ pub struct Session {
     /// The cut log as read at a revision and file stamp (see
     /// [`Session::cut_log`]).
     cut_log_cache: Mutex<Option<(CutLogKey, Arc<crate::cutlog::CutLog>)>>,
+    /// The object clipboard (`object.copy`, `object.cut`): one for all
+    /// open documents, never saved and not part of undo.
+    pub(crate) clipboard: Option<crate::clipboard::Clipboard>,
     /// Tests only: runs in the write step of every save, without the
     /// session lock, with the file the save replaces.
     #[doc(hidden)]
@@ -818,6 +821,7 @@ impl Session {
             arranged_profiles,
             simulator_sends: std::collections::VecDeque::new(),
             cut_log_cache: Mutex::default(),
+            clipboard: None,
             save_write_hook: None,
             unlocked_hook: None,
         };
@@ -852,6 +856,7 @@ impl Session {
             arranged_profiles: self.profiles.revision(),
             simulator_sends: self.simulator_sends.clone(),
             cut_log_cache: Mutex::default(),
+            clipboard: None,
             save_write_hook: None,
             unlocked_hook: None,
         }
@@ -911,6 +916,14 @@ impl Session {
             j.primary_mut().strategy = self.prefs.default_strategy;
             j
         }))
+    }
+
+    /// What the object clipboard holds, `None` before the first
+    /// `object.copy` or `object.cut`.
+    pub fn clipboard_info(&self) -> Option<crate::clipboard::ClipboardInfo> {
+        self.clipboard
+            .as_ref()
+            .map(crate::clipboard::Clipboard::info)
     }
 
     pub fn doc(&self) -> &DocState {
@@ -1885,6 +1898,8 @@ mod tests {
                 "document.notes",
                 "document.check_sources",
                 "document.check",
+                // Fills only the clipboard, never a document.
+                "object.copy",
                 "object.shapes",
                 "profiles.list",
                 "profiles.get",

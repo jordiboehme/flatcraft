@@ -775,6 +775,8 @@ fn id_call(cmd: &str, id: u64) -> Option<Value> {
         "object.select"
         | "object.delete"
         | "object.duplicate"
+        | "object.copy"
+        | "object.cut"
         | "object.link"
         | "object.unlink_copies"
         | "object.group"
