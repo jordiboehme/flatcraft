@@ -1827,6 +1827,9 @@ pub use flatcraft_engine::auto_group::OVERFLOW_ONLY;
 pub use flatcraft_engine::commands::job::NOTHING_SELECTED;
 /// Why Cut selected only is dimmed while nothing selected is cut.
 pub use flatcraft_engine::job::NOTHING_SELECTED_IS_CUT as NOTHING_SELECTED_CUT;
+/// Why Cut selected only is dimmed while nothing selected is cut and
+/// some of it does not fit its Auto-arrange group.
+pub use flatcraft_engine::job::NOTHING_SELECTED_IS_CUT_OR_FITS as NOTHING_SELECTED_CUT_OR_FITS;
 /// Why Cut selected only is dimmed for a simulator. The engine refuses
 /// it with its own text for agents (`unlocked::SIMULATOR_WHOLE`), which
 /// have no Cut bar to look at.
@@ -1931,16 +1934,12 @@ pub fn selected_gate(_st: &CutState, snap: &Snapshot) -> Result<(), &'static str
         .iter()
         .any(|o| keep.contains(&o.id) && o.cut_when_selected());
     if !cut {
-        let only_overflow = snap
-            .objects
-            .iter()
-            .filter(|o| keep.contains(&o.id))
-            .all(|o| o.overflow);
-        return Err(if only_overflow {
-            OVERFLOW_ONLY
-        } else {
-            NOTHING_SELECTED_CUT
-        });
+        return Err(flatcraft_engine::job::nothing_cut_reason(
+            snap.objects
+                .iter()
+                .filter(|o| keep.contains(&o.id))
+                .map(|o| o.overflow),
+        ));
     }
     Ok(())
 }

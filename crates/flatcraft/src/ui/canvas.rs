@@ -1535,7 +1535,12 @@ pub fn show(
     {
         cut.kept
             .draw(ui.ctx(), &painter, &view, &job, area, mat_rgb, t);
-    } else if !picking && st.show_kept_waste && matches!(cut.plan, Some(Err(_))) {
+    } else if !picking
+        && st.show_kept_waste
+        && matches!(cut.plan, Some(Err(_)))
+        // The frame tool's prompt takes the same corner: only one shows.
+        && st.frame_tool.is_none()
+    {
         painter.text(
             rect.left_top() + Vec2::splat(RULER + metrics::SPACE_8),
             egui::Align2::LEFT_TOP,
@@ -2756,8 +2761,14 @@ pub(crate) fn nudge_keys(
         return;
     }
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
-    // The group places its members: an arrow key moves none of them.
+    // The group places its members: an arrow key moves none of them, and
+    // a press (not its repeats) says why.
     if shapes.is_none() && auto_group::member_picked(snap, &ids) {
+        if !repeat {
+            actions.push(Action::Error(
+                flatcraft_engine::auto_group::MEMBER_PLACED.into(),
+            ));
+        }
         return;
     }
     let burst = match &st.nudge {

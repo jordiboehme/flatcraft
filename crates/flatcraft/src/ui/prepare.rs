@@ -1519,6 +1519,11 @@ pub struct Snapshot {
     /// The group the person is in (`canvas::entered`), when the
     /// selection lies in it.
     pub entered: Option<u64>,
+    /// The Auto-arrange groups the selection holds whole
+    /// (`auto_group::whole_groups`), worked out once per snapshot, after
+    /// `entered`: the window asks it many times a frame. `None` until it
+    /// is worked out.
+    pub whole: Option<Vec<u64>>,
     /// The live preview of a frame resize: the group, its frame now and
     /// where its members go in it (`layout::arrange` on what the drag
     /// prepared, the same as `pass::plan_for`).
@@ -1711,7 +1716,7 @@ impl Snapshot {
         // A whole Auto-arrange group counts by its frame, unless it is
         // hidden, as the engine's `common_box`.
         let mut frames = Vec::new();
-        let mut covered: Vec<u64> = Vec::new();
+        let mut covered: std::collections::HashSet<u64> = std::collections::HashSet::new();
         for g in super::auto_group::whole_groups(self, ids) {
             let leaves = self.leaves_of(g);
             if leaves
@@ -2285,6 +2290,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             links,
             inside,
             entered: None,
+            whole: None,
             frame_preview,
         }
     };
@@ -2330,9 +2336,17 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         let measure = || match &snap.plotter {
             Some(p) if snap.material.is_some() => {
                 // Every object counts, hidden, skipped and cut-alone ones
-                // too, as for `tools.test_patterns` with `place: free_spot`.
-                let taken: Vec<kurbo::Rect> =
-                    snap.objects.iter().filter_map(ObjView::bounds).collect();
+                // too, and the frames of the Auto-arrange groups, as for
+                // `tools.test_patterns` with `place: free_spot`.
+                let taken: Vec<kurbo::Rect> = snap
+                    .objects
+                    .iter()
+                    .filter_map(ObjView::bounds)
+                    .chain(flatcraft_engine::auto_group::taken_frames(
+                        &snap.tree,
+                        |l| snap.object(l.0).is_some_and(|o| o.visible),
+                    ))
+                    .collect();
                 flatcraft_engine::troubleshoot::free_spot_for(
                     p,
                     &snap.job,
@@ -2369,6 +2383,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
 
     let p = &mut app.ui.prepare;
     snap.entered = super::canvas::entered(&snap, p);
+    let selected: Vec<u64> = snap.selection.iter().copied().collect();
+    snap.whole = Some(super::auto_group::whole_groups(&snap, &selected));
     // Leaves the object inside when it is gone or no longer selected
     // alone, before anything reads the snapshot.
     super::inside::prune(p, &snap);

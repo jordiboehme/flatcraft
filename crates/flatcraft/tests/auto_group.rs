@@ -547,12 +547,16 @@ fn moving_a_member_is_dimmed_with_the_reason() {
         &h,
         &tools::by_act(Act::ArrangeOnce).button_name()
     ));
-    // An arrow key sends nothing.
+    // An arrow key sends nothing, and a toast says why.
     let steps = undo_len(&s);
     let before = transforms(&s);
+    let shown = toasts(&h).len();
     press(&mut h, Modifiers::NONE, Key::ArrowRight);
     assert_eq!(undo_len(&s), steps);
     assert_eq!(transforms(&s), before);
+    let now = toasts(&h);
+    assert_eq!(now.len(), shown + 1, "{now:?}");
+    assert_eq!(now.last().map(String::as_str), Some(MEMBER_PLACED));
     // An object outside the group still nudges.
     select(&s, &[c]);
     h.run_plan();
@@ -1412,7 +1416,167 @@ fn the_highlight_never_promises_a_join_that_does_not_happen() {
         unreachable!()
     };
     match auto_group::move_release(&sn, doc_id, &[a, c], join, over, over - from) {
-        Some(flatcraft::ui::Action::Error(t)) => assert_eq!(t, MEMBER_PLACED),
+        Some(flatcraft::ui::Action::Error(t)) => {
+            assert_eq!(t, auto_group::MIXED_DRAG);
+            assert!(!t.contains('\u{2014}'));
+        }
         other => panic!("{other:?}"),
     }
+}
+
+/// Auto-arrange group on one whole plain group turns that group into the
+/// Auto-arrange group: its objects are its units and re-flow, instead of
+/// one block inside a new group.
+#[test]
+fn the_frame_tool_on_one_plain_group_makes_it_auto_arrange() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, c] = squares(&s);
+    let g = exec(&s, "object.group", json!({ "ids": [a, b, c] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    select(&s, &[a, b, c]);
+    let (mut h, _) = rig(&dir, s.clone());
+    open_panel(&mut h, "Auto-arrange group");
+    let tool = app(&h)
+        .ui
+        .prepare
+        .frame_tool
+        .clone()
+        .expect("the frame tool");
+    assert_eq!(tool.group_id, Some(g));
+    match auto_group::frame_tool_action(&tool, Rect::new(10.0, 10.0, 200.0, 150.0)) {
+        flatcraft::ui::Action::Run { params, .. } => {
+            assert_eq!(params["group_id"], json!(g));
+            assert!(params.get("ids").is_none(), "{params}");
+        }
+        other => panic!("{other:?}"),
+    }
+    let v = known_view(&mut h, kurbo::Point::new(120.0, 60.0));
+    drag(&mut h, at(&v, 10.0, 10.0), at(&v, 200.0, 150.0));
+    common::wait_for_workers(&mut h);
+    let groups = auto_groups(&s);
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].0, g, "the plain group itself");
+    let guard = s.lock().unwrap();
+    let doc = &guard.doc().document;
+    assert_eq!(doc.groups.len(), 1, "no group inside a group");
+    let units = pass::units(doc, ObjectId(g));
+    let mut units: Vec<u64> = units.iter().map(|u| u.key.0).collect();
+    units.sort_unstable();
+    assert_eq!(units, vec![a, b, c]);
+}
+
+/// A plain group with other objects still sends the objects' ids: the
+/// nested group is one unit.
+#[test]
+fn the_frame_tool_on_a_plain_group_and_more_sends_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, c] = squares(&s);
+    exec(&s, "object.group", json!({ "ids": [a, b] }));
+    select(&s, &[a, b, c]);
+    let (mut h, _) = rig(&dir, s.clone());
+    open_panel(&mut h, "Auto-arrange group");
+    let tool = app(&h)
+        .ui
+        .prepare
+        .frame_tool
+        .clone()
+        .expect("the frame tool");
+    assert_eq!(tool.group_id, None);
+}
+
+/// The frame tool's prompt and the Kept view's "no plan" text share a
+/// corner of the canvas: only the prompt shows while the tool waits.
+#[test]
+fn the_frame_prompt_is_not_drawn_over_the_no_plan_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, c] = squares(&s);
+    exec(
+        &s,
+        "object.set_cut",
+        json!({ "ids": [a, b, c], "cut": false }),
+    );
+    select(&s, &[a, b]);
+    let (mut h, _) = rig(&dir, s.clone());
+    app_mut(&mut h).ui.prepare.show_kept_waste = true;
+    common::wait_for_workers(&mut h);
+    h.run_plan();
+    let no_plan = flatcraft::ui::kept::NO_PLAN.to_string();
+    assert!(
+        common::painted_texts(&h).contains(&no_plan),
+        "the setup shows the no plan text"
+    );
+    open_panel(&mut h, "Auto-arrange group");
+    h.run_plan();
+    let texts = common::painted_texts(&h);
+    assert!(texts.iter().any(|t| t == auto_group::FRAME_PROMPT));
+    assert!(!texts.contains(&no_plan), "{texts:?}");
+}
+
+/// Big selections stay cheap: the whole groups of the selection are
+/// worked out once per snapshot, and every check reads that answer.
+#[test]
+fn whole_groups_of_a_big_selection_are_cheap() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let first = import_square(&s);
+    let mut ids = vec![first];
+    // Built in the document directly: the checks are the subject, not
+    // the arranging of 1000 objects.
+    let g = {
+        let mut guard = s.lock().unwrap();
+        let doc = &mut guard.doc_mut().document;
+        let o = doc.get(ObjectId(first)).unwrap().clone();
+        for k in 1..2000u64 {
+            let mut copy = o.clone();
+            copy.id = doc.take_id();
+            // Apart, so no check of the design compares close pairs.
+            copy.transform.center_mm.x += (k % 50) as f64 * 60.0;
+            copy.transform.center_mm.y += (k / 50) as f64 * 60.0;
+            ids.push(copy.id.0);
+            doc.objects.push(copy);
+        }
+        let members: Vec<ObjectId> = ids[..1000].iter().map(|i| ObjectId(*i)).collect();
+        doc.group_auto(
+            &members,
+            "Big".into(),
+            flatcraft_core::auto_arrange::AutoArrange::new(Rect::new(0.0, 0.0, 300.0, 300.0)),
+        )
+        .0
+    };
+    exec(&s, "object.select", json!({ "ids": ids }));
+    let (mut h, _) = rig(&dir, s.clone());
+    let sn = snap(&mut h);
+    // The snapshot holds the answer for its selection.
+    assert_eq!(sn.whole.as_deref(), Some(&[g][..]));
+    let sel: Vec<u64> = sn.selection.iter().copied().collect();
+    let t = std::time::Instant::now();
+    for _ in 0..50 {
+        for act in [
+            Act::RotateLeft,
+            Act::MirrorHorizontal,
+            Act::Align(AlignMode::Left, AlignTo::Selection),
+            Act::DistributeHorizontal,
+            Act::ArrangeOnce,
+        ] {
+            let _ = auto_group::auto_refusal(&sn, act);
+        }
+        let _ = auto_group::scale_refusal(&sn);
+        let _ = auto_group::whole_alone(&sn, &sel);
+    }
+    // About 20 ms here; the budget only catches a check that grows with
+    // groups times selection again.
+    let took = t.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(1),
+        "350 checks of 2000 objects took {took:?}"
+    );
+    // Other ids than the selection get their own answer, not the
+    // snapshot's.
+    assert_eq!(auto_group::whole_groups(&sn, &ids[..1000]), vec![g]);
+    assert!(auto_group::whole_groups(&sn, &ids[..999]).is_empty());
+    assert!(auto_group::whole_groups(&sn, &ids[1000..]).is_empty());
 }

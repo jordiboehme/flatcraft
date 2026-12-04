@@ -2246,12 +2246,12 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
     (
         "group.auto_arrange",
         "across",
-        "Where each row sits in the frame: at the left, in the middle, at the right, or spread from edge to edge. With Spread the last row starts at the left, like the last line of a paragraph.",
+        "Where each row sits in the frame: at the left, in the middle, at the right, or spread from edge to edge. With Spread the last of several rows starts at the left, like the last line of a paragraph. A single row of two or more objects is spread too.",
     ),
     (
         "group.auto_arrange",
         "down",
-        "Where the rows sit in the frame: at the top, in the middle, at the bottom, or spread from top to bottom. Inside a row, each object lines up the same way.",
+        "Where the rows sit in the frame: at the top, in the middle, at the bottom, or spread from top to bottom (a single row stays at the top). Inside a row the objects line up the same way: at the top, in the middle or at the bottom. With Spread they line up at the top.",
     ),
     (
         "group.auto_arrange",

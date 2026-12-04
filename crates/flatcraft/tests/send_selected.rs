@@ -560,3 +560,47 @@ fn a_knife_one_off_marks_the_test_when_it_is_done() {
     });
     held::step_until(&mut w.h, "no send is out", |h| !app(h).sends.busy());
 }
+
+/// Objects that do not fit their Auto-arrange group with a hidden one:
+/// the reason is true for both, as the engine's refusal.
+#[test]
+fn overflow_with_a_hidden_object_says_why_for_both() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = square_at(&s, "a", 10.0);
+    let b = square_at(&s, "b", 50.0);
+    let c = square_at(&s, "c", 90.0);
+    // A frame too small for either square: both wait under it.
+    run(
+        &s,
+        "group.auto_arrange",
+        json!({
+            "ids": [a, b],
+            "frame": { "x": 100.0, "y": 100.0, "w": 5.0, "h": 5.0 },
+            "allow_turning": false,
+        }),
+    );
+    run(
+        &s,
+        "object.set_visible",
+        json!({ "ids": [c], "visible": false }),
+    );
+    let mut h = harness(&dir, s.clone(), false);
+    to_cut(&mut h);
+    select(&s, &[a]);
+    shows_reason(&mut h, flatcraft::ui::cut::OVERFLOW_ONLY);
+    select(&s, &[a, c]);
+    shows_reason(&mut h, flatcraft::ui::cut::NOTHING_SELECTED_CUT_OR_FITS);
+    let e = s
+        .lock()
+        .unwrap()
+        .execute("job.send", json!({ "ids": [a, c] }), Origin::User)
+        .unwrap_err();
+    assert!(
+        e.to_string()
+            .contains(flatcraft::ui::cut::NOTHING_SELECTED_CUT_OR_FITS),
+        "{e}"
+    );
+    select(&s, &[c]);
+    shows_reason(&mut h, NOTHING_SELECTED_CUT);
+}

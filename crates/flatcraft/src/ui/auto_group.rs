@@ -31,6 +31,11 @@ pub const FRAME_PROMPT: &str =
 /// The hover card of a handle of a frame.
 pub const FRAME_HANDLE_CARD: &str = "Drag to resize the frame. The objects inside arrange again while you drag and keep their own size. Let go to keep it.";
 
+/// What a toast says when a drag held objects of an Auto-arrange group
+/// together with other objects (members of two groups, or a member with
+/// an object outside it): nothing moved.
+pub const MIXED_DRAG: &str = "Nothing moved: the drag held objects of an Auto-arrange group together with other objects. Drag the objects of one group at a time.";
+
 /// The title of the hover card over an Auto-arrange group on the canvas.
 pub const GROUP_TITLE: &str = "Auto-arrange group";
 
@@ -45,6 +50,10 @@ pub const GROUP_CARD: &str = "This group keeps its objects arranged inside its d
 pub struct FrameTool {
     pub doc_id: u64,
     pub ids: Vec<u64>,
+    /// The plain group `ids` are, whole and nothing else: the group itself
+    /// becomes the Auto-arrange group (its objects re-flow), instead of
+    /// one unit inside a new group.
+    pub group_id: Option<u64>,
     pub suggestion: Rect,
     /// Where the drag began and where the pointer is now, mm.
     pub drag: Option<(Point, Point)>,
@@ -62,9 +71,19 @@ fn at_least_min(r: Rect) -> Rect {
 /// box (nothing shown yet).
 pub fn start(snap: &Snapshot, ids: &[u64]) -> Option<FrameTool> {
     let b = snap.box_of(ids)?;
+    let group_id = match snap.units_of(ids).as_slice() {
+        [g] if snap.is_group(*g)
+            && !snap.tree.holds_auto(ObjectId(*g))
+            && snap.tree.auto_of(ObjectId(*g)).is_none() =>
+        {
+            Some(*g)
+        }
+        _ => None,
+    };
     Some(FrameTool {
         doc_id: snap.doc_id,
         ids: ids.to_vec(),
+        group_id,
         suggestion: at_least_min(b),
         drag: None,
     })
@@ -81,7 +100,8 @@ pub fn frame_of_drag(st: &FrameTool, a: Point, b: Point) -> Rect {
     }
 }
 
-/// The `group.auto_arrange` the frame tool runs with `frame`. A frame
+/// The `group.auto_arrange` the frame tool runs with `frame`: for one
+/// whole plain group its `group_id`, else the objects' `ids`. A frame
 /// smaller than [`MIN_FRAME_MM`] either way counts as a click: the
 /// suggestion.
 pub fn frame_tool_action(st: &FrameTool, frame: Rect) -> Action {
@@ -90,14 +110,12 @@ pub fn frame_tool_action(st: &FrameTool, frame: Rect) -> Action {
     } else {
         frame
     };
-    Action::run(
-        st.doc_id,
-        "group.auto_arrange",
-        json!({
-            "ids": st.ids,
-            "frame": { "x": f.x0, "y": f.y0, "w": f.width(), "h": f.height() },
-        }),
-    )
+    let frame = json!({ "x": f.x0, "y": f.y0, "w": f.width(), "h": f.height() });
+    let params = match st.group_id {
+        Some(g) => json!({ "group_id": g, "frame": frame }),
+        None => json!({ "ids": st.ids, "frame": frame }),
+    };
+    Action::run(st.doc_id, "group.auto_arrange", params)
 }
 
 // ---------------------------------------------------------------- what is picked
@@ -105,8 +123,15 @@ pub fn frame_tool_action(st: &FrameTool, frame: Rect) -> Action {
 /// The Auto-arrange groups that `ids` hold whole: every object of the
 /// group is among them, and the group has 2 or more objects or is not the
 /// group the person is in (a lone object picked inside its group is a
-/// member, as the engine reads an object's id).
+/// member, as the engine reads an object's id). For the selection itself
+/// the snapshot's answer ([`Snapshot::whole`]), worked out once.
 pub fn whole_groups(snap: &Snapshot, ids: &[u64]) -> Vec<u64> {
+    if let Some(whole) = &snap.whole
+        && ids.iter().eq(snap.selection.iter())
+    {
+        return whole.clone();
+    }
+    let set: std::collections::HashSet<u64> = ids.iter().copied().collect();
     snap.tree
         .groups()
         .iter()
@@ -115,7 +140,7 @@ pub fn whole_groups(snap: &Snapshot, ids: &[u64]) -> Vec<u64> {
         .filter(|g| {
             let leaves = snap.leaves_of(*g);
             !leaves.is_empty()
-                && leaves.iter().all(|l| ids.contains(l))
+                && leaves.iter().all(|l| set.contains(l))
                 && (leaves.len() >= 2 || snap.entered != Some(*g))
         })
         .collect()
@@ -468,7 +493,7 @@ pub fn move_release(
             json!({ "ids": ids, "group_id": group_id, "moved_by_mm": [by.x, by.y] }),
         )),
         DropOutcome::Back => None,
-        DropOutcome::Mixed => Some(Action::Error(MEMBER_PLACED.into())),
+        DropOutcome::Mixed => Some(Action::Error(MIXED_DRAG.into())),
     }
 }
 
