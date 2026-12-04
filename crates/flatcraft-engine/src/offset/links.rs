@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use flatcraft_core::document::{Document, Object, ObjectId};
+use flatcraft_core::transform::Transform;
 
 /// True when `id` is a linked outline.
 pub fn linked(doc: &Document, id: ObjectId) -> bool {
@@ -431,50 +432,62 @@ pub(crate) fn with_sources(doc: &Document, units: &[ObjectId]) -> Vec<Vec<Object
 /// Brings the linked outlines among the copies of one copy step along:
 /// `pairs` are (original, copy) of every object the step made. A copy of
 /// an outline whose sources were all copied in the step follows those
-/// copies: its sources and the record of its last build name them, it
-/// has no link group, and its transform is the original outline's, so the
-/// follow pass carries it by the motion of the source copies (a rigid
-/// copy keeps the original's geometry, with no new build). A copy of an
-/// outline without all its sources becomes a plain shape, [`rebase`]d so
-/// it stays where it is.
+/// copies ([`relink_outline`]). A copy of an outline without all its
+/// sources becomes a plain shape, [`rebase`]d so it stays where it is.
 ///
 /// [`rebase`]: super::object::rebase
 pub fn remap_copies(doc: &mut Document, pairs: &[(ObjectId, ObjectId)]) {
     let copy_of = |id: ObjectId| pairs.iter().find(|(o, _)| *o == id).map(|(_, c)| *c);
     for &(original, copy) in pairs {
-        let Some(sources) = doc
-            .get(copy)
-            .and_then(|o| o.offset.as_ref())
-            .map(|f| f.source_ids())
-        else {
-            continue;
-        };
-        let copied: Option<Vec<ObjectId>> = sources.iter().map(|s| copy_of(*s)).collect();
         let transform = doc.get(original).map(|o| o.transform);
-        let Some(o) = doc.get_mut(copy) else {
+        let Some(o) = doc.get_mut(copy).filter(|o| o.offset.is_some()) else {
             continue;
         };
-        let (Some(copied), Some(transform)) = (copied, transform) else {
+        let follows = transform.is_some_and(|t| relink_outline(o, t, &copy_of));
+        if !follows {
             o.offset = None;
             super::object::rebase(o);
-            continue;
-        };
-        o.link_group = None;
-        o.transform = transform;
-        let Some(offset) = o.offset.as_mut() else {
-            continue;
-        };
-        for (s, c) in offset.sources.iter_mut().zip(copied) {
-            s.object = c;
         }
-        if let Some(built) = offset.basis.0.as_mut() {
-            for at in &mut built.sources {
-                if let Some(c) = copy_of(at.id) {
-                    at.id = c;
-                }
+    }
+}
+
+/// Makes `o`, a copy of a linked outline whose original had the transform
+/// `original`, follow the copies of its sources: `copy_of` gives the copy
+/// of an object, if it was copied. When every source was copied, its
+/// sources and the record of its last build name the copies, it has no
+/// link group, and its transform is `original`, so the follow pass carries
+/// it by the motion of the source copies (a rigid copy keeps the
+/// original's geometry, with no new build); returns true. Otherwise `o`
+/// stays as it is and the caller makes it a plain shape; returns false.
+pub(crate) fn relink_outline(
+    o: &mut Object,
+    original: Transform,
+    copy_of: &dyn Fn(ObjectId) -> Option<ObjectId>,
+) -> bool {
+    let Some(offset) = o.offset.as_mut() else {
+        return false;
+    };
+    let Some(copied) = offset
+        .source_ids()
+        .iter()
+        .map(|s| copy_of(*s))
+        .collect::<Option<Vec<ObjectId>>>()
+    else {
+        return false;
+    };
+    for (s, c) in offset.sources.iter_mut().zip(copied) {
+        s.object = c;
+    }
+    if let Some(built) = offset.basis.0.as_mut() {
+        for at in &mut built.sources {
+            if let Some(c) = copy_of(at.id) {
+                at.id = c;
             }
         }
     }
+    o.link_group = None;
+    o.transform = original;
+    true
 }
 
 /// Before the shapes of an opened document are rebuilt: every linked

@@ -568,3 +568,345 @@ fn a_later_edit_leaves_the_clipboard_unchanged() {
     let b = bounds(&mut s, n);
     assert!((b.width() - 20.0).abs() < 1e-3, "{b:?}");
 }
+
+#[test]
+fn paste_after_undo_steps_aside_again() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 20.0, 10.0);
+    let c = centre(&mut s, a);
+    run(&mut s, "object.copy", json!({ "ids": [a] }));
+    paste(&mut s, json!({}));
+    run(&mut s, "edit.undo", json!({}));
+    let r = paste(&mut s, json!({}));
+    assert_eq!(r["placed"], "offset");
+    assert!(near(centre(&mut s, pasted(&r)), [c[0] + 10.0, c[1] + 10.0]));
+}
+
+#[test]
+fn paste_after_the_original_moved_lands_where_it_was() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 20.0, 10.0);
+    let c = centre(&mut s, a);
+    run(&mut s, "object.copy", json!({ "ids": [a] }));
+    run(&mut s, "object.move", json!({ "ids": [a], "dx_mm": 50.0 }));
+    let r = paste(&mut s, json!({}));
+    assert_eq!(r["placed"], "same");
+    assert!(near(centre(&mut s, pasted(&r)), c));
+}
+
+#[test]
+fn an_auto_arrange_group_inside_a_copied_group_pastes_onto_free_mat() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (a, b) = two(&mut s);
+    let c3 = rect(&mut s, "c", 10.0, 100.0, 10.0, 10.0);
+    let g = auto_group(&mut s, &[a, b], 0.0, 0.0, 60.0, 40.0);
+    let outer = run(&mut s, "object.group", json!({ "ids": [g, c3] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let original = frame(&mut s, g);
+    run(&mut s, "object.copy", json!({ "ids": [outer] }));
+    let r = paste(&mut s, json!({}));
+    assert_eq!(r["placed"], "offset");
+    let outer2 = ids(&r["ids"])[0];
+    let inner2 = state(&mut s)["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["parent"] == outer2 && !n["auto_arrange"].is_null())
+        .unwrap_or_else(|| panic!("no Auto-arrange group in {outer2}"))["id"]
+        .as_u64()
+        .unwrap();
+    let f = frame(&mut s, inner2);
+    assert!(
+        f.intersect(original).area() <= 0.0,
+        "{f:?} overlaps {original:?}"
+    );
+    for grp in [g, inner2] {
+        let auto = group_of(&mut s, grp)["auto_arrange"].clone();
+        assert!(
+            auto["overflow"].as_array().is_none_or(Vec::is_empty),
+            "{auto}"
+        );
+    }
+}
+
+#[test]
+fn a_paste_more_than_1_km_away_is_refused_and_adds_nothing() {
+    let d = dirs();
+    let mut s = session(&d);
+    rect(&mut s, "a", 10.0, 10.0, 20.0, 10.0);
+    run(&mut s, "object.copy", json!({}));
+    s.doc_mut().dirty = false;
+    let before = state(&mut s);
+    match refusal(&mut s, json!({ "at_mm": [1_000_000.0, 0.0] })) {
+        CommandError::Refused(t) => assert!(t.contains("more than 1 km"), "{t}"),
+        e => panic!("{e:?}"),
+    }
+    assert_eq!(state(&mut s), before);
+}
+
+// ---------------------------------------------------------------- links
+
+/// `count` linked copies of `id`: the original first, then the copies.
+fn linked(s: &mut Session, id: u64, count: u32) -> Vec<u64> {
+    let r = run(
+        s,
+        "object.copies",
+        json!({ "id": id, "count": count, "linked": true }),
+    );
+    let mut out = vec![id];
+    out.extend(ids(&r["ids"]));
+    out
+}
+
+fn link_group(s: &mut Session, id: u64) -> Value {
+    object(s, id)["link_group"].clone()
+}
+
+#[test]
+fn a_linked_set_pasted_into_another_tab_stays_one_set() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 20.0, 10.0);
+    let set = linked(&mut s, a, 2);
+    run(&mut s, "object.copy", json!({ "ids": set }));
+    run(&mut s, "document.new", json!({}));
+    let r = paste(&mut s, json!({}));
+    let new = ids(&r["objects"]);
+    assert_eq!(new.len(), 3);
+    let g = link_group(&mut s, new[0]);
+    assert!(!g.is_null(), "{r}");
+    for n in &new {
+        assert_eq!(link_group(&mut s, *n), g, "{n}");
+    }
+    assert!(s.doc().document.link_groups_agree());
+}
+
+#[test]
+fn link_sets_pasted_into_another_tab_never_share_its_own_set_ids() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 20.0, 10.0);
+    let set = linked(&mut s, a, 2);
+    run(&mut s, "object.copy", json!({ "ids": set }));
+    run(&mut s, "document.new", json!({}));
+    let b = rect(&mut s, "b", 10.0, 100.0, 10.0, 10.0);
+    let own = linked(&mut s, b, 1);
+    let l = link_group(&mut s, own[0]);
+    assert!(!l.is_null());
+    let r = paste(&mut s, json!({}));
+    let new = ids(&r["objects"]);
+    let g = link_group(&mut s, new[0]);
+    assert!(!g.is_null());
+    assert_ne!(g, l);
+    for n in &new {
+        assert_eq!(link_group(&mut s, *n), g, "{n}");
+    }
+    assert_eq!(link_group(&mut s, own[1]), l);
+}
+
+#[test]
+fn a_lone_linked_copy_rejoins_its_set_in_the_same_tab() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 20.0, 10.0);
+    let set = linked(&mut s, a, 2);
+    run(&mut s, "object.copy", json!({ "ids": [set[1]] }));
+    let r = paste(&mut s, json!({}));
+    let g = link_group(&mut s, set[0]);
+    assert!(!g.is_null());
+    assert_eq!(link_group(&mut s, pasted(&r)), g);
+}
+
+#[test]
+fn a_whole_set_pasted_into_its_own_tab_joins_the_set() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 20.0, 10.0);
+    let set = linked(&mut s, a, 2);
+    run(&mut s, "object.copy", json!({ "ids": set }));
+    let r = paste(&mut s, json!({}));
+    let g = link_group(&mut s, set[0]);
+    for n in ids(&r["objects"]) {
+        assert_eq!(link_group(&mut s, n), g, "{n}");
+    }
+}
+
+#[test]
+fn a_lone_linked_copy_whose_set_changed_makes_its_own_set() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 20.0, 10.0);
+    let set = linked(&mut s, a, 2);
+    let mode = object(&mut s, set[1])["cut"]["mode"].clone();
+    assert_ne!(mode, "all_lines");
+    run(&mut s, "object.copy", json!({ "ids": [set[1]] }));
+    run(
+        &mut s,
+        "object.set_cut_options",
+        json!({ "ids": [set[0]], "mode": "all_lines" }),
+    );
+    let r = s
+        .execute("object.paste", json!({}), Origin::User)
+        .expect("the paste works");
+    let n = pasted(&r);
+    let g = link_group(&mut s, n);
+    assert!(g.is_null() || g != link_group(&mut s, set[0]), "{g}");
+    assert_eq!(object(&mut s, n)["cut"]["mode"], mode);
+}
+
+/// An outline 2 mm around `id`.
+fn outline(s: &mut Session, id: u64) -> u64 {
+    run(
+        s,
+        "object.offset",
+        json!({ "ids": [id], "distance_mm": 2.0 }),
+    )["created"][0]
+        .as_u64()
+        .unwrap()
+}
+
+#[test]
+fn an_outline_pasted_with_its_sources_follows_them_in_another_tab() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 20.0, 10.0);
+    let o = outline(&mut s, a);
+    let ob = bounds(&mut s, o);
+    run(&mut s, "object.copy", json!({ "ids": [a, o] }));
+    run(&mut s, "document.new", json!({}));
+    let r = paste(&mut s, json!({}));
+    let new = ids(&r["objects"]);
+    assert_eq!(new.len(), 2);
+    let (na, no) = (new[0], new[1]);
+    let v = object(&mut s, no);
+    assert_eq!(v["kind"], "offset", "{v}");
+    assert_eq!(ids(&v["offset"]["sources"]), vec![na]);
+    assert!(
+        near_rect(bounds(&mut s, no), ob),
+        "{:?} {ob:?}",
+        bounds(&mut s, no)
+    );
+}
+
+#[test]
+fn an_outline_pasted_with_its_sources_steps_aside_with_them() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 20.0, 10.0);
+    let o = outline(&mut s, a);
+    let ob = bounds(&mut s, o);
+    run(&mut s, "object.copy", json!({ "ids": [a, o] }));
+    let r = paste(&mut s, json!({}));
+    assert_eq!(r["placed"], "offset");
+    let new = ids(&r["objects"]);
+    let (na, no) = (new[0], new[1]);
+    assert_eq!(ids(&object(&mut s, no)["offset"]["sources"]), vec![na]);
+    let moved = ob + kurbo::Vec2::new(10.0, 10.0);
+    assert!(
+        near_rect(bounds(&mut s, no), moved),
+        "{:?}",
+        bounds(&mut s, no)
+    );
+    let b = &r["bounds_mm"];
+    let n = |k: &str| b[k].as_f64().unwrap();
+    let reply = kurbo::Rect::new(n("x0"), n("y0"), n("x1"), n("y1"));
+    assert!(near_rect(reply, moved), "{reply:?} {moved:?}");
+}
+
+#[test]
+fn an_outline_pasted_alone_is_a_plain_shape() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 20.0, 10.0);
+    let o = outline(&mut s, a);
+    let ob = bounds(&mut s, o);
+    run(&mut s, "object.copy", json!({ "ids": [o] }));
+    let n1 = pasted(&paste(&mut s, json!({})));
+    assert_eq!(object(&mut s, n1)["kind"], "svg");
+    assert!(near_rect(
+        bounds(&mut s, n1),
+        ob + kurbo::Vec2::new(10.0, 10.0)
+    ));
+    let n2 = pasted(&paste(&mut s, json!({})));
+    assert!(near_rect(
+        bounds(&mut s, n2),
+        ob + kurbo::Vec2::new(20.0, 20.0)
+    ));
+}
+
+fn near_rect(a: kurbo::Rect, b: kurbo::Rect) -> bool {
+    near([a.x0, a.y0], [b.x0, b.y0]) && near([a.x1, a.y1], [b.x1, b.y1])
+}
+
+#[test]
+fn a_pasted_test_pattern_is_in_the_next_full_send() {
+    let d = dirs();
+    let mut s = session(&d);
+    let t = run(&mut s, "tools.test_patterns", json!({}))["id"]
+        .as_u64()
+        .unwrap();
+    let i = s
+        .doc()
+        .document
+        .objects
+        .iter()
+        .position(|o| o.id.0 == t)
+        .unwrap();
+    s.doc_mut().document.objects[i].cut_alone = true;
+    assert_eq!(object(&mut s, t)["cut_alone"], true);
+    run(&mut s, "object.copy", json!({ "ids": [t] }));
+    let n = pasted(&paste(&mut s, json!({})));
+    let v = object(&mut s, n);
+    assert_eq!(v["kind"], "test_pattern");
+    assert!(v.get("cut_alone").is_none(), "{v}");
+}
+
+#[test]
+fn pasted_objects_save_and_reopen_with_the_other_project() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 20.0, 10.0);
+    let path = d.out.path().join("dot.png");
+    let mut img = image::GrayImage::from_pixel(300, 300, image::Luma([255]));
+    for x in 100..200 {
+        for y in 100..200 {
+            img.put_pixel(x, y, image::Luma([0]));
+        }
+    }
+    img.save(&path).unwrap();
+    let p = run(&mut s, "object.import", json!({ "path": path }))["id"]
+        .as_u64()
+        .unwrap();
+    std::fs::remove_file(&path).unwrap();
+    run(&mut s, "object.copy", json!({ "ids": [a, p] }));
+    run(&mut s, "document.new", json!({}));
+    paste(&mut s, json!({}));
+    paste(&mut s, json!({}));
+    let boxes = |s: &mut Session| -> Vec<Value> {
+        state(s)["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| o["bounds_mm"].clone())
+            .collect()
+    };
+    let before = boxes(&mut s);
+    assert_eq!(before.len(), 4);
+    let file = d.out.path().join("b.flatcraft");
+    run(&mut s, "project.save", json!({ "path": file }));
+    let mut fresh = session(&d);
+    let out = run(&mut fresh, "project.open", json!({ "path": file }));
+    assert_eq!(out["warnings"], json!([]), "{out}");
+    let after = boxes(&mut fresh);
+    assert_eq!(after.len(), 4);
+    for (x, y) in before.iter().zip(&after) {
+        let n = |v: &Value, k: &str| v[k].as_f64().unwrap();
+        for k in ["x0", "y0", "x1", "y1"] {
+            assert!((n(x, k) - n(y, k)).abs() < 1e-6, "{x} {y}");
+        }
+    }
+}

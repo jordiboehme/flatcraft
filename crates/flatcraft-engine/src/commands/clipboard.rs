@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use super::object::{DUPLICATE_STEP_MM, IdsParams};
 use super::{
     check_node, command, common_box, cutting_area, ids_json, knife_of, rect_json, resolve_units,
+    translate,
 };
 use crate::auto_group::NO_NESTING;
 use crate::clipboard::{Clipboard, NOTHING_TO_PASTE, insert, paste_shift};
@@ -139,15 +140,26 @@ fn run_paste(s: &mut Session, p: PasteParams, _: Origin) -> Result<Value, Comman
     let same_doc = clip.from_doc_id == s.doc().id();
     let st = s.doc_mut();
     let new = insert(&mut st.document, &clip, shift, parent, same_doc);
-    if new.leaves.iter().any(|id| {
-        st.document
-            .get(*id)
-            .is_some_and(|o| !o.placement_is_valid())
-    }) {
+    // The pasted outlines that follow their sources are not moved yet:
+    // the follow pass moves them by `shift` with their sources, after the
+    // command. Checked and measured where they will be.
+    let mut placed_doc = st.document.clone();
+    for id in &new.leaves {
+        if let Some(o) = placed_doc.get_mut(*id)
+            && o.offset.is_some()
+        {
+            translate(o, shift);
+        }
+    }
+    if new
+        .leaves
+        .iter()
+        .any(|id| placed_doc.get(*id).is_some_and(|o| !o.placement_is_valid()))
+    {
         return Err(CommandError::Refused(TOO_FAR.into()));
     }
     st.selection = new.leaves.iter().copied().collect();
-    let bounds = common_box(&st.document, &new.units, knife).unwrap_or(Rect::ZERO);
+    let bounds = common_box(&placed_doc, &new.units, knife).unwrap_or(Rect::ZERO);
     Ok(json!({
         "ids": ids_json(&new.units),
         "objects": ids_json(&new.leaves),
@@ -163,5 +175,5 @@ command!(
     mutates: true,
     params: PasteParams,
     run: run_paste,
-    description: "Pastes what object.copy or object.cut put on the clipboard into the active document as new objects with new ids, in one undo step; the new objects become the selection. The clipboard is one per session, so this works in any open document: to paste into another one, make it active first with document.switch. The clipboard stays as it is and can be pasted again. Three places: in_place true (default false) pastes exactly where the objects were copied or cut from; at_mm [x, y] (mm, origin the 0,0 of the grid printed on the mat, y down) puts the top-left of the pasted block's box there; with neither, they land where they were unless an object of the active document already lies exactly there (the same box), then they step aside by [10, 10] mm, as often as needed (at most 500 steps), so a paste never lands on objects that are already there: a copy then paste steps aside, a cut then paste lands in place, and each further paste steps once more. When such a step is needed and the clipboard holds an Auto-arrange group (see group.auto_arrange), the whole block moves so that the group's frame lands on the nearest free spot of the cutting area instead, as object.duplicate places a copy of one. Giving both in_place and at_mm is refused. Groups come along as new groups, an Auto-arrange group with its settings and its frame, which moves with the block. An object copied on its own from inside a group is pasted on its own, as it looks. group_id puts the pasted objects and groups into that group (default: the top level); into an Auto-arrange group, the group then arranges them, so bounds_mm is where the block landed before that. An Auto-arrange group, or a group that holds one, cannot go into an Auto-arrange group or a group inside one: refused with \"An Auto-arrange group cannot go into another Auto-arrange group.\" and nothing changes. Pasted objects are no linked copies, and a pasted linked outline (see object.offset) is a plain shape with its current outline. With an empty clipboard it is refused with \"Nothing to paste yet. Copy or cut objects first.\" A paste that would put objects more than 1 km from the mat is refused and adds nothing. Returns {ids: [new id] (the new units: objects and groups, in the clipboard's order), objects: [new id] (every new object), bounds_mm: {x0,y0,x1,y1} (the pasted block's box, an Auto-arrange group by its frame), placed: same|offset|at (same: where they were, offset: stepped aside, at: at at_mm)}.",
+    description: "Pastes what object.copy or object.cut put on the clipboard into the active document as new objects with new ids, in one undo step; the new objects become the selection. The clipboard is one per session, so this works in any open document: to paste into another one, make it active first with document.switch. The clipboard stays as it is and can be pasted again. Three places: in_place true (default false) pastes exactly where the objects were copied or cut from; at_mm [x, y] (mm, origin the 0,0 of the grid printed on the mat, y down) puts the top-left of the pasted block's box there; with neither, they land where they were unless an object of the active document already lies exactly there (the same box), then they step aside by [10, 10] mm, as often as needed (at most 500 steps), so a paste never lands exactly on a copy that is already there: a copy then paste steps aside, a cut then paste lands in place, and each further paste steps once more. When such a step is needed and the clipboard holds an Auto-arrange group (see group.auto_arrange), the whole block moves so that the frame of its first Auto-arrange group lands on the nearest free spot of the cutting area instead, as object.duplicate places a copy of one; with no free spot, that frame goes right of the original one, at the same height. With several Auto-arrange groups, only the first gets a free spot: the others move with the block. Giving both in_place and at_mm is refused. Groups come along as new groups, an Auto-arrange group with its settings and its frame, which moves with the block. An object copied on its own from inside a group is pasted on its own, as it looks. group_id puts the pasted objects and groups into that group (default: the top level); into an Auto-arrange group, the group then arranges them, so bounds_mm is where the block landed before that. An Auto-arrange group, or a group that holds one, cannot go into an Auto-arrange group or a group inside one: refused with \"An Auto-arrange group cannot go into another Auto-arrange group.\" and nothing changes. Links: linked copies (see object.copies) pasted together stay linked to each other. Pasted into the document they came from, they join their set again while a member of it still has the same shared values; otherwise (another document, or the set changed since the copy) they form a new set of their own, and a single one is no linked copy. A linked outline (see object.offset) pasted together with all its sources follows the new copies of them; pasted without them, it is a plain shape with its current outline. A pasted test pattern is in the next full send. The source files of the objects come with them and are saved with the project they are pasted into. With an empty clipboard it is refused with \"Nothing to paste yet. Copy or cut objects first.\" A paste that would put objects more than 1 km from the mat is refused and adds nothing. Returns {ids: [new id] (the new units: objects and groups, in the clipboard's order), objects: [new id] (every new object), bounds_mm: {x0,y0,x1,y1} (the pasted block's box, an Auto-arrange group by its frame), placed: same|offset|at (same: where they were, offset: stepped aside, at: at at_mm)}.",
 );

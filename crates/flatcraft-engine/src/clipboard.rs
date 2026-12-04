@@ -5,13 +5,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flatcraft_core::auto_arrange::AutoArrange;
-use flatcraft_core::document::{Document, ObjectId};
+use flatcraft_core::document::{Document, GroupId, Object, ObjectId};
 use flatcraft_core::nodes::GroupNode;
 use kurbo::{Rect, Vec2};
 
 use crate::commands::object::FreeMat;
 use crate::commands::{common_box, placed_bounds_or_center, translate};
 use crate::cutgeom::Knife;
+use crate::offset::links::relink_outline;
 
 /// The refusal of `object.paste` with an empty clipboard. The window shows
 /// the same text.
@@ -108,15 +109,12 @@ impl Clipboard {
 }
 
 /// What [`insert`] added.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug)]
 pub(crate) struct Inserted {
     /// The new units, in the clipboard's order.
     pub units: Vec<ObjectId>,
     /// The new objects, in the clipboard's order.
     pub leaves: Vec<ObjectId>,
-    /// (clipboard id, new id) of every object and group.
-    #[allow(dead_code, reason = "read when links among pasted objects are kept")]
-    pub pairs: Vec<(ObjectId, ObjectId)>,
 }
 
 /// Inserts the content of `clip` into `dst` with new ids, every object
@@ -124,29 +122,61 @@ pub(crate) struct Inserted {
 /// into group `parent` (`None`: the top level); groups inside them come
 /// along as new groups. A copied Auto-arrange group keeps its settings:
 /// its frame moves by `shift`, and its `turned` and `overflow` lists name
-/// the new objects. A new object was never cut on its own. Links are not
-/// kept: a pasted object is no linked copy, and a pasted outline is a
-/// plain shape that stays where it is. `_same_doc` tells whether `clip`
-/// was taken from `dst`.
+/// the new objects. A new object was never cut on its own.
+///
+/// Links: the members of one set of linked copies in the clipboard stay
+/// one set. With `same_doc` (`clip` was taken from `dst`), they join the
+/// set they were copied from while one of its members still has equal
+/// shared values, and take that member's shared data; otherwise they
+/// form a new set with an id no object of `dst` uses (a set of one
+/// dissolves at the end of the command). An outline whose sources are all
+/// in the clipboard follows the new ones ([`relink_outline`]): it is not
+/// moved here, the follow pass carries it with them. Any other outline is
+/// a plain shape that keeps its current outline.
+///
+/// [`relink_outline`]: crate::offset::links::relink_outline
 pub(crate) fn insert(
     dst: &mut Document,
     clip: &Clipboard,
     shift: Vec2,
     parent: Option<ObjectId>,
-    _same_doc: bool,
+    same_doc: bool,
 ) -> Inserted {
     let content = &clip.content;
     let mut map = BTreeMap::new();
-    let mut pairs = Vec::new();
     for id in content
         .groups
         .iter()
         .map(|g| g.id)
         .chain(content.objects.iter().map(|o| o.id))
     {
-        let new_id = dst.take_id();
-        map.insert(id, new_id);
-        pairs.push((id, new_id));
+        map.insert(id, dst.take_id());
+    }
+    // One decision per set of linked copies in the clipboard, before
+    // anything is added: the set it joins (with the member to take the
+    // shared data from), or a new set.
+    let mut fresh = dst.new_group_id().0;
+    let mut sets: BTreeMap<GroupId, (GroupId, Option<Object>)> = BTreeMap::new();
+    for o in &content.objects {
+        let Some(g) = o.link_group.filter(|g| !sets.contains_key(g)) else {
+            continue;
+        };
+        let member = same_doc
+            .then(|| {
+                dst.group_members(g)
+                    .into_iter()
+                    .filter_map(|m| dst.get(m))
+                    .find(|m| m.shared_values_eq(o))
+                    .cloned()
+            })
+            .flatten();
+        let to = if member.is_some() {
+            g
+        } else {
+            fresh += 1;
+            GroupId(fresh - 1)
+        };
+        sets.insert(g, (to, member));
     }
     // A unit's own parent is `None` in the clipboard; every other node's
     // parent is a group in the clipboard.
@@ -171,17 +201,26 @@ pub(crate) fn insert(
             }),
         });
     }
+    let copy_of = |id: ObjectId| map.get(&id).copied();
     let mut leaves = Vec::new();
-    for o in &content.objects {
-        let mut o = o.clone();
+    for c in &content.objects {
+        let mut o = c.clone();
         o.id = map[&o.id];
         o.parent = parent_of(o.parent);
         o.cut_alone = false;
-        o.link_group = None;
-        if o.offset.take().is_some() {
-            crate::offset::object::rebase(&mut o);
+        if let Some((to, member)) = o.link_group.and_then(|g| sets.get(&g)) {
+            o.link_group = Some(*to);
+            if let Some(m) = member {
+                o.take_shared(m);
+            }
         }
-        translate(&mut o, shift);
+        let follows = o.offset.is_some() && relink_outline(&mut o, c.transform, &copy_of);
+        if !follows {
+            if o.offset.take().is_some() {
+                crate::offset::object::rebase(&mut o);
+            }
+            translate(&mut o, shift);
+        }
         leaves.push(o.id);
         dst.objects.push(o);
     }
@@ -192,7 +231,6 @@ pub(crate) fn insert(
             .filter_map(|u| map.get(u).copied())
             .collect(),
         leaves,
-        pairs,
     }
 }
 
