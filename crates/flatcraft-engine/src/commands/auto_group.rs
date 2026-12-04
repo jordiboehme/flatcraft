@@ -1,0 +1,453 @@
+//! Auto-arrange group commands: make a group that keeps its objects
+//! arranged inside a frame (`group.auto_arrange`), and change its frame
+//! and settings or turn it back into a plain group
+//! (`group.set_auto_arrange`). The arranging itself is
+//! [`crate::auto_group::pass`].
+
+use flatcraft_core::auto_arrange::{
+    Across, AutoArrange, DEFAULT_SPACING_MM, Down, Layout, MAX_FRAME_POS_MM, MIN_FRAME_MM,
+    SPACING_MM,
+};
+use flatcraft_core::document::{Document, ObjectId};
+use kurbo::Rect;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::{Value, json};
+
+use super::group::clean_name;
+use super::{check_node, command, common_box, ids_json, knife_of, rect_json, resolve_units};
+use crate::auto_group::pass::{self, GroupArranged};
+use crate::auto_group::{NEEDS_OBJECTS, NO_NESTING};
+use crate::cutgeom::Knife;
+use crate::session::{CommandError, Origin, Session};
+
+/// A frame on the mat: its top-left corner and its size, mm.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FrameParam {
+    /// Left edge, mm from the mat grid's 0,0.
+    #[schemars(range(min = -1e6, max = 1e6))]
+    pub x: f64,
+    /// Top edge, mm from the mat grid's 0,0 (y down).
+    #[schemars(range(min = -1e6, max = 1e6))]
+    pub y: f64,
+    /// Width, mm; at least 1.
+    #[schemars(range(min = 1.0))]
+    pub w: f64,
+    /// Height, mm; at least 1.
+    #[schemars(range(min = 1.0))]
+    pub h: f64,
+}
+
+impl FrameParam {
+    fn rect(self) -> Rect {
+        Rect::new(self.x, self.y, self.x + self.w, self.y + self.h)
+    }
+}
+
+/// How the objects fill the frame. Serialize gives the schema its
+/// default, which the window's fields start with.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum LayoutParam {
+    /// As many as fit, as close as the spacing allows.
+    #[default]
+    Pack,
+    /// Rows like text.
+    Grid,
+}
+
+impl From<LayoutParam> for Layout {
+    fn from(p: LayoutParam) -> Self {
+        match p {
+            LayoutParam::Pack => Layout::Pack,
+            LayoutParam::Grid => Layout::Grid,
+        }
+    }
+}
+
+/// Where each row sits across the frame (Grid only).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AcrossParam {
+    /// At the left edge.
+    #[default]
+    Left,
+    /// In the middle.
+    Centre,
+    /// At the right edge.
+    Right,
+    /// From edge to edge with equal gaps.
+    Spread,
+}
+
+impl From<AcrossParam> for Across {
+    fn from(p: AcrossParam) -> Self {
+        match p {
+            AcrossParam::Left => Across::Left,
+            AcrossParam::Centre => Across::Centre,
+            AcrossParam::Right => Across::Right,
+            AcrossParam::Spread => Across::Spread,
+        }
+    }
+}
+
+/// Where the rows sit down the frame (Grid only).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DownParam {
+    /// At the top edge.
+    #[default]
+    Top,
+    /// In the middle.
+    Middle,
+    /// At the bottom edge.
+    Bottom,
+    /// From the top edge to the bottom edge with equal gaps.
+    Spread,
+}
+
+impl From<DownParam> for Down {
+    fn from(p: DownParam) -> Self {
+        match p {
+            DownParam::Top => Down::Top,
+            DownParam::Middle => Down::Middle,
+            DownParam::Bottom => Down::Bottom,
+            DownParam::Spread => Down::Spread,
+        }
+    }
+}
+
+fn default_spacing() -> f64 {
+    DEFAULT_SPACING_MM
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutoArrangeParams {
+    /// Object or group ids; empty means the current selection.
+    #[serde(default)]
+    pub ids: Vec<u64>,
+    /// A plain group to turn into an Auto-arrange group, instead of ids.
+    pub group_id: Option<u64>,
+    /// The frame {x, y, w, h} in mm; default the box of the objects.
+    pub frame: Option<FrameParam>,
+    /// pack (Pack tight, as many as fit) or grid (rows like text).
+    #[serde(default)]
+    pub layout: LayoutParam,
+    /// Grid only: where each row sits across the frame.
+    #[serde(default)]
+    pub across: AcrossParam,
+    /// Grid only: where the rows sit down the frame.
+    #[serde(default)]
+    pub down: DownParam,
+    /// The gap between the objects, and to other objects, mm.
+    #[serde(default = "default_spacing")]
+    #[schemars(range(min = 0, max = 100))]
+    pub spacing_mm: f64,
+    /// Pack tight only: objects may turn by 90 degrees to fit more.
+    #[serde(default = "yes")]
+    pub allow_turning: bool,
+    /// Keep clear of the other objects on the mat.
+    #[serde(default = "yes")]
+    pub around_others: bool,
+    /// The group's name; default "Group N".
+    pub name: Option<String>,
+}
+
+/// `auto_arrange: null` in `group.set_auto_arrange`: turn the group off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnOff;
+
+/// Accepts only JSON `null` (the field present); a missing field stays
+/// `None` through `#[serde(default)]`.
+fn present_null<'de, D: Deserializer<'de>>(d: D) -> Result<Option<TurnOff>, D::Error> {
+    let v = Value::deserialize(d)?;
+    if v.is_null() {
+        Ok(Some(TurnOff))
+    } else {
+        Err(serde::de::Error::custom("auto_arrange takes only null"))
+    }
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetAutoArrangeParams {
+    /// The Auto-arrange group.
+    pub group_id: u64,
+    /// The new frame {x, y, w, h} in mm.
+    pub frame: Option<FrameParam>,
+    /// pack (Pack tight, as many as fit) or grid (rows like text).
+    pub layout: Option<LayoutParam>,
+    /// Grid only: where each row sits across the frame.
+    pub across: Option<AcrossParam>,
+    /// Grid only: where the rows sit down the frame.
+    pub down: Option<DownParam>,
+    /// The gap between the objects, and to other objects, mm.
+    #[schemars(range(min = 0, max = 100))]
+    pub spacing_mm: Option<f64>,
+    /// Pack tight only: objects may turn by 90 degrees to fit more.
+    pub allow_turning: Option<bool>,
+    /// Keep clear of the other objects on the mat.
+    pub around_others: Option<bool>,
+    /// Give null to turn the group back into a plain group (members stay where they are).
+    #[serde(default, deserialize_with = "present_null")]
+    #[schemars(with = "()")]
+    pub auto_arrange: Option<TurnOff>,
+    /// true does the same as auto_arrange: null, for clients that drop null values.
+    #[serde(default)]
+    pub plain: bool,
+}
+
+/// `frame` checked: finite, at least [`MIN_FRAME_MM`] wide and high, its
+/// top-left within [`MAX_FRAME_POS_MM`] of the mat grid's 0,0.
+fn checked_frame(frame: Rect, given: bool) -> Result<Rect, CommandError> {
+    if AutoArrange::new(frame).is_valid() {
+        return Ok(frame);
+    }
+    let hint = if given {
+        ""
+    } else {
+        " The objects' box is too small for one: give a frame."
+    };
+    Err(CommandError::InvalidParams(format!(
+        "the frame must be at least {MIN_FRAME_MM} mm wide and high, with its top-left within {MAX_FRAME_POS_MM} mm of the mat grid's 0,0.{hint}"
+    )))
+}
+
+fn checked_spacing(spacing: f64) -> Result<f64, CommandError> {
+    if spacing.is_finite() && SPACING_MM.contains(&spacing) {
+        Ok(spacing)
+    } else {
+        Err(CommandError::InvalidParams(format!(
+            "spacing_mm must be from {} to {}; it was {spacing}",
+            SPACING_MM.start(),
+            SPACING_MM.end()
+        )))
+    }
+}
+
+/// The frame given, or the box of `leaves`.
+fn frame_for(
+    doc: &Document,
+    frame: Option<FrameParam>,
+    leaves: &[ObjectId],
+    knife: Knife,
+) -> Result<Rect, CommandError> {
+    match frame {
+        Some(f) => checked_frame(f.rect(), true),
+        None => {
+            let b = common_box(doc, leaves, knife).ok_or_else(|| {
+                CommandError::InvalidParams(
+                    "these objects have no box to take the frame from: give a frame".into(),
+                )
+            })?;
+            checked_frame(b, false)
+        }
+    }
+}
+
+/// The reply of both commands: the group, its places and its overflow.
+fn arranged_json(g: ObjectId, arranged: &GroupArranged) -> Value {
+    let places: Vec<Value> = arranged
+        .places
+        .iter()
+        .map(|p| json!({ "id": p.key.0, "bounds_mm": rect_json(p.at), "turned": p.turned }))
+        .collect();
+    json!({
+        "group_id": g.0,
+        "places": places,
+        "overflow": ids_json(&arranged.overflow),
+    })
+}
+
+fn run_auto_arrange(
+    s: &mut Session,
+    p: AutoArrangeParams,
+    _: Origin,
+) -> Result<Value, CommandError> {
+    if p.group_id.is_some() && !p.ids.is_empty() {
+        return Err(CommandError::InvalidParams(
+            "give ids or group_id, not both".into(),
+        ));
+    }
+    let name = p.name.as_deref().map(clean_name).transpose()?;
+    let spacing_mm = checked_spacing(p.spacing_mm)?;
+    let knife = knife_of(s);
+    let settings = |frame: Rect| AutoArrange {
+        frame,
+        layout: p.layout.into(),
+        across: p.across.into(),
+        down: p.down.into(),
+        spacing_mm,
+        allow_turning: p.allow_turning,
+        around_others: p.around_others,
+        turned: Vec::new(),
+        overflow: Vec::new(),
+    };
+    let (g, leaves) = match p.group_id {
+        Some(raw) => {
+            let g = ObjectId(raw);
+            let doc = &s.doc().document;
+            check_node(doc, g)?;
+            if doc.group_node(g).is_none() {
+                return Err(CommandError::InvalidParams(format!(
+                    "{raw} is an object, not a group"
+                )));
+            }
+            let tree = doc.tree();
+            if tree.is_auto(g) {
+                return Err(CommandError::InvalidParams(format!(
+                    "{raw} is an Auto-arrange group already; change it with group.set_auto_arrange"
+                )));
+            }
+            if tree.holds_auto(g) || tree.auto_of(g).is_some() {
+                return Err(CommandError::InvalidParams(NO_NESTING.into()));
+            }
+            let leaves = tree.leaves_of(g);
+            let frame = frame_for(doc, p.frame, &leaves, knife)?;
+            let node = s
+                .doc_mut()
+                .document
+                .group_node_mut(g)
+                .ok_or_else(|| CommandError::NotFound(format!("group {raw}")))?;
+            node.auto_arrange = Some(settings(frame));
+            // An Auto-arrange group's own angle is always 0.
+            node.rotation_deg = 0.0;
+            if let Some(n) = name {
+                node.name = n;
+            }
+            (g, leaves)
+        }
+        None => {
+            if p.ids.is_empty() && s.doc().selection.is_empty() {
+                return Err(CommandError::InvalidParams(NEEDS_OBJECTS.into()));
+            }
+            let (leaves, units) = resolve_units(s, &p.ids)?;
+            let doc = &s.doc().document;
+            let tree = doc.tree();
+            if units
+                .iter()
+                .any(|u| tree.holds_auto(*u) || tree.auto_of(*u).is_some())
+            {
+                return Err(CommandError::InvalidParams(NO_NESTING.into()));
+            }
+            let frame = frame_for(doc, p.frame, &leaves, knife)?;
+            let name = name.unwrap_or_else(|| doc.new_group_name());
+            let g = s
+                .doc_mut()
+                .document
+                .group_auto(&units, name, settings(frame));
+            (g, leaves)
+        }
+    };
+    let st = s.doc_mut();
+    st.selection = leaves.into_iter().collect();
+    let arranged = pass::arrange_group(&mut st.document, g, knife);
+    Ok(arranged_json(g, &arranged))
+}
+
+command!(
+    GroupAutoArrange,
+    id: "group.auto_arrange",
+    title: "Auto-arrange group",
+    mutates: true,
+    params: AutoArrangeParams,
+    run: run_auto_arrange,
+    description: "Makes an Auto-arrange group: a group that keeps its objects arranged inside a frame on the mat, in one undo step (the window's Auto-arrange group). ids are objects or groups (a group id stands for the whole group); one is enough; an empty list means the current selection, which becomes the group's objects. Or give group_id instead of ids to turn a plain group into an Auto-arrange group (not both). frame {x, y, w, h}: its top-left corner and size in mm, origin the 0,0 of the grid printed on the mat, x right, y down; w and h at least 1 mm, x and y within 1e6 mm; default the box of the objects. layout: pack (Pack tight, default: as many as fit, as close as spacing_mm allows, like Tetris) or grid (rows like text, in group order). across (left, centre, right or spread) and down (top, middle, bottom or spread) place the rows of a grid; Pack tight ignores them. spacing_mm (0 to 100, default 5) is the gap between the objects, and between them and other objects. allow_turning (default true) lets Pack tight turn an object by 90 degrees when that fits more; Grid never turns. around_others (default true) keeps the objects clear of every other visible object on the mat. name (optional, one line) defaults to \"Group N\". Objects that do not fit (overflow) wait in a row right under the frame, keep their size and are not cut, exported or checked. After any later change (a member resized, added or removed, an object moved next to the frame, a setting changed) the group arranges again by itself, in the same undo step as the change; its members cannot be moved one by one, and moving the whole group moves the frame with it. Refused, and nothing changes, for: nothing given and nothing selected, objects that hold an Auto-arrange group or lie in one (an Auto-arrange group cannot go into another), a group_id that is not a plain group, group_id together with ids, and a frame that is too small or not usable. Returns {group_id, places: [{id (a member: an object or a nested group), bounds_mm: {x0,y0,x1,y1} (its box as placed), turned (turned by 90 degrees by the group)}], overflow: [id] (members that do not fit)}; see group.set_auto_arrange to change it, and document.state for its settings.",
+);
+
+fn run_set_auto_arrange(
+    s: &mut Session,
+    p: SetAutoArrangeParams,
+    _: Origin,
+) -> Result<Value, CommandError> {
+    let g = ObjectId(p.group_id);
+    let doc = &s.doc().document;
+    check_node(doc, g)?;
+    let Some(current) = doc.group_node(g).and_then(|n| n.auto_arrange.clone()) else {
+        return Err(CommandError::InvalidParams(format!(
+            "{} is not an Auto-arrange group; make one with group.auto_arrange",
+            g.0
+        )));
+    };
+    let any_setting = p.frame.is_some()
+        || p.layout.is_some()
+        || p.across.is_some()
+        || p.down.is_some()
+        || p.spacing_mm.is_some()
+        || p.allow_turning.is_some()
+        || p.around_others.is_some();
+    if p.plain && any_setting {
+        return Err(CommandError::InvalidParams(
+            "plain turns the group off; give no settings with it".into(),
+        ));
+    }
+    if p.auto_arrange.is_some() && any_setting {
+        return Err(CommandError::InvalidParams(
+            "auto_arrange: null turns the group off; give no settings with it".into(),
+        ));
+    }
+    if p.plain || p.auto_arrange.is_some() {
+        let doc = &mut s.doc_mut().document;
+        if let Some(node) = doc.group_node_mut(g) {
+            node.auto_arrange = None;
+        }
+        // A plain group needs 2 members; one left alone dissolves.
+        doc.normalize_groups();
+        return Ok(json!({ "group_id": g.0, "plain": true }));
+    }
+    if !any_setting {
+        return Err(CommandError::InvalidParams(
+            "give at least one setting, or auto_arrange: null (or plain: true) to turn the group off".into(),
+        ));
+    }
+    let mut next = current;
+    if let Some(f) = p.frame {
+        next.frame = checked_frame(f.rect(), true)?;
+    }
+    if let Some(v) = p.spacing_mm {
+        next.spacing_mm = checked_spacing(v)?;
+    }
+    if let Some(v) = p.layout {
+        next.layout = v.into();
+    }
+    if let Some(v) = p.across {
+        next.across = v.into();
+    }
+    if let Some(v) = p.down {
+        next.down = v.into();
+    }
+    if let Some(v) = p.allow_turning {
+        next.allow_turning = v;
+    }
+    if let Some(v) = p.around_others {
+        next.around_others = v;
+    }
+    let knife = knife_of(s);
+    let doc = &mut s.doc_mut().document;
+    if let Some(node) = doc.group_node_mut(g) {
+        node.auto_arrange = Some(next);
+    }
+    let arranged = pass::arrange_group(doc, g, knife);
+    Ok(arranged_json(g, &arranged))
+}
+
+command!(
+    GroupSetAutoArrange,
+    id: "group.set_auto_arrange",
+    title: "Auto-arrange settings",
+    mutates: true,
+    params: SetAutoArrangeParams,
+    run: run_set_auto_arrange,
+    description: "Changes the frame or the settings of one Auto-arrange group (see group.auto_arrange; the window's Auto-arrange section and frame handles), in one undo step; the group arranges again at once. group_id is the group. Give any of frame {x, y, w, h} (mm, origin the 0,0 of the grid printed on the mat, x right, y down; w and h at least 1 mm, x and y within 1e6 mm), layout (pack or grid), across (left, centre, right or spread), down (top, middle, bottom or spread), spacing_mm (0 to 100), allow_turning and around_others; the others stay. Grid never turns objects: a member the group turned turns back about its box centre when the layout becomes grid or allow_turning becomes false. Values that are already set change nothing and record no undo step. Give auto_arrange: null (or plain: true, for clients that drop null values) and no setting to turn the group back into a plain group: the members stay where they are, and the ones the group turned turn back to their own angle; a plain group needs 2 members, so a group of one dissolves. Objects that do not fit wait in a row right under the frame and are not cut. Refused, and nothing changes, for: a group_id that is not an Auto-arrange group, no setting given, a setting together with auto_arrange: null or plain: true, an auto_arrange value other than null, and a frame that is too small or not usable. Returns {group_id, places: [{id, bounds_mm: {x0,y0,x1,y1}, turned}], overflow: [id]} as group.auto_arrange does, or {group_id, plain: true} after turning it off.",
+);

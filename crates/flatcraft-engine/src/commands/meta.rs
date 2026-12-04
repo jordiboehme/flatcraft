@@ -186,6 +186,106 @@ pub const PARAMS: &[ParamMeta] = &[
     ),
     p("arrange.auto", "spacing_mm", "Spacing", Unit::Mm),
     p("arrange.auto", "allow_turning", "Allow turning", Unit::None),
+    ParamMeta {
+        choices: LAYOUT_CHOICES,
+        ..p("group.auto_arrange", "layout", "Layout", Unit::None)
+    },
+    ParamMeta {
+        choices: ACROSS_CHOICES,
+        ..p("group.auto_arrange", "across", "Across", Unit::None)
+    },
+    ParamMeta {
+        choices: DOWN_CHOICES,
+        ..p("group.auto_arrange", "down", "Down", Unit::None)
+    },
+    p("group.auto_arrange", "spacing_mm", "Spacing", Unit::Mm),
+    p(
+        "group.auto_arrange",
+        "allow_turning",
+        "Allow turning",
+        Unit::None,
+    ),
+    p(
+        "group.auto_arrange",
+        "around_others",
+        "Arrange around others",
+        Unit::None,
+    ),
+    same(
+        ParamMeta {
+            choices: LAYOUT_CHOICES,
+            ..p("group.set_auto_arrange", "layout", "Layout", Unit::None)
+        },
+        "group.auto_arrange",
+        "layout",
+    ),
+    same(
+        ParamMeta {
+            choices: ACROSS_CHOICES,
+            ..p("group.set_auto_arrange", "across", "Across", Unit::None)
+        },
+        "group.auto_arrange",
+        "across",
+    ),
+    same(
+        ParamMeta {
+            choices: DOWN_CHOICES,
+            ..p("group.set_auto_arrange", "down", "Down", Unit::None)
+        },
+        "group.auto_arrange",
+        "down",
+    ),
+    same(
+        p("group.set_auto_arrange", "spacing_mm", "Spacing", Unit::Mm),
+        "group.auto_arrange",
+        "spacing_mm",
+    ),
+    same(
+        p(
+            "group.set_auto_arrange",
+            "allow_turning",
+            "Allow turning",
+            Unit::None,
+        ),
+        "group.auto_arrange",
+        "allow_turning",
+    ),
+    same(
+        p(
+            "group.set_auto_arrange",
+            "around_others",
+            "Arrange around others",
+            Unit::None,
+        ),
+        "group.auto_arrange",
+        "around_others",
+    ),
+    p("group.set_auto_arrange", "plain", "Plain group", Unit::None),
+];
+
+/// The commands whose rows in [`PARAMS`] an inspector section draws (the
+/// Auto-arrange section of a selected group), not a tool card: the tool
+/// card tests leave them out, and the section's own tests show a card
+/// for each of their rows.
+pub const SECTION_COMMANDS: &[&str] = &["group.auto_arrange", "group.set_auto_arrange"];
+
+/// The Layout choices of an Auto-arrange group.
+const LAYOUT_CHOICES: &[(&str, &str)] = &[("pack", "Pack tight"), ("grid", "Grid")];
+
+/// The Across choices of an Auto-arrange group.
+const ACROSS_CHOICES: &[(&str, &str)] = &[
+    ("left", "Left"),
+    ("centre", "Centre"),
+    ("right", "Right"),
+    ("spread", "Spread"),
+];
+
+/// The Down choices of an Auto-arrange group.
+const DOWN_CHOICES: &[(&str, &str)] = &[
+    ("top", "Top"),
+    ("middle", "Middle"),
+    ("bottom", "Bottom"),
+    ("spread", "Spread"),
 ];
 
 /// The label and unit of `path` of `command`.

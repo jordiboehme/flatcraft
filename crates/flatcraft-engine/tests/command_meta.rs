@@ -231,3 +231,69 @@ fn the_label_and_unit_of_a_param() {
     assert_eq!(Unit::Count.symbol(), "");
     assert!(meta::meta("object.rotate", "nothing").is_none());
 }
+
+/// The Auto-arrange settings have short labels and list their choices,
+/// with the names the core uses; `group.set_auto_arrange` shows the same
+/// fields as `group.auto_arrange`.
+#[test]
+fn the_auto_arrange_params_have_labels_and_choices() {
+    use flatcraft_core::auto_arrange::{Across, Down, Layout};
+    let keys = [
+        "layout",
+        "across",
+        "down",
+        "spacing_mm",
+        "allow_turning",
+        "around_others",
+    ];
+    for k in keys {
+        let m = meta::meta("group.auto_arrange", k).unwrap_or_else(|| panic!("{k}"));
+        assert!(m.label.len() <= 24, "{k}");
+        let set = meta::meta("group.set_auto_arrange", k).unwrap_or_else(|| panic!("{k}"));
+        assert_eq!(set.same_as, Some(("group.auto_arrange", k)));
+        assert_eq!(set.choices, m.choices, "{k}");
+    }
+    let labels = |k: &str| -> Vec<(&str, &str)> {
+        meta::meta("group.auto_arrange", k)
+            .unwrap()
+            .choices
+            .to_vec()
+    };
+    assert_eq!(
+        labels("layout"),
+        [Layout::Pack, Layout::Grid].map(|v| (v.key(), v.label()))
+    );
+    assert_eq!(
+        labels("across"),
+        [Across::Left, Across::Centre, Across::Right, Across::Spread].map(|v| (v.key(), v.label()))
+    );
+    assert_eq!(
+        labels("down"),
+        [Down::Top, Down::Middle, Down::Bottom, Down::Spread].map(|v| (v.key(), v.label()))
+    );
+    let m = meta::meta("group.auto_arrange", "spacing_mm").unwrap();
+    assert_eq!((m.label, m.unit), ("Spacing", Unit::Mm));
+    assert_eq!(
+        meta::meta("group.auto_arrange", "around_others")
+            .unwrap()
+            .label,
+        "Arrange around others"
+    );
+    assert_eq!(
+        meta::meta("group.set_auto_arrange", "plain").unwrap().label,
+        "Plain group"
+    );
+    let range = |c: &str| {
+        let i = meta::param_info(c, "spacing_mm").unwrap();
+        (i.min, i.max)
+    };
+    assert_eq!(range("group.auto_arrange"), (Some(0.0), Some(100.0)));
+    assert_eq!(range("group.set_auto_arrange"), (Some(0.0), Some(100.0)));
+    assert_eq!(
+        meta::start_value("group.set_auto_arrange", "layout"),
+        Some(serde_json::json!("pack"))
+    );
+    for c in meta::SECTION_COMMANDS {
+        assert!(meta::fields_of(c).next().is_some(), "{c}");
+    }
+}

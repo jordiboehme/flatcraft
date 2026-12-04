@@ -98,24 +98,49 @@ fn test_pattern_json(o: &Object, p: &TestPattern) -> Value {
 }
 
 /// The groups of a document for `document.state`: each with its name,
-/// parent, own angle, direct members and every object in it.
+/// parent, own angle, direct members and every object in it, and an
+/// Auto-arrange group with its frame and settings.
 fn groups_json(doc: &flatcraft_core::document::Document) -> Value {
     let tree = doc.tree();
     Value::Array(
         doc.groups
             .iter()
             .map(|g| {
-                json!({
+                let mut v = json!({
                     "id": g.id.0,
                     "name": g.name,
                     "parent": g.parent.map(|p| p.0),
                     "rotation_deg": g.rotation_deg,
                     "members": ids_json(&tree.children(Some(g.id))),
                     "objects": ids_json(&tree.leaves_of(g.id)),
-                })
+                });
+                if let Some(a) = &g.auto_arrange {
+                    v["auto_arrange"] = auto_arrange_json(a);
+                }
+                v
             })
             .collect(),
     )
+}
+
+/// The Auto-arrange value of a group for `document.state`.
+fn auto_arrange_json(a: &flatcraft_core::auto_arrange::AutoArrange) -> Value {
+    json!({
+        "frame": {
+            "x": a.frame.x0,
+            "y": a.frame.y0,
+            "w": a.frame.width(),
+            "h": a.frame.height(),
+        },
+        "layout": a.layout.key(),
+        "across": a.across.key(),
+        "down": a.down.key(),
+        "spacing_mm": a.spacing_mm,
+        "allow_turning": a.allow_turning,
+        "around_others": a.around_others,
+        "turned": ids_json(&a.turned),
+        "overflow": ids_json(&a.overflow),
+    })
 }
 
 /// The mat the document uses (see `effective_media`) and the warning when
@@ -203,7 +228,7 @@ command!(
     mutates: false,
     params: NoParams,
     run: run_state,
-    description: "Describes the active document. All lengths are mm; the origin is the 0,0 of the grid printed on the mat, x right, y down; rotation is degrees clockwise. Returns {index, documents, doc_id (stable id of the active document), doc_ids (stable ids of all open documents, in index order), objects: [{id, name, kind: svg|raster|test_pattern|offset (offset: a linked outline, see object.offset), visible, cut_enabled (false: the object is skipped and not cut, see object.set_cut), cut_alone (only when true: a test pattern a job.send with ids cut on its own already, left out of the full job until job.put_back), bounds_mm: {x0,y0,x1,y1} of what is cut (the cut geometry per the cut options, stroke outlines included), transform: {center_mm: [x,y], scale_x, scale_y, rotation_deg, mirror}, cut: {mode: all_lines|object_outlines|merged_outline|visible_outline, strokes: auto|centre_line|outline, auto_threshold_mm (mm, or \"blade\": the minimum feature size of the plotter's blade)} (see object.set_cut_options), keep: pieces|stencil|both (what is kept after cutting, see object.set_keep), link: {path (last known absolute path of the imported file), relative (to the project file, or null)} or null when the object has no linked file, link_group (its linked copies, or null), group (the group it is in, or null), offset (only on a linked outline): {sources: [id] (the objects it follows), distance_mm, side: outside|inside|both, corners: round|sharp, fill_holes, cut_original (true: its sources are cut too), vanished (true: nothing is left of it, see object.offset)}, outlines (only on an object that linked outlines follow): [id], cut_by_outline (with outlines: true while one of its outlines leaves it uncut, its cut_original being false), shapes (only on an object with shape edits): {count, edited, hidden} (how many shapes it has, how many shapes and holes have a change of their own, how many are hidden; object.shapes lists them)}], groups: [{id, name, parent (the group it is in, or null), rotation_deg (its own angle, 0 when made), members: [id] (objects and groups right in it), objects: [id] (every object in it, at any depth)}] (see object.group; a group id works wherever object ids do), selection: [id] (objects; a selected group lists all its objects), job: {plotter_id, material_id, media_id, speed, force, passes, strategy, weed: {box, margin_mm, per_object, lines, spacing_mm}} (null overrides mean the material value), mat: {id, name, kind: mat|no_mat, width_mm, height_mm (physical), grid: {origin_x_mm, origin_y_mm, width_mm, height_mm}, calibrated, color: \"#RRGGBB\" (the mat's own colour, else the light theme default from Settings, white unless changed: the colour the previews draw), custom_color (true when the mat has a colour of its own, false when it follows the Settings default)} (null when unknown; when the plotter no longer lists job.media_id, hidden or deleted, this is the plotter's first mat, which jobs then use too), cutting_area_mm: {x0,y0,x1,y1} (the grid, minus a 5 mm safety margin while the mat is not calibrated; objects must stay inside it), description (one line, empty when none), notes (the person's project notes, empty when none; see document.notes), dirty, path, can_undo, can_redo, warnings: [text] (for example a mat that is no longer available)}.",
+    description: "Describes the active document. All lengths are mm; the origin is the 0,0 of the grid printed on the mat, x right, y down; rotation is degrees clockwise. Returns {index, documents, doc_id (stable id of the active document), doc_ids (stable ids of all open documents, in index order), objects: [{id, name, kind: svg|raster|test_pattern|offset (offset: a linked outline, see object.offset), visible, cut_enabled (false: the object is skipped and not cut, see object.set_cut), cut_alone (only when true: a test pattern a job.send with ids cut on its own already, left out of the full job until job.put_back), bounds_mm: {x0,y0,x1,y1} of what is cut (the cut geometry per the cut options, stroke outlines included), transform: {center_mm: [x,y], scale_x, scale_y, rotation_deg, mirror}, cut: {mode: all_lines|object_outlines|merged_outline|visible_outline, strokes: auto|centre_line|outline, auto_threshold_mm (mm, or \"blade\": the minimum feature size of the plotter's blade)} (see object.set_cut_options), keep: pieces|stencil|both (what is kept after cutting, see object.set_keep), link: {path (last known absolute path of the imported file), relative (to the project file, or null)} or null when the object has no linked file, link_group (its linked copies, or null), group (the group it is in, or null), offset (only on a linked outline): {sources: [id] (the objects it follows), distance_mm, side: outside|inside|both, corners: round|sharp, fill_holes, cut_original (true: its sources are cut too), vanished (true: nothing is left of it, see object.offset)}, outlines (only on an object that linked outlines follow): [id], cut_by_outline (with outlines: true while one of its outlines leaves it uncut, its cut_original being false), shapes (only on an object with shape edits): {count, edited, hidden} (how many shapes it has, how many shapes and holes have a change of their own, how many are hidden; object.shapes lists them)}], groups: [{id, name, parent (the group it is in, or null), rotation_deg (its own angle, 0 when made), members: [id] (objects and groups right in it), objects: [id] (every object in it, at any depth), auto_arrange (only on an Auto-arrange group, see group.auto_arrange): {frame: {x, y, w, h} (mm), layout: pack|grid, across: left|centre|right|spread, down: top|middle|bottom|spread, spacing_mm, allow_turning, around_others, turned: [id] (members the group turned by 90 degrees), overflow: [id] (members that do not fit: they wait under the frame and are not cut)}}] (see object.group; a group id works wherever object ids do), selection: [id] (objects; a selected group lists all its objects), job: {plotter_id, material_id, media_id, speed, force, passes, strategy, weed: {box, margin_mm, per_object, lines, spacing_mm}} (null overrides mean the material value), mat: {id, name, kind: mat|no_mat, width_mm, height_mm (physical), grid: {origin_x_mm, origin_y_mm, width_mm, height_mm}, calibrated, color: \"#RRGGBB\" (the mat's own colour, else the light theme default from Settings, white unless changed: the colour the previews draw), custom_color (true when the mat has a colour of its own, false when it follows the Settings default)} (null when unknown; when the plotter no longer lists job.media_id, hidden or deleted, this is the plotter's first mat, which jobs then use too), cutting_area_mm: {x0,y0,x1,y1} (the grid, minus a 5 mm safety margin while the mat is not calibrated; objects must stay inside it), description (one line, empty when none), notes (the person's project notes, empty when none; see document.notes), dirty, path, can_undo, can_redo, warnings: [text] (for example a mat that is no longer available)}.",
 );
 
 // ---------------------------------------------------------------- document.new / switch / close
@@ -913,6 +938,30 @@ fn rebuilt(
     Ok(document)
 }
 
+/// A damaged file: every group whose Auto-arrange value cannot be used
+/// (see `AutoArrange::is_valid`) becomes a plain group, and a warning
+/// names it. Its members stay where they are.
+fn plain_broken_auto_groups(
+    document: &mut flatcraft_core::document::Document,
+    warnings: &mut Vec<String>,
+) {
+    let mut broken = false;
+    for g in &mut document.groups {
+        if g.auto_arrange.as_ref().is_some_and(|a| !a.is_valid()) {
+            g.auto_arrange = None;
+            broken = true;
+            warnings.push(format!(
+                "Group '{}' had broken Auto-arrange settings and is a plain group now.",
+                g.name
+            ));
+        }
+    }
+    if broken {
+        // A plain group of one member dissolves.
+        document.normalize_groups();
+    }
+}
+
 /// What [`rebuild_loaded`] says about a loaded document: the warnings
 /// and the objects whose shape edits were not found again.
 #[derive(Debug, Default)]
@@ -945,6 +994,7 @@ fn rebuild_loaded(
         .filter_map(|id| document.get(*id))
         .map(|o| project::unlinked_warning(&o.name))
         .collect();
+    plain_broken_auto_groups(document, &mut warnings);
     // A linked outline is built from its sources after the loop; one that
     // cannot be is a plain shape from here on and rebuilt from its bytes.
     crate::offset::links::detach_broken_on_open(document, &mut warnings);
@@ -1208,7 +1258,7 @@ command!(
     session: true,
     params: OpenParams,
     run: run_open,
-    description: "Opens a project file and makes it the active document. It replaces the active document only if that one is empty and untouched; otherwise it opens as an extra document. The cut shapes are rebuilt from the embedded sources, so a project opens even when the imported files are gone; use document.check_sources to see which linked files changed or are missing. Shape edits (see shape.move) are saved and built again on the rebuilt shapes; an edit that cannot be read, or whose shape is no longer found (other fonts can change text shapes), is dropped, its shape is back as imported and a warning says so. Returns {index, path, objects (count), warnings: [text], shape_edits_reset: [{id, reset (edits reset), kept (edits kept)}] (only when an edit was reset; one entry per object, linked copies included)}.",
+    description: "Opens a project file and makes it the active document. It replaces the active document only if that one is empty and untouched; otherwise it opens as an extra document. The cut shapes are rebuilt from the embedded sources, so a project opens even when the imported files are gone; use document.check_sources to see which linked files changed or are missing. Shape edits (see shape.move) are saved and built again on the rebuilt shapes; an edit that cannot be read, or whose shape is no longer found (other fonts can change text shapes), is dropped, its shape is back as imported and a warning says so. A group whose Auto-arrange settings are broken (a frame that is too small or not usable, or a spacing out of range) opens as a plain group, and a warning names it. Returns {index, path, objects (count), warnings: [text], shape_edits_reset: [{id, reset (edits reset), kept (edits kept)}] (only when an edit was reset; one entry per object, linked copies included)}.",
 );
 
 #[cfg(test)]

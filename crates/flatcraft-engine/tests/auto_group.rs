@@ -5,10 +5,10 @@ use flatcraft_core::auto_arrange::{AutoArrange, Layout};
 use flatcraft_core::document::ObjectId;
 use flatcraft_core::transform::Transform;
 use flatcraft_device::ProfileStore;
-use flatcraft_engine::auto_group::pass;
+use flatcraft_engine::auto_group::{NEEDS_OBJECTS, NO_NESTING, pass};
 use flatcraft_engine::commands::{arrange_bounds, knife_of};
 use flatcraft_engine::prefs::Preferences;
-use flatcraft_engine::session::{Origin, Session};
+use flatcraft_engine::session::{CommandError, Origin, Session};
 use kurbo::Rect;
 use serde_json::{Value, json};
 
@@ -90,14 +90,29 @@ fn undo_len(s: &Session) -> usize {
     s.doc().undo.undo_len()
 }
 
+/// The frame of `a` as `group.auto_arrange` takes it.
+fn frame_json(f: Rect) -> Value {
+    json!({ "x": f.x0, "y": f.y0, "w": f.width(), "h": f.height() })
+}
+
+/// Makes an Auto-arrange group of `ids` with the frame and settings of
+/// `a` through `group.auto_arrange`. Returns the group id.
 fn auto(s: &mut Session, ids: &[u64], a: AutoArrange) -> u64 {
-    let knife = knife_of(s);
-    let doc = &mut s.doc_mut().document;
-    let before = doc.clone();
-    let ids: Vec<ObjectId> = ids.iter().copied().map(ObjectId).collect();
-    let g = doc.group_auto(&ids, "Group 1".into(), a);
-    pass::run(doc, &before, knife, false);
-    g.0
+    let out = run(
+        s,
+        "group.auto_arrange",
+        json!({
+            "ids": ids,
+            "frame": frame_json(a.frame),
+            "layout": a.layout.key(),
+            "across": a.across.key(),
+            "down": a.down.key(),
+            "spacing_mm": a.spacing_mm,
+            "allow_turning": a.allow_turning,
+            "around_others": a.around_others,
+        }),
+    );
+    out["group_id"].as_u64().unwrap()
 }
 
 /// Edits the settings of group `g` and runs the pass, as a command would.
@@ -974,4 +989,501 @@ fn many_outside_objects_keep_commands_quick() {
     let bound = std::time::Duration::from_secs(1);
     assert!(nudges < bound, "20 nudges took {nudges:?}");
     assert!(resize < bound, "a resize took {resize:?}");
+}
+
+// ---------------------------------------------------------------- commands
+
+fn try_run(s: &mut Session, id: &str, params: Value) -> Result<Value, CommandError> {
+    s.execute(id, params, Origin::Agent)
+}
+
+fn invalid(r: Result<Value, CommandError>, says: &str) {
+    match r {
+        Err(CommandError::InvalidParams(m)) => assert!(m.contains(says), "{m}"),
+        other => panic!("expected InvalidParams with {says:?}, got {other:?}"),
+    }
+}
+
+fn rect_of(v: &Value) -> Rect {
+    let n = |k: &str| v[k].as_f64().unwrap();
+    Rect::new(n("x0"), n("y0"), n("x1"), n("y1"))
+}
+
+fn three(s: &mut Session) -> [u64; 3] {
+    [
+        rect(s, "a", 200.0, 200.0, 20.0, 10.0),
+        rect(s, "b", 230.0, 200.0, 20.0, 10.0),
+        rect(s, "c", 260.0, 200.0, 20.0, 10.0),
+    ]
+}
+
+fn rotation(s: &Session, id: u64) -> f64 {
+    s.doc()
+        .document
+        .get(ObjectId(id))
+        .unwrap()
+        .transform
+        .rotation_deg
+}
+
+#[test]
+fn group_auto_arrange_makes_a_group_and_returns_places() {
+    let d = dirs();
+    let mut s = session(&d);
+    let ids = three(&mut s);
+    let before = transforms(&s);
+    let steps = undo_len(&s);
+    let out = run(
+        &mut s,
+        "group.auto_arrange",
+        json!({ "ids": ids, "frame": { "x": 50.0, "y": 50.0, "w": 100.0, "h": 60.0 } }),
+    );
+    let frame = Rect::new(50.0, 50.0, 150.0, 110.0);
+    let g = out["group_id"].as_u64().unwrap();
+    let node = s.doc().document.group_node(ObjectId(g)).unwrap();
+    assert_eq!(node.name, "Group 1");
+    assert_eq!(node.auto_arrange.as_ref().unwrap().frame, frame);
+    let places = out["places"].as_array().unwrap();
+    assert_eq!(places.len(), 3, "{out}");
+    for p in places {
+        let id = p["id"].as_u64().unwrap();
+        assert!(ids.contains(&id));
+        let b = rect_of(&p["bounds_mm"]);
+        assert!(inside(b, frame), "{b:?}");
+        // The reply is where the member is after the command.
+        let now = bounds(&s, id);
+        assert!(close(now.x0, b.x0, 1e-9) && close(now.y0, b.y0, 1e-9));
+        assert_eq!(p["turned"], false);
+    }
+    assert_eq!(out["overflow"], json!([]));
+    assert_eq!(undo_len(&s), steps + 1);
+    let selected: Vec<u64> = s.doc().selection.iter().map(|i| i.0).collect();
+    assert_eq!(selected, ids.to_vec());
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(transforms(&s), before);
+    assert!(s.doc().document.groups.is_empty());
+}
+
+#[test]
+fn one_object_is_enough() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 20.0, 10.0);
+    run(&mut s, "object.select", json!({ "ids": [a] }));
+    let out = run(
+        &mut s,
+        "group.auto_arrange",
+        json!({ "frame": { "x": 50.0, "y": 50.0, "w": 40.0, "h": 40.0 }, "name": "Stickers" }),
+    );
+    let g = ObjectId(out["group_id"].as_u64().unwrap());
+    let doc = &s.doc().document;
+    assert_eq!(doc.group_node(g).unwrap().name, "Stickers");
+    assert_eq!(doc.tree().children(Some(g)), vec![ObjectId(a)]);
+    let b = bounds(&s, a);
+    assert!(close(b.x0, 50.0, 1e-9) && close(b.y0, 50.0, 1e-9), "{b:?}");
+}
+
+#[test]
+fn the_frame_defaults_to_the_box_of_the_objects() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 20.0, 20.0, 20.0, 10.0);
+    let b = rect(&mut s, "b", 60.0, 40.0, 20.0, 10.0);
+    let expect = bounds(&s, a).union(bounds(&s, b));
+    let out = run(&mut s, "group.auto_arrange", json!({ "ids": [a, b] }));
+    let g = out["group_id"].as_u64().unwrap();
+    let frame = settings(&s, g).frame;
+    assert!(
+        close(frame.x0, expect.x0, 1e-9)
+            && close(frame.y0, expect.y0, 1e-9)
+            && close(frame.x1, expect.x1, 1e-9)
+            && close(frame.y1, expect.y1, 1e-9),
+        "{frame:?} {expect:?}"
+    );
+    assert_eq!(out["overflow"], json!([]));
+    assert_eq!(out["places"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn group_auto_arrange_turns_a_plain_group_into_one() {
+    let d = dirs();
+    let mut s = session(&d);
+    let ids = three(&mut s);
+    let g = run(&mut s, "object.group", json!({ "ids": ids }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let out = run(
+        &mut s,
+        "group.auto_arrange",
+        json!({ "group_id": g, "frame": { "x": 50.0, "y": 50.0, "w": 100.0, "h": 60.0 }, "layout": "grid" }),
+    );
+    assert_eq!(out["group_id"], json!(g));
+    let doc = &s.doc().document;
+    assert_eq!(doc.groups.len(), 1);
+    assert_eq!(settings(&s, g).layout, Layout::Grid);
+    let frame = Rect::new(50.0, 50.0, 150.0, 110.0);
+    for id in ids {
+        assert!(inside(bounds(&s, id), frame));
+    }
+    // ids and group_id together, and a group that is one already.
+    invalid(
+        try_run(
+            &mut s,
+            "group.auto_arrange",
+            json!({ "ids": [ids[0]], "group_id": g }),
+        ),
+        "not both",
+    );
+    invalid(
+        try_run(&mut s, "group.auto_arrange", json!({ "group_id": g })),
+        "group.set_auto_arrange",
+    );
+    invalid(
+        try_run(&mut s, "group.auto_arrange", json!({ "group_id": ids[0] })),
+        "not a group",
+    );
+}
+
+#[test]
+fn setting_the_same_values_records_no_undo_step() {
+    let d = dirs();
+    let mut s = session(&d);
+    let ids = three(&mut s);
+    let g = auto(
+        &mut s,
+        &ids,
+        AutoArrange::new(Rect::new(50.0, 50.0, 150.0, 110.0)),
+    );
+    let before = transforms(&s);
+    let doc = s.doc().document.clone();
+    let steps = undo_len(&s);
+    let out = run(
+        &mut s,
+        "group.set_auto_arrange",
+        json!({ "group_id": g, "layout": "pack", "spacing_mm": 5.0, "frame": { "x": 50.0, "y": 50.0, "w": 100.0, "h": 60.0 } }),
+    );
+    assert_eq!(out["places"].as_array().unwrap().len(), 3);
+    assert_eq!(undo_len(&s), steps);
+    assert_eq!(transforms(&s), before);
+    assert_eq!(s.doc().document.groups, doc.groups);
+}
+
+#[test]
+fn changing_the_frame_reflows_the_members() {
+    let d = dirs();
+    let mut s = session(&d);
+    let ids = three(&mut s);
+    let g = auto(&mut s, &ids, grid(Rect::new(50.0, 50.0, 150.0, 110.0)));
+    let rows = |s: &Session| -> usize {
+        let mut ys: Vec<i64> = ids
+            .iter()
+            .map(|id| (bounds(s, *id).y0 * 1000.0).round() as i64)
+            .collect();
+        ys.sort_unstable();
+        ys.dedup();
+        ys.len()
+    };
+    assert_eq!(rows(&s), 1);
+    let steps = undo_len(&s);
+    let out = run(
+        &mut s,
+        "group.set_auto_arrange",
+        json!({ "group_id": g, "frame": { "x": 50.0, "y": 50.0, "w": 50.0, "h": 60.0 } }),
+    );
+    assert_eq!(undo_len(&s), steps + 1);
+    assert_eq!(rows(&s), 2);
+    assert_eq!(out["overflow"], json!([]));
+    assert_eq!(settings(&s, g).frame, Rect::new(50.0, 50.0, 100.0, 110.0));
+    for id in ids {
+        assert!(inside(bounds(&s, id), settings(&s, g).frame));
+    }
+}
+
+/// A group that turns its member `a` (30 x 10 in a 15 mm wide frame).
+fn turned_group(s: &mut Session) -> (u64, u64, u64) {
+    let a = rect(s, "a", 200.0, 200.0, 30.0, 10.0);
+    let b = rect(s, "b", 240.0, 200.0, 5.0, 5.0);
+    let g = auto(
+        s,
+        &[a, b],
+        AutoArrange::new(Rect::new(50.0, 50.0, 65.0, 90.0)),
+    );
+    assert_eq!(rotation(s, a), 90.0);
+    (g, a, b)
+}
+
+#[test]
+fn turning_the_group_off_turns_members_back() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, a, b) = turned_group(&mut s);
+    let centre = bounds(&s, a).center();
+    let b_box = bounds(&s, b);
+    let steps = undo_len(&s);
+    let out = run(
+        &mut s,
+        "group.set_auto_arrange",
+        json!({ "group_id": g, "auto_arrange": null }),
+    );
+    assert_eq!(out, json!({ "group_id": g, "plain": true }));
+    assert_eq!(undo_len(&s), steps + 1);
+    let node = s.doc().document.group_node(ObjectId(g)).unwrap();
+    assert!(node.auto_arrange.is_none());
+    assert_eq!(rotation(&s, a), 0.0);
+    let now = bounds(&s, a).center();
+    assert!(close(now.x, centre.x, 1e-9) && close(now.y, centre.y, 1e-9));
+    assert_eq!(bounds(&s, b), b_box);
+    // The plain group no longer arranges: a member moves on its own.
+    run(&mut s, "object.move", json!({ "ids": [b], "dx_mm": 30.0 }));
+    assert!(close(bounds(&s, b).x0, b_box.x0 + 30.0, 1e-9));
+}
+
+#[test]
+fn auto_arrange_accepts_only_null() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, _, _) = turned_group(&mut s);
+    for v in [json!(true), json!(false), json!({}), json!("plain")] {
+        invalid(
+            try_run(
+                &mut s,
+                "group.set_auto_arrange",
+                json!({ "group_id": g, "auto_arrange": v }),
+            ),
+            "auto_arrange takes only null",
+        );
+    }
+    invalid(
+        try_run(
+            &mut s,
+            "group.set_auto_arrange",
+            json!({ "group_id": g, "auto_arrange": null, "spacing_mm": 2.0 }),
+        ),
+        "give no settings",
+    );
+    invalid(
+        try_run(&mut s, "group.set_auto_arrange", json!({ "group_id": g })),
+        "at least one setting",
+    );
+    let schema = flatcraft_engine::commands::meta::schema_of("group.set_auto_arrange").unwrap();
+    assert_eq!(
+        schema["properties"]["auto_arrange"]["type"],
+        json!("null"),
+        "{schema}"
+    );
+    assert!(settings(&s, g).allow_turning);
+}
+
+#[test]
+fn plain_true_turns_the_group_off_like_null() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, a, _) = turned_group(&mut s);
+    invalid(
+        try_run(
+            &mut s,
+            "group.set_auto_arrange",
+            json!({ "group_id": g, "plain": true, "layout": "grid" }),
+        ),
+        "plain turns the group off; give no settings with it",
+    );
+    let out = run(
+        &mut s,
+        "group.set_auto_arrange",
+        json!({ "group_id": g, "plain": true }),
+    );
+    assert_eq!(out["plain"], true);
+    assert!(
+        s.doc()
+            .document
+            .group_node(ObjectId(g))
+            .unwrap()
+            .auto_arrange
+            .is_none()
+    );
+    assert_eq!(rotation(&s, a), 0.0);
+    invalid(
+        try_run(
+            &mut s,
+            "group.set_auto_arrange",
+            json!({ "group_id": g, "layout": "grid" }),
+        ),
+        "not an Auto-arrange group",
+    );
+}
+
+#[test]
+fn a_project_keeps_its_auto_arrange_groups() {
+    let d = dirs();
+    let mut s = session(&d);
+    let ids = three(&mut s);
+    let g = auto(
+        &mut s,
+        &ids,
+        AutoArrange {
+            layout: Layout::Grid,
+            across: flatcraft_core::auto_arrange::Across::Spread,
+            spacing_mm: 3.0,
+            around_others: false,
+            ..AutoArrange::new(Rect::new(50.0, 50.0, 150.0, 110.0))
+        },
+    );
+    let saved = settings(&s, g);
+    let before = transforms(&s);
+    let path = d.out.path().join("auto.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    let out = run(&mut s, "project.open", json!({ "path": path }));
+    assert_eq!(out["warnings"], json!([]));
+    assert_eq!(settings(&s, g), saved);
+    assert_eq!(transforms(&s), before);
+}
+
+#[test]
+fn a_broken_auto_arrange_in_a_file_opens_as_a_plain_group() {
+    for (key, value) in [("x1", None), ("spacing_mm", Some(500.0))] {
+        let d = dirs();
+        let mut s = session(&d);
+        let ids = three(&mut s);
+        let g = auto(
+            &mut s,
+            &ids,
+            AutoArrange::new(Rect::new(50.0, 50.0, 150.0, 110.0)),
+        );
+        run(
+            &mut s,
+            "object.rename",
+            json!({ "id": g, "name": "Stickers" }),
+        );
+        let before = transforms(&s);
+        let path = d.out.path().join("broken.flatcraft");
+        run(&mut s, "project.save", json!({ "path": path }));
+        flatcraft_core::project::Archive::edit(&path, |a| {
+            let auto = &mut a.project["groups"][0]["auto_arrange"];
+            assert!(auto.is_object(), "{}", a.project);
+            match value {
+                // A frame 0 mm wide.
+                None => auto["frame"][key] = auto["frame"]["x0"].clone(),
+                Some(v) => auto[key] = json!(v),
+            }
+        })
+        .unwrap();
+        let out = run(&mut s, "project.open", json!({ "path": path }));
+        assert_eq!(
+            out["warnings"],
+            json!(["Group 'Stickers' had broken Auto-arrange settings and is a plain group now."]),
+            "{key}"
+        );
+        let node = s.doc().document.group_node(ObjectId(g)).unwrap();
+        assert!(node.auto_arrange.is_none());
+        assert_eq!(transforms(&s), before);
+        assert!(s.doc().document.groups_valid());
+    }
+}
+
+#[test]
+fn document_state_shows_the_auto_arrange_value() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, a, _) = turned_group(&mut s);
+    let plain_a = rect(&mut s, "p", 300.0, 300.0, 10.0, 10.0);
+    let plain_b = rect(&mut s, "q", 320.0, 300.0, 10.0, 10.0);
+    let p = run(&mut s, "object.group", json!({ "ids": [plain_a, plain_b] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let state = run(&mut s, "document.state", json!({}));
+    let groups = state["groups"].as_array().unwrap();
+    let of = |id: u64| groups.iter().find(|x| x["id"] == json!(id)).unwrap();
+    assert!(of(p).get("auto_arrange").is_none());
+    let v = &of(g)["auto_arrange"];
+    let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "across",
+            "allow_turning",
+            "around_others",
+            "down",
+            "frame",
+            "layout",
+            "overflow",
+            "spacing_mm",
+            "turned"
+        ]
+    );
+    assert_eq!(
+        v["frame"],
+        json!({ "x": 50.0, "y": 50.0, "w": 15.0, "h": 40.0 })
+    );
+    assert_eq!(v["layout"], "pack");
+    assert_eq!(v["across"], "left");
+    assert_eq!(v["down"], "top");
+    assert_eq!(v["spacing_mm"], 5.0);
+    assert_eq!(v["allow_turning"], true);
+    assert_eq!(v["around_others"], true);
+    assert_eq!(v["turned"], json!([a]));
+    assert_eq!(v["overflow"], json!([]));
+}
+
+#[test]
+fn the_refusals_say_why() {
+    let d = dirs();
+    let mut s = session(&d);
+    let ids = three(&mut s);
+    let other = rect(&mut s, "x", 300.0, 300.0, 10.0, 10.0);
+    // Nothing given, nothing selected.
+    run(&mut s, "object.select", json!({ "ids": [] }));
+    invalid(
+        try_run(&mut s, "group.auto_arrange", json!({})),
+        NEEDS_OBJECTS,
+    );
+    let g = auto(
+        &mut s,
+        &ids[..2],
+        AutoArrange::new(Rect::new(50.0, 50.0, 150.0, 110.0)),
+    );
+    // The Auto-arrange group itself, a member of it, a plain group that
+    // holds it.
+    invalid(
+        try_run(&mut s, "group.auto_arrange", json!({ "ids": [g, other] })),
+        NO_NESTING,
+    );
+    invalid(
+        try_run(&mut s, "group.auto_arrange", json!({ "ids": [ids[0]] })),
+        NO_NESTING,
+    );
+    let outer = run(&mut s, "object.group", json!({ "ids": [g, ids[2]] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    invalid(
+        try_run(&mut s, "group.auto_arrange", json!({ "group_id": outer })),
+        NO_NESTING,
+    );
+    // Frames too small or too far away.
+    for frame in [
+        json!({ "x": 0.0, "y": 0.0, "w": 0.5, "h": 10.0 }),
+        json!({ "x": 0.0, "y": 0.0, "w": 10.0, "h": 0.0 }),
+        json!({ "x": 2e6, "y": 0.0, "w": 10.0, "h": 10.0 }),
+    ] {
+        let r = try_run(
+            &mut s,
+            "group.auto_arrange",
+            json!({ "ids": [other], "frame": frame }),
+        );
+        assert!(matches!(r, Err(CommandError::InvalidParams(_))), "{r:?}");
+        let r = try_run(
+            &mut s,
+            "group.set_auto_arrange",
+            json!({ "group_id": g, "frame": frame }),
+        );
+        assert!(matches!(r, Err(CommandError::InvalidParams(_))), "{r:?}");
+    }
+    invalid(
+        try_run(
+            &mut s,
+            "group.auto_arrange",
+            json!({ "ids": [other], "spacing_mm": 101.0 }),
+        ),
+        "spacing_mm must be from 0 to 100",
+    );
 }

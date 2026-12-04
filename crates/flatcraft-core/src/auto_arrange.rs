@@ -20,6 +20,9 @@ pub const SPACING_MM: RangeInclusive<f64> = 0.0..=100.0;
 pub const DEFAULT_SPACING_MM: f64 = 5.0;
 /// The smallest width and height of a frame, mm.
 pub const MIN_FRAME_MM: f64 = 1.0;
+/// How far from the mat grid's 0,0 a frame's top-left may lie, mm (1 km,
+/// the limit of every position).
+pub const MAX_FRAME_POS_MM: f64 = 1e6;
 
 /// How the members fill the frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -155,6 +158,21 @@ impl AutoArrange {
             overflow: Vec::new(),
         }
     }
+
+    /// True when the value can be used: the frame is finite, at least
+    /// [`MIN_FRAME_MM`] wide and high, its top-left within
+    /// [`MAX_FRAME_POS_MM`] of 0,0, and the spacing is finite and in
+    /// [`SPACING_MM`]. A project file with anything else is damaged.
+    pub fn is_valid(&self) -> bool {
+        let f = self.frame;
+        [f.x0, f.y0, f.x1, f.y1].iter().all(|v| v.is_finite())
+            && f.x0.abs() <= MAX_FRAME_POS_MM
+            && f.y0.abs() <= MAX_FRAME_POS_MM
+            && f.width() >= MIN_FRAME_MM
+            && f.height() >= MIN_FRAME_MM
+            && self.spacing_mm.is_finite()
+            && SPACING_MM.contains(&self.spacing_mm)
+    }
 }
 
 #[cfg(test)]
@@ -171,6 +189,28 @@ mod tests {
         assert_eq!(a.spacing_mm, 5.0);
         assert!(a.allow_turning && a.around_others);
         assert!(a.turned.is_empty() && a.overflow.is_empty());
+    }
+
+    #[test]
+    fn a_value_is_valid_only_with_a_usable_frame_and_spacing() {
+        let ok = AutoArrange::new(Rect::new(10.0, 20.0, 110.0, 70.0));
+        assert!(ok.is_valid());
+        let with = |frame: Rect, spacing_mm: f64| AutoArrange {
+            frame,
+            spacing_mm,
+            ..ok.clone()
+        };
+        assert!(with(Rect::new(0.0, 0.0, 1.0, 1.0), 0.0).is_valid());
+        assert!(with(Rect::new(0.0, 0.0, 1.0, 1.0), 100.0).is_valid());
+        assert!(!with(Rect::new(0.0, 0.0, 0.5, 10.0), 5.0).is_valid());
+        assert!(!with(Rect::new(0.0, 0.0, 10.0, 0.0), 5.0).is_valid());
+        assert!(!with(Rect::new(f64::NAN, 0.0, 10.0, 10.0), 5.0).is_valid());
+        assert!(!with(Rect::new(0.0, 0.0, f64::INFINITY, 10.0), 5.0).is_valid());
+        assert!(!with(Rect::new(2e6, 0.0, 2e6 + 10.0, 10.0), 5.0).is_valid());
+        assert!(!with(Rect::new(0.0, -2e6, 10.0, -2e6 + 10.0), 5.0).is_valid());
+        assert!(!with(Rect::new(0.0, 0.0, 10.0, 10.0), f64::NAN).is_valid());
+        assert!(!with(Rect::new(0.0, 0.0, 10.0, 10.0), 100.5).is_valid());
+        assert!(!with(Rect::new(0.0, 0.0, 10.0, 10.0), -1.0).is_valid());
     }
 
     #[test]

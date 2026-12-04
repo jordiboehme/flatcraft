@@ -70,7 +70,7 @@ pub struct GroupParams {
     pub name: Option<String>,
 }
 
-fn clean_name(name: &str) -> Result<String, CommandError> {
+pub(super) fn clean_name(name: &str) -> Result<String, CommandError> {
     let name = name.trim().to_string();
     if name.is_empty()
         || name.chars().count() > MAX_NAME_CHARS
