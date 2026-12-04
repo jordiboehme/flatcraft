@@ -83,7 +83,17 @@ fn the_home_card_says_it_fits_any_piece() {
 }
 
 #[test]
-fn no_ribbon_or_menu_entry_adds_the_sheet() {
+fn only_create_adds_a_pattern_from_the_ribbon_and_no_menu_does() {
+    // The ribbon's one entry is Create's Test pattern, which adds the
+    // quick check into the open project; Home's sheet has no entry.
+    let adds: Vec<&str> = flatcraft::ui::tools::TOOLS
+        .iter()
+        .filter(|t| t.command() == Some("tools.test_patterns"))
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(adds, ["test_pattern"]);
+    let create = flatcraft::ui::tools::by_id("test_pattern").unwrap();
+    assert_eq!(create.group, flatcraft::ui::tools::GroupId::Create);
     for t in flatcraft::ui::tools::TOOLS.iter() {
         assert_ne!(t.id, "test_patterns");
         assert_ne!(t.title, "Test patterns");
@@ -113,9 +123,9 @@ fn no_ribbon_or_menu_entry_adds_the_sheet() {
             modal: false,
         });
     let text = format!("{model:?}");
-    assert!(!text.contains("Test patterns"), "{text}");
-    assert!(!text.contains("test_patterns"), "{text}");
-    // The ribbon shows no such button either.
+    assert!(!text.contains("Test pattern"), "{text}");
+    assert!(!text.contains("test_pattern"), "{text}");
+    // The ribbon shows no button for Home's sheet either.
     assert!(
         h.query_by_role_and_label(Role::Button, "Test patterns")
             .is_none()

@@ -193,3 +193,62 @@ fn the_text_button_starts_the_tool_and_a_click_on_the_mat_ends_it() {
     assert!(state(&s)["objects"].as_array().unwrap().is_empty());
     assert_eq!(undo_len(&s), before);
 }
+
+#[test]
+fn another_tool_or_key_leaves_the_text_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let a = import_square(&s);
+    select(&s, &[a]);
+    let (mut h, _) = rig(&dir, s);
+    // The frame tool of Auto-arrange group takes over.
+    press(&mut h, Modifiers::NONE, Key::T);
+    assert!(app(&h).ui.prepare.text_tool);
+    open_panel(&mut h, "Auto-arrange group");
+    assert!(app(&h).ui.prepare.frame_tool.is_some());
+    assert!(!app(&h).ui.prepare.text_tool);
+    assert!(!hint_shown(&h));
+    assert!(
+        painted_texts(&h)
+            .iter()
+            .any(|t| t == flatcraft::ui::auto_group::FRAME_PROMPT)
+    );
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    // T ends the frame tool; V and L leave the Text tool.
+    for key in [Key::V, Key::L] {
+        press(&mut h, Modifiers::NONE, Key::T);
+        assert!(app(&h).ui.prepare.text_tool, "{key:?}");
+        press(&mut h, Modifiers::NONE, key);
+        assert!(!app(&h).ui.prepare.text_tool, "{key:?}");
+        assert!(!hint_shown(&h), "{key:?}");
+    }
+}
+
+#[test]
+fn a_drag_with_the_text_tool_moves_and_selects_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let a = import_square(&s);
+    select(&s, &[a]);
+    let (mut h, v) = rig(&dir, s.clone());
+    settle(&mut h);
+    let before = (bounds(&s, a), selection(&s), undo_len(&s));
+    // On the empty mat, then across the selected square (20..70 mm).
+    for (from, to) in [
+        ((100.0, 100.0), (150.0, 130.0)),
+        ((40.0, 40.0), (90.0, 60.0)),
+    ] {
+        press(&mut h, Modifiers::NONE, Key::T);
+        assert!(app(&h).ui.prepare.text_tool);
+        let p = |(x, y): (f64, f64)| v.mm_to_screen(kurbo::Point::new(x, y));
+        drag(&mut h, p(from), p(to));
+        settle(&mut h);
+        assert!(!app(&h).ui.prepare.text_tool, "{from:?}");
+        assert_eq!(
+            (bounds(&s, a), selection(&s), undo_len(&s)),
+            before,
+            "{from:?}"
+        );
+        assert!(app(&h).ui.prepare.drag.is_none(), "{from:?}");
+    }
+}

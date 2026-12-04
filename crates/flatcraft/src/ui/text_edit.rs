@@ -23,9 +23,11 @@ pub const CREATE_CARD: &str = "Make new things on the mat: text in your own font
 pub const LOOKING: &str = "Looking for your fonts...";
 
 /// Starts the Text tool: the next click on the mat places a text. A
-/// waiting frame tool ends, so only one tool owns the pointer.
+/// waiting frame tool or keep picker ends, so only one tool owns the
+/// pointer.
 pub fn start_tool(st: &mut PrepareState) {
     st.frame_tool = None;
+    st.keep_pick = None;
     st.text_tool = true;
 }
 

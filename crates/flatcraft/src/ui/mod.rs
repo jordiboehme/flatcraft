@@ -4551,8 +4551,10 @@ fn prepare_keys(
         return;
     }
     // The Select/Lasso toggle; Escape takes the Lasso tool back to Select.
+    // Either key also leaves the Text tool.
     if help::pressed(ctx, help::PrepareKey::LassoTool) {
         st.select_tool = prepare::SelectTool::Lasso;
+        text_edit::end_tool(st);
         return;
     }
     if help::pressed(ctx, help::PrepareKey::SelectTool)
@@ -4560,6 +4562,7 @@ fn prepare_keys(
             && help::pressed(ctx, help::PrepareKey::ClearSelection))
     {
         st.select_tool = prepare::SelectTool::Select;
+        text_edit::end_tool(st);
         return;
     }
     // T starts the Text tool (not while a field has the keys: they

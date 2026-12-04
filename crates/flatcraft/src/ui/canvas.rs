@@ -1432,6 +1432,11 @@ pub fn show(
             st.frame_tool = Some(auto_group::FrameTool { drag, ..next });
         }
     }
+    // Another tool that owns the pointer (the frame tool, the keep
+    // picker) ends the Text tool: only one waits for the click.
+    if st.frame_tool.is_some() || st.keep_pick.is_some() {
+        super::text_edit::end_tool(st);
+    }
     let framing = st.frame_tool.is_some();
     let typing_tool = st.text_tool;
     let picking = st.keep_pick.is_some() || framing || typing_tool;
