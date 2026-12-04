@@ -331,13 +331,13 @@
       </div>
     </section>
 
-    <!-- 6a. Auto groups (placeholder picture until the feature is built) -->
+    <!-- 6a. Auto groups -->
     <section id="auto-groups" class="alt" aria-labelledby="auto-groups-title">
       <div class="wrap spot">
         <div class="spot-text">
           <p class="eyebrow">Auto-arrange and Auto-copy</p>
           <h2 id="auto-groups-title">Arrange? Copies? Yes.<br>And a smarter <span class="nw">way.</span></h2>
-          <p>Like other cutting apps, FlatCraft has Arrange and Copies. One click on Auto arrange packs objects into the cutting area, around everything else on the mat. Copies lays out rows and columns. Both do it once. The auto groups keep doing it.</p>
+          <p>Like other cutting apps, FlatCraft has Arrange and Copies. One click on Arrange once packs objects into the cutting area, around everything else on the mat. Copies lays out rows and columns. Both do it once. The auto groups keep doing it.</p>
           <ol class="substeps">
             <li><span class="step-num">01</span><div><h3>Auto-arrange: Tetris on autopilot.</h3><p>Select a few objects and drag a frame. The group keeps them packed inside it, live. Move, resize or add something and it packs again.</p></div></li>
             <li><span class="step-num">02</span><div><h3>Auto-copy: as many as fit.</h3><p>Select one object and drag a frame. It fills with as many linked copies as fit. Resize the frame and copies come and go, or set a count, say 9, and the 9 flow to its shape. Change the original and every copy follows. Just don't feed them after midnight.</p></div></li>
@@ -346,8 +346,10 @@
         </div>
         <figure class="shot">
           <picture>
-            <source data-theme-source media="(prefers-color-scheme: dark)" srcset="assets/shots/auto-groups-dark.svg">
-            <img src="assets/shots/auto-groups-light.svg" width="1440" height="900" loading="lazy" alt="Two frames on the mat. On the left an Auto-arrange group keeps its shapes packed and lined up against the left side, around another object. On the right an Auto-copy group fills its frame with 12 linked copies of a star, with the count on its corner (placeholder until the screenshot is ready)">
+            <source data-theme-source="dark" data-motion="reduce" media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="assets/shots/auto-groups-dark.png">
+            <source data-theme-source="light" data-motion="reduce" media="(prefers-reduced-motion: reduce)" srcset="assets/shots/auto-groups-light.png">
+            <source data-theme-source="dark" media="(prefers-color-scheme: dark)" srcset="assets/shots/auto-groups-dark.webp" type="image/webp">
+            <img src="assets/shots/auto-groups-light.webp" width="960" height="600" loading="lazy" alt="A few gift tags on the mat are selected and become an Auto-arrange group. A frame is dragged around them and they pack inside it. The frame is pulled narrower, and the tags flow into more rows. It is pulled wider, and they flow back. Then the layout switches from Pack tight to Grid with Spread, and the tags line up in rows from edge to edge">
           </picture>
         </figure>
       </div>

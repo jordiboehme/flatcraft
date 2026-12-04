@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use common::held::{self, Hold, LetGo};
 use common::{AppHarness, app, app_mut, harness_sized, session, settle, wait_until};
 use egui::accesskit::Role;
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::{Action, Workspace, start_check};
 use flatcraft_core::test_pattern::{LADDER_AVAILABLE, PatternTest, Preset};
 use flatcraft_engine::jobs::state::JobState;
@@ -1082,6 +1082,236 @@ fn test_resize(theme: Theme) {
     );
 }
 
+/// A real click at `p` in a film: the pointer rests on it, presses and
+/// lets go, then the window shows the result for `after` frames.
+fn press_in_film(h: &mut AppHarness, film: &mut Film, p: egui::Pos2, after: usize) {
+    h.input_mut().time = Some(h.ctx.input(|i| i.time) + 2.0);
+    h.hover_at(p);
+    settle(h);
+    film.hold(h, 4);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+    }
+    settle(h);
+    common::wait_for_workers(h);
+    film.hold(h, after);
+}
+
+/// A real pick in the inspector's drop-down `combo`: a click opens it,
+/// a click on `choice` in its list picks it.
+fn pick_in_film(h: &mut AppHarness, film: &mut Film, combo: &str, choice: &str) {
+    let p = h
+        .get_by_role_and_label(Role::ComboBox, combo)
+        .rect()
+        .center();
+    press_in_film(h, film, p, 6);
+    let item = h
+        .query_all_by_label(choice)
+        .filter(|n| n.accesskit_node().role() != Role::ComboBox)
+        .last()
+        .unwrap_or_else(|| panic!("no {choice} in {combo}"))
+        .rect()
+        .center();
+    press_in_film(h, film, item, 14);
+}
+
+/// The Auto-arrange group of the document: its id and its settings.
+fn auto_group_of(s: &SharedSession) -> (u64, flatcraft_core::auto_arrange::AutoArrange) {
+    let g = s.lock().unwrap();
+    g.doc()
+        .document
+        .groups
+        .iter()
+        .find_map(|n| Some((n.id.0, n.auto_arrange.clone()?)))
+        .expect("an Auto-arrange group")
+}
+
+/// How the group `g` places its tags in `frame`: the number of rows, and
+/// whether every tag fits.
+fn rows_in(s: &SharedSession, g: u64, frame: kurbo::Rect) -> (usize, bool) {
+    let guard = s.lock().unwrap();
+    let knife = flatcraft_engine::commands::knife_of(&guard);
+    let a = flatcraft_engine::auto_group::pass::plan_for(
+        &guard.doc().document,
+        flatcraft_core::document::ObjectId(g),
+        frame,
+        knife,
+    );
+    let mut tops: Vec<f64> = a.places.iter().map(|p| p.at.y0).collect();
+    tops.sort_by(f64::total_cmp);
+    tops.dedup_by(|a, b| (*a - *b).abs() < 1.0);
+    (tops.len(), a.overflow.is_empty())
+}
+
+/// Drags the pointer from `from` to `to` in `steps` eased steps, one frame
+/// each, the button held, and lets go.
+fn drag_in_film(
+    h: &mut AppHarness,
+    film: &mut Film,
+    from: egui::Pos2,
+    to: egui::Pos2,
+    steps: usize,
+) {
+    h.input_mut().time = Some(h.ctx.input(|i| i.time) + 2.0);
+    h.hover_at(from);
+    settle(h);
+    film.hold(h, 4);
+    h.drag_at(from);
+    settle(h);
+    for i in 1..=steps {
+        let t = i as f32 / steps as f32;
+        let e = t * t * (3.0 - 2.0 * t);
+        h.hover_at(from + (to - from) * e);
+        settle(h);
+        film.frame(h);
+    }
+    h.drop_at(to);
+    settle(h);
+    common::wait_for_workers(h);
+}
+
+/// The Auto-arrange group: five gift tags, three big and two small, lie
+/// about the mat, selected. Auto-arrange group in the Arrange group of the
+/// ribbon asks for a frame, a real drag draws it, and the tags pack inside.
+/// A real drag of the frame's right handle pulls it narrower, and the tags
+/// flow into more rows while it moves; pulled wider again, they flow back.
+/// Then real picks in the inspector's Auto-arrange section switch Layout to
+/// Grid and Across to Spread, and the rows line up from edge to edge.
+/// Snapping is off, so every step of the drags shows.
+fn auto_groups(theme: Theme) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = shot_session(&dir, theme);
+    s.lock().unwrap().prefs.snap.on = false;
+    open_sample(&s, "gift-tags");
+    run(&s, "object.delete", json!({ "ids": [2, 3, 4, 5, 6] }));
+    let copies = run(
+        &s,
+        "object.duplicate",
+        json!({ "ids": [1], "offset_mm": [0.0, 0.0], "count": 4 }),
+    );
+    let mut tags = vec![1_u64];
+    tags.extend(
+        copies["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_u64().unwrap()),
+    );
+    // Scattered over the mat; the last two are smaller tags.
+    for (i, (id, x, y)) in tags
+        .iter()
+        .zip([
+            (48.0, 160.0),
+            (200.0, 50.0),
+            (130.0, 140.0),
+            (95.0, 55.0),
+            (205.0, 165.0),
+        ])
+        .map(|(id, (x, y))| (*id, x, y))
+        .enumerate()
+    {
+        if i >= 3 {
+            run(&s, "object.scale", json!({ "ids": [id], "factor": 0.75 }));
+        }
+        run(
+            &s,
+            "object.move",
+            json!({ "ids": [id], "x_mm": x, "y_mm": y }),
+        );
+    }
+    run(&s, "object.select", json!({ "ids": tags }));
+    let path = dir.path().join("Gift tags.flatcraft");
+    run(&s, "project.save", json!({ "path": path }));
+    let mut h = film_harness(&dir, s.clone());
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = f32::INFINITY);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    // The Objects panel folds to its rail, so the frame tool's prompt at
+    // the canvas's top left lies wholly outside the crop, not cut in half.
+    app_mut(&mut h)
+        .ui
+        .prepare
+        .panels
+        .set_collapsed(flatcraft::ui::rails::SidePanel::Objects, true);
+    settle(&mut h);
+    let mut film = Film::new("auto-groups", theme, film_crop());
+    let canvas = film_canvas(&h, &film);
+    // The frame drawn, and how narrow and wide it gets.
+    let frame = kurbo::Rect::new(60.0, 60.0, 200.0, 210.0);
+    let narrow = 90.0;
+    let view_box = kurbo::Rect::new(40.0, 40.0, 250.0, 225.0);
+    let pad = 24.0;
+    let px = ((canvas.width() - 2.0 * pad) / view_box.width() as f32)
+        .min((canvas.height() - 2.0 * pad) / view_box.height() as f32);
+    view_on(&mut h, view_box.center(), canvas.center(), px);
+    h.event(egui::Event::PointerGone);
+    settle(&mut h);
+    film.hold(&mut h, 4);
+    // Auto-arrange group, from the Arrange group's list.
+    let tool = flatcraft::ui::tools::TOOLS
+        .iter()
+        .find(|t| t.title == "Auto-arrange group")
+        .unwrap();
+    let list = h
+        .get_by_role_and_label(Role::Button, tool.group.def().title)
+        .rect()
+        .center();
+    press_in_film(&mut h, &mut film, list, 6);
+    let row = h.get_by_label(&tool.row_name()).rect().center();
+    press_in_film(&mut h, &mut film, row, 6);
+    assert!(app(&h).ui.prepare.frame_tool.is_some(), "no frame tool");
+    // The frame, drawn from corner to corner.
+    let view = app(&h).ui.prepare.view;
+    let corner = |p: kurbo::Point| view.mm_to_screen(p);
+    drag_in_film(
+        &mut h,
+        &mut film,
+        corner(kurbo::Point::new(frame.x0, frame.y0)),
+        corner(kurbo::Point::new(frame.x1, frame.y1)),
+        20,
+    );
+    film.hold(&mut h, 14);
+    let (g, a) = auto_group_of(&s);
+    let made = a.frame;
+    let (rows, fits) = rows_in(&s, g, made);
+    assert!(fits, "the tags do not fit the frame {made:?}");
+    let narrower = kurbo::Rect::new(made.x0, made.y0, made.x0 + narrow, made.y1);
+    let (more, fits) = rows_in(&s, g, narrower);
+    assert!(
+        fits && more > rows,
+        "{rows} rows, then {more} in {narrower:?}"
+    );
+    // The right handle: narrower, then wide again.
+    let handle = |r: kurbo::Rect| view.mm_to_screen(kurbo::Point::new(r.x1, r.center().y));
+    drag_in_film(&mut h, &mut film, handle(made), handle(narrower), 30);
+    film.hold(&mut h, 14);
+    let now = auto_group_of(&s).1.frame;
+    drag_in_film(&mut h, &mut film, handle(now), handle(made), 30);
+    film.hold(&mut h, 14);
+    // Grid, spread edge to edge.
+    pick_in_film(&mut h, &mut film, "Layout", "Grid");
+    pick_in_film(&mut h, &mut film, "Across", "Spread");
+    let a = auto_group_of(&s).1;
+    assert_eq!(
+        (a.layout, a.across),
+        (
+            flatcraft_core::auto_arrange::Layout::Grid,
+            flatcraft_core::auto_arrange::Across::Spread
+        )
+    );
+    assert!(a.overflow.is_empty(), "{:?} do not fit", a.overflow);
+    // The pointer leaves, so the still shows no pointer.
+    h.event(egui::Event::PointerGone);
+    settle(&mut h);
+    film.frame(&mut h);
+}
+
 /// The medallion of the simulation film, drawn here: 42 mm across, a
 /// twelve-petal outline with sharp tips and valleys, and 49 holes (a
 /// six-point star, round dots, teardrops and diamonds). Many small
@@ -1339,5 +1569,6 @@ fn site_animations() {
         test_toggle(theme);
         test_resize(theme);
         knife_sim(theme);
+        auto_groups(theme);
     }
 }
