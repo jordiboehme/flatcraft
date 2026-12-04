@@ -273,6 +273,9 @@ section { padding: 88px 0; }
 .spot.flip { grid-template-columns: 1.5fr 1fr; }
 .spot.flip .spot-text { order: 2; }
 .spot .shot { margin: 0; }
+/* Two films in one spotlight: stacked in the picture column. */
+.spot-shots { display: grid; gap: 20px; }
+.spot-shots > * { min-width: 0; }
 
 /* ---------- Feature cards ---------- */
 .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
