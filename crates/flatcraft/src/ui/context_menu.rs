@@ -248,11 +248,7 @@ impl Item {
                 .then_some("Select only one object or group to rename it."),
             Item::TraceAgain => (n > 1).then_some("Select only one picture to trace it again."),
             // The copies of an Auto-copy group stay linked.
-            Item::LinkCopies | Item::UnlinkCopies
-                if super::auto_group::links_refusal(snap, ids).is_some() =>
-            {
-                super::auto_group::links_refusal(snap, ids)
-            }
+            Item::UnlinkCopies => super::auto_group::links_refusal(snap, ids),
             Item::LinkCopies => snap
                 .pattern_why(ids)
                 .or_else(|| snap.outline_why_no_link(ids))

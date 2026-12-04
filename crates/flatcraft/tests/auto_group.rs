@@ -1956,7 +1956,7 @@ fn copy_actions_on_a_picked_copy_are_dimmed() {
     h.run_plan();
     let sn = snap(&mut h);
     let why = |act: Act| tools::by_act(act).blocked(&sn);
-    for act in [Act::Delete, Act::CutToClipboard] {
+    for act in [Act::Delete, Act::CutToClipboard, Act::BreakApart] {
         assert_eq!(why(act), Some(COPIES_SELF), "{act:?}");
     }
     assert_eq!(
@@ -1966,14 +1966,27 @@ fn copy_actions_on_a_picked_copy_are_dimmed() {
     for act in [
         Act::Duplicate,
         Act::Copies,
+        Act::RectangularPattern,
+        Act::CircularPattern,
         Act::Offset,
-        Act::BreakApart,
         Act::Group,
     ] {
         assert_eq!(why(act), Some(ONLY_OWN), "{act:?}");
     }
     assert_eq!(
         refusal(&s, "object.duplicate", json!({ "ids": [m[1]] })),
+        ONLY_OWN
+    );
+    assert_eq!(
+        refusal(&s, "object.copies", json!({ "id": m[1], "count": 1 })),
+        ONLY_OWN
+    );
+    assert_eq!(
+        refusal(
+            &s,
+            "object.circular_copies",
+            json!({ "ids": [m[1]], "count": 3 })
+        ),
         ONLY_OWN
     );
     // Paste goes into the entered group.
@@ -2007,6 +2020,37 @@ fn copy_actions_on_a_picked_copy_are_dimmed() {
     );
     // A lone copy turns, and every copy follows.
     assert_eq!(why(Act::RotateRight), None);
+    // Move / Copy opens, and its Copy mode is dimmed with the reason.
+    open_panel(&mut h, "Move / Copy...");
+    h.get_by_label("Copy").click();
+    h.run_plan();
+    let sn = snap(&mut h);
+    let p = app(&h).ui.prepare.panel.clone().unwrap();
+    assert_eq!(p.params(&sn).0, "object.duplicate");
+    assert!(common::prepare::disabled(&h, "OK"));
+    let steps = undo_len(&s);
+    h.get_by_role_and_label(Role::Button, "OK").click();
+    h.run_plan();
+    assert_eq!(undo_len(&s), steps);
+    // Break apart takes the copy away: the group makes its copies itself.
+    let two = exec(
+        &s,
+        "object.import_svg",
+        json!({
+            "svg": r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="0" y="0" width="20" height="20"/><rect x="30" y="0" width="20" height="20"/></svg>"#,
+            "name": "two",
+        }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    exec(&s, "object.move", json!({ "ids": [two], "dy_mm": 250.0 }));
+    let g2 = copy_group(&s, two, Rect::new(0.0, 240.0, 120.0, 280.0), None);
+    let m2 = units(&s, g2);
+    assert!(m2.len() > 1);
+    assert_eq!(
+        refusal(&s, "object.break_apart", json!({ "ids": [m2[1]] })),
+        COPIES_SELF
+    );
 
     // A whole copy of a group source keeps its shape.
     let dir = tempfile::tempdir().unwrap();

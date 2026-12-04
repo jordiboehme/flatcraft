@@ -286,9 +286,15 @@ fn not_ready(snap: &Snapshot, p: &ArrangePanel) -> Option<String> {
         return Some(why.into());
     }
     let (command, params) = p.params(snap);
-    // Move moves no member of an Auto-arrange group; Copy adds one.
+    // Move moves no member of an auto group; Copy adds one to an
+    // Auto-arrange group, never to an Auto-copy group.
     if command == "object.move"
         && let Some(why) = super::auto_group::auto_refusal(snap, Act::MoveCopy)
+    {
+        return Some(why.into());
+    }
+    if command == "object.duplicate"
+        && let Some(why) = super::auto_group::auto_refusal(snap, Act::Duplicate)
     {
         return Some(why.into());
     }

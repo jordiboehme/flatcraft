@@ -377,8 +377,14 @@ fn copy_source_refusal(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
 /// group, as the engine refuses it, or `None`. Each text names the kind
 /// of the group concerned.
 pub fn auto_refusal_for(snap: &Snapshot, act: Act, ids: &[u64]) -> Option<&'static str> {
-    let copies = copy_units(snap, ids);
-    let whole_copy = copies.iter().any(|(u, g)| is_group_copy(snap, *u, *g));
+    // Worked out only for the actions that ask: `blocked` runs for every
+    // action every frame.
+    let any_copy = || !copy_units(snap, ids).is_empty();
+    let whole_copy = || {
+        copy_units(snap, ids)
+            .iter()
+            .any(|(u, g)| is_group_copy(snap, *u, *g))
+    };
     match act {
         Act::AutoArrangeGroup => {
             if ids.is_empty() {
@@ -398,27 +404,26 @@ pub fn auto_refusal_for(snap: &Snapshot, act: Act, ids: &[u64]) -> Option<&'stat
         | Act::MirrorHorizontal
         | Act::MirrorVertical => whole_kind(snap, ids)
             .map(|k| texts(k).no_turn)
-            .or(whole_copy.then_some(UNIT_SHAPE)),
+            .or_else(|| whole_copy().then_some(UNIT_SHAPE)),
         Act::CircularPattern => whole_kind(snap, ids)
             .map(|k| texts(k).no_turn)
-            .or((!copies.is_empty()).then_some(ONLY_OWN)),
+            .or_else(|| any_copy().then_some(ONLY_OWN)),
         Act::MoveCopy
         | Act::Align(..)
         | Act::DistributeHorizontal
         | Act::DistributeVertical
         | Act::ArrangeOnce
         | Act::ArrangeOncePanel => picked_kind(snap, ids).map(|k| texts(k).member_placed),
-        Act::Delete | Act::CutToClipboard => (!copies.is_empty()).then_some(COPIES_SELF),
-        Act::Duplicate
-        | Act::Copies
-        | Act::RectangularPattern
-        | Act::Offset
-        | Act::BreakApart
-        | Act::Group => (!copies.is_empty()).then_some(ONLY_OWN),
+        // Break apart replaces the copy with its parts.
+        Act::Delete | Act::CutToClipboard | Act::BreakApart => any_copy().then_some(COPIES_SELF),
+        Act::Duplicate | Act::Copies | Act::RectangularPattern | Act::Offset | Act::Group => {
+            any_copy().then_some(ONLY_OWN)
+        }
         // A group copy taken apart is no copy any more; the source, or an
         // object out of a group copy, may not leave. A lone copy leaves
         // its group, which refills.
-        Act::Ungroup => copies.iter().find_map(|(u, g)| {
+        Act::Ungroup => copy_units(snap, ids).into_iter().find_map(|(u, g)| {
+            let (u, g) = (&u, &g);
             if is_group_copy(snap, *u, *g) {
                 Some(ONLY_OWN)
             } else if snap.tree.parent(ObjectId(*u)) != Some(ObjectId(*g))
@@ -433,8 +438,8 @@ pub fn auto_refusal_for(snap: &Snapshot, act: Act, ids: &[u64]) -> Option<&'stat
     }
 }
 
-/// Why `ids` cannot be linked anew or unlinked: they hold copies of an
-/// Auto-copy group they do not hold whole.
+/// Why `ids` cannot be unlinked: they hold copies of an Auto-copy group
+/// they do not hold whole. (Another object may still join their set.)
 pub fn links_refusal(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
     let whole = whole_groups(snap, ids);
     ids.iter()
