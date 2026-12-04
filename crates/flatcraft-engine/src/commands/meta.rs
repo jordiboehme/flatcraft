@@ -186,6 +186,7 @@ pub const PARAMS: &[ParamMeta] = &[
     ),
     p("arrange.auto", "spacing_mm", "Spacing", Unit::Mm),
     p("arrange.auto", "allow_turning", "Allow turning", Unit::None),
+    p("object.place_beside", "spacing_mm", "Spacing", Unit::Mm),
     ParamMeta {
         choices: LAYOUT_CHOICES,
         ..p("group.auto_arrange", "layout", "Layout", Unit::None)
@@ -268,6 +269,11 @@ pub const PARAMS: &[ParamMeta] = &[
 /// card tests leave them out, and the section's own tests show a card
 /// for each of their rows.
 pub const SECTION_COMMANDS: &[&str] = &["group.auto_arrange", "group.set_auto_arrange"];
+
+/// Commands a window button runs with their defaults (Place beside the
+/// design on the import card), not a tool card: the tool card tests leave
+/// them out. Their rows give the label and unit of their parameters.
+pub const BUTTON_COMMANDS: &[&str] = &["object.place_beside"];
 
 /// The Layout choices of an Auto-arrange group.
 const LAYOUT_CHOICES: &[(&str, &str)] = &[("pack", "Pack tight"), ("grid", "Grid")];

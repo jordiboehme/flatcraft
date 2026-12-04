@@ -8,6 +8,7 @@ use flatcraft_device::ProfileStore;
 use flatcraft_engine::auto_group::{
     HOLDS_AUTO_SCALE, MEMBER_PLACED, NEEDS_OBJECTS, NO_NESTING, NO_TURN, pass,
 };
+use flatcraft_engine::commands::arrange::NO_ROOM;
 use flatcraft_engine::commands::{arrange_bounds, knife_of};
 use flatcraft_engine::placement;
 use flatcraft_engine::prefs::Preferences;
@@ -3025,4 +3026,233 @@ fn an_outline_around_every_member_inside_the_group_follows_and_is_no_unit() {
     let before = transforms(&s);
     set(&mut s, g, |_| {});
     assert_eq!(transforms(&s), before);
+}
+
+// ---------------------------------------------------------------- place beside
+
+/// Writes an SVG page of 200 x 200 mm with a `w` x `h` rectangle at
+/// (x, y) into the test's folder, and returns its path.
+fn svg_file(d: &Dirs, name: &str, x: f64, y: f64, w: f64, h: f64) -> std::path::PathBuf {
+    let path = d.out.path().join(format!("{name}.svg"));
+    std::fs::write(
+        &path,
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="{x}" y="{y}" width="{w}" height="{h}"/></svg>"#
+        ),
+    )
+    .unwrap();
+    path
+}
+
+/// The Place beside view of the document with `moving` as what moves.
+fn beside(s: &Session, moving: &[u64]) -> placement::Beside {
+    let doc = &s.doc().document;
+    let knife = knife_of(s);
+    let objects: Vec<placement::BesideObject> = doc
+        .objects
+        .iter()
+        .map(|o| (o.id, o.visible, arrange_bounds(o, knife)))
+        .collect();
+    let moving: Vec<ObjectId> = moving.iter().map(|i| ObjectId(*i)).collect();
+    placement::beside_boxes(&doc.tree(), &objects, &moving)
+}
+
+#[test]
+fn place_beside_moves_the_block_to_the_nearest_free_spot_with_spacing() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 40.0, 40.0, 60.0, 60.0);
+    let b = rect(&mut s, "b", 110.0, 40.0, 30.0, 30.0);
+    // Two new ones on top of a.
+    let c = rect(&mut s, "c", 50.0, 50.0, 20.0, 10.0);
+    let e = rect(&mut s, "e", 60.0, 65.0, 20.0, 10.0);
+    let area = area(&mut s);
+    let (cb, eb) = (bounds(&s, c), bounds(&s, e));
+    let block = cb.union(eb);
+    let taken = [bounds(&s, a), bounds(&s, b)];
+    let want =
+        placement::nearest_free_spot(area, &taken, block.size().to_vec2(), 5.0, block.origin())
+            .unwrap();
+    let steps = undo_len(&s);
+    let out = run(&mut s, "object.place_beside", json!({ "ids": [c, e] }));
+    assert_eq!(undo_len(&s), steps + 1);
+    let moved = kurbo::Vec2::new(
+        out["moved_by_mm"][0].as_f64().unwrap(),
+        out["moved_by_mm"][1].as_f64().unwrap(),
+    );
+    assert!(close(moved.x, want.x - block.x0, 1e-9) && close(moved.y, want.y - block.y0, 1e-9));
+    assert_eq!(out["ids"], json!([c, e]));
+    // As one block: both moved alike, clear of a and b by the spacing.
+    for (id, was) in [(c, cb), (e, eb)] {
+        let now = bounds(&s, id);
+        assert!(close(now.x0, was.x0 + moved.x, 1e-6) && close(now.y0, was.y0 + moved.y, 1e-6));
+        assert!(inside(now, area));
+        for t in taken {
+            assert!(separation(now, t) >= 5.0 - 1e-6, "{now:?} {t:?}");
+        }
+    }
+    // A spacing of its own, and a block that is clear stays.
+    let before = transforms(&s);
+    let out = run(
+        &mut s,
+        "object.place_beside",
+        json!({ "ids": [c, e], "spacing_mm": 2.0 }),
+    );
+    assert_eq!(out["moved_by_mm"], json!([0.0, 0.0]));
+    assert_eq!(transforms(&s), before);
+    assert_eq!(
+        undo_len(&s),
+        steps + 1,
+        "a block that stays is no undo step"
+    );
+}
+
+#[test]
+fn place_beside_without_room_is_refused_with_the_reason() {
+    let d = dirs();
+    let mut s = session(&d);
+    let area = area(&mut s);
+    // A sheet over all of the cutting area but a strip too thin.
+    rect(
+        &mut s,
+        "big",
+        area.x0,
+        area.y0,
+        area.width(),
+        area.height() - 10.0,
+    );
+    let c = rect(&mut s, "c", 50.0, 50.0, 30.0, 30.0);
+    let before = transforms(&s);
+    let steps = undo_len(&s);
+    refused(
+        try_run(&mut s, "object.place_beside", json!({ "ids": [c] })),
+        NO_ROOM,
+    );
+    assert_eq!(transforms(&s), before);
+    assert_eq!(undo_len(&s), steps);
+    // An object inside an Auto-arrange group stays the group's.
+    let (_, ids) = small_group(&mut s, true);
+    refused(
+        try_run(&mut s, "object.place_beside", json!({ "ids": [ids[0]] })),
+        MEMBER_PLACED,
+    );
+}
+
+#[test]
+fn import_place_beside_lands_clear_of_the_design() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 20.0, 20.0, 60.0, 60.0);
+    let path = svg_file(&d, "new", 30.0, 30.0, 20.0, 20.0);
+    // As in the file (the default): on top of a.
+    let out = run(&mut s, "object.import", json!({ "path": path }));
+    let first = out["id"].as_u64().unwrap();
+    assert!(overlap(bounds(&s, first), bounds(&s, a)));
+    assert!(out.get("placed_beside").is_none());
+    // Beside: clear of everything, in one undo step, and the reply says
+    // where it is now.
+    let steps = undo_len(&s);
+    let out = run(
+        &mut s,
+        "object.import",
+        json!({ "path": path, "place": "beside" }),
+    );
+    assert_eq!(undo_len(&s), steps + 1);
+    assert_eq!(out["placed_beside"], json!(true));
+    let id = out["id"].as_u64().unwrap();
+    let now = bounds(&s, id);
+    let area = area(&mut s);
+    assert!(inside(now, area));
+    for other in [a, first] {
+        assert!(separation(now, bounds(&s, other)) >= 5.0 - 1e-6);
+    }
+    assert!(!beside(&s, &[id]).needed(area));
+    let placed = rect_of(&out["bounds_mm"]);
+    let o = s.doc().document.get(ObjectId(id)).unwrap();
+    let shown = flatcraft_engine::commands::placed_bounds(o, knife_of(&s)).unwrap();
+    assert!(close(placed.x0, shown.x0, 1e-9) && close(placed.y0, shown.y0, 1e-9));
+    // Several files move as one block and keep their places to each other.
+    let p2 = svg_file(&d, "two", 60.0, 30.0, 10.0, 10.0);
+    let out = run(
+        &mut s,
+        "object.import",
+        json!({ "paths": [path, p2], "place": "beside" }),
+    );
+    assert_eq!(out["placed_beside"], json!(true));
+    let ids: Vec<u64> = out["imported"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap())
+        .collect();
+    let (b0, b1) = (bounds(&s, ids[0]), bounds(&s, ids[1]));
+    assert!(
+        close(b1.x0 - b0.x0, 30.0, ROW_EPS) && close(b1.y0 - b0.y0, 0.0, ROW_EPS),
+        "{b0:?} {b1:?}"
+    );
+    assert!(!beside(&s, &ids).needed(area));
+}
+
+#[test]
+fn import_place_beside_without_room_stays_and_warns() {
+    let d = dirs();
+    let mut s = session(&d);
+    let area = area(&mut s);
+    rect(&mut s, "big", area.x0, area.y0, area.width(), area.height());
+    let path = svg_file(&d, "new", 30.0, 30.0, 20.0, 20.0);
+    let plain = run(&mut s, "object.import", json!({ "path": path }));
+    let out = run(
+        &mut s,
+        "object.import",
+        json!({ "path": path, "place": "beside" }),
+    );
+    assert_eq!(out["placed_beside"], json!(false));
+    assert_eq!(out["bounds_mm"], plain["bounds_mm"]);
+    assert!(
+        out["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w == NO_ROOM),
+        "{out}"
+    );
+}
+
+#[test]
+fn place_beside_counts_an_import_on_a_frame_as_overlap() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, ids) = small_group(&mut s, true);
+    let frame = settings(&s, g).frame;
+    // Dropped on the frame: the members make room for it.
+    let path = svg_file(&d, "new", 25.0, 25.0, 10.0, 10.0);
+    let new = run(&mut s, "object.import", json!({ "path": path }))["id"]
+        .as_u64()
+        .unwrap();
+    let nb = bounds(&s, new);
+    assert!(overlap(nb, frame), "{nb:?} {frame:?}");
+    let members: Vec<Rect> = ids.iter().map(|id| bounds(&s, *id)).collect();
+    let area = area(&mut s);
+    assert!(
+        !placement::needs_place_beside(&[nb], &members, area),
+        "no member overlaps it"
+    );
+    let view = beside(&s, &[new]);
+    assert!(view.taken.contains(&frame));
+    assert!(view.needed(area), "the frame does");
+    run(&mut s, "object.place_beside", json!({ "ids": [new] }));
+    let nb = bounds(&s, new);
+    assert!(separation(nb, frame) >= 5.0 - 1e-6, "{nb:?} {frame:?}");
+    // With the object gone, the members are arranged inside the frame.
+    assert_eq!(settings(&s, g).frame, frame);
+    for id in ids {
+        assert!(inside(bounds(&s, id), frame));
+    }
+    // A group that ignores other objects keeps no frame clear.
+    run(
+        &mut s,
+        "group.set_auto_arrange",
+        json!({ "group_id": g, "around_others": false }),
+    );
+    assert!(!beside(&s, &[new]).taken.contains(&frame));
 }

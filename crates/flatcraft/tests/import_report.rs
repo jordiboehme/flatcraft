@@ -9,8 +9,10 @@ use common::{
 };
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use flatcraft::ui::report::{BESIDE, BESIDE_CARD};
 use flatcraft::ui::{Action, Workspace};
 use flatcraft_core::document::ObjectId;
+use flatcraft_engine::commands::arrange::NO_ROOM;
 use flatcraft_engine::session::Origin;
 use flatcraft_mcp::SharedSession;
 use serde_json::{Value, json};
@@ -461,4 +463,136 @@ fn a_near_touching_pair_is_a_hint_that_can_be_ignored() {
     assert!(app(&h).ui.prepare.report.is_none());
     let c = run(&s, "document.check", json!({}));
     assert_eq!(c["issues"], json!([]), "{c}");
+}
+
+// ---------------------------------------------------------------- Place beside
+
+/// A `w` x `h` mm rectangle the agent puts with its top-left at (x, y).
+fn agent_rect(s: &SharedSession, name: &str, x: f64, y: f64, w: f64, h: f64) -> u64 {
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}mm" height="{h}mm" viewBox="0 0 {w} {h}"><rect width="{w}" height="{h}"/></svg>"#
+    );
+    let id = run(s, "object.import_svg", json!({ "svg": svg, "name": name }))["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        s,
+        "object.move",
+        json!({ "ids": [id], "x_mm": x, "y_mm": y }),
+    );
+    id
+}
+
+fn bounds_of(s: &SharedSession, id: u64) -> kurbo::Rect {
+    let st = run(s, "document.state", json!({}));
+    let o = st["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == json!(id))
+        .unwrap()
+        .clone();
+    let b = &o["bounds_mm"];
+    let n = |k: &str| b[k].as_f64().unwrap();
+    kurbo::Rect::new(n("x0"), n("y0"), n("x1"), n("y1"))
+}
+
+/// The gap between boxes `a` and `b`: the larger of the gaps on x and y.
+fn gap(a: kurbo::Rect, b: kurbo::Rect) -> f64 {
+    (b.x0 - a.x1)
+        .max(a.x0 - b.x1)
+        .max(b.y0 - a.y1)
+        .max(a.y0 - b.y1)
+}
+
+#[test]
+fn the_import_card_offers_place_beside_for_an_overlapping_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = start(&dir);
+    let design = agent_rect(&s, "design", 10.0, 10.0, 60.0, 60.0);
+    // A file whose shape lands on the design.
+    drop_svg(
+        &mut h,
+        &dir,
+        "sticker",
+        &page(r#"<rect x="30" y="30" width="20" height="20"/>"#),
+    );
+    let card = app(&h).ui.prepare.report.clone().expect("a card");
+    assert!(card.beside);
+    assert_eq!(card.beside_blocked, None);
+    let button = h.get_by_role_and_label(Role::Button, BESIDE);
+    assert!(!button.accesskit_node().is_disabled());
+    assert!(BESIDE_CARD.len() > 20 && !BESIDE_CARD.contains('\u{2014}'));
+    let new = card.ids[0];
+    let undo = common::undo_len(&s);
+    button.click();
+    wait_for_workers(&mut h);
+    // One undo step, clear of the design by the spacing, and with the
+    // overlap gone the card is done.
+    assert_eq!(common::undo_len(&s), undo + 1);
+    let (a, b) = (bounds_of(&s, design), bounds_of(&s, new));
+    assert!(gap(a, b) >= 5.0 - 1e-6, "{a:?} {b:?}");
+    assert!(app(&h).ui.prepare.report.is_none());
+    assert!(h.query_by_label("Import report").is_none());
+}
+
+#[test]
+fn a_clean_import_on_a_frame_gets_a_card_with_place_beside() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = start(&dir);
+    let ids: Vec<u64> = (0..3)
+        .map(|i| agent_rect(&s, "m", 150.0 + 30.0 * f64::from(i), 150.0, 20.0, 10.0))
+        .collect();
+    run(
+        &s,
+        "group.auto_arrange",
+        json!({ "ids": ids, "frame": { "x": 20.0, "y": 20.0, "w": 60.0, "h": 40.0 } }),
+    );
+    // On the frame: the members make room, so nothing overlaps it and the
+    // report is clean, but the frame is still in the way.
+    drop_svg(
+        &mut h,
+        &dir,
+        "sticker",
+        &page(r#"<rect x="25" y="25" width="10" height="10"/>"#),
+    );
+    let card = app(&h).ui.prepare.report.clone().expect("a card");
+    assert!(card.all().is_empty(), "a clean import: {:?}", card.all());
+    assert!(card.beside);
+    assert!(h.query_by_label("Import report").is_some());
+    let undo = common::undo_len(&s);
+    h.get_by_role_and_label(Role::Button, BESIDE).click();
+    wait_for_workers(&mut h);
+    assert_eq!(common::undo_len(&s), undo + 1);
+    let frame = kurbo::Rect::new(20.0, 20.0, 80.0, 60.0);
+    let b = bounds_of(&s, card.ids[0]);
+    assert!(gap(frame, b) >= 5.0 - 1e-6, "{b:?}");
+    assert!(app(&h).ui.prepare.report.is_none());
+}
+
+#[test]
+fn place_beside_is_dimmed_with_the_reason_when_there_is_no_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = start(&dir);
+    let a = run(&s, "document.state", json!({}))["cutting_area_mm"].clone();
+    let n = |k: &str| a[k].as_f64().unwrap();
+    agent_rect(
+        &s,
+        "sheet",
+        n("x0"),
+        n("y0"),
+        n("x1") - n("x0"),
+        n("y1") - n("y0") - 10.0,
+    );
+    drop_svg(
+        &mut h,
+        &dir,
+        "sticker",
+        &page(r#"<rect x="30" y="30" width="20" height="20"/>"#),
+    );
+    let card = app(&h).ui.prepare.report.clone().expect("a card");
+    assert!(card.beside);
+    assert_eq!(card.beside_blocked, Some(NO_ROOM));
+    let button = h.get_by_role_and_label(Role::Button, BESIDE);
+    assert!(button.accesskit_node().is_disabled());
 }

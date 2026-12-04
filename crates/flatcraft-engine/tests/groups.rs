@@ -787,6 +787,7 @@ fn id_call(cmd: &str, id: u64) -> Option<Value> {
         | "job.send"
         | "job.put_back"
         | "arrange.auto"
+        | "object.place_beside"
         | "group.auto_arrange" => json!({ "ids": [id] }),
         "object.reorder" => json!({ "ids": [id], "to": "front" }),
         "object.break_apart" => json!({ "ids": [id] }),

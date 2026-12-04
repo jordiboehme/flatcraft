@@ -345,6 +345,21 @@ pub struct ImportParams {
     /// Several files to import in one undo step. A file that cannot be imported is listed in failed; the others are still imported, and the call never fails because of a file. Give path or paths.
     #[serde(default)]
     pub paths: Vec<PathBuf>,
+    /// Where the new objects go: as_in_file (default, where the file puts them) or beside (moved as one block to the free spot nearest to where they landed, clear of the design).
+    #[serde(default)]
+    pub place: ImportPlace,
+}
+
+/// Where `object.import` puts the new objects.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportPlace {
+    /// Where the file puts them.
+    #[default]
+    AsInFile,
+    /// Moved as one block to the free spot nearest to where they landed,
+    /// as `object.place_beside` moves them.
+    Beside,
 }
 
 /// Imports one file into the active document and selects it. A failure
@@ -398,13 +413,64 @@ fn run_import(s: &mut Session, p: ImportParams, origin: Origin) -> Result<Value,
 }
 
 fn run_import_here(s: &mut Session, p: ImportParams, _: Origin) -> Result<Value, CommandError> {
-    match (p.path, p.paths.is_empty()) {
+    let mut out = match (p.path, p.paths.is_empty()) {
         (Some(path), true) => import_one(s, &path),
         (None, false) => import_many(s, &p.paths),
         _ => Err(CommandError::InvalidParams(
             "give exactly one of path and paths".into(),
         )),
+    }?;
+    if p.place == ImportPlace::Beside {
+        import_beside(s, &mut out)?;
     }
+    Ok(out)
+}
+
+/// Moves the objects an import just added as one block beside the design
+/// (`object.place_beside` with its default spacing), and makes the reply
+/// say where they are now: `placed_beside`, `bounds_mm` and the report.
+/// Without room they stay where the file put them, and `warnings` says
+/// why.
+fn import_beside(s: &mut Session, out: &mut Value) -> Result<(), CommandError> {
+    let ids: Vec<ObjectId> = match out.get("imported") {
+        Some(list) => list
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+            .map(ObjectId)
+            .collect(),
+        None => out["id"].as_u64().map(ObjectId).into_iter().collect(),
+    };
+    if ids.is_empty() {
+        out["placed_beside"] = false.into();
+        return Ok(());
+    }
+    let spacing = flatcraft_core::auto_arrange::DEFAULT_SPACING_MM;
+    let placed = super::arrange::place_beside(s, &ids, spacing)?;
+    out["placed_beside"] = placed.is_some().into();
+    match placed {
+        None => {
+            if let Some(w) = out["warnings"].as_array_mut() {
+                w.push(super::arrange::NO_ROOM.into());
+            }
+        }
+        Some(d) if d != Vec2::ZERO => {
+            // What the files had stays; the checks of the new place.
+            let found: Vec<Issue> = serde_json::from_value::<Report>(out["report"].clone())
+                .map(|r| r.issues)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|i| i.code.import_only())
+                .collect();
+            out["report"] = report_of(s, &ids, found).to_json();
+            if out.get("bounds_mm").is_some() {
+                out["bounds_mm"] = bounds_json(s, ids[0]);
+            }
+        }
+        Some(_) => {}
+    }
+    Ok(())
 }
 
 /// Imports several files as one command. It never fails because of a
@@ -448,7 +514,7 @@ command!(
     mutates: true,
     params: ImportParams,
     run: run_import,
-    description: "Imports a vector file from disk as a new object and selects it. Supported: .svg and .svgz, and the raster types .png, .jpg, .jpeg, .webp and .gif (by extension). The object name is the file name without extension. The object keeps an embedded copy and remembers the file, so after the file is changed in another app object.reload picks up the changes. SVG sizes come from the SVG in mm. A raster image is traced into cut outlines with the default trace settings (automatic threshold, dark pixels are cut) at the dpi stored in the file, or 300 dpi; use object.retrace to change the settings. Images over 16384 x 16384 px are refused. The object keeps its position from the SVG page if that lies inside the cutting area, otherwise its top-left corner moves to the top-left of the cutting area. Coordinates are mm, origin the 0,0 of the grid printed on the mat, y down. With paths instead of path, several files are imported as one undo step and all new objects are selected; the call never fails because of a file: a file that cannot be imported is listed in failed and the others are still imported, and when none could be imported nothing changes (no undo step); it returns {imported: [id], failed: [{path, reason}], warnings: [text, each starting with the file path]}. With path it returns {id, bounds_mm: {x0,y0,x1,y1}, warnings: [text], report: {shapes, issues: [issue]}}; with paths the report covers every imported object (each issue names its object_ids). The report lists what to know about the new objects (open paths, hairlines, shapes below the minimum feature size, fills the cut mode ignores, objects larger than the cutting area, missing fonts and more), each with a code, a severity, a plain message, a hint and fixes that are ready-to-run commands; see document.check for the format and the codes. An empty issues list means nothing to report. Raster imports also return dropped_small (shapes below the minimum feature size that were dropped), despeckled (specks below the despeckle area that were removed), threshold_used (0-255) and size_mm [width, height] of the whole image. The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
+    description: "Imports a vector file from disk as a new object and selects it. Supported: .svg and .svgz, and the raster types .png, .jpg, .jpeg, .webp and .gif (by extension). The object name is the file name without extension. The object keeps an embedded copy and remembers the file, so after the file is changed in another app object.reload picks up the changes. SVG sizes come from the SVG in mm. A raster image is traced into cut outlines with the default trace settings (automatic threshold, dark pixels are cut) at the dpi stored in the file, or 300 dpi; use object.retrace to change the settings. Images over 16384 x 16384 px are refused. The object keeps its position from the SVG page if that lies inside the cutting area, otherwise its top-left corner moves to the top-left of the cutting area. Coordinates are mm, origin the 0,0 of the grid printed on the mat, y down. place: as_in_file (default) keeps that place; beside then moves the new objects (of all files together) as one block to the free spot of the cutting area nearest to where they landed, as object.place_beside does with its default spacing of 5 mm, in the same undo step: the reply has placed_beside: true, and its bounds_mm and report are of the new place. Without room they stay where the file put them, the reply has placed_beside: false, and warnings has \"There is no free spot big enough on the cutting area. Make room, or pick a bigger mat.\" With paths instead of path, several files are imported as one undo step and all new objects are selected; the call never fails because of a file: a file that cannot be imported is listed in failed and the others are still imported, and when none could be imported nothing changes (no undo step); it returns {imported: [id], failed: [{path, reason}], warnings: [text, each starting with the file path]}. With path it returns {id, bounds_mm: {x0,y0,x1,y1}, warnings: [text], report: {shapes, issues: [issue]}}; with paths the report covers every imported object (each issue names its object_ids). The report lists what to know about the new objects (open paths, hairlines, shapes below the minimum feature size, fills the cut mode ignores, objects larger than the cutting area, missing fonts and more), each with a code, a severity, a plain message, a hint and fixes that are ready-to-run commands; see document.check for the format and the codes. An empty issues list means nothing to report. Raster imports also return dropped_small (shapes below the minimum feature size that were dropped), despeckled (specks below the despeckle area that were removed), threshold_used (0-255) and size_mm [width, height] of the whole image. The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

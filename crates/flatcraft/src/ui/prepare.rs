@@ -2529,7 +2529,11 @@ pub fn show(ui: &mut Ui, app: &mut FlatCraftApp, snap: &Snapshot, actions: &mut 
             }
             let p = &mut app.ui.prepare;
             p.report_rect = None;
-            if let Some(card) = p.report.as_ref().filter(|c| c.doc_id == snap.doc_id) {
+            if let Some(card) = p
+                .report
+                .as_ref()
+                .filter(|c| c.doc_id == snap.doc_id && c.shows())
+            {
                 let (keep, at) = super::report::import_card(ui, rect, card, &t, actions);
                 p.report_rect = keep.then_some(at);
                 if !keep {

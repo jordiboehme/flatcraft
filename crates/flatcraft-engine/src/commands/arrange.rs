@@ -516,6 +516,101 @@ command!(
     description: "Packs objects into the cutting area once, keeping size, in one undo step (the window's Arrange once; for a group that stays arranged, see group.auto_arrange). ids are the objects to pack; an empty list means the current selection, and with nothing selected every visible object. Hidden objects are never packed and never obstacles; hidden objects among the ones to pack stay where they are and are listed in hidden. A picture that is not traced yet counts by its image. A whole group packs as one item with the common box of its visible members, and its members keep their places in it; the group's id is listed in the results. An Auto-arrange group packs by its frame, and its members move with the frame; an item that holds one never turns. An object inside an Auto-arrange group cannot be chosen on its own: refused with \"The Auto-arrange group places this object. Move the group, or take the object out of it.\" Members picked inside a group (some, not all of it) pack on their own, and the rest of their group stays where it is as one obstacle. Groups that are not chosen are obstacles as a whole. Every other visible object stays exactly where it is and is an obstacle: the packed objects fit around it, spacing_mm (default 5) away from it, and never overlap it. Packing works on bounding boxes: it tries a few orders (tallest, widest, largest and longest first; equal ones in id order) and keeps the one that places the most objects, then ends highest, then narrowest. Each object goes to the free spot nearest the top of the cutting area, then nearest its left, with spacing_mm between packed objects. Rotation stays as it is unless allow_turning is true (default false): then an object may also turn by 90 degrees clockwise about the centre of its box (a whole group turns as one piece, its members with it, as object.rotate does), and it turns only when it fits only turned, or when its turned spot is strictly nearer the top, or as high and strictly nearer the left. Leave allow_turning off for material with a direction (wood grain, glitter, brushed metal, patterned or printed vinyl). The turn and the move are part of the one undo step. The same input always gives the same result. Objects that do not fit, or have nothing to place at all, keep their position and rotation and are listed in did_not_fit; they may overlap other objects. A linked outline (see object.offset) packs with its sources as one item, by the outline's box, whichever of them is chosen; its sources move and it follows them, and the item is listed by the outline's id (or its group's). The whole top-level group of the outline, and of each of its sources, joins that item, so a group never splits. Origin the 0,0 of the grid printed on the mat, y down, units mm. Returns {placed: [id], did_not_fit: [id], fixed: [id] (the obstacles), hidden: [id], turned: [id] (the placed ones that turned)}.",
 );
 
+/// Why Place beside the design cannot move the objects.
+pub const NO_ROOM: &str =
+    "There is no free spot big enough on the cutting area. Make room, or pick a bigger mat.";
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlaceBesideParams {
+    /// The objects to move as one block; empty means the current selection.
+    #[serde(default)]
+    pub ids: Vec<u64>,
+    /// Gap in mm the block keeps from every other object (default 5), 0 to 100.
+    #[serde(default = "default_spacing")]
+    #[schemars(range(min = 0, max = 100))]
+    pub spacing_mm: f64,
+}
+
+/// [`placement::Beside`] of the objects `leaves` of the document: they
+/// move, with the linked outlines that follow them.
+pub(crate) fn beside_of(
+    doc: &flatcraft_core::document::Document,
+    leaves: &[ObjectId],
+    mw: crate::cutgeom::Knife,
+) -> placement::Beside {
+    let mut moving = moving(doc, leaves);
+    // An outline whose sources all move follows them.
+    for (outline, sources) in outline_sources(doc) {
+        if !moving.contains(&outline)
+            && !sources.is_empty()
+            && sources.iter().all(|s| moving.contains(s))
+        {
+            moving.push(outline);
+        }
+    }
+    let objects: Vec<placement::BesideObject> = doc
+        .objects
+        .iter()
+        .map(|o| (o.id, o.visible, arrange_bounds(o, mw)))
+        .collect();
+    placement::beside_boxes(&doc.tree(), &objects, &moving)
+}
+
+/// Moves the objects `leaves` as one block to the nearest free spot of
+/// the cutting area, `spacing` mm from every other object. Returns the
+/// move, `None` when there is no room (then nothing moved).
+pub(crate) fn place_beside(
+    s: &mut Session,
+    leaves: &[ObjectId],
+    spacing: f64,
+) -> Result<Option<Vec2>, CommandError> {
+    let area = cutting_area(s)?;
+    let mw = knife_of(s);
+    let doc = &mut s.doc_mut().document;
+    let Some(d) = beside_of(doc, leaves, mw).shift(area, spacing) else {
+        return Ok(None);
+    };
+    if d != Vec2::ZERO {
+        // Through the sources: a linked outline follows them, and an
+        // Auto-arrange group's frame follows its objects.
+        for id in redirect(doc, leaves) {
+            translate(object_mut(doc, id)?, d);
+        }
+    }
+    Ok(Some(d))
+}
+
+fn run_place_beside(
+    s: &mut Session,
+    p: PlaceBesideParams,
+    _: Origin,
+) -> Result<Value, CommandError> {
+    if !p.spacing_mm.is_finite() {
+        return Err(CommandError::InvalidParams(
+            "spacing_mm must be a number".into(),
+        ));
+    }
+    let ids = resolve_ids(s, &p.ids)?;
+    let doc = &s.doc().document;
+    let units = units_named(doc, &p.ids, &ids);
+    refuse_members(doc, &units)?;
+    let leaves: Vec<ObjectId> = units.iter().flat_map(|u| unit_leaves(doc, *u)).collect();
+    let d = place_beside(s, &leaves, p.spacing_mm)?
+        .ok_or_else(|| CommandError::Refused(NO_ROOM.into()))?;
+    Ok(json!({ "ids": ids_json(&ids), "moved_by_mm": [d.x, d.y] }))
+}
+
+command!(
+    ObjectPlaceBeside,
+    id: "object.place_beside",
+    title: "Place beside the design",
+    mutates: true,
+    params: PlaceBesideParams,
+    run: run_place_beside,
+    description: "Moves objects as one block, keeping size and rotation, to the free spot of the cutting area nearest to where they are, in one undo step: the block keeps spacing_mm (default 5) from every other visible object (members of Auto-arrange groups included) and from the frame of every Auto-arrange group that arranges around other objects (see group.auto_arrange). Use it after an import that landed on the design. Blocks that already lie inside the cutting area and clear of everything stay where they are. Works on bounding boxes (as arrange.auto sees them); the spot is looked for on a 1 mm grid, the nearest top-left corner to the block's top-left (ties: nearer the top, then nearer the left). A whole group moves with the block and keeps its places; a whole Auto-arrange group counts by its frame. A linked outline (see object.offset) moves with its sources. An object inside an Auto-arrange group cannot be moved on its own: refused with \"The Auto-arrange group places this object. Move the group, or take the object out of it.\" Without room, nothing moves and the call is refused with \"There is no free spot big enough on the cutting area. Make room, or pick a bigger mat.\" An empty ids list means the current selection. Origin the 0,0 of the grid printed on the mat, y down, units mm. Returns {ids, moved_by_mm: [dx, dy]}.",
+);
+
 #[cfg(test)]
 mod tests {
     use super::*;

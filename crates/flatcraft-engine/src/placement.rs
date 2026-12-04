@@ -973,6 +973,134 @@ pub fn nearest_free_spot(
     best.map(|(_, p)| p)
 }
 
+/// Whether the objects with boxes `boxes_of_ids` overlap one of `others`
+/// or stick out of `area` (what makes the import card offer Place
+/// beside). Touching is not overlapping.
+pub fn needs_place_beside(boxes_of_ids: &[Rect], others: &[Rect], area: Rect) -> bool {
+    let outside = |b: &Rect| {
+        b.x0 < area.x0 - FIT_EPS
+            || b.y0 < area.y0 - FIT_EPS
+            || b.x1 > area.x1 + FIT_EPS
+            || b.y1 > area.y1 + FIT_EPS
+    };
+    boxes_of_ids
+        .iter()
+        .any(|b| outside(b) || others.iter().any(|o| overlaps(*b, *o)))
+}
+
+/// What Place beside the design sees: the boxes of what moves, and every
+/// box it keeps clear of. `object.place_beside`, `object.import` with
+/// `place: "beside"` and the window's import card build it with
+/// [`beside_boxes`], so they cannot differ.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Beside {
+    /// The boxes of the objects that move (a whole Auto-arrange group by
+    /// its frame).
+    pub boxes: Vec<Rect>,
+    /// Every other visible object's box, and the frame of every
+    /// Auto-arrange group that arranges around other objects.
+    pub taken: Vec<Rect>,
+}
+
+impl Beside {
+    /// The block that moves: the union of [`Beside::boxes`], `None` when
+    /// nothing that moves has a box.
+    pub fn block(&self) -> Option<Rect> {
+        self.boxes.iter().copied().reduce(|a, b| a.union(b))
+    }
+
+    /// [`needs_place_beside`] of these boxes.
+    pub fn needed(&self, area: Rect) -> bool {
+        needs_place_beside(&self.boxes, &self.taken, area)
+    }
+
+    /// How far the block moves: nothing when it already lies inside `area`
+    /// at least `gap` from every taken box, else to the [`nearest_free_spot`]
+    /// to its top-left. `None` when there is no such spot (or nothing
+    /// that moves has a box: zero).
+    pub fn shift(&self, area: Rect, gap: f64) -> Option<Vec2> {
+        let Some(block) = self.block() else {
+            return Some(Vec2::ZERO);
+        };
+        let clear = holds(area.inflate(FIT_EPS, FIT_EPS), block)
+            && self.taken.iter().all(|t| {
+                block.x0 >= t.x1 + gap - GAP_EPS
+                    || block.x1 <= t.x0 - gap + GAP_EPS
+                    || block.y0 >= t.y1 + gap - GAP_EPS
+                    || block.y1 <= t.y0 - gap + GAP_EPS
+            });
+        if clear {
+            return Some(Vec2::ZERO);
+        }
+        nearest_free_spot(
+            area,
+            &self.taken,
+            block.size().to_vec2(),
+            gap,
+            block.origin(),
+        )
+        .map(|p| p - block.origin())
+    }
+}
+
+/// One object as Place beside sees it: its id, whether it is visible, and
+/// its Auto arrange box (`arrange_bounds`), `None` without one.
+pub type BesideObject = (flatcraft_core::document::ObjectId, bool, Option<Rect>);
+
+/// [`Beside`] for the objects `moving` (leaves, with the linked outlines
+/// that follow them) among `objects` (every leaf of the document).
+///
+/// What moves counts by its visible objects' boxes; an Auto-arrange group
+/// whose objects all move counts by its frame instead. What stays counts
+/// by every visible object's box (members of Auto-arrange groups
+/// included), plus the frame of every Auto-arrange group with "arrange
+/// around other objects" on: an object dropped on such a frame pushes the
+/// members away, so the members alone would not show the overlap. A
+/// group whose objects are all hidden takes no place.
+pub fn beside_boxes(
+    tree: &flatcraft_core::nodes::Tree,
+    objects: &[BesideObject],
+    moving: &[flatcraft_core::document::ObjectId],
+) -> Beside {
+    use flatcraft_core::document::ObjectId;
+    use std::collections::BTreeSet;
+    let moving: BTreeSet<ObjectId> = moving.iter().copied().collect();
+    let shown: BTreeSet<ObjectId> = objects
+        .iter()
+        .filter(|(_, visible, _)| *visible)
+        .map(|(id, _, _)| *id)
+        .collect();
+    let mut out = Beside::default();
+    // The Auto-arrange groups whose objects all move.
+    let mut whole = BTreeSet::new();
+    for g in tree.groups() {
+        let Some(a) = g.auto_arrange.as_ref() else {
+            continue;
+        };
+        let leaves = tree.leaves_of(g.id);
+        let any_shown = leaves.iter().any(|l| shown.contains(l));
+        if !leaves.is_empty() && leaves.iter().all(|l| moving.contains(l)) {
+            whole.insert(g.id);
+            if any_shown {
+                out.boxes.push(a.frame);
+            }
+        } else if a.around_others && any_shown {
+            out.taken.push(a.frame);
+        }
+    }
+    for (id, visible, b) in objects {
+        let Some(b) = b.filter(|_| *visible) else {
+            continue;
+        };
+        if !moving.contains(id) {
+            out.taken.push(b);
+        } else if tree.auto_of(*id).is_none_or(|g| !whole.contains(&g)) {
+            out.boxes.push(b);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1184,6 +1312,56 @@ mod tests {
         let spot = nearest_free_spot(area, &taken, size, 5.0, Point::new(120.0, 120.0)).unwrap();
         assert!(close(spot, Point::new(120.0, 45.0)), "{spot:?}");
         assert!(clear_of(spot, size, &taken, 5.0), "{spot:?}");
+    }
+
+    #[test]
+    fn needs_place_beside_sees_overlap_and_outside() {
+        let area = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let other = Rect::new(40.0, 40.0, 60.0, 60.0);
+        let at = |x: f64, y: f64| Rect::new(x, y, x + 10.0, y + 10.0);
+        // Clear of the other, inside the area.
+        assert!(!needs_place_beside(&[at(10.0, 10.0)], &[other], area));
+        // Touching is not overlap, and an edge on the area's edge is in.
+        assert!(!needs_place_beside(&[at(30.0, 40.0)], &[other], area));
+        assert!(!needs_place_beside(&[at(90.0, 0.0)], &[other], area));
+        // Overlap, by one box of several.
+        assert!(needs_place_beside(
+            &[at(10.0, 10.0), at(35.0, 35.0)],
+            &[other],
+            area
+        ));
+        // Sticking out of the area, with nothing else on the mat.
+        assert!(needs_place_beside(&[at(95.0, 10.0)], &[], area));
+        assert!(needs_place_beside(&[at(-1.0, 10.0)], &[], area));
+        // Nothing moves: nothing to offer.
+        assert!(!needs_place_beside(&[], &[other], area));
+    }
+
+    #[test]
+    fn beside_stays_when_clear_and_moves_to_the_nearest_spot_otherwise() {
+        let area = Rect::new(0.0, 0.0, 300.0, 300.0);
+        let taken = vec![Rect::new(100.0, 100.0, 200.0, 200.0)];
+        let clear = Beside {
+            boxes: vec![Rect::new(10.0, 10.0, 60.0, 60.0)],
+            taken: taken.clone(),
+        };
+        assert_eq!(clear.shift(area, 5.0), Some(Vec2::ZERO));
+        let over = Beside {
+            boxes: vec![
+                Rect::new(120.0, 120.0, 140.0, 140.0),
+                Rect::new(150.0, 150.0, 170.0, 170.0),
+            ],
+            taken,
+        };
+        assert_eq!(over.block(), Some(Rect::new(120.0, 120.0, 170.0, 170.0)));
+        let d = over.shift(area, 5.0).unwrap();
+        assert!(close(
+            (over.block().unwrap() + d).origin(),
+            Point::new(120.0, 45.0)
+        ));
+        // No room at all.
+        let small = Rect::new(0.0, 0.0, 40.0, 300.0);
+        assert_eq!(over.shift(small, 5.0), None);
     }
 
     #[test]

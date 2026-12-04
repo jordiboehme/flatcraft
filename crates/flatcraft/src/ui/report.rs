@@ -3,11 +3,16 @@
 //! message, and a button per fix that runs exactly the fix's registry
 //! command with its arguments, the same that agents get over MCP.
 
+use std::collections::BTreeSet;
+
 use crate::ui::metrics;
 use egui::{RichText, Ui};
+use flatcraft_core::document::ObjectId;
+use flatcraft_engine::commands::arrange::NO_ROOM;
 use flatcraft_engine::job::JobInput;
+use flatcraft_engine::placement;
 use flatcraft_engine::report::{self, Issue, Report, Severity};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::Action;
 use super::groups::card;
@@ -19,6 +24,13 @@ pub const SHOW_ME_HINT: &str =
     "Selects the object and moves the view to it, so you can see what this is about.";
 /// The card of the import report's Dismiss button.
 pub const DISMISS_HINT: &str = "Hides this report. Nothing in the document changes.";
+/// The import card's button that moves the new objects clear of the
+/// design (`object.place_beside`).
+pub const BESIDE: &str = "Place beside the design";
+/// The card of [`BESIDE`].
+pub const BESIDE_CARD: &str = "Moves the new objects to the nearest free spot, so they do not cover or cross your design. Undo puts them back.";
+/// The import card's lead when it shows only [`BESIDE`].
+pub const BESIDE_LEAD: &str = "It landed on your design or off the cutting area.";
 /// The card of the "N more below" line.
 pub const MORE_HINT: &str = "More lines are below. Click to scroll down, or scroll the list.";
 
@@ -50,15 +62,35 @@ pub struct ImportCard {
     pub found: Vec<Issue>,
     /// The geometry checks, run again whenever the document changed.
     pub issues: Vec<Issue>,
+    /// The new objects overlap another visible object (or the frame of an
+    /// Auto-arrange group that arranges around others) or stick out of
+    /// the cutting area: the card offers [`BESIDE`]. Worked out in
+    /// [`ImportCard::refresh`].
+    pub beside: bool,
+    /// Why [`BESIDE`] is dimmed (no free spot), `None` when it can run.
+    pub beside_blocked: Option<&'static str>,
+    /// The card is an import's (not a reload's or a hint's), so it may
+    /// offer [`BESIDE`].
+    offers_beside: bool,
+    /// [`ImportCard::beside`] is worked out; until then a card with no
+    /// issues does not show.
+    decided: bool,
     /// The job input the checks ran on.
     key: Option<JobInput>,
 }
 
 impl ImportCard {
     /// The card of an `object.import` result, or `None` when there is
-    /// nothing to report.
+    /// nothing to report. The card of an import also waits for
+    /// [`ImportCard::refresh`] to tell whether the new objects need
+    /// [`BESIDE`], so a clean import gets a card too (it shows only when
+    /// they do).
     pub fn from_result(doc_id: u64, title: String, result: &Value) -> Option<Self> {
         let report: Report = serde_json::from_value(result["report"].clone()).ok()?;
+        // The objects an import added ("imported" or "id"), not the ones a
+        // reload read again or a hint names.
+        let offers_beside = result.get("imported").is_some()
+            || ["reloaded", "ids"].iter().all(|k| result.get(*k).is_none());
         let ids: Vec<u64> = match result
             .get("imported")
             .or_else(|| result.get("reloaded"))
@@ -72,6 +104,7 @@ impl ImportCard {
                 .collect(),
             None => result["id"].as_u64().into_iter().collect(),
         };
+        let offers_beside = offers_beside && !ids.is_empty();
         let (found, issues) = report
             .issues
             .into_iter()
@@ -84,6 +117,10 @@ impl ImportCard {
             shapes: report.shapes,
             found,
             issues,
+            beside: false,
+            beside_blocked: None,
+            offers_beside,
+            decided: !offers_beside,
             key: None,
         };
         (!card.is_empty()).then_some(card)
@@ -120,8 +157,15 @@ impl ImportCard {
         self.key = None;
     }
 
+    /// Nothing to report: no issue, and [`BESIDE`] is not needed (once
+    /// that is known).
     pub fn is_empty(&self) -> bool {
-        self.found.is_empty() && self.issues.is_empty()
+        self.found.is_empty() && self.issues.is_empty() && !self.beside && self.decided
+    }
+
+    /// Whether the card has anything to show now: an issue, or [`BESIDE`].
+    pub fn shows(&self) -> bool {
+        !self.found.is_empty() || !self.issues.is_empty() || self.beside
     }
 
     /// Runs the geometry checks again when the snapshot's job input
@@ -157,8 +201,62 @@ impl ImportCard {
         let report = report::check(input, Some(&ids));
         self.shapes = report.shapes;
         self.issues = report.issues;
+        if self.offers_beside {
+            // Until every new object has its box, ask again next frame.
+            let Some(beside) = beside_view(snap, &self.ids) else {
+                return;
+            };
+            self.beside = beside.as_ref().is_some_and(|(b, area)| b.needed(*area));
+            self.beside_blocked = match &beside {
+                Some((b, area)) if self.beside => b
+                    .shift(*area, flatcraft_core::auto_arrange::DEFAULT_SPACING_MM)
+                    .is_none()
+                    .then_some(NO_ROOM),
+                _ => None,
+            };
+            self.decided = true;
+        }
         self.key = Some(input.clone());
     }
+}
+
+/// What Place beside sees when the objects `ids` move, and the cutting
+/// area, as `object.place_beside` builds it (`placement::beside_boxes`).
+/// `None` while one of them has no box yet; `Some(None)` without a
+/// cutting area.
+fn beside_view(snap: &Snapshot, ids: &[u64]) -> Option<Option<(placement::Beside, kurbo::Rect)>> {
+    let mut moving: BTreeSet<u64> = ids.iter().copied().collect();
+    // Given an outline, its sources move; an outline whose sources all
+    // move follows them.
+    for id in ids {
+        if let Some(sources) = snap.links.by_outline.get(id) {
+            moving.extend(sources.iter().copied());
+        }
+    }
+    let follows: Vec<u64> = snap
+        .links
+        .by_outline
+        .iter()
+        .filter(|(_, sources)| !sources.is_empty() && sources.iter().all(|s| moving.contains(s)))
+        .map(|(outline, _)| *outline)
+        .collect();
+    moving.extend(follows);
+    let mut objects = Vec::with_capacity(snap.objects.len());
+    for o in &snap.objects {
+        let b = o.arrange_bounds();
+        if b.is_none() && o.visible && moving.contains(&o.id) {
+            return None;
+        }
+        objects.push((ObjectId(o.id), o.visible, b));
+    }
+    let Some(area) = snap.area else {
+        return Some(None);
+    };
+    let moving: Vec<ObjectId> = moving.into_iter().map(ObjectId).collect();
+    Some(Some((
+        placement::beside_boxes(&snap.tree, &objects, &moving),
+        area,
+    )))
 }
 
 /// What a fix's button runs: exactly the fix's registry command with its
@@ -320,11 +418,25 @@ pub fn import_card(
                 };
                 let lead = if worst == Severity::Error {
                     "Houston, we have a problem."
+                } else if c.all().is_empty() {
+                    BESIDE_LEAD
                 } else {
                     "A few things to know before you cut."
                 };
                 ui.label(RichText::new(format!("{}: {shapes}. {lead}", c.title)).color(t.text_dim));
                 ui.add_space(metrics::SPACE_4);
+                if c.beside {
+                    let r = ui.add_enabled(c.beside_blocked.is_none(), egui::Button::new(BESIDE));
+                    card(&r, BESIDE, BESIDE_CARD, c.beside_blocked, false);
+                    if r.clicked() {
+                        actions.push(Action::run(
+                            c.doc_id,
+                            "object.place_beside",
+                            json!({ "ids": c.ids }),
+                        ));
+                    }
+                    ui.add_space(metrics::SPACE_4);
+                }
                 // A solid bar that shows whenever more lines are below,
                 // not a floating one that shows only on hover.
                 ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();

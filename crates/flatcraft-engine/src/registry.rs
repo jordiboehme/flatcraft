@@ -92,6 +92,7 @@ static ALL: &[&dyn Command] = &[
     &arrange::ArrangeAlign,
     &arrange::ArrangeDistribute,
     &arrange::ArrangeAuto,
+    &arrange::ObjectPlaceBeside,
     &edit::EditUndo,
     &edit::EditRedo,
     &profiles::ProfilesList,
