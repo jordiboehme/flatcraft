@@ -23,7 +23,7 @@ use super::sources::{FileKind, ReadError, absolute, clip, file_kind, new_link};
 use super::{
     PieceKind, check_exists, check_node, command, common_box, cutting_area, ids_json, inside,
     knife_of, object_mut, pieces, placed_bounds, rect_json, refuse_auto_pieces, refuse_members,
-    resolve_ids, resolve_units, translate, unit_leaves, units_of,
+    resolve_ids, resolve_units, translate, unit_leaves, units_named,
 };
 use crate::auto_group::{HOLDS_AUTO_SCALE, NO_TURN};
 use crate::commands::normalize_deg;
@@ -1104,7 +1104,14 @@ fn taken_boxes(doc: &Document, ids: &[ObjectId], knife: crate::cutgeom::Knife) -
     let mut out = Vec::new();
     for id in ids {
         if let Some(g) = tree.auto_of(*id) {
+            // A group whose objects are all hidden takes no place.
+            let shown = || {
+                tree.leaves_of(g)
+                    .iter()
+                    .any(|l| doc.get(*l).is_some_and(|o| o.visible))
+            };
             if frames.insert(g)
+                && shown()
                 && let Some(a) = tree.group(g).and_then(|n| n.auto_arrange.as_ref())
             {
                 out.push(a.frame);
@@ -1248,14 +1255,31 @@ fn run_copies(s: &mut Session, p: CopiesParams, _: Origin) -> Result<Value, Comm
     // Measured once: a copy's bounds are the original's, moved. Only what
     // is shown and cut counts for the warning.
     let doc = &st.document;
-    let b = common_box(doc, &leaves, mw).unwrap_or(Rect::ZERO);
+    let b = common_box(doc, &units, mw).unwrap_or(Rect::ZERO);
     let greyed = crate::offset::links::greyed(doc);
-    let measured: Vec<Rect> = leaves
-        .iter()
-        .filter_map(|id| doc.get(*id))
-        .filter(|o| crate::offset::links::is_cut(o, &greyed))
-        .filter_map(|o| placed_bounds(o, mw))
-        .collect();
+    // A whole Auto-arrange group counts by its frame: its objects stay
+    // inside it, and the ones that do not fit are not cut.
+    let tree = doc.tree();
+    let mut frames = BTreeSet::new();
+    let mut measured: Vec<Rect> = Vec::new();
+    for o in leaves.iter().filter_map(|id| doc.get(*id)) {
+        let whole = tree
+            .auto_of(o.id)
+            .filter(|g| units.iter().any(|u| tree.within(*g, *u)));
+        if let Some(g) = whole {
+            if frames.insert(g)
+                && let Some(a) = tree.group(g).and_then(|n| n.auto_arrange.as_ref())
+            {
+                measured.push(a.frame);
+            }
+            continue;
+        }
+        if crate::offset::links::is_cut(o, &greyed)
+            && let Some(b) = placed_bounds(o, mw)
+        {
+            measured.push(b);
+        }
+    }
     // The window's ghost preview uses the same function.
     let offsets = placement::grid_offsets(b, p.layout.columns(), p.count, gap_x, gap_y);
     let mut new_ids = Vec::with_capacity(p.count as usize);
@@ -1387,7 +1411,7 @@ fn run_circular_copies(
         }
         None => {
             let doc = &s.doc().document;
-            let boxes: Vec<Rect> = common_box(doc, &ids, mw).into_iter().collect();
+            let boxes: Vec<Rect> = common_box(doc, &units, mw).into_iter().collect();
             placement::pattern_centre(&boxes).unwrap_or_default()
         }
     };
@@ -1656,12 +1680,13 @@ fn run_move(s: &mut Session, p: MoveParams, _: Origin) -> Result<Value, CommandE
     let ids = resolve_ids(s, &p.ids)?;
     // A member of an Auto-arrange group stays where its group puts it.
     let doc = &s.doc().document;
-    refuse_members(doc, &units_of(doc, &ids))?;
+    let units = units_named(doc, &p.ids, &ids);
+    refuse_members(doc, &units)?;
     let relative = p.dx_mm.is_some() || p.dy_mm.is_some();
     let corner = p.x_mm.is_some() || p.y_mm.is_some();
     // The box the window shows: hidden objects do not count.
     let common =
-        |s: &Session| common_box(&s.doc().document, &ids, knife_of(s)).unwrap_or(Rect::ZERO);
+        |s: &Session| common_box(&s.doc().document, &units, knife_of(s)).unwrap_or(Rect::ZERO);
     let delta = match (relative, p.center_mm, corner) {
         (false, None, false) => {
             return Err(CommandError::InvalidParams(
@@ -1802,7 +1827,7 @@ fn run_scale(s: &mut Session, p: ScaleParams, _: Origin) -> Result<Value, Comman
     {
         let doc = &s.doc().document;
         if crate::auto_group::pass::has_auto(doc) {
-            let units = units_of(doc, &ids);
+            let units = units_named(doc, &p.ids, &ids);
             let tree = doc.tree();
             if let [g] = units.as_slice()
                 && tree.is_auto(*g)
@@ -1829,7 +1854,7 @@ fn run_scale(s: &mut Session, p: ScaleParams, _: Origin) -> Result<Value, Comman
     }
     // Each piece on its own: a whole group, or an outline's sources,
     // scale as one piece about their own box, an object about its own.
-    let units = units_of(&s.doc().document, &ids);
+    let units = units_named(&s.doc().document, &p.ids, &ids);
     let (groups, objects): (Vec<_>, Vec<_>) = pieces(&s.doc().document, &units)
         .into_iter()
         .partition(|piece| !matches!(piece.kind, PieceKind::Object(_)));
@@ -2200,7 +2225,7 @@ command!(
     mutates: true,
     params: ScaleParams,
     run: run_scale,
-    description: "Scales each object on its own (one undo step for all; a whole group counts as one object and scales as one piece about its own box), or with group true all of them as one group about one anchor of their common bounding box, so their layout stays (the canvas does this for a multi-selection). Either a uniform factor, or width_mm and/or height_mm for the placed bounding box in mm. keep_aspect (default true) scales uniformly: with one size given it follows that size, with both it fits inside them. With keep_aspect false only the given sides change; this needs a rotation that is a multiple of 90 degrees (with group, for every object, and linked copies in ids turned the same way). anchor (center, top_left, top_right, bottom_left, bottom_right, or the middle of one edge: top, bottom, left, right; default center) is the point of each bounding box that stays fixed. Origin the 0,0 of the grid printed on the mat, y down. With strokes on auto (see object.set_cut_options), scaling can move a stroke across the auto threshold (by default the blade's minimum feature size, 1.5 mm for a 0.25 mm blade) and change how it is cut. Linked copies (see object.copies) share the scale: scaling one scales all members of its group in the same undo step, and each other member keeps its own centre, rotation and mirror; a group with several members in ids scales once, by its first member there. A linked outline (see object.offset) scales through its sources: they scale as one piece, as a group does, and the outline is made again around them at its distance. factor, width_mm, height_mm and anchor apply to the box shown with the outline, so that box gets the size asked for (with a factor, it fits inside the factor times its size). An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. A whole Auto-arrange group (see group.auto_arrange) given alone resizes its frame by factor, width_mm or height_mm (keep_aspect and anchor as for a box); its objects keep their size and the group arranges them again. A group that holds an Auto-arrange group, or ids with one and other things, is refused with \"This group holds an Auto-arrange group. Resize the Auto-arrange group on its own: its frame changes and its objects keep their size.\" An object inside an Auto-arrange group scales on its own, and the group arranges again. Returns {ids}.",
+    description: "Scales each object on its own (one undo step for all; a whole group counts as one object and scales as one piece about its own box), or with group true all of them as one group about one anchor of their common bounding box, so their layout stays (the canvas does this for a multi-selection). Either a uniform factor, or width_mm and/or height_mm for the placed bounding box in mm. keep_aspect (default true) scales uniformly: with one size given it follows that size, with both it fits inside them. With keep_aspect false only the given sides change; this needs a rotation that is a multiple of 90 degrees (with group, for every object, and linked copies in ids turned the same way). anchor (center, top_left, top_right, bottom_left, bottom_right, or the middle of one edge: top, bottom, left, right; default center) is the point of each bounding box that stays fixed. Origin the 0,0 of the grid printed on the mat, y down. With strokes on auto (see object.set_cut_options), scaling can move a stroke across the auto threshold (by default the blade's minimum feature size, 1.5 mm for a 0.25 mm blade) and change how it is cut. Linked copies (see object.copies) share the scale: scaling one scales all members of its group in the same undo step, and each other member keeps its own centre, rotation and mirror; a group with several members in ids scales once, by its first member there. A linked outline (see object.offset) scales through its sources: they scale as one piece, as a group does, and the outline is made again around them at its distance. factor, width_mm, height_mm and anchor apply to the box shown with the outline, so that box gets the size asked for (with a factor, it fits inside the factor times its size). An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. A whole Auto-arrange group (see group.auto_arrange) given alone resizes its frame by factor, width_mm or height_mm (keep_aspect and anchor as for a box); its objects keep their size and the group arranges them again. A group that holds an Auto-arrange group, or ids with one and other things, is refused with \"An Auto-arrange group can only be scaled on its own. Select just the group, or the objects inside it.\" An object inside an Auto-arrange group scales on its own, and the group arranges again. Returns {ids}.",
 );
 
 // ---------------------------------------------------------------- rotate
@@ -2259,7 +2284,8 @@ fn run_rotate(s: &mut Session, p: RotateParams, _: Origin) -> Result<Value, Comm
     let ids = resolve_ids(s, &p.ids)?;
     refuse_patterns(&s.doc().document, &ids)?;
     let doc = &s.doc().document;
-    refuse_auto_pieces(doc, &units_of(doc, &ids), NO_TURN)?;
+    let units = units_named(doc, &p.ids, &ids);
+    refuse_auto_pieces(doc, &units, NO_TURN)?;
     let about = p.about.unwrap_or_default();
     // A relative turn, or an absolute angle that each object gets about
     // its own centre.
@@ -2280,7 +2306,6 @@ fn run_rotate(s: &mut Session, p: RotateParams, _: Origin) -> Result<Value, Comm
         }
     };
     check_angle(degrees)?;
-    let units = units_of(&s.doc().document, &ids);
     let mw = knife_of(s);
     let doc = &mut s.doc_mut().document;
     let pieces = super::pieces(doc, &units);
@@ -2390,7 +2415,7 @@ fn run_mirror(s: &mut Session, p: MirrorParams, _: Origin) -> Result<Value, Comm
     let mut ids = resolve_ids(s, &p.ids)?;
     refuse_patterns(&s.doc().document, &ids)?;
     let doc = &s.doc().document;
-    refuse_auto_pieces(doc, &units_of(doc, &ids), NO_TURN)?;
+    refuse_auto_pieces(doc, &units_named(doc, &p.ids, &ids), NO_TURN)?;
     if let Some(want) = p.mirrored {
         let doc = &s.doc().document;
         // A whole group flips as one when any member needs to, so its
@@ -2399,7 +2424,7 @@ fn run_mirror(s: &mut Session, p: MirrorParams, _: Origin) -> Result<Value, Comm
         // the outline's own mirror state differs: what it shows changes.
         let flips = |id: &ObjectId| doc.get(*id).is_some_and(|o| o.transform.mirror != want);
         let mut keep = Vec::new();
-        for piece in pieces(doc, &units_of(doc, &ids)) {
+        for piece in pieces(doc, &units_named(doc, &p.ids, &ids)) {
             let needs = match piece.kind {
                 PieceKind::Object(u) | PieceKind::Outline(u) => flips(&u),
                 PieceKind::Group(_) => piece.objects.iter().any(flips),
@@ -2410,7 +2435,7 @@ fn run_mirror(s: &mut Session, p: MirrorParams, _: Origin) -> Result<Value, Comm
         }
         ids = keep;
     }
-    let units = units_of(&s.doc().document, &ids);
+    let units = units_named(&s.doc().document, &p.ids, &ids);
     let mw = knife_of(s);
     let doc = &mut s.doc_mut().document;
     let pieces = pieces(doc, &units);

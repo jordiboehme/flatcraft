@@ -391,7 +391,19 @@ pub fn auto_keys(
     Vec<flatcraft_core::document::ObjectId>,
     Vec<flatcraft_core::document::ObjectId>,
 ) {
-    let units = tree.units(chosen);
+    auto_keys_of(tree, leaves, tree.units(chosen))
+}
+
+/// [`auto_keys`] with the chosen units already worked out (the command
+/// reads them from the ids it was given).
+pub fn auto_keys_of(
+    tree: &flatcraft_core::nodes::Tree,
+    leaves: &[flatcraft_core::document::ObjectId],
+    units: Vec<flatcraft_core::document::ObjectId>,
+) -> (
+    Vec<flatcraft_core::document::ObjectId>,
+    Vec<flatcraft_core::document::ObjectId>,
+) {
     let keys = leaves
         .iter()
         .map(|l| {

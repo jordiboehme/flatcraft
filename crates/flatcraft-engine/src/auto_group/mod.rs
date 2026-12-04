@@ -25,7 +25,7 @@ pub const NO_TURN: &str =
 
 /// Why a group that holds an Auto-arrange group (or a selection with one
 /// and other things) cannot be scaled.
-pub const HOLDS_AUTO_SCALE: &str = "This group holds an Auto-arrange group. Resize the Auto-arrange group on its own: its frame changes and its objects keep their size.";
+pub const HOLDS_AUTO_SCALE: &str = "An Auto-arrange group can only be scaled on its own. Select just the group, or the objects inside it.";
 
 /// Why an Auto-arrange group cannot be made: nothing is selected.
 pub const NEEDS_OBJECTS: &str = "Select one or more objects first.";

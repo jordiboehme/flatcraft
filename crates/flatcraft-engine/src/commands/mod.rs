@@ -171,14 +171,51 @@ pub(crate) fn units_of(doc: &Document, leaves: &[ObjectId]) -> Vec<ObjectId> {
     doc.tree().units(leaves)
 }
 
-/// [`resolve_ids`], then the units of those objects ([`units_of`]):
+/// The units of the objects `leaves` that the ids `given` named
+/// ([`expand_ids`] of them): [`units_of`], except that an Auto-arrange
+/// group with a single object is the unit only when its own id (or the id
+/// of a group around it) is among `given`. Its object's id names that
+/// object, a member. A group with 2 or more objects all named is whole,
+/// as for any group. `given` empty (the selection) gives [`units_of`].
+/// `Tree::units` stays as it is for the window and every other caller.
+pub(crate) fn units_named(doc: &Document, given: &[u64], leaves: &[ObjectId]) -> Vec<ObjectId> {
+    if given.is_empty() || !crate::auto_group::pass::has_auto(doc) {
+        return units_of(doc, leaves);
+    }
+    let tree = doc.tree();
+    let named: std::collections::BTreeSet<ObjectId> = given.iter().map(|i| ObjectId(*i)).collect();
+    let set: std::collections::BTreeSet<ObjectId> = leaves.iter().copied().collect();
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for leaf in tree.expand(leaves) {
+        let mut unit = leaf;
+        for g in tree.ancestors(leaf) {
+            let objects = tree.leaves_of(g);
+            if !objects.iter().all(|l| set.contains(l)) {
+                break;
+            }
+            // A lone member does not stand for its Auto-arrange group.
+            let lone = tree.is_auto(g) && objects.len() == 1;
+            if lone && !named.contains(&g) && !tree.ancestors(g).iter().any(|a| named.contains(a)) {
+                break;
+            }
+            unit = g;
+        }
+        if seen.insert(unit) {
+            out.push(unit);
+        }
+    }
+    out
+}
+
+/// [`resolve_ids`], then the units of those objects ([`units_named`]):
 /// `(objects, units)`.
 pub(crate) fn resolve_units(
     s: &Session,
     ids: &[u64],
 ) -> Result<(Vec<ObjectId>, Vec<ObjectId>), CommandError> {
     let leaves = resolve_ids(s, ids)?;
-    let units = units_of(&s.doc().document, &leaves);
+    let units = units_named(&s.doc().document, ids, &leaves);
     Ok((leaves, units))
 }
 
@@ -302,11 +339,14 @@ pub(crate) fn box_members<'a>(doc: &'a Document, ids: &[ObjectId]) -> Vec<&'a Ob
         .collect()
 }
 
-/// The box of what is cut of the objects `ids` together (see
+/// The box of what is cut of `ids` together (objects, or units from
+/// [`units_named`]: a group id stands for its objects; see
 /// [`placed_bounds_or_center`] and [`box_members`]), `None` for no
-/// objects. An Auto-arrange group whose objects are all in `ids` counts
-/// by its frame instead of its objects' boxes: the frame is the group's
-/// own size.
+/// objects. An Auto-arrange group counts by its frame instead of its
+/// objects' boxes (the frame is the group's own size) when its id is in
+/// `ids`, or when its 2 or more objects all are. A lone member's id is
+/// that member. The frame of a group whose objects are all hidden does
+/// not count.
 pub(crate) fn common_box(doc: &Document, ids: &[ObjectId], knife: Knife) -> Option<Rect> {
     let (frames, rest) = frames_and_rest(doc, ids);
     box_members(doc, &rest)
@@ -319,26 +359,40 @@ pub(crate) fn common_box(doc: &Document, ids: &[ObjectId], knife: Knife) -> Opti
 /// The frames of the Auto-arrange groups whose objects are all in `ids`,
 /// and the objects of `ids` outside them.
 fn frames_and_rest(doc: &Document, ids: &[ObjectId]) -> (Vec<Rect>, Vec<ObjectId>) {
-    if !crate::auto_group::pass::has_auto(doc) {
+    if doc.groups.is_empty() {
         return (Vec::new(), ids.to_vec());
     }
     let tree = doc.tree();
-    let set: std::collections::BTreeSet<ObjectId> = ids.iter().copied().collect();
+    let leaves = tree.expand(ids);
+    if !crate::auto_group::pass::has_auto(doc) {
+        return (Vec::new(), leaves);
+    }
+    let named: std::collections::BTreeSet<ObjectId> = ids.iter().copied().collect();
+    let set: std::collections::BTreeSet<ObjectId> = leaves.iter().copied().collect();
     let mut frames = Vec::new();
     let mut covered = std::collections::BTreeSet::new();
     for g in &doc.groups {
         let Some(a) = &g.auto_arrange else {
             continue;
         };
-        let leaves = tree.leaves_of(g.id);
-        if !leaves.is_empty() && leaves.iter().all(|l| set.contains(l)) {
-            frames.push(a.frame);
-            covered.extend(leaves);
+        let objects = tree.leaves_of(g.id);
+        let whole = named.contains(&g.id)
+            || tree.ancestors(g.id).iter().any(|p| named.contains(p))
+            || (objects.len() >= 2 && objects.iter().all(|l| set.contains(l)));
+        if whole && !objects.is_empty() {
+            // A hidden group takes no place: its objects stay in `rest`,
+            // where `box_members` leaves them out next to shown ones.
+            if objects
+                .iter()
+                .any(|l| doc.get(*l).is_some_and(|o| o.visible))
+            {
+                frames.push(a.frame);
+                covered.extend(objects);
+            }
         }
     }
-    let rest = ids
-        .iter()
-        .copied()
+    let rest = leaves
+        .into_iter()
         .filter(|id| !covered.contains(id))
         .collect();
     (frames, rest)

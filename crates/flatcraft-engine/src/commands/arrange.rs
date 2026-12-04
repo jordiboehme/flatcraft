@@ -8,9 +8,9 @@ use serde_json::{Value, json};
 use super::{
     arrange_bounds, centred_turned_arrange_bounds, command, common_box, covered_groups,
     cutting_area, ids_json, inside, knife_of, normalize_deg, object_mut, refuse_members,
-    resolve_ids, translate, unit_leaves, units_of,
+    resolve_ids, translate, unit_leaves, units_named,
 };
-use crate::offset::links::{joined_units, outline_sources, redirect};
+use crate::offset::links::{joined, outline_sources, redirect};
 use crate::placement;
 use crate::session::{CommandError, Origin, Session};
 
@@ -51,19 +51,20 @@ pub struct AlignParams {
 fn run_align(s: &mut Session, p: AlignParams, _: Origin) -> Result<Value, CommandError> {
     let ids = resolve_ids(s, &p.ids)?;
     let doc = &s.doc().document;
-    refuse_members(doc, &units_of(doc, &ids))?;
+    let units = units_named(doc, &p.ids, &ids);
+    refuse_members(doc, &units)?;
     let mw = knife_of(s);
     let target = match p.relative_to {
         AlignTarget::CuttingArea => cutting_area(s)?,
-        AlignTarget::Selection => common_box(&s.doc().document, &ids, mw).unwrap_or(Rect::ZERO),
+        AlignTarget::Selection => common_box(&s.doc().document, &units, mw).unwrap_or(Rect::ZERO),
     };
     // A whole group lines up as one box; its members keep their places.
     // An outline and its sources line up by their shown box and move
     // through the sources.
-    let units = units_of(&s.doc().document, &ids);
     let doc = &mut s.doc_mut().document;
-    for leaves in joined_units(doc, &units) {
-        let b = common_box(doc, &leaves, mw).unwrap_or(Rect::ZERO);
+    for list in joined(doc, &units) {
+        let b = common_box(doc, &list, mw).unwrap_or(Rect::ZERO);
+        let leaves: Vec<ObjectId> = list.iter().flat_map(|u| unit_leaves(doc, *u)).collect();
         let d = match p.mode {
             AlignMode::Left => Vec2::new(target.x0 - b.x0, 0.0),
             AlignMode::Hcenter => Vec2::new(target.center().x - b.center().x, 0.0),
@@ -121,9 +122,9 @@ fn run_distribute(s: &mut Session, p: DistributeParams, _: Origin) -> Result<Val
     let leaves = resolve_ids(s, &p.ids)?;
     // A whole group is one item with its common box, and so is an
     // outline with its sources.
-    let units = units_of(&s.doc().document, &leaves);
+    let units = units_named(&s.doc().document, &p.ids, &leaves);
     refuse_members(&s.doc().document, &units)?;
-    let entries = joined_units(&s.doc().document, &units);
+    let entries = joined(&s.doc().document, &units);
     if entries.len() < 3 {
         let have = if from_selection {
             format!("{} are selected", entries.len())
@@ -148,12 +149,8 @@ fn run_distribute(s: &mut Session, p: DistributeParams, _: Origin) -> Result<Val
         let b = common_box(doc, entry, mw)
             .ok_or_else(|| CommandError::NotFound(format!("no object with id {}", entry[0].0)))?;
         let (lo, hi) = span(b, p.axis);
-        let unit = units
-            .iter()
-            .copied()
-            .find(|u| unit_leaves(doc, *u).contains(&entry[0]))
-            .unwrap_or(entry[0]);
-        items.push((unit, redirect(doc, entry), lo, hi));
+        let objects: Vec<ObjectId> = entry.iter().flat_map(|u| unit_leaves(doc, *u)).collect();
+        items.push((entry[0], redirect(doc, &objects), lo, hi));
     }
     // Stable: equal centres keep the given order.
     items.sort_by(|a, b| (a.2 + a.3).total_cmp(&(b.2 + b.3)));
@@ -242,7 +239,17 @@ fn place_unit(
     // An Auto-arrange group counts by its frame (its members, and the ones
     // that do not fit, are not checked): the frame moves with them.
     let framed = framed(doc, &leaves);
-    let mut fits = framed.values().all(|f| inside(*f + d, area));
+    // A group whose objects are all hidden takes no place (as
+    // `placement::auto_units` counts it).
+    let shown = |f: &Rect| {
+        framed
+            .iter()
+            .any(|(id, g)| g == f && doc.get(*id).is_some_and(|o| o.visible))
+    };
+    let mut fits = framed
+        .values()
+        .filter(|f| shown(f))
+        .all(|f| inside(*f + d, area));
     let saved: Vec<kurbo::Point> = leaves
         .iter()
         .filter_map(|id| doc.get(*id))
@@ -422,7 +429,9 @@ fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandE
     // `placement::join_outlines`).
     let order: Vec<ObjectId> = doc.objects.iter().map(|o| o.id).collect();
     let tree = doc.tree();
-    let (mut keys, mut chosen_units) = placement::auto_keys(&tree, &order, &chosen);
+    // Chosen by ids: a lone member's id is that member, not its group.
+    let units = units_named(doc, &p.ids, &chosen);
+    let (mut keys, mut chosen_units) = placement::auto_keys_of(&tree, &order, units);
     // A member of an Auto-arrange group stays where its group puts it.
     refuse_members(doc, &chosen_units)?;
     placement::join_outlines(&mut keys, &mut chosen_units, &order, &outline_sources(doc));
