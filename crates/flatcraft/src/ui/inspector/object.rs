@@ -307,7 +307,8 @@ pub fn panel(
     {
         offset::section(ui, snap, o, actions);
     }
-    // One Auto-arrange group selected whole: its settings come first.
+    // One auto group selected whole: its settings come first, in the
+    // section of its kind.
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
     if let Some(g) = super::super::auto_group::whole_alone(snap, &ids)
         && let Some(a) = snap
@@ -315,7 +316,14 @@ pub fn panel(
             .group(flatcraft_core::document::ObjectId(g))
             .and_then(|n| n.auto_arrange.as_ref())
     {
-        auto_group::section(ui, snap, g, a, actions);
+        match flatcraft_engine::auto_group::Kind::of(a) {
+            flatcraft_engine::auto_group::Kind::Copy => {
+                auto_group::copy_section(ui, snap, g, a, actions);
+            }
+            flatcraft_engine::auto_group::Kind::Arrange => {
+                auto_group::section(ui, snap, g, a, actions);
+            }
+        }
     }
     cut(ui, st, snap, actions);
     position(ui, st, snap, actions);

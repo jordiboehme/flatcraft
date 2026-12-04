@@ -2995,3 +2995,431 @@ fn a_source_with_nothing_to_count_is_prepared_once_per_drag() {
     assert_eq!((d, src), (doc, a));
     assert!(p.is_none(), "the answer is kept");
 }
+
+// ---------------------------------------------------------------- the Auto-copy section
+
+/// The one widget labelled `label` that is no ribbon button or tab (the
+/// ribbon has a Copies action and a Layout tab).
+fn field(h: &AppHarness, label: &str) -> egui::Rect {
+    let found: Vec<_> = h
+        .query_all_by_label(label)
+        .filter(|n| !matches!(n.accesskit_node().role(), Role::Tab | Role::Button))
+        .collect();
+    assert_eq!(found.len(), 1, "{label}: {} widgets", found.len());
+    found[0].rect()
+}
+
+/// Whether the field labelled `label` is dimmed.
+fn field_disabled(h: &AppHarness, label: &str) -> bool {
+    h.query_all_by_label(label)
+        .find(|n| !matches!(n.accesskit_node().role(), Role::Tab | Role::Button))
+        .unwrap_or_else(|| panic!("no {label}"))
+        .accesskit_node()
+        .is_disabled()
+}
+
+/// The value the field labelled `label` shows.
+fn field_value(h: &AppHarness, label: &str) -> String {
+    h.query_all_by_label(label)
+        .find(|n| !matches!(n.accesskit_node().role(), Role::Tab | Role::Button))
+        .unwrap_or_else(|| panic!("no {label}"))
+        .accesskit_node()
+        .value()
+        .unwrap_or_default()
+}
+
+/// Hovers the field labelled `label` and tells whether a card with `text`
+/// shows.
+fn field_shows(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    let before = h.query_all_by_label_contains(text).count();
+    let at = field(h, label).center();
+    h.hover_at(at);
+    h.run_plan();
+    h.run_plan();
+    let shown = h.query_all_by_label_contains(text).count() > before;
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    shown
+}
+
+/// Types `text` into the field labelled `label` (not a ribbon button) and
+/// presses Enter.
+fn type_in_field(h: &mut AppHarness, label: &str, text: &str) {
+    let at = field(h, label).center();
+    click_at(h, at);
+    h.run_plan();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_plan();
+    for c in text.chars() {
+        h.event(egui::Event::Text(c.to_string()));
+    }
+    h.run_plan();
+    h.key_press(Key::Enter);
+    h.run_plan();
+    common::wait_for_workers(h);
+}
+
+/// The count of Auto-copy group `g` (`None`: as many as fit).
+fn copy_count(s: &SharedSession, g: u64) -> Option<u32> {
+    settings(s, g).copies.expect("an Auto-copy group").count
+}
+
+/// Whether `text` names a command ("group.set_auto_copy"): "group."
+/// followed by a lower-case letter.
+fn names_a_command(text: &str) -> bool {
+    text.match_indices("group.")
+        .any(|(i, _)| text[i + 6..].starts_with(|c: char| c.is_ascii_lowercase()))
+}
+
+/// An Auto-copy group of one 50 mm square in [`COPY_FRAME`] (room for 2),
+/// selected whole.
+fn copied(dir: &tempfile::TempDir, count: Option<u32>) -> (SharedSession, u64) {
+    let s = session(dir);
+    let a = import_square(&s);
+    let g = copy_group(&s, a, COPY_FRAME, count);
+    let all = units(&s, g);
+    select(&s, &all);
+    (s, g)
+}
+
+/// The "Turn into a normal group" button of the section.
+fn make_plain_button(h: &AppHarness) -> egui::Rect {
+    h.get_by_role_and_label(Role::Button, auto_group::MAKE_PLAIN_LABEL)
+        .rect()
+}
+
+#[test]
+fn the_section_of_an_auto_copy_group_has_the_copies_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, g) = copied(&dir, None);
+    assert_eq!(units(&s, g).len(), 2);
+    let (mut h, _) = rig(&dir, s.clone());
+    common::wait_for_workers(&mut h);
+    assert!(
+        h.query_by_role_and_label(Role::Button, section::COPY_TITLE)
+            .is_some()
+    );
+    assert!(
+        h.query_by_role_and_label(Role::Button, section::TITLE)
+            .is_none()
+    );
+    // Nothing on the screen says Auto-arrange, with the section open.
+    let says: Vec<String> = common::painted_texts(&h)
+        .into_iter()
+        .filter(|t| t.contains("Auto-arrange"))
+        .collect();
+    assert!(says.is_empty(), "{says:?}");
+    // As many as fit is on; the count is dimmed and shows the members.
+    let fit = h.get_by_label(section::FIT_LABEL);
+    assert_eq!(
+        fit.accesskit_node().toggled(),
+        Some(egui::accesskit::Toggled::True),
+        "As many as fit is on"
+    );
+    let fit = fit.rect();
+    assert!(field_disabled(&h, section::COUNT_LABEL));
+    assert_eq!(field_value(&h, section::COUNT_LABEL), "2");
+    assert!(field_shows(
+        &mut h,
+        section::COUNT_LABEL,
+        section::COUNT_DIMMED
+    ));
+    let count = field(&h, section::COUNT_LABEL);
+    let layout = field(&h, "Layout");
+    assert!(fit.top() < count.top() && count.top() < layout.top());
+    // Every row has its card.
+    let rows = section::copy_rows();
+    assert_eq!(rows[0].0, section::FIT_LABEL);
+    assert_eq!(rows[1].0, section::COUNT_LABEL);
+    for (label, card) in &rows {
+        assert!(!names_a_command(card), "{label}: {card}");
+        assert!(!card.contains('\u{2014}'), "{label}: {card}");
+        assert!(!card.contains("Auto-arrange"), "{label}: {card}");
+        assert!(field_shows(&mut h, label, card), "{label} shows no card");
+    }
+    for text in [
+        section::COPY_SECTION_CARD,
+        section::FIT_CARD,
+        section::COUNT_CARD,
+        section::COUNT_DIMMED,
+        section::LIMIT_CARD,
+        section::COPY_OVERFLOW_CARD,
+    ] {
+        assert!(!names_a_command(text), "{text}");
+        assert!(!text.contains('\u{2014}'), "{text}");
+        assert!(!text.contains("Auto-arrange"), "{text}");
+    }
+    // The summary.
+    let a = settings(&s, g);
+    assert_eq!(
+        section::copy_summary(&a, 2),
+        "As many as fit \u{b7} Pack tight \u{b7} 5 mm"
+    );
+}
+
+#[test]
+fn the_copy_summary_names_the_count() {
+    use flatcraft_core::auto_arrange::{AutoCopies, Layout};
+    let dir = tempfile::tempdir().unwrap();
+    let (s, g) = copied(&dir, None);
+    let mut a = settings(&s, g);
+    let source = a.copies.unwrap().source;
+    a.layout = Layout::Grid;
+    a.across = flatcraft_core::auto_arrange::Across::Spread;
+    a.copies = Some(AutoCopies {
+        source,
+        count: Some(9),
+    });
+    assert_eq!(
+        section::copy_summary(&a, 9),
+        "9 copies \u{b7} Grid \u{b7} Spread \u{b7} Top \u{b7} 5 mm"
+    );
+    a.copies = Some(AutoCopies {
+        source,
+        count: Some(1),
+    });
+    assert!(section::copy_summary(&a, 1).starts_with("1 copy \u{b7}"));
+    a.copies = Some(AutoCopies {
+        source,
+        count: None,
+    });
+    assert!(section::copy_summary(&a, 500).starts_with("500 copies, the limit \u{b7}"));
+}
+
+#[test]
+fn switching_as_many_as_fit_off_keeps_the_count_and_on_again_fills() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, g) = copied(&dir, None);
+    let (mut h, _) = rig(&dir, s.clone());
+    common::wait_for_workers(&mut h);
+    let steps = undo_len(&s);
+    h.get_by_label(section::FIT_LABEL).click();
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    assert_eq!(undo_len(&s), steps + 1);
+    assert_eq!(copy_count(&s, g), Some(2), "the count it held");
+    assert_eq!(units(&s, g).len(), 2);
+    assert!(!field_disabled(&h, section::COUNT_LABEL));
+    assert_eq!(field_value(&h, section::COUNT_LABEL), "2");
+    // A count of 3: one waits under the frame.
+    type_in_field(&mut h, section::COUNT_LABEL, "3");
+    assert_eq!(units(&s, g).len(), 3);
+    // On again: the frame decides.
+    h.get_by_label(section::FIT_LABEL).click();
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    assert_eq!(copy_count(&s, g), None);
+    assert_eq!(units(&s, g).len(), 2);
+    assert!(field_disabled(&h, section::COUNT_LABEL));
+}
+
+#[test]
+fn a_typed_count_is_one_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, g) = copied(&dir, Some(2));
+    let (mut h, _) = rig(&dir, s.clone());
+    common::wait_for_workers(&mut h);
+    let steps = undo_len(&s);
+    // The same value: no step.
+    type_in_field(&mut h, section::COUNT_LABEL, "2");
+    assert_eq!(undo_len(&s), steps);
+    type_in_field(&mut h, section::COUNT_LABEL, "9");
+    assert_eq!(undo_len(&s), steps + 1);
+    assert_eq!(copy_count(&s, g), Some(9));
+    assert_eq!(units(&s, g).len(), 9);
+    // The section stays, with the new members selected.
+    assert!(
+        h.query_by_role_and_label(Role::Button, section::COPY_TITLE)
+            .is_some()
+    );
+    // 600 is refused by the field: nothing is sent.
+    type_in_field(&mut h, section::COUNT_LABEL, "600");
+    h.key_press(Key::Escape);
+    h.run_plan();
+    assert_eq!(undo_len(&s), steps + 1);
+    assert_eq!(copy_count(&s, g), Some(9));
+    // Overflow: the line says copies, with the copy card.
+    let line = h.get_by_label(section::OVERFLOW_LABEL).rect();
+    let note = overflow_note(flatcraft_engine::auto_group::Kind::Copy, 7);
+    assert!(
+        h.query_all_by_label(&note)
+            .any(|n| (n.rect().center().y - line.center().y).abs() < 2.0),
+        "the line does not say how many"
+    );
+    assert!(hover_shows(
+        &mut h,
+        section::OVERFLOW_LABEL,
+        section::COPY_OVERFLOW_CARD
+    ));
+    // Undo: back to 2 in one step.
+    exec(&s, "edit.undo", json!({}));
+    assert_eq!(units(&s, g).len(), 2);
+    assert_eq!(copy_count(&s, g), Some(2));
+}
+
+#[test]
+fn the_shared_rows_change_an_auto_copy_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, g) = copied(&dir, None);
+    let (mut h, _) = rig(&dir, s.clone());
+    common::wait_for_workers(&mut h);
+    let steps = undo_len(&s);
+    h.get_by_role_and_label(Role::ComboBox, "Layout").click();
+    h.run_plan();
+    let item = h
+        .query_all_by_label("Grid")
+        .rfind(|n| n.accesskit_node().role() != Role::ComboBox)
+        .expect("no Grid")
+        .rect()
+        .center();
+    click_at(&mut h, item);
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    assert_eq!(undo_len(&s), steps + 1);
+    let a = settings(&s, g);
+    assert_eq!(a.layout, flatcraft_core::auto_arrange::Layout::Grid);
+    assert!(a.copies.is_some(), "still an Auto-copy group");
+    // A switch, and the spacing: one step each.
+    h.get_by_label("Arrange around others").click();
+    h.run_plan();
+    assert_eq!(undo_len(&s), steps + 2);
+    assert!(!settings(&s, g).around_others);
+    type_in_field(&mut h, "Spacing", "2");
+    assert_eq!(undo_len(&s), steps + 3);
+    assert_eq!(settings(&s, g).spacing_mm, 2.0);
+    // Grid: Allow turning is dimmed with its reason.
+    assert!(common::prepare::disabled(&h, "Allow turning"));
+    assert!(hover_shows(&mut h, "Allow turning", section::GRID_NO_TURN));
+}
+
+#[test]
+fn the_limit_line_shows_when_filled() {
+    use flatcraft_engine::auto_group::copies::LIMIT_NOTE;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let tiny = s
+        .lock()
+        .unwrap()
+        .execute(
+            "object.import_svg",
+            json!({
+                "svg": r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="20" y="20" width="2" height="2"/></svg>"#,
+                "name": "dot",
+            }),
+            Origin::User,
+        )
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let g = copy_group(&s, tiny, Rect::new(10.0, 10.0, 290.0, 290.0), None);
+    assert_eq!(units(&s, g).len(), 500);
+    let all = units(&s, g);
+    select(&s, &all);
+    let (mut h, _) = rig(&dir, s.clone());
+    common::wait_for_workers(&mut h);
+    let line = h.get_by_label(section::LIMIT_LABEL).rect();
+    assert!(
+        h.query_all_by_label(LIMIT_NOTE)
+            .any(|n| (n.rect().center().y - line.center().y).abs() < 2.0),
+        "the line does not say the limit"
+    );
+    assert!(hover_shows(
+        &mut h,
+        section::LIMIT_LABEL,
+        section::LIMIT_CARD
+    ));
+    // A set count of 500 is no limit line.
+    exec(
+        &s,
+        "group.set_auto_copy",
+        json!({ "group_id": g, "count": 500 }),
+    );
+    h.run_plan();
+    assert!(h.query_by_label(section::LIMIT_LABEL).is_none());
+}
+
+#[test]
+fn the_inspector_section_stays_while_a_resize_adds_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, g) = copied(&dir, None);
+    let (mut h, v) = rig(&dir, s.clone());
+    common::wait_for_workers(&mut h);
+    assert!(
+        h.query_by_role_and_label(Role::Button, section::COPY_TITLE)
+            .is_some()
+    );
+    // Drag the right handle from 125 to 245 mm: room for 4.
+    let f = COPY_FRAME;
+    let from = at(&v, f.x1, (f.y0 + f.y1) / 2.0);
+    let to = at(&v, 245.0, (f.y0 + f.y1) / 2.0);
+    drag(&mut h, from, to);
+    common::wait_for_workers(&mut h);
+    assert_eq!(units(&s, g).len(), 4, "the resize added copies");
+    assert!(
+        h.query_by_role_and_label(Role::Button, section::COPY_TITLE)
+            .is_some(),
+        "the section is gone"
+    );
+    assert_eq!(field_value(&h, section::COUNT_LABEL), "4");
+}
+
+#[test]
+fn both_sections_offer_turn_into_a_normal_group() {
+    let dir = tempfile::tempdir().unwrap();
+    // The Auto-copy section: its card, and a click makes a normal group.
+    let (s, g) = copied(&dir, None);
+    let (mut h, _) = rig(&dir, s.clone());
+    common::wait_for_workers(&mut h);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    let card_shows = |h: &mut AppHarness, card: &str| {
+        let before = h.query_all_by_label_contains(card).count();
+        let at = make_plain_button(h).center();
+        h.hover_at(at);
+        h.run_plan();
+        h.run_plan();
+        let shown = h.query_all_by_label_contains(card).count() > before;
+        h.hover_at(egui::pos2(1.0, 1.0));
+        h.run_plan();
+        shown
+    };
+    assert!(card_shows(&mut h, auto_group::MAKE_PLAIN_COPY_CARD));
+    let steps = undo_len(&s);
+    let all = units(&s, g);
+    let at = make_plain_button(&h).center();
+    click_at(&mut h, at);
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    assert_eq!(undo_len(&s), steps + 1);
+    assert!(!is_auto_copy(&s, g));
+    assert_eq!(units(&s, g), all, "every copy stays");
+    assert!(
+        h.query_by_role_and_label(Role::Button, section::COPY_TITLE)
+            .is_none()
+    );
+    // The Auto-arrange section: its card, and the same.
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _, g) = grouped(&dir);
+    let (mut h, _) = rig(&dir, s.clone());
+    common::wait_for_workers(&mut h);
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    assert!(
+        h.query_by_role_and_label(Role::Button, section::TITLE)
+            .is_some()
+    );
+    assert!(card_shows(&mut h, auto_group::MAKE_PLAIN_CARD));
+    let steps = undo_len(&s);
+    let at = make_plain_button(&h).center();
+    click_at(&mut h, at);
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    assert_eq!(undo_len(&s), steps + 1);
+    assert!(auto_groups(&s).iter().all(|(id, _)| *id != g));
+    assert!(
+        h.query_by_role_and_label(Role::Button, section::TITLE)
+            .is_none()
+    );
+}
