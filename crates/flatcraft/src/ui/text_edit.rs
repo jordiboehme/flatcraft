@@ -465,9 +465,10 @@ fn finish(t: Typing, snap: Option<&Snapshot>, actions: &mut Vec<Action>) {
                 actions.push(run("object.set_text", params));
             }
         }
-        None if t.waiting && !t.words.trim().is_empty() => {
-            // The fonts are still loading: the engine says so if they
-            // still are.
+        // Words to draw that were not sent yet (typed in the frame that
+        // ended typing), or words that waited for their font: the engine
+        // says so if it is still loading.
+        None if (t.waiting && !t.words.trim().is_empty()) || (!t.blank && t.words != t.sent) => {
             if let Some(params) = new_text(&t) {
                 actions.push(run("object.text", params));
             }

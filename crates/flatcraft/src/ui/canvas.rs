@@ -1390,8 +1390,10 @@ pub fn show(
     if st.view_doc != Some(snap.doc_id) {
         st.view_doc = Some(snap.doc_id);
         st.fit_pending = true;
-        // A drag belongs to the document it started in.
+        // A drag belongs to the document it started in, and so does the
+        // Text tool.
         st.drag = None;
+        super::text_edit::end_tool(st);
     }
     // Only a move or a resize snaps: anything else (a drop, a cancel, a
     // turn, the keep picker) leaves no lines and no targets behind.

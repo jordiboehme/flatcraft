@@ -1040,3 +1040,43 @@ fn a_font_still_loading_sends_nothing_and_says_so() {
     assert_eq!(t[0]["text"]["font"]["family"], HEBREW);
     assert!(!painted_texts(&h).iter().any(|t| t == LOOKING));
 }
+
+#[test]
+fn another_document_ends_the_text_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let (mut h, _) = rig(&dir, s.clone());
+    press(&mut h, Modifiers::NONE, Key::T);
+    assert!(app(&h).ui.prepare.text_tool);
+    run(&s, "document.new", json!({}));
+    h.run_plan();
+    assert!(!app(&h).ui.prepare.text_tool);
+    assert!(!hint_shown(&h));
+}
+
+#[test]
+fn words_typed_in_the_frame_of_esc_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let (mut h, v) = rig(&dir, s.clone());
+    let before = undo_len(&s);
+    click_with_tool(&mut h, v, 20.0, 30.0);
+    // One frame: the letters, then Esc.
+    h.event(Event::Text("Hi".into()));
+    for pressed in [true, false] {
+        h.event(Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run_plan();
+    settle(&mut h);
+    assert!(typing(&h).is_none());
+    let t = texts(&s);
+    assert_eq!(t.len(), 1, "{t:?}");
+    assert_eq!(t[0]["text"]["text"], "Hi");
+    assert_eq!(undo_len(&s), before + 1);
+}
