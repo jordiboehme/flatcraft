@@ -1467,9 +1467,15 @@ pub fn kept_waste_blocked(snap: &Snapshot) -> Option<&'static str> {
             "Nothing can be planned yet: import something first. Then this shows what you keep and what is waste.",
         )
     } else if !snap.objects.iter().any(|o| o.is_cut()) {
-        Some(
-            "Nothing can be planned yet: every object is hidden or skipped. Show an object or turn its cut back on first.",
-        )
+        if snap.objects.iter().any(|o| o.overflow) {
+            Some(
+                "Nothing can be planned yet: every object is hidden, skipped or does not fit its Auto-arrange group. Show an object, turn its cut back on, or make the frame bigger first.",
+            )
+        } else {
+            Some(
+                "Nothing can be planned yet: every object is hidden or skipped. Show an object or turn its cut back on first.",
+            )
+        }
     } else {
         None
     }
