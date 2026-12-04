@@ -62,6 +62,7 @@ static ALL: &[&dyn Command] = &[
     &object::ObjectDuplicate,
     &clipboard::ObjectCopy,
     &clipboard::ObjectCut,
+    &clipboard::ObjectPaste,
     &object::ObjectCopies,
     &object::ObjectCircularCopies,
     &object::ObjectLink,

@@ -892,8 +892,12 @@ command!(
 
 // ---------------------------------------------------------------- duplicate
 
+/// How far `object.duplicate` moves a copy by default, and how far each
+/// paste steps aside from objects it would land on (`object.paste`), mm.
+pub(crate) const DUPLICATE_STEP_MM: [f64; 2] = [10.0, 10.0];
+
 fn default_offset() -> [f64; 2] {
-    [10.0, 10.0]
+    DUPLICATE_STEP_MM
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -1074,7 +1078,16 @@ fn run_duplicate(s: &mut Session, p: DuplicateParams, _: Origin) -> Result<Value
         let mut pairs = Vec::new();
         for unit in &units {
             let shift = match &mut free {
-                Some(free) if autos.contains(unit) => free.shift_for(&st.document, *unit, offset),
+                Some(free) if autos.contains(unit) => {
+                    match st
+                        .document
+                        .group_node(*unit)
+                        .and_then(|n| n.auto_arrange.as_ref())
+                    {
+                        Some(a) => free.shift_for_frame(a.frame, a.spacing_mm, offset),
+                        None => offset,
+                    }
+                }
                 _ => *step,
             };
             let mut valid = true;
@@ -1106,53 +1119,60 @@ fn run_duplicate(s: &mut Session, p: DuplicateParams, _: Origin) -> Result<Value
     Ok(json!({ "ids": ids_json(&new_ids) }))
 }
 
-/// Where `object.duplicate` puts copies of whole Auto-arrange groups:
-/// the free spot of the cutting area nearest to where the offset puts
-/// them, keeping the group's spacing from every other visible object.
-struct FreeMat {
+/// Where `object.duplicate` and `object.paste` put copies of whole
+/// Auto-arrange groups: the free spot of the cutting area nearest to where
+/// the offset puts them, keeping the group's spacing from every other
+/// visible object.
+pub(crate) struct FreeMat {
     area: Option<Rect>,
     /// What a copy keeps clear of: every visible object's box, an
     /// Auto-arrange group by its frame. Copies are added as they come.
     taken: Vec<Rect>,
-    /// For each original group, the frame of its last copy that found no
+    /// For each original frame, the frame of its last copy that found no
     /// room: the next one without room goes right of it.
-    no_room: std::collections::BTreeMap<ObjectId, Rect>,
+    no_room: Vec<(Rect, Rect)>,
     knife: crate::cutgeom::Knife,
 }
 
 impl FreeMat {
-    fn new(doc: &Document, area: Option<Rect>, knife: crate::cutgeom::Knife) -> Self {
+    pub(crate) fn new(doc: &Document, area: Option<Rect>, knife: crate::cutgeom::Knife) -> Self {
         let all: Vec<ObjectId> = doc.objects.iter().map(|o| o.id).collect();
         Self {
             area,
             taken: taken_boxes(doc, &all, knife),
-            no_room: std::collections::BTreeMap::new(),
+            no_room: Vec::new(),
             knife,
         }
     }
 
-    /// How far the copy of Auto-arrange group `g` moves: its frame's
-    /// top-left goes to the nearest free spot to the frame's top-left
-    /// moved by `offset`. Without room, right of the frame (or of the last
-    /// copy without room), `spacing_mm` apart, at the same height.
-    fn shift_for(&mut self, doc: &Document, g: ObjectId, offset: Vec2) -> Vec2 {
-        let Some(a) = doc.group_node(g).and_then(|n| n.auto_arrange.as_ref()) else {
-            return offset;
-        };
-        let f = a.frame;
+    /// How far the copy of an Auto-arrange group with the frame `frame`
+    /// and the spacing `spacing_mm` moves: the frame's top-left goes to
+    /// the nearest free spot to the frame's top-left moved by `offset`.
+    /// Without room, right of the frame (or of the last copy of that
+    /// frame without room), `spacing_mm` apart, at the same height.
+    pub(crate) fn shift_for_frame(&mut self, frame: Rect, spacing_mm: f64, offset: Vec2) -> Vec2 {
+        let f = frame;
         let spot = self.area.and_then(|area| {
             placement::nearest_free_spot(
                 area,
                 &self.taken,
                 f.size().to_vec2(),
-                a.spacing_mm,
+                spacing_mm,
                 f.origin() + offset,
             )
         });
         let to = spot.unwrap_or_else(|| {
-            let last = self.no_room.get(&g).copied().unwrap_or(f);
-            let at = Point::new(last.x1 + a.spacing_mm, f.y0);
-            self.no_room.insert(g, Rect::from_origin_size(at, f.size()));
+            let last = self
+                .no_room
+                .iter()
+                .find(|(of, _)| *of == f)
+                .map_or(f, |(_, last)| *last);
+            let at = Point::new(last.x1 + spacing_mm, f.y0);
+            let placed = Rect::from_origin_size(at, f.size());
+            match self.no_room.iter_mut().find(|(of, _)| *of == f) {
+                Some((_, last)) => *last = placed,
+                None => self.no_room.push((f, placed)),
+            }
             at
         });
         to - f.origin()

@@ -1,12 +1,24 @@
 //! The object clipboard: one per session, shared by every open document,
 //! never saved and not part of undo. `object.copy` and `object.cut` fill
-//! it (see `commands::clipboard`).
+//! it, `object.paste` inserts it (see `commands::clipboard`).
 
+use std::collections::{BTreeMap, BTreeSet};
+
+use flatcraft_core::auto_arrange::AutoArrange;
 use flatcraft_core::document::{Document, ObjectId};
-use kurbo::Rect;
+use flatcraft_core::nodes::GroupNode;
+use kurbo::{Rect, Vec2};
 
-use crate::commands::common_box;
+use crate::commands::object::FreeMat;
+use crate::commands::{common_box, placed_bounds_or_center, translate};
 use crate::cutgeom::Knife;
+
+/// The refusal of `object.paste` with an empty clipboard. The window shows
+/// the same text.
+pub const NOTHING_TO_PASTE: &str = "Nothing to paste yet. Copy or cut objects first.";
+
+/// The most steps a paste goes aside to find a spot no object has yet.
+const MAX_STEPS: u32 = 500;
 
 /// A frozen copy of the copied units (objects and whole groups), with
 /// their original ids, the document they came from and their box.
@@ -16,7 +28,6 @@ pub struct Clipboard {
     /// units, in document order. Each unit's own `parent` is `None`.
     pub(crate) content: Document,
     /// The copied units (objects and groups) in document order.
-    #[allow(dead_code, reason = "object.paste reads it")]
     pub(crate) units: Vec<ObjectId>,
     /// The id of the document they were copied or cut from (it may be
     /// closed by now).
@@ -93,6 +104,155 @@ impl Clipboard {
             count: self.count(),
             from_doc_id: self.from_doc_id,
         }
+    }
+}
+
+/// What [`insert`] added.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Inserted {
+    /// The new units, in the clipboard's order.
+    pub units: Vec<ObjectId>,
+    /// The new objects, in the clipboard's order.
+    pub leaves: Vec<ObjectId>,
+    /// (clipboard id, new id) of every object and group.
+    #[allow(dead_code, reason = "read when links among pasted objects are kept")]
+    pub pairs: Vec<(ObjectId, ObjectId)>,
+}
+
+/// Inserts the content of `clip` into `dst` with new ids, every object
+/// moved by `shift`, the new objects in front of the others. The units go
+/// into group `parent` (`None`: the top level); groups inside them come
+/// along as new groups. A copied Auto-arrange group keeps its settings:
+/// its frame moves by `shift`, and its `turned` and `overflow` lists name
+/// the new objects. A new object was never cut on its own. Links are not
+/// kept: a pasted object is no linked copy, and a pasted outline is a
+/// plain shape that stays where it is. `_same_doc` tells whether `clip`
+/// was taken from `dst`.
+pub(crate) fn insert(
+    dst: &mut Document,
+    clip: &Clipboard,
+    shift: Vec2,
+    parent: Option<ObjectId>,
+    _same_doc: bool,
+) -> Inserted {
+    let content = &clip.content;
+    let mut map = BTreeMap::new();
+    let mut pairs = Vec::new();
+    for id in content
+        .groups
+        .iter()
+        .map(|g| g.id)
+        .chain(content.objects.iter().map(|o| o.id))
+    {
+        let new_id = dst.take_id();
+        map.insert(id, new_id);
+        pairs.push((id, new_id));
+    }
+    // A unit's own parent is `None` in the clipboard; every other node's
+    // parent is a group in the clipboard.
+    let parent_of = |p: Option<ObjectId>| match p {
+        None => parent,
+        Some(p) => map.get(&p).copied(),
+    };
+    let remap = |ids: &[ObjectId]| -> Vec<ObjectId> {
+        ids.iter().filter_map(|c| map.get(c).copied()).collect()
+    };
+    for g in &content.groups {
+        dst.groups.push(GroupNode {
+            id: map[&g.id],
+            name: g.name.clone(),
+            parent: parent_of(g.parent),
+            rotation_deg: g.rotation_deg,
+            auto_arrange: g.auto_arrange.as_ref().map(|a| AutoArrange {
+                frame: a.frame + shift,
+                turned: remap(&a.turned),
+                overflow: remap(&a.overflow),
+                ..a.clone()
+            }),
+        });
+    }
+    let mut leaves = Vec::new();
+    for o in &content.objects {
+        let mut o = o.clone();
+        o.id = map[&o.id];
+        o.parent = parent_of(o.parent);
+        o.cut_alone = false;
+        o.link_group = None;
+        if o.offset.take().is_some() {
+            crate::offset::object::rebase(&mut o);
+        }
+        translate(&mut o, shift);
+        leaves.push(o.id);
+        dst.objects.push(o);
+    }
+    Inserted {
+        units: clip
+            .units
+            .iter()
+            .filter_map(|u| map.get(u).copied())
+            .collect(),
+        leaves,
+        pairs,
+    }
+}
+
+/// Where a paste with no place given goes: the smallest k from 0 to 500
+/// for which no object of `dst` has the box of a clipboard object moved by
+/// k times `step` (all four edges within 1e-6 mm). Returns k times `step`
+/// and k. A linked outline whose sources are all in the clipboard does not
+/// count (it follows them). When k > 0 and the clipboard holds an
+/// Auto-arrange group, the whole block moves so that the first such
+/// group's frame lands on the free spot of `area` nearest to the frame
+/// moved by k times `step`, as `object.duplicate` places a copy of one.
+pub(crate) fn paste_shift(
+    dst: &Document,
+    clip: &Clipboard,
+    step: Vec2,
+    knife: Knife,
+    area: Option<Rect>,
+) -> (Vec2, u32) {
+    let taken: Vec<Rect> = dst
+        .objects
+        .iter()
+        .map(|o| placed_bounds_or_center(o, knife))
+        .collect();
+    let content = &clip.content;
+    let in_clip: BTreeSet<ObjectId> = content.objects.iter().map(|o| o.id).collect();
+    let boxes: Vec<Rect> = content
+        .objects
+        .iter()
+        .filter(|o| {
+            !o.offset
+                .as_ref()
+                .is_some_and(|f| f.source_ids().iter().all(|s| in_clip.contains(s)))
+        })
+        .map(|o| placed_bounds_or_center(o, knife))
+        .collect();
+    let same = |a: Rect, b: Rect| {
+        (a.x0 - b.x0).abs() <= 1e-6
+            && (a.y0 - b.y0).abs() <= 1e-6
+            && (a.x1 - b.x1).abs() <= 1e-6
+            && (a.y1 - b.y1).abs() <= 1e-6
+    };
+    let k = (0..=MAX_STEPS)
+        .find(|k| {
+            let by = step * f64::from(*k);
+            boxes
+                .iter()
+                .all(|b| !taken.iter().any(|t| same(*b + by, *t)))
+        })
+        .unwrap_or(MAX_STEPS);
+    let by = step * f64::from(k);
+    if k == 0 {
+        return (by, k);
+    }
+    let auto = content.groups.iter().find_map(|g| g.auto_arrange.as_ref());
+    match auto {
+        Some(a) => {
+            let mut free = FreeMat::new(dst, area, knife);
+            (free.shift_for_frame(a.frame, a.spacing_mm, by), k)
+        }
+        None => (by, k),
     }
 }
 

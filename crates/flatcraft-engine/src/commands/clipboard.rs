@@ -1,11 +1,18 @@
-//! `object.copy` and `object.cut`: fill the session's object clipboard
-//! (see [`crate::clipboard`]).
+//! `object.copy` and `object.cut` fill the session's object clipboard,
+//! `object.paste` inserts it into the active document (see
+//! [`crate::clipboard`]).
 
+use flatcraft_core::document::ObjectId;
+use kurbo::{Point, Rect, Vec2};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::object::IdsParams;
-use super::{command, ids_json, knife_of, rect_json, resolve_units};
-use crate::clipboard::Clipboard;
+use super::object::{DUPLICATE_STEP_MM, IdsParams};
+use super::{
+    check_node, command, common_box, cutting_area, ids_json, knife_of, rect_json, resolve_units,
+};
+use crate::auto_group::NO_NESTING;
+use crate::clipboard::{Clipboard, NOTHING_TO_PASTE, insert, paste_shift};
 use crate::session::{CommandError, Origin, Session};
 
 /// The clipboard of the units that `ids` (or the selection) name, taken
@@ -51,7 +58,7 @@ command!(
     mutates: false,
     params: IdsParams,
     run: run_copy,
-    description: "Copies objects to the clipboard, for object.paste. The clipboard is one per session and shared by all open documents: a copy made in one document can be pasted into another. It is not saved and not part of undo, and each copy or cut replaces what it held. Ids work as in object.duplicate: a group id is the whole group with its nested groups, an object picked inside a group is only itself, and an empty ids list means the current selection. object.copy changes no document and records no undo step. Returns {count (objects copied), bounds_mm: {x0,y0,x1,y1} (their box together in mm, an Auto-arrange group by its frame)}. document.state shows the clipboard.",
+    description: "Copies objects to the clipboard, for object.paste. The clipboard is one per session and shared by all open documents: a copy made in one document can be pasted into another. It is not saved and not part of undo, and each copy or cut replaces what it held. Ids work as in object.duplicate: a group id is the whole group with its nested groups, an object picked inside a group is only itself (unless all of its group's objects are picked: then the whole group), and an empty ids list means the current selection. object.copy changes no document and records no undo step. Returns {count (objects copied), bounds_mm: {x0,y0,x1,y1} (their box together in mm, an Auto-arrange group by its frame)}. document.state shows the clipboard.",
 );
 
 command!(
@@ -61,5 +68,100 @@ command!(
     mutates: true,
     params: IdsParams,
     run: run_cut,
-    description: "Copies objects to the clipboard, as object.copy does, then deletes them from the document, in one undo step. The clipboard is one per session and shared by all open documents; it is not saved and not part of undo, so undo brings the objects back while the clipboard keeps them. Ids work as in object.duplicate: a group id is the whole group with its nested groups, an object picked inside a group is only itself, and an empty ids list means the current selection. Returns {count (objects cut), bounds_mm: {x0,y0,x1,y1} (their box together in mm, an Auto-arrange group by its frame), deleted: [id] (the objects deleted)}. See object.paste and document.state.",
+    description: "Copies objects to the clipboard, as object.copy does, then deletes them from the document, in one undo step. The clipboard is one per session and shared by all open documents; it is not saved and not part of undo, so undo brings the objects back while the clipboard keeps them. Ids work as in object.duplicate: a group id is the whole group with its nested groups, an object picked inside a group is only itself (unless all of its group's objects are picked: then the whole group), and an empty ids list means the current selection. Returns {count (objects cut), bounds_mm: {x0,y0,x1,y1} (their box together in mm, an Auto-arrange group by its frame), deleted: [id] (the objects deleted)}. See object.paste and document.state.",
+);
+
+/// The refusal of a paste that would put objects too far from the mat.
+const TOO_FAR: &str =
+    "The pasted objects would land more than 1 km from the mat. Paste them somewhere closer.";
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PasteParams {
+    /// true pastes exactly where the objects were copied or cut from (default false).
+    #[serde(default)]
+    pub in_place: bool,
+    /// Puts the top-left of the pasted block at this point [x, y] in mm (origin the 0,0 of the grid printed on the mat, y down). Not together with in_place.
+    #[schemars(inner(range(min = -1000000, max = 1000000)))]
+    pub at_mm: Option<[f64; 2]>,
+    /// The group the pasted objects join; leave out (or null) for the top level.
+    pub group_id: Option<u64>,
+}
+
+fn run_paste(s: &mut Session, p: PasteParams, _: Origin) -> Result<Value, CommandError> {
+    // Cheap: the shapes and sources are shared `Arc`s.
+    let Some(clip) = s.clipboard.clone() else {
+        return Err(CommandError::Refused(NOTHING_TO_PASTE.into()));
+    };
+    if p.in_place && p.at_mm.is_some() {
+        return Err(CommandError::InvalidParams(
+            "give in_place or at_mm, not both".into(),
+        ));
+    }
+    let at = match p.at_mm {
+        Some([x, y]) if x.is_finite() && y.is_finite() => Some(Point::new(x, y)),
+        Some(_) => {
+            return Err(CommandError::InvalidParams(
+                "at_mm must be two numbers".into(),
+            ));
+        }
+        None => None,
+    };
+    let parent = p.group_id.map(ObjectId);
+    let doc = &s.doc().document;
+    if let Some(g) = parent {
+        check_node(doc, g)?;
+        if doc.group_node(g).is_none() {
+            return Err(CommandError::InvalidParams(format!(
+                "{} is an object, not a group",
+                g.0
+            )));
+        }
+        // No Auto-arrange group inside another one.
+        let tree = doc.tree();
+        if tree.is_auto(g) || tree.auto_of(g).is_some() {
+            let held = clip.content.tree();
+            if clip.units.iter().any(|u| held.holds_auto(*u)) {
+                return Err(CommandError::Refused(NO_NESTING.into()));
+            }
+        }
+    }
+    let knife = knife_of(s);
+    let (shift, placed) = if let Some(at) = at {
+        (at - clip.bounds.origin(), "at")
+    } else if p.in_place {
+        (Vec2::ZERO, "same")
+    } else {
+        let [dx, dy] = DUPLICATE_STEP_MM;
+        let (shift, k) = paste_shift(doc, &clip, Vec2::new(dx, dy), knife, cutting_area(s).ok());
+        (shift, if k == 0 { "same" } else { "offset" })
+    };
+    let same_doc = clip.from_doc_id == s.doc().id();
+    let st = s.doc_mut();
+    let new = insert(&mut st.document, &clip, shift, parent, same_doc);
+    if new.leaves.iter().any(|id| {
+        st.document
+            .get(*id)
+            .is_some_and(|o| !o.placement_is_valid())
+    }) {
+        return Err(CommandError::Refused(TOO_FAR.into()));
+    }
+    st.selection = new.leaves.iter().copied().collect();
+    let bounds = common_box(&st.document, &new.units, knife).unwrap_or(Rect::ZERO);
+    Ok(json!({
+        "ids": ids_json(&new.units),
+        "objects": ids_json(&new.leaves),
+        "bounds_mm": rect_json(bounds),
+        "placed": placed,
+    }))
+}
+
+command!(
+    ObjectPaste,
+    id: "object.paste",
+    title: "Paste",
+    mutates: true,
+    params: PasteParams,
+    run: run_paste,
+    description: "Pastes what object.copy or object.cut put on the clipboard into the active document as new objects with new ids, in one undo step; the new objects become the selection. The clipboard is one per session, so this works in any open document: to paste into another one, make it active first with document.switch. The clipboard stays as it is and can be pasted again. Three places: in_place true (default false) pastes exactly where the objects were copied or cut from; at_mm [x, y] (mm, origin the 0,0 of the grid printed on the mat, y down) puts the top-left of the pasted block's box there; with neither, they land where they were unless an object of the active document already lies exactly there (the same box), then they step aside by [10, 10] mm, as often as needed (at most 500 steps), so a paste never lands on objects that are already there: a copy then paste steps aside, a cut then paste lands in place, and each further paste steps once more. When such a step is needed and the clipboard holds an Auto-arrange group (see group.auto_arrange), the whole block moves so that the group's frame lands on the nearest free spot of the cutting area instead, as object.duplicate places a copy of one. Giving both in_place and at_mm is refused. Groups come along as new groups, an Auto-arrange group with its settings and its frame, which moves with the block. An object copied on its own from inside a group is pasted on its own, as it looks. group_id puts the pasted objects and groups into that group (default: the top level); into an Auto-arrange group, the group then arranges them, so bounds_mm is where the block landed before that. An Auto-arrange group, or a group that holds one, cannot go into an Auto-arrange group or a group inside one: refused with \"An Auto-arrange group cannot go into another Auto-arrange group.\" and nothing changes. Pasted objects are no linked copies, and a pasted linked outline (see object.offset) is a plain shape with its current outline. With an empty clipboard it is refused with \"Nothing to paste yet. Copy or cut objects first.\" A paste that would put objects more than 1 km from the mat is refused and adds nothing. Returns {ids: [new id] (the new units: objects and groups, in the clipboard's order), objects: [new id] (every new object), bounds_mm: {x0,y0,x1,y1} (the pasted block's box, an Auto-arrange group by its frame), placed: same|offset|at (same: where they were, offset: stepped aside, at: at at_mm)}.",
 );
