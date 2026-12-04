@@ -522,7 +522,7 @@ pub const TOOLS: [Tool; 54] = [
         Icon::Paste,
         G::Edit,
         Small,
-        "Bring in what you copied or cut. It lands where it was, or a step to the side when that spot is taken, and comes in selected. Inside a group you opened, it joins that group.",
+        "Bring in what you copied or cut. It lands where it was, or a step to the side when that spot is taken, and comes in selected. Inside a group you opened, it joins that group; an Auto-arrange group then places it itself.",
     ),
     tool(
         "paste_in_place",
@@ -531,7 +531,7 @@ pub const TOOLS: [Tool; 54] = [
         Icon::Paste,
         G::Edit,
         Small,
-        "Paste exactly where the objects were, even on top of the originals. Handy to move a piece to the same spot in another project tab.",
+        "Paste exactly where the objects were, even on top of the originals. Handy to move a piece to the same spot in another project tab. Inside a group you opened, they join that group; an Auto-arrange group then places them itself.",
     ),
     tool(
         "paste_here",
@@ -540,7 +540,7 @@ pub const TOOLS: [Tool; 54] = [
         Icon::Paste,
         G::Edit,
         Small,
-        "Paste with the top-left corner of the objects at the spot you right-clicked.",
+        "Paste with the top-left corner of the objects at the spot you right-clicked. Inside a group you opened, they join that group; an Auto-arrange group then places them itself.",
     ),
     tool(
         "delete",
@@ -1289,10 +1289,15 @@ impl Tool {
             }
             // It needs the point of a right-click on the mat.
             Act::PasteHere => Some(super::clipboard::PASTE_HERE_NEEDS_A_SPOT),
-            Act::Paste | Act::PasteInPlace => snap
-                .clipboard
-                .is_none()
-                .then_some(flatcraft_engine::clipboard::NOTHING_TO_PASTE),
+            Act::Paste | Act::PasteInPlace => match snap.clipboard {
+                None => Some(flatcraft_engine::clipboard::NOTHING_TO_PASTE),
+                // The paste goes into the entered group, and no
+                // Auto-arrange group goes into another one.
+                Some(c) if c.holds_auto && super::auto_group::in_auto(snap, snap.entered) => {
+                    Some(flatcraft_engine::auto_group::NO_NESTING)
+                }
+                Some(_) => None,
+            },
             Act::Order(to) => {
                 if n == 0 {
                     Some(SELECT_FIRST)

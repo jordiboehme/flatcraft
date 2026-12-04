@@ -903,6 +903,23 @@ pub fn entered(snap: &Snapshot, st: &PrepareState) -> Option<u64> {
     .then_some(g.0)
 }
 
+/// Forgets the group the person entered in this document when it is gone,
+/// or when objects outside it are selected (Select All, an agent), so an
+/// undo or redo that empties the selection later never enters it again
+/// by itself. An empty selection keeps it: after a Cut inside the group,
+/// Paste goes back in.
+pub fn prune_entered(st: &mut PrepareState, snap: &Snapshot) {
+    let Some((doc, g)) = st.entered else {
+        return;
+    };
+    if doc == snap.doc_id && entered(snap, st).is_none() {
+        let gone = !snap.tree.is_group(flatcraft_core::document::ObjectId(g));
+        if gone || !snap.selection.is_empty() {
+            st.entered = None;
+        }
+    }
+}
+
 /// What a click on object `leaf` selects, and the group the person is in
 /// afterwards. A click picks the whole outermost group of the object, as
 /// one object. `deep` (a double-click, or Cmd-click on macOS and

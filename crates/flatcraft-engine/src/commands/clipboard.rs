@@ -120,10 +120,8 @@ fn run_paste(s: &mut Session, p: PasteParams, _: Origin) -> Result<Value, Comman
         }
         // No Auto-arrange group inside another one.
         let tree = doc.tree();
-        if tree.is_auto(g) || tree.auto_of(g).is_some() {
-            if clip.holds_auto() {
-                return Err(CommandError::Refused(NO_NESTING.into()));
-            }
+        if (tree.is_auto(g) || tree.auto_of(g).is_some()) && clip.holds_auto() {
+            return Err(CommandError::Refused(NO_NESTING.into()));
         }
     }
     let knife = knife_of(s);

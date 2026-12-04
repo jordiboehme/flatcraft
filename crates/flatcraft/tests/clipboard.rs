@@ -844,3 +844,150 @@ fn hidden_objects_off_the_mat_name_only_undo() {
         Some(tools::ONLY_HIDDEN_SELECTED)
     );
 }
+
+fn exec(s: &SharedSession, id: &str, params: serde_json::Value) -> serde_json::Value {
+    s.lock()
+        .unwrap()
+        .execute(id, params, flatcraft_engine::session::Origin::User)
+        .unwrap()
+}
+
+/// Two Auto-arrange groups (of a and b, and of c and d); the first is
+/// entered with a picked. Returns the groups and a.
+fn two_auto_groups(h: &mut AppHarness, s: &SharedSession, a: u64) -> (u64, u64) {
+    let b = square_at(s, 80.0);
+    let c = square_at(s, 160.0);
+    let d = square_at(s, 240.0);
+    let ga = exec(
+        s,
+        "group.auto_arrange",
+        serde_json::json!({ "ids": [a, b] }),
+    )["group_id"]
+        .as_u64()
+        .unwrap();
+    let gc = exec(
+        s,
+        "group.auto_arrange",
+        serde_json::json!({ "ids": [c, d] }),
+    )["group_id"]
+        .as_u64()
+        .unwrap();
+    let doc_id = s.lock().unwrap().doc().id();
+    app_mut(h).ui.prepare.entered = Some((doc_id, ga));
+    select(s, &[a]);
+    h.run_plan();
+    (ga, gc)
+}
+
+#[test]
+fn an_auto_arrange_group_never_pastes_into_an_entered_one() {
+    use flatcraft::ui::tools::Act;
+    let (_d, s, mut h, a) = rig();
+    let (ga, gc) = two_auto_groups(&mut h, &s, a);
+    copy(&s, &[gc]);
+    assert!(clipboard_info(&s).unwrap().holds_auto);
+    h.run_plan();
+    let sn = snap(&mut h);
+    assert_eq!(sn.entered, Some(ga));
+    let no_nesting = flatcraft_engine::auto_group::NO_NESTING;
+    for act in [Act::Paste, Act::PasteInPlace] {
+        assert_eq!(tools::by_act(act).blocked(&sn), Some(no_nesting), "{act:?}");
+    }
+    // The key says why and adds nothing.
+    let before = ids(&s);
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    assert_eq!(ids(&s), before);
+    let texts = toast_texts(&h);
+    assert!(texts.iter().any(|t| t == no_nesting), "{texts:?}");
+}
+
+#[test]
+fn a_plain_object_still_pastes_into_an_entered_auto_arrange_group() {
+    use flatcraft::ui::tools::Act;
+    let (_d, s, mut h, a) = rig();
+    let e = square_at(&s, 320.0);
+    two_auto_groups(&mut h, &s, a);
+    copy(&s, &[e]);
+    h.run_plan();
+    let sn = snap(&mut h);
+    for act in [Act::Paste, Act::PasteInPlace] {
+        assert_eq!(tools::by_act(act).blocked(&sn), None, "{act:?}");
+    }
+}
+
+#[test]
+fn paste_here_is_dimmed_with_its_reason_inside_an_entered_auto_arrange_group() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT as _;
+    use flatcraft::ui::context_menu::Item;
+    let (_d, s, mut h, a) = rig();
+    let (ga, gc) = two_auto_groups(&mut h, &s, a);
+    copy(&s, &[gc]);
+    h.run_plan();
+    // Empty mat, below the groups: the group stays entered.
+    let spot = kurbo::Point::new(150.0, 300.0);
+    let view = known_view(&mut h, spot);
+    right_click(&mut h, view.mm_to_screen(spot));
+    assert_eq!(snap(&mut h).entered, Some(ga));
+    for item in [Item::Paste, Item::PasteHere, Item::PasteInPlace] {
+        let name = item_name(item);
+        let node = h.get_by_role(Role::Menu).get_by_label(&name);
+        assert!(node.accesskit_node().is_disabled(), "{item:?}");
+    }
+}
+
+#[test]
+fn the_paste_cards_say_an_entered_auto_arrange_group_places_them() {
+    use flatcraft::ui::tools::Act;
+    for act in [Act::Paste, Act::PasteInPlace, Act::PasteHere] {
+        let card = tools::by_act(act).description;
+        assert!(card.contains("Auto-arrange group"), "{act:?}: {card}");
+    }
+}
+
+#[test]
+fn leaving_the_entered_group_by_selecting_outside_it_forgets_it() {
+    let (_d, s, mut h, a) = rig();
+    let b = square_at(&s, 80.0);
+    let c = square_at(&s, 160.0);
+    let out = square_at(&s, 240.0);
+    let g = exec(&s, "object.group", serde_json::json!({ "ids": [a, b, c] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let doc_id = s.lock().unwrap().doc().id();
+    app_mut(&mut h).ui.prepare.entered = Some((doc_id, g));
+    select(&s, &[a]);
+    h.run_plan();
+    assert_eq!(snap(&mut h).entered, Some(g));
+    // Select All, or an agent, picks objects outside the group.
+    select(&s, &[a, out]);
+    h.run_plan();
+    assert_eq!(app(&h).ui.prepare.entered, None);
+    // An undo that empties the selection does not bring it back.
+    select(&s, &[]);
+    h.run_plan();
+    assert_eq!(snap(&mut h).entered, None);
+}
+
+#[test]
+fn an_entered_group_that_is_gone_is_forgotten() {
+    let (_d, s, mut h, a) = rig();
+    let b = square_at(&s, 80.0);
+    let c = square_at(&s, 160.0);
+    let g = exec(&s, "object.group", serde_json::json!({ "ids": [a, b, c] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let doc_id = s.lock().unwrap().doc().id();
+    app_mut(&mut h).ui.prepare.entered = Some((doc_id, g));
+    select(&s, &[a]);
+    h.run_plan();
+    exec(&s, "object.ungroup", serde_json::json!({ "ids": [g] }));
+    select(&s, &[]);
+    h.run_plan();
+    assert_eq!(app(&h).ui.prepare.entered, None);
+    // Undo brings the group back, but not as the entered one.
+    exec(&s, "edit.undo", serde_json::json!({}));
+    select(&s, &[]);
+    h.run_plan();
+    assert_eq!(snap(&mut h).entered, None);
+}

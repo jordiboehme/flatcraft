@@ -2395,6 +2395,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     );
 
     let p = &mut app.ui.prepare;
+    super::canvas::prune_entered(p, &snap);
     snap.entered = super::canvas::entered(&snap, p);
     let selected: Vec<u64> = snap.selection.iter().copied().collect();
     snap.whole = Some(super::auto_group::whole_groups(&snap, &selected));

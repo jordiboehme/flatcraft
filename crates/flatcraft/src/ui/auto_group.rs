@@ -185,6 +185,15 @@ pub fn named_ids(snap: &Snapshot, ids: &[u64]) -> Vec<u64> {
     out
 }
 
+/// True when group `g` is an Auto-arrange group or lies in one, so no
+/// Auto-arrange group may go into it (`NO_NESTING`).
+pub fn in_auto(snap: &Snapshot, g: Option<u64>) -> bool {
+    g.is_some_and(|g| {
+        let g = ObjectId(g);
+        snap.tree.is_auto(g) || snap.tree.auto_of(g).is_some()
+    })
+}
+
 /// Why `act` cannot run on `ids` because of an Auto-arrange group, as the
 /// engine refuses it, or `None`.
 pub fn auto_refusal_for(snap: &Snapshot, act: Act, ids: &[u64]) -> Option<&'static str> {
