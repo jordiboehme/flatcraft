@@ -94,6 +94,7 @@ static ALL: &[&dyn Command] = &[
     &auto_group::GroupAutoCopy,
     &auto_group::GroupSetAutoArrange,
     &auto_group::GroupSetAutoCopy,
+    &auto_group::GroupMakePlain,
     &arrange::ArrangeAlign,
     &arrange::ArrangeDistribute,
     &arrange::ArrangeAuto,

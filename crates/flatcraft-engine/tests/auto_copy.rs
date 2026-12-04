@@ -885,7 +885,7 @@ fn the_kinds_refuse_each_others_commands() {
         &mut s,
         "group.set_auto_arrange",
         json!({ "group_id": g, "plain": true }),
-        copy_text.clone(),
+        format!("{g} is an Auto-copy group; turn it into a normal group with group.make_plain"),
     );
     says(
         &mut s,
@@ -1891,5 +1891,233 @@ fn circular_copies_of_a_whole_auto_copy_group_are_refused() {
         assert!(matches!(r, Err(CommandError::Refused(_))), "{r:?}");
         assert!(snapshot(&s) == doc, "linked {linked}: nothing changed");
         assert_eq!(undo_len(&s), steps);
+    }
+}
+
+/// Every object's transform, in document order.
+fn transforms(s: &Session) -> Vec<(u64, flatcraft_core::transform::Transform)> {
+    s.doc()
+        .document
+        .objects
+        .iter()
+        .map(|o| (o.id.0, o.transform))
+        .collect()
+}
+
+fn group_name(s: &Session, g: u64) -> String {
+    s.doc()
+        .document
+        .group_node(ObjectId(g))
+        .unwrap()
+        .name
+        .clone()
+}
+
+fn is_auto(s: &Session, g: u64) -> bool {
+    s.doc()
+        .document
+        .group_node(ObjectId(g))
+        .unwrap()
+        .auto_arrange
+        .is_some()
+}
+
+#[test]
+fn make_plain_keeps_every_copy_where_it_is() {
+    let d = dirs();
+    let mut s = session(&d);
+    // 30 x 10 in a frame 12 mm wide: every copy is turned by the group.
+    let a = rect(&mut s, "a", 200.0, 200.0, 30.0, 10.0);
+    let r = run(
+        &mut s,
+        "group.auto_copy",
+        json!({ "id": a, "frame": { "x": 0.0, "y": 0.0, "w": 12.0, "h": 100.0 }, "spacing_mm": 0.0 }),
+    );
+    let g = group_id(&r);
+    let m = members(&s, g);
+    assert_eq!(m.len(), 3);
+    assert_eq!(settings(&s, g).turned.len(), 3);
+    let name = group_name(&s, g);
+    let set = link_group(&s, a);
+    let before = transforms(&s);
+    let steps = undo_len(&s);
+    let out = run(&mut s, "group.make_plain", json!({ "group_id": g }));
+    assert_eq!(
+        out,
+        json!({ "group_id": g, "plain": true, "outside_frame": [] })
+    );
+    assert_eq!(undo_len(&s), steps + 1, "one undo step");
+    assert!(!is_auto(&s, g), "no auto value");
+    assert_eq!(group_name(&s, g), name);
+    assert_eq!(members(&s, g), m);
+    assert_eq!(transforms(&s), before, "every copy stays as it lies");
+    for id in &m {
+        assert_eq!(link_group(&s, *id), set, "{id} stays linked");
+    }
+    let st = state(&mut s);
+    assert_eq!(st["groups"][0]["id"], g);
+    assert!(st["groups"][0].get("auto_copy").is_none());
+    assert!(st["groups"][0].get("auto_arrange").is_none());
+    // A normal group: one member moves on its own, the others stay.
+    let one = m[1];
+    let was = unit_box(&s, one);
+    let others: Vec<Rect> = [m[0], m[2]].iter().map(|id| unit_box(&s, *id)).collect();
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [one], "dx_mm": 50.0 }),
+    );
+    let now = unit_box(&s, one);
+    assert!((now.x0 - was.x0 - 50.0).abs() < 1e-9, "{now:?}");
+    let still: Vec<Rect> = [m[0], m[2]].iter().map(|id| unit_box(&s, *id)).collect();
+    assert_eq!(still, others);
+    assert_eq!(members(&s, g), m, "nobody refills");
+    // Undo brings the Auto-copy group back.
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "edit.undo", json!({}));
+    assert!(settings(&s, g).copies.is_some());
+}
+
+#[test]
+fn make_plain_keeps_overflow_copies_under_the_frame() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 20.0, 20.0);
+    // 6 fit: 85 / 25 = 3 across, 60 / 25 = 2 down.
+    let g = group_id(&copy_group(
+        &mut s,
+        a,
+        Rect::new(0.0, 0.0, 80.0, 55.0),
+        Some(9),
+    ));
+    let waiting: Vec<u64> = settings(&s, g).overflow.iter().map(|o| o.0).collect();
+    assert_eq!(waiting.len(), 3);
+    assert!(!s.doc().document.overflow_leaves().is_empty());
+    let m = members(&s, g);
+    let boxes: Vec<Rect> = waiting.iter().map(|id| unit_box(&s, *id)).collect();
+    let before = transforms(&s);
+    let out = run(&mut s, "group.make_plain", json!({ "group_id": g }));
+    assert_eq!(out["group_id"], g);
+    assert_eq!(out["plain"], true);
+    assert_eq!(ids(&out["outside_frame"]), waiting);
+    assert_eq!(members(&s, g), m, "they stay in the group");
+    let now: Vec<Rect> = waiting.iter().map(|id| unit_box(&s, *id)).collect();
+    assert_eq!(now, boxes, "they stay where they wait");
+    assert_eq!(transforms(&s), before);
+    assert!(
+        s.doc().document.overflow_leaves().is_empty(),
+        "they are cut now"
+    );
+}
+
+#[test]
+fn make_plain_works_for_an_auto_arrange_group() {
+    let d = dirs();
+    let mut s = session(&d);
+    // a only fits turned; c does not fit at all and waits.
+    let a = rect(&mut s, "a", 200.0, 200.0, 30.0, 10.0);
+    let b = rect(&mut s, "b", 240.0, 200.0, 5.0, 5.0);
+    let c = rect(&mut s, "c", 260.0, 200.0, 40.0, 40.0);
+    let g = group_id(&run(
+        &mut s,
+        "group.auto_arrange",
+        json!({ "ids": [a, b, c], "frame": { "x": 50.0, "y": 50.0, "w": 15.0, "h": 40.0 }, "name": "Stickers" }),
+    ));
+    let a_turned = settings(&s, g).turned.contains(&ObjectId(a));
+    assert!(a_turned);
+    assert_eq!(settings(&s, g).overflow, vec![ObjectId(c)]);
+    let before = transforms(&s);
+    let steps = undo_len(&s);
+    let out = run(&mut s, "group.make_plain", json!({ "group_id": g }));
+    assert_eq!(
+        out,
+        json!({ "group_id": g, "plain": true, "outside_frame": [c] })
+    );
+    assert_eq!(undo_len(&s), steps + 1);
+    assert!(!is_auto(&s, g));
+    assert_eq!(group_name(&s, g), "Stickers");
+    assert_eq!(members(&s, g), vec![a, b, c]);
+    assert_eq!(transforms(&s), before, "a keeps its quarter turn");
+    assert!(s.doc().document.overflow_leaves().is_empty());
+    run(&mut s, "object.move", json!({ "ids": [b], "dx_mm": 30.0 }));
+    assert_eq!(transforms(&s)[0], before[0], "a stays");
+}
+
+#[test]
+fn make_plain_refuses_a_plain_group_or_an_object() {
+    let d = dirs();
+    let mut s = session(&d);
+    let x = rect(&mut s, "x", 0.0, 0.0, 10.0, 10.0);
+    let y = rect(&mut s, "y", 20.0, 0.0, 10.0, 10.0);
+    let plain = group_id(&run(&mut s, "object.group", json!({ "ids": [x, y] })));
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let g = group_id(&copy_group(&mut s, a, FRAME, Some(3)));
+    let copy = members(&s, g)[1];
+    for id in [plain, x, copy] {
+        refused_with(
+            &mut s,
+            "group.make_plain",
+            json!({ "group_id": id }),
+            flatcraft_engine::auto_group::NOT_AUTO,
+        );
+    }
+    assert!(matches!(
+        try_run(&mut s, "group.make_plain", json!({ "group_id": 99999 })),
+        Err(CommandError::NotFound(_))
+    ));
+}
+
+#[test]
+fn a_group_of_one_dissolves() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let g = group_id(&copy_group(&mut s, a, FRAME, Some(1)));
+    assert_eq!(members(&s, g), vec![a]);
+    let out = run(&mut s, "group.make_plain", json!({ "group_id": g }));
+    assert_eq!(
+        out,
+        json!({ "group_id": null, "plain": true, "outside_frame": [] })
+    );
+    assert!(s.doc().document.group_node(ObjectId(g)).is_none());
+    assert_eq!(s.doc().document.tree().parent(ObjectId(a)), None);
+}
+
+#[test]
+fn a_lone_turned_member_turns_back_when_its_group_dissolves() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 30.0, 10.0);
+    let g = group_id(&run(
+        &mut s,
+        "group.auto_copy",
+        json!({ "id": a, "frame": { "x": 0.0, "y": 0.0, "w": 12.0, "h": 100.0 }, "spacing_mm": 0.0, "count": 1 }),
+    ));
+    assert_eq!(settings(&s, g).turned, vec![ObjectId(a)]);
+    let centre = unit_box(&s, a).center();
+    run(&mut s, "group.make_plain", json!({ "group_id": g }));
+    let o = s.doc().document.get(ObjectId(a)).unwrap();
+    assert!(close(o.transform.rotation_deg, 0.0), "like after Ungroup");
+    let now = unit_box(&s, a).center();
+    assert!((now - centre).hypot() < 1e-9, "about its centre");
+}
+
+#[test]
+fn set_auto_arrange_plain_on_an_auto_copy_group_names_make_plain() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let g = group_id(&copy_group(&mut s, a, FRAME, Some(3)));
+    for p in [
+        json!({ "group_id": g, "plain": true }),
+        json!({ "group_id": g, "auto_arrange": null }),
+    ] {
+        let doc = snapshot(&s);
+        let e = try_run(&mut s, "group.set_auto_arrange", p).unwrap_err();
+        assert_eq!(
+            refusal(e),
+            format!("{g} is an Auto-copy group; turn it into a normal group with group.make_plain")
+        );
+        assert!(snapshot(&s) == doc);
     }
 }

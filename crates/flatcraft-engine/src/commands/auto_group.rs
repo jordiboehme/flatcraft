@@ -3,8 +3,9 @@
 //! and settings or turn it back into a plain group
 //! (`group.set_auto_arrange`); make a group that fills its frame with
 //! linked copies of one object or group (`group.auto_copy`), and change
-//! its count, frame and settings (`group.set_auto_copy`). The arranging
-//! itself is [`crate::auto_group::pass`].
+//! its count, frame and settings (`group.set_auto_copy`); turn either
+//! kind into a normal group (`group.make_plain`). The arranging itself is
+//! [`crate::auto_group::pass`].
 
 use flatcraft_core::auto_arrange::{
     Across, AutoArrange, AutoCopies, DEFAULT_SPACING_MM, Down, Layout, MAX_AUTO_COPIES,
@@ -21,7 +22,7 @@ use super::{
 };
 use crate::auto_group::copies::{self, ONE_UNIT, ONLY_OWN, TOO_MANY};
 use crate::auto_group::pass::{self, GroupArranged};
-use crate::auto_group::{NEEDS_OBJECTS, NO_NESTING};
+use crate::auto_group::{NEEDS_OBJECTS, NO_NESTING, NOT_AUTO, make_plain};
 use crate::cutgeom::Knife;
 use crate::session::{CommandError, Origin, Session};
 
@@ -444,8 +445,13 @@ fn run_set_auto_arrange(
         )));
     };
     if current.copies.is_some() {
+        let what = if p.plain || p.auto_arrange.is_some() {
+            "turn it into a normal group with group.make_plain"
+        } else {
+            "change it with group.set_auto_copy"
+        };
         return Err(CommandError::InvalidParams(format!(
-            "{} is an Auto-copy group; change it with group.set_auto_copy",
+            "{} is an Auto-copy group; {what}",
             g.0
         )));
     }
@@ -470,13 +476,7 @@ fn run_set_auto_arrange(
         ));
     }
     if p.plain || p.auto_arrange.is_some() {
-        let doc = &mut s.doc_mut().document;
-        if let Some(node) = doc.group_node_mut(g) {
-            node.auto_arrange = None;
-        }
-        // A plain group needs 2 members; one left alone dissolves.
-        doc.normalize_groups();
-        return Ok(json!({ "group_id": g.0, "plain": true }));
+        return Ok(plain_json(&mut s.doc_mut().document, g));
     }
     if !any_setting {
         return Err(CommandError::InvalidParams(
@@ -493,6 +493,15 @@ fn run_set_auto_arrange(
     Ok(arranged_json(g, &arranged))
 }
 
+/// Turns `g` into a normal group ([`make_plain`]) and gives the reply of
+/// `group.make_plain`: the group (null when it dissolved), `plain: true`
+/// and the units that waited outside the frame.
+fn plain_json(doc: &mut Document, g: ObjectId) -> Value {
+    let waiting = make_plain(doc, g);
+    let group = doc.group_node(g).map(|_| g.0);
+    json!({ "group_id": group, "plain": true, "outside_frame": ids_json(&waiting) })
+}
+
 command!(
     GroupSetAutoArrange,
     id: "group.set_auto_arrange",
@@ -500,7 +509,7 @@ command!(
     mutates: true,
     params: SetAutoArrangeParams,
     run: run_set_auto_arrange,
-    description: "Changes the frame or the settings of one Auto-arrange group (see group.auto_arrange; the window's Auto-arrange section and frame handles), in one undo step; the group arranges again at once. group_id is the group. Give any of frame {x, y, w, h} (mm, origin the 0,0 of the grid printed on the mat, x right, y down; w and h at least 1 mm, x and y within 1e6 mm), layout (pack or grid), across (left, centre, right or spread), down (top, middle, bottom or spread), spacing_mm (0 to 100), allow_turning and around_others; the others stay. Grid never turns objects: a member the group turned turns back about its box centre when the layout becomes grid or allow_turning becomes false. Values that are already set change nothing and record no undo step. Give auto_arrange: null (or plain: true, for clients that drop null values) and no setting to turn the group back into a plain group: the members stay where they are, and the ones the group turned turn back to their own angle; a plain group needs 2 members, so a group of one dissolves. Objects that do not fit wait in a row right under the frame and are not cut. Refused, and nothing changes, for: a group_id that is not an Auto-arrange group (an Auto-copy group names group.set_auto_copy, which changes it), no setting given, a setting together with auto_arrange: null or plain: true, an auto_arrange value other than null, and a frame that is too small or not usable. Returns {group_id, places: [{id, bounds_mm: {x0,y0,x1,y1}, turned}], overflow: [id]} as group.auto_arrange does, or {group_id, plain: true} after turning it off.",
+    description: "Changes the frame or the settings of one Auto-arrange group (see group.auto_arrange; the window's Auto-arrange section and frame handles), in one undo step; the group arranges again at once. group_id is the group. Give any of frame {x, y, w, h} (mm, origin the 0,0 of the grid printed on the mat, x right, y down; w and h at least 1 mm, x and y within 1e6 mm), layout (pack or grid), across (left, centre, right or spread), down (top, middle, bottom or spread), spacing_mm (0 to 100), allow_turning and around_others; the others stay. Grid never turns objects: a member the group turned turns back about its box centre when the layout becomes grid or allow_turning becomes false. Values that are already set change nothing and record no undo step. Give auto_arrange: null (or plain: true, for clients that drop null values) and no setting to turn the group into a normal group, like group.make_plain: the members stay exactly where they are, and the ones the group turned keep that angle as their own; objects that waited under the frame stay there, stay in the group and are cut again; a normal group needs 2 members, so a group of one dissolves, and its member turns back like after Ungroup. Objects that do not fit wait in a row right under the frame and are not cut. Refused, and nothing changes, for: a group_id that is not an Auto-arrange group (an Auto-copy group names group.set_auto_copy, which changes it, or group.make_plain when turning it off), no setting given, a setting together with auto_arrange: null or plain: true, an auto_arrange value other than null, and a frame that is too small or not usable. Returns {group_id, places: [{id, bounds_mm: {x0,y0,x1,y1}, turned}], overflow: [id]} as group.auto_arrange does, or {group_id (null when the group dissolved), plain: true, outside_frame: [id]} after turning it off, as group.make_plain does.",
 );
 
 /// Why a unit inside an Auto-arrange group cannot become an Auto-copy
@@ -740,4 +749,31 @@ command!(
     params: SetAutoCopyParams,
     run: run_set_auto_copy,
     description: "Changes the count, the frame or the settings of one Auto-copy group (see group.auto_copy; the window's Auto-copy section and frame handles), in one undo step; the group makes or removes copies and arranges them again at once. group_id is the group. count: how many units (copies) it holds, the source included, 1 to 500; null means as many as fit (at most 500); leave it out to keep the count. as_many_as_fit: true does the same as count: null, for clients that drop null values; not together with a number. Give any of frame {x, y, w, h} (mm, origin the 0,0 of the grid printed on the mat, x right, y down; w and h at least 1 mm, x and y within 1e6 mm), layout (pack or grid), across (left, centre, right or spread), down (top, middle, bottom or spread), spacing_mm (0 to 100), allow_turning and around_others; the others stay. Copies are added after the last one and removed from the last one, never the source; the copies that stay keep their ids. Grid never turns copies: a copy the group turned turns back when the layout becomes grid or allow_turning becomes false. Values that are already set change nothing and record no undo step. Copies that do not fit a set count wait in a row right under the frame and are not cut. Refused, and nothing changes, for: a group_id that is not an Auto-copy group (another kind of group names its own command, a plain group or an object names group.auto_copy), no setting given, a count together with as_many_as_fit, a count of 0 or above 500 (\"An Auto-copy group holds at most 500 copies.\"), and a frame that is too small or not usable. group.make_plain turns it into a normal group. Returns {group_id, members: [id], count, filled_to_limit, places: [{id, bounds_mm: {x0,y0,x1,y1}, turned}], overflow: [id]} as group.auto_copy does.",
+);
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MakePlainParams {
+    /// The Auto-arrange or Auto-copy group.
+    pub group_id: u64,
+}
+
+fn run_make_plain(s: &mut Session, p: MakePlainParams, _: Origin) -> Result<Value, CommandError> {
+    let g = ObjectId(p.group_id);
+    let doc = &s.doc().document;
+    check_node(doc, g)?;
+    if !doc.tree().is_auto(g) {
+        return Err(CommandError::Refused(NOT_AUTO.into()));
+    }
+    Ok(plain_json(&mut s.doc_mut().document, g))
+}
+
+command!(
+    GroupMakePlain,
+    id: "group.make_plain",
+    title: "Turn into a normal group",
+    mutates: true,
+    params: MakePlainParams,
+    run: run_make_plain,
+    description: "Turns one Auto-arrange group (see group.auto_arrange) or Auto-copy group (see group.auto_copy) into a normal group, in one undo step (the window's Turn into a normal group). group_id is the group. It keeps the group's id and name and keeps every member exactly where it is: a member the group turned by 90 degrees keeps that angle as its own, and copies stay linked. The group stops arranging and making copies, so its members can then be moved one by one, and nothing refills. Members that did not fit and waited in a row under the frame stay there and stay in the group; they are cut, exported and checked again. A normal group needs 2 members, so a group of one dissolves, and its member turns back like after Ungroup. To take a group apart instead, use object.ungroup. Refused, and nothing changes, for a group_id that is a normal group or an object (\"Select one Auto-arrange or Auto-copy group first.\"). Returns {group_id (null when the group dissolved), plain: true, outside_frame: [id] (the members that waited under the frame)}.",
 );

@@ -612,9 +612,11 @@ fn follow_frames(doc: &mut Document, before: &Document) {
 }
 
 /// Rule 2: every unit a group turned in `before` turns back by a quarter
-/// turn about its box centre when it left the group, the group is gone or
-/// no Auto-arrange group any more, or it is Grid now, or turning is off.
-/// It also leaves the group's `turned` list, so it never turns back twice.
+/// turn about its box centre when it left the group, the group is gone,
+/// or it is Grid now, or turning is off. A group that is still there as a
+/// normal group (turned into one) leaves the units still in it alone:
+/// their angle becomes their own. A turned unit also leaves the group's
+/// `turned` list, so it never turns back twice.
 fn turn_back(doc: &mut Document, before: &Document, knife: Knife) {
     let btree = before.tree();
     let tree = doc.tree();
@@ -624,7 +626,7 @@ fn turn_back(doc: &mut Document, before: &Document, knife: Knife) {
         };
         let g = bg.id;
         let all_back = match settings_of(doc, g) {
-            None => true,
+            None => !tree.is_group(g),
             Some(a) => a.layout == Layout::Grid || !a.allow_turning,
         };
         let keep_angle: Vec<ObjectId> = if tree.is_group(g) {

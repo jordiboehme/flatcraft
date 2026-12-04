@@ -31,6 +31,31 @@ pub const HOLDS_AUTO_SCALE: &str = "An Auto-arrange group can only be scaled on 
 /// Why an Auto-arrange group cannot be made: nothing is selected.
 pub const NEEDS_OBJECTS: &str = "Select one or more objects first.";
 
+/// Why "Turn into a normal group" does not apply: the group is no
+/// Auto-arrange or Auto-copy group, or the id is an object.
+pub const NOT_AUTO: &str = "Select one Auto-arrange or Auto-copy group first.";
+
+/// Turns the Auto-arrange or Auto-copy group `g` into a normal group: its
+/// settings go, so it neither arranges nor makes copies any more, and a
+/// group left with one member dissolves. Nothing moves: the units the
+/// group turned keep their angle (the pass's turn-back leaves the units
+/// of a group that is still there alone), and copies stay linked.
+/// Returns the units that waited in overflow; they stay where they wait
+/// and are cut again.
+pub(crate) fn make_plain(
+    doc: &mut flatcraft_core::document::Document,
+    g: flatcraft_core::document::ObjectId,
+) -> Vec<flatcraft_core::document::ObjectId> {
+    let waiting = doc
+        .group_node_mut(g)
+        .and_then(|n| n.auto_arrange.take())
+        .map(|a| a.overflow)
+        .unwrap_or_default();
+    // A normal group needs 2 members; one left alone dissolves.
+    doc.normalize_groups();
+    waiting
+}
+
 /// Why objects that do not fit their Auto-arrange group are not cut or
 /// exported, when they are all a selection holds.
 pub const OVERFLOW_ONLY: &str = "These objects don't fit their Auto-arrange group. Make the frame bigger, or take them out of the group.";

@@ -1248,11 +1248,11 @@ fn turned_group(s: &mut Session) -> (u64, u64, u64) {
 }
 
 #[test]
-fn turning_the_group_off_turns_members_back() {
+fn turning_the_group_off_keeps_members_as_they_lie() {
     let d = dirs();
     let mut s = session(&d);
     let (g, a, b) = turned_group(&mut s);
-    let centre = bounds(&s, a).center();
+    let a_box = bounds(&s, a);
     let b_box = bounds(&s, b);
     let steps = undo_len(&s);
     let out = run(
@@ -1260,13 +1260,16 @@ fn turning_the_group_off_turns_members_back() {
         "group.set_auto_arrange",
         json!({ "group_id": g, "auto_arrange": null }),
     );
-    assert_eq!(out, json!({ "group_id": g, "plain": true }));
+    assert_eq!(
+        out,
+        json!({ "group_id": g, "plain": true, "outside_frame": [] })
+    );
     assert_eq!(undo_len(&s), steps + 1);
     let node = s.doc().document.group_node(ObjectId(g)).unwrap();
     assert!(node.auto_arrange.is_none());
-    assert_eq!(rotation(&s, a), 0.0);
-    let now = bounds(&s, a).center();
-    assert!(close(now.x, centre.x, 1e-9) && close(now.y, centre.y, 1e-9));
+    // The quarter turn the group gave a becomes its own angle.
+    assert_eq!(rotation(&s, a), 90.0);
+    assert_eq!(bounds(&s, a), a_box);
     assert_eq!(bounds(&s, b), b_box);
     // The plain group no longer arranges: a member moves on its own.
     run(&mut s, "object.move", json!({ "ids": [b], "dx_mm": 30.0 }));
@@ -1336,7 +1339,7 @@ fn plain_true_turns_the_group_off_like_null() {
             .auto_arrange
             .is_none()
     );
-    assert_eq!(rotation(&s, a), 0.0);
+    assert_eq!(rotation(&s, a), 90.0, "a keeps the group's quarter turn");
     invalid(
         try_run(
             &mut s,
