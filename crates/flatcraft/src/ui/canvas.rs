@@ -1657,6 +1657,7 @@ pub fn show(
         st.drag.as_ref().and_then(auto_group::live_frame),
         t,
     );
+    auto_group::draw_drop_target(&painter, snap, &view, st.drag.as_ref(), t);
     // The handles of the selection would look draggable while picking.
     if !picking && let Some(r) = draw_selection(&painter, snap, st, rgb(selection_colour(mat_rgb)))
     {
@@ -3033,6 +3034,7 @@ fn pointer(
                     };
                     Some(Drag::Move {
                         doc_id,
+                        join: auto_group::drag_join(snap, &ids),
                         ids,
                         start: mm,
                         current: mm,
@@ -3114,14 +3116,11 @@ fn pointer(
                 current,
                 offset,
                 shapes: None,
+                join,
             }) => {
-                let d = current - start + offset;
-                if d.hypot() > 1e-9 {
-                    actions.push(Action::run(
-                        doc_id,
-                        "object.move",
-                        json!({ "ids": auto_group::named_ids(snap, &ids), "dx_mm": d.x, "dy_mm": d.y }),
-                    ));
+                let by = current - start + offset;
+                if let Some(a) = auto_group::move_release(snap, doc_id, &ids, &join, current, by) {
+                    actions.push(a);
                 }
             }
             Some(d @ Drag::Scale { .. }) => {
@@ -3223,6 +3222,7 @@ fn shape_move_drag(
         current: mm,
         offset: kurbo::Vec2::ZERO,
         shapes: Some(refs),
+        join: Default::default(),
     })
 }
 

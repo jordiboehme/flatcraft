@@ -826,3 +826,471 @@ fn keep_aspect_follows_the_scale_rules() {
     let lock = h.get_by_label("Keep aspect").rect().center();
     assert!(card_at(&mut h, lock, HOLDS_AUTO_SCALE));
 }
+
+// ---------------------------------------------------------------- the Auto-arrange section
+
+use flatcraft::ui::inspector::auto_group as section;
+use flatcraft::ui::inspector::tool_card;
+use flatcraft_engine::auto_group::overflow_note;
+use flatcraft_engine::commands::meta;
+
+/// The Auto-arrange value of group `g`.
+fn settings(s: &SharedSession, g: u64) -> flatcraft_core::auto_arrange::AutoArrange {
+    s.lock()
+        .unwrap()
+        .doc()
+        .document
+        .group_node(ObjectId(g))
+        .and_then(|n| n.auto_arrange.clone())
+        .expect("an Auto-arrange group")
+}
+
+/// The group `id` is in, if any.
+fn parent(s: &SharedSession, id: u64) -> Option<u64> {
+    s.lock()
+        .unwrap()
+        .doc()
+        .document
+        .tree()
+        .parent(ObjectId(id))
+        .map(|p| p.0)
+}
+
+/// Whether hovering the widget labelled `label` shows a card that holds
+/// `text`.
+fn hover_shows(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    let before = h.query_all_by_label_contains(text).count();
+    // The Layout tab has the name of the Layout row.
+    let at = h
+        .query_all_by_label(label)
+        .find(|n| n.accesskit_node().role() != Role::Tab)
+        .unwrap_or_else(|| panic!("no {label}"))
+        .rect()
+        .center();
+    h.hover_at(at);
+    h.run_plan();
+    h.run_plan();
+    let shown = h.query_all_by_label_contains(text).count() > before;
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    shown
+}
+
+/// Two squares in a group with room for both, selected whole.
+fn grouped(dir: &tempfile::TempDir) -> (SharedSession, [u64; 3], u64) {
+    let s = session(dir);
+    let [a, b, c] = squares(&s);
+    let g = make_group(&s, &[a, b], Rect::new(10.0, 10.0, 250.0, 90.0));
+    select(&s, &[a, b]);
+    (s, [a, b, c], g)
+}
+
+#[test]
+fn the_section_shows_for_a_selected_group_with_every_row_and_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, [_, _, c], _) = grouped(&dir);
+    let (mut h, _) = rig(&dir, s.clone());
+    common::wait_for_workers(&mut h);
+    assert!(
+        h.query_by_role_and_label(Role::Button, section::TITLE)
+            .is_some()
+    );
+    let rows = section::rows();
+    for (label, card) in &rows {
+        assert!(!card.contains("group."), "{label}: {card}");
+        assert!(!card.contains('\u{2014}'), "{label}: {card}");
+        assert!(hover_shows(&mut h, label, card), "{label} shows no card");
+    }
+    // Every row the engine's table has for the section's commands has
+    // its row and card here.
+    for m in meta::PARAMS
+        .iter()
+        .filter(|m| meta::SECTION_COMMANDS.contains(&m.command))
+    {
+        // `plain` turns the group back into a plain group: Ungroup and
+        // the group's own action do that in the window, not a row.
+        if m.command == "group.set_auto_arrange" && m.path == "plain" {
+            continue;
+        }
+        let (command, path) = m.same_as.unwrap_or((m.command, m.path));
+        let spec = tool_card::spec(command, path).unwrap();
+        assert!(spec.card.is_some(), "{command} {path}: no card text");
+        assert!(
+            rows.iter()
+                .any(|(l, card)| *l == spec.label && *card == tool_card::card_text(&spec)),
+            "{} {}: no row",
+            m.command,
+            m.path
+        );
+    }
+    for text in [
+        section::SECTION_CARD,
+        section::PACK_ONLY,
+        section::GRID_NO_TURN,
+    ] {
+        assert!(!text.contains("group."), "{text}");
+        assert!(!text.contains('\u{2014}'), "{text}");
+    }
+    // Another selection: no section.
+    select(&s, &[c]);
+    h.run_plan();
+    assert!(
+        h.query_by_role_and_label(Role::Button, section::TITLE)
+            .is_none()
+    );
+}
+
+#[test]
+fn rows_that_do_not_apply_are_dimmed_with_their_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, _, g) = grouped(&dir);
+    let (mut h, _) = rig(&dir, s.clone());
+    common::wait_for_workers(&mut h);
+    // Pack tight: Across and Down wait.
+    for label in ["Across", "Down"] {
+        assert!(common::prepare::disabled(&h, label), "{label}");
+        assert!(hover_shows(&mut h, label, section::PACK_ONLY), "{label}");
+    }
+    assert!(!common::prepare::disabled(&h, "Allow turning"));
+    // Grid: Allow turning waits.
+    exec(
+        &s,
+        "group.set_auto_arrange",
+        json!({ "group_id": g, "layout": "grid" }),
+    );
+    h.run_plan();
+    for label in ["Across", "Down"] {
+        assert!(!common::prepare::disabled(&h, label), "{label}");
+    }
+    assert!(common::prepare::disabled(&h, "Allow turning"));
+    assert!(hover_shows(&mut h, "Allow turning", section::GRID_NO_TURN));
+}
+
+#[test]
+fn a_change_in_the_section_is_one_step_and_rearranges() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, [a, b, _], g) = grouped(&dir);
+    let (mut h, _) = rig(&dir, s.clone());
+    common::wait_for_workers(&mut h);
+    let pick = |h: &mut AppHarness, combo: &str, choice: &str| {
+        h.get_by_role_and_label(Role::ComboBox, combo).click();
+        h.run_plan();
+        let item = h
+            .query_all_by_label(choice)
+            .rfind(|n| n.accesskit_node().role() != Role::ComboBox)
+            .unwrap_or_else(|| panic!("no {choice} in {combo}"))
+            .rect()
+            .center();
+        click_at(h, item);
+        h.run_plan();
+        common::wait_for_workers(h);
+    };
+    let steps = undo_len(&s);
+    pick(&mut h, "Layout", "Grid");
+    assert_eq!(undo_len(&s), steps + 1);
+    assert_eq!(
+        settings(&s, g).layout,
+        flatcraft_core::auto_arrange::Layout::Grid
+    );
+    // The same value again sends nothing.
+    pick(&mut h, "Layout", "Grid");
+    assert_eq!(undo_len(&s), steps + 1);
+    let before = (unit_box(&s, a), unit_box(&s, b));
+    pick(&mut h, "Across", "Spread");
+    assert_eq!(undo_len(&s), steps + 2);
+    assert_eq!(
+        settings(&s, g).across,
+        flatcraft_core::auto_arrange::Across::Spread
+    );
+    let after = (unit_box(&s, a), unit_box(&s, b));
+    assert_ne!(before, after, "the members found new places");
+    // The spacing: the same value is no step, out of range is refused.
+    common::prepare::type_into(&mut h, "Spacing", "5");
+    assert_eq!(undo_len(&s), steps + 2);
+    common::prepare::type_into(&mut h, "Spacing", "200");
+    h.key_press(Key::Escape);
+    h.run_plan();
+    assert_eq!(undo_len(&s), steps + 2);
+    assert_eq!(settings(&s, g).spacing_mm, 5.0);
+    common::prepare::type_into(&mut h, "Spacing", "8");
+    assert_eq!(undo_len(&s), steps + 3);
+    assert_eq!(settings(&s, g).spacing_mm, 8.0);
+    // A switch: one step.
+    h.get_by_label("Arrange around others").click();
+    h.run_plan();
+    assert_eq!(undo_len(&s), steps + 4);
+    assert!(!settings(&s, g).around_others);
+}
+
+#[test]
+fn the_overflow_line_says_how_many_do_not_fit() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, c] = squares(&s);
+    // Room for one square only.
+    let g = make_group(&s, &[a, b, c], Rect::new(10.0, 10.0, 75.0, 75.0));
+    select(&s, &[a, b, c]);
+    let (mut h, _) = rig(&dir, s.clone());
+    common::wait_for_workers(&mut h);
+    // The line, and the document check's card says it too.
+    assert!(
+        h.query_by_label(section::OVERFLOW_LABEL).is_some(),
+        "no overflow line"
+    );
+    assert!(h.query_all_by_label(&overflow_note(2)).count() >= 1);
+    assert!(hover_shows(
+        &mut h,
+        section::OVERFLOW_LABEL,
+        section::OVERFLOW_CARD
+    ));
+    // Room for all: the line goes.
+    exec(
+        &s,
+        "group.set_auto_arrange",
+        json!({ "group_id": g, "frame": { "x": 10.0, "y": 10.0, "w": 250.0, "h": 80.0 } }),
+    );
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    assert!(h.query_by_label(section::OVERFLOW_LABEL).is_none());
+}
+
+#[test]
+fn the_layers_list_marks_an_auto_arrange_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, [_, _, c], _) = grouped(&dir);
+    let d = import_square(&s);
+    exec(&s, "object.group", json!({ "ids": [c, d] }));
+    let (mut h, _) = rig(&dir, s.clone());
+    h.run_plan();
+    let icons = |h: &AppHarness, name: &str| {
+        h.query_all_by_role(Role::Image)
+            .filter(|n| n.accesskit_node().label().as_deref() == Some(name))
+            .count()
+    };
+    assert_eq!(icons(&h, "Auto-arrange group"), 1);
+    assert_eq!(icons(&h, "Group"), 1);
+}
+
+#[test]
+fn dropping_an_object_on_a_frame_joins_the_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, c] = squares(&s);
+    let frame = Rect::new(10.0, 10.0, 190.0, 90.0);
+    let g = make_group(&s, &[a, b], frame);
+    let (mut h, v) = rig(&dir, s.clone());
+    common::wait_for_workers(&mut h);
+    app_mut(&mut h).ui.prepare.snapping.on = false;
+    let steps = undo_len(&s);
+    let from = at(&v, 225.0, 45.0);
+    let to = at(&v, 170.0, 45.0);
+    hold_drag(&mut h, from, to);
+    // Over the frame: it is drawn solid, in the accent colour.
+    let accent = app(&h).tokens.accent_prepare;
+    let screen = v.rect_to_screen(frame);
+    let solid = common::painted(&h).into_iter().any(|sh| match sh {
+        egui::Shape::Rect(r) => {
+            r.stroke.color == accent
+                && (r.rect.min - screen.min).length() < 2.0
+                && (r.rect.max - screen.max).length() < 2.0
+        }
+        _ => false,
+    });
+    assert!(solid, "the frame under the pointer is not highlighted");
+    h.drop_at(to);
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    assert_eq!(undo_len(&s), steps + 1);
+    assert_eq!(parent(&s, c), Some(g));
+    let placed = unit_box(&s, c);
+    assert!(
+        frame.contains(placed.origin()) && frame.contains(kurbo::Point::new(placed.x1, placed.y1)),
+        "arranged inside the frame: {placed:?}"
+    );
+    assert!(settings(&s, g).overflow.is_empty());
+}
+
+#[test]
+fn dragging_a_member_out_of_the_frame_takes_it_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, _] = squares(&s);
+    let g = make_group(&s, &[a, b], Rect::new(10.0, 10.0, 150.0, 90.0));
+    select(&s, &[a]);
+    let (mut h, v) = rig(&dir, s.clone());
+    let doc = s.lock().unwrap().doc().id();
+    app_mut(&mut h).ui.prepare.entered = Some((doc, g));
+    app_mut(&mut h).ui.prepare.snapping.on = false;
+    common::wait_for_workers(&mut h);
+    let was = unit_box(&s, a);
+    let steps = undo_len(&s);
+    let from = at(&v, was.center().x, was.center().y);
+    let to = at(&v, was.center().x, was.center().y + 120.0);
+    drag(&mut h, from, to);
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    assert_eq!(undo_len(&s), steps + 1);
+    assert_eq!(parent(&s, a), None);
+    let now = unit_box(&s, a);
+    assert!(
+        near_rect(now, was + kurbo::Vec2::new(0.0, 120.0), 0.6),
+        "{now:?} {was:?}"
+    );
+}
+
+#[test]
+fn a_member_dropped_inside_the_frame_goes_back_to_its_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, _] = squares(&s);
+    let g = make_group(&s, &[a, b], Rect::new(10.0, 10.0, 150.0, 90.0));
+    select(&s, &[a]);
+    let (mut h, v) = rig(&dir, s.clone());
+    let doc = s.lock().unwrap().doc().id();
+    app_mut(&mut h).ui.prepare.entered = Some((doc, g));
+    common::wait_for_workers(&mut h);
+    let was = unit_box(&s, a);
+    let before = transforms(&s);
+    let steps = undo_len(&s);
+    let from = at(&v, was.center().x, was.center().y);
+    let to = at(&v, was.center().x + 20.0, was.center().y + 5.0);
+    drag(&mut h, from, to);
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    assert_eq!(undo_len(&s), steps);
+    assert_eq!(transforms(&s), before);
+    assert_eq!(parent(&s, a), Some(g));
+    assert!(app(&h).ui.prepare.drag.is_none());
+}
+
+#[test]
+fn a_base_shape_under_a_group_never_joins_by_a_drop() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    // A 200 mm base first, so it lies behind the squares.
+    let base = import_square(&s);
+    exec(
+        &s,
+        "object.scale",
+        json!({ "ids": [base], "width_mm": 200.0, "anchor": "top_left" }),
+    );
+    exec(
+        &s,
+        "object.move",
+        json!({ "ids": [base], "x_mm": 0.0, "y_mm": 0.0 }),
+    );
+    let [a, b, _] = squares(&s);
+    let frame = Rect::new(10.0, 10.0, 190.0, 150.0);
+    let r = exec(
+        &s,
+        "group.auto_arrange",
+        json!({
+            "ids": [a, b],
+            "around_others": false,
+            "frame": { "x": frame.x0, "y": frame.y0, "w": frame.width(), "h": frame.height() },
+        }),
+    );
+    let g = r["group_id"].as_u64().unwrap();
+    exec(&s, "object.select", json!({ "ids": [] }));
+    let (mut h, v) = rig(&dir, s.clone());
+    app_mut(&mut h).ui.prepare.snapping.on = false;
+    common::wait_for_workers(&mut h);
+    // A spot of the base in the frame that no square covers.
+    let squares: Vec<Rect> = [a, b].map(|id| unit_box(&s, id).inflate(3.0, 3.0)).to_vec();
+    let spot = (0..30)
+        .flat_map(|i| (0..30).map(move |j| (i, j)))
+        .map(|(i, j)| {
+            kurbo::Point::new(
+                frame.x0 + 3.0 + 5.0 * f64::from(i),
+                frame.y0 + 3.0 + 5.0 * f64::from(j),
+            )
+        })
+        .find(|p| {
+            frame.contains(*p + kurbo::Vec2::new(5.0, 0.0))
+                && !squares.iter().any(|b| b.contains(*p))
+        })
+        .expect("an empty spot");
+    let was = unit_box(&s, base);
+    let members = (unit_box(&s, a), unit_box(&s, b));
+    let steps = undo_len(&s);
+    drag(&mut h, at(&v, spot.x, spot.y), at(&v, spot.x + 5.0, spot.y));
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    assert_eq!(undo_len(&s), steps + 1);
+    assert_eq!(parent(&s, base), None, "the base joined the group");
+    assert!(
+        near_rect(unit_box(&s, base), was + kurbo::Vec2::new(5.0, 0.0), 0.6),
+        "the base moved by 5 mm"
+    );
+    assert_eq!((unit_box(&s, a), unit_box(&s, b)), members);
+    assert_eq!(settings(&s, g).frame, frame);
+}
+
+#[test]
+fn the_layers_list_refuses_to_nest_auto_arrange_groups() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, c] = squares(&s);
+    let g1 = make_group(&s, &[a, b], Rect::new(10.0, 10.0, 150.0, 90.0));
+    let d = import_square(&s);
+    exec(
+        &s,
+        "object.move",
+        json!({ "ids": [d], "dx_mm": 180.0, "dy_mm": 100.0 }),
+    );
+    let g2 = make_group(&s, &[c, d], Rect::new(190.0, 10.0, 320.0, 200.0));
+    let (mut h, _) = rig(&dir, s.clone());
+    common::wait_for_workers(&mut h);
+    let row = |h: &AppHarness, g: u64| {
+        let name = s
+            .lock()
+            .unwrap()
+            .doc()
+            .document
+            .group_node(ObjectId(g))
+            .unwrap()
+            .name
+            .clone();
+        h.get_by_label(&format!("{name}, group of 2 objects"))
+            .rect()
+            .center()
+    };
+    let (from, to) = (row(&h, g1), row(&h, g2));
+    let steps = undo_len(&s);
+    drag(&mut h, from, to);
+    h.run_plan();
+    assert_eq!(parent(&s, g1), None);
+    assert_eq!(undo_len(&s), steps);
+    let toasts: Vec<String> = app(&h).ui.toasts.iter().map(|t| t.text.clone()).collect();
+    assert!(toasts.iter().any(|t| t == NO_NESTING), "{toasts:?}");
+}
+
+#[test]
+fn a_member_dropped_on_another_frame_joins_that_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, c] = squares(&s);
+    let g1 = make_group(&s, &[a, b], Rect::new(10.0, 10.0, 150.0, 90.0));
+    let other = Rect::new(10.0, 120.0, 250.0, 200.0);
+    let g2 = make_group(&s, &[c], other);
+    select(&s, &[a]);
+    let (mut h, v) = rig(&dir, s.clone());
+    let doc = s.lock().unwrap().doc().id();
+    app_mut(&mut h).ui.prepare.entered = Some((doc, g1));
+    app_mut(&mut h).ui.prepare.snapping.on = false;
+    common::wait_for_workers(&mut h);
+    let was = unit_box(&s, a);
+    let steps = undo_len(&s);
+    drag(
+        &mut h,
+        at(&v, was.center().x, was.center().y),
+        at(&v, 200.0, 170.0),
+    );
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    assert_eq!(undo_len(&s), steps + 1);
+    assert_eq!(parent(&s, a), Some(g2));
+    assert_eq!(parent(&s, b), Some(g1));
+}

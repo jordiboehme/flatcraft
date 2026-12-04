@@ -109,6 +109,7 @@ fn the_outline_of_a_dragged_source_moves_along() {
         current: kurbo::Point::new(12.0, 5.0),
         offset: kurbo::Vec2::ZERO,
         shapes: None,
+        join: Default::default(),
     };
     let want = kurbo::Affine::translate((12.0, 5.0));
     assert_eq!(canvas::drag_preview(Some(&drag), &snap, o), Some(want));
@@ -120,6 +121,7 @@ fn the_outline_of_a_dragged_source_moves_along() {
         current: kurbo::Point::new(12.0, 5.0),
         offset: kurbo::Vec2::ZERO,
         shapes: None,
+        join: Default::default(),
     };
     assert_eq!(
         canvas::drag_preview(Some(&back), &snap, a),
@@ -421,6 +423,7 @@ fn an_outline_around_two_stays_put_when_only_one_of_them_is_dragged() {
         current: kurbo::Point::new(12.0, 5.0),
         offset: kurbo::Vec2::ZERO,
         shapes: None,
+        join: Default::default(),
     };
     let want = Some(kurbo::Affine::translate((12.0, 5.0)));
     // One of its two sources: it is made again at the drop.

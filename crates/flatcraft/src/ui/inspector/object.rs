@@ -39,6 +39,7 @@ use super::super::settings::{
 use super::super::theme::Tokens;
 use super::super::tools::{self, Act, AlignMode, AlignTo, Setting};
 use super::super::{Action, canvas, groups, keep_pick, metrics, report, ribbon};
+use super::auto_group;
 use super::blocks::{self, HintButton, SourceValue};
 use super::job;
 use super::offset;
@@ -305,6 +306,16 @@ pub fn panel(
         && let Some(o) = snap.selected().find(|o| o.is_outline())
     {
         offset::section(ui, snap, o, actions);
+    }
+    // One Auto-arrange group selected whole: its settings come first.
+    let ids: Vec<u64> = snap.selection.iter().copied().collect();
+    if let Some(g) = super::super::auto_group::whole_alone(snap, &ids)
+        && let Some(a) = snap
+            .tree
+            .group(flatcraft_core::document::ObjectId(g))
+            .and_then(|n| n.auto_arrange.as_ref())
+    {
+        auto_group::section(ui, snap, g, a, actions);
     }
     cut(ui, st, snap, actions);
     position(ui, st, snap, actions);

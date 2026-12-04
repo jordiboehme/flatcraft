@@ -285,6 +285,161 @@ pub fn frame_size_action(d: &Drag) -> Option<Action> {
     ))
 }
 
+// ---------------------------------------------------------------- drop to join, drag out
+
+/// What a move drag remembers for its drop: the Auto-arrange groups
+/// whose frame its objects overlapped when it began. An object never
+/// joins such a group by a drop, so a base shape under a group stays a
+/// base shape when it is nudged by mouse.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DragJoin {
+    pub start_frames: Vec<u64>,
+}
+
+/// Whether `a` and `b` share some area.
+fn overlaps(a: Rect, b: Rect) -> bool {
+    a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
+}
+
+/// The [`DragJoin`] of a move drag of `ids` that begins now: the frames
+/// the box of any of the objects overlaps.
+pub fn drag_join(snap: &Snapshot, ids: &[u64]) -> DragJoin {
+    let boxes: Vec<Rect> = ids
+        .iter()
+        .filter_map(|id| snap.object(*id)?.bounds())
+        .collect();
+    let start_frames = snap
+        .tree
+        .groups()
+        .iter()
+        .filter_map(|g| Some((g.id.0, g.auto_arrange.as_ref()?.frame)))
+        .filter(|(_, f)| boxes.iter().any(|b| overlaps(*b, *f)))
+        .map(|(g, _)| g)
+        .collect();
+    DragJoin { start_frames }
+}
+
+/// The Auto-arrange groups of the members among `ids`: the groups they
+/// lie in and do not hold whole (members picked inside their group).
+fn member_groups(snap: &Snapshot, ids: &[u64]) -> Vec<u64> {
+    let whole = whole_groups(snap, ids);
+    let mut out: Vec<u64> = Vec::new();
+    for id in ids {
+        if let Some(g) = snap.tree.auto_of(ObjectId(*id))
+            && !whole.contains(&g.0)
+            && !out.contains(&g.0)
+        {
+            out.push(g.0);
+        }
+    }
+    out
+}
+
+/// The shown Auto-arrange group whose frame holds `mm`, the topmost
+/// first.
+fn shown_frame_at(snap: &Snapshot, mm: Point) -> Option<u64> {
+    snap.tree
+        .groups()
+        .iter()
+        .rev()
+        .filter_map(|g| Some((g.id.0, g.auto_arrange.as_ref()?.frame)))
+        .filter(|(g, _)| {
+            snap.leaves_of(*g)
+                .iter()
+                .any(|l| snap.object(*l).is_some_and(|o| o.visible))
+        })
+        .find(|(_, f)| f.contains(mm))
+        .map(|(g, _)| g)
+}
+
+/// The Auto-arrange group a move drag of `ids` joins when it is let go
+/// with the pointer at `mm`: the group whose frame is under the pointer,
+/// unless the drag holds an Auto-arrange group (no nesting), the objects
+/// are in it already, or they overlapped its frame when the drag began.
+pub fn drop_target(snap: &Snapshot, ids: &[u64], join: &DragJoin, mm: Point) -> Option<u64> {
+    if !whole_groups(snap, ids).is_empty() {
+        return None;
+    }
+    let g = shown_frame_at(snap, mm)?;
+    let inside = ids
+        .iter()
+        .any(|id| snap.tree.within(ObjectId(*id), ObjectId(g)));
+    (!inside && !join.start_frames.contains(&g)).then_some(g)
+}
+
+/// [`drop_target`] of the drag `d`, if it is a move of objects.
+pub fn drag_target(snap: &Snapshot, d: &Drag) -> Option<u64> {
+    match d {
+        Drag::Move {
+            ids,
+            current,
+            join,
+            shapes: None,
+            ..
+        } => drop_target(snap, ids, join, *current),
+        _ => None,
+    }
+}
+
+/// What the release of a move drag of `ids` by `by` sends, with the
+/// pointer at `mm`:
+///
+/// - Objects outside Auto-arrange groups let go over a frame they may
+///   join ([`drop_target`]): they join it, moved by `by`.
+/// - Members picked inside their group, let go outside its frame: they
+///   leave it for the group around it (or the top level), moved by `by`,
+///   or join the frame under the pointer. Let go inside the frame: nothing,
+///   and they stay at their places.
+/// - Members of several groups, or members with other objects: nothing,
+///   and a toast says why.
+/// - Anything else: `object.move`.
+///
+/// Each is one step to undo. `None` when nothing moved.
+pub fn move_release(
+    snap: &Snapshot,
+    doc_id: u64,
+    ids: &[u64],
+    join: &DragJoin,
+    mm: Point,
+    by: kurbo::Vec2,
+) -> Option<Action> {
+    if by.hypot() <= 1e-9 {
+        return None;
+    }
+    let into = |group_id: Option<u64>| {
+        Action::run(
+            doc_id,
+            "object.move_to_group",
+            json!({ "ids": ids, "group_id": group_id, "moved_by_mm": [by.x, by.y] }),
+        )
+    };
+    let target = drop_target(snap, ids, join, mm);
+    let own = member_groups(snap, ids);
+    let Some(&g) = own.first() else {
+        return Some(match target {
+            Some(t) => into(Some(t)),
+            None => Action::run(
+                doc_id,
+                "object.move",
+                json!({ "ids": named_ids(snap, ids), "dx_mm": by.x, "dy_mm": by.y }),
+            ),
+        });
+    };
+    let alone = own.len() == 1
+        && ids
+            .iter()
+            .all(|id| snap.tree.auto_of(ObjectId(*id)) == Some(ObjectId(g)));
+    if !alone {
+        return Some(Action::Error(MEMBER_PLACED.into()));
+    }
+    if snap.frame_of(g).is_some_and(|f| f.contains(mm)) {
+        return None;
+    }
+    Some(into(
+        target.or_else(|| snap.tree.parent(ObjectId(g)).map(|p| p.0)),
+    ))
+}
+
 // ---------------------------------------------------------------- drawing
 
 /// The objects of group `g` that do not fit its frame.
@@ -361,6 +516,29 @@ pub fn draw_frames(
             canvas::dashed_rect(painter, view.rect_to_screen(f), stroke);
         }
     }
+}
+
+/// The frame a move drag would drop into, drawn solid in the accent
+/// colour.
+pub fn draw_drop_target(
+    painter: &egui::Painter,
+    snap: &Snapshot,
+    view: &CanvasView,
+    drag: Option<&Drag>,
+    t: &Tokens,
+) {
+    let Some(f) = drag
+        .and_then(|d| drag_target(snap, d))
+        .and_then(|g| snap.frame_of(g))
+    else {
+        return;
+    };
+    painter.rect_stroke(
+        view.rect_to_screen(f),
+        0.0,
+        Stroke::new(canvas::SELECTION_STROKE, t.accent_prepare),
+        egui::StrokeKind::Middle,
+    );
 }
 
 /// The objects that do not fit their frame: the did-not-fit look of the

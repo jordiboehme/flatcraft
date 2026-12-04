@@ -80,6 +80,9 @@ pub enum Drag {
         /// alone) when the drag began: the release changes only them, with
         /// `shape.*`, whatever the pick or the selection is by then.
         shapes: Option<Vec<flatcraft_core::shapes::ShapeRef>>,
+        /// The frames the objects overlapped when the drag began: a drop
+        /// never joins those groups (see `auto_group::move_release`).
+        join: super::auto_group::DragJoin,
     },
     /// A handle of the selection box. Several objects scale as one group
     /// (`object.scale` with `group`). See `canvas::Stretch`.

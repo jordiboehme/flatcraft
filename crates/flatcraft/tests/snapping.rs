@@ -476,6 +476,7 @@ fn move_offset(
         current: start + by,
         offset: kurbo::Vec2::ZERO,
         shapes: None,
+        join: Default::default(),
     });
     flatcraft::ui::canvas_snap::snap_move_drag(snap, &mut st, Modifiers::NONE);
     let Some(Drag::Move { offset, .. }) = st.drag else {
@@ -1336,6 +1337,7 @@ fn drawing_many_matches_stays_cheap() {
         current: kurbo::Point::ZERO,
         offset: kurbo::Vec2::ZERO,
         shapes: None,
+        join: Default::default(),
     });
     // 5000 candidates in a 100 x 50 block of 2 mm boxes.
     let candidates: Vec<Candidate> = (0..5000u64)

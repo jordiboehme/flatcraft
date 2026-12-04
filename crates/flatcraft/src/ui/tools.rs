@@ -2238,6 +2238,36 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
         "allow_turning",
         "Lets Arrange once turn objects by 90 degrees when that saves material. Leave it off for material with a direction: wood grain, glitter, brushed metal, or patterned or printed vinyl, where a turned piece would look different from its neighbours.",
     ),
+    (
+        "group.auto_arrange",
+        "layout",
+        "Pack tight fits the objects like Tetris and saves the most material. Grid puts them in rows, like text, for a tidy look.",
+    ),
+    (
+        "group.auto_arrange",
+        "across",
+        "Where each row sits in the frame: at the left, in the middle, at the right, or spread from edge to edge. With Spread the last row starts at the left, like the last line of a paragraph.",
+    ),
+    (
+        "group.auto_arrange",
+        "down",
+        "Where the rows sit in the frame: at the top, in the middle, at the bottom, or spread from top to bottom. Inside a row, each object lines up the same way.",
+    ),
+    (
+        "group.auto_arrange",
+        "spacing_mm",
+        "The gap between the objects, and between them and other objects on the mat.",
+    ),
+    (
+        "group.auto_arrange",
+        "allow_turning",
+        "Lets the group turn objects by 90 degrees when that fits more of them. Switch it off for material with a direction, like wood grain, a pattern or holographic vinyl.",
+    ),
+    (
+        "group.auto_arrange",
+        "around_others",
+        "On: the objects keep clear of everything else on the mat. Off: they ignore it, for example to sit on top of a base shape.",
+    ),
 ];
 
 /// The hover card of the tool card field `key` of `owner` (a command id,

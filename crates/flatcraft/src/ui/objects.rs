@@ -619,8 +619,10 @@ enum DropAt {
 /// part of a sibling's row goes right above or below it in the list (one
 /// `object.reorder` step); dropped on the middle of a group's row it goes
 /// into that group, and a row from another group dropped on an object's
-/// row goes into that object's group (`object.move_to_group`). Returns
-/// where a row held over it would land.
+/// row goes into that object's group (`object.move_to_group`). An
+/// Auto-arrange group, or a row that holds one, never goes into another
+/// one: the row stays and a toast says why. Returns where a row held over
+/// it would land.
 fn drag_and_drop(
     row: &egui::Response,
     snap: &Snapshot,
@@ -664,14 +666,31 @@ fn drag_and_drop(
             into.unwrap_or(DropAt::InFront)
         })
     };
-    let hover = row.dnd_hover_payload::<RowDrag>().and_then(|p| at(&p));
-    if let Some(p) = row.dnd_release_payload::<RowDrag>()
-        && let Some(drop) = at(&p)
-    {
+    // An Auto-arrange group (or a group that holds one) never goes into
+    // another one: the row stays, and the drop says why.
+    let target = if group { Some(me) } else { parent };
+    let nests = |p: &RowDrag| {
+        target.is_some_and(|g| {
+            let g = ObjectId(g);
+            (snap.tree.is_auto(g) || snap.tree.auto_of(g).is_some())
+                && p.ids.iter().any(|d| snap.tree.holds_auto(ObjectId(*d)))
+        })
+    };
+    let allowed = |p: &RowDrag| at(p).filter(|d| *d != DropAt::Into || !nests(p));
+    let hover = row.dnd_hover_payload::<RowDrag>().and_then(|p| allowed(&p));
+    if let Some(p) = row.dnd_release_payload::<RowDrag>() {
+        let Some(drop) = allowed(&p) else {
+            if at(&p) == Some(DropAt::Into) {
+                actions.push(Action::Error(
+                    flatcraft_engine::auto_group::NO_NESTING.into(),
+                ));
+            }
+            return hover;
+        };
         let (cmd, params) = match drop {
             DropAt::Into => (
                 "object.move_to_group",
-                json!({ "ids": p.ids, "group_id": if group { Some(me) } else { parent } }),
+                json!({ "ids": p.ids, "group_id": target }),
             ),
             DropAt::Behind => ("object.reorder", json!({ "ids": p.ids, "behind": me })),
             DropAt::InFront => ("object.reorder", json!({ "ids": p.ids, "in_front_of": me })),
@@ -823,7 +842,17 @@ fn group_row(
             .max_rect(text.shrink2(egui::vec2(0.0, 0.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| {
-            badge(ui, Icon::Group, "Group", t.text_dim);
+            if snap.tree.is_auto(flatcraft_core::document::ObjectId(id)) {
+                badge_with(
+                    ui,
+                    Icon::AutoArrangeGroup,
+                    super::auto_group::GROUP_TITLE,
+                    super::auto_group::GROUP_CARD,
+                    t.text_dim,
+                );
+            } else {
+                badge(ui, Icon::Group, "Group", t.text_dim);
+            }
             let colour = if quiet { t.text_dim } else { t.text };
             ui.add(
                 egui::Label::new(RichText::new(&name).color(colour))

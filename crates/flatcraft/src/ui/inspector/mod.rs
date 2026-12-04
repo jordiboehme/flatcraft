@@ -10,6 +10,7 @@
 //! The job line and the heading under it stay where they are when the
 //! selection changes, so the panel never jumps.
 
+pub mod auto_group;
 pub mod blocks;
 pub mod job;
 pub mod object;
