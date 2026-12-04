@@ -8,7 +8,7 @@ use common::RunPlan;
 use common::{AppHarness, app, app_mut, harness, import_square, session, to_prepare};
 use egui::{Key, Modifiers, ViewportCommand};
 use egui_kittest::kittest::Queryable as _;
-use flatcraft::ui::clipboard::{self, ClipKey, Route, route};
+use flatcraft::ui::clipboard::{self, ClipKey, Landed, Route, route};
 use flatcraft::ui::prepare::Snapshot;
 use flatcraft::ui::tools;
 use flatcraft_engine::clipboard::NOTHING_TO_PASTE;
@@ -554,13 +554,19 @@ fn a_paste_says_how_many_came_in_with_undo() {
     press(&mut h, Modifiers::COMMAND, Key::C);
     press(&mut h, Modifiers::COMMAND, Key::V);
     assert_eq!(ids(&s).len(), 4);
-    assert_eq!(clipboard::pasted_text(2, false), "Pasted 2 objects.");
-    assert_eq!(clipboard::pasted_text(1, false), "Pasted 1 object.");
+    assert_eq!(
+        clipboard::pasted_text(2, Landed::InView),
+        "Pasted 2 objects."
+    );
+    assert_eq!(
+        clipboard::pasted_text(1, Landed::InView),
+        "Pasted 1 object."
+    );
     let t = app(&h)
         .ui
         .toasts
         .iter()
-        .find(|t| t.text == clipboard::pasted_text(2, false))
+        .find(|t| t.text == clipboard::pasted_text(2, Landed::InView))
         .expect("the paste toast")
         .clone();
     let action = t.action.expect("an Undo");
@@ -588,14 +594,143 @@ fn a_paste_outside_the_view_says_how_to_find_it() {
     known_view(&mut h, kurbo::Point::new(5000.0, 5000.0));
     press(&mut h, CMD_SHIFT, Key::V);
     assert_eq!(ids(&s).len(), 2);
+    // Still on the mat: Zoom to fit shows it.
     let texts = toast_texts(&h);
     assert!(
-        texts.contains(&clipboard::pasted_text(1, true)),
+        texts.contains(&clipboard::pasted_text(1, Landed::OffView)),
         "{texts:?}"
     );
     assert_eq!(
-        clipboard::pasted_text(1, true),
-        "Pasted 1 object. They are outside the view: Zoom to fit shows them."
+        clipboard::pasted_text(1, Landed::OffView),
+        "Pasted 1 object. It landed outside the view: Zoom to fit shows it."
+    );
+    assert_eq!(
+        clipboard::pasted_text(2, Landed::OffView),
+        "Pasted 2 objects. They landed outside the view: Zoom to fit shows them."
+    );
+}
+
+/// Runs a Paste with `params` as the window does.
+fn paste_with(h: &mut AppHarness, s: &SharedSession, params: serde_json::Value) {
+    let doc = s.lock().unwrap().doc().id();
+    let ctx = h.ctx.clone();
+    app_mut(h).apply(
+        &ctx,
+        vec![flatcraft::ui::Action::run(doc, "object.paste", params)],
+    );
+}
+
+#[test]
+fn a_paste_off_the_mat_never_promises_zoom_to_fit() {
+    let (_d, s, mut h, id) = rig();
+    copy(&s, &[id]);
+    h.run_plan();
+    // Far off the mat, and out of the view.
+    paste_with(&mut h, &s, serde_json::json!({ "at_mm": [3000.0, 3000.0] }));
+    h.run_plan();
+    let texts = toast_texts(&h);
+    let want = clipboard::pasted_text(1, Landed::OffMat);
+    assert!(texts.contains(&want), "{texts:?}");
+    assert!(!want.contains("Zoom to fit"));
+    assert_eq!(
+        want,
+        "Pasted 1 object. It landed off the mat: Arrange once packs it onto the cutting area, or Undo takes it away."
+    );
+    // What it promises is true: Arrange once packs the pasted object
+    // (selected) onto the mat.
+    let new = selection(&s);
+    assert_eq!(new.len(), 1);
+    s.lock()
+        .unwrap()
+        .execute(
+            "arrange.auto",
+            serde_json::json!({ "ids": [] }),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap();
+    let b = bounds(&s, new[0]);
+    assert!(b["x1"].as_f64().unwrap() < 1000.0, "{b}");
+}
+
+#[test]
+fn no_view_no_claim_about_it() {
+    let (_d, s, mut h, id) = rig();
+    copy(&s, &[id]);
+    h.run_plan();
+    // Before the first Prepare frame the canvas has no rect.
+    app_mut(&mut h).ui.prepare.canvas_rect = egui::Rect::NOTHING;
+    paste_with(&mut h, &s, serde_json::json!({ "in_place": true }));
+    let texts = toast_texts(&h);
+    assert!(
+        texts.contains(&clipboard::pasted_text(1, Landed::InView)),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn a_paste_into_an_auto_arrange_group_makes_no_claim_about_the_view() {
+    let (_d, s, mut h, a) = rig();
+    let b = square_at(&s, 80.0);
+    let g = s
+        .lock()
+        .unwrap()
+        .execute(
+            "group.auto_arrange",
+            serde_json::json!({ "ids": [b] }),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap()["group_id"]
+        .as_u64()
+        .unwrap();
+    copy(&s, &[a]);
+    // Far away: the box before the arrange pass says nothing true.
+    known_view(&mut h, kurbo::Point::new(5000.0, 5000.0));
+    paste_with(
+        &mut h,
+        &s,
+        serde_json::json!({ "group_id": g, "at_mm": [6000.0, 6000.0] }),
+    );
+    h.run_plan();
+    let texts = toast_texts(&h);
+    assert!(
+        texts.contains(&clipboard::pasted_text(1, Landed::InView)),
+        "{texts:?}"
+    );
+}
+
+#[test]
+fn paste_here_never_reuses_an_old_point() {
+    use egui::accesskit::Role;
+    use flatcraft::ui::context_menu::Item;
+    let (_d, s, mut h, id) = rig();
+    copy(&s, &[id]);
+    h.run_plan();
+    let view = known_view(&mut h, kurbo::Point::new(100.0, 100.0));
+    right_click(&mut h, view.mm_to_screen(kurbo::Point::new(150.0, 130.0)));
+    assert!(app(&h).ui.prepare.context_at_mm.is_some());
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    // The menu of an Objects panel row has no point.
+    h.query_all_by_role_and_label(Role::Button, "square")
+        .next()
+        .expect("the row")
+        .click_secondary();
+    h.run_plan();
+    h.run_plan();
+    assert_eq!(app(&h).ui.prepare.context_at_mm, None);
+    let sn = snap(&mut h);
+    let st = &mut app_mut(&mut h).ui.prepare;
+    assert_eq!(
+        Item::PasteHere.why(&sn, st, &[]),
+        Some(clipboard::PASTE_HERE_NEEDS_A_SPOT)
+    );
+    let mut actions = Vec::new();
+    let ran = flatcraft::ui::context_menu::run_item(Item::PasteHere, &sn, st, &[], &mut actions);
+    assert!(!ran);
+    assert!(actions.is_empty());
+    // The ribbon row never has a point.
+    assert_eq!(
+        tools::by_id("paste_here").unwrap().blocked(&sn),
+        Some(clipboard::PASTE_HERE_NEEDS_A_SPOT)
     );
 }
 

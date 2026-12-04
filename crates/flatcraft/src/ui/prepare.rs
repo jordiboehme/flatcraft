@@ -1629,12 +1629,7 @@ impl OutlineLinks {
 impl Snapshot {
     /// The physical mat in app coordinates (the grid's 0,0 is the origin).
     pub fn mat_rect(&self, m: &Media) -> kurbo::Rect {
-        kurbo::Rect::new(
-            -m.grid.origin_x_mm,
-            -m.grid.origin_y_mm,
-            m.width_mm - m.grid.origin_x_mm,
-            m.height_mm - m.grid.origin_y_mm,
-        )
+        media_rect(m)
     }
 
     pub fn selected(&self) -> impl Iterator<Item = &ObjView> {
@@ -2008,6 +2003,16 @@ pub const INSET_BAND_CARD: &str = "This mat is not calibrated yet, so FlatCraft 
 
 /// Takes the snapshot. The lock is held only to copy what is needed;
 /// shapes that changed are rebuilt after it is released.
+/// The mat `m` as the canvas draws it, in app mm (0,0 the grid's 0,0).
+pub fn media_rect(m: &Media) -> kurbo::Rect {
+    kurbo::Rect::new(
+        -m.grid.origin_x_mm,
+        -m.grid.origin_y_mm,
+        m.width_mm - m.grid.origin_x_mm,
+        m.height_mm - m.grid.origin_y_mm,
+    )
+}
+
 pub fn snapshot(app: &mut FlatCraftApp, ctx: &egui::Context) -> Snapshot {
     snapshot_with(app, ctx, false)
 }

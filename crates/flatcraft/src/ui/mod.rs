@@ -2073,25 +2073,64 @@ impl FlatCraftApp {
     }
 
     /// After a paste into document `doc_id`: a toast that says how many
-    /// objects came in (and how to find them when they landed outside the
-    /// view), with an Undo while nothing else changed.
+    /// objects came in (and how to get to them when they landed outside
+    /// the view), with an Undo while nothing else changed.
     fn pasted(&mut self, doc_id: u64, result: &Value) {
         let n = result["objects"].as_array().map_or(0, Vec::len);
         let b = &result["bounds_mm"];
-        let off_view = match ["x0", "y0", "x1", "y1"].map(|k| b[k].as_f64()) {
-            [Some(x0), Some(y0), Some(x1), Some(y1)] => {
-                let p = &self.ui.prepare;
+        let unit_ids: Vec<u64> = result["ids"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+            .collect();
+        let (revision, mat, arranged) = {
+            let s = lock(&self.session);
+            let revision = s.doc_index(doc_id).ok().map(|i| s.docs[i].revision());
+            let job = &s.doc().document.job;
+            let mat = s
+                .profiles
+                .plotter_unchecked(&job.plotter_id)
+                .ok()
+                .and_then(|p| {
+                    flatcraft_engine::commands::effective_media(&p, job)
+                        .ok()
+                        .map(|(m, _)| prepare::media_rect(m))
+                });
+            // Pasted into an Auto-arrange group, the group placed them after
+            // `bounds_mm` was taken: no claim about where they are.
+            let tree = s.doc().document.tree();
+            let arranged = unit_ids.iter().any(|id| {
+                tree.auto_of(flatcraft_core::document::ObjectId(*id))
+                    .is_some()
+            });
+            (revision, mat, arranged)
+        };
+        let p = &self.ui.prepare;
+        let landed = match ["x0", "y0", "x1", "y1"].map(|k| b[k].as_f64()) {
+            // Before the canvas has drawn there is no view to compare with.
+            [Some(x0), Some(y0), Some(x1), Some(y1)]
+                if p.canvas_rect.is_positive() && !arranged =>
+            {
+                let pasted = kurbo::Rect::new(x0, y0, x1, y1);
                 let min = p.view.screen_to_mm(p.canvas_rect.min);
                 let max = p.view.screen_to_mm(p.canvas_rect.max);
-                x1 < min.x || x0 > max.x || y1 < min.y || y0 > max.y
+                let meets = |r: kurbo::Rect| {
+                    pasted.x1 >= r.x0 && pasted.x0 <= r.x1 && pasted.y1 >= r.y0 && pasted.y0 <= r.y1
+                };
+                if meets(kurbo::Rect::from_points(min, max)) {
+                    clipboard::Landed::InView
+                } else {
+                    match mat {
+                        Some(m) if meets(m) => clipboard::Landed::OffView,
+                        Some(_) => clipboard::Landed::OffMat,
+                        None => clipboard::Landed::InView,
+                    }
+                }
             }
-            _ => false,
+            _ => clipboard::Landed::InView,
         };
-        let revision = {
-            let s = lock(&self.session);
-            s.doc_index(doc_id).ok().map(|i| s.docs[i].revision())
-        };
-        let toast = Toast::info(clipboard::pasted_text(n, off_view));
+        let toast = Toast::info(clipboard::pasted_text(n, landed));
         self.toast(match revision {
             Some(revision) => toast.with_action(toasts::ToastAction::Undo {
                 doc_id,

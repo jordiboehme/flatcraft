@@ -27,18 +27,34 @@ pub const INSIDE: &str = "Cut, copy and paste work on whole objects. Leave the o
 pub const PASTE_HERE_NEEDS_A_SPOT: &str =
     "Right-click the mat where the objects should go, then pick Paste here.";
 
-/// The toast after a paste of `n` objects; `off_view` when none of them
-/// is in the view, so it says how to find them.
-pub fn pasted_text(n: usize, off_view: bool) -> String {
-    let mut text = if n == 1 {
-        "Pasted 1 object.".to_string()
+/// Where pasted objects landed, for the toast.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Landed {
+    /// In the view, or nothing better to say.
+    InView,
+    /// Outside the view but on the mat: Zoom to fit shows them.
+    OffView,
+    /// Off the mat, where Zoom to fit does not reach.
+    OffMat,
+}
+
+/// The toast after a paste of `n` objects; for objects outside the view
+/// it says how to get to them.
+pub fn pasted_text(n: usize, landed: Landed) -> String {
+    let (text, they, them) = if n == 1 {
+        ("Pasted 1 object.".to_string(), "It", "it")
     } else {
-        format!("Pasted {n} objects.")
+        (format!("Pasted {n} objects."), "They", "them")
     };
-    if off_view {
-        text.push_str(" They are outside the view: Zoom to fit shows them.");
+    match landed {
+        Landed::InView => text,
+        Landed::OffView => {
+            format!("{text} {they} landed outside the view: Zoom to fit shows {them}.")
+        }
+        Landed::OffMat => format!(
+            "{text} {they} landed off the mat: Arrange once packs {them} onto the cutting area, or Undo takes {them} away."
+        ),
     }
-    text
 }
 
 /// The `object.paste` of a Paste: where the objects were (or a step aside),
