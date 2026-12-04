@@ -295,6 +295,7 @@ fn every_prepare_key_does_what_the_shortcuts_page_says() {
             // Inside the one selected object, nothing picked.
             Key::Enter => assert!(app(&h).ui.prepare.inside.is_some(), "{who}"),
             Key::L => assert_eq!(app(&h).ui.prepare.select_tool, SelectTool::Lasso, "{who}"),
+            Key::T => assert!(app(&h).ui.prepare.text_tool, "{who}"),
             // From the Lasso tool back to Select.
             Key::V => {
                 app_mut(&mut h).ui.prepare.select_tool = SelectTool::Lasso;
@@ -786,7 +787,7 @@ fn the_shortcuts_page_lists_going_inside_and_out() {
         .unwrap();
     assert_eq!(
         esc.what,
-        "Close the panel, cancel the lasso, go back to the Select tool, leave the object, leave the group, or clear the selection"
+        "Close the panel, cancel the lasso, stop typing a text and go back to selecting, leave the Text tool, go back to the Select tool, leave the object, leave the group, or clear the selection"
     );
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, session(&dir), false);

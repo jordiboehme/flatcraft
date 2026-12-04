@@ -81,6 +81,12 @@ const _: fn() = || {
     ok::<FontLibrary>();
 };
 
+impl std::fmt::Debug for FontLibrary {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FontLibrary").finish_non_exhaustive()
+    }
+}
+
 struct Inner {
     state: Mutex<State>,
     ready: Condvar,

@@ -1433,8 +1433,21 @@ pub fn show(
         }
     }
     let framing = st.frame_tool.is_some();
-    let picking = st.keep_pick.is_some() || framing;
-    if framing {
+    let typing_tool = st.text_tool;
+    let picking = st.keep_pick.is_some() || framing || typing_tool;
+    if typing_tool {
+        // The Text tool owns the pointer: a click places the text; the
+        // view still pans and zooms.
+        let (wheels, zoom, hover) = ui.input(|i| {
+            (
+                wheel_events(&i.raw.events),
+                i.zoom_delta(),
+                i.pointer.hover_pos(),
+            )
+        });
+        scroll(&resp, &mut st.view, wheels, zoom, hover);
+        super::text_edit::tool_pointer(ui, &resp, st);
+    } else if framing {
         // The frame tool owns the pointer: a drag draws the frame, a
         // click takes the suggestion; the view still pans and zooms.
         let (wheels, zoom, hover) = ui.input(|i| {
@@ -1558,8 +1571,10 @@ pub fn show(
     } else if !picking
         && st.show_kept_waste
         && matches!(cut.plan, Some(Err(_)))
-        // The frame tool's prompt takes the same corner: only one shows.
+        // The frame tool's prompt and the Text tool's hint take the
+        // same corner: only one shows.
         && st.frame_tool.is_none()
+        && !st.text_tool
     {
         painter.text(
             rect.left_top() + Vec2::splat(RULER + metrics::SPACE_8),
@@ -1695,6 +1710,8 @@ pub fn show(
     auto_group::draw_overflow(&painter, snap, &view, t.warn);
     if let Some(tool) = &st.frame_tool {
         auto_group::draw_tool(&painter, rect, &view, tool, t);
+    } else if st.text_tool {
+        super::text_edit::draw_hint(&painter, rect, t);
     }
     // The live copy count of an Auto-copy frame, next to the pointer.
     if let Some(text) = &snap.copy_badge

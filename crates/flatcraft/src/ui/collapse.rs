@@ -21,8 +21,8 @@
 //! | 3..  | every other group, right to left (keep groups too) | Icons |
 //! | then | every other movable group, right to left | Tile |
 //!
-//! The Layout tab (Files, Edit, Position and size (keep), Transform and
-//! Arrange) has its own order:
+//! The Layout tab (Files, Create, Edit, Position and size (keep),
+//! Transform and Arrange) has its own order:
 //!
 //! | step | group | goes to |
 //! |------|-------|---------|
@@ -31,12 +31,14 @@
 //! | 4    | Position and size | Icons |
 //! | 5, 6 | Edit, Files | Icons |
 //! | 7..9 | Edit, Transform, Files | Tile |
+//! | 10, 11 | Create | Icons, Tile |
 //!
 //! So the group that is the least used folds first (Arrange's one-click
 //! helpers are also on the context menu and the keys, Edit's Duplicate
 //! and Delete have keys), Transform with its Each object switch stays on
-//! the bar longest, and a group at the left keeps its labels longest. The
-//! View tab folds like [`steps`].
+//! the bar longest, and a group at the left keeps its labels longest.
+//! Create, with its few big buttons, folds last. The View tab folds like
+//! [`steps`].
 //!
 //! The widths are measured from what was drawn, never guessed, and a
 //! tile's width comes from the function that sizes the tile: a level that

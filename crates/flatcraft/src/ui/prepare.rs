@@ -502,6 +502,10 @@ pub struct PrepareState {
     /// The frame tool of "Auto-arrange group": it waits for a frame on
     /// the mat.
     pub frame_tool: Option<super::auto_group::FrameTool>,
+    /// The Text tool is on: a click on the mat places a text, and the
+    /// canvas shows its hint and the text cursor
+    /// (`super::text_edit::TEXT_HINT`).
+    pub text_tool: bool,
     /// What a frame resize prepared when it began, for its document,
     /// group and revision: each frame of the drag only lays the members
     /// out again (see `Snapshot::frame_preview`).
@@ -713,6 +717,7 @@ impl Default for PrepareState {
             offset_preview: Default::default(),
             canvas_drawn: Default::default(),
             frame_tool: None,
+            text_tool: false,
             frame_prepared: None,
             copy_prepared: None,
         }
@@ -1370,6 +1375,8 @@ pub struct ObjView {
     /// It has shape edits (`Object::shapes`): moved, resized, turned or
     /// hidden shapes inside it.
     pub shape_edits: bool,
+    /// The words and their settings when it is a text.
+    pub text: Option<flatcraft_core::text::Text>,
 }
 
 impl ObjView {
@@ -1558,6 +1565,11 @@ pub struct Snapshot {
     /// Auto-copy group is drawn or resized: "12 copies" (see
     /// `copies::badge`, the count of the pass itself).
     pub copy_badge: Option<String>,
+    /// The session's fonts (a clone shares the one library): the caret
+    /// and the typed words are laid out with them.
+    pub fonts: flatcraft_import::text::library::FontLibrary,
+    /// The settings a new text starts with (`Session::text_defaults`).
+    pub text_defaults: flatcraft_engine::text::TextDefaults,
 }
 
 /// The links between linked outlines and their sources in a snapshot,
@@ -2093,6 +2105,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     // The frame tool belongs to Prepare: another workspace ends it.
     if !ask_cut {
         app.ui.prepare.frame_tool = None;
+        app.ui.prepare.text_tool = false;
     }
     let cut_view = &mut app.ui.prepare.cut_view;
     let landed = cut_view.poll(ctx);
@@ -2204,6 +2217,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 shapes: shape.counts,
                 shapes_pending,
                 shape_edits: o.shapes.is_some(),
+                text: o.text.clone(),
                 shape,
             });
         }
@@ -2410,6 +2424,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             whole: None,
             frame_preview,
             copy_badge,
+            fonts: s.fonts(),
+            text_defaults: s.text_defaults(),
         }
     };
     // The runner's jobs are read off the session lock, only when the

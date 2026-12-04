@@ -164,6 +164,10 @@ pub enum Icon {
     /// "Paste", "Paste in place" and "Paste here": an arrow out of a
     /// clipboard.
     Paste,
+    /// The Text tool and a text object: a letter T.
+    Text,
+    /// The "Create" group: a square with a plus.
+    Create,
 }
 
 macro_rules! svg {
@@ -173,7 +177,7 @@ macro_rules! svg {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 108] = [
+    pub const ALL: [Icon; 110] = [
         Icon::Import,
         Icon::Trace,
         Icon::Duplicate,
@@ -282,6 +286,8 @@ impl Icon {
         Icon::CutToClipboard,
         Icon::CopyToClipboard,
         Icon::Paste,
+        Icon::Text,
+        Icon::Create,
     ];
 
     /// The plain icon a framed "to the cutting area" icon is made from.
@@ -356,6 +362,8 @@ impl Icon {
             Icon::CutToClipboard => svg!("scissors-line-dashed"),
             Icon::CopyToClipboard => svg!("clipboard-copy"),
             Icon::Paste => svg!("clipboard-paste"),
+            Icon::Text => svg!("type"),
+            Icon::Create => svg!("square-plus"),
             Icon::RotateLeft => svg!("rotate-ccw"),
             Icon::ZoomActual => svg!("percent"),
             Icon::Copies => svg!("copy-plus"),

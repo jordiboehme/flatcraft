@@ -125,7 +125,7 @@ fn the_active_tab_touches_the_ribbon_panel() {
 }
 
 #[test]
-fn every_pinned_action_of_the_add_edit_and_files_groups_is_a_big_button() {
+fn every_pinned_action_of_the_files_create_and_edit_groups_is_a_big_button() {
     for width in WIDTHS {
         let dir = tempfile::tempdir().unwrap();
         let s = session(&dir);
@@ -136,7 +136,7 @@ fn every_pinned_action_of_the_add_edit_and_files_groups_is_a_big_button() {
         let mut seen = 0;
         for t in tools::TOOLS
             .iter()
-            .filter(|t| matches!(t.group, GroupId::Files | GroupId::Edit))
+            .filter(|t| matches!(t.group, GroupId::Files | GroupId::Create | GroupId::Edit))
         {
             let found: Vec<Rect> = h
                 .query_all_by_role(Role::Button)
@@ -155,9 +155,10 @@ fn every_pinned_action_of_the_add_edit_and_files_groups_is_a_big_button() {
             }
         }
         // At 900 pt groups may be tiles; at 1400 pt and wider every pin
-        // shows: Import, Trace and Reload, and the five Edit pins.
+        // shows: Import, Trace and Reload, Text and Test pattern, and the
+        // five Edit pins.
         if width >= 1400.0 {
-            assert_eq!(seen, 8, "{width}");
+            assert_eq!(seen, 10, "{width}");
         }
     }
 }

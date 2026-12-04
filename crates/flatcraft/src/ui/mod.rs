@@ -54,6 +54,7 @@ pub mod simulate;
 pub mod start_check;
 pub mod stencil_check;
 pub mod switcher;
+pub mod text_edit;
 pub mod theme;
 pub mod timeline;
 pub mod toasts;
@@ -4502,6 +4503,12 @@ fn prepare_keys(
         st.frame_tool = None;
         return;
     }
+    // Escape while the Text tool waits for its click leaves it: the
+    // canvas goes back to selecting, the selection stays.
+    if st.text_tool && help::pressed(ctx, help::PrepareKey::ClearSelection) {
+        text_edit::end_tool(st);
+        return;
+    }
     // Escape during a frame resize cancels it: the release commits
     // nothing, the selection stays.
     if matches!(st.drag, Some(prepare::Drag::FrameSize { .. }))
@@ -4553,6 +4560,15 @@ fn prepare_keys(
             && help::pressed(ctx, help::PrepareKey::ClearSelection))
     {
         st.select_tool = prepare::SelectTool::Select;
+        return;
+    }
+    // T starts the Text tool (not while a field has the keys: they
+    // returned above).
+    if help::pressed(ctx, help::PrepareKey::TextTool) {
+        let text = tools::by_act(tools::Act::Text);
+        if text.blocked(snap).is_none() {
+            text_edit::start_tool(st);
+        }
         return;
     }
     // Escape inside an object leaves it at once; the object stays

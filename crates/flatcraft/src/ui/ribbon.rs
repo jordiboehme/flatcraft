@@ -1203,6 +1203,7 @@ fn bar_groups<'a>(ui: &Ui, tab: RibbonTab) -> Vec<Group<Cx<'a>>> {
     tools::groups_of(tab)
         .map(|def| match def.id {
             GroupId::Files => g(def.id, |ui, m, cx| plain(ui, m, GroupId::Files, cx)),
+            GroupId::Create => g(def.id, |ui, m, cx| plain(ui, m, GroupId::Create, cx)),
             GroupId::Edit => g(def.id, |ui, m, cx| {
                 let extras = Extras {
                     inline: Some(select_toggle),

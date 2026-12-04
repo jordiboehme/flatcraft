@@ -38,12 +38,13 @@ fn the_ribbon_has_a_layout_tab_and_a_view_tab() {
 }
 
 #[test]
-fn the_groups_of_layout_run_files_edit_size_transform_arrange() {
+fn the_groups_of_layout_run_files_create_edit_size_transform_arrange() {
     let layout: Vec<GroupId> = tools::groups_of(RibbonTab::Layout).map(|g| g.id).collect();
     assert_eq!(
         layout,
         [
             GroupId::Files,
+            GroupId::Create,
             GroupId::Edit,
             GroupId::Size,
             GroupId::Transform,
@@ -89,6 +90,7 @@ fn pins_stay_with_their_groups() {
 fn each_action_is_in_its_group_in_order() {
     let ids = |g: GroupId| -> Vec<&str> { g.tools().map(|t| t.id).collect() };
     assert_eq!(ids(GroupId::Files), ["import", "trace", "reload", "export"]);
+    assert_eq!(ids(GroupId::Create), ["text", "test_pattern"]);
     assert_eq!(
         ids(GroupId::Edit),
         [
@@ -159,7 +161,7 @@ fn the_layout_fold_order_is_the_table() {
     // Arrange goes first (one-click helpers, also on the context menu and
     // the keys), so Transform, the fields and the labels of Edit and
     // Files stay longest. Edit (Duplicate and Delete have keys) becomes a
-    // tile before Transform.
+    // tile before Transform. Create, with its few big buttons, goes last.
     let names: Vec<&str> = tools::groups_of(RibbonTab::Layout)
         .map(|g| g.title)
         .collect();
@@ -179,6 +181,8 @@ fn the_layout_fold_order_is_the_table() {
             "Edit Collapsed",
             "Transform Collapsed",
             "Files Collapsed",
+            "Create Icons",
+            "Create Collapsed",
         ]
     );
     // Every group goes icon-only before it becomes a tile, and the steps
@@ -214,9 +218,9 @@ fn at_1400_pt_no_group_of_layout_is_folded() {
 
 #[test]
 fn arrange_folds_first() {
-    // Since the ribbon polish (Task 63c) the whole Layout tab fits at
-    // 1100 pt; at 1000 pt Arrange is its tile.
-    for (width, height) in [(900.0, 600.0), (1000.0, 900.0)] {
+    // The whole Layout tab, Create with its two big buttons included,
+    // fits at 1400 pt; at 1100 pt Arrange is its tile.
+    for (width, height) in [(900.0, 600.0), (1100.0, 900.0)] {
         let dir = tempfile::tempdir().unwrap();
         let s = session(&dir);
         let a = import_square(&s);
@@ -235,10 +239,12 @@ fn arrange_folds_first() {
             Mode::Collapsed,
             "{width}: Size is never a tile"
         );
-        if width == 1000.0 {
-            // Files keeps its labels; Edit keeps its buttons; Transform
-            // is one of the most used groups: it stays on the bar.
+        if width == 1100.0 {
+            // Files and Create keep their labels; Edit keeps its
+            // buttons; Transform is one of the most used groups: it
+            // stays on the bar.
             assert_eq!(mode(GroupId::Files), Mode::Full, "{width}: Files");
+            assert_eq!(mode(GroupId::Create), Mode::Full, "{width}: Create");
             assert_ne!(mode(GroupId::Edit), Mode::Collapsed, "{width}: Edit");
             assert_ne!(mode(GroupId::Transform), Mode::Collapsed, "{width}");
             let level = collapse::level(&h.ctx, ribbon::bar_id());
@@ -267,7 +273,7 @@ fn reload_is_in_the_files_group() {
     // Its own card, still.
     assert!(reload.description.contains("linked files"));
     // On the bar by default: Import, Trace and Reload; Export waits in
-    // the list. The test patterns start from Home only.
+    // the list. The test patterns start from Home and from Create.
     let pins = flatcraft_engine::prefs::default_ribbon_pins();
     let bar: Vec<&str> = GroupId::Files
         .tools()
@@ -317,8 +323,8 @@ fn there_is_no_linked_files_group() {
 fn reload_is_reachable_at_every_fold_level() {
     let reload = tools::by_id("reload").unwrap();
     let mut tile = false;
-    // 640 pt is below the smallest window, so every group is a tile.
-    for width in [1920.0, 1400.0, 1100.0, 1000.0, 900.0, 640.0] {
+    // 700 pt is below the smallest window, so every group is a tile.
+    for width in [1920.0, 1400.0, 1100.0, 1000.0, 900.0, 700.0] {
         let dir = tempfile::tempdir().unwrap();
         let s = session(&dir);
         let a = import_square(&s);
@@ -345,8 +351,8 @@ fn reload_is_reachable_at_every_fold_level() {
 #[test]
 fn snap_is_reachable_at_every_fold_level() {
     let mut tile = false;
-    // 640 pt is below the smallest window, so every group is a tile.
-    for width in [1920.0, 1400.0, 1100.0, 1000.0, 900.0, 640.0] {
+    // 700 pt is below the smallest window, so every group is a tile.
+    for width in [1920.0, 1400.0, 1100.0, 1000.0, 900.0, 700.0] {
         let dir = tempfile::tempdir().unwrap();
         let s = session(&dir);
         let a = import_square(&s);

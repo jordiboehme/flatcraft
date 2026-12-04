@@ -174,6 +174,36 @@ fn cards_show_the_description_of_actions_and_groups() {
 }
 
 #[test]
+fn the_create_group_has_big_buttons_with_their_cards() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = rig(&dir, s);
+    show_tab(&mut h, "Layout");
+    // Two big buttons of the same height as Import's.
+    let import = h.get_by_role_and_label(Role::Button, "Import").rect();
+    for t in tools::GroupId::Create.tools() {
+        assert_eq!(t.style, tools::Style::Big, "{}", t.id);
+        let name = t.button_name();
+        let b = h.get_by_role_and_label(Role::Button, &name);
+        assert_eq!(b.rect().height(), import.height(), "{}", t.id);
+        assert!(!b.accesskit_node().is_disabled(), "{}", t.id);
+    }
+    hover_button(&mut h, "Text");
+    h.get_by_label(tools::by_act(Act::Text).description);
+    hover_button(&mut h, "Test pattern");
+    h.get_by_label(tools::by_act(Act::TestPattern).description);
+    let group = tools::GroupId::Create.def();
+    hover_button(&mut h, group.title);
+    h.get_by_label(group.description);
+    // Its list has both rows.
+    h.get_by_role_and_label(Role::Button, "Create").click();
+    h.run_plan();
+    for t in tools::GroupId::Create.tools() {
+        h.get_by_label(&t.row_name());
+    }
+}
+
+#[test]
 fn unpinning_the_last_pin_leaves_the_group_as_a_tile_that_opens_the_list() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);

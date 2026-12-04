@@ -17,10 +17,12 @@ fn write(dir: &tempfile::TempDir, text: &str) {
 /// showed (Rectangular pattern now in Edit; Move / Copy, the quarter
 /// turns and both mirrors in Transform), Offset in Edit, Arrange once and
 /// Group for Arrange. The Files group shows Import, Trace and Reload.
-const NEW_INSTALL: [&str; 23] = [
+const NEW_INSTALL: [&str; 25] = [
     "import",
     "trace",
     "reload",
+    "text",
+    "test_pattern",
     "duplicate",
     "copies",
     "pattern.rectangular",

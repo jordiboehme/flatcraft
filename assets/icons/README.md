@@ -122,6 +122,8 @@ except the two files below.
 | Cut to clipboard | scissors-line-dashed |
 | Copy to the clipboard | clipboard-copy |
 | Paste, Paste in place, Paste here | clipboard-paste |
+| Text | type |
+| Create group | square-plus |
 
 The Align directions "to the cutting area" use the Align icons above. The app draws
 them smaller inside a dashed frame at render time; the files are not changed.

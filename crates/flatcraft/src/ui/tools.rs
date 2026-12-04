@@ -27,6 +27,7 @@ use flatcraft_engine::commands::group::ReorderTo;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GroupId {
     Files,
+    Create,
     Edit,
     Size,
     Transform,
@@ -55,14 +56,22 @@ const fn fold(icons: u8, tile: Option<u8>) -> Fold {
 }
 
 /// Every group, left to right on its tab.
-pub const GROUPS: [GroupDef; 8] = [
+pub const GROUPS: [GroupDef; 9] = [
     GroupDef {
         id: GroupId::Files,
         tab: RibbonTab::Layout,
         title: "Files",
         icon: Icon::FolderOpen,
-        description: "Bring designs onto the mat: SVG files (the drawing format most design apps save), pictures to trace, or the test sheet. An imported object stays linked to its file: change the file in another app, then Reload reads it again. Export saves your design as a file.",
+        description: "Bring designs onto the mat: SVG files (the drawing format most design apps save), pictures to trace. An imported object stays linked to its file: change the file in another app, then Reload reads it again. Export saves your design as a file.",
         fold: fold(6, Some(9)),
+    },
+    GroupDef {
+        id: GroupId::Create,
+        tab: RibbonTab::Layout,
+        title: "Create",
+        icon: Icon::Create,
+        description: super::text_edit::CREATE_CARD,
+        fold: fold(10, Some(11)),
     },
     GroupDef {
         id: GroupId::Edit,
@@ -214,6 +223,10 @@ pub enum Act {
     Trace,
     /// Opens the Export dialog, as File > Export... does.
     Export,
+    /// Starts the Text tool: a click on the mat places a text.
+    Text,
+    /// Adds the quick-check test pattern at the first free spot.
+    TestPattern,
     Duplicate,
     Copies,
     Delete,
@@ -394,7 +407,7 @@ use Style::{Big, Small};
 
 /// Every action, in the order of the ribbon and of the lists. The ids are
 /// `flatcraft_engine::prefs::RIBBON_PIN_IDS`, in the same order.
-pub const TOOLS: [Tool; 56] = [
+pub const TOOLS: [Tool; 58] = [
     tool(
         "import",
         Act::Import,
@@ -430,6 +443,24 @@ pub const TOOLS: [Tool; 56] = [
         G::Files,
         Big,
         super::export_dialog::MENU_HINT,
+    ),
+    tool(
+        "text",
+        Act::Text,
+        "Text",
+        Icon::Text,
+        G::Create,
+        Big,
+        super::text_edit::TEXT_CARD,
+    ),
+    tool(
+        "test_pattern",
+        Act::TestPattern,
+        "Test pattern",
+        Icon::TestPatterns,
+        G::Create,
+        Big,
+        super::text_edit::TEST_PATTERN_CARD,
     ),
     tool(
         "duplicate",
@@ -960,7 +991,7 @@ pub const TOOLS: [Tool; 56] = [
 /// the one accent part that tells what happens, in the accent colour.
 /// Every other child is ink. Every icon of an action, a group or a
 /// switch has an entry; the framed Align icons use their base icon's.
-pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 67] = [
+pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 69] = [
     (Icon::Import, &[2], &[0, 1]),
     // Like Import: the tray is paper, the arrow (out) the accent.
     (Icon::Export, &[2], &[0, 1]),
@@ -1048,6 +1079,10 @@ pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 67] = [
     (Icon::CopyToClipboard, &[], &[3, 4]),
     // The arrow comes out of the clipboard.
     (Icon::Paste, &[], &[0, 2]),
+    // The letter itself: its stem and its top bar.
+    (Icon::Text, &[], &[0, 1]),
+    // The square is the new piece of paper, the plus makes it.
+    (Icon::Create, &[0], &[1, 2]),
 ];
 
 /// The paper and accent children of `icon` (see [`ICON_ROLES`]); `None`
@@ -1166,6 +1201,7 @@ impl Tool {
             Act::Import => "object.import",
             Act::Trace => "object.retrace",
             Act::Export => "document.export",
+            Act::TestPattern => "tools.test_patterns",
             Act::Duplicate => "object.duplicate",
             Act::Copies | Act::RectangularPattern => "object.copies",
             Act::Delete => "object.delete",
@@ -1280,6 +1316,9 @@ impl Tool {
         }
         match self.act {
             Act::Export => super::export_dialog::menu_why(Some(snap)),
+            // Only one long command at a time; a missing free spot is the
+            // engine's refusal, shown as a toast.
+            Act::Text | Act::TestPattern => snap.busy.then_some(super::long::BUSY_CARD),
             Act::Import
             | Act::ZoomFit
             | Act::Zoom100
@@ -1439,6 +1478,15 @@ impl Tool {
                 }
             }
             Act::Export => push(actions, Action::ExportDialog { doc_id }),
+            Act::Text => super::text_edit::start_tool(st),
+            Act::TestPattern => push(
+                actions,
+                Action::run(
+                    doc_id,
+                    "tools.test_patterns",
+                    json!({ "place": "free_spot" }),
+                ),
+            ),
             Act::Duplicate => push(actions, ribbon::duplicate_action(doc_id, &named)),
             Act::Delete => {
                 if let Some(a) = ribbon::delete_action(snap, &named) {
