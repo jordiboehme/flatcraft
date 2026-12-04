@@ -420,7 +420,8 @@ fn two_groups_arrange_once_each_and_settle() {
     );
     // A's frame grows over B's side.
     let arranged = set(&mut s, a, |x| x.frame = Rect::new(20.0, 20.0, 160.0, 40.0));
-    assert_eq!(arranged.first(), Some(&ObjectId(a)));
+    // A's overflow row reaches B's side, so B arranges after A.
+    assert_eq!(arranged, vec![ObjectId(a), ObjectId(b)]);
     let unique: std::collections::BTreeSet<_> = arranged.iter().collect();
     assert_eq!(unique.len(), arranged.len(), "{arranged:?}");
     let mut all = member_boxes(&s, a);
@@ -583,6 +584,42 @@ fn a_member_the_group_turned_turns_back_when_it_leaves() {
         "{now:?} {centre:?}"
     );
     assert!(settings(&s, g).turned.is_empty());
+}
+
+#[test]
+fn switching_turning_off_turns_a_member_back_once() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 30.0, 10.0);
+    let b = rect(&mut s, "b", 240.0, 200.0, 5.0, 5.0);
+    let g = auto(
+        &mut s,
+        &[a, b],
+        AutoArrange::new(Rect::new(50.0, 50.0, 65.0, 90.0)),
+    );
+    assert_eq!(
+        s.doc()
+            .document
+            .get(ObjectId(a))
+            .unwrap()
+            .transform
+            .rotation_deg,
+        90.0
+    );
+    set(&mut s, g, |x| x.allow_turning = false);
+    assert_eq!(
+        s.doc()
+            .document
+            .get(ObjectId(a))
+            .unwrap()
+            .transform
+            .rotation_deg,
+        0.0
+    );
+    let x = settings(&s, g);
+    assert!(x.turned.is_empty());
+    // It no longer fits the frame unturned.
+    assert_eq!(x.overflow, vec![ObjectId(a)]);
 }
 
 #[test]
