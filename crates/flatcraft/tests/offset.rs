@@ -542,6 +542,7 @@ fn offset_sits_in_edit_after_circular_and_opens_its_card() {
             "offset",
             "edit_shapes",
             "break_apart",
+            "convert_to_paths",
             "cut",
             "copy",
             "paste",
