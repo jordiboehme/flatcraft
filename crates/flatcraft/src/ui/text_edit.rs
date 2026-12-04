@@ -568,6 +568,28 @@ pub fn start_on(
     st.typing = Some(t);
 }
 
+/// Starts typing in the selected text `id` with the caret at the end of
+/// its words (Enter). Like [`start_on`], a missing font gives its toast
+/// instead of a caret; while the fonts of this computer are still being
+/// looked for, nothing happens.
+pub fn start_at_end(st: &mut PrepareState, snap: &Snapshot, id: u64, actions: &mut Vec<Action>) {
+    let Some(o) = snap.object(id) else {
+        return;
+    };
+    let Some(text) = o.text.as_ref() else {
+        return;
+    };
+    if matches!(snap.fonts.try_find(&text.font), Lookup::Loading) {
+        return;
+    }
+    let c = o.transform.center_mm;
+    start_on(st, snap, id, [c.x, c.y], actions);
+    if let Some(t) = st.typing.as_mut().filter(|t| t.id == Some(id)) {
+        t.caret = t.words.len();
+        t.anchor = t.caret;
+    }
+}
+
 /// Ends typing: the last change is sent, and a text left with nothing to
 /// draw is removed in the same undo step (with a note on the letters the
 /// font lacks). A text that was never made leaves nothing behind.

@@ -2434,10 +2434,45 @@ fn edit_shapes_and_reload_are_dimmed_for_text() {
             "{item:?}"
         );
     }
-    // Enter does not go inside a text.
+    // Enter does not go inside a text: it types in it, at the end.
     press(&mut h, Modifiers::NONE, Key::Enter);
     settle(&mut h);
     assert!(app(&h).ui.prepare.inside.is_none());
+    let t = typing(&h).expect("Enter starts typing");
+    assert_eq!(t.id, Some(text));
+    assert_eq!(t.caret, "Hello".len());
+    letter(&mut h, 'x');
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    settle(&mut h);
+    assert_eq!(text_of(&s)["text"], "Hellox");
+}
+
+#[test]
+fn enter_on_a_text_with_a_missing_font_gives_the_toast() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let text = make_text(
+        &s,
+        "Hello",
+        50.0,
+        40.0,
+        json!({ "font": { "postscript_name": "IBMPlexMonoVar-Bold" } }),
+    );
+    // The fonts of the session lose the text's font.
+    s.lock().unwrap().set_fonts(FontLibrary::shipped());
+    let (mut h, _) = rig(&dir, s.clone());
+    select(&s, &[text]);
+    settle(&mut h);
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    settle(&mut h);
+    assert!(typing(&h).is_none());
+    assert!(app(&h).ui.prepare.inside.is_none());
+    let all = toasts(&h);
+    assert!(
+        all.iter()
+            .any(|t| t.contains("is not installed on this computer")),
+        "{all:?}"
+    );
 }
 
 #[test]
@@ -2481,6 +2516,129 @@ fn corner_drag(h: &mut AppHarness, s: &SharedSession, id: u64, factor: f64) {
     ));
     drag(h, from, to);
     settle(h);
+}
+
+/// Drags handle `handle` (0..4 corners, 4..8 sides: top, right,
+/// bottom, left) of the selection box to `factor` times its size about
+/// the opposite side or corner, keeping the shape.
+fn handle_drag(h: &mut AppHarness, handle: usize, factor: f64, px_per_mm: f32) {
+    app_mut(h).ui.prepare.fields.keep_aspect = true;
+    let snap = snap_of(h);
+    let b = flatcraft::ui::canvas::selection_box(&snap).unwrap();
+    let c = b.center();
+    let grip = [
+        (b.x0, b.y0),
+        (b.x1, b.y0),
+        (b.x1, b.y1),
+        (b.x0, b.y1),
+        (c.x, b.y0),
+        (b.x1, c.y),
+        (c.x, b.y1),
+        (b.x0, c.y),
+    ][handle];
+    let fixed = [
+        (b.x1, b.y1),
+        (b.x0, b.y1),
+        (b.x0, b.y0),
+        (b.x1, b.y0),
+        (c.x, b.y1),
+        (b.x0, c.y),
+        (c.x, b.y0),
+        (b.x1, c.y),
+    ][handle];
+    // Zoomed in, so the side handles show on a small text.
+    let rect = app(h).ui.prepare.canvas_rect;
+    let v = CanvasView {
+        offset: rect.center().to_vec2() - egui::vec2(c.x as f32, c.y as f32) * px_per_mm,
+        px_per_mm,
+    };
+    let p = &mut app_mut(h).ui.prepare;
+    p.view = v;
+    p.fit_pending = false;
+    h.run_plan();
+    let at = |x: f64, y: f64| v.mm_to_screen(kurbo::Point::new(x, y));
+    let from = at(grip.0, grip.1);
+    let to = at(
+        fixed.0 + factor * (grip.0 - fixed.0),
+        fixed.1 + factor * (grip.1 - fixed.1),
+    );
+    drag(h, from, to);
+    settle(h);
+}
+
+#[test]
+fn the_limits_cover_every_text_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let small = make_text(&s, "a", 20.0, 40.0, json!({ "size_mm": 2.0 }));
+    let big = make_text(&s, "b", 20.0, 450.0, json!({ "size_mm": 400.0 }));
+    let square = import_square(&s);
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    let snap = snap_of(&mut h);
+    let limits = |ids: &[u64]| flatcraft::ui::canvas::text_limits(&snap, ids);
+    let (lo, hi) = limits(&[small, big, square]).unwrap();
+    assert!(
+        (lo - 0.5).abs() < 1e-12 && (hi - 1.25).abs() < 1e-12,
+        "{lo} {hi}"
+    );
+    assert_eq!(limits(&[square]), None);
+}
+
+#[test]
+fn a_side_handle_stops_at_the_floor() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let text = make_text(&s, "Hi", 50.0, 40.0, json!({}));
+    let (mut h, _) = rig(&dir, s.clone());
+    select(&s, &[text]);
+    settle(&mut h);
+    let before = undo_len(&s);
+    // The right side, in to a twentieth: stops at 1 mm.
+    handle_drag(&mut h, 5, 1.0 / 20.0, 8.0);
+    assert_eq!(undo_len(&s), before + 1);
+    assert_eq!(text_of(&s)["size_mm"], 1.0);
+    // At the floor a drag further in sends nothing.
+    handle_drag(&mut h, 5, 0.5, 8.0);
+    assert_eq!(undo_len(&s), before + 1);
+    assert_eq!(text_of(&s)["size_mm"], 1.0);
+}
+
+#[test]
+fn a_handle_drag_with_an_outline_stops_at_the_text_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let text = make_text(&s, "Hi", 50.0, 40.0, json!({}));
+    let outline = run(
+        &s,
+        "object.offset",
+        json!({ "ids": [text], "distance_mm": 3.0 }),
+    )["created"][0]
+        .as_u64()
+        .unwrap();
+    let (mut h, _) = rig(&dir, s.clone());
+    // With the outline selected there are no scale handles: its margin
+    // would change the factor the text gets.
+    select(&s, &[text, outline]);
+    settle(&mut h);
+    let snap = snap_of(&mut h);
+    assert_eq!(
+        flatcraft::ui::canvas::grips(&snap),
+        flatcraft::ui::canvas::Grips::RotateOnly
+    );
+    // The text alone: its own box, the outline follows.
+    select(&s, &[text]);
+    settle(&mut h);
+    let before = undo_len(&s);
+    handle_drag(&mut h, 2, 1.0 / 20.0, 2.0);
+    assert_eq!(undo_len(&s), before + 1);
+    assert_eq!(text_of(&s)["size_mm"], 1.0);
+    run(&s, "edit.undo", json!({}));
+    select(&s, &[text]);
+    settle(&mut h);
+    handle_drag(&mut h, 2, 60.0, 2.0);
+    assert_eq!(undo_len(&s), before + 1);
+    assert_eq!(text_of(&s)["size_mm"], 500.0);
 }
 
 #[test]

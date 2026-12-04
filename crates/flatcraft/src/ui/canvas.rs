@@ -898,9 +898,13 @@ pub(crate) fn drag_stretch(d: &Drag) -> Option<Stretch> {
     })
 }
 
-/// The factors a uniform scale of the objects `ids` (groups for all the
-/// objects in them) may take so no text in them goes below 1 mm or above
-/// 500 mm (`flatcraft_core::text::SIZE_MM`); `None` without a text.
+/// The factors a uniform handle drag of the objects `ids` (groups for
+/// all the objects in them) may take so no text in them goes below 1 mm
+/// or above 500 mm (`flatcraft_core::text::SIZE_MM`); `None` without a
+/// text. The factor is the texts' own: a selection that holds a linked
+/// outline (whose margin would change the factor the engine gives its
+/// sources) has no scale handles ([`grips`] is `RotateOnly`), and an
+/// outline that is not selected is not part of the box.
 pub fn text_limits(snap: &Snapshot, ids: &[u64]) -> Option<(f64, f64)> {
     let range = flatcraft_core::text::SIZE_MM;
     ids.iter()

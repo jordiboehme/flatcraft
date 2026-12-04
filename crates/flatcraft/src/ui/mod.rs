@@ -4629,15 +4629,18 @@ fn prepare_keys(
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
     // A whole Auto-arrange group of one object is named by its id.
     let named = auto_group::named_ids(snap, &ids);
-    // Enter goes inside the one selected object (Edit shapes). Not while
-    // a text field had the keys last frame: its Enter only commits it.
+    // Enter goes inside the one selected object (Edit shapes), or types
+    // in the one selected text with the caret at the end. Not while a
+    // text field had the keys last frame: its Enter only commits it.
     if st.inside.is_none()
         && st.panel.is_none()
         && !st.text_focus_elsewhere
         && ids.len() == 1
         && help::pressed(ctx, help::PrepareKey::EnterObject)
     {
-        if let Ok(id) = inside::can_enter(snap, &ids) {
+        if snap.object(ids[0]).is_some_and(|o| o.text.is_some()) {
+            text_edit::start_at_end(st, snap, ids[0], actions);
+        } else if let Ok(id) = inside::can_enter(snap, &ids) {
             inside::enter(st, snap.doc_id, id, Vec::new());
         }
         return;

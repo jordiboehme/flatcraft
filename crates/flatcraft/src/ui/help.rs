@@ -778,7 +778,7 @@ pub const SHORTCUTS: [Shortcut; 57] = [
     prepare(
         Modifiers::NONE,
         Key::Enter,
-        "Go inside the selected object to work on its shapes (Edit shapes)",
+        "Go inside the selected object to work on its shapes (Edit shapes), or type in the selected text",
         PrepareKey::EnterObject,
     )
     .for_tool("edit_shapes"),
