@@ -2016,6 +2016,11 @@ fn a_text_in_an_auto_copy_group_is_converted_only_with_its_group_plain() {
         }
         other => panic!("{other:?}"),
     }
+    // Made a normal group, as the refusal says, the text converts.
+    let g = s.doc().document.get(ObjectId(id)).unwrap().parent.unwrap().0;
+    run(&mut s, "group.make_plain", json!({ "group_id": g }));
+    assert_eq!(to_paths(&mut s, &[id]), [id]);
+    assert!(s.doc().document.get(ObjectId(id)).unwrap().text.is_none());
 }
 
 #[test]
