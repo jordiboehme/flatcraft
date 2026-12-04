@@ -123,6 +123,59 @@ pub fn missing_note(chars: &[char]) -> String {
 /// The editing sessions of this app, for their undo keys.
 static SESSIONS: AtomicU64 = AtomicU64::new(1);
 
+/// A new undo key for one edit of a text in document `doc_id`: the
+/// commands sent with it join one undo step.
+pub fn session_key(doc_id: u64) -> String {
+    let n = SESSIONS.fetch_add(1, Ordering::Relaxed);
+    format!("text-edit:{doc_id}:{n}")
+}
+
+/// Ends an edit of the words of the text `id` in the inspector as typing
+/// on the mat ends: words with nothing to draw (empty, only spaces, or
+/// only the characters in `missing`) remove the text in the edit's undo
+/// step `key`, with a note on the letters the font lacks. A text that may
+/// not go alone gets its words `start` back.
+pub fn finish_words(
+    snap: &Snapshot,
+    id: u64,
+    words: &str,
+    missing: &[char],
+    key: &str,
+    start: &str,
+    actions: &mut Vec<Action>,
+) {
+    let ink: Vec<char> = words.chars().filter(|c| !c.is_whitespace()).collect();
+    if !ink.iter().all(|c| missing.contains(c)) {
+        return;
+    }
+    let doc_id = snap.doc_id;
+    match shared(snap, Some(id)) {
+        Some(why) => {
+            actions.push(Action::run(
+                doc_id,
+                "object.set_text",
+                json!({ "id": id, "text": start, "coalesce_key": key }),
+            ));
+            actions.push(Action::Info(why.to_string()));
+        }
+        None => {
+            actions.push(Action::run(
+                doc_id,
+                "object.delete",
+                json!({ "ids": [id], "coalesce_key": key }),
+            ));
+            let lacks: Vec<char> = missing
+                .iter()
+                .copied()
+                .filter(|c| ink.contains(c))
+                .collect();
+            if !lacks.is_empty() {
+                actions.push(Action::Info(missing_note(&lacks)));
+            }
+        }
+    }
+}
+
 /// A text being typed on the canvas: one editing session.
 #[derive(Debug, Clone)]
 pub struct Typing {
@@ -206,12 +259,11 @@ struct Place {
 
 impl Typing {
     fn begin(doc_id: u64, id: Option<u64>, at_mm: [f64; 2], words: String) -> Self {
-        let n = SESSIONS.fetch_add(1, Ordering::Relaxed);
         Self {
             doc_id,
             id,
             at_mm,
-            key: format!("text-edit:{doc_id}:{n}"),
+            key: session_key(doc_id),
             caret: words.len(),
             anchor: words.len(),
             at_limit: words.chars().count() >= MAX_CHARS,
@@ -1292,6 +1344,157 @@ fn draw(
     let (top, bottom) = (screen(x, top), screen(x, bottom));
     painter.line_segment([top, bottom], thin(t.text));
     Rect::from_two_pos(top, bottom).expand2(egui::vec2(metrics::HAIRLINE, 0.0))
+}
+
+/// How faint the letter outline behind a Centre line text is.
+const LETTER_ALPHA: f32 = 0.5;
+
+/// The colour of the faint letter outline behind a selected Centre line
+/// text.
+pub fn letter_ink(t: &Tokens) -> egui::Color32 {
+    t.text_dim.gamma_multiply(LETTER_ALPHA)
+}
+
+/// The window's drawing of one selected text, in mat mm: the outlines of
+/// its letters (Centre line only) and the boxes of the letters its font
+/// does not have.
+#[derive(Debug, Clone)]
+struct Drawn {
+    key: DrawnKey,
+    outlines: Vec<Vec<Point>>,
+    boxes: Vec<[Point; 4]>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct DrawnKey {
+    doc_id: u64,
+    id: u64,
+    text: flatcraft_core::text::Text,
+    to_mat: Affine,
+}
+
+/// What [`draw_selected`] drew last frame, laid out once per change.
+#[derive(Debug, Clone, Default)]
+pub struct Preview(Vec<Drawn>);
+
+/// How closely the faint letter outline follows the curves, in mm.
+const PREVIEW_TOLERANCE_MM: f64 = 0.05;
+
+/// Lays out the text `t` of an object placed by `to_mat`, when its font
+/// is here.
+fn drawn(snap: &Snapshot, key: DrawnKey) -> Option<Drawn> {
+    let t = &key.text;
+    let Lookup::Found(face) = snap.fonts.try_find(&t.font) else {
+        return None;
+    };
+    let l = layout::layout(
+        &face,
+        &Settings {
+            string: &t.string,
+            size_mm: t.size_mm,
+            letter_spacing_mm: t.letter_spacing_mm,
+            line_spacing: t.line_spacing,
+            align: t.align,
+        },
+    );
+    let m = key.to_mat;
+    let mut outlines = Vec::new();
+    let mut boxes = Vec::new();
+    for line in &l.lines {
+        for g in &line.glyphs {
+            if g.missing {
+                let r = kurbo::Rect::new(g.x, line.y - t.size_mm, g.x + g.advance, line.y);
+                boxes.push([
+                    m * Point::new(r.x0, r.y0),
+                    m * Point::new(r.x1, r.y0),
+                    m * Point::new(r.x1, r.y1),
+                    m * Point::new(r.x0, r.y1),
+                ]);
+            } else if t.draw == flatcraft_core::text::Draw::CentreLine
+                && let Some(path) = layout::placed_outline(&face, &l, g)
+            {
+                let mut ring: Vec<Point> = Vec::new();
+                kurbo::flatten(m * path, PREVIEW_TOLERANCE_MM, |e| match e {
+                    kurbo::PathEl::MoveTo(p) => {
+                        if ring.len() > 1 {
+                            outlines.push(std::mem::take(&mut ring));
+                        }
+                        ring.clear();
+                        ring.push(p);
+                    }
+                    kurbo::PathEl::LineTo(p) => ring.push(p),
+                    _ => {}
+                });
+                if ring.len() > 1 {
+                    outlines.push(ring);
+                }
+            }
+        }
+    }
+    Some(Drawn {
+        key,
+        outlines,
+        boxes,
+    })
+}
+
+/// Draws what the window adds to the selected texts, never cut: behind a
+/// Centre line text the faint outline of its letters, so the person sees
+/// how well the line follows them, and a faint box where a letter is
+/// missing from the font (the words being typed draw their own). Only
+/// while the font is here.
+pub fn draw_selected(
+    painter: &egui::Painter,
+    snap: &Snapshot,
+    st: &mut PrepareState,
+    view: &CanvasView,
+    t: &Tokens,
+) {
+    let typed = st.typing.as_ref().and_then(|ty| ty.id);
+    let mut now = Vec::new();
+    for o in snap.selected() {
+        let Some(text) = &o.text else {
+            continue;
+        };
+        if snap.fonts.has(&text.font) != Some(true) {
+            continue;
+        }
+        let key = DrawnKey {
+            doc_id: snap.doc_id,
+            id: o.id,
+            text: text.clone(),
+            to_mat: layout_affine(&o.transform, o.local_bounds, Some(text)),
+        };
+        let found = st
+            .text_preview
+            .0
+            .iter()
+            .position(|d| d.key == key)
+            .map(|i| st.text_preview.0.swap_remove(i));
+        if let Some(d) = found.or_else(|| drawn(snap, key)) {
+            now.push(d);
+        }
+    }
+    let screen = |p: &Point| view.mm_to_screen(*p);
+    let faint = Stroke::new(metrics::HAIRLINE, letter_ink(t));
+    let boxed = Stroke::new(metrics::HAIRLINE, t.text_dim);
+    for d in &now {
+        for ring in &d.outlines {
+            painter.add(egui::Shape::closed_line(
+                ring.iter().map(screen).collect(),
+                faint,
+            ));
+        }
+        if typed != Some(d.key.id) {
+            for b in &d.boxes {
+                painter.add(egui::Shape::closed_line(
+                    b.iter().map(screen).collect(),
+                    boxed,
+                ));
+            }
+        }
+    }
+    st.text_preview.0 = now;
 }
 
 /// The Text tool's hint, at the canvas's top left (where the frame tool

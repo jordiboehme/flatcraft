@@ -1629,6 +1629,9 @@ pub fn show(
     // The copies a frame resize will remove, faint while it lasts.
     uncut.extend(auto_group::copies_going(snap));
     inside::draw_ghosts(&painter, &view, snap, mat_rgb);
+    // Behind the objects: the faint letters of a selected Centre line
+    // text and the boxes of missing letters.
+    super::text_edit::draw_selected(&painter, snap, st, &view, t);
     let shape_drag = inside::shape_drag_preview(st.drag.as_ref(), snap);
     st.canvas_drawn = draw_objects(
         &painter,

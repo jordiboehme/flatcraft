@@ -2329,3 +2329,37 @@ fn a_thin_strip_in_a_text_is_not_told_to_use_edit_shapes() {
         assert!(!hint.contains("Edit shapes"), "{hint}");
     }
 }
+
+/// The `thin_slivers` hints of `document.check`.
+fn thin_hints(s: &mut Session) -> Vec<String> {
+    run(s, "document.check", json!({}))["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["code"] == "thin_slivers")
+        .map(|i| i["hint"].as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn thin_letters_get_advice_for_a_text() {
+    use flatcraft_engine::report::{
+        THIN_TEXT_SLIVERS_AND_STRIPS_HINT, THIN_TEXT_SLIVERS_HINT, THIN_TEXT_STRIPS_HINT,
+    };
+    let text_hints = [
+        THIN_TEXT_SLIVERS_HINT,
+        THIN_TEXT_STRIPS_HINT,
+        THIN_TEXT_SLIVERS_AND_STRIPS_HINT,
+    ];
+    for t in text_hints {
+        assert!(!t.contains("drawing app"), "{t}");
+        assert!(!t.contains("Edit shapes"), "{t}");
+        assert!(!t.contains('\u{2014}'), "{t}");
+    }
+    // An O whose ring is thinner than the smallest feature: a strip.
+    let d = dirs();
+    let mut s = text_session(&d);
+    text(&mut s, "O", json!({ "size_mm": 6.0 }));
+    let hints = thin_hints(&mut s);
+    assert_eq!(hints, [THIN_TEXT_STRIPS_HINT]);
+}

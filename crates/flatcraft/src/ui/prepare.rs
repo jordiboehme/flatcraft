@@ -509,6 +509,9 @@ pub struct PrepareState {
     /// The words typed on the canvas, while a text is being typed
     /// (`super::text_edit`). It belongs to its document.
     pub typing: Option<super::text_edit::Typing>,
+    /// The faint drawing of the selected texts, laid out once per change
+    /// (`super::text_edit::draw_selected`).
+    pub text_preview: super::text_edit::Preview,
     /// What a frame resize prepared when it began, for its document,
     /// group and revision: each frame of the drag only lays the members
     /// out again (see `Snapshot::frame_preview`).
@@ -722,6 +725,7 @@ impl Default for PrepareState {
             frame_tool: None,
             text_tool: false,
             typing: None,
+            text_preview: Default::default(),
             frame_prepared: None,
             copy_prepared: None,
         }

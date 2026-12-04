@@ -36,6 +36,9 @@ pub const ROW: f32 = 28.0;
 pub const CONTROL: f32 = 24.0;
 /// The room between the controls of two rows.
 pub const ROW_GAP: f32 = ROW - CONTROL;
+/// The tallest a field of several lines grows (the Text section's
+/// Words) before it scrolls: four rows.
+pub const LINES_FIELD_MAX_H: f32 = 4.0 * ROW;
 /// A compact icon button (a panel's small actions, the Objects toggles).
 pub const ICON_BUTTON: f32 = 22.0;
 /// A section header in a panel.

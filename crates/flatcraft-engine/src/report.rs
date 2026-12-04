@@ -1318,6 +1318,16 @@ pub const THIN_SLIVERS_AND_STRIPS_HINT: &str = "A filled sliver is thinner than 
 /// to edit its shapes (a linked outline): without Edit shapes.
 pub const THIN_SLIVERS_AND_STRIPS_HINT_PLAIN: &str = "A filled sliver is thinner than half the blade offset: both of its edges lie inside the swing of the blade tip, so the knife cannot follow them and leaves it out. Make such shapes wider in your drawing app, or give them a stroke: a stroked thin shape is cut once, along its middle. A shape can also be thin in one place only, like a narrow bridge between two wide parts: that bridge is left out too. A strip between two separate shapes is different: both of its edges are cut, but it is so thin that it may tear when you weed or lift the piece. Move those shapes apart in your drawing app.";
 
+/// The hint of [`Code::ThinSlivers`] for a text: its letters are made
+/// in FlatCraft, so the advice is about the text's own settings.
+pub const THIN_TEXT_SLIVERS_HINT: &str = "Parts of these letters are so thin that both of their edges lie inside the swing of the blade tip, so the knife cannot follow them and leaves them out. Make the text bigger or pick a bolder style. For a pen, draw it as a Centre line.";
+
+/// [`THIN_STRIPS_HINT`] for a text.
+pub const THIN_TEXT_STRIPS_HINT: &str = "Both edges of such a strip are cut, but it is so thin that it may tear when you weed or lift the letters. Make the text bigger or pick a bolder style. For a strip between two letters, more letter spacing or line spacing helps too.";
+
+/// [`THIN_SLIVERS_AND_STRIPS_HINT`] for a text.
+pub const THIN_TEXT_SLIVERS_AND_STRIPS_HINT: &str = "Parts of these letters are so thin that the knife cannot follow both of their edges and leaves them out, and some strips are so thin that they may tear when you weed or lift the letters. Make the text bigger or pick a bolder style. For a strip between two letters, more letter spacing or line spacing helps too. For a pen, draw the text as a Centre line.";
+
 /// Whether the window can go inside `o` to edit its shapes, as
 /// `commands::shapes::target` allows: not a test pattern, not a linked
 /// outline, not a text.
@@ -1387,6 +1397,14 @@ fn thin_slivers(
     });
     let edit = can_edit_shapes(o);
     let (text, hint) = match (sliver_text, strip_text) {
+        // A text's letters are changed in its own settings, not in a
+        // drawing app or as shapes.
+        (Some(sliver), Some(strip)) if o.text => (
+            format!("{sliver} {strip}"),
+            THIN_TEXT_SLIVERS_AND_STRIPS_HINT,
+        ),
+        (None, Some(strip)) if o.text => (strip, THIN_TEXT_STRIPS_HINT),
+        (sliver, None) if o.text => (sliver.unwrap_or_default(), THIN_TEXT_SLIVERS_HINT),
         (Some(sliver), Some(strip)) => (
             format!("{sliver} {strip}"),
             if edit {

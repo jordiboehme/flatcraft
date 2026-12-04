@@ -1405,3 +1405,403 @@ fn leaving_prepare_ends_typing_and_keeps_the_words() {
     assert!(!h.ctx.egui_wants_keyboard_input());
     assert_eq!(texts(&s)[0]["text"]["text"], "Hi");
 }
+
+// ------------------------------------------------------------- the Text section
+
+use flatcraft::ui::inspector::text as section;
+use flatcraft_engine::text::{CENTRE_CUT_FIXED, FONT_MISSING, font_name};
+
+/// The nodes named `label` in the right panel.
+fn in_panel<'a>(h: &'a AppHarness, label: &'a str) -> Vec<egui_kittest::Node<'a>> {
+    let left = app(h).ui.prepare.canvas_rect.right();
+    h.query_all_by_label(label)
+        .filter(|n| n.rect().left() >= left)
+        .collect()
+}
+
+/// The one node named `label` in the right panel, scrolled into view.
+fn panel_node<'a>(h: &'a mut AppHarness, label: &'a str) -> egui_kittest::Node<'a> {
+    {
+        let found = in_panel(h, label);
+        assert_eq!(found.len(), 1, "{label} in the panel");
+        found[0].scroll_to_me();
+    }
+    h.run_plan();
+    let mut found = in_panel(h, label);
+    assert_eq!(found.len(), 1, "{label} in the panel");
+    found.remove(0)
+}
+
+fn panel_disabled(h: &mut AppHarness, label: &str) -> bool {
+    panel_node(h, label).accesskit_node().is_disabled()
+}
+
+/// Whether hovering the row `label` of the panel shows `text`.
+fn hover_says(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    let before = h.query_all_by_label_contains(text).count();
+    panel_node(h, label).hover();
+    h.run_plan();
+    h.run_plan();
+    let shown = h.query_all_by_label_contains(text).count() > before;
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    shown
+}
+
+/// Types `value` into the panel field `label` and presses Enter.
+fn type_in_panel(h: &mut AppHarness, label: &str, value: &str) {
+    panel_node(h, label).click();
+    h.run_plan();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_plan();
+    h.event(Event::Text(value.into()));
+    h.run_plan();
+    h.key_press(Key::Enter);
+    h.run_plan();
+}
+
+/// Picks `choice` in the panel's combo `label`.
+fn pick(h: &mut AppHarness, label: &str, choice: &str) {
+    panel_node(h, label).click();
+    h.run_plan();
+    let item = h
+        .query_all_by_label(choice)
+        .last()
+        .unwrap_or_else(|| panic!("{choice} in {label}"))
+        .rect()
+        .center();
+    click_at(h, item);
+    h.run_plan();
+}
+
+fn text_of(s: &SharedSession) -> Value {
+    texts(s)[0]["text"].clone()
+}
+
+#[test]
+fn the_text_section_sits_above_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    make_text(&s, "Hello", 50.0, 40.0, json!({}));
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    // All in one frame: the panel scrolls.
+    let rect = |h: &AppHarness, label: &str| {
+        let found = in_panel(h, label);
+        assert_eq!(found.len(), 1, "{label} in the panel");
+        found[0].rect()
+    };
+    let head = rect(&h, section::NAME);
+    let mut last = head.bottom() - 0.5;
+    for label in section::ROWS {
+        let r = rect(&h, label);
+        assert!(r.top() >= last, "{label} follows: {r:?} after {last}");
+        last = r.top();
+    }
+    // Cut comes right after the section.
+    let cut = rect(&h, "Cut");
+    assert!(cut.top() > last, "{cut:?} after {last}");
+    // The settings of a text are not an object's: no Text section for a
+    // square.
+    let square = import_square(&s);
+    select(&s, &[square]);
+    h.run_plan();
+    assert!(in_panel(&h, section::NAME).is_empty());
+}
+
+#[test]
+fn changing_the_size_is_one_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    make_text(&s, "Hello", 50.0, 40.0, json!({}));
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    let before = undo_len(&s);
+    type_in_panel(&mut h, "Size", "25");
+    settle(&mut h);
+    assert_eq!(text_of(&s)["size_mm"], 25.0);
+    assert_eq!(undo_len(&s), before + 1);
+    // 600 mm is more than a text may be: the field refuses it.
+    type_in_panel(&mut h, "Size", "600");
+    settle(&mut h);
+    h.key_press(Key::Escape);
+    settle(&mut h);
+    assert_eq!(text_of(&s)["size_mm"], 25.0);
+    assert_eq!(undo_len(&s), before + 1);
+}
+
+#[test]
+fn draw_as_dims_its_partners() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    make_text(&s, "Hello", 50.0, 40.0, json!({}));
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    // Outline: no centre line to trim.
+    assert!(panel_disabled(&mut h, "Trim branches"));
+    assert!(hover_says(&mut h, "Trim branches", section::CENTRE_ONLY));
+    assert!(!panel_disabled(&mut h, "Join touching letters"));
+    assert!(!panel_disabled(&mut h, "Cut mode"));
+    let before = undo_len(&s);
+    pick(&mut h, "Draw as", "Centre line");
+    settle(&mut h);
+    assert_eq!(text_of(&s)["draw"], "centre_line");
+    assert_eq!(undo_len(&s), before + 1);
+    // Centre line: nothing to join, and the cut mode is fixed.
+    assert!(!panel_disabled(&mut h, "Trim branches"));
+    assert!(panel_disabled(&mut h, "Join touching letters"));
+    assert!(hover_says(
+        &mut h,
+        "Join touching letters",
+        section::OUTLINE_ONLY
+    ));
+    assert!(panel_disabled(&mut h, "Cut mode"));
+    assert!(hover_says(&mut h, "Cut mode", CENTRE_CUT_FIXED));
+    // A text's strokes are never chosen.
+    assert!(panel_disabled(&mut h, "Strokes"));
+}
+
+#[test]
+fn a_missing_font_dims_the_fields_and_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let id = make_text(
+        &s,
+        "Hello",
+        50.0,
+        40.0,
+        json!({ "font": { "postscript_name": "IBMPlexMonoVar-Bold" } }),
+    );
+    s.lock().unwrap().set_fonts(FontLibrary::shipped());
+    select(&s, &[id]);
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    let fields = [
+        "Words",
+        "Style",
+        "Letter spacing",
+        "Line spacing",
+        "Align",
+        "Draw as",
+        "Trim branches",
+        "Join touching letters",
+    ];
+    for label in fields {
+        assert!(panel_disabled(&mut h, label), "{label}");
+        assert!(
+            hover_says(&mut h, label, section::FONT_MISSING_FIELD),
+            "{label}"
+        );
+    }
+    assert!(!panel_disabled(&mut h, "Size"));
+    assert!(!panel_disabled(&mut h, "Font"));
+    let font = object_of(&s, id).text.unwrap().font;
+    let note = FONT_MISSING.replace("{font}", &font_name(&font));
+    assert!(painted_texts(&h).contains(&note), "{:?}", painted_texts(&h));
+    // Size still works: the saved letters scale.
+    let before = undo_len(&s);
+    type_in_panel(&mut h, "Size", "20");
+    settle(&mut h);
+    assert_eq!(text_of(&s)["size_mm"], 20.0);
+    assert_eq!(undo_len(&s), before + 1);
+}
+
+#[test]
+fn missing_characters_are_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    make_text(&s, "Hiש", 50.0, 40.0, json!({}));
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    let note = "This font has no ש. They are left out.";
+    assert_eq!(section::missing_note(&['ש']), note);
+    assert!(
+        painted_texts(&h).iter().any(|t| t == note),
+        "{:?}",
+        painted_texts(&h)
+    );
+    // Its faint box shows while the text is selected, not after.
+    let boxes = |h: &AppHarness| {
+        let ink = egui::epaint::ColorMode::Solid(app(h).tokens.text_dim);
+        painted(h)
+            .into_iter()
+            .filter(|s| {
+                matches!(s, egui::Shape::Path(p) if p.closed && p.points.len() == 4 && p.stroke.color == ink)
+            })
+            .count()
+    };
+    let selected = boxes(&h);
+    select_none(&s);
+    h.run_plan();
+    assert_eq!(boxes(&h) + 1, selected);
+}
+
+#[test]
+fn outline_in_a_single_line_font_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    make_text(
+        &s,
+        "Hi",
+        50.0,
+        40.0,
+        json!({
+            "font": { "postscript_name": "ReliefSingleLineCAD-Regular" },
+            "draw": "outline",
+        }),
+    );
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    assert_eq!(
+        in_panel(&h, flatcraft_engine::text::SINGLE_LINE_OUTLINE).len(),
+        1
+    );
+}
+
+#[test]
+fn the_words_field_edits_in_one_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    make_text(&s, "Hi", 50.0, 40.0, json!({}));
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    let before = undo_len(&s);
+    panel_node(&mut h, "Words").click();
+    h.run_plan();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_plan();
+    type_str(&mut h, "Ho");
+    type_str(&mut h, "!");
+    h.key_press(Key::Enter);
+    h.run_plan();
+    type_str(&mut h, "Yo");
+    settle(&mut h);
+    assert_eq!(text_of(&s)["text"], "Ho!\nYo");
+    // Click elsewhere: the field is left, one step for all of it.
+    panel_node(&mut h, "Line spacing").click();
+    settle(&mut h);
+    assert_eq!(undo_len(&s), before + 1);
+    run(&s, "edit.undo", json!({}));
+    assert_eq!(text_of(&s)["text"], "Hi");
+}
+
+#[test]
+fn a_long_paste_shows_the_limit_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let (mut h, v) = rig(&dir, s.clone());
+    click_with_tool(&mut h, v, 20.0, 30.0);
+    h.event(Event::Paste("abcdefgh\n".repeat(250)));
+    h.run_plan();
+    settle(&mut h);
+    assert!(typing(&h).unwrap().at_limit);
+    assert_eq!(
+        in_panel(&h, flatcraft_engine::text::TOO_MANY_CHARS).len(),
+        1
+    );
+    // The field grows only so far, then scrolls: the panel stays usable.
+    let head = in_panel(&h, section::NAME)[0].rect();
+    let font = in_panel(&h, "Font")[0].rect();
+    assert!(
+        font.top() - head.bottom() < 10.0 * flatcraft::ui::metrics::ROW,
+        "{font:?} {head:?}"
+    );
+}
+
+#[test]
+fn the_centre_line_preview_draws_the_letters_faint() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    make_text(
+        &s,
+        "Hi",
+        50.0,
+        40.0,
+        json!({ "draw": "centre_line", "size_mm": 20.0 }),
+    );
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    let faint = |h: &AppHarness| {
+        let t = app(h).tokens;
+        let ink = egui::epaint::ColorMode::Solid(flatcraft::ui::text_edit::letter_ink(&t));
+        painted(h)
+            .into_iter()
+            .filter(|s| matches!(s, egui::Shape::Path(p) if p.stroke.color == ink))
+            .count()
+    };
+    assert!(faint(&h) >= 2, "one outline per letter at least");
+    select_none(&s);
+    h.run_plan();
+    assert_eq!(faint(&h), 0);
+}
+
+#[test]
+fn convert_to_paths_in_the_section() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    make_text(&s, "Hello", 50.0, 40.0, json!({}));
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    let before = undo_len(&s);
+    panel_node(&mut h, "Convert to paths").click();
+    settle(&mut h);
+    assert!(texts(&s).is_empty());
+    assert_eq!(object_count(&s), 1);
+    assert!(in_panel(&h, section::NAME).is_empty());
+    assert_eq!(undo_len(&s), before + 1);
+}
+
+#[test]
+fn undo_after_esc_on_an_emptied_text_brings_it_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    make_text(&s, "Hi", 50.0, 40.0, json!({}));
+    select_none(&s);
+    let (mut h, v) = rig(&dir, s.clone());
+    settle(&mut h);
+    let before = undo_len(&s);
+    click_with_tool(&mut h, v, 51.0, 37.0);
+    assert!(typing(&h).is_some());
+    press(&mut h, Modifiers::COMMAND, Key::A);
+    press(&mut h, Modifiers::NONE, Key::Backspace);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    settle(&mut h);
+    assert!(texts(&s).is_empty());
+    assert_eq!(undo_len(&s), before + 1);
+    // Typing is over: Undo is the app's again (on macOS Cmd+Z is the
+    // menu's Undo, which the app bar's button runs too).
+    assert!(!h.ctx.egui_wants_keyboard_input());
+    h.get_by_label("Undo").click();
+    h.run_plan();
+    settle(&mut h);
+    assert_eq!(texts(&s).len(), 1);
+    assert_eq!(text_of(&s)["text"], "Hi");
+}
+
+#[test]
+fn a_text_tool_click_on_a_missing_font_text_gives_the_toast() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    make_text(
+        &s,
+        "Hello",
+        50.0,
+        40.0,
+        json!({ "font": { "postscript_name": "IBMPlexMonoVar-Bold" } }),
+    );
+    select_none(&s);
+    s.lock().unwrap().set_fonts(FontLibrary::shipped());
+    let (mut h, v) = rig(&dir, s.clone());
+    settle(&mut h);
+    click_with_tool(&mut h, v, 52.0, 37.0);
+    assert!(typing(&h).is_none());
+    assert!(!app(&h).ui.prepare.text_tool);
+    assert!(
+        toasts(&h)
+            .iter()
+            .any(|t| t.contains("is not installed on this computer")),
+        "{:?}",
+        toasts(&h)
+    );
+    assert_eq!(texts(&s).len(), 1);
+}

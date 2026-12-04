@@ -45,8 +45,10 @@ use super::job;
 use super::offset;
 use super::pattern;
 use super::shape;
+use super::text;
 use flatcraft_engine::commands::group::ReorderTo;
 use flatcraft_engine::commands::object::PATTERN_CUT_FIXED;
+use flatcraft_engine::text::CENTRE_CUT_FIXED;
 
 /// The accessible name of the Arrange section's header: the ribbon has
 /// an Arrange group too.
@@ -77,6 +79,25 @@ pub const SECTIONS: [(&str, &str); 5] = [
 
 /// The sections only shown inside an object with shapes picked.
 pub const INSIDE_SECTIONS: [(&str, &str); 1] = [(SHAPE, shape::TITLE)];
+
+/// The section only shown while the selection is only texts, with the
+/// accessible name of its header.
+pub const TEXT_SECTIONS: [(&str, &str); 1] = [(text::SECTION, text::NAME)];
+
+/// The rows of the Text section, for the reachability test.
+pub const TEXT_SETTINGS: [(&str, &str); 11] = [
+    (text::SECTION, text::ROWS[0]),
+    (text::SECTION, text::ROWS[1]),
+    (text::SECTION, text::ROWS[2]),
+    (text::SECTION, text::ROWS[3]),
+    (text::SECTION, text::ROWS[4]),
+    (text::SECTION, text::ROWS[5]),
+    (text::SECTION, text::ROWS[6]),
+    (text::SECTION, text::ROWS[7]),
+    (text::SECTION, text::ROWS[8]),
+    (text::SECTION, text::ROWS[9]),
+    (text::SECTION, text::ROWS[10]),
+];
 
 /// The title of Position and size inside an object: it shows the picked
 /// shapes.
@@ -154,6 +175,9 @@ pub const OVERCUT_CARD: &str = "Overcut: how far the blade runs past the start o
 
 /// The Overcut card's note when the selected objects differ.
 pub const OVERCUT_MIXED: &str = "The selected objects have different overcuts; the field shows the first one's, and a typed value sets it for all of them.";
+
+/// Why Strokes is dimmed for a text.
+pub const TEXT_STROKES: &str = "A text is cut once around its letters, or along their centre lines when it is drawn as Centre line, so there are no strokes to choose.";
 
 /// Why Strokes is dimmed.
 pub const STROKES_ALL_LINES: &str = "All lines cuts every line along its middle, so there is no stroke to outline. Pick another cut mode first.";
@@ -325,6 +349,10 @@ pub fn panel(
             }
         }
     }
+    // Only texts: their words and settings come right before Cut.
+    if text::shows(snap, &ids) {
+        text::section(ui, snap, &ids, actions);
+    }
     cut(ui, st, snap, actions);
     position(ui, st, snap, actions);
     arrange(ui, st, snap, show_debug, actions);
@@ -410,23 +438,40 @@ fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
                 .any(ObjView::is_outline)
                 .then_some(OUTLINE_CUT)
         });
+    // A Centre line text is cut along its lines (All lines).
+    let mode_why = fixed.or_else(|| {
+        snap.selected()
+            .any(|o| {
+                o.text
+                    .as_ref()
+                    .is_some_and(|t| t.draw == flatcraft_core::text::Draw::CentreLine)
+            })
+            .then_some(CENTRE_CUT_FIXED)
+    });
     let mode = common(snap.selected().map(|o| o.cut.mode));
     let modes = CUT_MODES.map(|m| (m, mode_name(m).to_string()));
     let mut picked = None;
-    blocks::row_dimmed(ui, "Cut mode", Setting::CutMode.card(), fixed, None, |ui| {
-        let (r, p) = job::combo(
-            ui,
-            "object-cut-mode",
-            mode.map_or("Mixed", mode_name),
-            &modes,
-            &CUT_MODES.map(mode_hint),
-            mode.as_ref(),
-            mode.as_ref(),
-            fixed.is_none(),
-        );
-        picked = p;
-        r
-    });
+    blocks::row_dimmed(
+        ui,
+        "Cut mode",
+        Setting::CutMode.card(),
+        mode_why,
+        None,
+        |ui| {
+            let (r, p) = job::combo(
+                ui,
+                "object-cut-mode",
+                mode.map_or("Mixed", mode_name),
+                &modes,
+                &CUT_MODES.map(mode_hint),
+                mode.as_ref(),
+                mode.as_ref(),
+                mode_why.is_none(),
+            );
+            picked = p;
+            r
+        },
+    );
     if let Some(m) = picked {
         actions.push(Action::run(
             doc_id,
@@ -487,12 +532,19 @@ fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
         StrokeMode::Outline,
     ];
     let choices = kinds.map(|m| (m, strokes_name(m).to_string()));
-    // All lines cuts strokes along their middle: nothing to choose.
-    let why = fixed.or_else(|| {
-        snap.selected()
-            .all(|o| o.cut.mode == CutMode::AllLines)
-            .then_some(STROKES_ALL_LINES)
-    });
+    // A text is cut once along each path, and All lines cuts strokes
+    // along their middle: nothing to choose.
+    let why = fixed
+        .or_else(|| {
+            snap.selected()
+                .any(|o| o.text.is_some())
+                .then_some(TEXT_STROKES)
+        })
+        .or_else(|| {
+            snap.selected()
+                .all(|o| o.cut.mode == CutMode::AllLines)
+                .then_some(STROKES_ALL_LINES)
+        });
     let mut picked = None;
     blocks::row_dimmed(ui, "Strokes", Setting::Strokes.card(), why, None, |ui| {
         let (r, p) = job::combo(

@@ -962,6 +962,7 @@ fn reachable_objects(h: &mut AppHarness, settings: &[(&str, &str)]) {
         let title = object::SECTIONS
             .iter()
             .chain(&object::INSIDE_SECTIONS)
+            .chain(&object::TEXT_SECTIONS)
             .find(|(id, _)| *id == section)
             .unwrap()
             .1;
@@ -1048,6 +1049,28 @@ fn every_object_setting_is_reachable() {
         job_line(&h).click();
         h.run_plan();
         reachable(&mut h, &[(job::VALUES, "Speed"), (job::VALUES, "Force")]);
+        drop(s);
+    }
+}
+
+#[test]
+fn every_text_setting_is_reachable() {
+    for w in [900.0, 1920.0] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, mut h) = window(&dir, w, |s| {
+            s.lock()
+                .unwrap()
+                .set_fonts(flatcraft_import::text::testing::fixed_library());
+            s.lock().unwrap().prefs.panel_settings = PanelUser::None;
+            run(
+                s,
+                "object.text",
+                json!({ "text": "Hello", "at": { "x": 50.0, "y": 40.0 } }),
+            );
+        });
+        wait_for_workers(&mut h);
+        open_right_panel(&mut h);
+        reachable_objects(&mut h, &object::TEXT_SETTINGS);
         drop(s);
     }
 }
