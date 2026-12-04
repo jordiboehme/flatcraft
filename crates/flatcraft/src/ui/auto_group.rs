@@ -335,39 +335,92 @@ fn member_groups(snap: &Snapshot, ids: &[u64]) -> Vec<u64> {
     out
 }
 
-/// The shown Auto-arrange group whose frame holds `mm`, the topmost
+/// The shown Auto-arrange groups whose frame holds `mm`, the topmost
 /// first.
-fn shown_frame_at(snap: &Snapshot, mm: Point) -> Option<u64> {
+fn shown_frames_at(snap: &Snapshot, mm: Point) -> impl Iterator<Item = u64> + '_ {
     snap.tree
         .groups()
         .iter()
         .rev()
         .filter_map(|g| Some((g.id.0, g.auto_arrange.as_ref()?.frame)))
-        .filter(|(g, _)| {
-            snap.leaves_of(*g)
-                .iter()
-                .any(|l| snap.object(*l).is_some_and(|o| o.visible))
+        .filter(move |(g, f)| {
+            f.contains(mm)
+                && snap
+                    .leaves_of(*g)
+                    .iter()
+                    .any(|l| snap.object(*l).is_some_and(|o| o.visible))
         })
-        .find(|(_, f)| f.contains(mm))
         .map(|(g, _)| g)
 }
 
-/// The Auto-arrange group a move drag of `ids` joins when it is let go
-/// with the pointer at `mm`: the group whose frame is under the pointer,
-/// unless the drag holds an Auto-arrange group (no nesting), the objects
-/// are in it already, or they overlapped its frame when the drag began.
+/// The Auto-arrange group a move drag of `ids` may join when it is let
+/// go with the pointer at `mm`: the topmost group under the pointer
+/// whose frame the objects did not overlap when the drag began and that
+/// does not hold them already. `None` when the drag holds an
+/// Auto-arrange group (no nesting).
 pub fn drop_target(snap: &Snapshot, ids: &[u64], join: &DragJoin, mm: Point) -> Option<u64> {
     if !whole_groups(snap, ids).is_empty() {
         return None;
     }
-    let g = shown_frame_at(snap, mm)?;
-    let inside = ids
-        .iter()
-        .any(|id| snap.tree.within(ObjectId(*id), ObjectId(g)));
-    (!inside && !join.start_frames.contains(&g)).then_some(g)
+    shown_frames_at(snap, mm).find(|g| {
+        !join.start_frames.contains(g)
+            && !ids
+                .iter()
+                .any(|id| snap.tree.within(ObjectId(*id), ObjectId(*g)))
+    })
 }
 
-/// [`drop_target`] of the drag `d`, if it is a move of objects.
+/// What the release of a move drag does. See [`drop_outcome`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DropOutcome {
+    /// `object.move`.
+    Move,
+    /// `object.move_to_group` into this group (`None`: the top level).
+    Into(Option<u64>),
+    /// Nothing: members let go inside their own frame stay at their places.
+    Back,
+    /// Nothing, and a toast says why: members of several groups, or
+    /// members with other objects.
+    Mixed,
+}
+
+/// What a move drag of `ids` does when it is let go with the pointer at
+/// `mm`. The highlight and the release both ask this, so the highlight
+/// never promises a join that does not happen.
+///
+/// - Objects outside Auto-arrange groups over a frame they may join
+///   ([`drop_target`]): they join it.
+/// - Members picked inside their group: inside its frame they go back to
+///   their places, whatever lies over it; outside it they join the frame
+///   under the pointer, or leave for the group around theirs (or the top
+///   level).
+/// - Members of several groups, or members with other objects: nothing.
+/// - Anything else: a move.
+pub fn drop_outcome(snap: &Snapshot, ids: &[u64], join: &DragJoin, mm: Point) -> DropOutcome {
+    let own = member_groups(snap, ids);
+    let Some(&g) = own.first() else {
+        return match drop_target(snap, ids, join, mm) {
+            Some(t) => DropOutcome::Into(Some(t)),
+            None => DropOutcome::Move,
+        };
+    };
+    let alone = own.len() == 1
+        && ids
+            .iter()
+            .all(|id| snap.tree.auto_of(ObjectId(*id)) == Some(ObjectId(g)));
+    if !alone {
+        return DropOutcome::Mixed;
+    }
+    if snap.frame_of(g).is_some_and(|f| f.contains(mm)) {
+        return DropOutcome::Back;
+    }
+    DropOutcome::Into(
+        drop_target(snap, ids, join, mm).or_else(|| snap.tree.parent(ObjectId(g)).map(|p| p.0)),
+    )
+}
+
+/// The group the drag `d` would join if it were let go now, for the
+/// highlight: only a move of objects whose release joins a group.
 pub fn drag_target(snap: &Snapshot, d: &Drag) -> Option<u64> {
     match d {
         Drag::Move {
@@ -376,25 +429,22 @@ pub fn drag_target(snap: &Snapshot, d: &Drag) -> Option<u64> {
             join,
             shapes: None,
             ..
-        } => drop_target(snap, ids, join, *current),
+        } => match drop_outcome(snap, ids, join, *current) {
+            DropOutcome::Into(Some(g))
+                if snap.frame_of(g).is_some_and(|f| f.contains(*current)) =>
+            {
+                Some(g)
+            }
+            _ => None,
+        },
         _ => None,
     }
 }
 
 /// What the release of a move drag of `ids` by `by` sends, with the
-/// pointer at `mm`:
-///
-/// - Objects outside Auto-arrange groups let go over a frame they may
-///   join ([`drop_target`]): they join it, moved by `by`.
-/// - Members picked inside their group, let go outside its frame: they
-///   leave it for the group around it (or the top level), moved by `by`,
-///   or join the frame under the pointer. Let go inside the frame: nothing,
-///   and they stay at their places.
-/// - Members of several groups, or members with other objects: nothing,
-///   and a toast says why.
-/// - Anything else: `object.move`.
-///
-/// Each is one step to undo. `None` when nothing moved.
+/// pointer at `mm` ([`drop_outcome`]). Each is one step to undo; a
+/// mixed drag sends no command and a toast says why. `None` when nothing
+/// moved or the members go back to their places.
 pub fn move_release(
     snap: &Snapshot,
     doc_id: u64,
@@ -406,38 +456,20 @@ pub fn move_release(
     if by.hypot() <= 1e-9 {
         return None;
     }
-    let into = |group_id: Option<u64>| {
-        Action::run(
+    match drop_outcome(snap, ids, join, mm) {
+        DropOutcome::Move => Some(Action::run(
+            doc_id,
+            "object.move",
+            json!({ "ids": named_ids(snap, ids), "dx_mm": by.x, "dy_mm": by.y }),
+        )),
+        DropOutcome::Into(group_id) => Some(Action::run(
             doc_id,
             "object.move_to_group",
             json!({ "ids": ids, "group_id": group_id, "moved_by_mm": [by.x, by.y] }),
-        )
-    };
-    let target = drop_target(snap, ids, join, mm);
-    let own = member_groups(snap, ids);
-    let Some(&g) = own.first() else {
-        return Some(match target {
-            Some(t) => into(Some(t)),
-            None => Action::run(
-                doc_id,
-                "object.move",
-                json!({ "ids": named_ids(snap, ids), "dx_mm": by.x, "dy_mm": by.y }),
-            ),
-        });
-    };
-    let alone = own.len() == 1
-        && ids
-            .iter()
-            .all(|id| snap.tree.auto_of(ObjectId(*id)) == Some(ObjectId(g)));
-    if !alone {
-        return Some(Action::Error(MEMBER_PLACED.into()));
+        )),
+        DropOutcome::Back => None,
+        DropOutcome::Mixed => Some(Action::Error(MEMBER_PLACED.into())),
     }
-    if snap.frame_of(g).is_some_and(|f| f.contains(mm)) {
-        return None;
-    }
-    Some(into(
-        target.or_else(|| snap.tree.parent(ObjectId(g)).map(|p| p.0)),
-    ))
 }
 
 // ---------------------------------------------------------------- drawing

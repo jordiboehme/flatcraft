@@ -1315,3 +1315,104 @@ fn a_member_dropped_on_another_frame_joins_that_group() {
     assert_eq!(parent(&s, a), Some(g2));
     assert_eq!(parent(&s, b), Some(g1));
 }
+
+/// A move drag of `ids` from `from` to `to`, mm, as the canvas starts it.
+fn move_drag(sn: &Snapshot, ids: &[u64], from: kurbo::Point, to: kurbo::Point) -> Drag {
+    Drag::Move {
+        doc_id: sn.doc_id,
+        ids: ids.to_vec(),
+        start: from,
+        current: to,
+        offset: kurbo::Vec2::ZERO,
+        shapes: None,
+        join: auto_group::drag_join(sn, ids),
+    }
+}
+
+#[test]
+fn a_drop_tries_the_next_frame_when_the_top_one_is_ruled_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, c] = squares(&s);
+    // c (200..250, 20..70) overlaps the top frame only.
+    let low = make_group(&s, &[a], Rect::new(10.0, 100.0, 200.0, 250.0));
+    let top = make_group(&s, &[b], Rect::new(150.0, 20.0, 300.0, 150.0));
+    {
+        let guard = s.lock().unwrap();
+        let groups = &guard.doc().document.groups;
+        assert_eq!(
+            groups.last().map(|g| g.id.0),
+            Some(top),
+            "top is drawn last"
+        );
+    }
+    let (mut h, v) = rig(&dir, s.clone());
+    app_mut(&mut h).ui.prepare.snapping.on = false;
+    common::wait_for_workers(&mut h);
+    // Let go where both frames are: the top one is ruled out, the low one
+    // takes it.
+    let sn = snap(&mut h);
+    let to = kurbo::Point::new(175.0, 125.0);
+    let d = move_drag(&sn, &[c], kurbo::Point::new(225.0, 45.0), to);
+    assert_eq!(auto_group::drag_target(&sn, &d), Some(low));
+    let steps = undo_len(&s);
+    drag(&mut h, at(&v, 225.0, 45.0), at(&v, to.x, to.y));
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    assert_eq!(undo_len(&s), steps + 1);
+    assert_eq!(parent(&s, c), Some(low));
+}
+
+#[test]
+fn the_highlight_never_promises_a_join_that_does_not_happen() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, c] = squares(&s);
+    let own = Rect::new(10.0, 10.0, 150.0, 90.0);
+    let g1 = make_group(&s, &[a, b], own);
+    // Another frame over the right part of g1's frame.
+    let d = import_square(&s);
+    exec(
+        &s,
+        "object.move",
+        json!({ "ids": [d], "dx_mm": 120.0, "dy_mm": 120.0 }),
+    );
+    let g2 = make_group(&s, &[d], Rect::new(120.0, 50.0, 300.0, 250.0));
+    let (mut h, _) = rig(&dir, s.clone());
+    let doc = s.lock().unwrap().doc().id();
+    common::wait_for_workers(&mut h);
+    let both = kurbo::Point::new(140.0, 80.0);
+    let doc_id = doc;
+    // A member over its own frame, under the other frame: no highlight,
+    // and the release sends nothing.
+    select(&s, &[a]);
+    app_mut(&mut h).ui.prepare.entered = Some((doc, g1));
+    h.run_plan();
+    let sn = snap(&mut h);
+    let from = unit_box(&s, a).center();
+    let m = move_drag(&sn, &[a], from, both);
+    assert_eq!(auto_group::drag_target(&sn, &m), None);
+    let Drag::Move { join, .. } = &m else {
+        unreachable!()
+    };
+    assert!(auto_group::move_release(&sn, doc_id, &[a], join, both, both - from).is_none());
+    // A member with an outside object over the other frame: no highlight,
+    // and the release says why instead of a command.
+    exec(&s, "object.select", json!({ "ids": [a, c] }));
+    h.run_plan();
+    let sn = snap(&mut h);
+    let over = kurbo::Point::new(250.0, 200.0);
+    let m = move_drag(&sn, &[a, c], from, over);
+    assert_eq!(
+        auto_group::drop_target(&sn, &[a, c], &auto_group::DragJoin::default(), over),
+        Some(g2)
+    );
+    assert_eq!(auto_group::drag_target(&sn, &m), None);
+    let Drag::Move { join, .. } = &m else {
+        unreachable!()
+    };
+    match auto_group::move_release(&sn, doc_id, &[a, c], join, over, over - from) {
+        Some(flatcraft::ui::Action::Error(t)) => assert_eq!(t, MEMBER_PLACED),
+        other => panic!("{other:?}"),
+    }
+}

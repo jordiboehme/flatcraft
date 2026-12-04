@@ -2256,7 +2256,7 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
     (
         "group.auto_arrange",
         "spacing_mm",
-        "The gap between the objects, and between them and other objects on the mat.",
+        "The gap between the objects, and from other objects on the mat when Arrange around others is on.",
     ),
     (
         "group.auto_arrange",
