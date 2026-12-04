@@ -610,12 +610,15 @@ fn ids_are_unique_and_parse_back() {
     assert_eq!(listed, TOOLS.iter().filter(|t| in_menu(t)).count());
 }
 
-/// The actions the menu lists (the one-click Arrange once and the Debug
-/// panel stay in the ribbon; Export is File > Export..., its own item).
+/// The actions the menu lists (the one-click Arrange once, the Debug
+/// panel and the Create group's Text and Test pattern stay in the ribbon;
+/// Export is File > Export..., its own item).
 fn in_menu(t: &tools::Tool) -> bool {
     // The clipboard rows are the Edit menu's own items.
-    !matches!(t.act, Act::ArrangeOnce | Act::DebugPanel | Act::Export)
-        && !flatcraft::ui::menu_model::is_clipboard(t.act)
+    !matches!(
+        t.act,
+        Act::ArrangeOnce | Act::DebugPanel | Act::Export | Act::Text | Act::TestPattern
+    ) && !flatcraft::ui::menu_model::is_clipboard(t.act)
 }
 
 #[test]

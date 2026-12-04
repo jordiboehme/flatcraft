@@ -33,6 +33,11 @@ fn rig(dir: &tempfile::TempDir, s: SharedSession) -> (AppHarness, CanvasView) {
     (h, v)
 }
 
+fn cursor(h: &AppHarness) -> egui::CursorIcon {
+    // output: the cursor is the last frame's state
+    h.output().platform_output.cursor_icon
+}
+
 fn hint_shown(h: &AppHarness) -> bool {
     painted_texts(h).iter().any(|t| t == TEXT_HINT)
 }
@@ -86,17 +91,11 @@ fn t_starts_the_tool_with_its_hint_and_cursor() {
     press(&mut h, Modifiers::NONE, Key::T);
     assert!(app(&h).ui.prepare.text_tool);
     assert!(hint_shown(&h), "{:?}", painted_texts(&h));
-    assert_eq!(
-        h.output().platform_output.cursor_icon,
-        egui::CursorIcon::Text
-    );
+    assert_eq!(cursor(&h), egui::CursorIcon::Text);
     press(&mut h, Modifiers::NONE, Key::Escape);
     assert!(!app(&h).ui.prepare.text_tool);
     assert!(!hint_shown(&h));
-    assert_ne!(
-        h.output().platform_output.cursor_icon,
-        egui::CursorIcon::Text
-    );
+    assert_ne!(cursor(&h), egui::CursorIcon::Text);
 }
 
 #[test]
