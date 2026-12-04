@@ -1312,10 +1312,13 @@ pub struct ObjView {
     /// The linked outline that leaves this object uncut (its "Cut the
     /// original too" is off), when one does: the object is greyed.
     pub greyed_by: Option<u64>,
-    /// It does not fit the frame of its Auto-arrange group: it waits
-    /// under the frame and is not cut
+    /// It does not fit the frame of its auto group: it waits under the
+    /// frame and is not cut
     /// (`flatcraft_core::document::Document::overflow_leaves`).
     pub overflow: bool,
+    /// The kind of the auto group it does not fit (for an outline of such
+    /// objects, the group of the first), when [`Self::overflow`].
+    pub overflow_kind: Option<flatcraft_engine::auto_group::Kind>,
     /// A test cut on its own with Cut selected only: the full Send leaves
     /// it out until Put it back (`Object::cut_alone`).
     pub cut_alone: bool,
@@ -2138,6 +2141,11 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 offset: o.offset.clone(),
                 greyed_by: left.greyed.get(&o.id).map(|g| g.0),
                 overflow: left.overflow.contains_key(&o.id),
+                overflow_kind: left
+                    .overflow
+                    .get(&o.id)
+                    .and_then(|g| st.document.group_node(*g)?.auto_arrange.as_ref())
+                    .map(flatcraft_engine::auto_group::Kind::of),
                 cut_alone: o.cut_alone,
                 transform: o.transform,
                 cut: o.cut,

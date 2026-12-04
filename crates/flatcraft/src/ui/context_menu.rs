@@ -51,6 +51,11 @@ pub enum Item {
     Ungroup,
     /// Asks for a frame, then makes an Auto-arrange group of the objects.
     AutoArrangeGroup,
+    /// Asks for a frame, then fills it with copies of the one object or
+    /// group.
+    AutoCopyGroup,
+    /// Turns the auto group into a normal group.
+    MakePlainGroup,
     BringToFront,
     BringForward,
     SendBackward,
@@ -105,6 +110,8 @@ impl Item {
             Item::Group => Act::Group,
             Item::Ungroup => Act::Ungroup,
             Item::AutoArrangeGroup => Act::AutoArrangeGroup,
+            Item::AutoCopyGroup => Act::AutoCopyGroup,
+            Item::MakePlainGroup => Act::MakePlainGroup,
             Item::BringToFront => Act::Order(ReorderTo::Front),
             Item::BringForward => Act::Order(ReorderTo::Forward),
             Item::SendBackward => Act::Order(ReorderTo::Backward),
@@ -240,6 +247,12 @@ impl Item {
             Item::Rename => (snap.units_of(ids).len() > 1)
                 .then_some("Select only one object or group to rename it."),
             Item::TraceAgain => (n > 1).then_some("Select only one picture to trace it again."),
+            // The copies of an Auto-copy group stay linked.
+            Item::LinkCopies | Item::UnlinkCopies
+                if super::auto_group::links_refusal(snap, ids).is_some() =>
+            {
+                super::auto_group::links_refusal(snap, ids)
+            }
             Item::LinkCopies => snap
                 .pattern_why(ids)
                 .or_else(|| snap.outline_why_no_link(ids))
@@ -410,7 +423,13 @@ pub fn items(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Vec<Item>> 
     ]);
 
     groups.push(vec![Item::Align, Item::Distribute]);
-    groups.push(vec![Item::Group, Item::Ungroup, Item::AutoArrangeGroup]);
+    groups.push(vec![
+        Item::Group,
+        Item::Ungroup,
+        Item::AutoArrangeGroup,
+        Item::AutoCopyGroup,
+        Item::MakePlainGroup,
+    ]);
     groups.push(vec![
         Item::BringToFront,
         Item::BringForward,
@@ -633,6 +652,12 @@ pub fn run_item(
         Item::Ungroup => actions.push(tools::ungroup_action(doc_id, &named)),
         // The selection is `ids` by now (see `target`).
         Item::AutoArrangeGroup => st.frame_tool = super::auto_group::start(snap, ids),
+        Item::AutoCopyGroup => st.frame_tool = super::auto_group::start_copies(snap, ids),
+        Item::MakePlainGroup => {
+            if let Some(a) = super::auto_group::make_plain_action(snap, ids) {
+                actions.push(a);
+            }
+        }
         Item::BringToFront | Item::BringForward | Item::SendBackward | Item::SendToBack => {
             if let Some(Act::Order(to)) = item.tool().map(|t| t.act) {
                 actions.push(tools::reorder_action(doc_id, &named, to));

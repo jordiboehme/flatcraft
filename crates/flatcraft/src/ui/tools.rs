@@ -232,6 +232,12 @@ pub enum Act {
     /// Makes an Auto-arrange group of the selection: asks for its frame
     /// on the mat first (`super::auto_group::FrameTool`).
     AutoArrangeGroup,
+    /// Makes an Auto-copy group of the one selected object or group: asks
+    /// for its frame on the mat first (`super::auto_group::FrameTool`).
+    AutoCopyGroup,
+    /// Turns the selected Auto-arrange or Auto-copy group into a normal
+    /// group.
+    MakePlainGroup,
     /// Bring to front, Bring forward, Send backward, Send to back.
     Order(ReorderTo),
     RectangularPattern,
@@ -388,7 +394,7 @@ use Style::{Big, Small};
 
 /// Every action, in the order of the ribbon and of the lists. The ids are
 /// `flatcraft_engine::prefs::RIBBON_PIN_IDS`, in the same order.
-pub const TOOLS: [Tool; 54] = [
+pub const TOOLS: [Tool; 56] = [
     tool(
         "import",
         Act::Import,
@@ -792,6 +798,30 @@ pub const TOOLS: [Tool; 54] = [
     ),
     in_section(
         tool(
+            "auto_copy_group",
+            Act::AutoCopyGroup,
+            "Auto-copy group",
+            Icon::AutoCopyGroup,
+            G::Arrange,
+            Small,
+            super::auto_group::COPY_CARD,
+        ),
+        Section::Group,
+    ),
+    in_section(
+        tool(
+            "make_plain_group",
+            Act::MakePlainGroup,
+            super::auto_group::MAKE_PLAIN_LABEL,
+            Icon::MakePlain,
+            G::Arrange,
+            Small,
+            super::auto_group::MAKE_PLAIN_CARD,
+        ),
+        Section::Group,
+    ),
+    in_section(
+        tool(
             "order.front",
             Act::Order(ReorderTo::Front),
             "Bring to front",
@@ -930,7 +960,7 @@ pub const TOOLS: [Tool; 54] = [
 /// the one accent part that tells what happens, in the accent colour.
 /// Every other child is ink. Every icon of an action, a group or a
 /// switch has an entry; the framed Align icons use their base icon's.
-pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 65] = [
+pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 67] = [
     (Icon::Import, &[2], &[0, 1]),
     // Like Import: the tray is paper, the arrow (out) the accent.
     (Icon::Export, &[2], &[0, 1]),
@@ -1008,6 +1038,10 @@ pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 65] = [
     (Icon::BreakApart, &[], &[0, 1]),
     // The three bars are the objects the frame keeps in order.
     (Icon::AutoArrangeGroup, &[], &[0, 1, 2]),
+    // The whole square in front is the one the copies come from.
+    (Icon::AutoCopyGroup, &[], &[2]),
+    // The box on top: each box now stands on its own.
+    (Icon::MakePlain, &[], &[8, 9, 10, 11]),
     // The scissors are the accent: the dashed line is cut.
     (Icon::CutToClipboard, &[], &[0, 1, 2, 3, 4]),
     // The arrow goes into the clipboard.
@@ -1144,6 +1178,8 @@ impl Tool {
             Act::Group => "object.group",
             Act::Ungroup => "object.ungroup",
             Act::AutoArrangeGroup => "group.auto_arrange",
+            Act::AutoCopyGroup => "group.auto_copy",
+            Act::MakePlainGroup => "group.make_plain",
             Act::Order(_) => "object.reorder",
             Act::CircularPattern => "object.circular_copies",
             Act::Offset => "object.offset",
@@ -1234,8 +1270,9 @@ impl Tool {
         if snap.busy && matches!(self.act, Act::Import | Act::Trace | Act::Reload) {
             return Some(super::long::BUSY_CARD);
         }
-        // What an Auto-arrange group refuses. Move / Copy still copies a
-        // member: only its Move mode waits (`arrange::not_ready`).
+        // What an auto group refuses. Move / Copy still copies a member of
+        // an Auto-arrange group: only its Move mode waits
+        // (`arrange::not_ready`).
         if self.act != Act::MoveCopy
             && let Some(why) = super::auto_group::auto_refusal_for(snap, self.act, ids)
         {
@@ -1282,8 +1319,8 @@ impl Tool {
                 (n < 3).then_some("Select 3 or more objects first.")
             }
             Act::Group => flatcraft_engine::commands::group::group_refusal(n),
-            // Its reasons come from `auto_refusal_for` above.
-            Act::AutoArrangeGroup => None,
+            // Their reasons come from `auto_refusal_for` above.
+            Act::AutoArrangeGroup | Act::AutoCopyGroup | Act::MakePlainGroup => None,
             Act::CutToClipboard | Act::CopyToClipboard => {
                 ids.is_empty().then_some(super::clipboard::SELECT_OBJECTS)
             }
@@ -1291,11 +1328,15 @@ impl Tool {
             Act::PasteHere => Some(super::clipboard::PASTE_HERE_NEEDS_A_SPOT),
             Act::Paste | Act::PasteInPlace => match snap.clipboard {
                 None => Some(flatcraft_engine::clipboard::NOTHING_TO_PASTE),
-                // The paste goes into the entered group, and no
-                // Auto-arrange group goes into another one.
-                Some(c) if c.holds_auto && super::auto_group::in_auto(snap, snap.entered) => {
-                    Some(flatcraft_engine::auto_group::NO_NESTING)
+                // The paste goes into the entered group: an Auto-copy
+                // group only holds its own copies, and no auto group goes
+                // into an Auto-arrange group.
+                Some(_) if super::auto_group::in_copy(snap, snap.entered) => {
+                    Some(flatcraft_engine::auto_group::copies::ONLY_OWN)
                 }
+                Some(c) if c.holds_auto && super::auto_group::in_auto(snap, snap.entered) => Some(
+                    flatcraft_engine::auto_group::nesting_text(false, c.holds_copy),
+                ),
                 Some(_) => None,
             },
             Act::Order(to) => {
@@ -1480,6 +1521,12 @@ impl Tool {
             Act::Group => push(actions, group_action(doc_id, &named)),
             Act::Ungroup => push(actions, ungroup_action(doc_id, &named)),
             Act::AutoArrangeGroup => st.frame_tool = super::auto_group::start(snap, &ids),
+            Act::AutoCopyGroup => st.frame_tool = super::auto_group::start_copies(snap, &ids),
+            Act::MakePlainGroup => {
+                if let Some(a) = super::auto_group::make_plain_action(snap, &ids) {
+                    push(actions, a);
+                }
+            }
             Act::Order(to) => push(actions, reorder_action(doc_id, &named, to)),
             Act::ArrangeOnce => push(actions, arrange_once_action(snap)),
             Act::ZoomFit => st.fit_pending = true,
@@ -1568,7 +1615,7 @@ pub fn kept_waste_blocked(snap: &Snapshot) -> Option<&'static str> {
     } else if !snap.objects.iter().any(|o| o.is_cut()) {
         if snap.objects.iter().any(|o| o.overflow) {
             Some(
-                "Nothing can be planned yet: every object is hidden, skipped or does not fit its Auto-arrange group. Show an object, turn its cut back on, or make the frame bigger first.",
+                "Nothing can be planned yet: every object is hidden, skipped or does not fit its group's frame. Show an object, turn its cut back on, or make the frame bigger first.",
             )
         } else {
             Some(

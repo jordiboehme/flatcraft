@@ -186,6 +186,11 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
                 cut_enabled: o.cut_enabled,
                 greyed: left.greyed.contains_key(&o.id),
                 overflow: left.overflow.contains_key(&o.id),
+                overflow_kind: left
+                    .overflow
+                    .get(&o.id)
+                    .and_then(|g| doc.group_node(*g)?.auto_arrange.as_ref())
+                    .map(flatcraft_engine::auto_group::Kind::of),
             })
             .collect();
         super::export_dialog::why_nothing(&objects, true)

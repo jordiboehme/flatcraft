@@ -117,6 +117,8 @@ except the two files below.
 | Edit shapes | square-dashed-mouse-pointer |
 | Break apart | split |
 | Auto-arrange group | square-dashed-kanban |
+| Auto-copy group | square-stack |
+| Turn into a normal group | boxes |
 | Cut to clipboard | scissors-line-dashed |
 | Copy to the clipboard | clipboard-copy |
 | Paste, Paste in place, Paste here | clipboard-paste |

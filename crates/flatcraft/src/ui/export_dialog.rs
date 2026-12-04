@@ -56,7 +56,9 @@ pub const ALL_HIDDEN: &str =
 /// greys. Including the skipped ones does not change that.
 pub const ALL_GREYED: &str = "These originals are greyed out by their outline, so they are not cut and not exported. Switch on 'Cut the original too' on the outline to export them as well.";
 /// Why: every visible object in scope does not fit its Auto-arrange
-/// group. Including the skipped ones does not change that.
+/// group. Including the skipped ones does not change that. Objects of an
+/// Auto-copy group, or of both kinds, get the text of their kind
+/// (`auto_group::overflow_only`).
 pub use flatcraft_engine::auto_group::OVERFLOW_ONLY as ALL_OVERFLOW;
 /// Why: every visible object in scope is skipped and the box is off.
 pub const ALL_SKIPPED: &str = "These objects are set to Skip cutting. Tick \"Include objects that are not cut\" to export them anyway.";
@@ -116,16 +118,18 @@ impl ExportDialog {
 
 /// One object as export sees it: shown, its Cut switch (the person's,
 /// which "Include objects that are not cut" overrides), greyed by a
-/// linked outline, and left over by its Auto-arrange group (both never
-/// exported), as `export::is_exported` takes them.
+/// linked outline, and left over by its auto group (both never exported),
+/// as `export::is_exported` takes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Exportable {
     pub visible: bool,
     pub cut_enabled: bool,
     pub greyed: bool,
-    /// It does not fit its Auto-arrange group, or outlines only such
-    /// objects: never exported, as it is not cut.
+    /// It does not fit its auto group, or outlines only such objects:
+    /// never exported, as it is not cut.
     pub overflow: bool,
+    /// The kind of that group, when `overflow`.
+    pub overflow_kind: Option<flatcraft_engine::auto_group::Kind>,
 }
 
 impl Exportable {
@@ -135,6 +139,7 @@ impl Exportable {
             cut_enabled: o.cut_enabled,
             greyed: o.greyed_by.is_some(),
             overflow: o.overflow,
+            overflow_kind: o.overflow_kind,
         }
     }
 
@@ -173,7 +178,15 @@ pub fn why_nothing(objects: &[Exportable], include_skipped: bool) -> Option<&'st
     if objects.iter().all(|o| !o.visible) {
         Some(ALL_HIDDEN)
     } else if objects.iter().all(|o| !o.visible || o.overflow) {
-        Some(ALL_OVERFLOW)
+        let kinds: Option<Vec<_>> = objects
+            .iter()
+            .filter(|o| o.visible)
+            .map(|o| o.overflow_kind)
+            .collect();
+        Some(match kinds {
+            Some(kinds) => flatcraft_engine::auto_group::overflow_only(kinds),
+            None => flatcraft_engine::auto_group::OVERFLOW_ONLY_MIXED,
+        })
     } else if objects.iter().all(|o| !o.visible || o.greyed) {
         Some(ALL_GREYED)
     } else {
@@ -303,12 +316,14 @@ mod tests {
             cut_enabled: c,
             greyed: g,
             overflow: false,
+            overflow_kind: None,
         };
         let over = Exportable {
             visible: true,
             cut_enabled: true,
             greyed: false,
             overflow: true,
+            overflow_kind: Some(flatcraft_engine::auto_group::Kind::Arrange),
         };
         // Objects that do not fit their Auto-arrange group: never, also
         // with the skipped ones, and their own reason.
@@ -322,6 +337,18 @@ mod tests {
             "These objects don't fit their Auto-arrange group. Make the frame bigger, or take them out of the group."
         );
         assert_eq!(why_nothing(&[over, o(true, true, false)], false), None);
+        // Copies of an Auto-copy group, and both kinds together, get the
+        // text of their kind.
+        use flatcraft_engine::auto_group::{Kind, OVERFLOW_ONLY_MIXED, texts};
+        let copy = Exportable {
+            overflow_kind: Some(Kind::Copy),
+            ..over
+        };
+        assert_eq!(
+            why_nothing(&[copy], true),
+            Some(texts(Kind::Copy).overflow_only)
+        );
+        assert_eq!(why_nothing(&[copy, over], true), Some(OVERFLOW_ONLY_MIXED));
         assert_eq!(why_nothing(&[], false), Some(NO_OBJECTS));
         assert_eq!(
             why_nothing(&[o(false, true, false)], true),

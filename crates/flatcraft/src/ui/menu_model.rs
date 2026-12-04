@@ -807,8 +807,9 @@ fn object_menu(inp: &MenuInput) -> Sub {
     }
     let transform = Entry::Sub(sub("transform", GroupId::Transform.def().title, moves));
     // The Arrange group: Align and Distribute as submenus, then the
-    // panel of Arrange once (the one-click one stays on the ribbon) and
-    // Auto-arrange group. Group,
+    // panel of Arrange once (the one-click one stays on the ribbon),
+    // Auto-arrange group, Auto-copy group and Turn into a normal group.
+    // Group,
     // Ungroup and the stacking order sit in the Object menu itself.
     let mut arrange = vec![align_menu, distribute, Entry::Separator];
     arrange.extend(
@@ -817,7 +818,9 @@ fn object_menu(inp: &MenuInput) -> Sub {
             .filter(|t| t.section.is_none() && t.act != Act::ArrangeOnce)
             .map(|t| tool_item(t.id, inp)),
     );
-    arrange.push(tool_item("auto_arrange_group", inp));
+    for id in ["auto_arrange_group", "auto_copy_group", "make_plain_group"] {
+        arrange.push(tool_item(id, inp));
+    }
     let arrange = Entry::Sub(sub("arrange", GroupId::Arrange.def().title, arrange));
     // The Edit group's copy makers (Delete closes the menu; the clipboard
     // rows are in the Edit menu).

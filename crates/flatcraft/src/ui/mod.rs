@@ -1543,11 +1543,22 @@ impl FlatCraftApp {
             });
             return None;
         }
+        // The kind of a group turned into a normal group, read before it
+        // is gone, for the note on the members that waited outside.
+        let mut plain_kind = None;
         let result = {
             let mut s = lock(&self.session);
             if s.doc().id() != doc_id {
                 None
             } else {
+                if command == "group.make_plain" {
+                    plain_kind = params["group_id"].as_u64().and_then(|g| {
+                        flatcraft_engine::auto_group::Kind::of_group(
+                            &s.doc().document.tree(),
+                            flatcraft_core::document::ObjectId(g),
+                        )
+                    });
+                }
                 Some(s.execute(command, params, Origin::User))
             }
         };
@@ -1564,6 +1575,9 @@ impl FlatCraftApp {
             }
             Some(Ok(v)) => {
                 self.after_command(command, &v);
+                if let Some(note) = plain_kind.and_then(|k| auto_group::made_plain_note(k, &v)) {
+                    self.toast(Toast::info(note));
+                }
                 Some(v)
             }
         }

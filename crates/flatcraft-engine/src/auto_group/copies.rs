@@ -243,7 +243,34 @@ pub fn prepare_source(doc: &Document, source: ObjectId, knife: Knife) -> Option<
 /// Auto-arrange group, and a group that holds two linked copies of each
 /// other ([`LINKED_TWINS`]).
 pub fn source_refusal(doc: &Document, unit: ObjectId) -> Option<&'static str> {
-    let tree = doc.tree();
+    source_refusal_in(&doc.tree(), unit, |id| {
+        doc.get(id).map(|o| SourceLeaf {
+            test_pattern: o.test_pattern.is_some(),
+            offset: o.offset.as_ref(),
+            link_group: o.link_group.map(|g| g.0),
+        })
+    })
+}
+
+/// What [`source_refusal_in`] reads of one object.
+#[derive(Debug, Clone, Copy)]
+pub struct SourceLeaf<'a> {
+    /// It is a test pattern.
+    pub test_pattern: bool,
+    /// Its outline settings, when it is a linked outline.
+    pub offset: Option<&'a flatcraft_core::offset::Offset>,
+    /// Its set of linked copies.
+    pub link_group: Option<u64>,
+}
+
+/// [`source_refusal`] for `unit` of `tree`, with `leaf` giving what it
+/// reads of each object; the window asks it with its own view of the
+/// objects.
+pub fn source_refusal_in<'a>(
+    tree: &Tree,
+    unit: ObjectId,
+    leaf: impl Fn(ObjectId) -> Option<SourceLeaf<'a>>,
+) -> Option<&'static str> {
     let held = |copy: bool| {
         tree.groups().iter().any(|g| {
             g.auto_arrange
@@ -259,19 +286,19 @@ pub fn source_refusal(doc: &Document, unit: ObjectId) -> Option<&'static str> {
         return Some(ARRANGE_IN_COPY);
     }
     let objects: BTreeSet<ObjectId> = tree.leaves_of(unit).into_iter().collect();
-    let wrong = objects.iter().filter_map(|id| doc.get(*id)).any(|o| {
-        o.test_pattern.is_some()
+    let leaves: Vec<SourceLeaf> = objects.iter().filter_map(|id| leaf(*id)).collect();
+    let wrong = leaves.iter().any(|o| {
+        o.test_pattern
             || o.offset
-                .as_ref()
                 .is_some_and(|f| f.sources.iter().any(|s| !objects.contains(&s.object)))
     });
     if wrong {
         return Some(NOT_THIS_KIND);
     }
     let mut sets = BTreeSet::new();
-    let twins = objects
+    let twins = leaves
         .iter()
-        .filter_map(|id| doc.get(*id)?.link_group)
+        .filter_map(|o| o.link_group)
         .any(|set| !sets.insert(set));
     twins.then_some(LINKED_TWINS)
 }

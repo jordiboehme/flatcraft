@@ -1427,7 +1427,7 @@ pub fn show(
         let same: std::collections::BTreeSet<u64> = f.ids.iter().copied().collect();
         if f.doc_id != snap.doc_id || same != snap.selection {
             st.frame_tool = None;
-        } else if let Some(next) = auto_group::start(snap, &f.ids) {
+        } else if let Some(next) = auto_group::restart(snap, &f.ids, f.copies) {
             let drag = f.drag;
             st.frame_tool = Some(auto_group::FrameTool { drag, ..next });
         }
@@ -2544,7 +2544,12 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
     let (title, card, why) = match hit {
         Hit::Handle(_) if grips(snap) == Grips::Sides => ("Side handle", PATTERN_HANDLE_CARD, None),
         Hit::Handle(i) if grips(snap) == Grips::Frame => {
-            (corner(i), auto_group::FRAME_HANDLE_CARD, None)
+            let ids: Vec<u64> = snap.selection.iter().copied().collect();
+            let card = auto_group::whole_alone(snap, &ids)
+                .map_or(auto_group::FRAME_HANDLE_CARD, |g| {
+                    auto_group::group_texts(snap, g).2
+                });
+            (corner(i), card, None)
         }
         Hit::Handle(i) if grips(snap) == Grips::Refused => (
             corner(i),
@@ -2570,14 +2575,9 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
         Hit::Rotate(_) => ("Rotate", super::tools::Setting::RotateZone.card(), None),
         // An object of which nothing is cut says why, and what to do.
         Hit::Object(id) => {
-            if let Some(why) = auto_group_card(snap, id) {
-                super::groups::card_at_pointer(
-                    resp,
-                    auto_group::GROUP_TITLE,
-                    auto_group::GROUP_CARD,
-                    Some(&why),
-                    false,
-                );
+            if let Some((g, why)) = auto_group_card(snap, id) {
+                let (title, card, _) = auto_group::group_texts(snap, g);
+                super::groups::card_at_pointer(resp, title, card, Some(&why), false);
             } else if let Some(why) = snap.nothing_cut.get(&id) {
                 super::groups::card_at_pointer(
                     resp,
@@ -2591,16 +2591,11 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
         }
         // Over a frame: the overflow note of its group.
         Hit::Nothing => {
-            if let Some(why) = auto_group::frame_at(snap, st.view.screen_to_mm(at))
-                .and_then(|g| auto_group::overflow_why(snap, g))
+            if let Some((g, why)) = auto_group::frame_at(snap, st.view.screen_to_mm(at))
+                .and_then(|g| Some((g, auto_group::overflow_why(snap, g)?)))
             {
-                super::groups::card_at_pointer(
-                    resp,
-                    auto_group::GROUP_TITLE,
-                    auto_group::GROUP_CARD,
-                    Some(&why),
-                    false,
-                );
+                let (title, card, _) = auto_group::group_texts(snap, g);
+                super::groups::card_at_pointer(resp, title, card, Some(&why), false);
             }
             return;
         }
@@ -2611,16 +2606,19 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
     super::groups::card_at_pointer(resp, title, card, why, above);
 }
 
-/// What the hover card over object `id` of an Auto-arrange group says:
-/// that the group places it (a member picked inside the group), or how
-/// many objects do not fit. `None` for any other object.
-fn auto_group_card(snap: &Snapshot, id: u64) -> Option<String> {
+/// The group of object `id` of an auto group and what its hover card
+/// says: that the group places it (a member picked inside the group), or
+/// how many members do not fit, in the words of the group's kind. `None`
+/// for any other object.
+fn auto_group_card(snap: &Snapshot, id: u64) -> Option<(u64, String)> {
     let g = snap.tree.auto_of(ObjectId(id))?.0;
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
-    if ids.contains(&id) && auto_group::member_picked(snap, &ids) {
-        return Some(flatcraft_engine::auto_group::MEMBER_PLACED.to_string());
+    if ids.contains(&id)
+        && let Some(why) = auto_group::auto_refusal_for(snap, super::tools::Act::MoveCopy, &ids)
+    {
+        return Some((g, why.to_string()));
     }
-    auto_group::overflow_why(snap, g)
+    Some((g, auto_group::overflow_why(snap, g)?))
 }
 
 /// The resize cursor of a handle.
@@ -2783,11 +2781,11 @@ pub(crate) fn nudge_keys(
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
     // The group places its members: an arrow key moves none of them, and
     // a press (not its repeats) says why.
-    if shapes.is_none() && auto_group::member_picked(snap, &ids) {
+    if shapes.is_none()
+        && let Some(why) = auto_group::auto_refusal_for(snap, super::tools::Act::MoveCopy, &ids)
+    {
         if !repeat {
-            actions.push(Action::Error(
-                flatcraft_engine::auto_group::MEMBER_PLACED.into(),
-            ));
+            actions.push(Action::Error(why.into()));
         }
         return;
     }

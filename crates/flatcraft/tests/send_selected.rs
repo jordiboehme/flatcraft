@@ -606,5 +606,5 @@ fn overflow_with_a_hidden_object_says_why_for_both() {
     // Show kept and waste says the same for the whole design.
     let snap = snapshot(&mut h);
     let why = flatcraft::ui::tools::kept_waste_blocked(&snap).expect("nothing is cut");
-    assert!(why.contains("does not fit its Auto-arrange group"), "{why}");
+    assert!(why.contains("does not fit its group's frame"), "{why}");
 }

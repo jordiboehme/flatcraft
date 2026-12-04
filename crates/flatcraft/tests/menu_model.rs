@@ -214,7 +214,9 @@ fn the_menus_and_their_items_come_in_order() {
             "Distribute >",
             "-",
             "Arrange once...",
-            "Auto-arrange group"
+            "Auto-arrange group",
+            "Auto-copy group",
+            "Turn into a normal group"
         ]
     );
     assert_eq!(

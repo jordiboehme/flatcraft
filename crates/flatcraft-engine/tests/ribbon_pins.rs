@@ -169,3 +169,17 @@ fn a_file_with_old_keys_loads_with_defaults_and_ignores_them() {
     assert_eq!(p.ribbon_pins, default_ribbon_pins());
     assert_eq!(p.theme, Theme::System, "a file without theme: the default");
 }
+
+#[test]
+fn the_auto_copy_and_normal_group_rows_follow_auto_arrange_and_are_not_pinned() {
+    let at = |id: &str| RIBBON_PIN_IDS.iter().position(|p| *p == id).unwrap();
+    assert_eq!(at("auto_copy_group"), at("auto_arrange_group") + 1);
+    assert_eq!(at("make_plain_group"), at("auto_arrange_group") + 2);
+    let pins = default_ribbon_pins();
+    for id in ["auto_arrange_group", "auto_copy_group", "make_plain_group"] {
+        assert!(!pins.iter().any(|p| p == id), "{id}");
+    }
+    // A pin of them is kept.
+    let kept = clean_ribbon_pins(&strings(&["auto_copy_group", "make_plain_group"]));
+    assert_eq!(kept, strings(&["auto_copy_group", "make_plain_group"]));
+}

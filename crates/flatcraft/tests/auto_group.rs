@@ -1584,3 +1584,628 @@ fn whole_groups_of_a_big_selection_are_cheap() {
     assert!(auto_group::whole_groups(&sn, &ids[..999]).is_empty());
     assert!(auto_group::whole_groups(&sn, &ids[1000..]).is_empty());
 }
+
+// ---------------------------------------------------------------- Auto-copy groups
+
+/// Makes an Auto-copy group of `id` with `frame` (and a set `count`), and
+/// selects nothing.
+fn copy_group(s: &SharedSession, id: u64, frame: Rect, count: Option<u32>) -> u64 {
+    let r = exec(
+        s,
+        "group.auto_copy",
+        json!({
+            "id": id,
+            "frame": { "x": frame.x0, "y": frame.y0, "w": frame.width(), "h": frame.height() },
+            "count": count,
+        }),
+    );
+    exec(s, "object.select", json!({ "ids": [] }));
+    r["group_id"].as_u64().unwrap()
+}
+
+/// The units of group `g`, in group order.
+fn units(s: &SharedSession, g: u64) -> Vec<u64> {
+    let tree = s.lock().unwrap().doc().document.tree();
+    tree.children(Some(ObjectId(g)))
+        .into_iter()
+        .map(|u| u.0)
+        .collect()
+}
+
+/// The objects of unit `u`.
+fn leaves(s: &SharedSession, u: u64) -> Vec<u64> {
+    let tree = s.lock().unwrap().doc().document.tree();
+    tree.leaves_of(ObjectId(u))
+        .into_iter()
+        .map(|l| l.0)
+        .collect()
+}
+
+fn is_auto_copy(s: &SharedSession, g: u64) -> bool {
+    s.lock()
+        .unwrap()
+        .doc()
+        .document
+        .tree()
+        .is_auto_copy(ObjectId(g))
+}
+
+/// The refusal text of command `id`, which must be refused.
+fn refusal(s: &SharedSession, id: &str, params: Value) -> String {
+    match s.lock().unwrap().execute(id, params, Origin::User) {
+        Err(flatcraft_engine::CommandError::Refused(t)) => t,
+        other => panic!("{id}: {other:?}"),
+    }
+}
+
+/// The Auto-copy frame of the tests: two 50 mm squares side by side.
+const COPY_FRAME: Rect = Rect::new(10.0, 10.0, 125.0, 70.0);
+
+#[test]
+fn the_new_rows_follow_the_auto_arrange_row() {
+    use flatcraft_engine::prefs::RIBBON_PIN_IDS;
+    let pin = |id: &str| RIBBON_PIN_IDS.iter().position(|p| *p == id).unwrap();
+    assert_eq!(pin("auto_copy_group"), pin("auto_arrange_group") + 1);
+    assert_eq!(pin("make_plain_group"), pin("auto_arrange_group") + 2);
+    let row = |id: &str| tools::TOOLS.iter().position(|t| t.id == id).unwrap();
+    assert_eq!(row("auto_copy_group"), row("auto_arrange_group") + 1);
+    assert_eq!(row("make_plain_group"), row("auto_arrange_group") + 2);
+    let copy = tools::by_id("auto_copy_group").unwrap();
+    assert_eq!(copy.act, Act::AutoCopyGroup);
+    assert_eq!(copy.title, "Auto-copy group");
+    assert_eq!(copy.description, auto_group::COPY_CARD);
+    assert_eq!(copy.section, Some(Section::Group));
+    assert_eq!(copy.command(), Some("group.auto_copy"));
+    let plain = tools::by_id("make_plain_group").unwrap();
+    assert_eq!(plain.act, Act::MakePlainGroup);
+    assert_eq!(plain.title, auto_group::MAKE_PLAIN_LABEL);
+    assert_eq!(plain.title, "Turn into a normal group");
+    assert_eq!(plain.description, auto_group::MAKE_PLAIN_CARD);
+    assert_eq!(plain.section, Some(Section::Group));
+    assert_eq!(plain.command(), Some("group.make_plain"));
+    // The engine's command names the window action by this name.
+    let title = s_command_title("group.make_plain");
+    assert_eq!(title, auto_group::MAKE_PLAIN_LABEL);
+    for t in [
+        auto_group::COPY_CARD,
+        auto_group::COPY_FRAME_PROMPT,
+        auto_group::COPY_FRAME_HANDLE_CARD,
+        auto_group::COPY_GROUP_CARD,
+        auto_group::COPY_MIXED_DRAG,
+        auto_group::MAKE_PLAIN_CARD,
+        auto_group::MAKE_PLAIN_COPY_CARD,
+    ] {
+        assert!(!t.contains('\u{2014}'), "{t}");
+        assert!(!t.contains("Auto-arrange"), "{t}");
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, _, _] = squares(&s);
+    select(&s, &[a]);
+    let (mut h, _) = rig(&dir, s.clone());
+    let sn = snap(&mut h);
+    let a_ = app(&h);
+    let m = MenuModel::build(&MenuInput {
+        workspace: a_.ui.workspace,
+        snap: Some(&sn),
+        prepare: &a_.ui.prepare,
+        show_debug: false,
+        can_undo: true,
+        can_redo: false,
+        text_focused: false,
+        send_ready: false,
+        selected_ready: false,
+        recent: &[],
+        modal: false,
+    });
+    let mut all = Vec::new();
+    for menu in &m.menus {
+        leaves_in(&menu.entries, &menu.id, &mut all);
+    }
+    let in_arrange: Vec<&Cmd> = all
+        .iter()
+        .filter(|(sub, _)| *sub == "arrange")
+        .map(|(_, c)| *c)
+        .collect();
+    let at = |id: &'static str| {
+        in_arrange
+            .iter()
+            .position(|c| **c == Cmd::Tool(id))
+            .unwrap_or_else(|| panic!("{id} not in Object > Arrange"))
+    };
+    assert_eq!(at("auto_copy_group"), at("auto_arrange_group") + 1);
+    assert_eq!(at("make_plain_group"), at("auto_arrange_group") + 2);
+    // The right-click menu.
+    let items: Vec<Item> = context_menu::items(&sn, &app(&h).ui.prepare, &[a])
+        .into_iter()
+        .flatten()
+        .collect();
+    let i = items
+        .iter()
+        .position(|i| *i == Item::AutoArrangeGroup)
+        .unwrap();
+    assert_eq!(items.get(i + 1), Some(&Item::AutoCopyGroup));
+    assert_eq!(items.get(i + 2), Some(&Item::MakePlainGroup));
+    assert_eq!(
+        Item::AutoCopyGroup.why(&sn, &app(&h).ui.prepare, &[a]),
+        None
+    );
+    // The ribbon search finds them.
+    let first = |q: &str| {
+        ribbon::search(q, sn.doc_id)
+            .first()
+            .map(|h| h.title().to_string())
+    };
+    assert_eq!(first("Auto-copy").as_deref(), Some("Auto-copy group"));
+    assert_eq!(
+        first("normal group").as_deref(),
+        Some("Turn into a normal group")
+    );
+}
+
+/// The title of registry command `id`.
+fn s_command_title(id: &str) -> String {
+    flatcraft_engine::registry::get(id)
+        .unwrap()
+        .title()
+        .to_string()
+}
+
+#[test]
+fn dragging_a_frame_makes_an_auto_copy_group_in_one_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    select(&s, &[a]);
+    let (mut h, _) = rig(&dir, s.clone());
+    open_panel(&mut h, "Auto-copy group");
+    let tool = app(&h)
+        .ui
+        .prepare
+        .frame_tool
+        .clone()
+        .expect("the frame tool");
+    assert!(tool.copies);
+    assert_eq!(tool.group_id, None);
+    assert!(
+        common::painted_texts(&h)
+            .iter()
+            .any(|t| t == auto_group::COPY_FRAME_PROMPT)
+    );
+    let v = known_view(&mut h, kurbo::Point::new(120.0, 60.0));
+    // The frame tool stays a copy tool while the canvas re-starts it.
+    h.run_plan();
+    assert!(app(&h).ui.prepare.frame_tool.as_ref().unwrap().copies);
+    let steps = undo_len(&s);
+    drag(&mut h, at(&v, 10.0, 10.0), at(&v, 160.0, 100.0));
+    common::wait_for_workers(&mut h);
+    assert!(app(&h).ui.prepare.frame_tool.is_none());
+    assert_eq!(undo_len(&s), steps + 1);
+    let groups = auto_groups(&s);
+    assert_eq!(groups.len(), 1);
+    let g = groups[0].0;
+    assert!(is_auto_copy(&s, g));
+    assert!(
+        near_rect(groups[0].1, Rect::new(10.0, 10.0, 160.0, 100.0), 0.5),
+        "{:?}",
+        groups[0].1
+    );
+    let m = units(&s, g);
+    assert!(m.len() > 1, "{m:?}");
+    assert_eq!(m[0], a);
+}
+
+#[test]
+fn a_selected_group_can_be_the_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, _] = squares(&s);
+    exec(&s, "object.group", json!({ "ids": [a, b] }));
+    select(&s, &[a, b]);
+    let (mut h, _) = rig(&dir, s.clone());
+    let sn = snap(&mut h);
+    assert_eq!(tools::by_act(Act::AutoCopyGroup).blocked(&sn), None);
+    open_panel(&mut h, "Auto-copy group");
+    let v = known_view(&mut h, kurbo::Point::new(125.0, 70.0));
+    let steps = undo_len(&s);
+    drag(&mut h, at(&v, 10.0, 10.0), at(&v, 240.0, 130.0));
+    common::wait_for_workers(&mut h);
+    assert_eq!(undo_len(&s), steps + 1);
+    let groups = auto_groups(&s);
+    assert_eq!(groups.len(), 1);
+    let g = groups[0].0;
+    assert!(is_auto_copy(&s, g));
+    let m = units(&s, g);
+    assert!(m.len() > 1, "{m:?}");
+    // Every unit is a copy of the group: two objects each.
+    let tree = s.lock().unwrap().doc().document.tree();
+    for u in &m {
+        assert!(tree.is_group(ObjectId(*u)), "{u}");
+        assert_eq!(leaves(&s, *u).len(), 2);
+    }
+}
+
+#[test]
+fn auto_copy_is_dimmed_with_its_reasons() {
+    use flatcraft_engine::auto_group::NO_NESTING_COPY;
+    use flatcraft_engine::auto_group::copies::{NOT_THIS_KIND, ONE_UNIT};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, c] = squares(&s);
+    let d = import_square(&s);
+    exec(&s, "object.move", json!({ "ids": [d], "dy_mm": 100.0 }));
+    make_group(&s, &[a, b], Rect::new(10.0, 10.0, 150.0, 90.0));
+    let tp = exec(
+        &s,
+        "tools.test_patterns",
+        json!({ "preset": "peel_test", "place": "free_spot" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    exec(&s, "object.select", json!({ "ids": [] }));
+    let (mut h, _) = rig(&dir, s.clone());
+    let t = tools::by_act(Act::AutoCopyGroup);
+    let frame = json!({ "x": 0.0, "y": 150.0, "w": 120.0, "h": 60.0 });
+    // Nothing selected.
+    let sn = snap(&mut h);
+    assert_eq!(t.blocked(&sn), Some(ONE_UNIT));
+    assert_eq!(
+        refusal(&s, "group.auto_copy", json!({ "frame": frame })),
+        ONE_UNIT
+    );
+    // Two loose squares.
+    select(&s, &[c, d]);
+    let sn = snap(&mut h);
+    assert_eq!(t.blocked(&sn), Some(ONE_UNIT));
+    assert_eq!(
+        refusal(&s, "group.auto_copy", json!({ "frame": frame })),
+        ONE_UNIT
+    );
+    // A test pattern.
+    select(&s, &[tp]);
+    let sn = snap(&mut h);
+    assert_eq!(t.blocked(&sn), Some(NOT_THIS_KIND));
+    assert_eq!(
+        refusal(&s, "group.auto_copy", json!({ "frame": frame })),
+        NOT_THIS_KIND
+    );
+    // A member of an Auto-arrange group.
+    select(&s, &[a]);
+    let sn = snap(&mut h);
+    assert_eq!(t.blocked(&sn), Some(NO_NESTING_COPY));
+    assert_eq!(
+        refusal(&s, "group.auto_copy", json!({ "frame": frame })),
+        NO_NESTING_COPY
+    );
+    // One loose square: it can.
+    select(&s, &[c]);
+    let sn = snap(&mut h);
+    assert_eq!(t.blocked(&sn), None);
+    // The row in the ribbon's list is dimmed with the reason.
+    select(&s, &[c, d]);
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, GroupId::Arrange.def().title)
+        .click();
+    h.run_plan();
+    assert!(common::prepare::disabled(&h, &t.row_name()));
+}
+
+#[test]
+fn turn_into_a_normal_group_is_one_step() {
+    use flatcraft_engine::auto_group::{Kind, NOT_AUTO, outside_frame_note};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, c] = squares(&s);
+    let d = import_square(&s);
+    exec(
+        &s,
+        "object.move",
+        json!({ "ids": [d], "dx_mm": 180.0, "dy_mm": 100.0 }),
+    );
+    exec(&s, "object.move", json!({ "ids": [b, c], "dy_mm": 150.0 }));
+    exec(&s, "object.group", json!({ "ids": [b, c] }));
+    // A set count of 4 in a frame for 2: 2 copies wait under the frame.
+    let g = copy_group(&s, a, COPY_FRAME, Some(4));
+    let waiting = settings(&s, g).overflow.len();
+    assert_eq!(waiting, 2);
+    let (mut h, _) = rig(&dir, s.clone());
+    let t = tools::by_act(Act::MakePlainGroup);
+    // A plain group or a loose object: dimmed.
+    select(&s, &[b, c]);
+    let sn = snap(&mut h);
+    assert_eq!(t.blocked(&sn), Some(NOT_AUTO));
+    select(&s, &[d]);
+    let sn = snap(&mut h);
+    assert_eq!(t.blocked(&sn), Some(NOT_AUTO));
+    // The whole Auto-copy group: it can.
+    let all: Vec<u64> = units(&s, g);
+    select(&s, &all);
+    let sn = snap(&mut h);
+    assert_eq!(t.blocked(&sn), None);
+    assert_eq!(t.live_description(&sn, &all), auto_group::MAKE_PLAIN_CARD);
+    app_mut(&mut h).ui.toasts.clear();
+    let steps = undo_len(&s);
+    open_panel(&mut h, "Turn into a normal group");
+    common::wait_for_workers(&mut h);
+    assert_eq!(undo_len(&s), steps + 1);
+    assert!(auto_groups(&s).is_empty());
+    assert_eq!(units(&s, g), all, "the same group, now a normal one");
+    let note = outside_frame_note(Kind::Copy, waiting);
+    assert!(toasts(&h).contains(&note), "{:?}", toasts(&h));
+    assert!(note.starts_with("2 copies"), "{note}");
+}
+
+#[test]
+fn copy_actions_on_a_picked_copy_are_dimmed() {
+    use flatcraft_engine::auto_group::copies::{COPIES_SELF, LINKS_STAY, ONLY_OWN, UNIT_SHAPE};
+    use flatcraft_engine::auto_group::{Kind, texts};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, x] = squares(&s);
+    // b would take room in the frame.
+    exec(&s, "object.move", json!({ "ids": [b], "dy_mm": 150.0 }));
+    let g = copy_group(&s, a, COPY_FRAME, None);
+    let m = units(&s, g);
+    assert_eq!(m.len(), 2);
+    exec(&s, "object.copy", json!({ "ids": [x] }));
+    select(&s, &[m[1]]);
+    let (mut h, _) = rig(&dir, s.clone());
+    let doc = s.lock().unwrap().doc().id();
+    app_mut(&mut h).ui.prepare.entered = Some((doc, g));
+    h.run_plan();
+    let sn = snap(&mut h);
+    let why = |act: Act| tools::by_act(act).blocked(&sn);
+    for act in [Act::Delete, Act::CutToClipboard] {
+        assert_eq!(why(act), Some(COPIES_SELF), "{act:?}");
+    }
+    assert_eq!(
+        refusal(&s, "object.delete", json!({ "ids": [m[1]] })),
+        COPIES_SELF
+    );
+    for act in [
+        Act::Duplicate,
+        Act::Copies,
+        Act::Offset,
+        Act::BreakApart,
+        Act::Group,
+    ] {
+        assert_eq!(why(act), Some(ONLY_OWN), "{act:?}");
+    }
+    assert_eq!(
+        refusal(&s, "object.duplicate", json!({ "ids": [m[1]] })),
+        ONLY_OWN
+    );
+    // Paste goes into the entered group.
+    assert_eq!(sn.entered, Some(g));
+    assert_eq!(why(Act::Paste), Some(ONLY_OWN));
+    assert_eq!(why(Act::PasteInPlace), Some(ONLY_OWN));
+    assert_eq!(
+        refusal(&s, "object.paste", json!({ "group_id": g })),
+        ONLY_OWN
+    );
+    // The right-click menu: Unlink says the links stay.
+    let st = &app(&h).ui.prepare;
+    assert_eq!(Item::UnlinkCopies.why(&sn, st, &[m[1]]), Some(LINKS_STAY));
+    assert_eq!(
+        refusal(&s, "object.unlink_copies", json!({ "ids": [m[1]] })),
+        LINKS_STAY
+    );
+    // Move and align: the group places its copies.
+    let placed = texts(Kind::Copy).member_placed;
+    assert_eq!(
+        auto_group::auto_refusal_for(&sn, Act::MoveCopy, &[m[1]]),
+        Some(placed)
+    );
+    assert_eq!(
+        auto_group::auto_refusal_for(&sn, Act::Align(AlignMode::Left, AlignTo::Area), &[m[1]]),
+        Some(placed)
+    );
+    assert_eq!(
+        refusal(&s, "object.move", json!({ "ids": [m[1]], "dx_mm": 1.0 })),
+        placed
+    );
+    // A lone copy turns, and every copy follows.
+    assert_eq!(why(Act::RotateRight), None);
+
+    // A whole copy of a group source keeps its shape.
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, _] = squares(&s);
+    let p = exec(&s, "object.group", json!({ "ids": [a, b] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let g = copy_group(&s, p, Rect::new(10.0, 10.0, 240.0, 130.0), None);
+    let m = units(&s, g);
+    assert!(m.len() > 1);
+    let copy = leaves(&s, m[1]);
+    select(&s, &copy);
+    let (mut h, _) = rig(&dir, s.clone());
+    let doc = s.lock().unwrap().doc().id();
+    app_mut(&mut h).ui.prepare.entered = Some((doc, g));
+    h.run_plan();
+    let sn = snap(&mut h);
+    let why = |act: Act| tools::by_act(act).blocked(&sn);
+    for act in [Act::RotateRight, Act::MirrorHorizontal] {
+        assert_eq!(why(act), Some(UNIT_SHAPE), "{act:?}");
+    }
+    assert_eq!(auto_group::scale_refusal(&sn), Some(UNIT_SHAPE));
+    assert_eq!(why(Act::Ungroup), Some(ONLY_OWN));
+    assert_eq!(
+        refusal(
+            &s,
+            "object.rotate",
+            json!({ "ids": [m[1]], "degrees": 90.0 })
+        ),
+        UNIT_SHAPE
+    );
+    assert_eq!(
+        refusal(&s, "object.ungroup", json!({ "ids": [m[1]] })),
+        ONLY_OWN
+    );
+}
+
+#[test]
+fn dropping_an_object_on_an_auto_copy_frame_never_joins() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, c] = squares(&s);
+    exec(&s, "object.move", json!({ "ids": [b], "dy_mm": 150.0 }));
+    let g = copy_group(&s, a, COPY_FRAME, None);
+    let m = units(&s, g);
+    assert_eq!(m.len(), 2);
+    select(&s, &[c]);
+    let (mut h, _) = rig(&dir, s.clone());
+    let sn = snap(&mut h);
+    let from = unit_box(&s, c).center();
+    let over = kurbo::Point::new(60.0, 40.0);
+    assert!(COPY_FRAME.contains(over));
+    let d = move_drag(&sn, &[c], from, over);
+    let Drag::Move { join, .. } = &d else {
+        unreachable!()
+    };
+    assert_eq!(auto_group::drop_target(&sn, &[c], join, over), None);
+    assert_eq!(auto_group::drag_target(&sn, &d), None);
+    match auto_group::move_release(&sn, sn.doc_id, &[c], join, over, over - from) {
+        Some(flatcraft::ui::Action::Run { command, .. }) => assert_eq!(command, "object.move"),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(units(&s, g), m);
+    // The layers list never drops a row into it either.
+    assert_eq!(
+        auto_group::into_refusal(&sn, &[c], g),
+        Some(flatcraft_engine::auto_group::copies::ONLY_OWN)
+    );
+    assert_eq!(auto_group::into_refusal(&sn, &[m[1]], g), None);
+}
+
+#[test]
+fn dragging_a_copy_out_takes_it_out_and_the_source_stays() {
+    use flatcraft_engine::auto_group::copies::COPIES_SELF;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let g = copy_group(&s, a, COPY_FRAME, None);
+    let m = units(&s, g);
+    assert_eq!(m.len(), 2);
+    let copy = m[1];
+    select(&s, &[copy]);
+    let (mut h, v) = rig(&dir, s.clone());
+    let doc = s.lock().unwrap().doc().id();
+    app_mut(&mut h).ui.prepare.entered = Some((doc, g));
+    app_mut(&mut h).ui.prepare.snapping.on = false;
+    common::wait_for_workers(&mut h);
+    let was = unit_box(&s, copy);
+    let steps = undo_len(&s);
+    app_mut(&mut h).ui.toasts.clear();
+    let from = at(&v, was.center().x, was.center().y);
+    let to = at(&v, was.center().x, was.center().y + 80.0);
+    drag(&mut h, from, to);
+    common::wait_for_workers(&mut h);
+    assert!(toasts(&h).is_empty(), "{:?}", toasts(&h));
+    assert_eq!(undo_len(&s), steps + 1);
+    assert_eq!(parent(&s, copy), None);
+    let now = units(&s, g);
+    assert!(!now.contains(&copy));
+    assert_eq!(now.len(), m.len(), "the group refills");
+    // The source does not leave: a toast says why, nothing changes.
+    select(&s, &[a]);
+    app_mut(&mut h).ui.prepare.entered = Some((doc, g));
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    let was = unit_box(&s, a);
+    let steps = undo_len(&s);
+    let before = units(&s, g);
+    app_mut(&mut h).ui.toasts.clear();
+    let from = at(&v, was.center().x, was.center().y);
+    let to = at(&v, was.center().x, was.center().y + 80.0);
+    drag(&mut h, from, to);
+    common::wait_for_workers(&mut h);
+    assert_eq!(toasts(&h), vec![COPIES_SELF.to_string()]);
+    assert_eq!(undo_len(&s), steps);
+    assert_eq!(units(&s, g), before);
+    assert_eq!(parent(&s, a), Some(g));
+}
+
+#[test]
+fn the_window_names_an_auto_copy_group_everywhere() {
+    use flatcraft_engine::auto_group::{Kind, overflow_note, texts};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    // 3 wanted, 2 fit: 1 waits under the frame.
+    let g = copy_group(&s, a, COPY_FRAME, Some(3));
+    let waiting: Vec<u64> = settings(&s, g).overflow.iter().map(|i| i.0).collect();
+    assert_eq!(waiting.len(), 1);
+    let (mut h, v) = rig(&dir, s.clone());
+    h.run_plan();
+    // The layers list.
+    let icons = |h: &AppHarness, name: &str| {
+        h.query_all_by_role(Role::Image)
+            .filter(|n| n.accesskit_node().label().as_deref() == Some(name))
+            .count()
+    };
+    assert_eq!(icons(&h, "Auto-copy group"), 1);
+    assert_eq!(icons(&h, "Auto-arrange group"), 0);
+    // Nothing on the screen says Auto-arrange.
+    let says = |h: &AppHarness| {
+        common::painted_texts(h)
+            .into_iter()
+            .filter(|t| t.contains("Auto-arrange"))
+            .collect::<Vec<_>>()
+    };
+    assert!(says(&h).is_empty(), "{:?}", says(&h));
+    // The canvas hover card over a member: its title, card and overflow
+    // note.
+    let sn = snap(&mut h);
+    let p = unit_box(&s, a).center();
+    let note = overflow_note(Kind::Copy, 1);
+    assert_eq!(auto_group::overflow_why(&sn, g), Some(note.clone()));
+    assert_eq!(
+        auto_group::group_texts(&sn, g),
+        (
+            "Auto-copy group",
+            auto_group::COPY_GROUP_CARD,
+            auto_group::COPY_FRAME_HANDLE_CARD
+        )
+    );
+    assert!(card_at(
+        &mut h,
+        at(&v, p.x, p.y),
+        auto_group::COPY_GROUP_CARD
+    ));
+    assert!(card_at(&mut h, at(&v, p.x, p.y), &note));
+    // The export dialog's reason for the copy that waits.
+    assert_eq!(
+        flatcraft::ui::export_dialog::selected_why(&sn, &waiting),
+        Some(texts(Kind::Copy).overflow_only)
+    );
+    // The whole group selected: Rotate is dimmed with the Copy text.
+    let all = units(&s, g);
+    select(&s, &all);
+    let sn = snap(&mut h);
+    assert_eq!(
+        tools::by_act(Act::RotateRight).blocked(&sn),
+        Some(texts(Kind::Copy).no_turn)
+    );
+    assert_eq!(
+        auto_group::auto_refusal(&sn, Act::Rotate),
+        Some(texts(Kind::Copy).no_turn)
+    );
+    // With a second whole group of a plain object, scaling names the kind.
+    let b = import_square(&s);
+    exec(&s, "object.move", json!({ "ids": [b], "dy_mm": 150.0 }));
+    let mut both = all.clone();
+    both.push(b);
+    select(&s, &both);
+    let sn = snap(&mut h);
+    assert_eq!(
+        auto_group::scale_refusal(&sn),
+        Some(texts(Kind::Copy).holds_scale)
+    );
+    // The mixed drag of a copy with another object names Auto-copy.
+    assert_eq!(
+        auto_group::mixed_drag(&sn, &[all[1], b]),
+        auto_group::COPY_MIXED_DRAG
+    );
+}

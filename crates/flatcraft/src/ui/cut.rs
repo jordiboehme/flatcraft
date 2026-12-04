@@ -1821,14 +1821,15 @@ pub const SEND_MENU_CARD: &str = "More ways to send: cut only the selection.";
 pub const CUT_SELECTED: &str = "Cut selected only";
 
 /// Why Cut selected only is dimmed while all it would cut waits under the
-/// frame of its Auto-arrange group.
+/// frame of its Auto-arrange group (`job::nothing_cut_reason` gives the
+/// text of the group's kind).
 pub use flatcraft_engine::auto_group::OVERFLOW_ONLY;
 /// Why Cut selected only is dimmed while nothing is selected.
 pub use flatcraft_engine::commands::job::NOTHING_SELECTED;
 /// Why Cut selected only is dimmed while nothing selected is cut.
 pub use flatcraft_engine::job::NOTHING_SELECTED_IS_CUT as NOTHING_SELECTED_CUT;
 /// Why Cut selected only is dimmed while nothing selected is cut and
-/// some of it does not fit its Auto-arrange group.
+/// some of it does not fit its group's frame.
 pub use flatcraft_engine::job::NOTHING_SELECTED_IS_CUT_OR_FITS as NOTHING_SELECTED_CUT_OR_FITS;
 /// Why Cut selected only is dimmed for a simulator. The engine refuses
 /// it with its own text for agents (`unlocked::SIMULATOR_WHOLE`), which

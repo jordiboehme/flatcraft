@@ -132,6 +132,8 @@ fn each_action_is_in_its_group_in_order() {
         "group",
         "ungroup",
         "auto_arrange_group",
+        "auto_copy_group",
+        "make_plain_group",
         "order.front",
         "order.forward",
         "order.backward",

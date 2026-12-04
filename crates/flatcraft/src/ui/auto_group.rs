@@ -1,15 +1,21 @@
-//! Auto-arrange groups in the window: the action that makes one (it asks
-//! for a frame on the mat first), the frame drawn around a group with its
-//! handles and the live preview of a resize, the look of the objects that
-//! do not fit, and why the actions a group refuses are dimmed.
+//! Auto-arrange and Auto-copy groups in the window: the actions that make
+//! one (they ask for a frame on the mat first) and turn one into a normal
+//! group, the frame drawn around a group with its handles and the live
+//! preview of a resize, the look of the objects that do not fit, and why
+//! the actions a group refuses are dimmed. Every text about one group
+//! names its kind ([`Kind`]).
 //!
 //! Units mm, mat coordinates (x right, y down).
 
 use egui::{Color32, Pos2, Stroke};
 use flatcraft_core::auto_arrange::MIN_FRAME_MM;
 use flatcraft_core::document::ObjectId;
+use flatcraft_engine::auto_group::copies::{
+    COPIES_SELF, LINKS_STAY, ONE_UNIT, ONLY_OWN, SourceLeaf, UNIT_SHAPE, source_refusal_in,
+};
 use flatcraft_engine::auto_group::{
-    HOLDS_AUTO_SCALE, Kind, MEMBER_PLACED, NEEDS_OBJECTS, NO_NESTING, NO_TURN, overflow_note,
+    Kind, NEEDS_OBJECTS, NO_NESTING_COPY, NOT_AUTO, arrange_refusal, nesting_text,
+    outside_frame_note, overflow_note, texts,
 };
 use flatcraft_engine::placement::AUTO_TURN_DEG;
 use kurbo::{Affine, Point, Rect};
@@ -21,7 +27,7 @@ use super::prepare::{Drag, PrepareState, Snapshot};
 use super::theme::Tokens;
 use super::tools::Act;
 
-/// The hover card of the action.
+/// The hover card of the Auto-arrange group action.
 pub const CARD: &str = "Keeps the selected objects arranged inside a frame you draw. Add, remove or resize one and the others make room, all by themselves. Tetris that plays itself.";
 
 /// What the canvas says while it waits for the frame.
@@ -42,10 +48,56 @@ pub const GROUP_TITLE: &str = "Auto-arrange group";
 /// The hover card over an Auto-arrange group on the canvas.
 pub const GROUP_CARD: &str = "This group keeps its objects arranged inside its dashed frame. Select it and drag a handle of the frame to give them more or less room.";
 
+/// The hover card of the Auto-copy group action.
+pub const COPY_CARD: &str = "Fills a frame you draw with linked copies of the selected object or group, as many as fit. Resize the frame and copies come and go. Change one and they all follow. A sticker press in a box.";
+
+/// What the canvas says while it waits for the frame of an Auto-copy
+/// group.
+pub const COPY_FRAME_PROMPT: &str = "Drag a frame on the mat to fill it with copies. Esc cancels.";
+
+/// The hover card of a handle of an Auto-copy group's frame.
+pub const COPY_FRAME_HANDLE_CARD: &str =
+    "Drag to resize the frame. Copies come and go while you drag. Let go to keep it.";
+
+/// The hover card over an Auto-copy group on the canvas and in the
+/// layers list.
+pub const COPY_GROUP_CARD: &str = "This group fills its dashed frame with linked copies of one object or group. Drag a handle of the frame for more or fewer, or set a count in the inspector.";
+
+/// What a toast says when a drag held copies of an Auto-copy group
+/// together with other objects: nothing moved.
+pub const COPY_MIXED_DRAG: &str = "Nothing moved: the drag held copies of an Auto-copy group together with other objects. Drag the copies of one group at a time.";
+
+/// The name of the action that turns an auto group into a normal group.
+pub const MAKE_PLAIN_LABEL: &str = "Turn into a normal group";
+
+/// The hover card of "Turn into a normal group".
+pub const MAKE_PLAIN_CARD: &str = "Keeps the objects where they are and stops arranging or copying them: the group becomes a normal group. Use it when the layout is right and you want to fine-tune single pieces.";
+
+/// The hover card of "Turn into a normal group" for an Auto-copy group.
+pub const MAKE_PLAIN_COPY_CARD: &str = "Keeps the copies where they are and stops adding or removing them. Use it when the layout is right and you want to fine-tune single copies.";
+
+/// The kind of group `g`; `None` when it is no auto group.
+pub fn kind_of(snap: &Snapshot, g: u64) -> Option<Kind> {
+    Kind::of_group(&snap.tree, ObjectId(g))
+}
+
+/// The title, the hover card and the frame handle's hover card of auto
+/// group `g`, by its kind.
+pub fn group_texts(snap: &Snapshot, g: u64) -> (&'static str, &'static str, &'static str) {
+    match kind_of(snap, g) {
+        Some(Kind::Copy) => (
+            texts(Kind::Copy).name,
+            COPY_GROUP_CARD,
+            COPY_FRAME_HANDLE_CARD,
+        ),
+        _ => (GROUP_TITLE, GROUP_CARD, FRAME_HANDLE_CARD),
+    }
+}
+
 /// The frame tool: the window waits for a frame on the mat before it
-/// makes an Auto-arrange group of `ids`. A drag draws the frame; a click
-/// (or a drag smaller than [`MIN_FRAME_MM`]) takes `suggestion`, the box
-/// of the objects.
+/// makes an Auto-arrange group of `ids`, or an Auto-copy group of the one
+/// unit `ids` are. A drag draws the frame; a click (or a drag smaller
+/// than [`MIN_FRAME_MM`]) takes `suggestion`, the box of the objects.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FrameTool {
     pub doc_id: u64,
@@ -57,6 +109,10 @@ pub struct FrameTool {
     pub suggestion: Rect,
     /// Where the drag began and where the pointer is now, mm.
     pub drag: Option<(Point, Point)>,
+    /// It makes an Auto-copy group of `source` instead.
+    pub copies: bool,
+    /// The one object or whole group `ids` are, for an Auto-copy group.
+    pub source: Option<u64>,
 }
 
 /// `r` grown about its centre to at least [`MIN_FRAME_MM`] each way.
@@ -86,7 +142,38 @@ pub fn start(snap: &Snapshot, ids: &[u64]) -> Option<FrameTool> {
         group_id,
         suggestion: at_least_min(b),
         drag: None,
+        copies: false,
+        source: None,
     })
+}
+
+/// Starts the frame tool for an Auto-copy group of `ids`, which must be
+/// one object or one whole group: the unit's box is the suggestion.
+/// `None` for anything else, or when it has no box.
+pub fn start_copies(snap: &Snapshot, ids: &[u64]) -> Option<FrameTool> {
+    let [unit] = snap.units_of(ids)[..] else {
+        return None;
+    };
+    let b = snap.box_of(&snap.leaves_of(unit))?;
+    Some(FrameTool {
+        doc_id: snap.doc_id,
+        ids: ids.to_vec(),
+        group_id: None,
+        suggestion: at_least_min(b),
+        drag: None,
+        copies: true,
+        source: Some(unit),
+    })
+}
+
+/// [`start_copies`] or [`start`], as `copies` says: the frame tool again
+/// for what it was started with.
+pub fn restart(snap: &Snapshot, ids: &[u64], copies: bool) -> Option<FrameTool> {
+    if copies {
+        start_copies(snap, ids)
+    } else {
+        start(snap, ids)
+    }
 }
 
 /// The frame a drag from `a` to `b` draws: their box, or the suggestion
@@ -100,7 +187,8 @@ pub fn frame_of_drag(st: &FrameTool, a: Point, b: Point) -> Rect {
     }
 }
 
-/// The `group.auto_arrange` the frame tool runs with `frame`: for one
+/// The command the frame tool runs with `frame`: `group.auto_copy` of
+/// its source when it makes copies; else `group.auto_arrange`, for one
 /// whole plain group its `group_id`, else the objects' `ids`. A frame
 /// smaller than [`MIN_FRAME_MM`] either way counts as a click: the
 /// suggestion.
@@ -111,6 +199,13 @@ pub fn frame_tool_action(st: &FrameTool, frame: Rect) -> Action {
         frame
     };
     let frame = json!({ "x": f.x0, "y": f.y0, "w": f.width(), "h": f.height() });
+    if st.copies {
+        let params = match st.source {
+            Some(id) => json!({ "id": id, "frame": frame }),
+            None => json!({ "frame": frame }),
+        };
+        return Action::run(st.doc_id, "group.auto_copy", params);
+    }
     let params = match st.group_id {
         Some(g) => json!({ "group_id": g, "frame": frame }),
         None => json!({ "ids": st.ids, "frame": frame }),
@@ -185,8 +280,8 @@ pub fn named_ids(snap: &Snapshot, ids: &[u64]) -> Vec<u64> {
     out
 }
 
-/// True when group `g` is an Auto-arrange group or lies in one, so no
-/// Auto-arrange group may go into it (`NO_NESTING`).
+/// True when group `g` is an Auto-arrange or Auto-copy group or lies in
+/// one, so no auto group may go into it.
 pub fn in_auto(snap: &Snapshot, g: Option<u64>) -> bool {
     g.is_some_and(|g| {
         let g = ObjectId(g);
@@ -194,57 +289,234 @@ pub fn in_auto(snap: &Snapshot, g: Option<u64>) -> bool {
     })
 }
 
-/// Why `act` cannot run on `ids` because of an Auto-arrange group, as the
-/// engine refuses it, or `None`.
+/// True when group `g` is an Auto-copy group or lies in one, so nothing
+/// may go into it.
+pub fn in_copy(snap: &Snapshot, g: Option<u64>) -> bool {
+    g.is_some_and(|g| {
+        let g = ObjectId(g);
+        snap.tree.is_auto_copy(g) || snap.tree.auto_copy_of(g).is_some()
+    })
+}
+
+/// The kind of the first auto group `ids` pick members of without holding
+/// it whole.
+fn picked_kind(snap: &Snapshot, ids: &[u64]) -> Option<Kind> {
+    let whole = whole_groups(snap, ids);
+    ids.iter().find_map(|id| {
+        snap.tree
+            .ancestors(ObjectId(*id))
+            .into_iter()
+            .find(|g| snap.tree.is_auto(*g) && !whole.contains(&g.0))
+            .and_then(|g| kind_of(snap, g.0))
+    })
+}
+
+/// The kind of the first auto group `ids` hold whole.
+fn whole_kind(snap: &Snapshot, ids: &[u64]) -> Option<Kind> {
+    whole_groups(snap, ids)
+        .first()
+        .and_then(|g| kind_of(snap, *g))
+}
+
+/// The units of `ids` that lie in an Auto-copy group `ids` do not hold
+/// whole (copies, the source, or objects inside a group copy picked),
+/// each with that group.
+fn copy_units(snap: &Snapshot, ids: &[u64]) -> Vec<(u64, u64)> {
+    let whole = whole_groups(snap, ids);
+    snap.units_of(ids)
+        .into_iter()
+        .filter_map(|u| {
+            let g = snap.tree.auto_copy_of(ObjectId(u))?.0;
+            (!whole.contains(&g)).then_some((u, g))
+        })
+        .collect()
+}
+
+/// The source of Auto-copy group `g`.
+fn source_of(snap: &Snapshot, g: u64) -> Option<u64> {
+    snap.tree
+        .group(ObjectId(g))?
+        .auto_arrange
+        .as_ref()?
+        .copies
+        .map(|c| c.source.0)
+}
+
+/// True when unit `u` is a whole group copy of Auto-copy group `g` (a
+/// nested group the group holds as one copy).
+fn is_group_copy(snap: &Snapshot, u: u64, g: u64) -> bool {
+    snap.is_group(u) && snap.tree.parent(ObjectId(u)) == Some(ObjectId(g))
+}
+
+/// Why `ids` cannot become the source of an Auto-copy group, as
+/// `group.auto_copy` refuses it, or `None`.
+fn copy_source_refusal(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
+    let [unit] = snap.units_of(ids)[..] else {
+        return Some(ONE_UNIT);
+    };
+    let leaf = |id: ObjectId| {
+        snap.object(id.0).map(|o| SourceLeaf {
+            test_pattern: o.test_pattern.is_some(),
+            offset: o.offset.as_ref(),
+            link_group: o.link_group,
+        })
+    };
+    if let Some(why) = source_refusal_in(&snap.tree, ObjectId(unit), leaf) {
+        return Some(why);
+    }
+    snap.tree.auto_of(ObjectId(unit)).map(|g| {
+        if snap.tree.is_auto_copy(g) {
+            ONLY_OWN
+        } else {
+            NO_NESTING_COPY
+        }
+    })
+}
+
+/// Why `act` cannot run on `ids` because of an Auto-arrange or Auto-copy
+/// group, as the engine refuses it, or `None`. Each text names the kind
+/// of the group concerned.
 pub fn auto_refusal_for(snap: &Snapshot, act: Act, ids: &[u64]) -> Option<&'static str> {
+    let copies = copy_units(snap, ids);
+    let whole_copy = copies.iter().any(|(u, g)| is_group_copy(snap, *u, *g));
     match act {
         Act::AutoArrangeGroup => {
             if ids.is_empty() {
-                Some(NEEDS_OBJECTS)
-            } else if ids
-                .iter()
-                .any(|id| snap.tree.auto_of(ObjectId(*id)).is_some())
-            {
-                Some(NO_NESTING)
-            } else {
-                None
+                return Some(NEEDS_OBJECTS);
             }
+            let units: Vec<ObjectId> = snap.units_of(ids).into_iter().map(ObjectId).collect();
+            units
+                .iter()
+                .any(|u| snap.tree.holds_auto(*u) || snap.tree.auto_of(*u).is_some())
+                .then(|| arrange_refusal(&snap.tree, &units))
         }
+        Act::AutoCopyGroup => copy_source_refusal(snap, ids),
+        Act::MakePlainGroup => whole_alone(snap, ids).is_none().then_some(NOT_AUTO),
         Act::Rotate
         | Act::RotateLeft
         | Act::RotateRight
         | Act::MirrorHorizontal
-        | Act::MirrorVertical
-        | Act::CircularPattern => (!whole_groups(snap, ids).is_empty()).then_some(NO_TURN),
+        | Act::MirrorVertical => whole_kind(snap, ids)
+            .map(|k| texts(k).no_turn)
+            .or(whole_copy.then_some(UNIT_SHAPE)),
+        Act::CircularPattern => whole_kind(snap, ids)
+            .map(|k| texts(k).no_turn)
+            .or((!copies.is_empty()).then_some(ONLY_OWN)),
         Act::MoveCopy
         | Act::Align(..)
         | Act::DistributeHorizontal
         | Act::DistributeVertical
         | Act::ArrangeOnce
-        | Act::ArrangeOncePanel => member_picked(snap, ids).then_some(MEMBER_PLACED),
+        | Act::ArrangeOncePanel => picked_kind(snap, ids).map(|k| texts(k).member_placed),
+        Act::Delete | Act::CutToClipboard => (!copies.is_empty()).then_some(COPIES_SELF),
+        Act::Duplicate
+        | Act::Copies
+        | Act::RectangularPattern
+        | Act::Offset
+        | Act::BreakApart
+        | Act::Group => (!copies.is_empty()).then_some(ONLY_OWN),
+        // A group copy taken apart is no copy any more; the source, or an
+        // object out of a group copy, may not leave. A lone copy leaves
+        // its group, which refills.
+        Act::Ungroup => copies.iter().find_map(|(u, g)| {
+            if is_group_copy(snap, *u, *g) {
+                Some(ONLY_OWN)
+            } else if snap.tree.parent(ObjectId(*u)) != Some(ObjectId(*g))
+                || source_of(snap, *g) == Some(*u)
+            {
+                Some(COPIES_SELF)
+            } else {
+                None
+            }
+        }),
         _ => None,
     }
 }
 
-/// Why `act` cannot run on the selection because of an Auto-arrange
-/// group, or `None`. `Act::MoveCopy` is its Move mode; `Act::Rotate` also
-/// stands for the Angle field.
+/// Why `ids` cannot be linked anew or unlinked: they hold copies of an
+/// Auto-copy group they do not hold whole.
+pub fn links_refusal(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
+    let whole = whole_groups(snap, ids);
+    ids.iter()
+        .any(|id| {
+            snap.tree
+                .auto_copy_of(ObjectId(*id))
+                .is_some_and(|g| !whole.contains(&g.0))
+        })
+        .then_some(LINKS_STAY)
+}
+
+/// Why `act` cannot run on the selection because of an auto group, or
+/// `None`. `Act::MoveCopy` is its Move mode; `Act::Rotate` also stands
+/// for the Angle field.
 pub fn auto_refusal(snap: &Snapshot, act: Act) -> Option<&'static str> {
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
     auto_refusal_for(snap, act, &ids)
 }
 
 /// Why `ids` cannot be scaled (W, H, % and the scale handles): they hold
-/// an Auto-arrange group with other things.
+/// an auto group with other things, or they are a whole copy inside an
+/// Auto-copy group.
 pub fn scale_refusal_for(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
-    (!whole_groups(snap, ids).is_empty() && whole_alone(snap, ids).is_none())
-        .then_some(HOLDS_AUTO_SCALE)
+    if whole_alone(snap, ids).is_none()
+        && let Some(k) = whole_kind(snap, ids)
+    {
+        return Some(texts(k).holds_scale);
+    }
+    copy_units(snap, ids)
+        .iter()
+        .any(|(u, g)| is_group_copy(snap, *u, *g))
+        .then_some(UNIT_SHAPE)
 }
 
 /// [`scale_refusal_for`] the selection.
 pub fn scale_refusal(snap: &Snapshot) -> Option<&'static str> {
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
     scale_refusal_for(snap, &ids)
+}
+
+/// The `group.make_plain` of "Turn into a normal group" on `ids`, which
+/// must be one whole auto group.
+pub fn make_plain_action(snap: &Snapshot, ids: &[u64]) -> Option<Action> {
+    let g = whole_alone(snap, ids)?;
+    Some(Action::run(
+        snap.doc_id,
+        "group.make_plain",
+        json!({ "group_id": g }),
+    ))
+}
+
+/// What the window says after `group.make_plain` turned a group of `kind`
+/// into a normal group: how many members waited outside the frame and
+/// are cut now. `None` when none waited.
+pub fn made_plain_note(kind: Kind, result: &serde_json::Value) -> Option<String> {
+    match result["outside_frame"].as_array().map_or(0, Vec::len) {
+        0 => None,
+        n => Some(outside_frame_note(kind, n)),
+    }
+}
+
+/// The nesting refusal for objects that would go into group `target` of
+/// the layers list: [`ONLY_OWN`] for an Auto-copy group (or a group in
+/// one), the nesting text when `holds_auto` and `target` is (in) an
+/// Auto-arrange group. `None` when they may go in.
+pub fn into_refusal(snap: &Snapshot, units: &[u64], target: u64) -> Option<&'static str> {
+    let units: Vec<ObjectId> = units.iter().map(|u| ObjectId(*u)).collect();
+    let t = Some(target);
+    if in_copy(snap, t) {
+        return units
+            .iter()
+            .any(|u| snap.tree.parent(*u) != Some(ObjectId(target)))
+            .then_some(ONLY_OWN);
+    }
+    (in_auto(snap, t) && units.iter().any(|u| snap.tree.holds_auto(*u))).then(|| {
+        nesting_text(
+            false,
+            units
+                .iter()
+                .any(|u| flatcraft_engine::auto_group::holds_copy(&snap.tree, *u)),
+        )
+    })
 }
 
 // ---------------------------------------------------------------- frame drag
@@ -370,12 +642,13 @@ fn member_groups(snap: &Snapshot, ids: &[u64]) -> Vec<u64> {
 }
 
 /// The shown Auto-arrange groups whose frame holds `mm`, the topmost
-/// first.
+/// first. An Auto-copy group takes nothing in, so it is never one.
 fn shown_frames_at(snap: &Snapshot, mm: Point) -> impl Iterator<Item = u64> + '_ {
     snap.tree
         .groups()
         .iter()
         .rev()
+        .filter(|g| !snap.tree.is_auto_copy(g.id))
         .filter_map(|g| Some((g.id.0, g.auto_arrange.as_ref()?.frame)))
         .filter(move |(g, f)| {
             f.contains(mm)
@@ -416,6 +689,9 @@ pub enum DropOutcome {
     /// Nothing, and a toast says why: members of several groups, or
     /// members with other objects.
     Mixed,
+    /// Nothing, and a toast says this: the source of an Auto-copy group
+    /// (or an object of a copy) let go outside the frame.
+    Refused(&'static str),
 }
 
 /// What a move drag of `ids` does when it is let go with the pointer at
@@ -429,6 +705,8 @@ pub enum DropOutcome {
 ///   under the pointer, or leave for the group around theirs (or the top
 ///   level).
 /// - Members of several groups, or members with other objects: nothing.
+/// - The source of an Auto-copy group, or objects out of one of its
+///   copies, outside the frame: refused. A whole copy leaves.
 /// - Anything else: a move.
 pub fn drop_outcome(snap: &Snapshot, ids: &[u64], join: &DragJoin, mm: Point) -> DropOutcome {
     let own = member_groups(snap, ids);
@@ -447,6 +725,16 @@ pub fn drop_outcome(snap: &Snapshot, ids: &[u64], join: &DragJoin, mm: Point) ->
     }
     if snap.frame_of(g).is_some_and(|f| f.contains(mm)) {
         return DropOutcome::Back;
+    }
+    if snap.tree.is_auto_copy(ObjectId(g)) {
+        let source = source_of(snap, g);
+        let stays = snap
+            .units_of(ids)
+            .into_iter()
+            .any(|u| snap.tree.parent(ObjectId(u)) != Some(ObjectId(g)) || source == Some(u));
+        if stays {
+            return DropOutcome::Refused(COPIES_SELF);
+        }
     }
     DropOutcome::Into(
         drop_target(snap, ids, join, mm).or_else(|| snap.tree.parent(ObjectId(g)).map(|p| p.0)),
@@ -502,7 +790,21 @@ pub fn move_release(
             json!({ "ids": ids, "group_id": group_id, "moved_by_mm": [by.x, by.y] }),
         )),
         DropOutcome::Back => None,
-        DropOutcome::Mixed => Some(Action::Error(MIXED_DRAG.into())),
+        DropOutcome::Mixed => Some(Action::Error(mixed_drag(snap, ids).into())),
+        DropOutcome::Refused(why) => Some(Action::Error(why.into())),
+    }
+}
+
+/// Why a mixed drag of `ids` moved nothing: [`COPY_MIXED_DRAG`] when it
+/// held copies of an Auto-copy group, else [`MIXED_DRAG`].
+pub fn mixed_drag(snap: &Snapshot, ids: &[u64]) -> &'static str {
+    if member_groups(snap, ids)
+        .iter()
+        .any(|g| snap.tree.is_auto_copy(ObjectId(*g)))
+    {
+        COPY_MIXED_DRAG
+    } else {
+        MIXED_DRAG
     }
 }
 
@@ -525,15 +827,12 @@ pub fn overflow_count(snap: &Snapshot, g: u64) -> usize {
         .count()
 }
 
-/// What the group's hover card adds: the overflow note, when objects do
-/// not fit.
+/// What the group's hover card adds: the overflow note of its kind, when
+/// members do not fit.
 pub fn overflow_why(snap: &Snapshot, g: u64) -> Option<String> {
     match overflow_count(snap, g) {
         0 => None,
-        n => Some(overflow_note(
-            Kind::of_group(&snap.tree, ObjectId(g)).unwrap_or(Kind::Arrange),
-            n,
-        )),
+        n => Some(overflow_note(kind_of(snap, g)?, n)),
     }
 }
 
@@ -691,10 +990,15 @@ pub fn draw_tool(
         None => tool.suggestion,
     };
     canvas::dashed_rect(painter, view.rect_to_screen(shown), stroke);
+    let prompt = if tool.copies {
+        COPY_FRAME_PROMPT
+    } else {
+        FRAME_PROMPT
+    };
     painter.text(
         rect.left_top() + egui::Vec2::splat(canvas::RULER + super::metrics::SPACE_8),
         egui::Align2::LEFT_TOP,
-        FRAME_PROMPT,
+        prompt,
         super::fonts::medium(super::metrics::TEXT_SECONDARY),
         t.text,
     );

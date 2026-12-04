@@ -619,9 +619,10 @@ enum DropAt {
 /// part of a sibling's row goes right above or below it in the list (one
 /// `object.reorder` step); dropped on the middle of a group's row it goes
 /// into that group, and a row from another group dropped on an object's
-/// row goes into that object's group (`object.move_to_group`). An
-/// Auto-arrange group, or a row that holds one, never goes into another
-/// one: the row stays and a toast says why. Returns where a row held over
+/// row goes into that object's group (`object.move_to_group`). Nothing
+/// goes into an Auto-copy group, and an auto group, or a row that holds
+/// one, never goes into an Auto-arrange group: the row stays and a toast
+/// says why (`auto_group::into_refusal`). Returns where a row held over
 /// it would land.
 fn drag_and_drop(
     row: &egui::Response,
@@ -666,24 +667,19 @@ fn drag_and_drop(
             into.unwrap_or(DropAt::InFront)
         })
     };
-    // An Auto-arrange group (or a group that holds one) never goes into
-    // another one: the row stays, and the drop says why.
+    // Nothing goes into an Auto-copy group, and an auto group (or a group
+    // that holds one) never goes into an Auto-arrange group: the row
+    // stays, and the drop says why.
     let target = if group { Some(me) } else { parent };
-    let nests = |p: &RowDrag| {
-        target.is_some_and(|g| {
-            let g = ObjectId(g);
-            (snap.tree.is_auto(g) || snap.tree.auto_of(g).is_some())
-                && p.ids.iter().any(|d| snap.tree.holds_auto(ObjectId(*d)))
-        })
-    };
-    let allowed = |p: &RowDrag| at(p).filter(|d| *d != DropAt::Into || !nests(p));
+    let nests = |p: &RowDrag| target.and_then(|g| super::auto_group::into_refusal(snap, &p.ids, g));
+    let allowed = |p: &RowDrag| at(p).filter(|d| *d != DropAt::Into || nests(p).is_none());
     let hover = row.dnd_hover_payload::<RowDrag>().and_then(|p| allowed(&p));
     if let Some(p) = row.dnd_release_payload::<RowDrag>() {
         let Some(drop) = allowed(&p) else {
-            if at(&p) == Some(DropAt::Into) {
-                actions.push(Action::Error(
-                    flatcraft_engine::auto_group::NO_NESTING.into(),
-                ));
+            if at(&p) == Some(DropAt::Into)
+                && let Some(why) = nests(&p)
+            {
+                actions.push(Action::Error(why.into()));
             }
             return hover;
         };
@@ -842,14 +838,13 @@ fn group_row(
             .max_rect(text.shrink2(egui::vec2(0.0, 0.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| {
-            if snap.tree.is_auto(flatcraft_core::document::ObjectId(id)) {
-                badge_with(
-                    ui,
-                    Icon::AutoArrangeGroup,
-                    super::auto_group::GROUP_TITLE,
-                    super::auto_group::GROUP_CARD,
-                    t.text_dim,
-                );
+            if let Some(kind) = super::auto_group::kind_of(snap, id) {
+                let (title, card, _) = super::auto_group::group_texts(snap, id);
+                let icon = match kind {
+                    flatcraft_engine::auto_group::Kind::Copy => Icon::AutoCopyGroup,
+                    flatcraft_engine::auto_group::Kind::Arrange => Icon::AutoArrangeGroup,
+                };
+                badge_with(ui, icon, title, card, t.text_dim);
             } else {
                 badge(ui, Icon::Group, "Group", t.text_dim);
             }

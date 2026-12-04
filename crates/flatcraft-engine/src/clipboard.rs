@@ -53,6 +53,8 @@ pub struct ClipboardInfo {
     /// It holds an Auto-arrange group (also one inside a copied group),
     /// which no Auto-arrange group takes in.
     pub holds_auto: bool,
+    /// It holds an Auto-copy group (also one inside a copied group).
+    pub holds_copy: bool,
 }
 
 impl Clipboard {
@@ -137,6 +139,7 @@ impl Clipboard {
             count: self.count(),
             from_doc_id: self.from_doc_id,
             holds_auto: self.holds_auto(),
+            holds_copy: self.holds_copy(),
         }
     }
 }
