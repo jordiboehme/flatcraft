@@ -1751,3 +1751,145 @@ fn a_copy_picked_alone_pastes_as_a_linked_copy() {
     assert_eq!(link_group(&s, pasted), link_group(&s, one), "joins the set");
     assert_eq!(members(&s, g).len(), 4);
 }
+
+/// The one Auto-copy group within `id` (itself or one nested in it).
+fn copy_group_in(s: &Session, id: u64) -> u64 {
+    let doc = &s.doc().document;
+    let tree = doc.tree();
+    let found: Vec<u64> = doc
+        .groups
+        .iter()
+        .filter(|g| tree.is_auto_copy(g.id) && tree.within(g.id, ObjectId(id)))
+        .map(|g| g.id.0)
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    found[0]
+}
+
+#[test]
+fn duplicates_of_an_auto_copy_group_each_get_a_set() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, _) = four_copies_source_last(&mut s);
+    let r = run(
+        &mut s,
+        "object.duplicate",
+        json!({ "ids": [g], "count": 2 }),
+    );
+    let new = ids(&r["ids"]);
+    assert_eq!(new.len(), 2);
+    for g2 in &new {
+        a_new_set_like(&s, g, *g2);
+    }
+    assert_ne!(sets_of(&s, new[0]), sets_of(&s, new[1]));
+}
+
+#[test]
+fn a_plain_group_holding_an_auto_copy_group_copies_it_as_a_new_set() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, _) = four_copies_source_last(&mut s);
+    let other = rect(&mut s, "o", 150.0, 150.0, 10.0, 10.0);
+    let outer = group_id(&run(&mut s, "object.group", json!({ "ids": [g, other] })));
+    let r = run(&mut s, "object.duplicate", json!({ "ids": [outer] }));
+    let g2 = copy_group_in(&s, ids(&r["ids"])[0]);
+    a_new_set_like(&s, g, g2);
+    run(&mut s, "object.copy", json!({ "ids": [outer] }));
+    let r = run(&mut s, "object.paste", json!({}));
+    let g3 = copy_group_in(&s, ids(&r["ids"])[0]);
+    a_new_set_like(&s, g, g3);
+    assert_ne!(sets_of(&s, g2), sets_of(&s, g3));
+}
+
+#[test]
+fn every_paste_of_an_auto_copy_group_is_a_new_set() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, _) = four_copies_source_last(&mut s);
+    let plain = {
+        let a = rect(&mut s, "p", 300.0, 10.0, 5.0, 5.0);
+        let b = rect(&mut s, "q", 310.0, 10.0, 5.0, 5.0);
+        group_id(&run(&mut s, "object.group", json!({ "ids": [a, b] })))
+    };
+    run(&mut s, "object.copy", json!({ "ids": [g] }));
+    let in_place = ids(&run(&mut s, "object.paste", json!({ "in_place": true }))["ids"])[0];
+    a_new_set_like(&s, g, in_place);
+    let r = run(&mut s, "object.paste", json!({ "group_id": plain }));
+    let into = ids(&r["ids"])[0];
+    assert_eq!(
+        s.doc().document.group_node(ObjectId(into)).unwrap().parent,
+        Some(ObjectId(plain))
+    );
+    a_new_set_like(&s, g, into);
+    assert_ne!(sets_of(&s, in_place), sets_of(&s, into));
+    // Into another document.
+    run(&mut s, "document.new", json!({}));
+    let other = ids(&run(&mut s, "object.paste", json!({}))["ids"])[0];
+    let m = members(&s, other);
+    assert_eq!(m.len(), 4);
+    let src = settings(&s, other).copies.unwrap().source.0;
+    assert_eq!(*m.last().unwrap(), src);
+    assert_eq!(sets_of(&s, other).len(), 1);
+    assert!(sets_of(&s, other)[0].is_some());
+}
+
+#[test]
+fn a_cut_auto_copy_group_pastes_back_whole() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, a) = four_copies_source_last(&mut s);
+    let set = link_group(&s, a);
+    run(&mut s, "object.cut", json!({ "ids": [g] }));
+    assert!(s.doc().document.group_node(ObjectId(g)).is_none());
+    let g2 = ids(&run(&mut s, "object.paste", json!({}))["ids"])[0];
+    let m = members(&s, g2);
+    assert_eq!(m.len(), 4);
+    assert_eq!(
+        settings(&s, g2).copies.unwrap().source.0,
+        *m.last().unwrap()
+    );
+    let sets = sets_of(&s, g2);
+    assert_eq!(sets.len(), 1);
+    assert!(sets[0].is_some());
+    assert!(set.is_some());
+}
+
+#[test]
+fn a_copied_group_keeps_its_sets_and_source_after_save_and_reopen() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, _) = four_copies_source_last(&mut s);
+    let g2 = ids(&run(&mut s, "object.duplicate", json!({ "ids": [g] }))["ids"])[0];
+    let path = d.out.path().join("sets.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    let mut fresh = session(&d);
+    run(&mut fresh, "project.open", json!({ "path": path }));
+    a_new_set_like(&fresh, g, g2);
+    assert_eq!(settings(&fresh, g2), settings(&s, g2));
+    run(
+        &mut fresh,
+        "group.set_auto_copy",
+        json!({ "group_id": g2, "count": 6 }),
+    );
+    assert_eq!(members(&fresh, g2).len(), 6);
+    assert_eq!(sets_of(&fresh, g2), sets_of(&s, g2), "the sets stay");
+}
+
+#[test]
+fn circular_copies_of_a_whole_auto_copy_group_are_refused() {
+    for linked in [false, true] {
+        let d = dirs();
+        let mut s = session(&d);
+        let (g, _) = four_copies_source_last(&mut s);
+        let doc = snapshot(&s);
+        let steps = undo_len(&s);
+        let r = try_run(
+            &mut s,
+            "object.circular_copies",
+            json!({ "ids": [g], "count": 3, "linked": linked }),
+        );
+        assert!(matches!(r, Err(CommandError::Refused(_))), "{r:?}");
+        assert!(snapshot(&s) == doc, "linked {linked}: nothing changed");
+        assert_eq!(undo_len(&s), steps);
+    }
+}

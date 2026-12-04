@@ -942,9 +942,9 @@ fn add_copy(doc: &mut Document, id: ObjectId, offset: Vec2) -> Result<ObjectId, 
 /// same group). Objects keep their groups of linked copies, as
 /// [`add_copy`]. A copied Auto-arrange group keeps its settings: its frame
 /// moves by as much as its first object moved, and its `turned` and
-/// `overflow` lists and an Auto-copy group's source name the copies. A copy of a unit an Auto-arrange
-/// group turned is listed as turned too, so its own angle stays the
-/// original's. Returns the new unit's id.
+/// `overflow` lists and an Auto-copy group's source name the copies. A
+/// copy of a unit an Auto-arrange group turned is listed as turned too, so
+/// its own angle stays the original's. Returns the new unit's id.
 pub(crate) fn copy_unit(
     doc: &mut Document,
     unit: ObjectId,
@@ -1327,6 +1327,30 @@ impl CopiesLayout {
     }
 }
 
+/// The objects of `leaves` that lie in a whole Auto-copy group within one
+/// of `units`. A command that copies units gives their copies the
+/// original's sets, linked or not, and then [`copies::new_sets`] on each
+/// copy: a copied group gets sets of its own, and the original keeps its
+/// sets as they are.
+fn in_whole_copy_groups(
+    doc: &Document,
+    units: &[ObjectId],
+    leaves: &[ObjectId],
+) -> BTreeSet<ObjectId> {
+    if !copies::has_copies(doc) {
+        return BTreeSet::new();
+    }
+    let tree = doc.tree();
+    leaves
+        .iter()
+        .copied()
+        .filter(|l| {
+            tree.auto_copy_of(*l)
+                .is_some_and(|g| units.iter().any(|u| tree.within(g, *u)))
+        })
+        .collect()
+}
+
 fn run_copies(s: &mut Session, p: CopiesParams, _: Origin) -> Result<Value, CommandError> {
     let mw = knife_of(s);
     let gap_x = p.gap_x_mm.unwrap_or(p.gap_mm);
@@ -1365,22 +1389,7 @@ fn run_copies(s: &mut Session, p: CopiesParams, _: Origin) -> Result<Value, Comm
         .iter()
         .flat_map(|u| unit_leaves(&st.document, *u))
         .collect();
-    // Objects of a whole Auto-copy group keep their sets, linked or not:
-    // a copied group gets sets of its own below, and the original keeps
-    // its sets as they are.
-    let in_copy_group: BTreeSet<ObjectId> = if copies::has_copies(&st.document) {
-        let tree = st.document.tree();
-        leaves
-            .iter()
-            .copied()
-            .filter(|l| {
-                tree.auto_copy_of(*l)
-                    .is_some_and(|g| units.iter().any(|u| tree.within(g, *u)))
-            })
-            .collect()
-    } else {
-        BTreeSet::new()
-    };
+    let in_copy_group = in_whole_copy_groups(&st.document, &units, &leaves);
     // Linked copies: each object links to its own original. An outline
     // never joins a link group: each copy of it follows its own sources.
     let mut link_of = std::collections::BTreeMap::new();

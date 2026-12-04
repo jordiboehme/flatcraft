@@ -472,6 +472,8 @@ pub(crate) fn new_sets(doc: &mut Document, units: &[ObjectId]) {
         .collect();
     // One counter for the whole call: no id is handed out twice.
     let mut next = doc.new_group_id().0;
+    // Each group maps on its own: a set shared by two copied groups
+    // becomes one new set in each.
     for g in groups {
         let objects: BTreeSet<ObjectId> = tree.leaves_of(g).into_iter().collect();
         let mut fresh: BTreeMap<u64, u64> = BTreeMap::new();
