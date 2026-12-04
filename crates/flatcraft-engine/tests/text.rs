@@ -832,7 +832,7 @@ fn a_text_opens_unchanged_without_its_font() {
         json!({ "draw": "centre_line" }),
         json!({ "join_letters": false }),
         json!({ "trim_branches": 10.0 }),
-        json!({ "size_mm": 20.0 }),
+        json!({ "size_mm": 20.0, "text": "Ho" }),
     ] {
         match set_refused(&mut b, id, p.clone()) {
             CommandError::Refused(why) => {
@@ -1347,5 +1347,480 @@ fn single_line_strokes_keep_their_loops_and_places() {
     let (bx0, by0, bx1, by1) = bounds_of(&mut s, hi);
     for (got, want) in [(bx0, x0), (by0, y0), (bx1, x1), (by1, y1)] {
         assert!(near(got, want, 1e-3), "{got} vs {want}");
+    }
+}
+
+// ---------------------------------------------------------------- centre line and resize
+
+/// The square the group tests put beside a text.
+const SQUARE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10"><path d="M0 0H10V10H0Z"/></svg>"#;
+
+/// Each subpath of object `id` on the mat, with whether it is closed.
+fn paths_on_mat(s: &Session, id: u64) -> Vec<(Vec<Point>, bool)> {
+    let o = s.doc().document.get(ObjectId(id)).unwrap();
+    let at = o.transform.affine(o.local_bounds);
+    let mut out: Vec<(Vec<Point>, bool)> = Vec::new();
+    for p in o.geometry.iter() {
+        for el in p.path.elements() {
+            match el {
+                kurbo::PathEl::MoveTo(q) => out.push((vec![at * *q], false)),
+                kurbo::PathEl::LineTo(q) => out.last_mut().unwrap().0.push(at * *q),
+                kurbo::PathEl::ClosePath => out.last_mut().unwrap().1 = true,
+                other => panic!("a curve in a text: {other:?}"),
+            }
+        }
+    }
+    out
+}
+
+/// The box on the mat of the leftmost subpath of object `id`: the first
+/// letter of a text whose letters do not touch.
+fn first_letter_box(s: &Session, id: u64) -> kurbo::Rect {
+    paths_on_mat(s, id)
+        .into_iter()
+        .map(|(pts, _)| {
+            pts.iter()
+                .map(|p| kurbo::Rect::from_points(*p, *p))
+                .reduce(|a, b| a.union(b))
+                .unwrap()
+        })
+        .min_by(|a, b| a.x0.total_cmp(&b.x0))
+        .unwrap()
+}
+
+fn same_box(a: kurbo::Rect, b: kurbo::Rect, tol: f64) -> bool {
+    near(a.x0, b.x0, tol) && near(a.y0, b.y0, tol) && near(a.x1, b.x1, tol) && near(a.y1, b.y1, tol)
+}
+
+fn scale(s: &mut Session, p: Value) -> Result<Value, CommandError> {
+    s.execute("object.scale", p, Origin::Agent)
+}
+
+#[test]
+fn centre_line_text_is_open_lines_cut_as_all_lines() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "Hello", json!({ "draw": "centre_line" }));
+    let paths = paths_on_mat(&s, id);
+    assert!(!paths.is_empty());
+    // Open lines along the strokes, and the o as one closed loop.
+    assert!(paths.iter().any(|(_, closed)| !closed), "{paths:?}");
+    assert_eq!(paths.iter().filter(|(_, closed)| *closed).count(), 1);
+    let st = state_of(&mut s, id);
+    assert_eq!(st["cut"]["mode"], "all_lines");
+    assert_eq!(st["cut"]["strokes"], "centre_line");
+    assert_eq!(st["text"]["wide_letters"], 0);
+
+    for mode in ["object_outlines", "merged_outline", "visible_outline"] {
+        match s.execute(
+            "object.set_cut_options",
+            json!({ "ids": [id], "mode": mode }),
+            Origin::Agent,
+        ) {
+            Err(CommandError::Refused(why)) => assert_eq!(why, text::CENTRE_CUT_FIXED),
+            other => panic!("{mode}: {other:?}"),
+        }
+    }
+    // Its own mode and the overcut can be set.
+    run(
+        &mut s,
+        "object.set_cut_options",
+        json!({ "ids": [id], "mode": "all_lines", "overcut_mm": 1.0 }),
+    );
+
+    // Back to Outline: Object outlines, which can change.
+    set(&mut s, id, json!({ "draw": "outline" }));
+    let st = state_of(&mut s, id);
+    assert_eq!(st["cut"]["mode"], "object_outlines");
+    assert!(paths_on_mat(&s, id).iter().all(|(_, closed)| *closed));
+    run(
+        &mut s,
+        "object.set_cut_options",
+        json!({ "ids": [id], "mode": "merged_outline" }),
+    );
+    // Other edits keep the mode the person chose.
+    set(&mut s, id, json!({ "text": "Hello!" }));
+    assert_eq!(state_of(&mut s, id)["cut"]["mode"], "merged_outline");
+    set(&mut s, id, json!({ "draw": "centre_line" }));
+    assert_eq!(state_of(&mut s, id)["cut"]["mode"], "all_lines");
+
+    // A saved file that says otherwise opens in All lines.
+    let path = d.out.path().join("centre.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    let mut archive = Archive::read(&path).unwrap();
+    archive.project["objects"][0]["cut"]["mode"] = json!("object_outlines");
+    let edited = d.out.path().join("edited.flatcraft");
+    archive.write(&edited).unwrap();
+    run(&mut s, "project.open", json!({ "path": edited }));
+    assert_eq!(state_of(&mut s, id)["cut"]["mode"], "all_lines");
+}
+
+#[test]
+fn plex_letters_are_never_too_bold() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let r = run(
+        &mut s,
+        "object.text",
+        json!({ "text": "Hello world", "draw": "centre_line", "at": { "x": 20.0, "y": 30.0 } }),
+    );
+    assert_eq!(r["wide_letters"], 0, "{r}");
+    let id = r["id"].as_u64().unwrap();
+    assert_eq!(state_of(&mut s, id)["text"]["wide_letters"], 0);
+    // Every letter but the o's is open lines.
+    let paths = paths_on_mat(&s, id);
+    assert_eq!(paths.iter().filter(|(_, closed)| *closed).count(), 2);
+}
+
+#[test]
+fn a_uniform_resize_changes_the_size_and_the_next_edit_stays_put() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(
+        &mut s,
+        "HI",
+        json!({ "size_mm": 10.0, "letter_spacing_mm": 1.0 }),
+    );
+    let (x0, y0, x1, y1) = bounds_of(&mut s, id);
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [id], "factor": 2.0 }),
+    );
+    let st = state_of(&mut s, id);
+    assert_eq!(st["text"]["size_mm"], 20.0);
+    assert_eq!(st["text"]["letter_spacing_mm"], 2.0);
+    assert_eq!(st["transform"]["scale_x"], 1.0);
+    assert_eq!(st["transform"]["scale_y"], 1.0);
+    // The ink is twice as large, about its centre.
+    let (a0, b0, a1, b1) = bounds_of(&mut s, id);
+    assert!(near(a1 - a0, 2.0 * (x1 - x0), 0.02), "{a0} {a1} {x0} {x1}");
+    assert!(near(b1 - b0, 2.0 * (y1 - y0), 0.02), "{b0} {b1} {y0} {y1}");
+    assert!(near(a0 + a1, x0 + x1, 0.02) && near(b0 + b1, y0 + y1, 0.02));
+    // The next edit does not move the letters.
+    let first = first_letter_box(&s, id);
+    set(&mut s, id, json!({ "text": "HI!" }));
+    let now = first_letter_box(&s, id);
+    assert!(same_box(first, now, 1e-4), "{first:?} {now:?}");
+    assert_eq!(state_of(&mut s, id)["text"]["size_mm"], 20.0);
+}
+
+#[test]
+fn a_text_dragged_large_stays_smooth() {
+    use flatcraft_import::text::layout::{Settings, layout, placed_outline};
+    use flatcraft_import::text::library::Lookup;
+    use kurbo::ParamCurveNearest as _;
+
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "O", json!({ "size_mm": 5.0 }));
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [id], "factor": 20.0 }),
+    );
+    let o = s.doc().document.get(ObjectId(id)).unwrap().clone();
+    let t = o.text.clone().unwrap();
+    assert_eq!(t.size_mm, 100.0);
+    let Lookup::Found(face) = FontLibrary::shipped().try_find(&FontLibrary::default_font()) else {
+        panic!("no Plex");
+    };
+    let l = layout(
+        &face,
+        &Settings {
+            string: "O",
+            size_mm: 100.0,
+            letter_spacing_mm: 0.0,
+            line_spacing: 1.0,
+            align: flatcraft_core::text::Align::Left,
+        },
+    );
+    let exact = placed_outline(&face, &l, &l.lines[0].glyphs[0]).unwrap();
+    let segments: Vec<_> = exact.segments().collect();
+    let off = |p: Point| {
+        segments
+            .iter()
+            .map(|seg| seg.nearest(p, 1e-9).distance_sq.sqrt())
+            .fold(f64::INFINITY, f64::min)
+    };
+    // The page's points in the layout's mm.
+    let (bx, by) = (t.baseline[0], t.baseline[1]);
+    let mut worst: f64 = 0.0;
+    let mut rings = 0;
+    for p in o.geometry.iter() {
+        let mut ring: Vec<Point> = Vec::new();
+        for el in p.path.elements() {
+            match el {
+                kurbo::PathEl::MoveTo(q) | kurbo::PathEl::LineTo(q) => {
+                    ring.push(Point::new(q.x - bx, q.y - by));
+                }
+                kurbo::PathEl::ClosePath => {
+                    rings += 1;
+                    ring.push(ring[0]);
+                    for w in ring.windows(2) {
+                        worst = worst.max(off(w[0].midpoint(w[1])));
+                    }
+                    ring.clear();
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+    assert_eq!(rings, 2);
+    assert!(worst <= 0.02, "{worst} mm off the letter");
+}
+
+#[test]
+fn a_text_in_a_scaled_group_changes_its_size() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "Hi", json!({ "size_mm": 10.0 }));
+    let square = import_svg(&mut s, "square", SQUARE);
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [square], "x_mm": 60.0, "y_mm": 40.0 }),
+    );
+    let g = run(&mut s, "object.group", json!({ "ids": [id, square] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let centre = |s: &Session| {
+        s.doc()
+            .document
+            .get(ObjectId(square))
+            .unwrap()
+            .transform
+            .center_mm
+    };
+    let before = anchor(&s, id) - centre(&s);
+    run(&mut s, "object.scale", json!({ "ids": [g], "factor": 0.5 }));
+    let st = state_of(&mut s, id);
+    assert_eq!(st["text"]["size_mm"], 5.0);
+    assert_eq!(st["transform"]["scale_x"], 1.0);
+    assert_eq!(st["transform"]["scale_y"], 1.0);
+    // The layout of the group stays: the text's point against the square.
+    let after = anchor(&s, id) - centre(&s);
+    assert!(
+        near(after.x, before.x * 0.5, 1e-6) && near(after.y, before.y * 0.5, 1e-6),
+        "{before:?} {after:?}"
+    );
+    let sq = state_of(&mut s, square);
+    assert_eq!(sq["transform"]["scale_x"], 0.5);
+}
+
+#[test]
+fn linked_copies_of_a_text_resize_together() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "Hi", json!({}));
+    let copy = run(
+        &mut s,
+        "object.copies",
+        json!({ "id": id, "count": 1, "linked": true }),
+    );
+    let copy = copy["ids"][0].as_u64().unwrap_or_else(|| panic!("{copy}"));
+    let centre = |s: &Session, i: u64| {
+        s.doc()
+            .document
+            .get(ObjectId(i))
+            .unwrap()
+            .transform
+            .center_mm
+    };
+    let was = centre(&s, copy);
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [id], "factor": 2.0 }),
+    );
+    assert_eq!(state_of(&mut s, copy)["text"]["size_mm"], 20.0);
+    assert_eq!(state_of(&mut s, copy)["transform"]["scale_x"], 1.0);
+    // The copy changed about its own centre.
+    let now = centre(&s, copy);
+    assert!(
+        near(now.x, was.x, 1e-4) && near(now.y, was.y, 1e-4),
+        "{was:?} {now:?}"
+    );
+    let doc = &s.doc().document;
+    assert!(
+        doc.get(ObjectId(id))
+            .unwrap()
+            .shares_with(doc.get(ObjectId(copy)).unwrap())
+    );
+    // Both in one call: the size doubles once.
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [id, copy], "factor": 2.0, "group": true }),
+    );
+    assert_eq!(state_of(&mut s, copy)["text"]["size_mm"], 40.0);
+    assert_eq!(state_of(&mut s, id)["text"]["size_mm"], 40.0);
+}
+
+#[test]
+fn a_resize_works_without_the_font() {
+    let d = dirs();
+    let mut a = text_session(&d);
+    let id = text(
+        &mut a,
+        "Hi there",
+        json!({ "font": { "postscript_name": "IBMPlexMonoVar-Bold" }, "letter_spacing_mm": 0.5 }),
+    );
+    let path = d.out.path().join("text.flatcraft");
+    run(&mut a, "project.save", json!({ "path": path }));
+
+    let d2 = dirs();
+    let mut b = session(&d2);
+    run(&mut b, "project.open", json!({ "path": path }));
+    let (x0, y0, x1, y1) = bounds_of(&mut b, id);
+    run(
+        &mut b,
+        "object.scale",
+        json!({ "ids": [id], "factor": 2.0 }),
+    );
+    let st = state_of(&mut b, id);
+    assert_eq!(st["text"]["font_installed"], false);
+    assert_eq!(st["text"]["size_mm"], 20.0);
+    assert_eq!(st["text"]["letter_spacing_mm"], 1.0);
+    assert_eq!(st["transform"]["scale_x"], 1.0);
+    let (a0, b0, a1, b1) = bounds_of(&mut b, id);
+    assert!(near(a1 - a0, 2.0 * (x1 - x0), 1e-3), "{a0} {a1} {x0} {x1}");
+    assert!(near(b1 - b0, 2.0 * (y1 - y0), 1e-3));
+    assert!(near(a0 + a1, x0 + x1, 1e-3) && near(b0 + b1, y0 + y1, 1e-3));
+
+    // Saved and opened again: the new size is in its source.
+    let resized = d2.out.path().join("resized.flatcraft");
+    run(&mut b, "project.save", json!({ "path": resized }));
+    let saved = b.doc().document.get(ObjectId(id)).unwrap().clone();
+    let d3 = dirs();
+    let mut c = session(&d3);
+    run(&mut c, "project.open", json!({ "path": resized }));
+    let o = c.doc().document.get(ObjectId(id)).unwrap();
+    assert_eq!(*o.geometry, *saved.geometry);
+    assert_eq!(o.local_bounds, saved.local_bounds);
+    assert_eq!(o.text, saved.text);
+    assert!(same_point(
+        text::anchor_on_mat(o),
+        text::anchor_on_mat(&saved)
+    ));
+    assert_eq!(bounds_of(&mut c, id), (a0, b0, a1, b1));
+
+    // The Size alone can be set too; the alignment point stays.
+    let at = anchor(&c, id);
+    set(&mut c, id, json!({ "size_mm": 30.0 }));
+    let st = state_of(&mut c, id);
+    assert_eq!(st["text"]["size_mm"], 30.0);
+    assert!(same_point(anchor(&c, id), at));
+    let (c0, _, c1, _) = bounds_of(&mut c, id);
+    assert!(near(c1 - c0, 1.5 * (a1 - a0), 1e-3));
+}
+
+#[test]
+fn a_resize_waits_while_the_fonts_load() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(
+        &mut s,
+        "שלום",
+        json!({ "font": { "family": "IBM Plex Sans Hebrew", "style": "Regular" } }),
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.set_fonts(FontLibrary::loading_until(
+        vec![fixture_font("IBMPlexSansHebrew-Regular.ttf")],
+        rx,
+    ));
+    match scale(&mut s, json!({ "ids": [id], "factor": 2.0 })) {
+        Err(CommandError::Refused(why)) => assert_eq!(why, STILL_LOOKING),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(state_of(&mut s, id)["text"]["size_mm"], 10.0);
+    tx.send(()).unwrap();
+}
+
+#[test]
+fn a_stretch_stays_a_stretch() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "Hi", json!({}));
+    let (x0, _, x1, _) = bounds_of(&mut s, id);
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [id], "width_mm": 2.0 * (x1 - x0), "keep_aspect": false }),
+    );
+    let st = state_of(&mut s, id);
+    assert_eq!(st["text"]["size_mm"], 10.0);
+    assert!(
+        near(st["transform"]["scale_x"].as_f64().unwrap(), 2.0, 1e-9),
+        "{st}"
+    );
+    assert_eq!(st["transform"]["scale_y"], 1.0);
+}
+
+#[test]
+fn sizes_out_of_range_are_refused() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "Hi", json!({ "size_mm": 400.0 }));
+    match scale(&mut s, json!({ "ids": [id], "factor": 2.0 })) {
+        Err(CommandError::InvalidParams(why)) => assert_eq!(why, text::SIZE_RANGE),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(state_of(&mut s, id)["text"]["size_mm"], 400.0);
+    let small = text(&mut s, "Hi", json!({ "size_mm": 10.0 }));
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [small], "factor": 0.1 }),
+    );
+    assert_eq!(state_of(&mut s, small)["text"]["size_mm"], 1.0);
+    match scale(&mut s, json!({ "ids": [small], "factor": 0.5 })) {
+        Err(CommandError::InvalidParams(why)) => assert_eq!(why, text::SIZE_RANGE),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_text_in_an_auto_copy_unit_resizes_only_about_its_centre() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "Hi", json!({}));
+    let square = import_svg(&mut s, "square", SQUARE);
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [square], "x_mm": 30.0, "y_mm": 20.0 }),
+    );
+    let tag = run(&mut s, "object.group", json!({ "ids": [id, square] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut s,
+        "group.auto_copy",
+        json!({ "id": tag, "frame": { "x": 0.0, "y": 0.0, "w": 250.0, "h": 150.0 }, "count": 3,
+                "allow_turning": false }),
+    );
+    // About another point the text would move against its square.
+    match scale(
+        &mut s,
+        json!({ "ids": [id], "factor": 1.5, "anchor": "top_right" }),
+    ) {
+        Err(CommandError::Refused(why)) => {
+            assert_eq!(why, flatcraft_engine::auto_group::copies::UNIT_SHAPE);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(state_of(&mut s, id)["text"]["size_mm"], 10.0);
+    // About its centre every copy follows.
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [id], "factor": 1.5 }),
+    );
+    let doc = &s.doc().document;
+    let texts: Vec<_> = doc.objects.iter().filter(|o| o.text.is_some()).collect();
+    assert_eq!(texts.len(), 3);
+    for t in texts {
+        assert_eq!(t.text.as_ref().unwrap().size_mm, 15.0);
     }
 }

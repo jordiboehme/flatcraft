@@ -7,17 +7,18 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use flatcraft_core::document::{Object, Source, StrokeMode};
+use flatcraft_core::document::{CutMode, Object, Source, StrokeMode};
 use flatcraft_core::geometry::bounds;
 use flatcraft_core::text::{Align, Draw, Text, Trim};
 use flatcraft_import::text::layout::{
-    Layout, Settings, glyph_outline, layout, pitch, placed_outline,
+    Layout, Settings, cap_units, glyph_outline, layout, pitch, placed_outline,
 };
 use flatcraft_import::text::library::{Face, FaceKey};
 use flatcraft_import::text::single_line::{fold, is_single_line};
 use i_overlay::core::overlay_rule::OverlayRule;
 use kurbo::{BezPath, PathEl, Point, Rect, Vec2};
 
+use super::centre::{GlyphLine, centre_line};
 use super::{Built, SOURCE_NAME, anchor_on_mat, svg};
 use crate::cutgeom::Contour;
 use crate::offset::overlay;
@@ -33,13 +34,43 @@ const MARGIN_MM: f64 = 1.0;
 /// alignment point of the first baseline stays where it was on the mat
 /// (for an object that was no text yet: its local 0,0). Its strokes are
 /// always cut along their middle. A single-line face gives its folded
-/// strokes, drawn once, whatever `t.draw` says. Centre lines of other
-/// faces are built as outlines for now.
+/// strokes, drawn once, whatever `t.draw` says. Centre line draws every
+/// other letter along the middle of its strokes, or around its edge when
+/// it is too bold. A new Draw as sets the cut mode: All lines for Centre
+/// line, Object outlines for Outline.
 pub fn build(o: &mut Object, mut t: Text, face: &Face) -> Result<Built, String> {
-    let anchor = anchor_on_mat(o);
     let single_line = face_is_single_line(face);
-    let (mut rings, mut lines, missing_chars) = text_paths(face, &t, single_line);
+    let (rings, lines, missing_chars, wide_letters) = text_paths(face, &t, single_line);
+    let built = Built {
+        missing_chars,
+        wide_letters,
+        single_line,
+        has_paths: !rings.is_empty() || !lines.is_empty(),
+    };
+    t.missing_chars = built.missing_chars.clone();
+    t.wide_letters = built.wide_letters;
+    t.single_line = built.single_line;
+    if o.text.as_ref().map(|old| old.draw) != Some(t.draw) {
+        o.cut.mode = match t.draw {
+            Draw::CentreLine => CutMode::AllLines,
+            Draw::Outline => CutMode::ObjectOutlines,
+        };
+    }
+    place(o, t, rings, lines)?;
+    Ok(built)
+}
 
+/// Makes `rings` and `lines` (the layout's mm) the geometry and the
+/// `text.svg` source of `o`, with `t` stored: a page 1 mm around the ink,
+/// read back as an open would. The alignment point of the first baseline
+/// stays where it was on the mat.
+pub(crate) fn place(
+    o: &mut Object,
+    mut t: Text,
+    mut rings: Vec<Contour>,
+    mut lines: Vec<Contour>,
+) -> Result<(), String> {
+    let anchor = anchor_on_mat(o);
     // The page starts 1 mm above and left of the ink; the layout's 0,0
     // sits at `-origin` on it.
     let ink = ink_box(&rings, &lines);
@@ -68,16 +99,7 @@ pub fn build(o: &mut Object, mut t: Text, face: &Face) -> Result<Built, String> 
     let read = crate::commands::sources::rebuild(&source, &bytes, 0.0)
         .map_err(|e| format!("the outlines of the text could not be read back: {e}"))?;
 
-    let built = Built {
-        missing_chars,
-        wide_letters: 0,
-        single_line,
-        has_paths: !rings.is_empty() || !lines.is_empty(),
-    };
     t.baseline = [-origin.x, -origin.y];
-    t.missing_chars = built.missing_chars.clone();
-    t.wide_letters = built.wide_letters;
-    t.single_line = built.single_line;
     debug_assert!(t.check().is_ok(), "{:?}", t.check());
 
     o.source = source;
@@ -90,7 +112,7 @@ pub fn build(o: &mut Object, mut t: Text, face: &Face) -> Result<Built, String> 
     o.text = Some(t);
     let moved = anchor - anchor_on_mat(o);
     o.transform.center_mm += moved;
-    Ok(built)
+    Ok(())
 }
 
 thread_local! {
@@ -107,29 +129,35 @@ pub(crate) fn face_is_single_line(face: &Face) -> bool {
     answer
 }
 
-/// The rings and open lines of every line of `t`, in the layout's mm, and
-/// the characters the font has no letter for, each once, in order of first
-/// use. Each line is laid out on its own (as the whole text would lay it
+/// The rings and open lines of every line of `t`, in the layout's mm, the
+/// characters the font has no letter for, each once, in order of first
+/// use, and how many letters are too bold for a centre line. Each line is laid out on its own (as the whole text would lay it
 /// out: lines never touch each other's shaping) and placed at its
 /// baseline.
-fn text_paths(face: &Face, t: &Text, single_line: bool) -> (Vec<Contour>, Vec<Contour>, Vec<char>) {
+fn text_paths(
+    face: &Face,
+    t: &Text,
+    single_line: bool,
+) -> (Vec<Contour>, Vec<Contour>, Vec<char>, u32) {
     let pitch = pitch(face, t.size_mm, t.line_spacing);
     let mut rings = Vec::new();
     let mut lines = Vec::new();
     let mut missing: Vec<char> = Vec::new();
+    let mut wide = 0;
     for (index, words) in t.string.split('\n').enumerate() {
         let shaped = shaped_line(face, t, words, single_line);
         let dy = index as f64 * pitch;
         let down = |c: &Contour| c.iter().map(|p| [p[0], p[1] + dy]).collect::<Contour>();
         rings.extend(shaped.rings.iter().map(down));
         lines.extend(shaped.lines.iter().map(down));
+        wide += shaped.wide;
         for c in &shaped.missing {
             if !missing.contains(c) {
                 missing.push(*c);
             }
         }
     }
-    (rings, lines, missing)
+    (rings, lines, missing, wide)
 }
 
 /// One line laid out on its own, its baseline at y = 0.
@@ -138,6 +166,8 @@ struct LineShape {
     /// Open polylines, and closed loops with their first point repeated.
     lines: Vec<Contour>,
     missing: Vec<char>,
+    /// Letters too bold for a centre line, drawn around their edge.
+    wide: u32,
 }
 
 /// What a line's shape depends on.
@@ -256,15 +286,18 @@ fn shaped_line(face: &Face, t: &Text, words: &str, single_line: bool) -> Rc<Line
             align: t.align,
         },
     );
-    let (rings, lines) = if single_line {
-        (Vec::new(), stroke_lines(face, &l))
+    let (rings, lines, wide) = if single_line {
+        (Vec::new(), stroke_lines(face, &l), 0)
+    } else if t.draw == Draw::CentreLine {
+        centre_lines(face, &l, t.trim)
     } else {
-        (outline_rings(face, &l, t.join_letters), Vec::new())
+        (outline_rings(face, &l, t.join_letters), Vec::new(), 0)
     };
     let shape = Rc::new(LineShape {
         rings,
         lines,
         missing: l.missing,
+        wide,
     });
     LINES.with(|c| c.borrow_mut().put(key, shape.clone()));
     shape
@@ -327,6 +360,36 @@ fn stroke_lines(face: &Face, l: &Layout) -> Vec<Contour> {
         }
     }
     lines
+}
+
+/// The centre lines of the letters of `l`, in the layout's mm, and the
+/// rings of the letters too bold for one, with their count.
+fn centre_lines(face: &Face, l: &Layout, trim: Trim) -> (Vec<Contour>, Vec<Contour>, u32) {
+    let cap = cap_units(face);
+    let (mut rings, mut lines, mut wide) = (Vec::new(), Vec::new(), 0);
+    for line in &l.lines {
+        for g in line.glyphs.iter().filter(|g| !g.missing) {
+            match centre_line(face, g.gid, trim, cap) {
+                GlyphLine::Lines(found) => {
+                    lines.extend(found.iter().map(|stroke| {
+                        stroke
+                            .iter()
+                            .map(|p| [g.x + p[0] * l.scale, g.y - p[1] * l.scale])
+                            .collect::<Contour>()
+                    }));
+                }
+                GlyphLine::Wide => {
+                    wide += 1;
+                    if let Some(path) = placed_outline(face, l, g) {
+                        let mut contours = Vec::new();
+                        flatten(&path, &mut contours);
+                        unite(&contours, &mut rings);
+                    }
+                }
+            }
+        }
+    }
+    (rings, lines, wide)
 }
 
 /// Unites `contours` (non-zero) and adds the rings of the result.

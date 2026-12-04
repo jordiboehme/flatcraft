@@ -4,19 +4,21 @@
 //! found by the shape of their letters (see [`scan`] for all faces).
 
 mod build;
+pub mod centre;
 pub mod scan;
 
 use std::fmt::Write as _;
 
 use flatcraft_core::document::Object;
 use flatcraft_core::text::{Align, Draw, FontId, SIZE_MM, Text, Trim};
-use flatcraft_import::text::library::FontLibrary;
+use flatcraft_import::text::library::{FontLibrary, Lookup};
 use kurbo::{Affine, Point, Rect, Vec2};
 
 pub use build::build;
 #[cfg(feature = "build-counters")]
 pub use build::build_cache_misses;
 pub(crate) use build::face_is_single_line;
+pub use centre::wide_note;
 
 use crate::offset::num;
 
@@ -32,9 +34,13 @@ pub const NO_SUCH_FONT: &str =
     "No installed font is called {name}. fonts.list names the fonts on this computer.";
 pub const STILL_LOOKING: &str =
     "FlatCraft is still looking for the fonts on this computer. Try again in a moment.";
-pub const TEXT_CUT_FIXED: &str = "A text is cut once along the edge of each letter, so its strokes and stroke threshold stay as they are. Its cut mode and overcut_mm work.";
+pub const TEXT_CUT_FIXED: &str = "A text is cut once along the edge of each letter, so its strokes and stroke threshold stay as they are. Its overcut_mm works, and its cut mode too while it is drawn as an outline.";
 pub const SINGLE_LINE_OUTLINE: &str = "This is a single-line font: its letters have no inside, so Outline cuts along the strokes. Pick a filled font to cut letters out.";
-pub const FONT_MISSING: &str = "This text uses {font}, which is not installed on this computer. It still cuts and moves as it is. To change its words or settings, install the font, or pick another font for it.";
+pub const FONT_MISSING: &str = "This text uses {font}, which is not installed on this computer. It still cuts, moves and resizes as it is. To change its words or other settings, install the font, or pick another font for it.";
+pub const CENTRE_CUT_FIXED: &str = "Centre line text is cut along its lines. Switch the text to Outline to cut around the letters.";
+pub const SIZE_RANGE: &str = "A text's size must stay between 1 and 500 mm.";
+/// A rebuilt text whose outlines could not be read back (never expected).
+pub const UNREADABLE: &str = "The outlines of the text could not be read back.";
 
 /// What a build found out about the words.
 #[derive(Debug, Clone, PartialEq)]
@@ -175,6 +181,73 @@ pub fn svg(rings: &[Vec<[f64; 2]>], lines: &[Vec<[f64; 2]>], page: Rect) -> Stri
     }
     svg.push_str("</svg>");
     svg
+}
+
+/// Changes the size of the text `o` by the factor `f`: its Size, letter
+/// spacing and baseline take the factor, and its scale stays as it is, so
+/// the Size the person reads stays true. The alignment point of the first
+/// baseline stays where it is on the mat. With the font found the text is
+/// set again at the new size (shaping does not depend on the size, so
+/// nothing moves, and curves stay smooth). With the font missing the saved
+/// geometry and its `text.svg` are scaled. An object that is no text is
+/// left as it is.
+///
+/// # Errors
+///
+/// [`SIZE_RANGE`] for a size outside 1 to 500 mm (one within 1e-9 mm of a
+/// limit lands on it), [`STILL_LOOKING`] while the fonts of this computer
+/// are still loading and the font is not one of the shipped ones.
+pub fn rescale(o: &mut Object, f: f64, lib: &FontLibrary) -> Result<(), &'static str> {
+    let Some(old) = o.text.clone() else {
+        return Ok(());
+    };
+    let size_mm = snap_size(old.size_mm * f);
+    if !(f.is_finite() && f > 0.0 && SIZE_MM.contains(&size_mm)) {
+        return Err(SIZE_RANGE);
+    }
+    let t = Text {
+        size_mm,
+        letter_spacing_mm: snap_spacing(old.letter_spacing_mm * f, size_mm),
+        baseline: [old.baseline[0] * f, old.baseline[1] * f],
+        ..old.clone()
+    };
+    match lib.try_find(&old.font) {
+        Lookup::Found(face) => build(o, t, &face).map(|_| ()).map_err(|_| UNREADABLE),
+        Lookup::Loading => Err(STILL_LOOKING),
+        Lookup::Missing => {
+            // The saved geometry in the layout's mm, scaled about its 0,0
+            // (the alignment point).
+            let at = Vec2::new(old.baseline[0], old.baseline[1]);
+            let (mut rings, mut lines) = (Vec::new(), Vec::new());
+            for p in o.geometry.iter() {
+                let mut c: Vec<[f64; 2]> = Vec::new();
+                let mut done = |c: &mut Vec<[f64; 2]>, closed: bool| {
+                    let c = std::mem::take(c);
+                    if closed && c.len() >= 3 {
+                        rings.push(c);
+                    } else if c.len() >= 2 {
+                        lines.push(c);
+                    }
+                };
+                kurbo::flatten(p.path.elements().iter().copied(), 0.001, |el| match el {
+                    kurbo::PathEl::MoveTo(q) => {
+                        done(&mut c, false);
+                        c.push([(q.x - at.x) * f, (q.y - at.y) * f]);
+                    }
+                    kurbo::PathEl::LineTo(q) => c.push([(q.x - at.x) * f, (q.y - at.y) * f]),
+                    kurbo::PathEl::ClosePath => {
+                        if c.len() > 1 && c.first() == c.last() {
+                            c.pop();
+                        }
+                        done(&mut c, true);
+                    }
+                    kurbo::PathEl::QuadTo(..) | kurbo::PathEl::CurveTo(..) => {}
+                });
+                done(&mut c, false);
+            }
+            build::place(o, t, rings, lines).map_err(|_| UNREADABLE)
+        }
+    }
 }
 
 /// The baseline of `o`: where the layout's 0,0 sits on its page. Zero for

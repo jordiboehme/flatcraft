@@ -10,7 +10,8 @@
 //!
 //! How it works (a distance-ordered thinning on a fine grid):
 //! 1. The shape is drawn onto a sparse grid of square pixels, a sixth of
-//!    its mean width wide (`2 x area / perimeter`): the pixels whose
+//!    its mean width wide (`2 x area / perimeter`; `pixels_per_width`
+//!    sets the share): the pixels whose
 //!    centre is inside, and every pixel an edge runs through, so a part
 //!    thinner than a pixel still gives a connected chain of pixels.
 //! 2. Each pixel knows its exact distance to the edge. The pixels are
@@ -33,10 +34,13 @@
 //! 5. Each pixel point of a branch is moved to the middle between the two
 //!    edges across it (a ray each way, at right angles to the branch),
 //!    except near a junction, where "across" means nothing. The points are
-//!    then thinned out (Douglas-Peucker, half a pixel). With
-//!    `extend_ends`, every free end runs on to the edge, so the line
-//!    reaches the tip of an arm or the mouth where a neck meets a wider
-//!    part.
+//!    then thinned out (Douglas-Peucker, half a pixel). A free end of
+//!    the pixel chain bends off to a corner of a blunt end. With
+//!    `extend_ends` it is cut back by about the width there and runs on
+//!    straight to the edge, so the line reaches the tip of an arm or the
+//!    mouth where a neck meets a wider part (a knife). Without, the line
+//!    stops where a pen as wide as the stroke still stays inside the
+//!    shape, half a stroke short of the tip, and the bent bit goes.
 //!
 //! The work is bounded: at most [`MAX_PIXELS`] pixels, else
 //! [`SkeletonError::TooLarge`], checked from an estimate before any grid
@@ -57,8 +61,8 @@ pub const MAX_PIXELS: usize = 4_000_000;
 /// than this is still one chain (the pixels its edges run through).
 const MIN_PIXEL_MM: f64 = 1e-4;
 
-/// Pixels per mean width of the shape.
-const PIXELS_PER_WIDTH: f64 = 6.0;
+/// Pixels per mean width of the shape, by default.
+pub const PIXELS_PER_WIDTH: f64 = 6.0;
 
 /// Why a shape has no skeleton.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -88,8 +92,14 @@ pub struct SkeletonOptions {
     /// A branch from a junction to a free end shorter than this is a spur
     /// and is pruned, mm.
     pub prune_mm: f64,
-    /// Run every free end on to the edge of the shape.
+    /// Run every free end on to the edge of the shape (a knife). When
+    /// false, every free end stops half a stroke short of the edge, where
+    /// a pen as wide as the stroke just touches it.
     pub extend_ends: bool,
+    /// Pixels across the shape's mean width (`2 x area / perimeter`). The
+    /// line follows the middle to about half a pixel: more pixels follow
+    /// a curve closer, at the square of the cost.
+    pub pixels_per_width: f64,
 }
 
 impl SkeletonOptions {
@@ -104,12 +114,13 @@ impl SkeletonOptions {
     /// Options for a shape at most twice `max_half_width` wide: spurs up
     /// to [`Self::PRUNE_HALF_WIDTHS`] half widths are pruned, and free
     /// ends run on to the edge (a cut reaches the tips; a pen line that
-    /// should stop half a stroke short sets `extend_ends` to false).
+    /// stops half a stroke short sets `extend_ends` to false).
     pub fn new(max_half_width: f64) -> Self {
         Self {
             max_half_width,
             prune_mm: Self::PRUNE_HALF_WIDTHS * max_half_width,
             extend_ends: true,
+            pixels_per_width: PIXELS_PER_WIDTH,
         }
     }
 }
@@ -174,7 +185,10 @@ pub fn skeleton<R: AsRef<[[f64; 2]]>>(
     options: &SkeletonOptions,
 ) -> Result<Skeleton, SkeletonError> {
     let half = options.max_half_width;
-    if !(half.is_finite() && half > 0.0) || options.prune_mm.is_nan() {
+    if !(half.is_finite() && half > 0.0)
+        || options.prune_mm.is_nan()
+        || !(options.pixels_per_width.is_finite() && options.pixels_per_width >= 1.0)
+    {
         return Err(SkeletonError::Invalid);
     }
     if rings
@@ -203,7 +217,7 @@ pub fn skeleton<R: AsRef<[[f64; 2]]>>(
             SkeletonError::TooLarge
         });
     }
-    let pixel = (mean_width / PIXELS_PER_WIDTH)
+    let pixel = (mean_width / options.pixels_per_width)
         .min(half / 3.0)
         .max(MIN_PIXEL_MM);
     // About the pixels inside and along the edge: fail fast instead of
@@ -1056,10 +1070,18 @@ impl Graph {
                     .any(|(j, r)| (p[0] - j[0]).hypot(p[1] - j[1]) < *r)
             };
             // A free end of the pixel chain bends off to a corner of a
-            // blunt end or wanders at a tip: it is cut back by about the
-            // width there, and runs on straight to the edge below.
+            // blunt end or wanders at a tip. For a knife it is cut back by
+            // about the width there, and runs on straight to the edge
+            // below. A pen line keeps it, and stops below where a pen as
+            // wide as the stroke (the middle depth of the half of the
+            // branch at that end) still stays inside.
             let mut pixels: &[usize] = &b.pixels;
-            if options.extend_ends {
+            let (mut half_start, mut half_end) = (0.0, 0.0);
+            if !options.extend_ends {
+                let n = pixels.len();
+                half_start = middle_depth(&pixels[..n.div_ceil(2)], grid);
+                half_end = middle_depth(&pixels[n / 2..], grid);
+            } else {
                 if start == End::Free {
                     pixels = &pixels[self.end_trim(pixels.iter(), grid)..];
                 }
@@ -1127,12 +1149,25 @@ impl Graph {
                 .map(|k| centred[k])
                 .collect();
             let mut points = simplify(&keep, size / 2.0);
-            if options.extend_ends && points.len() >= 2 {
-                if start == End::Free {
-                    extend(&mut points, true, edge, reach);
-                }
-                if end == End::Free {
-                    extend(&mut points, false, edge, reach);
+            if points.len() >= 2 {
+                if options.extend_ends {
+                    if start == End::Free {
+                        extend(&mut points, true, edge, reach);
+                    }
+                    if end == End::Free {
+                        extend(&mut points, false, edge, reach);
+                    }
+                } else {
+                    let pull = |free: bool, at_start: bool, half: f64| {
+                        if free {
+                            pen_end(&points, at_start, half, edge, size)
+                        } else {
+                            0.0
+                        }
+                    };
+                    let a = pull(start == End::Free, true, half_start);
+                    let z = pull(end == End::Free, false, half_end);
+                    shorten(&mut points, a, z);
                 }
             }
             branches.push(Branch { points, start, end });
@@ -1205,6 +1240,75 @@ fn extend(points: &mut Vec<[f64; 2]>, start: bool, edge: &SegmentGrid, reach: f6
     }
 }
 
+/// The middle (median) distance to the edge of the pixels `run`.
+fn middle_depth(run: &[usize], grid: &Raster) -> f64 {
+    let mut d: Vec<f64> = run.iter().map(|&q| grid.pixels[q].dist).collect();
+    d.sort_by(f64::total_cmp);
+    d.get(d.len() / 2).copied().unwrap_or(0.0)
+}
+
+/// How far back from its start (or end) the pen line `points` must stop so
+/// a pen as wide as the stroke stays inside the shape: the first point,
+/// walking back in steps of half a pixel, at least `half` (less a quarter
+/// pixel) from every edge. At most half the line.
+fn pen_end(points: &[[f64; 2]], at_start: bool, half: f64, edge: &SegmentGrid, size: f64) -> f64 {
+    let total = polyline_length(points);
+    let step = size / 2.0;
+    let mut back = 0.0;
+    while back < total / 2.0 {
+        let p = point_at(points, if at_start { back } else { total - back });
+        if edge.nearest(Point::new(p[0], p[1]), |_| true, 0.0, f64::INFINITY) >= half - size / 4.0 {
+            return back;
+        }
+        back += step;
+    }
+    total / 2.0
+}
+
+/// Takes `from_start` off the start of the polyline `points` and
+/// `from_end` off its end, measured along it. A line too short for both
+/// shrinks to the one point that splits it in their ratio.
+fn shorten(points: &mut Vec<[f64; 2]>, from_start: f64, from_end: f64) {
+    let total = polyline_length(points);
+    if from_start + from_end <= 0.0 {
+        return;
+    }
+    if from_start + from_end >= total {
+        let at = total * from_start / (from_start + from_end);
+        let p = point_at(points, at);
+        *points = vec![p];
+        return;
+    }
+    let (a, b) = (from_start, total - from_end);
+    let mut out = vec![point_at(points, a)];
+    let mut run = 0.0;
+    for w in points.windows(2) {
+        run += (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+        if run > a && run < b {
+            out.push(w[1]);
+        }
+    }
+    out.push(point_at(points, b));
+    *points = out;
+}
+
+/// The point `at` along the polyline `points` (clamped to its ends).
+fn point_at(points: &[[f64; 2]], at: f64) -> [f64; 2] {
+    let mut run = 0.0;
+    for w in points.windows(2) {
+        let len = (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+        if len > 0.0 && run + len >= at {
+            let t = ((at - run) / len).clamp(0.0, 1.0);
+            return [
+                w[0][0] + (w[1][0] - w[0][0]) * t,
+                w[0][1] + (w[1][1] - w[0][1]) * t,
+            ];
+        }
+        run += len;
+    }
+    points[points.len() - 1]
+}
+
 /// `points` with every point dropped that lies within `tol` of the line
 /// between the points kept on either side (Douglas-Peucker).
 fn simplify(points: &[[f64; 2]], tol: f64) -> Vec<[f64; 2]> {
@@ -1248,6 +1352,7 @@ mod tests {
             max_half_width: half,
             prune_mm: 4.0 * half,
             extend_ends: true,
+            pixels_per_width: PIXELS_PER_WIDTH,
         }
     }
 
@@ -1338,6 +1443,85 @@ mod tests {
         assert!((b.length() - 20.0).abs() < 0.02, "{}", b.length());
         for p in &b.points {
             assert!((p[1] - 10.0).abs() < 0.005, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn a_pen_line_stops_half_a_stroke_short_of_each_tip() {
+        // A bold bar, 2 mm wide: a pen of that width fills the last
+        // millimetre at each end itself.
+        let ring = bar([10.0, 10.0], [30.0, 10.0], 2.0);
+        let o = SkeletonOptions {
+            extend_ends: false,
+            ..SkeletonOptions::new(1.5)
+        };
+        let s = skeleton(&[ring], &o).unwrap();
+        assert_eq!(s.branches.len(), 1, "{s:?}");
+        let b = &s.branches[0];
+        let (first, last) = (b.points[0], b.points[b.points.len() - 1]);
+        let (lo, hi) = if first[0] < last[0] {
+            (first, last)
+        } else {
+            (last, first)
+        };
+        // A pixel is a third of the width here: within about one.
+        assert!((lo[0] - 11.0).abs() < 0.35, "{lo:?}");
+        assert!((hi[0] - 29.0).abs() < 0.35, "{hi:?}");
+        for p in &b.points {
+            assert!((p[1] - 10.0).abs() < 0.05, "{p:?}");
+        }
+        // An end cut at a slant: the line still ends on the middle, where
+        // a pen of the stroke's width just touches the slanted edge
+        // (30 - sqrt 2 = 28.59), not bent off to a corner.
+        let slant = [vec![[10.0, 9.0], [29.0, 9.0], [31.0, 11.0], [10.0, 11.0]]];
+        let s = skeleton(&slant, &o).unwrap();
+        assert_eq!(s.branches.len(), 1, "{s:?}");
+        let b = &s.branches[0];
+        let right = if b.points[0][0] > b.points[b.points.len() - 1][0] {
+            b.points[0]
+        } else {
+            b.points[b.points.len() - 1]
+        };
+        assert!(
+            (right[0] - 28.59).abs() < 0.35 && (right[1] - 10.0).abs() < 0.1,
+            "{right:?} {b:?}"
+        );
+        for p in &b.points {
+            assert!((p[1] - 10.0).abs() < 0.1, "{p:?} {b:?}");
+        }
+        // A T: the arms stop short of their tips too, never at a corner.
+        let united = [vec![
+            [0.0, -1.0],
+            [20.0, -1.0],
+            [20.0, 1.0],
+            [11.0, 1.0],
+            [11.0, 15.0],
+            [9.0, 15.0],
+            [9.0, 1.0],
+            [0.0, 1.0],
+        ]];
+        let s = skeleton(&united, &o).unwrap();
+        let ends: Vec<[f64; 2]> = s
+            .branches
+            .iter()
+            .flat_map(|b| {
+                let mut e = Vec::new();
+                if b.start == End::Free {
+                    e.push(b.points[0]);
+                }
+                if b.end == End::Free {
+                    e.push(b.points[b.points.len() - 1]);
+                }
+                e
+            })
+            .collect();
+        assert_eq!(ends.len(), 3, "{s:?}");
+        for tip in [[1.0, 0.0], [19.0, 0.0], [10.0, 14.0]] {
+            assert!(
+                ends.iter()
+                    .any(|e| (e[0] - tip[0]).hypot(e[1] - tip[1]) < 0.4),
+                "{tip:?} {ends:?}"
+            );
         }
     }
 

@@ -2022,6 +2022,7 @@ fn run_scale(s: &mut Session, p: ScaleParams, _: Origin) -> Result<Value, Comman
     // set of linked copies scales once, whether its members sit in groups
     // or not.
     let mut scaled: Vec<ObjectId> = Vec::new();
+    let lib = s.fonts();
     if p.group {
         let moved = redirect(&s.doc().document, &ids);
         let m = measure(&s.doc().document, &ids, &moved, mw)?;
@@ -2057,7 +2058,7 @@ fn run_scale(s: &mut Session, p: ScaleParams, _: Origin) -> Result<Value, Comman
     let doc = &mut s.doc_mut().document;
     for (id, &old) in objects.iter().zip(&olds) {
         if !scaled.contains(id) {
-            scale_one(doc, *id, old, factor, width, height, p.keep_aspect)?;
+            scale_one(doc, *id, old, factor, width, height, p.keep_aspect, &lib)?;
             // Linked copies share the scale; the others keep their centre.
             doc.spread_shared(*id);
             scaled.extend(doc.members(*id));
@@ -2122,7 +2123,45 @@ fn scale_frame(
     Ok(())
 }
 
+/// The refusal of a text's resize.
+fn rescale_error(why: &'static str) -> CommandError {
+    if why == crate::text::STILL_LOOKING {
+        CommandError::Refused(why.into())
+    } else {
+        CommandError::InvalidParams(why.into())
+    }
+}
+
+/// Changes the Size of the text `id` by `f` (see [`crate::text::rescale`])
+/// and of its linked copies with it. The text keeps its alignment point;
+/// each copy changes about its own centre, as a scale would change it.
+fn rescale_text(
+    doc: &mut Document,
+    id: ObjectId,
+    f: f64,
+    lib: &flatcraft_import::text::library::FontLibrary,
+) -> Result<(), CommandError> {
+    let group = doc.get(id).and_then(|o| o.link_group);
+    let copies: Vec<(ObjectId, Point, Point)> = doc
+        .objects
+        .iter()
+        .filter(|m| m.id != id && group.is_some() && m.link_group == group)
+        .map(|m| (m.id, m.transform.center_mm, crate::text::anchor_on_mat(m)))
+        .collect();
+    crate::text::rescale(object_mut(doc, id)?, f, lib).map_err(rescale_error)?;
+    doc.spread_shared(id);
+    for (mid, centre, at) in copies {
+        let m = object_mut(doc, mid)?;
+        let want = centre + (at - centre) * f;
+        m.transform.center_mm += want - crate::text::anchor_on_mat(m);
+    }
+    Ok(())
+}
+
 /// Scales one object so its placed bounds `old` get the factor or the size.
+/// A text scaled the same both ways changes its Size instead (its scale
+/// stays), with its linked copies.
+#[allow(clippy::too_many_arguments)]
 fn scale_one(
     doc: &mut Document,
     id: ObjectId,
@@ -2131,8 +2170,10 @@ fn scale_one(
     width: Option<f64>,
     height: Option<f64>,
     keep_aspect: bool,
+    lib: &flatcraft_import::text::library::FontLibrary,
 ) -> Result<(), CommandError> {
     let o = object_mut(doc, id)?;
+    let is_text = o.text.is_some();
     {
         let ratio =
             |target: Option<f64>, have: f64, what: &str| -> Result<Option<f64>, CommandError> {
@@ -2161,7 +2202,9 @@ fn scale_one(
                 (rw.unwrap_or(1.0), rh.unwrap_or(1.0))
             }
         };
-        if fx == fy {
+        if fx == fy && is_text {
+            return rescale_text(doc, id, fx, lib);
+        } else if fx == fy {
             o.transform.scale_x *= fx;
             o.transform.scale_y *= fy;
         } else {
@@ -2259,6 +2302,7 @@ fn scale_group(
     measured: Measured,
 ) -> Result<(), CommandError> {
     let mw = knife_of(s);
+    let lib = s.fonts();
     let doc = &mut s.doc_mut().document;
     let group_box = |doc: &Document| scale_box(doc, ids, mw);
     let (old, shown) = (measured.objects, measured.shown);
@@ -2341,12 +2385,25 @@ fn scale_group(
         odd.push(q);
     }
     let anchor = p.anchor.point(old);
+    // Texts whose Size changed in this loop, with their linked copies: a
+    // copy in `ids` too changed with them, about its own centre.
+    let mut resized: Vec<ObjectId> = Vec::new();
     for (id, q) in ids.iter().zip(&odd) {
         let already = scaled.contains(id);
         let o = object_mut(doc, *id)?;
+        // A text the same both ways changes its Size, its alignment point
+        // moving with the group.
+        if !already && fx == fy && o.text.is_some() && !resized.contains(id) {
+            let at = crate::text::anchor_on_mat(o);
+            rescale_text(doc, *id, fx, &lib)?;
+            resized.extend(doc.members(*id));
+            let o = object_mut(doc, *id)?;
+            o.transform.center_mm += anchor + (at - anchor) * fx - crate::text::anchor_on_mat(o);
+            continue;
+        }
         // A linked copy scaled earlier in this command keeps that scale
         // and only moves with the group.
-        if !already {
+        if !already && !resized.contains(id) {
             let (sx, sy) = if *q == Some(true) { (fy, fx) } else { (fx, fy) };
             o.transform.scale_x *= sx;
             o.transform.scale_y *= sy;
@@ -2401,7 +2458,7 @@ command!(
     mutates: true,
     params: ScaleParams,
     run: run_scale,
-    description: "Scales each object on its own (one undo step for all; a whole group counts as one object and scales as one piece about its own box), or with group true all of them as one group about one anchor of their common bounding box, so their layout stays (the canvas does this for a multi-selection). Either a uniform factor, or width_mm and/or height_mm for the placed bounding box in mm. keep_aspect (default true) scales uniformly: with one size given it follows that size, with both it fits inside them. With keep_aspect false only the given sides change; this needs a rotation that is a multiple of 90 degrees (with group, for every object, and linked copies in ids turned the same way). anchor (center, top_left, top_right, bottom_left, bottom_right, or the middle of one edge: top, bottom, left, right; default center) is the point of each bounding box that stays fixed. Origin the 0,0 of the grid printed on the mat, y down. With strokes on auto (see object.set_cut_options), scaling can move a stroke across the auto threshold (by default the blade's minimum feature size, 1.5 mm for a 0.25 mm blade) and change how it is cut. Linked copies (see object.copies) share the scale: scaling one scales all members of its group in the same undo step, and each other member keeps its own centre, rotation and mirror; a group with several members in ids scales once, by its first member there. A linked outline (see object.offset) scales through its sources: they scale as one piece, as a group does, and the outline is made again around them at its distance. factor, width_mm, height_mm and anchor apply to the box shown with the outline, so that box gets the size asked for (with a factor, it fits inside the factor times its size). An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. A whole Auto-arrange group (see group.auto_arrange) given alone resizes its frame by factor, width_mm or height_mm (keep_aspect and anchor as for a box); its objects keep their size and the group arranges them again. A group that holds an Auto-arrange or Auto-copy group, or ids with one and other things, is refused with \"An Auto-arrange group can only be scaled on its own. Select just the group, or the objects inside it.\" (an Auto-copy group: \"An Auto-copy group can only be scaled on its own. Select just the group, or one copy inside it.\") An object inside an Auto-arrange group scales on its own, and the group arranges again. Returns {ids}. In an Auto-copy group (see group.auto_copy), scaling one object scales its linked copies in every copy too, and the group makes or removes copies to fit. Scaling a whole copy that is a group is refused, and so is a scale of one object of a group copy that moves its centre against the other objects (an anchor other than center, or a cut box not centred on the object), with \"The objects inside a copy keep their places. Change one object about its own centre, and every copy follows. To change a whole copy, turn the group into a normal group first.\" Scaling the whole Auto-copy group resizes its frame.",
+    description: "Scales each object on its own (one undo step for all; a whole group counts as one object and scales as one piece about its own box), or with group true all of them as one group about one anchor of their common bounding box, so their layout stays (the canvas does this for a multi-selection). Either a uniform factor, or width_mm and/or height_mm for the placed bounding box in mm. keep_aspect (default true) scales uniformly: with one size given it follows that size, with both it fits inside them. With keep_aspect false only the given sides change; this needs a rotation that is a multiple of 90 degrees (with group, for every object, and linked copies in ids turned the same way). anchor (center, top_left, top_right, bottom_left, bottom_right, or the middle of one edge: top, bottom, left, right; default center) is the point of each bounding box that stays fixed. Origin the 0,0 of the grid printed on the mat, y down. With strokes on auto (see object.set_cut_options), scaling can move a stroke across the auto threshold (by default the blade's minimum feature size, 1.5 mm for a 0.25 mm blade) and change how it is cut. Linked copies (see object.copies) share the scale: scaling one scales all members of its group in the same undo step, and each other member keeps its own centre, rotation and mirror; a group with several members in ids scales once, by its first member there. A linked outline (see object.offset) scales through its sources: they scale as one piece, as a group does, and the outline is made again around them at its distance. factor, width_mm, height_mm and anchor apply to the box shown with the outline, so that box gets the size asked for (with a factor, it fits inside the factor times its size). An empty ids list means the current selection. Refused when ids hold a test pattern (see tools.test_patterns): it is always cut at its true size and the right way round. A whole Auto-arrange group (see group.auto_arrange) given alone resizes its frame by factor, width_mm or height_mm (keep_aspect and anchor as for a box); its objects keep their size and the group arranges them again. A group that holds an Auto-arrange or Auto-copy group, or ids with one and other things, is refused with \"An Auto-arrange group can only be scaled on its own. Select just the group, or the objects inside it.\" (an Auto-copy group: \"An Auto-copy group can only be scaled on its own. Select just the group, or one copy inside it.\") An object inside an Auto-arrange group scales on its own, and the group arranges again. Returns {ids}. A text (see object.text) scaled the same both ways (a factor, or keep_aspect) changes its size_mm instead of its scale: its letter spacing scales with it, its scale stays, and it is set again at the new size so its curves stay smooth (with its font missing, its saved outlines are scaled); a size outside 1 to 500 mm is refused with \"A text's size must stay between 1 and 500 mm.\", and a text whose font FlatCraft is still looking for with \"FlatCraft is still looking for the fonts on this computer. Try again in a moment.\" (try again). Width and height changed apart stretch a text as any object. In an Auto-copy group (see group.auto_copy), scaling one object scales its linked copies in every copy too, and the group makes or removes copies to fit. Scaling a whole copy that is a group is refused, and so is a scale of one object of a group copy that moves its centre against the other objects (an anchor other than center, or a cut box not centred on the object), with \"The objects inside a copy keep their places. Change one object about its own centre, and every copy follows. To change a whole copy, turn the group into a normal group first.\" Scaling the whole Auto-copy group resizes its frame.",
 );
 
 // ---------------------------------------------------------------- rotate
@@ -2895,6 +2952,15 @@ fn run_set_cut_options(
         {
             return Err(CommandError::Refused(crate::text::TEXT_CUT_FIXED.into()));
         }
+        // A Centre line text is cut along its lines.
+        if o.text
+            .as_ref()
+            .is_some_and(|t| t.draw == flatcraft_core::text::Draw::CentreLine)
+            && p.mode
+                .is_some_and(|m| CutMode::from(m) != CutMode::AllLines)
+        {
+            return Err(CommandError::Refused(crate::text::CENTRE_CUT_FIXED.into()));
+        }
         if o.test_pattern.is_none() {
             continue;
         }
@@ -2949,7 +3015,7 @@ command!(
     mutates: true,
     params: SetCutOptionsParams,
     run: run_set_cut_options,
-    description: "Sets what is cut of each object (one undo step). mode: all_lines cuts every path as drawn (its centre line), whatever its fill or stroke; object_outlines (default) cuts the outline of every visible shape: fills, plus strokes as set by strokes; merged_outline welds: shown, cut objects in merged_outline whose painted shapes overlap (also through a chain of others) and that have the same keep mode are cut as one outline around all of them, so the lines where they overlap are not cut and holes stay holes, and lines without area (centre-line strokes) are cut only where they leave the merged shape; all its pieces belong to the backmost object of the weld (the first in document order), so that object's keep mode counts, and objects with another keep mode do not weld; use it for overlapping letters or shapes that should come out as one piece; visible_outline cuts only what is seen: objects later in the document lie in front (and later paths of one object in front of its earlier ones; object.reorder changes the order of objects), every shown object with painted area (fill, or a stroke cut as outline) covers what lies behind it whatever its own mode, also when it is skipped, and only objects in visible_outline leave the covered parts out, so an edge two shapes share is cut once, by the one in front; a ring nothing covers stays closed, clipped rings become open paths; use it for layered designs like a sticker with a front layer. Merging and covering work across any objects, grouped or not, linked copies too; hidden objects never weld or cover. strokes: auto (default) cuts strokes at least auto_threshold_mm wide (default \"blade\": the minimum feature size of the plotter's blade, 6 blade offsets, 1.5 mm for a 0.25 mm blade, so a stroke outlined by default is never a hairline in document.check, and it follows a change of plotter; or a number from 0.05 to 10; measured after scaling) around their outline and thinner ones as centre line; centre_line cuts the path itself; outline cuts around the visible stroke shape with its corner and end style (sharp miter corners stay sharp). A path with a fill and an outline stroke is cut along the edge of fill and stroke together; holes stay holes. In all_lines and object_outlines, different paths that overlap are each cut completely. overcut_mm: how far the blade cuts past the start of each closed ring of the object so the cut closes for sure, 0 to 5 mm, or \"material\" (the default) to take the material's overcut. A test pattern (see tools.test_patterns) is always cut in all_lines with strokes auto and the blade threshold: a change of mode, strokes or auto_threshold_mm on it is refused (the whole call), its overcut_mm can change. Fields you omit keep their value; give at least one. Traced images are fills; the cut mode only normalises their outlines (direction and start point), what is cut stays the same. A filled path with a centre-line stroke is cut along the edge of its fill. Linked copies (see object.copies) share their cut options, so setting them on one sets them on all members of its group, in the same undo step. A linked outline (see object.offset) is cut along its line and its rebuild sets its cut options: mode, strokes or auto_threshold_mm on one is refused (the whole call) and nothing changes; a group counts with every object in it, so a group that holds its own outline is refused for these too. An outline's overcut_mm can be set. A text (see object.text) is cut once along the edge of each letter: its strokes stay centre_line and its threshold stays blade, and a change of either is refused with \"A text is cut once along the edge of each letter, so its strokes and stroke threshold stay as they are. Its cut mode and overcut_mm work.\" An empty ids list means the current selection. Returns {objects: [{id, cut: {mode, strokes, auto_threshold_mm, overcut_mm}}]}, with every changed object, linked copies included.",
+    description: "Sets what is cut of each object (one undo step). mode: all_lines cuts every path as drawn (its centre line), whatever its fill or stroke; object_outlines (default) cuts the outline of every visible shape: fills, plus strokes as set by strokes; merged_outline welds: shown, cut objects in merged_outline whose painted shapes overlap (also through a chain of others) and that have the same keep mode are cut as one outline around all of them, so the lines where they overlap are not cut and holes stay holes, and lines without area (centre-line strokes) are cut only where they leave the merged shape; all its pieces belong to the backmost object of the weld (the first in document order), so that object's keep mode counts, and objects with another keep mode do not weld; use it for overlapping letters or shapes that should come out as one piece; visible_outline cuts only what is seen: objects later in the document lie in front (and later paths of one object in front of its earlier ones; object.reorder changes the order of objects), every shown object with painted area (fill, or a stroke cut as outline) covers what lies behind it whatever its own mode, also when it is skipped, and only objects in visible_outline leave the covered parts out, so an edge two shapes share is cut once, by the one in front; a ring nothing covers stays closed, clipped rings become open paths; use it for layered designs like a sticker with a front layer. Merging and covering work across any objects, grouped or not, linked copies too; hidden objects never weld or cover. strokes: auto (default) cuts strokes at least auto_threshold_mm wide (default \"blade\": the minimum feature size of the plotter's blade, 6 blade offsets, 1.5 mm for a 0.25 mm blade, so a stroke outlined by default is never a hairline in document.check, and it follows a change of plotter; or a number from 0.05 to 10; measured after scaling) around their outline and thinner ones as centre line; centre_line cuts the path itself; outline cuts around the visible stroke shape with its corner and end style (sharp miter corners stay sharp). A path with a fill and an outline stroke is cut along the edge of fill and stroke together; holes stay holes. In all_lines and object_outlines, different paths that overlap are each cut completely. overcut_mm: how far the blade cuts past the start of each closed ring of the object so the cut closes for sure, 0 to 5 mm, or \"material\" (the default) to take the material's overcut. A test pattern (see tools.test_patterns) is always cut in all_lines with strokes auto and the blade threshold: a change of mode, strokes or auto_threshold_mm on it is refused (the whole call), its overcut_mm can change. Fields you omit keep their value; give at least one. Traced images are fills; the cut mode only normalises their outlines (direction and start point), what is cut stays the same. A filled path with a centre-line stroke is cut along the edge of its fill. Linked copies (see object.copies) share their cut options, so setting them on one sets them on all members of its group, in the same undo step. A linked outline (see object.offset) is cut along its line and its rebuild sets its cut options: mode, strokes or auto_threshold_mm on one is refused (the whole call) and nothing changes; a group counts with every object in it, so a group that holds its own outline is refused for these too. An outline's overcut_mm can be set. A text (see object.text) is cut once along the edge of each letter: its strokes stay centre_line and its threshold stays blade, and a change of either is refused with \"A text is cut once along the edge of each letter, so its strokes and stroke threshold stay as they are. Its overcut_mm works, and its cut mode too while it is drawn as an outline.\" A text drawn as centre_line is cut in all_lines: another mode for it is refused with \"Centre line text is cut along its lines. Switch the text to Outline to cut around the letters.\" An empty ids list means the current selection. Returns {objects: [{id, cut: {mode, strokes, auto_threshold_mm, overcut_mm}}]}, with every changed object, linked copies included.",
 );
 
 // ---------------------------------------------------------------- keep

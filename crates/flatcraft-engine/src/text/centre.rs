@@ -1,0 +1,580 @@
+//! The centre line of a letter: one line through the middle of each of
+//! its strokes, for a pen. The outline is united first (non-zero, so the
+//! overlapping contours of variable and composite letters make one
+//! shape), then `flatcraft_path::skeleton` finds the middle. Built once
+//! per face, letter and trim in font units, and kept.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use flatcraft_core::text::Trim;
+use flatcraft_import::text::layout::glyph_outline;
+use flatcraft_import::text::library::{Face, FaceKey};
+use flatcraft_path::skeleton::{SkeletonError, SkeletonOptions, skeleton};
+use i_overlay::core::overlay_rule::OverlayRule;
+use kurbo::{Affine, BezPath, PathEl};
+
+use crate::cutgeom::Contour;
+use crate::offset::overlay;
+
+/// The centre line of one letter.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GlyphLine {
+    /// Open polylines, and closed loops with their first point repeated,
+    /// in font units (y up). Empty for a letter without ink.
+    Lines(Vec<Vec<[f64; 2]>>),
+    /// Too bold for a centre line: it is drawn around its edge.
+    Wide,
+}
+
+/// How many letters a cache of centre lines keeps.
+const CACHE: usize = 4096;
+
+/// The skeleton works on the letter scaled so its cap height is this many
+/// millimetres: its grid and pixel sizes are made for millimetres, and the
+/// result then does not depend on the font's units per em.
+const NOMINAL_CAP_MM: f64 = 10.0;
+
+/// How closely the letter's curves are followed at the nominal size, mm
+/// (0.035 % of the cap height, a third of a unit in a 1000 unit font).
+const FLATTEN_NOMINAL_MM: f64 = 0.0035;
+
+/// A stroke may be this many mean widths wide (as half width) before the
+/// letter counts as too bold.
+const HALF_WIDTH_OF_MEAN: f64 = 1.5;
+
+/// Pixels across a stroke: a letter scaled large keeps its centre line
+/// on the middle of a curve to about 0.3 % of the cap height.
+const PIXELS_PER_WIDTH: f64 = 32.0;
+
+/// The note for `n` letters too bold for a centre line.
+pub fn wide_note(n: u32) -> String {
+    if n == 1 {
+        "1 letter is too bold for a centre line and is drawn around its edge. A thinner style works better.".into()
+    } else {
+        format!(
+            "{n} letters are too bold for a centre line and are drawn around their edge. A thinner style works better."
+        )
+    }
+}
+
+/// What a centre line depends on.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Key {
+    face: FaceKey,
+    gid: u32,
+    trim: Option<u64>,
+}
+
+/// The centre lines built lately, with the tick of their last use. Per
+/// thread, as the other text caches.
+#[derive(Default)]
+struct Cache {
+    lines: HashMap<Key, (GlyphLine, u64)>,
+    tick: u64,
+}
+
+thread_local! {
+    static LINES: RefCell<Cache> = RefCell::default();
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times [`centre_of`] ran on this thread.
+    static RUNS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// The centre line of glyph `gid` of `face` in font units, trimmed by
+/// `trim` (a percentage of `cap_units`, the face's cap height). Built
+/// once per face (with its variation coordinates), glyph and trim.
+pub fn centre_line(face: &Face, gid: u32, trim: Trim, cap_units: f64) -> GlyphLine {
+    let key = Key {
+        face: face.key,
+        gid,
+        trim: match trim {
+            Trim::Auto => None,
+            Trim::Percent(p) => Some(p.to_bits()),
+        },
+    };
+    let found = LINES.with(|c| {
+        let mut c = c.borrow_mut();
+        c.tick += 1;
+        let tick = c.tick;
+        c.lines.get_mut(&key).map(|(line, used)| {
+            *used = tick;
+            line.clone()
+        })
+    });
+    if let Some(line) = found {
+        return line;
+    }
+    let line = match glyph_outline(face, gid) {
+        Some(outline) => centre_of(&outline, trim, cap_units),
+        None => GlyphLine::Lines(Vec::new()),
+    };
+    LINES.with(|c| {
+        let mut c = c.borrow_mut();
+        c.tick += 1;
+        let tick = c.tick;
+        c.lines.insert(key, (line.clone(), tick));
+        if c.lines.len() > CACHE
+            && let Some(oldest) = c
+                .lines
+                .iter()
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(k, _)| *k)
+        {
+            c.lines.remove(&oldest);
+        }
+    });
+    line
+}
+
+/// The centre line of the letter `outline` (font units, y up), trimmed by
+/// `trim` (a percentage of `cap_units`). The work [`centre_line`] keeps.
+pub fn centre_of(outline: &BezPath, trim: Trim, cap_units: f64) -> GlyphLine {
+    #[cfg(test)]
+    RUNS.with(|n| n.set(n.get() + 1));
+    let cap = if cap_units.is_finite() && cap_units > 0.0 {
+        cap_units
+    } else {
+        1000.0
+    };
+    // To the nominal size and back.
+    let k = NOMINAL_CAP_MM / cap;
+    let mut contours = Vec::new();
+    flatten(outline, Affine::scale(k), &mut contours);
+    let shapes: Vec<Vec<Contour>> = overlay(&contours, &[], OverlayRule::Subject)
+        .into_iter()
+        .map(|shape| {
+            shape
+                .into_iter()
+                .filter(|c| c.len() >= 3)
+                .collect::<Vec<_>>()
+        })
+        .filter(|shape| !shape.is_empty())
+        .collect();
+    let (area, edge) = shapes.iter().flatten().fold((0.0, 0.0), |(a, e), c| {
+        (a + signed_area(c), e + ring_length(c))
+    });
+    let mean_width = 2.0 * area.abs() / edge;
+    if !(mean_width.is_finite() && mean_width > 0.0) {
+        return GlyphLine::Lines(Vec::new());
+    }
+    let half = HALF_WIDTH_OF_MEAN * mean_width;
+    let options = SkeletonOptions {
+        prune_mm: match trim {
+            // Spurs up to three half strokes: the corners of a blunt end
+            // and the pixel noise along an edge. (`SkeletonOptions::new`
+            // counts its half width, here a margin over the stroke.)
+            Trim::Auto => SkeletonOptions::PRUNE_HALF_WIDTHS * mean_width / 2.0,
+            Trim::Percent(p) => p / 100.0 * NOMINAL_CAP_MM,
+        },
+        extend_ends: false,
+        pixels_per_width: PIXELS_PER_WIDTH,
+        ..SkeletonOptions::new(half)
+    };
+    let mut lines = Vec::new();
+    for shape in &shapes {
+        match skeleton(shape, &options) {
+            Ok(s) => {
+                let joined = s.joined();
+                lines.extend(dot(shape, &joined).map_or(joined, |d| vec![d]));
+            }
+            Err(SkeletonError::TooWide | SkeletonError::TooLarge) => return GlyphLine::Wide,
+            Err(SkeletonError::Empty | SkeletonError::Invalid) => {}
+        }
+    }
+    GlyphLine::Lines(
+        lines
+            .into_iter()
+            .filter(|l| !l.is_empty())
+            .map(|l| l.into_iter().map(|p| [p[0] / k, p[1] / k]).collect())
+            .collect(),
+    )
+}
+
+/// The short line a dot is drawn as, when the piece `shape` with the
+/// centre line `lines` is a dot: its ink box is less than 1.5 times wider
+/// than tall and smaller than half the cap height, and its centre line is
+/// a point or one short line (at most half the box). The line runs
+/// across the middle of the box, as long as the box is wide less one
+/// stroke (the mean width of the piece), at least a tenth of the box.
+/// At the nominal size.
+fn dot(shape: &[Contour], lines: &[Vec<[f64; 2]>]) -> Option<Vec<[f64; 2]>> {
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for p in shape.iter().flatten() {
+        (x0, y0) = (x0.min(p[0]), y0.min(p[1]));
+        (x1, y1) = (x1.max(p[0]), y1.max(p[1]));
+    }
+    let (w, h) = (x1 - x0, y1 - y0);
+    let long: f64 = lines.iter().map(|l| polyline_length(l)).sum();
+    let is_dot = lines.len() <= 1
+        && w < 1.5 * h
+        && w.max(h) < NOMINAL_CAP_MM / 2.0
+        && long <= w.max(h) / 2.0;
+    if !is_dot {
+        return None;
+    }
+    let (area, edge) = shape.iter().fold((0.0, 0.0), |(a, e), c| {
+        (a + signed_area(c), e + ring_length(c))
+    });
+    let mean_width = 2.0 * area.abs() / edge;
+    let len = (w - mean_width).max(0.1 * w);
+    let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    Some(vec![[cx - len / 2.0, cy], [cx + len / 2.0, cy]])
+}
+
+/// The closed contours of `path` under `at`, flattened to
+/// [`FLATTEN_NOMINAL_MM`], without a last point that repeats the first.
+fn flatten(path: &BezPath, at: Affine, out: &mut Vec<Contour>) {
+    fn finish(c: &mut Contour, out: &mut Vec<Contour>) {
+        if c.len() > 1 && c.first() == c.last() {
+            c.pop();
+        }
+        if c.len() >= 3 {
+            out.push(std::mem::take(c));
+        } else {
+            c.clear();
+        }
+    }
+    let mut placed = path.clone();
+    placed.apply_affine(at);
+    let mut c: Contour = Vec::new();
+    kurbo::flatten(
+        placed.elements().iter().copied(),
+        FLATTEN_NOMINAL_MM,
+        |el| match el {
+            PathEl::MoveTo(p) => {
+                finish(&mut c, out);
+                c.push([p.x, p.y]);
+            }
+            PathEl::LineTo(p) => c.push([p.x, p.y]),
+            PathEl::ClosePath => finish(&mut c, out),
+            // `flatten` gives only lines.
+            PathEl::QuadTo(..) | PathEl::CurveTo(..) => {}
+        },
+    );
+    finish(&mut c, out);
+}
+
+fn signed_area(r: &[[f64; 2]]) -> f64 {
+    let n = r.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (r[i], r[(i + 1) % n]);
+            a[0] * b[1] - b[0] * a[1]
+        })
+        .sum::<f64>()
+        / 2.0
+}
+
+fn ring_length(r: &[[f64; 2]]) -> f64 {
+    let n = r.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (r[i], r[(i + 1) % n]);
+            (b[0] - a[0]).hypot(b[1] - a[1])
+        })
+        .sum()
+}
+
+fn polyline_length(l: &[[f64; 2]]) -> f64 {
+    l.windows(2)
+        .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+        .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flatcraft_import::text::layout::cap_units;
+    use flatcraft_import::text::library::{FontLibrary, Lookup};
+    use kurbo::{ParamCurve as _, ParamCurveNearest as _, Point, Rect, Shape as _};
+
+    /// IBM Plex Sans SemiBold, the default font.
+    fn semibold() -> Face {
+        match FontLibrary::shipped().try_find(&FontLibrary::default_font()) {
+            Lookup::Found(face) => face,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn gid(face: &Face, c: char) -> u32 {
+        face.font.charmap().map_unicode(c).expect("mapped").to_u32()
+    }
+
+    fn lines_of(g: GlyphLine) -> Vec<Vec<[f64; 2]>> {
+        match g {
+            GlyphLine::Lines(l) => l,
+            GlyphLine::Wide => panic!("wide"),
+        }
+    }
+
+    fn length(l: &[[f64; 2]]) -> f64 {
+        l.windows(2)
+            .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+            .sum()
+    }
+
+    fn ink(face: &Face, c: char) -> Rect {
+        glyph_outline(face, gid(face, c)).unwrap().bounding_box()
+    }
+
+    /// A closed path through `points`.
+    fn ring(points: &[[f64; 2]]) -> BezPath {
+        let mut p = BezPath::new();
+        p.move_to((points[0][0], points[0][1]));
+        for q in &points[1..] {
+            p.line_to((q[0], q[1]));
+        }
+        p.close_path();
+        p
+    }
+
+    #[test]
+    fn plex_h_gives_its_strokes() {
+        let face = semibold();
+        let lines = lines_of(centre_line(
+            &face,
+            gid(&face, 'H'),
+            Trim::Auto,
+            cap_units(&face),
+        ));
+        let total: f64 = lines.iter().map(|l| length(l)).sum();
+        assert!((1400.0..=1800.0).contains(&total), "{total} {lines:?}");
+        for p in lines.iter().flatten() {
+            assert!(
+                (82.0..=637.0).contains(&p[0]) && (0.0..=698.0).contains(&p[1]),
+                "{p:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bold_i_stops_half_a_stroke_short_of_its_ends() {
+        let face = semibold();
+        let lines = lines_of(centre_line(
+            &face,
+            gid(&face, 'I'),
+            Trim::Auto,
+            cap_units(&face),
+        ));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let b = ink(&face, 'I');
+        // The stem's width half way up (Plex's "I" has serifs).
+        let outline = glyph_outline(&face, gid(&face, 'I')).unwrap();
+        let across = kurbo::Line::new((-1000.0, b.center().y), (2000.0, b.center().y));
+        let mut xs: Vec<f64> = outline
+            .segments()
+            .flat_map(|s| {
+                s.intersect_line(across)
+                    .into_iter()
+                    .map(move |h| s.eval(h.segment_t).x)
+            })
+            .collect();
+        xs.sort_by(f64::total_cmp);
+        assert_eq!(xs.len(), 2, "{xs:?}");
+        let stem = xs[1] - xs[0];
+        let half = stem / 2.0;
+        let line = &lines[0];
+        let (lo, hi) = line.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| {
+            (lo.min(p[1]), hi.max(p[1]))
+        });
+        // Within a pixel (a sixth of the stroke) of half a stroke short.
+        let tol = stem / 6.0;
+        assert!((lo - (b.y0 + half)).abs() < tol, "{lo} {b:?}");
+        assert!((hi - (b.y1 - half)).abs() < tol, "{hi} {b:?}");
+        let mid = (xs[0] + xs[1]) / 2.0;
+        for p in line {
+            assert!((p[0] - mid).abs() < stem / 12.0, "{p:?} {mid}");
+        }
+    }
+
+    #[test]
+    fn plex_o_gives_one_closed_loop() {
+        let face = semibold();
+        let cap = cap_units(&face);
+        let outline = glyph_outline(&face, gid(&face, 'O')).unwrap();
+        let lines = lines_of(centre_line(&face, gid(&face, 'O'), Trim::Auto, cap));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let line = &lines[0];
+        assert_eq!(line.first(), line.last());
+        // The O's two edges, outer (larger box) first.
+        let mut edges: Vec<BezPath> = Vec::new();
+        for el in outline.elements() {
+            if let PathEl::MoveTo(_) = el {
+                edges.push(BezPath::new());
+            }
+            edges.last_mut().unwrap().push(*el);
+        }
+        assert_eq!(edges.len(), 2);
+        let off = |edge: &BezPath, p: Point| {
+            edge.segments()
+                .map(|s| s.nearest(p, 1e-9).distance_sq.sqrt())
+                .fold(f64::INFINITY, f64::min)
+        };
+        let mut worst: f64 = 0.0;
+        for w in line.windows(2) {
+            let (a, b) = (Point::new(w[0][0], w[0][1]), Point::new(w[1][0], w[1][1]));
+            for p in [a, a.midpoint(b)] {
+                let d = (off(&edges[0], p) - off(&edges[1], p)).abs() / 2.0;
+                worst = worst.max(d);
+            }
+        }
+        eprintln!(
+            "O: worst {worst} units off the mid-line, {} points",
+            line.len()
+        );
+        assert!(worst < 0.003 * cap, "{worst} units off the mid-line");
+    }
+
+    #[test]
+    fn overlapping_contours_are_united_first() {
+        // Two bars drawn the same way round, crossing: read even-odd, the
+        // crossing would be a hole.
+        let mut plus = ring(&[[0.0, 270.0], [600.0, 270.0], [600.0, 330.0], [0.0, 330.0]]);
+        plus.extend(ring(&[
+            [270.0, 0.0],
+            [330.0, 0.0],
+            [330.0, 600.0],
+            [270.0, 600.0],
+        ]));
+        let lines = lines_of(centre_of(&plus, Trim::Auto, 600.0));
+        assert!((1..=2).contains(&lines.len()), "{lines:?}");
+        for l in &lines {
+            assert_ne!(l.first(), l.last(), "a loop round a hole: {l:?}");
+            // Each line runs through the crossing.
+            assert!(
+                l.iter().any(|p| (p[0] - 300.0).hypot(p[1] - 300.0) < 10.0)
+                    || l.windows(2).any(|w| {
+                        kurbo::Line::new((w[0][0], w[0][1]), (w[1][0], w[1][1]))
+                            .nearest(Point::new(300.0, 300.0), 1e-9)
+                            .distance_sq
+                            .sqrt()
+                            < 10.0
+                    }),
+                "{l:?}"
+            );
+        }
+        let total: f64 = lines.iter().map(|l| length(l)).sum();
+        assert!((900.0..=1200.0).contains(&total), "{total}");
+    }
+
+    #[test]
+    fn a_dot_becomes_a_short_line() {
+        let face = semibold();
+        let b = ink(&face, '.');
+        let lines = lines_of(centre_line(
+            &face,
+            gid(&face, '.'),
+            Trim::Auto,
+            cap_units(&face),
+        ));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let l = &lines[0];
+        assert!(
+            l.windows(2).all(|w| (w[1][1] - w[0][1]).abs() < 1.0),
+            "{l:?}"
+        );
+        let len = length(l);
+        assert!(
+            (0.1 * b.width()..=b.width()).contains(&len),
+            "{len} of {}",
+            b.width()
+        );
+        let mid = [(l[0][0] + l[l.len() - 1][0]) / 2.0, l[0][1]];
+        assert!(
+            (mid[0] - b.center().x).abs() < 2.0 && (mid[1] - b.center().y).abs() < 2.0,
+            "{mid:?} {b:?}"
+        );
+        // A colon is two dots.
+        let lines = lines_of(centre_line(
+            &face,
+            gid(&face, ':'),
+            Trim::Auto,
+            cap_units(&face),
+        ));
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        for l in &lines {
+            assert!(
+                l.windows(2).all(|w| (w[1][1] - w[0][1]).abs() < 1.0),
+                "{l:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_same_glyph_is_built_once() {
+        let face = semibold();
+        let before = RUNS.with(std::cell::Cell::get);
+        // A trim no other test uses, so the cache starts cold here.
+        let trim = Trim::Percent(37.5);
+        let a = centre_line(&face, gid(&face, 'H'), trim, cap_units(&face));
+        let b = centre_line(&face, gid(&face, 'H'), trim, cap_units(&face));
+        assert_eq!(a, b);
+        assert_eq!(RUNS.with(std::cell::Cell::get) - before, 1);
+    }
+
+    #[test]
+    fn a_fat_blob_with_a_hairline_is_wide() {
+        // A 600 square with a 3000 x 10 hairline: mean width 2 x 390000 /
+        // 8400 = 93, so the widest half width allowed is 139, and the
+        // square's middle is 300 from its edge.
+        let blob = ring(&[
+            [0.0, 0.0],
+            [600.0, 0.0],
+            [600.0, 295.0],
+            [3600.0, 295.0],
+            [3600.0, 305.0],
+            [600.0, 305.0],
+            [600.0, 600.0],
+            [0.0, 600.0],
+        ]);
+        assert_eq!(centre_of(&blob, Trim::Auto, 698.0), GlyphLine::Wide);
+    }
+
+    #[test]
+    fn the_wide_note_counts() {
+        assert_eq!(
+            wide_note(1),
+            "1 letter is too bold for a centre line and is drawn around its edge. A thinner style works better."
+        );
+        assert_eq!(
+            wide_note(3),
+            "3 letters are too bold for a centre line and are drawn around their edge. A thinner style works better."
+        );
+    }
+
+    #[test]
+    fn trimming_more_removes_serif_spurs() {
+        // An "I" with slab serifs: a stem 80 wide, serifs 30 thick from 20
+        // to 580. Area 51200 + 33600 = 84800, edge 3480, so the mean width
+        // is 48.7 and Auto prunes spurs up to three half widths, 73. Each
+        // serif arm runs about 265 from the stem's middle: Auto keeps it,
+        // 40 % of a cap height of 800 (320) takes it.
+        let serif_i = ring(&[
+            [20.0, 0.0],
+            [580.0, 0.0],
+            [580.0, 30.0],
+            [340.0, 30.0],
+            [340.0, 670.0],
+            [580.0, 670.0],
+            [580.0, 700.0],
+            [20.0, 700.0],
+            [20.0, 670.0],
+            [260.0, 670.0],
+            [260.0, 30.0],
+            [20.0, 30.0],
+        ]);
+        let auto = lines_of(centre_of(&serif_i, Trim::Auto, 800.0));
+        assert!(auto.len() >= 3, "{auto:?}");
+        let total: f64 = auto.iter().map(|l| length(l)).sum();
+        assert!(total > 1500.0, "{total} {auto:?}");
+        let trimmed = lines_of(centre_of(&serif_i, Trim::Percent(40.0), 800.0));
+        assert_eq!(trimmed.len(), 1, "{trimmed:?}");
+        for p in &trimmed[0] {
+            assert!((p[0] - 300.0).abs() < 5.0, "{p:?}");
+        }
+    }
+}
