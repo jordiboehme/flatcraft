@@ -851,12 +851,20 @@ fn moved_as_one(pairs: &[(&Object, &Object)], knife: Knife) -> bool {
             let new_frame = b.local_bounds != a.local_bounds || b.frame != a.frame;
             // Each point only for the change that keeps it: a mirror its
             // cut box, a new geometry (retrace, reload, relink) its page
-            // corner. A scale keeps only the centre, as its linked copies
-            // do.
+            // corner, new words its text's alignment point. A scale keeps
+            // only the centre, as its linked copies do.
             let mirrored = tb.mirror != ta.mirror && same_scale && !new_frame;
             let regeometry = new_frame && same_scale;
+            let words_kept = || {
+                a.text.is_some()
+                    && close_to(
+                        crate::text::anchor_on_mat(a) - crate::text::anchor_on_mat(b),
+                        unit_move,
+                    )
+            };
             close_to(centre_move(&(b, a)), unit_move)
                 || (regeometry && close_to(anchor_point(a) - anchor_point(b), unit_move))
+                || (regeometry && words_kept())
                 || (mirrored && close_to(box_centre(a, knife) - box_centre(b, knife), unit_move))
         }
         _ => false,

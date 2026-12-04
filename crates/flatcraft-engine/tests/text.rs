@@ -542,6 +542,9 @@ fn a_save_splits_the_burst() {
     let id = text(&mut s, "H", json!({ "coalesce_key": "k" }));
     let path = d.out.path().join("p.flatcraft");
     run(&mut s, "project.save", json!({ "path": path }));
+    // A save clears dirty, which alone would split the burst. Dirty again
+    // without a command, so only the save's end of the burst splits it.
+    s.doc_mut().dirty = true;
     set(&mut s, id, json!({ "text": "Ho", "coalesce_key": "k" }));
     assert_eq!(s.doc().undo.undo_len(), 2);
 }
@@ -562,24 +565,112 @@ fn linked_copies_change_together_and_keep_their_place() {
         "object.rotate",
         json!({ "ids": [copy], "degrees": 90.0 }),
     );
-    let (a, b) = (anchor(&s, id), anchor(&s, copy));
-    set(&mut s, id, json!({ "text": "Hello there" }));
-    for m in [id, copy] {
-        assert_eq!(words_of(&s, m), "Hello there");
-    }
-    assert!(same_point(anchor(&s, id), a), "{:?} {a:?}", anchor(&s, id));
+    let r = run(
+        &mut s,
+        "object.copies",
+        json!({ "id": id, "count": 1, "linked": true }),
+    );
+    let mirrored = r["ids"][0].as_u64().unwrap();
+    run(
+        &mut s,
+        "object.mirror",
+        json!({ "ids": [mirrored], "axis": "horizontal", "mirrored": true }),
+    );
+    // A stretch in one direction: the scale is shared, so every copy has it.
+    let (x0, _, x1, _) = bounds_of(&mut s, mirrored);
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [mirrored], "width_mm": 2.0 * (x1 - x0), "keep_aspect": false }),
+    );
+    let all = [id, copy, mirrored];
+    let t = s.doc().document.get(ObjectId(mirrored)).unwrap().transform;
     assert!(
-        same_point(anchor(&s, copy), b),
-        "{:?} {b:?}",
-        anchor(&s, copy)
+        t.mirror && (t.scale_x - 2.0 * t.scale_y).abs() < 1e-3,
+        "{t:?}"
     );
+    let before: Vec<Point> = all.iter().map(|m| anchor(&s, *m)).collect();
+    let undo = s.doc().undo.undo_len();
+    set(&mut s, id, json!({ "text": "Hello there" }));
+    for (m, at) in all.iter().zip(&before) {
+        assert_eq!(words_of(&s, *m), "Hello there");
+        assert!(
+            same_point(anchor(&s, *m), *at),
+            "{m}: {:?} {at:?}",
+            anchor(&s, *m)
+        );
+    }
     let doc = &s.doc().document;
-    let (o, c) = (
-        doc.get(ObjectId(id)).unwrap(),
-        doc.get(ObjectId(copy)).unwrap(),
+    let o = doc.get(ObjectId(id)).unwrap();
+    for m in [copy, mirrored] {
+        assert!(o.shares_with(doc.get(ObjectId(m)).unwrap()));
+    }
+    assert_eq!(s.doc().undo.undo_len(), undo + 1);
+}
+
+#[test]
+fn a_text_in_a_copied_group_changes_in_every_copy() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "Hi", json!({ "align": "right" }));
+    let square = import_svg(
+        &mut s,
+        "square",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10"><path d="M0 0H10V10H0Z"/></svg>"#,
     );
-    assert!(o.shares_with(c));
-    assert_eq!(s.doc().undo.undo_len(), 4);
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [square], "x_mm": 30.0, "y_mm": 20.0 }),
+    );
+    let tag = run(&mut s, "object.group", json!({ "ids": [id, square] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let g = run(
+        &mut s,
+        "group.auto_copy",
+        json!({ "id": tag, "frame": { "x": 0.0, "y": 0.0, "w": 250.0, "h": 100.0 }, "count": 3,
+                "allow_turning": false }),
+    )["group_id"]
+        .as_u64()
+        .unwrap();
+    // Each unit: its text's alignment point against its square's centre.
+    let units = |s: &Session| -> Vec<(u64, kurbo::Vec2)> {
+        let doc = &s.doc().document;
+        let tree = doc.tree();
+        tree.children(Some(ObjectId(g)))
+            .into_iter()
+            .map(|u| {
+                let leaves = tree.leaves_of(u);
+                let t = leaves
+                    .iter()
+                    .find(|l| doc.get(**l).unwrap().text.is_some())
+                    .unwrap();
+                let q = leaves.iter().find(|l| *l != t).unwrap();
+                let point = text::anchor_on_mat(doc.get(*t).unwrap());
+                (t.0, doc.get(*q).unwrap().transform.center_mm - point)
+            })
+            .collect()
+    };
+    let before = units(&s);
+    assert_eq!(before.len(), 3);
+    let r = s.execute(
+        "object.set_text",
+        json!({ "id": id, "text": "Hello there" }),
+        Origin::User,
+    );
+    assert!(r.is_ok(), "{r:?}");
+    let after = units(&s);
+    assert_eq!(after.len(), 3);
+    for ((t, was), (t2, now)) in before.iter().zip(&after) {
+        assert_eq!(t, t2);
+        assert_eq!(words_of(&s, *t), "Hello there");
+        // The text kept its point against the rest of its unit.
+        assert!(
+            near(was.x, now.x, 1e-4) && near(was.y, now.y, 1e-4),
+            "{t}: {was:?} {now:?}"
+        );
+    }
 }
 
 #[test]
@@ -865,14 +956,60 @@ fn a_change_takes_the_ranges_and_the_next_settings() {
 fn a_key_on_a_long_text_reshapes_one_line() {
     let d = dirs();
     let mut s = text_session(&d);
-    let line = "Hello world ".repeat(5);
-    let lines: Vec<String> = (0..32).map(|_| line.clone()).collect();
+    let line = "Hello world ".repeat(4);
+    let lines: Vec<String> = (0..32).map(|k| format!("{k:02} {line}")).collect();
     let words = lines.join("\n");
     assert!(words.chars().count() <= 2000);
+    let start = text::build_cache_misses();
     let id = text(&mut s, &words, json!({ "size_mm": 5.0 }));
+    // Every line is laid out once.
+    assert_eq!(text::build_cache_misses() - start, 32);
     let before = text::build_cache_misses();
     let mut changed = lines.clone();
-    changed[31] = format!("{line}!");
+    changed[31] = format!("{}!", lines[31]);
     set(&mut s, id, json!({ "text": changed.join("\n") }));
+    // A key in the last line lays out that line only.
     assert_eq!(text::build_cache_misses() - before, 1);
+    // A new line distance lays out nothing: the lines only move.
+    let (_, y0, _, y1) = bounds_of(&mut s, id);
+    let before = text::build_cache_misses();
+    set(&mut s, id, json!({ "line_spacing": 2.0 }));
+    assert_eq!(text::build_cache_misses() - before, 0);
+    let (_, y0_now, _, y1_now) = bounds_of(&mut s, id);
+    // IBM Plex Sans SemiBold: a line of 1300 units, 698 to the cap height.
+    let pitch = 1300.0 * 5.0 / 698.0;
+    assert!(near(y0_now, y0, 1e-4), "{y0} {y0_now}");
+    assert!(near(y1_now - y1, 31.0 * pitch, 1e-3), "{}", y1_now - y1);
+}
+
+#[test]
+fn a_text_never_says_it_looks_different() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "Hi", json!({}));
+    let square = import_svg(
+        &mut s,
+        "square",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10"><path d="M0 0H10V10H0Z"/></svg>"#,
+    );
+    let path = d.out.path().join("p.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    // Saved bounds that the rebuilt shapes do not match: what other fonts
+    // give an SVG with text in it.
+    let mut archive = Archive::read(&path).unwrap();
+    for o in archive.project["objects"].as_array_mut().unwrap() {
+        let b = &mut o["local_bounds_mm"];
+        let x1 = b["x1"].as_f64().unwrap_or_else(|| panic!("{b}"));
+        b["x1"] = json!(x1 + 0.5);
+    }
+    let edited = d.out.path().join("edited.flatcraft");
+    archive.write(&edited).unwrap();
+    let r = run(&mut s, "project.open", json!({ "path": edited }));
+    assert_eq!(
+        r["warnings"],
+        json!(["square looks different on this computer (missing fonts?)"]),
+        "{r}"
+    );
+    assert!(s.doc().document.get(ObjectId(id)).is_some());
+    assert!(s.doc().document.get(ObjectId(square)).is_some());
 }
