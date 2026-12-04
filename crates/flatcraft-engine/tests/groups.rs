@@ -868,6 +868,10 @@ fn every_command_that_takes_object_ids_takes_a_group_id() {
         };
         match s.execute(c.id(), params, Origin::User) {
             Ok(_) => {}
+            // A group of drawings holds no text: the refusal names the
+            // group the caller gave.
+            Err(CommandError::InvalidParams(why))
+                if c.id() == "object.text_to_paths" && why == format!("{g} is not a text") => {}
             Err(e) => {
                 let text = e.to_string();
                 assert!(

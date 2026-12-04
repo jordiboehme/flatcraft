@@ -602,7 +602,14 @@ fn run_text_to_paths(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, 
         .filter(|id| doc.get(*id).is_some_and(|o| o.text.is_some()))
         .collect();
     if texts.is_empty() {
-        let first = given.first().map_or(0, |id| id.0);
+        // Named by an id the caller gave (a group's own id, not one of
+        // its objects), else by the first selected object.
+        let first = p
+            .ids
+            .first()
+            .copied()
+            .or_else(|| given.first().map(|id| id.0));
+        let first = first.unwrap_or_default();
         return Err(CommandError::InvalidParams(
             NOT_A_TEXT.replace("{id}", &first.to_string()),
         ));

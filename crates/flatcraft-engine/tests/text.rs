@@ -1934,6 +1934,17 @@ fn convert_to_paths_takes_the_selection_and_refuses_a_drawing() {
         }
         other => panic!("{other:?}"),
     }
+    // A group of drawings is named by the group's own id.
+    let other = import_svg(&mut s, "other", SQUARE);
+    let g = run(&mut s, "object.group", json!({ "ids": [square, other] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    match refused_by(&mut s, "object.text_to_paths", json!({ "ids": [g] })) {
+        CommandError::InvalidParams(why) => {
+            assert_eq!(why, text::NOT_A_TEXT.replace("{id}", &g.to_string()));
+        }
+        other => panic!("{other:?}"),
+    }
     let id = text(&mut s, "Hi", json!({}));
     // The selection, a text and a drawing: only the text is converted.
     run(&mut s, "object.select", json!({ "ids": [id, square] }));
@@ -1988,6 +1999,55 @@ fn converting_a_linked_copy_leaves_the_others_texts() {
             .text
             .is_none()
     );
+    // Undo twice: the copy is a text again, linked as before, and all
+    // three change together.
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "edit.undo", json!({}));
+    let link = |s: &Session, m: u64| s.doc().document.get(ObjectId(m)).unwrap().link_group;
+    assert_eq!(words_of(&s, copies[0]), "Hi");
+    assert!(link(&s, id).is_some() && link(&s, copies[0]) == link(&s, id));
+    set(&mut s, id, json!({ "text": "Again" }));
+    for m in [id, copies[0], copies[1]] {
+        assert_eq!(words_of(&s, m), "Again");
+    }
+
+    // A pair: the other's lone link goes with the conversion, and comes
+    // back with undo; redo converts again.
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "Hi", json!({}));
+    let r = run(
+        &mut s,
+        "object.copies",
+        json!({ "id": id, "count": 1, "linked": true }),
+    );
+    let other = r["ids"][0].as_u64().unwrap();
+    let was = link(&s, id);
+    assert!(was.is_some() && link(&s, other) == was);
+    assert_eq!(to_paths(&mut s, &[other]), [other]);
+    assert!(link(&s, id).is_none() && link(&s, other).is_none());
+    assert!(s.doc().document.get(ObjectId(id)).unwrap().text.is_some());
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(link(&s, id), was);
+    assert_eq!(link(&s, other), was);
+    assert_eq!(words_of(&s, other), "Hi");
+    let doc = &s.doc().document;
+    assert!(
+        doc.get(ObjectId(id))
+            .unwrap()
+            .shares_with(doc.get(ObjectId(other)).unwrap())
+    );
+    run(&mut s, "edit.redo", json!({}));
+    assert!(
+        s.doc()
+            .document
+            .get(ObjectId(other))
+            .unwrap()
+            .text
+            .is_none()
+    );
+    assert!(link(&s, id).is_none() && link(&s, other).is_none());
+    assert_eq!(words_of(&s, id), "Hi");
 }
 
 #[test]
@@ -2068,31 +2128,64 @@ fn edit_shapes_is_refused_on_text() {
     );
 }
 
-#[test]
-fn break_apart_makes_one_object_per_letter() {
+/// Every subpath of the objects `ids` on the mat, sorted by its first
+/// point, with whether it is closed.
+fn sorted_paths(s: &Session, ids: &[u64]) -> Vec<(Vec<Point>, bool)> {
+    let mut all: Vec<(Vec<Point>, bool)> = ids.iter().flat_map(|id| paths_on_mat(s, *id)).collect();
+    all.sort_by(|a, b| {
+        (a.0[0].x, a.0[0].y, a.0.len())
+            .partial_cmp(&(b.0[0].x, b.0[0].y, b.0.len()))
+            .unwrap()
+    });
+    all
+}
+
+/// Breaks apart a "Hi" of `extra`: the parts are plain, lie exactly where
+/// the letters were and cut the same lines. Returns how many parts.
+fn breaks_in_place(extra: Value) -> usize {
     let d = dirs();
     let mut s = text_session(&d);
-    let id = text(&mut s, "Hi", json!({}));
-    let before_cut = common::cut_lines(&s);
+    let id = text(&mut s, "Hi", extra);
+    let before = sorted_paths(&s, &[id]);
+    let before_cut = common::cut_lines(&s).len();
     let r = run(&mut s, "object.break_apart", json!({ "ids": [id] }));
     assert_eq!(r["note"], text::BROKE_TEXT, "{r}");
-    let parts = r["broken"][0]["parts"].as_array().unwrap();
-    // The H, and the stem and dot of the i.
-    assert_eq!(parts.len(), 3, "{r}");
+    let parts: Vec<u64> = r["broken"][0]["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap())
+        .collect();
     let doc = &s.doc().document;
-    for p in parts {
-        let o = doc.get(ObjectId(p.as_u64().unwrap())).unwrap();
+    for p in &parts {
+        let o = doc.get(ObjectId(*p)).unwrap();
         assert!(o.text.is_none(), "{}", o.name);
         assert!(o.link_group.is_none() && o.shapes.is_none(), "{}", o.name);
     }
     assert!(doc.get(ObjectId(id)).is_none());
-    // The cut stays the same lines.
-    let mut a = before_cut;
-    let mut b = common::cut_lines(&s);
-    let key = |l: &Vec<Point>| (l[0].x.to_bits(), l[0].y.to_bits(), l.len());
-    a.sort_by_key(key);
-    b.sort_by_key(key);
-    assert_eq!(a.len(), b.len());
+    // Point by point where the letters were.
+    let after = sorted_paths(&s, &parts);
+    assert_eq!(after.len(), before.len());
+    for ((a, ca), (b, cb)) in before.iter().zip(&after) {
+        assert_eq!(ca, cb);
+        assert_eq!(a.len(), b.len());
+        // Each part is read back from its own SVG in f32: 30 mm in f32
+        // is good to about 2e-6 mm.
+        for (p, q) in a.iter().zip(b) {
+            assert!(p.distance(*q) < 1e-5, "{p:?} {q:?}");
+        }
+    }
+    assert_eq!(common::cut_lines(&s).len(), before_cut);
+    parts.len()
+}
+
+#[test]
+fn break_apart_makes_one_object_per_letter() {
+    // The H, and the stem and dot of the i.
+    assert_eq!(breaks_in_place(json!({})), 3);
+    // A centre line text breaks into one part per line.
+    let lines = breaks_in_place(json!({ "draw": "centre_line" }));
+    assert!(lines >= 3, "{lines}");
 
     // A drawing broken apart has no note.
     let d2 = dirs();
