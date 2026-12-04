@@ -1604,3 +1604,150 @@ fn undo_and_redo_after_a_refusal_and_a_copy_taken_out() {
         COPIES_SELF,
     );
 }
+
+/// The linked sets (`link_group`) of the objects of `id`, each once, in
+/// the order of their first object.
+fn sets_of(s: &Session, id: u64) -> Vec<Option<u64>> {
+    let mut out = Vec::new();
+    for o in objects_of(s, id) {
+        let set = link_group(s, o);
+        if !out.contains(&set) {
+            out.push(set);
+        }
+    }
+    out
+}
+
+/// An Auto-copy group of 4 copies of a 10 x 10 mm rectangle, its source
+/// last in group order (a missing remap would mend the source to the
+/// first member). Returns the group and the source.
+fn four_copies_source_last(s: &mut Session) -> (u64, u64) {
+    let a = rect(s, "a", 200.0, 200.0, 10.0, 10.0);
+    let g = group_id(&copy_group(s, a, FRAME, Some(4)));
+    run(s, "object.reorder", json!({ "ids": [a], "to": "front" }));
+    let m = members(s, g);
+    assert_eq!(m.len(), 4);
+    assert_eq!(*m.last().unwrap(), a, "the source is last");
+    assert_eq!(settings(s, g).copies.unwrap().source.0, a);
+    (g, a)
+}
+
+/// `g2` is an Auto-copy group like `g`: as many members, its source at
+/// the place of `g`'s source, and its members in one linked set of their
+/// own.
+fn a_new_set_like(s: &Session, g: u64, g2: u64) {
+    let (m, m2) = (members(s, g), members(s, g2));
+    assert_eq!(m2.len(), m.len());
+    let src = settings(s, g).copies.unwrap().source.0;
+    let src2 = settings(s, g2).copies.unwrap().source.0;
+    let at = m.iter().position(|u| *u == src).unwrap();
+    assert_eq!(m2[at], src2, "the source is the copy of the source");
+    let (sets, sets2) = (sets_of(s, g), sets_of(s, g2));
+    assert_eq!(sets.len(), 1);
+    assert_eq!(sets2.len(), 1, "{sets2:?}");
+    assert!(sets2[0].is_some());
+    assert_ne!(sets2[0], sets[0], "a set of its own");
+}
+
+#[test]
+fn a_duplicated_auto_copy_group_is_a_new_linked_set() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, _) = four_copies_source_last(&mut s);
+    let sizes: Vec<Rect> = members(&s, g).iter().map(|u| unit_box(&s, *u)).collect();
+    let r = run(&mut s, "object.duplicate", json!({ "ids": [g] }));
+    let g2 = ids(&r["ids"])[0];
+    a_new_set_like(&s, g, g2);
+    assert_eq!(members(&s, g).len(), 4, "the original keeps its count");
+    let one = members(&s, g2)[0];
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [one], "factor": 1.5 }),
+    );
+    let after: Vec<Rect> = members(&s, g).iter().map(|u| unit_box(&s, *u)).collect();
+    for (b, a) in sizes.iter().zip(&after) {
+        assert!((b.width() - a.width()).abs() < 1e-9, "{b:?} vs {a:?}");
+        assert!((b.height() - a.height()).abs() < 1e-9, "{b:?} vs {a:?}");
+    }
+}
+
+#[test]
+fn a_duplicated_group_source_gets_one_new_set_per_object() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, _, a, b) = group_copies(&mut s);
+    let r = run(&mut s, "object.duplicate", json!({ "ids": [g] }));
+    let g2 = ids(&r["ids"])[0];
+    let (m, m2) = (members(&s, g), members(&s, g2));
+    assert_eq!(m2.len(), m.len());
+    let (la, lb) = (link_group(&s, a), link_group(&s, b));
+    let first = objects_of(&s, m2[0]);
+    let (la2, lb2) = (link_group(&s, first[0]), link_group(&s, first[1]));
+    assert!(la2.is_some() && lb2.is_some());
+    assert_ne!(la2, lb2);
+    for l in [la2, lb2] {
+        assert!(l != la && l != lb, "{l:?} is a new set");
+    }
+    for unit in &m2 {
+        let objects = objects_of(&s, *unit);
+        assert_eq!(objects.len(), 2, "{unit}");
+        assert_eq!(link_group(&s, objects[0]), la2, "{unit}");
+        assert_eq!(link_group(&s, objects[1]), lb2, "{unit}");
+    }
+    assert_eq!(settings(&s, g2).copies.unwrap().source.0, m2[0]);
+}
+
+#[test]
+fn rows_of_an_auto_copy_group_are_new_sets_also_unlinked() {
+    for linked in [false, true] {
+        let d = dirs();
+        let mut s = session(&d);
+        let (g, _) = four_copies_source_last(&mut s);
+        let set = sets_of(&s, g);
+        let r = run(
+            &mut s,
+            "object.copies",
+            json!({ "id": g, "count": 2, "linked": linked }),
+        );
+        let rows = ids(&r["ids"]);
+        assert_eq!(rows.len(), 2);
+        for g2 in &rows {
+            a_new_set_like(&s, g, *g2);
+        }
+        assert_ne!(
+            sets_of(&s, rows[0]),
+            sets_of(&s, rows[1]),
+            "linked {linked}"
+        );
+        assert_eq!(sets_of(&s, g), set, "the original keeps its set");
+        assert_eq!(members(&s, g).len(), 4);
+    }
+}
+
+#[test]
+fn a_pasted_auto_copy_group_in_the_same_document_is_a_new_set() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, _) = four_copies_source_last(&mut s);
+    run(&mut s, "object.copy", json!({ "ids": [g] }));
+    let r = run(&mut s, "object.paste", json!({}));
+    let g2 = ids(&r["ids"])[0];
+    a_new_set_like(&s, g, g2);
+    assert_eq!(members(&s, g).len(), 4, "the original keeps its count");
+}
+
+#[test]
+fn a_copy_picked_alone_pastes_as_a_linked_copy() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, _) = four_copies_source_last(&mut s);
+    let one = members(&s, g)[1];
+    run(&mut s, "object.copy", json!({ "ids": [one] }));
+    let r = run(&mut s, "object.paste", json!({}));
+    let pasted = ids(&r["ids"])[0];
+    let doc = &s.doc().document;
+    assert_eq!(doc.get(ObjectId(pasted)).unwrap().parent, None, "top level");
+    assert_eq!(link_group(&s, pasted), link_group(&s, one), "joins the set");
+    assert_eq!(members(&s, g).len(), 4);
+}

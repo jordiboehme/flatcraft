@@ -457,6 +457,36 @@ fn add_copies(doc: &mut Document, tree: &Tree, src: ObjectId, n: usize) {
     }
 }
 
+/// Gives every Auto-copy group within one of `units` linked sets of its
+/// own: each distinct `link_group` among the group's objects becomes one
+/// fresh set, so a copied group never shares its looks with the group it
+/// was copied from. Objects in no set stay in none.
+pub(crate) fn new_sets(doc: &mut Document, units: &[ObjectId]) {
+    if !has_copies(doc) {
+        return;
+    }
+    let tree = doc.tree();
+    let groups: Vec<ObjectId> = copy_groups(doc)
+        .into_iter()
+        .filter(|g| units.iter().any(|u| tree.within(*g, *u)))
+        .collect();
+    // One counter for the whole call: no id is handed out twice.
+    let mut next = doc.new_group_id().0;
+    for g in groups {
+        let objects: BTreeSet<ObjectId> = tree.leaves_of(g).into_iter().collect();
+        let mut fresh: BTreeMap<u64, u64> = BTreeMap::new();
+        for o in doc.objects.iter_mut().filter(|o| objects.contains(&o.id)) {
+            if let Some(set) = o.link_group.as_mut() {
+                let to = *fresh.entry(set.0).or_insert_with(|| {
+                    next += 1;
+                    next - 1
+                });
+                set.0 = to;
+            }
+        }
+    }
+}
+
 /// Angles closer than this are the same (float noise of a turn and a
 /// turn back), degrees.
 const ANGLE_EPS_DEG: f64 = 1e-9;

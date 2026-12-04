@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use flatcraft_core::auto_arrange::AutoArrange;
+use flatcraft_core::auto_arrange::{AutoArrange, AutoCopies};
 use flatcraft_core::document::{Document, GroupId, Object, ObjectId};
 use flatcraft_core::nodes::GroupNode;
 use kurbo::{Rect, Vec2};
@@ -155,7 +155,9 @@ pub(crate) struct Inserted {
 /// set they were copied from while one of its members still has equal
 /// shared values, and take that member's shared data; otherwise they
 /// form a new set with an id no object of `dst` uses (a set of one
-/// dissolves at the end of the command). An outline whose sources are all
+/// dissolves at the end of the command). A set with an object in a copied
+/// Auto-copy group always forms a new set, also with `same_doc`, and the
+/// group's source names its new copy. An outline whose sources are all
 /// in the clipboard follows the new ones ([`relink_outline`]): it is not
 /// moved here, the follow pass carries it with them. Any other outline is
 /// a plain shape that keeps its current outline.
@@ -182,12 +184,29 @@ pub(crate) fn insert(
     // anything is added: the set it joins (with the member to take the
     // shared data from), or a new set.
     let mut fresh = dst.new_group_id().0;
+    // A set with an object in a copied Auto-copy group is always new: the
+    // pasted group never shares its looks with the group it came from.
+    let own: BTreeSet<GroupId> = if content
+        .groups
+        .iter()
+        .any(|g| g.auto_arrange.as_ref().is_some_and(|a| a.copies.is_some()))
+    {
+        let tree = content.tree();
+        content
+            .objects
+            .iter()
+            .filter(|o| tree.auto_copy_of(o.id).is_some())
+            .filter_map(|o| o.link_group)
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     let mut sets: BTreeMap<GroupId, (GroupId, Option<Object>)> = BTreeMap::new();
     for o in &content.objects {
         let Some(g) = o.link_group.filter(|g| !sets.contains_key(g)) else {
             continue;
         };
-        let member = same_doc
+        let member = (same_doc && !own.contains(&g))
             .then(|| {
                 dst.group_members(g)
                     .into_iter()
@@ -223,6 +242,10 @@ pub(crate) fn insert(
                 frame: a.frame + shift,
                 turned: remap(&a.turned),
                 overflow: remap(&a.overflow),
+                copies: a.copies.map(|c| AutoCopies {
+                    source: map.get(&c.source).copied().unwrap_or(c.source),
+                    ..c
+                }),
                 ..a.clone()
             }),
         });

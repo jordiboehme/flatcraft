@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use flatcraft_core::auto_arrange::AutoArrange;
+use flatcraft_core::auto_arrange::{AutoArrange, AutoCopies};
 use flatcraft_core::document::{
     CutMode, CutOptions, Document, KeepMode, Object, ObjectId, Source, StrokeMode, TraceSettings,
 };
@@ -25,7 +25,7 @@ use super::{
     knife_of, object_mut, pieces, placed_bounds, rect_json, refuse_auto_pieces, refuse_members,
     resolve_ids, resolve_units, translate, unit_leaves, units_named,
 };
-use crate::auto_group::{HOLDS_AUTO_SCALE, NO_TURN};
+use crate::auto_group::{HOLDS_AUTO_SCALE, NO_TURN, copies};
 use crate::commands::normalize_deg;
 use crate::offset::links::{linked, redirect, remap_copies, with_sources};
 use crate::patterns::{self, OPEN_HEIGHT_MM};
@@ -942,7 +942,7 @@ fn add_copy(doc: &mut Document, id: ObjectId, offset: Vec2) -> Result<ObjectId, 
 /// same group). Objects keep their groups of linked copies, as
 /// [`add_copy`]. A copied Auto-arrange group keeps its settings: its frame
 /// moves by as much as its first object moved, and its `turned` and
-/// `overflow` lists name the copies. A copy of a unit an Auto-arrange
+/// `overflow` lists and an Auto-copy group's source name the copies. A copy of a unit an Auto-arrange
 /// group turned is listed as turned too, so its own angle stays the
 /// original's. Returns the new unit's id.
 pub(crate) fn copy_unit(
@@ -1065,6 +1065,10 @@ fn copy_nodes(
             frame: a.frame + d,
             turned: remap(&a.turned),
             overflow: remap(&a.overflow),
+            copies: a.copies.map(|c| AutoCopies {
+                source: map.get(&c.source).copied().unwrap_or(c.source),
+                ..c
+            }),
             ..a.clone()
         };
         if let Some(n) = doc.group_node_mut(map[&g.id]) {
@@ -1144,6 +1148,8 @@ fn run_duplicate(s: &mut Session, p: DuplicateParams, _: Origin) -> Result<Value
             selection.extend(copied);
         }
         remap_copies(&mut st.document, &pairs);
+        // Each copied Auto-copy group gets linked sets of its own.
+        copies::new_sets(&mut st.document, &new_ids[new_ids.len() - units.len()..]);
     }
     st.selection = selection.into_iter().collect();
     Ok(json!({ "ids": ids_json(&new_ids) }))
@@ -1258,7 +1264,7 @@ command!(
     mutates: true,
     params: DuplicateParams,
     run: run_duplicate,
-    description: "Copies objects and moves the copies by offset_mm [dx, dy] (default [10, 10]; mm, origin the 0,0 of the grid printed on the mat, y down), in one undo step. count (default 1) makes that many copies of each object, copy k moved by k times offset_mm, 500 copies in all at most; if a copy would land more than 1 km away, it refuses the whole call and adds nothing. The copies become the selection. A group is copied whole, with its nested groups, as a new group (its id is returned); a copy of an object inside a group joins that group. A copy of a linked copy is a linked copy too: it joins the original's group and shares its source, geometry, trace settings, cut options, scale and file link (object.unlink_copies makes it independent). A linked outline (see object.offset) copied in the same call as all its sources follows their copies; a copy of an outline without all its sources is a plain shape, and a copy of a source alone has no outline. An empty ids list means the current selection. A copy of a whole Auto-arrange group (see group.auto_arrange) keeps its settings, and its frame goes to the free spot of the cutting area nearest to the frame moved by offset_mm, the group's spacing_mm away from every other visible object (another Auto-arrange group counts by its frame); each further copy takes the next nearest spot. With no room the frame goes right of the original frame (or of the last copy without room), the group's spacing_mm apart, at the same height. The group then arranges its objects in the new frame. A copy of an object inside an Auto-arrange group is a member of that group, and the group arranges it. Returns {ids: [new id]}: the first copies of the originals in their order, then the second copies, and so on. Duplicating a copy inside an Auto-copy group (see group.auto_copy) is refused with \"An Auto-copy group only holds copies of its own object.\" Set its count with group.set_auto_copy instead.",
+    description: "Copies objects and moves the copies by offset_mm [dx, dy] (default [10, 10]; mm, origin the 0,0 of the grid printed on the mat, y down), in one undo step. count (default 1) makes that many copies of each object, copy k moved by k times offset_mm, 500 copies in all at most; if a copy would land more than 1 km away, it refuses the whole call and adds nothing. The copies become the selection. A group is copied whole, with its nested groups, as a new group (its id is returned); a copy of an object inside a group joins that group. A copy of a linked copy is a linked copy too: it joins the original's group and shares its source, geometry, trace settings, cut options, scale and file link (object.unlink_copies makes it independent). A linked outline (see object.offset) copied in the same call as all its sources follows their copies; a copy of an outline without all its sources is a plain shape, and a copy of a source alone has no outline. An empty ids list means the current selection. A copy of a whole Auto-arrange group (see group.auto_arrange) keeps its settings, and its frame goes to the free spot of the cutting area nearest to the frame moved by offset_mm, the group's spacing_mm away from every other visible object (another Auto-arrange group counts by its frame); each further copy takes the next nearest spot. With no room the frame goes right of the original frame (or of the last copy without room), the group's spacing_mm apart, at the same height. The group then arranges its objects in the new frame. A copy of an object inside an Auto-arrange group is a member of that group, and the group arranges it. Returns {ids: [new id]}: the first copies of the originals in their order, then the second copies, and so on. Duplicating a copy inside an Auto-copy group (see group.auto_copy) is refused with \"An Auto-copy group only holds copies of its own object.\" Set its count with group.set_auto_copy instead. A copy of a whole Auto-copy group gets linked sets of its own: its copies are linked with each other, not with those of the original group.",
 );
 
 // ---------------------------------------------------------------- copies
@@ -1359,10 +1365,30 @@ fn run_copies(s: &mut Session, p: CopiesParams, _: Origin) -> Result<Value, Comm
         .iter()
         .flat_map(|u| unit_leaves(&st.document, *u))
         .collect();
+    // Objects of a whole Auto-copy group keep their sets, linked or not:
+    // a copied group gets sets of its own below, and the original keeps
+    // its sets as they are.
+    let in_copy_group: BTreeSet<ObjectId> = if copies::has_copies(&st.document) {
+        let tree = st.document.tree();
+        leaves
+            .iter()
+            .copied()
+            .filter(|l| {
+                tree.auto_copy_of(*l)
+                    .is_some_and(|g| units.iter().any(|u| tree.within(g, *u)))
+            })
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
     // Linked copies: each object links to its own original. An outline
     // never joins a link group: each copy of it follows its own sources.
     let mut link_of = std::collections::BTreeMap::new();
     for leaf in &leaves {
+        if in_copy_group.contains(leaf) {
+            link_of.insert(*leaf, st.document.get(*leaf).and_then(|o| o.link_group));
+            continue;
+        }
         let group = (p.linked && !linked(&st.document, *leaf)).then(|| {
             st.document
                 .get(*leaf)
@@ -1409,7 +1435,7 @@ fn run_copies(s: &mut Session, p: CopiesParams, _: Origin) -> Result<Value, Comm
     let mut outside = Vec::new();
     for (k, offset) in (1..).zip(offsets) {
         let mut copied = Vec::new();
-        let mut new_id = None;
+        let mut row = Vec::with_capacity(units.len());
         for u in &units {
             let mut valid = true;
             let id = copy_unit(&mut st.document, *u, &mut |copy| {
@@ -1423,10 +1449,10 @@ fn run_copies(s: &mut Session, p: CopiesParams, _: Origin) -> Result<Value, Comm
                     "Copy {k} would land more than 1 km from the mat. Make fewer copies or a smaller gap."
                 )));
             }
-            new_id.get_or_insert(id);
+            row.push(id);
             copied.extend(unit_leaves(&st.document, id));
         }
-        let new_id = new_id.expect("at least the unit itself");
+        let new_id = row[0];
         // The copies of the objects come in the order of `leaves`.
         let pairs: Vec<(ObjectId, ObjectId)> =
             leaves.iter().copied().zip(copied.iter().copied()).collect();
@@ -1434,6 +1460,10 @@ fn run_copies(s: &mut Session, p: CopiesParams, _: Origin) -> Result<Value, Comm
             object_mut(&mut st.document, *copy)?.link_group = link_of[leaf];
         }
         remap_copies(&mut st.document, &pairs);
+        // Each copied Auto-copy group gets linked sets of its own.
+        if !in_copy_group.is_empty() {
+            copies::new_sets(&mut st.document, &row);
+        }
         if let Some(area) = area
             && measured.iter().any(|m| !inside(*m + offset, area))
         {
@@ -1471,7 +1501,7 @@ command!(
     mutates: true,
     params: CopiesParams,
     run: run_copies,
-    description: "Adds count copies (1 to 500) of one object or group in one undo step (a group is copied whole, with its nested groups, and laid out by its common box), laid out next to it by its bounding box plus gap_mm (default 5); gap_x_mm and gap_y_mm set the gap between columns and between rows on their own (each defaults to gap_mm). layout \"row\" (default) puts them in a row to the right of the original. layout {\"grid\": {\"columns\": n}} fills rows of n cells left to right, then goes down; the original is the first cell, so copy k sits in column k mod n and row k div n. Units mm, origin the 0,0 of the grid printed on the mat, x right, y down. Copies that land outside the cutting area are still added; they are listed in outside_area and get a warning. If a copy would land more than 1 km away, it refuses the whole call and adds nothing. Copies keep the original's file link, so a reload of that file updates all of them. linked: true (default false) makes linked copies: they and the original share the source, the geometry, the trace settings, the cut options, the keep mode, the scale and the file link, stored once in the project, so a change of one of these on any of them (object.scale, object.set_cut_options, object.set_keep, object.retrace, object.reload, object.relink, object.unlink) changes all of them in the same undo step; each keeps its own position, rotation, mirror, name and visibility. Copies of a linked copy join its group. object.unlink_copies makes copies independent again. A linked outline (see object.offset) as id is copied together with its sources, laid out by their common box, and each copy of it follows its own copies of the sources; with linked the sources become linked copies and the outline copies never join a link group. ids then lists the outline copies. With linked, a test pattern is refused: linked copies share one size, and a pattern's size is its own; without linked a copy of a pattern is a pattern of its own. A whole Auto-arrange group (see group.auto_arrange) is laid out by its frame, and each copy keeps its settings with its frame moved along. A copy of an object inside an Auto-arrange group is a member of that group, and the group arranges it. The copies become the selection. Returns {ids: [new id], outside_area: [id], warnings}.",
+    description: "Adds count copies (1 to 500) of one object or group in one undo step (a group is copied whole, with its nested groups, and laid out by its common box), laid out next to it by its bounding box plus gap_mm (default 5); gap_x_mm and gap_y_mm set the gap between columns and between rows on their own (each defaults to gap_mm). layout \"row\" (default) puts them in a row to the right of the original. layout {\"grid\": {\"columns\": n}} fills rows of n cells left to right, then goes down; the original is the first cell, so copy k sits in column k mod n and row k div n. Units mm, origin the 0,0 of the grid printed on the mat, x right, y down. Copies that land outside the cutting area are still added; they are listed in outside_area and get a warning. If a copy would land more than 1 km away, it refuses the whole call and adds nothing. Copies keep the original's file link, so a reload of that file updates all of them. linked: true (default false) makes linked copies: they and the original share the source, the geometry, the trace settings, the cut options, the keep mode, the scale and the file link, stored once in the project, so a change of one of these on any of them (object.scale, object.set_cut_options, object.set_keep, object.retrace, object.reload, object.relink, object.unlink) changes all of them in the same undo step; each keeps its own position, rotation, mirror, name and visibility. Copies of a linked copy join its group. object.unlink_copies makes copies independent again. A linked outline (see object.offset) as id is copied together with its sources, laid out by their common box, and each copy of it follows its own copies of the sources; with linked the sources become linked copies and the outline copies never join a link group. ids then lists the outline copies. With linked, a test pattern is refused: linked copies share one size, and a pattern's size is its own; without linked a copy of a pattern is a pattern of its own. A whole Auto-arrange group (see group.auto_arrange) is laid out by its frame, and each copy keeps its settings with its frame moved along. A copy of an object inside an Auto-arrange group is a member of that group, and the group arranges it. Each copy of a whole Auto-copy group (see group.auto_copy) gets linked sets of its own, with linked true or false: its copies are linked with each other, not with those of the original group. The copies become the selection. Returns {ids: [new id], outside_area: [id], warnings}.",
 );
 
 // ---------------------------------------------------------------- circular copies
