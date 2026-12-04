@@ -264,3 +264,159 @@ fn a_paste_outside_prepare_says_where_to_go() {
         "{texts:?}"
     );
 }
+
+/// What the window asked for while the key was pressed (a text field's
+/// Cut, Copy and Paste go out as viewport commands).
+fn press_capture(h: &mut AppHarness, modifiers: Modifiers, key: Key) -> Vec<ViewportCommand> {
+    common::capture(h, |h| press(h, modifiers, key)).viewport
+}
+
+#[test]
+fn a_text_field_gets_its_cut_copy_and_paste() {
+    let (_d, s, mut h, id) = rig();
+    h.get_by_label("Search commands").click();
+    h.run_plan();
+    assert!(h.ctx.text_edit_focused());
+    let cases = [
+        (Modifiers::COMMAND, Key::C, ViewportCommand::RequestCopy),
+        (Modifiers::COMMAND, Key::X, ViewportCommand::RequestCut),
+        (Modifiers::COMMAND, Key::V, ViewportCommand::RequestPaste),
+        (CMD_SHIFT, Key::V, ViewportCommand::RequestPaste),
+        // The keyboard's own clipboard keys.
+        (Modifiers::NONE, Key::Copy, ViewportCommand::RequestCopy),
+        (Modifiers::NONE, Key::Cut, ViewportCommand::RequestCut),
+        (Modifiers::NONE, Key::Paste, ViewportCommand::RequestPaste),
+    ];
+    for (m, k, want) in cases {
+        let got = press_capture(&mut h, m, k);
+        assert!(got.contains(&want), "{k:?}: {got:?}");
+    }
+    assert_eq!(clipboard_info(&s), None);
+    assert_eq!(ids(&s), vec![id]);
+}
+
+#[test]
+fn the_keyboards_own_clipboard_keys_work_on_objects() {
+    let (_d, s, mut h, id) = rig();
+    press(&mut h, Modifiers::NONE, Key::Copy);
+    assert_eq!(clipboard_info(&s).map(|c| c.count), Some(1));
+    press(&mut h, Modifiers::NONE, Key::Paste);
+    assert_eq!(ids(&s).len(), 2);
+    select(&s, &[id]);
+    h.run_plan();
+    press(&mut h, Modifiers::NONE, Key::Cut);
+    assert!(!ids(&s).contains(&id));
+}
+
+#[test]
+fn the_edit_menu_runs_the_clipboard_on_objects() {
+    use flatcraft::ui::Action;
+    use flatcraft::ui::menu_model::Cmd;
+    let (_d, s, mut h, id) = rig();
+    let ctx = h.ctx.clone();
+    let menu = |h: &mut AppHarness, cmd: Cmd| {
+        app_mut(h).apply(&ctx, vec![Action::Menu(cmd)]);
+        h.run_plan();
+    };
+    let before = object_centre(&s, id);
+    menu(&mut h, Cmd::Copy);
+    assert_eq!(clipboard_info(&s).map(|c| c.count), Some(1));
+    menu(&mut h, Cmd::Paste);
+    assert_eq!(ids(&s).len(), 2);
+    menu(&mut h, Cmd::PasteInPlace);
+    let all = ids(&s);
+    assert_eq!(all.len(), 3);
+    let last = *all.iter().find(|i| selection(&s) == vec![**i]).unwrap();
+    assert!((object_centre(&s, last) - before).hypot() < 1e-6);
+    // Cut takes the pasted copy off again.
+    menu(&mut h, Cmd::Cut);
+    assert_eq!(ids(&s).len(), 2);
+    assert!(!ids(&s).contains(&last));
+    // Outside Prepare the menu does nothing to objects.
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Home;
+    h.run_plan();
+    menu(&mut h, Cmd::Paste);
+    assert_eq!(ids(&s).len(), 2);
+}
+
+#[test]
+fn a_one_object_auto_arrange_group_is_copied_as_the_group() {
+    let (_d, s, mut h, id) = rig();
+    let exec = |cmd: &str, p: serde_json::Value| {
+        s.lock()
+            .unwrap()
+            .execute(cmd, p, flatcraft_engine::session::Origin::User)
+            .unwrap()
+    };
+    let g = exec("group.auto_arrange", serde_json::json!({ "ids": [id] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    // The member is selected, as a click selects it.
+    select(&s, &[id]);
+    h.run_plan();
+    let autos = |s: &SharedSession| {
+        s.lock()
+            .unwrap()
+            .doc()
+            .document
+            .groups
+            .iter()
+            .filter(|n| n.auto_arrange.is_some())
+            .count()
+    };
+    assert_eq!(autos(&s), 1);
+    press(&mut h, Modifiers::COMMAND, Key::C);
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    assert_eq!(ids(&s).len(), 2);
+    assert_eq!(autos(&s), 2, "the group came along");
+    assert!(ids(&s).contains(&id));
+    assert!(
+        s.lock()
+            .unwrap()
+            .doc()
+            .document
+            .groups
+            .iter()
+            .any(|n| n.id.0 == g)
+    );
+}
+
+#[test]
+fn a_member_cut_from_an_entered_group_pastes_back_into_it() {
+    let (_d, s, mut h, a) = rig();
+    let b = square_at(&s, 80.0);
+    let c = square_at(&s, 160.0);
+    let g = s
+        .lock()
+        .unwrap()
+        .execute(
+            "object.group",
+            serde_json::json!({ "ids": [a, b, c] }),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap()["group_id"]
+        .as_u64()
+        .unwrap();
+    let doc_id = s.lock().unwrap().doc().id();
+    // Inside the group, member a picked (a double-click does this).
+    app_mut(&mut h).ui.prepare.entered = Some((doc_id, g));
+    select(&s, &[a]);
+    h.run_plan();
+    assert_eq!(snap(&mut h).entered, Some(g));
+    press(&mut h, Modifiers::COMMAND, Key::X);
+    assert!(!ids(&s).contains(&a));
+    assert!(selection(&s).is_empty());
+    // Still in the group: the paste joins it.
+    assert_eq!(snap(&mut h).entered, Some(g));
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    let pasted = selection(&s);
+    assert_eq!(pasted.len(), 1);
+    let parent = s
+        .lock()
+        .unwrap()
+        .doc()
+        .document
+        .tree()
+        .parent(flatcraft_core::document::ObjectId(pasted[0]));
+    assert_eq!(parent.map(|p| p.0), Some(g));
+}

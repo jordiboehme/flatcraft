@@ -500,7 +500,7 @@ pub const TOOLS: [Tool; 54] = [
     tool(
         "cut",
         Act::CutToClipboard,
-        "Cut",
+        "Cut to clipboard",
         Icon::CutToClipboard,
         G::Edit,
         Small,

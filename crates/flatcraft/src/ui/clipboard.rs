@@ -96,19 +96,22 @@ impl ClipKey {
     }
 
     /// Whether the pressed `key` with `modifiers` is this clipboard key:
-    /// its rows of the table, and on Windows also Shift+Delete (Cut),
-    /// Ctrl+Insert (Copy) and Shift+Insert (Paste).
+    /// its rows of the shortcut table on this system, or the keyboard's
+    /// own Cut, Copy or Paste key.
     fn is(self, key: Key, modifiers: Modifiers) -> bool {
-        let row = help::rows(self.prepare_key())
-            .any(|s| s.key() == Some(key) && modifiers.matches_exact(s.modifiers));
-        let windows = cfg!(target_os = "windows")
-            && match self {
-                ClipKey::Cut => key == Key::Delete && modifiers.matches_exact(Modifiers::SHIFT),
-                ClipKey::Copy => key == Key::Insert && modifiers.matches_exact(Modifiers::CTRL),
-                ClipKey::Paste => key == Key::Insert && modifiers.matches_exact(Modifiers::SHIFT),
-                ClipKey::PasteInPlace => false,
-            };
-        row || windows
+        let own = match self {
+            ClipKey::Cut => Key::Cut,
+            ClipKey::Copy => Key::Copy,
+            ClipKey::Paste => Key::Paste,
+            ClipKey::PasteInPlace => return self.row(key, modifiers),
+        };
+        key == own || self.row(key, modifiers)
+    }
+
+    fn row(self, key: Key, modifiers: Modifiers) -> bool {
+        help::rows(self.prepare_key())
+            .filter(|s| s.here())
+            .any(|s| s.key() == Some(key) && modifiers.matches_exact(s.modifiers))
     }
 }
 

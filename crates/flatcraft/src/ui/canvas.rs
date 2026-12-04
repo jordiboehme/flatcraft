@@ -889,13 +889,13 @@ pub(crate) fn drag_stretch(d: &Drag) -> Option<Stretch> {
 
 /// The group the person is in: it still exists in this document and the
 /// selection lies in it (a selection made elsewhere, in the Objects panel
-/// or with Select all, leaves it).
+/// or with Select all, leaves it). An empty selection stays in it, so a
+/// member cut from the group pastes back into it.
 pub fn entered(snap: &Snapshot, st: &PrepareState) -> Option<u64> {
     let (doc, g) = st.entered?;
     let g = flatcraft_core::document::ObjectId(g);
     (doc == snap.doc_id
         && snap.tree.is_group(g)
-        && !snap.selection.is_empty()
         && snap
             .selection
             .iter()

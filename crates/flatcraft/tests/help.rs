@@ -246,6 +246,10 @@ fn every_prepare_key_does_what_the_shortcuts_page_says() {
         }
         // Held while dragging a handle; see `tests/position_size.rs`.
         let Some(key) = s.key() else { continue };
+        // A row of another system has no handler here.
+        if !s.here() {
+            continue;
+        }
         // A paste needs something on the clipboard.
         if matches!(
             s.prepare,
@@ -671,7 +675,7 @@ fn the_shortcuts_list_has_the_clipboard_keys() {
             matches!(
                 s.prepare,
                 Some(CutToClipboard | CopyToClipboard | Paste | PasteInPlace)
-            )
+            ) && !s.windows_only
         })
         .collect();
     let shift = |shift: bool| Modifiers {
@@ -711,6 +715,21 @@ fn the_shortcuts_list_has_the_clipboard_keys() {
             ),
         ]
     );
+    // Windows also has Shift+Delete, Ctrl+Insert and Shift+Insert.
+    let windows: Vec<_> = SHORTCUTS
+        .iter()
+        .filter(|s| s.windows_only)
+        .map(|s| (s.prepare, s.keys_on(help::Os::Windows)))
+        .collect();
+    assert_eq!(
+        windows,
+        [
+            (Some(CutToClipboard), "Shift+Del".to_string()),
+            (Some(CopyToClipboard), "Ctrl+Ins".to_string()),
+            (Some(Paste), "Shift+Ins".to_string()),
+        ]
+    );
+    assert!(SHORTCUTS.iter().all(|s| !(s.windows_only && s.mac_only)));
     // Right after Duplicate.
     let at = |what: &str| SHORTCUTS.iter().position(|s| s.what == what).unwrap();
     assert_eq!(

@@ -407,6 +407,9 @@ pub struct Shortcut {
     /// Only the macOS menu bar has this key (Windows and Linux have no such
     /// row and no handler).
     pub mac_only: bool,
+    /// Only Windows has this key (the other systems have no such row and
+    /// no handler).
+    pub windows_only: bool,
     /// On macOS the menu owns the key while its item is enabled; a dimmed
     /// item lets the key through to the window, and the key handler takes
     /// it then (so the Send key can say why nothing was sent). A key the
@@ -434,6 +437,12 @@ impl Shortcut {
         self
     }
 
+    /// The same shortcut, for Windows only.
+    const fn windows_only(mut self) -> Self {
+        self.windows_only = true;
+        self
+    }
+
     /// Its key, `None` for a drag row.
     pub fn key(&self) -> Option<Key> {
         match self.trigger {
@@ -455,7 +464,8 @@ impl Shortcut {
 
     /// Whether the key handler or the Shortcuts page has this row on this system.
     pub fn here(&self) -> bool {
-        !self.mac_only || cfg!(target_os = "macos")
+        (!self.mac_only || cfg!(target_os = "macos"))
+            && (!self.windows_only || cfg!(target_os = "windows"))
     }
 }
 
@@ -490,6 +500,7 @@ const fn global(
         menu_on_macos,
         tool: None,
         mac_only: false,
+        windows_only: false,
         when_menu_dimmed: false,
     }
 }
@@ -510,6 +521,7 @@ const fn prepare(
         menu_on_macos: false,
         tool: None,
         mac_only: false,
+        windows_only: false,
         when_menu_dimmed: false,
     }
 }
@@ -526,6 +538,7 @@ const fn cut(key: Key, what: &'static str, action: CutKey) -> Shortcut {
         menu_on_macos: false,
         tool: None,
         mac_only: false,
+        windows_only: false,
         when_menu_dimmed: false,
     }
 }
@@ -543,6 +556,7 @@ const fn while_dragging(what: &'static str, action: PrepareKey) -> Shortcut {
         menu_on_macos: false,
         tool: None,
         mac_only: false,
+        windows_only: false,
         when_menu_dimmed: false,
     }
 }
@@ -559,6 +573,7 @@ const fn on_double_click(what: &'static str, action: PrepareKey) -> Shortcut {
         menu_on_macos: false,
         tool: None,
         mac_only: false,
+        windows_only: false,
         when_menu_dimmed: false,
     }
 }
@@ -566,7 +581,7 @@ const fn on_double_click(what: &'static str, action: PrepareKey) -> Shortcut {
 /// Every shortcut the app has. The key handler runs the entries with a
 /// `run`, in this order (a Shift variant before its plain key), and the
 /// Shortcuts page of Settings lists all of them.
-pub const SHORTCUTS: [Shortcut; 49] = [
+pub const SHORTCUTS: [Shortcut; 52] = [
     global(
         CMD_SHIFT,
         Key::S,
@@ -650,6 +665,28 @@ pub const SHORTCUTS: [Shortcut; 49] = [
     )
     .for_tool("paste_in_place"),
     prepare(CMD, Key::V, "Paste from the clipboard", PrepareKey::Paste).for_tool("paste"),
+    // The other clipboard keys of Windows, after the rows the menus show.
+    prepare(
+        Modifiers::SHIFT,
+        Key::Delete,
+        "Cut the selection to the clipboard",
+        PrepareKey::CutToClipboard,
+    )
+    .windows_only(),
+    prepare(
+        CMD,
+        Key::Insert,
+        "Copy the selection to the clipboard",
+        PrepareKey::CopyToClipboard,
+    )
+    .windows_only(),
+    prepare(
+        Modifiers::SHIFT,
+        Key::Insert,
+        "Paste from the clipboard",
+        PrepareKey::Paste,
+    )
+    .windows_only(),
     // Shift+Cmd+G before Cmd+G, as the other Shift variants.
     prepare(
         CMD_SHIFT,
@@ -928,6 +965,7 @@ impl Shortcut {
             Key::Backspace => "Backspace",
             Key::Escape => "Esc",
             Key::Delete => "Del",
+            Key::Insert => "Ins",
             Key::Space => "Space",
             other => other.name(),
         });

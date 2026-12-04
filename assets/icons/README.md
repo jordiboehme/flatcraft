@@ -117,7 +117,7 @@ except the two files below.
 | Edit shapes | square-dashed-mouse-pointer |
 | Break apart | split |
 | Auto-arrange group | square-dashed-kanban |
-| Cut to the clipboard | scissors-line-dashed |
+| Cut to clipboard | scissors-line-dashed |
 | Copy to the clipboard | clipboard-copy |
 | Paste, Paste in place, Paste here | clipboard-paste |
 
