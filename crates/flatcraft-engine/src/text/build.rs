@@ -2,13 +2,16 @@
 //! clean rings, writes `text.svg` and reads the geometry back from it, as
 //! an open would.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use flatcraft_core::document::{Object, Source, StrokeMode};
 use flatcraft_core::geometry::bounds;
-use flatcraft_core::text::Text;
-use flatcraft_import::text::layout::{Layout, Settings, layout, placed_outline};
-use flatcraft_import::text::library::Face;
+use flatcraft_core::text::{Align, Draw, Text, Trim};
+use flatcraft_import::text::layout::{Layout, Settings, layout, pitch, placed_outline};
+use flatcraft_import::text::library::{Face, FaceKey};
 use i_overlay::core::overlay_rule::OverlayRule;
 use kurbo::{PathEl, Point, Rect, Vec2};
 
@@ -30,17 +33,7 @@ const MARGIN_MM: f64 = 1.0;
 /// and centre lines are built as outlines for now.
 pub fn build(o: &mut Object, mut t: Text, face: &Face) -> Result<Built, String> {
     let anchor = anchor_on_mat(o);
-    let l = layout(
-        face,
-        &Settings {
-            string: &t.string,
-            size_mm: t.size_mm,
-            letter_spacing_mm: t.letter_spacing_mm,
-            line_spacing: t.line_spacing,
-            align: t.align,
-        },
-    );
-    let mut rings = outline_rings(face, &l, t.join_letters);
+    let (mut rings, missing_chars) = text_rings(face, &t);
     let lines: Vec<Contour> = Vec::new();
 
     // The page starts 1 mm above and left of the ink; the layout's 0,0
@@ -72,7 +65,7 @@ pub fn build(o: &mut Object, mut t: Text, face: &Face) -> Result<Built, String> 
         .map_err(|e| format!("the outlines of the text could not be read back: {e}"))?;
 
     let built = Built {
-        missing_chars: l.missing.clone(),
+        missing_chars,
         wide_letters: 0,
         single_line: false,
         has_paths: !rings.is_empty() || !lines.is_empty(),
@@ -94,6 +87,162 @@ pub fn build(o: &mut Object, mut t: Text, face: &Face) -> Result<Built, String> 
     let moved = anchor - anchor_on_mat(o);
     o.transform.center_mm += moved;
     Ok(built)
+}
+
+/// The rings of every line of `t`, in the layout's mm, and the characters
+/// the font has no letter for, each once, in order of first use. Each line
+/// is laid out on its own (as the whole text would lay it out: lines never
+/// touch each other's shaping) and placed at its baseline.
+fn text_rings(face: &Face, t: &Text) -> (Vec<Contour>, Vec<char>) {
+    let pitch = pitch(face, t.size_mm, t.line_spacing);
+    let mut rings = Vec::new();
+    let mut missing: Vec<char> = Vec::new();
+    for (index, words) in t.string.split('\n').enumerate() {
+        let shaped = shaped_line(face, t, words);
+        let dy = index as f64 * pitch;
+        rings.extend(
+            shaped
+                .rings
+                .iter()
+                .map(|ring| ring.iter().map(|p| [p[0], p[1] + dy]).collect::<Contour>()),
+        );
+        for c in &shaped.missing {
+            if !missing.contains(c) {
+                missing.push(*c);
+            }
+        }
+    }
+    (rings, missing)
+}
+
+/// One line laid out on its own, its baseline at y = 0.
+struct LineShape {
+    rings: Vec<Contour>,
+    missing: Vec<char>,
+}
+
+/// What a line's shape depends on.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct LineKey {
+    face: FaceKey,
+    coords: Vec<(String, u32)>,
+    words: String,
+    size_mm: u64,
+    letter_spacing_mm: u64,
+    align: u8,
+    draw: u8,
+    join_letters: bool,
+    trim: Option<u64>,
+}
+
+impl LineKey {
+    fn new(face: &Face, t: &Text, words: &str) -> Self {
+        Self {
+            face: face.key,
+            coords: t
+                .font
+                .coords
+                .iter()
+                .map(|c| (c.axis.clone(), c.value.to_bits()))
+                .collect(),
+            words: words.to_owned(),
+            size_mm: t.size_mm.to_bits(),
+            letter_spacing_mm: t.letter_spacing_mm.to_bits(),
+            align: match t.align {
+                Align::Left => 0,
+                Align::Centre => 1,
+                Align::Right => 2,
+            },
+            draw: match t.draw {
+                Draw::Outline => 0,
+                Draw::CentreLine => 1,
+            },
+            join_letters: t.join_letters,
+            trim: match t.trim {
+                Trim::Auto => None,
+                Trim::Percent(p) => Some(p.to_bits()),
+            },
+        }
+    }
+}
+
+/// How many lines the cache keeps.
+const LINE_CACHE: usize = 256;
+
+/// The lines laid out lately, with the tick of their last use. Per thread:
+/// the window types on one thread, and a key then shapes one line again.
+#[derive(Default)]
+struct LineCache {
+    lines: HashMap<LineKey, (Rc<LineShape>, u64)>,
+    tick: u64,
+}
+
+impl LineCache {
+    fn get(&mut self, key: &LineKey) -> Option<Rc<LineShape>> {
+        self.tick += 1;
+        let tick = self.tick;
+        self.lines.get_mut(key).map(|(shape, used)| {
+            *used = tick;
+            shape.clone()
+        })
+    }
+
+    fn put(&mut self, key: LineKey, shape: Rc<LineShape>) {
+        self.tick += 1;
+        self.lines.insert(key, (shape, self.tick));
+        if self.lines.len() > LINE_CACHE
+            && let Some(oldest) = self
+                .lines
+                .iter()
+                .min_by_key(|(_, (_, used))| *used)
+                .map(|(k, _)| k.clone())
+        {
+            self.lines.remove(&oldest);
+        }
+    }
+}
+
+thread_local! {
+    static LINES: RefCell<LineCache> = RefCell::default();
+}
+
+#[cfg(feature = "build-counters")]
+thread_local! {
+    static MISSES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many lines [`build`] laid out on this thread (not taken from its
+/// cache). Per thread, so tests running at the same time do not count.
+/// Test instrumentation: only with the `build-counters` feature.
+#[cfg(feature = "build-counters")]
+pub fn build_cache_misses() -> u64 {
+    MISSES.with(std::cell::Cell::get)
+}
+
+/// The line `words` of `t`, from the cache or laid out now.
+fn shaped_line(face: &Face, t: &Text, words: &str) -> Rc<LineShape> {
+    let key = LineKey::new(face, t, words);
+    if let Some(found) = LINES.with(|c| c.borrow_mut().get(&key)) {
+        return found;
+    }
+    #[cfg(feature = "build-counters")]
+    MISSES.with(|n| n.set(n.get() + 1));
+    let l = layout(
+        face,
+        &Settings {
+            string: words,
+            size_mm: t.size_mm,
+            letter_spacing_mm: t.letter_spacing_mm,
+            line_spacing: t.line_spacing,
+            align: t.align,
+        },
+    );
+    let shape = Rc::new(LineShape {
+        rings: outline_rings(face, &l, t.join_letters),
+        missing: l.missing,
+    });
+    LINES.with(|c| c.borrow_mut().put(key, shape.clone()));
+    shape
 }
 
 /// The rings of the letters of `l`, united per line (`join`) or per glyph,

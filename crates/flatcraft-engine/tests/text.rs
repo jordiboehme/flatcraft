@@ -5,12 +5,14 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::{dirs, run, session, text_session};
-use flatcraft_core::document::{ObjectId, Source};
+use common::{dirs, import_svg, run, session, text_session};
+use flatcraft_core::document::{ObjectId, Source, StrokeMode};
+use flatcraft_core::project::Archive;
 use flatcraft_engine::session::{CommandError, Origin, Session};
 use flatcraft_engine::text::{self, EMPTY_WORDS, STILL_LOOKING, TOO_MANY_CHARS};
 use flatcraft_import::text::library::{FontLibrary, LoadState};
 use flatcraft_import::text::testing::fixture_font;
+use kurbo::Point;
 use serde_json::{Value, json};
 
 /// Makes a text of `words` at 20, 30 with the settings of `extra`, as the
@@ -403,4 +405,474 @@ fn a_wrong_font_or_trim_says_what_it_takes() {
     );
     text(&mut s, "Hi", json!({ "trim_branches": 12.5 }));
     text(&mut s, "Hi", json!({ "trim_branches": "auto" }));
+}
+
+// ---------------------------------------------------------------- object.set_text
+
+/// `object.set_text` on `id` with `p`, as the person.
+fn set(s: &mut Session, id: u64, p: Value) -> Value {
+    let mut p = p;
+    p["id"] = json!(id);
+    run(s, "object.set_text", p)
+}
+
+/// `object.set_text` on `id` with `p`, as an agent: the error.
+fn set_refused(s: &mut Session, id: u64, p: Value) -> CommandError {
+    let mut p = p;
+    p["id"] = json!(id);
+    match s.execute("object.set_text", p, Origin::Agent) {
+        Ok(v) => panic!("not refused: {v}"),
+        Err(e) => e,
+    }
+}
+
+/// Where the alignment point of object `id`'s first baseline is on the mat.
+fn anchor(s: &Session, id: u64) -> Point {
+    text::anchor_on_mat(s.doc().document.get(ObjectId(id)).unwrap())
+}
+
+fn same_point(a: Point, b: Point) -> bool {
+    near(a.x, b.x, 1e-9) && near(a.y, b.y, 1e-9)
+}
+
+fn words_of(s: &Session, id: u64) -> String {
+    let o = s.doc().document.get(ObjectId(id)).unwrap();
+    o.text.as_ref().unwrap().string.clone()
+}
+
+fn bounds_of(s: &mut Session, id: u64) -> (f64, f64, f64, f64) {
+    let b = state_of(s, id)["bounds_mm"].clone();
+    let f = |k: &str| b[k].as_f64().unwrap();
+    (f("x0"), f("y0"), f("x1"), f("y1"))
+}
+
+#[test]
+fn changing_the_words_keeps_the_alignment_point() {
+    for align in ["left", "centre", "right"] {
+        let d = dirs();
+        let mut s = text_session(&d);
+        let id = text(&mut s, "Hi", json!({ "align": align }));
+        let at = anchor(&s, id);
+        assert!(same_point(at, Point::new(20.0, 30.0)), "{align}: {at:?}");
+        let narrow = bounds_of(&mut s, id);
+        set(&mut s, id, json!({ "text": "Hello there" }));
+        assert!(
+            same_point(anchor(&s, id), at),
+            "{align}: {:?}",
+            anchor(&s, id)
+        );
+        let wide = bounds_of(&mut s, id);
+        match align {
+            // The left end stays, the words grow to the right.
+            "left" => assert!(wide.2 > narrow.2 + 20.0 && near(wide.0, narrow.0, 0.5)),
+            // The right end stays, the words grow to the left.
+            "right" => assert!(wide.0 < narrow.0 - 20.0 && near(wide.2, narrow.2, 0.5)),
+            // The middle stays.
+            _ => assert!(near((wide.0 + wide.2) / 2.0, 20.0, 0.5), "{wide:?}"),
+        }
+        // Turned, it still keeps its point.
+        run(
+            &mut s,
+            "object.rotate",
+            json!({ "ids": [id], "degrees": 30.0 }),
+        );
+        let at = anchor(&s, id);
+        set(&mut s, id, json!({ "text": "Hi\nthere" }));
+        assert!(same_point(anchor(&s, id), at), "{align} turned");
+        assert_eq!(words_of(&s, id), "Hi\nthere");
+    }
+}
+
+#[test]
+fn a_new_alignment_keeps_the_point_and_moves_the_words() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "Hi", json!({}));
+    let (x0, ..) = bounds_of(&mut s, id);
+    assert!(x0 > 20.0);
+    set(&mut s, id, json!({ "align": "right" }));
+    assert!(same_point(anchor(&s, id), Point::new(20.0, 30.0)));
+    let (x0, _, x1, y1) = bounds_of(&mut s, id);
+    // The line's right end is at x 20 now: the ink lies left of it.
+    assert!(x1 < 20.0 && x1 > 18.0, "{x1}");
+    assert!(x0 < 10.0, "{x0}");
+    assert!(near(y1, 30.0, 1e-4), "{y1}");
+    assert_eq!(state_of(&mut s, id)["text"]["align"], "right");
+}
+
+#[test]
+fn a_run_of_changes_with_one_key_is_one_step() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "H", json!({ "coalesce_key": "k" }));
+    for words in ["He", "Hel", "Hell", "Hello", "Hello!"] {
+        set(&mut s, id, json!({ "text": words, "coalesce_key": "k" }));
+    }
+    assert_eq!(s.doc().undo.undo_len(), 1);
+    assert_eq!(words_of(&s, id), "Hello!");
+    run(&mut s, "edit.undo", json!({}));
+    assert!(s.doc().document.objects.is_empty());
+}
+
+#[test]
+fn a_new_text_deleted_in_its_own_burst_leaves_no_step() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let dirty = s.doc().dirty;
+    let id = text(&mut s, "H", json!({ "coalesce_key": "k" }));
+    set(&mut s, id, json!({ "text": "", "coalesce_key": "k" }));
+    assert_eq!(state_of(&mut s, id)["name"], "Text");
+    run(
+        &mut s,
+        "object.delete",
+        json!({ "ids": [id], "coalesce_key": "k" }),
+    );
+    assert!(s.doc().document.objects.is_empty());
+    assert_eq!(s.doc().undo.undo_len(), 0);
+    assert_eq!(s.doc().dirty, dirty);
+    // Ids are never used twice.
+    let next = text(&mut s, "H", json!({}));
+    assert!(next > id);
+}
+
+#[test]
+fn a_save_splits_the_burst() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "H", json!({ "coalesce_key": "k" }));
+    let path = d.out.path().join("p.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    set(&mut s, id, json!({ "text": "Ho", "coalesce_key": "k" }));
+    assert_eq!(s.doc().undo.undo_len(), 2);
+}
+
+#[test]
+fn linked_copies_change_together_and_keep_their_place() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "Hi", json!({ "align": "right" }));
+    let r = run(
+        &mut s,
+        "object.copies",
+        json!({ "id": id, "count": 1, "linked": true }),
+    );
+    let copy = r["ids"][0].as_u64().unwrap();
+    run(
+        &mut s,
+        "object.rotate",
+        json!({ "ids": [copy], "degrees": 90.0 }),
+    );
+    let (a, b) = (anchor(&s, id), anchor(&s, copy));
+    set(&mut s, id, json!({ "text": "Hello there" }));
+    for m in [id, copy] {
+        assert_eq!(words_of(&s, m), "Hello there");
+    }
+    assert!(same_point(anchor(&s, id), a), "{:?} {a:?}", anchor(&s, id));
+    assert!(
+        same_point(anchor(&s, copy), b),
+        "{:?} {b:?}",
+        anchor(&s, copy)
+    );
+    let doc = &s.doc().document;
+    let (o, c) = (
+        doc.get(ObjectId(id)).unwrap(),
+        doc.get(ObjectId(copy)).unwrap(),
+    );
+    assert!(o.shares_with(c));
+    assert_eq!(s.doc().undo.undo_len(), 4);
+}
+
+#[test]
+fn a_text_in_an_auto_copy_group_keeps_each_place() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "HI", json!({}));
+    run(
+        &mut s,
+        "group.auto_copy",
+        json!({ "id": id, "frame": { "x": 0.0, "y": 0.0, "w": 200.0, "h": 100.0 }, "count": 4 }),
+    );
+    let texts = |s: &Session| -> Vec<u64> {
+        s.doc()
+            .document
+            .objects
+            .iter()
+            .filter(|o| o.text.is_some())
+            .map(|o| o.id.0)
+            .collect()
+    };
+    let members = texts(&s);
+    assert_eq!(members.len(), 4);
+    let anchors = |s: &Session| -> Vec<Point> { members.iter().map(|m| anchor(s, *m)).collect() };
+    let before = anchors(&s);
+    // The ink box is read back in f32: 1e-4 mm.
+    let kept = |a: Point, b: Point| near(a.x, b.x, 1e-4) && near(a.y, b.y, 1e-4);
+
+    // Words that keep the ink where it was keep every alignment point.
+    set(&mut s, id, json!({ "text": "HI " }));
+    assert_eq!(texts(&s), members);
+    for (k, now) in anchors(&s).into_iter().enumerate() {
+        assert_eq!(words_of(&s, members[k]), "HI ");
+        assert!(kept(now, before[k]), "{k}: {now:?} {:?}", before[k]);
+    }
+
+    // Wider words: every copy takes them, and the group places its units
+    // again by their ink boxes, from the top left of the frame, so only
+    // the first keeps its point.
+    set(&mut s, id, json!({ "text": "HIH" }));
+    assert_eq!(texts(&s), members);
+    let now = anchors(&s);
+    assert!(kept(now[0], before[0]), "{:?} {:?}", now[0], before[0]);
+    let doc = &s.doc().document;
+    let lead = doc.get(ObjectId(id)).unwrap();
+    for m in &members {
+        assert_eq!(words_of(&s, *m), "HIH");
+        assert!(lead.shares_with(doc.get(ObjectId(*m)).unwrap()));
+    }
+    let boxes: Vec<_> = members
+        .iter()
+        .map(|m| {
+            let o = doc.get(ObjectId(*m)).unwrap();
+            o.transform
+                .affine(o.local_bounds)
+                .transform_rect_bbox(o.local_bounds)
+        })
+        .collect();
+    for (k, a) in boxes.iter().enumerate() {
+        for b in &boxes[k + 1..] {
+            let i = a.intersect(*b);
+            assert!(
+                i.width() <= 0.0 || i.height() <= 0.0,
+                "{a:?} overlaps {b:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_name_follows_the_words_until_renamed() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "Hi", json!({}));
+    assert_eq!(state_of(&mut s, id)["name"], "Hi");
+    set(&mut s, id, json!({ "text": "Ho" }));
+    assert_eq!(state_of(&mut s, id)["name"], "Ho");
+    run(&mut s, "object.rename", json!({ "id": id, "name": "Tag" }));
+    set(&mut s, id, json!({ "text": "Hu" }));
+    assert_eq!(state_of(&mut s, id)["name"], "Tag");
+    assert_eq!(words_of(&s, id), "Hu");
+}
+
+#[test]
+fn a_text_opens_unchanged_without_its_font() {
+    let d = dirs();
+    let mut a = text_session(&d);
+    let id = text(
+        &mut a,
+        "Hi there",
+        json!({ "font": { "postscript_name": "IBMPlexMonoVar-Bold" } }),
+    );
+    run(
+        &mut a,
+        "object.rotate",
+        json!({ "ids": [id], "degrees": 15.0 }),
+    );
+    let path = d.out.path().join("text.flatcraft");
+    run(&mut a, "project.save", json!({ "path": path }));
+    let saved = a.doc().document.get(ObjectId(id)).unwrap().clone();
+
+    // The file says the text is cut as a stroke outline: open puts the
+    // text's own cut back.
+    let mut value = Archive::read(&path).unwrap().project;
+    value["objects"][0]["cut"]["strokes"] = json!("outline");
+    value["objects"][0]["cut"]["auto_threshold_mm"] = json!(0.5);
+    let edited = d.out.path().join("edited.flatcraft");
+    let mut archive = Archive::read(&path).unwrap();
+    archive.project = value;
+    archive.write(&edited).unwrap();
+
+    let same = |o: &flatcraft_core::document::Object| {
+        assert_eq!(*o.geometry, *saved.geometry);
+        assert_eq!(o.local_bounds, saved.local_bounds);
+        assert_eq!(o.frame, saved.frame);
+        assert_eq!(o.cut, saved.cut);
+        assert_eq!(o.text, saved.text);
+        assert_eq!(o.source, saved.source);
+        let (t, u) = (o.transform, saved.transform);
+        assert!(
+            near(t.center_mm.x, u.center_mm.x, 1e-9) && near(t.center_mm.y, u.center_mm.y, 1e-9)
+        );
+        assert_eq!(
+            (t.scale_x, t.scale_y, t.rotation_deg, t.mirror),
+            (u.scale_x, u.scale_y, u.rotation_deg, u.mirror)
+        );
+        assert!(same_point(
+            text::anchor_on_mat(o),
+            text::anchor_on_mat(&saved)
+        ));
+    };
+
+    // With its font.
+    for file in [&path, &edited] {
+        let r = run(&mut a, "project.open", json!({ "path": file }));
+        assert_eq!(r["warnings"], json!([]), "{r}");
+        same(a.doc().document.get(ObjectId(id)).unwrap());
+    }
+    assert_eq!(saved.cut.strokes, StrokeMode::CentreLine);
+    assert_eq!(saved.cut.auto_threshold_mm, None);
+
+    // Without it: only the shipped fonts.
+    let d2 = dirs();
+    let mut b = session(&d2);
+    for file in [&path, &edited] {
+        let r = run(&mut b, "project.open", json!({ "path": file }));
+        assert_eq!(r["warnings"], json!([]), "{r}");
+        same(b.doc().document.get(ObjectId(id)).unwrap());
+    }
+    let st = state_of(&mut b, id);
+    assert_eq!(st["text"]["font_installed"], false);
+    assert_eq!(st["cut"]["strokes"], "centre_line");
+
+    for p in [
+        json!({ "text": "Ho" }),
+        json!({ "letter_spacing_mm": 1.0 }),
+        json!({ "line_spacing": 2.0 }),
+        json!({ "align": "right" }),
+        json!({ "draw": "centre_line" }),
+        json!({ "join_letters": false }),
+        json!({ "trim_branches": 10.0 }),
+        json!({ "size_mm": 20.0 }),
+    ] {
+        match set_refused(&mut b, id, p.clone()) {
+            CommandError::Refused(why) => {
+                assert_eq!(
+                    why,
+                    text::FONT_MISSING.replace("{font}", "IBM Plex Mono Var Bold"),
+                    "{p}"
+                );
+            }
+            other => panic!("{p}: {other:?}"),
+        }
+    }
+    let at = anchor(&b, id);
+    set(
+        &mut b,
+        id,
+        json!({ "font": { "postscript_name": "IBMPlexSans-SmBld" } }),
+    );
+    assert_eq!(words_of(&b, id), "Hi there");
+    let st = state_of(&mut b, id);
+    assert_eq!(st["text"]["font"]["postscript_name"], "IBMPlexSans-SmBld");
+    assert_eq!(st["text"]["font_installed"], true);
+    assert!(same_point(anchor(&b, id), at));
+}
+
+#[test]
+fn a_font_still_loading_is_refused_for_a_change() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(
+        &mut s,
+        "שלום",
+        json!({ "font": { "family": "IBM Plex Sans Hebrew", "style": "Regular" } }),
+    );
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.set_fonts(FontLibrary::loading_until(
+        vec![fixture_font("IBMPlexSansHebrew-Regular.ttf")],
+        rx,
+    ));
+    match set_refused(&mut s, id, json!({ "text": "של" })) {
+        CommandError::Refused(why) => assert_eq!(why, STILL_LOOKING),
+        other => panic!("{other:?}"),
+    }
+    tx.send(()).unwrap();
+}
+
+#[test]
+fn equal_values_record_nothing() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "Hi", json!({ "coalesce_key": "k" }));
+    let undo = s.doc().undo.undo_len();
+    let before = s.doc().document.get(ObjectId(id)).unwrap().clone();
+    let r = set(
+        &mut s,
+        id,
+        json!({ "text": "Hi", "size_mm": 10.0, "align": "left" }),
+    );
+    assert_eq!(
+        r,
+        json!({ "id": id, "missing_chars": [], "wide_letters": 0 })
+    );
+    assert_eq!(s.doc().undo.undo_len(), undo);
+    let after = s.doc().document.get(ObjectId(id)).unwrap();
+    assert_eq!(after.transform, before.transform);
+    assert!(std::sync::Arc::ptr_eq(&after.geometry, &before.geometry));
+    // An equal change in a burst leaves the burst going.
+    set(&mut s, id, json!({ "text": "Hi", "coalesce_key": "k" }));
+    set(&mut s, id, json!({ "text": "Ho", "coalesce_key": "k" }));
+    assert_eq!(s.doc().undo.undo_len(), undo);
+}
+
+#[test]
+fn not_a_text_is_refused() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = import_svg(
+        &mut s,
+        "square",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10"><path d="M0 0H10V10H0Z"/></svg>"#,
+    );
+    match set_refused(&mut s, id, json!({ "text": "Hi" })) {
+        CommandError::InvalidParams(why) => assert_eq!(why, format!("{id} is not a text")),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_change_takes_the_ranges_and_the_next_settings() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "Hi", json!({}));
+    match set_refused(&mut s, id, json!({ "size_mm": 600.0 })) {
+        CommandError::InvalidParams(why) => assert!(why.contains("1 to 500"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    match set_refused(&mut s, id, json!({ "text": "a".repeat(2001) })) {
+        CommandError::InvalidParams(why) => assert_eq!(why, TOO_MANY_CHARS),
+        other => panic!("{other:?}"),
+    }
+    // A size off by float maths lands on the limit.
+    set(
+        &mut s,
+        id,
+        json!({ "size_mm": 500.0 + 1e-10, "align": "centre" }),
+    );
+    let t = &state_of(&mut s, id)["text"];
+    assert_eq!(t["size_mm"], 500.0);
+    // Blank words and missing letters are kept while typing.
+    let r = set(&mut s, id, json!({ "text": "Hiש" }));
+    assert_eq!(r["missing_chars"], json!(["ש"]));
+    set(&mut s, id, json!({ "text": "  " }));
+    // Only the fields set here become the next text's settings.
+    let next = s.text_defaults();
+    assert_eq!(next.size_mm, 500.0);
+    assert_eq!(next.align, flatcraft_core::text::Align::Centre);
+    assert_eq!(next.font, FontLibrary::default_font());
+}
+
+#[test]
+fn a_key_on_a_long_text_reshapes_one_line() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let line = "Hello world ".repeat(5);
+    let lines: Vec<String> = (0..32).map(|_| line.clone()).collect();
+    let words = lines.join("\n");
+    assert!(words.chars().count() <= 2000);
+    let id = text(&mut s, &words, json!({ "size_mm": 5.0 }));
+    let before = text::build_cache_misses();
+    let mut changed = lines.clone();
+    changed[31] = format!("{line}!");
+    set(&mut s, id, json!({ "text": changed.join("\n") }));
+    assert_eq!(text::build_cache_misses() - before, 1);
 }

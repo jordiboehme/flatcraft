@@ -12,6 +12,8 @@ use flatcraft_import::text::library::FontLibrary;
 use kurbo::{Affine, Point, Rect, Vec2};
 
 pub use build::build;
+#[cfg(feature = "build-counters")]
+pub use build::build_cache_misses;
 
 use crate::offset::num;
 

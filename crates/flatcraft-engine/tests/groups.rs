@@ -828,6 +828,7 @@ fn every_command_that_takes_object_ids_takes_a_group_id() {
         "object.relink",
         "object.set_test_pattern",
         "object.set_offset",
+        "object.set_text",
         "object.shapes",
         "shape.move",
         "shape.scale",

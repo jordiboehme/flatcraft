@@ -199,20 +199,33 @@ struct Pending {
     glyphs: Range<usize>,
 }
 
-/// Lays `s.string` out in `face`.
-pub fn layout(face: &Face, s: &Settings) -> Layout {
-    let scale = s.size_mm / cap_units(face);
-    let metrics = face.font.metrics();
+/// The font's ascender, descender and line gap in font units, with a
+/// 1.2 em line when the font gives none.
+fn line_metrics(face: &Face) -> (f64, f64, f64) {
     let em = f64::from(face.font.units_per_em());
-    let (ascender, descender, gap) = match metrics.h_line() {
+    match face.font.metrics().h_line() {
         Some(l) => (
             l.ascender.to_f32() as f64,
             l.descender.to_f32() as f64,
             l.line_gap.to_f32() as f64,
         ),
         None => (0.96 * em, -0.24 * em, 0.0),
-    };
-    let pitch = (ascender - descender + gap) * scale * s.line_spacing;
+    }
+}
+
+/// The distance from one baseline to the next, mm, for a text of
+/// `size_mm` with `line_spacing` in `face`. Line n of a [`Layout`] has its
+/// baseline at n times this.
+pub fn pitch(face: &Face, size_mm: f64, line_spacing: f64) -> f64 {
+    let (ascender, descender, gap) = line_metrics(face);
+    (ascender - descender + gap) * (size_mm / cap_units(face)) * line_spacing
+}
+
+/// Lays `s.string` out in `face`.
+pub fn layout(face: &Face, s: &Settings) -> Layout {
+    let scale = s.size_mm / cap_units(face);
+    let (ascender, descender, _) = line_metrics(face);
+    let pitch = pitch(face, s.size_mm, s.line_spacing);
     let shaper = ShaperFont::new(&face.font);
     let colour = face.font.color_glyphs();
 

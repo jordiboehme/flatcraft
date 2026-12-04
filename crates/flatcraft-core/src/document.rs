@@ -1461,6 +1461,34 @@ mod tests {
     }
 
     #[test]
+    fn linked_copies_see_and_take_a_differing_text() {
+        let (mut doc, ids) = doc_with(2);
+        let (a, b) = (ids[0], ids[1]);
+        let lead = doc.get(a).unwrap().clone();
+        doc.get_mut(b).unwrap().take_shared(&lead);
+        let font = crate::text::FontId {
+            postscript_name: "IBMPlexSans-SmBld".into(),
+            family: "IBM Plex Sans".into(),
+            style: "SemiBold".into(),
+            weight: 600,
+            italic: false,
+            stretch: 5,
+            coords: Vec::new(),
+        };
+        let words = crate::text::new_text("Hi".into(), font, 10.0);
+        doc.get_mut(a).unwrap().text = Some(words.clone());
+        let (x, y) = (doc.get(a).unwrap(), doc.get(b).unwrap());
+        assert!(!x.shares_with(y));
+        assert!(!x.shared_values_eq(y));
+        let lead = x.clone();
+        let other = doc.get_mut(b).unwrap();
+        other.take_shared(&lead);
+        assert_eq!(other.text, Some(words));
+        assert!(lead.shares_with(other));
+        assert!(lead.shared_values_eq(other));
+    }
+
+    #[test]
     fn overflow_leaves_expand_nested_units() {
         let (mut doc, ids) = doc_with(4);
         let (a, b, c, d) = (ids[0], ids[1], ids[2], ids[3]);

@@ -3,7 +3,7 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use flatcraft_core::document::{CutOptions, GroupId, Object, ObjectId, Source};
+use flatcraft_core::document::{CutOptions, GroupId, Object, ObjectId, Source, StrokeMode};
 use flatcraft_core::geometry::{CutPath, bounds};
 use flatcraft_core::project::{self, ProjectError};
 use flatcraft_core::test_pattern::TestPattern;
@@ -1052,6 +1052,13 @@ fn rebuild_loaded(
                 ));
             }
         }
+        if o.text.is_some() {
+            // A text's paths are cut once along their middle, whatever the
+            // file says. Its geometry comes from its saved outlines below,
+            // never from its font: nothing is shaped again on open.
+            o.cut.strokes = StrokeMode::CentreLine;
+            o.cut.auto_threshold_mm = None;
+        }
         if o.offset.is_some() {
             // Built from its sources below, never from its cache SVG.
             continue;
@@ -1128,10 +1135,12 @@ fn rebuild_loaded(
         }
         // Text in an SVG is set with the fonts of this computer; other
         // fonts give other shapes. A test pattern is made of paths only,
-        // from its tests. A member unlinked on load was edited by hand;
-        // its saved bounds may belong to another source. The saved bounds
-        // are those of the edited shapes.
-        let svg = matches!(o.source, Source::Svg { .. }) && o.test_pattern.is_none();
+        // from its tests, and a text object's source holds its outlines as
+        // paths. A member unlinked on load was edited by hand; its saved
+        // bounds may belong to another source. The saved bounds are those
+        // of the edited shapes.
+        let svg =
+            matches!(o.source, Source::Svg { .. }) && o.test_pattern.is_none() && o.text.is_none();
         if fonts_check
             && first
             && svg

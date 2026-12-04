@@ -603,11 +603,17 @@ fn same_source(a: &flatcraft_core::document::Source, b: &flatcraft_core::documen
 /// The cheap fields of every object first, then geometry (by `Arc`, then by
 /// value) and the embedded bytes last.
 fn same_except_links(a: &Document, b: &Document) -> bool {
+    same_except_links_and(a, b, true)
+}
+
+/// [`same_except_links`], comparing the next free object id only when
+/// `next_id` is true.
+fn same_except_links_and(a: &Document, b: &Document, next_id: bool) -> bool {
     let pairs = || a.objects.iter().zip(&b.objects);
     a.job == b.job
         && a.description == b.description
         && a.notes == b.notes
-        && a.next_id == b.next_id
+        && (!next_id || a.next_id == b.next_id)
         && a.format_version == b.format_version
         && a.objects.len() == b.objects.len()
         && a.groups == b.groups
@@ -639,12 +645,23 @@ fn same_except_links(a: &Document, b: &Document) -> bool {
 
 /// True if a command left the document as it was.
 fn same_document(a: &Document, b: &Document) -> bool {
+    same_links(a, b) && same_except_links(a, b)
+}
+
+/// True if a burst of commands ended where it started: the document as it
+/// was, but for the next free object id. A burst that made an object and
+/// deleted it again moved that id on, and ids are never used twice.
+fn same_document_but_next_id(start: &Document, now: &Document) -> bool {
+    same_links(start, now) && same_except_links_and(start, now, false)
+}
+
+/// True if the objects of two documents have the same source links.
+fn same_links(a: &Document, b: &Document) -> bool {
     a.objects.len() == b.objects.len()
         && a.objects
             .iter()
             .zip(&b.objects)
             .all(|(x, y)| x.link == y.link)
-        && same_except_links(a, b)
 }
 
 /// What a command that changes session state may change in one open
@@ -1628,7 +1645,7 @@ impl Session {
                     && state
                         .undo
                         .last()
-                        .is_some_and(|start| same_document(start, &state.document))
+                        .is_some_and(|start| same_document_but_next_id(start, &state.document))
                 {
                     // Back where the burst started: nothing to undo, the
                     // redo steps it cleared are good again, and nothing
@@ -2322,6 +2339,17 @@ mod tests {
         b.objects[0].link_group = Some(flatcraft_core::document::GroupId(1));
         assert!(!same_document(&a, &b));
         assert!(!same_except_links(&a, &b));
+    }
+
+    #[test]
+    fn a_burst_may_move_the_next_id_on() {
+        let a = Document::new(JobSettings::single("p", "m", "x"));
+        let mut b = a.clone();
+        b.take_id();
+        assert!(!same_document(&a, &b));
+        assert!(same_document_but_next_id(&a, &b));
+        b.description = "changed".into();
+        assert!(!same_document_but_next_id(&a, &b));
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! Text objects: `object.text`, and the `text` block of `document.state`.
+//! Text objects: `object.text`, `object.set_text`, and the `text` block of
+//! `document.state`.
 
 use std::sync::Arc;
 
@@ -10,11 +11,11 @@ use kurbo::{Point, Rect};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::command;
+use super::{command, object_mut};
 use crate::session::{CommandError, Origin, Session};
 use crate::text::{
-    self, EMPTY_WORDS, NO_GLYPHS, NO_SUCH_FONT, STILL_LOOKING, TOO_MANY_CHARS, TextDefaults,
-    font_name, snap_size, snap_spacing,
+    self, EMPTY_WORDS, FONT_MISSING, NO_GLYPHS, NO_SUCH_FONT, NOT_A_TEXT, STILL_LOOKING,
+    TOO_MANY_CHARS, TextDefaults, font_name, snap_size, snap_spacing,
 };
 
 // ---------------------------------------------------------------- params
@@ -334,6 +335,187 @@ command!(
     params: TextParams,
     run: run_text,
     description: "Makes a text object: words set in a font installed on this computer, cut around its letters (draw outline) or drawn along their middle (draw centre_line). The letters' outlines are saved in the project as its source (text.svg, paths only), never the font, so the project opens and cuts on any computer; while the font is installed the words, font and settings can still be changed with object.set_text. object.text_to_paths makes it a plain object, and fonts.list names the fonts. Parameters: text (the words; lines are split by a line break; at most 2000 characters; a Windows or old Mac line end becomes a line break and a tab becomes a space before anything else), font ({postscript_name} or {family, style}, as fonts.list names them), size_mm (the height of a capital letter, from the font's cap height, in mm, 1 to 500), letter_spacing_mm (extra space after every letter in mm, from minus to plus the size; never added inside the joins of Arabic and other joining scripts), line_spacing (a factor of the font's line height, 0.5 to 3), align (left, centre or right: how the lines line up at at), draw (outline or centre_line), join_letters (true: touching letters of a line are united into one shape; false: every letter is cut on its own), trim_branches (\"auto\" or a percentage of the size, 1 to 50: how much a centre line's short branches are trimmed) and at ({x, y} in mm, required: the alignment point of the first baseline on the mat, its left end, middle or right end by align; the origin is the 0,0 of the grid printed on the mat, x right, y down). Every setting left out is the one of the last text made or changed in this session, else IBM Plex Sans SemiBold, 10 mm, letter spacing 0, line spacing 1, left, outline, join_letters true and trim_branches auto. The new object is named after the first line of its words and selected; it is cut with Object outlines. Refused: blank words (\"Type at least one character.\"), more than 2000 characters (\"A text holds at most 2000 characters.\"), words of which the font has no letter at all (\"None of these characters is in <family> <style>.\", naming the font used), a font that is not installed (\"No installed font is called {name}. fonts.list names the fonts on this computer.\"), a font while FlatCraft is still looking for the fonts on this computer (\"FlatCraft is still looking for the fonts on this computer. Try again in a moment.\": try again) and values out of range. With coalesce_key, a run of object.text, object.set_text and object.delete on this one text with the same key joins one undo step. Returns {id, missing_chars: [character] (the characters the font has no letter for, each once, in order: they keep their room but are not cut), wide_letters (letters too bold for a centre line, drawn around their edge)}.",
+);
+
+// ---------------------------------------------------------------- object.set_text
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetTextParams {
+    /// The text to change.
+    pub id: u64,
+    /// The new words. Lines are split by a line break. At most 2000 characters; blank words are kept (the window removes such a text when typing ends).
+    pub text: Option<String>,
+    /// A new font: {postscript_name} or {family, style}.
+    pub font: Option<FontParam>,
+    /// The height of a capital letter in mm, 1 to 500.
+    pub size_mm: Option<f64>,
+    /// Extra space after every letter in mm, from minus to plus the size.
+    pub letter_spacing_mm: Option<f64>,
+    /// The distance of the lines, as a factor of the font's line height, 0.5 to 3.
+    #[schemars(range(min = 0.5, max = 3.0))]
+    pub line_spacing: Option<f64>,
+    /// How the lines line up at the alignment point: left, centre or right.
+    #[schemars(with = "Option<AlignParam>")]
+    pub align: Option<AlignParam>,
+    /// outline (cut around the letters) or centre_line (draw along their middle).
+    #[schemars(with = "Option<DrawParam>")]
+    pub draw: Option<DrawParam>,
+    /// Unite touching letters of a line into one shape.
+    pub join_letters: Option<bool>,
+    /// How much a centre line's short branches are trimmed: "auto" or a percentage of the size, 1 to 50.
+    pub trim_branches: Option<TrimParam>,
+    /// Joins this command to the undo step of the commands just before it that had the same key and the same object, when nothing else changed the document in between. The window uses one key while the person types.
+    pub coalesce_key: Option<String>,
+}
+
+/// The settings of the session's next text: the ones it had, with the
+/// fields `p` set taken from `t`.
+fn defaults_after(mut d: TextDefaults, p: &SetTextParams, t: &Text) -> TextDefaults {
+    if p.font.is_some() {
+        d.font = t.font.clone();
+    }
+    if p.size_mm.is_some() {
+        d.size_mm = t.size_mm;
+    }
+    if p.letter_spacing_mm.is_some() {
+        d.letter_spacing_mm = t.letter_spacing_mm;
+    }
+    if p.line_spacing.is_some() {
+        d.line_spacing = t.line_spacing;
+    }
+    if p.align.is_some() {
+        d.align = t.align;
+    }
+    if p.draw.is_some() {
+        d.draw = t.draw;
+    }
+    if p.join_letters.is_some() {
+        d.join_letters = t.join_letters;
+    }
+    if p.trim_branches.is_some() {
+        d.trim = t.trim;
+    }
+    d
+}
+
+fn run_set_text(s: &mut Session, p: SetTextParams, _: Origin) -> Result<Value, CommandError> {
+    let id = ObjectId(p.id);
+    let o = s
+        .doc()
+        .document
+        .get(id)
+        .ok_or_else(|| CommandError::NotFound(format!("no object with id {}", p.id)))?;
+    let Some(old) = o.text.clone() else {
+        return Err(CommandError::InvalidParams(
+            NOT_A_TEXT.replace("{id}", &p.id.to_string()),
+        ));
+    };
+    let words = p.text.as_deref().map(core_text::clean_words);
+    if words
+        .as_ref()
+        .is_some_and(|w| w.chars().count() > core_text::MAX_CHARS)
+    {
+        return Err(CommandError::InvalidParams(TOO_MANY_CHARS.into()));
+    }
+    let lib = s.fonts();
+    let new_face = match &p.font {
+        Some(f) => {
+            let (font, name) = f.wanted();
+            Some(find_face(&lib, &font, &name)?)
+        }
+        None => None,
+    };
+    let size_mm = snap_size(p.size_mm.unwrap_or(old.size_mm));
+    let t = Text {
+        string: words.unwrap_or_else(|| old.string.clone()),
+        font: new_face
+            .as_ref()
+            .map_or_else(|| old.font.clone(), |f| f.id.clone()),
+        size_mm,
+        letter_spacing_mm: snap_spacing(
+            p.letter_spacing_mm.unwrap_or(old.letter_spacing_mm),
+            size_mm,
+        ),
+        line_spacing: p.line_spacing.unwrap_or(old.line_spacing),
+        align: p.align.map_or(old.align, Align::from),
+        draw: p.draw.map_or(old.draw, Draw::from),
+        join_letters: p.join_letters.unwrap_or(old.join_letters),
+        trim: p.trim_branches.map_or(old.trim, Trim::from),
+        ..old.clone()
+    };
+    check_text(&t)?;
+    if t == old {
+        // Nothing to change: the document stays untouched, so no step is
+        // recorded and a burst of typing goes on.
+        return Ok(json!({
+            "id": p.id,
+            "missing_chars": chars_json(&old.missing_chars),
+            "wide_letters": old.wide_letters,
+        }));
+    }
+    let face = match new_face {
+        Some(face) => face,
+        None => match lib.try_find(&old.font) {
+            Lookup::Found(face) => face,
+            Lookup::Loading => return Err(CommandError::Refused(STILL_LOOKING.into())),
+            Lookup::Missing => {
+                return Err(CommandError::Refused(
+                    FONT_MISSING.replace("{font}", &font_name(&old.font)),
+                ));
+            }
+        },
+    };
+    let defaults = defaults_after(s.text_defaults(), &p, &t);
+    let (old_name, new_name) = (
+        core_text::auto_name(&old.string),
+        core_text::auto_name(&t.string),
+    );
+    let doc = &mut s.doc_mut().document;
+    // Linked copies take the new words; each keeps its own alignment point
+    // where it is on the mat, whatever its turn or mirror.
+    let group = doc.get(id).and_then(|o| o.link_group);
+    let members: Vec<(ObjectId, Point)> = doc
+        .objects
+        .iter()
+        .filter(|m| m.id != id && group.is_some() && m.link_group == group)
+        .map(|m| (m.id, text::anchor_on_mat(m)))
+        .collect();
+    // A name that is the words' own follows them; a name the person gave
+    // stays.
+    let follow = |o: &mut Object| {
+        if o.name == old_name {
+            o.name.clone_from(&new_name);
+        }
+    };
+    let o = object_mut(doc, id)?;
+    let built = text::build(o, t, &face).map_err(CommandError::Failed)?;
+    follow(o);
+    doc.spread_shared(id);
+    for (mid, anchor) in members {
+        let m = object_mut(doc, mid)?;
+        m.transform.center_mm += anchor - text::anchor_on_mat(m);
+        follow(m);
+    }
+    if let Some(key) = p.coalesce_key {
+        s.coalesce_with(key, vec![id]);
+    }
+    s.last_text = Some(defaults);
+    Ok(json!({
+        "id": p.id,
+        "missing_chars": chars_json(&built.missing_chars),
+        "wide_letters": built.wide_letters,
+    }))
+}
+
+command!(
+    ObjectSetText,
+    id: "object.set_text",
+    title: "Change text",
+    mutates: true,
+    params: SetTextParams,
+    run: run_set_text,
+    description: "Changes a text object made with object.text: its words, font, size or settings. Parameters: id (the text), and any of text, font, size_mm, letter_spacing_mm, line_spacing, align, draw, join_letters and trim_branches, with the meanings and ranges of object.text; what is left out stays. A Windows or old Mac line end becomes a line break and a tab becomes a space. Blank words and words the font has no letter for are kept (the window passes through them while typing). The alignment point of the first baseline stays where it is on the mat, so a new align moves the words around that point. Linked copies change too, and each keeps its own alignment point in its place. The name follows the words (the first line, at most 24 characters) while it is still the name the old words gave; a name the person gave stays. Values equal to the text's own change nothing and record no undo step. Refused: an object that is not a text (\"{id} is not a text\"), more than 2000 characters (\"A text holds at most 2000 characters.\"), values out of range, a new font that is not installed (\"No installed font is called {name}. fonts.list names the fonts on this computer.\"), any change while the text's font is not installed on this computer (\"This text uses <family> <style>, which is not installed on this computer. It still cuts and moves as it is. To change the words, install the font, or pick another font here.\"; a new font that is installed is the way out: it sets the saved words in that font) and a font while FlatCraft is still looking for the fonts on this computer (\"FlatCraft is still looking for the fonts on this computer. Try again in a moment.\": try again). With coalesce_key, a run of object.text, object.set_text and object.delete on this one text with the same key joins one undo step. Returns {id, missing_chars: [character], wide_letters}, as object.text does.",
 );
 
 // ---------------------------------------------------------------- document.state
