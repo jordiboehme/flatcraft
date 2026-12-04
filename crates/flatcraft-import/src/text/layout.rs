@@ -252,8 +252,12 @@ pub fn layout(face: &Face, s: &Settings) -> Layout {
                         buffer.set_script(Some(script));
                     }
                     buffer.guess_segment_properties();
-                    harfrust::shape(&shaper, &mut buffer, ShapeOptions::new())
-                        .expect("a fresh buffer with a direction shapes");
+                    if let Err(e) = harfrust::shape(&shaper, &mut buffer, ShapeOptions::new()) {
+                        // A fresh buffer with a direction always shapes;
+                        // tests catch a mistake, the app skips the piece.
+                        debug_assert!(false, "shaping failed: {e:?}");
+                        continue;
+                    }
                     let infos = buffer.glyph_infos();
                     let positions = buffer.glyph_positions();
                     // A cluster ends where the next one starts, in logical
