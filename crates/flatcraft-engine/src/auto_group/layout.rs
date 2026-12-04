@@ -227,8 +227,9 @@ impl<K> Grid<'_, K> {
         sum + self.spacing * (slots.len().saturating_sub(1)) as f64
     }
 
-    /// One row of members from the head of `queue`, at top `y`. Holes go
-    /// in where a member would come too close to an obstacle; members that
+    /// One row of members from the head of `queue`, at top `y`. A hole goes
+    /// in before a member that would come too close to an obstacle, so the
+    /// member moves to the next place in reading order; members that
     /// no longer fit go back to the queue's head. Members still in the row
     /// when [`MAX_ROW_TRIES`] is reached go to `capped`.
     fn take_row(
@@ -336,13 +337,12 @@ impl<K> Grid<'_, K> {
             blockers = near;
             let (w, hj) = self.slot_size(slots[j]);
             let hole = Slot::Hole { w, h: hj };
-            let at = match self.across {
-                Across::Left | Across::Centre => j,
-                Across::Right => j + 1,
-                Across::Spread if j + 1 == k => j + 1,
-                Across::Spread => j,
-            };
-            slots.insert(at, hole);
+            // Always before j, so reading order holds in every alignment.
+            // In a run pinned to the right edge (Right, the last slot of
+            // Spread) the hole first moves the members before j left; once
+            // the run is too wide and the last member goes to the next row,
+            // the run moves right and j lands past the obstacle.
+            slots.insert(j, hole);
             while self.run_width(&slots) > f.width() + GAP_EPS {
                 let Some(pos) = slots.iter().rposition(|s| matches!(s, Slot::Member(_))) else {
                     break;
@@ -701,30 +701,100 @@ mod tests {
 
     #[test]
     fn grid_centre_moves_a_member_off_an_obstacle() {
+        // Hole before b: run a, hole, b, c is 95 wide, centred from 2.5.
         let obstacle = [Rect::new(40.0, 0.0, 45.0, 10.0)];
         let a = grid(F, Across::Centre, Down::Top, &many(3), &obstacle);
-        assert_eq!(a.places.len(), 3);
+        assert_at(&a, 0, 2.5, 0.0);
+        assert_at(&a, 1, 52.5, 0.0);
+        assert_at(&a, 2, 77.5, 0.0);
         assert!(a.overflow.is_empty());
         assert_clear(&a, F, &obstacle, 5.0);
     }
 
     #[test]
-    fn grid_right_moves_a_member_off_an_obstacle() {
+    fn grid_right_keeps_reading_order_past_an_obstacle() {
+        // Run 30..100; a at 30 is too close. Hole before a: a stays at 30
+        // (the run is pinned right). Another hole: too wide, so c goes to
+        // the next row and a lands at 55, after the obstacle.
+        let obstacle = [Rect::new(28.0, 0.0, 32.0, 10.0)];
+        let a = grid(F, Across::Right, Down::Top, &many(3), &obstacle);
+        assert_at(&a, 0, 55.0, 0.0);
+        assert_at(&a, 1, 80.0, 0.0);
+        assert_at(&a, 2, 80.0, 15.0);
+        assert!(a.overflow.is_empty());
+        assert_clear(&a, F, &obstacle, 5.0);
+    }
+
+    #[test]
+    fn grid_right_moves_the_row_down_when_the_right_edge_is_blocked() {
+        // Every right-aligned run ends at 100, and the obstacle blocks the
+        // last place of every run on the first line: the line stays empty
+        // and the row starts 5 below the obstacle.
         let obstacle = [Rect::new(90.0, 0.0, 95.0, 10.0)];
         let a = grid(F, Across::Right, Down::Top, &many(3), &obstacle);
-        assert_eq!(a.places.len(), 3);
+        assert_at(&a, 0, 30.0, 15.0);
+        assert_at(&a, 1, 55.0, 15.0);
+        assert_at(&a, 2, 80.0, 15.0);
         assert!(a.overflow.is_empty());
-        assert!(xy(&a, 2).0 + 20.0 <= 90.0, "{a:?}");
         assert_clear(&a, F, &obstacle, 5.0);
     }
 
     #[test]
-    fn grid_spread_moves_the_last_member_off_an_obstacle() {
+    fn grid_spread_keeps_reading_order_at_the_right_edge() {
+        // The last slot of a spread row is pinned at 80..100, where the
+        // obstacle is: c, then b, go to the next row, a stays alone on the
+        // left, and the last row b, c stays like text with the spacing.
         let obstacle = [Rect::new(85.0, 0.0, 90.0, 10.0)];
         let a = grid(F, Across::Spread, Down::Top, &many(3), &obstacle);
-        assert_eq!(a.places.len(), 3);
+        assert_at(&a, 0, 0.0, 0.0);
+        assert_at(&a, 1, 0.0, 15.0);
+        assert_at(&a, 2, 25.0, 15.0);
         assert!(a.overflow.is_empty());
         assert_clear(&a, F, &obstacle, 5.0);
+    }
+
+    #[test]
+    fn grid_stays_quick_with_many_members_and_obstacles() {
+        // A regression to spinning on rows or tries shows up as seconds.
+        let frame = Rect::new(0.0, 0.0, 300.0, 300.0);
+        let mut seed = 12_345_u64;
+        let mut next = move || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as f64 / (1u64 << 31) as f64
+        };
+        let members: Vec<Member<u32>> = (0..200)
+            .map(|k| m(k, 5.0 + 25.0 * next(), 5.0 + 15.0 * next()))
+            .collect();
+        let obstacles: Vec<Rect> = (0..200)
+            .map(|_| Rect::from_origin_size((300.0 * next(), 300.0 * next()), (2.0, 2.0)))
+            .collect();
+        let start = std::time::Instant::now();
+        for across in [Across::Left, Across::Centre, Across::Right, Across::Spread] {
+            for down in [Down::Top, Down::Middle, Down::Bottom, Down::Spread] {
+                let a = grid(frame, across, down, &members, &obstacles);
+                assert_eq!(a.places.len(), members.len());
+                assert!(a.overflow.len() < members.len(), "{across:?} {down:?}");
+                assert_clear(
+                    &Arranged {
+                        places: a
+                            .places
+                            .iter()
+                            .filter(|p| !a.overflow.contains(&p.key))
+                            .copied()
+                            .collect(),
+                        overflow: Vec::new(),
+                    },
+                    frame,
+                    &obstacles,
+                    5.0,
+                );
+            }
+        }
+        let took = start.elapsed();
+        assert!(
+            took < std::time::Duration::from_secs(2),
+            "16 runs took {took:?}"
+        );
     }
 
     #[test]
