@@ -508,8 +508,17 @@ pub fn move_release(
 
 // ---------------------------------------------------------------- drawing
 
-/// The objects of group `g` that do not fit its frame.
+/// How many members of group `g` do not fit its frame: the copies of an
+/// Auto-copy group, the objects of an Auto-arrange group.
 pub fn overflow_count(snap: &Snapshot, g: u64) -> usize {
+    if let Some(a) = snap
+        .tree
+        .group(ObjectId(g))
+        .and_then(|n| n.auto_arrange.as_ref())
+        && Kind::of(a) == Kind::Copy
+    {
+        return a.overflow.len();
+    }
     snap.leaves_of(g)
         .iter()
         .filter(|l| snap.object(**l).is_some_and(|o| o.overflow))
