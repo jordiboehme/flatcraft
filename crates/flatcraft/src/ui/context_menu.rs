@@ -13,7 +13,9 @@
 //! that does not apply right now is shown dimmed, and its hover card says
 //! why; an item that can never apply to what was clicked (Trace again on
 //! vectors only, Reload without a file, Unlink on objects that are not
-//! linked, Link copies on different designs) is left out. Only such properties of the objects hide an item. Key hints come from
+//! linked, Link copies on different designs) is left out. Only such properties of the objects hide an item.
+//! Convert to paths stays listed (dimmed) without a text, like Edit
+//! shapes and Break apart for objects they do not fit. Key hints come from
 //! [`help::SHORTCUTS`].
 
 use egui::Ui;
@@ -37,6 +39,8 @@ pub enum Item {
     EditShapes,
     /// Splits the objects into one object per shape.
     BreakApart,
+    /// Makes the texts plain shapes.
+    ConvertToPaths,
     LinkCopies,
     UnlinkCopies,
     RotateLeft,
@@ -103,6 +107,7 @@ impl Item {
             Item::Offset => Act::Offset,
             Item::EditShapes => Act::EditShapes,
             Item::BreakApart => Act::BreakApart,
+            Item::ConvertToPaths => Act::ConvertToPaths,
             Item::RotateLeft => Act::RotateLeft,
             Item::RotateRight => Act::RotateRight,
             Item::MirrorHorizontal => Act::MirrorHorizontal,
@@ -398,6 +403,8 @@ pub fn items(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Vec<Item>> 
         Item::Offset,
         Item::EditShapes,
         Item::BreakApart,
+        // Listed for drawings too, dimmed: a text may be picked next.
+        Item::ConvertToPaths,
     ];
     let all_one_group =
         objs[0].link_group.is_some() && objs.iter().all(|o| o.link_group == objs[0].link_group);
@@ -600,6 +607,7 @@ pub fn run_item(
             super::inside::enter(st, doc_id, id, Vec::new());
         }
         Item::BreakApart => actions.push(tools::break_apart_action(doc_id, &named)),
+        Item::ConvertToPaths => actions.push(tools::convert_to_paths_action(doc_id, &named)),
         Item::LinkCopies => {
             let ids = super::auto_group::link_ids(snap, &named);
             actions.push(Action::run(doc_id, "object.link", json!({ "ids": ids })))

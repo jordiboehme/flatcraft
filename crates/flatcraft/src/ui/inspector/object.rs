@@ -929,7 +929,12 @@ pub fn item_why(
         .iter()
         .any(|o| o.link.is_some() && !st.sources.broken(o.id));
     let menu = || item.why(snap, st, ids);
+    // A text has no file to read again, reconnect or trace.
+    let texts = !objs.is_empty() && objs.iter().all(|o| o.text.is_some());
     match item {
+        Item::Reload | Item::Reconnect | Item::TraceAgain if texts => {
+            Some(flatcraft_engine::text::TEXT_NO_FILE)
+        }
         Item::LinkCopies => {
             let one = objs.first().and_then(|o| o.link_group).is_some()
                 && objs.iter().all(|o| o.link_group == objs[0].link_group);

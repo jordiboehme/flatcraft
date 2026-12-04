@@ -115,6 +115,10 @@ pub enum Drag {
         /// alone) when the drag began: the release changes only them, with
         /// `shape.*`, whatever the pick or the selection is by then.
         shapes: Option<Vec<flatcraft_core::shapes::ShapeRef>>,
+        /// The smallest and largest factor a drag that keeps the shape
+        /// may give, when texts are scaled: no text goes below 1 mm or
+        /// above 500 mm (`canvas::text_limits`).
+        limits: Option<(f64, f64)>,
     },
     /// A turn of the selection: from the rotate zone just outside a corner,
     /// or a corner handle with Cmd (macOS) or Ctrl held. One object turns

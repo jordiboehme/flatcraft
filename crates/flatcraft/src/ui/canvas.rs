@@ -871,10 +871,11 @@ pub(crate) fn raw_stretch(d: &Drag) -> Option<Stretch> {
 }
 
 /// The stretch of a handle drag so far: the pointer's, with the snapped
-/// factors of this frame when it snapped.
+/// factors of this frame when it snapped. A drag that keeps the shape
+/// stops at the size limits of the texts in it.
 pub(crate) fn drag_stretch(d: &Drag) -> Option<Stretch> {
     let s = raw_stretch(d)?;
-    Some(match d {
+    let s = match d {
         Drag::Scale {
             snapped: Some((fx, fy)),
             ..
@@ -884,7 +885,35 @@ pub(crate) fn drag_stretch(d: &Drag) -> Option<Stretch> {
             ..s
         },
         _ => s,
+    };
+    Some(match d {
+        Drag::Scale {
+            limits: Some((lo, hi)),
+            ..
+        } if s.uniform() => {
+            let f = s.fx.clamp(*lo, *hi);
+            Stretch { fx: f, fy: f, ..s }
+        }
+        _ => s,
     })
+}
+
+/// The factors a uniform scale of the objects `ids` (groups for all the
+/// objects in them) may take so no text in them goes below 1 mm or above
+/// 500 mm (`flatcraft_core::text::SIZE_MM`); `None` without a text.
+pub fn text_limits(snap: &Snapshot, ids: &[u64]) -> Option<(f64, f64)> {
+    let range = flatcraft_core::text::SIZE_MM;
+    ids.iter()
+        .flat_map(|id| snap.leaves_of(*id))
+        .filter_map(|l| Some(snap.object(l)?.text.as_ref()?.size_mm))
+        .filter(|size| *size > 0.0)
+        .fold(None, |acc, size| {
+            let (lo, hi) = (range.start() / size, range.end() / size);
+            Some(match acc {
+                None => (lo, hi),
+                Some((a, b)) => (f64::max(a, lo), f64::min(b, hi)),
+            })
+        })
 }
 
 /// The group the person is in: it still exists in this document and the
@@ -3099,6 +3128,7 @@ fn pointer(
                     Some(Drag::Scale {
                         doc_id,
                         free: free_aspect(snap, &ids),
+                        limits: text_limits(snap, &ids),
                         ids,
                         handle: i,
                         start: b,

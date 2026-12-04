@@ -873,6 +873,7 @@ fn a_side_drag_with_equal_factors_keeps_the_height() {
         centre: false,
         snapped: None,
         shapes: None,
+        limits: None,
     });
     flatcraft::ui::canvas_snap::snap_scale_drag(&snap, &mut st, Modifiers::NONE);
     let b = flatcraft::ui::canvas::live_box(&snap, &st).unwrap();

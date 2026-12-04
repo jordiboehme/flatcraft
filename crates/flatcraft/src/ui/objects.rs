@@ -1026,7 +1026,9 @@ fn object_row(
             .max_rect(left.shrink2(egui::vec2(ROW_INSET, 0.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| {
-            let (icon, kind) = if o.raster {
+            let (icon, kind) = if o.text.is_some() {
+                (Icon::Text, "Text")
+            } else if o.raster {
                 (Icon::ImageFile, "Traced image")
             } else {
                 (Icon::SvgFile, "SVG")

@@ -442,6 +442,16 @@ pub fn auto_refusal_for(snap: &Snapshot, act: Act, ids: &[u64]) -> Option<&'stat
             .flat_map(|id| snap.leaves_of(*id))
             .any(|l| snap.tree.auto_copy_of(ObjectId(l)).is_some())
             .then_some(BREAK_IN_COPY),
+        // A text leaves its linked copies: the copies of an Auto-copy
+        // group stay linked.
+        Act::ConvertToPaths => ids
+            .iter()
+            .flat_map(|id| snap.leaves_of(*id))
+            .any(|l| {
+                snap.tree.auto_copy_of(ObjectId(l)).is_some()
+                    && snap.object(l).is_some_and(|o| o.text.is_some())
+            })
+            .then_some(LINKS_STAY),
         Act::Duplicate | Act::Copies | Act::RectangularPattern | Act::Offset => {
             any_copy().then_some(ONLY_OWN)
         }

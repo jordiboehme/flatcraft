@@ -261,6 +261,8 @@ pub enum Act {
     EditShapes,
     /// Splits the selected objects into one object per shape.
     BreakApart,
+    /// Makes the selected texts plain shapes (`object.text_to_paths`).
+    ConvertToPaths,
     /// Puts the selection on the object clipboard and removes it.
     CutToClipboard,
     /// Puts a copy of the selection on the object clipboard.
@@ -407,7 +409,7 @@ use Style::{Big, Small};
 
 /// Every action, in the order of the ribbon and of the lists. The ids are
 /// `flatcraft_engine::prefs::RIBBON_PIN_IDS`, in the same order.
-pub const TOOLS: [Tool; 58] = [
+pub const TOOLS: [Tool; 59] = [
     tool(
         "import",
         Act::Import,
@@ -533,6 +535,15 @@ pub const TOOLS: [Tool; 58] = [
         G::Edit,
         Big,
         super::inside::BREAK_APART_CARD,
+    ),
+    tool(
+        "convert_to_paths",
+        Act::ConvertToPaths,
+        super::inspector::text::CONVERT,
+        Icon::Text,
+        G::Edit,
+        Small,
+        super::inspector::text::CONVERT_CARD,
     ),
     tool(
         "cut",
@@ -1220,6 +1231,7 @@ impl Tool {
             Act::CircularPattern => "object.circular_copies",
             Act::Offset => "object.offset",
             Act::BreakApart => "object.break_apart",
+            Act::ConvertToPaths => "object.text_to_paths",
             Act::CutToClipboard => "object.cut",
             Act::CopyToClipboard => "object.copy",
             Act::Paste | Act::PasteInPlace | Act::PasteHere => "object.paste",
@@ -1331,9 +1343,15 @@ impl Tool {
             Act::Trace => ribbon::single_raster(snap)
                 .is_none()
                 .then_some("Select one picture first. Only pictures can be traced."),
+            // A selection of texts only: a text has no file.
+            Act::Reload if ribbon::reload_ids(snap).is_none() && all_texts(snap, ids) => {
+                Some(flatcraft_engine::text::TEXT_NO_FILE)
+            }
             Act::Reload => ribbon::reload_ids(snap)
                 .is_none()
                 .then_some("Select an object imported from a file first. Only those have a file to read again."),
+            // Drawings among the texts are passed by.
+            Act::ConvertToPaths => (!any_text(snap, ids)).then_some(SELECT_A_TEXT),
             // An original and its outline are copied as one.
             Act::Copies | Act::RectangularPattern => {
                 if snap.copy_unit(ids).is_some() {
@@ -1513,6 +1531,7 @@ impl Tool {
                 }
             }
             Act::BreakApart => push(actions, break_apart_action(doc_id, &named)),
+            Act::ConvertToPaths => push(actions, convert_to_paths_action(doc_id, &named)),
             Act::CutToClipboard => push(
                 actions,
                 Action::run(doc_id, "object.cut", json!({ "ids": named })),
@@ -1690,6 +1709,30 @@ pub fn ungroup_plan(
 
 /// The card of Ungroup when it takes members out of their group.
 pub const RELEASE_CARD: &str = "Take the picked members out of their group: they stay where they are and act on their own again. The rest of the group stays together. A group left with one member is no group.";
+
+/// The `object.text_to_paths` of Convert to paths on `ids` (the
+/// ribbon, the context menu, the Object menu and the Text section).
+pub fn convert_to_paths_action(doc_id: u64, ids: &[u64]) -> Action {
+    Action::run(doc_id, "object.text_to_paths", json!({ "ids": ids }))
+}
+
+/// Why Convert to paths is dimmed without a text.
+pub const SELECT_A_TEXT: &str = "Select a text first.";
+
+/// Whether one of the objects `ids` (a group for all the objects in it)
+/// is a text.
+pub fn any_text(snap: &Snapshot, ids: &[u64]) -> bool {
+    ids.iter()
+        .flat_map(|id| snap.leaves_of(*id))
+        .any(|l| snap.object(l).is_some_and(|o| o.text.is_some()))
+}
+
+/// Whether `ids` holds objects and every one of them (in groups too) is
+/// a text.
+pub fn all_texts(snap: &Snapshot, ids: &[u64]) -> bool {
+    let mut leaves = ids.iter().flat_map(|id| snap.leaves_of(*id)).peekable();
+    leaves.peek().is_some() && leaves.all(|l| snap.object(l).is_some_and(|o| o.text.is_some()))
+}
 
 /// The `object.break_apart` of Break apart on `ids`.
 pub fn break_apart_action(doc_id: u64, ids: &[u64]) -> Action {

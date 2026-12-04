@@ -535,16 +535,15 @@ fn body(
         blocks::note(ui, &note, tk.text_dim);
     }
 
+    // Dimmed as the menus dim it (inside an Auto-copy group).
+    let convert_why = super::super::tools::by_act(super::super::tools::Act::ConvertToPaths)
+        .blocked_for(snap, &ids);
     blocks::actions_row(ui, "", SECTION_CARD, |ui| {
-        let r = ui.add(egui::Button::new(CONVERT));
+        let r = ui.add_enabled(convert_why.is_none(), egui::Button::new(CONVERT));
         set_name(ui, &r, CONVERT);
-        groups::card(&r, CONVERT, CONVERT_CARD, None, false);
-        if r.clicked() {
-            actions.push(Action::run(
-                doc_id,
-                "object.text_to_paths",
-                json!({ "ids": ids }),
-            ));
+        groups::card(&r, CONVERT, CONVERT_CARD, convert_why, false);
+        if r.clicked() && convert_why.is_none() {
+            actions.push(super::super::tools::convert_to_paths_action(doc_id, &ids));
         }
     });
 }

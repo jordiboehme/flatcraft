@@ -373,7 +373,9 @@ pub fn can_enter(snap: &Snapshot, ids: &[u64]) -> Result<u64, &'static str> {
         return Err(EDIT_SEVERAL);
     };
     let o = snap.object(*id).ok_or(EDIT_SEVERAL)?;
-    if o.is_pattern() {
+    if o.text.is_some() {
+        Err(flatcraft_engine::text::TEXT_NO_SHAPES)
+    } else if o.is_pattern() {
         Err(PATTERN)
     } else if o.is_outline() {
         Err(OUTLINE)

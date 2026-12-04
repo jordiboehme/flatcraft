@@ -2236,3 +2236,271 @@ fn rows_are_rendered_only_in_view() {
     h.run_plan();
     assert_eq!(font_picker::names_kept(&h.ctx), 0);
 }
+
+// ------------------------------------------- layers, menus, dims, the handle limit
+
+use flatcraft::ui::context_menu::{self, Item};
+use flatcraft::ui::menu_model::{Cmd, MenuInput, MenuModel};
+use flatcraft::ui::tools::Act;
+use flatcraft_engine::text::{BROKE_TEXT, TEXT_NO_FILE, TEXT_NO_SHAPES};
+
+/// The snapshot the window draws from now.
+fn snap_of(h: &mut AppHarness) -> flatcraft::ui::prepare::Snapshot {
+    let ctx = h.ctx.clone();
+    flatcraft::ui::prepare::snapshot(app_mut(h), &ctx)
+}
+
+/// The menu bar as the window builds it now.
+fn menu_bar(h: &mut AppHarness) -> MenuModel {
+    let snap = snap_of(h);
+    let a = app(h);
+    MenuModel::build(&MenuInput {
+        workspace: a.ui.workspace,
+        snap: Some(&snap),
+        prepare: &a.ui.prepare,
+        show_debug: a.ui.show_debug,
+        can_undo: true,
+        can_redo: false,
+        text_focused: false,
+        send_ready: false,
+        selected_ready: false,
+        recent: &[],
+        modal: false,
+    })
+}
+
+fn image_count(h: &AppHarness, name: &str) -> usize {
+    h.query_all_by_role(Role::Image)
+        .filter(|n| n.accesskit_node().label().as_deref() == Some(name))
+        .count()
+}
+
+#[test]
+fn a_text_has_its_icon_and_its_words_as_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    make_text(&s, "Happy birthday, dear friend", 20.0, 40.0, json!({}));
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    assert_eq!(texts(&s)[0]["name"], "Happy birthday, dear fri");
+    // The row in the layers list, left of the canvas.
+    let left = app(&h).ui.prepare.canvas_rect.left();
+    assert!(
+        h.query_all_by_label("Happy birthday, dear fri")
+            .any(|n| n.rect().right() <= left)
+    );
+    assert_eq!(image_count(&h, "Text"), 1);
+    assert_eq!(image_count(&h, "SVG"), 0);
+}
+
+#[test]
+fn convert_to_paths_is_in_both_menus() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let text = make_text(&s, "Hello", 50.0, 40.0, json!({}));
+    let square = import_square(&s);
+    let (mut h, v) = rig(&dir, s.clone());
+    select(&s, &[text]);
+    settle(&mut h);
+    // A right-click on its row in the layers list: listed after Break
+    // apart, enabled.
+    let left = app(&h).ui.prepare.canvas_rect.left();
+    let p = h
+        .query_all_by_label("Hello")
+        .find(|n| n.rect().right() <= left)
+        .expect("the layers row")
+        .rect()
+        .center();
+    let _ = v;
+    h.hover_at(p);
+    h.run_plan();
+    for pressed in [true, false] {
+        h.event(Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run_plan();
+    h.run_plan();
+    let snap = snap_of(&mut h);
+    let st = &app(&h).ui.prepare;
+    let groups = context_menu::items(&snap, st, &[text]);
+    let first = &groups[0];
+    let at = first.iter().position(|i| *i == Item::BreakApart).unwrap();
+    assert_eq!(first.get(at + 1), Some(&Item::ConvertToPaths));
+    assert_eq!(Item::ConvertToPaths.why(&snap, st, &[text]), None);
+    assert_eq!(Item::ConvertToPaths.label(), section::CONVERT);
+    assert_eq!(Item::ConvertToPaths.description(), section::CONVERT_CARD);
+    let menu = h.get_by_role(Role::Menu);
+    let item = menu.get_by_label(section::CONVERT);
+    assert!(!item.accesskit_node().is_disabled());
+    item.click();
+    settle(&mut h);
+    assert!(texts(&s).is_empty(), "converted from the context menu");
+    // Undo brings the text back; the Object menu converts it too.
+    run(&s, "edit.undo", json!({}));
+    select(&s, &[text]);
+    settle(&mut h);
+    let leaf = |m: &MenuModel| {
+        m.leaves()
+            .into_iter()
+            .find(|l| l.cmd == Cmd::Tool("convert_to_paths"))
+            .cloned()
+            .expect("Convert to paths in the Object menu")
+    };
+    let m = menu_bar(&mut h);
+    assert!(leaf(&m).enabled);
+    assert_eq!(leaf(&m).title, section::CONVERT);
+    // A square alone: listed, dimmed, and the card says why.
+    select(&s, &[square]);
+    settle(&mut h);
+    let m = menu_bar(&mut h);
+    assert!(!leaf(&m).enabled);
+    let snap = snap_of(&mut h);
+    let st = &app(&h).ui.prepare;
+    let all: Vec<Item> = context_menu::items(&snap, st, &[square])
+        .into_iter()
+        .flatten()
+        .collect();
+    assert!(all.contains(&Item::ConvertToPaths));
+    assert_eq!(
+        Item::ConvertToPaths.why(&snap, st, &[square]),
+        Some(tools::SELECT_A_TEXT)
+    );
+    // With a text among them the drawings are passed by.
+    assert_eq!(Item::ConvertToPaths.why(&snap, st, &[square, text]), None);
+    // The ribbon row: in Edit, after Break apart, small, not pinned.
+    let row = tools::by_id("convert_to_paths").unwrap();
+    assert_eq!(row.act, Act::ConvertToPaths);
+    assert_eq!(row.group, GroupId::Edit);
+    assert_eq!(row.style, Style::Small);
+    assert_eq!(row.command(), Some("object.text_to_paths"));
+    assert!(
+        !flatcraft_engine::prefs::default_ribbon_pins().contains(&"convert_to_paths".to_string())
+    );
+}
+
+#[test]
+fn convert_to_paths_waits_inside_an_auto_copy_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let text = make_text(&s, "Hi", 20.0, 30.0, json!({}));
+    let made = run(
+        &s,
+        "group.auto_copy",
+        json!({ "id": text, "frame": { "x": 0.0, "y": 0.0, "w": 200.0, "h": 100.0 }, "count": 3 }),
+    );
+    let (mut h, _) = rig(&dir, s.clone());
+    select(&s, &[text]);
+    settle(&mut h);
+    let snap = snap_of(&mut h);
+    assert_eq!(
+        tools::by_act(Act::ConvertToPaths).blocked_for(&snap, &[text]),
+        Some(flatcraft_engine::auto_group::copies::LINKS_STAY),
+        "{made}"
+    );
+    // The Text section's button says the same.
+    assert!(panel_disabled(&mut h, section::CONVERT));
+}
+
+#[test]
+fn edit_shapes_and_reload_are_dimmed_for_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let text = make_text(&s, "Hello", 50.0, 40.0, json!({}));
+    let (mut h, _) = rig(&dir, s.clone());
+    select(&s, &[text]);
+    settle(&mut h);
+    let snap = snap_of(&mut h);
+    assert_eq!(
+        flatcraft::ui::inside::can_enter(&snap, &[text]),
+        Err(TEXT_NO_SHAPES)
+    );
+    assert_eq!(
+        tools::by_act(Act::EditShapes).blocked_for(&snap, &[text]),
+        Some(TEXT_NO_SHAPES)
+    );
+    assert_eq!(
+        tools::by_act(Act::Reload).blocked_for(&snap, &[text]),
+        Some(TEXT_NO_FILE)
+    );
+    let st = &app(&h).ui.prepare;
+    use flatcraft::ui::inspector::object::item_why;
+    for item in [Item::Reload, Item::Reconnect, Item::TraceAgain] {
+        assert_eq!(
+            item_why(item, &snap, st, &[text]),
+            Some(TEXT_NO_FILE),
+            "{item:?}"
+        );
+    }
+    // Enter does not go inside a text.
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    settle(&mut h);
+    assert!(app(&h).ui.prepare.inside.is_none());
+}
+
+#[test]
+fn break_apart_says_the_text_became_shapes() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let text = make_text(&s, "Hi", 50.0, 40.0, json!({}));
+    let (mut h, _) = rig(&dir, s.clone());
+    select(&s, &[text]);
+    settle(&mut h);
+    let snap = snap_of(&mut h);
+    let st = &mut app_mut(&mut h).ui.prepare;
+    let mut actions = Vec::new();
+    assert!(context_menu::run_item(
+        Item::BreakApart,
+        &snap,
+        st,
+        &[text],
+        &mut actions
+    ));
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, actions);
+    settle(&mut h);
+    assert!(texts(&s).is_empty());
+    let all = toasts(&h);
+    assert!(all.iter().any(|t| t.starts_with(BROKE_TEXT)), "{all:?}");
+}
+
+/// Drags the bottom-right handle of the selected `id` to `factor` times
+/// its box, keeping the shape.
+fn corner_drag(h: &mut AppHarness, s: &SharedSession, id: u64, factor: f64) {
+    app_mut(h).ui.prepare.fields.keep_aspect = true;
+    let b = bounds(s, id);
+    let f = |k: &str| b[k].as_f64().unwrap();
+    let (x0, y0, x1, y1) = (f("x0"), f("y0"), f("x1"), f("y1"));
+    let v = known_view(h, kurbo::Point::new((x0 + x1) / 2.0, (y0 + y1) / 2.0));
+    let from = v.mm_to_screen(kurbo::Point::new(x1, y1));
+    let to = v.mm_to_screen(kurbo::Point::new(
+        x0 + factor * (x1 - x0),
+        y0 + factor * (y1 - y0),
+    ));
+    drag(h, from, to);
+    settle(h);
+}
+
+#[test]
+fn a_handle_drag_stops_at_the_size_limits() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let text = make_text(&s, "Hi", 50.0, 40.0, json!({}));
+    let (mut h, _) = rig(&dir, s.clone());
+    select(&s, &[text]);
+    settle(&mut h);
+    let before = undo_len(&s);
+    corner_drag(&mut h, &s, text, 1.0 / 20.0);
+    assert_eq!(undo_len(&s), before + 1, "one object.scale");
+    assert_eq!(text_of(&s)["size_mm"], 1.0);
+    run(&s, "edit.undo", json!({}));
+    select(&s, &[text]);
+    settle(&mut h);
+    assert_eq!(text_of(&s)["size_mm"], 10.0);
+    corner_drag(&mut h, &s, text, 60.0);
+    assert_eq!(undo_len(&s), before + 1, "one object.scale");
+    assert_eq!(text_of(&s)["size_mm"], 500.0);
+}

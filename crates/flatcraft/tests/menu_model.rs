@@ -130,6 +130,8 @@ fn the_menus_and_their_items_come_in_order() {
             "Close",
             "-",
             "Import...",
+            "Text",
+            "Test pattern",
             "Send to File Output",
             "Cut Selected Only"
         ]
@@ -157,6 +159,7 @@ fn the_menus_and_their_items_come_in_order() {
             "Offset...",
             "Edit shapes",
             "Break apart",
+            "Convert to paths",
             "Transform >",
             "Arrange >",
             "-",
@@ -610,15 +613,12 @@ fn ids_are_unique_and_parse_back() {
     assert_eq!(listed, TOOLS.iter().filter(|t| in_menu(t)).count());
 }
 
-/// The actions the menu lists (the one-click Arrange once, the Debug
-/// panel and the Create group's Text and Test pattern stay in the ribbon;
-/// Export is File > Export..., its own item).
+/// The actions the menu lists (the one-click Arrange once and the Debug
+/// panel stay in the ribbon; Export is File > Export..., its own item).
 fn in_menu(t: &tools::Tool) -> bool {
     // The clipboard rows are the Edit menu's own items.
-    !matches!(
-        t.act,
-        Act::ArrangeOnce | Act::DebugPanel | Act::Export | Act::Text | Act::TestPattern
-    ) && !flatcraft::ui::menu_model::is_clipboard(t.act)
+    !matches!(t.act, Act::ArrangeOnce | Act::DebugPanel | Act::Export)
+        && !flatcraft::ui::menu_model::is_clipboard(t.act)
 }
 
 #[test]
@@ -1107,7 +1107,8 @@ fn effects(f: &Fixture) -> String {
             p.panel.is_some(),
             p.fit_pending,
             p.keep_pick.is_some(),
-            p.frame_tool.is_some()
+            p.frame_tool.is_some(),
+            p.text_tool
         ),
         (
             p.show_grid,
@@ -1306,4 +1307,34 @@ fn file_menu_has_cut_selected_only() {
             "{w:?} ready {ready} typing {text}"
         );
     }
+}
+
+#[test]
+fn convert_to_paths_follows_break_apart_and_create_follows_import() {
+    let (_d, _s, mut h, _) = with_selection(1);
+    let shape = model_of(&mut h, &[]).shape();
+    let at = |id: &str| {
+        shape
+            .iter()
+            .position(|s| s == &format!("flatcraft.tool.{id}"))
+            .unwrap_or_else(|| panic!("{id} in {shape:?}"))
+    };
+    let object = shape.iter().position(|s| s == "[object").unwrap();
+    assert!(at("break_apart") > object);
+    assert_eq!(at("convert_to_paths"), at("break_apart") + 1);
+    let file = shape.iter().position(|s| s == "[file").unwrap();
+    assert!(at("import") > file);
+    assert_eq!(at("text"), at("import") + 1);
+    assert_eq!(at("test_pattern"), at("import") + 2);
+    // A square: Convert to paths is dimmed, Text and Test pattern work.
+    let m = model_of(&mut h, &[]);
+    let enabled = |id: &'static str| {
+        m.leaves()
+            .iter()
+            .find(|l| l.cmd == Cmd::Tool(id))
+            .unwrap()
+            .enabled
+    };
+    assert!(!enabled("convert_to_paths"));
+    assert!(enabled("text") && enabled("test_pattern"));
 }

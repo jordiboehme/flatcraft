@@ -664,6 +664,9 @@ fn file_menu(inp: &MenuInput) -> Sub {
                 ),
                 Entry::Separator,
                 import,
+                // The Create group: things made on the mat.
+                tool_item("text", inp),
+                tool_item("test_pattern", inp),
                 item(
                     Cmd::SendToFile,
                     send_title,

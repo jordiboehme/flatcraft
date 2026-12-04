@@ -83,7 +83,7 @@ fn the_home_card_says_it_fits_any_piece() {
 }
 
 #[test]
-fn only_create_adds_a_pattern_from_the_ribbon_and_no_menu_does() {
+fn only_create_adds_a_pattern_from_the_ribbon_and_the_file_menu() {
     // The ribbon's one entry is Create's Test pattern, which adds the
     // quick check into the open project; Home's sheet has no entry.
     let adds: Vec<&str> = flatcraft::ui::tools::TOOLS
@@ -122,9 +122,20 @@ fn only_create_adds_a_pattern_from_the_ribbon_and_no_menu_does() {
             recent: &[],
             modal: false,
         });
-    let text = format!("{model:?}");
-    assert!(!text.contains("Test pattern"), "{text}");
-    assert!(!text.contains("test_pattern"), "{text}");
+    // The File menu lists the Create row, by its table title; the menus
+    // run no other test pattern command.
+    let pattern_leaves: Vec<_> = model
+        .leaves()
+        .into_iter()
+        .filter(|l| {
+            l.title.contains("Test pattern") || format!("{:?}", l.cmd).contains("test_pattern")
+        })
+        .map(|l| l.cmd.clone())
+        .collect();
+    assert_eq!(
+        pattern_leaves,
+        [flatcraft::ui::menu_model::Cmd::Tool("test_pattern")]
+    );
     // The ribbon shows no button for Home's sheet either.
     assert!(
         h.query_by_role_and_label(Role::Button, "Test patterns")

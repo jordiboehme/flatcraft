@@ -2081,7 +2081,13 @@ impl FlatCraftApp {
                     (1, Some(g)) => Some((doc_id, g)),
                     _ => None,
                 };
-                self.toast(Toast::info(inside::break_notice(result, &name)));
+                // A broken text says so first (the reply's note).
+                let notice = inside::break_notice(result, &name);
+                let text = match result["note"].as_str() {
+                    Some(note) => format!("{note} {notice}"),
+                    None => notice,
+                };
+                self.toast(Toast::info(text));
             }
             "object.unlink" => p.sources.forget(&ids(&result["ids"])),
             "object.delete" | "object.cut" => p.sources.forget(&ids(&result["deleted"])),
