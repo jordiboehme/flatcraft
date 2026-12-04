@@ -242,6 +242,10 @@ pub(crate) fn insert(
 /// Auto-arrange group, the whole block moves so that the first such
 /// group's frame lands on the free spot of `area` nearest to the frame
 /// moved by k times `step`, as `object.duplicate` places a copy of one.
+/// Without a free spot, the frame goes right of the original one, at the
+/// same height, and further right, a frame width and the spacing at a
+/// time, while an Auto-arrange frame of `dst` already has that box, so a
+/// second paste never lands exactly on the first.
 pub(crate) fn paste_shift(
     dst: &Document,
     clip: &Clipboard,
@@ -288,7 +292,18 @@ pub(crate) fn paste_shift(
     match auto {
         Some(a) => {
             let mut free = FreeMat::new(dst, area, knife);
-            (free.shift_for_frame(a.frame, a.spacing_mm, by), k)
+            let mut shift = free.shift_for_frame(a.frame, a.spacing_mm, by);
+            let frames: Vec<Rect> = dst
+                .groups
+                .iter()
+                .filter_map(|g| g.auto_arrange.as_ref().map(|a| a.frame))
+                .collect();
+            // A free spot is clear of every frame, so this only steps
+            // along the row right of the original.
+            while frames.iter().any(|f| same(a.frame + shift, *f)) {
+                shift.x += a.frame.width() + a.spacing_mm;
+            }
+            (shift, k)
         }
         None => (by, k),
     }

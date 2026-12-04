@@ -898,6 +898,9 @@ fn pasted_objects_save_and_reopen_with_the_other_project() {
     assert_eq!(before.len(), 4);
     let file = d.out.path().join("b.flatcraft");
     run(&mut s, "project.save", json!({ "path": file }));
+    // Two pastes of two objects: each source file is stored once.
+    let archive = flatcraft_core::project::Archive::read(&file).unwrap();
+    assert_eq!(archive.sources.len(), 2, "{:?}", archive.sources.keys());
     let mut fresh = session(&d);
     let out = run(&mut fresh, "project.open", json!({ "path": file }));
     assert_eq!(out["warnings"], json!([]), "{out}");
@@ -908,5 +911,61 @@ fn pasted_objects_save_and_reopen_with_the_other_project() {
         for k in ["x0", "y0", "x1", "y1"] {
             assert!((n(x, k) - n(y, k)).abs() < 1e-6, "{x} {y}");
         }
+    }
+}
+
+#[test]
+fn an_auto_arrange_group_without_a_free_spot_never_pastes_onto_an_earlier_paste() {
+    let d = dirs();
+    let mut s = session(&d);
+    // One object over the whole cutting area: no free spot anywhere.
+    rect(&mut s, "wall", -50.0, -50.0, 1000.0, 1000.0);
+    let (a, b) = two(&mut s);
+    let g = auto_group(&mut s, &[a, b], 1100.0, 0.0, 60.0, 40.0);
+    let original = frame(&mut s, g);
+    run(&mut s, "object.copy", json!({ "ids": [g] }));
+    let g1 = ids(&paste(&mut s, json!({}))["ids"])[0];
+    let g2 = ids(&paste(&mut s, json!({}))["ids"])[0];
+    let (f1, f2) = (frame(&mut s, g1), frame(&mut s, g2));
+    assert_ne!(f1, original);
+    assert_ne!(f2, original);
+    assert_ne!(f1, f2);
+    assert!(f1.intersect(f2).area() <= 0.0, "{f1:?} {f2:?}");
+}
+
+#[test]
+fn a_linked_set_pasted_into_another_tab_saves_and_reopens_as_its_own_set() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 20.0, 10.0);
+    let set = linked(&mut s, a, 2);
+    run(&mut s, "object.copy", json!({ "ids": set }));
+    run(&mut s, "document.new", json!({}));
+    let b = rect(&mut s, "b", 10.0, 100.0, 10.0, 10.0);
+    let own = linked(&mut s, b, 1);
+    let new = ids(&paste(&mut s, json!({}))["objects"]);
+    let file = d.out.path().join("linked.flatcraft");
+    run(&mut s, "project.save", json!({ "path": file }));
+    let mut fresh = session(&d);
+    let out = run(&mut fresh, "project.open", json!({ "path": file }));
+    assert_eq!(out["warnings"], json!([]), "{out}");
+    let doc = &fresh.doc().document;
+    assert!(doc.link_groups_agree());
+    let group = |id: u64| {
+        doc.get(flatcraft_core::document::ObjectId(id))
+            .unwrap()
+            .link_group
+            .expect("linked")
+    };
+    let g = group(new[0]);
+    for n in &new {
+        assert_eq!(group(*n), g, "{n}");
+    }
+    assert_eq!(group(own[0]), group(own[1]));
+    assert_ne!(group(own[0]), g);
+    let first = doc.get(flatcraft_core::document::ObjectId(new[0])).unwrap();
+    for n in &new[1..] {
+        let o = doc.get(flatcraft_core::document::ObjectId(*n)).unwrap();
+        assert!(o.shares_with(first), "{n}");
     }
 }
