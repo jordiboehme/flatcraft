@@ -1489,6 +1489,9 @@ pub fn show(
             }
             None => {}
         }
+        // Paste here pastes at the click.
+        let at = st.view.screen_to_mm(p);
+        st.context_at_mm = Some([at.x, at.y]);
         // The same hit test as the left click.
         st.context = Some(match hit {
             _ if on_shape => snap.selection.iter().copied().collect(),

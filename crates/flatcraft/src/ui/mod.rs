@@ -2065,10 +2065,41 @@ impl FlatCraftApp {
                 self.toast(Toast::info(inside::break_notice(result, &name)));
             }
             "object.unlink" => p.sources.forget(&ids(&result["ids"])),
-            "object.delete" => p.sources.forget(&ids(&result["deleted"])),
+            "object.delete" | "object.cut" => p.sources.forget(&ids(&result["deleted"])),
+            "object.paste" => self.pasted(doc_id, result),
             _ => {}
         }
         self.shape_resets(command, doc_id, result);
+    }
+
+    /// After a paste into document `doc_id`: a toast that says how many
+    /// objects came in (and how to find them when they landed outside the
+    /// view), with an Undo while nothing else changed.
+    fn pasted(&mut self, doc_id: u64, result: &Value) {
+        let n = result["objects"].as_array().map_or(0, Vec::len);
+        let b = &result["bounds_mm"];
+        let off_view = match ["x0", "y0", "x1", "y1"].map(|k| b[k].as_f64()) {
+            [Some(x0), Some(y0), Some(x1), Some(y1)] => {
+                let p = &self.ui.prepare;
+                let min = p.view.screen_to_mm(p.canvas_rect.min);
+                let max = p.view.screen_to_mm(p.canvas_rect.max);
+                x1 < min.x || x0 > max.x || y1 < min.y || y0 > max.y
+            }
+            _ => false,
+        };
+        let revision = {
+            let s = lock(&self.session);
+            s.doc_index(doc_id).ok().map(|i| s.docs[i].revision())
+        };
+        let toast = Toast::info(clipboard::pasted_text(n, off_view));
+        self.toast(match revision {
+            Some(revision) => toast.with_action(toasts::ToastAction::Undo {
+                doc_id,
+                revision,
+                card: toasts::UNDO_PASTE_CARD,
+            }),
+            None => toast,
+        });
     }
 
     /// After a retrace, reload or relink of document `doc_id`: the notes

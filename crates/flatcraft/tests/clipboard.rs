@@ -420,3 +420,258 @@ fn a_member_cut_from_an_entered_group_pastes_back_into_it() {
         .parent(flatcraft_core::document::ObjectId(pasted[0]));
     assert_eq!(parent.map(|p| p.0), Some(g));
 }
+
+// ------------------------------------------------- right-click and toast
+
+/// A right-click at `p`, as a person does it.
+fn right_click(h: &mut AppHarness, p: egui::Pos2) {
+    common::wait_for_workers(h);
+    h.event(egui::Event::PointerMoved(p));
+    h.run_plan();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run_plan();
+    h.run_plan();
+}
+
+/// The accessible name of a menu item, with its key hint.
+fn item_name(item: flatcraft::ui::context_menu::Item) -> String {
+    match item.hint() {
+        Some(hint) => format!("{} {hint}", item.label()),
+        None => item.label().to_string(),
+    }
+}
+
+/// A left-click at `p` that egui sees as a click.
+fn click_point(h: &mut AppHarness, p: egui::Pos2) {
+    h.hover_at(p);
+    h.run_plan();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run_plan();
+}
+
+fn toast_texts(h: &AppHarness) -> Vec<String> {
+    app(h).ui.toasts.iter().map(|t| t.text.clone()).collect()
+}
+
+#[test]
+fn paste_here_lands_at_the_right_click() {
+    use egui::accesskit::Role;
+    use flatcraft::ui::context_menu::Item;
+    let (_d, s, mut h, id) = rig();
+    let view = known_view(&mut h, kurbo::Point::new(100.0, 100.0));
+    copy(&s, &[id]);
+    h.run_plan();
+    let p = view.mm_to_screen(kurbo::Point::new(150.0, 130.0));
+    right_click(&mut h, p);
+    let at = view.screen_to_mm(p);
+    h.get_by_role(Role::Menu)
+        .get_by_label(&item_name(Item::PasteHere))
+        .click();
+    h.run_plan();
+    let all = ids(&s);
+    assert_eq!(all.len(), 2);
+    let new = *all.iter().find(|i| **i != id).unwrap();
+    let b = bounds(&s, new);
+    let x0 = b["x0"].as_f64().unwrap();
+    let y0 = b["y0"].as_f64().unwrap();
+    assert!((x0 - at.x).abs() < 0.01, "{x0} {at:?}");
+    assert!((y0 - at.y).abs() < 0.01, "{y0} {at:?}");
+}
+
+#[test]
+fn paste_is_dimmed_with_its_reason_until_something_is_copied() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT as _;
+    use flatcraft::ui::context_menu::Item;
+    let (_d, s, mut h, id) = rig();
+    h.ctx
+        .global_style_mut(|s| s.interaction.tooltip_delay = 0.0);
+    let view = known_view(&mut h, kurbo::Point::new(100.0, 100.0));
+    let p = view.mm_to_screen(kurbo::Point::new(150.0, 130.0));
+    right_click(&mut h, p);
+    let paste = item_name(Item::Paste);
+    let node = h.get_by_role(Role::Menu).get_by_label(&paste);
+    assert!(node.accesskit_node().is_disabled());
+    let at = node.rect().center();
+    h.hover_at(egui::pos2(at.x, at.y));
+    h.run_plan();
+    h.run_plan();
+    h.get_by_label(NOTHING_TO_PASTE);
+    // Escape the menu, copy, and it can run.
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    copy(&s, &[id]);
+    h.run_plan();
+    right_click(&mut h, p);
+    let node = h.get_by_role(Role::Menu).get_by_label(&paste);
+    assert!(!node.accesskit_node().is_disabled());
+    for item in [Item::PasteHere, Item::PasteInPlace] {
+        let name = item_name(item);
+        let node = h.get_by_role(Role::Menu).get_by_label(&name);
+        assert!(!node.accesskit_node().is_disabled(), "{item:?}");
+    }
+}
+
+#[test]
+fn search_finds_every_clipboard_action() {
+    let (_d, s, _h, _) = rig();
+    let doc = s.lock().unwrap().doc().id();
+    let titles = |q: &str| -> Vec<String> {
+        flatcraft::ui::ribbon::search(q, doc)
+            .iter()
+            .map(|h| h.title())
+            .collect()
+    };
+    let paste = titles("paste");
+    for t in ["Paste", "Paste in place", "Paste here"] {
+        assert!(paste.iter().any(|p| p == t), "{t}: {paste:?}");
+    }
+    assert!(titles("copy").iter().any(|t| t == "Copy"));
+    assert!(titles("cut").iter().any(|t| t == "Cut to clipboard"));
+}
+
+#[test]
+fn a_paste_says_how_many_came_in_with_undo() {
+    use egui::accesskit::Role;
+    use flatcraft::ui::toasts::{ToastAction, UNDO, UNDO_PASTE_CARD};
+    let (_d, s, mut h, a) = rig();
+    let b = square_at(&s, 80.0);
+    select(&s, &[a, b]);
+    h.run_plan();
+    press(&mut h, Modifiers::COMMAND, Key::C);
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    assert_eq!(ids(&s).len(), 4);
+    assert_eq!(clipboard::pasted_text(2, false), "Pasted 2 objects.");
+    assert_eq!(clipboard::pasted_text(1, false), "Pasted 1 object.");
+    let t = app(&h)
+        .ui
+        .toasts
+        .iter()
+        .find(|t| t.text == clipboard::pasted_text(2, false))
+        .expect("the paste toast")
+        .clone();
+    let action = t.action.expect("an Undo");
+    assert!(matches!(action, ToastAction::Undo { .. }));
+    assert_eq!(action.card(), UNDO_PASTE_CARD);
+    // The notices sit at the bottom, the app bar's Undo at the top.
+    let at = h
+        .query_all_by_role_and_label(Role::Button, UNDO)
+        .map(|n| n.rect())
+        .max_by(|a, b| a.min.y.total_cmp(&b.min.y))
+        .expect("an Undo button");
+    click_point(&mut h, egui::pos2(at.center().x, at.center().y));
+    let mut left = ids(&s);
+    left.sort_unstable();
+    let mut want = vec![a, b];
+    want.sort_unstable();
+    assert_eq!(left, want);
+}
+
+#[test]
+fn a_paste_outside_the_view_says_how_to_find_it() {
+    let (_d, s, mut h, _) = rig();
+    press(&mut h, Modifiers::COMMAND, Key::C);
+    // Far away from the square.
+    known_view(&mut h, kurbo::Point::new(5000.0, 5000.0));
+    press(&mut h, CMD_SHIFT, Key::V);
+    assert_eq!(ids(&s).len(), 2);
+    let texts = toast_texts(&h);
+    assert!(
+        texts.contains(&clipboard::pasted_text(1, true)),
+        "{texts:?}"
+    );
+    assert_eq!(
+        clipboard::pasted_text(1, true),
+        "Pasted 1 object. They are outside the view: Zoom to fit shows them."
+    );
+}
+
+#[test]
+fn pasting_into_an_entered_group_adds_to_it() {
+    let (_d, s, mut h, a) = rig();
+    let b = square_at(&s, 80.0);
+    let c = square_at(&s, 160.0);
+    let g = s
+        .lock()
+        .unwrap()
+        .execute(
+            "object.group",
+            serde_json::json!({ "ids": [b, c] }),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap()["group_id"]
+        .as_u64()
+        .unwrap();
+    copy(&s, &[a]);
+    let doc_id = s.lock().unwrap().doc().id();
+    app_mut(&mut h).ui.prepare.entered = Some((doc_id, g));
+    select(&s, &[b]);
+    h.run_plan();
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    let pasted = selection(&s);
+    assert_eq!(pasted.len(), 1);
+    assert!(![a, b, c].contains(&pasted[0]));
+    let parent = s
+        .lock()
+        .unwrap()
+        .doc()
+        .document
+        .tree()
+        .parent(flatcraft_core::document::ObjectId(pasted[0]));
+    assert_eq!(parent.map(|p| p.0), Some(g));
+}
+
+#[test]
+fn copy_in_one_tab_pastes_in_another() {
+    let (_d, s, mut h, id) = rig();
+    let before = bounds(&s, id);
+    press(&mut h, Modifiers::COMMAND, Key::C);
+    s.lock()
+        .unwrap()
+        .execute(
+            "document.new",
+            serde_json::json!({}),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap();
+    h.run_plan();
+    assert!(ids(&s).is_empty());
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    let all = ids(&s);
+    assert_eq!(all.len(), 1);
+    let after = bounds(&s, all[0]);
+    for k in ["x0", "y0", "x1", "y1"] {
+        let (a, b) = (before[k].as_f64().unwrap(), after[k].as_f64().unwrap());
+        assert!((a - b).abs() < 1e-6, "{k}: {a} {b}");
+    }
+}
+
+#[test]
+fn the_clipboard_keys_outside_prepare_say_to_switch() {
+    let (_d, s, mut h, id) = rig();
+    copy(&s, &[id]);
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Cut;
+    h.run_plan();
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    assert_eq!(ids(&s), vec![id]);
+    let t = app(&h)
+        .ui
+        .toasts
+        .iter()
+        .find(|t| t.text == clipboard::ONLY_IN_PREPARE)
+        .expect("the notice");
+    assert_eq!(t.kind, flatcraft::ui::toasts::ToastKind::Info);
+}

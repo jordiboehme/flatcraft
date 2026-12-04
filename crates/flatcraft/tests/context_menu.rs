@@ -162,7 +162,7 @@ fn name(item: Item) -> String {
     }
 }
 
-const ALL: [Item; 38] = [
+const ALL: [Item; 43] = [
     Item::Duplicate,
     Item::Copies,
     Item::Offset,
@@ -196,6 +196,11 @@ const ALL: [Item; 38] = [
     Item::CopySourcePath,
     Item::UnlinkFile,
     Item::ExportSelected,
+    Item::CutToClipboard,
+    Item::CopyToClipboard,
+    Item::Paste,
+    Item::PasteInPlace,
+    Item::PasteHere,
     Item::Delete,
     Item::Import,
     Item::SelectAll,
@@ -211,11 +216,19 @@ fn shown(h: &AppHarness) -> Vec<Item> {
         .filter(|n| n.accesskit_node().role() == Role::Button)
         .filter_map(|n| n.accesskit_node().label())
         .collect();
+    // The exact name first, else the longest label the entry starts with
+    // ("Paste in place" is no "Paste", "Cut again" no "Cut").
     labels
         .iter()
         .map(|l| {
-            *ALL.iter()
-                .find(|i| &name(**i) == l || l.starts_with(&format!("{} ", i.label())))
+            ALL.iter()
+                .find(|i| &name(**i) == l)
+                .or_else(|| {
+                    ALL.iter()
+                        .filter(|i| l.starts_with(&format!("{} ", i.label())))
+                        .max_by_key(|i| i.label().len())
+                })
+                .copied()
                 .unwrap_or_else(|| panic!("unknown menu entry {l:?}"))
         })
         .collect()
@@ -396,6 +409,9 @@ fn the_menu_of_one_object() {
             PickKeep,
             Rename,
             ExportSelected,
+            CutToClipboard,
+            CopyToClipboard,
+            Paste,
             Delete
         ]
     );
@@ -411,7 +427,8 @@ fn the_menu_of_one_object() {
             BringToFront,
             BringForward,
             SendBackward,
-            SendToBack
+            SendToBack,
+            Paste
         ]
     );
 }
@@ -486,6 +503,9 @@ fn the_menu_of_two_objects() {
             PickKeep,
             Rename,
             ExportSelected,
+            CutToClipboard,
+            CopyToClipboard,
+            Paste,
             Delete
         ]
     );
@@ -501,7 +521,8 @@ fn the_menu_of_two_objects() {
             BringForward,
             SendBackward,
             SendToBack,
-            Rename
+            Rename,
+            Paste
         ]
     );
 }
@@ -530,7 +551,8 @@ fn the_menu_of_three_objects_adds_distribute() {
             BringForward,
             SendBackward,
             SendToBack,
-            Rename
+            Rename,
+            Paste
         ]
     );
 }
@@ -628,16 +650,22 @@ fn link_copies_is_offered_for_copies_of_one_source() {
 fn the_menu_of_the_empty_mat() {
     let mut r = rig(2);
     right_click(&mut r.h, at_mm(&r.view, 200.0, 120.0));
-    assert_eq!(r.items(), vec![Import, SelectAll, ArrangeOnce, ZoomToFit]);
-    assert!(dimmed_items(&r.h).is_empty());
+    let pastes = [Paste, PasteHere, PasteInPlace];
+    let rest = [Import, SelectAll, ArrangeOnce, ZoomToFit];
+    assert_eq!(r.items(), [&pastes[..], &rest[..]].concat());
+    // Nothing copied yet: the Pastes wait.
+    assert_eq!(dimmed_items(&r.h), pastes.to_vec());
     // No objects: nothing to select or arrange, so those are dimmed.
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, session(&dir), false);
     to_prepare(&mut h);
     let rect = app(&h).ui.prepare.canvas_rect;
     right_click(&mut h, rect.center());
-    assert_eq!(shown(&h), vec![Import, SelectAll, ArrangeOnce, ZoomToFit]);
-    assert_eq!(dimmed_items(&h), vec![SelectAll, ArrangeOnce]);
+    assert_eq!(shown(&h), [&pastes[..], &rest[..]].concat());
+    assert_eq!(
+        dimmed_items(&h),
+        vec![Paste, PasteHere, PasteInPlace, SelectAll, ArrangeOnce]
+    );
 }
 
 #[test]
@@ -1245,4 +1273,38 @@ fn bring_to_front_in_the_menu_moves_the_object_in_one_step() {
             .collect();
     assert_eq!(order, [r.ids[1], r.ids[0]]);
     assert_eq!(undo_len(&r.s), before + 1);
+}
+
+// ------------------------------------------------------------ clipboard
+
+fn snapshot(h: &mut AppHarness) -> flatcraft::ui::prepare::Snapshot {
+    let ctx = h.ctx.clone();
+    flatcraft::ui::prepare::snapshot(app_mut(h), &ctx)
+}
+
+#[test]
+fn the_object_menu_has_cut_copy_and_paste() {
+    let mut r = rig(1);
+    let snap = snapshot(&mut r.h);
+    let groups = flatcraft::ui::context_menu::items(&snap, &app(&r.h).ui.prepare, &[r.ids[0]]);
+    let at = groups
+        .iter()
+        .position(|g| g == &vec![CutToClipboard, CopyToClipboard, Paste])
+        .expect("the clipboard group");
+    assert_eq!(groups[at + 1], vec![Delete]);
+    assert_eq!(at + 2, groups.len());
+    // The menu says plain Cut next to Copy and Paste, as the Edit menu.
+    assert_eq!(CutToClipboard.label(), "Cut");
+    assert_eq!(CutToClipboard.text(&snap, &[r.ids[0]]), "Cut");
+    // Paste here has no key.
+    assert_eq!(PasteHere.hint(), None);
+    assert!(Paste.hint().is_some());
+}
+
+#[test]
+fn the_empty_mat_menu_starts_with_the_pastes() {
+    let mut r = rig(1);
+    let snap = snapshot(&mut r.h);
+    let groups = flatcraft::ui::context_menu::items(&snap, &app(&r.h).ui.prepare, &[]);
+    assert_eq!(groups[0], vec![Paste, PasteHere, PasteInPlace]);
 }

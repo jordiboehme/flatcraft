@@ -27,6 +27,20 @@ pub const INSIDE: &str = "Cut, copy and paste work on whole objects. Leave the o
 pub const PASTE_HERE_NEEDS_A_SPOT: &str =
     "Right-click the mat where the objects should go, then pick Paste here.";
 
+/// The toast after a paste of `n` objects; `off_view` when none of them
+/// is in the view, so it says how to find them.
+pub fn pasted_text(n: usize, off_view: bool) -> String {
+    let mut text = if n == 1 {
+        "Pasted 1 object.".to_string()
+    } else {
+        format!("Pasted {n} objects.")
+    };
+    if off_view {
+        text.push_str(" They are outside the view: Zoom to fit shows them.");
+    }
+    text
+}
+
 /// The `object.paste` of a Paste: where the objects were (or a step aside),
 /// exactly there (`in_place`), or with their top-left at `at_mm`. Inside a
 /// group the person entered, the pasted objects join that group.

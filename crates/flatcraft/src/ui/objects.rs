@@ -940,6 +940,7 @@ fn group_row(
     }
     if row.secondary_clicked() {
         st.context = Some(context_menu::target(snap, Some(leaves.clone()), actions));
+        st.context_at_mm = None;
     }
     row.context_menu(|ui| context_menu::show(ui, snap, st, actions));
 }
@@ -1150,6 +1151,7 @@ fn object_row(
     }
     if row.secondary_clicked() {
         st.context = Some(context_menu::target(snap, Some(vec![o.id]), actions));
+        st.context_at_mm = None;
     }
     row.context_menu(|ui| context_menu::show(ui, snap, st, actions));
 }

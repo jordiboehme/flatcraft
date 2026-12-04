@@ -429,6 +429,9 @@ pub struct PrepareState {
     pub popup_was_open: bool,
     /// The objects the open context menu works on (see `context_menu`).
     pub context: Option<Vec<u64>>,
+    /// Where on the mat (mm) the open context menu was opened: the point
+    /// of Paste here. `None` for a menu of the Objects panel.
+    pub context_at_mm: Option<[f64; 2]>,
     /// The group the person went into (double-click or Cmd-click on a
     /// member), with its document: clicks then pick its members one by
     /// one. Escape or a click outside it leaves it (see `canvas::pick`).
@@ -673,6 +676,7 @@ impl Default for PrepareState {
             text_focus_elsewhere: false,
             popup_was_open: false,
             context: None,
+            context_at_mm: None,
             entered: None,
             inside: None,
             inside_view: None,

@@ -49,6 +49,9 @@ pub const UNDO_RESET_CARD: &str = "Takes back this step, with the shape changes 
 pub const UNDO_MATERIAL_CARD: &str =
     "Takes back the material change, with the values you set by hand.";
 
+/// The hover card of [`UNDO`] on the notice of a paste.
+pub const UNDO_PASTE_CARD: &str = "Takes the pasted objects away again.";
+
 /// What the button of a toast does.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ToastAction {

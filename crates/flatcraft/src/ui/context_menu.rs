@@ -73,6 +73,14 @@ pub enum Item {
     UnlinkFile,
     /// Export the objects' cut shapes (the Export dialog on the selection).
     ExportSelected,
+    /// Cut to the clipboard; the menu says plain "Cut" next to Copy and
+    /// Paste, as the Edit menu does.
+    CutToClipboard,
+    CopyToClipboard,
+    Paste,
+    PasteInPlace,
+    /// Pastes with the top-left at the point of the right-click.
+    PasteHere,
     Delete,
     // The empty mat.
     Import,
@@ -101,6 +109,11 @@ impl Item {
             Item::BringForward => Act::Order(ReorderTo::Forward),
             Item::SendBackward => Act::Order(ReorderTo::Backward),
             Item::SendToBack => Act::Order(ReorderTo::Back),
+            Item::CutToClipboard => Act::CutToClipboard,
+            Item::CopyToClipboard => Act::CopyToClipboard,
+            Item::Paste => Act::Paste,
+            Item::PasteInPlace => Act::PasteInPlace,
+            Item::PasteHere => Act::PasteHere,
             Item::Delete => Act::Delete,
             Item::Import => Act::Import,
             Item::ArrangeOnce => Act::ArrangeOnce,
@@ -110,8 +123,12 @@ impl Item {
         Some(tools::by_act(act))
     }
 
-    /// Its text: the table's title for a ribbon action.
+    /// Its text: the table's title for a ribbon action, but plain "Cut"
+    /// next to Copy and Paste.
     pub fn label(self) -> &'static str {
+        if self == Item::CutToClipboard {
+            return CUT;
+        }
         if let Some(t) = self.tool() {
             return t.title;
         }
@@ -187,6 +204,7 @@ impl Item {
     /// ("Remove 2 objects from group").
     pub fn text(self, snap: &Snapshot, ids: &[u64]) -> String {
         match self.tool() {
+            Some(_) if self == Item::CutToClipboard => CUT.to_string(),
             Some(t) => t.live_title(snap, ids),
             None => self.label().to_string(),
         }
@@ -249,10 +267,18 @@ impl Item {
                 .then_some(NO_FILE_TO_UNLINK),
             Item::ExportSelected => super::export_dialog::selected_why(snap, ids),
             Item::PickKeep => super::keep_pick::why_not(snap, ids),
+            // With the point of a canvas right-click it waits for what
+            // Paste waits for.
+            Item::PasteHere if st.context_at_mm.is_some() => {
+                tools::by_act(Act::Paste).blocked_for(snap, ids)
+            }
             _ => self.tool()?.blocked_for(snap, ids),
         }
     }
 }
+
+/// The text of Cut in the menu.
+const CUT: &str = "Cut";
 
 /// The objects of `ids` that are linked to a file.
 pub fn linked_ids(snap: &Snapshot, ids: &[u64]) -> Vec<u64> {
@@ -346,12 +372,15 @@ pub fn items(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Vec<Item>> 
     let n = objs.len();
     let mut groups: Vec<Vec<Item>> = Vec::new();
     if n == 0 {
-        return vec![vec![
-            Item::Import,
-            Item::SelectAll,
-            Item::ArrangeOnce,
-            Item::ZoomToFit,
-        ]];
+        return vec![
+            vec![Item::Paste, Item::PasteHere, Item::PasteInPlace],
+            vec![
+                Item::Import,
+                Item::SelectAll,
+                Item::ArrangeOnce,
+                Item::ZoomToFit,
+            ],
+        ];
     }
 
     let mut g = vec![
@@ -420,6 +449,11 @@ pub fn items(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Vec<Item>> 
     groups.push(g);
 
     groups.push(vec![Item::ExportSelected]);
+    groups.push(vec![
+        Item::CutToClipboard,
+        Item::CopyToClipboard,
+        Item::Paste,
+    ]);
     groups.push(vec![Item::Delete]);
     groups.retain(|g| !g.is_empty());
     groups
@@ -502,7 +536,7 @@ fn draw(
     }
     let r = ui.add_enabled(why.is_none(), button);
     let title = match (item, item.tool()) {
-        (Item::Ungroup, _) => text,
+        (Item::Ungroup | Item::CutToClipboard, _) => text,
         (_, Some(t)) => t.card_title(snap),
         (_, None) => item.label().to_string(),
     };
@@ -649,6 +683,20 @@ pub fn run_item(
             ));
         }
         Item::ExportSelected => actions.push(Action::ExportDialog { doc_id }),
+        Item::CutToClipboard => {
+            actions.push(Action::run(doc_id, "object.cut", json!({ "ids": named })))
+        }
+        Item::CopyToClipboard => {
+            actions.push(Action::run(doc_id, "object.copy", json!({ "ids": named })))
+        }
+        Item::Paste => actions.push(super::clipboard::paste_action(snap, st, false, None)),
+        Item::PasteInPlace => actions.push(super::clipboard::paste_action(snap, st, true, None)),
+        Item::PasteHere => {
+            let Some(at) = st.context_at_mm else {
+                return false;
+            };
+            actions.push(super::clipboard::paste_action(snap, st, false, Some(at)));
+        }
         Item::Delete => actions.extend(ribbon::delete_action(snap, &named)),
         Item::Import => actions.push(Action::Import { doc_id }),
         Item::SelectAll => {
