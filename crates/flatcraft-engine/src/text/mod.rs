@@ -1,8 +1,10 @@
 //! Text objects: words set in a font become the cut geometry and a
 //! paths-only `text.svg` source, placed so the alignment point of the first
-//! baseline stays where it is on the mat.
+//! baseline stays where it is on the mat. Single-line pen fonts are
+//! found by the shape of their letters (see [`scan`] for all faces).
 
 mod build;
+pub mod scan;
 
 use std::fmt::Write as _;
 
@@ -14,6 +16,7 @@ use kurbo::{Affine, Point, Rect, Vec2};
 pub use build::build;
 #[cfg(feature = "build-counters")]
 pub use build::build_cache_misses;
+pub(crate) use build::face_is_single_line;
 
 use crate::offset::num;
 
@@ -30,6 +33,7 @@ pub const NO_SUCH_FONT: &str =
 pub const STILL_LOOKING: &str =
     "FlatCraft is still looking for the fonts on this computer. Try again in a moment.";
 pub const TEXT_CUT_FIXED: &str = "A text is cut once along the edge of each letter, so its strokes and stroke threshold stay as they are. Its cut mode and overcut_mm work.";
+pub const SINGLE_LINE_OUTLINE: &str = "This is a single-line font: its letters have no inside, so Outline cuts along the strokes. Pick a filled font to cut letters out.";
 pub const FONT_MISSING: &str = "This text uses {font}, which is not installed on this computer. It still cuts and moves as it is. To change its words or settings, install the font, or pick another font for it.";
 
 /// What a build found out about the words.

@@ -1,12 +1,12 @@
-//! Text objects: `object.text`, `object.set_text`, and the `text` block of
-//! `document.state`.
+//! Text objects: `object.text`, `object.set_text`, the `text` block of
+//! `document.state`, and `fonts.list`.
 
 use std::sync::Arc;
 
 use flatcraft_core::document::{CutOptions, KeepMode, Object, ObjectId, Source};
 use flatcraft_core::text::{self as core_text, Align, Draw, FontId, Text, Trim};
 use flatcraft_core::transform::Transform;
-use flatcraft_import::text::library::{Face, FontLibrary, Lookup};
+use flatcraft_import::text::library::{Face, FontLibrary, LoadState, Lookup};
 use kurbo::{Point, Rect};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -14,8 +14,9 @@ use serde_json::{Value, json};
 use super::{command, object_mut};
 use crate::session::{CommandError, Origin, Session};
 use crate::text::{
-    self, EMPTY_WORDS, FONT_MISSING, NO_GLYPHS, NO_SUCH_FONT, NOT_A_TEXT, STILL_LOOKING,
-    TOO_MANY_CHARS, TextDefaults, font_name, snap_size, snap_spacing,
+    self, Built, EMPTY_WORDS, FONT_MISSING, NO_GLYPHS, NO_SUCH_FONT, NOT_A_TEXT,
+    SINGLE_LINE_OUTLINE, STILL_LOOKING, TOO_MANY_CHARS, TextDefaults, font_name, snap_size,
+    snap_spacing,
 };
 
 // ---------------------------------------------------------------- params
@@ -292,13 +293,19 @@ fn run_text(s: &mut Session, p: TextParams, _: Origin) -> Result<Value, CommandE
         ),
         line_spacing: p.line_spacing.unwrap_or(d.line_spacing),
         align: p.align.map_or(d.align, Align::from),
-        draw: p.draw.map_or(d.draw, Draw::from),
+        // A single-line pen font starts on Centre line.
+        draw: match p.draw {
+            Some(draw) => draw.into(),
+            None if text::face_is_single_line(&face) => Draw::CentreLine,
+            None => d.draw,
+        },
         join_letters: p.join_letters.unwrap_or(d.join_letters),
         trim: p.trim_branches.map_or(d.trim, Trim::from),
         ..core_text::new_text(words, face.id.clone(), size_mm)
     };
     check_text(&t)?;
     let defaults = TextDefaults::of(&t);
+    let draw = t.draw;
     let name = core_text::auto_name(&t.string);
     let mut o = empty_object(ObjectId(0), name, Point::new(p.at.x, p.at.y));
     let built = text::build(&mut o, t, &face).map_err(CommandError::Failed)?;
@@ -320,11 +327,24 @@ fn run_text(s: &mut Session, p: TextParams, _: Origin) -> Result<Value, CommandE
         s.coalesce_with(key, vec![id]);
     }
     s.last_text = Some(defaults);
-    Ok(json!({
-        "id": id.0,
-        "missing_chars": chars_json(&built.missing_chars),
-        "wide_letters": built.wide_letters,
-    }))
+    Ok(with_note(
+        json!({
+            "id": id.0,
+            "missing_chars": chars_json(&built.missing_chars),
+            "wide_letters": built.wide_letters,
+        }),
+        built.single_line,
+        draw,
+    ))
+}
+
+/// Adds the `note` about Outline with a single-line font to a reply,
+/// when it applies.
+fn with_note(mut reply: Value, single_line: bool, draw: Draw) -> Value {
+    if single_line && draw == Draw::Outline {
+        reply["note"] = SINGLE_LINE_OUTLINE.into();
+    }
+    reply
 }
 
 command!(
@@ -334,7 +354,7 @@ command!(
     mutates: true,
     params: TextParams,
     run: run_text,
-    description: "Makes a text object: words set in a font installed on this computer, cut around its letters (draw outline) or drawn along their middle (draw centre_line). The letters' outlines are saved in the project as its source (text.svg, paths only), never the font, so the project opens and cuts on any computer; while the font is installed the words, font and settings can still be changed with object.set_text. object.text_to_paths makes it a plain object, and fonts.list names the fonts. Parameters: text (the words; lines are split by a line break; at most 2000 characters; a Windows or old Mac line end becomes a line break and a tab becomes a space before anything else), font ({postscript_name} or {family, style}, as fonts.list names them), size_mm (the height of a capital letter, from the font's cap height, in mm, 1 to 500), letter_spacing_mm (extra space after every letter in mm, from minus to plus the size; never added inside the joins of Arabic and other joining scripts), line_spacing (a factor of the font's line height, 0.5 to 3), align (left, centre or right: how the lines line up at at), draw (outline or centre_line), join_letters (true: touching letters of a line are united into one shape; false: every letter is cut on its own), trim_branches (\"auto\" or a percentage of the size, 1 to 50: how much a centre line's short branches are trimmed) and at ({x, y} in mm, required: the alignment point of the first baseline on the mat, its left end, middle or right end by align; the origin is the 0,0 of the grid printed on the mat, x right, y down). Every setting left out is the one of the last text made or changed in this session, else IBM Plex Sans SemiBold, 10 mm, letter spacing 0, line spacing 1, left, outline, join_letters true and trim_branches auto. The new object is named after the first line of its words and selected; it is cut with Object outlines. Refused: blank words (\"Type at least one character.\"), more than 2000 characters (\"A text holds at most 2000 characters.\"), words of which the font has no letter at all (\"None of these characters is in <family> <style>.\", naming the font used), a font that is not installed (\"No installed font is called {name}. fonts.list names the fonts on this computer.\"), a font while FlatCraft is still looking for the fonts on this computer (\"FlatCraft is still looking for the fonts on this computer. Try again in a moment.\": try again) and values out of range. With coalesce_key, a run of object.text, object.set_text and object.delete on this one text with the same key joins one undo step. Returns {id, missing_chars: [character] (the characters the font has no letter for, each once, in order: they keep their room but are not cut), wide_letters (letters too bold for a centre line, drawn around their edge)}.",
+    description: "Makes a text object: words set in a font installed on this computer, cut around its letters (draw outline) or drawn along their middle (draw centre_line). The letters' outlines are saved in the project as its source (text.svg, paths only), never the font, so the project opens and cuts on any computer; while the font is installed the words, font and settings can still be changed with object.set_text. object.text_to_paths makes it a plain object, and fonts.list names the fonts. Parameters: text (the words; lines are split by a line break; at most 2000 characters; a Windows or old Mac line end becomes a line break and a tab becomes a space before anything else), font ({postscript_name} or {family, style}, as fonts.list names them), size_mm (the height of a capital letter, from the font's cap height, in mm, 1 to 500), letter_spacing_mm (extra space after every letter in mm, from minus to plus the size; never added inside the joins of Arabic and other joining scripts), line_spacing (a factor of the font's line height, 0.5 to 3), align (left, centre or right: how the lines line up at at), draw (outline or centre_line; a single-line pen font, whose letters are single strokes, starts on centre_line when draw is left out), join_letters (true: touching letters of a line are united into one shape; false: every letter is cut on its own), trim_branches (\"auto\" or a percentage of the size, 1 to 50: how much a centre line's short branches are trimmed) and at ({x, y} in mm, required: the alignment point of the first baseline on the mat, its left end, middle or right end by align; the origin is the 0,0 of the grid printed on the mat, x right, y down). Every other setting left out is the one of the last text made or changed in this session, else IBM Plex Sans SemiBold, 10 mm, letter spacing 0, line spacing 1, left, outline, join_letters true and trim_branches auto. The new object is named after the first line of its words and selected; it is cut with Object outlines. Refused: blank words (\"Type at least one character.\"), more than 2000 characters (\"A text holds at most 2000 characters.\"), words of which the font has no letter at all (\"None of these characters is in <family> <style>.\", naming the font used), a font that is not installed (\"No installed font is called {name}. fonts.list names the fonts on this computer.\"), a font while FlatCraft is still looking for the fonts on this computer (\"FlatCraft is still looking for the fonts on this computer. Try again in a moment.\": try again) and values out of range. With coalesce_key, a run of object.text, object.set_text and object.delete on this one text with the same key joins one undo step. Returns {id, missing_chars: [character] (the characters the font has no letter for, each once, in order: they keep their room but are not cut), wide_letters (letters too bold for a centre line, drawn around their edge)}, plus note when draw is outline in a single-line font (\"This is a single-line font: its letters have no inside, so Outline cuts along the strokes. Pick a filled font to cut letters out.\"): such a font is cut along its strokes either way, each stroke once.",
 );
 
 // ---------------------------------------------------------------- object.set_text
@@ -448,11 +468,15 @@ fn run_set_text(s: &mut Session, p: SetTextParams, _: Origin) -> Result<Value, C
     if t == old {
         // Nothing to change: the document stays untouched, so no step is
         // recorded and a burst of typing goes on.
-        return Ok(json!({
-            "id": p.id,
-            "missing_chars": chars_json(&old.missing_chars),
-            "wide_letters": old.wide_letters,
-        }));
+        return Ok(with_note(
+            json!({
+                "id": p.id,
+                "missing_chars": chars_json(&old.missing_chars),
+                "wide_letters": old.wide_letters,
+            }),
+            old.single_line,
+            old.draw,
+        ));
     }
     let face = match new_face {
         Some(face) => face,
@@ -467,6 +491,7 @@ fn run_set_text(s: &mut Session, p: SetTextParams, _: Origin) -> Result<Value, C
         },
     };
     let defaults = defaults_after(s.text_defaults(), &p, &t);
+    let draw = t.draw;
     let (old_name, new_name) = (
         core_text::auto_name(&old.string),
         core_text::auto_name(&t.string),
@@ -501,11 +526,21 @@ fn run_set_text(s: &mut Session, p: SetTextParams, _: Origin) -> Result<Value, C
         s.coalesce_with(key, vec![id]);
     }
     s.last_text = Some(defaults);
-    Ok(json!({
-        "id": p.id,
-        "missing_chars": chars_json(&built.missing_chars),
-        "wide_letters": built.wide_letters,
-    }))
+    let Built {
+        missing_chars,
+        wide_letters,
+        single_line,
+        ..
+    } = built;
+    Ok(with_note(
+        json!({
+            "id": p.id,
+            "missing_chars": chars_json(&missing_chars),
+            "wide_letters": wide_letters,
+        }),
+        single_line,
+        draw,
+    ))
 }
 
 command!(
@@ -515,7 +550,69 @@ command!(
     mutates: true,
     params: SetTextParams,
     run: run_set_text,
-    description: "Changes a text object made with object.text: its words, font, size or settings. Parameters: id (the text), and any of text, font, size_mm, letter_spacing_mm, line_spacing, align, draw, join_letters and trim_branches, with the meanings and ranges of object.text; what is left out stays. A Windows or old Mac line end becomes a line break and a tab becomes a space. Blank words and words the font has no letter for are kept (the window passes through them while typing). The alignment point of the first baseline stays where it is on the mat, so a new align moves the words around that point. Linked copies change too, and each keeps its own alignment point in its place; in an Auto-copy group (see group.auto_copy) the group places its copies again when the letters' size changes. The name follows the words (the first line, at most 24 characters) while it is still the name the old words gave; a name the person gave stays. Values equal to the text's own change nothing and record no undo step. Refused: an object that is not a text (\"{id} is not a text\"), more than 2000 characters (\"A text holds at most 2000 characters.\"), values out of range, a new font that is not installed (\"No installed font is called {name}. fonts.list names the fonts on this computer.\"), any change while the text's font is not installed on this computer (\"This text uses <family> <style>, which is not installed on this computer. It still cuts and moves as it is. To change its words or settings, install the font, or pick another font for it.\"; a new font that is installed is the way out: it sets the saved words in that font) and a font while FlatCraft is still looking for the fonts on this computer (\"FlatCraft is still looking for the fonts on this computer. Try again in a moment.\": try again). With coalesce_key, a run of object.text, object.set_text and object.delete on this one text with the same key joins one undo step. Returns {id, missing_chars: [character], wide_letters}, as object.text does.",
+    description: "Changes a text object made with object.text: its words, font, size or settings. Parameters: id (the text), and any of text, font, size_mm, letter_spacing_mm, line_spacing, align, draw, join_letters and trim_branches, with the meanings and ranges of object.text; what is left out stays. A Windows or old Mac line end becomes a line break and a tab becomes a space. Blank words and words the font has no letter for are kept (the window passes through them while typing). The alignment point of the first baseline stays where it is on the mat, so a new align moves the words around that point. Linked copies change too, and each keeps its own alignment point in its place; in an Auto-copy group (see group.auto_copy) the group places its copies again when the letters' size changes. The name follows the words (the first line, at most 24 characters) while it is still the name the old words gave; a name the person gave stays. Values equal to the text's own change nothing and record no undo step. Refused: an object that is not a text (\"{id} is not a text\"), more than 2000 characters (\"A text holds at most 2000 characters.\"), values out of range, a new font that is not installed (\"No installed font is called {name}. fonts.list names the fonts on this computer.\"), any change while the text's font is not installed on this computer (\"This text uses <family> <style>, which is not installed on this computer. It still cuts and moves as it is. To change its words or settings, install the font, or pick another font for it.\"; a new font that is installed is the way out: it sets the saved words in that font) and a font while FlatCraft is still looking for the fonts on this computer (\"FlatCraft is still looking for the fonts on this computer. Try again in a moment.\": try again). With coalesce_key, a run of object.text, object.set_text and object.delete on this one text with the same key joins one undo step. Returns {id, missing_chars: [character], wide_letters}, plus note for outline in a single-line font, as object.text does.",
+);
+
+// ---------------------------------------------------------------- fonts.list
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FontsListParams {
+    /// Only the families whose name holds this, case ignored, such as "plex" or "mono".
+    pub query: Option<String>,
+    /// Only the styles found to be single-line pen fonts so far. Default false.
+    pub single_line_only: Option<bool>,
+}
+
+fn run_fonts_list(s: &mut Session, p: FontsListParams, _: Origin) -> Result<Value, CommandError> {
+    let lib = s.fonts();
+    let scan = s.font_scan();
+    let query = p.query.as_deref().map(str::to_lowercase);
+    let only = p.single_line_only.unwrap_or(false);
+    let mut families = Vec::new();
+    for family in lib.families_now().iter() {
+        if query
+            .as_deref()
+            .is_some_and(|q| !family.name.to_lowercase().contains(q))
+        {
+            continue;
+        }
+        let styles: Vec<Value> = family
+            .styles
+            .iter()
+            .filter_map(|style| {
+                let single_line = scan.single_line(&style.id);
+                (!only || single_line == Some(true)).then(|| {
+                    json!({
+                        "style": style.id.style,
+                        "postscript_name": style.id.postscript_name,
+                        "weight": style.id.weight,
+                        "italic": style.id.italic,
+                        "single_line": single_line,
+                    })
+                })
+            })
+            .collect();
+        if !styles.is_empty() {
+            families.push(json!({ "family": family.name, "styles": styles }));
+        }
+    }
+    let (done, of) = scan.progress();
+    Ok(json!({
+        "families": families,
+        "loading": lib.state() == LoadState::Loading || !scan.is_done(),
+        "scan": { "done": done, "of": of },
+    }))
+}
+
+command!(
+    FontsList,
+    id: "fonts.list",
+    title: "Fonts",
+    mutates: false,
+    params: FontsListParams,
+    run: run_fonts_list,
+    description: "Lists the fonts a text can be set in: the fonts installed on this computer and the IBM Plex Sans faces FlatCraft ships, by family, sorted by name. Never waits: while FlatCraft is still looking for the fonts on this computer, or still checking which of them are single-line pen fonts, it lists what it has with loading true; call it again a moment later for the rest. Parameters: query (only families whose name holds it, case ignored) and single_line_only (only the styles found to be single-line pen fonts so far: fonts whose letters are single strokes, made for pens and engraving, found by the shape of their letters; a text in one starts on draw centre_line). Returns {families: [{family, styles: [{style, postscript_name, weight, italic, single_line: true, false or null (not checked yet)}]}], loading, scan: {done, of} (how many styles are checked for single strokes, of how many; 0 of 0 while the fonts are still loading)}. Give object.text and object.set_text a font as {postscript_name} or {family, style} from this list.",
 );
 
 // ---------------------------------------------------------------- document.state

@@ -10,8 +10,11 @@ use std::sync::Arc;
 use flatcraft_core::document::{Object, Source, StrokeMode};
 use flatcraft_core::geometry::bounds;
 use flatcraft_core::text::{Align, Draw, Text, Trim};
-use flatcraft_import::text::layout::{Layout, Settings, layout, pitch, placed_outline};
+use flatcraft_import::text::layout::{
+    Layout, Settings, glyph_outline, layout, pitch, placed_outline,
+};
 use flatcraft_import::text::library::{Face, FaceKey};
+use flatcraft_import::text::single_line::{fold, is_single_line};
 use i_overlay::core::overlay_rule::OverlayRule;
 use kurbo::{PathEl, Point, Rect, Vec2};
 
@@ -29,12 +32,13 @@ const MARGIN_MM: f64 = 1.0;
 /// source and its page frame, with `t` and its findings stored. The
 /// alignment point of the first baseline stays where it was on the mat
 /// (for an object that was no text yet: its local 0,0). Its strokes are
-/// always cut along their middle. Single-line faces
-/// and centre lines are built as outlines for now.
+/// always cut along their middle. A single-line face gives its folded
+/// strokes, drawn once, whatever `t.draw` says. Centre lines of other
+/// faces are built as outlines for now.
 pub fn build(o: &mut Object, mut t: Text, face: &Face) -> Result<Built, String> {
     let anchor = anchor_on_mat(o);
-    let (mut rings, missing_chars) = text_rings(face, &t);
-    let lines: Vec<Contour> = Vec::new();
+    let single_line = face_is_single_line(face);
+    let (mut rings, mut lines, missing_chars) = text_paths(face, &t, single_line);
 
     // The page starts 1 mm above and left of the ink; the layout's 0,0
     // sits at `-origin` on it.
@@ -51,7 +55,7 @@ pub fn build(o: &mut Object, mut t: Text, face: &Face) -> Result<Built, String> 
         ),
         None => (Vec2::ZERO, Rect::new(0.0, 0.0, 1.0, 1.0)),
     };
-    for ring in &mut rings {
+    for ring in rings.iter_mut().chain(lines.iter_mut()) {
         for p in ring.iter_mut() {
             *p = [p[0] - origin.x, p[1] - origin.y];
         }
@@ -67,7 +71,7 @@ pub fn build(o: &mut Object, mut t: Text, face: &Face) -> Result<Built, String> 
     let built = Built {
         missing_chars,
         wide_letters: 0,
-        single_line: false,
+        single_line,
         has_paths: !rings.is_empty() || !lines.is_empty(),
     };
     t.baseline = [-origin.x, -origin.y];
@@ -89,35 +93,50 @@ pub fn build(o: &mut Object, mut t: Text, face: &Face) -> Result<Built, String> 
     Ok(built)
 }
 
-/// The rings of every line of `t`, in the layout's mm, and the characters
-/// the font has no letter for, each once, in order of first use. Each line
-/// is laid out on its own (as the whole text would lay it out: lines never
-/// touch each other's shaping) and placed at its baseline.
-fn text_rings(face: &Face, t: &Text) -> (Vec<Contour>, Vec<char>) {
+thread_local! {
+    static SINGLE_LINE: RefCell<HashMap<FaceKey, bool>> = RefCell::default();
+}
+
+/// [`is_single_line`] of `face`, asked once per face and thread.
+pub(crate) fn face_is_single_line(face: &Face) -> bool {
+    if let Some(known) = SINGLE_LINE.with(|c| c.borrow().get(&face.key).copied()) {
+        return known;
+    }
+    let answer = is_single_line(face);
+    SINGLE_LINE.with(|c| c.borrow_mut().insert(face.key, answer));
+    answer
+}
+
+/// The rings and open lines of every line of `t`, in the layout's mm, and
+/// the characters the font has no letter for, each once, in order of first
+/// use. Each line is laid out on its own (as the whole text would lay it
+/// out: lines never touch each other's shaping) and placed at its
+/// baseline.
+fn text_paths(face: &Face, t: &Text, single_line: bool) -> (Vec<Contour>, Vec<Contour>, Vec<char>) {
     let pitch = pitch(face, t.size_mm, t.line_spacing);
     let mut rings = Vec::new();
+    let mut lines = Vec::new();
     let mut missing: Vec<char> = Vec::new();
     for (index, words) in t.string.split('\n').enumerate() {
-        let shaped = shaped_line(face, t, words);
+        let shaped = shaped_line(face, t, words, single_line);
         let dy = index as f64 * pitch;
-        rings.extend(
-            shaped
-                .rings
-                .iter()
-                .map(|ring| ring.iter().map(|p| [p[0], p[1] + dy]).collect::<Contour>()),
-        );
+        let down = |c: &Contour| c.iter().map(|p| [p[0], p[1] + dy]).collect::<Contour>();
+        rings.extend(shaped.rings.iter().map(down));
+        lines.extend(shaped.lines.iter().map(down));
         for c in &shaped.missing {
             if !missing.contains(c) {
                 missing.push(*c);
             }
         }
     }
-    (rings, missing)
+    (rings, lines, missing)
 }
 
 /// One line laid out on its own, its baseline at y = 0.
 struct LineShape {
     rings: Vec<Contour>,
+    /// Open polylines, and closed loops with their first point repeated.
+    lines: Vec<Contour>,
     missing: Vec<char>,
 }
 
@@ -220,7 +239,7 @@ pub fn build_cache_misses() -> u64 {
 }
 
 /// The line `words` of `t`, from the cache or laid out now.
-fn shaped_line(face: &Face, t: &Text, words: &str) -> Rc<LineShape> {
+fn shaped_line(face: &Face, t: &Text, words: &str, single_line: bool) -> Rc<LineShape> {
     let key = LineKey::new(face, t, words);
     if let Some(found) = LINES.with(|c| c.borrow_mut().get(&key)) {
         return found;
@@ -237,8 +256,14 @@ fn shaped_line(face: &Face, t: &Text, words: &str) -> Rc<LineShape> {
             align: t.align,
         },
     );
+    let (rings, lines) = if single_line {
+        (Vec::new(), stroke_lines(face, &l))
+    } else {
+        (outline_rings(face, &l, t.join_letters), Vec::new())
+    };
     let shape = Rc::new(LineShape {
-        rings: outline_rings(face, &l, t.join_letters),
+        rings,
+        lines,
         missing: l.missing,
     });
     LINES.with(|c| c.borrow_mut().put(key, shape.clone()));
@@ -268,6 +293,31 @@ fn outline_rings(face: &Face, l: &Layout, join: bool) -> Vec<Contour> {
         }
     }
     rings
+}
+
+/// The strokes of the letters of a single-line face in `l`, folded so each
+/// is drawn once, in the layout's mm.
+fn stroke_lines(face: &Face, l: &Layout) -> Vec<Contour> {
+    let em = face.font.units_per_em();
+    // Retraced parts are found within the flatten tolerance at this size.
+    let tol = (FLATTEN_MM / l.scale).max(1.0);
+    let mut lines = Vec::new();
+    for line in &l.lines {
+        for g in line.glyphs.iter().filter(|g| !g.missing) {
+            let Some(path) = glyph_outline(face, g.gid) else {
+                continue;
+            };
+            for stroke in fold(&path, em, tol) {
+                lines.push(
+                    stroke
+                        .iter()
+                        .map(|p| [g.x + p[0] * l.scale, g.y - p[1] * l.scale])
+                        .collect(),
+                );
+            }
+        }
+    }
+    lines
 }
 
 /// Unites `contours` (non-zero) and adds the rings of the result.

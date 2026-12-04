@@ -127,6 +127,7 @@ static ALL: &[&dyn Command] = &[
     &tools::ToolsTestPatterns,
     &text::ObjectText,
     &text::ObjectSetText,
+    &text::FontsList,
     &tools::ToolsOffsetSeries,
     &tools::DocumentPreview,
     &export::DocumentExport,

@@ -1013,3 +1013,232 @@ fn a_text_never_says_it_looks_different() {
     assert!(s.doc().document.get(ObjectId(id)).is_some());
     assert!(s.doc().document.get(ObjectId(square)).is_some());
 }
+
+/// The family names of a `fonts.list` reply.
+fn family_names(v: &Value) -> Vec<String> {
+    v["families"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no families in {v}"))
+        .iter()
+        .map(|f| f["family"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// `fonts.list` with `p`, once the scan is done.
+fn fonts_after_scan(s: &mut Session, p: Value) -> Value {
+    let start = Instant::now();
+    loop {
+        let v = run(s, "fonts.list", p.clone());
+        if v["loading"] == false {
+            return v;
+        }
+        assert!(start.elapsed() < Duration::from_secs(30), "never done: {v}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The `fonts.list` entry of the style `style` of `family`.
+fn style_of<'a>(v: &'a Value, family: &str, style: &str) -> &'a Value {
+    v["families"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["family"] == family)
+        .and_then(|f| {
+            f["styles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["style"] == style)
+        })
+        .unwrap_or_else(|| panic!("no {family} {style} in {v}"))
+}
+
+const RELIEF: &str = "Relief SingleLine CAD";
+
+#[test]
+fn fonts_list_filters_and_reports_the_scan() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let all = fonts_after_scan(&mut s, json!({}));
+    let names = family_names(&all);
+    for family in [
+        "IBM Plex Mono Var",
+        "IBM Plex Sans",
+        "IBM Plex Sans Arabic",
+        "IBM Plex Sans Hebrew",
+        RELIEF,
+    ] {
+        assert!(names.iter().any(|n| n == family), "{family} in {names:?}");
+    }
+    let (done, of) = (&all["scan"]["done"], &all["scan"]["of"]);
+    assert_eq!(done, of, "{all}");
+    assert!(of.as_u64().unwrap() >= 14, "{all}");
+    let semibold = style_of(&all, "IBM Plex Sans", "SemiBold");
+    assert_eq!(semibold["postscript_name"], "IBMPlexSans-SmBld");
+    assert_eq!(semibold["weight"], 600);
+    assert_eq!(semibold["italic"], false);
+    assert_eq!(semibold["single_line"], false);
+    assert_eq!(style_of(&all, RELIEF, "Regular")["single_line"], true);
+
+    let single = run(&mut s, "fonts.list", json!({ "single_line_only": true }));
+    assert_eq!(family_names(&single), [RELIEF]);
+    assert_eq!(single["loading"], false);
+    let mono = run(&mut s, "fonts.list", json!({ "query": "mono" }));
+    assert_eq!(family_names(&mono), ["IBM Plex Mono Var"]);
+    assert_eq!(mono["families"][0]["styles"].as_array().unwrap().len(), 8);
+    let none = run(
+        &mut s,
+        "fonts.list",
+        json!({ "query": "mono", "single_line_only": true }),
+    );
+    assert_eq!(family_names(&none), Vec::<String>::new());
+}
+
+#[test]
+fn fonts_list_never_waits_for_the_fonts() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.set_fonts(FontLibrary::loading_until(
+        vec![fixture_font("ReliefSingleLineCAD-Regular.ttf")],
+        rx,
+    ));
+    let v = run(&mut s, "fonts.list", json!({}));
+    assert_eq!(v["loading"], true, "{v}");
+    assert_eq!(family_names(&v), ["IBM Plex Sans"]);
+    assert_eq!(
+        style_of(&v, "IBM Plex Sans", "Regular")["single_line"],
+        Value::Null
+    );
+    let single = run(&mut s, "fonts.list", json!({ "single_line_only": true }));
+    assert_eq!(family_names(&single), Vec::<String>::new());
+    tx.send(()).unwrap();
+    let v = fonts_after_scan(&mut s, json!({ "single_line_only": true }));
+    assert_eq!(family_names(&v), [RELIEF]);
+}
+
+#[test]
+fn a_single_line_font_starts_on_centre_line() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let relief = json!({ "family": RELIEF, "style": "Regular" });
+    let reply = run(
+        &mut s,
+        "object.text",
+        json!({ "text": "HI", "font": relief, "at": { "x": 20.0, "y": 30.0 } }),
+    );
+    assert!(reply.get("note").is_none(), "{reply}");
+    let id = reply["id"].as_u64().unwrap();
+    let o = state_of(&mut s, id);
+    assert_eq!(o["text"]["draw"], "centre_line", "{o}");
+    assert_eq!(o["text"]["single_line"], true, "{o}");
+    // Nothing asked for the scan: the text knows it from its own face.
+    assert!(s.font_scan_now().is_none());
+    // Draw as given wins.
+    let id = text(&mut s, "HI", json!({ "font": relief, "draw": "outline" }));
+    assert_eq!(state_of(&mut s, id)["text"]["draw"], "outline");
+}
+
+/// The open polylines of object `id` (mm, page coordinates), and whether
+/// any path is closed.
+fn polylines(s: &Session, id: u64) -> (Vec<Vec<Point>>, bool) {
+    let o = s.doc().document.get(ObjectId(id)).unwrap();
+    let mut closed = false;
+    let mut lines: Vec<Vec<Point>> = Vec::new();
+    for p in o.geometry.iter() {
+        for el in p.path.elements() {
+            match el {
+                kurbo::PathEl::MoveTo(q) => lines.push(vec![*q]),
+                kurbo::PathEl::LineTo(q) => lines.last_mut().unwrap().push(*q),
+                kurbo::PathEl::ClosePath => closed = true,
+                other => panic!("a curve in a text: {other:?}"),
+            }
+        }
+    }
+    (lines, closed)
+}
+
+fn polyline_mm(line: &[Point]) -> f64 {
+    line.windows(2).map(|w| w[0].distance(w[1])).sum()
+}
+
+#[test]
+fn outline_with_a_single_line_font_cuts_strokes() {
+    use flatcraft_import::text::library::Lookup;
+    use flatcraft_import::text::single_line::fold;
+
+    let d = dirs();
+    let mut s = text_session(&d);
+    let relief = json!({ "family": RELIEF, "style": "Regular" });
+    let reply = run(
+        &mut s,
+        "object.text",
+        json!({ "text": "HI", "font": relief, "draw": "outline", "size_mm": 10.0,
+                "at": { "x": 20.0, "y": 30.0 } }),
+    );
+    assert_eq!(reply["note"], text::SINGLE_LINE_OUTLINE, "{reply}");
+    let id = reply["id"].as_u64().unwrap();
+
+    // The geometry is the folded strokes of H and I, as open lines.
+    let lib = s.fonts();
+    let id_of = lib
+        .families_now()
+        .iter()
+        .find(|f| f.name == RELIEF)
+        .map(|f| f.styles[0].id.clone())
+        .unwrap();
+    let Lookup::Found(face) = lib.try_find(&id_of) else {
+        panic!("no Relief");
+    };
+    let mm_per_unit = 10.0 / 680.0;
+    let (mut count, mut units) = (0, 0.0);
+    for c in ['H', 'I'] {
+        let gid = face.font.charmap().map_unicode(c).unwrap();
+        let path = flatcraft_import::text::layout::glyph_outline(&face, gid.to_u32()).unwrap();
+        for line in fold(&path, 1000, 1.0) {
+            count += 1;
+            units += line
+                .windows(2)
+                .map(|w| Point::new(w[0][0], w[0][1]).distance(Point::new(w[1][0], w[1][1])))
+                .sum::<f64>();
+        }
+    }
+    let (lines, closed) = polylines(&s, id);
+    assert!(!closed);
+    assert_eq!(lines.len(), count);
+    for line in &lines {
+        assert_ne!(line[0], line[line.len() - 1], "{line:?}");
+    }
+    let total: f64 = lines.iter().map(|l| polyline_mm(l)).sum();
+    assert!(
+        near(total, units * mm_per_unit, 1e-3),
+        "{total} vs {}",
+        units * mm_per_unit
+    );
+    let o = state_of(&mut s, id);
+    assert_eq!(o["text"]["draw"], "outline");
+    assert_eq!(o["text"]["single_line"], true);
+
+    // A change keeps saying so, and Centre line draws the same strokes.
+    let again = set(&mut s, id, json!({ "text": "IH" }));
+    assert_eq!(again["note"], text::SINGLE_LINE_OUTLINE, "{again}");
+    let same = set(&mut s, id, json!({ "text": "IH" }));
+    assert_eq!(same["note"], text::SINGLE_LINE_OUTLINE, "{same}");
+    let centre = set(&mut s, id, json!({ "draw": "centre_line" }));
+    assert!(centre.get("note").is_none(), "{centre}");
+    let (lines, closed) = polylines(&s, id);
+    assert!(!closed);
+    assert_eq!(lines.len(), count);
+
+    // A filled font says nothing.
+    let plex = run(
+        &mut s,
+        "object.text",
+        json!({ "text": "HI", "font": { "postscript_name": "IBMPlexSans-SmBld" },
+                "draw": "outline", "at": { "x": 20.0, "y": 60.0 } }),
+    );
+    assert!(plex.get("note").is_none(), "{plex}");
+    let st = state_of(&mut s, plex["id"].as_u64().unwrap());
+    assert_eq!(st["text"]["single_line"], false);
+}

@@ -741,6 +741,9 @@ pub struct Session {
     pub(crate) clipboard: Option<crate::clipboard::Clipboard>,
     /// The fonts texts are set in (see [`Session::fonts`]).
     fonts: Fonts,
+    /// The single-line scan over `fonts`, once something asked for it
+    /// (see [`Session::font_scan`]).
+    font_scan: Option<Arc<crate::text::scan::Scan>>,
     /// The settings of the last text made or changed in this session, for
     /// the next new text. Not part of any document: never saved or undone.
     pub(crate) last_text: Option<crate::text::TextDefaults>,
@@ -857,6 +860,7 @@ impl Session {
             cut_log_cache: Mutex::default(),
             clipboard: None,
             fonts: Fonts(FontLibrary::shipped()),
+            font_scan: None,
             last_text: None,
             save_write_hook: None,
             unlocked_hook: None,
@@ -894,6 +898,7 @@ impl Session {
             cut_log_cache: Mutex::default(),
             clipboard: None,
             fonts: self.fonts.clone(),
+            font_scan: self.font_scan.clone(),
             last_text: self.last_text.clone(),
             save_write_hook: None,
             unlocked_hook: None,
@@ -910,6 +915,22 @@ impl Session {
     /// Sets the fonts texts are set in.
     pub fn set_fonts(&mut self, lib: FontLibrary) {
         self.fonts = Fonts(lib);
+        self.font_scan = None;
+    }
+
+    /// The single-line scan over the fonts, started now (on its own
+    /// thread, with this session's config dir) if nothing started it yet.
+    /// Never waits.
+    pub fn font_scan(&mut self) -> Arc<crate::text::scan::Scan> {
+        let (lib, dir) = (&self.fonts.0, &self.config_dir);
+        self.font_scan
+            .get_or_insert_with(|| crate::text::scan::Scan::start(lib, dir))
+            .clone()
+    }
+
+    /// The single-line scan, if something started it.
+    pub fn font_scan_now(&self) -> Option<Arc<crate::text::scan::Scan>> {
+        self.font_scan.clone()
     }
 
     /// The settings a new text starts with: those of the last text made or
@@ -2020,6 +2041,9 @@ mod tests {
                 "jobs.pause",
                 "jobs.stop",
                 "jobs.cancel",
+                // Starts the single-line scan at most: a cache, never a
+                // document.
+                "fonts.list",
                 "document.preview",
                 "document.export",
             ]
