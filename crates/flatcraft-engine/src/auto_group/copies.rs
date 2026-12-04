@@ -557,11 +557,15 @@ fn close_to(a: kurbo::Vec2, b: kurbo::Vec2) -> bool {
     (a - b).hypot() <= MOVE_EPS_MM
 }
 
-/// True when the object that changed from `b` to `a` kept the centre of
-/// its cut box in its unit (as a mirror across its own box does) rather
+/// True when the object that changed from `b` to `a` was mirrored and
+/// kept the centre of its cut box in its unit (as a mirror across its own
+/// box does) rather
 /// than its centre: its box moved with `unit_move`, the move of the
 /// unit's other objects, and its centre did not.
 fn kept_box(b: &Object, a: &Object, unit_move: kurbo::Vec2, knife: Knife) -> bool {
+    if b.transform.mirror == a.transform.mirror {
+        return false;
+    }
     let centre = a.transform.center_mm - b.transform.center_mm;
     let boxed = box_centre(a, knife) - box_centre(b, knife);
     !close_to(centre, unit_move) && close_to(boxed, unit_move)
@@ -676,8 +680,9 @@ pub(crate) fn sync_units(doc: &mut Document, before: &Document, knife: Knife) {
 /// - in a unit of several objects ([`UNIT_SHAPE`]): two or more objects
 ///   with a new look (angle, mirror, scale or geometry frame), objects
 ///   without one that did not move alike, or the one with a new look
-///   moved against them other than about its centre, its cut box centre
-///   or its page frame's corner (a turn, a mirror, a retrace or reload).
+///   moved against them other than about its centre (a turn or a
+///   scale), its cut box centre (only a mirror) or its page frame's corner
+///   (only a new geometry: a retrace, reload or relink).
 pub(crate) fn guard(before: &Document, doc: &Document, knife: Knife) -> Result<(), &'static str> {
     let groups = copy_groups(before);
     if groups.is_empty() {
@@ -764,9 +769,18 @@ fn moved_as_one(pairs: &[(&Object, &Object)], knife: Knife) -> bool {
     match changed.as_slice() {
         [] => true,
         [(b, a)] => {
+            let (tb, ta) = (b.transform, a.transform);
+            let same_scale = tb.scale_x == ta.scale_x && tb.scale_y == ta.scale_y;
+            let new_frame = b.local_bounds != a.local_bounds || b.frame != a.frame;
+            // Each point only for the change that keeps it: a mirror its
+            // cut box, a new geometry (retrace, reload, relink) its page
+            // corner. A scale keeps only the centre, as its linked copies
+            // do.
+            let mirrored = tb.mirror != ta.mirror && same_scale && !new_frame;
+            let regeometry = new_frame && same_scale;
             close_to(centre_move(&(b, a)), unit_move)
-                || close_to(anchor_point(a) - anchor_point(b), unit_move)
-                || close_to(box_centre(a, knife) - box_centre(b, knife), unit_move)
+                || (regeometry && close_to(anchor_point(a) - anchor_point(b), unit_move))
+                || (mirrored && close_to(box_centre(a, knife) - box_centre(b, knife), unit_move))
         }
         _ => false,
     }

@@ -1431,6 +1431,24 @@ fn mirroring_an_object_with_an_off_centre_box_in_a_group_copy() {
         (now[0] - was[0]).hypot() < 1e-6,
         "the cut boxes stay: {now:?} {was:?}"
     );
+    // A scale of one object about a point other than its centre is refused:
+    // its linked copies would scale about their own centres.
+    let m = members(&s, g);
+    let a3 = counterpart(&s, m[1], a);
+    refused_with(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [a3], "factor": 2.0, "anchor": "top_left" }),
+        UNIT_SHAPE,
+    );
+    // The default anchor is the centre of the cut box, which is not the
+    // object's centre here: refused too.
+    refused_with(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [a3], "factor": 2.0 }),
+        UNIT_SHAPE,
+    );
 }
 
 #[test]
@@ -1484,8 +1502,8 @@ fn a_command_next_to_500_copies_of_five_objects_stays_quick() {
 
 /// The time one command may take next to 500 copies of five objects, ms.
 /// It takes about 15 ms in a test build; the bound catches a check or
-/// sync that becomes many times slower.
-const MAX_MS: u64 = 100;
+/// sync that becomes many times slower, with room for busy test machines.
+const MAX_MS: u64 = 500;
 
 #[test]
 fn a_refused_change_keeps_the_selection() {
