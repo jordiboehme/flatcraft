@@ -212,8 +212,10 @@ const FIT_EPS: f64 = 1e-9;
 /// [`pack`] and in the grid of an Auto-arrange or Auto-copy group, mm.
 /// Sizes carry float noise (an imported 10 mm square is 10.00000028 mm
 /// wide), and a frame sized exactly for N boxes must hold N. Far below
-/// the plotter's step of 0.05 mm.
-pub const FRAME_FIT_MM: f64 = 1e-3;
+/// the plotter's step of 0.05 mm. The same as the cutting area's slack
+/// ([`crate::commands::AREA_SLACK_MM`]), so a frame that ends on the
+/// area's edge holds an exact fit that is still inside the area.
+pub const FRAME_FIT_MM: f64 = crate::commands::AREA_SLACK_MM;
 
 /// The smallest width and height a box takes while packing, mm: a line
 /// with no height still takes a hair, so the next one does not land on it.

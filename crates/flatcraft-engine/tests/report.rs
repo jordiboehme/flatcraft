@@ -9,6 +9,9 @@ use flatcraft_engine::registry;
 use flatcraft_engine::session::{Origin, Session};
 use serde_json::{Value, json};
 
+/// How far a box may reach over the cutting area and still count as inside.
+const SLACK: f64 = flatcraft_engine::commands::AREA_SLACK_MM;
+
 fn session(dir: &tempfile::TempDir, out: &tempfile::TempDir) -> Session {
     let profiles = ProfileStore::load(dir.path()).unwrap();
     flatcraft_engine::machines::Machines::seeded(Some(out.path().to_path_buf()))
@@ -590,9 +593,9 @@ fn area(s: &mut Session) -> [f64; 4] {
     ]
 }
 
-/// An object a hair (5e-7 mm) wider or taller than the cutting area, off
-/// the mat: it counts as fitting, and the move fix clamps it in without a
-/// panic.
+/// An object a hair (half the area slack) wider or taller than the
+/// cutting area, off the mat: it counts as fitting, and the move fix
+/// clamps it in without a panic.
 #[test]
 fn an_object_a_hair_wider_than_the_area_moves_without_a_panic() {
     for wide in [true, false] {
@@ -600,9 +603,9 @@ fn an_object_a_hair_wider_than_the_area_moves_without_a_panic() {
         let (id, _) = import(&mut t.s, "sq", RECT);
         let [x0, y0, x1, y1] = area(&mut t.s);
         let size = if wide {
-            json!({ "ids": [id], "width_mm": x1 - x0 + 5e-7, "keep_aspect": false })
+            json!({ "ids": [id], "width_mm": x1 - x0 + SLACK / 2.0, "keep_aspect": false })
         } else {
-            json!({ "ids": [id], "height_mm": y1 - y0 + 5e-7, "keep_aspect": false })
+            json!({ "ids": [id], "height_mm": y1 - y0 + SLACK / 2.0, "keep_aspect": false })
         };
         run(&mut t.s, "object.scale", size);
         let off = if wide {
@@ -674,13 +677,14 @@ fn open_paths_and_fill_ignored_never_undo_each_other() {
     }
 }
 
-/// An object 1.5e-6 mm wider (or taller) than the area: more than the
-/// slack, so it is larger than the area and "Scale to fit" resolves it.
+/// An object 1.5 times the slack wider (or taller) than the area: more
+/// than the slack, so it is larger than the area and "Scale to fit"
+/// resolves it.
 #[test]
 fn an_object_just_over_the_slack_scales_to_fit() {
     for wide in [true, false] {
         let mut t = t();
-        hair_off_the_mat(&mut t.s, wide, 1.5e-6);
+        hair_off_the_mat(&mut t.s, wide, 1.5 * SLACK);
         let c = check(&mut t.s);
         assert_eq!(codes(&c), ["larger_than_area"], "{c}");
         let p = preview(&mut t.s);
@@ -738,7 +742,7 @@ fn a_group_too_large_for_the_mat_gets_one_scale_to_fit_in_preview() {
 #[test]
 fn offered_fixes_always_come_to_an_end() {
     // Objects a hair over the area, between the slacks and beyond.
-    for over in [5e-7, 1e-6, 1.5e-6, 2.5e-6] {
+    for over in [SLACK / 2.0, SLACK, 1.5 * SLACK, 2.5 * SLACK] {
         for wide in [true, false] {
             let mut t = t();
             hair_off_the_mat(&mut t.s, wide, over);

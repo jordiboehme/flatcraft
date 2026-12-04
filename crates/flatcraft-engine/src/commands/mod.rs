@@ -557,8 +557,10 @@ pub(crate) fn placed_bounds_or_center(o: &Object, knife: Knife) -> Rect {
 }
 
 /// How far a box may reach over each edge of the cutting area and still
-/// count as inside, mm (float noise). The planner uses the same.
-pub const AREA_SLACK_MM: f64 = 1e-6;
+/// count as inside, mm (float noise; far below the plotter step of
+/// 0.05 mm). The planner uses the same, and so does the fit of a frame
+/// ([`crate::placement::FRAME_FIT_MM`]).
+pub const AREA_SLACK_MM: f64 = flatcraft_path::plan::AREA_SLACK_MM;
 
 /// True if `r` lies inside `area`, with a little slack for float noise.
 /// The window's out-of-area count uses it too, so both always agree.

@@ -432,11 +432,18 @@ fn validate(s: &PipelineSettings) -> Result<(), PlanError> {
     Ok(())
 }
 
-/// Every point of the flattened path lies in `area`, with a 1e-6 mm epsilon so
-/// an object aligned exactly to the margin passes. A MoveTo that no LineTo
-/// follows draws nothing and moves no blade, so it is not checked.
+/// How far a path or box may reach over each edge of the cutting area and
+/// still count as inside, mm: float noise, such as a frame sized exactly
+/// for its copies that ends on the area's edge. Far below the plotter step
+/// of 0.05 mm. The engine's area checks and layouts use the same.
+pub const AREA_SLACK_MM: f64 = 1e-3;
+
+/// Every point of the flattened path lies in `area`, with [`AREA_SLACK_MM`]
+/// of slack so an object aligned exactly to the margin passes. A MoveTo
+/// that no LineTo follows draws nothing and moves no blade, so it is not
+/// checked.
 fn inside_area(flat: &BezPath, area: Rect) -> bool {
-    const EPS: f64 = 1e-6;
+    const EPS: f64 = AREA_SLACK_MM;
     let inside = |p: &Point| {
         (area.x0 - EPS..=area.x1 + EPS).contains(&p.x)
             && (area.y0 - EPS..=area.y1 + EPS).contains(&p.y)

@@ -663,3 +663,56 @@ fn a_whole_selected_group_stays_selected_when_a_preset_edit_adds_copies() {
     let sel: Vec<u64> = s.doc().selection.iter().map(|o| o.0).collect();
     assert_eq!(sel, objects_of(&s, g));
 }
+
+#[test]
+fn a_frame_on_the_cutting_area_edge_holds_an_exact_fit_inside_it() {
+    let d = dirs();
+    let mut s = session(&d);
+    let st = state(&mut s);
+    let a = &st["cutting_area_mm"];
+    let area = Rect::new(
+        a["x0"].as_f64().unwrap(),
+        a["y0"].as_f64().unwrap(),
+        a["x1"].as_f64().unwrap(),
+        a["y1"].as_f64().unwrap(),
+    );
+    // The frame ends on the area's right and bottom edges and is sized
+    // exactly for 7 x 3 copies of a 10 mm square, which is a hair over
+    // 10 mm once imported: the last copies reach a hair past the edges.
+    let frame = Rect::new(area.x1 - 100.0, area.y1 - 50.0, area.x1, area.y1);
+    let src = rect(&mut s, "a", area.x0 + 1.0, area.y0 + 1.0, 10.0, 10.0);
+    let r = copy_group(&mut s, src, frame, None);
+    assert_eq!(r["count"], 21, "{r}");
+    let g = group_id(&r);
+    let reach = members(&s, g)
+        .into_iter()
+        .map(|m| unit_box(&s, m))
+        .fold(f64::NEG_INFINITY, |acc, b| {
+            acc.max(b.x1 - area.x1).max(b.y1 - area.y1)
+        });
+    assert!(reach > 0.0, "a copy reaches past the edge: {reach}");
+    assert_eq!(r["overflow"], json!([]));
+    let outside = |v: &Value| {
+        v["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["code"] == "outside_area")
+    };
+    let check = run(&mut s, "document.check", json!({}));
+    assert!(!outside(&check), "{check}");
+    let p = run(&mut s, "job.preview", json!({}));
+    assert!(!outside(&p), "{p}");
+    assert_eq!(p["ready"], true, "{p}");
+    // An object 0.01 mm over the edge is still caught.
+    let o = rect(&mut s, "o", area.x0 + 1.0, area.y0 + 1.0, 10.0, 10.0);
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [o], "x_mm": area.x0 - 0.01 }),
+    );
+    let check = run(&mut s, "document.check", json!({}));
+    assert!(outside(&check), "{check}");
+    let p = run(&mut s, "job.preview", json!({}));
+    assert_eq!(p["ready"], false, "{p}");
+}
