@@ -30,6 +30,10 @@ pub const HOLDS_AUTO_SCALE: &str = "An Auto-arrange group can only be scaled on 
 /// Why an Auto-arrange group cannot be made: nothing is selected.
 pub const NEEDS_OBJECTS: &str = "Select one or more objects first.";
 
+/// Why objects that do not fit their Auto-arrange group are not cut or
+/// exported, when they are all a selection holds.
+pub const OVERFLOW_ONLY: &str = "These objects don't fit their Auto-arrange group. Make the frame bigger, or take them out of the group.";
+
 /// What the inspector and the group's hover card say when `n` objects do
 /// not fit in the frame.
 pub fn overflow_note(n: usize) -> String {

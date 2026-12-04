@@ -15,7 +15,7 @@ use super::{
     check_exists, command, ids_json, knife_of, placed_bounds, rect_json, resolve_ids,
     resolve_units, unit_leaves,
 };
-use crate::offset::links::{detach, linked, sources_of};
+use crate::offset::links::{detach, linked};
 use crate::offset::{Params, SOURCE_NAME, input_of};
 use crate::session::{CommandError, Origin, Session};
 
@@ -378,7 +378,7 @@ fn run_set_offset(s: &mut Session, p: SetOffsetParams, _: Origin) -> Result<Valu
     if reshaped {
         // Only the shape settings make the outline again; cut_original
         // alone leaves it as it is, also when nothing is left of it.
-        let sources = sources_of(doc, &o);
+        let sources = crate::offset::links::built_from(doc, &o, &doc.overflow_leaves());
         crate::offset::object::build(&mut o, &sources);
         if o.geometry.is_empty() {
             return Err(nothing_left(

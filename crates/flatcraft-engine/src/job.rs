@@ -529,12 +529,20 @@ pub(crate) fn paths_not_cut(plan: &CutPlan, collapsed: &[usize]) -> usize {
 }
 
 /// The build's warning about `name`, a member of an Auto-arrange group
-/// that does not fit its frame.
-pub(crate) fn overflow_warning(name: &str) -> String {
-    format!(
-        "'{}' does not fit its Auto-arrange group, so it is not cut.",
-        one_line(name)
-    )
+/// that does not fit its frame, or (`outline`) a linked outline whose
+/// every original is such a member.
+pub(crate) fn overflow_warning(name: &str, outline: bool) -> String {
+    if outline {
+        format!(
+            "'{}' outlines only objects that don't fit their Auto-arrange group, so it is not cut.",
+            one_line(name)
+        )
+    } else {
+        format!(
+            "'{}' does not fit its Auto-arrange group, so it is not cut.",
+            one_line(name)
+        )
+    }
 }
 
 /// One object as the job build reads it. The geometry `Arc` is shared with
@@ -1404,7 +1412,7 @@ pub(crate) fn build_planned_with(
         if o.overflow_of.is_some() {
             facts.overflow.push(o.id);
             choice_warnings += 1;
-            warnings.push(overflow_warning(&o.name));
+            warnings.push(overflow_warning(&o.name, o.outline.is_some()));
             continue;
         }
         if let Some(by) = &o.greyed_by {
@@ -1796,7 +1804,9 @@ pub const NOTHING_SELECTED_IS_CUT: &str =
 /// send marks as cut alone).
 ///
 /// Refused with [`NOT_IN_DOCUMENT`] when no id names an object or a
-/// group, and with [`NOTHING_SELECTED_IS_CUT`] when nothing kept is cut.
+/// group, and with [`NOTHING_SELECTED_IS_CUT`] when nothing kept is cut
+/// ([`crate::auto_group::OVERFLOW_ONLY`] when all of it waits under the
+/// frame of its Auto-arrange group).
 pub fn restrict(
     doc: &mut Document,
     ids: &BTreeSet<ObjectId>,
@@ -1837,7 +1847,15 @@ pub fn restrict(
         .filter(|o| crate::offset::links::is_cut(o, &left))
         .collect();
     if cut.is_empty() {
-        return Err(CommandError::Refused(NOTHING_SELECTED_IS_CUT.into()));
+        let only_overflow = doc
+            .objects
+            .iter()
+            .all(|o| left.overflow.contains_key(&o.id));
+        return Err(CommandError::Refused(if only_overflow {
+            crate::auto_group::OVERFLOW_ONLY.into()
+        } else {
+            NOTHING_SELECTED_IS_CUT.into()
+        }));
     }
     Ok(cut
         .iter()

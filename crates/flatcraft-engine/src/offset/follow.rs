@@ -18,6 +18,9 @@
 //! - Anything else, or no record of a build (after an open): it is built
 //!   again through the shared cache.
 //!
+//! An outline is built from its sources without those that do not fit
+//! their Auto-arrange group ([`built_from`]), unless that leaves none.
+//!
 //! A command that changes nothing must leave every outline exactly as it
 //! was, or it records an undo step for nothing. So `D` of a source whose
 //! placement is unchanged is exactly the identity, and the carried
@@ -25,11 +28,13 @@
 //! the same inputs always give the same bits. Keep both when changing
 //! this code.
 
+use std::collections::BTreeMap;
+
 use flatcraft_core::document::{Document, ObjectId};
 use flatcraft_core::transform::Transform;
 use kurbo::Affine;
 
-use super::links::sources_of;
+use super::links::{built_from, sources_of};
 use super::object::{build, rebase, transform_of};
 
 /// How far a motion may be from rigid, or two motions from each other,
@@ -54,11 +59,13 @@ enum Step {
 /// Brings every linked outline of `doc` up to date with its sources.
 pub fn follow(doc: &mut Document) -> Followed {
     let mut followed = Followed::default();
+    // Only outlines change here, so what overflows stays the same.
+    let overflow = doc.overflow_leaves();
     for i in 0..doc.objects.len() {
         if doc.objects[i].offset.is_none() {
             continue;
         }
-        match step(doc, i) {
+        match step(doc, i, &overflow) {
             Step::Leave => {}
             Step::Detach => {
                 let o = &mut doc.objects[i];
@@ -82,7 +89,8 @@ pub fn follow(doc: &mut Document) -> Followed {
                         .sources
                         .retain(|s| sources.iter().any(|x| x.id == s.object));
                 }
-                build(&mut o, &sources);
+                let used = built_from(doc, &o, &overflow);
+                build(&mut o, &used);
                 doc.objects[i] = o;
             }
         }
@@ -91,18 +99,21 @@ pub fn follow(doc: &mut Document) -> Followed {
 }
 
 /// What the outline at `index` needs (see the module doc).
-fn step(doc: &Document, index: usize) -> Step {
+fn step(doc: &Document, index: usize, overflow: &BTreeMap<ObjectId, ObjectId>) -> Step {
     let o = &doc.objects[index];
     let Some(offset) = o.offset.as_ref() else {
         return Step::Leave;
     };
-    let sources = sources_of(doc, o);
-    if sources.is_empty() {
+    let all = sources_of(doc, o);
+    if all.is_empty() {
         return Step::Detach;
     }
-    if sources.len() < offset.sources.len() {
+    if all.len() < offset.sources.len() {
         return Step::Build;
     }
+    // A source that starts or stops overflowing changes this list, so the
+    // outline is built again.
+    let sources = built_from(doc, o, overflow);
     let Some(built) = offset.basis.0.as_ref() else {
         return Step::Build;
     };
@@ -128,7 +139,11 @@ fn step(doc: &Document, index: usize) -> Step {
             }
         })
         .collect();
-    if moves.iter().all(|d| *d == Affine::IDENTITY) && o.transform == built.transform {
+    // Back where they were built, after a carry: the outline goes back to
+    // its built place too, which the carry wrote over.
+    let at_build =
+        built.facts.vanished || built.transform == transform_of(Affine::IDENTITY, o.local_bounds);
+    if moves.iter().all(|d| *d == Affine::IDENTITY) && o.transform == built.transform && at_build {
         return Step::Leave;
     }
     let d0 = moves[0];

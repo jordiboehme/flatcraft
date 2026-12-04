@@ -1820,6 +1820,9 @@ pub const SEND_MENU_CARD: &str = "More ways to send: cut only the selection.";
 /// The Send menu's one item.
 pub const CUT_SELECTED: &str = "Cut selected only";
 
+/// Why Cut selected only is dimmed while all it would cut waits under the
+/// frame of its Auto-arrange group.
+pub use flatcraft_engine::auto_group::OVERFLOW_ONLY;
 /// Why Cut selected only is dimmed while nothing is selected.
 pub use flatcraft_engine::commands::job::NOTHING_SELECTED;
 /// Why Cut selected only is dimmed while nothing selected is cut.
@@ -1928,7 +1931,16 @@ pub fn selected_gate(_st: &CutState, snap: &Snapshot) -> Result<(), &'static str
         .iter()
         .any(|o| keep.contains(&o.id) && o.cut_when_selected());
     if !cut {
-        return Err(NOTHING_SELECTED_CUT);
+        let only_overflow = snap
+            .objects
+            .iter()
+            .filter(|o| keep.contains(&o.id))
+            .all(|o| o.overflow);
+        return Err(if only_overflow {
+            OVERFLOW_ONLY
+        } else {
+            NOTHING_SELECTED_CUT
+        });
     }
     Ok(())
 }

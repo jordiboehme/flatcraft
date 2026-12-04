@@ -55,6 +55,9 @@ pub const ALL_HIDDEN: &str =
 /// Why: every visible object in scope is an original its linked outline
 /// greys. Including the skipped ones does not change that.
 pub const ALL_GREYED: &str = "These originals are greyed out by their outline, so they are not cut and not exported. Switch on 'Cut the original too' on the outline to export them as well.";
+/// Why: every visible object in scope does not fit its Auto-arrange
+/// group. Including the skipped ones does not change that.
+pub use flatcraft_engine::auto_group::OVERFLOW_ONLY as ALL_OVERFLOW;
 /// Why: every visible object in scope is skipped and the box is off.
 pub const ALL_SKIPPED: &str = "These objects are set to Skip cutting. Tick \"Include objects that are not cut\" to export them anyway.";
 /// Why the checkbox is dimmed.
@@ -112,14 +115,17 @@ impl ExportDialog {
 }
 
 /// One object as export sees it: shown, its Cut switch (the person's,
-/// which "Include objects that are not cut" overrides), and greyed by a
-/// linked outline or left over by its Auto-arrange group (never
+/// which "Include objects that are not cut" overrides), greyed by a
+/// linked outline, and left over by its Auto-arrange group (both never
 /// exported), as `export::is_exported` takes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Exportable {
     pub visible: bool,
     pub cut_enabled: bool,
     pub greyed: bool,
+    /// It does not fit its Auto-arrange group, or outlines only such
+    /// objects: never exported, as it is not cut.
+    pub overflow: bool,
 }
 
 impl Exportable {
@@ -127,7 +133,8 @@ impl Exportable {
         Self {
             visible: o.visible,
             cut_enabled: o.cut_enabled,
-            greyed: o.greyed_by.is_some() || o.overflow,
+            greyed: o.greyed_by.is_some(),
+            overflow: o.overflow,
         }
     }
 
@@ -153,14 +160,20 @@ pub fn why_nothing(objects: &[Exportable], include_skipped: bool) -> Option<&'st
     if objects.is_empty() {
         return Some(NO_OBJECTS);
     }
-    if objects
-        .iter()
-        .any(|o| is_exported(o.visible, o.cut_enabled, include_skipped, o.greyed))
-    {
+    if objects.iter().any(|o| {
+        is_exported(
+            o.visible,
+            o.cut_enabled,
+            include_skipped,
+            o.greyed || o.overflow,
+        )
+    }) {
         return None;
     }
     if objects.iter().all(|o| !o.visible) {
         Some(ALL_HIDDEN)
+    } else if objects.iter().all(|o| !o.visible || o.overflow) {
+        Some(ALL_OVERFLOW)
     } else if objects.iter().all(|o| !o.visible || o.greyed) {
         Some(ALL_GREYED)
     } else {
@@ -289,7 +302,26 @@ mod tests {
             visible: v,
             cut_enabled: c,
             greyed: g,
+            overflow: false,
         };
+        let over = Exportable {
+            visible: true,
+            cut_enabled: true,
+            greyed: false,
+            overflow: true,
+        };
+        // Objects that do not fit their Auto-arrange group: never, also
+        // with the skipped ones, and their own reason.
+        assert_eq!(why_nothing(&[over], true), Some(ALL_OVERFLOW));
+        assert_eq!(
+            why_nothing(&[over, o(false, true, false)], false),
+            Some(ALL_OVERFLOW)
+        );
+        assert_eq!(
+            ALL_OVERFLOW,
+            "These objects don't fit their Auto-arrange group. Make the frame bigger, or take them out of the group."
+        );
+        assert_eq!(why_nothing(&[over, o(true, true, false)], false), None);
         assert_eq!(why_nothing(&[], false), Some(NO_OBJECTS));
         assert_eq!(
             why_nothing(&[o(false, true, false)], true),

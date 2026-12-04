@@ -23,6 +23,29 @@ pub fn sources_of<'a>(doc: &'a Document, outline: &Object) -> Vec<&'a Object> {
         .collect()
 }
 
+/// The sources an outline is built from ([`sources_of`]) without the ones
+/// that do not fit their Auto-arrange group (`overflow`, as
+/// [`Document::overflow_leaves`] gives it): those are not cut, so the
+/// outline must not wrap the place where they wait. When every source
+/// overflows, all of them: the outline then is not cut either
+/// ([`left_out`]) and keeps following them.
+pub fn built_from<'a>(
+    doc: &'a Document,
+    outline: &Object,
+    overflow: &BTreeMap<ObjectId, ObjectId>,
+) -> Vec<&'a Object> {
+    let all = sources_of(doc, outline);
+    if overflow.is_empty() {
+        return all;
+    }
+    let fit: Vec<&Object> = all
+        .iter()
+        .copied()
+        .filter(|o| !overflow.contains_key(&o.id))
+        .collect();
+    if fit.is_empty() { all } else { fit }
+}
+
 /// The linked outlines that list `id` as a source, in document order.
 pub fn outlines_of(doc: &Document, id: ObjectId) -> Vec<ObjectId> {
     doc.objects
@@ -200,17 +223,35 @@ pub struct LeftOut {
     /// gives them).
     pub greyed: BTreeMap<ObjectId, ObjectId>,
     /// Members of Auto-arrange groups that do not fit, with their group
-    /// ([`Document::overflow_leaves`]).
+    /// ([`Document::overflow_leaves`]), and the linked outlines whose
+    /// every source is such a member, with the group of the first.
     pub overflow: BTreeMap<ObjectId, ObjectId>,
 }
 
 /// What of `doc` is left out of the cut besides the objects' own
-/// switches: the greyed originals and the overflow of Auto-arrange
-/// groups.
+/// switches: the greyed originals, the overflow of Auto-arrange groups
+/// and the outlines that follow only overflow ([`built_from`]).
 pub fn left_out(doc: &Document) -> LeftOut {
+    let mut overflow = doc.overflow_leaves();
+    if !overflow.is_empty() {
+        let only_overflow: Vec<(ObjectId, ObjectId)> = doc
+            .objects
+            .iter()
+            .filter(|o| o.offset.is_some() && !overflow.contains_key(&o.id))
+            .filter_map(|o| {
+                let sources = sources_of(doc, o);
+                let first = overflow.get(&sources.first()?.id).copied()?;
+                sources
+                    .iter()
+                    .all(|s| overflow.contains_key(&s.id))
+                    .then_some((o.id, first))
+            })
+            .collect();
+        overflow.extend(only_overflow);
+    }
     LeftOut {
         greyed: greyed(doc),
-        overflow: doc.overflow_leaves(),
+        overflow,
     }
 }
 
@@ -508,12 +549,13 @@ fn usable(r: kurbo::Rect) -> bool {
 ///
 /// [`build`]: super::object::build
 pub fn rebuild_on_open(doc: &mut Document) {
+    let overflow = doc.overflow_leaves();
     for i in 0..doc.objects.len() {
         if doc.objects[i].offset.is_none() {
             continue;
         }
         let mut o = doc.objects[i].clone();
-        let sources = sources_of(doc, &o);
+        let sources = built_from(doc, &o, &overflow);
         super::object::build(&mut o, &sources);
         doc.objects[i] = o;
     }

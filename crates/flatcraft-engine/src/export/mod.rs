@@ -218,7 +218,7 @@ pub fn collect(
     };
     let mut objects = Vec::new();
     let mut design = Vec::new();
-    let (mut hidden, mut skipped) = (0, 0);
+    let (mut hidden, mut skipped, mut overflow) = (0, 0, 0);
     for o in input.objects.iter().filter(wanted) {
         if !o.visible {
             hidden += 1;
@@ -227,9 +227,11 @@ pub fn collect(
         // A greyed original and an object that does not fit its
         // Auto-arrange group are not among the skipped ones: including
         // them would not export them.
-        let left_out = o.greyed_by.is_some() || o.overflow_of.is_some();
-        if !is_exported(o.visible, o.cut_enabled, include_skipped, left_out) {
-            if !left_out {
+        let kept_out = o.greyed_by.is_some() || o.overflow_of.is_some();
+        if !is_exported(o.visible, o.cut_enabled, include_skipped, kept_out) {
+            if o.overflow_of.is_some() {
+                overflow += 1;
+            } else if !kept_out {
                 skipped += 1;
             }
             continue;
@@ -282,6 +284,10 @@ pub fn collect(
                 " {} skipped for cutting; tick \"Include objects that are not cut\" (include_skipped) to export them.",
                 count(skipped)
             ));
+        }
+        if overflow > 0 {
+            text.push(' ');
+            text.push_str(crate::auto_group::OVERFLOW_ONLY);
         }
         return Err(CommandError::Refused(text));
     }

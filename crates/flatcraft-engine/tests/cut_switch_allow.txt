@@ -24,7 +24,7 @@ flatcraft-engine/src/cutgeom.rs | cut_enabled: o.cut_enabled, | 1 | The cut geom
 flatcraft-engine/src/cutgeom/cross.rs | o.cut.mode == CutMode::MergedOutline && o.visible && o.cut_enabled | 1 | Merged outline welds only cut objects: reads the derived JobObject value.
 flatcraft-engine/src/cutgeom/cross.rs | let region = (o.visible && o.cut_enabled && !region.is_empty()).then_some(region); | 1 | Visible outline region of a cut object: reads the derived JobObject value.
 flatcraft-engine/src/cutgeom/cross.rs | if !(a.visible && a.cut_enabled && b.visible && b.cut_enabled) || a.keep != b.keep { | 1 | would_weld reads the derived JobObject values.
-flatcraft-engine/src/export/mod.rs | if !is_exported(o.visible, o.cut_enabled, include_skipped, left_out) { | 1 | is_exported gets the derived JobObject value (and greyed_by or overflow_of on its own).
+flatcraft-engine/src/export/mod.rs | if !is_exported(o.visible, o.cut_enabled, include_skipped, kept_out) { | 1 | is_exported gets the derived JobObject value (and greyed_by or overflow_of on its own).
 flatcraft-engine/src/report.rs | .filter(|o| o.visible && o.cut_enabled) | 1 | Pair hints between cut objects: reads the derived JobObject value.
 flatcraft-engine/src/troubleshoot.rs | .filter(|o| o.visible && o.cut_enabled && o.test_pattern.is_none()) | 1 | The mirror check counts cut objects: reads the derived JobObject value.
 flatcraft-engine/src/troubleshoot.rs | !o.cut_enabled && o.greyed_by.is_none() && o.overflow_of.is_none() && !o.cut_alone | 1 | Counts only the person's skips: derived JobObject value without the greyed, the overflow and the cut-alone ones.
@@ -44,6 +44,7 @@ flatcraft/src/ui/rails.rs | let skipped = snap.objects.iter().filter(|o| !o.cut_
 flatcraft/src/ui/app_bar.rs | cut_enabled: o.cut_enabled, | 1 | Export's dimming reads the person's switch (the box overrides it), greyed apart.
 flatcraft/src/ui/export_dialog.rs | pub cut_enabled: bool, | 1 | Exportable holds the person's switch, which "Include objects that are not cut" overrides.
 flatcraft/src/ui/export_dialog.rs | cut_enabled: o.cut_enabled, | 1 | Exportable::of copies the person's switch; greyed comes on its own.
-flatcraft/src/ui/export_dialog.rs | .any(|o| is_exported(o.visible, o.cut_enabled, include_skipped, o.greyed)) | 1 | The engine's is_exported with the switch and greyed apart, as export collects.
+flatcraft/src/ui/export_dialog.rs | o.cut_enabled, | 1 | why_nothing calls the engine's is_exported with the switch and greyed or overflow apart, as export collects.
+flatcraft/src/ui/export_dialog.rs | cut_enabled: true, | 1 | Unit test of why_nothing builds an Exportable that does not fit its Auto-arrange group.
 flatcraft/src/ui/export_dialog.rs | self.visible && !self.cut_enabled && !self.greyed | 1 | Set to Skip cutting by the person, not greyed: the box would export it.
 flatcraft/src/ui/export_dialog.rs | cut_enabled: c, | 1 | Unit test of why_nothing builds an Exportable.

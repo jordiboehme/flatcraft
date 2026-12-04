@@ -2631,3 +2631,211 @@ fn an_overflowing_outline_is_left_out_with_its_source() {
         s.doc().document.get(ObjectId(o)).unwrap()
     ));
 }
+
+/// Every point of the cut pieces of `id` in the job input's cut geometry.
+fn cut_points(s: &Session, id: u64) -> Vec<kurbo::Point> {
+    use kurbo::PathEl;
+    let input = flatcraft_engine::job::JobInput::of(s).unwrap();
+    let cut = input.cut_geometry();
+    cut.pieces(ObjectId(id))
+        .iter()
+        .flat_map(|p| p.path.elements().to_vec())
+        .filter_map(|e| match e {
+            PathEl::MoveTo(p) | PathEl::LineTo(p) => Some(p),
+            PathEl::QuadTo(_, p) | PathEl::CurveTo(_, _, p) => Some(p),
+            PathEl::ClosePath => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_outline_leaves_out_its_overflowing_sources() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, ids, area) = overflowing(&mut s);
+    let x = rect(&mut s, "x", area.x0 + 150.0, area.y0 + 20.0, 20.0, 10.0);
+    let a = settings(&s, g).overflow[0].0;
+    // Give the group room for all three first, then outline a and x.
+    run(
+        &mut s,
+        "group.set_auto_arrange",
+        json!({ "group_id": g, "frame": { "x": area.x0 + 20.0, "y": area.y1 - 60.0, "w": 90.0, "h": 59.0 } }),
+    );
+    assert!(settings(&s, g).overflow.is_empty());
+    let o = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [a, x], "distance_mm": 2.0, "one_outline": true }),
+    )["created"][0]
+        .as_u64()
+        .unwrap();
+    let both = bounds(&s, o);
+    assert!(both.width() > 60.0, "the outline wraps a and x: {both:?}");
+    // Back to the small frame: a waits under it again.
+    run(
+        &mut s,
+        "group.set_auto_arrange",
+        json!({ "group_id": g, "frame": { "x": area.x0 + 20.0, "y": area.y1 - 30.0, "w": 90.0, "h": 29.0 } }),
+    );
+    assert!(settings(&s, g).overflow.contains(&ObjectId(a)), "{ids:?}");
+    let ab = bounds(&s, a);
+    let xb = bounds(&s, x);
+    let ob = bounds(&s, o);
+    assert!(
+        close(ob.x0, xb.x0 - 2.0, 0.05)
+            && close(ob.y0, xb.y0 - 2.0, 0.05)
+            && close(ob.x1, xb.x1 + 2.0, 0.05)
+            && close(ob.y1, xb.y1 + 2.0, 0.05),
+        "the outline follows only x: {ob:?} around {xb:?}"
+    );
+    let j = job_object(&s, o);
+    assert!(j.cut_enabled && j.overflow_of.is_none());
+    assert!(
+        cut_points(&s, o)
+            .iter()
+            .all(|p| !ab.inflate(2.5, 2.5).contains(*p))
+    );
+    let plan = flatcraft_engine::job::build(&s).unwrap().plan;
+    assert!(plan.toolpaths.iter().all(|t| !reaches(&t.points, ab, 0.0)));
+    // It fits again: the outline wraps both again.
+    run(
+        &mut s,
+        "group.set_auto_arrange",
+        json!({ "group_id": g, "frame": { "x": area.x0 + 20.0, "y": area.y1 - 60.0, "w": 90.0, "h": 59.0 } }),
+    );
+    let ob = bounds(&s, o);
+    assert!(ob.union(bounds(&s, a)) == ob, "{ob:?}");
+}
+
+#[test]
+fn an_outline_of_only_overflow_is_not_cut() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, _, area) = overflowing(&mut s);
+    let a = settings(&s, g).overflow[0].0;
+    let o = offset(&mut s, a, 2.0);
+    // The outline leaves the group; its original still waits in it.
+    run(
+        &mut s,
+        "object.move_to_group",
+        json!({ "ids": [o], "group_id": null }),
+    );
+    assert_eq!(parent(&s, o), None);
+    assert!(settings(&s, g).overflow.contains(&ObjectId(a)));
+    assert!(
+        !s.doc()
+            .document
+            .overflow_leaves()
+            .contains_key(&ObjectId(o))
+    );
+    let j = job_object(&s, o);
+    assert!(!j.cut_enabled, "an outline of only overflow is not cut");
+    assert_eq!(j.overflow_of, Some(ObjectId(g)));
+    assert!(
+        bounds(&s, o).y0 >= area.y1 - 2.0 - 1e-6,
+        "it still follows a: {:?} {:?} {area:?}",
+        bounds(&s, o),
+        bounds(&s, a)
+    );
+    let p = run(&mut s, "job.preview", json!({}));
+    assert_eq!(p["ready"], true, "{p}");
+    assert!(
+        p["warnings"].as_array().unwrap().iter().any(|w| w
+            .as_str()
+            .unwrap()
+            .contains("outlines only objects that don't fit their Auto-arrange group")),
+        "{p}"
+    );
+    let r = run(&mut s, "document.check", json!({}));
+    for i in r["issues"].as_array().unwrap() {
+        if i["code"] == "outside_area" || i["code"] == "larger_than_area" {
+            assert!(
+                !i["object_ids"].as_array().unwrap().contains(&json!(o)),
+                "{i}"
+            );
+        }
+    }
+    let path = d.out.path().join("outline.svg");
+    // Only the outline is selected: nothing to export, and it says why.
+    let e = s
+        .execute(
+            "document.export",
+            json!({ "path": path, "format": "svg", "include_skipped": true }),
+            Origin::User,
+        )
+        .expect_err("the outline is not exported");
+    assert!(
+        e.to_string()
+            .contains(flatcraft_engine::auto_group::OVERFLOW_ONLY),
+        "{e}"
+    );
+    run(
+        &mut s,
+        "document.export",
+        json!({ "path": path, "format": "svg", "include_skipped": true, "scope": "all" }),
+    );
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains(&format!("id=\"object-{o}\"")), "{text}");
+}
+
+#[test]
+fn a_group_where_nothing_fits_cuts_nothing_and_says_why() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 100.0, 100.0, 40.0, 15.0);
+    let b = rect(&mut s, "b", 150.0, 100.0, 40.0, 15.0);
+    let g = auto(
+        &mut s,
+        &[a, b],
+        AutoArrange {
+            allow_turning: false,
+            ..AutoArrange::new(Rect::new(20.0, 20.0, 50.0, 30.0))
+        },
+    );
+    assert_eq!(settings(&s, g).overflow.len(), 2);
+    let p = run(&mut s, "job.preview", json!({}));
+    assert_eq!(p["ready"], false, "{p}");
+    assert_eq!(p["nothing_to_cut"], true, "{p}");
+    let issue = p["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["code"] == "auto_arrange_overflow")
+        .cloned()
+        .unwrap_or_else(|| panic!("{p}"));
+    assert_eq!(issue["object_ids"], json!([a, b]));
+    assert_eq!(
+        issue["message"],
+        "2 objects don't fit. Make the frame bigger."
+    );
+    let e = s
+        .execute("job.send", json!({}), Origin::User)
+        .expect_err("nothing to send");
+    assert!(
+        e.to_string()
+            .contains("does not fit its Auto-arrange group"),
+        "{e}"
+    );
+    // Cut selected only of the overflow names the same reason.
+    let e = s
+        .execute("job.send", json!({ "ids": [a] }), Origin::User)
+        .expect_err("nothing selected is cut");
+    assert!(
+        e.to_string()
+            .contains(flatcraft_engine::auto_group::OVERFLOW_ONLY),
+        "{e}"
+    );
+    // So does Keep at.
+    let e = s
+        .execute(
+            "object.keep_at",
+            json!({ "ids": [a], "points": [{ "x_mm": 120.0, "y_mm": 107.0 }] }),
+            Origin::User,
+        )
+        .expect_err("nothing of it is cut");
+    assert!(
+        e.to_string()
+            .contains(flatcraft_engine::auto_group::OVERFLOW_ONLY),
+        "{e}"
+    );
+}

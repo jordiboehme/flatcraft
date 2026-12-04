@@ -2879,7 +2879,10 @@ fn run_keep_at(s: &mut Session, p: KeepAtParams, _: Origin) -> Result<Value, Com
     };
     if !ids.iter().any(cut) {
         let by_outline = ids.iter().any(|id| left.greyed.contains_key(id));
-        return Err(CommandError::Failed(if by_outline {
+        let only_overflow = ids.iter().all(|id| left.overflow.contains_key(id));
+        return Err(CommandError::Failed(if only_overflow {
+            crate::auto_group::OVERFLOW_ONLY.into()
+        } else if by_outline {
             "these objects are hidden, skipped or cut by their outline instead, so nothing of them is cut: show them or cut them again, switch on \"Cut the original too\" for the outline, or detach the outline first".into()
         } else {
             "these objects are hidden or skipped, so nothing of them is cut: show them or cut them again first".into()
