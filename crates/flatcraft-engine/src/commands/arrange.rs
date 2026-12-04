@@ -207,7 +207,10 @@ fn place(o: &mut Object, d: Vec2, area: Rect, mw: crate::cutgeom::Knife) -> bool
 /// with every linked outline replaced by its sources ([`redirect`]), then
 /// the outlines themselves, carried along so their box counts for the fit
 /// (the follow pass sets their place again after the command).
-fn moving(doc: &flatcraft_core::document::Document, leaves: &[ObjectId]) -> Vec<ObjectId> {
+pub(crate) fn moving(
+    doc: &flatcraft_core::document::Document,
+    leaves: &[ObjectId],
+) -> Vec<ObjectId> {
     let mut out = redirect(doc, leaves);
     for id in leaves {
         if !out.contains(id) {
@@ -314,15 +317,17 @@ impl Saved {
     }
 }
 
-/// Turns the item with the objects `leaves` by
-/// [`placement::AUTO_TURN_DEG`] about `centre`, the centre of its box, as
-/// `object.rotate` turns one unit: every object's centre turns about it
-/// and its rotation grows by the angle, and the own angle of every group
-/// it covers with it. An outline turns through its sources.
-fn turn_unit(
+/// Turns the item with the objects `leaves` by `deg` about `centre`, the
+/// centre of its box, as `object.rotate` turns one unit: every object's
+/// centre turns about it and its rotation grows by the angle, and the own
+/// angle of every group it covers with it, except the groups in
+/// `keep_angle_of`. An outline turns through its sources.
+pub(crate) fn turn_unit(
     doc: &mut flatcraft_core::document::Document,
     leaves: &[ObjectId],
     centre: kurbo::Point,
+    deg: f64,
+    keep_angle_of: &[ObjectId],
 ) -> Result<(), CommandError> {
     let leaves = moving(doc, leaves);
     let members: Vec<kurbo::Point> = leaves
@@ -330,15 +335,18 @@ fn turn_unit(
         .filter_map(|id| doc.get(*id))
         .map(|o| o.transform.center_mm)
         .collect();
-    let moved = placement::auto_turn(centre, &members);
+    let moved = placement::auto_turn(centre, &members, deg);
     for (id, c) in leaves.iter().zip(moved) {
         let t = &mut object_mut(doc, *id)?.transform;
         t.center_mm = c;
-        t.rotation_deg = normalize_deg(t.rotation_deg + placement::AUTO_TURN_DEG);
+        t.rotation_deg = normalize_deg(t.rotation_deg + deg);
     }
     for g in covered_groups(doc, &leaves) {
+        if keep_angle_of.contains(&g) {
+            continue;
+        }
         if let Some(n) = doc.group_node_mut(g) {
-            n.rotation_deg = normalize_deg(n.rotation_deg + placement::AUTO_TURN_DEG);
+            n.rotation_deg = normalize_deg(n.rotation_deg + deg);
         }
     }
     Ok(())
@@ -346,7 +354,7 @@ fn turn_unit(
 
 /// The true box of `o` on the mat after Auto arrange turns it about the
 /// centre of its box ([`placement::turned_box`]), `None` without a box.
-fn turned_arrange_bounds(o: &Object, mw: crate::cutgeom::Knife) -> Option<Rect> {
+pub(crate) fn turned_arrange_bounds(o: &Object, mw: crate::cutgeom::Knife) -> Option<Rect> {
     let b = arrange_bounds(o, mw)?;
     let centred = centred_turned_arrange_bounds(o, mw)?;
     Some(placement::turned_box(b, o.transform.center_mm, centred))
@@ -428,7 +436,7 @@ fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandE
         // The turn, then the move, in this one undo step; when the unit is
         // not inside after all, both are taken back exactly.
         let saved = Saved::of(doc, &objects);
-        turn_unit(doc, &objects, centre)?;
+        turn_unit(doc, &objects, centre, placement::AUTO_TURN_DEG, &[])?;
         if place_unit(doc, id, &objects, d, area, mw)? {
             placed.push(id);
             turned.push(id);

@@ -708,6 +708,9 @@ pub struct Session {
     save_gate: Arc<Mutex<()>>,
     /// Counts the lines this session added to the cut log.
     cut_log_rev: u64,
+    /// The [`ProfileStore::revision`] the last
+    /// [`Session::refresh_arrangements`] saw.
+    arranged_profiles: u64,
     /// The newest finished sends to the simulator, oldest first, at most
     /// [`SIMULATOR_SENDS_KEPT`].
     simulator_sends: std::collections::VecDeque<SimulatorSendNote>,
@@ -790,6 +793,7 @@ impl Session {
         has_ui: bool,
         config_dir: PathBuf,
     ) -> Self {
+        let arranged_profiles = profiles.revision();
         let mut s = Self {
             docs: Vec::new(),
             active: 0,
@@ -811,6 +815,7 @@ impl Session {
             prefs_warning: None,
             save_gate: Arc::default(),
             cut_log_rev: 0,
+            arranged_profiles,
             simulator_sends: std::collections::VecDeque::new(),
             cut_log_cache: Mutex::default(),
             save_write_hook: None,
@@ -844,6 +849,7 @@ impl Session {
             prefs_warning: None,
             save_gate: Arc::default(),
             cut_log_rev: self.cut_log_rev,
+            arranged_profiles: self.profiles.revision(),
             simulator_sends: self.simulator_sends.clone(),
             cut_log_cache: Mutex::default(),
             save_write_hook: None,
@@ -1253,6 +1259,52 @@ impl Session {
         result
     }
 
+    /// Arranges the Auto-arrange groups of every open document again after
+    /// a preset edit in Settings, which is no command: the knife of a
+    /// plotter may have changed, so every group's member boxes may have.
+    /// Does nothing while the presets are as the last call saw them. A
+    /// document that changes gets one undo step and is marked as changed.
+    /// Returns true when anything changed. Only the window calls it, once
+    /// per frame; undo, redo, open and new never do, so they never record
+    /// a step or clear redo.
+    pub fn refresh_arrangements(&mut self) -> bool {
+        let revision = self.profiles.revision();
+        if revision == self.arranged_profiles {
+            return false;
+        }
+        self.arranged_profiles = revision;
+        let mut changed = false;
+        for index in 0..self.docs.len() {
+            let document = &self.docs[index].document;
+            if !document.groups.iter().any(|g| g.auto_arrange.is_some()) {
+                continue;
+            }
+            let knife = crate::commands::knife_for(&self.profiles, &document.job.plotter_id);
+            let state = &mut self.docs[index];
+            let before = state.document.clone();
+            let document = &mut state.document;
+            // A panic leaves the document as it was.
+            let passes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                crate::auto_group::pass::run(document, &before, knife, true);
+                crate::offset::follow::follow(document);
+            }));
+            if passes.is_err() {
+                state.restore_document(before);
+                state.prune_selection();
+                continue;
+            }
+            if same_document(&before, &state.document) {
+                continue;
+            }
+            state.undo.record(before);
+            state.touch();
+            state.dirty = true;
+            state.prune_selection();
+            changed = true;
+        }
+        changed
+    }
+
     /// Called by a mutating command whose run changed nothing the user would
     /// undo (`object.reload` when no file changed). A command that leaves the
     /// document exactly as it was needs no call: `run_command` notices that
@@ -1307,6 +1359,7 @@ impl Session {
         let index = self.active;
         let doc_id = self.docs[index].id();
         let before = self.docs[index].document.clone();
+        let knife_before = crate::commands::knife_for(&self.profiles, &before.job.plotter_id);
         // The other documents, to put back should the command break their
         // linked copies. Cheap: shapes and sources are shared `Arc`s.
         let others: Vec<(u64, Document)> = self
@@ -1337,26 +1390,43 @@ impl Session {
             // follow; one whose last source is gone is a plain shape now,
             // and the reply says so too. A panic here is a panic of the
             // command: the document goes back to how it was.
+            //
+            // Auto-arrange groups whose input changed arrange again
+            // (`auto_group::pass`), on a sound group tree and with the
+            // outlines where their sources are now; the outlines then
+            // follow the moves of the pass too.
+            let knife = crate::commands::knife_for(
+                &self.profiles,
+                &self.docs[index].document.job.plotter_id,
+            );
             let document = &mut self.docs[index].document;
             let passes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let resets = crate::shapes::rebuild_all(document);
+                document.normalize_groups();
                 let followed = crate::offset::follow::follow(document);
                 #[cfg(test)]
                 if tests::PANIC_IN_FOLLOW.with(std::cell::Cell::get) {
                     panic!("test: the follow pass panics after it ran");
                 }
-                (resets, followed)
+                crate::auto_group::pass::run(document, &before, knife, knife != knife_before);
+                let mut detached = followed.detached;
+                for id in crate::offset::follow::follow(document).detached {
+                    if !detached.contains(&id) {
+                        detached.push(id);
+                    }
+                }
+                (resets, detached)
             }));
-            let Ok((resets, followed)) = passes else {
+            let Ok((resets, detached)) = passes else {
                 let state = &mut self.docs[index];
                 state.restore_document(before);
                 state.prune_selection();
                 return Err(internal_error(command.id()));
             };
-            if !followed.detached.is_empty()
+            if !detached.is_empty()
                 && let Ok(serde_json::Value::Object(reply)) = &mut result
             {
-                let ids: Vec<u64> = followed.detached.iter().map(|id| id.0).collect();
+                let ids: Vec<u64> = detached.iter().map(|id| id.0).collect();
                 reply.insert("detached_outlines".into(), serde_json::json!(ids));
             }
             // A command that built a new base already listed its resets;

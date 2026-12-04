@@ -3561,7 +3561,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     calc::note_keys(&ctx);
     let mut actions = Vec::new();
     let (active, open) = {
-        let s = lock(&app.session);
+        let mut s = lock(&app.session);
+        // A preset edit in Settings may change the knife: Auto-arrange
+        // groups arrange again, once per edit.
+        s.refresh_arrangements();
         let open: Vec<u64> = s.docs.iter().map(|d| d.id()).collect();
         (s.doc().id(), open)
     };

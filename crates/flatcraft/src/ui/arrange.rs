@@ -685,7 +685,10 @@ fn auto_ghosts_by(
             .collect();
         let centres: Vec<Point> = leaves.iter().map(|o| o.transform.center_mm).collect();
         let (centres, deg) = match plan.turn_of(&id) {
-            Some(c) => (placement::auto_turn(c, &centres), placement::AUTO_TURN_DEG),
+            Some(c) => (
+                placement::auto_turn(c, &centres, placement::AUTO_TURN_DEG),
+                placement::AUTO_TURN_DEG,
+            ),
             None => (centres, 0.0),
         };
         for (o, c) in leaves.iter().zip(centres) {

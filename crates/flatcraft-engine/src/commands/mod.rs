@@ -316,7 +316,14 @@ pub(crate) fn common_box(doc: &Document, ids: &[ObjectId], knife: Knife) -> Opti
 /// (`report::min_width_mm` of its blade offset), the same the cut geometry
 /// uses; the default plotter's when the plotter is unknown.
 pub fn knife_of(s: &Session) -> Knife {
-    match s.profiles.plotter(&s.doc().document.job.plotter_id) {
+    knife_for(&s.profiles, &s.doc().document.job.plotter_id)
+}
+
+/// [`knife_of`] for the plotter `plotter_id` of `profiles`: its flatten
+/// tolerance and narrowest filled shape, the default plotter's when the
+/// plotter is unknown.
+pub fn knife_for(profiles: &flatcraft_device::ProfileStore, plotter_id: &str) -> Knife {
+    match profiles.plotter(plotter_id) {
         Ok(p) => Knife {
             tolerance_mm: p.flatten_tolerance_mm,
             min_width_mm: crate::report::min_width_mm(p.blade_offset_mm),
@@ -406,11 +413,18 @@ pub fn centred_arrange_bounds(o: &Object, knife: Knife) -> Option<Rect> {
 /// keeps), not the swapped box. Its centre is set to 0,0 here.
 /// `arrange.auto` and the window's shape cache both use it.
 pub fn centred_turned_arrange_bounds(o: &Object, knife: Knife) -> Option<Rect> {
+    centred_arrange_bounds_turned(o, knife, crate::placement::AUTO_TURN_DEG)
+}
+
+/// [`centred_arrange_bounds`] of `o` turned by a further `deg` degrees
+/// clockwise, with its centre at 0,0: the true box of the turned cut. An
+/// Auto-arrange group reads the own angle of a unit it turned with
+/// `-AUTO_TURN_DEG`.
+pub fn centred_arrange_bounds_turned(o: &Object, knife: Knife, deg: f64) -> Option<Rect> {
     let mut turned = Object::shape_only(o.geometry.clone(), o.local_bounds, o.transform, o.cut);
     turned.frame = o.frame;
     turned.transform.center_mm = Point::ORIGIN;
-    turned.transform.rotation_deg =
-        normalize_deg(o.transform.rotation_deg + crate::placement::AUTO_TURN_DEG);
+    turned.transform.rotation_deg = normalize_deg(o.transform.rotation_deg + deg);
     centred_arrange_bounds(&turned, knife)
 }
 

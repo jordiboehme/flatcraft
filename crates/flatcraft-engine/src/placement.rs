@@ -257,15 +257,16 @@ impl<K: PartialEq> AutoPlan<K> {
 pub const AUTO_TURN_DEG: f64 = 90.0;
 
 /// The centres of the objects `members` of a unit after Auto arrange
-/// turns the unit by [`AUTO_TURN_DEG`] about its box centre `centre`:
+/// turns the unit by `deg` about its box centre `centre`:
 /// [`rotated_units`] for that one unit, as `object.rotate` turns it. The
-/// command and the window's preview both use it.
-pub fn auto_turn(centre: Point, members: &[Point]) -> Vec<Point> {
+/// command and the window's preview both use it with [`AUTO_TURN_DEG`];
+/// an Auto-arrange group turns a unit back with `-AUTO_TURN_DEG`.
+pub fn auto_turn(centre: Point, members: &[Point], deg: f64) -> Vec<Point> {
     let unit = TurnUnit {
         centre,
         members: members.to_vec(),
     };
-    rotated_units(&[unit], AUTO_TURN_DEG, false).remove(0)
+    rotated_units(&[unit], deg, false).remove(0)
 }
 
 /// The true box on the mat of an object with box `bounds` and centre
@@ -273,14 +274,14 @@ pub fn auto_turn(centre: Point, members: &[Point]) -> Vec<Point> {
 /// `centred_turned`, its turned box with its centre at 0,0, moved to
 /// where [`auto_turn`] takes the centre.
 pub fn turned_box(bounds: Rect, centre: Point, centred_turned: Rect) -> Rect {
-    centred_turned + auto_turn(bounds.center(), &[centre])[0].to_vec2()
+    centred_turned + auto_turn(bounds.center(), &[centre], AUTO_TURN_DEG)[0].to_vec2()
 }
 
-/// `turned` (a box turned about `from`) as turned about `to` instead: the
-/// two turns differ by a move of `(to - from) - R(to - from)`.
-fn repivot(turned: Rect, from: Point, to: Point) -> Rect {
+/// `turned` (a box turned by `deg` about `from`) as turned about `to`
+/// instead: the two turns differ by a move of `(to - from) - R(to - from)`.
+pub(crate) fn repivot(turned: Rect, from: Point, to: Point, deg: f64) -> Rect {
     let v = to - from;
-    let r = rotate_about(v.to_point(), Point::ORIGIN, AUTO_TURN_DEG).to_vec2();
+    let r = rotate_about(v.to_point(), Point::ORIGIN, deg).to_vec2();
     turned + (v - r)
 }
 
@@ -512,7 +513,14 @@ pub fn auto_units<K: Copy + Ord>(leaves: &[(K, AutoObject<K>)]) -> Vec<AutoObjec
             let turned_bounds = bounds.and_then(|u| {
                 counted
                     .iter()
-                    .map(|o| Some(repivot(o.turned_bounds?, o.bounds?.center(), u.center())))
+                    .map(|o| {
+                        Some(repivot(
+                            o.turned_bounds?,
+                            o.bounds?.center(),
+                            u.center(),
+                            AUTO_TURN_DEG,
+                        ))
+                    })
                     .reduce(|a, b| a.zip(b).map(|(a, b)| a.union(b)))
                     .flatten()
             });
