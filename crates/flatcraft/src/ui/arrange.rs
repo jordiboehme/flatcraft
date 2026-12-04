@@ -1,5 +1,5 @@
 //! The tool cards of the Arrange tools (Move / Copy, Rotate, the patterns
-//! and Auto arrange): which commands each runs, their special widgets and
+//! and Arrange once): which commands each runs, their special widgets and
 //! their ghost preview. The fields come from the commands' parameters
 //! (see `inspector::tool_card`). A card opens on top of the inspector.
 //!
@@ -40,7 +40,7 @@ pub enum PanelKind {
     RectangularPattern,
     CircularPattern,
     Offset,
-    AutoArrange,
+    ArrangeOnce,
 }
 
 /// Every card.
@@ -50,7 +50,7 @@ pub const KINDS: [PanelKind; 6] = [
     PanelKind::RectangularPattern,
     PanelKind::CircularPattern,
     PanelKind::Offset,
-    PanelKind::AutoArrange,
+    PanelKind::ArrangeOnce,
 ];
 
 /// The switch of Move / Copy: on, it runs `object.duplicate`.
@@ -69,7 +69,7 @@ impl PanelKind {
             PanelKind::RectangularPattern => Act::RectangularPattern,
             PanelKind::CircularPattern => Act::CircularPattern,
             PanelKind::Offset => Act::Offset,
-            PanelKind::AutoArrange => Act::AutoArrangePanel,
+            PanelKind::ArrangeOnce => Act::ArrangeOncePanel,
         })
     }
 
@@ -85,7 +85,7 @@ impl PanelKind {
             PanelKind::RectangularPattern => &["object.copies"],
             PanelKind::CircularPattern => &["object.circular_copies"],
             PanelKind::Offset => &["object.offset"],
-            PanelKind::AutoArrange => &["arrange.auto"],
+            PanelKind::ArrangeOnce => &["arrange.auto"],
         }
     }
 
@@ -108,7 +108,7 @@ impl PanelKind {
             PanelKind::Offset => {
                 "Distance and side of the new outline. The original stays as it is."
             }
-            PanelKind::AutoArrange => {
+            PanelKind::ArrangeOnce => {
                 "Hidden objects stay where they are. Objects that do not fit stay too."
             }
         }
@@ -117,7 +117,7 @@ impl PanelKind {
     /// The title's hover card.
     pub fn title_card(self) -> &'static str {
         match self {
-            PanelKind::AutoArrange => AUTO_ARRANGE_CARD,
+            PanelKind::ArrangeOnce => ARRANGE_ONCE_CARD,
             _ => self.tool().description,
         }
     }
@@ -180,12 +180,12 @@ impl ArrangePanel {
         out
     }
 
-    /// The gap of Auto arrange.
+    /// The gap of Arrange once.
     pub fn spacing_mm(&self, snap: &Snapshot) -> f64 {
         self.params(snap).1["spacing_mm"].as_f64().unwrap_or(0.0)
     }
 
-    /// Whether Auto arrange may turn objects.
+    /// Whether Arrange once may turn objects.
     pub fn allow_turning(&self, snap: &Snapshot) -> bool {
         self.params(snap).1["allow_turning"]
             .as_bool()
@@ -209,7 +209,7 @@ pub fn open(st: &mut PrepareState, snap: &Snapshot, kind: PanelKind) {
     });
 }
 
-/// The gap the one-click Auto arrange leaves: the Auto arrange card's
+/// The gap the one-click Arrange once leaves: the Arrange once card's
 /// last one, else the command's default.
 pub fn remembered_spacing(memory: &Values) -> f64 {
     memory
@@ -219,7 +219,7 @@ pub fn remembered_spacing(memory: &Values) -> f64 {
         .unwrap_or_default()
 }
 
-/// Whether the one-click Auto arrange may turn objects: the Auto arrange
+/// Whether the one-click Arrange once may turn objects: the Arrange once
 /// card's last Allow turning, else off.
 pub fn remembered_turning(memory: &Values) -> bool {
     memory
@@ -325,10 +325,10 @@ pub fn ok_action(snap: &Snapshot, p: &ArrangePanel) -> Option<Action> {
     Some(Action::run(snap.doc_id, command, params))
 }
 
-/// What Auto arrange does with the selection (or, with nothing selected,
+/// What Arrange once does with the selection (or, with nothing selected,
 /// with every visible object), as `arrange.auto` does it: the same
 /// `placement::auto_arrange` on the same boxes.
-pub fn auto_arrange_plan(
+pub fn arrange_once_plan(
     snap: &Snapshot,
     spacing_mm: f64,
     allow_turning: bool,
@@ -337,7 +337,7 @@ pub fn auto_arrange_plan(
     Some(key.plan())
 }
 
-/// Everything an Auto arrange plan depends on.
+/// Everything an Arrange once plan depends on.
 #[derive(Debug, Clone, PartialEq)]
 struct PlanKey {
     /// The packing key of each object of the snapshot, in its order
@@ -425,7 +425,7 @@ impl PlanKey {
     }
 }
 
-/// The last Auto arrange plan and what it was made from, so the canvas
+/// The last Arrange once plan and what it was made from, so the canvas
 /// and the card pack once, and again only when something changed (an
 /// object, the selection, the area, the spacing or Allow turning), not
 /// every frame.
@@ -449,7 +449,7 @@ impl AutoPlanCache {
         snap: &Snapshot,
         p: &ArrangePanel,
     ) -> Option<(&placement::AutoPlan<u64>, &[u64])> {
-        if p.kind != PanelKind::AutoArrange || not_ready(snap, p).is_some() {
+        if p.kind != PanelKind::ArrangeOnce || not_ready(snap, p).is_some() {
             return None;
         }
         let key = PlanKey::of(snap, p.spacing_mm(snap), p.allow_turning(snap))?;
@@ -461,10 +461,10 @@ impl AutoPlanCache {
     }
 }
 
-/// What the Auto arrange card packs, for its title: "3 selected
+/// What the Arrange once card packs, for its title: "3 selected
 /// objects", or "all objects" with nothing selected.
 /// Hidden selected objects are not counted: they stay where they are.
-pub fn auto_arrange_what(snap: &Snapshot) -> String {
+pub fn arrange_once_what(snap: &Snapshot) -> String {
     if snap.selection.is_empty() {
         return "all objects".into();
     }
@@ -484,16 +484,16 @@ pub fn auto_arrange_what(snap: &Snapshot) -> String {
     }
 }
 
-/// The card's title: its tool's name, and for Auto arrange what it packs
-/// ("Auto arrange 3 selected objects").
+/// The card's title: its tool's name, and for Arrange once what it packs
+/// ("Arrange once 3 selected objects").
 pub fn panel_title(snap: &Snapshot, p: &ArrangePanel) -> String {
     match p.kind {
-        PanelKind::AutoArrange => format!("{} {}", p.kind.title(), auto_arrange_what(snap)),
+        PanelKind::ArrangeOnce => format!("{} {}", p.kind.title(), arrange_once_what(snap)),
         _ => p.kind.title().to_string(),
     }
 }
 
-/// What the Auto arrange card says when some objects do not fit.
+/// What the Arrange once card says when some objects do not fit.
 pub fn did_not_fit_note(n: usize) -> String {
     if n == 1 {
         "1 object does not fit. It stays where it is, marked in red.".into()
@@ -502,10 +502,10 @@ pub fn did_not_fit_note(n: usize) -> String {
     }
 }
 
-/// The hover card of the Auto arrange card's title.
-pub const AUTO_ARRANGE_CARD: &str = "Select the objects you want packed. Everything else stays where you put it, and the packed objects fit around it.";
+/// The hover card of the Arrange once card's title.
+pub const ARRANGE_ONCE_CARD: &str = "Select the objects you want packed. Everything else stays where you put it, and the packed objects fit around it.";
 
-/// The objects the open card's preview draws as fixed: for Auto arrange,
+/// The objects the open card's preview draws as fixed: for Arrange once,
 /// the visible objects it packs around. Empty for the other cards.
 pub fn fixed(snap: &Snapshot, p: &ArrangePanel) -> Vec<u64> {
     AutoPlanCache::default()
@@ -520,7 +520,7 @@ pub fn ghosts(snap: &Snapshot, p: &ArrangePanel) -> Vec<(u64, Affine)> {
     ghosts_with(snap, p, AutoPlanCache::default().preview(snap, p))
 }
 
-/// [`ghosts`] with the Auto arrange plan already made (see
+/// [`ghosts`] with the Arrange once plan already made (see
 /// [`AutoPlanCache`]); the other cards ignore it.
 pub fn ghosts_with(
     snap: &Snapshot,
@@ -661,7 +661,7 @@ pub fn ghosts_with(
     out
 }
 
-/// The would-be objects of an Auto arrange plan, as [`ghosts`] has them:
+/// The would-be objects of an Arrange once plan, as [`ghosts`] has them:
 /// a packed group moves all its members (a linked outline its sources
 /// too, as they pack as one item), and a turned one first turns
 /// about its box centre with the same `placement::auto_turn` as

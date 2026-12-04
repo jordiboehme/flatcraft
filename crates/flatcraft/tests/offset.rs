@@ -816,7 +816,7 @@ fn the_auto_arrange_preview_packs_an_outline_with_its_original() {
     arrange::open(
         &mut app_mut(&mut h).ui.prepare,
         &sn,
-        arrange::PanelKind::AutoArrange,
+        arrange::PanelKind::ArrangeOnce,
     );
     h.run_plan();
     let sn = snap(&mut h);

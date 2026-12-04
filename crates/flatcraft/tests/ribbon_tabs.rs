@@ -423,7 +423,7 @@ fn long_titles_have_short_ribbon_labels() {
         );
     }
     // No two labels in one group clash: none is another plus "...", or a
-    // prefix of it ("Arrange..." beside "Auto arrange" would be one).
+    // prefix of it ("Arrange..." beside "Arrange once" would be one).
     for a in big() {
         for b in big().filter(|b| b.group == a.group && b.id != a.id) {
             let (la, lb) = (a.ribbon_label(), b.ribbon_label());

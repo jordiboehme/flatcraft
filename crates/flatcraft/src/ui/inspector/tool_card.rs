@@ -1,4 +1,4 @@
-//! The tool card: a tool with settings (Auto arrange, Rotate, Move /
+//! The tool card: a tool with settings (Arrange once, Rotate, Move /
 //! Copy, the patterns) opens as a card on top of the inspector, with its
 //! title, a short description, its fields, a note and OK and Cancel. The
 //! inspector stays below it.

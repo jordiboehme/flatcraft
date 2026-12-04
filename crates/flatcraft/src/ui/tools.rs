@@ -239,8 +239,8 @@ pub enum Act {
     EditShapes,
     /// Splits the selected objects into one object per shape.
     BreakApart,
-    AutoArrangePanel,
-    AutoArrange,
+    ArrangeOncePanel,
+    ArrangeOnce,
     ZoomFit,
     Zoom100,
     Grid,
@@ -674,22 +674,22 @@ pub const TOOLS: [Tool; 48] = [
     ),
     tool(
         "auto_arrange",
-        Act::AutoArrange,
-        "Auto arrange",
+        Act::ArrangeOnce,
+        "Arrange once",
         Icon::Arrange,
         G::Arrange,
         Big,
-        "Packs the selected objects onto the cutting area, Tetris style, in one click. Everything else stays where you put it, and the packed objects fit around it. Nothing selected: it packs every visible object. It uses the gap you last chose in its card: the small arrow on its right opens it.",
+        "Packs the selected objects onto the cutting area, Tetris style, in one click. Everything else stays where you put it, and the packed objects fit around it. Nothing selected: it packs every visible object. It uses the gap you last chose in its card: the small arrow on its right opens it. Want them to stay arranged? Make an Auto-arrange group.",
     ),
     labelled(
         tool(
             "auto_arrange.panel",
-            Act::AutoArrangePanel,
-            "Auto arrange...",
-            Icon::AutoArrangePanel,
+            Act::ArrangeOncePanel,
+            "Arrange once...",
+            Icon::ArrangeOncePanel,
             G::Arrange,
             Big,
-            "Packs the selected objects onto the cutting area, Tetris style, with the gap you choose. Everything else stays where you put it, and the packed objects fit around it. Nothing selected: it packs every visible object. A preview shows where they land. On the ribbon it is the small arrow on the right of Auto arrange.",
+            "Packs the selected objects onto the cutting area, Tetris style, with the gap you choose. Everything else stays where you put it, and the packed objects fit around it. Nothing selected: it packs every visible object. A preview shows where they land. On the ribbon it is the small arrow on the right of Arrange once.",
         ),
         // No button of its own: it is the chevron part of the Auto
         // arrange split button (`groups::split_button`), named by its card.
@@ -915,7 +915,7 @@ pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 61] = [
     // The arrow head shows the way.
     (Icon::BringForward, &[], &[0]),
     (Icon::SendBackward, &[], &[0]),
-    (Icon::AutoArrangePanel, &[0, 2], &[1, 3]),
+    (Icon::ArrangeOncePanel, &[0, 2], &[1, 3]),
     // The four handles of the frame.
     (Icon::Transform, &[], &[4, 5, 6, 7]),
     // Home's New cards.
@@ -987,7 +987,7 @@ impl Tool {
     }
 
     /// The label of a big button: the title without "...", unless another
-    /// action has that title ("Auto arrange..." next to "Auto arrange").
+    /// action has that title ("Arrange once..." next to "Arrange once").
     pub fn short_title(&self) -> &'static str {
         let short = self.title.trim_end_matches("...");
         let taken = TOOLS
@@ -1026,11 +1026,11 @@ impl Tool {
         format!("{} ({})", self.title, self.group.def().title)
     }
 
-    /// The title line of its hover card. Auto arrange also names the gap
-    /// it runs with ("Auto arrange · 5 mm").
+    /// The title line of its hover card. Arrange once also names the gap
+    /// it runs with ("Arrange once · 5 mm").
     pub fn card_title(&self, snap: &Snapshot) -> String {
         match self.act {
-            Act::AutoArrange => {
+            Act::ArrangeOnce => {
                 format!("{} · {} mm", self.title, trim_number(snap.auto_spacing_mm))
             }
             _ => self.full_title(),
@@ -1068,7 +1068,7 @@ impl Tool {
             Act::CircularPattern => "object.circular_copies",
             Act::Offset => "object.offset",
             Act::BreakApart => "object.break_apart",
-            Act::AutoArrangePanel | Act::AutoArrange => "arrange.auto",
+            Act::ArrangeOncePanel | Act::ArrangeOnce => "arrange.auto",
             _ => return None,
         })
     }
@@ -1143,7 +1143,7 @@ impl Tool {
         // The engine refuses these without a cutting area.
         let needs_area = matches!(
             self.act,
-            Act::Align(_, AlignTo::Area) | Act::AutoArrange | Act::AutoArrangePanel
+            Act::Align(_, AlignTo::Area) | Act::ArrangeOnce | Act::ArrangeOncePanel
         );
         if needs_area && snap.area.is_none() {
             return Some(NO_AREA);
@@ -1207,7 +1207,7 @@ impl Tool {
                     flatcraft_engine::commands::group::UNGROUP_REFUSAL
                 }
             }),
-            Act::AutoArrangePanel | Act::AutoArrange => {
+            Act::ArrangeOncePanel | Act::ArrangeOnce => {
                 if snap.objects.is_empty() {
                     Some("Import something first. There is nothing to arrange yet.")
                 } else if n > 0 && snap.selected().all(|o| !o.visible) {
@@ -1317,7 +1317,7 @@ impl Tool {
                 }
             }
             Act::BreakApart => push(actions, break_apart_action(doc_id, &ids)),
-            Act::AutoArrangePanel => arrange::open(st, snap, PanelKind::AutoArrange),
+            Act::ArrangeOncePanel => arrange::open(st, snap, PanelKind::ArrangeOnce),
             Act::RotateLeft | Act::RotateRight => {
                 let deg = if self.act == Act::RotateLeft {
                     -90.0
@@ -1354,7 +1354,7 @@ impl Tool {
             Act::Group => push(actions, group_action(doc_id, &ids)),
             Act::Ungroup => push(actions, ungroup_action(doc_id, &ids)),
             Act::Order(to) => push(actions, reorder_action(doc_id, &ids, to)),
-            Act::AutoArrange => push(actions, auto_arrange_action(snap)),
+            Act::ArrangeOnce => push(actions, arrange_once_action(snap)),
             Act::ZoomFit => st.fit_pending = true,
             Act::Zoom100 => {
                 let at = st.canvas_rect.center();
@@ -1501,16 +1501,16 @@ pub fn reorder_action(doc_id: u64, ids: &[u64], to: ReorderTo) -> Action {
     )
 }
 
-/// Why Auto arrange cannot run when every selected object is hidden.
+/// Why Arrange once cannot run when every selected object is hidden.
 pub const ONLY_HIDDEN_SELECTED: &str = "The selected objects are hidden, so there is nothing to pack. Show them, or select nothing to pack every visible object.";
 
 /// Why an action that needs the cutting area cannot run.
 pub const NO_AREA: &str =
     "There is no cutting area yet. Pick a plotter and a mat in the Settings panel first.";
 
-/// The one-click Auto arrange, with the spacing and Allow turning of the
+/// The one-click Arrange once, with the spacing and Allow turning of the
 /// preferences.
-pub fn auto_arrange_action(snap: &Snapshot) -> Action {
+pub fn arrange_once_action(snap: &Snapshot) -> Action {
     Action::run(
         snap.doc_id,
         "arrange.auto",
@@ -2200,12 +2200,12 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
     (
         "arrange.auto",
         "spacing_mm",
-        "The gap left between packed objects, and between them and the objects that stay. A pinned Auto arrange uses it too.",
+        "The gap left between packed objects, and between them and the objects that stay. A pinned Arrange once uses it too.",
     ),
     (
         "arrange.auto",
         "allow_turning",
-        "Lets Auto arrange turn objects by 90 degrees when that saves material. Leave it off for material with a direction: wood grain, glitter, brushed metal, or patterned or printed vinyl, where a turned piece would look different from its neighbours.",
+        "Lets Arrange once turn objects by 90 degrees when that saves material. Leave it off for material with a direction: wood grain, glitter, brushed metal, or patterned or printed vinyl, where a turned piece would look different from its neighbours.",
     ),
 ];
 
@@ -2255,7 +2255,7 @@ mod tests {
             assert_eq!(others, 1, "{}", g.title);
             let actions: Vec<&str> = TOOLS
                 .iter()
-                .filter(|t| t.icon == g.icon && t.act != Act::AutoArrange)
+                .filter(|t| t.icon == g.icon && t.act != Act::ArrangeOnce)
                 .map(|t| t.id)
                 .collect();
             assert!(actions.is_empty(), "{}: {actions:?}", g.title);
@@ -2344,10 +2344,10 @@ mod tests {
         sorted.dedup();
         assert_eq!(sorted.len(), names.len(), "{names:?}");
         assert_eq!(
-            by_act(Act::AutoArrangePanel).button_name(),
-            "Auto arrange..."
+            by_act(Act::ArrangeOncePanel).button_name(),
+            "Arrange once..."
         );
-        assert_eq!(by_act(Act::AutoArrange).button_name(), "Auto arrange");
+        assert_eq!(by_act(Act::ArrangeOnce).button_name(), "Arrange once");
     }
 
     #[test]

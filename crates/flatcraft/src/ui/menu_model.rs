@@ -759,13 +759,13 @@ fn object_menu(inp: &MenuInput) -> Sub {
     }
     let transform = Entry::Sub(sub("transform", GroupId::Transform.def().title, moves));
     // The Arrange group: Align and Distribute as submenus, then the
-    // panel of Auto arrange (the one-click one stays on the ribbon). Group,
+    // panel of Arrange once (the one-click one stays on the ribbon). Group,
     // Ungroup and the stacking order sit in the Object menu itself.
     let mut arrange = vec![align_menu, distribute, Entry::Separator];
     arrange.extend(
         GroupId::Arrange
             .tools()
-            .filter(|t| t.section.is_none() && t.act != Act::AutoArrange)
+            .filter(|t| t.section.is_none() && t.act != Act::ArrangeOnce)
             .map(|t| tool_item(t.id, inp)),
     );
     let arrange = Entry::Sub(sub("arrange", GroupId::Arrange.def().title, arrange));

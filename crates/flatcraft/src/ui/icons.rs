@@ -86,8 +86,8 @@ pub enum Icon {
     BringForward,
     SendBackward,
     SendToBack,
-    /// "Auto arrange...", the panel (the one-click one uses Arrange).
-    AutoArrangePanel,
+    /// "Arrange once...", the panel (the one-click one uses Arrange).
+    ArrangeOncePanel,
     /// "Transform" group: a frame with four handles.
     Transform,
     /// The badges of the dialogs.
@@ -227,7 +227,7 @@ impl Icon {
         Icon::BringForward,
         Icon::SendBackward,
         Icon::SendToBack,
-        Icon::AutoArrangePanel,
+        Icon::ArrangeOncePanel,
         Icon::Transform,
         Icon::Warning,
         Icon::Info,
@@ -360,7 +360,7 @@ impl Icon {
             Icon::BringForward => svg!("move-up"),
             Icon::SendBackward => svg!("move-down"),
             Icon::SendToBack => svg!("send-to-back"),
-            Icon::AutoArrangePanel => svg!("layout-dashboard"),
+            Icon::ArrangeOncePanel => svg!("layout-dashboard"),
             Icon::Transform => svg!("vector-square"),
             Icon::Warning => svg!("triangle-exclamation-point"),
             Icon::Info => svg!("info"),

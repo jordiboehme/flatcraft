@@ -2143,7 +2143,7 @@ fn every_dimmed_action_inside_says_why() {
             "Arrange",
             vec![
                 ("Align left (Arrange)", inside::ALIGN_INSIDE),
-                ("Auto arrange (Arrange)", inside::ALIGN_INSIDE),
+                ("Arrange once (Arrange)", inside::ALIGN_INSIDE),
             ],
         ),
         (

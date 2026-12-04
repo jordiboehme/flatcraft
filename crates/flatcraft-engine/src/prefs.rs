@@ -99,7 +99,7 @@ pub struct Preferences {
     /// "command parameter" ("arrange.auto spacing_mm", "object.copies
     /// layout.grid.columns") or by a card's own field ("pattern.rectangular
     /// rows"), each as JSON text. A card opens with them, and the one-click
-    /// Auto arrange uses the card's spacing. Only the window writes it (a
+    /// Arrange once uses the card's spacing. Only the window writes it (a
     /// UI memory); no registry command reads or changes it.
     pub tool_cards: std::collections::BTreeMap<String, String>,
     /// What the person chose for the Prepare Objects panel, the Prepare
@@ -291,7 +291,7 @@ pub const RIBBON_PIN_IDS: [&str; 48] = [
 
 /// The pins of a new install, in table order: the buttons the ribbon
 /// showed before pins were there for every group (nothing a person used
-/// disappears), plus Offset for the Edit group and Auto arrange and Group
+/// disappears), plus Offset for the Edit group and Arrange once and Group
 /// for the Arrange group. The Files group shows Import, Trace and Reload;
 /// Export waits in its list.
 const DEFAULT_PINS: [&str; 23] = [

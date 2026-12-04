@@ -200,7 +200,7 @@ fn the_menus_and_their_items_come_in_order() {
     );
     assert_eq!(
         submenu("arrange"),
-        ["Align >", "Distribute >", "-", "Auto arrange..."]
+        ["Align >", "Distribute >", "-", "Arrange once..."]
     );
     assert_eq!(
         titles(&menu(&m, "view").entries),
@@ -527,10 +527,10 @@ fn ids_are_unique_and_parse_back() {
     assert_eq!(listed, TOOLS.iter().filter(|t| in_menu(t)).count());
 }
 
-/// The actions the menu lists (the one-click Auto arrange and the Debug
+/// The actions the menu lists (the one-click Arrange once and the Debug
 /// panel stay in the ribbon; Export is File > Export..., its own item).
 fn in_menu(t: &tools::Tool) -> bool {
-    !matches!(t.act, Act::AutoArrange | Act::DebugPanel | Act::Export)
+    !matches!(t.act, Act::ArrangeOnce | Act::DebugPanel | Act::Export)
 }
 
 #[test]

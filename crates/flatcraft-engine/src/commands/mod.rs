@@ -506,7 +506,7 @@ pub fn placed_frame(o: &Object) -> Option<Rect> {
     })
 }
 
-/// The box Auto arrange packs or packs around: the cut geometry's box
+/// The box Arrange once packs or packs around: the cut geometry's box
 /// ([`placed_bounds`]), or for an object without geometry (an untraced
 /// picture) its placed frame ([`placed_frame`]).
 ///
@@ -520,7 +520,7 @@ pub fn arrange_bounds(o: &Object, knife: Knife) -> Option<Rect> {
     centred_arrange_bounds(&at_origin, knife).map(|b| b + o.transform.center_mm.to_vec2())
 }
 
-/// The Auto arrange box of `o` as placed with its centre at 0,0 (the
+/// The Arrange once box of `o` as placed with its centre at 0,0 (the
 /// caller sets it). [`arrange_bounds`] and the window's shape cache both
 /// use it.
 pub fn centred_arrange_bounds(o: &Object, knife: Knife) -> Option<Rect> {
@@ -528,7 +528,7 @@ pub fn centred_arrange_bounds(o: &Object, knife: Knife) -> Option<Rect> {
 }
 
 /// [`centred_arrange_bounds`] of `o` turned by a further
-/// [`crate::placement::AUTO_TURN_DEG`], as Auto arrange's turn leaves it:
+/// [`crate::placement::AUTO_TURN_DEG`], as Arrange once's turn leaves it:
 /// the true box of the turned cut (its curves, strokes and the pieces it
 /// keeps), not the swapped box. Its centre is set to 0,0 here.
 /// `arrange.auto` and the window's shape cache both use it.

@@ -327,7 +327,7 @@ fn the_arrange_preview_never_turns_a_pattern() {
     common::wait_for_workers(&mut h);
     let ctx = h.ctx.clone();
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
-    let plan = flatcraft::ui::arrange::auto_arrange_plan(&snap, 5.0, true).unwrap();
+    let plan = flatcraft::ui::arrange::arrange_once_plan(&snap, 5.0, true).unwrap();
     assert!(plan.turned.is_empty(), "{plan:?}");
     assert_eq!(plan.did_not_fit, vec![id], "{plan:?}");
     let r = s

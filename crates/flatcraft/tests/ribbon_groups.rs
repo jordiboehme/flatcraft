@@ -1,6 +1,6 @@
 //! The ribbon's groups (Task 37): group buttons with their lists, pins for
 //! every group, hover cards, dimmed actions with their reason, the Align
-//! option, and the Auto arrange card.
+//! option, and the Arrange once card.
 
 mod common;
 use common::RunPlan;
@@ -298,10 +298,10 @@ fn auto_arrange_spacing_round_trips_and_is_one_undo_step() {
     show_tab(&mut h, "Layout");
     h.get_by_role_and_label(Role::Button, "Arrange").click();
     h.run_plan();
-    h.get_by_label("Auto arrange... (Arrange)").click();
+    h.get_by_label("Arrange once... (Arrange)").click();
     h.run_plan();
     let p = app(&h).ui.prepare.panel.clone().expect("the panel opens");
-    assert_eq!(p.kind, flatcraft::ui::arrange::PanelKind::AutoArrange);
+    assert_eq!(p.kind, flatcraft::ui::arrange::PanelKind::ArrangeOnce);
     assert_eq!(
         p.card.f64("arrange.auto", "spacing_mm"),
         Some(5.0),
@@ -355,7 +355,7 @@ fn auto_arrange_spacing_round_trips_and_is_one_undo_step() {
         );
         assert!((c[1].as_f64().unwrap() - ghost.y).abs() < 1e-9);
     }
-    // The pinned one-click Auto arrange runs with the stored spacing, and
+    // The pinned one-click Arrange once runs with the stored spacing, and
     // its card says which.
     let arranged = document_bytes(&s);
     s.lock()
@@ -365,10 +365,10 @@ fn auto_arrange_spacing_round_trips_and_is_one_undo_step() {
     assert_eq!(document_bytes(&s), before);
     pin(&s, &["auto_arrange"]);
     h.run_plan();
-    hover(&mut h, "Auto arrange");
-    h.get_by_label("Auto arrange · 2.5 mm");
+    hover(&mut h, "Arrange once");
+    h.get_by_label("Arrange once · 2.5 mm");
     let undo = undo_len(&s);
-    h.get_by_role_and_label(Role::Button, "Auto arrange")
+    h.get_by_role_and_label(Role::Button, "Arrange once")
         .click();
     h.run_plan();
     wait_for_workers(&mut h);
@@ -418,8 +418,8 @@ fn without_a_cutting_area_the_actions_that_need_one_are_dimmed() {
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
     assert!(snap.area.is_none());
     for act in [
-        Act::AutoArrange,
-        Act::AutoArrangePanel,
+        Act::ArrangeOnce,
+        Act::ArrangeOncePanel,
         Act::Align(tools::AlignMode::Left, tools::AlignTo::Area),
     ] {
         assert_eq!(
@@ -440,23 +440,23 @@ fn without_a_cutting_area_the_actions_that_need_one_are_dimmed() {
     // On the ribbon: dimmed, the reason on hover, a click does nothing.
     show_tab(&mut h, "Layout");
     for name in [
-        "Auto arrange",
-        "Auto arrange...",
+        "Arrange once",
+        "Arrange once...",
         "Align left · cutting area",
     ] {
         assert!(disabled(&h, name), "{name}");
     }
-    hover_button(&mut h, "Auto arrange");
+    hover_button(&mut h, "Arrange once");
     h.get_by_label(tools::NO_AREA);
     let before = document_bytes(&s);
-    h.get_by_role_and_label(Role::Button, "Auto arrange")
+    h.get_by_role_and_label(Role::Button, "Arrange once")
         .click();
     h.run_plan();
     assert_eq!(document_bytes(&s), before);
     // In the list too.
     h.get_by_role_and_label(Role::Button, "Arrange").click();
     h.run_plan();
-    assert!(disabled(&h, "Auto arrange (Arrange)"));
+    assert!(disabled(&h, "Arrange once (Arrange)"));
 }
 
 /// Whether a selected-looking fill is painted over `r`.
@@ -541,14 +541,14 @@ fn the_pin_toggle_is_reachable_by_keyboard() {
     assert!(stored(&h).contains(&"pattern.circular".to_string()));
 }
 
-/// Opens the Auto arrange card for the selection of now.
+/// Opens the Arrange once card for the selection of now.
 fn reopen(h: &mut AppHarness) {
     let ctx = h.ctx.clone();
     let snap = flatcraft::ui::prepare::snapshot(app_mut(h), &ctx);
     flatcraft::ui::arrange::open(
         &mut app_mut(h).ui.prepare,
         &snap,
-        flatcraft::ui::arrange::PanelKind::AutoArrange,
+        flatcraft::ui::arrange::PanelKind::ArrangeOnce,
     );
     h.run_plan();
 }
@@ -563,16 +563,16 @@ fn auto_arrange_panel_says_what_it_packs_and_shows_what_stays() {
     show_tab(&mut h, "Layout");
     h.get_by_role_and_label(Role::Button, "Arrange").click();
     h.run_plan();
-    h.get_by_label("Auto arrange... (Arrange)").click();
+    h.get_by_label("Arrange once... (Arrange)").click();
     h.run_plan();
-    let card = flatcraft::ui::arrange::AUTO_ARRANGE_CARD;
+    let card = flatcraft::ui::arrange::ARRANGE_ONCE_CARD;
     assert_eq!(
         card,
         "Select the objects you want packed. Everything else stays where you put it, and the packed objects fit around it."
     );
     // The card is in the panel and on its title.
     let shown = h.query_all_by_label(card).count();
-    hover(&mut h, "Auto arrange 3 selected objects");
+    hover(&mut h, "Arrange once 3 selected objects");
     assert_eq!(h.query_all_by_label(card).count(), shown + 1);
     let ctx = h.ctx.clone();
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
@@ -593,7 +593,7 @@ fn auto_arrange_panel_says_what_it_packs_and_shows_what_stays() {
     reopen(&mut h);
     // The title says what it packs now.
     assert!(
-        h.query_all_by_label("Auto arrange all objects")
+        h.query_all_by_label("Arrange once all objects")
             .next()
             .is_some()
     );
@@ -609,7 +609,7 @@ fn auto_arrange_panel_says_what_it_packs_and_shows_what_stays() {
     reopen(&mut h);
     // The title says what it packs now.
     assert!(
-        h.query_all_by_label("Auto arrange 1 selected object")
+        h.query_all_by_label("Arrange once 1 selected object")
             .next()
             .is_some()
     );
@@ -632,7 +632,7 @@ fn auto_arrange_panel_says_what_it_packs_and_shows_what_stays() {
     assert!(app(&h).ui.prepare.panel.is_none());
     reopen(&mut h);
     assert!(
-        h.query_all_by_label("Auto arrange 2 selected objects")
+        h.query_all_by_label("Arrange once 2 selected objects")
             .next()
             .is_some()
     );
@@ -698,13 +698,13 @@ fn one_click_auto_arrange_is_dimmed_when_only_hidden_objects_are_selected() {
     pin(&s, &["auto_arrange", "auto_arrange.panel"]);
     let mut h = rig(&dir, s.clone());
     show_tab(&mut h, "Layout");
-    for name in ["Auto arrange", "Auto arrange..."] {
+    for name in ["Arrange once", "Arrange once..."] {
         assert!(disabled(&h, name), "{name}");
     }
-    hover_button(&mut h, "Auto arrange");
+    hover_button(&mut h, "Arrange once");
     h.get_by_label(tools::ONLY_HIDDEN_SELECTED);
     let undo = undo_len(&s);
-    h.get_by_role_and_label(Role::Button, "Auto arrange")
+    h.get_by_role_and_label(Role::Button, "Arrange once")
         .click();
     h.run_plan();
     wait_for_workers(&mut h);
@@ -712,14 +712,14 @@ fn one_click_auto_arrange_is_dimmed_when_only_hidden_objects_are_selected() {
     // In the list too.
     h.get_by_role_and_label(Role::Button, "Arrange").click();
     h.run_plan();
-    assert!(disabled(&h, "Auto arrange (Arrange)"));
-    assert!(disabled(&h, "Auto arrange... (Arrange)"));
+    assert!(disabled(&h, "Arrange once (Arrange)"));
+    assert!(disabled(&h, "Arrange once... (Arrange)"));
     // A visible one selected again: it runs.
     let ctx = h.ctx.clone();
     select(&s, &[_b]);
     h.run_plan();
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
-    assert_eq!(tools::by_act(Act::AutoArrange).blocked(&snap), None);
+    assert_eq!(tools::by_act(Act::ArrangeOnce).blocked(&snap), None);
 }
 
 /// The centre of every object, by id.
@@ -803,7 +803,7 @@ fn the_auto_arrange_preview_matches_the_command_in_many_scenes() {
         select(&s, &chosen);
         h.run_plan();
         let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
-        let plan = flatcraft::ui::arrange::auto_arrange_plan(&snap, 5.0, false).unwrap();
+        let plan = flatcraft::ui::arrange::arrange_once_plan(&snap, 5.0, false).unwrap();
         let ghosts: Vec<(u64, kurbo::Point)> = plan
             .moves
             .iter()
@@ -890,7 +890,7 @@ fn the_auto_arrange_preview_matches_the_command_with_turning() {
         select(&s, &chosen);
         h.run_plan();
         let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
-        let plan = flatcraft::ui::arrange::auto_arrange_plan(&snap, 5.0, true).unwrap();
+        let plan = flatcraft::ui::arrange::arrange_once_plan(&snap, 5.0, true).unwrap();
         let ghosts = flatcraft::ui::arrange::auto_ghosts(&snap, &plan);
         let rotations: Vec<(u64, f64)> = {
             let g = s.lock().unwrap();
@@ -961,7 +961,7 @@ fn the_auto_arrange_preview_matches_the_command_with_turning() {
     assert!(turned_any >= 3, "only {turned_any} scenes turned something");
 }
 
-/// The Auto arrange box of `id` in the session, as `arrange.auto` has it.
+/// The Arrange once box of `id` in the session, as `arrange.auto` has it.
 fn arrange_box(s: &SharedSession, id: u64) -> kurbo::Rect {
     let g = s.lock().unwrap();
     let knife = flatcraft_engine::commands::knife_of(&g);
@@ -1068,7 +1068,7 @@ fn a_turned_curved_shape_flush_with_its_neighbours_previews_where_it_lands() {
         wait_for_workers(&mut h);
         let ctx = h.ctx.clone();
         let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
-        let plan = flatcraft::ui::arrange::auto_arrange_plan(&snap, 5.0, true).unwrap();
+        let plan = flatcraft::ui::arrange::arrange_once_plan(&snap, 5.0, true).unwrap();
         let ghosts = flatcraft::ui::arrange::auto_ghosts(&snap, &plan);
         let r = s
             .lock()
@@ -1119,7 +1119,7 @@ fn the_auto_arrange_card_has_allow_turning_with_its_card() {
     show_tab(&mut h, "Layout");
     h.get_by_role_and_label(Role::Button, "Arrange").click();
     h.run_plan();
-    h.get_by_label("Auto arrange... (Arrange)").click();
+    h.get_by_label("Arrange once... (Arrange)").click();
     h.run_plan();
     let p = app(&h).ui.prepare.panel.clone().expect("the panel opens");
     assert_eq!(
@@ -1130,7 +1130,7 @@ fn the_auto_arrange_card_has_allow_turning_with_its_card() {
     let text = tools::field_card("arrange.auto", "allow_turning").unwrap();
     assert_eq!(
         text,
-        "Lets Auto arrange turn objects by 90 degrees when that saves material. Leave it off for material with a direction: wood grain, glitter, brushed metal, or patterned or printed vinyl, where a turned piece would look different from its neighbours."
+        "Lets Arrange once turn objects by 90 degrees when that saves material. Leave it off for material with a direction: wood grain, glitter, brushed metal, or patterned or printed vinyl, where a turned piece would look different from its neighbours."
     );
     assert!(text.contains("grain"));
     h.get_by_label("Allow turning").hover();
@@ -1140,7 +1140,7 @@ fn the_auto_arrange_card_has_allow_turning_with_its_card() {
         h.query_by_label_contains(&text[..40]).is_some(),
         "its hover card"
     );
-    // Off by default: the pinned one-click Auto arrange does not turn.
+    // Off by default: the pinned one-click Arrange once does not turn.
     let ctx = h.ctx.clone();
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
     assert!(!snap.auto_turning);
@@ -1151,7 +1151,7 @@ fn the_auto_arrange_card_has_allow_turning_with_its_card() {
     assert!(!flatcraft::ui::arrange::remembered_turning(
         &Default::default()
     ));
-    // OK remembers it on, and the pinned Auto arrange then turns too.
+    // OK remembers it on, and the pinned Arrange once then turns too.
     app_mut(&mut h).ui.prepare.panel.as_mut().unwrap().card.set(
         "arrange.auto",
         "allow_turning",
@@ -1167,8 +1167,8 @@ fn the_auto_arrange_card_has_allow_turning_with_its_card() {
     );
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
     assert!(snap.auto_turning);
-    let flatcraft::ui::Action::Run { params, .. } = tools::auto_arrange_action(&snap) else {
-        panic!("Auto arrange runs a command");
+    let flatcraft::ui::Action::Run { params, .. } = tools::arrange_once_action(&snap) else {
+        panic!("Arrange once runs a command");
     };
     assert_eq!(params["allow_turning"], json!(true), "{params}");
 }
@@ -1213,7 +1213,7 @@ fn the_auto_arrange_preview_is_exactly_where_ok_puts_them() {
     show_tab(&mut h, "Layout");
     h.get_by_role_and_label(Role::Button, "Arrange").click();
     h.run_plan();
-    h.get_by_label("Auto arrange... (Arrange)").click();
+    h.get_by_label("Arrange once... (Arrange)").click();
     h.run_plan();
     let ctx = h.ctx.clone();
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
@@ -1249,7 +1249,7 @@ fn the_panel_says_which_objects_do_not_fit() {
     show_tab(&mut h, "Layout");
     h.get_by_role_and_label(Role::Button, "Arrange").click();
     h.run_plan();
-    h.get_by_label("Auto arrange... (Arrange)").click();
+    h.get_by_label("Arrange once... (Arrange)").click();
     h.run_plan();
     h.get_by_label(&flatcraft::ui::arrange::did_not_fit_note(1));
     assert_eq!(
@@ -1261,7 +1261,7 @@ fn the_panel_says_which_objects_do_not_fit() {
     let panel = app(&h).ui.prepare.panel.clone().unwrap();
     assert!(flatcraft::ui::arrange::ghosts(&snap, &panel).is_empty());
     let plan =
-        flatcraft::ui::arrange::auto_arrange_plan(&snap, panel.spacing_mm(&snap), false).unwrap();
+        flatcraft::ui::arrange::arrange_once_plan(&snap, panel.spacing_mm(&snap), false).unwrap();
     assert_eq!(plan.did_not_fit, vec![tall]);
 }
 

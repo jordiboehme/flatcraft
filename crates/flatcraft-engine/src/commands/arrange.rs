@@ -1,4 +1,4 @@
-//! Arrange commands: align, distribute and Auto arrange (packing).
+//! Arrange commands: align, distribute and Arrange once (packing).
 
 use flatcraft_core::document::{Object, ObjectId};
 use kurbo::{Rect, Vec2};
@@ -203,7 +203,7 @@ fn place(o: &mut Object, d: Vec2, area: Rect, mw: crate::cutgeom::Knife) -> bool
     false
 }
 
-/// What moves when the Auto arrange item `leaves` moves: the objects
+/// What moves when the Arrange once item `leaves` moves: the objects
 /// with every linked outline replaced by its sources ([`redirect`]), then
 /// the outlines themselves, carried along so their box counts for the fit
 /// (the follow pass sets their place again after the command).
@@ -397,7 +397,7 @@ pub(crate) fn turn_unit(
     Ok(())
 }
 
-/// The true box of `o` on the mat after Auto arrange turns it about the
+/// The true box of `o` on the mat after Arrange once turns it about the
 /// centre of its box ([`placement::turned_box`]), `None` without a box.
 pub(crate) fn turned_arrange_bounds(o: &Object, mw: crate::cutgeom::Knife) -> Option<Rect> {
     let b = arrange_bounds(o, mw)?;
@@ -509,7 +509,7 @@ fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandE
 command!(
     ArrangeAuto,
     id: "arrange.auto",
-    title: "Auto arrange",
+    title: "Arrange once",
     mutates: true,
     params: AutoParams,
     run: run_auto,

@@ -458,7 +458,7 @@ fn escape_closes_the_keep_picker_before_the_card() {
     assert_eq!(selection_ids(&s), vec![a]);
 }
 
-/// Auto arrange from its card moves the objects exactly as `arrange.auto`
+/// Arrange once from its card moves the objects exactly as `arrange.auto`
 /// with the same objects and spacing, as the old panel did.
 #[test]
 fn auto_arrange_card_matches_old_panel_result() {
@@ -477,7 +477,7 @@ fn auto_arrange_card_matches_old_panel_result() {
         json!({ "ids": [da, db], "spacing_mm": 7.5 }),
     );
     let mut h = window(&dir, s.clone(), 1400.0);
-    open(&mut h, PanelKind::AutoArrange);
+    open(&mut h, PanelKind::ArrangeOnce);
     type_into(&mut h, "Spacing", "7.5");
     assert_eq!(
         app(&h)
@@ -505,7 +505,7 @@ fn auto_arrange_card_matches_old_panel_result() {
         let c = centres(&s).into_iter().find(|c| c.0 == id).unwrap();
         assert!((at.x - c.1).abs() < 1e-9 && (at.y - c.2).abs() < 1e-9);
     }
-    // OK stored the spacing for the next Auto arrange.
+    // OK stored the spacing for the next Arrange once.
     assert_eq!(
         Preferences::load(&app(&h).config_dir).tool_cards["arrange.auto spacing_mm"],
         "7.5"
@@ -707,13 +707,13 @@ fn pin(s: &SharedSession, pins: &[&str]) {
         .unwrap();
 }
 
-/// Auto arrange runs now and has a card: one split button. The main part
+/// Arrange once runs now and has a card: one split button. The main part
 /// runs it, the chevron part on its right opens the card, and there is no
 /// second, icon-only button beside it.
 #[test]
 fn auto_arrange_is_one_split_button() {
-    let main = tools::by_act(tools::Act::AutoArrange).button_name();
-    let more = tools::by_act(tools::Act::AutoArrangePanel).button_name();
+    let main = tools::by_act(tools::Act::ArrangeOnce).button_name();
+    let more = tools::by_act(tools::Act::ArrangeOncePanel).button_name();
     for pins in [
         &["auto_arrange"][..],
         &["auto_arrange", "auto_arrange.panel"][..],
@@ -755,12 +755,12 @@ fn auto_arrange_is_one_split_button() {
         let before = (document(&s), undo_len(&s));
         click_at(&mut h, c.center());
         let p = app(&h).ui.prepare.panel.as_ref().map(|p| p.kind);
-        assert_eq!(p, Some(PanelKind::AutoArrange), "{pins:?}");
+        assert_eq!(p, Some(PanelKind::ArrangeOnce), "{pins:?}");
         assert_eq!((document(&s), undo_len(&s)), before);
         h.get_by_role_and_label(Role::Button, &cancel_name())
             .click();
         h.run_plan();
-        // The main part runs Auto arrange at once: one step, no card.
+        // The main part runs Arrange once at once: one step, no card.
         click_at(&mut h, m.center());
         wait_for_workers(&mut h);
         assert!(app(&h).ui.prepare.panel.is_none(), "{pins:?}");
@@ -778,25 +778,25 @@ fn the_auto_arrange_card_row_has_no_pin_of_its_own() {
     h.run_plan();
     h.get_by_role_and_label(Role::Button, "Arrange").click();
     h.run_plan();
-    let t = tools::by_act(tools::Act::AutoArrangePanel);
+    let t = tools::by_act(tools::Act::ArrangeOncePanel);
     h.get_by_label(&t.row_name()).hover();
     h.run_plan();
-    let auto = tools::by_act(tools::Act::AutoArrange);
+    let auto = tools::by_act(tools::Act::ArrangeOnce);
     h.get_by_label(&auto.row_name()).hover();
     h.run_plan();
-    assert!(h.query_by_label_contains("Pin Auto arrange...").is_none());
+    assert!(h.query_by_label_contains("Pin Arrange once...").is_none());
     assert!(
-        h.query_all_by_label_contains("Pin Auto arrange").count() == 1
-            || h.query_all_by_label_contains("Unpin Auto arrange").count() == 1
+        h.query_all_by_label_contains("Pin Arrange once").count() == 1
+            || h.query_all_by_label_contains("Unpin Arrange once").count() == 1
     );
 }
 
-/// The Auto arrange row unpins the split button whichever of its two ids
+/// The Arrange once row unpins the split button whichever of its two ids
 /// an old pin file holds, and pinning adds only its own id.
 #[test]
 fn unpinning_auto_arrange_removes_the_split_button() {
-    let main = tools::by_act(tools::Act::AutoArrange);
-    let more = tools::by_act(tools::Act::AutoArrangePanel).button_name();
+    let main = tools::by_act(tools::Act::ArrangeOnce);
+    let more = tools::by_act(tools::Act::ArrangeOncePanel).button_name();
     for pins in [
         &["auto_arrange", "auto_arrange.panel", "group"][..],
         &["auto_arrange.panel", "group"][..],
@@ -813,7 +813,7 @@ fn unpinning_auto_arrange_removes_the_split_button() {
         h.run_plan();
         h.get_by_label(&main.row_name()).hover();
         h.run_plan();
-        h.get_by_label("Unpin Auto arrange").click();
+        h.get_by_label("Unpin Arrange once").click();
         h.run_plan();
         let stored = s.lock().unwrap().prefs.ribbon_pins.clone();
         assert_eq!(stored, vec!["group".to_string()], "{pins:?}");
@@ -828,7 +828,7 @@ fn unpinning_auto_arrange_removes_the_split_button() {
         h.run_plan();
         h.get_by_label(&main.row_name()).hover();
         h.run_plan();
-        h.get_by_label("Pin Auto arrange").click();
+        h.get_by_label("Pin Arrange once").click();
         h.run_plan();
         let stored = s.lock().unwrap().prefs.ribbon_pins.clone();
         assert!(stored.contains(&"auto_arrange".to_string()), "{pins:?}");

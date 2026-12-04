@@ -579,11 +579,11 @@ pub fn pins_row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> egui::Rect {
 /// two when there are more than three. Every action of every tab looks the
 /// same way, so a group's pins fill the row's height.
 fn pinned_buttons(ui: &mut Ui, mode: Mode, pins: &[&'static Tool], cx: &mut Cx) {
-    // Auto arrange runs now and has a card: one split button, wherever
+    // Arrange once runs now and has a card: one split button, wherever
     // either of the two is pinned.
     let mut split_drawn = false;
     for t in pins.iter().filter(|t| t.style == Style::Big) {
-        if matches!(t.act, Act::AutoArrange | Act::AutoArrangePanel) {
+        if matches!(t.act, Act::ArrangeOnce | Act::ArrangeOncePanel) {
             if !split_drawn {
                 split_button(ui, mode, cx);
                 split_drawn = true;
@@ -633,12 +633,12 @@ fn pinned_buttons(ui: &mut Ui, mode: Mode, pins: &[&'static Tool], cx: &mut Cx) 
     });
 }
 
-/// The split button of Auto arrange: the main part runs it at once with
+/// The split button of Arrange once: the main part runs it at once with
 /// the stored gap, the chevron part on its right opens its tool card.
 /// Both keep the names, cards and dimmed reasons of their actions.
 fn split_button(ui: &mut Ui, mode: Mode, cx: &mut Cx) {
-    let main = super::tools::by_act(Act::AutoArrange);
-    let more = super::tools::by_act(Act::AutoArrangePanel);
+    let main = super::tools::by_act(Act::ArrangeOnce);
+    let more = super::tools::by_act(Act::ArrangeOncePanel);
     // The two parts touch: the main part is laid out without the button
     // gap after it, the chevron part with it.
     let gap = ui.spacing().item_spacing.x;
@@ -869,11 +869,11 @@ fn row(ui: &mut Ui, t: &'static Tool, cx: &mut Cx) {
     // toggle stays, so Tab reaches it.
     let focus_id = row_id.with("focus");
     let focused: bool = ui.data(|d| d.get_temp(focus_id)).unwrap_or(false);
-    // The Auto arrange split button shows when either of its two ids is
+    // The Arrange once split button shows when either of its two ids is
     // pinned (old pin files may hold the card's id), so its row counts both.
     let mut pin_ids: Vec<&'static str> = vec![t.id];
-    if t.act == Act::AutoArrange {
-        pin_ids.push(super::tools::by_act(Act::AutoArrangePanel).id);
+    if t.act == Act::ArrangeOnce {
+        pin_ids.push(super::tools::by_act(Act::ArrangeOncePanel).id);
     }
     let is_pinned = cx
         .snap
@@ -908,9 +908,9 @@ fn row(ui: &mut Ui, t: &'static Tool, cx: &mut Cx) {
             ui.close();
         }
         has_focus = r.has_focus();
-        // Auto arrange's card is the chevron of the Auto arrange button:
+        // Arrange once's card is the chevron of the Arrange once button:
         // it has no button of its own to pin.
-        let pinnable = t.act != Act::AutoArrangePanel;
+        let pinnable = t.act != Act::ArrangeOncePanel;
         if pinnable && (hovered || is_pinned || focused || has_focus) {
             let (icon, tip, card) = match (is_pinned, hovered) {
                 (true, true) => (Icon::PinOff, UNPIN_TIP, UNPIN_CARD),

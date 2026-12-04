@@ -71,7 +71,7 @@ pub const BREAK_INSIDE: &str = "Leave the object (Esc) first, then break it apar
 pub const MIRROR_INSIDE: &str = "Inside an object you move, resize and turn shapes. To mirror, leave the object (Esc) and mirror all of it.";
 /// Offset.
 pub const OFFSET_INSIDE: &str = "Outlines go around whole objects. Leave the object (Esc), or break it apart and outline the part.";
-/// Align, Distribute and Auto arrange.
+/// Align, Distribute and Arrange once.
 pub const ALIGN_INSIDE: &str = "These line up whole objects. Leave the object (Esc) first.";
 /// Group, Ungroup and the stacking order.
 pub const GROUP_INSIDE: &str =
@@ -406,8 +406,8 @@ pub fn inside_blocked(act: Act) -> Option<&'static str> {
         Act::Align(..)
         | Act::DistributeHorizontal
         | Act::DistributeVertical
-        | Act::AutoArrange
-        | Act::AutoArrangePanel => ALIGN_INSIDE,
+        | Act::ArrangeOnce
+        | Act::ArrangeOncePanel => ALIGN_INSIDE,
         Act::Group | Act::Ungroup | Act::Order(_) => GROUP_INSIDE,
         _ => return None,
     })

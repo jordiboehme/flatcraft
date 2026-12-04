@@ -212,14 +212,14 @@ const FIT_EPS: f64 = 1e-9;
 /// with no height still takes a hair, so the next one does not land on it.
 const MIN_EXTENT: f64 = 1e-3;
 
-/// One object as Auto arrange (`arrange.auto`) sees it.
+/// One object as Arrange once (`arrange.auto`) sees it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AutoObject<K> {
     pub key: K,
     pub visible: bool,
     /// Its bounding box on the mat, `None` while it has no cut geometry.
     pub bounds: Option<Rect>,
-    /// Whether Auto arrange may turn it by 90 degrees (not a test
+    /// Whether Arrange once may turn it by 90 degrees (not a test
     /// pattern, nor a group holding one).
     pub may_turn: bool,
     /// Its true box on the mat after a turn by [`AUTO_TURN_DEG`] about the
@@ -233,7 +233,7 @@ pub struct AutoObject<K> {
     pub frame: Option<(K, Rect)>,
 }
 
-/// What Auto arrange does: the move of each packed object, the objects
+/// What Arrange once does: the move of each packed object, the objects
 /// that stay because they do not fit or have no box (`did_not_fit`), the
 /// objects that stay where they are and are packed around (`fixed`), and
 /// the chosen objects that stay because they are hidden (`hidden`).
@@ -257,10 +257,10 @@ impl<K: PartialEq> AutoPlan<K> {
     }
 }
 
-/// The quarter turn of Auto arrange, degrees clockwise on screen.
+/// The quarter turn of Arrange once, degrees clockwise on screen.
 pub const AUTO_TURN_DEG: f64 = 90.0;
 
-/// The centres of the objects `members` of a unit after Auto arrange
+/// The centres of the objects `members` of a unit after Arrange once
 /// turns the unit by `deg` about its box centre `centre`:
 /// [`rotated_units`] for that one unit, as `object.rotate` turns it. The
 /// command and the window's preview both use it with [`AUTO_TURN_DEG`];
@@ -274,7 +274,7 @@ pub fn auto_turn(centre: Point, members: &[Point], deg: f64) -> Vec<Point> {
 }
 
 /// The true box on the mat of an object with box `bounds` and centre
-/// `centre` after Auto arrange turns it about the centre of `bounds`:
+/// `centre` after Arrange once turns it about the centre of `bounds`:
 /// `centred_turned`, its turned box with its centre at 0,0, moved to
 /// where [`auto_turn`] takes the centre.
 pub fn turned_box(bounds: Rect, centre: Point, centred_turned: Rect) -> Rect {
@@ -289,7 +289,7 @@ pub(crate) fn repivot(turned: Rect, from: Point, to: Point, deg: f64) -> Rect {
     turned + (v - r)
 }
 
-/// Auto arrange: which objects are packed and where they go. The command
+/// Arrange once: which objects are packed and where they go. The command
 /// and the window's preview both use it, so they cannot differ.
 ///
 /// `chosen` are the objects to pack (the selection or the given ids);
@@ -377,7 +377,7 @@ pub fn auto_arrange<K: Copy + Ord>(
     }
 }
 
-/// What each object packs as in Auto arrange, and the chosen items. With
+/// What each object packs as in Arrange once, and the chosen items. With
 /// a choice, what is chosen packs as the selection has it (a whole group as
 /// one, a member picked inside a group alone, see `Tree::units`); every
 /// other object packs or stays with its top-level group. With no choice,
@@ -417,7 +417,7 @@ pub fn auto_keys_of(
     (keys, units)
 }
 
-/// Joins each linked outline with its sources for Auto arrange, after
+/// Joins each linked outline with its sources for Arrange once, after
 /// [`auto_keys`]: `order` are the leaves `keys` belongs to, `links` each
 /// linked outline with its sources. Every source leaf, and every leaf
 /// that shares its key (the rest of its group), takes its outline's key,
@@ -493,7 +493,7 @@ pub fn join_outlines(
     }
 }
 
-/// The Auto arrange items of objects that may sit in groups: `leaves`
+/// The Arrange once items of objects that may sit in groups: `leaves`
 /// are the objects in document order with the key of what they pack as
 /// (their top-level group, or themselves). A group packs as one item:
 /// visible when any member is, its box the union of its visible members'
@@ -1044,7 +1044,7 @@ impl Beside {
 }
 
 /// One object as Place beside sees it: its id, whether it is visible, and
-/// its Auto arrange box (`arrange_bounds`), `None` without one.
+/// its Arrange once box (`arrange_bounds`), `None` without one.
 pub type BesideObject = (flatcraft_core::document::ObjectId, bool, Option<Rect>);
 
 /// [`Beside`] for the objects `moving` (leaves, with the linked outlines

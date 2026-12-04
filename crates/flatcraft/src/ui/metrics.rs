@@ -262,7 +262,7 @@ pub const FIELD_MARGIN: Vec2 = vec2(4.0, 2.0);
 pub const LOCK_COLUMN: f32 = 14.0;
 /// The search field's width on the ribbon.
 pub const SEARCH_WIDTH: f32 = 200.0;
-/// The chevron part of a split button (Auto arrange).
+/// The chevron part of a split button (Arrange once).
 pub const SPLIT_CHEVRON: f32 = 14.0;
 /// The workspace tile: the tab row and the ribbon panel.
 pub const TILE_HEIGHT: f32 = TAB_ROW + RIBBON_PAD.y + TOOLS_ROW + RIBBON_PAD.y;

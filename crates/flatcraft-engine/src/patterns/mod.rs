@@ -4,7 +4,7 @@
 //!
 //! A pattern holds tests, not fixed paths. Each test is packed as one or
 //! more items ([`items`]): a box with the test and the room for its
-//! number. The pattern packs them with the Auto arrange packer to fit the
+//! number. The pattern packs them with the Arrange once packer to fit the
 //! width or the height the person set ([`layout`]); the tests keep their
 //! size.
 //!

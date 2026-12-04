@@ -2032,7 +2032,7 @@ pub fn ghost_colour(mat: [u8; 3]) -> Color32 {
     rgb(selection_colour(mat)).gamma_multiply(0.8)
 }
 
-/// The Auto arrange box of an object, or of a whole group (its visible
+/// The Arrange once box of an object, or of a whole group (its visible
 /// members).
 fn unit_arrange_box(snap: &Snapshot, id: u64) -> Option<kurbo::Rect> {
     if let Some(o) = snap.object(id) {
@@ -2046,7 +2046,7 @@ fn unit_arrange_box(snap: &Snapshot, id: u64) -> Option<kurbo::Rect> {
         .reduce(|a, b| a.union(b))
 }
 
-/// Marks the objects an open Auto arrange card packs around (see
+/// Marks the objects an open Arrange once card packs around (see
 /// [`super::arrange::fixed`]): their box, and faintly the band of
 /// `spacing_mm` around it that the packed objects keep clear of.
 pub(crate) fn draw_fixed(
@@ -2073,7 +2073,7 @@ pub(crate) fn draw_fixed(
     }
 }
 
-/// Marks the chosen objects an open Auto arrange card cannot place (see
+/// Marks the chosen objects an open Arrange once card cannot place (see
 /// [`super::arrange::did_not_fit_note`]): a faint red fill and a red
 /// outline of their box.
 pub(crate) fn draw_did_not_fit(

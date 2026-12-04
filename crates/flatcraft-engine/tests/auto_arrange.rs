@@ -1,4 +1,4 @@
-//! Auto arrange (`arrange.auto`): packing the selection around the
+//! Arrange once (`arrange.auto`): packing the selection around the
 //! objects placed by hand.
 
 use flatcraft_core::document::ObjectId;

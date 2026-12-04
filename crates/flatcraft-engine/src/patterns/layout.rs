@@ -1,6 +1,6 @@
 //! Packing the items, the width table (the frontier) and the SVG.
 //!
-//! Given a width, the pattern packs its items with the Auto arrange
+//! Given a width, the pattern packs its items with the Arrange once
 //! packer ([`crate::placement::pack`]) for the least height. Given a
 //! height, it needs the narrowest width that is that low; the packer is
 //! greedy, so the height does not surely fall as the width grows. So the

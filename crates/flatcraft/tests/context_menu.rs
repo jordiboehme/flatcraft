@@ -198,7 +198,7 @@ const ALL: [Item; 37] = [
     Item::Delete,
     Item::Import,
     Item::SelectAll,
-    Item::AutoArrange,
+    Item::ArrangeOnce,
     Item::ZoomToFit,
 ];
 
@@ -625,7 +625,7 @@ fn link_copies_is_offered_for_copies_of_one_source() {
 fn the_menu_of_the_empty_mat() {
     let mut r = rig(2);
     right_click(&mut r.h, at_mm(&r.view, 200.0, 120.0));
-    assert_eq!(r.items(), vec![Import, SelectAll, AutoArrange, ZoomToFit]);
+    assert_eq!(r.items(), vec![Import, SelectAll, ArrangeOnce, ZoomToFit]);
     assert!(dimmed_items(&r.h).is_empty());
     // No objects: nothing to select or arrange, so those are dimmed.
     let dir = tempfile::tempdir().unwrap();
@@ -633,8 +633,8 @@ fn the_menu_of_the_empty_mat() {
     to_prepare(&mut h);
     let rect = app(&h).ui.prepare.canvas_rect;
     right_click(&mut h, rect.center());
-    assert_eq!(shown(&h), vec![Import, SelectAll, AutoArrange, ZoomToFit]);
-    assert_eq!(dimmed_items(&h), vec![SelectAll, AutoArrange]);
+    assert_eq!(shown(&h), vec![Import, SelectAll, ArrangeOnce, ZoomToFit]);
+    assert_eq!(dimmed_items(&h), vec![SelectAll, ArrangeOnce]);
 }
 
 #[test]
@@ -670,7 +670,7 @@ fn a_dimmed_item_says_why_and_does_nothing() {
         RotateLeft,
         MirrorVertical,
         Delete,
-        AutoArrange,
+        ArrangeOnce,
     ] {
         assert_eq!(Some(item.label()), item.tool().map(|t| t.title));
     }
@@ -935,10 +935,10 @@ fn mat_items_import_select_all_arrange_and_fit() {
     right_click(&mut h, empty);
     click_item(&mut h, SelectAll);
     assert_eq!(selection(&s), ids);
-    // Auto arrange.
+    // Arrange once.
     let undo = undo_len(&s);
     right_click(&mut h, empty);
-    click_item(&mut h, AutoArrange);
+    click_item(&mut h, ArrangeOnce);
     assert!(undo_len(&s) > undo);
     // Zoom to fit changes the view.
     let view = known_view(&mut h);
@@ -1172,7 +1172,7 @@ fn export_selected_is_dimmed_for_hidden_objects_and_says_why() {
 #[test]
 fn auto_arrange_on_the_empty_mat_is_active_from_the_first_frame() {
     // Only a hidden object is selected. The empty-mat menu clears the
-    // selection, so its Auto arrange packs every visible object: it must
+    // selection, so its Arrange once packs every visible object: it must
     // never look dimmed, not even in the frame the menu opens.
     let mut r = rig(2);
     r.s.lock()
@@ -1192,7 +1192,7 @@ fn auto_arrange_on_the_empty_mat_is_active_from_the_first_frame() {
     let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut r.h), &ctx);
     assert_eq!(snap.selection.len(), 1);
     assert_eq!(
-        AutoArrange.why(&snap, &app(&r.h).ui.prepare, &[]),
+        ArrangeOnce.why(&snap, &app(&r.h).ui.prepare, &[]),
         None,
         "dimmed while the old selection is still in the snapshot"
     );
@@ -1214,12 +1214,12 @@ fn auto_arrange_on_the_empty_mat_is_active_from_the_first_frame() {
         frames += 1;
         assert!(frames < 10, "the menu does not open");
     }
-    assert!(!dimmed(&r.h, AutoArrange), "dimmed in frame {frames}");
+    assert!(!dimmed(&r.h, ArrangeOnce), "dimmed in frame {frames}");
     r.h.run_plan();
-    assert!(!dimmed(&r.h, AutoArrange));
+    assert!(!dimmed(&r.h, ArrangeOnce));
     // It packs the visible object, the hidden one stays.
     let undo = r.s.lock().unwrap().doc().undo.undo_len();
-    click_item(&mut r.h, AutoArrange);
+    click_item(&mut r.h, ArrangeOnce);
     wait_for_workers(&mut r.h);
     assert_eq!(r.s.lock().unwrap().doc().undo.undo_len(), undo + 1);
 }

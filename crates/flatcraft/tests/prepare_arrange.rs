@@ -287,7 +287,7 @@ fn cancel_close_and_escape_change_nothing() {
         ("Rotate...", vec![a, b]),
         ("Rectangular pattern...", vec![a]),
         ("Circular pattern...", vec![a, b]),
-        ("Auto arrange...", vec![a, b]),
+        ("Arrange once...", vec![a, b]),
     ] {
         select(&s, &ids);
         h.run_plan();

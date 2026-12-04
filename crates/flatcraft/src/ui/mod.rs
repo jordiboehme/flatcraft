@@ -341,7 +341,7 @@ pub enum Action {
     HideTips(std::collections::BTreeSet<String>),
     /// Store the values a tool card ran with in the preferences
     /// (`Preferences::tool_cards`), for the next card and the one-click
-    /// Auto arrange.
+    /// Arrange once.
     RememberCards(inspector::tool_card::Values),
     /// Pin a ribbon action, or unpin it, in the preferences
     /// (`ribbon_pins`, by [`tools::Tool::id`]).

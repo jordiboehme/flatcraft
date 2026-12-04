@@ -564,7 +564,7 @@ fn an_uncut_sliver_takes_no_space() {
     assert_eq!(codes(&c), ["thin_slivers"], "{c}");
     let p = run(&mut s, "job.preview", json!({}));
     assert_eq!(p["ready"], true, "{p}");
-    // Auto arrange packs the square, not the sliver.
+    // Arrange once packs the square, not the sliver.
     run(&mut s, "arrange.auto", json!({ "ids": [id] }));
     let c = run(&mut s, "document.check", json!({}));
     assert_eq!(codes(&c), ["thin_slivers"], "{c}");

@@ -139,7 +139,7 @@ fn settings_override_marks_modified() {
 }
 
 #[test]
-fn search_runs_auto_arrange() {
+fn search_runs_arrange_once() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     import_square(&s);
@@ -148,7 +148,7 @@ fn search_runs_auto_arrange() {
     let before = undo_len(&s);
     h.get_by_label("Search commands").click();
     h.run_plan();
-    h.get_by_label("Search commands").type_text("Auto-arrange");
+    h.get_by_label("Search commands").type_text("Arrange once");
     h.run_plan();
     h.key_press(egui::Key::Enter);
     h.run_plan();

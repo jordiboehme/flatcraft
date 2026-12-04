@@ -75,7 +75,7 @@ pub enum Item {
     // The empty mat.
     Import,
     SelectAll,
-    AutoArrange,
+    ArrangeOnce,
     ZoomToFit,
 }
 
@@ -100,7 +100,7 @@ impl Item {
             Item::SendToBack => Act::Order(ReorderTo::Back),
             Item::Delete => Act::Delete,
             Item::Import => Act::Import,
-            Item::AutoArrange => Act::AutoArrange,
+            Item::ArrangeOnce => Act::ArrangeOnce,
             Item::ZoomToFit => Act::ZoomFit,
             _ => return None,
         };
@@ -336,7 +336,7 @@ pub fn items(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Vec<Item>> 
         return vec![vec![
             Item::Import,
             Item::SelectAll,
-            Item::AutoArrange,
+            Item::ArrangeOnce,
             Item::ZoomToFit,
         ]];
     }
@@ -633,7 +633,7 @@ pub fn run_item(
                 actions.push(select_all_action(snap));
             }
         }
-        Item::AutoArrange => actions.push(tools::auto_arrange_action(snap)),
+        Item::ArrangeOnce => actions.push(tools::arrange_once_action(snap)),
         Item::ZoomToFit => st.fit_pending = true,
         // Dimmed submenus: a click does nothing.
         Item::Align | Item::Distribute => return false,

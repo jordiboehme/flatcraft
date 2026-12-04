@@ -238,9 +238,9 @@ fn the_default_pins_are_the_buttons_the_ribbon_had() {
                 "Rotate +90",
                 "Mirror horizontally",
                 "Mirror vertically",
-                "Auto arrange",
-                // The chevron part of the Auto arrange split button.
-                "Auto arrange...",
+                "Arrange once",
+                // The chevron part of the Arrange once split button.
+                "Arrange once...",
                 "Group",
             ][..],
         ),

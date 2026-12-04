@@ -695,7 +695,7 @@ pub fn search_target(id: &str, doc_id: u64) -> Option<SearchTarget> {
     })
 }
 
-/// Lowercase letters and digits only, so "Auto-arrange" finds "Auto arrange".
+/// Lowercase letters and digits only, so "Arrange-once" finds "Arrange once".
 fn normalise(s: &str) -> String {
     s.chars()
         .filter(|c| c.is_alphanumeric())
@@ -1688,7 +1688,7 @@ fn snap_switch(ui: &mut Ui, mode: Mode, cx: &mut Cx) {
         });
         return;
     }
-    // The two parts touch, like the Auto arrange split button.
+    // The two parts touch, like the Arrange once split button.
     let gap = ui.spacing().item_spacing.x;
     ui.spacing_mut().item_spacing.x = 0.0;
     draw_switch(ui, cx);
@@ -1843,7 +1843,7 @@ mod tests {
 
     #[test]
     fn hyphens_and_case_do_not_matter() {
-        let hits = search("Auto-arrange", 1);
+        let hits = search("Arrange once", 1);
         assert_eq!(hits.first().and_then(Hit::command), Some("arrange.auto"));
         assert!(fuzzy_score("dupl", "Duplicate").is_some());
         assert!(fuzzy_score("xyz", "Duplicate").is_none());

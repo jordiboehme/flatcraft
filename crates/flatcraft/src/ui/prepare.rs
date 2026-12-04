@@ -397,7 +397,7 @@ pub struct PrepareState {
     /// The values the cards last ran with (`Preferences::tool_cards`),
     /// for the next card.
     pub panel_last: super::inspector::tool_card::Values,
-    /// The Auto arrange card's last plan (see `arrange::AutoPlanCache`).
+    /// The Arrange once card's last plan (see `arrange::AutoPlanCache`).
     pub auto_plan: super::arrange::AutoPlanCache,
     /// Open this group's list on the next frame (search asked for it).
     pub open_group: Option<super::tools::GroupId>,
@@ -697,11 +697,11 @@ pub struct Shape {
     pub lines: Vec<Line>,
     /// What `document.state` reports as `bounds_mm`, minus the centre.
     pub bounds: Option<kurbo::Rect>,
-    /// The box Auto arrange packs or packs around, minus the centre (for
+    /// The box Arrange once packs or packs around, minus the centre (for
     /// an untraced picture its image): the engine's
     /// `centred_arrange_bounds`, so the preview matches the command.
     pub arrange: Option<kurbo::Rect>,
-    /// The same box after Auto arrange's quarter turn, minus the centre:
+    /// The same box after Arrange once's quarter turn, minus the centre:
     /// the engine's `centred_turned_arrange_bounds`.
     pub turned_arrange: Option<kurbo::Rect>,
     /// Its shapes, when it has shapes to edit (see `shapes::view::view_of`).
@@ -1365,7 +1365,7 @@ impl ObjView {
             .map(|b| b + self.transform.center_mm.to_vec2())
     }
 
-    /// The box Auto arrange packs or packs around, built as the engine's
+    /// The box Arrange once packs or packs around, built as the engine's
     /// `arrange_bounds` (the cut geometry's box, or for an untraced
     /// picture its image), so both agree to the last bit. `None` while the
     /// shape is still being built.
@@ -1375,7 +1375,7 @@ impl ObjView {
             .map(|b| b + self.transform.center_mm.to_vec2())
     }
 
-    /// Its true box after Auto arrange turns it about the centre of its
+    /// Its true box after Arrange once turns it about the centre of its
     /// box, built as `arrange.auto` builds it
     /// (`placement::turned_box`). `None` while the shape is being built.
     pub fn turned_arrange_bounds(&self) -> Option<kurbo::Rect> {
@@ -1437,9 +1437,9 @@ pub struct Snapshot {
     pub auto_reload: bool,
     /// The ribbon actions pinned as buttons (preference ids).
     pub ribbon_pins: Vec<String>,
-    /// The spacing of the one-click Auto arrange, in mm (preferences).
+    /// The spacing of the one-click Arrange once, in mm (preferences).
     pub auto_spacing_mm: f64,
-    /// Whether the one-click Auto arrange may turn objects (preferences).
+    /// Whether the one-click Arrange once may turn objects (preferences).
     pub auto_turning: bool,
     /// The image or the trace settings of the Trace dialog's object
     /// changed since the dialog opened (an agent retraced or reloaded it).
