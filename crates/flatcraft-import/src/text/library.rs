@@ -93,9 +93,12 @@ struct State {
     rest: Option<Arc<Tier>>,
     /// Every family: the shipped ones, and the rest once loaded.
     families: Arc<Vec<Family>>,
-    /// The system fonts wait for `start_loading`.
-    system_pending: bool,
+    /// Loads the rest on a thread once `start_loading` is called.
+    pending: Option<Loader>,
 }
+
+/// Loads the faces beyond the shipped ones.
+type Loader = Box<dyn FnOnce() -> Tier + Send>;
 
 /// Faces of one font database.
 struct Tier {
@@ -116,18 +119,23 @@ impl FontLibrary {
     /// The three IBM Plex Sans faces FlatCraft ships, ready at once. Never
     /// the fonts of this computer.
     pub fn shipped() -> Self {
-        Self::with(Some(empty_tier()), false)
+        Self::with(Some(empty_tier()), None)
     }
 
     /// The shipped faces at once, and the fonts of this computer on a
     /// thread named `flatcraft-fonts` after [`start_loading`](Self::start_loading).
     pub fn shipped_and_system() -> Self {
-        Self::with(None, true)
+        Self::with(
+            None,
+            Some(Box::new(|| {
+                tier(crate::fonts::system_fonts(), Origin::Database)
+            })),
+        )
     }
 
     /// The shipped faces plus these font files, ready at once.
     pub fn fixed(extra: Vec<Vec<u8>>) -> Self {
-        Self::with(Some(Arc::new(bytes_tier(extra))), false)
+        Self::with(Some(Arc::new(bytes_tier(extra))), None)
     }
 
     /// The shipped faces plus the fonts in these folders, ready at once.
@@ -137,26 +145,33 @@ impl FontLibrary {
         for dir in dirs {
             db.load_fonts_dir(dir);
         }
-        Self::with(Some(Arc::new(tier(Arc::new(db), Origin::Database))), false)
+        Self::with(Some(Arc::new(tier(Arc::new(db), Origin::Database))), None)
     }
 
     /// Loading until `release` receives (or its sender is gone), then
     /// ready with the shipped faces plus `extra`.
     #[cfg(feature = "testing")]
     pub fn loading_until(extra: Vec<Vec<u8>>, release: Receiver<()>) -> Self {
-        let lib = Self::with(None, false);
-        let weak = Arc::downgrade(&lib.0);
-        std::thread::Builder::new()
-            .name("flatcraft-fonts".into())
-            .spawn(move || {
+        let lib = Self::with(None, None);
+        spawn_loader(
+            Arc::downgrade(&lib.0),
+            Box::new(move || {
                 let _ = release.recv();
-                finish(&weak, bytes_tier(extra));
-            })
-            .expect("a thread for the fonts");
+                bytes_tier(extra)
+            }),
+        );
         lib
     }
 
-    fn with(rest: Option<Arc<Tier>>, system_pending: bool) -> Self {
+    /// Like [`shipped_and_system`](Self::shipped_and_system), but
+    /// [`start_loading`](Self::start_loading) runs `load` in place of the
+    /// system font load: the font files it returns become the rest.
+    #[cfg(feature = "testing")]
+    pub fn loading_with(load: impl FnOnce() -> Vec<Vec<u8>> + Send + 'static) -> Self {
+        Self::with(None, Some(Box::new(move || bytes_tier(load()))))
+    }
+
+    fn with(rest: Option<Arc<Tier>>, pending: Option<Loader>) -> Self {
         let families = match &rest {
             Some(rest) => Arc::new(families_of(&[shipped_tier(), rest])),
             None => shipped_families(),
@@ -165,7 +180,7 @@ impl FontLibrary {
             state: Mutex::new(State {
                 rest,
                 families,
-                system_pending,
+                pending,
             }),
             ready: Condvar::new(),
             faces: Mutex::new(Vec::new()),
@@ -175,21 +190,9 @@ impl FontLibrary {
     /// Starts loading the fonts of this computer, once. Does nothing for a
     /// library that does not load them.
     pub fn start_loading(&self) {
-        let start = {
-            let mut state = lock(&self.0.state);
-            std::mem::take(&mut state.system_pending)
-        };
-        if start {
-            let weak = Arc::downgrade(&self.0);
-            std::thread::Builder::new()
-                .name("flatcraft-fonts".into())
-                .spawn(move || {
-                    let db = crate::fonts::system_fonts();
-                    if weak.strong_count() > 0 {
-                        finish(&weak, tier(db, Origin::Database));
-                    }
-                })
-                .expect("a thread for the fonts");
+        let pending = lock(&self.0.state).pending.take();
+        if let Some(load) = pending {
+            spawn_loader(Arc::downgrade(&self.0), load);
         }
     }
 
@@ -226,20 +229,20 @@ impl FontLibrary {
 
     /// The families loaded so far, without waiting: sorted by name, case
     /// ignored, without the hidden families whose name starts with ".".
-    pub fn families_now(&self) -> Vec<Family> {
-        let families = lock(&self.0.state).families.clone();
-        families.as_ref().clone()
+    /// Shared, so a call costs no copy of the list.
+    pub fn families_now(&self) -> Arc<Vec<Family>> {
+        lock(&self.0.state).families.clone()
     }
 
     /// Every family, once the fonts of this computer are loaded. Waits for
     /// them (and starts loading them), so only the font scan calls it.
-    pub fn families(&self) -> Vec<Family> {
+    pub fn families(&self) -> Arc<Vec<Family>> {
         self.start_loading();
         let mut state = lock(&self.0.state);
         while state.rest.is_none() {
             state = self.0.ready.wait(state).unwrap_or_else(|e| e.into_inner());
         }
-        state.families.as_ref().clone()
+        state.families.clone()
     }
 
     /// The font a new text starts with: IBM Plex Sans SemiBold, shipped.
@@ -288,6 +291,25 @@ impl FontLibrary {
         }
         Some(face)
     }
+}
+
+/// Runs `load` on a thread named `flatcraft-fonts`, then makes the library
+/// ready with what it loaded. A load that panics leaves only the shipped
+/// faces, so the library never stays loading.
+fn spawn_loader(weak: Weak<Inner>, load: Loader) {
+    std::thread::Builder::new()
+        .name("flatcraft-fonts".into())
+        .spawn(move || {
+            let rest =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(load)).unwrap_or_else(|_| {
+                    Tier {
+                        db: Arc::new(Database::new()),
+                        entries: Vec::new(),
+                    }
+                });
+            finish(&weak, rest);
+        })
+        .expect("a thread for the fonts");
 }
 
 /// Makes the library ready with `rest`.
@@ -574,10 +596,10 @@ mod tests {
     fn first_face(bytes: Vec<u8>) -> FontId {
         FontLibrary::fixed(vec![bytes])
             .families_now()
-            .into_iter()
-            .flat_map(|f| f.styles)
+            .iter()
+            .flat_map(|f| f.styles.iter())
             .find(|s| s.id.family != "IBM Plex Sans")
-            .map(|s| s.id)
+            .map(|s| s.id.clone())
             .expect("a face")
     }
 
@@ -743,11 +765,73 @@ mod tests {
         let b = found(lib.try_find(&FontLibrary::default_font()));
         assert_eq!(a.key, b.key);
         assert_eq!(lib.0.faces.lock().unwrap().len(), 1);
-        for f in lib.families_now() {
-            for s in f.styles {
+        let mut styles = 0;
+        for f in lib.families_now().iter() {
+            for s in &f.styles {
                 found(lib.try_find(&s.id));
+                found(lib.try_find(&s.id));
+                styles += 1;
             }
         }
-        assert_eq!(lib.0.faces.lock().unwrap().len(), 11);
+        assert!(styles > 3, "the variable font adds styles");
+        assert_eq!(lib.0.faces.lock().unwrap().len(), styles);
+    }
+
+    #[test]
+    fn the_face_cache_keeps_the_32_last_faces() {
+        // Five copies of a font with 8 named styles: 40 faces, each with
+        // its own key, since each comes from its own file.
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = fixture_font("IBMPlexMonoVar-Roman.ttf");
+        for n in 0..5 {
+            std::fs::write(dir.path().join(format!("mono{n}.ttf")), &bytes).unwrap();
+        }
+        let lib = FontLibrary::fixed_dirs(vec![dir.path().to_path_buf()]);
+        let rest = lib.0.state.lock().unwrap().rest.clone().unwrap();
+        assert_eq!(rest.entries.len(), 40);
+        let keys = |lib: &FontLibrary| -> Vec<FaceKey> {
+            lib.0.faces.lock().unwrap().iter().map(|f| f.key).collect()
+        };
+        for e in &rest.entries {
+            lib.load(&rest, e).expect("loaded");
+        }
+        let kept = keys(&lib);
+        assert_eq!(kept.len(), FACE_CACHE);
+        let expected: Vec<FaceKey> = rest.entries[8..].iter().map(|e| e.key).collect();
+        assert_eq!(kept, expected, "the oldest 8 are gone");
+        // A face used again moves to the end and is not dropped next.
+        lib.load(&rest, &rest.entries[8]).unwrap();
+        lib.load(&rest, &rest.entries[0]).unwrap();
+        let kept = keys(&lib);
+        assert_eq!(kept.len(), FACE_CACHE);
+        assert!(kept.contains(&rest.entries[8].key));
+        assert!(!kept.contains(&rest.entries[9].key));
+        assert_eq!(kept.last(), Some(&rest.entries[0].key));
+    }
+
+    #[test]
+    fn a_load_that_panics_leaves_the_shipped_faces() {
+        let lib = FontLibrary::loading_with(|| panic!("a broken font"));
+        assert_eq!(lib.state(), LoadState::Loading);
+        let families = lib.families();
+        assert_eq!(lib.state(), LoadState::Ready);
+        assert_eq!(families.len(), 1);
+        assert_eq!(families[0].name, "IBM Plex Sans");
+        let hebrew = first_face(fixture_font("IBMPlexSansHebrew-Regular.ttf"));
+        assert!(matches!(lib.try_find(&hebrew), Lookup::Missing));
+        assert!(matches!(
+            lib.try_find(&FontLibrary::default_font()),
+            Lookup::Found(_)
+        ));
+    }
+
+    #[test]
+    fn a_load_waits_for_start_loading() {
+        let lib = FontLibrary::loading_with(|| vec![fixture_font("IBMPlexSansHebrew-Regular.ttf")]);
+        std::thread::sleep(Duration::from_millis(20));
+        assert_eq!(lib.state(), LoadState::Loading);
+        lib.start_loading();
+        wait_ready(&lib);
+        assert_eq!(lib.families_now().len(), 2);
     }
 }
