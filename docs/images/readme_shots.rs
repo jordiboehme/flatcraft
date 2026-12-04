@@ -1342,6 +1342,176 @@ fn auto_groups(theme: Theme) {
     film.frame(&mut h);
 }
 
+/// How many units (the original and its copies, placed or waiting) the
+/// Auto-copy group `g` holds now.
+fn units_of(s: &SharedSession, g: u64) -> usize {
+    let guard = s.lock().unwrap();
+    flatcraft_engine::auto_group::pass::units(
+        &guard.doc().document,
+        flatcraft_core::document::ObjectId(g),
+    )
+    .len()
+}
+
+/// The one widget labelled `label` that is no ribbon button or tab (the
+/// ribbon has a Copies action too).
+fn inspector_field(h: &AppHarness, label: &str) -> egui::Rect {
+    let found: Vec<_> = h
+        .query_all_by_label(label)
+        .filter(|n| !matches!(n.accesskit_node().role(), Role::Tab | Role::Button))
+        .collect();
+    assert_eq!(found.len(), 1, "{label}: {} widgets", found.len());
+    found[0].rect()
+}
+
+/// The Auto-copy group: one small gift tag, selected. Auto-copy group in
+/// the Arrange group of the ribbon asks for a frame, and a real drag draws
+/// it from the tag's corner while the count badge next to the pointer
+/// counts along; the copies fill it when the drag lets go. A real drag of the frame's
+/// right handle pulls it to two columns, and copies go; pulled back to
+/// five, they come again. Then a real click turns "As many as fit" off,
+/// 9 is typed into Copies, and six copies go. A last drag pulls the
+/// frame to three columns, and the 9 flow into a square of three rows.
+/// Snapping is off, so every step of the drags shows.
+fn auto_copy(theme: Theme) {
+    use flatcraft::ui::inspector::auto_group as section;
+    let dir = tempfile::tempdir().unwrap();
+    let s = shot_session(&dir, theme);
+    s.lock().unwrap().prefs.snap.on = false;
+    open_sample(&s, "gift-tags");
+    run(&s, "object.delete", json!({ "ids": [2, 3, 4, 5, 6] }));
+    run(&s, "object.scale", json!({ "ids": [1], "factor": 0.62 }));
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [1], "x_mm": 45.0, "y_mm": 60.0 }),
+    );
+    run(&s, "object.select", json!({ "ids": [1] }));
+    let tag = bounds_of(&s, 1);
+    let path = dir.path().join("Gift tags.flatcraft");
+    run(&s, "project.save", json!({ "path": path }));
+    let mut h = film_harness(&dir, s.clone());
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = f32::INFINITY);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    // The Objects panel folds to its rail, so the frame tool's prompt at
+    // the canvas's top left stays out of the crop.
+    app_mut(&mut h)
+        .ui
+        .prepare
+        .panels
+        .set_collapsed(flatcraft::ui::rails::SidePanel::Objects, true);
+    settle(&mut h);
+    let mut film = Film::new("auto-copy", theme, film_crop());
+    let canvas = film_canvas(&h, &film);
+    // Frames of `cols` columns and three rows of tags, from the tag's
+    // top left corner, with a millimetre to spare.
+    let spacing = flatcraft_core::auto_arrange::DEFAULT_SPACING_MM;
+    let frame_of = |cols: f64| {
+        kurbo::Rect::new(
+            tag.x0,
+            tag.y0,
+            tag.x0 + cols * tag.width() + (cols - 1.0) * spacing + 1.0,
+            tag.y0 + 3.0 * tag.height() + 2.0 * spacing + 1.0,
+        )
+    };
+    let (wide, narrow, square) = (frame_of(5.0), frame_of(2.0), frame_of(3.0));
+    // No copy ever waits under the frame here, so the view holds just
+    // the widest frame.
+    let view_box = wide.inflate(12.0, 12.0);
+    let pad = 24.0;
+    let px = ((canvas.width() - 2.0 * pad) / view_box.width() as f32)
+        .min((canvas.height() - 2.0 * pad) / view_box.height() as f32);
+    view_on(&mut h, view_box.center(), canvas.center(), px);
+    h.event(egui::Event::PointerGone);
+    settle(&mut h);
+    film.hold(&mut h, 4);
+    // Auto-copy group, from the Arrange group's list.
+    let tool = flatcraft::ui::tools::TOOLS
+        .iter()
+        .find(|t| t.title == "Auto-copy group")
+        .unwrap();
+    let list = h
+        .get_by_role_and_label(Role::Button, tool.group.def().title)
+        .rect()
+        .center();
+    press_in_film(&mut h, &mut film, list, 6);
+    let row = h.get_by_label(&tool.row_name()).rect().center();
+    press_in_film(&mut h, &mut film, row, 6);
+    assert!(app(&h).ui.prepare.frame_tool.is_some(), "no frame tool");
+    // The frame, drawn from the tag's corner: the badge counts along.
+    let view = app(&h).ui.prepare.view;
+    let at = |p: kurbo::Point| view.mm_to_screen(p);
+    drag_in_film(
+        &mut h,
+        &mut film,
+        at(kurbo::Point::new(wide.x0, wide.y0)),
+        at(kurbo::Point::new(wide.x1, wide.y1)),
+        36,
+    );
+    film.hold(&mut h, 14);
+    let (g, a) = auto_group_of(&s);
+    assert!(a.copies.is_some(), "no Auto-copy group");
+    let full = units_of(&s, g);
+    assert!(full > 9, "{full} copies in {wide:?}");
+    // The right handle: to two columns, then back to five.
+    let handle = |r: kurbo::Rect| at(kurbo::Point::new(r.x1, r.center().y));
+    drag_in_film(&mut h, &mut film, handle(wide), handle(narrow), 30);
+    film.hold(&mut h, 14);
+    let fewer = units_of(&s, g);
+    assert!(fewer < full, "{fewer} copies, then {full}");
+    let now = auto_group_of(&s).1.frame;
+    drag_in_film(&mut h, &mut film, handle(now), handle(wide), 30);
+    film.hold(&mut h, 14);
+    assert_eq!(units_of(&s, g), full);
+    // As many as fit, off: the count stays; then 9, typed in.
+    let fit = h.get_by_label(section::FIT_LABEL).rect();
+    let count = inspector_field(&h, section::COUNT_LABEL);
+    assert!(
+        film.crop.contains_rect(fit) && film.crop.contains_rect(count),
+        "the switch {fit:?} or the field {count:?} is outside the film"
+    );
+    press_in_film(&mut h, &mut film, fit.center(), 10);
+    assert_eq!(
+        auto_group_of(&s).1.copies.and_then(|c| c.count),
+        Some(full as u32)
+    );
+    press_in_film(&mut h, &mut film, count.center(), 4);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    settle(&mut h);
+    film.hold(&mut h, 4);
+    h.event(egui::Event::Text("9".into()));
+    settle(&mut h);
+    film.hold(&mut h, 8);
+    h.key_press(egui::Key::Enter);
+    settle(&mut h);
+    common::wait_for_workers(&mut h);
+    film.hold(&mut h, 16);
+    let a = auto_group_of(&s).1;
+    assert_eq!(a.copies.and_then(|c| c.count), Some(9));
+    assert_eq!(units_of(&s, g), 9);
+    // Three columns: the 9 flow into a square.
+    drag_in_film(&mut h, &mut film, handle(a.frame), handle(square), 24);
+    film.hold(&mut h, 6);
+    let a = auto_group_of(&s).1;
+    let placed = {
+        let guard = s.lock().unwrap();
+        let knife = flatcraft_engine::commands::knife_of(&guard);
+        flatcraft_engine::auto_group::pass::plan_for(
+            &guard.doc().document,
+            flatcraft_core::document::ObjectId(g),
+            a.frame,
+            knife,
+        )
+    };
+    assert!(placed.overflow.is_empty(), "{:?} wait", placed.overflow);
+    assert_eq!(placed.places.len(), 9);
+    // The pointer leaves, so the still shows no pointer.
+    h.event(egui::Event::PointerGone);
+    settle(&mut h);
+    film.frame(&mut h);
+}
+
 /// The medallion of the simulation film, drawn here: 42 mm across, a
 /// twelve-petal outline with sharp tips and valleys, and 49 holes (a
 /// six-point star, round dots, teardrops and diamonds). Many small
@@ -1600,5 +1770,6 @@ fn site_animations() {
         test_resize(theme);
         knife_sim(theme);
         auto_groups(theme);
+        auto_copy(theme);
     }
 }
