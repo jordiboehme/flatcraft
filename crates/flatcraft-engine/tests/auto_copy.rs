@@ -5,8 +5,8 @@
 use flatcraft_core::document::ObjectId;
 use flatcraft_device::ProfileStore;
 use flatcraft_engine::auto_group::copies::{
-    ARRANGE_IN_COPY, COPIES_SELF, COPY_IN_COPY, LINKED_TWINS, LINKS_STAY, NOT_THIS_KIND, ONE_UNIT,
-    ONLY_OWN, TOO_MANY, UNIT_SHAPE,
+    ARRANGE_IN_COPY, BREAK_IN_COPY, COPIES_SELF, COPY_IN_COPY, LINKED_TWINS, LINKS_STAY,
+    NOT_THIS_KIND, ONE_UNIT, ONLY_OWN, TOO_MANY, UNIT_SHAPE,
 };
 use flatcraft_engine::auto_group::pass;
 use flatcraft_engine::commands::{arrange_bounds, knife_of};
@@ -486,7 +486,7 @@ fn refused_sources() {
             "group.auto_copy",
             json!({ "id": a, "frame": frame, "count": count }),
         ) {
-            Err(CommandError::InvalidParams(t)) => assert_eq!(t, TOO_MANY),
+            Err(CommandError::Refused(t)) => assert_eq!(t, TOO_MANY),
             other => panic!("count {count}: {other:?}"),
         }
         assert_eq!(undo_len(&s), steps);
@@ -1507,6 +1507,28 @@ fn a_group_of_linked_twins_is_refused_as_a_source() {
 
 #[test]
 fn a_command_next_to_500_copies_of_five_objects_stays_quick() {
+    // The cost grows with the copies, not with their square: ten times
+    // the copies may cost about ten times as much, never a hundred. The
+    // two runs share the machine, so a slow test machine slows both.
+    let few = time_next_to_copies(Some(50));
+    let many = time_next_to_copies(None);
+    let ratio = many.as_secs_f64() / few.as_secs_f64().max(1e-6);
+    assert!(
+        ratio < MAX_RATIO,
+        "{many:?} next to 500 copies, {few:?} next to 50: {ratio:.1} times"
+    );
+    // A far looser bound in time, for a check that becomes slow for
+    // every count alike.
+    assert!(
+        many < std::time::Duration::from_millis(MAX_MS),
+        "{many:?} per command"
+    );
+}
+
+/// The shortest time of a small move away from an Auto-copy group of a
+/// five-object source with `count` copies (`None`: as many as fit, 500):
+/// the guard and the unit sync run on every command.
+fn time_next_to_copies(count: Option<u32>) -> std::time::Duration {
     let d = dirs();
     let mut s = session(&d);
     let parts: Vec<u64> = (0..5)
@@ -1517,28 +1539,33 @@ fn a_command_next_to_500_copies_of_five_objects_stays_quick() {
     let g = group_id(&run(
         &mut s,
         "group.auto_copy",
-        json!({ "id": p, "frame": { "x": 0.0, "y": 0.0, "w": 300.0, "h": 300.0 }, "spacing_mm": 0.5 }),
+        json!({ "id": p, "frame": { "x": 0.0, "y": 0.0, "w": 300.0, "h": 300.0 }, "spacing_mm": 0.5, "count": count }),
     ));
-    assert_eq!(members(&s, g).len(), 500);
-    assert_eq!(objects_of(&s, g).len(), 2500);
-    // Warm up, then time a small change away from the group: the guard and
-    // the unit sync run on every command.
+    let n = count.unwrap_or(500) as usize;
+    assert_eq!(members(&s, g).len(), n);
+    assert_eq!(objects_of(&s, g).len(), 5 * n);
+    // Warm up, then keep the quickest of a few runs: it holds the least
+    // of whatever else the machine does.
     run(&mut s, "object.move", json!({ "ids": [far], "dx_mm": 1.0 }));
-    let start = std::time::Instant::now();
-    for _ in 0..5 {
-        run(&mut s, "object.move", json!({ "ids": [far], "dx_mm": 1.0 }));
-    }
-    let each = start.elapsed() / 5;
-    assert!(
-        each < std::time::Duration::from_millis(MAX_MS),
-        "{each:?} per command"
-    );
+    (0..5)
+        .map(|_| {
+            let start = std::time::Instant::now();
+            run(&mut s, "object.move", json!({ "ids": [far], "dx_mm": 1.0 }));
+            start.elapsed()
+        })
+        .min()
+        .unwrap()
 }
 
+/// How many times longer a command next to 500 copies may take than next
+/// to 50. It is about 10 when the cost follows the copies; a cost that
+/// follows their square would give about 100.
+const MAX_RATIO: f64 = 40.0;
+
 /// The time one command may take next to 500 copies of five objects, ms.
-/// It takes about 15 ms in a test build; the bound catches a check or
-/// sync that becomes many times slower, with room for busy test machines.
-const MAX_MS: u64 = 500;
+/// It takes about 15 ms in a test build; the bound only catches a cost
+/// many hundred times too high, so slow test machines pass.
+const MAX_MS: u64 = 5000;
 
 #[test]
 fn a_refused_change_keeps_the_selection() {
@@ -2611,4 +2638,70 @@ fn a_selection_with_both_kinds_names_the_first() {
             "{ids:?}"
         );
     }
+}
+
+/// An object of two 10 x 10 mm squares side by side, top-left at (x, y).
+fn two_squares(s: &mut Session, name: &str, x: f64, y: f64) -> u64 {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="30mm" height="10mm" viewBox="0 0 30 10"><path d="M 0 0 H 10 V 10 H 0 Z"/><path d="M 20 0 H 30 V 10 H 20 Z"/></svg>"#;
+    let id = run(s, "object.import_svg", json!({ "svg": svg, "name": name }))["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        s,
+        "object.move",
+        json!({ "ids": [id], "x_mm": x, "y_mm": y }),
+    );
+    id
+}
+
+#[test]
+fn break_apart_in_an_auto_copy_group_says_to_make_it_plain() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = two_squares(&mut s, "a", 0.0, 0.0);
+    let g = group_id(&copy_group(&mut s, a, FRAME, None));
+    let m = members(&s, g);
+    assert!(m.len() > 1);
+    let steps = undo_len(&s);
+    // The whole group, one copy, and the source: all refused the same way.
+    for ids in [vec![g], vec![m[1]], vec![m[0]], vec![a, m[1]]] {
+        match try_run(&mut s, "object.break_apart", json!({ "ids": ids })) {
+            Err(CommandError::Refused(t)) => assert_eq!(t, BREAK_IN_COPY, "{ids:?}"),
+            other => panic!("{ids:?}: {other:?}"),
+        }
+        assert_eq!(undo_len(&s), steps);
+        assert_eq!(members(&s, g), m);
+    }
+    // The text says what to do, and it works.
+    assert!(BREAK_IN_COPY.contains("normal group"), "{BREAK_IN_COPY}");
+    run(&mut s, "group.make_plain", json!({ "group_id": g }));
+    run(&mut s, "object.break_apart", json!({ "ids": [g] }));
+}
+
+#[test]
+fn breaking_an_outside_copy_linked_with_a_lone_source_works() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = two_squares(&mut s, "a", 0.0, 0.0);
+    // A linked copy far from the frame.
+    let out = run(
+        &mut s,
+        "object.copies",
+        json!({ "id": a, "count": 1, "linked": true }),
+    );
+    let y = *ids(&out["ids"]).first().unwrap();
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [y], "x_mm": 0.0, "y_mm": 200.0 }),
+    );
+    assert_eq!(link_group(&s, y), link_group(&s, a));
+    assert!(link_group(&s, a).is_some());
+    // The group holds the source alone.
+    let g = group_id(&copy_group(&mut s, a, FRAME, Some(1)));
+    assert_eq!(members(&s, g), vec![a]);
+    let steps = undo_len(&s);
+    run(&mut s, "object.break_apart", json!({ "ids": [y] }));
+    assert_eq!(undo_len(&s), steps + 1);
+    assert_eq!(members(&s, g), vec![a]);
 }

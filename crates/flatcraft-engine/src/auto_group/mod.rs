@@ -46,8 +46,9 @@ impl Kind {
         Kind::of_group(tree, unit).or_else(|| {
             tree.groups()
                 .iter()
-                .filter(|g| tree.ancestors(g.id).contains(&unit))
-                .find_map(|g| g.auto_arrange.as_ref().map(Kind::of))
+                .filter_map(|g| g.auto_arrange.as_ref().map(|a| (g.id, a)))
+                .find(|(g, _)| tree.ancestors(*g).contains(&unit))
+                .map(|(_, a)| Kind::of(a))
         })
     }
 }
@@ -95,8 +96,8 @@ const ARRANGE: Texts = Texts {
 
 const COPY: Texts = Texts {
     name: "Auto-copy group",
-    member_placed: "The Auto-copy group places this copy. Move the group, or take the copy out of the group.",
-    no_turn: "An Auto-copy group places its copies itself. Turn or mirror one copy and they all follow.",
+    member_placed: "The Auto-copy group places its copies. Move the whole group, or take a copy other than the original out of it.",
+    no_turn: "An Auto-copy group places its copies itself. Turn or mirror one object inside it, and every copy follows.",
     holds_scale: "An Auto-copy group can only be scaled on its own. Select just the group, or one copy inside it.",
     overflow_only: "These copies don't fit their Auto-copy group. Make the frame bigger, or lower the count if you set one.",
     overflow_hint: "Make the frame bigger, lower the spacing, or lower the count if you set one.",

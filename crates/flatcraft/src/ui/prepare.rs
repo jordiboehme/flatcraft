@@ -2225,15 +2225,17 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             let (_, _, _, p) = frame_prepared.as_ref()?;
             let settings = flatcraft_core::auto_arrange::AutoArrange { frame, ..a.clone() };
             // An Auto-copy group: the copies the pass would make, each
-            // with the source's member. Unit i shows as the group's i-th
-            // unit, or as the source when the group has no such unit yet.
+            // with the source's member. Unit i shows as the i-th unit the
+            // pass keeps (copies go from the end, never the source), or
+            // as the source when the group has no such unit yet.
             let source = a.copies.map(|c| c.source);
             if let Some(src) = source
                 && let Some(member) = p.0.members.iter().find(|m| m.key == src)
             {
                 let plan = copies::plan(&settings, member, &p.0.obstacles);
                 copy_badge = Some(copies::badge(&plan));
-                let keys = tree.children(Some(ObjectId(g)));
+                let (keys, _) =
+                    copies::split_units(tree.children(Some(ObjectId(g))), src, plan.count as usize);
                 let key = |i: u32| keys.get(i as usize).copied().unwrap_or(src);
                 let arranged = flatcraft_engine::auto_group::pass::GroupArranged {
                     places: plan

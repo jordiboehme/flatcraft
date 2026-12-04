@@ -582,7 +582,7 @@ fn run_auto_copy(s: &mut Session, p: AutoCopyParams, _: Origin) -> Result<Value,
     let frame = checked_frame(p.frame.rect(), true)?;
     let spacing_mm = checked_spacing(p.spacing_mm)?;
     if p.count.is_some_and(|n| n == 0 || n > MAX_AUTO_COPIES) {
-        return Err(CommandError::InvalidParams(TOO_MANY.into()));
+        return Err(CommandError::Refused(TOO_MANY.into()));
     }
     let name = match p.name.as_deref().map(clean_name).transpose()? {
         Some(n) => n,

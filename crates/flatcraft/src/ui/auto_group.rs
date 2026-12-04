@@ -11,7 +11,8 @@ use egui::{Color32, Pos2, Stroke};
 use flatcraft_core::auto_arrange::MIN_FRAME_MM;
 use flatcraft_core::document::ObjectId;
 use flatcraft_engine::auto_group::copies::{
-    COPIES_SELF, LINKS_STAY, ONE_UNIT, ONLY_OWN, SourceLeaf, UNIT_SHAPE, source_refusal_in,
+    BREAK_IN_COPY, COPIES_SELF, LINKS_STAY, ONE_UNIT, ONLY_OWN, SourceLeaf, UNIT_SHAPE,
+    source_refusal_in,
 };
 use flatcraft_engine::auto_group::{
     Kind, NEEDS_OBJECTS, NO_NESTING_COPY, NOT_AUTO, arrange_refusal, nesting_text,
@@ -434,8 +435,13 @@ pub fn auto_refusal_for(snap: &Snapshot, act: Act, ids: &[u64]) -> Option<&'stat
             .iter()
             .any(|(_, g)| !all_of(snap, *g, ids))
             .then_some(COPIES_SELF),
-        // Break apart replaces the copy with its parts.
-        Act::BreakApart => any_copy().then_some(COPIES_SELF),
+        // The parts would take the place of a copy, also with the whole
+        // group picked.
+        Act::BreakApart => ids
+            .iter()
+            .flat_map(|id| snap.leaves_of(*id))
+            .any(|l| snap.tree.auto_copy_of(ObjectId(l)).is_some())
+            .then_some(BREAK_IN_COPY),
         Act::Duplicate | Act::Copies | Act::RectangularPattern | Act::Offset => {
             any_copy().then_some(ONLY_OWN)
         }
@@ -525,9 +531,10 @@ fn in_group_copy(snap: &Snapshot, ids: &[u64]) -> Vec<u64> {
 
 /// True when `ids` are one object inside a group copy of an Auto-copy
 /// group: the W, H and % fields and the handles scale it about its own
-/// centre, so every copy follows ([`COPY_CENTRE_NOTE`]).
+/// centre, so every copy follows ([`COPY_CENTRE_NOTE`]). Not with shapes
+/// picked inside the object: then they work on the shapes.
 pub fn scales_about_centre(snap: &Snapshot, ids: &[u64]) -> bool {
-    ids.len() == 1 && in_group_copy(snap, ids).len() == 1
+    ids.len() == 1 && super::inside::picks(snap).is_none() && in_group_copy(snap, ids).len() == 1
 }
 
 /// [`scales_about_centre`] for the selection.

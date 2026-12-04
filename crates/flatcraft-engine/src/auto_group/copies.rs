@@ -26,6 +26,29 @@ use crate::placement::AUTO_TURN_DEG;
 pub const COPIES_SELF: &str =
     "The Auto-copy group makes its copies itself. Set a count or change the frame.";
 
+/// The units of an Auto-copy group (`units`, in group order) that stay
+/// when it holds `want`, in group order, and those that go, last first:
+/// copies go from the end, never the source `src`. The count pass and
+/// the window's resize preview both split this way.
+pub fn split_units(
+    mut units: Vec<ObjectId>,
+    src: ObjectId,
+    want: usize,
+) -> (Vec<ObjectId>, Vec<ObjectId>) {
+    let mut gone = Vec::new();
+    while units.len() > want {
+        let Some(i) = units.iter().rposition(|u| *u != src) else {
+            break;
+        };
+        gone.push(units.remove(i));
+    }
+    (units, gone)
+}
+
+/// Why nothing in an Auto-copy group can be broken apart, the whole
+/// group included: the parts would take the place of a copy.
+pub const BREAK_IN_COPY: &str = "Break apart does not work inside an Auto-copy group. Turn the group into a normal group first.";
+
 /// Why nothing else can go into an Auto-copy group.
 pub const ONLY_OWN: &str = "An Auto-copy group only holds copies of its own object.";
 
@@ -423,18 +446,12 @@ pub(crate) fn sync_count(
         }
     } as usize;
     let src = c.source;
-    let mut children = tree.children(Some(g));
-    let mut gone_units: Vec<ObjectId> = Vec::new();
+    let (children, gone_units) = split_units(tree.children(Some(g)), src, want);
     let mut gone: BTreeSet<ObjectId> = BTreeSet::new();
-    while children.len() > want {
-        let Some(i) = children.iter().rposition(|u| *u != src) else {
-            break;
-        };
-        let u = children.remove(i);
-        let objects = tree.leaves_of(u);
+    for u in &gone_units {
+        let objects = tree.leaves_of(*u);
         done.removed.extend(pass::unit_box(doc, &objects, knife));
         gone.extend(objects);
-        gone_units.push(u);
     }
     if !gone_units.is_empty() {
         doc.objects.retain(|o| !gone.contains(&o.id));

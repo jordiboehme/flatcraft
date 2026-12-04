@@ -1938,7 +1938,9 @@ fn turn_into_a_normal_group_is_one_step() {
 
 #[test]
 fn copy_actions_on_a_picked_copy_are_dimmed() {
-    use flatcraft_engine::auto_group::copies::{COPIES_SELF, LINKS_STAY, ONLY_OWN, UNIT_SHAPE};
+    use flatcraft_engine::auto_group::copies::{
+        BREAK_IN_COPY, COPIES_SELF, LINKS_STAY, ONLY_OWN, UNIT_SHAPE,
+    };
     use flatcraft_engine::auto_group::{Kind, texts};
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
@@ -1956,9 +1958,10 @@ fn copy_actions_on_a_picked_copy_are_dimmed() {
     h.run_plan();
     let sn = snap(&mut h);
     let why = |act: Act| tools::by_act(act).blocked(&sn);
-    for act in [Act::Delete, Act::CutToClipboard, Act::BreakApart] {
+    for act in [Act::Delete, Act::CutToClipboard] {
         assert_eq!(why(act), Some(COPIES_SELF), "{act:?}");
     }
+    assert_eq!(why(Act::BreakApart), Some(BREAK_IN_COPY));
     assert_eq!(
         refusal(&s, "object.delete", json!({ "ids": [m[1]] })),
         COPIES_SELF
@@ -2032,7 +2035,7 @@ fn copy_actions_on_a_picked_copy_are_dimmed() {
     h.get_by_role_and_label(Role::Button, "OK").click();
     h.run_plan();
     assert_eq!(undo_len(&s), steps);
-    // Break apart takes the copy away: the group makes its copies itself.
+    // Break apart would put parts in place of a copy.
     let two = exec(
         &s,
         "object.import_svg",
@@ -2049,7 +2052,7 @@ fn copy_actions_on_a_picked_copy_are_dimmed() {
     assert!(m2.len() > 1);
     assert_eq!(
         refusal(&s, "object.break_apart", json!({ "ids": [m2[1]] })),
-        COPIES_SELF
+        BREAK_IN_COPY
     );
 
     // A whole copy of a group source keeps its shape.
@@ -2406,6 +2409,24 @@ fn one_object_of_a_group_copy_scales_about_its_centre() {
         assert!(card.contains(auto_group::COPY_CENTRE_NOTE), "{card}");
         assert!(!card.contains("top-left"), "{card}");
     }
+    // Inside the object with a shape picked, the fields and handles work
+    // on the shapes as everywhere: the cards do not say "own centre".
+    {
+        let g_ = s.lock().unwrap();
+        let doc_ = &g_.doc().document;
+        let at = doc_.get(ObjectId(one)).unwrap().transform.center_mm;
+        flatcraft::ui::inside::enter_at(&mut app_mut(&mut h).ui.prepare, doc_, doc, one, at, 100.0);
+    }
+    h.run_plan();
+    let inside = snap(&mut h);
+    assert!(flatcraft::ui::inside::picks(&inside).is_some());
+    assert!(!auto_group::selection_scales_about_centre(&inside));
+    for f in [SizeField::Width, SizeField::Height, SizeField::Percent] {
+        let card = ribbon::inspector_card(f, &inside);
+        assert!(!card.contains(auto_group::COPY_CENTRE_NOTE), "{card}");
+    }
+    flatcraft::ui::inside::leave(&mut app_mut(&mut h).ui.prepare);
+    h.run_plan();
     let centres = |s: &SharedSession| -> Vec<(u64, kurbo::Point, f64)> {
         let g_ = s.lock().unwrap();
         let doc = &g_.doc().document;
@@ -2899,6 +2920,39 @@ fn copies_a_shrink_removes_are_drawn_faint() {
     common::wait_for_workers(&mut h);
     assert_eq!(units(&s, g).len(), 1);
     assert!(auto_group::copies_going(&snap(&mut h)).is_empty());
+}
+
+#[test]
+fn a_shrink_draws_faint_the_copies_it_removes_with_the_source_last() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let g = copy_group(&s, a, Rect::new(10.0, 10.0, 190.0, 70.0), None);
+    // The source drawn on top: it is the group's last unit now.
+    exec(&s, "object.reorder", json!({ "ids": [a], "to": "front" }));
+    let m = units(&s, g);
+    assert_eq!(m.len(), 3);
+    assert_eq!(m.last(), Some(&a));
+    let all = leaves(&s, g);
+    select(&s, &all);
+    let (mut h, v) = rig(&dir, s.clone());
+    hold_drag(&mut h, at(&v, 190.0, 40.0), at(&v, 80.0, 40.0));
+    let sn = snap(&mut h);
+    assert_eq!(sn.copy_badge.as_deref(), Some("1 copy"));
+    // The copies go from the end, never the source.
+    let mut going = auto_group::copies_going(&sn);
+    going.sort_unstable();
+    let mut want: Vec<u64> = m[..2].iter().flat_map(|u| leaves(&s, *u)).collect();
+    want.sort_unstable();
+    assert_eq!(going, want);
+    // The source is drawn where the preview puts the one copy left.
+    let (_, _, arranged) = sn.frame_preview.as_ref().unwrap();
+    let place = arranged.places.iter().map(|p| p.key.0).collect::<Vec<_>>();
+    assert_eq!(place, vec![a]);
+    h.drop_at(at(&v, 80.0, 40.0));
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    assert_eq!(units(&s, g), vec![a]);
 }
 
 #[test]
@@ -3478,4 +3532,45 @@ fn another_auto_copy_group_starts_with_a_clean_count_field() {
     assert_eq!(undo_len(&s), steps + 1);
     assert_eq!(copy_count(&s, first), Some(2));
     assert_eq!(copy_count(&s, second), Some(2));
+}
+
+#[test]
+fn break_apart_of_a_whole_auto_copy_group_is_dimmed_like_the_engine_refuses_it() {
+    use flatcraft_engine::auto_group::copies::BREAK_IN_COPY;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    // A source of two parts.
+    let two = exec(
+        &s,
+        "object.import_svg",
+        json!({
+            "svg": r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><rect x="0" y="0" width="20" height="20"/><rect x="30" y="0" width="20" height="20"/></svg>"#,
+            "name": "two",
+        }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let g = copy_group(&s, two, Rect::new(0.0, 0.0, 120.0, 40.0), None);
+    assert!(units(&s, g).len() > 1);
+    // The whole group selected, as a click on it does.
+    select(&s, &leaves(&s, g));
+    let (mut h, _) = rig(&dir, s.clone());
+    h.run_plan();
+    let sn = snap(&mut h);
+    let why = tools::by_act(Act::BreakApart).blocked(&sn);
+    assert_eq!(why, Some(BREAK_IN_COPY));
+    let steps = undo_len(&s);
+    assert_eq!(
+        refusal(&s, "object.break_apart", json!({ "ids": [g] })),
+        why.unwrap()
+    );
+    assert_eq!(
+        refusal(&s, "object.break_apart", json!({ "ids": leaves(&s, g) })),
+        why.unwrap()
+    );
+    assert_eq!(undo_len(&s), steps);
+    // The text says what to do: a normal group breaks apart.
+    exec(&s, "group.make_plain", json!({ "group_id": g }));
+    h.run_plan();
+    assert_eq!(tools::by_act(Act::BreakApart).blocked(&snap(&mut h)), None);
 }
