@@ -4,32 +4,42 @@ use std::sync::{Arc, OnceLock};
 
 static SYSTEM_FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
 
-/// IBM Plex Sans (OFL-1.1), the font FlatCraft ships for its window.
-const PLEX_SANS: &[u8] = include_bytes!("../../../assets/fonts/IBMPlexSans-Regular.ttf");
+/// IBM Plex Sans (OFL-1.1), the font FlatCraft ships for its window and
+/// its texts: Regular, Medium and SemiBold.
+pub(crate) const PLEX_SANS_FACES: [&[u8]; 3] = [
+    include_bytes!("../../../assets/fonts/IBMPlexSans-Regular.ttf"),
+    include_bytes!("../../../assets/fonts/IBMPlexSans-Medium.ttf"),
+    include_bytes!("../../../assets/fonts/IBMPlexSans-SemiBold.ttf"),
+];
 
-/// Returns the shared font database: the system fonts and IBM Plex Sans,
-/// which FlatCraft ships, so SVG text in Plex draws on every computer.
-/// Fonts are loaded on first use.
+/// Returns the shared font database: the system fonts and IBM Plex Sans
+/// Regular, Medium and SemiBold, which FlatCraft ships, so SVG text in Plex
+/// draws on every computer, at weight 500 and 600 too. Fonts are loaded on
+/// first use.
 pub fn system_fonts() -> Arc<usvg::fontdb::Database> {
     SYSTEM_FONTS
         .get_or_init(|| {
             let mut db = usvg::fontdb::Database::new();
             db.load_system_fonts();
-            db.load_font_data(PLEX_SANS.to_vec());
+            for face in PLEX_SANS_FACES {
+                db.load_font_data(face.to_vec());
+            }
             Arc::new(db)
         })
         .clone()
 }
 
-/// A font database with IBM Plex Sans only, the font FlatCraft ships: text
-/// set with it looks the same on every computer, and loading it never
-/// waits for the system fonts. The test sheet draws its numbers and
-/// letters with it.
+/// A font database with IBM Plex Sans only (Regular, Medium and SemiBold),
+/// the font FlatCraft ships: text set with it looks the same on every
+/// computer, and loading it never waits for the system fonts. The test
+/// sheet draws its numbers and letters with it.
 pub fn plex_fonts() -> Arc<usvg::fontdb::Database> {
     static PLEX: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
     PLEX.get_or_init(|| {
         let mut db = usvg::fontdb::Database::new();
-        db.load_font_data(PLEX_SANS.to_vec());
+        for face in PLEX_SANS_FACES {
+            db.load_font_data(face.to_vec());
+        }
         Arc::new(db)
     })
     .clone()

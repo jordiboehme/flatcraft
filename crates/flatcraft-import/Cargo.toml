@@ -7,6 +7,12 @@ repository.workspace = true
 rust-version.workspace = true
 publish = false
 
+[features]
+# The test fonts and test constructors (`text::testing`,
+# `FontLibrary::fixed_dirs`, `FontLibrary::loading_until`). Only tests turn
+# it on, through dev-dependencies; off in the app.
+testing = []
+
 [dependencies]
 flatcraft-core = { path = "../flatcraft-core" }
 flatcraft-path = { path = "../flatcraft-path" }
@@ -16,7 +22,12 @@ kurbo.workspace = true
 usvg.workspace = true
 image = { workspace = true, features = ["png", "jpeg", "webp", "gif"] }
 visioncortex.workspace = true
+harfrust.workspace = true
+skrifa.workspace = true
+unicode-bidi.workspace = true
 
 [dev-dependencies]
+# The crate's own tests use the test fonts.
+flatcraft-import = { path = ".", features = ["testing"] }
 tempfile.workspace = true
 base64.workspace = true

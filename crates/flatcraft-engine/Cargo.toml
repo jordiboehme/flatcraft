@@ -38,6 +38,8 @@ pdf-writer.workspace = true
 [dev-dependencies]
 # The crate's own tests read the build counters and run the benchmarks.
 flatcraft-engine = { path = ".", features = ["build-counters", "bench"] }
+# The text tests use the test fonts.
+flatcraft-import = { path = "../flatcraft-import", features = ["testing"] }
 proptest.workspace = true
 image = { workspace = true, features = ["png"] }
 tempfile.workspace = true

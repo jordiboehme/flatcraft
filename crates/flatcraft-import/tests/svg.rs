@@ -370,3 +370,18 @@ fn page_frame_of_a_pixel_svg() {
         "{f:?}"
     );
 }
+
+/// Plex Sans at weight 600 draws the shipped SemiBold, not Regular: its H
+/// is 555 units wide in ink (82..637), so 7.951 mm at a size of 14.327 mm.
+/// Regular's H is narrower.
+#[test]
+fn svg_text_in_plex_semibold_draws_semibold() {
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="40mm" viewBox="0 0 100 40"><text x="10" y="30" font-family="IBM Plex Sans" font-weight="600" font-size="14.327">H</text></svg>"#;
+    let r = import_svg(svg, flatcraft_import::fonts::plex_fonts()).unwrap();
+    let b = bounds(&r.paths).expect("the H is drawn");
+    assert!(
+        (b.width() - 7.951).abs() < 0.01,
+        "H ink width {}",
+        b.width()
+    );
+}

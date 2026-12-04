@@ -1,0 +1,753 @@
+//! The font handle a session has: the faces FlatCraft ships, ready at once,
+//! and the fonts of this computer, loaded on a thread.
+
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
+#[cfg(feature = "testing")]
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+
+use flatcraft_core::text::{Coord, FontId};
+use skrifa::raw::TableProvider as _;
+use skrifa::raw::types::NameId;
+use usvg::fontdb::{Database, ID, Source};
+
+/// How many loaded faces a library keeps.
+const FACE_CACHE: usize = 32;
+
+/// A family of fonts and its styles.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Family {
+    pub name: String,
+    /// By weight, then upright before italic, then stretch.
+    pub styles: Vec<StyleEntry>,
+}
+
+/// One style of a family.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StyleEntry {
+    pub id: FontId,
+    /// The font file and the face index in it, for faces read from a file.
+    pub file: Option<(PathBuf, u32)>,
+}
+
+/// Whether the fonts of this computer are loaded yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadState {
+    Loading,
+    Ready,
+}
+
+/// Identifies a loaded face: its source, face index and variation
+/// coordinates.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct FaceKey(pub u64);
+
+/// A face, ready to shape and draw.
+#[derive(Clone)]
+pub struct Face {
+    pub id: FontId,
+    pub key: FaceKey,
+    /// Already at the coordinates of `id`.
+    pub font: skrifa::Font,
+}
+
+impl std::fmt::Debug for Face {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Face")
+            .field("id", &self.id)
+            .field("key", &self.key)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The answer of [`FontLibrary::try_find`].
+#[derive(Debug, Clone)]
+pub enum Lookup {
+    Found(Face),
+    /// Not shipped and not on this computer.
+    Missing,
+    /// Not shipped, and the fonts of this computer are still loading.
+    Loading,
+}
+
+/// The fonts a session can set text in. Cloning shares one library.
+#[derive(Clone)]
+pub struct FontLibrary(Arc<Inner>);
+
+const _: fn() = || {
+    fn ok<T: Send + Sync>() {}
+    ok::<FontLibrary>();
+};
+
+struct Inner {
+    state: Mutex<State>,
+    ready: Condvar,
+    /// Loaded faces, the most recently used last.
+    faces: Mutex<Vec<Face>>,
+}
+
+struct State {
+    /// The faces beyond the shipped ones, once they are loaded.
+    rest: Option<Arc<Tier>>,
+    /// Every family: the shipped ones, and the rest once loaded.
+    families: Arc<Vec<Family>>,
+    /// The system fonts wait for `start_loading`.
+    system_pending: bool,
+}
+
+/// Faces of one font database.
+struct Tier {
+    db: Arc<Database>,
+    entries: Vec<Entry>,
+}
+
+/// One style of a face of a database.
+struct Entry {
+    style: StyleEntry,
+    /// The PostScript name of the face itself, for a named instance too.
+    face_postscript: String,
+    face: ID,
+    key: FaceKey,
+}
+
+impl FontLibrary {
+    /// The three IBM Plex Sans faces FlatCraft ships, ready at once. Never
+    /// the fonts of this computer.
+    pub fn shipped() -> Self {
+        Self::with(Some(empty_tier()), false)
+    }
+
+    /// The shipped faces at once, and the fonts of this computer on a
+    /// thread named `flatcraft-fonts` after [`start_loading`](Self::start_loading).
+    pub fn shipped_and_system() -> Self {
+        Self::with(None, true)
+    }
+
+    /// The shipped faces plus these font files, ready at once.
+    pub fn fixed(extra: Vec<Vec<u8>>) -> Self {
+        Self::with(Some(Arc::new(bytes_tier(extra))), false)
+    }
+
+    /// The shipped faces plus the fonts in these folders, ready at once.
+    #[cfg(feature = "testing")]
+    pub fn fixed_dirs(dirs: Vec<PathBuf>) -> Self {
+        let mut db = Database::new();
+        for dir in dirs {
+            db.load_fonts_dir(dir);
+        }
+        Self::with(Some(Arc::new(tier(Arc::new(db), Origin::Database))), false)
+    }
+
+    /// Loading until `release` receives (or its sender is gone), then
+    /// ready with the shipped faces plus `extra`.
+    #[cfg(feature = "testing")]
+    pub fn loading_until(extra: Vec<Vec<u8>>, release: Receiver<()>) -> Self {
+        let lib = Self::with(None, false);
+        let weak = Arc::downgrade(&lib.0);
+        std::thread::Builder::new()
+            .name("flatcraft-fonts".into())
+            .spawn(move || {
+                let _ = release.recv();
+                finish(&weak, bytes_tier(extra));
+            })
+            .expect("a thread for the fonts");
+        lib
+    }
+
+    fn with(rest: Option<Arc<Tier>>, system_pending: bool) -> Self {
+        let families = match &rest {
+            Some(rest) => Arc::new(families_of(&[shipped_tier(), rest])),
+            None => shipped_families(),
+        };
+        FontLibrary(Arc::new(Inner {
+            state: Mutex::new(State {
+                rest,
+                families,
+                system_pending,
+            }),
+            ready: Condvar::new(),
+            faces: Mutex::new(Vec::new()),
+        }))
+    }
+
+    /// Starts loading the fonts of this computer, once. Does nothing for a
+    /// library that does not load them.
+    pub fn start_loading(&self) {
+        let start = {
+            let mut state = lock(&self.0.state);
+            std::mem::take(&mut state.system_pending)
+        };
+        if start {
+            let weak = Arc::downgrade(&self.0);
+            std::thread::Builder::new()
+                .name("flatcraft-fonts".into())
+                .spawn(move || {
+                    let db = crate::fonts::system_fonts();
+                    if weak.strong_count() > 0 {
+                        finish(&weak, tier(db, Origin::Database));
+                    }
+                })
+                .expect("a thread for the fonts");
+        }
+    }
+
+    pub fn state(&self) -> LoadState {
+        if lock(&self.0.state).rest.is_some() {
+            LoadState::Ready
+        } else {
+            LoadState::Loading
+        }
+    }
+
+    /// The face for `id`, without waiting. The shipped faces come first;
+    /// then a face with the same PostScript name (for a named style, the
+    /// style's own); then one with the same family and style.
+    pub fn try_find(&self, id: &FontId) -> Lookup {
+        let rest = lock(&self.0.state).rest.clone();
+        let shipped = shipped_tier();
+        let (tier, entry) = if let Some(e) = shipped.find(id) {
+            (shipped, e)
+        } else {
+            match &rest {
+                None => return Lookup::Loading,
+                Some(rest) => match rest.find(id) {
+                    Some(e) => (rest.as_ref(), e),
+                    None => return Lookup::Missing,
+                },
+            }
+        };
+        match self.load(tier, entry) {
+            Some(face) => Lookup::Found(face),
+            None => Lookup::Missing,
+        }
+    }
+
+    /// The families loaded so far, without waiting: sorted by name, case
+    /// ignored, without the hidden families whose name starts with ".".
+    pub fn families_now(&self) -> Vec<Family> {
+        let families = lock(&self.0.state).families.clone();
+        families.as_ref().clone()
+    }
+
+    /// Every family, once the fonts of this computer are loaded. Waits for
+    /// them (and starts loading them), so only the font scan calls it.
+    pub fn families(&self) -> Vec<Family> {
+        self.start_loading();
+        let mut state = lock(&self.0.state);
+        while state.rest.is_none() {
+            state = self.0.ready.wait(state).unwrap_or_else(|e| e.into_inner());
+        }
+        state.families.as_ref().clone()
+    }
+
+    /// The font a new text starts with: IBM Plex Sans SemiBold, shipped.
+    pub fn default_font() -> FontId {
+        FontId {
+            postscript_name: "IBMPlexSans-SmBld".into(),
+            family: "IBM Plex Sans".into(),
+            style: "SemiBold".into(),
+            weight: 600,
+            italic: false,
+            stretch: 5,
+            coords: Vec::new(),
+        }
+    }
+
+    /// The face of `entry`, from the cache or loaded now.
+    fn load(&self, tier: &Tier, entry: &Entry) -> Option<Face> {
+        {
+            let mut faces = lock(&self.0.faces);
+            if let Some(at) = faces.iter().position(|f| f.key == entry.key) {
+                let face = faces.remove(at);
+                faces.push(face.clone());
+                return Some(face);
+            }
+        }
+        let font = load_font(&tier.db, entry.face)?;
+        let coords = &entry.style.id.coords;
+        let font = if coords.is_empty() {
+            font
+        } else {
+            font.instance_builder()
+                .variations(coords.iter().map(|c| (c.axis.as_str(), c.value)))
+                .build()
+        };
+        let face = Face {
+            id: entry.style.id.clone(),
+            key: entry.key,
+            font,
+        };
+        let mut faces = lock(&self.0.faces);
+        if !faces.iter().any(|f| f.key == face.key) {
+            if faces.len() == FACE_CACHE {
+                faces.remove(0);
+            }
+            faces.push(face.clone());
+        }
+        Some(face)
+    }
+}
+
+/// Makes the library ready with `rest`.
+fn finish(weak: &Weak<Inner>, rest: Tier) {
+    let Some(inner) = weak.upgrade() else {
+        return;
+    };
+    let families = Arc::new(families_of(&[shipped_tier(), &rest]));
+    let mut state = lock(&inner.state);
+    state.rest = Some(Arc::new(rest));
+    state.families = families;
+    drop(state);
+    inner.ready.notify_all();
+}
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Loads a face as usvg does: shares the data when it is in memory.
+fn load_font(db: &Database, id: ID) -> Option<skrifa::Font> {
+    match db.face_source(id)? {
+        (Source::Binary(data), index) => skrifa::Font::new(data, index),
+        (Source::SharedFile(_, data), index) => skrifa::Font::new(data, index),
+        _ => db.with_face_data(id, |data, index| skrifa::Font::new(data.to_vec(), index))?,
+    }
+}
+
+impl Tier {
+    fn find(&self, id: &FontId) -> Option<&Entry> {
+        let by_name = || {
+            (!id.postscript_name.is_empty())
+                .then(|| {
+                    self.entries.iter().find(|e| {
+                        e.style.id.postscript_name == id.postscript_name
+                            || (e.face_postscript == id.postscript_name
+                                && e.style.id.coords == id.coords)
+                    })
+                })
+                .flatten()
+        };
+        by_name().or_else(|| {
+            self.entries.iter().find(|e| {
+                e.style.id.family.eq_ignore_ascii_case(&id.family) && e.style.id.style == id.style
+            })
+        })
+    }
+}
+
+/// Where the faces of a tier come from, for their keys.
+#[derive(Clone, Copy)]
+enum Origin {
+    Shipped,
+    Database,
+}
+
+/// The three IBM Plex Sans faces FlatCraft ships.
+fn shipped_tier() -> &'static Tier {
+    static SHIPPED: OnceLock<Tier> = OnceLock::new();
+    SHIPPED.get_or_init(|| {
+        let mut db = Database::new();
+        for bytes in crate::fonts::PLEX_SANS_FACES {
+            db.load_font_source(Source::Binary(Arc::new(bytes)));
+        }
+        tier(Arc::new(db), Origin::Shipped)
+    })
+}
+
+fn shipped_families() -> Arc<Vec<Family>> {
+    static FAMILIES: OnceLock<Arc<Vec<Family>>> = OnceLock::new();
+    FAMILIES
+        .get_or_init(|| Arc::new(families_of(&[shipped_tier()])))
+        .clone()
+}
+
+fn empty_tier() -> Arc<Tier> {
+    Arc::new(Tier {
+        db: Arc::new(Database::new()),
+        entries: Vec::new(),
+    })
+}
+
+fn bytes_tier(extra: Vec<Vec<u8>>) -> Tier {
+    let mut db = Database::new();
+    for bytes in extra {
+        db.load_font_data(bytes);
+    }
+    tier(Arc::new(db), Origin::Database)
+}
+
+/// Lists the styles of every face of `db`.
+fn tier(db: Arc<Database>, origin: Origin) -> Tier {
+    let mut entries = Vec::new();
+    for (n, info) in db.faces().enumerate() {
+        let source = source_hash(&info.source, origin, n);
+        db.with_face_data(info.id, |data, index| {
+            face_entries(info, data, index, source, &mut entries);
+        });
+    }
+    Tier { db, entries }
+}
+
+/// Identifies where a face's data comes from, the same for the same file
+/// or the same bytes, so caches keyed by [`FaceKey`] stay right across
+/// libraries.
+fn source_hash(source: &Source, origin: Origin, n: usize) -> u64 {
+    let mut h = DefaultHasher::new();
+    match (origin, source) {
+        (Origin::Shipped, _) => ("shipped", n).hash(&mut h),
+        (_, Source::Binary(data)) => ("bytes", (**data).as_ref()).hash(&mut h),
+        (_, Source::File(path) | Source::SharedFile(path, _)) => ("file", path).hash(&mut h),
+    }
+    h.finish()
+}
+
+fn face_key(source: u64, index: u32, coords: &[Coord]) -> FaceKey {
+    let mut h = DefaultHasher::new();
+    (source, index).hash(&mut h);
+    for c in coords {
+        (c.axis.as_str(), c.value.to_bits()).hash(&mut h);
+    }
+    FaceKey(h.finish())
+}
+
+/// The styles of one face: one per named instance of a variable font, else
+/// one.
+fn face_entries(
+    info: &usvg::fontdb::FaceInfo,
+    data: &[u8],
+    index: u32,
+    source: u64,
+    out: &mut Vec<Entry>,
+) {
+    let Some((family, _)) = info.families.first() else {
+        return;
+    };
+    let Ok(font) = skrifa::raw::FontRef::from_index(data, index) else {
+        return;
+    };
+    let names = skrifa::font::name::Names::from_sfnt(&font);
+    let name = |id: NameId| {
+        names
+            .get(id)
+            .and_then(|n| n.english_or_first())
+            .map(|s| s.name().to_string())
+    };
+    let file = match &info.source {
+        Source::File(path) | Source::SharedFile(path, _) => Some((path.clone(), index)),
+        Source::Binary(_) => None,
+    };
+    let base = FontId {
+        postscript_name: info.post_script_name.clone(),
+        family: family.clone(),
+        style: name(NameId::TYPOGRAPHIC_SUBFAMILY_NAME)
+            .or_else(|| name(NameId::SUBFAMILY_NAME))
+            .unwrap_or_default(),
+        weight: info.weight.0,
+        italic: info.style != usvg::fontdb::Style::Normal,
+        stretch: info.stretch.to_number(),
+        coords: Vec::new(),
+    };
+    let mut push = |id: FontId| {
+        out.push(Entry {
+            key: face_key(source, index, &id.coords),
+            face_postscript: info.post_script_name.clone(),
+            face: info.id,
+            style: StyleEntry {
+                id,
+                file: file.clone(),
+            },
+        });
+    };
+    let instances = font.fvar().ok().and_then(|fvar| {
+        let axes = fvar.axes().ok()?;
+        let instances = fvar.instances().ok()?;
+        Some((axes, instances))
+    });
+    let Some((axes, instances)) = instances.filter(|(_, i)| !i.is_empty()) else {
+        push(base);
+        return;
+    };
+    for instance in instances.iter().flatten() {
+        let coords: Vec<Coord> = axes
+            .iter()
+            .zip(instance.coordinates.iter())
+            .map(|(axis, value)| Coord {
+                axis: axis.axis_tag().to_string(),
+                value: value.get().to_f32(),
+            })
+            .collect();
+        let at = |tag: &str| coords.iter().find(|c| c.axis == tag).map(|c| c.value);
+        let mut id = base.clone();
+        id.style = name(instance.subfamily_name_id).unwrap_or_default();
+        id.postscript_name = instance
+            .post_script_name_id
+            .and_then(name)
+            .unwrap_or_default();
+        if let Some(w) = at("wght") {
+            id.weight = w.round().clamp(1.0, 1000.0) as u16;
+        }
+        if let Some(w) = at("wdth") {
+            id.stretch = width_class(w);
+        }
+        if let Some(i) = at("ital") {
+            id.italic = i >= 0.5;
+        } else if let Some(s) = at("slnt") {
+            id.italic = s != 0.0;
+        }
+        id.coords = coords;
+        push(id);
+    }
+}
+
+/// The OS/2 width class (1 to 9) nearest to a width in percent.
+fn width_class(percent: f32) -> u16 {
+    const CLASSES: [f32; 9] = [50.0, 62.5, 75.0, 87.5, 100.0, 112.5, 125.0, 150.0, 200.0];
+    let mut best = 0;
+    for (i, c) in CLASSES.iter().enumerate() {
+        if (c - percent).abs() < (CLASSES[best] - percent).abs() {
+            best = i;
+        }
+    }
+    best as u16 + 1
+}
+
+/// The families of the tiers, earlier tiers first: a style already listed
+/// in a family (same style name and coordinates) is not listed again.
+fn families_of(tiers: &[&Tier]) -> Vec<Family> {
+    let mut families: Vec<Family> = Vec::new();
+    for entry in tiers.iter().flat_map(|t| t.entries.iter()) {
+        let id = &entry.style.id;
+        if id.family.starts_with('.') {
+            continue;
+        }
+        let family = match families.iter_mut().position(|f| f.name == id.family) {
+            Some(at) => &mut families[at],
+            None => {
+                families.push(Family {
+                    name: id.family.clone(),
+                    styles: Vec::new(),
+                });
+                families.last_mut().expect("just pushed")
+            }
+        };
+        if !family
+            .styles
+            .iter()
+            .any(|s| s.id.style == id.style && s.id.coords == id.coords)
+        {
+            family.styles.push(entry.style.clone());
+        }
+    }
+    families.sort_by_cached_key(|f| f.name.to_lowercase());
+    for family in &mut families {
+        family
+            .styles
+            .sort_by_key(|s| (s.id.weight, s.id.italic, s.id.stretch));
+    }
+    families
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::text::testing::fixture_font;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    fn wait_ready(lib: &FontLibrary) {
+        let start = Instant::now();
+        while lib.state() == LoadState::Loading {
+            assert!(start.elapsed() < Duration::from_secs(10), "never ready");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn found(lookup: Lookup) -> Face {
+        match lookup {
+            Lookup::Found(face) => face,
+            other => panic!("not found: {other:?}"),
+        }
+    }
+
+    fn first_face(bytes: Vec<u8>) -> FontId {
+        FontLibrary::fixed(vec![bytes])
+            .families_now()
+            .into_iter()
+            .flat_map(|f| f.styles)
+            .find(|s| s.id.family != "IBM Plex Sans")
+            .map(|s| s.id)
+            .expect("a face")
+    }
+
+    /// The area of the outline of `c`, in font units squared.
+    fn ink_area(face: &Face, c: char) -> f64 {
+        use skrifa::font::glyph::outline::{DrawOptions, PathSink};
+        struct Sink(kurbo::BezPath);
+        impl PathSink for Sink {
+            fn move_to(&mut self, x: f32, y: f32) {
+                self.0.move_to((x as f64, y as f64));
+            }
+            fn line_to(&mut self, x: f32, y: f32) {
+                self.0.line_to((x as f64, y as f64));
+            }
+            fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+                self.0.quad_to((cx as f64, cy as f64), (x as f64, y as f64));
+            }
+            fn curve_to(&mut self, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32) {
+                self.0.curve_to(
+                    (a as f64, b as f64),
+                    (c as f64, d as f64),
+                    (x as f64, y as f64),
+                );
+            }
+            fn close(&mut self) {
+                self.0.close_path();
+            }
+        }
+        let gid = face.font.charmap().map_unicode(c).expect("mapped");
+        let mut sink = Sink(kurbo::BezPath::new());
+        face.font
+            .outline_glyphs()
+            .get(gid)
+            .expect("an outline")
+            .draw(
+                &DrawOptions::default(),
+                skrifa::DrawMemory::Scratch,
+                &mut sink,
+            )
+            .expect("drawn");
+        kurbo::Shape::area(&sink.0).abs()
+    }
+
+    #[test]
+    fn the_shipped_faces_are_one_family() {
+        let families = FontLibrary::shipped().families_now();
+        assert_eq!(families.len(), 1, "{families:?}");
+        assert_eq!(families[0].name, "IBM Plex Sans");
+        let styles: Vec<_> = families[0]
+            .styles
+            .iter()
+            .map(|s| {
+                (
+                    s.id.style.as_str(),
+                    s.id.weight,
+                    s.id.postscript_name.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            styles,
+            [
+                ("Regular", 400, "IBMPlexSans"),
+                ("Medium", 500, "IBMPlexSans-Medm"),
+                ("SemiBold", 600, "IBMPlexSans-SmBld"),
+            ]
+        );
+        assert!(families[0].styles.iter().all(|s| s.file.is_none()));
+        let default = families[0].styles[2].id.clone();
+        assert_eq!(default, FontLibrary::default_font());
+    }
+
+    #[test]
+    fn the_default_font_never_waits() {
+        let (_tx, rx) = mpsc::channel();
+        let lib = FontLibrary::loading_until(vec![], rx);
+        assert_eq!(lib.state(), LoadState::Loading);
+        let face = found(lib.try_find(&FontLibrary::default_font()));
+        assert_eq!(face.id, FontLibrary::default_font());
+        assert_eq!(lib.state(), LoadState::Loading);
+    }
+
+    #[test]
+    fn a_font_not_shipped_is_loading_then_found() {
+        let hebrew = first_face(fixture_font("IBMPlexSansHebrew-Regular.ttf"));
+        let (tx, rx) = mpsc::channel();
+        let lib =
+            FontLibrary::loading_until(vec![fixture_font("IBMPlexSansHebrew-Regular.ttf")], rx);
+        assert!(matches!(lib.try_find(&hebrew), Lookup::Loading));
+        assert_eq!(lib.families_now().len(), 1, "only the shipped family yet");
+        tx.send(()).unwrap();
+        wait_ready(&lib);
+        assert_eq!(found(lib.try_find(&hebrew)).id, hebrew);
+        assert_eq!(lib.families().len(), 2);
+    }
+
+    #[test]
+    fn named_styles_of_a_variable_font_are_styles() {
+        let lib = FontLibrary::fixed(vec![fixture_font("IBMPlexMonoVar-Roman.ttf")]);
+        let families = lib.families_now();
+        let mono = families
+            .iter()
+            .find(|f| f.name == "IBM Plex Mono Var")
+            .unwrap_or_else(|| panic!("{families:?}"));
+        let names: Vec<_> = mono.styles.iter().map(|s| s.id.style.as_str()).collect();
+        assert_eq!(names.len(), 8, "{names:?}");
+        assert_eq!(names[0], "Thin");
+        assert_eq!(names[7], "Bold");
+        let bold = &mono.styles[7].id;
+        assert_eq!(bold.postscript_name, "IBMPlexMonoVar-Bold");
+        assert_eq!(bold.weight, 700);
+        assert_eq!(
+            bold.coords,
+            [Coord {
+                axis: "wght".into(),
+                value: 700.0
+            }]
+        );
+        let thin = &mono.styles[0].id;
+        let bold_face = found(lib.try_find(bold));
+        let thin_face = found(lib.try_find(thin));
+        assert_ne!(bold_face.key, thin_face.key);
+        let (b, t) = (ink_area(&bold_face, 'H'), ink_area(&thin_face, 'H'));
+        assert!(b > 2.0 * t, "bold {b}, thin {t}");
+    }
+
+    #[test]
+    fn a_font_is_found_by_postscript_name_then_family_and_style() {
+        let lib = FontLibrary::fixed(vec![fixture_font("IBMPlexSansHebrew-Regular.ttf")]);
+        let hebrew = first_face(fixture_font("IBMPlexSansHebrew-Regular.ttf"));
+        let mut id = hebrew.clone();
+        id.family = "Not A Family".into();
+        assert_eq!(found(lib.try_find(&id)).id, hebrew);
+        let mut id = hebrew.clone();
+        id.postscript_name = "NotAFont-Regular".into();
+        assert_eq!(found(lib.try_find(&id)).id, hebrew);
+        let mut id = hebrew.clone();
+        id.postscript_name = String::new();
+        assert_eq!(found(lib.try_find(&id)).id, hebrew);
+        let mut id = hebrew.clone();
+        id.postscript_name = "NotAFont-Regular".into();
+        id.family = "Not A Family".into();
+        assert!(matches!(lib.try_find(&id), Lookup::Missing));
+    }
+
+    #[test]
+    fn a_shipped_face_wins_over_a_copy_with_the_same_name() {
+        let semibold = crate::fonts::PLEX_SANS_FACES[2].to_vec();
+        let lib = FontLibrary::fixed(vec![semibold]);
+        let shipped = found(FontLibrary::shipped().try_find(&FontLibrary::default_font()));
+        let face = found(lib.try_find(&FontLibrary::default_font()));
+        assert_eq!(face.key, shipped.key);
+        // The copy is a face of its own: it would have another key.
+        let copy = lib.0.state.lock().unwrap().rest.clone().unwrap();
+        assert_ne!(copy.entries[0].key, shipped.key);
+        assert_eq!(copy.entries[0].style.id, FontLibrary::default_font());
+    }
+
+    #[test]
+    fn a_face_is_loaded_once() {
+        let lib = FontLibrary::fixed(vec![fixture_font("IBMPlexMonoVar-Roman.ttf")]);
+        let a = found(lib.try_find(&FontLibrary::default_font()));
+        let b = found(lib.try_find(&FontLibrary::default_font()));
+        assert_eq!(a.key, b.key);
+        assert_eq!(lib.0.faces.lock().unwrap().len(), 1);
+        for f in lib.families_now() {
+            for s in f.styles {
+                found(lib.try_find(&s.id));
+            }
+        }
+        assert_eq!(lib.0.faces.lock().unwrap().len(), 11);
+    }
+}
