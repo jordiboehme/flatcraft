@@ -791,6 +791,9 @@ pub fn run(
     }
     follow_frames(doc, before);
     turn_back(doc, before, knife);
+    // The units of an Auto-copy group stay alike: a turn, mirror or hide
+    // of one object applies to its linked copies in the group.
+    super::copies::sync_units(doc, before, knife);
     let mut queue = affected(before, doc, knife, knife_changed);
     let mut at = 0;
     while at < queue.len() {

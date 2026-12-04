@@ -5,7 +5,8 @@
 use flatcraft_core::document::ObjectId;
 use flatcraft_device::ProfileStore;
 use flatcraft_engine::auto_group::copies::{
-    ARRANGE_IN_COPY, COPY_IN_COPY, NOT_THIS_KIND, ONE_UNIT, ONLY_OWN, TOO_MANY,
+    ARRANGE_IN_COPY, COPIES_SELF, COPY_IN_COPY, LINKS_STAY, NOT_THIS_KIND, ONE_UNIT, ONLY_OWN,
+    TOO_MANY, UNIT_SHAPE,
 };
 use flatcraft_engine::auto_group::pass;
 use flatcraft_engine::commands::{arrange_bounds, knife_of};
@@ -336,7 +337,7 @@ fn an_outside_object_near_the_frame_takes_room() {
     }
     run(
         &mut s,
-        "group.set_auto_arrange",
+        "group.set_auto_copy",
         json!({ "group_id": g, "around_others": false }),
     );
     assert_eq!(members(&s, g).len(), 21);
@@ -715,4 +716,547 @@ fn a_frame_on_the_cutting_area_edge_holds_an_exact_fit_inside_it() {
     assert!(outside(&check), "{check}");
     let p = run(&mut s, "job.preview", json!({}));
     assert_eq!(p["ready"], false, "{p}");
+}
+
+/// The document as data, to see that a refused command changed nothing.
+fn snapshot(s: &Session) -> Value {
+    serde_json::to_value(&s.doc().document).unwrap()
+}
+
+/// The text of a refusal or of invalid parameters.
+fn refusal(e: CommandError) -> String {
+    match e {
+        CommandError::Refused(t) | CommandError::InvalidParams(t) => t,
+        other => panic!("not a refusal: {other:?}"),
+    }
+}
+
+/// Runs `id` and expects `Refused(says)`, with the document and the undo
+/// history as they were.
+fn refused_with(s: &mut Session, id: &str, params: Value, says: &str) {
+    let doc = snapshot(s);
+    let steps = undo_len(s);
+    match try_run(s, id, params) {
+        Err(CommandError::Refused(t)) => assert_eq!(t, says, "{id}"),
+        other => panic!("{id}: expected the refusal {says:?}, got {other:?}"),
+    }
+    assert!(snapshot(s) == doc, "{id} changed nothing");
+    assert_eq!(undo_len(s), steps, "{id} recorded no step");
+}
+
+/// The object's own angle: its rotation without the quarter turn its
+/// Auto-copy group `g` gave its unit.
+fn own_angle(s: &Session, g: u64, id: u64) -> f64 {
+    let doc = &s.doc().document;
+    let tree = doc.tree();
+    let unit = tree
+        .children(Some(ObjectId(g)))
+        .into_iter()
+        .find(|u| tree.within(ObjectId(id), *u))
+        .unwrap();
+    let turned = settings(s, g).turned.contains(&unit);
+    let r = doc.get(ObjectId(id)).unwrap().transform.rotation_deg - if turned { 90.0 } else { 0.0 };
+    r.rem_euclid(360.0)
+}
+
+fn close(a: f64, b: f64) -> bool {
+    let d = (a - b).rem_euclid(360.0);
+    d < 1e-6 || 360.0 - d < 1e-6
+}
+
+#[test]
+fn set_a_count_and_go_back_to_as_many_as_fit() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let g = group_id(&copy_group(&mut s, a, FRAME, None));
+    assert_eq!(members(&s, g).len(), 21);
+    let set = |s: &mut Session, params: Value| {
+        let steps = undo_len(s);
+        let mut p = params;
+        p["group_id"] = json!(g);
+        let r = run(s, "group.set_auto_copy", p);
+        assert_eq!(undo_len(s), steps + 1, "one step");
+        r
+    };
+    let r = set(&mut s, json!({ "count": 9 }));
+    assert_eq!(members(&s, g).len(), 9);
+    assert_eq!(r["count"], 9);
+    assert_eq!(ids(&r["members"]), members(&s, g));
+    assert_eq!(r["filled_to_limit"], false);
+    assert_eq!(settings(&s, g).copies.unwrap().count, Some(9));
+    let r = set(&mut s, json!({ "count": null }));
+    assert_eq!(members(&s, g).len(), 21);
+    assert_eq!(r["count"], 21);
+    assert_eq!(settings(&s, g).copies.unwrap().count, None);
+    set(&mut s, json!({ "count": 9 }));
+    set(&mut s, json!({ "as_many_as_fit": true }));
+    assert_eq!(members(&s, g).len(), 21);
+    // Values that are already set: no step.
+    for p in [
+        json!({ "group_id": g, "count": null }),
+        json!({ "group_id": g, "as_many_as_fit": true }),
+        json!({ "group_id": g, "spacing_mm": 5.0 }),
+    ] {
+        let steps = undo_len(&s);
+        run(&mut s, "group.set_auto_copy", p);
+        assert_eq!(undo_len(&s), steps);
+    }
+    // No setting at all.
+    assert!(matches!(
+        try_run(&mut s, "group.set_auto_copy", json!({ "group_id": g })),
+        Err(CommandError::InvalidParams(_))
+    ));
+}
+
+#[test]
+fn the_groups_own_changes_pass_the_guard() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let g = group_id(&copy_group(
+        &mut s,
+        a,
+        Rect::new(0.0, 0.0, 40.0, 40.0),
+        None,
+    ));
+    let small = members(&s, g);
+    let steps = undo_len(&s);
+    run(
+        &mut s,
+        "group.set_auto_copy",
+        json!({ "group_id": g, "frame": frame_json(FRAME) }),
+    );
+    let wide = members(&s, g);
+    assert_eq!(wide.len(), 21);
+    assert_eq!(wide[0], a, "the source first");
+    assert_eq!(wide[..small.len()], small, "old copies keep their ids");
+    assert_eq!(undo_len(&s), steps + 1);
+    run(
+        &mut s,
+        "group.set_auto_copy",
+        json!({ "group_id": g, "frame": frame_json(Rect::new(0.0, 0.0, 40.0, 40.0)) }),
+    );
+    assert_eq!(members(&s, g), small, "the last go");
+    assert_eq!(undo_len(&s), steps + 2);
+    run(&mut s, "object.scale", json!({ "ids": [g], "factor": 2.0 }));
+    assert!(members(&s, g).len() > small.len());
+    assert_eq!(undo_len(&s), steps + 3);
+    let copy = members(&s, g)[1];
+    refused_with(
+        &mut s,
+        "object.delete",
+        json!({ "ids": [copy] }),
+        COPIES_SELF,
+    );
+}
+
+#[test]
+fn the_kinds_refuse_each_others_commands() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let g = group_id(&copy_group(&mut s, a, FRAME, None));
+    let e = rect(&mut s, "e", 300.0, 300.0, 10.0, 10.0);
+    let arrange = group_id(&run(
+        &mut s,
+        "group.auto_arrange",
+        json!({ "ids": [e], "frame": { "x": 300.0, "y": 300.0, "w": 50.0, "h": 50.0 } }),
+    ));
+    let x = rect(&mut s, "x", 400.0, 400.0, 10.0, 10.0);
+    let y = rect(&mut s, "y", 420.0, 400.0, 10.0, 10.0);
+    let plain = group_id(&run(&mut s, "object.group", json!({ "ids": [x, y] })));
+    let says = |s: &mut Session, id: &str, params: Value, text: String| {
+        let doc = snapshot(s);
+        let steps = undo_len(s);
+        let e = try_run(s, id, params).expect_err(id);
+        assert_eq!(refusal(e), text, "{id}");
+        assert!(snapshot(s) == doc, "{id} changed nothing");
+        assert_eq!(undo_len(s), steps);
+    };
+    let copy_text = format!("{g} is an Auto-copy group; change it with group.set_auto_copy");
+    says(
+        &mut s,
+        "group.set_auto_arrange",
+        json!({ "group_id": g, "spacing_mm": 2.0 }),
+        copy_text.clone(),
+    );
+    says(
+        &mut s,
+        "group.set_auto_arrange",
+        json!({ "group_id": g, "plain": true }),
+        copy_text.clone(),
+    );
+    says(
+        &mut s,
+        "group.auto_arrange",
+        json!({ "group_id": g }),
+        copy_text,
+    );
+    says(
+        &mut s,
+        "group.set_auto_copy",
+        json!({ "group_id": arrange, "count": 3 }),
+        format!("{arrange} is an Auto-arrange group; change it with group.set_auto_arrange"),
+    );
+    says(
+        &mut s,
+        "group.set_auto_copy",
+        json!({ "group_id": plain, "count": 3 }),
+        format!("{plain} is not an Auto-copy group; make one with group.auto_copy"),
+    );
+}
+
+#[test]
+fn a_count_out_of_range_is_refused() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let g = group_id(&copy_group(&mut s, a, FRAME, None));
+    for count in [0, 501] {
+        refused_with(
+            &mut s,
+            "group.set_auto_copy",
+            json!({ "group_id": g, "count": count }),
+            TOO_MANY,
+        );
+    }
+    let steps = undo_len(&s);
+    assert!(matches!(
+        try_run(
+            &mut s,
+            "group.set_auto_copy",
+            json!({ "group_id": g, "count": 9, "as_many_as_fit": true }),
+        ),
+        Err(CommandError::InvalidParams(_))
+    ));
+    assert_eq!(undo_len(&s), steps);
+    assert_eq!(members(&s, g).len(), 21);
+}
+
+#[test]
+fn turning_one_copy_turns_them_all() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 20.0, 10.0);
+    let g = group_id(&copy_group(&mut s, a, FRAME, None));
+    let copy = members(&s, g)[2];
+    run(
+        &mut s,
+        "object.rotate",
+        json!({ "ids": [copy], "degrees": 45.0 }),
+    );
+    let m = members(&s, g);
+    assert!(m.contains(&copy));
+    for id in m {
+        assert!(close(own_angle(&s, g, id), 45.0), "{id}");
+    }
+}
+
+#[test]
+fn mirroring_or_hiding_one_member_does_it_to_all() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let g = group_id(&copy_group(&mut s, a, FRAME, Some(5)));
+    let copy = members(&s, g)[3];
+    run(
+        &mut s,
+        "object.mirror",
+        json!({ "ids": [copy], "axis": "horizontal" }),
+    );
+    for id in members(&s, g) {
+        let o = s.doc().document.get(ObjectId(id)).unwrap();
+        assert!(o.transform.mirror, "{id}");
+    }
+    run(
+        &mut s,
+        "object.set_visible",
+        json!({ "ids": [copy], "visible": false }),
+    );
+    for id in members(&s, g) {
+        assert!(!s.doc().document.get(ObjectId(id)).unwrap().visible, "{id}");
+    }
+}
+
+/// A group source of `a` (10 x 10) and `b` (5 x 5) to its right, copied
+/// into `FRAME` without turning: (group, source group, a, b).
+fn group_copies(s: &mut Session) -> (u64, u64, u64, u64) {
+    let a = rect(s, "a", 200.0, 200.0, 10.0, 10.0);
+    let b = rect(s, "b", 212.0, 200.0, 5.0, 5.0);
+    let p = group_id(&run(s, "object.group", json!({ "ids": [a, b] })));
+    let g = group_id(&run(
+        s,
+        "group.auto_copy",
+        json!({ "id": p, "frame": frame_json(FRAME), "allow_turning": false }),
+    ));
+    (g, p, a, b)
+}
+
+/// The object of `unit` linked with `of` (its counterpart).
+fn counterpart(s: &Session, unit: u64, of: u64) -> u64 {
+    let set = link_group(s, of);
+    objects_of(s, unit)
+        .into_iter()
+        .find(|o| link_group(s, *o) == set)
+        .unwrap()
+}
+
+fn centre(s: &Session, id: u64) -> kurbo::Point {
+    s.doc()
+        .document
+        .get(ObjectId(id))
+        .unwrap()
+        .transform
+        .center_mm
+}
+
+#[test]
+fn one_object_turned_inside_a_group_copy_turns_in_all() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, _, a, b) = group_copies(&mut s);
+    // The source's objects change order: pairs go by linked set.
+    run(
+        &mut s,
+        "object.reorder",
+        json!({ "ids": [a], "to": "front" }),
+    );
+    run(
+        &mut s,
+        "object.reorder",
+        json!({ "ids": [a], "to": "back" }),
+    );
+    run(
+        &mut s,
+        "object.reorder",
+        json!({ "ids": [a], "to": "front" }),
+    );
+    let offset = centre(&s, b) - centre(&s, a);
+    let unit = members(&s, g)[2];
+    let b2 = counterpart(&s, unit, b);
+    run(
+        &mut s,
+        "object.rotate",
+        json!({ "ids": [b2], "degrees": 30.0 }),
+    );
+    let m = members(&s, g);
+    assert!(m.len() > 1);
+    for u in &m {
+        let (au, bu) = (counterpart(&s, *u, a), counterpart(&s, *u, b));
+        assert!(close(own_angle(&s, g, bu), 30.0), "{u}");
+        assert!(close(own_angle(&s, g, au), 0.0), "{u}");
+        let o = centre(&s, bu) - centre(&s, au);
+        assert!((o - offset).hypot() < 1e-6, "{u}: {o:?} vs {offset:?}");
+    }
+    // A shape edit of one a: every a gets it, and the count follows.
+    let before = m.len();
+    let a3 = counterpart(&s, m[1], a);
+    run(
+        &mut s,
+        "shape.scale",
+        json!({ "id": a3, "shapes": [{ "shape": 1 }], "factor": 2.0 }),
+    );
+    let m = members(&s, g);
+    assert!(m.len() < before, "{} then {}", before, m.len());
+    let knife = knife_of(&s);
+    let size = |s: &Session, id: u64| {
+        arrange_bounds(s.doc().document.get(ObjectId(id)).unwrap(), knife)
+            .unwrap()
+            .size()
+    };
+    let want = size(&s, a);
+    assert!(want.width > 19.0, "{want:?}");
+    for u in &m {
+        let got = size(&s, counterpart(&s, *u, a));
+        assert!(
+            (got.width - want.width).abs() < 1e-6 && (got.height - want.height).abs() < 1e-6,
+            "{u}: {got:?}"
+        );
+    }
+    // One object of a copy is placed by the group; a whole copy cannot
+    // turn, mirror or scale.
+    let unit = m[1];
+    let bu = counterpart(&s, unit, b);
+    let doc = snapshot(&s);
+    assert!(matches!(
+        try_run(&mut s, "object.move", json!({ "ids": [bu], "dx_mm": 1.0 })),
+        Err(CommandError::Refused(_))
+    ));
+    assert!(snapshot(&s) == doc);
+    refused_with(
+        &mut s,
+        "object.rotate",
+        json!({ "ids": [unit], "degrees": 90.0 }),
+        UNIT_SHAPE,
+    );
+    refused_with(
+        &mut s,
+        "object.mirror",
+        json!({ "ids": [unit], "axis": "horizontal" }),
+        UNIT_SHAPE,
+    );
+    refused_with(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [unit], "factor": 2.0 }),
+        UNIT_SHAPE,
+    );
+}
+
+#[test]
+fn deleting_one_copy_is_refused() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let g = group_id(&copy_group(&mut s, a, FRAME, None));
+    let m = members(&s, g);
+    for id in ["object.delete", "object.cut"] {
+        refused_with(&mut s, id, json!({ "ids": [m[4]] }), COPIES_SELF);
+        assert_eq!(members(&s, g), m);
+    }
+    refused_with(&mut s, "object.delete", json!({ "ids": [a] }), COPIES_SELF);
+}
+
+#[test]
+fn deleting_one_object_of_a_group_copy_is_refused() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, _, _, b) = group_copies(&mut s);
+    let unit = members(&s, g)[1];
+    let bu = counterpart(&s, unit, b);
+    refused_with(&mut s, "object.delete", json!({ "ids": [bu] }), COPIES_SELF);
+}
+
+#[test]
+fn deleting_the_whole_group_works() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let g = group_id(&copy_group(&mut s, a, FRAME, None));
+    let objects = objects_of(&s, g);
+    run(&mut s, "object.delete", json!({ "ids": [g] }));
+    let doc = &s.doc().document;
+    assert!(doc.group_node(ObjectId(g)).is_none());
+    assert!(objects.iter().all(|o| doc.get(ObjectId(*o)).is_none()));
+}
+
+#[test]
+fn a_copy_taken_out_stays_linked_and_the_group_refills() {
+    for count in [None, Some(9)] {
+        let d = dirs();
+        let mut s = session(&d);
+        let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+        let g = group_id(&copy_group(&mut s, a, FRAME, count));
+        let m = members(&s, g);
+        let last = *m.last().unwrap();
+        run(
+            &mut s,
+            "object.move_to_group",
+            json!({ "ids": [last], "group_id": null, "moved_by_mm": [0.0, 200.0] }),
+        );
+        let tree = s.doc().document.tree();
+        assert_eq!(tree.parent(ObjectId(last)), None, "{count:?}");
+        assert_eq!(link_group(&s, last), link_group(&s, a), "{count:?}");
+        let now = members(&s, g);
+        assert!(!now.contains(&last));
+        assert_eq!(now.len(), m.len(), "{count:?}");
+        if count.is_some() {
+            assert_eq!(now.len(), 9);
+        }
+    }
+}
+
+#[test]
+fn the_source_cannot_leave() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let g = group_id(&copy_group(&mut s, a, FRAME, None));
+    refused_with(
+        &mut s,
+        "object.move_to_group",
+        json!({ "ids": [a], "group_id": null }),
+        COPIES_SELF,
+    );
+    refused_with(&mut s, "object.ungroup", json!({ "ids": [a] }), COPIES_SELF);
+    assert_eq!(members(&s, g)[0], a);
+}
+
+#[test]
+fn nothing_else_joins() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, _, _, _) = group_copies(&mut s);
+    let x = rect(&mut s, "x", 300.0, 300.0, 10.0, 10.0);
+    let y = rect(&mut s, "y", 330.0, 300.0, 10.0, 10.0);
+    let h = group_id(&copy_group(
+        &mut s,
+        y,
+        Rect::new(300.0, 350.0, 400.0, 400.0),
+        None,
+    ));
+    let m = members(&s, g);
+    let one = members(&s, h);
+    refused_with(
+        &mut s,
+        "object.move_to_group",
+        json!({ "ids": [x], "group_id": g }),
+        ONLY_OWN,
+    );
+    run(&mut s, "object.copy", json!({ "ids": [x] }));
+    refused_with(&mut s, "object.paste", json!({ "group_id": g }), ONLY_OWN);
+    refused_with(
+        &mut s,
+        "object.duplicate",
+        json!({ "ids": [one[1]] }),
+        ONLY_OWN,
+    );
+    refused_with(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [one[1]], "distance_mm": 2.0 }),
+        ONLY_OWN,
+    );
+    refused_with(
+        &mut s,
+        "object.group",
+        json!({ "ids": [one[1], one[2]] }),
+        ONLY_OWN,
+    );
+    refused_with(&mut s, "object.ungroup", json!({ "ids": [m[1]] }), ONLY_OWN);
+    assert_eq!(members(&s, g), m);
+    assert_eq!(members(&s, h), one);
+}
+
+#[test]
+fn unlinking_a_member_is_refused() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let g = group_id(&copy_group(&mut s, a, FRAME, None));
+    let copy = members(&s, g)[3];
+    refused_with(
+        &mut s,
+        "object.unlink_copies",
+        json!({ "ids": [copy] }),
+        LINKS_STAY,
+    );
+}
+
+#[test]
+fn ungroup_leaves_linked_copies() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let g = group_id(&copy_group(&mut s, a, FRAME, None));
+    let m = members(&s, g);
+    run(&mut s, "object.ungroup", json!({ "ids": [g] }));
+    assert!(s.doc().document.group_node(ObjectId(g)).is_none());
+    let set = link_group(&s, a);
+    assert!(set.is_some());
+    for id in m {
+        assert_eq!(link_group(&s, id), set, "{id}");
+        assert_eq!(s.doc().document.tree().parent(ObjectId(id)), None);
+    }
 }

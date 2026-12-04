@@ -1420,6 +1420,17 @@ impl Session {
             }
             return Err(internal_error(command.id()));
         };
+        // An Auto-copy group makes its copies itself and holds only copies
+        // of its own object: one check of what the command did, before the
+        // passes, instead of a rule in every command.
+        if result.is_ok()
+            && let Err(why) = crate::auto_group::copies::guard(&before, &self.docs[index].document)
+        {
+            let state = &mut self.docs[index];
+            state.restore_document(before);
+            state.prune_selection();
+            return Err(CommandError::Refused(why.into()));
+        }
         if result.is_ok() {
             // Objects with shape edits get their edited geometry, before
             // linked outlines follow their sources, so an outline follows

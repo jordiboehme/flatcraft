@@ -2,7 +2,8 @@
 //! arranged inside a frame (`group.auto_arrange`), and change its frame
 //! and settings or turn it back into a plain group
 //! (`group.set_auto_arrange`); make a group that fills its frame with
-//! linked copies of one object or group (`group.auto_copy`). The arranging
+//! linked copies of one object or group (`group.auto_copy`), and change
+//! its count, frame and settings (`group.set_auto_copy`). The arranging
 //! itself is [`crate::auto_group::pass`].
 
 use flatcraft_core::auto_arrange::{
@@ -240,6 +241,58 @@ fn checked_spacing(spacing: f64) -> Result<f64, CommandError> {
     }
 }
 
+/// The settings `group.set_auto_arrange` and `group.set_auto_copy` change
+/// alike: each one given replaces the group's value, the others stay.
+struct Changes {
+    frame: Option<FrameParam>,
+    layout: Option<LayoutParam>,
+    across: Option<AcrossParam>,
+    down: Option<DownParam>,
+    spacing_mm: Option<f64>,
+    allow_turning: Option<bool>,
+    around_others: Option<bool>,
+}
+
+impl Changes {
+    /// True when at least one setting is given.
+    fn any(&self) -> bool {
+        self.frame.is_some()
+            || self.layout.is_some()
+            || self.across.is_some()
+            || self.down.is_some()
+            || self.spacing_mm.is_some()
+            || self.allow_turning.is_some()
+            || self.around_others.is_some()
+    }
+
+    /// `current` with the given settings, each checked.
+    fn merged(&self, current: AutoArrange) -> Result<AutoArrange, CommandError> {
+        let mut next = current;
+        if let Some(f) = self.frame {
+            next.frame = checked_frame(f.rect(), true)?;
+        }
+        if let Some(v) = self.spacing_mm {
+            next.spacing_mm = checked_spacing(v)?;
+        }
+        if let Some(v) = self.layout {
+            next.layout = v.into();
+        }
+        if let Some(v) = self.across {
+            next.across = v.into();
+        }
+        if let Some(v) = self.down {
+            next.down = v.into();
+        }
+        if let Some(v) = self.allow_turning {
+            next.allow_turning = v;
+        }
+        if let Some(v) = self.around_others {
+            next.around_others = v;
+        }
+        Ok(next)
+    }
+}
+
 /// The frame given, or the box of `leaves`.
 fn frame_for(
     doc: &Document,
@@ -310,6 +363,11 @@ fn run_auto_arrange(
                 )));
             }
             let tree = doc.tree();
+            if tree.is_auto_copy(g) {
+                return Err(CommandError::InvalidParams(format!(
+                    "{raw} is an Auto-copy group; change it with group.set_auto_copy"
+                )));
+            }
             if tree.is_auto(g) {
                 return Err(CommandError::InvalidParams(format!(
                     "{raw} is an Auto-arrange group already; change it with group.set_auto_arrange"
@@ -368,7 +426,7 @@ command!(
     mutates: true,
     params: AutoArrangeParams,
     run: run_auto_arrange,
-    description: "Makes an Auto-arrange group: a group that keeps its objects arranged inside a frame on the mat, in one undo step (the window's Auto-arrange group). ids are objects or groups (a group id stands for the whole group); one is enough; an empty list means the current selection, which becomes the group's objects. Or give group_id instead of ids to turn a plain group into an Auto-arrange group (not both). frame {x, y, w, h}: its top-left corner and size in mm, origin the 0,0 of the grid printed on the mat, x right, y down; w and h at least 1 mm, x and y within 1e6 mm; default the box of the objects. layout: pack (Pack tight, default: as many as fit, as close as spacing_mm allows, like Tetris) or grid (rows like text, in group order). across (left, centre, right or spread) and down (top, middle, bottom or spread) place the rows of a grid; Pack tight ignores them. spacing_mm (0 to 100, default 5) is the gap between the objects, and between them and other objects. allow_turning (default true) lets Pack tight turn an object by 90 degrees when that fits more; Grid never turns. around_others (default true) keeps the objects clear of every other visible object on the mat. name (optional, one line) defaults to \"Group N\". Objects that do not fit (overflow) wait in a row right under the frame, keep their size and are not cut, exported or checked. After any later change (a member resized, added or removed, an object moved next to the frame, a setting changed) the group arranges again by itself, in the same undo step as the change; its members cannot be moved one by one, and moving the whole group moves the frame with it. Refused, and nothing changes, for: nothing given and nothing selected, objects that hold an Auto-arrange group or lie in one (an Auto-arrange group cannot go into another), a group_id that is not a plain group, group_id together with ids, and a frame that is too small or not usable. Returns {group_id, places: [{id (a member: an object or a nested group), bounds_mm: {x0,y0,x1,y1} (its box as placed), turned (turned by 90 degrees by the group)}], overflow: [id] (members that do not fit)}; see group.set_auto_arrange to change it, and document.state for its settings.",
+    description: "Makes an Auto-arrange group: a group that keeps its objects arranged inside a frame on the mat, in one undo step (the window's Auto-arrange group). ids are objects or groups (a group id stands for the whole group); one is enough; an empty list means the current selection, which becomes the group's objects. Or give group_id instead of ids to turn a plain group into an Auto-arrange group (not both). frame {x, y, w, h}: its top-left corner and size in mm, origin the 0,0 of the grid printed on the mat, x right, y down; w and h at least 1 mm, x and y within 1e6 mm; default the box of the objects. layout: pack (Pack tight, default: as many as fit, as close as spacing_mm allows, like Tetris) or grid (rows like text, in group order). across (left, centre, right or spread) and down (top, middle, bottom or spread) place the rows of a grid; Pack tight ignores them. spacing_mm (0 to 100, default 5) is the gap between the objects, and between them and other objects. allow_turning (default true) lets Pack tight turn an object by 90 degrees when that fits more; Grid never turns. around_others (default true) keeps the objects clear of every other visible object on the mat. name (optional, one line) defaults to \"Group N\". Objects that do not fit (overflow) wait in a row right under the frame, keep their size and are not cut, exported or checked. After any later change (a member resized, added or removed, an object moved next to the frame, a setting changed) the group arranges again by itself, in the same undo step as the change; its members cannot be moved one by one, and moving the whole group moves the frame with it. Refused, and nothing changes, for: nothing given and nothing selected, objects that hold an Auto-arrange group or lie in one (an Auto-arrange group cannot go into another), a group_id that is not a plain group (an Auto-copy group names group.set_auto_copy, which changes it), group_id together with ids, and a frame that is too small or not usable. Returns {group_id, places: [{id (a member: an object or a nested group), bounds_mm: {x0,y0,x1,y1} (its box as placed), turned (turned by 90 degrees by the group)}], overflow: [id] (members that do not fit)}; see group.set_auto_arrange to change it, and document.state for its settings.",
 );
 
 fn run_set_auto_arrange(
@@ -385,13 +443,22 @@ fn run_set_auto_arrange(
             g.0
         )));
     };
-    let any_setting = p.frame.is_some()
-        || p.layout.is_some()
-        || p.across.is_some()
-        || p.down.is_some()
-        || p.spacing_mm.is_some()
-        || p.allow_turning.is_some()
-        || p.around_others.is_some();
+    if current.copies.is_some() {
+        return Err(CommandError::InvalidParams(format!(
+            "{} is an Auto-copy group; change it with group.set_auto_copy",
+            g.0
+        )));
+    }
+    let changes = Changes {
+        frame: p.frame,
+        layout: p.layout,
+        across: p.across,
+        down: p.down,
+        spacing_mm: p.spacing_mm,
+        allow_turning: p.allow_turning,
+        around_others: p.around_others,
+    };
+    let any_setting = changes.any();
     if p.plain && any_setting {
         return Err(CommandError::InvalidParams(
             "plain turns the group off; give no settings with it".into(),
@@ -416,28 +483,7 @@ fn run_set_auto_arrange(
             "give at least one setting, or auto_arrange: null (or plain: true) to turn the group off".into(),
         ));
     }
-    let mut next = current;
-    if let Some(f) = p.frame {
-        next.frame = checked_frame(f.rect(), true)?;
-    }
-    if let Some(v) = p.spacing_mm {
-        next.spacing_mm = checked_spacing(v)?;
-    }
-    if let Some(v) = p.layout {
-        next.layout = v.into();
-    }
-    if let Some(v) = p.across {
-        next.across = v.into();
-    }
-    if let Some(v) = p.down {
-        next.down = v.into();
-    }
-    if let Some(v) = p.allow_turning {
-        next.allow_turning = v;
-    }
-    if let Some(v) = p.around_others {
-        next.around_others = v;
-    }
+    let next = changes.merged(current)?;
     let knife = knife_of(s);
     let doc = &mut s.doc_mut().document;
     if let Some(node) = doc.group_node_mut(g) {
@@ -454,7 +500,7 @@ command!(
     mutates: true,
     params: SetAutoArrangeParams,
     run: run_set_auto_arrange,
-    description: "Changes the frame or the settings of one Auto-arrange group (see group.auto_arrange; the window's Auto-arrange section and frame handles), in one undo step; the group arranges again at once. group_id is the group. Give any of frame {x, y, w, h} (mm, origin the 0,0 of the grid printed on the mat, x right, y down; w and h at least 1 mm, x and y within 1e6 mm), layout (pack or grid), across (left, centre, right or spread), down (top, middle, bottom or spread), spacing_mm (0 to 100), allow_turning and around_others; the others stay. Grid never turns objects: a member the group turned turns back about its box centre when the layout becomes grid or allow_turning becomes false. Values that are already set change nothing and record no undo step. Give auto_arrange: null (or plain: true, for clients that drop null values) and no setting to turn the group back into a plain group: the members stay where they are, and the ones the group turned turn back to their own angle; a plain group needs 2 members, so a group of one dissolves. Objects that do not fit wait in a row right under the frame and are not cut. Refused, and nothing changes, for: a group_id that is not an Auto-arrange group, no setting given, a setting together with auto_arrange: null or plain: true, an auto_arrange value other than null, and a frame that is too small or not usable. Returns {group_id, places: [{id, bounds_mm: {x0,y0,x1,y1}, turned}], overflow: [id]} as group.auto_arrange does, or {group_id, plain: true} after turning it off.",
+    description: "Changes the frame or the settings of one Auto-arrange group (see group.auto_arrange; the window's Auto-arrange section and frame handles), in one undo step; the group arranges again at once. group_id is the group. Give any of frame {x, y, w, h} (mm, origin the 0,0 of the grid printed on the mat, x right, y down; w and h at least 1 mm, x and y within 1e6 mm), layout (pack or grid), across (left, centre, right or spread), down (top, middle, bottom or spread), spacing_mm (0 to 100), allow_turning and around_others; the others stay. Grid never turns objects: a member the group turned turns back about its box centre when the layout becomes grid or allow_turning becomes false. Values that are already set change nothing and record no undo step. Give auto_arrange: null (or plain: true, for clients that drop null values) and no setting to turn the group back into a plain group: the members stay where they are, and the ones the group turned turn back to their own angle; a plain group needs 2 members, so a group of one dissolves. Objects that do not fit wait in a row right under the frame and are not cut. Refused, and nothing changes, for: a group_id that is not an Auto-arrange group (an Auto-copy group names group.set_auto_copy, which changes it), no setting given, a setting together with auto_arrange: null or plain: true, an auto_arrange value other than null, and a frame that is too small or not usable. Returns {group_id, places: [{id, bounds_mm: {x0,y0,x1,y1}, turned}], overflow: [id]} as group.auto_arrange does, or {group_id, plain: true} after turning it off.",
 );
 
 /// Why a unit inside an Auto-arrange group cannot become an Auto-copy
@@ -552,16 +598,24 @@ fn run_auto_copy(s: &mut Session, p: AutoCopyParams, _: Origin) -> Result<Value,
     let st = s.doc_mut();
     let g = st.document.group_auto(&[source], name, settings);
     let arranged = pass::arrange_group(&mut st.document, g, knife);
-    let tree = st.document.tree();
     // The copies exist only now: the whole group becomes the selection.
-    st.selection = tree.leaves_of(g).into_iter().collect();
-    let members = tree.children(Some(g));
-    let a = st
-        .document
+    st.selection = st.document.tree().leaves_of(g).into_iter().collect();
+    copies_json(&st.document, g, &arranged)
+}
+
+/// The reply of `group.auto_copy` and `group.set_auto_copy`: the places
+/// and overflow, the units, their count and whether that is the limit.
+fn copies_json(
+    doc: &Document,
+    g: ObjectId,
+    arranged: &GroupArranged,
+) -> Result<Value, CommandError> {
+    let members = doc.tree().children(Some(g));
+    let a = doc
         .group_node(g)
         .and_then(|n| n.auto_arrange.as_ref())
-        .ok_or_else(|| CommandError::Failed("the new group is gone".into()))?;
-    let mut reply = arranged_json(g, &arranged);
+        .ok_or_else(|| CommandError::Failed("the group is gone".into()))?;
+    let mut reply = arranged_json(g, arranged);
     reply["members"] = ids_json(&members);
     reply["count"] = json!(members.len());
     reply["filled_to_limit"] = json!(copies::filled_to_limit(a, members.len()));
@@ -576,4 +630,114 @@ command!(
     params: AutoCopyParams,
     run: run_auto_copy,
     description: "Makes an Auto-copy group, in one undo step (the window's Auto-copy group): a group that fills a frame on the mat with linked copies of one object or one plain group, and keeps it filled. id is the object or plain group to copy (the source); without id the selection is used, which must be one object or one whole group. A group source is copied whole: each copy is a nested plain group, and each object of the source forms a set of linked copies with its counterparts in every copy. frame {x, y, w, h} (required): its top-left corner and size in mm, origin the 0,0 of the grid printed on the mat, x right, y down; w and h at least 1 mm, x and y within 1e6 mm. count: how many units (copies) the group holds, the source included, 1 to 500; null or missing means as many as fit, at most 500. Copies that do not fit a set count wait in a row right under the frame and are not cut, exported or checked. layout: pack (Pack tight, default: as close as spacing_mm allows) or grid (rows like text). across (left, centre, right or spread) and down (top, middle, bottom or spread) place the rows of a grid; Pack tight ignores them. spacing_mm (0 to 100, default 5) is the gap between the copies, and between them and other objects. allow_turning (default true) lets Pack tight turn the copies by 90 degrees when that fits more; Grid never turns. around_others (default true) keeps the copies clear of every other visible object on the mat. name (optional, one line) defaults to \"Group N\". Linked copies share the source, geometry, trace settings, cut options, keep mode, scale and shape edits; a turn, mirror or hide of an object inside one copy applies to all of them. The group places its copies: they cannot be moved one by one, and moving the whole group moves the frame with it. After any later change (the source resized, an object moved next to the frame, the frame or a setting changed) the group makes or removes copies and arranges them again by itself, in the same undo step as the change; copies are removed from the last one, never the source. Refused, and nothing changes: without id, a selection that is not one object or one whole group (\"Select one object or one group first.\"); a test pattern, an outline on its own, or a group that holds a test pattern or an outline whose sources are not all in it (\"Test patterns and outlines cannot be copied this way.\"); a group that is or holds an Auto-copy group (\"An Auto-copy group cannot go into another Auto-copy group.\"); a group that is or holds an Auto-arrange group (see group.auto_arrange; \"An Auto-arrange group cannot go into an Auto-copy group.\"); a source inside an Auto-arrange group (\"An Auto-copy group cannot go into an Auto-arrange group.\"); a source inside an Auto-copy group, such as one of its copies (\"An Auto-copy group only holds copies of its own object.\"); a count of 0 or above 500 (\"An Auto-copy group holds at most 500 copies.\"); a frame that is too small or not usable. The whole group becomes the selection. Change the frame, count or settings with group.set_auto_copy; group.make_plain turns it into a normal group and keeps every copy where it is. Returns {group_id, members: [id] (the units in group order, the source first: objects, or nested groups for a group source), count (how many units it holds), filled_to_limit (true when as many as fit stopped at 500), places: [{id (a unit), bounds_mm: {x0,y0,x1,y1} (its box as placed), turned (turned by 90 degrees by the group)}], overflow: [id] (units that do not fit)}; document.state shows its auto_copy value.",
+);
+
+/// A field that is present: `Some(None)` for `null`, `Some(Some(v))` for
+/// a value. A missing field stays `None` (`#[serde(default)]`).
+fn some_or_null<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetAutoCopyParams {
+    /// The Auto-copy group.
+    pub group_id: u64,
+    /// How many units the group holds, the original included (1 to 500); null means as many as fit; leave it out to keep the count.
+    #[serde(default, deserialize_with = "some_or_null")]
+    pub count: Option<Option<u32>>,
+    /// true does the same as count: null (as many as fit), for clients that drop null values.
+    #[serde(default)]
+    pub as_many_as_fit: bool,
+    /// The new frame {x, y, w, h} in mm.
+    pub frame: Option<FrameParam>,
+    /// pack (Pack tight) or grid (rows like text).
+    pub layout: Option<LayoutParam>,
+    /// Grid only: where each row sits across the frame.
+    pub across: Option<AcrossParam>,
+    /// Grid only: where the rows sit down the frame.
+    pub down: Option<DownParam>,
+    /// The gap between the copies, and to other objects, mm.
+    #[schemars(range(min = 0, max = 100))]
+    pub spacing_mm: Option<f64>,
+    /// Pack tight only: copies may turn by 90 degrees to fit more.
+    pub allow_turning: Option<bool>,
+    /// Keep clear of the other objects on the mat.
+    pub around_others: Option<bool>,
+}
+
+fn run_set_auto_copy(
+    s: &mut Session,
+    p: SetAutoCopyParams,
+    _: Origin,
+) -> Result<Value, CommandError> {
+    let g = ObjectId(p.group_id);
+    let doc = &s.doc().document;
+    check_node(doc, g)?;
+    let Some(current) = doc.group_node(g).and_then(|n| n.auto_arrange.clone()) else {
+        return Err(CommandError::InvalidParams(format!(
+            "{} is not an Auto-copy group; make one with group.auto_copy",
+            g.0
+        )));
+    };
+    let Some(copies) = current.copies else {
+        return Err(CommandError::InvalidParams(format!(
+            "{} is an Auto-arrange group; change it with group.set_auto_arrange",
+            g.0
+        )));
+    };
+    if p.as_many_as_fit && matches!(p.count, Some(Some(_))) {
+        return Err(CommandError::InvalidParams(
+            "give a count or as_many_as_fit, not both".into(),
+        ));
+    }
+    let changes = Changes {
+        frame: p.frame,
+        layout: p.layout,
+        across: p.across,
+        down: p.down,
+        spacing_mm: p.spacing_mm,
+        allow_turning: p.allow_turning,
+        around_others: p.around_others,
+    };
+    if !changes.any() && p.count.is_none() && !p.as_many_as_fit {
+        return Err(CommandError::InvalidParams(
+            "give at least one setting: count (or as_many_as_fit), frame, layout, across, down, spacing_mm, allow_turning or around_others".into(),
+        ));
+    }
+    if let Some(Some(n)) = p.count
+        && (n == 0 || n > MAX_AUTO_COPIES)
+    {
+        return Err(CommandError::Refused(TOO_MANY.into()));
+    }
+    let mut next = changes.merged(current)?;
+    let count = if p.as_many_as_fit {
+        Some(None)
+    } else {
+        p.count
+    };
+    if let Some(count) = count {
+        next.copies = Some(AutoCopies { count, ..copies });
+    }
+    let knife = knife_of(s);
+    let doc = &mut s.doc_mut().document;
+    if let Some(node) = doc.group_node_mut(g) {
+        node.auto_arrange = Some(next);
+    }
+    let arranged = pass::arrange_group(doc, g, knife);
+    copies_json(doc, g, &arranged)
+}
+
+command!(
+    GroupSetAutoCopy,
+    id: "group.set_auto_copy",
+    title: "Auto-copy settings",
+    mutates: true,
+    params: SetAutoCopyParams,
+    run: run_set_auto_copy,
+    description: "Changes the count, the frame or the settings of one Auto-copy group (see group.auto_copy; the window's Auto-copy section and frame handles), in one undo step; the group makes or removes copies and arranges them again at once. group_id is the group. count: how many units (copies) it holds, the source included, 1 to 500; null means as many as fit (at most 500); leave it out to keep the count. as_many_as_fit: true does the same as count: null, for clients that drop null values; not together with a number. Give any of frame {x, y, w, h} (mm, origin the 0,0 of the grid printed on the mat, x right, y down; w and h at least 1 mm, x and y within 1e6 mm), layout (pack or grid), across (left, centre, right or spread), down (top, middle, bottom or spread), spacing_mm (0 to 100), allow_turning and around_others; the others stay. Copies are added after the last one and removed from the last one, never the source; the copies that stay keep their ids. Grid never turns copies: a copy the group turned turns back when the layout becomes grid or allow_turning becomes false. Values that are already set change nothing and record no undo step. Copies that do not fit a set count wait in a row right under the frame and are not cut. Refused, and nothing changes, for: a group_id that is not an Auto-copy group (another kind of group names its own command, a plain group or an object names group.auto_copy), no setting given, a count together with as_many_as_fit, a count of 0 or above 500 (\"An Auto-copy group holds at most 500 copies.\"), and a frame that is too small or not usable. group.make_plain turns it into a normal group. Returns {group_id, members: [id], count, filled_to_limit, places: [{id, bounds_mm: {x0,y0,x1,y1}, turned}], overflow: [id]} as group.auto_copy does.",
 );
