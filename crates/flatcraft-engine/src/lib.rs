@@ -1,6 +1,7 @@
 //! FlatCraft engine: session, preferences and the command registry that the
 //! GUI, the MCP server and tests share.
 
+pub mod auto_group;
 #[cfg(feature = "bench")]
 pub mod bench;
 pub mod calibrate;

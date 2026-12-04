@@ -797,6 +797,91 @@ pub const GAP_EPS: f64 = 1e-6;
 /// The most cells [`free_spot`] looks at; a larger area gets coarser steps.
 const FREE_SPOT_CELLS: f64 = 1_000_000.0;
 
+/// The grid [`free_spot`] and [`nearest_free_spot`] search: the corners a
+/// box of some size may take in an area, on a 1 mm step (coarser for a
+/// very large area), with the corners each taken box forbids marked in a
+/// 2D difference array.
+struct FreeGrid {
+    origin: Point,
+    step: f64,
+    nx: usize,
+    ny: usize,
+    diff: Vec<i32>,
+}
+
+impl FreeGrid {
+    /// `None` when a box of `size` does not fit in `area` at all.
+    fn new(area: Rect, taken: &[Rect], size: Vec2, gap: f64) -> Option<Self> {
+        let (room_x, room_y) = (area.width() - size.x, area.height() - size.y);
+        if !(room_x >= -FIT_EPS && room_y >= -FIT_EPS) {
+            return None;
+        }
+        let room_x = room_x.max(0.0);
+        let room_y = room_y.max(0.0);
+        let mut step = 1.0_f64;
+        let cells = |step: f64| ((room_x / step).floor() + 1.0) * ((room_y / step).floor() + 1.0);
+        if cells(step) > FREE_SPOT_CELLS {
+            step = (room_x * room_y / FREE_SPOT_CELLS).sqrt().ceil().max(1.0);
+        }
+        let nx = (room_x / step + FIT_EPS).floor() as usize + 1;
+        let ny = (room_y / step + FIT_EPS).floor() as usize + 1;
+        // diff[(nx + 1) * j + i]
+        let w = nx + 1;
+        let mut diff = vec![0i32; w * (ny + 1)];
+        // Cells i with lo < x0 + i * step < hi: a box `gap` away is fine,
+        // also when float noise makes it a hair closer ([`GAP_EPS`]).
+        let span = |lo: f64, hi: f64, origin: f64, n: usize| -> Option<(usize, usize)> {
+            let (lo, hi) = (lo + GAP_EPS, hi - GAP_EPS);
+            let a = ((lo - origin) / step).floor() + 1.0;
+            let b = ((hi - origin) / step).ceil() - 1.0;
+            let a = a.max(0.0);
+            let b = b.min(n as f64 - 1.0);
+            (a <= b).then_some((a as usize, b as usize))
+        };
+        for r in taken {
+            let xs = span(r.x0 - gap - size.x, r.x1 + gap, area.x0, nx);
+            let ys = span(r.y0 - gap - size.y, r.y1 + gap, area.y0, ny);
+            if let (Some((i0, i1)), Some((j0, j1))) = (xs, ys) {
+                diff[w * j0 + i0] += 1;
+                diff[w * j0 + i1 + 1] -= 1;
+                diff[w * (j1 + 1) + i0] -= 1;
+                diff[w * (j1 + 1) + i1 + 1] += 1;
+            }
+        }
+        Some(Self {
+            origin: Point::new(area.x0, area.y0),
+            step,
+            nx,
+            ny,
+            diff,
+        })
+    }
+
+    /// The free corners, row by row from the top-left, until `visit`
+    /// returns `Some`: prefix sums, a cell is free when its sum is 0.
+    fn scan<T>(&self, mut visit: impl FnMut(Point) -> Option<T>) -> Option<T> {
+        let w = self.nx + 1;
+        let mut above = vec![0i32; self.nx];
+        for j in 0..self.ny {
+            let mut run = 0;
+            for (i, col) in above.iter_mut().enumerate() {
+                run += self.diff[w * j + i];
+                *col += run;
+                if *col == 0 {
+                    let p = Point::new(
+                        self.origin.x + i as f64 * self.step,
+                        self.origin.y + j as f64 * self.step,
+                    );
+                    if let Some(t) = visit(p) {
+                        return Some(t);
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
 /// The top-left corner of the first spot, reading the area row by row from
 /// its top-left on a 1 mm grid (coarser for a very large area), where a box
 /// of `size` lies inside `area` and keeps at least `gap` mm from every box
@@ -806,58 +891,33 @@ const FREE_SPOT_CELLS: f64 = 1_000_000.0;
 /// array, so the search costs one pass over the grid plus one step per box,
 /// however many objects lie on the mat.
 pub fn free_spot(area: Rect, taken: &[Rect], size: Vec2, gap: f64) -> Option<Point> {
-    let (room_x, room_y) = (area.width() - size.x, area.height() - size.y);
-    if !(room_x >= -FIT_EPS && room_y >= -FIT_EPS) {
-        return None;
-    }
-    let room_x = room_x.max(0.0);
-    let room_y = room_y.max(0.0);
-    let mut step = 1.0_f64;
-    let cells = |step: f64| ((room_x / step).floor() + 1.0) * ((room_y / step).floor() + 1.0);
-    if cells(step) > FREE_SPOT_CELLS {
-        step = (room_x * room_y / FREE_SPOT_CELLS).sqrt().ceil().max(1.0);
-    }
-    let nx = (room_x / step + FIT_EPS).floor() as usize + 1;
-    let ny = (room_y / step + FIT_EPS).floor() as usize + 1;
-    // diff[(nx + 1) * j + i]
-    let w = nx + 1;
-    let mut diff = vec![0i32; w * (ny + 1)];
-    // Cells i with lo < x0 + i * step < hi: a box `gap` away is fine,
-    // also when float noise makes it a hair closer ([`GAP_EPS`]).
-    let span = |lo: f64, hi: f64, origin: f64, n: usize| -> Option<(usize, usize)> {
-        let (lo, hi) = (lo + GAP_EPS, hi - GAP_EPS);
-        let a = ((lo - origin) / step).floor() + 1.0;
-        let b = ((hi - origin) / step).ceil() - 1.0;
-        let a = a.max(0.0);
-        let b = b.min(n as f64 - 1.0);
-        (a <= b).then_some((a as usize, b as usize))
-    };
-    for r in taken {
-        let xs = span(r.x0 - gap - size.x, r.x1 + gap, area.x0, nx);
-        let ys = span(r.y0 - gap - size.y, r.y1 + gap, area.y0, ny);
-        if let (Some((i0, i1)), Some((j0, j1))) = (xs, ys) {
-            diff[w * j0 + i0] += 1;
-            diff[w * j0 + i1 + 1] -= 1;
-            diff[w * (j1 + 1) + i0] -= 1;
-            diff[w * (j1 + 1) + i1 + 1] += 1;
+    FreeGrid::new(area, taken, size, gap)?.scan(Some)
+}
+
+/// The top-left of the spot on `free_spot`'s grid where a box of `size`
+/// lies inside `area`, keeps `gap` from every box in `taken`, and is
+/// nearest to `from` (straight-line distance of the top-left corners;
+/// ties: smaller y, then smaller x). None when there is no such spot.
+///
+/// Distances are compared on the [`SNAP_MM`] grid, so float noise never
+/// breaks a tie.
+pub fn nearest_free_spot(
+    area: Rect,
+    taken: &[Rect],
+    size: Vec2,
+    gap: f64,
+    from: Point,
+) -> Option<Point> {
+    let grid = FreeGrid::new(area, taken, size, gap)?;
+    let mut best: Option<((i64, i64, i64), Point)> = None;
+    grid.scan::<()>(|p| {
+        let key = (snapped((p - from).hypot()), snapped(p.y), snapped(p.x));
+        if best.is_none_or(|(k, _)| key < k) {
+            best = Some((key, p));
         }
-    }
-    // Prefix sums, row by row: a cell is free when its sum is 0.
-    let mut above = vec![0i32; nx];
-    for j in 0..ny {
-        let mut run = 0;
-        for (i, col) in above.iter_mut().enumerate() {
-            run += diff[w * j + i];
-            *col += run;
-            if *col == 0 {
-                return Some(Point::new(
-                    area.x0 + i as f64 * step,
-                    area.y0 + j as f64 * step,
-                ));
-            }
-        }
-    }
-    None
+        None
+    });
+    best.map(|(_, p)| p)
 }
 
 #[cfg(test)]
@@ -1059,5 +1119,30 @@ mod tests {
             free_spot(area, &taken, size, 5.0),
             Some(Point::new(101.0, 0.0))
         );
+    }
+
+    #[test]
+    fn nearest_free_spot_prefers_the_spot_next_to_where_it_was() {
+        let area = Rect::new(0.0, 0.0, 300.0, 300.0);
+        let taken = [Rect::new(100.0, 100.0, 200.0, 200.0)];
+        let size = Vec2::new(50.0, 50.0);
+        // Left (45, 120) and above (120, 45) are both 75 away, right and
+        // below are 85: the tie goes to the smaller y.
+        let spot = nearest_free_spot(area, &taken, size, 5.0, Point::new(120.0, 120.0)).unwrap();
+        assert!(close(spot, Point::new(120.0, 45.0)), "{spot:?}");
+        assert!(clear_of(spot, size, &taken, 5.0), "{spot:?}");
+    }
+
+    #[test]
+    fn nearest_free_spot_is_none_without_room() {
+        let area = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let size = Vec2::new(30.0, 30.0);
+        let from = Point::new(10.0, 10.0);
+        assert_eq!(
+            nearest_free_spot(area, &[], Vec2::new(120.0, 10.0), 5.0, from),
+            None
+        );
+        let taken = [Rect::new(20.0, 20.0, 80.0, 80.0)];
+        assert_eq!(nearest_free_spot(area, &taken, size, 5.0, from), None);
     }
 }
