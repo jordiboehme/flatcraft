@@ -185,13 +185,17 @@ pub fn centre_of(outline: &BezPath, trim: Trim, cap_units: f64) -> GlyphLine {
             Err(SkeletonError::Empty | SkeletonError::Invalid) => {}
         }
     }
-    GlyphLine::Lines(
-        lines
-            .into_iter()
-            .filter(|l| !l.is_empty())
-            .map(|l| l.into_iter().map(|p| [p[0] / k, p[1] / k]).collect())
-            .collect(),
-    )
+    GlyphLine::Lines(drawable(lines, 1.0 / k))
+}
+
+/// The lines with something to draw (at least two points: a line a pen
+/// end shrank to one point draws nothing), scaled by `by`.
+fn drawable(lines: Vec<Vec<[f64; 2]>>, by: f64) -> Vec<Vec<[f64; 2]>> {
+    lines
+        .into_iter()
+        .filter(|l| l.len() >= 2)
+        .map(|l| l.into_iter().map(|p| [p[0] * by, p[1] * by]).collect())
+        .collect()
 }
 
 /// The short line a dot is drawn as, when the piece `shape` with the
@@ -354,10 +358,13 @@ mod tests {
     #[test]
     fn a_bold_i_stops_half_a_stroke_short_of_its_ends() {
         let face = semibold();
+        // Plex's "I" has serifs, whose arms (about 150 to 185 units) Auto
+        // only just prunes (164): 40 % of the cap height (279) takes them
+        // for sure, so this test is about the pen ends alone.
         let lines = lines_of(centre_line(
             &face,
             gid(&face, 'I'),
-            Trim::Auto,
+            Trim::Percent(40.0),
             cap_units(&face),
         ));
         assert_eq!(lines.len(), 1, "{lines:?}");
@@ -488,6 +495,21 @@ mod tests {
             (mid[0] - b.center().x).abs() < 2.0 && (mid[1] - b.center().y).abs() < 2.0,
             "{mid:?} {b:?}"
         );
+        // A comma is narrow and small too, but its line is long: it stays a
+        // slanted stroke.
+        let lines = lines_of(centre_line(
+            &face,
+            gid(&face, ','),
+            Trim::Auto,
+            cap_units(&face),
+        ));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let l = &lines[0];
+        let (first, last) = (l[0], l[l.len() - 1]);
+        assert!(
+            (last[1] - first[1]).abs() > length(l) / 2.0,
+            "a comma drawn as a dash: {l:?}"
+        );
         // A colon is two dots.
         let lines = lines_of(centre_line(
             &face,
@@ -502,6 +524,15 @@ mod tests {
                 "{l:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_line_shrunk_to_a_point_is_dropped() {
+        let lines = drawable(
+            vec![vec![[1.0, 2.0]], vec![[1.0, 2.0], [3.0, 2.0]], Vec::new()],
+            10.0,
+        );
+        assert_eq!(lines, vec![vec![[10.0, 20.0], [30.0, 20.0]]]);
     }
 
     #[test]

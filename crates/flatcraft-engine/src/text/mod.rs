@@ -34,10 +34,10 @@ pub const NO_SUCH_FONT: &str =
     "No installed font is called {name}. fonts.list names the fonts on this computer.";
 pub const STILL_LOOKING: &str =
     "FlatCraft is still looking for the fonts on this computer. Try again in a moment.";
-pub const TEXT_CUT_FIXED: &str = "A text is cut once along the edge of each letter, so its strokes and stroke threshold stay as they are. Its overcut_mm works, and its cut mode too while it is drawn as an outline.";
+pub const TEXT_CUT_FIXED: &str = "Each path of a text is cut once, around the letters or along their centre lines, so its strokes and stroke threshold stay as they are. Its overcut_mm works, and its cut mode too while it is drawn as an outline.";
 pub const SINGLE_LINE_OUTLINE: &str = "This is a single-line font: its letters have no inside, so Outline cuts along the strokes. Pick a filled font to cut letters out.";
 pub const FONT_MISSING: &str = "This text uses {font}, which is not installed on this computer. It still cuts, moves and resizes as it is. To change its words or other settings, install the font, or pick another font for it.";
-pub const CENTRE_CUT_FIXED: &str = "Centre line text is cut along its lines. Switch the text to Outline to cut around the letters.";
+pub const CENTRE_CUT_FIXED: &str = "Centre line text is cut along its lines. Switch the text to Outline to cut around the letters (a single-line font is cut along its strokes either way).";
 pub const SIZE_RANGE: &str = "A text's size must stay between 1 and 500 mm.";
 /// A rebuilt text whose outlines could not be read back (never expected).
 pub const UNREADABLE: &str = "The outlines of the text could not be read back.";
@@ -183,6 +183,19 @@ pub fn svg(rings: &[Vec<[f64; 2]>], lines: &[Vec<[f64; 2]>], page: Rect) -> Stri
     svg
 }
 
+/// The command error for a refusal of [`rescale`]: [`STILL_LOOKING`] is
+/// a wait, [`SIZE_RANGE`] a value out of range, anything else a failure.
+pub fn rescale_error(why: &'static str) -> crate::session::CommandError {
+    use crate::session::CommandError;
+    if why == STILL_LOOKING {
+        CommandError::Refused(why.into())
+    } else if why == SIZE_RANGE {
+        CommandError::InvalidParams(why.into())
+    } else {
+        CommandError::Failed(why.into())
+    }
+}
+
 /// Changes the size of the text `o` by the factor `f`: its Size, letter
 /// spacing and baseline take the factor, and its scale stays as it is, so
 /// the Size the person reads stays true. The alignment point of the first
@@ -282,6 +295,20 @@ mod tests {
         assert_eq!(snap_spacing(-10.0 - 1e-12, 10.0), -10.0);
         assert_eq!(snap_spacing(10.0 + 1e-12, 10.0), 10.0);
         assert_eq!(snap_spacing(3.0, 10.0), 3.0);
+    }
+
+    #[test]
+    fn a_refused_resize_says_whose_fault_it_is() {
+        use crate::session::CommandError;
+        assert!(matches!(
+            rescale_error(STILL_LOOKING),
+            CommandError::Refused(_)
+        ));
+        assert!(matches!(
+            rescale_error(SIZE_RANGE),
+            CommandError::InvalidParams(_)
+        ));
+        assert!(matches!(rescale_error(UNREADABLE), CommandError::Failed(_)));
     }
 
     #[test]
