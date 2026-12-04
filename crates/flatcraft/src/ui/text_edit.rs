@@ -50,11 +50,14 @@ pub const CREATE_CARD: &str =
 /// Shown while the fonts of this computer are still loading.
 pub const LOOKING: &str = "Looking for your fonts...";
 
+/// Why words typed while the font was still loading were not kept.
+pub const NOT_KEPT: &str = "Your fonts were still loading, so these words were not kept. Wait until the letters show, then type them again.";
+
 /// Why an emptied text of an Auto-copy group got its words back.
 pub const KEPT_IN_COPIES: &str = "The Auto-copy group makes its copies from this text, so it cannot be left empty: its words came back. To remove it, delete the whole group.";
 
 /// Why an emptied text with linked copies got its words back.
-pub const KEPT_LINKED: &str = "Its linked copies share these words, so the text cannot be left empty: its words came back. To remove it, delete it and its copies.";
+pub const KEPT_LINKED: &str = "Its linked copies share these words, so it cannot be left empty: its words came back. To remove it, select it and press Delete.";
 
 /// The id of the editor's focus: the egui `Id` is made from it.
 pub const TYPING_ID: &str = "flatcraft-typing";
@@ -67,6 +70,47 @@ pub fn typing_id() -> egui::Id {
 /// True while the words on the canvas have the keyboard.
 pub fn has_keys(ctx: &egui::Context) -> bool {
     ctx.memory(|m| m.focused()) == Some(typing_id())
+}
+
+/// Gives the editor the keys again when nothing has them: a click off the
+/// caret lets egui's focus go. A field that took the focus keeps it, and
+/// typing ends on that in [`show`].
+fn hold_focus(ctx: &egui::Context) {
+    if ctx.memory(|m| m.focused()).is_none() {
+        ctx.memory_mut(|m| m.request_focus(typing_id()));
+    }
+}
+
+/// Where a button went down this frame. Read from the events: with the
+/// press and the release in one frame (a quick click on a slow frame),
+/// egui's press origin is gone again.
+fn pressed_at(ctx: &egui::Context) -> Option<egui::Pos2> {
+    ctx.input(|i| {
+        i.events.iter().find_map(|e| match e {
+            Event::PointerButton {
+                pos, pressed: true, ..
+            } => Some(*pos),
+            _ => None,
+        })
+    })
+}
+
+/// Called first in the frame, before any shortcut or widget: a press
+/// outside the canvas ends typing now, so its last words go out before
+/// what the pressed widget does (an Undo, a Delete). While typing goes
+/// on, the keys of this frame go to the words, also when the last
+/// frame's click let the focus go.
+pub fn first_in_frame(ctx: &egui::Context, st: &mut PrepareState, actions: &mut Vec<Action>) {
+    let Some(t) = &st.typing else {
+        return;
+    };
+    let outside = pressed_at(ctx)
+        .is_some_and(|p| !st.canvas_rect.contains(p) || ctx.layer_id_at(p) != t.layer);
+    if outside {
+        stop_away(st, actions);
+    } else {
+        hold_focus(ctx);
+    }
 }
 
 /// The note on characters a font has no letter for: "This font has no
@@ -133,6 +177,8 @@ pub struct Typing {
     dragging: bool,
     /// Typing started this frame: the focus is not ours yet.
     fresh: bool,
+    /// The canvas layer the words were last drawn on.
+    layer: Option<egui::LayerId>,
     /// The last layout of the words.
     cache: Option<(LayoutKey, Layout)>,
 }
@@ -180,6 +226,7 @@ impl Typing {
             turned_right: false,
             defaults: None,
             right_sent: false,
+            layer: None,
             missing: Vec::new(),
             shared: None,
             waiting: false,
@@ -190,6 +237,24 @@ impl Typing {
     }
 
     /// The selection, start before end.
+    /// Takes over `words` that changed outside the window. The caret
+    /// stays where it was, or at the end when the words got shorter.
+    fn take_over(&mut self, words: &str) {
+        let fit = |i: usize| {
+            let mut i = i.min(words.len());
+            while !words.is_char_boundary(i) {
+                i -= 1;
+            }
+            i
+        };
+        self.caret = fit(self.caret);
+        self.anchor = fit(self.anchor);
+        self.words = words.to_owned();
+        self.sent = words.to_owned();
+        self.at_limit = words.chars().count() >= MAX_CHARS;
+        self.future.clear();
+    }
+
     fn range(&self) -> (usize, usize) {
         (self.caret.min(self.anchor), self.caret.max(self.anchor))
     }
@@ -439,6 +504,18 @@ fn finish(t: Typing, snap: Option<&Snapshot>, actions: &mut Vec<Action>) {
     if gone {
         return;
     }
+    // Nothing can be sent before the font is found: say so, instead of
+    // the engine's error.
+    if t.waiting {
+        let typed = match t.id {
+            None => !t.words.trim().is_empty(),
+            Some(_) => t.words != t.sent || (t.turned_right && !t.right_sent),
+        };
+        if typed {
+            actions.push(Action::Info(NOT_KEPT.to_string()));
+        }
+        return;
+    }
     let lacks = !t.missing.is_empty() && !t.words.trim().is_empty();
     match t.id {
         Some(id) if t.blank => match t.shared {
@@ -466,9 +543,8 @@ fn finish(t: Typing, snap: Option<&Snapshot>, actions: &mut Vec<Action>) {
             }
         }
         // Words to draw that were not sent yet (typed in the frame that
-        // ended typing), or words that waited for their font: the engine
-        // says so if it is still loading.
-        None if (t.waiting && !t.words.trim().is_empty()) || (!t.blank && t.words != t.sent) => {
+        // ended typing).
+        None if !t.blank && t.words != t.sent => {
             if let Some(params) = new_text(&t) {
                 actions.push(run("object.text", params));
             }
@@ -1025,24 +1101,29 @@ pub fn show(
         st.typing = None;
         return;
     }
+    // An agent's set_text or undo changed the words: they are taken over,
+    // so the next key does not put the window's old words back.
+    if let Some(now) = typing
+        .id
+        .and_then(|id| snap.object(id))
+        .and_then(|o| o.text.as_ref())
+        .filter(|x| x.string != typing.sent)
+    {
+        typing.take_over(&now.string);
+    }
     let ctx = ui.ctx().clone();
     let id = typing_id();
     let focused = ctx.memory(|m| m.focused());
     let taken = !typing.fresh && focused.is_some_and(|f| f != id);
     let layer = ui.layer_id();
-    let outside = ui
-        .input(|i| {
-            i.pointer
-                .any_pressed()
-                .then(|| i.pointer.press_origin())
-                .flatten()
-        })
-        .is_some_and(|p| !canvas.contains(p) || ctx.layer_id_at(p) != Some(layer));
+    let outside =
+        pressed_at(&ctx).is_some_and(|p| !canvas.contains(p) || ctx.layer_id_at(p) != Some(layer));
     if taken || outside {
         stop(st, snap, actions);
         return;
     }
     typing.fresh = false;
+    typing.layer = Some(layer);
     if focused != Some(id) {
         ctx.memory_mut(|m| m.request_focus(id));
     }
@@ -1106,6 +1187,9 @@ pub fn show(
     sync(typing, actions);
     let caret = draw(ui, canvas, typing, face.as_ref(), &place, lay, view, t);
     ui.interact(caret, id, Sense::focusable_noninteractive());
+    // A click off the thin caret gives the focus up (egui surrenders it on
+    // a click elsewhere): take it back, so the next key is the words'.
+    hold_focus(&ctx);
     let to_global = ctx.layer_transform_to_global(layer).unwrap_or_default();
     ctx.output_mut(|o| {
         o.ime = Some(egui::output::IMEOutput {

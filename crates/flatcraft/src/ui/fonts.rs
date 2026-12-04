@@ -8,6 +8,16 @@ const SANS_REGULAR: &[u8] = include_bytes!("../../../../assets/fonts/IBMPlexSans
 const SANS_MEDIUM: &[u8] = include_bytes!("../../../../assets/fonts/IBMPlexSans-Medium.ttf");
 const SANS_SEMIBOLD: &[u8] = include_bytes!("../../../../assets/fonts/IBMPlexSans-SemiBold.ttf");
 const MONO_REGULAR: &[u8] = include_bytes!("../../../../assets/fonts/IBMPlexMono-Regular.ttf");
+const HEBREW_REGULAR: &[u8] =
+    include_bytes!("../../../../assets/fonts/IBMPlexSansHebrew-Regular.ttf");
+const ARABIC_REGULAR: &[u8] =
+    include_bytes!("../../../../assets/fonts/IBMPlexSansArabic-Regular.ttf");
+
+/// The fallbacks of every family, after Plex Sans: Hebrew and Arabic
+/// letters in the names and notes of texts. egui has no bidi and no
+/// shaping, so Hebrew shows in stored order and Arabic unjoined, but no
+/// boxes.
+const FALLBACKS: [&str; 2] = ["plex-sans-hebrew-regular", "plex-sans-arabic-regular"];
 
 /// Family name of IBM Plex Sans Medium.
 pub const MEDIUM: &str = "Plex Sans Medium";
@@ -15,7 +25,8 @@ pub const MEDIUM: &str = "Plex Sans Medium";
 pub const SEMIBOLD: &str = "Plex Sans SemiBold";
 
 /// The font definitions: Plex Sans for proportional text, Plex Mono for
-/// monospace, and the Medium and SemiBold weights as named families.
+/// monospace, and the Medium and SemiBold weights as named families. Each
+/// family falls back to Plex Sans Hebrew and Plex Sans Arabic.
 pub fn definitions() -> FontDefinitions {
     let mut defs = FontDefinitions::empty();
     for (name, bytes) in [
@@ -23,6 +34,8 @@ pub fn definitions() -> FontDefinitions {
         ("plex-sans-medium", SANS_MEDIUM),
         ("plex-sans-semibold", SANS_SEMIBOLD),
         ("plex-mono-regular", MONO_REGULAR),
+        ("plex-sans-hebrew-regular", HEBREW_REGULAR),
+        ("plex-sans-arabic-regular", ARABIC_REGULAR),
     ] {
         defs.font_data
             .insert(name.into(), Arc::new(FontData::from_static(bytes)));
@@ -41,6 +54,9 @@ pub fn definitions() -> FontDefinitions {
         FontFamily::Name(SEMIBOLD.into()),
         vec!["plex-sans-semibold".into(), "plex-sans-regular".into()],
     );
+    for list in defs.families.values_mut() {
+        list.extend(FALLBACKS.iter().map(|&f| f.to_owned()));
+    }
     defs
 }
 
@@ -81,6 +97,15 @@ mod tests {
     fn plex_covers_the_glyphs_egui_draws() {
         assert_eq!(
             missing("\u{2026}\u{2212}\u{2009}\u{b0}\u{d7}"),
+            Vec::<char>::new()
+        );
+    }
+
+    /// The names and notes of Hebrew and Arabic texts draw real letters.
+    #[test]
+    fn hebrew_and_arabic_have_letters() {
+        assert_eq!(
+            missing("\u{5e9}\u{5dc}\u{5d5}\u{5dd} \u{633}\u{644}\u{627}\u{645}"),
             Vec::<char>::new()
         );
     }

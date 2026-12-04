@@ -325,14 +325,6 @@ fn letter(h: &mut AppHarness, c: char) {
     h.run_plan();
 }
 
-/// The window's own font (IBM Plex Sans) has no Hebrew: the names and
-/// notes of Hebrew words show boxes there, as in the app.
-fn hebrew_names(h: &mut AppHarness) {
-    h.ctx
-        .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
-    h.run_plan();
-}
-
 /// A double-click at `at`. A test frame lasts longer than a real
 /// double-click may take, so the delay is longer; the clicks before are
 /// long past, so this is no triple click.
@@ -636,7 +628,6 @@ fn arrows_follow_the_line_direction_inside_an_opposite_run() {
     let s = text_session(&dir);
     let words = "שלום abc";
     let (mut h, v) = rig(&dir, s.clone());
-    hebrew_names(&mut h);
     make_text(
         &s,
         words,
@@ -708,7 +699,6 @@ fn a_new_text_with_nothing_to_draw_is_removed_with_a_note() {
     let dir = tempfile::tempdir().unwrap();
     let s = text_session(&dir);
     let (mut h, v) = rig(&dir, s.clone());
-    hebrew_names(&mut h);
     let before = undo_len(&s);
     click_with_tool(&mut h, v, 20.0, 30.0);
     type_str(&mut h, "שלום");
@@ -798,7 +788,6 @@ fn typing_hebrew_turns_a_new_text_to_the_right() {
     );
     run(&s, "object.delete", json!({ "ids": [old] }));
     let (mut h, v) = rig(&dir, s.clone());
-    hebrew_names(&mut h);
     click_with_tool(&mut h, v, 100.0, 30.0);
     for c in ["ש", "ל", "ו", "ם"] {
         type_str(&mut h, c);
@@ -937,6 +926,7 @@ fn an_emptied_text_of_an_auto_copy_group_gets_its_words_back() {
     );
     let (mut h, v) = rig(&dir, s.clone());
     settle(&mut h);
+    let start = s.lock().unwrap().doc().document.objects.clone();
     let before = undo_len(&s);
     let anchor = {
         let sess = s.lock().unwrap();
@@ -966,9 +956,13 @@ fn an_emptied_text_of_an_auto_copy_group_gets_its_words_back() {
         "{:?}",
         toasts(&h)
     );
-    // At most the one step of the session: the group places its copies
-    // again on each change, and the last bit of a place may differ.
-    assert!(undo_len(&s) <= before + 1);
+    // Back where it started: no step, and the document bit-exact.
+    assert_eq!(undo_len(&s), before);
+    let now = s.lock().unwrap().doc().document.objects.clone();
+    let place = |o: &[flatcraft_core::document::Object]| -> Vec<_> {
+        o.iter().map(|o| (o.id, o.transform)).collect()
+    };
+    assert_eq!(place(&now), place(&start));
 }
 
 #[test]
@@ -1079,4 +1073,335 @@ fn words_typed_in_the_frame_of_esc_are_kept() {
     assert_eq!(t.len(), 1, "{t:?}");
     assert_eq!(t[0]["text"]["text"], "Hi");
     assert_eq!(undo_len(&s), before + 1);
+}
+
+/// Runs exactly one frame with `events`. `Harness::step` runs a frame
+/// per queued event, and `drop_at` also queues the pointer leaving, so
+/// the keys would come frames later than in the app.
+fn one_frame(h: &mut AppHarness, events: Vec<Event>) {
+    h.input_mut().events.extend(events);
+    h.step();
+}
+
+/// One press and one release, one frame each, and nothing after: the
+/// next key may come in the very next frame, as in the app.
+fn click_one_frame(h: &mut AppHarness, at: egui::Pos2) {
+    for pressed in [true, false] {
+        one_frame(
+            h,
+            vec![
+                Event::PointerMoved(at),
+                Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+    }
+}
+
+fn key(key: Key, pressed: bool) -> Event {
+    Event::Key {
+        key,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+/// Delete, then the T key with its "t", in one frame.
+fn delete_and_t(h: &mut AppHarness) {
+    one_frame(
+        h,
+        vec![
+            key(Key::Delete, true),
+            key(Key::Delete, false),
+            key(Key::T, true),
+            Event::Text("t".into()),
+            key(Key::T, false),
+        ],
+    );
+}
+
+#[test]
+fn the_first_key_after_a_click_goes_to_the_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let id = make_text(&s, "Hello", 100.0, 60.0, json!({}));
+    import_square(&s);
+    select(&s, &[id]);
+    let (mut h, v) = rig(&dir, s.clone());
+    settle(&mut h);
+    let l = lay(&semibold(), "Hello", Align::Left);
+    // Off the caret line itself, but nearest to letter boundary `b`.
+    let at = |b: usize| v.mm_to_screen(kurbo::Point::new(100.0 + l.caret(b).1 - 1.0, 57.0));
+    // The Text tool's click, then the keys in the very next frame.
+    press(&mut h, Modifiers::NONE, Key::T);
+    click_one_frame(&mut h, at(4));
+    assert_eq!(typing(&h).expect("typing").caret, 4);
+    delete_and_t(&mut h);
+    assert_eq!(object_count(&s), 2, "no object went");
+    assert_eq!(words(&h), "Hellt");
+    assert!(!app(&h).ui.prepare.text_tool);
+    // A click on the words while typing, then the keys again.
+    click_one_frame(&mut h, at(2));
+    assert_eq!(typing(&h).expect("typing").caret, 2);
+    delete_and_t(&mut h);
+    settle(&mut h);
+    assert_eq!(object_count(&s), 2, "no object went");
+    assert_eq!(words(&h), "Hetlt");
+    assert!(!app(&h).ui.prepare.text_tool);
+    assert_eq!(texts(&s)[0]["text"]["text"], "Hetlt");
+}
+
+/// The text `id` as the document holds it.
+fn object_of(s: &SharedSession, id: u64) -> flatcraft_core::document::Object {
+    s.lock()
+        .unwrap()
+        .doc()
+        .document
+        .get(flatcraft_core::document::ObjectId(id))
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn editing_a_text_back_to_its_words_leaves_no_step() {
+    for align in ["left", "centre", "right"] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = text_session(&dir);
+        let id = make_text(&s, "Hello", 100.0, 60.0, json!({ "align": align }));
+        select_none(&s);
+        s.lock().unwrap().doc_mut().dirty = false;
+        let start = object_of(&s, id);
+        let (mut h, _) = rig(&dir, s.clone());
+        settle(&mut h);
+        let before = undo_len(&s);
+        let r = screen_bounds(&h, &s, id);
+        double_click(&mut h, r.center());
+        h.run_plan();
+        assert_eq!(typing(&h).expect("typing").id, Some(id));
+        press(&mut h, Modifiers::NONE, Key::End);
+        for c in ["Ä", "g", "j"] {
+            type_str(&mut h, c);
+            settle(&mut h);
+        }
+        for _ in 0..3 {
+            press(&mut h, Modifiers::NONE, Key::Backspace);
+            settle(&mut h);
+        }
+        assert_eq!(words(&h), "Hello");
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        settle(&mut h);
+        assert_eq!(undo_len(&s), before, "{align}: no step");
+        assert!(!s.lock().unwrap().doc().dirty, "{align}: nothing to save");
+        let now = object_of(&s, id);
+        assert_eq!(now.transform, start.transform, "{align}: bit-exact");
+        assert_eq!(now.text, start.text);
+    }
+}
+
+#[test]
+fn an_emptied_linked_text_gets_its_words_back_and_deletes_alone() {
+    use flatcraft::ui::text_edit::KEPT_LINKED;
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let id = make_text(&s, "HI", 20.0, 30.0, json!({}));
+    let copy = run(
+        &s,
+        "object.copies",
+        json!({ "id": id, "count": 1, "linked": true }),
+    )["ids"][0]
+        .as_u64()
+        .unwrap();
+    select_none(&s);
+    let (mut h, v) = rig(&dir, s.clone());
+    settle(&mut h);
+    let before = undo_len(&s);
+    let start = s.lock().unwrap().doc().document.objects.clone();
+    click_with_tool(&mut h, v, 22.0, 27.0);
+    assert_eq!(typing(&h).unwrap().id, Some(id));
+    press(&mut h, Modifiers::COMMAND, Key::A);
+    press(&mut h, Modifiers::NONE, Key::Backspace);
+    settle(&mut h);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    settle(&mut h);
+    assert!(typing(&h).is_none());
+    let t = texts(&s);
+    assert_eq!(t.len(), 2, "{t:?}");
+    for o in &t {
+        assert_eq!(o["text"]["text"], "HI");
+    }
+    assert!(
+        toasts(&h).iter().any(|t| t == KEPT_LINKED),
+        "{:?}",
+        toasts(&h)
+    );
+    assert_eq!(undo_len(&s), before, "back where it started");
+    let place = |o: &[flatcraft_core::document::Object]| -> Vec<_> {
+        o.iter().map(|o| (o.id, o.transform)).collect()
+    };
+    let now = s.lock().unwrap().doc().document.objects.clone();
+    assert_eq!(place(&now), place(&start));
+    // What the note says: select it and press Delete. The copy stays.
+    select(&s, &[id]);
+    h.run_plan();
+    press(&mut h, Modifiers::NONE, Key::Delete);
+    settle(&mut h);
+    let ids: Vec<u64> = texts(&s)
+        .iter()
+        .map(|o| o["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(ids, vec![copy]);
+}
+
+#[test]
+fn an_agent_change_to_the_words_is_taken_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let id = make_text(&s, "Hello", 50.0, 40.0, json!({}));
+    select_none(&s);
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    let r = screen_bounds(&h, &s, id);
+    double_click(&mut h, r.center());
+    h.run_plan();
+    press(&mut h, Modifiers::NONE, Key::End);
+    type_str(&mut h, "X");
+    settle(&mut h);
+    assert_eq!(texts(&s)[0]["text"]["text"], "HelloX");
+    run(&s, "object.set_text", json!({ "id": id, "text": "Agent" }));
+    h.run_plan();
+    assert_eq!(words(&h), "Agent", "the window takes the agent's words");
+    type_str(&mut h, "!");
+    settle(&mut h);
+    assert_eq!(texts(&s)[0]["text"]["text"], "Agent!");
+    // An agent's undo of its change: the words follow again.
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    settle(&mut h);
+    let r = screen_bounds(&h, &s, id);
+    double_click(&mut h, r.center());
+    h.run_plan();
+    assert_eq!(typing(&h).expect("typing").id, Some(id));
+    run(&s, "edit.undo", json!({}));
+    h.run_plan();
+    assert_eq!(texts(&s)[0]["text"]["text"], "Agent");
+    assert_eq!(words(&h), "Agent");
+}
+
+#[test]
+fn esc_while_the_font_loads_says_the_words_were_not_kept() {
+    use flatcraft::ui::text_edit::NOT_KEPT;
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let old = make_text(
+        &s,
+        "a",
+        10.0,
+        10.0,
+        json!({ "font": { "family": HEBREW, "style": "Regular" } }),
+    );
+    run(&s, "object.delete", json!({ "ids": [old] }));
+    let (_release, wait) = std::sync::mpsc::channel::<()>();
+    s.lock().unwrap().set_fonts(FontLibrary::loading_until(
+        vec![testing::fixture_font("IBMPlexSansHebrew-Regular.ttf")],
+        wait,
+    ));
+    let (mut h, v) = rig(&dir, s.clone());
+    let before = undo_len(&s);
+    click_with_tool(&mut h, v, 20.0, 30.0);
+    type_str(&mut h, "abc");
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    h.run_plan();
+    assert!(typing(&h).is_none());
+    assert!(texts(&s).is_empty());
+    assert_eq!(undo_len(&s), before);
+    assert_eq!(toasts(&h), vec![NOT_KEPT.to_string()], "a note, no error");
+}
+
+/// A new text "Hi" typed at 150,60 mm, still being typed.
+fn typing_hi(h: &mut AppHarness, v: CanvasView) {
+    click_with_tool(h, v, 150.0, 60.0);
+    type_str(h, "Hi");
+    settle(h);
+}
+
+#[test]
+fn a_press_elsewhere_on_the_canvas_ends_typing_and_selects_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let square = import_square(&s);
+    select_none(&s);
+    let (mut h, v) = rig(&dir, s.clone());
+    settle(&mut h);
+    typing_hi(&mut h, v);
+    let r = screen_bounds(&h, &s, square);
+    click_at(&mut h, r.center());
+    settle(&mut h);
+    assert!(typing(&h).is_none());
+    assert_eq!(texts(&s)[0]["text"]["text"], "Hi");
+    assert_eq!(selection(&s), vec![square]);
+}
+
+#[test]
+fn a_press_on_the_app_bar_ends_typing_before_its_button_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    // A step for the Undo to take back.
+    import_square(&s);
+    let (mut h, v) = rig(&dir, s.clone());
+    settle(&mut h);
+    let before = undo_len(&s);
+    typing_hi(&mut h, v);
+    press(&mut h, Modifiers::COMMAND, Key::A);
+    press(&mut h, Modifiers::NONE, Key::Backspace);
+    settle(&mut h);
+    // A quick click: the press and the release in one frame. The emptied
+    // text goes first (its step with it), then the Undo.
+    let at = h.get_by_label("Undo").rect().center();
+    one_frame(&mut h, vec![Event::PointerMoved(at)]);
+    let button = |pressed| Event::PointerButton {
+        pos: at,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    one_frame(
+        &mut h,
+        vec![Event::PointerMoved(at), button(true), button(false)],
+    );
+    h.run_plan();
+    settle(&mut h);
+    assert!(typing(&h).is_none());
+    assert_eq!(object_count(&s), 0, "the text and the square are gone");
+    assert_eq!(undo_len(&s), before - 1);
+    assert!(toasts(&h).is_empty(), "{:?}", toasts(&h));
+}
+
+#[test]
+fn a_dialog_ends_typing_and_keeps_the_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let (mut h, v) = rig(&dir, s.clone());
+    typing_hi(&mut h, v);
+    app_mut(&mut h).ui.show_settings = true;
+    h.run_plan();
+    assert!(typing(&h).is_none());
+    assert_eq!(texts(&s)[0]["text"]["text"], "Hi");
+}
+
+#[test]
+fn leaving_prepare_ends_typing_and_keeps_the_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let (mut h, v) = rig(&dir, s.clone());
+    typing_hi(&mut h, v);
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Cut;
+    h.run_plan();
+    assert!(typing(&h).is_none());
+    assert!(!h.ctx.egui_wants_keyboard_input());
+    assert_eq!(texts(&s)[0]["text"]["text"], "Hi");
 }

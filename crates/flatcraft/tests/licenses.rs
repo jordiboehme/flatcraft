@@ -14,7 +14,8 @@ FlatCraft is free software under the MPL-2.0. It stands on the shoulders of
 these works. Thank you, makers.
 
 Fonts
-  IBM Plex Sans and IBM Plex Mono - OFL-1.1 (assets/fonts/OFL.txt)
+  IBM Plex Sans, IBM Plex Sans Hebrew, IBM Plex Sans Arabic and IBM Plex Mono
+  - OFL-1.1 (assets/fonts/OFL.txt)
 
 Icons
   Lucide 1.79.0 - ISC (assets/icons/LICENSE)

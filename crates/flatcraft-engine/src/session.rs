@@ -603,17 +603,35 @@ fn same_source(a: &flatcraft_core::document::Source, b: &flatcraft_core::documen
 /// The cheap fields of every object first, then geometry (by `Arc`, then by
 /// value) and the embedded bytes last.
 fn same_except_links(a: &Document, b: &Document) -> bool {
-    same_except_links_and(a, b, true)
+    same_except_links_and(a, b, false)
 }
 
-/// [`same_except_links`], comparing the next free object id only when
-/// `next_id` is true.
-fn same_except_links_and(a: &Document, b: &Document, next_id: bool) -> bool {
+/// How near two transforms must be to count as the same at the end of a
+/// burst, in mm and degrees. A text keeps its alignment point by adding
+/// the difference to its centre, so words that change and change back
+/// may leave the last bits of the centre changed.
+const BURST_NOISE: f64 = 1e-9;
+
+/// True if `a` and `b` differ at most by [`BURST_NOISE`].
+fn near_transform(a: &Transform, b: &Transform) -> bool {
+    let near = |x: f64, y: f64| x == y || (x - y).abs() <= BURST_NOISE;
+    a.mirror == b.mirror
+        && near(a.center_mm.x, b.center_mm.x)
+        && near(a.center_mm.y, b.center_mm.y)
+        && near(a.scale_x, b.scale_x)
+        && near(a.scale_y, b.scale_y)
+        && near(a.rotation_deg, b.rotation_deg)
+}
+
+/// [`same_except_links`]. At the end of a burst (`burst_end`) the next
+/// free object id is not compared, and transforms may differ by
+/// [`BURST_NOISE`].
+fn same_except_links_and(a: &Document, b: &Document, burst_end: bool) -> bool {
     let pairs = || a.objects.iter().zip(&b.objects);
     a.job == b.job
         && a.description == b.description
         && a.notes == b.notes
-        && (!next_id || a.next_id == b.next_id)
+        && (burst_end || a.next_id == b.next_id)
         && a.format_version == b.format_version
         && a.objects.len() == b.objects.len()
         && a.groups == b.groups
@@ -626,7 +644,8 @@ fn same_except_links_and(a: &Document, b: &Document, next_id: bool) -> bool {
                 && x.visible == y.visible
                 && x.cut_enabled == y.cut_enabled
                 && x.cut_alone == y.cut_alone
-                && x.transform == y.transform
+                && (x.transform == y.transform
+                    || burst_end && near_transform(&x.transform, &y.transform))
                 && x.cut == y.cut
                 && x.keep == y.keep
                 && x.frame == y.frame
@@ -652,7 +671,7 @@ fn same_document(a: &Document, b: &Document) -> bool {
 /// was, but for the next free object id. A burst that made an object and
 /// deleted it again moved that id on, and ids are never used twice.
 fn same_document_but_next_id(start: &Document, now: &Document) -> bool {
-    same_links(start, now) && same_except_links_and(start, now, false)
+    same_links(start, now) && same_except_links_and(start, now, true)
 }
 
 /// True if the objects of two documents have the same source links.
@@ -1670,7 +1689,14 @@ impl Session {
                 {
                     // Back where the burst started: nothing to undo, the
                     // redo steps it cleared are good again, and nothing
-                    // more to save than before it.
+                    // more to save than before it. The start comes back
+                    // exactly (a text's centre may differ in its last
+                    // bits), but for the next id: ids are never used twice.
+                    if let Some(start) = state.undo.last() {
+                        let mut start = start.clone();
+                        start.next_id = state.document.next_id;
+                        state.restore_document(start);
+                    }
                     state.undo.discard_last();
                     state.undo.restore_redo(redo_before);
                     state.dirty = dirty_before;
@@ -2373,6 +2399,26 @@ mod tests {
         assert!(!same_document(&a, &b));
         assert!(same_document_but_next_id(&a, &b));
         b.description = "changed".into();
+        assert!(!same_document_but_next_id(&a, &b));
+    }
+
+    #[test]
+    fn a_burst_end_forgives_the_last_bits_of_a_transform() {
+        let mut a = Document::new(JobSettings::single("p", "m", "x"));
+        a.add(
+            "a".into(),
+            Source::Svg {
+                name: "a.svg".into(),
+                bytes: Vec::new().into(),
+            },
+            Vec::new(),
+        );
+        a.objects[0].transform.center_mm.x = 100.1;
+        let mut b = a.clone();
+        b.objects[0].transform.center_mm.x = 100.1 + 1e-12;
+        assert!(!same_document(&a, &b), "a command's check stays exact");
+        assert!(same_document_but_next_id(&a, &b));
+        b.objects[0].transform.center_mm.x = 100.1 + 1e-6;
         assert!(!same_document_but_next_id(&a, &b));
     }
 

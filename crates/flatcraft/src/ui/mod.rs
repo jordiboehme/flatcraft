@@ -3782,6 +3782,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     if modal {
         text_edit::stop_away(&mut app.ui.prepare, &mut actions);
     }
+    text_edit::first_in_frame(&ctx, &mut app.ui.prepare, &mut actions);
     // Escape closes the Machines panel first, unless a text field, a
     // list or a menu has it.
     if app.ui.machines.open
