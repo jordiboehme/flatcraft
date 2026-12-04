@@ -971,7 +971,6 @@ fn many_outside_objects_keep_commands_quick() {
         json!({ "ids": [ids[0]], "factor": 1.5 }),
     );
     let resize = start.elapsed();
-    eprintln!("nudges {nudges:?}, resize {resize:?}");
     let bound = std::time::Duration::from_secs(1);
     assert!(nudges < bound, "20 nudges took {nudges:?}");
     assert!(resize < bound, "a resize took {resize:?}");
