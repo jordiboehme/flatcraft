@@ -2299,7 +2299,7 @@ fn convert_to_paths_is_in_both_menus() {
     let s = text_session(&dir);
     let text = make_text(&s, "Hello", 50.0, 40.0, json!({}));
     let square = import_square(&s);
-    let (mut h, v) = rig(&dir, s.clone());
+    let (mut h, _) = rig(&dir, s.clone());
     select(&s, &[text]);
     settle(&mut h);
     // A right-click on its row in the layers list: listed after Break
@@ -2311,7 +2311,6 @@ fn convert_to_paths_is_in_both_menus() {
         .expect("the layers row")
         .rect()
         .center();
-    let _ = v;
     h.hover_at(p);
     h.run_plan();
     for pressed in [true, false] {
