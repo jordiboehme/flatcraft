@@ -43,7 +43,14 @@ const SOURCES_DIR: &str = "sources/";
 
 /// Keys of an object that linked copies share; the project file keeps them
 /// once per group, in `link_groups`.
-const SHARED_KEYS: [&str; 5] = ["source", "cut", "link", "local_bounds_mm", "frame_mm"];
+const SHARED_KEYS: [&str; 6] = [
+    "source",
+    "cut",
+    "link",
+    "local_bounds_mm",
+    "frame_mm",
+    "text",
+];
 
 /// Keys of an object's transform that linked copies share.
 const SHARED_TRANSFORM_KEYS: [&str; 2] = ["scale_x", "scale_y"];
@@ -88,6 +95,8 @@ pub enum ProjectError {
     NoSteps,
     #[error("The project file is not valid: the test pattern '{name}' {why}")]
     BadPattern { name: String, why: String },
+    #[error("The project file is not valid: the text '{name}' {why}")]
+    BadText { name: String, why: String },
 }
 
 /// A zip error while reading an archive is a damaged file, never a disk
@@ -757,6 +766,12 @@ pub fn load_archive(archive: Archive) -> Result<(Document, Vec<ObjectId>), Proje
     for o in &doc.objects {
         if let Some(p) = &o.test_pattern {
             check_pattern(p).map_err(|why| ProjectError::BadPattern {
+                name: o.name.clone(),
+                why,
+            })?;
+        }
+        if let Some(t) = &o.text {
+            t.check().map_err(|why| ProjectError::BadText {
                 name: o.name.clone(),
                 why,
             })?;

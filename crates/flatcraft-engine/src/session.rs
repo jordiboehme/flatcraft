@@ -627,6 +627,7 @@ fn same_except_links(a: &Document, b: &Document) -> bool {
                 && x.link_group == y.link_group
                 && x.offset == y.offset
                 && x.test_pattern == y.test_pattern
+                && x.text == y.text
                 && x.shapes == y.shapes
         })
         && pairs().all(|(x, y)| {

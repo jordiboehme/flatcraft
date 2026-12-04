@@ -591,3 +591,77 @@ fn awkward_floats_round_trip_exactly() {
         assert_eq!(bits(got), bits(want), "{}", o.name);
     }
 }
+
+fn text_object(doc: &mut Document, name: &str) -> flatcraft_core::document::ObjectId {
+    use flatcraft_core::text::{FontId, new_text};
+    let id = doc.add(
+        name.into(),
+        Source::Svg {
+            name: "text.svg".into(),
+            bytes: b"<svg/>".to_vec().into(),
+        },
+        vec![square(10.0)],
+    );
+    let font = FontId {
+        postscript_name: "IBMPlexSans-SmBld".into(),
+        family: "IBM Plex Sans".into(),
+        style: "SemiBold".into(),
+        weight: 600,
+        italic: false,
+        stretch: 5,
+        coords: Vec::new(),
+    };
+    doc.get_mut(id).unwrap().text = Some(new_text("Hi".into(), font, 10.0));
+    id
+}
+
+#[test]
+fn a_broken_text_is_refused_on_open() {
+    let mut doc = Document::new(job());
+    let id = text_object(&mut doc, "Hi");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("text.flatcraft");
+    project::save(&doc, &path).unwrap();
+    project::load(&path).unwrap();
+
+    doc.get_mut(id).unwrap().text.as_mut().unwrap().size_mm = 0.0;
+    project::save(&doc, &path).unwrap();
+    let err = project::load(&path).unwrap_err();
+    assert!(matches!(err, ProjectError::BadText { .. }), "{err:?}");
+    assert_eq!(
+        err.to_string(),
+        "The project file is not valid: the text 'Hi' has a size of 0 mm. It must be 1 to 500 mm."
+    );
+}
+
+#[test]
+fn linked_texts_share_their_text_in_the_file() {
+    use flatcraft_core::document::GroupId;
+    let mut doc = Document::new(job());
+    let a = text_object(&mut doc, "Hi");
+    let b = text_object(&mut doc, "Hi 2");
+    let source = doc.get(a).unwrap().source.clone();
+    for id in [a, b] {
+        let o = doc.get_mut(id).unwrap();
+        o.source = source.clone();
+        o.link_group = Some(GroupId(1));
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("linked.flatcraft");
+    project::save(&doc, &path).unwrap();
+
+    let json = Archive::read(&path).unwrap().project;
+    let objects = json["objects"].as_array().unwrap();
+    assert!(objects.iter().all(|o| o.get("text").is_none()), "{json}");
+    assert_eq!(json["link_groups"][0]["text"]["string"], "Hi");
+    assert_eq!(project_text(&path).matches("\"text\":").count(), 1);
+
+    let loaded = project::load(&path).unwrap();
+    let want = doc.get(a).unwrap().text.clone();
+    assert!(want.is_some());
+    for id in [a, b] {
+        let o = loaded.get(id).unwrap();
+        assert_eq!(o.link_group, Some(GroupId(1)), "{}", o.name);
+        assert_eq!(o.text, want, "{}", o.name);
+    }
+}

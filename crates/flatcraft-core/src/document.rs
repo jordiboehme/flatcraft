@@ -323,6 +323,11 @@ pub struct Object {
     /// every other object. Its source and geometry are made again from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offset: Option<crate::offset::Offset>,
+    /// The words and settings when this object is a text; linked copies
+    /// share it. Its source and geometry are made again from it while its
+    /// font is installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<crate::text::Text>,
     /// The per-ring edits on top of the base geometry (the import or
     /// trace); `geometry` is rebuilt from the source plus these. `None`
     /// when no shape is edited.
@@ -361,6 +366,7 @@ impl Object {
             parent: None,
             test_pattern: None,
             offset: None,
+            text: None,
             shapes: None,
         }
     }
@@ -411,8 +417,8 @@ impl Object {
 
     /// True if `self` and `other` agree on every field linked copies share:
     /// the same geometry and source bytes (one `Arc` each), the same source
-    /// with its trace settings, cut options, keep mode, file link, local
-    /// bounds, frame, scale and shape edits.
+    /// with its trace settings, cut options, keep mode, file link, test
+    /// pattern, text, local bounds, frame, scale and shape edits.
     pub fn shares_with(&self, other: &Object) -> bool {
         let bytes = |o: &Object| match &o.source {
             Source::Svg { bytes, .. } | Source::Raster { bytes, .. } => bytes.clone(),
@@ -424,6 +430,7 @@ impl Object {
             && self.keep == other.keep
             && self.link == other.link
             && self.test_pattern == other.test_pattern
+            && self.text == other.text
             && self.shapes == other.shapes
             && self.local_bounds == other.local_bounds
             && self.frame == other.frame
@@ -446,6 +453,7 @@ impl Object {
             && self.keep == other.keep
             && self.link == other.link
             && self.test_pattern == other.test_pattern
+            && self.text == other.text
             && same_shapes
             && self.local_bounds == other.local_bounds
             && self.frame == other.frame
@@ -471,6 +479,7 @@ impl Object {
         self.keep = from.keep;
         self.link = from.link.clone();
         self.test_pattern = from.test_pattern.clone();
+        self.text = from.text.clone();
         self.shapes = from.shapes.clone();
         self.transform.scale_x = from.transform.scale_x;
         self.transform.scale_y = from.transform.scale_y;
@@ -816,6 +825,7 @@ impl Document {
             parent: None,
             test_pattern: None,
             offset: None,
+            text: None,
             shapes: None,
         };
         object.local_bounds = bounds(&geometry).unwrap_or(Rect::ZERO);
