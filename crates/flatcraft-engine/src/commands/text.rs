@@ -48,6 +48,9 @@ pub enum FontParam {
     Family(FontByFamily),
 }
 
+/// The refusal of object.set_text without exactly one of id and ids.
+const ID_OR_IDS: &str = "Give id (one text) or ids (several texts), not both.";
+
 /// How a font is given, for the refusal of any other shape.
 const FONT_SHAPE: &str = "font is {postscript_name} or {family, style}";
 
@@ -368,8 +371,10 @@ command!(
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SetTextParams {
-    /// The text to change.
-    pub id: u64,
+    /// The text to change. Give id or ids, not both.
+    pub id: Option<u64>,
+    /// Several texts to change with the same values, in one undo step and all or nothing. Linked copies count once.
+    pub ids: Option<Vec<u64>>,
     /// The new words. Lines are split by a line break. At most 2000 characters; blank words are kept (the window removes such a text when typing ends).
     pub text: Option<String>,
     /// A new font: {postscript_name} or {family, style}.
@@ -426,15 +431,59 @@ fn defaults_after(mut d: TextDefaults, p: &SetTextParams, t: &Text) -> TextDefau
 }
 
 fn run_set_text(s: &mut Session, p: SetTextParams, _: Origin) -> Result<Value, CommandError> {
-    let id = ObjectId(p.id);
+    let given = match (&p.id, &p.ids) {
+        (Some(id), None) => vec![*id],
+        (None, Some(ids)) if !ids.is_empty() => ids.clone(),
+        _ => return Err(CommandError::InvalidParams(ID_OR_IDS.into())),
+    };
+    // A linked copy shares its text: each link group once.
+    let mut ids: Vec<u64> = Vec::new();
+    let mut groups = Vec::new();
+    for id in given {
+        let group = s
+            .doc()
+            .document
+            .get(ObjectId(id))
+            .and_then(|o| o.link_group);
+        match group {
+            Some(g) if groups.contains(&g) => {}
+            Some(g) => {
+                groups.push(g);
+                ids.push(id);
+            }
+            None if ids.contains(&id) => {}
+            None => ids.push(id),
+        }
+    }
+    // A refusal of any text fails the whole command, which leaves the
+    // document as it was.
+    let mut replies = Vec::new();
+    for id in &ids {
+        replies.push(set_one(s, *id, &p)?);
+    }
+    if let Some(key) = p.coalesce_key.clone() {
+        let mut all: Vec<ObjectId> = ids.iter().copied().map(ObjectId).collect();
+        all.sort();
+        s.coalesce_with(key, all);
+    }
+    match (p.ids.is_some(), replies.len()) {
+        (false, 1) => Ok(replies.remove(0)),
+        _ => Ok(json!({ "texts": replies })),
+    }
+}
+
+/// `object.set_text`'s values `p` for the one text `id`.
+fn set_one(s: &mut Session, id: u64, p: &SetTextParams) -> Result<Value, CommandError> {
+    let pid = id;
+    let id = ObjectId(id);
     let o = s
         .doc()
         .document
         .get(id)
-        .ok_or_else(|| CommandError::NotFound(format!("no object with id {}", p.id)))?;
+        .ok_or_else(|| CommandError::NotFound(format!("no object with id {}", pid)))?;
     let Some(old) = o.text.clone() else {
         return Err(CommandError::InvalidParams(
-            NOT_A_TEXT.replace("{id}", &p.id.to_string()),
+            NOT_A_TEXT.replace("{id}", &pid.to_string()),
         ));
     };
     let words = p.text.as_deref().map(core_text::clean_words);
@@ -482,7 +531,7 @@ fn run_set_text(s: &mut Session, p: SetTextParams, _: Origin) -> Result<Value, C
         // recorded and a burst of typing goes on.
         return Ok(with_note(
             json!({
-                "id": p.id,
+                "id": pid,
                 "missing_chars": chars_json(&old.missing_chars),
                 "wide_letters": old.wide_letters,
             }),
@@ -509,7 +558,7 @@ fn run_set_text(s: &mut Session, p: SetTextParams, _: Origin) -> Result<Value, C
             }
         },
     };
-    let defaults = defaults_after(s.text_defaults(), &p, &t);
+    let defaults = defaults_after(s.text_defaults(), p, &t);
     let draw = t.draw;
     let (old_name, new_name) = (
         core_text::auto_name(&old.string),
@@ -539,7 +588,7 @@ fn run_set_text(s: &mut Session, p: SetTextParams, _: Origin) -> Result<Value, C
             let size_mm = t.size_mm;
             text::rescale(o, size_mm / old.size_mm, &lib).map_err(text::rescale_error)?;
             let now = o.text.as_mut().ok_or_else(|| {
-                CommandError::Failed(NOT_A_TEXT.replace("{id}", &p.id.to_string()))
+                CommandError::Failed(NOT_A_TEXT.replace("{id}", &pid.to_string()))
             })?;
             // The Size asked for, not the old one times the factor.
             now.size_mm = size_mm;
@@ -558,9 +607,6 @@ fn run_set_text(s: &mut Session, p: SetTextParams, _: Origin) -> Result<Value, C
         m.transform.center_mm += anchor - text::anchor_on_mat(m);
         follow(m);
     }
-    if let Some(key) = p.coalesce_key {
-        s.coalesce_with(key, vec![id]);
-    }
     s.last_text = Some(defaults);
     let Built {
         missing_chars,
@@ -570,7 +616,7 @@ fn run_set_text(s: &mut Session, p: SetTextParams, _: Origin) -> Result<Value, C
     } = built;
     Ok(with_note(
         json!({
-            "id": p.id,
+            "id": pid,
             "missing_chars": chars_json(&missing_chars),
             "wide_letters": wide_letters,
         }),
@@ -586,7 +632,7 @@ command!(
     mutates: true,
     params: SetTextParams,
     run: run_set_text,
-    description: "Changes a text object made with object.text: its words, font, size or settings. Parameters: id (the text), and any of text, font, size_mm, letter_spacing_mm, line_spacing, align, draw, join_letters and trim_branches, with the meanings and ranges of object.text; what is left out stays. A Windows or old Mac line end becomes a line break and a tab becomes a space. Blank words and words the font has no letter for are kept (the window passes through them while typing). The alignment point of the first baseline stays where it is on the mat, so a new align moves the words around that point. Linked copies change too, and each keeps its own alignment point in its place; in an Auto-copy group (see group.auto_copy) the group places its copies again when the ink box changes. The name follows the words (the first line, at most 24 characters) while it is still the name the old words gave; a name the person gave stays. A new font that is a single-line pen font switches draw to centre_line unless draw is given. Values equal to the text's own change nothing and record no undo step. Refused: an object that is not a text (\"{id} is not a text\"), more than 2000 characters (\"A text holds at most 2000 characters.\"), values out of range, a new font that is not installed (\"No installed font is called {name}. fonts.list names the fonts on this computer.\"), any change but size_mm alone while the text's font is not installed on this computer (\"This text uses <family> <style>, which is not installed on this computer. It still cuts, moves and resizes as it is. To change its words or other settings, install the font, or pick another font for it.\"; a new font that is installed is the way out: it sets the saved words in that font; size_mm alone scales the saved outlines, and the letter spacing with them, as object.scale does) and a font while FlatCraft is still looking for the fonts on this computer (\"FlatCraft is still looking for the fonts on this computer. Try again in a moment.\": try again). With coalesce_key, a run of object.text, object.set_text and object.delete on this one text with the same key joins one undo step. Returns {id, missing_chars: [character], wide_letters}, plus note for outline in a single-line font, as object.text does.",
+    description: "Changes a text object made with object.text: its words, font, size or settings. Parameters: id (the text) or ids (several texts: the same values for each, linked copies once, all in one undo step and all or nothing, so a refusal for any of them changes none; give one of id and ids), and any of text, font, size_mm, letter_spacing_mm, line_spacing, align, draw, join_letters and trim_branches, with the meanings and ranges of object.text; what is left out stays. A Windows or old Mac line end becomes a line break and a tab becomes a space. Blank words and words the font has no letter for are kept (the window passes through them while typing). The alignment point of the first baseline stays where it is on the mat, so a new align moves the words around that point. Linked copies change too, and each keeps its own alignment point in its place; in an Auto-copy group (see group.auto_copy) the group places its copies again when the ink box changes. The name follows the words (the first line, at most 24 characters) while it is still the name the old words gave; a name the person gave stays. A new font that is a single-line pen font switches draw to centre_line unless draw is given. Values equal to the text's own change nothing and record no undo step. Refused: an object that is not a text (\"{id} is not a text\"), more than 2000 characters (\"A text holds at most 2000 characters.\"), values out of range, a new font that is not installed (\"No installed font is called {name}. fonts.list names the fonts on this computer.\"), any change but size_mm alone while the text's font is not installed on this computer (\"This text uses <family> <style>, which is not installed on this computer. It still cuts, moves and resizes as it is. To change its words or other settings, install the font, or pick another font for it.\"; a new font that is installed is the way out: it sets the saved words in that font; size_mm alone scales the saved outlines, and the letter spacing with them, as object.scale does) and a font while FlatCraft is still looking for the fonts on this computer (\"FlatCraft is still looking for the fonts on this computer. Try again in a moment.\": try again). With coalesce_key, a run of object.text, object.set_text and object.delete on this one text (or object.set_text on these same ids) with the same key joins one undo step. Returns {id, missing_chars: [character], wide_letters}, plus note for outline in a single-line font, as object.text does; with ids, {texts: [that, per text]}.",
 );
 
 // ---------------------------------------------------------------- object.text_to_paths

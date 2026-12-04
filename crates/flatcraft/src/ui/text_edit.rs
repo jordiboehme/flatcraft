@@ -101,6 +101,7 @@ fn pressed_at(ctx: &egui::Context) -> Option<egui::Pos2> {
 /// on, the keys of this frame go to the words, also when the last
 /// frame's click let the focus go.
 pub fn first_in_frame(ctx: &egui::Context, st: &mut PrepareState, actions: &mut Vec<Action>) {
+    end_words_edit(ctx, st, actions);
     let Some(t) = &st.typing else {
         return;
     };
@@ -130,47 +131,90 @@ pub fn session_key(doc_id: u64) -> String {
     format!("text-edit:{doc_id}:{n}")
 }
 
-/// Ends an edit of the words of the text `id` in the inspector as typing
-/// on the mat ends: words with nothing to draw (empty, only spaces, or
-/// only the characters in `missing`) remove the text in the edit's undo
-/// step `key`, with a note on the letters the font lacks. A text that may
-/// not go alone gets its words `start` back.
-pub fn finish_words(
-    snap: &Snapshot,
-    id: u64,
-    words: &str,
-    missing: &[char],
-    key: &str,
-    start: &str,
-    actions: &mut Vec<Action>,
-) {
-    let ink: Vec<char> = words.chars().filter(|c| !c.is_whitespace()).collect();
-    if !ink.iter().all(|c| missing.contains(c)) {
+/// True when `l` (words laid out in `face`) has nothing to draw: no
+/// letter with an outline. Empty words, spaces, letters the font lacks
+/// and characters without ink (a zero-width space) all count.
+pub fn draws_nothing(face: &Face, l: &Layout) -> bool {
+    !l.lines
+        .iter()
+        .flat_map(|line| &line.glyphs)
+        .any(|g| !g.missing && layout::glyph_outline(face, g.gid).is_some())
+}
+
+/// An open edit of the words of a text in the inspector's Words field,
+/// kept outside the field, so it ends however the field goes away.
+#[derive(Debug, Clone)]
+pub struct WordsEdit {
+    pub doc_id: u64,
+    pub id: u64,
+    /// The egui id of the field.
+    pub field: egui::Id,
+    /// The undo key of the edit's commands.
+    pub key: String,
+    /// The words when the edit began.
+    pub start: String,
+    /// The words the field holds, as last sent.
+    pub words: String,
+    pub font: FontId,
+    pub fonts: flatcraft_import::text::library::FontLibrary,
+    /// Why the text may not be removed alone (see [`shared`]).
+    pub shared: Option<&'static str>,
+}
+
+/// Ends the open Words edit once its field has no keys any more (left,
+/// or no longer drawn: another selection, an agent, another document):
+/// called first in every frame. Words left with nothing to draw remove
+/// the text in the edit's undo step, as on the mat, with a note on the
+/// letters the font lacks; a text that may not go alone gets its start
+/// words back.
+pub fn end_words_edit(ctx: &egui::Context, st: &mut PrepareState, actions: &mut Vec<Action>) {
+    let open = st
+        .words_edit
+        .as_ref()
+        .is_some_and(|e| ctx.memory(|m| m.focused()) != Some(e.field));
+    if open && let Some(e) = st.words_edit.take() {
+        finish_words(e, actions);
+    }
+}
+
+fn finish_words(e: WordsEdit, actions: &mut Vec<Action>) {
+    // Without the font nothing was shaped and nothing can be judged.
+    let Lookup::Found(face) = e.fonts.try_find(&e.font) else {
+        return;
+    };
+    let l = layout::layout(
+        &face,
+        &Settings {
+            string: &e.words,
+            size_mm: 10.0,
+            letter_spacing_mm: 0.0,
+            line_spacing: 1.0,
+            align: Align::Left,
+        },
+    );
+    if !draws_nothing(&face, &l) {
         return;
     }
-    let doc_id = snap.doc_id;
-    match shared(snap, Some(id)) {
+    let run = |command: &'static str, params: Value| Action::RunIn {
+        doc_id: e.doc_id,
+        command,
+        params,
+    };
+    match e.shared {
         Some(why) => {
-            actions.push(Action::run(
-                doc_id,
+            actions.push(run(
                 "object.set_text",
-                json!({ "id": id, "text": start, "coalesce_key": key }),
+                json!({ "id": e.id, "text": e.start, "coalesce_key": e.key }),
             ));
             actions.push(Action::Info(why.to_string()));
         }
         None => {
-            actions.push(Action::run(
-                doc_id,
+            actions.push(run(
                 "object.delete",
-                json!({ "ids": [id], "coalesce_key": key }),
+                json!({ "ids": [e.id], "coalesce_key": e.key }),
             ));
-            let lacks: Vec<char> = missing
-                .iter()
-                .copied()
-                .filter(|c| ink.contains(c))
-                .collect();
-            if !lacks.is_empty() {
-                actions.push(Action::Info(missing_note(&lacks)));
+            if !l.missing.is_empty() && !e.words.trim().is_empty() {
+                actions.push(Action::Info(missing_note(&l.missing)));
             }
         }
     }
@@ -680,7 +724,7 @@ pub fn made(st: &mut PrepareState, doc_id: u64, result: &Value) {
 }
 
 /// Why the text `id` may not be removed alone when it ends up empty.
-fn shared(snap: &Snapshot, id: Option<u64>) -> Option<&'static str> {
+pub fn shared(snap: &Snapshot, id: Option<u64>) -> Option<&'static str> {
     let id = id?;
     if snap.tree.auto_copy_of(ObjectId(id)).is_some() {
         return Some(KEPT_IN_COPIES);
@@ -1224,11 +1268,7 @@ pub fn show(
     };
     let lay = typing.words_layout(face.as_ref(), &place);
     if let (Some(l), Some(f)) = (&lay, &face) {
-        typing.blank = !l
-            .lines
-            .iter()
-            .flat_map(|line| &line.glyphs)
-            .any(|g| !g.missing && layout::glyph_outline(f, g.gid).is_some());
+        typing.blank = draws_nothing(f, l);
         typing.missing.clone_from(&l.missing);
     }
     typing.shared = shared(snap, typing.id);
@@ -1452,7 +1492,7 @@ pub fn draw_selected(
 ) {
     let typed = st.typing.as_ref().and_then(|ty| ty.id);
     let mut now = Vec::new();
-    for o in snap.selected() {
+    for o in snap.selected().filter(|o| o.visible) {
         let Some(text) = &o.text else {
             continue;
         };

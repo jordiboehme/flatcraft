@@ -70,8 +70,7 @@ pub const CONVERT: &str = "Convert to paths";
 /// The rows' cards.
 pub const WORDS_CARD: &str =
     "The words of the text. Enter starts a new line. You can also type on the mat.";
-pub const FONT_CARD: &str =
-    "Every font installed on this computer. Each name is drawn in its own letters.";
+pub const FONT_CARD: &str = "Every font installed on this computer.";
 pub const STYLE_CARD: &str = "The weights and styles of this font, like Bold or Italic.";
 pub const SIZE_CARD: &str = "The height of the capital letters, in millimetres.";
 pub const LETTER_SPACING_CARD: &str =
@@ -79,7 +78,7 @@ pub const LETTER_SPACING_CARD: &str =
 pub const LINE_SPACING_CARD: &str =
     "How far the lines are apart, as a share of the font's own line height.";
 pub const ALIGN_CARD: &str =
-    "Which end of the lines stays put when the words change: left, middle or right.";
+    "Which end of the lines stays put when the words change: left, centre or right.";
 pub const DRAW_CARD: &str = "Outline cuts around each letter, for vinyl and stencils. Centre line draws one line through the middle of each stroke, for a pen. Single-line fonts are made for this.";
 pub const TRIM_CARD: &str = "Cuts off short side lines of the centre line, like the feet of serif letters. Auto suits most fonts.";
 pub const JOIN_CARD: &str = "Letters that touch are cut as one piece, as script fonts need. Turn it off to cut every letter on its own.";
@@ -92,6 +91,9 @@ pub const SIZE_MISSING_CARD: &str =
 /// The cards of the Draw as choices.
 const OUTLINE_CHOICE: &str = "Cuts around each letter, for vinyl and stencils.";
 const CENTRE_CHOICE: &str = "Draws one line through the middle of each stroke, for a pen.";
+
+/// The sentence of a number row's card while the texts differ.
+pub const MIXED_CARD: &str = "The selected texts have different values here, so the field is empty. A typed value sets it for all of them.";
 
 /// Why a row is dimmed.
 pub const CENTRE_ONLY: &str =
@@ -226,7 +228,13 @@ pub fn notes(snap: &Snapshot, texts: &[(u64, &Text)]) -> Vec<String> {
 }
 
 /// The section, for the texts `ids` (the selection, all texts).
-pub fn section(ui: &mut Ui, snap: &Snapshot, ids: &[u64], actions: &mut Vec<Action>) {
+pub fn section(
+    ui: &mut Ui,
+    words_edit: &mut Option<text_edit::WordsEdit>,
+    snap: &Snapshot,
+    ids: &[u64],
+    actions: &mut Vec<Action>,
+) {
     let texts = texts(snap, ids);
     if texts.is_empty() {
         return;
@@ -248,52 +256,44 @@ pub fn section(ui: &mut Ui, snap: &Snapshot, ids: &[u64], actions: &mut Vec<Acti
         &card,
         &summary(&texts),
         true,
-        |ui| body(ui, snap, &texts, actions),
+        |ui| body(ui, words_edit, snap, &texts, actions),
         None,
     );
 }
 
-/// What is sent for a change: one `object.set_text` per text, a linked
-/// copy only once for its group.
+/// What is sent for a change: one `object.set_text` for all the texts
+/// (the engine counts linked copies once), so one step to undo, and a
+/// refusal for any of them changes none.
 struct Send {
     doc_id: u64,
-    targets: Vec<u64>,
+    ids: Vec<u64>,
 }
 
 impl Send {
     fn new(snap: &Snapshot, texts: &[(u64, &Text)]) -> Self {
-        let mut groups = Vec::new();
-        let mut targets = Vec::new();
-        for (id, _) in texts {
-            match snap.object(*id).and_then(|o| o.link_group) {
-                Some(g) if groups.contains(&g) => {}
-                Some(g) => {
-                    groups.push(g);
-                    targets.push(*id);
-                }
-                None => targets.push(*id),
-            }
-        }
         Self {
             doc_id: snap.doc_id,
-            targets,
+            ids: texts.iter().map(|(id, _)| *id).collect(),
         }
     }
 
-    /// `params` for every text, with one undo key for this change.
+    /// `params` for all the texts, with one undo key for this change.
     fn set(&self, params: &Value, actions: &mut Vec<Action>) {
-        let key = text_edit::session_key(self.doc_id);
-        for id in &self.targets {
-            let mut p = params.clone();
-            p["id"] = json!(id);
-            p["coalesce_key"] = json!(key);
-            actions.push(Action::run(self.doc_id, "object.set_text", p));
-        }
+        let mut p = params.clone();
+        p["ids"] = json!(self.ids);
+        p["coalesce_key"] = json!(text_edit::session_key(self.doc_id));
+        actions.push(Action::run(self.doc_id, "object.set_text", p));
     }
 }
 
 #[allow(clippy::too_many_lines)]
-fn body(ui: &mut Ui, snap: &Snapshot, texts: &[(u64, &Text)], actions: &mut Vec<Action>) {
+fn body(
+    ui: &mut Ui,
+    words_edit: &mut Option<text_edit::WordsEdit>,
+    snap: &Snapshot,
+    texts: &[(u64, &Text)],
+    actions: &mut Vec<Action>,
+) {
     let tk = Tokens::of(ui.visuals());
     let send = Send::new(snap, texts);
     let doc_id = snap.doc_id;
@@ -317,7 +317,7 @@ fn body(ui: &mut Ui, snap: &Snapshot, texts: &[(u64, &Text)], actions: &mut Vec<
     let open_why = looking.then_some(LOOKING);
 
     if let [(id, t)] = texts {
-        words_row(ui, snap, *id, t, field_why, actions);
+        words_row(ui, words_edit, snap, *id, t, field_why, actions);
     }
 
     // Font: the families of this computer, as loaded so far.
@@ -359,7 +359,14 @@ fn body(ui: &mut Ui, snap: &Snapshot, texts: &[(u64, &Text)], actions: &mut Vec<
     }
 
     // Style: the styles of the one family the texts use.
-    let style_why = field_why.or_else(|| family.is_none().then_some(MIXED_FONTS));
+    // Another style of an installed family works even when this style is
+    // gone.
+    let family_here = family
+        .as_ref()
+        .is_some_and(|name| families.iter().any(|f| &f.name == name));
+    let style_why = open_why
+        .or_else(|| family.is_none().then_some(MIXED_FONTS))
+        .or_else(|| (!family_here).then_some(FONT_MISSING_FIELD));
     let styles: Vec<(String, String)> = family
         .as_ref()
         .and_then(|name| families.iter().find(|f| &f.name == name))
@@ -396,7 +403,16 @@ fn body(ui: &mut Ui, snap: &Snapshot, texts: &[(u64, &Text)], actions: &mut Vec<
     }
 
     // Size: works without the font too, it scales the saved letters.
+    // Texts that differ show an empty field: a typed value sets them all.
+    let mixed_card = |card: String, mixed: bool| {
+        if mixed {
+            format!("{card} {MIXED_CARD}")
+        } else {
+            card
+        }
+    };
     let size = texts[0].1.size_mm;
+    let size_mixed = common(texts.iter().map(|(_, t)| t.size_mm)).is_none();
     let size_card = if missing {
         format!(
             "{SIZE_CARD} {SIZE_MISSING_CARD} {}",
@@ -408,9 +424,9 @@ fn body(ui: &mut Ui, snap: &Snapshot, texts: &[(u64, &Text)], actions: &mut Vec<
     if let Some(v) = mm_row(
         ui,
         "Size",
-        &size_card,
+        &mixed_card(size_card, size_mixed),
         (doc_id, &ids, "size"),
-        size,
+        (size, size_mixed),
         Field::length()
             .positive()
             .range(*SIZE_MM.start(), *SIZE_MM.end()),
@@ -419,24 +435,32 @@ fn body(ui: &mut Ui, snap: &Snapshot, texts: &[(u64, &Text)], actions: &mut Vec<
         send.set(&json!({ "size_mm": v }), actions);
     }
     let spacing = texts[0].1.letter_spacing_mm;
+    let spacing_mixed = common(texts.iter().map(|(_, t)| t.letter_spacing_mm)).is_none();
     if let Some(v) = mm_row(
         ui,
         "Letter spacing",
-        &format!("{LETTER_SPACING_CARD} {}", calc::hint(Kind::Length)),
+        &mixed_card(
+            format!("{LETTER_SPACING_CARD} {}", calc::hint(Kind::Length)),
+            spacing_mixed,
+        ),
         (doc_id, &ids, "letter"),
-        spacing,
+        (spacing, spacing_mixed),
         Field::length(),
         field_why,
     ) {
         send.set(&json!({ "letter_spacing_mm": v }), actions);
     }
     let lines = texts[0].1.line_spacing;
+    let lines_mixed = common(texts.iter().map(|(_, t)| t.line_spacing)).is_none();
     let mut v = lines;
     let mut typed = false;
     blocks::row_dimmed(
         ui,
         "Line spacing",
-        &format!("{LINE_SPACING_CARD} {}", calc::hint(Kind::Plain)),
+        &mixed_card(
+            format!("{LINE_SPACING_CARD} {}", calc::hint(Kind::Plain)),
+            lines_mixed,
+        ),
         field_why,
         None,
         |ui| {
@@ -446,6 +470,7 @@ fn body(ui: &mut Ui, snap: &Snapshot, texts: &[(u64, &Text)], actions: &mut Vec<
                     .range(*LINE_SPACING.start(), *LINE_SPACING.end()),
             )
             .decimals(0, 2)
+            .mixed(lines_mixed)
             .width(ui.available_width());
             let (r, t) = calc::number(
                 ui,
@@ -458,7 +483,7 @@ fn body(ui: &mut Ui, snap: &Snapshot, texts: &[(u64, &Text)], actions: &mut Vec<
             r
         },
     );
-    if typed && v != lines {
+    if typed && (v != lines || lines_mixed) {
         send.set(&json!({ "line_spacing": v }), actions);
     }
 
@@ -595,7 +620,7 @@ fn mm_row(
     label: &str,
     card: &str,
     salt: (u64, &[u64], &str),
-    value: f64,
+    (value, mixed): (f64, bool),
     field: Field,
     why: Option<&str>,
 ) -> Option<f64> {
@@ -603,12 +628,16 @@ fn mm_row(
     let mut typed = false;
     blocks::row_dimmed(ui, label, card, why, None, |ui| {
         let w = ui.available_width() - unit_width(ui, "mm") - ui.spacing().item_spacing.x;
-        let spec = Number::new(field).decimals(0, 2).unit("mm").width(w);
+        let spec = Number::new(field)
+            .decimals(0, 2)
+            .unit("mm")
+            .mixed(mixed)
+            .width(w);
         let (r, t) = calc::number(ui, ("flatcraft-text", salt), why.is_none(), &mut v, &spec);
         typed = t;
         r
     });
-    (typed && v != value).then_some(v)
+    (typed && (v != value || mixed)).then_some(v)
 }
 
 /// How wide `unit` is after a field.
@@ -621,19 +650,12 @@ fn unit_width(ui: &Ui, unit: &str) -> f32 {
         .ceil()
 }
 
-/// An edit of the Words field: its undo key and the words it started
-/// from, while it has the keys.
-#[derive(Clone)]
-struct WordsEdit {
-    key: String,
-    start: String,
-}
-
 /// The Words field of the one text `id`: several lines, the same words
 /// as on the mat. Its edits while it has the keys are one undo step. Left
 /// with nothing to draw, the text is removed in that step, as on the mat.
 fn words_row(
     ui: &mut Ui,
+    edit: &mut Option<text_edit::WordsEdit>,
     snap: &Snapshot,
     id: u64,
     t: &Text,
@@ -693,37 +715,31 @@ fn words_row(
         .inner;
     set_name(ui, &r, WORDS);
     groups::card(&r, WORDS, WORDS_CARD, why, false);
-    let state = egui::Id::unique(("flatcraft-text-words-edit", doc_id, id));
-    let ctx = ui.ctx().clone();
-    if r.gained_focus() {
-        let e = WordsEdit {
+    // The edit lives in Prepare's state: it ends first in a frame where
+    // the field has no keys, however it went away.
+    if r.has_focus() && edit.as_ref().is_none_or(|e| e.field != edit_id) {
+        *edit = Some(text_edit::WordsEdit {
+            doc_id,
+            id,
+            field: edit_id,
             key: text_edit::session_key(doc_id),
             start: t.string.clone(),
-        };
-        ctx.data_mut(|d| d.insert_temp(state, e));
+            words: t.string.clone(),
+            font: t.font.clone(),
+            fonts: snap.fonts.clone(),
+            shared: None,
+        });
     }
-    let edit = ctx.data(|d| d.get_temp::<WordsEdit>(state));
-    if r.changed()
-        && let Some(e) = &edit
-    {
-        actions.push(Action::run(
-            doc_id,
-            "object.set_text",
-            json!({ "id": id, "text": words, "coalesce_key": e.key }),
-        ));
-    }
-    if r.lost_focus() {
-        ctx.data_mut(|d| d.remove::<WordsEdit>(state));
-        if let Some(e) = edit {
-            text_edit::finish_words(
-                snap,
-                id,
-                &words,
-                &t.missing_chars,
-                &e.key,
-                &e.start,
-                actions,
-            );
+    if let Some(e) = edit.as_mut().filter(|e| e.field == edit_id) {
+        e.shared = text_edit::shared(snap, Some(id));
+        e.font = t.font.clone();
+        if r.changed() {
+            e.words.clone_from(&words);
+            actions.push(Action::run(
+                doc_id,
+                "object.set_text",
+                json!({ "id": id, "text": words, "coalesce_key": e.key }),
+            ));
         }
     }
 }

@@ -1318,15 +1318,12 @@ pub const THIN_SLIVERS_AND_STRIPS_HINT: &str = "A filled sliver is thinner than 
 /// to edit its shapes (a linked outline): without Edit shapes.
 pub const THIN_SLIVERS_AND_STRIPS_HINT_PLAIN: &str = "A filled sliver is thinner than half the blade offset: both of its edges lie inside the swing of the blade tip, so the knife cannot follow them and leaves it out. Make such shapes wider in your drawing app, or give them a stroke: a stroked thin shape is cut once, along its middle. A shape can also be thin in one place only, like a narrow bridge between two wide parts: that bridge is left out too. A strip between two separate shapes is different: both of its edges are cut, but it is so thin that it may tear when you weed or lift the piece. Move those shapes apart in your drawing app.";
 
-/// The hint of [`Code::ThinSlivers`] for a text: its letters are made
-/// in FlatCraft, so the advice is about the text's own settings.
-pub const THIN_TEXT_SLIVERS_HINT: &str = "Parts of these letters are so thin that both of their edges lie inside the swing of the blade tip, so the knife cannot follow them and leaves them out. Make the text bigger or pick a bolder style. For a pen, draw it as a Centre line.";
-
-/// [`THIN_STRIPS_HINT`] for a text.
-pub const THIN_TEXT_STRIPS_HINT: &str = "Both edges of such a strip are cut, but it is so thin that it may tear when you weed or lift the letters. Make the text bigger or pick a bolder style. For a strip between two letters, more letter spacing or line spacing helps too.";
-
-/// [`THIN_SLIVERS_AND_STRIPS_HINT`] for a text.
-pub const THIN_TEXT_SLIVERS_AND_STRIPS_HINT: &str = "Parts of these letters are so thin that the knife cannot follow both of their edges and leaves them out, and some strips are so thin that they may tear when you weed or lift the letters. Make the text bigger or pick a bolder style. For a strip between two letters, more letter spacing or line spacing helps too. For a pen, draw the text as a Centre line.";
+/// [`THIN_STRIPS_HINT`] for a text: its letters are made in FlatCraft,
+/// so the advice is about the text's own settings. A text's strips lie
+/// between its letters or lines ([`thin_strips`] takes a letter with its
+/// holes as one shape). A text has no slivers: its paths are strokes,
+/// cut along their middle, so it needs no hint of its own for them.
+pub const THIN_TEXT_STRIPS_HINT: &str = "Both edges of such a strip are cut, but it is so thin that it may tear when you weed or lift the letters. Give the letters more room: more letter spacing or line spacing, or a bigger size.";
 
 /// Whether the window can go inside `o` to edit its shapes, as
 /// `commands::shapes::target` allows: not a test pattern, not a linked
@@ -1359,6 +1356,7 @@ fn object_strips(input: &JobInput, o: &JobObject, limits: &Limits) -> usize {
         o.keep,
         limits.tolerance_mm,
         limits.min_feature_mm,
+        o.text,
     )
 }
 
@@ -1399,12 +1397,7 @@ fn thin_slivers(
     let (text, hint) = match (sliver_text, strip_text) {
         // A text's letters are changed in its own settings, not in a
         // drawing app or as shapes.
-        (Some(sliver), Some(strip)) if o.text => (
-            format!("{sliver} {strip}"),
-            THIN_TEXT_SLIVERS_AND_STRIPS_HINT,
-        ),
         (None, Some(strip)) if o.text => (strip, THIN_TEXT_STRIPS_HINT),
-        (sliver, None) if o.text => (sliver.unwrap_or_default(), THIN_TEXT_SLIVERS_HINT),
         (Some(sliver), Some(strip)) => (
             format!("{sliver} {strip}"),
             if edit {
@@ -1471,12 +1464,19 @@ fn thin_slivers(
 /// (a shape lies between the two) is no strip, asked of a grid of all segments
 /// built once. In all about O(V + R + P * (points of a pair) + K * m),
 /// m the lines over one point: a few for a trace.
+///
+/// With `by_shape` (a text, whose source writes every ring as its own
+/// path), the rings are first grouped into shapes: an outer ring with the
+/// holes it holds is one shape, so a letter's own stroke (the ring of an
+/// O around its counter) is never a strip between shapes, as for a letter
+/// imported as one path. Strips between letters or lines still count.
 fn thin_strips(
     pieces: &[CutPiece],
     mode: CutMode,
     keep: KeepMode,
     tolerance: f64,
     limit: f64,
+    by_shape: bool,
 ) -> usize {
     if mode == CutMode::MergedOutline || !(limit.is_finite() && limit > tolerance.max(0.0)) {
         return 0;
@@ -1506,6 +1506,9 @@ fn thin_strips(
                 },
             ));
         }
+    }
+    if by_shape {
+        group_by_shape(&mut rings);
     }
     let sources = rings
         .iter()
@@ -1746,6 +1749,42 @@ fn weld_split(o: &JobObject, n: usize, limits: &Limits) -> Issue {
     }
 }
 
+/// Gives every ring of `rings` the source of its shape: an outer ring
+/// (inside an even number of rings) keeps a source of its own, a hole
+/// takes the one of the smallest ring around it. The rings do not cross.
+fn group_by_shape(rings: &mut [(usize, Lines)]) {
+    let n = rings.len();
+    let inside = |i: usize, k: usize| {
+        let p = rings[i].1.lines[0].0[0];
+        let ring = &rings[k].1.lines[0].0;
+        rings[k].1.bounds.contains(p)
+            && flatcraft_path::containment::point_in_ring(p, &ring[..ring.len() - 1]) == Some(true)
+    };
+    let area = |k: usize| rings[k].1.bounds.area();
+    let mut shape = vec![0; n];
+    let mut parent = vec![None; n];
+    let mut depth = vec![0; n];
+    for i in 0..n {
+        for k in (0..n).filter(|&k| k != i && inside(i, k)) {
+            depth[i] += 1;
+            if parent[i].is_none_or(|p: usize| area(k) < area(p)) {
+                parent[i] = Some(k);
+            }
+        }
+    }
+    // A fresh number per outer ring, past every path's own.
+    let base = rings.iter().map(|(s, _)| *s).max().unwrap_or(0) + 1;
+    for i in 0..n {
+        shape[i] = match parent[i] {
+            Some(p) if depth[i] % 2 == 1 => base + p,
+            _ => base + i,
+        };
+    }
+    for (r, s) in rings.iter_mut().zip(shape) {
+        r.0 = s;
+    }
+}
+
 /// The `thin_slivers` issue of an object the job does cut.
 pub(crate) fn thin_slivers_issue(
     input: &JobInput,
@@ -1764,6 +1803,7 @@ pub(crate) fn thin_slivers_issue(
             o.keep,
             limits.tolerance_mm,
             limits.min_feature_mm,
+            o.text,
         )
     };
     (slivers > 0 || strips > 0)

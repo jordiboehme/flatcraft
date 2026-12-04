@@ -351,7 +351,7 @@ pub fn panel(
     }
     // Only texts: their words and settings come right before Cut.
     if text::shows(snap, &ids) {
-        text::section(ui, snap, &ids, actions);
+        text::section(ui, &mut st.words_edit, snap, &ids, actions);
     }
     cut(ui, st, snap, actions);
     position(ui, st, snap, actions);

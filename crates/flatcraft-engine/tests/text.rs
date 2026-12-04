@@ -138,7 +138,7 @@ fn touching_letters_are_united_unless_join_is_off() {
     let joined = text(
         &mut s,
         "HH",
-        json!({ "size_mm": 10.0, "letter_spacing_mm": -3.0 }),
+        json!({ "size_mm": 10.0, "letter_spacing_mm": -2.5 }),
     );
     let apart = text(
         &mut s,
@@ -2314,8 +2314,18 @@ fn an_outline_follows_its_text() {
 fn a_thin_strip_in_a_text_is_not_told_to_use_edit_shapes() {
     let d = dirs();
     let mut s = text_session(&d);
-    // A 2 mm O: its ring is far thinner than the blade can cut well.
-    let id = text(&mut s, "O", json!({ "size_mm": 2.0 }));
+    // Two I's set so close that the sheet between them, in a stencil, is
+    // far thinner than the blade can cut well.
+    let id = text(
+        &mut s,
+        "II",
+        json!({ "size_mm": 20.0, "letter_spacing_mm": -2.5 }),
+    );
+    run(
+        &mut s,
+        "object.set_keep",
+        json!({ "ids": [id], "keep": "stencil" }),
+    );
     let all = run(&mut s, "document.check", json!({}));
     let found: Vec<&Value> = all["issues"]
         .as_array()
@@ -2343,23 +2353,84 @@ fn thin_hints(s: &mut Session) -> Vec<String> {
 
 #[test]
 fn thin_letters_get_advice_for_a_text() {
-    use flatcraft_engine::report::{
-        THIN_TEXT_SLIVERS_AND_STRIPS_HINT, THIN_TEXT_SLIVERS_HINT, THIN_TEXT_STRIPS_HINT,
-    };
-    let text_hints = [
-        THIN_TEXT_SLIVERS_HINT,
-        THIN_TEXT_STRIPS_HINT,
-        THIN_TEXT_SLIVERS_AND_STRIPS_HINT,
-    ];
-    for t in text_hints {
-        assert!(!t.contains("drawing app"), "{t}");
-        assert!(!t.contains("Edit shapes"), "{t}");
-        assert!(!t.contains('\u{2014}'), "{t}");
+    use flatcraft_engine::report::THIN_TEXT_STRIPS_HINT;
+    let t = THIN_TEXT_STRIPS_HINT;
+    assert!(!t.contains("drawing app"), "{t}");
+    assert!(!t.contains("Edit shapes"), "{t}");
+    assert!(!t.contains("bolder"), "{t}");
+    assert!(!t.contains('\u{2014}'), "{t}");
+    // A letter's own stroke around its counter is no strip between
+    // shapes: small default letters raise nothing.
+    for words in ["O", "e", "Hello", "Bag"] {
+        for size in [6.0, 8.0, 10.0] {
+            let d = dirs();
+            let mut s = text_session(&d);
+            text(&mut s, words, json!({ "size_mm": size }));
+            assert!(thin_hints(&mut s).is_empty(), "{words} at {size} mm");
+        }
     }
-    // An O whose ring is thinner than the smallest feature: a strip.
+    // Two letters set very close, without touching, in a stencil: the
+    // strip of sheet between them may tear.
     let d = dirs();
     let mut s = text_session(&d);
-    text(&mut s, "O", json!({ "size_mm": 6.0 }));
-    let hints = thin_hints(&mut s);
-    assert_eq!(hints, [THIN_TEXT_STRIPS_HINT]);
+    let id = text(
+        &mut s,
+        "II",
+        json!({ "size_mm": 20.0, "letter_spacing_mm": -3.0 }),
+    );
+    run(
+        &mut s,
+        "object.set_keep",
+        json!({ "ids": [id], "keep": "stencil" }),
+    );
+    assert_eq!(thin_hints(&mut s), [THIN_TEXT_STRIPS_HINT]);
+}
+
+#[test]
+fn several_texts_change_in_one_step_or_not_at_all() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let a = text(&mut s, "Hi", json!({}));
+    let b = text(&mut s, "Yo", json!({ "size_mm": 20.0 }));
+    let spacing = |s: &mut Session, id: u64| state_of(s, id)["text"]["letter_spacing_mm"].clone();
+    let before = s.doc().undo.undo_len();
+    // 12 mm is more than the 10 mm text allows: neither text changes.
+    let out = s.execute(
+        "object.set_text",
+        json!({ "ids": [a, b], "letter_spacing_mm": 12.0 }),
+        Origin::User,
+    );
+    assert!(out.is_err(), "{out:?}");
+    assert_eq!(spacing(&mut s, a), 0.0);
+    assert_eq!(spacing(&mut s, b), 0.0);
+    assert_eq!(s.doc().undo.undo_len(), before);
+    // Both change in one step; a second edit with the same key joins it.
+    let key = json!("k");
+    run(
+        &mut s,
+        "object.set_text",
+        json!({ "ids": [a, b], "size_mm": 15.0, "coalesce_key": key }),
+    );
+    run(
+        &mut s,
+        "object.set_text",
+        json!({ "ids": [b, a], "size_mm": 16.0, "coalesce_key": key }),
+    );
+    for id in [a, b] {
+        assert_eq!(state_of(&mut s, id)["text"]["size_mm"], 16.0);
+    }
+    assert_eq!(s.doc().undo.undo_len(), before + 1);
+    // One of id and ids.
+    assert!(
+        s.execute("object.set_text", json!({ "size_mm": 15.0 }), Origin::User)
+            .is_err()
+    );
+    assert!(
+        s.execute(
+            "object.set_text",
+            json!({ "id": a, "ids": [b], "size_mm": 15.0 }),
+            Origin::User
+        )
+        .is_err()
+    );
 }

@@ -512,6 +512,9 @@ pub struct PrepareState {
     /// The faint drawing of the selected texts, laid out once per change
     /// (`super::text_edit::draw_selected`).
     pub text_preview: super::text_edit::Preview,
+    /// The open edit of the inspector's Words field, ended first in the
+    /// frame once the field has no keys (`super::text_edit::end_words_edit`).
+    pub words_edit: Option<super::text_edit::WordsEdit>,
     /// What a frame resize prepared when it began, for its document,
     /// group and revision: each frame of the drag only lays the members
     /// out again (see `Snapshot::frame_preview`).
@@ -726,6 +729,7 @@ impl Default for PrepareState {
             text_tool: false,
             typing: None,
             text_preview: Default::default(),
+            words_edit: None,
             frame_prepared: None,
             copy_prepared: None,
         }

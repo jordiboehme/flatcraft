@@ -244,6 +244,9 @@ pub fn click(ui: &Ui, resp: &Response) -> bool {
 
 // ---------------------------------------------------------------- the field
 
+/// What an empty field of a mixed selection shows.
+pub const MIXED: &str = "Mixed";
+
 /// What a number field takes and how it shows its value.
 #[derive(Debug, Clone, Copy)]
 pub struct Number<'a> {
@@ -257,6 +260,9 @@ pub struct Number<'a> {
     pub hex: Option<usize>,
     /// A value outside the range is clamped into it instead of refused.
     pub clamp: bool,
+    /// The selected things have different values: the field is empty
+    /// (with "Mixed" in it, dimmed), and any typed value is a change.
+    pub mixed: bool,
 }
 
 impl<'a> Number<'a> {
@@ -268,6 +274,7 @@ impl<'a> Number<'a> {
             width: 48.0,
             hex: None,
             clamp: false,
+            mixed: false,
         }
     }
 
@@ -294,6 +301,12 @@ impl<'a> Number<'a> {
 
     pub const fn clamp(mut self) -> Self {
         self.clamp = true;
+        self
+    }
+
+    /// See [`Number::mixed`].
+    pub const fn mixed(mut self, mixed: bool) -> Self {
+        self.mixed = mixed;
         self
     }
 
@@ -412,7 +425,11 @@ pub fn number_seen<T: Numeric>(
     let ctx = ui.ctx().clone();
     let pass = ctx.cumulative_pass_nr();
     let current = value.to_f64();
-    let shown = spec.show(current);
+    let shown = if spec.mixed {
+        String::new()
+    } else {
+        spec.show(current)
+    };
     let edit_key = id.with("edit");
     // An edit of a field that was not drawn last pass is over.
     let mut edit = ctx
@@ -435,17 +452,18 @@ pub fn number_seen<T: Numeric>(
     let resp = ui
         .horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = metrics::SPACE_4;
-            let r = ui.add_enabled(
-                enabled,
-                egui::TextEdit::singleline(&mut text)
-                    .id(id)
-                    .margin(egui::Margin::symmetric(
-                        metrics::FIELD_MARGIN.x as i8,
-                        metrics::FIELD_MARGIN.y as i8,
-                    ))
-                    .desired_width(width)
-                    .min_size(egui::vec2(width, 0.0)),
-            );
+            let mut field = egui::TextEdit::singleline(&mut text)
+                .id(id)
+                .margin(egui::Margin::symmetric(
+                    metrics::FIELD_MARGIN.x as i8,
+                    metrics::FIELD_MARGIN.y as i8,
+                ))
+                .desired_width(width)
+                .min_size(egui::vec2(width, 0.0));
+            if spec.mixed {
+                field = field.hint_text(MIXED);
+            }
+            let r = ui.add_enabled(enabled, field);
             if !spec.unit.is_empty() {
                 ui.label(egui::RichText::new(spec.unit).weak());
             }
@@ -478,7 +496,7 @@ pub fn number_seen<T: Numeric>(
                 Ok((raw, v)) => {
                     seen(raw);
                     *value = T::from_f64(v);
-                    changed = value.to_f64() != current;
+                    changed = value.to_f64() != current || spec.mixed;
                     set_message(&ctx, id, None);
                 }
                 Err(msg) if enter && enabled => {

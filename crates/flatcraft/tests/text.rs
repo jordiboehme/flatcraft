@@ -1824,8 +1824,8 @@ fn several_texts_share_their_settings() {
     for id in [a, b] {
         assert_eq!(object_of(&s, id).text.unwrap().size_mm, 15.0);
     }
-    // One step per text: an undo key joins the steps of one text only.
-    assert_eq!(undo_len(&s), before + 2);
+    // One command for both: one step to undo.
+    assert_eq!(undo_len(&s), before + 1);
     // Different fonts: Style waits for one font.
     run(
         &s,
@@ -1836,4 +1836,183 @@ fn several_texts_share_their_settings() {
     assert!(panel_disabled(&mut h, "Style"));
     assert!(hover_says(&mut h, "Style", section::MIXED_FONTS));
     assert!(!panel_disabled(&mut h, "Font"));
+}
+
+#[test]
+fn a_typed_value_sets_texts_that_differ() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let a = make_text(&s, "Hi", 50.0, 40.0, json!({}));
+    let b = make_text(&s, "Yo", 50.0, 80.0, json!({ "size_mm": 20.0 }));
+    select(&s, &[a, b]);
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    assert!(hover_says(&mut h, "Size", section::MIXED_CARD));
+    // The first one's value: still a change for the other.
+    let before = undo_len(&s);
+    type_in_panel(&mut h, "Size", "10");
+    settle(&mut h);
+    for id in [a, b] {
+        assert_eq!(object_of(&s, id).text.unwrap().size_mm, 10.0);
+    }
+    assert_eq!(undo_len(&s), before + 1);
+}
+
+/// Empties the Words field (Cmd+A, then `with`).
+fn words_to(h: &mut AppHarness, with: Option<&str>) {
+    panel_node(h, "Words").click();
+    h.run_plan();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_plan();
+    match with {
+        Some(t) => type_str(h, t),
+        None => {
+            h.key_press(Key::Backspace);
+            h.run_plan();
+        }
+    }
+    settle(h);
+}
+
+#[test]
+fn emptied_words_remove_the_text_in_one_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    make_text(&s, "Hi", 50.0, 40.0, json!({}));
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    let before = undo_len(&s);
+    words_to(&mut h, None);
+    assert_eq!(texts(&s).len(), 1, "kept while the field has the keys");
+    panel_node(&mut h, "Line spacing").click();
+    settle(&mut h);
+    assert!(texts(&s).is_empty());
+    assert_eq!(undo_len(&s), before + 1);
+    h.get_by_label("Undo").click();
+    settle(&mut h);
+    assert_eq!(text_of(&s)["text"], "Hi");
+}
+
+#[test]
+fn words_of_only_missing_letters_remove_the_text_and_name_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    make_text(&s, "Hi", 50.0, 40.0, json!({}));
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    words_to(&mut h, Some("ש"));
+    panel_node(&mut h, "Line spacing").click();
+    settle(&mut h);
+    assert!(texts(&s).is_empty());
+    let note = missing_note(&['ש']);
+    assert!(toasts(&h).contains(&note), "{:?}", toasts(&h));
+}
+
+#[test]
+fn an_emptied_linked_text_gets_its_words_back_from_the_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let id = make_text(&s, "Hi", 50.0, 40.0, json!({}));
+    linked_copies(&s, id, 1);
+    select(&s, &[id]);
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    words_to(&mut h, None);
+    panel_node(&mut h, "Line spacing").click();
+    settle(&mut h);
+    assert_eq!(texts(&s).len(), 2);
+    assert!(texts(&s).iter().all(|t| t["text"]["text"] == "Hi"));
+    assert!(
+        toasts(&h).contains(&flatcraft::ui::text_edit::KEPT_LINKED.to_string()),
+        "{:?}",
+        toasts(&h)
+    );
+}
+
+#[test]
+fn emptied_words_go_when_the_selection_changes_without_a_click() {
+    // Spaces, and a zero-width space that draws nothing either.
+    for words in [None, Some("\u{200B}")] {
+        let dir = tempfile::tempdir().unwrap();
+        let s = text_session(&dir);
+        make_text(&s, "Hi", 50.0, 40.0, json!({}));
+        let (mut h, _) = rig(&dir, s.clone());
+        settle(&mut h);
+        words_to(&mut h, words);
+        assert_eq!(texts(&s).len(), 1);
+        // An agent selects nothing: the field is gone without a click.
+        select_none(&s);
+        settle(&mut h);
+        assert!(texts(&s).is_empty(), "{words:?}: no blank text is left");
+        assert!(app(&h).ui.prepare.words_edit.is_none());
+    }
+}
+
+/// The faint letter outlines painted last frame, and their bounds.
+fn faint_paths(h: &AppHarness) -> (usize, egui::Rect) {
+    let ink = egui::epaint::ColorMode::Solid(flatcraft::ui::text_edit::letter_ink(&app(h).tokens));
+    let mut n = 0;
+    let mut r = egui::Rect::NOTHING;
+    for sh in painted(h) {
+        if let egui::Shape::Path(p) = sh
+            && p.stroke.color == ink
+        {
+            n += 1;
+            for q in &p.points {
+                r.extend_with(*q);
+            }
+        }
+    }
+    (n, r)
+}
+
+#[test]
+fn the_preview_follows_changes_and_needs_the_font() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let id = make_text(
+        &s,
+        "Hi",
+        50.0,
+        40.0,
+        json!({ "draw": "centre_line", "size_mm": 20.0 }),
+    );
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    let (n, r) = faint_paths(&h);
+    assert!(n >= 2);
+    // A new size while it stays selected: the outline grows.
+    run(&s, "object.set_text", json!({ "id": id, "size_mm": 30.0 }));
+    settle(&mut h);
+    let (_, bigger) = faint_paths(&h);
+    assert!(bigger.height() > r.height() * 1.3, "{bigger:?} {r:?}");
+    // More words: more letters.
+    run(&s, "object.set_text", json!({ "id": id, "text": "Hil" }));
+    settle(&mut h);
+    assert!(faint_paths(&h).0 > n);
+    // Hidden: nothing.
+    run(
+        &s,
+        "object.set_visible",
+        json!({ "ids": [id], "visible": false }),
+    );
+    settle(&mut h);
+    assert_eq!(faint_paths(&h).0, 0);
+    run(
+        &s,
+        "object.set_visible",
+        json!({ "ids": [id], "visible": true }),
+    );
+    // Without its font: nothing either.
+    let mono = make_text(
+        &s,
+        "Hi",
+        50.0,
+        120.0,
+        json!({ "draw": "centre_line", "font": { "postscript_name": "IBMPlexMonoVar-Bold" } }),
+    );
+    s.lock().unwrap().set_fonts(FontLibrary::shipped());
+    select(&s, &[mono]);
+    settle(&mut h);
+    assert_eq!(faint_paths(&h).0, 0);
 }
