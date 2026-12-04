@@ -322,7 +322,7 @@ pub fn dot_colour(d: Dot, t: &Tokens) -> Color32 {
 /// Paints `text` on one line, at most `width` wide (cut short with "..."),
 /// vertically centred on `at` and aligned at its x as `align` says.
 /// Returns the painted rect.
-fn one_line(
+pub(crate) fn one_line(
     p: &egui::Painter,
     text: &str,
     font: FontId,

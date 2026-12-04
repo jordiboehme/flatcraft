@@ -39,6 +39,11 @@ pub const ROW_GAP: f32 = ROW - CONTROL;
 /// The tallest a field of several lines grows (the Text section's
 /// Words) before it scrolls: four rows.
 pub const LINES_FIELD_MAX_H: f32 = 4.0 * ROW;
+/// The font picker: as wide as a side panel's content, its list ten rows
+/// high, each family's name drawn in its own letters at this size.
+pub const FONT_PICKER_W: f32 = RIGHT_PANEL_W - 2.0 * PANEL_PAD_X;
+pub const FONT_LIST_H: f32 = 10.0 * ROW;
+pub const FONT_NAME: f32 = TEXT_TITLE;
 /// A compact icon button (a panel's small actions, the Objects toggles).
 pub const ICON_BUTTON: f32 = 22.0;
 /// A section header in a panel.

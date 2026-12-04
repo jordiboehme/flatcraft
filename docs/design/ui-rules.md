@@ -14,6 +14,7 @@ shape of the lock or a caret) may keep a local constant next to its drawing.
 | `ROW` | 28 pt | Pitch of a panel row (a control plus the gap to the next row). |
 | `CONTROL` | 24 pt | A field, list or button in a panel row. |
 | `LINES_FIELD_MAX_H` | 112 pt | Most height of a field of several lines (a text's Words); longer content scrolls inside it. |
+| `FONT_PICKER_W` / `FONT_LIST_H` / `FONT_NAME` | 272 / 280 / 16 pt | The font picker: its width, its list (ten rows) and the size of the family names drawn in their own letters. |
 | `ROW_GAP` | 4 pt | Room between the controls of two rows (`ROW - CONTROL`). |
 | `ICON_BUTTON` | 22 pt | Compact icon button (panel actions, Objects toggles, collapse). |
 | `SECTION_HEADER` / `SUB_HEADER` | 28 / 24 pt | Section header / its Advanced part. |

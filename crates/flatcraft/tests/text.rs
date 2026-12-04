@@ -2016,3 +2016,160 @@ fn the_preview_follows_changes_and_needs_the_font() {
     settle(&mut h);
     assert_eq!(faint_paths(&h).0, 0);
 }
+
+// ------------------------------------------------------------- font picker
+
+use flatcraft::ui::inspector::font_picker;
+
+/// Opens the font picker from the Font row of the Text section.
+fn open_picker(h: &mut AppHarness) {
+    panel_node(h, "Font").click();
+    h.run_plan();
+    assert!(
+        egui::Popup::is_id_open(&h.ctx, font_picker::popup_id()),
+        "the picker opens"
+    );
+}
+
+/// The families the open picker lists in view, in its order.
+fn listed(h: &AppHarness) -> Vec<String> {
+    h.query_all_by_role(Role::ListBoxOption)
+        .filter_map(|n| n.accesskit_node().label())
+        .collect()
+}
+
+/// Frames until the picker drew every row in view in its own letters.
+fn draw_rows(h: &mut AppHarness) {
+    for _ in 0..50 {
+        h.step();
+    }
+    h.run_plan();
+}
+
+#[test]
+fn the_picker_filters_single_line_fonts() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    make_text(&s, "Hello", 50.0, 40.0, json!({}));
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    open_picker(&mut h);
+    assert_eq!(listed(&h).len(), 5, "{:?}", listed(&h));
+    // Opening the picker starts the scan of the session.
+    h.step();
+    assert!(s.lock().unwrap().font_scan_now().is_some(), "the scan runs");
+    let switch = h.get_by_label(font_picker::SINGLE_LINE_LABEL);
+    switch.click();
+    let scanned = s.clone();
+    wait_until(&mut h, move |_| {
+        !scanned
+            .lock()
+            .unwrap()
+            .font_scan_now()
+            .is_some_and(|sc| sc.is_done())
+    });
+    h.run_plan();
+    assert!(egui::Popup::is_id_open(&h.ctx, font_picker::popup_id()));
+    assert_eq!(listed(&h), ["Relief SingleLine CAD"]);
+    // Off again: every family.
+    h.get_by_label(font_picker::SINGLE_LINE_LABEL).click();
+    h.run_plan();
+    assert_eq!(listed(&h).len(), 5, "{:?}", listed(&h));
+}
+
+#[test]
+fn the_picker_searches() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    make_text(&s, "Hello", 50.0, 40.0, json!({}));
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    open_picker(&mut h);
+    h.get_by_label(font_picker::SEARCH).click();
+    h.run_plan();
+    type_str(&mut h, "heb");
+    h.run_plan();
+    assert_eq!(listed(&h), [HEBREW]);
+    // Capital letters do not matter.
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    type_str(&mut h, "PLEX SANS A");
+    h.run_plan();
+    assert_eq!(listed(&h), ["IBM Plex Sans Arabic"]);
+    // Esc closes the picker and keeps the text selected.
+    h.key_press(Key::Escape);
+    h.run_plan();
+    assert!(!egui::Popup::is_id_open(&h.ctx, font_picker::popup_id()));
+    assert_eq!(in_panel(&h, section::NAME).len(), 1);
+}
+
+#[test]
+fn the_picker_says_it_is_looking() {
+    use flatcraft::ui::text_edit::LOOKING;
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    make_text(&s, "Hello", 50.0, 40.0, json!({}));
+    let (release, wait) = std::sync::mpsc::channel();
+    s.lock().unwrap().set_fonts(FontLibrary::loading_until(
+        vec![testing::fixture_font("IBMPlexSansHebrew-Regular.ttf")],
+        wait,
+    ));
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    open_picker(&mut h);
+    assert!(h.query_by_label(LOOKING).is_some(), "{:?}", listed(&h));
+    assert!(!listed(&h).iter().any(|f| f == HEBREW));
+    release.send(()).unwrap();
+    for _ in 0..400 {
+        if listed(&h).iter().any(|f| f == HEBREW) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+    assert!(listed(&h).iter().any(|f| f == HEBREW), "{:?}", listed(&h));
+    assert!(h.query_by_label(LOOKING).is_none());
+}
+
+#[test]
+fn picking_a_family_keeps_the_weight() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    make_text(&s, "Hello", 50.0, 40.0, json!({}));
+    assert_eq!(text_of(&s)["font"]["style"], "SemiBold");
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    let before = undo_len(&s);
+    open_picker(&mut h);
+    let row = h.get_by_label("IBM Plex Mono Var").rect().center();
+    click_at(&mut h, row);
+    settle(&mut h);
+    assert_eq!(text_of(&s)["font"]["family"], "IBM Plex Mono Var");
+    assert_eq!(text_of(&s)["font"]["style"], "SemiBold");
+    assert_eq!(undo_len(&s), before + 1);
+    assert!(!egui::Popup::is_id_open(&h.ctx, font_picker::popup_id()));
+}
+
+#[test]
+fn rows_are_rendered_only_in_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    make_text(&s, "Hello", 50.0, 40.0, json!({}));
+    let names: Vec<String> = (1..=40).map(|n| format!("Test Font {n:02}")).collect();
+    s.lock().unwrap().set_fonts(FontLibrary::fixed_copies(
+        testing::fixture_font("IBMPlexSansHebrew-Regular.ttf"),
+        &names,
+    ));
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    let before = font_picker::textures_made(&h.ctx);
+    open_picker(&mut h);
+    draw_rows(&mut h);
+    let rows = listed(&h).len();
+    assert!((8..20).contains(&rows), "{rows} rows in view");
+    let made = font_picker::textures_made(&h.ctx) - before;
+    assert!(made >= rows - 2, "{made} names drawn for {rows} rows");
+    assert!(made <= rows + 2, "{made} names drawn for {rows} rows");
+    // Drawn again: nothing new.
+    draw_rows(&mut h);
+    assert_eq!(font_picker::textures_made(&h.ctx) - before, made);
+}

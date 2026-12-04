@@ -24,6 +24,7 @@ use super::super::text_edit::{self, LOOKING};
 use super::super::theme::Tokens;
 use super::super::{Action, groups, metrics, tools};
 use super::blocks;
+use super::font_picker;
 use super::job;
 
 pub use super::super::text_edit::missing_note;
@@ -70,7 +71,8 @@ pub const CONVERT: &str = "Convert to paths";
 /// The rows' cards.
 pub const WORDS_CARD: &str =
     "The words of the text. Enter starts a new line. You can also type on the mat.";
-pub const FONT_CARD: &str = "Every font installed on this computer.";
+pub const FONT_CARD: &str =
+    "Every font installed on this computer. Each name is drawn in its own letters.";
 pub const STYLE_CARD: &str = "The weights and styles of this font, like Bold or Italic.";
 pub const SIZE_CARD: &str = "The height of the capital letters, in millimetres.";
 pub const LETTER_SPACING_CARD: &str =
@@ -320,42 +322,21 @@ fn body(
         words_row(ui, words_edit, snap, *id, t, field_why, actions);
     }
 
-    // Font: the families of this computer, as loaded so far.
+    // Font: the picker of the families of this computer, as loaded so
+    // far, each name in its own letters.
     let families = snap.fonts.families_now();
     let family = common(texts.iter().map(|(_, t)| t.font.family.clone()));
-    let names: Vec<(String, String)> = families
-        .iter()
-        .map(|f| (f.name.clone(), f.name.clone()))
-        .collect();
     let mut picked = None;
     blocks::row_dimmed(ui, "Font", FONT_CARD, open_why, None, |ui| {
-        let (r, p) = job::combo(
-            ui,
-            "text-font",
-            family.as_deref().unwrap_or("Mixed"),
-            &names,
-            &[],
-            family.as_ref(),
-            family.as_ref(),
-            open_why.is_none(),
-        );
-        picked = p;
-        r
+        ui.add_enabled_ui(open_why.is_none(), |ui| {
+            font_picker::show(ui, snap, &texts[0].1.font, family.is_none(), &mut picked)
+        })
+        .inner
     });
-    if let Some(name) = picked
-        && let Some(f) = families.iter().find(|f| f.name == name)
+    if let Some(font) = picked
+        && common(texts.iter().map(|(_, t)| &t.font)) != Some(&font)
     {
-        // The style it had, when the new family has it.
-        let style = common(texts.iter().map(|(_, t)| t.font.style.clone()));
-        let entry = f
-            .styles
-            .iter()
-            .find(|s| Some(&s.id.style) == style.as_ref())
-            .or_else(|| f.styles.iter().find(|s| s.id.style == "Regular"))
-            .or_else(|| f.styles.first());
-        if let Some(e) = entry {
-            send.set(&json!({ "font": font_param(&e.id) }), actions);
-        }
+        send.set(&json!({ "font": font_param(&font) }), actions);
     }
 
     // Style: the styles of the one family the texts use.

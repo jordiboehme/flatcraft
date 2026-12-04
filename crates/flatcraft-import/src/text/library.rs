@@ -169,6 +169,38 @@ impl FontLibrary {
         lib
     }
 
+    /// The shipped faces plus one copy of the font `bytes` per name of
+    /// `names`, each listed as a family of that name, ready at once: a
+    /// long font list for tests. A copy is found by its family and style;
+    /// its faces are those of `bytes`.
+    #[cfg(feature = "testing")]
+    pub fn fixed_copies(bytes: Vec<u8>, names: &[String]) -> Self {
+        let base = bytes_tier(vec![bytes]);
+        let mut entries = Vec::new();
+        for (n, name) in names.iter().enumerate() {
+            for e in &base.entries {
+                let mut style = e.style.clone();
+                style.id.family.clone_from(name);
+                style.id.postscript_name = format!("{}-{n}", style.id.postscript_name);
+                let mut h = DefaultHasher::new();
+                (e.key.0, n).hash(&mut h);
+                entries.push(Entry {
+                    style,
+                    face_postscript: String::new(),
+                    face: e.face,
+                    key: FaceKey(h.finish()),
+                });
+            }
+        }
+        Self::with(
+            Some(Arc::new(Tier {
+                db: base.db,
+                entries,
+            })),
+            None,
+        )
+    }
+
     /// Like [`shipped_and_system`](Self::shipped_and_system), but
     /// [`start_loading`](Self::start_loading) runs `load` in place of the
     /// system font load: the font files it returns become the rest.

@@ -12,6 +12,7 @@
 
 pub mod auto_group;
 pub mod blocks;
+pub mod font_picker;
 pub mod job;
 pub mod object;
 pub mod offset;

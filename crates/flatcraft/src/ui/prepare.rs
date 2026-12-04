@@ -1582,6 +1582,10 @@ pub struct Snapshot {
     pub fonts: flatcraft_import::text::library::FontLibrary,
     /// The settings a new text starts with (`Session::text_defaults`).
     pub text_defaults: flatcraft_engine::text::TextDefaults,
+    /// The session's single-line scan once something started it, with
+    /// how many styles it checked, of how many. The open font picker
+    /// starts it.
+    pub scan: Option<(usize, usize, Arc<flatcraft_engine::text::scan::Scan>)>,
 }
 
 /// The links between linked outlines and their sources in a snapshot,
@@ -2126,8 +2130,9 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     let cut_key: cutview::GeomKey;
     let wants_test_cut: bool;
     let cut_pending: Option<Result<Arc<CutGeometry>, JobInput>>;
+    let want_scan = super::inspector::font_picker::wants_scan(ctx);
     let mut snap = {
-        let s = lock(&app.session);
+        let mut s = lock(&app.session);
         open = s.docs.iter().map(|d| d.id()).collect();
         let st = s.doc();
         let doc_id = st.id();
@@ -2438,6 +2443,15 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             copy_badge,
             fonts: s.fonts(),
             text_defaults: s.text_defaults(),
+            scan: if want_scan {
+                Some(s.font_scan())
+            } else {
+                s.font_scan_now()
+            }
+            .map(|sc| {
+                let (done, of) = sc.progress();
+                (done, of, sc)
+            }),
         }
     };
     // The runner's jobs are read off the session lock, only when the
