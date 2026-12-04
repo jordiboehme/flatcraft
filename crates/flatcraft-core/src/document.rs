@@ -1126,8 +1126,9 @@ impl Document {
     /// Auto-arrange group keeps a single member and is removed only with
     /// none. An Auto-arrange group inside another one (a broken file)
     /// becomes a plain group. `turned` and `overflow` entries that are not
-    /// children of their group are dropped. A group whose id is also an
-    /// object's id is dropped. `next_id` stays past every id.
+    /// children of their group are dropped. An Auto-copy source that is no
+    /// child of its group becomes the group's first child. A group whose
+    /// id is also an object's id is dropped. `next_id` stays past every id.
     pub fn normalize_groups(&mut self) {
         if self.groups.is_empty() && self.objects.iter().all(|o| o.parent.is_none()) {
             return;
@@ -1210,7 +1211,13 @@ impl Document {
             }
             self.groups.retain(|g| g.id != lonely.0);
         }
-        // What an arrange stored keeps only the group's own children.
+        // What an arrange stored keeps only the group's own children, and
+        // an Auto-copy source that left falls to the first child.
+        let tree = self
+            .groups
+            .iter()
+            .any(|g| g.auto_arrange.as_ref().is_some_and(|a| a.copies.is_some()))
+            .then(|| self.tree());
         let parents: BTreeMap<ObjectId, Option<ObjectId>> = self
             .objects
             .iter()
@@ -1223,6 +1230,17 @@ impl Document {
                 let child = |c: &ObjectId| parents.get(c) == Some(&Some(id));
                 auto.turned.retain(child);
                 auto.overflow.retain(child);
+                if let Some(copies) = &mut auto.copies
+                    && !child(&copies.source)
+                {
+                    let first = tree
+                        .as_ref()
+                        .and_then(|t| t.children(Some(id)).first().copied());
+                    match first {
+                        Some(first) => copies.source = first,
+                        None => auto.copies = None,
+                    }
+                }
             }
         }
     }
@@ -1250,8 +1268,9 @@ impl Document {
 
     /// True if the group tree is sound: every parent exists, no loops,
     /// every plain group has 2 or more members and every Auto-arrange
-    /// group 1 or more, no Auto-arrange group inside another, `turned` and
-    /// `overflow` name only children of their group, no id is used twice.
+    /// group 1 or more, no Auto-arrange group inside another, `turned`,
+    /// `overflow` and an Auto-copy source name only children of their
+    /// group, no id is used twice.
     /// The engine mends the tree after every command and asserts this in
     /// debug builds.
     pub fn groups_valid(&self) -> bool {
@@ -1300,6 +1319,7 @@ fn is_true(b: &bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::auto_arrange::AutoCopies;
 
     fn doc_with(n: usize) -> (Document, Vec<ObjectId>) {
         let mut doc = Document::new(JobSettings::single(
@@ -1381,6 +1401,52 @@ mod tests {
         let auto = doc.group_node(g).unwrap().auto_arrange.as_ref().unwrap();
         assert_eq!(auto.turned, vec![a]);
         assert_eq!(auto.overflow, vec![b]);
+        assert!(doc.groups_valid());
+    }
+
+    #[test]
+    fn a_source_that_left_its_auto_copy_group_is_mended() {
+        let (mut doc, ids) = doc_with(5);
+        let (a, b, c, d, e) = (ids[0], ids[1], ids[2], ids[3], ids[4]);
+        let set_source = |doc: &mut Document, g: ObjectId, source: ObjectId| {
+            doc.group_node_mut(g)
+                .unwrap()
+                .auto_arrange
+                .as_mut()
+                .unwrap()
+                .copies = Some(AutoCopies {
+                source,
+                count: Some(3),
+            });
+        };
+        let source = |doc: &Document, g: ObjectId| {
+            doc.group_node(g)
+                .unwrap()
+                .auto_arrange
+                .as_ref()
+                .unwrap()
+                .copies
+                .unwrap()
+        };
+        let g = doc.group_auto(&[a, b], "Group 1".into(), AutoArrange::new(frame()));
+        set_source(&mut doc, g, c);
+        assert!(!doc.groups_valid());
+        doc.normalize_groups();
+        assert_eq!(
+            source(&doc, g),
+            AutoCopies {
+                source: a,
+                count: Some(3)
+            }
+        );
+        assert!(doc.groups_valid());
+
+        let p = doc.group(&[d, e], "Plain".into());
+        let h = doc.group_auto(&[c, p], "Group 2".into(), AutoArrange::new(frame()));
+        set_source(&mut doc, h, p);
+        assert!(doc.groups_valid());
+        doc.normalize_groups();
+        assert_eq!(source(&doc, h).source, p);
         assert!(doc.groups_valid());
     }
 

@@ -121,6 +121,22 @@ impl Down {
     }
 }
 
+/// The most units an Auto-copy group holds, the source included.
+pub const MAX_AUTO_COPIES: u32 = 500;
+
+/// What makes a group an Auto-copy group: the unit it copies and how many
+/// units it holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoCopies {
+    /// The unit the group copies: a direct child, an object or a nested
+    /// group.
+    pub source: ObjectId,
+    /// How many units the group holds, the source included, from 1 to
+    /// [`MAX_AUTO_COPIES`]. `None` means as many as fit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+}
+
 /// The Auto-arrange value of a group: its frame, its settings and what the
 /// last arrange worked out.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -139,12 +155,16 @@ pub struct AutoArrange {
     /// The units that do not fit, worked out at every arrange.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub overflow: Vec<ObjectId>,
+    /// Set for an Auto-copy group: the group fills its frame with linked
+    /// copies of one unit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copies: Option<AutoCopies>,
 }
 
 impl AutoArrange {
     /// A new Auto-arrange value for `frame`: Pack tight, Left, Top, the
     /// default spacing, turning allowed, around other objects, nothing
-    /// turned and nothing left over yet.
+    /// turned and nothing left over yet, no copies.
     pub fn new(frame: Rect) -> Self {
         Self {
             frame,
@@ -156,13 +176,15 @@ impl AutoArrange {
             around_others: true,
             turned: Vec::new(),
             overflow: Vec::new(),
+            copies: None,
         }
     }
 
     /// True when the value can be used: the frame is finite, at least
     /// [`MIN_FRAME_MM`] wide and high, its top-left within
-    /// [`MAX_FRAME_POS_MM`] of 0,0, and the spacing is finite and in
-    /// [`SPACING_MM`]. A project file with anything else is damaged.
+    /// [`MAX_FRAME_POS_MM`] of 0,0, the spacing is finite and in
+    /// [`SPACING_MM`], and a set copy count is from 1 to
+    /// [`MAX_AUTO_COPIES`]. A project file with anything else is damaged.
     pub fn is_valid(&self) -> bool {
         let f = self.frame;
         [f.x0, f.y0, f.x1, f.y1].iter().all(|v| v.is_finite())
@@ -172,6 +194,9 @@ impl AutoArrange {
             && f.height() >= MIN_FRAME_MM
             && self.spacing_mm.is_finite()
             && SPACING_MM.contains(&self.spacing_mm)
+            && self
+                .copies
+                .is_none_or(|c| c.count.is_none_or(|n| (1..=MAX_AUTO_COPIES).contains(&n)))
     }
 }
 
@@ -227,5 +252,54 @@ mod tests {
         assert_eq!(v["down"], "spread");
         assert!(v.get("turned").is_none());
         assert_eq!(serde_json::from_value::<AutoArrange>(v).unwrap(), a);
+    }
+
+    #[test]
+    fn a_new_auto_arrange_makes_no_copies() {
+        assert!(
+            AutoArrange::new(Rect::new(0.0, 0.0, 100.0, 50.0))
+                .copies
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_count_must_be_from_1_to_500() {
+        let base = AutoArrange::new(Rect::new(0.0, 0.0, 100.0, 50.0));
+        let with = |count: Option<u32>| AutoArrange {
+            copies: Some(AutoCopies {
+                source: ObjectId(7),
+                count,
+            }),
+            ..base.clone()
+        };
+        assert!(!with(Some(0)).is_valid());
+        assert!(!with(Some(501)).is_valid());
+        assert!(with(Some(1)).is_valid());
+        assert!(with(Some(500)).is_valid());
+        assert!(with(None).is_valid());
+        assert_eq!(MAX_AUTO_COPIES, 500);
+    }
+
+    #[test]
+    fn copies_round_trip_through_json() {
+        let base = AutoArrange::new(Rect::new(1.0, 2.0, 3.0, 4.0));
+        let v = serde_json::to_value(&base).unwrap();
+        assert!(v.get("copies").is_none());
+        for (count, want) in [
+            (None, serde_json::json!({"source": 7})),
+            (Some(9), serde_json::json!({"source": 7, "count": 9})),
+        ] {
+            let a = AutoArrange {
+                copies: Some(AutoCopies {
+                    source: ObjectId(7),
+                    count,
+                }),
+                ..base.clone()
+            };
+            let v = serde_json::to_value(&a).unwrap();
+            assert_eq!(v["copies"], want);
+            assert_eq!(serde_json::from_value::<AutoArrange>(v).unwrap(), a);
+        }
     }
 }

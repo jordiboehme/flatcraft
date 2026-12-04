@@ -181,6 +181,22 @@ impl Tree {
                 .any(|g| g.auto_arrange.is_some() && self.ancestors(g.id).contains(&id))
     }
 
+    /// True when `id` is an Auto-copy group: an Auto-arrange group whose
+    /// value carries copies.
+    pub fn is_auto_copy(&self, id: ObjectId) -> bool {
+        self.group(id)
+            .and_then(|g| g.auto_arrange.as_ref())
+            .is_some_and(|a| a.copies.is_some())
+    }
+
+    /// The Auto-copy group `id` lies in, at any depth. Like
+    /// [`Tree::auto_of`], `id` itself does not count.
+    pub fn auto_copy_of(&self, id: ObjectId) -> Option<ObjectId> {
+        self.ancestors(id)
+            .into_iter()
+            .find(|g| self.is_auto_copy(*g))
+    }
+
     /// The objects of `id` in document order: the object itself, or every
     /// object in the group at any depth. Empty for an unknown id.
     pub fn leaves_of(&self, id: ObjectId) -> Vec<ObjectId> {

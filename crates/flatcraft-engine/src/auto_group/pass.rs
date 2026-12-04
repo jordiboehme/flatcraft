@@ -449,9 +449,9 @@ fn same_object(a: &Object, b: &Object) -> bool {
     same_shape(a, b) && a.transform == b.transform && a.visible == b.visible && a.cut == b.cut
 }
 
-/// True when the settings of `a` and `b` agree, apart from `turned` and
-/// `overflow` (which the pass writes itself).
-fn same_settings(a: &AutoArrange, b: &AutoArrange) -> bool {
+/// True when the settings of `a` and `b` agree, copies included, apart
+/// from `turned` and `overflow` (which the pass writes itself).
+pub(crate) fn same_settings(a: &AutoArrange, b: &AutoArrange) -> bool {
     let AutoArrange {
         frame,
         layout,
@@ -462,6 +462,7 @@ fn same_settings(a: &AutoArrange, b: &AutoArrange) -> bool {
         around_others,
         turned: _,
         overflow: _,
+        copies,
     } = a;
     *frame == b.frame
         && *layout == b.layout
@@ -470,6 +471,7 @@ fn same_settings(a: &AutoArrange, b: &AutoArrange) -> bool {
         && *spacing_mm == b.spacing_mm
         && *allow_turning == b.allow_turning
         && *around_others == b.around_others
+        && *copies == b.copies
 }
 
 /// True when closed rectangles `a` and `b` meet (touching counts).

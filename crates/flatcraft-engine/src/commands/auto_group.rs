@@ -293,6 +293,7 @@ fn run_auto_arrange(
         around_others: p.around_others,
         turned: Vec::new(),
         overflow: Vec::new(),
+        copies: None,
     };
     let (g, leaves) = match p.group_id {
         Some(raw) => {
