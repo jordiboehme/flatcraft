@@ -36,6 +36,8 @@ pub enum Landed {
     OffView,
     /// Off the mat, where Zoom to fit does not reach.
     OffMat,
+    /// Off the mat and all hidden, so Arrange once leaves them alone.
+    OffMatHidden,
 }
 
 /// The toast after a paste of `n` objects; for objects outside the view
@@ -52,8 +54,12 @@ pub fn pasted_text(n: usize, landed: Landed) -> String {
             format!("{text} {they} landed outside the view: Zoom to fit shows {them}.")
         }
         Landed::OffMat => format!(
-            "{text} {they} landed off the mat: Arrange once packs {them} onto the cutting area, or Undo takes {them} away."
+            "{text} {they} landed off the mat: Arrange once tries to pack {them} onto the cutting area, or Undo takes {them} away."
         ),
+        Landed::OffMatHidden => {
+            let are = if n == 1 { "is" } else { "are" };
+            format!("{text} {they} {are} hidden and landed off the mat: Undo takes {them} away.")
+        }
     }
 }
 

@@ -2084,7 +2084,7 @@ impl FlatCraftApp {
             .flatten()
             .filter_map(Value::as_u64)
             .collect();
-        let (revision, mat, arranged) = {
+        let (revision, mat, arranged, hidden) = {
             let s = lock(&self.session);
             let revision = s.doc_index(doc_id).ok().map(|i| s.docs[i].revision());
             let job = &s.doc().document.job;
@@ -2104,7 +2104,16 @@ impl FlatCraftApp {
                 tree.auto_of(flatcraft_core::document::ObjectId(*id))
                     .is_some()
             });
-            (revision, mat, arranged)
+            // Arrange once leaves hidden objects where they are.
+            let doc = &s.doc().document;
+            let hidden = result["objects"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+                .filter_map(|id| doc.get(flatcraft_core::document::ObjectId(id)))
+                .all(|o| !o.visible);
+            (revision, mat, arranged, hidden)
         };
         let p = &self.ui.prepare;
         let landed = match ["x0", "y0", "x1", "y1"].map(|k| b[k].as_f64()) {
@@ -2123,6 +2132,7 @@ impl FlatCraftApp {
                 } else {
                     match mat {
                         Some(m) if meets(m) => clipboard::Landed::OffView,
+                        Some(_) if hidden => clipboard::Landed::OffMatHidden,
                         Some(_) => clipboard::Landed::OffMat,
                         None => clipboard::Landed::InView,
                     }

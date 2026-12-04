@@ -2001,8 +2001,6 @@ pub const INSET_BAND_WARNING: &str = "Too close to the edge of an uncalibrated m
 /// Its card.
 pub const INSET_BAND_CARD: &str = "This mat is not calibrated yet, so FlatCraft keeps every cut 5 mm inside its printed grid. Something reaches into that strip, which is marked on the mat: move it 5 mm in from the grid's edge. Position and size in the ribbon, or a drag, does it.";
 
-/// Takes the snapshot. The lock is held only to copy what is needed;
-/// shapes that changed are rebuilt after it is released.
 /// The mat `m` as the canvas draws it, in app mm (0,0 the grid's 0,0).
 pub fn media_rect(m: &Media) -> kurbo::Rect {
     kurbo::Rect::new(
@@ -2013,6 +2011,8 @@ pub fn media_rect(m: &Media) -> kurbo::Rect {
     )
 }
 
+/// Takes the snapshot. The lock is held only to copy what is needed;
+/// shapes that changed are rebuilt after it is released.
 pub fn snapshot(app: &mut FlatCraftApp, ctx: &egui::Context) -> Snapshot {
     snapshot_with(app, ctx, false)
 }

@@ -634,7 +634,7 @@ fn a_paste_off_the_mat_never_promises_zoom_to_fit() {
     assert!(!want.contains("Zoom to fit"));
     assert_eq!(
         want,
-        "Pasted 1 object. It landed off the mat: Arrange once packs it onto the cutting area, or Undo takes it away."
+        "Pasted 1 object. It landed off the mat: Arrange once tries to pack it onto the cutting area, or Undo takes it away."
     );
     // What it promises is true: Arrange once packs the pasted object
     // (selected) onto the mat.
@@ -809,4 +809,38 @@ fn the_clipboard_keys_outside_prepare_say_to_switch() {
         .find(|t| t.text == clipboard::ONLY_IN_PREPARE)
         .expect("the notice");
     assert_eq!(t.kind, flatcraft::ui::toasts::ToastKind::Info);
+}
+
+#[test]
+fn hidden_objects_off_the_mat_name_only_undo() {
+    let (_d, s, mut h, id) = rig();
+    s.lock()
+        .unwrap()
+        .execute(
+            "object.set_visible",
+            serde_json::json!({ "ids": [id], "visible": false }),
+            flatcraft_engine::session::Origin::User,
+        )
+        .unwrap();
+    copy(&s, &[id]);
+    h.run_plan();
+    paste_with(&mut h, &s, serde_json::json!({ "at_mm": [3000.0, 3000.0] }));
+    h.run_plan();
+    let texts = toast_texts(&h);
+    let want = clipboard::pasted_text(1, Landed::OffMatHidden);
+    assert!(texts.contains(&want), "{texts:?}");
+    assert_eq!(
+        want,
+        "Pasted 1 object. It is hidden and landed off the mat: Undo takes it away."
+    );
+    assert_eq!(
+        clipboard::pasted_text(2, Landed::OffMatHidden),
+        "Pasted 2 objects. They are hidden and landed off the mat: Undo takes them away."
+    );
+    // Arrange once is dimmed for them, as the text implies.
+    let sn = snap(&mut h);
+    assert_eq!(
+        tools::by_act(tools::Act::ArrangeOnce).blocked(&sn),
+        Some(tools::ONLY_HIDDEN_SELECTED)
+    );
 }
