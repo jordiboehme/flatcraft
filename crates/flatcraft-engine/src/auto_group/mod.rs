@@ -95,7 +95,7 @@ const ARRANGE: Texts = Texts {
 
 const COPY: Texts = Texts {
     name: "Auto-copy group",
-    member_placed: "The Auto-copy group places this copy. Move the group, or drag the copy out of its frame.",
+    member_placed: "The Auto-copy group places this copy. Move the group, or take the copy out of the group.",
     no_turn: "An Auto-copy group places its copies itself. Turn or mirror one copy and they all follow.",
     holds_scale: "An Auto-copy group can only be scaled on its own. Select just the group, or one copy inside it.",
     overflow_only: "These copies don't fit their Auto-copy group. Make the frame bigger or set a smaller count.",
@@ -169,11 +169,19 @@ pub fn nesting_refusal(tree: &Tree, units: &[ObjectId], target: ObjectId) -> &'s
     )
 }
 
+/// Why copies inside an Auto-copy group cannot become an Auto-arrange
+/// group.
+pub const COPIES_NOT_ARRANGED: &str = "Copies inside an Auto-copy group cannot become an Auto-arrange group. Turn the group into a normal group first.";
+
 /// Why `units` cannot become (or join) a new Auto-arrange group because
-/// one of them lies in an auto group or holds one: the nesting refusal
-/// for the auto group the first such unit lies in, or for the units
-/// alone when none lies in one.
+/// one of them lies in an auto group or holds one:
+/// [`COPIES_NOT_ARRANGED`] when one lies in an Auto-copy group, else the
+/// nesting refusal for the auto group the first such unit lies in, or
+/// for the units alone when none lies in one.
 pub fn arrange_refusal(tree: &Tree, units: &[ObjectId]) -> &'static str {
+    if units.iter().any(|u| tree.auto_copy_of(*u).is_some()) {
+        return COPIES_NOT_ARRANGED;
+    }
     match units.iter().find_map(|u| tree.auto_of(*u)) {
         Some(target) => nesting_refusal(tree, units, target),
         None => nesting_text(false, units.iter().any(|u| holds_copy(tree, *u))),
@@ -260,9 +268,16 @@ pub fn overflow_note(kind: Kind, n: usize) -> String {
     }
 }
 
-/// The kind's `outside_frame` text with `n` filled in.
+/// The kind's `outside_frame` text with `n` filled in, in the singular
+/// for 1.
 pub fn outside_frame_note(kind: Kind, n: usize) -> String {
-    texts(kind).outside_frame.replace("{n}", &n.to_string())
+    match (kind, n) {
+        (Kind::Arrange, 1) => {
+            "1 object sat outside the frame. It stays there and is cut now.".into()
+        }
+        (Kind::Copy, 1) => "1 copy sat outside the frame. It stays there and is cut now.".into(),
+        _ => texts(kind).outside_frame.replace("{n}", &n.to_string()),
+    }
 }
 
 #[cfg(test)]
@@ -285,6 +300,28 @@ mod tests {
         assert_eq!(
             super::overflow_note(Copy, 3),
             "3 copies don't fit. Make the frame bigger or set a smaller count."
+        );
+    }
+
+    #[test]
+    fn the_outside_frame_note_counts() {
+        use super::Kind::{Arrange, Copy};
+        use super::outside_frame_note as note;
+        assert_eq!(
+            note(Arrange, 1),
+            "1 object sat outside the frame. It stays there and is cut now."
+        );
+        assert_eq!(
+            note(Arrange, 3),
+            "3 objects sat outside the frame. They stay there and are cut now."
+        );
+        assert_eq!(
+            note(Copy, 1),
+            "1 copy sat outside the frame. It stays there and is cut now."
+        );
+        assert_eq!(
+            note(Copy, 3),
+            "3 copies sat outside the frame. They stay there and are cut now."
         );
     }
 }

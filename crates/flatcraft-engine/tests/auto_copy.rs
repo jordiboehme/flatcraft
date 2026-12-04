@@ -2460,7 +2460,7 @@ fn nesting_names_the_kinds() {
     let copy = members(&s, g)[1];
     assert_eq!(
         refused(&mut s, "group.auto_arrange", json!({ "ids": [copy] })),
-        ONLY_OWN
+        flatcraft_engine::auto_group::COPIES_NOT_ARRANGED
     );
     run(&mut s, "object.copy", json!({ "ids": [g] }));
     assert_eq!(
@@ -2512,4 +2512,68 @@ fn a_broken_auto_copy_in_a_file_opens_as_a_plain_group() {
     );
     assert_eq!(members(&fresh, g), m);
     assert_eq!(transforms(&fresh), before);
+}
+
+#[test]
+fn a_plain_group_holding_an_auto_copy_group_gets_the_copy_texts() {
+    use flatcraft_engine::auto_group::{Kind, texts};
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let g = group_id(&copy_group(&mut s, a, FRAME, Some(3)));
+    let x = rect(&mut s, "x", 300.0, 200.0, 10.0, 10.0);
+    let plain = group_id(&run(&mut s, "object.group", json!({ "ids": [g, x] })));
+    let t = texts(Kind::Copy);
+    assert_eq!(
+        refused(
+            &mut s,
+            "object.rotate",
+            json!({ "ids": [plain], "degrees": 90.0 })
+        ),
+        t.no_turn
+    );
+    assert_eq!(
+        refused(
+            &mut s,
+            "object.scale",
+            json!({ "ids": [plain], "factor": 2.0 })
+        ),
+        t.holds_scale
+    );
+}
+
+#[test]
+/// The units of a selection come in document order, so the group made
+/// first (here the Auto-copy group) names the refusal, whatever order the
+/// ids are given in.
+fn a_selection_with_both_kinds_names_the_first() {
+    use flatcraft_engine::auto_group::{Kind, texts};
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let g = group_id(&copy_group(&mut s, a, FRAME, Some(3)));
+    let x = rect(&mut s, "x", 300.0, 200.0, 10.0, 10.0);
+    let y = rect(&mut s, "y", 320.0, 200.0, 10.0, 10.0);
+    let arr = group_id(&run(
+        &mut s,
+        "group.auto_arrange",
+        json!({ "ids": [x, y], "frame": { "x": 300.0, "y": 300.0, "w": 60.0, "h": 40.0 } }),
+    ));
+    for (ids, kind) in [([g, arr], Kind::Copy), ([arr, g], Kind::Copy)] {
+        let t = texts(kind);
+        assert_eq!(
+            refused(
+                &mut s,
+                "object.rotate",
+                json!({ "ids": ids, "degrees": 90.0 })
+            ),
+            t.no_turn,
+            "{ids:?}"
+        );
+        assert_eq!(
+            refused(&mut s, "object.scale", json!({ "ids": ids, "factor": 2.0 })),
+            t.holds_scale,
+            "{ids:?}"
+        );
+    }
 }
