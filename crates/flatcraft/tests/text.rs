@@ -189,6 +189,7 @@ fn the_text_button_starts_the_tool_and_a_click_on_the_mat_ends_it() {
     click_at(&mut h, v.mm_to_screen(kurbo::Point::new(100.0, 50.0)));
     assert!(!app(&h).ui.prepare.text_tool);
     assert!(!hint_shown(&h));
+    assert!(app(&h).ui.prepare.typing.is_some());
     // A click alone makes nothing.
     assert!(state(&s)["objects"].as_array().unwrap().is_empty());
     assert_eq!(undo_len(&s), before);
@@ -250,5 +251,792 @@ fn a_drag_with_the_text_tool_moves_and_selects_nothing() {
             "{from:?}"
         );
         assert!(app(&h).ui.prepare.drag.is_none(), "{from:?}");
+        // The drag started typing there; Esc stops it with nothing made.
+        assert!(app(&h).ui.prepare.typing.is_some(), "{from:?}");
+        press(&mut h, Modifiers::NONE, Key::Escape);
+        assert!(app(&h).ui.prepare.typing.is_none(), "{from:?}");
     }
+}
+
+// ------------------------------------------------------------- typing
+
+use flatcraft::ui::text_edit::{Typing, missing_note};
+use flatcraft_core::text::Align;
+use flatcraft_engine::session::Origin;
+use flatcraft_import::text::layout::{self as text_layout, Layout, Settings};
+use flatcraft_import::text::library::{Face, FontLibrary, Lookup};
+use serde_json::{Value, json};
+
+fn run(s: &SharedSession, cmd: &str, params: Value) -> Value {
+    s.lock()
+        .unwrap()
+        .execute(cmd, params, Origin::User)
+        .unwrap_or_else(|e| panic!("{cmd}: {e:?}"))
+}
+
+/// The text objects of the document, as `document.state` gives them.
+fn texts(s: &SharedSession) -> Vec<Value> {
+    state(s)["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| o["kind"] == "text")
+        .cloned()
+        .collect()
+}
+
+fn object_count(s: &SharedSession) -> usize {
+    state(s)["objects"].as_array().unwrap().len()
+}
+
+fn typing(h: &AppHarness) -> Option<&Typing> {
+    app(h).ui.prepare.typing.as_ref()
+}
+
+fn words(h: &AppHarness) -> String {
+    typing(h).expect("typing").words.clone()
+}
+
+fn toasts(h: &AppHarness) -> Vec<String> {
+    app(h).ui.toasts.iter().map(|t| t.text.clone()).collect()
+}
+
+/// Types `text` as the keyboard does: one `Event::Text` in one frame.
+fn type_str(h: &mut AppHarness, text: &str) {
+    h.event(Event::Text(text.into()));
+    h.run_plan();
+}
+
+/// A letter key as the keyboard sends it: the key, its text, the release.
+fn letter(h: &mut AppHarness, c: char) {
+    let key = Key::from_name(&c.to_uppercase().to_string()).expect("a letter key");
+    for pressed in [true, false] {
+        h.event(Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        if pressed {
+            h.event(Event::Text(c.to_string()));
+        }
+    }
+    h.run_plan();
+}
+
+/// The window's own font (IBM Plex Sans) has no Hebrew: the names and
+/// notes of Hebrew words show boxes there, as in the app.
+fn hebrew_names(h: &mut AppHarness) {
+    h.ctx
+        .set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    h.run_plan();
+}
+
+/// A double-click at `at`. A test frame lasts longer than a real
+/// double-click may take, so the delay is longer; the clicks before are
+/// long past, so this is no triple click.
+fn double_click(h: &mut AppHarness, at: egui::Pos2) {
+    h.hover_at(at);
+    h.run_plan();
+    h.ctx
+        .options_mut(|o| o.input_options.max_double_click_delay = 2.0);
+    for _ in 0..8 {
+        h.step();
+    }
+    double_click_at(h, at);
+}
+
+fn ime(h: &mut AppHarness, e: egui::ImeEvent) {
+    h.event(Event::Ime(e));
+    h.run_plan();
+}
+
+fn preedit(text: &str) -> egui::ImeEvent {
+    egui::ImeEvent::Preedit {
+        text: text.into(),
+        active_range_chars: None,
+    }
+}
+
+/// The Text tool, then a click at `x`, `y` mm.
+fn click_with_tool(h: &mut AppHarness, v: CanvasView, x: f64, y: f64) {
+    press(h, Modifiers::NONE, Key::T);
+    assert!(app(h).ui.prepare.text_tool);
+    click_at(h, v.mm_to_screen(kurbo::Point::new(x, y)));
+}
+
+/// An agent's text: `words` with its first baseline starting at `x`, `y`.
+fn make_text(s: &SharedSession, words: &str, x: f64, y: f64, extra: Value) -> u64 {
+    let mut p = json!({ "text": words, "at": { "x": x, "y": y } });
+    for (k, v) in extra.as_object().unwrap() {
+        p[k] = v.clone();
+    }
+    run(s, "object.text", p)["id"].as_u64().unwrap()
+}
+
+fn face_of(family: &str, style: &str) -> Face {
+    let lib = testing::fixed_library();
+    let id = lib
+        .families_now()
+        .iter()
+        .filter(|f| f.name == family)
+        .flat_map(|f| f.styles.iter())
+        .find(|st| st.id.style == style)
+        .map(|st| st.id.clone())
+        .expect("the face");
+    match lib.try_find(&id) {
+        Lookup::Found(f) => f,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn semibold() -> Face {
+    match testing::fixed_library().try_find(&FontLibrary::default_font()) {
+        Lookup::Found(f) => f,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// `words` laid out at 10 mm, as a new text is.
+fn lay(face: &Face, words: &str, align: Align) -> Layout {
+    text_layout::layout(
+        face,
+        &Settings {
+            string: words,
+            size_mm: 10.0,
+            letter_spacing_mm: 0.0,
+            line_spacing: 1.0,
+            align,
+        },
+    )
+}
+
+const HEBREW: &str = "IBM Plex Sans Hebrew";
+
+#[test]
+fn click_and_type_makes_one_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let (mut h, v) = rig(&dir, s.clone());
+    let before = undo_len(&s);
+    click_with_tool(&mut h, v, 20.0, 30.0);
+    assert!(typing(&h).is_some());
+    assert!(!app(&h).ui.prepare.text_tool);
+    assert!(texts(&s).is_empty(), "nothing before the first letter");
+    type_str(&mut h, "H");
+    type_str(&mut h, "i");
+    settle(&mut h);
+    let t = texts(&s);
+    assert_eq!(t.len(), 1, "{t:?}");
+    assert_eq!(t[0]["text"]["text"], "Hi");
+    assert_eq!(t[0]["text"]["align"], "left");
+    let id = t[0]["id"].as_u64().unwrap();
+    let anchor = {
+        let sess = s.lock().unwrap();
+        let o = sess
+            .doc()
+            .document
+            .get(flatcraft_core::document::ObjectId(id))
+            .unwrap();
+        flatcraft_engine::text::anchor_on_mat(o)
+    };
+    assert!(
+        (anchor.x - 20.0).abs() < 1e-6 && (anchor.y - 30.0).abs() < 1e-6,
+        "{anchor:?}"
+    );
+    assert_eq!(undo_len(&s), before + 1);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(typing(&h).is_none());
+    assert_eq!(texts(&s).len(), 1);
+    assert_eq!(selection(&s), vec![id]);
+    // Typing ended the tool too: the second Esc is the Select tool's.
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(!app(&h).ui.prepare.text_tool);
+    assert!(selection(&s).is_empty());
+    assert_eq!(undo_len(&s), before + 1);
+}
+
+#[test]
+fn one_editing_session_is_one_undo_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let (mut h, v) = rig(&dir, s.clone());
+    let before = undo_len(&s);
+    click_with_tool(&mut h, v, 20.0, 30.0);
+    for c in ["a", "b", "c", "d", "e"] {
+        type_str(&mut h, c);
+    }
+    press(&mut h, Modifiers::NONE, Key::Backspace);
+    press(&mut h, Modifiers::NONE, Key::Backspace);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    settle(&mut h);
+    assert_eq!(texts(&s)[0]["text"]["text"], "abc");
+    assert_eq!(undo_len(&s), before + 1);
+    run(&s, "edit.undo", json!({}));
+    assert!(texts(&s).is_empty());
+}
+
+#[test]
+fn an_empty_new_text_leaves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let (mut h, v) = rig(&dir, s.clone());
+    let before = undo_len(&s);
+    click_with_tool(&mut h, v, 20.0, 30.0);
+    type_str(&mut h, "a");
+    assert_eq!(texts(&s).len(), 1);
+    press(&mut h, Modifiers::NONE, Key::Backspace);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    settle(&mut h);
+    assert!(texts(&s).is_empty());
+    assert_eq!(undo_len(&s), before);
+    // A click and Esc.
+    click_with_tool(&mut h, v, 20.0, 30.0);
+    assert!(typing(&h).is_some());
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    settle(&mut h);
+    assert!(typing(&h).is_none());
+    assert!(texts(&s).is_empty());
+    assert_eq!(undo_len(&s), before);
+}
+
+#[test]
+fn keys_while_typing_go_to_the_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let sq = import_square(&s);
+    select(&s, &[sq]);
+    let (mut h, v) = rig(&dir, s.clone());
+    settle(&mut h);
+    let square = bounds(&s, sq);
+    click_with_tool(&mut h, v, 120.0, 100.0);
+    for c in ['T', 'V', 'L', 'B'] {
+        letter(&mut h, c);
+    }
+    assert_eq!(words(&h), "TVLB");
+    assert!(!app(&h).ui.prepare.text_tool);
+    assert_eq!(
+        app(&h).ui.prepare.select_tool,
+        flatcraft::ui::prepare::SelectTool::Select
+    );
+    // Delete at the end removes nothing, Backspace one letter.
+    press(&mut h, Modifiers::NONE, Key::Delete);
+    assert_eq!(words(&h), "TVLB");
+    press(&mut h, Modifiers::NONE, Key::Backspace);
+    assert_eq!(words(&h), "TVL");
+    settle(&mut h);
+    assert_eq!(object_count(&s), 2);
+    let id = texts(&s)[0]["id"].as_u64().unwrap();
+    let text_box = bounds(&s, id);
+    // The arrows move the caret, not the objects.
+    press(&mut h, Modifiers::NONE, Key::ArrowLeft);
+    press(&mut h, Modifiers::NONE, Key::ArrowLeft);
+    letter(&mut h, 'x');
+    assert_eq!(words(&h), "TxVL");
+    settle(&mut h);
+    assert_eq!(bounds(&s, sq), square);
+    let x0 = |b: &Value| b["x0"].as_f64().unwrap();
+    assert!((x0(&bounds(&s, id)) - x0(&text_box)).abs() < 1e-4);
+    // Cmd+A picks the words, not the objects.
+    press(&mut h, Modifiers::COMMAND, Key::A);
+    let t = typing(&h).unwrap();
+    assert_eq!((t.anchor.min(t.caret), t.anchor.max(t.caret)), (0, 4));
+    assert_eq!(selection(&s), vec![id]);
+    // The clipboard keys are the words' (the system turns them into
+    // Copy, Cut and Paste events): no object is copied or pasted.
+    press(&mut h, Modifiers::COMMAND, Key::C);
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    assert!(s.lock().unwrap().clipboard_info().is_none());
+    assert_eq!(object_count(&s), 2);
+    assert_eq!(words(&h), "TxVL");
+    // Copy, then paste the copied words after them.
+    let sent = capture(&mut h, |h| {
+        h.event(Event::Copy);
+        h.run_plan();
+    });
+    let copied = sent.commands.iter().find_map(|c| match c {
+        egui::OutputCommand::CopyText(t) => Some(t.clone()),
+        _ => None,
+    });
+    assert_eq!(copied.as_deref(), Some("TxVL"));
+    press(&mut h, Modifiers::NONE, Key::ArrowRight);
+    h.event(Event::Paste("TxVL".into()));
+    h.run_plan();
+    assert_eq!(words(&h), "TxVLTxVL");
+    settle(&mut h);
+    assert_eq!(object_count(&s), 2);
+    // Cmd+Z steps back through the words; the app's undo is left alone.
+    let steps = undo_len(&s);
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(words(&h), "TxVL");
+    settle(&mut h);
+    assert_eq!(undo_len(&s), steps);
+    assert_eq!(texts(&s)[0]["text"]["text"], "TxVL");
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert_eq!(words(&h), "TxVL\n");
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(typing(&h).is_none());
+    assert_eq!(object_count(&s), 2);
+}
+
+#[test]
+fn backspace_inside_a_ligature_removes_one_letter() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    make_text(&s, "first", 50.0, 40.0, json!({}));
+    let (mut h, v) = rig(&dir, s.clone());
+    settle(&mut h);
+    // Between f and i: inside the one "fi" glyph.
+    let x = lay(&semibold(), "first", Align::Left).caret(1).1;
+    click_with_tool(&mut h, v, 50.0 + x, 37.0);
+    assert_eq!(typing(&h).unwrap().caret, 1);
+    press(&mut h, Modifiers::NONE, Key::Backspace);
+    assert_eq!(words(&h), "irst");
+    settle(&mut h);
+    assert_eq!(texts(&s)[0]["text"]["text"], "irst");
+}
+
+#[test]
+fn up_and_down_keep_the_screen_column() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let words = "Hello\nHi there";
+    make_text(&s, words, 100.0, 40.0, json!({ "align": "centre" }));
+    let (mut h, v) = rig(&dir, s.clone());
+    settle(&mut h);
+    let l = lay(&semibold(), words, Align::Centre);
+    let (_, x) = l.caret(3);
+    click_with_tool(&mut h, v, 100.0 + x, 37.0);
+    assert_eq!(typing(&h).unwrap().caret, 3);
+    press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    let below = typing(&h).unwrap().caret;
+    let (line, bx) = l.caret(below);
+    assert_eq!(line, 1);
+    let half_glyph = 3.5;
+    assert!((bx - x).abs() <= half_glyph, "{bx} {x}");
+    let next = l.lines[1].bytes.clone();
+    for b in next.clone() {
+        if words.is_char_boundary(b) {
+            assert!((l.caret(b).1 - x).abs() >= (bx - x).abs() - 1e-9, "{b}");
+        }
+    }
+    press(&mut h, Modifiers::NONE, Key::ArrowUp);
+    assert_eq!(typing(&h).unwrap().caret, 3);
+    press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    press(&mut h, Modifiers::NONE, Key::Home);
+    assert_eq!(typing(&h).unwrap().caret, next.start);
+    press(&mut h, Modifiers::NONE, Key::End);
+    assert_eq!(typing(&h).unwrap().caret, next.end);
+}
+
+#[test]
+fn arrows_follow_the_line_direction_inside_an_opposite_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let words = "שלום abc";
+    let (mut h, v) = rig(&dir, s.clone());
+    hebrew_names(&mut h);
+    make_text(
+        &s,
+        words,
+        100.0,
+        40.0,
+        json!({ "font": { "family": HEBREW, "style": "Regular" } }),
+    );
+    settle(&mut h);
+    let l = lay(&face_of(HEBREW, "Regular"), words, Align::Left);
+    assert!(l.lines[0].rtl);
+    click_with_tool(&mut h, v, 100.0 + l.caret(0).1 - 1.0, 37.0);
+    assert!(typing(&h).is_some());
+    // The caret before "b".
+    let b = words.find('b').unwrap();
+    {
+        let t = app_mut(&mut h).ui.prepare.typing.as_mut().unwrap();
+        t.caret = b;
+        t.anchor = b;
+    }
+    // In a right-to-left line Left goes forward: to the next character,
+    // which is to the right on screen inside "abc".
+    press(&mut h, Modifiers::NONE, Key::ArrowLeft);
+    assert_eq!(typing(&h).unwrap().caret, b + 1);
+    assert!(l.caret(b + 1).1 > l.caret(b).1);
+    press(&mut h, Modifiers::NONE, Key::ArrowRight);
+    assert_eq!(typing(&h).unwrap().caret, b);
+}
+
+#[test]
+fn a_dead_key_accent_is_one_character_and_one_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let (mut h, v) = rig(&dir, s.clone());
+    let before = undo_len(&s);
+    click_with_tool(&mut h, v, 20.0, 30.0);
+    ime(&mut h, preedit("´"));
+    assert_eq!(typing(&h).unwrap().preedit.as_deref(), Some("´"));
+    assert_eq!(words(&h), "");
+    assert!(texts(&s).is_empty(), "nothing is sent during the preedit");
+    assert_eq!(undo_len(&s), before);
+    ime(&mut h, egui::ImeEvent::Commit("é".into()));
+    assert_eq!(typing(&h).unwrap().preedit, None);
+    assert_eq!(words(&h), "é");
+    settle(&mut h);
+    assert_eq!(texts(&s)[0]["text"]["text"], "é");
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert_eq!(undo_len(&s), before + 1);
+}
+
+#[test]
+fn a_cancelled_composition_leaves_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let (mut h, v) = rig(&dir, s.clone());
+    let before = undo_len(&s);
+    click_with_tool(&mut h, v, 20.0, 30.0);
+    ime(&mut h, preedit("か"));
+    ime(&mut h, preedit(""));
+    assert_eq!(typing(&h).unwrap().preedit, None);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    settle(&mut h);
+    assert!(typing(&h).is_none());
+    assert!(texts(&s).is_empty());
+    assert_eq!(undo_len(&s), before);
+}
+
+#[test]
+fn a_new_text_with_nothing_to_draw_is_removed_with_a_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let (mut h, v) = rig(&dir, s.clone());
+    hebrew_names(&mut h);
+    let before = undo_len(&s);
+    click_with_tool(&mut h, v, 20.0, 30.0);
+    type_str(&mut h, "שלום");
+    settle(&mut h);
+    assert!(texts(&s).is_empty());
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    settle(&mut h);
+    assert!(texts(&s).is_empty());
+    assert_eq!(undo_len(&s), before);
+    let note = missing_note(&['ש', 'ל', 'ו', 'ם']);
+    assert_eq!(note, "This font has no ש ל ו ם. They are left out.");
+    assert!(toasts(&h).contains(&note), "{:?}", toasts(&h));
+}
+
+#[test]
+fn a_long_paste_stops_at_2000_with_the_note() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let (mut h, v) = rig(&dir, s.clone());
+    click_with_tool(&mut h, v, 20.0, 30.0);
+    let pasted = "abcdefgh\r\n".repeat(250);
+    assert_eq!(pasted.chars().count(), 2500);
+    h.event(Event::Paste(pasted));
+    h.run_plan();
+    let t = typing(&h).unwrap();
+    assert_eq!(t.words.chars().count(), 2000);
+    assert!(!t.words.contains('\r'));
+    assert!(t.at_limit);
+    // A letter more does nothing.
+    type_str(&mut h, "x");
+    assert_eq!(words(&h).chars().count(), 2000);
+    settle(&mut h);
+    let o = &texts(&s)[0];
+    assert_eq!(o["text"]["text"].as_str().unwrap().chars().count(), 2000);
+}
+
+#[test]
+fn clicking_a_text_puts_the_caret_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    make_text(&s, "Hello", 50.0, 40.0, json!({}));
+    let (mut h, v) = rig(&dir, s.clone());
+    settle(&mut h);
+    let before = undo_len(&s);
+    let x = lay(&semibold(), "Hello", Align::Left).caret(2).1;
+    click_with_tool(&mut h, v, 50.0 + x, 37.0);
+    assert_eq!(typing(&h).unwrap().caret, 2);
+    type_str(&mut h, "X");
+    settle(&mut h);
+    assert_eq!(texts(&s)[0]["text"]["text"], "HeXllo");
+    assert_eq!(texts(&s).len(), 1);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert_eq!(undo_len(&s), before + 1);
+}
+
+#[test]
+fn double_click_edits_a_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let id = make_text(&s, "Hello", 50.0, 40.0, json!({}));
+    select_none(&s);
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    let r = screen_bounds(&h, &s, id);
+    double_click(&mut h, r.center());
+    h.run_plan();
+    let t = typing(&h).expect("typing");
+    assert_eq!(t.id, Some(id));
+    assert!(
+        app(&h).ui.prepare.inside.is_none(),
+        "Edit shapes not entered"
+    );
+    assert_eq!(selection(&s), vec![id]);
+}
+
+#[test]
+fn typing_hebrew_turns_a_new_text_to_the_right() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    // The last text was in the Hebrew font.
+    let old = make_text(
+        &s,
+        "a",
+        10.0,
+        10.0,
+        json!({ "font": { "family": HEBREW, "style": "Regular" } }),
+    );
+    run(&s, "object.delete", json!({ "ids": [old] }));
+    let (mut h, v) = rig(&dir, s.clone());
+    hebrew_names(&mut h);
+    click_with_tool(&mut h, v, 100.0, 30.0);
+    for c in ["ש", "ל", "ו", "ם"] {
+        type_str(&mut h, c);
+    }
+    settle(&mut h);
+    let t = texts(&s);
+    assert_eq!(t.len(), 1);
+    assert_eq!(t[0]["text"]["text"], "שלום");
+    assert_eq!(t[0]["text"]["align"], "right");
+    let id = t[0]["id"].as_u64().unwrap();
+    let anchor = {
+        let sess = s.lock().unwrap();
+        let o = sess
+            .doc()
+            .document
+            .get(flatcraft_core::document::ObjectId(id))
+            .unwrap();
+        flatcraft_engine::text::anchor_on_mat(o)
+    };
+    assert!((anchor.x - 100.0).abs() < 0.01, "{anchor:?}");
+    let b = bounds(&s, id);
+    let right = b["x1"].as_f64().unwrap();
+    assert!(right <= 100.0 + 0.01 && right > 98.0, "{b:?}");
+}
+
+#[test]
+fn the_ime_window_follows_the_caret() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let (mut h, v) = rig(&dir, s.clone());
+    click_with_tool(&mut h, v, 20.0, 30.0);
+    type_str(&mut h, "Hi");
+    // output: the IME rect is the last frame's state
+    let ime = h.output().platform_output.ime.expect("an IME rect");
+    let x = lay(&semibold(), "Hi", Align::Left).caret(2).1;
+    let want = v.mm_to_screen(kurbo::Point::new(20.0 + x, 30.0)).x;
+    assert!(
+        (ime.cursor_rect.center().x - want).abs() <= 1.0,
+        "{ime:?} {want}"
+    );
+    assert!(ime.cursor_rect.top() < v.mm_to_screen(kurbo::Point::new(20.0, 25.0)).y);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    // output: the IME rect is the last frame's state
+    assert!(h.output().platform_output.ime.is_none());
+}
+
+#[test]
+fn an_agent_delete_ends_typing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let id = make_text(&s, "Hello", 50.0, 40.0, json!({}));
+    let (mut h, v) = rig(&dir, s.clone());
+    settle(&mut h);
+    click_with_tool(&mut h, v, 52.0, 37.0);
+    assert_eq!(typing(&h).unwrap().id, Some(id));
+    run(&s, "object.delete", json!({ "ids": [id] }));
+    h.run_plan();
+    assert!(typing(&h).is_none());
+    assert!(!h.ctx.egui_wants_keyboard_input());
+}
+
+#[test]
+fn a_missing_font_gives_a_toast_instead_of_a_caret() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let id = make_text(
+        &s,
+        "Hello",
+        50.0,
+        40.0,
+        json!({ "font": { "postscript_name": "IBMPlexMonoVar-Bold" } }),
+    );
+    select_none(&s);
+    s.lock().unwrap().set_fonts(FontLibrary::shipped());
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    let r = screen_bounds(&h, &s, id);
+    double_click(&mut h, r.center());
+    h.run_plan();
+    assert!(typing(&h).is_none());
+    assert!(
+        toasts(&h)
+            .iter()
+            .any(|t| t.contains("is not installed on this computer")),
+        "{:?}",
+        toasts(&h)
+    );
+    assert!(app(&h).ui.prepare.inside.is_none());
+}
+
+#[test]
+fn the_shortcuts_page_lists_the_typing_keys() {
+    use flatcraft::ui::help::{PrepareKey, SHORTCUTS};
+    let rows: Vec<(Key, &str)> = SHORTCUTS
+        .iter()
+        .filter(|r| r.prepare == Some(PrepareKey::Typing))
+        .map(|r| (r.key().unwrap(), r.what))
+        .collect();
+    let cmd = if cfg!(target_os = "macos") {
+        "Cmd"
+    } else {
+        "Ctrl"
+    };
+    assert_eq!(
+        rows,
+        vec![
+            (Key::Enter, "Typing a text: Enter starts a new line"),
+            (
+                Key::C,
+                &*format!("Typing a text: {cmd}+C, X and V copy and paste words")
+            ),
+            (
+                Key::Z,
+                &*format!("Typing a text: {cmd}+Z steps back through your typing")
+            ),
+            (Key::Escape, "Typing a text: Esc stops typing"),
+        ]
+    );
+    let esc = SHORTCUTS
+        .iter()
+        .find(|r| r.prepare == Some(PrepareKey::ClearSelection))
+        .unwrap();
+    assert!(esc.what.contains("stop typing a text"), "{}", esc.what);
+}
+
+#[test]
+fn an_emptied_text_of_an_auto_copy_group_gets_its_words_back() {
+    use flatcraft::ui::text_edit::KEPT_IN_COPIES;
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let id = make_text(&s, "HI", 20.0, 30.0, json!({}));
+    run(
+        &s,
+        "group.auto_copy",
+        json!({ "id": id, "frame": { "x": 0.0, "y": 0.0, "w": 200.0, "h": 100.0 }, "count": 2 }),
+    );
+    let (mut h, v) = rig(&dir, s.clone());
+    settle(&mut h);
+    let before = undo_len(&s);
+    let anchor = {
+        let sess = s.lock().unwrap();
+        let o = sess
+            .doc()
+            .document
+            .get(flatcraft_core::document::ObjectId(id))
+            .unwrap();
+        flatcraft_engine::text::anchor_on_mat(o)
+    };
+    click_with_tool(&mut h, v, anchor.x + 2.0, anchor.y - 3.0);
+    assert_eq!(typing(&h).unwrap().id, Some(id));
+    press(&mut h, Modifiers::COMMAND, Key::A);
+    press(&mut h, Modifiers::NONE, Key::Backspace);
+    assert_eq!(words(&h), "");
+    settle(&mut h);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    settle(&mut h);
+    assert!(typing(&h).is_none());
+    let t = texts(&s);
+    assert_eq!(t.len(), 2, "{t:?}");
+    for o in &t {
+        assert_eq!(o["text"]["text"], "HI");
+    }
+    assert!(
+        toasts(&h).iter().any(|t| t == KEPT_IN_COPIES),
+        "{:?}",
+        toasts(&h)
+    );
+    // At most the one step of the session: the group places its copies
+    // again on each change, and the last bit of a place may differ.
+    assert!(undo_len(&s) <= before + 1);
+}
+
+#[test]
+fn another_document_ends_typing_and_keeps_the_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let (mut h, v) = rig(&dir, s.clone());
+    let first = s.lock().unwrap().doc().id();
+    click_with_tool(&mut h, v, 20.0, 30.0);
+    type_str(&mut h, "Hi");
+    settle(&mut h);
+    // An agent opens a new document: it becomes the active one.
+    run(&s, "document.new", json!({}));
+    h.run_plan();
+    settle(&mut h);
+    assert!(typing(&h).is_none());
+    assert!(!h.ctx.egui_wants_keyboard_input());
+    let sess = s.lock().unwrap();
+    let words: Vec<String> = sess
+        .docs
+        .iter()
+        .find(|d| d.id() == first)
+        .unwrap()
+        .document
+        .objects
+        .iter()
+        .filter_map(|o| o.text.as_ref().map(|t| t.string.clone()))
+        .collect();
+    assert_eq!(words, ["Hi"]);
+}
+
+#[test]
+fn a_font_still_loading_sends_nothing_and_says_so() {
+    use flatcraft::ui::text_edit::LOOKING;
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    // The last text was in the Hebrew font, which FlatCraft does not ship.
+    let old = make_text(
+        &s,
+        "a",
+        10.0,
+        10.0,
+        json!({ "font": { "family": HEBREW, "style": "Regular" } }),
+    );
+    run(&s, "object.delete", json!({ "ids": [old] }));
+    let (release, wait) = std::sync::mpsc::channel();
+    s.lock().unwrap().set_fonts(FontLibrary::loading_until(
+        vec![testing::fixture_font("IBMPlexSansHebrew-Regular.ttf")],
+        wait,
+    ));
+    let (mut h, v) = rig(&dir, s.clone());
+    click_with_tool(&mut h, v, 20.0, 30.0);
+    type_str(&mut h, "abc");
+    settle(&mut h);
+    assert_eq!(words(&h), "abc");
+    assert!(texts(&s).is_empty(), "nothing is sent while the font loads");
+    assert!(painted_texts(&h).iter().any(|t| t == LOOKING));
+    release.send(()).unwrap();
+    for _ in 0..200 {
+        if !texts(&s).is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        h.step();
+    }
+    let t = texts(&s);
+    assert_eq!(t.len(), 1);
+    assert_eq!(t[0]["text"]["text"], "abc");
+    assert_eq!(t[0]["text"]["font"]["family"], HEBREW);
+    assert!(!painted_texts(&h).iter().any(|t| t == LOOKING));
 }

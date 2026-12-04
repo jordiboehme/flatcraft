@@ -506,6 +506,9 @@ pub struct PrepareState {
     /// canvas shows its hint and the text cursor
     /// (`super::text_edit::TEXT_HINT`).
     pub text_tool: bool,
+    /// The words typed on the canvas, while a text is being typed
+    /// (`super::text_edit`). It belongs to its document.
+    pub typing: Option<super::text_edit::Typing>,
     /// What a frame resize prepared when it began, for its document,
     /// group and revision: each frame of the drag only lays the members
     /// out again (see `Snapshot::frame_preview`).
@@ -718,6 +721,7 @@ impl Default for PrepareState {
             canvas_drawn: Default::default(),
             frame_tool: None,
             text_tool: false,
+            typing: None,
             frame_prepared: None,
             copy_prepared: None,
         }

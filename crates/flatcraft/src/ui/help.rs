@@ -197,6 +197,9 @@ pub enum PrepareKey {
     /// Goes inside the selected object to work on its shapes (Enter, and
     /// a double-click on the object).
     EnterObject,
+    /// The keys while a text is typed on the canvas: the editor
+    /// (`text_edit`) takes them, every other handler keeps out.
+    Typing,
 }
 
 /// The systems FlatCraft names keys for. Each has its own table of drag
@@ -583,7 +586,7 @@ const fn on_double_click(what: &'static str, action: PrepareKey) -> Shortcut {
 /// Every shortcut the app has. The key handler runs the entries with a
 /// `run`, in this order (a Shift variant before its plain key), and the
 /// Shortcuts page of Settings lists all of them.
-pub const SHORTCUTS: [Shortcut; 53] = [
+pub const SHORTCUTS: [Shortcut; 57] = [
     global(
         CMD_SHIFT,
         Key::S,
@@ -768,7 +771,7 @@ pub const SHORTCUTS: [Shortcut; 53] = [
     prepare(
         Modifiers::NONE,
         Key::Escape,
-        "Close the panel, cancel the lasso, go back to the Select tool from the Lasso or Text tool, leave the object, leave the group, or clear the selection",
+        "Close the panel, cancel the lasso, stop typing a text, go back to the Select tool from the Lasso or Text tool, leave the object, leave the group, or clear the selection",
         PrepareKey::ClearSelection,
     ),
     // Enter before the double-click: the menus show the first row's key.
@@ -802,6 +805,39 @@ pub const SHORTCUTS: [Shortcut; 53] = [
         PrepareKey::TextTool,
     )
     .for_tool("text"),
+    // The editor of the words on the canvas handles these.
+    prepare(
+        Modifiers::NONE,
+        Key::Enter,
+        "Typing a text: Enter starts a new line",
+        PrepareKey::Typing,
+    ),
+    prepare(
+        CMD,
+        Key::C,
+        if cfg!(target_os = "macos") {
+            "Typing a text: Cmd+C, X and V copy and paste words"
+        } else {
+            "Typing a text: Ctrl+C, X and V copy and paste words"
+        },
+        PrepareKey::Typing,
+    ),
+    prepare(
+        CMD,
+        Key::Z,
+        if cfg!(target_os = "macos") {
+            "Typing a text: Cmd+Z steps back through your typing"
+        } else {
+            "Typing a text: Ctrl+Z steps back through your typing"
+        },
+        PrepareKey::Typing,
+    ),
+    prepare(
+        Modifiers::NONE,
+        Key::Escape,
+        "Typing a text: Esc stops typing",
+        PrepareKey::Typing,
+    ),
     prepare(
         Modifiers::NONE,
         Key::Space,
@@ -986,7 +1022,7 @@ impl Shortcut {
 /// the rows with `menu_on_macos`: its items have these keys, so the key
 /// never reaches the handler twice.
 pub fn run_shortcuts(ctx: &egui::Context, active: u64, actions: &mut Vec<Action>) {
-    let field = ctx.text_edit_focused();
+    let field = super::text_keys(ctx);
     ctx.input_mut(|i| {
         for s in &SHORTCUTS {
             let Some(run) = s.run else { continue };

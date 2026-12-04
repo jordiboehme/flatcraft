@@ -521,6 +521,8 @@ pub enum Action {
     Error(String),
     /// Show this note as an info toast.
     Notice(&'static str),
+    /// Show this text as an info toast.
+    Info(String),
     /// Close every document but this one; each one with unsaved changes
     /// asks first, one after the other.
     CloseOthers(u64),
@@ -939,7 +941,7 @@ impl FlatCraftApp {
             show_debug: self.ui.show_debug,
             can_undo,
             can_redo,
-            text_focused: ctx.text_edit_focused(),
+            text_focused: text_keys(ctx),
             // The Send button's own gate: no item that the button dims.
             send_ready: snap.is_some_and(|sn| cut::send_gate(&self.ui.cut, sn).is_ok()),
             selected_ready: snap.is_some_and(|sn| cut::selected_gate(&self.ui.cut, sn).is_ok()),
@@ -974,7 +976,7 @@ impl FlatCraftApp {
                 ..egui::Modifiers::COMMAND
             },
         };
-        let text = ctx.text_edit_focused();
+        let text = text_keys(ctx);
         match cmd {
             // The menu has the keys, so a text field gets them from here.
             Cmd::Undo | Cmd::Redo | Cmd::SelectAll if text => {
@@ -1905,6 +1907,8 @@ impl FlatCraftApp {
             .collect();
         let p = &mut self.ui.prepare;
         match command {
+            // The text the person started typing exists now.
+            "object.text" => text_edit::made(p, doc_id, result),
             "object.import" if result.get("imported").is_some() => {
                 // Several files: their report, and one toast that names
                 // the files that could not be imported.
@@ -2674,6 +2678,7 @@ impl FlatCraftApp {
             }
             Action::Error(text) => self.toast(Toast::error(text)),
             Action::Notice(text) => self.toast(Toast::info(text)),
+            Action::Info(text) => self.toast(Toast::info(text)),
             Action::Reveal(file) => {
                 if let Err(e) = self.revealer.reveal(&file) {
                     self.toast(Toast::error(format!(
@@ -3707,6 +3712,16 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         (s.doc().id(), open)
     };
     app.ui.number_documents(&open);
+    // Typing in a closed document ends with it: nothing is left to send.
+    if app
+        .ui
+        .prepare
+        .typing
+        .as_ref()
+        .is_some_and(|t| !open.contains(&t.doc_id))
+    {
+        app.ui.prepare.typing = None;
+    }
     // A closed document's machine pick goes with it.
     app.ui.cut.machine_pick.retain(|d, _| open.contains(d));
     guard_close(&ctx, app);
@@ -3763,6 +3778,10 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // A dialog keeps the keys: Escape closes or cancels it, and Delete or
     // Cmd+Z must not change the document behind it.
     let modal = modal_open(app);
+    // A dialog takes the keys: typing on the canvas ends.
+    if modal {
+        text_edit::stop_away(&mut app.ui.prepare, &mut actions);
+    }
     // Escape closes the Machines panel first, unless a text field, a
     // list or a menu has it.
     if app.ui.machines.open
@@ -3955,6 +3974,8 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     if workspace != Workspace::Prepare {
         // The Trace dialog and the keep picker live in Prepare, and so
         // does the Objects filter field: it has no keys elsewhere.
+        // Typing on the canvas ends too.
+        text_edit::stop_away(&mut app.ui.prepare, &mut actions);
         app.ui.trace = None;
         app.ui.prepare.keep_pick = None;
         app.ui.prepare.objects_filter_keys = false;
@@ -3968,7 +3989,9 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             .as_ref()
             .filter(|_| workspace == Workspace::Prepare)
             .map(|s| (s, &app.ui.prepare));
-        match clipboard::route(key, ctx.text_edit_focused(), modal, prepare) {
+        // Typing on the canvas counts as a text field: its words take
+        // the clipboard keys.
+        match clipboard::route(key, text_keys(&ctx), modal, prepare) {
             clipboard::Route::Text(cmd) => ctx.send_viewport_cmd(cmd),
             clipboard::Route::Objects(key) => {
                 if let Some(snap) = &snap {
@@ -4667,8 +4690,14 @@ fn prepare_keys(
     }
 }
 
+/// A text field has the keys, or the words typed on the canvas do
+/// (`text_edit`): the keys that edit text go to them.
+pub fn text_keys(ctx: &egui::Context) -> bool {
+    ctx.text_edit_focused() || text_edit::has_keys(ctx)
+}
+
 /// A text field has the keys and it is not in the tool card at
-/// `panel` (screen area).
+/// `panel` (screen area). Typing on the canvas is not such a field.
 fn text_focus_outside(ctx: &egui::Context, panel: Option<egui::Rect>) -> bool {
     if !ctx.text_edit_focused() {
         return false;
@@ -4687,7 +4716,7 @@ impl eframe::App for FlatCraftApp {
             let active = lock(&self.session).doc().id();
             let actions = self.menu.as_mut().map(|m| m.actions(active));
             if let Some(actions) = actions {
-                let actions = self.menu_gate_with(actions, ctx.text_edit_focused());
+                let actions = self.menu_gate_with(actions, text_keys(ctx));
                 self.apply(ctx, actions);
             }
         }

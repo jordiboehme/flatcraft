@@ -1437,6 +1437,11 @@ pub fn show(
     if st.frame_tool.is_some() || st.keep_pick.is_some() {
         super::text_edit::end_tool(st);
     }
+    // The Text tool (its button while typing) starts afresh: the typing
+    // ends first.
+    if st.text_tool && st.typing.is_some() {
+        super::text_edit::stop(st, snap, actions);
+    }
     let framing = st.frame_tool.is_some();
     let typing_tool = st.text_tool;
     let picking = st.keep_pick.is_some() || framing || typing_tool;
@@ -1451,7 +1456,7 @@ pub fn show(
             )
         });
         scroll(&resp, &mut st.view, wheels, zoom, hover);
-        super::text_edit::tool_pointer(ui, &resp, st);
+        super::text_edit::tool_pointer(ui, &resp, snap, st, actions);
     } else if framing {
         // The frame tool owns the pointer: a drag draws the frame, a
         // click takes the suggestion; the view still pans and zooms.
@@ -1485,6 +1490,18 @@ pub fn show(
         {
             actions.extend(pick.set_keep_action(snap, mode));
         }
+    } else if super::text_edit::pointer(ui, &resp, snap, st, actions) {
+        // A press on the words being typed moves the caret; the view
+        // still pans and zooms.
+        let (wheels, zoom, hover) = ui.input(|i| {
+            (
+                wheel_events(&i.raw.events),
+                i.zoom_delta(),
+                i.pointer.hover_pos(),
+            )
+        });
+        scroll(&resp, &mut st.view, wheels, zoom, hover);
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
     } else {
         pointer(ui, &resp, snap, st, actions);
         // What a click under the pointer would do inside an object: the
@@ -1718,6 +1735,9 @@ pub fn show(
     } else if st.text_tool {
         super::text_edit::draw_hint(&painter, rect, t);
     }
+    // The words being typed: caret, selection and composition, over the
+    // objects.
+    super::text_edit::show(ui, st, snap, &view, t, actions);
     // The live copy count of an Auto-copy frame, next to the pointer.
     if let Some(text) = &snap.copy_badge
         && let Some(p) = ui.input(|i| i.pointer.hover_pos())
@@ -3365,6 +3385,19 @@ fn click_at(
         other => other,
     });
     if double && !toggle {
+        // A double-click on a text, also between its letters, types in
+        // it with the caret there.
+        let at = st.view.screen_to_mm(p);
+        let text = match hit {
+            Hit::Object(id) => Some(id),
+            _ => super::text_edit::text_under(snap, at),
+        }
+        .filter(|id| edits_words(snap, st, *id));
+        if let Some(id) = text {
+            actions.push(Action::run(doc_id, "object.select", json!({ "ids": [id] })));
+            super::text_edit::start_on(st, snap, id, [at.x, at.y], actions);
+            return;
+        }
         match hit {
             Hit::Object(id) if goes_inside(snap, st, id) => {
                 actions.push(Action::run(doc_id, "object.select", json!({ "ids": [id] })));
@@ -3408,6 +3441,14 @@ fn click_at(
 /// A click with Cmd (macOS) or Ctrl held picks one member of a group.
 fn deep_click(mods: egui::Modifiers) -> bool {
     mods.command
+}
+
+/// A double-click on object `id` edits its words: it is a text in no
+/// group, or in the group entered.
+fn edits_words(snap: &Snapshot, st: &PrepareState, id: u64) -> bool {
+    let parent = snap.tree.parent(ObjectId(id)).map(|g| g.0);
+    (parent.is_none() || parent == entered(snap, st))
+        && snap.object(id).is_some_and(|o| o.text.is_some())
 }
 
 /// A double-click on object `id` goes inside it: it is in no group, or

@@ -11,6 +11,7 @@ use std::fmt::Write as _;
 
 use flatcraft_core::document::Object;
 use flatcraft_core::text::{Align, Draw, FontId, SIZE_MM, Text, Trim};
+use flatcraft_core::transform::Transform;
 use flatcraft_import::text::library::{FontLibrary, Lookup};
 use kurbo::{Affine, Point, Rect, Vec2};
 
@@ -270,18 +271,19 @@ pub fn rescale(o: &mut Object, f: f64, lib: &FontLibrary) -> Result<(), &'static
     }
 }
 
-/// The baseline of `o`: where the layout's 0,0 sits on its page. Zero for
-/// an object that is not a text (yet).
-fn baseline(o: &Object) -> Vec2 {
-    o.text
-        .as_ref()
-        .map_or(Vec2::ZERO, |t| Vec2::new(t.baseline[0], t.baseline[1]))
-}
-
 /// Maps the layout's mm (the first baseline's alignment point at 0,0,
 /// y down) onto the mat.
 pub fn layout_to_mat(o: &Object) -> Affine {
-    o.transform.affine(o.local_bounds) * Affine::translate(baseline(o))
+    layout_affine(&o.transform, o.local_bounds, o.text.as_ref())
+}
+
+/// [`layout_to_mat`] from the parts of an object: its transform, its
+/// local bounds and its text (the window holds these, not the object).
+/// The text's baseline is where the layout's 0,0 sits on its page; zero
+/// for an object that is not a text (yet).
+pub fn layout_affine(transform: &Transform, local_bounds: Rect, text: Option<&Text>) -> Affine {
+    let baseline = text.map_or(Vec2::ZERO, |t| Vec2::new(t.baseline[0], t.baseline[1]));
+    transform.affine(local_bounds) * Affine::translate(baseline)
 }
 
 /// Where the alignment point of the first baseline is on the mat.
