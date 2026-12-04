@@ -273,6 +273,14 @@ fn every_prepare_key_does_what_the_shortcuts_page_says() {
                 assert_eq!(clipboard(), Some(1), "{who}");
             }
             Key::C => assert_eq!(clipboard(), Some(1), "{who}"),
+            // Windows: Shift+Insert pastes, Ctrl+Insert copies.
+            Key::Insert if s.modifiers.shift => assert_eq!(objects(), 3, "{who}"),
+            Key::Insert => assert_eq!(clipboard(), Some(1), "{who}"),
+            // Windows: Shift+Delete cuts.
+            Key::Delete if s.modifiers.shift => {
+                assert_eq!(objects(), 1, "{who}");
+                assert_eq!(clipboard(), Some(1), "{who}");
+            }
             Key::V if s.modifiers.command => assert_eq!(objects(), 3, "{who}"),
             Key::A => assert_eq!(selection(), 2, "{who}"),
             Key::D => assert_eq!(objects(), 3, "{who}"),
@@ -739,8 +747,10 @@ fn the_shortcuts_list_has_the_clipboard_keys() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, session(&dir), false);
     open_shortcuts(&mut h);
+    // On Windows the extra keys share their row's text, so a label may
+    // show more than once.
     for r in rows {
-        h.get_by_label(r.what);
+        assert!(h.query_all_by_label(r.what).count() >= 1, "{}", r.what);
     }
 }
 
