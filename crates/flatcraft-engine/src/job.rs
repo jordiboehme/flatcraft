@@ -528,18 +528,19 @@ pub(crate) fn paths_not_cut(plan: &CutPlan, collapsed: &[usize]) -> usize {
         .count()
 }
 
-/// The build's warning about `name`, a member of an Auto-arrange group
-/// that does not fit its frame, or (`outline`) a linked outline whose
-/// every original is such a member.
+/// The build's warning about `name`, a member of an Auto-arrange or
+/// Auto-copy group that does not fit its frame, or (`outline`) a linked
+/// outline whose every original is such a member. One text for both
+/// kinds: a warning list can hold members of both.
 pub(crate) fn overflow_warning(name: &str, outline: bool) -> String {
     if outline {
         format!(
-            "'{}' outlines only objects that don't fit their Auto-arrange group, so it is not cut.",
+            "'{}' outlines only objects that don't fit their group's frame, so it is not cut.",
             one_line(name)
         )
     } else {
         format!(
-            "'{}' does not fit its Auto-arrange group, so it is not cut.",
+            "'{}' does not fit its group's frame, so it is not cut.",
             one_line(name)
         )
     }
@@ -564,6 +565,8 @@ pub struct JobObject {
     /// group's frame and waits under it, so it is not cut, not exported
     /// and not checked for its place ([`Document::overflow_leaves`]).
     pub overflow_of: Option<ObjectId>,
+    /// The kind of the group in `overflow_of`, for the texts that name it.
+    pub overflow_kind: Option<crate::auto_group::Kind>,
     /// A test pattern a one-off send cut already
     /// ([`flatcraft_core::document::Object::cut_alone`]): not cut, and
     /// the build says why, until it is put back.
@@ -672,6 +675,7 @@ impl PartialEq for JobObject {
             && self.cut_enabled == other.cut_enabled
             && self.greyed_by == other.greyed_by
             && self.overflow_of == other.overflow_of
+            && self.overflow_kind == other.overflow_kind
             && self.cut_alone == other.cut_alone
             && self.transform == other.transform
             && self.local_bounds == other.local_bounds
@@ -706,6 +710,9 @@ pub struct JobInput {
     /// The layout of every Auto-arrange group, for the hint about objects
     /// that do not fit.
     pub auto_layouts: std::collections::BTreeMap<ObjectId, flatcraft_core::auto_arrange::Layout>,
+    /// How many members (units) of every auto group wait under its frame,
+    /// for the note of an Auto-copy group, which counts copies.
+    pub auto_waiting: std::collections::BTreeMap<ObjectId, usize>,
     /// The frames a free spot keeps clear of
     /// ([`crate::auto_group::taken_frames`]).
     pub auto_frames: Vec<kurbo::Rect>,
@@ -1087,6 +1094,11 @@ impl JobInput {
                     .get(&o.id)
                     .map(|g| crate::offset::links::GreyedBy::of(doc, *g)),
                 overflow_of: left.overflow.get(&o.id).copied(),
+                overflow_kind: left.overflow.get(&o.id).and_then(|g| {
+                    doc.group_node(*g)
+                        .and_then(|n| n.auto_arrange.as_ref())
+                        .map(crate::auto_group::Kind::of)
+                }),
                 cut_alone: o.cut_alone,
                 transform: o.transform,
                 local_bounds: o.local_bounds,
@@ -1195,6 +1207,11 @@ impl JobInput {
             .iter()
             .filter_map(|g| Some((g.id, g.auto_arrange.as_ref()?.layout)))
             .collect();
+        let auto_waiting = doc
+            .groups
+            .iter()
+            .filter_map(|g| Some((g.id, g.auto_arrange.as_ref()?.overflow.len())))
+            .collect();
         let auto_frames = if auto_layouts.is_empty() {
             Vec::new()
         } else {
@@ -1209,6 +1226,7 @@ impl JobInput {
             ignored_groups: doc.ignored_groups.clone(),
             group_names: doc.groups.iter().map(|g| (g.id, g.name.clone())).collect(),
             auto_layouts,
+            auto_waiting,
             auto_frames,
             cut: CutSeed::default(),
         }
@@ -1822,22 +1840,29 @@ pub const NOTHING_SELECTED_IS_CUT: &str =
     "Nothing you selected is cut: it is hidden or set to Skip cutting.";
 
 /// The refusal of a one-off send where nothing kept is cut, and some of
-/// it (not all) waits under the frame of its Auto-arrange group.
-pub const NOTHING_SELECTED_IS_CUT_OR_FITS: &str = "Nothing you selected is cut: it is hidden, set to Skip cutting, or does not fit its Auto-arrange group.";
+/// it (not all) waits under the frame of its Auto-arrange or Auto-copy
+/// group.
+pub const NOTHING_SELECTED_IS_CUT_OR_FITS: &str = "Nothing you selected is cut: it is hidden, set to Skip cutting, or does not fit its group's frame.";
 
-/// Which refusal says why nothing kept is cut: [`crate::auto_group::OVERFLOW_ONLY`]
-/// when all of it waits under the frame of its Auto-arrange group,
+/// Which refusal says why nothing kept is cut: the `overflow_only` text
+/// of the groups' kind ([`crate::auto_group::overflow_only`]) when all of
+/// it waits under the frame of its auto group,
 /// [`NOTHING_SELECTED_IS_CUT_OR_FITS`] when some of it does, else
-/// [`NOTHING_SELECTED_IS_CUT`]. `overflow` says for each object whether it
-/// waits so.
-pub fn nothing_cut_reason(overflow: impl IntoIterator<Item = bool>) -> &'static str {
-    let (mut any, mut all) = (false, true);
+/// [`NOTHING_SELECTED_IS_CUT`]. `overflow` gives for each object the kind
+/// of the group it waits under, `None` when it does not wait.
+pub fn nothing_cut_reason(
+    overflow: impl IntoIterator<Item = Option<crate::auto_group::Kind>>,
+) -> &'static str {
+    let (mut kinds, mut all) = (Vec::new(), true);
     for o in overflow {
-        any |= o;
-        all &= o;
+        match o {
+            Some(k) => kinds.push(k),
+            None => all = false,
+        }
     }
+    let any = !kinds.is_empty();
     if any && all {
-        crate::auto_group::OVERFLOW_ONLY
+        crate::auto_group::overflow_only(kinds)
     } else if any {
         NOTHING_SELECTED_IS_CUT_OR_FITS
     } else {
@@ -1899,11 +1924,13 @@ pub fn restrict(
         .collect();
     if cut.is_empty() {
         return Err(CommandError::Refused(
-            nothing_cut_reason(
-                doc.objects
-                    .iter()
-                    .map(|o| left.overflow.contains_key(&o.id)),
-            )
+            nothing_cut_reason(doc.objects.iter().map(|o| {
+                left.overflow.get(&o.id).and_then(|g| {
+                    doc.group_node(*g)
+                        .and_then(|n| n.auto_arrange.as_ref())
+                        .map(crate::auto_group::Kind::of)
+                })
+            }))
             .into(),
         ));
     }

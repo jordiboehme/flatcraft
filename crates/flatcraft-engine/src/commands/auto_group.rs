@@ -22,7 +22,7 @@ use super::{
 };
 use crate::auto_group::copies::{self, ONE_UNIT, ONLY_OWN, TOO_MANY};
 use crate::auto_group::pass::{self, GroupArranged};
-use crate::auto_group::{NEEDS_OBJECTS, NO_NESTING, NOT_AUTO, make_plain};
+use crate::auto_group::{NEEDS_OBJECTS, NO_NESTING_COPY, NOT_AUTO, arrange_refusal, make_plain};
 use crate::cutgeom::Knife;
 use crate::session::{CommandError, Origin, Session};
 
@@ -375,7 +375,9 @@ fn run_auto_arrange(
                 )));
             }
             if tree.holds_auto(g) || tree.auto_of(g).is_some() {
-                return Err(CommandError::InvalidParams(NO_NESTING.into()));
+                return Err(CommandError::InvalidParams(
+                    arrange_refusal(&tree, &[g]).into(),
+                ));
             }
             let leaves = tree.leaves_of(g);
             let frame = frame_for(doc, p.frame, &leaves, knife)?;
@@ -403,7 +405,9 @@ fn run_auto_arrange(
                 .iter()
                 .any(|u| tree.holds_auto(*u) || tree.auto_of(*u).is_some())
             {
-                return Err(CommandError::InvalidParams(NO_NESTING.into()));
+                return Err(CommandError::InvalidParams(
+                    arrange_refusal(&tree, &units).into(),
+                ));
             }
             let frame = frame_for(doc, p.frame, &leaves, knife)?;
             let name = name.unwrap_or_else(|| doc.new_group_name());
@@ -427,7 +431,7 @@ command!(
     mutates: true,
     params: AutoArrangeParams,
     run: run_auto_arrange,
-    description: "Makes an Auto-arrange group: a group that keeps its objects arranged inside a frame on the mat, in one undo step (the window's Auto-arrange group). ids are objects or groups (a group id stands for the whole group); one is enough; an empty list means the current selection, which becomes the group's objects. Or give group_id instead of ids to turn a plain group into an Auto-arrange group (not both). frame {x, y, w, h}: its top-left corner and size in mm, origin the 0,0 of the grid printed on the mat, x right, y down; w and h at least 1 mm, x and y within 1e6 mm; default the box of the objects. layout: pack (Pack tight, default: as many as fit, as close as spacing_mm allows, like Tetris) or grid (rows like text, in group order). across (left, centre, right or spread) and down (top, middle, bottom or spread) place the rows of a grid; Pack tight ignores them. spacing_mm (0 to 100, default 5) is the gap between the objects, and between them and other objects. allow_turning (default true) lets Pack tight turn an object by 90 degrees when that fits more; Grid never turns. around_others (default true) keeps the objects clear of every other visible object on the mat. name (optional, one line) defaults to \"Group N\". Objects that do not fit (overflow) wait in a row right under the frame, keep their size and are not cut, exported or checked. After any later change (a member resized, added or removed, an object moved next to the frame, a setting changed) the group arranges again by itself, in the same undo step as the change; its members cannot be moved one by one, and moving the whole group moves the frame with it. Refused, and nothing changes, for: nothing given and nothing selected, objects that hold an Auto-arrange group or lie in one (an Auto-arrange group cannot go into another), a group_id that is not a plain group (an Auto-copy group names group.set_auto_copy, which changes it), group_id together with ids, and a frame that is too small or not usable. Returns {group_id, places: [{id (a member: an object or a nested group), bounds_mm: {x0,y0,x1,y1} (its box as placed), turned (turned by 90 degrees by the group)}], overflow: [id] (members that do not fit)}; see group.set_auto_arrange to change it, and document.state for its settings.",
+    description: "Makes an Auto-arrange group: a group that keeps its objects arranged inside a frame on the mat, in one undo step (the window's Auto-arrange group). ids are objects or groups (a group id stands for the whole group); one is enough; an empty list means the current selection, which becomes the group's objects. Or give group_id instead of ids to turn a plain group into an Auto-arrange group (not both). frame {x, y, w, h}: its top-left corner and size in mm, origin the 0,0 of the grid printed on the mat, x right, y down; w and h at least 1 mm, x and y within 1e6 mm; default the box of the objects. layout: pack (Pack tight, default: as many as fit, as close as spacing_mm allows, like Tetris) or grid (rows like text, in group order). across (left, centre, right or spread) and down (top, middle, bottom or spread) place the rows of a grid; Pack tight ignores them. spacing_mm (0 to 100, default 5) is the gap between the objects, and between them and other objects. allow_turning (default true) lets Pack tight turn an object by 90 degrees when that fits more; Grid never turns. around_others (default true) keeps the objects clear of every other visible object on the mat. name (optional, one line) defaults to \"Group N\". Objects that do not fit (overflow) wait in a row right under the frame, keep their size and are not cut, exported or checked. After any later change (a member resized, added or removed, an object moved next to the frame, a setting changed) the group arranges again by itself, in the same undo step as the change; its members cannot be moved one by one, and moving the whole group moves the frame with it. Refused, and nothing changes, for: nothing given and nothing selected, objects that hold an Auto-arrange group or lie in one (\"An Auto-arrange group cannot go into another Auto-arrange group.\"), objects that are or hold an Auto-copy group (\"An Auto-copy group cannot go into an Auto-arrange group.\") or lie in one (\"An Auto-copy group only holds copies of its own object.\"), a group_id that is not a plain group (an Auto-copy group names group.set_auto_copy, which changes it), group_id together with ids, and a frame that is too small or not usable. Returns {group_id, places: [{id (a member: an object or a nested group), bounds_mm: {x0,y0,x1,y1} (its box as placed), turned (turned by 90 degrees by the group)}], overflow: [id] (members that do not fit)}; see group.set_auto_arrange to change it, and document.state for its settings.",
 );
 
 fn run_set_auto_arrange(
@@ -512,10 +516,6 @@ command!(
     description: "Changes the frame or the settings of one Auto-arrange group (see group.auto_arrange; the window's Auto-arrange section and frame handles), in one undo step; the group arranges again at once. group_id is the group. Give any of frame {x, y, w, h} (mm, origin the 0,0 of the grid printed on the mat, x right, y down; w and h at least 1 mm, x and y within 1e6 mm), layout (pack or grid), across (left, centre, right or spread), down (top, middle, bottom or spread), spacing_mm (0 to 100), allow_turning and around_others; the others stay. Grid never turns objects: a member the group turned turns back about its box centre when the layout becomes grid or allow_turning becomes false. Values that are already set change nothing and record no undo step. Give auto_arrange: null (or plain: true, for clients that drop null values) and no setting to turn the group into a normal group, like group.make_plain: the members stay exactly where they are, and the ones the group turned keep that angle as their own; objects that waited under the frame stay there, stay in the group and are cut again; a normal group needs 2 members, so a group of one dissolves, and its member turns back like after Ungroup. Objects that do not fit wait in a row right under the frame and are not cut. Refused, and nothing changes, for: a group_id that is not an Auto-arrange group (an Auto-copy group names group.set_auto_copy, which changes it, or group.make_plain when turning it off), no setting given, a setting together with auto_arrange: null or plain: true, an auto_arrange value other than null, and a frame that is too small or not usable. Returns {group_id, places: [{id, bounds_mm: {x0,y0,x1,y1}, turned}], overflow: [id]} as group.auto_arrange does, or {group_id (null when the group dissolved), plain: true, outside_frame: [id]} after turning it off, as group.make_plain does.",
 );
 
-/// Why a unit inside an Auto-arrange group cannot become an Auto-copy
-/// group.
-const COPY_IN_ARRANGE: &str = "An Auto-copy group cannot go into an Auto-arrange group.";
-
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AutoCopyParams {
@@ -575,7 +575,7 @@ fn run_auto_copy(s: &mut Session, p: AutoCopyParams, _: Origin) -> Result<Value,
         let why = if tree.is_auto_copy(auto) {
             ONLY_OWN
         } else {
-            COPY_IN_ARRANGE
+            NO_NESTING_COPY
         };
         return Err(CommandError::Refused(why.into()));
     }

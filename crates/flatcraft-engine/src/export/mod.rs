@@ -187,7 +187,8 @@ fn weed_shapes(
 /// Whether an object is exported: hidden objects never are (as in the
 /// cut), skipped ones only with `include_skipped`, and an original a
 /// linked outline greys never (its outline is what is cut), nor an object
-/// that does not fit its Auto-arrange group (both are `greyed` here).
+/// that does not fit its Auto-arrange or Auto-copy group (both are
+/// `greyed` here).
 pub fn is_exported(visible: bool, cut: bool, include_skipped: bool, greyed: bool) -> bool {
     visible && !greyed && (cut || include_skipped)
 }
@@ -218,19 +219,20 @@ pub fn collect(
     };
     let mut objects = Vec::new();
     let mut design = Vec::new();
-    let (mut hidden, mut skipped, mut overflow) = (0, 0, 0);
+    let (mut hidden, mut skipped) = (0, 0);
+    let mut overflow = Vec::new();
     for o in input.objects.iter().filter(wanted) {
         if !o.visible {
             hidden += 1;
             continue;
         }
-        // A greyed original and an object that does not fit its
-        // Auto-arrange group are not among the skipped ones: including
+        // A greyed original and an object that does not fit its auto
+        // group's frame are not among the skipped ones: including
         // them would not export them.
         let kept_out = o.greyed_by.is_some() || o.overflow_of.is_some();
         if !is_exported(o.visible, o.cut_enabled, include_skipped, kept_out) {
             if o.overflow_of.is_some() {
-                overflow += 1;
+                overflow.push(o.overflow_kind.unwrap_or(crate::auto_group::Kind::Arrange));
             } else if !kept_out {
                 skipped += 1;
             }
@@ -285,9 +287,9 @@ pub fn collect(
                 count(skipped)
             ));
         }
-        if overflow > 0 {
+        if !overflow.is_empty() {
             text.push(' ');
-            text.push_str(crate::auto_group::OVERFLOW_ONLY);
+            text.push_str(crate::auto_group::overflow_only(overflow));
         }
         return Err(CommandError::Refused(text));
     }

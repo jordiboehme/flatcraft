@@ -27,6 +27,7 @@ use flatcraft_device::{Media, PlotterProfile, ProfileError};
 use kurbo::{Point, Rect, Vec2};
 use serde::de::DeserializeOwned;
 
+use crate::auto_group::{Kind, Texts, texts};
 use crate::cutgeom::Knife;
 use crate::session::{CommandError, Session};
 
@@ -399,35 +400,39 @@ fn frames_and_rest(doc: &Document, ids: &[ObjectId]) -> (Vec<Rect>, Vec<ObjectId
     (frames, rest)
 }
 
-/// Refuses with [`crate::auto_group::MEMBER_PLACED`] when one of `units`
-/// lies inside an Auto-arrange group: the group places it, so it cannot be
+/// Refuses with the `member_placed` text of the group's kind
+/// ([`crate::auto_group::texts`]) when one of `units` lies inside an
+/// Auto-arrange or Auto-copy group: the group places it, so it cannot be
 /// moved, aligned, distributed or packed on its own.
 pub(crate) fn refuse_members(doc: &Document, units: &[ObjectId]) -> Result<(), CommandError> {
     if !crate::auto_group::pass::has_auto(doc) {
         return Ok(());
     }
     let tree = doc.tree();
-    if units.iter().any(|u| tree.auto_of(*u).is_some()) {
-        return Err(CommandError::Refused(
-            crate::auto_group::MEMBER_PLACED.into(),
-        ));
+    if let Some(kind) = units
+        .iter()
+        .find_map(|u| tree.auto_of(*u))
+        .and_then(|g| Kind::of_group(&tree, g))
+    {
+        return Err(CommandError::Refused(texts(kind).member_placed.into()));
     }
     Ok(())
 }
 
-/// Refuses with `why` when one of `units` is an Auto-arrange group or
-/// holds one.
+/// Refuses with the text `why` picks from the texts of the group's kind
+/// when one of `units` is an Auto-arrange or Auto-copy group or holds
+/// one.
 pub(crate) fn refuse_auto_pieces(
     doc: &Document,
     units: &[ObjectId],
-    why: &str,
+    why: fn(&Texts) -> &'static str,
 ) -> Result<(), CommandError> {
     if !crate::auto_group::pass::has_auto(doc) {
         return Ok(());
     }
     let tree = doc.tree();
-    if units.iter().any(|u| tree.holds_auto(*u)) {
-        return Err(CommandError::Refused(why.into()));
+    if let Some(kind) = units.iter().find_map(|u| Kind::held_by(&tree, *u)) {
+        return Err(CommandError::Refused(why(texts(kind)).into()));
     }
     Ok(())
 }

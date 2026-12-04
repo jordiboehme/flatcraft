@@ -197,7 +197,10 @@ fn body(ui: &mut Ui, snap: &Snapshot, group: u64, a: &AutoArrange, actions: &mut
             ui,
             OVERFLOW_LABEL,
             OVERFLOW_CARD,
-            &flatcraft_engine::auto_group::overflow_note(overflow),
+            &flatcraft_engine::auto_group::overflow_note(
+                flatcraft_engine::auto_group::Kind::of(a),
+                overflow,
+            ),
             None,
         );
     }

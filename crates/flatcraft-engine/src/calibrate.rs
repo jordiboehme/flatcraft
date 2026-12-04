@@ -270,6 +270,7 @@ fn tile_objects(offsets_mm: &[f64], origin: Point) -> Result<Vec<JobObject>, Com
                 cut_enabled: true,
                 greyed_by: None,
                 overflow_of: None,
+                overflow_kind: None,
                 cut_alone: false,
                 transform: Transform {
                     center_mm: left + frame.center().to_vec2(),

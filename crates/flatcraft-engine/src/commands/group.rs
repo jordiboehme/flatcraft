@@ -11,7 +11,7 @@ use kurbo::Vec2;
 
 use super::object::MAX_NAME_CHARS;
 use super::{check_node, command, ids_json, object_mut, resolve_units, translate, unit_leaves};
-use crate::auto_group::NO_NESTING;
+use crate::auto_group::nesting_refusal;
 use crate::offset::links::redirect;
 use crate::session::{CommandError, Origin, Session};
 
@@ -188,11 +188,13 @@ fn run_move_to_group(
                 "a group cannot go into itself or into a group inside it".into(),
             ));
         }
-        // No Auto-arrange group inside another one.
+        // No auto group inside another one.
         if (tree.is_auto(g) || tree.auto_of(g).is_some())
             && units.iter().any(|u| tree.holds_auto(*u))
         {
-            return Err(CommandError::InvalidParams(NO_NESTING.into()));
+            return Err(CommandError::InvalidParams(
+                nesting_refusal(&tree, &units, g).into(),
+            ));
         }
     }
     let by = match p.moved_by_mm {
@@ -230,7 +232,7 @@ command!(
     mutates: true,
     params: MoveToGroupParams,
     run: run_move_to_group,
-    description: "Puts objects or groups into the group group_id, or at the top level when group_id is left out, in one undo step (the Objects panel does this when a row is dragged in or out of a group). Nothing moves on the mat, unless moved_by_mm [dx, dy] is given (mm, x right, y down, at most 10000 either way): then they move by it first, in the same undo step, as object.move would move them (the window's drop into an Auto-arrange group's frame and drag out of it do this). Into an Auto-arrange group (see group.auto_arrange) they join it and the group arranges them; out of one they leave it, keep their place, and the ones the group turned turn back to their own angle. A group cannot go into itself or a group inside it. An Auto-arrange group, or a group that holds one, cannot go into an Auto-arrange group or a group inside one: refused with \"An Auto-arrange group cannot go into another Auto-arrange group.\" A plain group left with fewer than 2 members dissolves. An empty ids list means the current selection. Returns {ids (what moved), group_id, moved_by_mm: [dx, dy]}. An Auto-copy group (see group.auto_copy) takes nothing in (\"An Auto-copy group only holds copies of its own object.\") and its source cannot leave it (\"The Auto-copy group makes its copies itself. Set a count or change the frame.\"); a copy taken out stays a linked copy, and the group makes a new one to fill its frame.",
+    description: "Puts objects or groups into the group group_id, or at the top level when group_id is left out, in one undo step (the Objects panel does this when a row is dragged in or out of a group). Nothing moves on the mat, unless moved_by_mm [dx, dy] is given (mm, x right, y down, at most 10000 either way): then they move by it first, in the same undo step, as object.move would move them (the window's drop into an Auto-arrange group's frame and drag out of it do this). Into an Auto-arrange group (see group.auto_arrange) they join it and the group arranges them; out of one they leave it, keep their place, and the ones the group turned turn back to their own angle. A group cannot go into itself or a group inside it. An Auto-arrange group, or a group that holds one, cannot go into an Auto-arrange group or a group inside one: refused with \"An Auto-arrange group cannot go into another Auto-arrange group.\" (an Auto-copy group, or a group that holds one: \"An Auto-copy group cannot go into an Auto-arrange group.\"). A plain group left with fewer than 2 members dissolves. An empty ids list means the current selection. Returns {ids (what moved), group_id, moved_by_mm: [dx, dy]}. An Auto-copy group (see group.auto_copy) takes nothing in (\"An Auto-copy group only holds copies of its own object.\") and its source cannot leave it (\"The Auto-copy group makes its copies itself. Set a count or change the frame.\"); a copy taken out stays a linked copy, and the group makes a new one to fill its frame.",
 );
 
 // ---------------------------------------------------------------- order

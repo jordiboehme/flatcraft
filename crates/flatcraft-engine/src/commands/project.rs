@@ -954,20 +954,23 @@ fn rebuilt(
     Ok(document)
 }
 
-/// A damaged file: every group whose Auto-arrange value cannot be used
-/// (see `AutoArrange::is_valid`) becomes a plain group, and a warning
-/// names it. Its members stay where they are.
+/// A damaged file: every group whose Auto-arrange or Auto-copy value
+/// cannot be used (see `AutoArrange::is_valid`) becomes a plain group,
+/// and a warning names it and its kind. Its members stay where they are.
 fn plain_broken_auto_groups(
     document: &mut flatcraft_core::document::Document,
     warnings: &mut Vec<String>,
 ) {
     let mut broken = false;
     for g in &mut document.groups {
-        if g.auto_arrange.as_ref().is_some_and(|a| !a.is_valid()) {
-            g.auto_arrange = None;
+        if let Some(a) = g.auto_arrange.take_if(|a| !a.is_valid()) {
             broken = true;
+            let kind = match crate::auto_group::Kind::of(&a) {
+                crate::auto_group::Kind::Arrange => "Auto-arrange",
+                crate::auto_group::Kind::Copy => "Auto-copy",
+            };
             warnings.push(format!(
-                "Group '{}' had broken Auto-arrange settings and is a plain group now.",
+                "Group '{}' had broken {kind} settings and is a plain group now.",
                 g.name
             ));
         }
@@ -1274,7 +1277,7 @@ command!(
     session: true,
     params: OpenParams,
     run: run_open,
-    description: "Opens a project file and makes it the active document. It replaces the active document only if that one is empty and untouched; otherwise it opens as an extra document. The cut shapes are rebuilt from the embedded sources, so a project opens even when the imported files are gone; use document.check_sources to see which linked files changed or are missing. Shape edits (see shape.move) are saved and built again on the rebuilt shapes; an edit that cannot be read, or whose shape is no longer found (other fonts can change text shapes), is dropped, its shape is back as imported and a warning says so. A group whose Auto-arrange settings are broken (a frame that is too small or not usable, or a spacing out of range) opens as a plain group, and a warning names it. Returns {index, path, objects (count), warnings: [text], shape_edits_reset: [{id, reset (edits reset), kept (edits kept)}] (only when an edit was reset; one entry per object, linked copies included)}.",
+    description: "Opens a project file and makes it the active document. It replaces the active document only if that one is empty and untouched; otherwise it opens as an extra document. The cut shapes are rebuilt from the embedded sources, so a project opens even when the imported files are gone; use document.check_sources to see which linked files changed or are missing. Shape edits (see shape.move) are saved and built again on the rebuilt shapes; an edit that cannot be read, or whose shape is no longer found (other fonts can change text shapes), is dropped, its shape is back as imported and a warning says so. A group whose Auto-arrange or Auto-copy settings are broken (a frame that is too small or not usable, a spacing out of range, or a copy count of 0 or above 500) opens as a plain group, and a warning names it and its kind (\"Group '<name>' had broken Auto-arrange settings and is a plain group now.\", or Auto-copy for an Auto-copy group). Returns {index, path, objects (count), warnings: [text], shape_edits_reset: [{id, reset (edits reset), kept (edits kept)}] (only when an edit was reset; one entry per object, linked copies included)}.",
 );
 
 #[cfg(test)]

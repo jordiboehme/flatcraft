@@ -1242,6 +1242,7 @@ fn objects(doc: &Document) -> Vec<job::JobObject> {
             cut_enabled: o.visible && o.cut_enabled,
             greyed_by: None,
             overflow_of: None,
+            overflow_kind: None,
             cut_alone: o.cut_alone,
             transform: o.transform,
             local_bounds: o.local_bounds,

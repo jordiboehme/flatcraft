@@ -641,7 +641,8 @@ fn the_canvas_cards_say_the_reasons_on_hover() {
         .map(|o| o.id)
         .collect();
     assert_eq!(over.len(), 1, "one object does not fit");
-    let note = flatcraft_engine::auto_group::overflow_note(1);
+    let note =
+        flatcraft_engine::auto_group::overflow_note(flatcraft_engine::auto_group::Kind::Arrange, 1);
     let centre = |sn: &Snapshot, id: u64| {
         let b = sn.object(id).unwrap().arrange_bounds().unwrap();
         at(&v, b.center().x, b.center().y)
@@ -1050,9 +1051,12 @@ fn the_overflow_line_says_how_many_do_not_fit() {
     );
     let line = h.get_by_label(section::OVERFLOW_LABEL).rect();
     assert!(
-        h.query_all_by_label(&overflow_note(2))
-            .any(|n| (n.rect().center().y - line.center().y).abs() < 2.0
-                && n.rect().left() >= line.left()),
+        h.query_all_by_label(&overflow_note(
+            flatcraft_engine::auto_group::Kind::Arrange,
+            2
+        ))
+        .any(|n| (n.rect().center().y - line.center().y).abs() < 2.0
+            && n.rect().left() >= line.left()),
         "the line does not say how many"
     );
     assert!(hover_shows(

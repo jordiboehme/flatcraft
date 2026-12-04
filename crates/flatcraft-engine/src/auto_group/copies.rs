@@ -42,8 +42,9 @@ pub const LIMIT_NOTE: &str = "Filled to the limit of 500 copies.";
 pub const ONE_UNIT: &str = "Select one object or one group first.";
 
 /// Why a whole copy of a group source cannot be turned, mirrored or
-/// scaled, or one object inside it moved.
-pub const UNIT_SHAPE: &str = "Change the objects inside a copy one at a time, and every copy follows. To change a whole copy, turn the group into a normal group first.";
+/// scaled, and one object inside it cannot be moved or changed about
+/// another point than its centre (such as a scale with another anchor).
+pub const UNIT_SHAPE: &str = "The objects inside a copy keep their places. Change one object about its own centre, and every copy follows. To change a whole copy, turn the group into a normal group first.";
 
 /// Why a test pattern or an outline cannot be the source.
 pub const NOT_THIS_KIND: &str = "Test patterns and outlines cannot be copied this way.";

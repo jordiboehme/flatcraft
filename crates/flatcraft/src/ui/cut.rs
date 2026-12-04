@@ -1938,7 +1938,16 @@ pub fn selected_gate(_st: &CutState, snap: &Snapshot) -> Result<(), &'static str
             snap.objects
                 .iter()
                 .filter(|o| keep.contains(&o.id))
-                .map(|o| o.overflow),
+                .map(|o| {
+                    let id = flatcraft_core::document::ObjectId(o.id);
+                    o.overflow
+                        .then(|| snap.tree.auto_of(id))
+                        .flatten()
+                        .map(|g| {
+                            flatcraft_engine::auto_group::Kind::of_group(&snap.tree, g)
+                                .unwrap_or(flatcraft_engine::auto_group::Kind::Arrange)
+                        })
+                }),
         ));
     }
     Ok(())

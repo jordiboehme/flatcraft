@@ -122,6 +122,15 @@ impl Clipboard {
         self.units.iter().any(|u| tree.holds_auto(*u))
     }
 
+    /// True when it holds an Auto-copy group, also one inside a copied
+    /// group.
+    pub fn holds_copy(&self) -> bool {
+        let tree = self.content.tree();
+        self.units
+            .iter()
+            .any(|u| crate::auto_group::holds_copy(&tree, *u))
+    }
+
     /// The [`ClipboardInfo`] of this clipboard.
     pub fn info(&self) -> ClipboardInfo {
         ClipboardInfo {

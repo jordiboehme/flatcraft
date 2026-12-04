@@ -9,7 +9,7 @@ use egui::{Color32, Pos2, Stroke};
 use flatcraft_core::auto_arrange::MIN_FRAME_MM;
 use flatcraft_core::document::ObjectId;
 use flatcraft_engine::auto_group::{
-    HOLDS_AUTO_SCALE, MEMBER_PLACED, NEEDS_OBJECTS, NO_NESTING, NO_TURN, overflow_note,
+    HOLDS_AUTO_SCALE, Kind, MEMBER_PLACED, NEEDS_OBJECTS, NO_NESTING, NO_TURN, overflow_note,
 };
 use flatcraft_engine::placement::AUTO_TURN_DEG;
 use kurbo::{Affine, Point, Rect};
@@ -521,7 +521,10 @@ pub fn overflow_count(snap: &Snapshot, g: u64) -> usize {
 pub fn overflow_why(snap: &Snapshot, g: u64) -> Option<String> {
     match overflow_count(snap, g) {
         0 => None,
-        n => Some(overflow_note(n)),
+        n => Some(overflow_note(
+            Kind::of_group(&snap.tree, ObjectId(g)).unwrap_or(Kind::Arrange),
+            n,
+        )),
     }
 }
 

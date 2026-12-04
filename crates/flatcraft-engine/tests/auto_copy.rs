@@ -1109,12 +1109,12 @@ fn one_object_turned_inside_a_group_copy_turns_in_all() {
     // turn, mirror or scale.
     let unit = m[1];
     let bu = counterpart(&s, unit, b);
-    let doc = snapshot(&s);
-    assert!(matches!(
-        try_run(&mut s, "object.move", json!({ "ids": [bu], "dx_mm": 1.0 })),
-        Err(CommandError::Refused(_))
-    ));
-    assert!(snapshot(&s) == doc);
+    refused_with(
+        &mut s,
+        "object.move",
+        json!({ "ids": [bu], "dx_mm": 1.0 }),
+        flatcraft_engine::auto_group::texts(flatcraft_engine::auto_group::Kind::Copy).member_placed,
+    );
     refused_with(
         &mut s,
         "object.rotate",
@@ -1940,6 +1940,7 @@ fn make_plain_keeps_every_copy_where_it_is() {
     let name = group_name(&s, g);
     let set = link_group(&s, a);
     let before = transforms(&s);
+    let value = settings(&s, g);
     let steps = undo_len(&s);
     let out = run(&mut s, "group.make_plain", json!({ "group_id": g }));
     assert_eq!(
@@ -1947,6 +1948,12 @@ fn make_plain_keeps_every_copy_where_it_is() {
         json!({ "group_id": g, "plain": true, "outside_frame": [] })
     );
     assert_eq!(undo_len(&s), steps + 1, "one undo step");
+    // One undo brings the Auto-copy group back as it was.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(settings(&s, g), value);
+    assert_eq!(members(&s, g), m);
+    assert_eq!(transforms(&s), before);
+    run(&mut s, "edit.redo", json!({}));
     assert!(!is_auto(&s, g), "no auto value");
     assert_eq!(group_name(&s, g), name);
     assert_eq!(members(&s, g), m);
@@ -1972,10 +1979,13 @@ fn make_plain_keeps_every_copy_where_it_is() {
     let still: Vec<Rect> = [m[0], m[2]].iter().map(|id| unit_box(&s, *id)).collect();
     assert_eq!(still, others);
     assert_eq!(members(&s, g), m, "nobody refills");
-    // Undo brings the Auto-copy group back.
-    run(&mut s, "edit.undo", json!({}));
-    run(&mut s, "edit.undo", json!({}));
-    assert!(settings(&s, g).copies.is_some());
+    // A copy can go now, and the group is no Auto-copy group any more.
+    run(&mut s, "object.delete", json!({ "ids": [m[2]] }));
+    assert_eq!(members(&s, g), vec![m[0], m[1]]);
+    assert!(matches!(
+        try_run(&mut s, "group.set_auto_copy", json!({ "group_id": g, "count": 3 })),
+        Err(CommandError::InvalidParams(t)) if t == format!("{g} is not an Auto-copy group; make one with group.auto_copy")
+    ));
 }
 
 #[test]
@@ -2027,6 +2037,7 @@ fn make_plain_works_for_an_auto_arrange_group() {
     assert!(a_turned);
     assert_eq!(settings(&s, g).overflow, vec![ObjectId(c)]);
     let before = transforms(&s);
+    let value = settings(&s, g);
     let steps = undo_len(&s);
     let out = run(&mut s, "group.make_plain", json!({ "group_id": g }));
     assert_eq!(
@@ -2034,6 +2045,10 @@ fn make_plain_works_for_an_auto_arrange_group() {
         json!({ "group_id": g, "plain": true, "outside_frame": [c] })
     );
     assert_eq!(undo_len(&s), steps + 1);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(settings(&s, g), value, "one undo brings it back");
+    assert_eq!(transforms(&s), before);
+    run(&mut s, "edit.redo", json!({}));
     assert!(!is_auto(&s, g));
     assert_eq!(group_name(&s, g), "Stickers");
     assert_eq!(members(&s, g), vec![a, b, c]);
@@ -2120,4 +2135,381 @@ fn set_auto_arrange_plain_on_an_auto_copy_group_names_make_plain() {
         );
         assert!(snapshot(&s) == doc);
     }
+}
+
+// ---------------------------------------------------------------- texts by kind
+
+/// The text of any error.
+fn text_of(e: CommandError) -> String {
+    match e {
+        CommandError::Refused(t)
+        | CommandError::InvalidParams(t)
+        | CommandError::Failed(t)
+        | CommandError::NotFound(t) => t,
+        other => panic!("not a refusal: {other:?}"),
+    }
+}
+
+/// Runs `id` and returns the text it is refused with.
+fn refused(s: &mut Session, id: &str, params: Value) -> String {
+    text_of(
+        try_run(s, id, params.clone())
+            .err()
+            .unwrap_or_else(|| panic!("{id} {params} was not refused")),
+    )
+}
+
+/// What FlatCraft says about the auto group `g`: `member` is one of its
+/// members, `waiting` one that waits under the frame, `other` an object
+/// outside it.
+struct Said {
+    move_member: String,
+    rotate: String,
+    mirror: String,
+    circular: String,
+    scale_mixed: String,
+    arrange_with_other: String,
+    send_waiting: String,
+    keep_at_waiting: String,
+    export_waiting: String,
+    check: Value,
+    state: Value,
+}
+
+fn texts_about(s: &mut Session, g: u64, member: u64, waiting: u64, other: u64) -> Said {
+    let check = run(s, "document.check", json!({}));
+    let issues: Vec<Value> = check["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| {
+            i["object_ids"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(waiting))
+        })
+        .cloned()
+        .collect();
+    assert_eq!(issues.len(), 1, "{check}");
+    let st = state(s);
+    let entry = st["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"] == json!(g))
+        .cloned()
+        .unwrap();
+    s.doc_mut().selection = s
+        .doc()
+        .document
+        .tree()
+        .leaves_of(ObjectId(waiting))
+        .into_iter()
+        .collect();
+    let path = tempfile::tempdir().unwrap();
+    let export_waiting = refused(
+        s,
+        "document.export",
+        json!({ "path": path.path().join("x.svg"), "format": "svg", "scope": "selected" }),
+    );
+    Said {
+        move_member: refused(s, "object.move", json!({ "ids": [member], "dx_mm": 5.0 })),
+        rotate: refused(s, "object.rotate", json!({ "ids": [g], "degrees": 90.0 })),
+        mirror: refused(
+            s,
+            "object.mirror",
+            json!({ "ids": [g], "axis": "horizontal" }),
+        ),
+        circular: refused(
+            s,
+            "object.circular_copies",
+            json!({ "ids": [g], "count": 3 }),
+        ),
+        scale_mixed: refused(
+            s,
+            "object.scale",
+            json!({ "ids": [g, other], "factor": 2.0 }),
+        ),
+        arrange_with_other: refused(s, "group.auto_arrange", json!({ "ids": [g, other] })),
+        send_waiting: refused(s, "job.send", json!({ "ids": [waiting] })),
+        keep_at_waiting: refused(
+            s,
+            "object.keep_at",
+            json!({ "ids": [waiting], "points": [{ "x_mm": 1.0, "y_mm": 1.0 }] }),
+        ),
+        export_waiting,
+        check: issues[0].clone(),
+        state: entry,
+    }
+}
+
+/// The descriptions that may name the Auto-arrange group next to the
+/// Auto-copy group: the texts that name a real Auto-arrange group, and
+/// the pointers to its own commands.
+const NAMES_AN_AUTO_ARRANGE_GROUP: &[&str] = &[
+    ARRANGE_IN_COPY,
+    flatcraft_engine::auto_group::NO_NESTING_COPY,
+    flatcraft_engine::auto_group::NOT_AUTO,
+    "Auto-arrange group (see group.auto_arrange",
+    "a source inside an Auto-arrange group",
+    "a group that is or holds an Auto-arrange group",
+];
+
+#[test]
+fn no_text_about_an_auto_copy_group_says_auto_arrange() {
+    use flatcraft_engine::auto_group::{Kind, NO_NESTING_COPY, overflow_note, texts};
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 20.0, 20.0);
+    // 6 fit, 3 wait.
+    let g = group_id(&copy_group(
+        &mut s,
+        a,
+        Rect::new(0.0, 0.0, 80.0, 55.0),
+        Some(9),
+    ));
+    let waiting = settings(&s, g).overflow[0].0;
+    let c = members(&s, g)[1];
+    let other = rect(&mut s, "other", 300.0, 200.0, 10.0, 10.0);
+    let t = texts(Kind::Copy);
+    let said = texts_about(&mut s, g, c, waiting, other);
+    assert_eq!(said.move_member, t.member_placed);
+    assert_eq!(said.rotate, t.no_turn);
+    assert_eq!(said.mirror, t.no_turn);
+    assert_eq!(said.circular, t.no_turn, "circular copies of the group");
+    assert_eq!(said.scale_mixed, t.holds_scale);
+    assert_eq!(said.arrange_with_other, NO_NESTING_COPY);
+    assert_eq!(said.send_waiting, t.overflow_only);
+    assert_eq!(said.keep_at_waiting, t.overflow_only);
+    assert!(
+        said.export_waiting.ends_with(t.overflow_only),
+        "{}",
+        said.export_waiting
+    );
+    assert_eq!(said.check["code"], "auto_copy_overflow");
+    assert_eq!(said.check["message"], overflow_note(Kind::Copy, 3));
+    assert_eq!(said.check["hint"], t.overflow_hint_packed);
+    let all = [
+        &said.move_member,
+        &said.rotate,
+        &said.circular,
+        &said.scale_mixed,
+        &said.arrange_with_other,
+        &said.send_waiting,
+        &said.keep_at_waiting,
+        &said.export_waiting,
+    ];
+    for text in all {
+        assert!(
+            !text.contains("Auto-arrange") || text == NO_NESTING_COPY,
+            "{text}"
+        );
+    }
+    let check = said.check.to_string();
+    assert!(
+        !check.contains("Auto-arrange") && !check.contains("auto_arrange"),
+        "{check}"
+    );
+    let state = said.state.to_string();
+    assert!(
+        !state.contains("Auto-arrange") && !state.contains("auto_arrange"),
+        "{state}"
+    );
+    // The job's warnings say "their group's frame".
+    let p = run(&mut s, "job.preview", json!({}));
+    let warnings = p["warnings"].to_string();
+    assert!(
+        warnings.contains("does not fit its group's frame"),
+        "{warnings}"
+    );
+    assert!(!warnings.contains("Auto-arrange"), "{warnings}");
+    // The commands of the Auto-copy group name only real Auto-arrange
+    // groups.
+    for id in ["group.auto_copy", "group.set_auto_copy", "group.make_plain"] {
+        let mut text = flatcraft_engine::registry::get(id)
+            .unwrap()
+            .description()
+            .to_string();
+        for allowed in NAMES_AN_AUTO_ARRANGE_GROUP {
+            text = text.replace(allowed, "");
+        }
+        assert!(!text.contains("Auto-arrange"), "{id}: {text}");
+    }
+}
+
+#[test]
+fn an_auto_arrange_group_keeps_its_texts() {
+    use flatcraft_engine::auto_group::{
+        HOLDS_AUTO_SCALE, MEMBER_PLACED, NO_NESTING, NO_TURN, OVERFLOW_ONLY, overflow_note,
+    };
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 30.0, 10.0);
+    let b = rect(&mut s, "b", 240.0, 200.0, 5.0, 5.0);
+    let c = rect(&mut s, "c", 260.0, 200.0, 40.0, 40.0);
+    let g = group_id(&run(
+        &mut s,
+        "group.auto_arrange",
+        json!({ "ids": [a, b, c], "frame": { "x": 50.0, "y": 50.0, "w": 15.0, "h": 40.0 } }),
+    ));
+    assert_eq!(settings(&s, g).overflow, vec![ObjectId(c)]);
+    let other = rect(&mut s, "other", 300.0, 300.0, 10.0, 10.0);
+    let said = texts_about(&mut s, g, b, c, other);
+    assert_eq!(said.move_member, MEMBER_PLACED);
+    assert_eq!(said.rotate, NO_TURN);
+    assert_eq!(said.mirror, NO_TURN);
+    assert_eq!(said.circular, NO_TURN);
+    assert_eq!(said.scale_mixed, HOLDS_AUTO_SCALE);
+    assert_eq!(said.arrange_with_other, NO_NESTING);
+    assert_eq!(said.send_waiting, OVERFLOW_ONLY);
+    assert_eq!(said.keep_at_waiting, OVERFLOW_ONLY);
+    assert!(said.export_waiting.ends_with(OVERFLOW_ONLY));
+    assert_eq!(said.check["code"], "auto_arrange_overflow");
+    assert_eq!(
+        said.check["message"],
+        overflow_note(flatcraft_engine::auto_group::Kind::Arrange, 1)
+    );
+    assert_eq!(
+        said.check["hint"],
+        flatcraft_engine::report::OVERFLOW_HINT_PACKED
+    );
+    assert!(said.state.get("auto_arrange").is_some());
+}
+
+#[test]
+fn the_overflow_note_of_a_group_source_counts_copies() {
+    use flatcraft_engine::auto_group::{Kind, overflow_note};
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let b = rect(&mut s, "b", 212.0, 200.0, 8.0, 10.0);
+    let p = group_id(&run(&mut s, "object.group", json!({ "ids": [a, b] })));
+    // 20 x 10 copies, 25 x 15 with spacing: 3 across, 3 down fit; 2 wait.
+    let g = group_id(&run(
+        &mut s,
+        "group.auto_copy",
+        json!({ "id": p, "frame": frame_json(Rect::new(0.0, 0.0, 70.0, 40.0)), "count": 11, "allow_turning": false }),
+    ));
+    let waiting = settings(&s, g).overflow.len();
+    assert!(waiting >= 2, "{waiting}");
+    let check = run(&mut s, "document.check", json!({}));
+    let issue = check["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["code"] == "auto_copy_overflow")
+        .cloned()
+        .unwrap_or_else(|| panic!("{check}"));
+    assert_eq!(issue["message"], overflow_note(Kind::Copy, waiting));
+    assert_eq!(
+        issue["object_ids"].as_array().unwrap().len(),
+        2 * waiting,
+        "every object of the waiting copies"
+    );
+}
+
+#[test]
+fn nesting_names_the_kinds() {
+    use flatcraft_engine::auto_group::{NO_NESTING_COPY, nesting_refusal};
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let g = group_id(&copy_group(&mut s, a, FRAME, Some(3)));
+    let x = rect(&mut s, "x", 300.0, 200.0, 10.0, 10.0);
+    let y = rect(&mut s, "y", 320.0, 200.0, 10.0, 10.0);
+    let arr = group_id(&run(
+        &mut s,
+        "group.auto_arrange",
+        json!({ "ids": [x, y], "frame": { "x": 300.0, "y": 300.0, "w": 60.0, "h": 40.0 } }),
+    ));
+    let z = rect(&mut s, "z", 400.0, 200.0, 10.0, 10.0);
+    let tree = s.doc().document.tree();
+    assert_eq!(
+        nesting_refusal(&tree, &[ObjectId(g)], ObjectId(arr)),
+        NO_NESTING_COPY
+    );
+    assert_eq!(
+        nesting_refusal(&tree, &[ObjectId(arr)], ObjectId(g)),
+        ONLY_OWN
+    );
+    assert_eq!(
+        nesting_refusal(&tree, &[ObjectId(z)], ObjectId(g)),
+        ONLY_OWN
+    );
+    assert_eq!(
+        nesting_refusal(&tree, &[ObjectId(z)], ObjectId(arr)),
+        flatcraft_engine::auto_group::NO_NESTING
+    );
+    // The commands answer the same.
+    assert_eq!(
+        refused(
+            &mut s,
+            "object.move_to_group",
+            json!({ "ids": [g], "group_id": arr })
+        ),
+        NO_NESTING_COPY
+    );
+    assert_eq!(
+        refused(
+            &mut s,
+            "object.move_to_group",
+            json!({ "ids": [arr], "group_id": g })
+        ),
+        ONLY_OWN
+    );
+    let copy = members(&s, g)[1];
+    assert_eq!(
+        refused(&mut s, "group.auto_arrange", json!({ "ids": [copy] })),
+        ONLY_OWN
+    );
+    run(&mut s, "object.copy", json!({ "ids": [g] }));
+    assert_eq!(
+        refused(&mut s, "object.paste", json!({ "group_id": arr })),
+        NO_NESTING_COPY
+    );
+    run(&mut s, "object.copy", json!({ "ids": [arr] }));
+    assert_eq!(
+        refused(&mut s, "object.paste", json!({ "group_id": g })),
+        ONLY_OWN
+    );
+}
+
+#[test]
+fn a_broken_auto_copy_in_a_file_opens_as_a_plain_group() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let g = group_id(&copy_group(&mut s, a, FRAME, Some(3)));
+    run(
+        &mut s,
+        "object.rename",
+        json!({ "id": g, "name": "Stickers" }),
+    );
+    let m = members(&s, g);
+    let before = transforms(&s);
+    let path = d.out.path().join("broken.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    flatcraft_core::project::Archive::edit(&path, |a| {
+        let copies = &mut a.project["groups"][0]["auto_arrange"]["copies"];
+        assert!(copies.is_object(), "{}", a.project);
+        copies["count"] = json!(0);
+    })
+    .unwrap();
+    let mut fresh = session(&d);
+    let out = run(&mut fresh, "project.open", json!({ "path": path }));
+    assert_eq!(
+        out["warnings"],
+        json!(["Group 'Stickers' had broken Auto-copy settings and is a plain group now."])
+    );
+    assert!(
+        fresh
+            .doc()
+            .document
+            .group_node(ObjectId(g))
+            .unwrap()
+            .auto_arrange
+            .is_none()
+    );
+    assert_eq!(members(&fresh, g), m);
+    assert_eq!(transforms(&fresh), before);
 }

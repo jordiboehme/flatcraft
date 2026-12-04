@@ -115,11 +115,14 @@ pub enum Code {
     /// Members of an Auto-arrange group that do not fit its frame: they
     /// wait under it and are not cut. One issue per group.
     AutoArrangeOverflow,
+    /// Copies of an Auto-copy group that do not fit its frame (with a set
+    /// count): they wait under it and are not cut. One issue per group.
+    AutoCopyOverflow,
 }
 
 impl Code {
     /// Every code, in the order the tool description lists them.
-    pub const ALL: [Code; 33] = [
+    pub const ALL: [Code; 34] = [
         Code::OpenPaths,
         Code::Hairline,
         Code::BelowMinFeature,
@@ -153,6 +156,7 @@ impl Code {
         Code::ShapesCross,
         Code::ShapesHidden,
         Code::AutoArrangeOverflow,
+        Code::AutoCopyOverflow,
     ];
 
     /// The code as agents see it, like `open_paths`.
@@ -191,6 +195,7 @@ impl Code {
             Code::ShapesCross => "shapes_cross",
             Code::ShapesHidden => "shapes_hidden",
             Code::AutoArrangeOverflow => "auto_arrange_overflow",
+            Code::AutoCopyOverflow => "auto_copy_overflow",
         }
     }
 
@@ -230,6 +235,7 @@ impl Code {
             Code::ShapesCross => "Shapes cross",
             Code::ShapesHidden => "Hidden shapes",
             Code::AutoArrangeOverflow => "Objects don't fit",
+            Code::AutoCopyOverflow => "Copies don't fit",
         }
     }
 
@@ -2154,40 +2160,58 @@ pub const OVERFLOW_HINT: &str =
 pub const OVERFLOW_HINT_PACKED: &str =
     "Make the frame bigger, lower the spacing, or take objects out of the group.";
 
-/// One `auto_arrange_overflow` issue per Auto-arrange group with objects
+/// One overflow issue per Auto-arrange or Auto-copy group with members
 /// that do not fit its frame, in the order of their first object; with
 /// `ids`, only the groups one of whose objects is in it. It names every
-/// object the group left over.
+/// object the group left over; its code, message and hint are those of
+/// the group's kind ([`crate::auto_group::texts`]): an Auto-arrange
+/// group counts objects, an Auto-copy group copies.
 fn overflow_issues(input: &JobInput, ids: Option<&[ObjectId]>) -> Vec<Issue> {
-    let mut groups: Vec<(ObjectId, Vec<u64>, bool)> = Vec::new();
+    use crate::auto_group::{Kind, overflow_note, texts};
+    let mut groups: Vec<(ObjectId, Kind, Vec<u64>, bool)> = Vec::new();
     for o in &input.objects {
         let Some(g) = o.overflow_of else {
             continue;
         };
         let wanted = ids.is_none_or(|ids| ids.contains(&o.id));
         match groups.iter_mut().find(|(x, ..)| *x == g) {
-            Some((_, list, any)) => {
+            Some((_, _, list, any)) => {
                 list.push(o.id.0);
                 *any |= wanted;
             }
-            None => groups.push((g, vec![o.id.0], wanted)),
+            None => groups.push((
+                g,
+                o.overflow_kind.unwrap_or(Kind::Arrange),
+                vec![o.id.0],
+                wanted,
+            )),
         }
     }
     groups
         .into_iter()
         .filter(|(.., wanted)| *wanted)
-        .map(|(g, object_ids, _)| Issue {
-            code: Code::AutoArrangeOverflow,
-            severity: Severity::Warning,
-            message: crate::auto_group::overflow_note(object_ids.len()),
-            object_ids,
-            paths: 0,
-            hint: match input.auto_layouts.get(&g) {
-                Some(flatcraft_core::auto_arrange::Layout::Grid) => OVERFLOW_HINT,
-                _ => OVERFLOW_HINT_PACKED,
+        .map(|(g, kind, object_ids, _)| {
+            let t = texts(kind);
+            let (code, n) = match kind {
+                Kind::Arrange => (Code::AutoArrangeOverflow, object_ids.len()),
+                Kind::Copy => (
+                    Code::AutoCopyOverflow,
+                    input.auto_waiting.get(&g).copied().unwrap_or_default(),
+                ),
+            };
+            Issue {
+                code,
+                severity: Severity::Warning,
+                message: overflow_note(kind, n),
+                object_ids,
+                paths: 0,
+                hint: match input.auto_layouts.get(&g) {
+                    Some(flatcraft_core::auto_arrange::Layout::Grid) => t.overflow_hint,
+                    _ => t.overflow_hint_packed,
+                }
+                .into(),
+                fixes: Vec::new(),
             }
-            .into(),
-            fixes: Vec::new(),
         })
         .collect()
 }

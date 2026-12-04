@@ -2812,7 +2812,7 @@ fn an_outline_of_only_overflow_is_not_cut() {
         p["warnings"].as_array().unwrap().iter().any(|w| w
             .as_str()
             .unwrap()
-            .contains("outlines only objects that don't fit their Auto-arrange group")),
+            .contains("outlines only objects that don't fit their group's frame")),
         "{p}"
     );
     let r = run(&mut s, "document.check", json!({}));
@@ -2881,8 +2881,7 @@ fn a_group_where_nothing_fits_cuts_nothing_and_says_why() {
         .execute("job.send", json!({}), Origin::User)
         .expect_err("nothing to send");
     assert!(
-        e.to_string()
-            .contains("does not fit its Auto-arrange group"),
+        e.to_string().contains("does not fit its group's frame"),
         "{e}"
     );
     // Cut selected only of the overflow names the same reason.
@@ -2939,7 +2938,7 @@ fn a_group_where_nothing_fits_cuts_nothing_and_says_why() {
         .expect_err("nothing of them is cut");
     let e = e.to_string();
     assert!(
-        e.contains("hidden, skipped or do not fit their Auto-arrange group"),
+        e.contains("hidden, skipped or do not fit their group's frame"),
         "{e}"
     );
 }
