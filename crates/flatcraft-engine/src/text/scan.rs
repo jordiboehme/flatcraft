@@ -35,6 +35,8 @@ struct State {
     of: usize,
     finished: bool,
     answers: HashMap<StyleKey, bool>,
+    /// Every style to scan, once the fonts are loaded.
+    styles: Vec<StyleKey>,
 }
 
 impl std::fmt::Debug for Scan {
@@ -127,11 +129,17 @@ impl Scan {
         let cached = read_cache(path);
         let families = lib.families();
         let styles: Vec<&StyleEntry> = families.iter().flat_map(|f| f.styles.iter()).collect();
-        lock(&self.state).of = styles.len();
+        {
+            let mut s = lock(&self.state);
+            s.of = styles.len();
+            s.styles = styles.iter().map(|st| StyleKey::of(&st.id)).collect();
+        }
         // The answers of this scan for each font file and face index; the
         // named styles of a variable font share their file's answer.
         let mut files: HashMap<(String, u32), Entry> = HashMap::new();
         for style in styles {
+            #[cfg(test)]
+            tests::break_here(path);
             let answer = match &style.file {
                 Some((file, index)) => {
                     let name = file.to_string_lossy().into_owned();
@@ -185,18 +193,26 @@ impl Scan {
         }
     }
 
-    /// Marks the scan done, also after a face that broke it.
+    /// Marks the scan done, also after a face that broke it: a style it
+    /// did not reach is not single-line.
     fn finish(&self) {
         let mut s = lock(&self.state);
+        let State {
+            answers, styles, ..
+        } = &mut *s;
+        for key in styles.iter() {
+            answers.entry(key.clone()).or_insert(false);
+        }
         s.done = s.of;
         s.finished = true;
     }
 }
 
 /// Whether the face `id` is single-line. A face that cannot be loaded, or
-/// that breaks the test, is not.
+/// that breaks the test, is not. The face is loaded for this test only, so
+/// the faces the texts use stay loaded.
 fn scan_face(lib: &FontLibrary, id: &FontId) -> bool {
-    match lib.try_find(id) {
+    match lib.find_uncached(id) {
         Lookup::Found(face) => {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| is_single_line(&face)))
                 .unwrap_or(false)
@@ -229,6 +245,33 @@ mod tests {
     use super::*;
     use flatcraft_import::text::testing::fixture_font;
     use std::time::{Duration, Instant, SystemTime};
+
+    /// The cache path of the scan that breaks before its first face.
+    static BREAK: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+    /// Panics in the scan whose cache is at the path [`BREAK`] names.
+    pub(super) fn break_here(path: &Path) {
+        if lock(&BREAK).as_deref() == Some(path) {
+            panic!("a scan that breaks");
+        }
+    }
+
+    #[test]
+    fn a_broken_scan_still_answers_every_face() {
+        let config = tempfile::tempdir().unwrap();
+        let lib = flatcraft_import::text::testing::fixed_library();
+        *lock(&BREAK) = Some(cache_path(config.path()));
+        let scan = Scan::start(&lib, config.path());
+        wait(&scan);
+        let (done, of) = scan.progress();
+        assert_eq!(done, of);
+        assert!(of >= 14);
+        for family in lib.families_now().iter() {
+            for style in &family.styles {
+                assert_eq!(scan.single_line(&style.id), Some(false), "{:?}", style.id);
+            }
+        }
+    }
 
     fn wait(scan: &Scan) {
         let start = Instant::now();

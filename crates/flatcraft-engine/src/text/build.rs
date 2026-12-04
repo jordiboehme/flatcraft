@@ -16,7 +16,7 @@ use flatcraft_import::text::layout::{
 use flatcraft_import::text::library::{Face, FaceKey};
 use flatcraft_import::text::single_line::{fold, is_single_line};
 use i_overlay::core::overlay_rule::OverlayRule;
-use kurbo::{PathEl, Point, Rect, Vec2};
+use kurbo::{BezPath, PathEl, Point, Rect, Vec2};
 
 use super::{Built, SOURCE_NAME, anchor_on_mat, svg};
 use crate::cutgeom::Contour;
@@ -307,7 +307,16 @@ fn stroke_lines(face: &Face, l: &Layout) -> Vec<Contour> {
             let Some(path) = glyph_outline(face, g.gid) else {
                 continue;
             };
-            for stroke in fold(&path, em, tol) {
+            // Curves followed to FLATTEN_MM at this size, as outlines are.
+            let mut flat = BezPath::new();
+            kurbo::flatten(
+                path.elements().iter().copied(),
+                FLATTEN_MM / l.scale,
+                |el| {
+                    flat.push(el);
+                },
+            );
+            for stroke in fold(&flat, em, tol) {
                 lines.push(
                     stroke
                         .iter()
@@ -362,4 +371,59 @@ fn ink_box(rings: &[Contour], lines: &[Contour]) -> Option<Rect> {
         .flatten()
         .map(|p| Rect::from_points(Point::new(p[0], p[1]), Point::new(p[0], p[1])))
         .reduce(|a, b| a.union(b))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flatcraft_import::text::library::Lookup;
+    use flatcraft_import::text::testing::fixed_library;
+    use kurbo::{ParamCurveNearest as _, Shape as _};
+
+    #[test]
+    fn large_single_line_text_follows_its_curves_to_a_hundredth() {
+        let lib = fixed_library();
+        let id = lib
+            .families_now()
+            .iter()
+            .find(|f| f.name == "Relief SingleLine CAD")
+            .map(|f| f.styles[0].id.clone())
+            .expect("Relief");
+        let Lookup::Found(face) = lib.try_find(&id) else {
+            panic!("no Relief");
+        };
+        let l = layout(
+            &face,
+            &Settings {
+                string: "O",
+                size_mm: 500.0,
+                letter_spacing_mm: 0.0,
+                line_spacing: 1.0,
+                align: Align::Left,
+            },
+        );
+        let lines = stroke_lines(&face, &l);
+        assert_eq!(lines.len(), 1);
+        let g = &l.lines[0].glyphs[0];
+        let exact = placed_outline(&face, &l, g).expect("an outline");
+        let segments: Vec<_> = exact.segments().collect();
+        let off = |p: Point| {
+            segments
+                .iter()
+                .map(|s| s.nearest(p, 1e-9).distance_sq.sqrt())
+                .fold(f64::INFINITY, f64::min)
+        };
+        let line = &lines[0];
+        let mut worst: f64 = 0.0;
+        // The last line closes the font's own small gap at the top of the
+        // O: it is not on the curve.
+        for w in line[..line.len() - 1].windows(2) {
+            let (a, b) = (Point::new(w[0][0], w[0][1]), Point::new(w[1][0], w[1][1]));
+            worst = worst.max(off(a.midpoint(b)));
+        }
+        assert!(worst <= FLATTEN_MM * 1.05, "{worst} mm off the curve");
+        // Not drawn coarser than needed either: at 500 mm the O has many points.
+        assert!(line.len() > 100, "{}", line.len());
+        assert!(exact.bounding_box().height() > 500.0);
+    }
 }

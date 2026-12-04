@@ -208,6 +208,18 @@ impl FontLibrary {
     /// then a face with the same PostScript name (for a named style, the
     /// style's own); then one with the same family and style.
     pub fn try_find(&self, id: &FontId) -> Lookup {
+        self.lookup(id, true)
+    }
+
+    /// Like [`try_find`](Self::try_find), but a face that is not loaded
+    /// yet is loaded for this call only and never kept, so the faces the
+    /// texts use stay loaded. For going through many faces once, as the
+    /// single-line scan does.
+    pub fn find_uncached(&self, id: &FontId) -> Lookup {
+        self.lookup(id, false)
+    }
+
+    fn lookup(&self, id: &FontId, keep: bool) -> Lookup {
         let rest = lock(&self.0.state).rest.clone();
         let shipped = shipped_tier();
         let (tier, entry) = if let Some(e) = shipped.find(id) {
@@ -221,7 +233,12 @@ impl FontLibrary {
                 },
             }
         };
-        match self.load(tier, entry) {
+        let face = if keep {
+            self.load(tier, entry)
+        } else {
+            self.load_once(tier, entry)
+        };
+        match face {
             Some(face) => Lookup::Found(face),
             None => Lookup::Missing,
         }
@@ -269,7 +286,7 @@ impl FontLibrary {
         }
     }
 
-    /// The face of `entry`, from the cache or loaded now.
+    /// The face of `entry`, from the cache or loaded now and kept.
     fn load(&self, tier: &Tier, entry: &Entry) -> Option<Face> {
         {
             let mut faces = lock(&self.0.faces);
@@ -279,20 +296,7 @@ impl FontLibrary {
                 return Some(face);
             }
         }
-        let font = load_font(&tier.db, entry.face)?;
-        let coords = &entry.style.id.coords;
-        let font = if coords.is_empty() {
-            font
-        } else {
-            font.instance_builder()
-                .variations(coords.iter().map(|c| (c.axis.as_str(), c.value)))
-                .build()
-        };
-        let face = Face {
-            id: entry.style.id.clone(),
-            key: entry.key,
-            font,
-        };
+        let face = read_face(tier, entry)?;
         let mut faces = lock(&self.0.faces);
         if !faces.iter().any(|f| f.key == face.key) {
             if faces.len() == FACE_CACHE {
@@ -302,6 +306,34 @@ impl FontLibrary {
         }
         Some(face)
     }
+
+    /// The face of `entry`, from the cache (without moving it) or loaded
+    /// now and not kept.
+    fn load_once(&self, tier: &Tier, entry: &Entry) -> Option<Face> {
+        let cached = lock(&self.0.faces)
+            .iter()
+            .find(|f| f.key == entry.key)
+            .cloned();
+        cached.or_else(|| read_face(tier, entry))
+    }
+}
+
+/// Reads the face of `entry` from its database, at its coordinates.
+fn read_face(tier: &Tier, entry: &Entry) -> Option<Face> {
+    let font = load_font(&tier.db, entry.face)?;
+    let coords = &entry.style.id.coords;
+    let font = if coords.is_empty() {
+        font
+    } else {
+        font.instance_builder()
+            .variations(coords.iter().map(|c| (c.axis.as_str(), c.value)))
+            .build()
+    };
+    Some(Face {
+        id: entry.style.id.clone(),
+        key: entry.key,
+        font,
+    })
 }
 
 /// Runs `load` on a thread named `flatcraft-fonts`, then makes the library
@@ -818,6 +850,38 @@ mod tests {
         assert!(kept.contains(&rest.entries[8].key));
         assert!(!kept.contains(&rest.entries[9].key));
         assert_eq!(kept.last(), Some(&rest.entries[0].key));
+    }
+
+    #[test]
+    fn an_uncached_find_keeps_the_faces_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = fixture_font("IBMPlexMonoVar-Roman.ttf");
+        for n in 0..5 {
+            std::fs::write(dir.path().join(format!("mono{n}.ttf")), &bytes).unwrap();
+        }
+        let lib = FontLibrary::fixed_dirs(vec![dir.path().to_path_buf()]);
+        let keys = |lib: &FontLibrary| -> Vec<FaceKey> {
+            lib.0.faces.lock().unwrap().iter().map(|f| f.key).collect()
+        };
+        let used = found(lib.try_find(&FontLibrary::default_font()));
+        let rest = lib.0.state.lock().unwrap().rest.clone().unwrap();
+        assert!(rest.entries.len() > FACE_CACHE);
+        for e in &rest.entries {
+            let face = lib.load_once(&rest, e).expect("loaded");
+            assert_eq!(face.key, e.key);
+        }
+        for family in lib.families_now().iter() {
+            for style in &family.styles {
+                assert_eq!(found(lib.find_uncached(&style.id)).id, style.id);
+            }
+        }
+        assert_eq!(keys(&lib), [used.key], "nothing new is kept");
+        // A face already kept is found there and stays.
+        assert_eq!(
+            found(lib.find_uncached(&FontLibrary::default_font())).key,
+            used.key
+        );
+        assert_eq!(keys(&lib), [used.key]);
     }
 
     #[test]

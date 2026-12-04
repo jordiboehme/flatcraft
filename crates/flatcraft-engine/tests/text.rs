@@ -1242,3 +1242,110 @@ fn outline_with_a_single_line_font_cuts_strokes() {
     let st = state_of(&mut s, plex["id"].as_u64().unwrap());
     assert_eq!(st["text"]["single_line"], false);
 }
+
+#[test]
+fn an_automatic_centre_line_is_not_carried_over() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let relief = json!({ "family": RELIEF, "style": "Regular" });
+    let first = text(&mut s, "HI", json!({ "font": relief }));
+    assert_eq!(state_of(&mut s, first)["text"]["draw"], "centre_line");
+    let plex = text(
+        &mut s,
+        "HI",
+        json!({ "font": { "postscript_name": "IBMPlexSans-SmBld" } }),
+    );
+    assert_eq!(state_of(&mut s, plex)["text"]["draw"], "outline");
+    // A Centre line someone chose carries over.
+    text(&mut s, "HI", json!({ "draw": "centre_line" }));
+    let next = text(&mut s, "HI", json!({}));
+    assert_eq!(state_of(&mut s, next)["text"]["draw"], "centre_line");
+}
+
+#[test]
+fn a_new_single_line_font_switches_to_centre_line() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let relief = json!({ "family": RELIEF, "style": "Regular" });
+    let id = text(&mut s, "HI", json!({ "draw": "outline" }));
+    let reply = set(&mut s, id, json!({ "font": relief }));
+    assert!(reply.get("note").is_none(), "{reply}");
+    let st = state_of(&mut s, id);
+    assert_eq!(st["text"]["draw"], "centre_line");
+    assert_eq!(st["text"]["single_line"], true);
+    // With draw given, it stays as given, and says why it cuts strokes.
+    let other = text(&mut s, "HI", json!({ "draw": "outline" }));
+    let reply = set(&mut s, other, json!({ "font": relief, "draw": "outline" }));
+    assert_eq!(reply["note"], text::SINGLE_LINE_OUTLINE, "{reply}");
+    assert_eq!(state_of(&mut s, other)["text"]["draw"], "outline");
+    // The switch is not carried to the next text.
+    let next = text(
+        &mut s,
+        "HI",
+        json!({ "font": { "postscript_name": "IBMPlexSans-SmBld" } }),
+    );
+    assert_eq!(state_of(&mut s, next)["text"]["draw"], "outline");
+}
+
+#[test]
+fn single_line_strokes_keep_their_loops_and_places() {
+    use flatcraft_core::text::Align;
+    use flatcraft_import::text::layout::{Settings, glyph_outline, layout};
+    use flatcraft_import::text::library::Lookup;
+    use flatcraft_import::text::single_line::fold;
+
+    let d = dirs();
+    let mut s = text_session(&d);
+    let relief = json!({ "family": RELIEF, "style": "Regular" });
+
+    // The O is one closed loop after the source is written and read back.
+    let o = text(&mut s, "O", json!({ "font": relief }));
+    let obj = s.doc().document.get(ObjectId(o)).unwrap();
+    assert_eq!(obj.geometry.len(), 1);
+    let els = obj.geometry[0].path.elements();
+    assert!(
+        matches!(els.last(), Some(kurbo::PathEl::ClosePath)),
+        "{els:?}"
+    );
+    assert_eq!(
+        els.iter()
+            .filter(|e| matches!(e, kurbo::PathEl::MoveTo(_)))
+            .count(),
+        1
+    );
+
+    // "HI" sits where its folded strokes are laid out, from the click.
+    let hi = text(&mut s, "HI", json!({ "font": relief, "size_mm": 10.0 }));
+    let lib = s.fonts();
+    let id_of = lib
+        .families_now()
+        .iter()
+        .find(|f| f.name == RELIEF)
+        .map(|f| f.styles[0].id.clone())
+        .unwrap();
+    let Lookup::Found(face) = lib.try_find(&id_of) else {
+        panic!("no Relief");
+    };
+    let l = layout(
+        &face,
+        &Settings {
+            string: "HI",
+            size_mm: 10.0,
+            letter_spacing_mm: 0.0,
+            line_spacing: 1.0,
+            align: Align::Left,
+        },
+    );
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+    for g in &l.lines[0].glyphs {
+        let path = glyph_outline(&face, g.gid).unwrap();
+        for p in fold(&path, 1000, 1.0).iter().flatten() {
+            let (x, y) = (20.0 + g.x + p[0] * l.scale, 30.0 + g.y - p[1] * l.scale);
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+    }
+    let (bx0, by0, bx1, by1) = bounds_of(&mut s, hi);
+    for (got, want) in [(bx0, x0), (by0, y0), (bx1, x1), (by1, y1)] {
+        assert!(near(got, want, 1e-3), "{got} vs {want}");
+    }
+}

@@ -145,8 +145,11 @@ fn fold_contour(pts: &[Point], closing: f64, tol: f64, out: &mut Vec<Vec<[f64; 2
         // and back.
         let ends = run[0].distance(run[run.len() - 1]);
         if closed && run.len() > 2 && ends <= closing.max(joint) && length(&run) > 4.0 * closing {
-            let start = run[0];
-            *run.last_mut().expect("a point") = start;
+            // Close the gap between them with a line, never by moving a
+            // point off the letter.
+            if ends > 0.0 {
+                run.push(run[0]);
+            }
         }
         simplify(&mut run);
         out.push(run.iter().map(|p| [p.x, p.y]).collect());
@@ -378,6 +381,29 @@ mod tests {
         for line in &lines {
             assert_ne!(line[0], line[line.len() - 1], "{line:?}");
         }
+    }
+
+    #[test]
+    fn a_curved_out_and_back_glyph_folds_to_one_arc() {
+        // A quarter circle of radius 500 there and back.
+        let r = 500.0;
+        let k = 0.552_284_749_830_793_6 * r;
+        let mut arc = BezPath::new();
+        arc.move_to((r, 0.0));
+        arc.curve_to((r, k), (k, r), (0.0, r));
+        arc.curve_to((k, r), (r, k), (r, 0.0));
+        arc.close_path();
+        assert!(contour_is_stroke(&arc));
+        let lines = fold(&arc, 1000, 1.0);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let line = &lines[0];
+        assert_ne!(line[0], line[line.len() - 1]);
+        let quarter = std::f64::consts::FRAC_PI_2 * r;
+        let len = polyline_length(line);
+        assert!(
+            (len - quarter).abs() <= 0.01 * quarter,
+            "{len} vs {quarter}"
+        );
     }
 
     #[test]

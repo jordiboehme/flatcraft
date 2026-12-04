@@ -126,7 +126,8 @@ pub fn snap_spacing(v: f64, size: f64) -> f64 {
     }
 }
 
-/// The paths-only source of a text: closed `rings` and open `lines`, in
+/// The paths-only source of a text: closed `rings` and open `lines` (a
+/// line that ends on its first point is a closed loop), in
 /// page mm (y down), on the page `page`. Only `<svg>` and `<path>`, with
 /// no id, class, title or comment, so the bytes never hold the word that
 /// makes an import load the system fonts. With nothing to draw it is a
@@ -163,7 +164,14 @@ pub fn svg(rings: &[Vec<[f64; 2]>], lines: &[Vec<[f64; 2]>], page: Rect) -> Stri
         path(ring, true);
     }
     for line in lines {
-        path(line, false);
+        // A loop (its last point is its first) is written closed, so it
+        // reads back and cuts as one closed path.
+        match line.split_last() {
+            Some((last, rest)) if rest.len() >= 3 && rest.first() == Some(last) => {
+                path(rest, true);
+            }
+            _ => path(line, false),
+        }
     }
     svg.push_str("</svg>");
     svg
@@ -201,6 +209,24 @@ mod tests {
         assert_eq!(snap_spacing(-10.0 - 1e-12, 10.0), -10.0);
         assert_eq!(snap_spacing(10.0 + 1e-12, 10.0), 10.0);
         assert_eq!(snap_spacing(3.0, 10.0), 3.0);
+    }
+
+    #[test]
+    fn a_loop_is_written_closed() {
+        let s = svg(
+            &[],
+            &[
+                vec![[1.0, 1.0], [2.0, 1.0], [2.0, 2.0], [1.0, 1.0]],
+                vec![[0.5, 0.5], [3.0, 0.5], [0.5, 0.5]],
+            ],
+            Rect::new(0.0, 0.0, 4.0, 3.0),
+        );
+        assert!(s.contains(r#"<path d="M 1 1 L 2 1 L 2 2 Z"/>"#), "{s}");
+        // A stroke there and back is no loop.
+        assert!(
+            s.contains(r#"<path d="M 0.5 0.5 L 3 0.5 L 0.5 0.5"/>"#),
+            "{s}"
+        );
     }
 
     #[test]
