@@ -8,7 +8,7 @@ use flatcraft_device::ProfileStore;
 use flatcraft_engine::auto_group::{
     HOLDS_AUTO_SCALE, MEMBER_PLACED, NEEDS_OBJECTS, NO_NESTING, NO_TURN, pass,
 };
-use flatcraft_engine::commands::arrange::NO_ROOM;
+use flatcraft_engine::commands::arrange::{NO_ROOM, NOTHING_TO_PLACE};
 use flatcraft_engine::commands::{arrange_bounds, knife_of};
 use flatcraft_engine::placement;
 use flatcraft_engine::prefs::Preferences;
@@ -3130,6 +3130,17 @@ fn place_beside_without_room_is_refused_with_the_reason() {
     );
     assert_eq!(transforms(&s), before);
     assert_eq!(undo_len(&s), steps);
+    // Nothing with a box: hidden objects have no place to move.
+    run(
+        &mut s,
+        "object.set_visible",
+        json!({ "ids": [c], "visible": false }),
+    );
+    refused(
+        try_run(&mut s, "object.place_beside", json!({ "ids": [c] })),
+        NOTHING_TO_PLACE,
+    );
+    assert_eq!(undo_len(&s), steps + 1, "only the hide");
     // An object inside an Auto-arrange group stays the group's.
     let (_, ids) = small_group(&mut s, true);
     refused(

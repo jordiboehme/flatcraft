@@ -1706,7 +1706,20 @@ impl FlatCraftApp {
             None => None,
         };
         if let Some(card) = title.and_then(|t| report::ImportCard::from_result(doc_id, t, v)) {
-            self.ui.prepare.waiting_reports.insert(doc_id, card);
+            // A clean import keeps the issues of the document's card and
+            // adds Place beside to it.
+            let p = &mut self.ui.prepare;
+            let old = p
+                .waiting_reports
+                .remove(&doc_id)
+                .or_else(|| p.report.take_if(|c| c.doc_id == doc_id));
+            let card = match old {
+                Some(old) if card.all().is_empty() && !old.all().is_empty() => {
+                    old.with_beside_of(card)
+                }
+                _ => card,
+            };
+            p.waiting_reports.insert(doc_id, card);
         }
         let toast = if failed.is_empty() {
             Toast::info(text)

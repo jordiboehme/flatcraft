@@ -167,11 +167,11 @@ fn every_tool_param_has_label_unit_range_and_card() {
         }
     }
     // Every row of the table is shown by a card (the rows an inspector
-    // section draws have their own tests, and a button runs the others
-    // with their defaults).
-    for m in meta::PARAMS.iter().filter(|m| {
-        !meta::SECTION_COMMANDS.contains(&m.command) && !meta::BUTTON_COMMANDS.contains(&m.command)
-    }) {
+    // section draws have their own tests).
+    for m in meta::PARAMS
+        .iter()
+        .filter(|m| !meta::SECTION_COMMANDS.contains(&m.command))
+    {
         assert!(
             used.contains(&(m.command, m.path)),
             "{} {}: no card shows it",
@@ -221,12 +221,11 @@ fn every_tool_param_has_label_unit_range_and_card() {
 /// table alone: its start values, and params that the command takes.
 #[test]
 fn a_command_in_the_table_gets_a_working_card_from_it_alone() {
-    // The commands an inspector section draws, or a button runs, are no
-    // tool cards.
+    // The commands an inspector section draws are no tool cards.
     let mut commands: Vec<&'static str> = meta::PARAMS
         .iter()
         .map(|m| m.command)
-        .filter(|c| !meta::SECTION_COMMANDS.contains(c) && !meta::BUTTON_COMMANDS.contains(c))
+        .filter(|c| !meta::SECTION_COMMANDS.contains(c))
         .collect();
     commands.dedup();
     for c in commands {

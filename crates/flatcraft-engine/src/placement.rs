@@ -1016,8 +1016,8 @@ impl Beside {
 
     /// How far the block moves: nothing when it already lies inside `area`
     /// at least `gap` from every taken box, else to the [`nearest_free_spot`]
-    /// to its top-left. `None` when there is no such spot (or nothing
-    /// that moves has a box: zero).
+    /// to its top-left. `None` when there is no such spot; zero when
+    /// nothing that moves has a box.
     pub fn shift(&self, area: Rect, gap: f64) -> Option<Vec2> {
         let Some(block) = self.block() else {
             return Some(Vec2::ZERO);

@@ -557,19 +557,36 @@ pub(crate) fn beside_of(
     placement::beside_boxes(&doc.tree(), &objects, &moving)
 }
 
+/// Why Place beside the design has nothing to move.
+pub const NOTHING_TO_PLACE: &str = "There is nothing to place: these objects are hidden or have no shapes. Show them first, or pick others.";
+
+/// What [`place_beside`] did.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Placed {
+    /// The block moved by this (zero when it was clear already).
+    Moved(Vec2),
+    /// No free spot is big enough; nothing moved.
+    NoRoom,
+    /// Nothing of it has a box (all hidden, or no shapes); nothing moved.
+    Nothing,
+}
+
 /// Moves the objects `leaves` as one block to the nearest free spot of
-/// the cutting area, `spacing` mm from every other object. Returns the
-/// move, `None` when there is no room (then nothing moved).
+/// the cutting area, `spacing` mm from every other object.
 pub(crate) fn place_beside(
     s: &mut Session,
     leaves: &[ObjectId],
     spacing: f64,
-) -> Result<Option<Vec2>, CommandError> {
+) -> Result<Placed, CommandError> {
     let area = cutting_area(s)?;
     let mw = knife_of(s);
     let doc = &mut s.doc_mut().document;
-    let Some(d) = beside_of(doc, leaves, mw).shift(area, spacing) else {
-        return Ok(None);
+    let beside = beside_of(doc, leaves, mw);
+    if beside.block().is_none() {
+        return Ok(Placed::Nothing);
+    }
+    let Some(d) = beside.shift(area, spacing) else {
+        return Ok(Placed::NoRoom);
     };
     if d != Vec2::ZERO {
         // Through the sources: a linked outline follows them, and an
@@ -578,7 +595,7 @@ pub(crate) fn place_beside(
             translate(object_mut(doc, id)?, d);
         }
     }
-    Ok(Some(d))
+    Ok(Placed::Moved(d))
 }
 
 fn run_place_beside(
@@ -596,8 +613,11 @@ fn run_place_beside(
     let units = units_named(doc, &p.ids, &ids);
     refuse_members(doc, &units)?;
     let leaves: Vec<ObjectId> = units.iter().flat_map(|u| unit_leaves(doc, *u)).collect();
-    let d = place_beside(s, &leaves, p.spacing_mm)?
-        .ok_or_else(|| CommandError::Refused(NO_ROOM.into()))?;
+    let d = match place_beside(s, &leaves, p.spacing_mm)? {
+        Placed::Moved(d) => d,
+        Placed::NoRoom => return Err(CommandError::Refused(NO_ROOM.into())),
+        Placed::Nothing => return Err(CommandError::Refused(NOTHING_TO_PLACE.into())),
+    };
     Ok(json!({ "ids": ids_json(&ids), "moved_by_mm": [d.x, d.y] }))
 }
 
@@ -608,7 +628,7 @@ command!(
     mutates: true,
     params: PlaceBesideParams,
     run: run_place_beside,
-    description: "Moves objects as one block, keeping size and rotation, to the free spot of the cutting area nearest to where they are, in one undo step: the block keeps spacing_mm (default 5) from every other visible object (members of Auto-arrange groups included) and from the frame of every Auto-arrange group that arranges around other objects (see group.auto_arrange). Use it after an import that landed on the design. Blocks that already lie inside the cutting area and clear of everything stay where they are. Works on bounding boxes (as arrange.auto sees them); the spot is looked for on a 1 mm grid, the nearest top-left corner to the block's top-left (ties: nearer the top, then nearer the left). A whole group moves with the block and keeps its places; a whole Auto-arrange group counts by its frame. A linked outline (see object.offset) moves with its sources. An object inside an Auto-arrange group cannot be moved on its own: refused with \"The Auto-arrange group places this object. Move the group, or take the object out of it.\" Without room, nothing moves and the call is refused with \"There is no free spot big enough on the cutting area. Make room, or pick a bigger mat.\" An empty ids list means the current selection. Origin the 0,0 of the grid printed on the mat, y down, units mm. Returns {ids, moved_by_mm: [dx, dy]}.",
+    description: "Moves objects as one block, keeping size and rotation, to the free spot of the cutting area nearest to where they are, in one undo step: the block keeps spacing_mm (default 5) from every other visible object (members of Auto-arrange groups included) and from the frame of every Auto-arrange group that arranges around other objects (see group.auto_arrange). Use it after an import that landed on the design. A block that already lies inside the cutting area and at least spacing_mm from everything stays where it is. Works on bounding boxes (as arrange.auto sees them); the spot is looked for on a 1 mm grid, the nearest top-left corner to the block's top-left (ties: nearer the top, then nearer the left). A whole group moves with the block and keeps its places; a whole Auto-arrange group counts by its frame. A linked outline (see object.offset) moves with its sources. Hidden objects in the list move with the block but do not count in its box; when nothing in the list has a box (all hidden, or no shapes), the call is refused with \"There is nothing to place: these objects are hidden or have no shapes. Show them first, or pick others.\" An object inside an Auto-arrange group cannot be moved on its own: refused with \"The Auto-arrange group places this object. Move the group, or take the object out of it.\" Without room, nothing moves and the call is refused with \"There is no free spot big enough on the cutting area. Make room, or pick a bigger mat.\" An empty ids list means the current selection. Origin the 0,0 of the grid printed on the mat, y down, units mm. Returns {ids, moved_by_mm: [dx, dy]}.",
 );
 
 #[cfg(test)]

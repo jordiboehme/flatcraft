@@ -28,9 +28,17 @@ pub const DISMISS_HINT: &str = "Hides this report. Nothing in the document chang
 /// design (`object.place_beside`).
 pub const BESIDE: &str = "Place beside the design";
 /// The card of [`BESIDE`].
-pub const BESIDE_CARD: &str = "Moves the new objects to the nearest free spot, so they do not cover or cross your design. Undo puts them back.";
-/// The import card's lead when it shows only [`BESIDE`].
-pub const BESIDE_LEAD: &str = "It landed on your design or off the cutting area.";
+pub const BESIDE_CARD: &str = "Moves the new objects to the nearest free spot, so they do not cover or cross your design. If they stick out past the cutting area, it brings them back inside. Undo puts them back.";
+/// The import card's lead when it shows only [`BESIDE`], for several new
+/// objects.
+pub const BESIDE_LEAD: &str =
+    "They landed on your design or past the cutting area. Want them next door instead?";
+/// [`BESIDE_LEAD`] for one new object.
+pub const BESIDE_LEAD_ONE: &str =
+    "It landed on your design or past the cutting area. Want it next door instead?";
+/// How many refreshes wait for the boxes of the new objects before the
+/// card decides without [`BESIDE`].
+const BESIDE_TRIES: u32 = 120;
 /// The card of the "N more below" line.
 pub const MORE_HINT: &str = "More lines are below. Click to scroll down, or scroll the list.";
 
@@ -73,9 +81,16 @@ pub struct ImportCard {
     /// gets the objects a reload read again); empty for a card that does
     /// not offer it (a reload's or a hint's).
     beside_ids: Vec<u64>,
+    /// What [`BESIDE`] sends as `ids`: the new objects, and for new
+    /// objects that make up a whole Auto-arrange group, that group. A new
+    /// object that joined a group with other objects is left out: the
+    /// group places it.
+    pub beside_send: Vec<u64>,
     /// [`ImportCard::beside`] is worked out; until then a card with no
     /// issues does not show.
     decided: bool,
+    /// Refreshes that found a new object without its box yet.
+    tries: u32,
     /// The job input the checks ran on.
     key: Option<JobInput>,
 }
@@ -126,9 +141,30 @@ impl ImportCard {
             beside_blocked: None,
             decided: beside_ids.is_empty(),
             beside_ids,
+            beside_send: Vec::new(),
+            tries: 0,
             key: None,
         };
         (!card.is_empty()).then_some(card)
+    }
+
+    /// This card, with its issues, also offering [`BESIDE`] for the
+    /// objects of `newer` (a later import into the same document that
+    /// found nothing to report), so that import does not hide these
+    /// issues.
+    pub fn with_beside_of(mut self, newer: ImportCard) -> Self {
+        for id in &newer.ids {
+            if !self.ids.contains(id) {
+                self.ids.push(*id);
+            }
+        }
+        self.beside_ids = newer.beside_ids;
+        self.beside = false;
+        self.beside_send.clear();
+        self.decided = self.beside_ids.is_empty();
+        self.tries = 0;
+        self.key = None;
+        self
     }
 
     /// The card with another heading.
@@ -208,10 +244,26 @@ impl ImportCard {
         self.shapes = report.shapes;
         self.issues = report.issues;
         if self.beside || !self.beside_ids.is_empty() {
-            // Until every new object has its box, ask again next frame.
-            let Some(beside) = beside_view(snap, &self.beside_ids) else {
-                return;
+            let (send, leaves) = beside_candidates(&snap.tree, &self.beside_ids);
+            // Until every new object has its box, ask again next frame, a
+            // bounded number of times.
+            let view = if send.is_empty() {
+                Some(None)
+            } else {
+                beside_view(snap, &leaves)
             };
+            let beside = match view {
+                Some(v) => {
+                    self.tries = 0;
+                    v
+                }
+                None if self.tries < BESIDE_TRIES => {
+                    self.tries += 1;
+                    return;
+                }
+                None => None,
+            };
+            self.beside_send = send;
             self.beside = beside.as_ref().is_some_and(|(b, area)| b.needed(*area));
             self.beside_blocked = match &beside {
                 Some((b, area)) if self.beside => b
@@ -224,6 +276,29 @@ impl ImportCard {
         }
         self.key = Some(input.clone());
     }
+}
+
+/// What [`BESIDE`] may move of the new objects `ids`: the ids it sends
+/// and the objects that move. An object in an Auto-arrange group is the
+/// group's: a group made of new objects only moves as a whole (by its
+/// id), and an object that joined a group with others is left out, as
+/// `object.place_beside` refuses it.
+fn beside_candidates(tree: &flatcraft_core::nodes::Tree, ids: &[u64]) -> (Vec<u64>, Vec<u64>) {
+    let new: BTreeSet<u64> = ids.iter().copied().collect();
+    let (mut send, mut leaves) = (Vec::new(), Vec::new());
+    for id in ids {
+        let Some(g) = tree.auto_of(ObjectId(*id)) else {
+            send.push(*id);
+            leaves.push(*id);
+            continue;
+        };
+        let group: Vec<u64> = tree.leaves_of(g).iter().map(|l| l.0).collect();
+        if !send.contains(&g.0) && group.iter().all(|l| new.contains(l)) {
+            send.push(g.0);
+            leaves.extend(group);
+        }
+    }
+    (send, leaves)
 }
 
 /// What Place beside sees when the objects `ids` move, and the cutting
@@ -424,6 +499,8 @@ pub fn import_card(
                 };
                 let lead = if worst == Severity::Error {
                     "Houston, we have a problem."
+                } else if c.all().is_empty() && c.beside_ids.len() == 1 {
+                    BESIDE_LEAD_ONE
                 } else if c.all().is_empty() {
                     BESIDE_LEAD
                 } else {
@@ -438,7 +515,7 @@ pub fn import_card(
                         actions.push(Action::run(
                             c.doc_id,
                             "object.place_beside",
-                            json!({ "ids": c.beside_ids }),
+                            json!({ "ids": c.beside_send }),
                         ));
                     }
                     ui.add_space(metrics::SPACE_4);

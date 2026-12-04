@@ -9,7 +9,7 @@ use common::{
 };
 use egui::accesskit::Role;
 use egui_kittest::kittest::{NodeT as _, Queryable as _};
-use flatcraft::ui::report::{BESIDE, BESIDE_CARD};
+use flatcraft::ui::report::{BESIDE, BESIDE_CARD, ImportCard};
 use flatcraft::ui::{Action, Workspace};
 use flatcraft_core::document::ObjectId;
 use flatcraft_engine::commands::arrange::NO_ROOM;
@@ -520,12 +520,16 @@ fn the_import_card_offers_place_beside_for_an_overlapping_import() {
     let card = app(&h).ui.prepare.report.clone().expect("a card");
     assert!(card.beside);
     assert_eq!(card.beside_blocked, None);
-    let button = h.get_by_role_and_label(Role::Button, BESIDE);
-    assert!(!button.accesskit_node().is_disabled());
-    assert!(BESIDE_CARD.len() > 20 && !BESIDE_CARD.contains('\u{2014}'));
+    assert!(
+        !h.get_by_role_and_label(Role::Button, BESIDE)
+            .accesskit_node()
+            .is_disabled()
+    );
+    hover_button(&mut h, BESIDE);
+    assert!(h.query_by_label(BESIDE_CARD).is_some(), "its hover card");
     let new = card.ids[0];
     let undo = common::undo_len(&s);
-    button.click();
+    h.get_by_role_and_label(Role::Button, BESIDE).click();
     wait_for_workers(&mut h);
     // One undo step, clear of the design by the spacing, and with the
     // overlap gone the card is done.
@@ -595,6 +599,10 @@ fn place_beside_is_dimmed_with_the_reason_when_there_is_no_room() {
     assert_eq!(card.beside_blocked, Some(NO_ROOM));
     let button = h.get_by_role_and_label(Role::Button, BESIDE);
     assert!(button.accesskit_node().is_disabled());
+    // The card says why first.
+    hover_button(&mut h, BESIDE);
+    assert!(h.query_by_label(NO_ROOM).is_some(), "the reason");
+    assert!(h.query_by_label(BESIDE_CARD).is_some());
 }
 
 #[test]
@@ -638,4 +646,122 @@ fn a_reload_of_the_design_does_not_join_what_place_beside_moves() {
     wait_for_workers(&mut h);
     assert_eq!(bounds_of(&s, design), was, "the design stays");
     assert!(gap(was, bounds_of(&s, sticker)) >= 5.0 - 1e-6);
+}
+
+/// Moves the pointer onto the button `label` and lets its card show.
+fn hover_button(h: &mut AppHarness, label: &str) {
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    let at = h
+        .get_all_by_role_and_label(Role::Button, label)
+        .last()
+        .unwrap()
+        .rect()
+        .center();
+    h.hover_at(at);
+    for _ in 0..6 {
+        h.run_plan();
+    }
+}
+
+/// An Auto-arrange group of two objects far away, its frame over
+/// (20,20)-(80,60), arranging around other objects. Returns its id.
+fn frame_group(s: &SharedSession) -> u64 {
+    let ids: Vec<u64> = (0..2)
+        .map(|i| agent_rect(s, "m", 150.0 + 30.0 * f64::from(i), 150.0, 20.0, 10.0))
+        .collect();
+    run(
+        s,
+        "group.auto_arrange",
+        json!({ "ids": ids, "frame": { "x": 20.0, "y": 20.0, "w": 60.0, "h": 40.0 } }),
+    )["group_id"]
+        .as_u64()
+        .unwrap()
+}
+
+#[test]
+fn a_new_object_that_joined_a_group_is_not_offered() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = start(&dir);
+    let g = frame_group(&s);
+    drop_svg(
+        &mut h,
+        &dir,
+        "sticker",
+        &page(r#"<rect x="25" y="25" width="10" height="10"/>"#),
+    );
+    let card = app(&h).ui.prepare.report.clone().expect("a card");
+    assert!(card.beside);
+    // It joins the group: the group places it now, so no button (the
+    // engine would refuse to move a member alone).
+    run(
+        &s,
+        "object.move_to_group",
+        json!({ "ids": [card.ids[0]], "group_id": g }),
+    );
+    wait_for_workers(&mut h);
+    h.run_plan();
+    assert!(h.query_by_role_and_label(Role::Button, BESIDE).is_none());
+    assert!(app(&h).ui.prepare.report.as_ref().is_none_or(|c| !c.beside));
+}
+
+#[test]
+fn a_new_object_alone_in_a_group_moves_with_its_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = start(&dir);
+    let design = agent_rect(&s, "design", 10.0, 10.0, 60.0, 60.0);
+    drop_svg(
+        &mut h,
+        &dir,
+        "sticker",
+        &page(r#"<rect x="30" y="30" width="20" height="20"/>"#),
+    );
+    let new = app(&h).ui.prepare.report.clone().expect("a card").ids[0];
+    let g = run(&s, "group.auto_arrange", json!({ "ids": [new] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    wait_for_workers(&mut h);
+    h.run_plan();
+    let card = app(&h).ui.prepare.report.clone().expect("a card");
+    assert!(card.beside);
+    assert_eq!(card.beside_send, vec![g], "the group's id");
+    let undo = common::undo_len(&s);
+    h.get_by_role_and_label(Role::Button, BESIDE).click();
+    wait_for_workers(&mut h);
+    assert_eq!(common::undo_len(&s), undo + 1, "not refused");
+    let frame = s
+        .lock()
+        .unwrap()
+        .doc()
+        .document
+        .group_node(ObjectId(g))
+        .unwrap()
+        .auto_arrange
+        .as_ref()
+        .unwrap()
+        .frame;
+    assert!(gap(bounds_of(&s, design), frame) >= 5.0 - 1e-6, "{frame:?}");
+}
+
+/// A clean import into a document in another tab keeps the issues of that
+/// document's card and adds Place beside to it.
+#[test]
+fn a_clean_import_keeps_the_issues_of_the_card() {
+    let report = |issues: Value| json!({ "shapes": 1, "issues": issues });
+    let agent = {
+        let dir = tempfile::tempdir().unwrap();
+        let s = session(&dir);
+        run(
+            &s,
+            "object.import_svg",
+            json!({ "svg": page(TINY), "name": "frame" }),
+        )
+    };
+    let old = ImportCard::from_result(1, "Imported 'frame'".into(), &agent).unwrap();
+    assert!(!old.all().is_empty());
+    let clean = json!({ "id": 7, "report": report(json!([])) });
+    let new = ImportCard::from_result(1, "Imported 'x'".into(), &clean).unwrap();
+    let merged = old.clone().with_beside_of(new);
+    assert_eq!(merged.all().len(), old.all().len());
+    assert!(merged.ids.contains(&7));
 }
