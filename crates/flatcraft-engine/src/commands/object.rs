@@ -870,12 +870,27 @@ pub struct IdsParams {
     pub ids: Vec<u64>,
 }
 
-fn run_delete(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, CommandError> {
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteParams {
+    /// Object ids; empty means the current selection.
+    #[serde(default)]
+    pub ids: Vec<u64>,
+    /// Joins this delete to the undo step of the commands just before it that had the same key and the same one object, when nothing else changed the document in between. Only for a single id. The window uses it to remove a new text that ends with nothing to draw.
+    pub coalesce_key: Option<String>,
+}
+
+fn run_delete(s: &mut Session, p: DeleteParams, _: Origin) -> Result<Value, CommandError> {
     let ids = resolve_ids(s, &p.ids)?;
     let st = s.doc_mut();
     for id in &ids {
         st.document.remove(*id);
         st.selection.remove(id);
+    }
+    if let Some(key) = p.coalesce_key
+        && ids.len() == 1
+    {
+        s.coalesce_with(key, ids.clone());
     }
     Ok(json!({ "deleted": ids_json(&ids) }))
 }
@@ -885,9 +900,9 @@ command!(
     id: "object.delete",
     title: "Delete",
     mutates: true,
-    params: IdsParams,
+    params: DeleteParams,
     run: run_delete,
-    description: "Deletes objects (one undo step). An empty ids list means the current selection. Returns {deleted: [id]}. In an Auto-copy group (see group.auto_copy), deleting one copy, or one object of a copy, is refused with \"The Auto-copy group makes its copies itself. Set a count or change the frame.\" Delete the whole group, or set its count with group.set_auto_copy.",
+    description: "Deletes objects (one undo step). An empty ids list means the current selection. With coalesce_key and exactly one id, the delete joins the undo step of the commands just before it with the same key and the same object (object.text, object.set_text), when nothing else changed the document in between. Returns {deleted: [id]}. In an Auto-copy group (see group.auto_copy), deleting one copy, or one object of a copy, is refused with \"The Auto-copy group makes its copies itself. Set a count or change the frame.\" Delete the whole group, or set its count with group.set_auto_copy.",
 );
 
 // ---------------------------------------------------------------- duplicate

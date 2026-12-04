@@ -28,6 +28,7 @@ pub mod session;
 pub mod shapes;
 pub mod simulate;
 pub mod snapping;
+pub mod text;
 pub mod thumbnails;
 pub mod troubleshoot;
 pub mod unlocked;

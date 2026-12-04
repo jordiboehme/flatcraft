@@ -32,6 +32,14 @@ pub fn session(d: &Dirs) -> Session {
     Session::new(profiles, prefs, false, d.config.path().to_path_buf())
 }
 
+/// [`session`] with the test fonts: the shipped faces plus the fixtures,
+/// ready at once. Never the fonts of this computer.
+pub fn text_session(d: &Dirs) -> Session {
+    let mut s = session(d);
+    s.set_fonts(flatcraft_import::text::testing::fixed_library());
+    s
+}
+
 /// Runs `id` as the person and returns its result.
 pub fn run(s: &mut Session, id: &str, params: Value) -> Value {
     s.execute(id, params, Origin::User)

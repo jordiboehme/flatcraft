@@ -39,6 +39,10 @@ fn load_session(config_dir: PathBuf, has_ui: bool) -> anyhow::Result<SharedSessi
         .map_err(|e| anyhow::anyhow!("cannot write the machines: {e}"))?;
     let (prefs, warning) = Preferences::load_reporting(&config_dir);
     let mut session = Session::new(profiles, prefs, has_ui, config_dir);
+    // Texts use the fonts of this computer too. They load on a thread, so
+    // the window opens at once; only the app ever reads them.
+    session.set_fonts(flatcraft_import::text::library::FontLibrary::shipped_and_system());
+    session.fonts().start_loading();
     if let Some(w) = warning {
         // Already on stderr in full (never stdout, the MCP channel).
         session.note_prefs_warning(w);

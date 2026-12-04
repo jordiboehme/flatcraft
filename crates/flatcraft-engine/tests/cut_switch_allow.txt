@@ -8,6 +8,7 @@ flatcraft-core/src/document.rs | pub cut_enabled: bool, | 1 | The person's Cut s
 flatcraft-core/src/document.rs | cut_enabled: true, | 2 | Struct literals: a new object starts with its Cut switch on.
 flatcraft-engine/src/calibrate.rs | cut_enabled: true, | 1 | Struct literal of a calibration tile JobObject: always cut, never greyed.
 flatcraft-engine/src/patterns/object.rs | cut_enabled: true, | 1 | Struct literal: a new test pattern object starts with its Cut switch on.
+flatcraft-engine/src/commands/text.rs | cut_enabled: true, | 1 | Struct literal: a new text object starts with its Cut switch on.
 flatcraft-engine/src/commands/object.rs | object_mut(doc, *id)?.cut_enabled = p.cut; | 1 | object.set_cut writes the person's switch.
 flatcraft-engine/src/commands/shapes.rs | o.cut_enabled = orig.cut_enabled; | 1 | Break apart: each part keeps the person's switch of the object it came from.
 flatcraft-engine/src/offset/links.rs | && o.cut_enabled | 1 | is_cut: the one rule of what is cut (object_is_cut uses it), with the greyed and the overflow left out.

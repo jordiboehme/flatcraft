@@ -351,7 +351,7 @@ pub fn cache_svg(o: &Outline) -> String {
 }
 
 /// A number for the cache SVG: 6 decimals, no trailing zeros, never `-0`.
-fn num(v: f64) -> String {
+pub(crate) fn num(v: f64) -> String {
     let s = format!("{v:.6}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s == "-0" || s.is_empty() {
@@ -362,7 +362,7 @@ fn num(v: f64) -> String {
 }
 
 /// A shape: its outer contour first, then its holes.
-type Shape = Vec<Contour>;
+pub(crate) type Shape = Vec<Contour>;
 
 /// The outline of `input`, computed afresh.
 pub fn compute(input: &Input) -> Outline {
@@ -500,7 +500,7 @@ fn dot(c: [f64; 2], d: f64, corners: Corners) -> Contour {
 
 /// The shapes of `subj` and `clip` under `rule` (non-zero), with slivers
 /// below `TOL²` dropped.
-fn overlay(subj: &[Contour], clip: &[Contour], rule: OverlayRule) -> Vec<Shape> {
+pub(crate) fn overlay(subj: &[Contour], clip: &[Contour], rule: OverlayRule) -> Vec<Shape> {
     if subj.is_empty() {
         return Vec::new();
     }

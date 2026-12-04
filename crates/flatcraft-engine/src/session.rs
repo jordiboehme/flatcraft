@@ -17,6 +17,7 @@ use flatcraft_core::geometry::CutPath;
 use flatcraft_core::transform::Transform;
 use flatcraft_core::undo::UndoStack;
 use flatcraft_device::ProfileStore;
+use flatcraft_import::text::library::FontLibrary;
 use kurbo::Rect;
 use thiserror::Error;
 
@@ -721,6 +722,11 @@ pub struct Session {
     /// The object clipboard (`object.copy`, `object.cut`): one for all
     /// open documents, never saved and not part of undo.
     pub(crate) clipboard: Option<crate::clipboard::Clipboard>,
+    /// The fonts texts are set in (see [`Session::fonts`]).
+    fonts: Fonts,
+    /// The settings of the last text made or changed in this session, for
+    /// the next new text. Not part of any document: never saved or undone.
+    pub(crate) last_text: Option<crate::text::TextDefaults>,
     /// Tests only: runs in the write step of every save, without the
     /// session lock, with the file the save replaces.
     #[doc(hidden)]
@@ -730,6 +736,16 @@ pub struct Session {
     /// command id.
     #[doc(hidden)]
     pub unlocked_hook: Option<UnlockedHook>,
+}
+
+/// The font handle of a session. Only so the session can be printed.
+#[derive(Clone)]
+struct Fonts(FontLibrary);
+
+impl std::fmt::Debug for Fonts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FontLibrary")
+    }
 }
 
 /// A monotonic clock (see [`Session::clock`]): agent activity goes by it.
@@ -823,6 +839,8 @@ impl Session {
             simulator_sends: std::collections::VecDeque::new(),
             cut_log_cache: Mutex::default(),
             clipboard: None,
+            fonts: Fonts(FontLibrary::shipped()),
+            last_text: None,
             save_write_hook: None,
             unlocked_hook: None,
         };
@@ -858,9 +876,29 @@ impl Session {
             simulator_sends: self.simulator_sends.clone(),
             cut_log_cache: Mutex::default(),
             clipboard: None,
+            fonts: self.fonts.clone(),
+            last_text: self.last_text.clone(),
             save_write_hook: None,
             unlocked_hook: None,
         }
+    }
+
+    /// The fonts texts are set in. A new session has only the faces
+    /// FlatCraft ships; the app gives it the fonts of this computer with
+    /// [`Session::set_fonts`]. Cloning shares one library.
+    pub fn fonts(&self) -> FontLibrary {
+        self.fonts.0.clone()
+    }
+
+    /// Sets the fonts texts are set in.
+    pub fn set_fonts(&mut self, lib: FontLibrary) {
+        self.fonts = Fonts(lib);
+    }
+
+    /// The settings a new text starts with: those of the last text made or
+    /// changed in this session, else the built-in ones.
+    pub fn text_defaults(&self) -> crate::text::TextDefaults {
+        self.last_text.clone().unwrap_or_default()
     }
 
     /// Runs `command`, a command whose slow part already ran off the

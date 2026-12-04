@@ -2,7 +2,7 @@
 
 use crate::commands::{
     arrange, auto_group, check, clipboard, edit, export, group, job, jobs, machines, notes, object,
-    offset, profiles, project, selection, shapes, sources, tools,
+    offset, profiles, project, selection, shapes, sources, text, tools,
 };
 use crate::session::{CommandError, Origin, Session};
 
@@ -125,6 +125,7 @@ static ALL: &[&dyn Command] = &[
     &jobs::JobsStop,
     &jobs::JobsCancel,
     &tools::ToolsTestPatterns,
+    &text::ObjectText,
     &tools::ToolsOffsetSeries,
     &tools::DocumentPreview,
     &export::DocumentExport,

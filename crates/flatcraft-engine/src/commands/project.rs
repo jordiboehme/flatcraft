@@ -21,12 +21,18 @@ use crate::shapes::Reset;
 
 // ---------------------------------------------------------------- document.state
 
-fn object_json(o: &Object, bounds: Option<Rect>, links: &Links) -> Value {
-    let kind = match (&o.test_pattern, &o.offset, &o.source) {
-        (Some(_), _, _) => "test_pattern",
-        (None, Some(_), _) => "offset",
-        (None, None, Source::Svg { .. }) => "svg",
-        (None, None, Source::Raster { .. }) => "raster",
+fn object_json(
+    o: &Object,
+    bounds: Option<Rect>,
+    links: &Links,
+    fonts: &flatcraft_import::text::library::FontLibrary,
+) -> Value {
+    let kind = match (&o.text, &o.test_pattern, &o.offset, &o.source) {
+        (Some(_), _, _, _) => "text",
+        (None, Some(_), _, _) => "test_pattern",
+        (None, None, Some(_), _) => "offset",
+        (None, None, None, Source::Svg { .. }) => "svg",
+        (None, None, None, Source::Raster { .. }) => "raster",
     };
     let t = &o.transform;
     let mut v = json!({
@@ -49,6 +55,9 @@ fn object_json(o: &Object, bounds: Option<Rect>, links: &Links) -> Value {
         "link_group": o.link_group.map(|g| g.0),
         "group": o.parent.map(|g| g.0),
     });
+    if let Some(t) = &o.text {
+        v["text"] = super::text::text_json(t, fonts);
+    }
     if let Some(p) = &o.test_pattern {
         v["test_pattern"] = test_pattern_json(o, p);
     }
@@ -200,6 +209,7 @@ fn run_state(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandEr
     let job = &st.document.job;
     let selection: Vec<_> = st.selection.iter().copied().collect();
     let links = crate::offset::links::links(&st.document);
+    let fonts = s.fonts();
     Ok(json!({
         "index": s.active,
         "documents": s.docs.len(),
@@ -210,7 +220,7 @@ fn run_state(s: &mut Session, _: NoParams, _: Origin) -> Result<Value, CommandEr
             .objects
             .iter()
             .zip(bounds)
-            .map(|(o, b)| object_json(o, b, &links))
+            .map(|(o, b)| object_json(o, b, &links, &fonts))
             .collect::<Vec<_>>(),
         "groups": groups_json(&st.document),
         "selection": ids_json(&selection),
@@ -244,7 +254,7 @@ command!(
     mutates: false,
     params: NoParams,
     run: run_state,
-    description: "Describes the active document. All lengths are mm; the origin is the 0,0 of the grid printed on the mat, x right, y down; rotation is degrees clockwise. Returns {index, documents, doc_id (stable id of the active document), doc_ids (stable ids of all open documents, in index order), objects: [{id, name, kind: svg|raster|test_pattern|offset (offset: a linked outline, see object.offset), visible, cut_enabled (false: the object is skipped and not cut, see object.set_cut), cut_alone (only when true: a test pattern a job.send with ids cut on its own already, left out of the full job until job.put_back), bounds_mm: {x0,y0,x1,y1} of what is cut (the cut geometry per the cut options, stroke outlines included), transform: {center_mm: [x,y], scale_x, scale_y, rotation_deg, mirror}, cut: {mode: all_lines|object_outlines|merged_outline|visible_outline, strokes: auto|centre_line|outline, auto_threshold_mm (mm, or \"blade\": the minimum feature size of the plotter's blade)} (see object.set_cut_options), keep: pieces|stencil|both (what is kept after cutting, see object.set_keep), link: {path (last known absolute path of the imported file), relative (to the project file, or null)} or null when the object has no linked file, link_group (its linked copies, or null), group (the group it is in, or null), offset (only on a linked outline): {sources: [id] (the objects it follows), distance_mm, side: outside|inside|both, corners: round|sharp, fill_holes, cut_original (true: its sources are cut too), vanished (true: nothing is left of it, see object.offset)}, outlines (only on an object that linked outlines follow): [id], cut_by_outline (with outlines: true while one of its outlines leaves it uncut, its cut_original being false), shapes (only on an object with shape edits): {count, edited, hidden} (how many shapes it has, how many shapes and holes have a change of their own, how many are hidden; object.shapes lists them)}], groups: [{id, name, parent (the group it is in, or null), rotation_deg (its own angle, 0 when made), members: [id] (objects and groups right in it), objects: [id] (every object in it, at any depth), auto_arrange (only on an Auto-arrange group, see group.auto_arrange): {frame: {x, y, w, h} (mm), layout: pack|grid, across: left|centre|right|spread, down: top|middle|bottom|spread, spacing_mm, allow_turning, around_others, turned: [id] (members the group turned by 90 degrees), overflow: [id] (members that do not fit: they wait under the frame and are not cut)}, auto_copy (only on an Auto-copy group, instead of auto_arrange, see group.auto_copy): {frame: {x, y, w, h} (mm), source (the unit it copies: an object or a nested group), count (the set count of units, the source included, or null: as many as fit; the number it holds now is the length of members), filled_to_limit (true when as many as fit stopped at 500), layout, across, down, spacing_mm, allow_turning, around_others, turned: [id], overflow: [id] (copies that do not fit a set count: they wait under the frame and are not cut)}}] (see object.group; a group id works wherever object ids do), selection: [id] (objects; a selected group lists all its objects), job: {plotter_id, material_id, media_id, speed, force, passes, strategy, weed: {box, margin_mm, per_object, lines, spacing_mm}} (null overrides mean the material value), mat: {id, name, kind: mat|no_mat, width_mm, height_mm (physical), grid: {origin_x_mm, origin_y_mm, width_mm, height_mm}, calibrated, color: \"#RRGGBB\" (the mat's own colour, else the light theme default from Settings, white unless changed: the colour the previews draw), custom_color (true when the mat has a colour of its own, false when it follows the Settings default)} (null when unknown; when the plotter no longer lists job.media_id, hidden or deleted, this is the plotter's first mat, which jobs then use too), cutting_area_mm: {x0,y0,x1,y1} (the grid, minus a 5 mm safety margin while the mat is not calibrated; objects must stay inside it), description (one line, empty when none), notes (the person's project notes, empty when none; see document.notes), dirty, path, can_undo, can_redo, warnings: [text] (for example a mat that is no longer available), clipboard: {count (objects), from_doc_id (the document they were copied or cut from, which may be closed by now)} or null when nothing was copied or cut yet; see object.copy}.",
+    description: "Describes the active document. All lengths are mm; the origin is the 0,0 of the grid printed on the mat, x right, y down; rotation is degrees clockwise. Returns {index, documents, doc_id (stable id of the active document), doc_ids (stable ids of all open documents, in index order), objects: [{id, name, kind: svg|raster|test_pattern|offset|text (offset: a linked outline, see object.offset; text: words set in a font, see object.text), visible, cut_enabled (false: the object is skipped and not cut, see object.set_cut), cut_alone (only when true: a test pattern a job.send with ids cut on its own already, left out of the full job until job.put_back), bounds_mm: {x0,y0,x1,y1} of what is cut (the cut geometry per the cut options, stroke outlines included), transform: {center_mm: [x,y], scale_x, scale_y, rotation_deg, mirror}, cut: {mode: all_lines|object_outlines|merged_outline|visible_outline, strokes: auto|centre_line|outline, auto_threshold_mm (mm, or \"blade\": the minimum feature size of the plotter's blade)} (see object.set_cut_options), keep: pieces|stencil|both (what is kept after cutting, see object.set_keep), link: {path (last known absolute path of the imported file), relative (to the project file, or null)} or null when the object has no linked file, link_group (its linked copies, or null), group (the group it is in, or null), offset (only on a linked outline): {sources: [id] (the objects it follows), distance_mm, side: outside|inside|both, corners: round|sharp, fill_holes, cut_original (true: its sources are cut too), vanished (true: nothing is left of it, see object.offset)}, outlines (only on an object that linked outlines follow): [id], cut_by_outline (with outlines: true while one of its outlines leaves it uncut, its cut_original being false), text (only on a text, see object.text): {text (the words), font: {family, style, postscript_name}, font_installed (true, false when the font is not on this computer: the text still cuts and moves, but its words cannot change; null while FlatCraft is still looking for the fonts on this computer), size_mm (the height of a capital letter), letter_spacing_mm, line_spacing, align: left|centre|right, draw: outline|centre_line, join_letters, trim_branches (\"auto\" or a percentage), missing_chars: [character] (the characters the font has no letter for), wide_letters (letters too bold for a centre line, drawn around their edge), single_line (true for a single-line pen font)}, shapes (only on an object with shape edits): {count, edited, hidden} (how many shapes it has, how many shapes and holes have a change of their own, how many are hidden; object.shapes lists them)}], groups: [{id, name, parent (the group it is in, or null), rotation_deg (its own angle, 0 when made), members: [id] (objects and groups right in it), objects: [id] (every object in it, at any depth), auto_arrange (only on an Auto-arrange group, see group.auto_arrange): {frame: {x, y, w, h} (mm), layout: pack|grid, across: left|centre|right|spread, down: top|middle|bottom|spread, spacing_mm, allow_turning, around_others, turned: [id] (members the group turned by 90 degrees), overflow: [id] (members that do not fit: they wait under the frame and are not cut)}, auto_copy (only on an Auto-copy group, instead of auto_arrange, see group.auto_copy): {frame: {x, y, w, h} (mm), source (the unit it copies: an object or a nested group), count (the set count of units, the source included, or null: as many as fit; the number it holds now is the length of members), filled_to_limit (true when as many as fit stopped at 500), layout, across, down, spacing_mm, allow_turning, around_others, turned: [id], overflow: [id] (copies that do not fit a set count: they wait under the frame and are not cut)}}] (see object.group; a group id works wherever object ids do), selection: [id] (objects; a selected group lists all its objects), job: {plotter_id, material_id, media_id, speed, force, passes, strategy, weed: {box, margin_mm, per_object, lines, spacing_mm}} (null overrides mean the material value), mat: {id, name, kind: mat|no_mat, width_mm, height_mm (physical), grid: {origin_x_mm, origin_y_mm, width_mm, height_mm}, calibrated, color: \"#RRGGBB\" (the mat's own colour, else the light theme default from Settings, white unless changed: the colour the previews draw), custom_color (true when the mat has a colour of its own, false when it follows the Settings default)} (null when unknown; when the plotter no longer lists job.media_id, hidden or deleted, this is the plotter's first mat, which jobs then use too), cutting_area_mm: {x0,y0,x1,y1} (the grid, minus a 5 mm safety margin while the mat is not calibrated; objects must stay inside it), description (one line, empty when none), notes (the person's project notes, empty when none; see document.notes), dirty, path, can_undo, can_redo, warnings: [text] (for example a mat that is no longer available), clipboard: {count (objects), from_doc_id (the document they were copied or cut from, which may be closed by now)} or null when nothing was copied or cut yet; see object.copy}.",
 );
 
 // ---------------------------------------------------------------- document.new / switch / close

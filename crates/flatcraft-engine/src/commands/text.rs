@@ -1,0 +1,336 @@
+//! Text objects: `object.text`, and the `text` block of `document.state`.
+
+use std::sync::Arc;
+
+use flatcraft_core::document::{CutOptions, KeepMode, Object, ObjectId, Source};
+use flatcraft_core::text::{self as core_text, Align, Draw, FontId, Text, Trim};
+use flatcraft_core::transform::Transform;
+use flatcraft_import::text::library::{Face, FontLibrary, Lookup};
+use kurbo::{Point, Rect};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::command;
+use crate::session::{CommandError, Origin, Session};
+use crate::text::{
+    self, EMPTY_WORDS, NO_GLYPHS, NO_SUCH_FONT, STILL_LOOKING, TOO_MANY_CHARS, TextDefaults,
+    font_name, snap_size, snap_spacing,
+};
+
+// ---------------------------------------------------------------- params
+
+/// A font by its PostScript name.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FontByName {
+    /// The PostScript name of the face, such as IBMPlexSans-SmBld (fonts.list gives it).
+    pub postscript_name: String,
+}
+
+/// A font by its family and style.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FontByFamily {
+    /// The family, such as IBM Plex Sans.
+    pub family: String,
+    /// The style in the family, such as SemiBold or Bold Italic.
+    pub style: String,
+}
+
+/// A font: {postscript_name} or {family, style}.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum FontParam {
+    Name(FontByName),
+    Family(FontByFamily),
+}
+
+impl FontParam {
+    /// The font to look for, and its name in a refusal.
+    fn wanted(&self) -> (FontId, String) {
+        let (postscript_name, family, style) = match self {
+            FontParam::Name(n) => (n.postscript_name.clone(), String::new(), String::new()),
+            FontParam::Family(f) => (String::new(), f.family.clone(), f.style.clone()),
+        };
+        let name = match self {
+            FontParam::Name(n) => n.postscript_name.clone(),
+            FontParam::Family(f) => format!("{} {}", f.family, f.style),
+        };
+        let id = FontId {
+            postscript_name,
+            family,
+            style,
+            weight: 400,
+            italic: false,
+            stretch: 5,
+            coords: Vec::new(),
+        };
+        (id, name)
+    }
+}
+
+/// How the lines of a text line up.
+#[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AlignParam {
+    Left,
+    Centre,
+    Right,
+}
+
+impl From<AlignParam> for Align {
+    fn from(a: AlignParam) -> Self {
+        match a {
+            AlignParam::Left => Align::Left,
+            AlignParam::Centre => Align::Centre,
+            AlignParam::Right => Align::Right,
+        }
+    }
+}
+
+/// How a text is cut.
+#[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DrawParam {
+    Outline,
+    CentreLine,
+}
+
+impl From<DrawParam> for Draw {
+    fn from(d: DrawParam) -> Self {
+        match d {
+            DrawParam::Outline => Draw::Outline,
+            DrawParam::CentreLine => Draw::CentreLine,
+        }
+    }
+}
+
+/// The word `auto`.
+#[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoWord {
+    Auto,
+}
+
+/// How much a centre line's branches are trimmed: "auto" or a percentage.
+#[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub enum TrimParam {
+    Auto(AutoWord),
+    Percent(f64),
+}
+
+impl From<TrimParam> for Trim {
+    fn from(t: TrimParam) -> Self {
+        match t {
+            TrimParam::Auto(AutoWord::Auto) => Trim::Auto,
+            TrimParam::Percent(p) => Trim::Percent(p),
+        }
+    }
+}
+
+/// A point on the mat, mm.
+#[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PointParam {
+    /// Across the mat, mm (right is positive). At most 1 km (1000000 mm) either way.
+    #[schemars(range(min = -1e6, max = 1e6))]
+    pub x: f64,
+    /// Along the feed, mm (down is positive). At most 1 km (1000000 mm) either way.
+    #[schemars(range(min = -1e6, max = 1e6))]
+    pub y: f64,
+}
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TextParams {
+    /// The words. Lines are split by a line break. At most 2000 characters.
+    pub text: String,
+    /// The font: {postscript_name} or {family, style}. Default: the last text's font, else IBM Plex Sans SemiBold.
+    pub font: Option<FontParam>,
+    /// The height of a capital letter in mm, 1 to 500. Default: the last text's size, else 10.
+    pub size_mm: Option<f64>,
+    /// Extra space after every letter in mm, from minus to plus the size. Default: the last text's, else 0.
+    pub letter_spacing_mm: Option<f64>,
+    /// The distance of the lines, as a factor of the font's line height, 0.5 to 3. Default: the last text's, else 1.
+    #[schemars(range(min = 0.5, max = 3.0))]
+    pub line_spacing: Option<f64>,
+    /// How the lines line up at `at`: left, centre or right. Default: the last text's, else left.
+    #[schemars(with = "Option<AlignParam>")]
+    pub align: Option<AlignParam>,
+    /// outline (cut around the letters) or centre_line (draw along their middle). Default: the last text's, else outline.
+    #[schemars(with = "Option<DrawParam>")]
+    pub draw: Option<DrawParam>,
+    /// Unite touching letters of a line into one shape. Default: the last text's, else true.
+    pub join_letters: Option<bool>,
+    /// How much a centre line's short branches are trimmed: "auto" or a percentage of the size, 1 to 50. Default: the last text's, else "auto".
+    pub trim_branches: Option<TrimParam>,
+    /// The alignment point of the first baseline on the mat, mm: its left end, middle or right end by align.
+    pub at: PointParam,
+    /// Joins this command to the undo step of the commands just before it that had the same key and the same object, when nothing else changed the document in between. The window uses one key while the person types.
+    pub coalesce_key: Option<String>,
+}
+
+// ---------------------------------------------------------------- object.text
+
+/// The face for `id`, without waiting for the fonts of this computer.
+/// `name` names it in a refusal.
+pub(crate) fn find_face(lib: &FontLibrary, id: &FontId, name: &str) -> Result<Face, CommandError> {
+    match lib.try_find(id) {
+        Lookup::Found(face) => Ok(face),
+        Lookup::Loading => Err(CommandError::Refused(STILL_LOOKING.into())),
+        Lookup::Missing => Err(CommandError::NotFound(NO_SUCH_FONT.replace("{name}", name))),
+    }
+}
+
+/// Refuses words that are too long or blank. `words` are cleaned already.
+fn check_words(words: &str) -> Result<(), CommandError> {
+    if words.chars().count() > core_text::MAX_CHARS {
+        return Err(CommandError::InvalidParams(TOO_MANY_CHARS.into()));
+    }
+    if words.trim().is_empty() {
+        return Err(CommandError::InvalidParams(EMPTY_WORDS.into()));
+    }
+    Ok(())
+}
+
+/// Refuses a value out of range, with the reason `Text::check` gives.
+fn check_text(t: &Text) -> Result<(), CommandError> {
+    t.check()
+        .map_err(|why| CommandError::InvalidParams(format!("The text {why}")))
+}
+
+/// A new object with no geometry yet: its local 0,0 sits at `at`.
+fn empty_object(id: ObjectId, name: String, at: Point) -> Object {
+    Object {
+        id,
+        name,
+        source: Source::Svg {
+            name: text::SOURCE_NAME.into(),
+            bytes: Arc::from(Vec::new()),
+        },
+        transform: Transform {
+            center_mm: at,
+            ..Transform::default()
+        },
+        visible: true,
+        cut_enabled: true,
+        cut_alone: false,
+        cut: CutOptions::default(),
+        keep: KeepMode::Pieces,
+        link: None,
+        geometry: Arc::default(),
+        local_bounds: Rect::ZERO,
+        frame: Rect::ZERO,
+        link_group: None,
+        parent: None,
+        test_pattern: None,
+        offset: None,
+        text: None,
+        shapes: None,
+    }
+}
+
+fn run_text(s: &mut Session, p: TextParams, _: Origin) -> Result<Value, CommandError> {
+    let words = core_text::clean_words(&p.text);
+    check_words(&words)?;
+    let d = s.text_defaults();
+    let lib = s.fonts();
+    let face = match &p.font {
+        Some(f) => {
+            let (id, name) = f.wanted();
+            find_face(&lib, &id, &name)?
+        }
+        None => find_face(&lib, &d.font, &font_name(&d.font))?,
+    };
+    let size_mm = snap_size(p.size_mm.unwrap_or(d.size_mm));
+    let t = Text {
+        letter_spacing_mm: snap_spacing(
+            p.letter_spacing_mm.unwrap_or(d.letter_spacing_mm),
+            size_mm,
+        ),
+        line_spacing: p.line_spacing.unwrap_or(d.line_spacing),
+        align: p.align.map_or(d.align, Align::from),
+        draw: p.draw.map_or(d.draw, Draw::from),
+        join_letters: p.join_letters.unwrap_or(d.join_letters),
+        trim: p.trim_branches.map_or(d.trim, Trim::from),
+        ..core_text::new_text(words, face.id.clone(), size_mm)
+    };
+    check_text(&t)?;
+    let defaults = TextDefaults::of(&t);
+    let name = core_text::auto_name(&t.string);
+    let mut o = empty_object(ObjectId(0), name, Point::new(p.at.x, p.at.y));
+    let built = text::build(&mut o, t, &face).map_err(CommandError::Failed)?;
+    // Nothing to draw: every character missing, or only characters
+    // without ink.
+    if !built.has_paths {
+        return Err(CommandError::Refused(
+            NO_GLYPHS.replace("{font}", &font_name(&face.id)),
+        ));
+    }
+    let doc = &mut s.doc_mut().document;
+    let id = doc.take_id();
+    o.id = id;
+    doc.objects.push(o);
+    let st = s.doc_mut();
+    st.selection.clear();
+    st.selection.insert(id);
+    if let Some(key) = p.coalesce_key {
+        s.coalesce_with(key, vec![id]);
+    }
+    s.last_text = Some(defaults);
+    Ok(json!({
+        "id": id.0,
+        "missing_chars": chars_json(&built.missing_chars),
+        "wide_letters": built.wide_letters,
+    }))
+}
+
+command!(
+    ObjectText,
+    id: "object.text",
+    title: "Text",
+    mutates: true,
+    params: TextParams,
+    run: run_text,
+    description: "Makes a text object: words set in a font installed on this computer, cut around its letters (draw outline) or drawn along their middle (draw centre_line). The letters' outlines are saved in the project as its source (text.svg, paths only), never the font, so the project opens and cuts on any computer; while the font is installed the words, font and settings can still be changed with object.set_text. object.text_to_paths makes it a plain object, and fonts.list names the fonts. Parameters: text (the words; lines are split by a line break; at most 2000 characters; a Windows or old Mac line end becomes a line break and a tab becomes a space before anything else), font ({postscript_name} or {family, style}, as fonts.list names them), size_mm (the height of a capital letter, from the font's cap height, in mm, 1 to 500), letter_spacing_mm (extra space after every letter in mm, from minus to plus the size; never added inside the joins of Arabic and other joining scripts), line_spacing (a factor of the font's line height, 0.5 to 3), align (left, centre or right: how the lines line up at at), draw (outline or centre_line), join_letters (true: touching letters of a line are united into one shape; false: every letter is cut on its own), trim_branches (\"auto\" or a percentage of the size, 1 to 50: how much a centre line's short branches are trimmed) and at ({x, y} in mm, required: the alignment point of the first baseline on the mat, its left end, middle or right end by align; the origin is the 0,0 of the grid printed on the mat, x right, y down). Every setting left out is the one of the last text made or changed in this session, else IBM Plex Sans SemiBold, 10 mm, letter spacing 0, line spacing 1, left, outline, join_letters true and trim_branches auto. The new object is named after the first line of its words and selected; it is cut with Object outlines. Refused: blank words (\"Type at least one character.\"), more than 2000 characters (\"A text holds at most 2000 characters.\"), words of which the font has no letter at all (\"None of these characters is in IBM Plex Sans SemiBold.\"), a font that is not installed (\"No installed font is called {name}. fonts.list names the fonts on this computer.\"), a font while FlatCraft is still looking for the fonts on this computer (\"FlatCraft is still looking for the fonts on this computer. Try again in a moment.\": try again) and values out of range. With coalesce_key, a run of object.text, object.set_text and object.delete on this one text with the same key joins one undo step. Returns {id, missing_chars: [character] (the characters the font has no letter for, each once, in order: they keep their room but are not cut), wide_letters (letters too bold for a centre line, drawn around their edge)}.",
+);
+
+// ---------------------------------------------------------------- document.state
+
+fn chars_json(chars: &[char]) -> Value {
+    chars
+        .iter()
+        .map(|c| c.to_string())
+        .collect::<Vec<_>>()
+        .into()
+}
+
+/// The `text` block of a text in `document.state`. `font_installed` is
+/// null while the fonts of this computer are still loading.
+pub(crate) fn text_json(t: &Text, fonts: &FontLibrary) -> Value {
+    let installed = match fonts.try_find(&t.font) {
+        Lookup::Found(_) => json!(true),
+        Lookup::Missing => json!(false),
+        Lookup::Loading => Value::Null,
+    };
+    json!({
+        "text": t.string,
+        "font": {
+            "family": t.font.family,
+            "style": t.font.style,
+            "postscript_name": t.font.postscript_name,
+        },
+        "font_installed": installed,
+        "size_mm": t.size_mm,
+        "letter_spacing_mm": t.letter_spacing_mm,
+        "line_spacing": t.line_spacing,
+        "align": t.align,
+        "draw": t.draw,
+        "join_letters": t.join_letters,
+        "trim_branches": t.trim,
+        "missing_chars": chars_json(&t.missing_chars),
+        "wide_letters": t.wide_letters,
+        "single_line": t.single_line,
+    })
+}

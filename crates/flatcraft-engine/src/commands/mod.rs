@@ -19,6 +19,7 @@ pub mod project;
 pub mod selection;
 pub mod shapes;
 pub mod sources;
+pub mod text;
 pub mod tools;
 
 use flatcraft_core::document::{Document, JobSettings, Object, ObjectId};

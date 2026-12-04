@@ -1,0 +1,215 @@
+//! Text objects: words set in a font become the cut geometry and a
+//! paths-only `text.svg` source, placed so the alignment point of the first
+//! baseline stays where it is on the mat.
+
+mod build;
+
+use std::fmt::Write as _;
+
+use flatcraft_core::document::Object;
+use flatcraft_core::text::{Align, Draw, FontId, SIZE_MM, Text, Trim};
+use flatcraft_import::text::library::FontLibrary;
+use kurbo::{Affine, Point, Rect, Vec2};
+
+pub use build::build;
+
+use crate::offset::num;
+
+/// The name of a text's source.
+pub const SOURCE_NAME: &str = "text.svg";
+
+/// Refusals and notes about texts.
+pub const EMPTY_WORDS: &str = "Type at least one character.";
+pub const NO_GLYPHS: &str = "None of these characters is in {font}.";
+pub const TOO_MANY_CHARS: &str = "A text holds at most 2000 characters.";
+pub const NOT_A_TEXT: &str = "{id} is not a text";
+pub const NO_SUCH_FONT: &str =
+    "No installed font is called {name}. fonts.list names the fonts on this computer.";
+pub const STILL_LOOKING: &str =
+    "FlatCraft is still looking for the fonts on this computer. Try again in a moment.";
+pub const FONT_MISSING: &str = "This text uses {font}, which is not installed on this computer. It still cuts and moves as it is. To change the words, install the font, or pick another font here.";
+
+/// What a build found out about the words.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Built {
+    /// The characters the font has no letter for, each once, in order of
+    /// first use.
+    pub missing_chars: Vec<char>,
+    /// How many letters are too wide for a centre line.
+    pub wide_letters: u32,
+    /// True when the face is a single-line pen font.
+    pub single_line: bool,
+    /// False when nothing is drawn: no ring and no line.
+    pub has_paths: bool,
+}
+
+/// The settings a new text starts with: the ones of the last text made or
+/// changed in this session, else the built-in ones.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TextDefaults {
+    pub font: FontId,
+    pub size_mm: f64,
+    pub letter_spacing_mm: f64,
+    pub line_spacing: f64,
+    pub align: Align,
+    pub draw: Draw,
+    pub join_letters: bool,
+    pub trim: Trim,
+}
+
+impl Default for TextDefaults {
+    /// IBM Plex Sans SemiBold at 10 mm, no letter spacing, line spacing 1,
+    /// Left, Outline, touching letters joined, branches trimmed
+    /// automatically.
+    fn default() -> Self {
+        Self {
+            font: FontLibrary::default_font(),
+            size_mm: 10.0,
+            letter_spacing_mm: 0.0,
+            line_spacing: 1.0,
+            align: Align::Left,
+            draw: Draw::Outline,
+            join_letters: true,
+            trim: Trim::Auto,
+        }
+    }
+}
+
+impl TextDefaults {
+    /// The settings of `t`.
+    pub fn of(t: &Text) -> Self {
+        Self {
+            font: t.font.clone(),
+            size_mm: t.size_mm,
+            letter_spacing_mm: t.letter_spacing_mm,
+            line_spacing: t.line_spacing,
+            align: t.align,
+            draw: t.draw,
+            join_letters: t.join_letters,
+            trim: t.trim,
+        }
+    }
+}
+
+/// A font as people read it: `"{family} {style}"`.
+pub fn font_name(f: &FontId) -> String {
+    format!("{} {}", f.family, f.style)
+}
+
+/// A size within 1e-9 mm of a limit of [`SIZE_MM`] lands on it, so a
+/// value that is only off by float maths is never refused. Everything else
+/// stays as it is, and the range check stays exact.
+pub fn snap_size(v: f64) -> f64 {
+    let (lo, hi) = (*SIZE_MM.start(), *SIZE_MM.end());
+    if (v - lo).abs() <= 1e-9 {
+        lo
+    } else if (v - hi).abs() <= 1e-9 {
+        hi
+    } else {
+        v
+    }
+}
+
+/// A letter spacing within 1e-9 mm of plus or minus `size` lands on it.
+pub fn snap_spacing(v: f64, size: f64) -> f64 {
+    if (v.abs() - size).abs() <= 1e-9 {
+        size.copysign(v)
+    } else {
+        v
+    }
+}
+
+/// The paths-only source of a text: closed `rings` and open `lines`, in
+/// page mm (y down), on the page `page`. Only `<svg>` and `<path>`, with
+/// no id, class, title or comment, so the bytes never hold the word that
+/// makes an import load the system fonts. With nothing to draw it is a
+/// 1 mm page without paths.
+pub fn svg(rings: &[Vec<[f64; 2]>], lines: &[Vec<[f64; 2]>], page: Rect) -> String {
+    let page = if rings.is_empty() && lines.is_empty() {
+        Rect::new(0.0, 0.0, 1.0, 1.0)
+    } else {
+        page
+    };
+    let (x0, y0, w, h) = (
+        num(page.x0),
+        num(page.y0),
+        num(page.width()),
+        num(page.height()),
+    );
+    let mut svg = String::new();
+    let _ = write!(
+        svg,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}mm" height="{h}mm" viewBox="{x0} {y0} {w} {h}" fill="none" stroke="#000000" stroke-width="0.1">"##
+    );
+    let mut path = |points: &[[f64; 2]], close: bool| {
+        if points.is_empty() {
+            return;
+        }
+        svg.push_str(r#"<path d=""#);
+        for (k, p) in points.iter().enumerate() {
+            let op = if k == 0 { "M" } else { " L" };
+            let _ = write!(svg, "{op} {} {}", num(p[0]), num(p[1]));
+        }
+        svg.push_str(if close { r#" Z"/>"# } else { r#""/>"# });
+    };
+    for ring in rings {
+        path(ring, true);
+    }
+    for line in lines {
+        path(line, false);
+    }
+    svg.push_str("</svg>");
+    svg
+}
+
+/// The baseline of `o`: where the layout's 0,0 sits on its page. Zero for
+/// an object that is not a text (yet).
+fn baseline(o: &Object) -> Vec2 {
+    o.text
+        .as_ref()
+        .map_or(Vec2::ZERO, |t| Vec2::new(t.baseline[0], t.baseline[1]))
+}
+
+/// Maps the layout's mm (the first baseline's alignment point at 0,0,
+/// y down) onto the mat.
+pub fn layout_to_mat(o: &Object) -> Affine {
+    o.transform.affine(o.local_bounds) * Affine::translate(baseline(o))
+}
+
+/// Where the alignment point of the first baseline is on the mat.
+pub fn anchor_on_mat(o: &Object) -> Point {
+    layout_to_mat(o) * Point::ZERO
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes_near_a_limit_land_on_it() {
+        assert_eq!(snap_size(1.0 - 1e-10), 1.0);
+        assert_eq!(snap_size(500.0 + 1e-10), 500.0);
+        assert_eq!(snap_size(0.99), 0.99);
+        assert_eq!(snap_size(12.5), 12.5);
+        assert_eq!(snap_spacing(-10.0 - 1e-12, 10.0), -10.0);
+        assert_eq!(snap_spacing(10.0 + 1e-12, 10.0), 10.0);
+        assert_eq!(snap_spacing(3.0, 10.0), 3.0);
+    }
+
+    #[test]
+    fn an_empty_text_is_a_small_page() {
+        let s = svg(&[], &[], Rect::new(0.0, 0.0, 50.0, 20.0));
+        assert_eq!(
+            s,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="1mm" height="1mm" viewBox="0 0 1 1" fill="none" stroke="#000000" stroke-width="0.1"></svg>"##
+        );
+        let s = svg(
+            &[vec![[1.0, 1.0], [2.0, 1.0], [2.0, 2.0]]],
+            &[vec![[0.5, 0.5], [3.0, 0.5]]],
+            Rect::new(0.0, 0.0, 4.0, 3.0),
+        );
+        assert!(s.contains(r#"<path d="M 1 1 L 2 1 L 2 2 Z"/>"#), "{s}");
+        assert!(s.contains(r#"<path d="M 0.5 0.5 L 3 0.5"/>"#), "{s}");
+        assert!(!s.contains("text"));
+    }
+}
