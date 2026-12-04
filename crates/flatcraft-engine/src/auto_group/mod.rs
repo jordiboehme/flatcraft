@@ -13,6 +13,20 @@ pub use layout::{Arranged, Member, Place, arrange};
 /// hold one or lie in one.
 pub const NO_NESTING: &str = "An Auto-arrange group cannot go into another Auto-arrange group.";
 
+/// Why a member of an Auto-arrange group cannot be moved, aligned,
+/// distributed or packed on its own: the group places it.
+pub const MEMBER_PLACED: &str =
+    "The Auto-arrange group places this object. Move the group, or take the object out of it.";
+
+/// Why an Auto-arrange group (or a group that holds one) cannot be turned
+/// or mirrored as a whole.
+pub const NO_TURN: &str =
+    "An Auto-arrange group places its objects itself. Mirror or turn the objects inside it.";
+
+/// Why a group that holds an Auto-arrange group (or a selection with one
+/// and other things) cannot be scaled.
+pub const HOLDS_AUTO_SCALE: &str = "This group holds an Auto-arrange group. Resize the Auto-arrange group on its own: its frame changes and its objects keep their size.";
+
 /// Why an Auto-arrange group cannot be made: nothing is selected.
 pub const NEEDS_OBJECTS: &str = "Select one or more objects first.";
 

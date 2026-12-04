@@ -7,8 +7,8 @@ use serde_json::{Value, json};
 
 use super::{
     arrange_bounds, centred_turned_arrange_bounds, command, common_box, covered_groups,
-    cutting_area, ids_json, inside, knife_of, normalize_deg, object_mut, resolve_ids, translate,
-    unit_leaves, units_of,
+    cutting_area, ids_json, inside, knife_of, normalize_deg, object_mut, refuse_members,
+    resolve_ids, translate, unit_leaves, units_of,
 };
 use crate::offset::links::{joined_units, outline_sources, redirect};
 use crate::placement;
@@ -50,6 +50,8 @@ pub struct AlignParams {
 
 fn run_align(s: &mut Session, p: AlignParams, _: Origin) -> Result<Value, CommandError> {
     let ids = resolve_ids(s, &p.ids)?;
+    let doc = &s.doc().document;
+    refuse_members(doc, &units_of(doc, &ids))?;
     let mw = knife_of(s);
     let target = match p.relative_to {
         AlignTarget::CuttingArea => cutting_area(s)?,
@@ -84,7 +86,7 @@ command!(
     mutates: true,
     params: AlignParams,
     run: run_align,
-    description: "Aligns the bounding boxes of objects; a whole group lines up as one box and its members keep their places in it. mode: left, hcenter, right, top, vcenter or bottom. relative_to: selection (the common bounding box of the objects, default) or cutting_area (the mat's grid, minus a 5 mm safety margin while the mat is not calibrated; left puts objects at the left edge of that area). Origin the 0,0 of the grid printed on the mat, y down, units mm. A linked outline (see object.offset) and its sources line up as one box, the outline's as shown; given only the outline, its sources move and it follows them. An empty ids list means the current selection. Returns {ids}.",
+    description: "Aligns the bounding boxes of objects; a whole group lines up as one box and its members keep their places in it. mode: left, hcenter, right, top, vcenter or bottom. relative_to: selection (the common bounding box of the objects, default) or cutting_area (the mat's grid, minus a 5 mm safety margin while the mat is not calibrated; left puts objects at the left edge of that area). Origin the 0,0 of the grid printed on the mat, y down, units mm. A linked outline (see object.offset) and its sources line up as one box, the outline's as shown; given only the outline, its sources move and it follows them. An empty ids list means the current selection. A whole Auto-arrange group (see group.auto_arrange) counts by its frame, and its objects keep their places in it. An object inside an Auto-arrange group cannot be aligned on its own: refused with \"The Auto-arrange group places this object. Move the group, or take the object out of it.\" Returns {ids}.",
 );
 
 #[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
@@ -120,6 +122,7 @@ fn run_distribute(s: &mut Session, p: DistributeParams, _: Origin) -> Result<Val
     // A whole group is one item with its common box, and so is an
     // outline with its sources.
     let units = units_of(&s.doc().document, &leaves);
+    refuse_members(&s.doc().document, &units)?;
     let entries = joined_units(&s.doc().document, &units);
     if entries.len() < 3 {
         let have = if from_selection {
@@ -187,7 +190,7 @@ command!(
     mutates: true,
     params: DistributeParams,
     run: run_distribute,
-    description: "Spreads 3 or more objects (a whole group counts as one, with its common box) so the gaps between neighbouring bounding boxes are equal. axis: horizontal (left to right, along x) or vertical (top to bottom, along y down). The objects are ordered by the centre of their bounding box on that axis; equal centres keep the order of ids (for the selection, that is id order). The first and the last object stay where they are, the others move only along the axis. If the objects together are longer than the span, the gaps are negative and they overlap evenly. Units mm, origin the 0,0 of the grid printed on the mat. A linked outline (see object.offset) and its sources count as one object with the outline's box; given only the outline, its sources move and it follows them. An empty ids list means the current selection. Refuses fewer than 3 objects. Returns {ids (in the new order), gap_mm}.",
+    description: "Spreads 3 or more objects (a whole group counts as one, with its common box) so the gaps between neighbouring bounding boxes are equal. axis: horizontal (left to right, along x) or vertical (top to bottom, along y down). The objects are ordered by the centre of their bounding box on that axis; equal centres keep the order of ids (for the selection, that is id order). The first and the last object stay where they are, the others move only along the axis. If the objects together are longer than the span, the gaps are negative and they overlap evenly. Units mm, origin the 0,0 of the grid printed on the mat. A linked outline (see object.offset) and its sources count as one object with the outline's box; given only the outline, its sources move and it follows them. An empty ids list means the current selection. A whole Auto-arrange group (see group.auto_arrange) counts by its frame, and its objects keep their places in it. An object inside an Auto-arrange group cannot be distributed on its own: refused with \"The Auto-arrange group places this object. Move the group, or take the object out of it.\" Refuses fewer than 3 objects. Returns {ids (in the new order), gap_mm}.",
 );
 
 /// Moves `o` by `d` if it then lies inside `area`. Otherwise it stays
@@ -236,16 +239,22 @@ fn place_unit(
         return Ok(place(object_mut(doc, unit)?, d, area, mw));
     }
     let leaves = moving(doc, leaves);
+    // An Auto-arrange group counts by its frame (its members, and the ones
+    // that do not fit, are not checked): the frame moves with them.
+    let framed = framed(doc, &leaves);
+    let mut fits = framed.values().all(|f| inside(*f + d, area));
     let saved: Vec<kurbo::Point> = leaves
         .iter()
         .filter_map(|id| doc.get(*id))
         .map(|o| o.transform.center_mm)
         .collect();
-    let mut fits = true;
     for id in &leaves {
         let o = object_mut(doc, *id)?;
         translate(o, d);
-        if o.visible && arrange_bounds(o, mw).is_some_and(|nb| !inside(nb, area)) {
+        if o.visible
+            && !framed.contains_key(id)
+            && arrange_bounds(o, mw).is_some_and(|nb| !inside(nb, area))
+        {
             fits = false;
         }
     }
@@ -255,6 +264,33 @@ fn place_unit(
         }
     }
     Ok(fits)
+}
+
+/// The objects of `leaves` that lie in an Auto-arrange group, each with
+/// its group's frame.
+fn framed(
+    doc: &flatcraft_core::document::Document,
+    leaves: &[ObjectId],
+) -> std::collections::BTreeMap<ObjectId, Rect> {
+    let mut out = std::collections::BTreeMap::new();
+    if !crate::auto_group::pass::has_auto(doc) {
+        return out;
+    }
+    let tree = doc.tree();
+    for id in leaves {
+        if let Some(f) = frame_of(&tree, *id) {
+            out.insert(*id, f.1);
+        }
+    }
+    out
+}
+
+/// The Auto-arrange group object `id` lies in (at any depth) and its frame,
+/// `None` for an object in none: what `placement::AutoObject::frame` holds.
+pub fn frame_of(tree: &flatcraft_core::nodes::Tree, id: ObjectId) -> Option<(ObjectId, Rect)> {
+    let g = tree.auto_of(id)?;
+    let a = tree.group(g)?.auto_arrange.as_ref()?;
+    Some((g, a.frame))
 }
 
 fn default_spacing() -> f64 {
@@ -385,7 +421,10 @@ fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandE
     // An outline packs with its sources, by its box (see
     // `placement::join_outlines`).
     let order: Vec<ObjectId> = doc.objects.iter().map(|o| o.id).collect();
-    let (mut keys, mut chosen_units) = placement::auto_keys(&doc.tree(), &order, &chosen);
+    let tree = doc.tree();
+    let (mut keys, mut chosen_units) = placement::auto_keys(&tree, &order, &chosen);
+    // A member of an Auto-arrange group stays where its group puts it.
+    refuse_members(doc, &chosen_units)?;
     placement::join_outlines(&mut keys, &mut chosen_units, &order, &outline_sources(doc));
     let members = |unit: ObjectId| -> Vec<ObjectId> {
         order
@@ -414,6 +453,8 @@ fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandE
                 } else {
                     None
                 },
+                // An Auto-arrange group packs by its frame.
+                frame: frame_of(&tree, o.id),
             };
             (key, item)
         })
@@ -463,7 +504,7 @@ command!(
     mutates: true,
     params: AutoParams,
     run: run_auto,
-    description: "Packs objects into the cutting area once, keeping size, in one undo step (the window's Arrange once; for a group that stays arranged, see group.auto_arrange). ids are the objects to pack; an empty list means the current selection, and with nothing selected every visible object. Hidden objects are never packed and never obstacles; hidden objects among the ones to pack stay where they are and are listed in hidden. A picture that is not traced yet counts by its image. A whole group packs as one item with the common box of its visible members, and its members keep their places in it; the group's id is listed in the results. An Auto-arrange group packs by its frame, and its members move with the frame. Members picked inside a group (some, not all of it) pack on their own, and the rest of their group stays where it is as one obstacle. Groups that are not chosen are obstacles as a whole. Every other visible object stays exactly where it is and is an obstacle: the packed objects fit around it, spacing_mm (default 5) away from it, and never overlap it. Packing works on bounding boxes: it tries a few orders (tallest, widest, largest and longest first; equal ones in id order) and keeps the one that places the most objects, then ends highest, then narrowest. Each object goes to the free spot nearest the top of the cutting area, then nearest its left, with spacing_mm between packed objects. Rotation stays as it is unless allow_turning is true (default false): then an object may also turn by 90 degrees clockwise about the centre of its box (a whole group turns as one piece, its members with it, as object.rotate does), and it turns only when it fits only turned, or when its turned spot is strictly nearer the top, or as high and strictly nearer the left. Leave allow_turning off for material with a direction (wood grain, glitter, brushed metal, patterned or printed vinyl). The turn and the move are part of the one undo step. The same input always gives the same result. Objects that do not fit, or have nothing to place at all, keep their position and rotation and are listed in did_not_fit; they may overlap other objects. A linked outline (see object.offset) packs with its sources as one item, by the outline's box, whichever of them is chosen; its sources move and it follows them, and the item is listed by the outline's id (or its group's). The whole top-level group of the outline, and of each of its sources, joins that item, so a group never splits. Origin the 0,0 of the grid printed on the mat, y down, units mm. Returns {placed: [id], did_not_fit: [id], fixed: [id] (the obstacles), hidden: [id], turned: [id] (the placed ones that turned)}.",
+    description: "Packs objects into the cutting area once, keeping size, in one undo step (the window's Arrange once; for a group that stays arranged, see group.auto_arrange). ids are the objects to pack; an empty list means the current selection, and with nothing selected every visible object. Hidden objects are never packed and never obstacles; hidden objects among the ones to pack stay where they are and are listed in hidden. A picture that is not traced yet counts by its image. A whole group packs as one item with the common box of its visible members, and its members keep their places in it; the group's id is listed in the results. An Auto-arrange group packs by its frame, and its members move with the frame; an item that holds one never turns. An object inside an Auto-arrange group cannot be chosen on its own: refused with \"The Auto-arrange group places this object. Move the group, or take the object out of it.\" Members picked inside a group (some, not all of it) pack on their own, and the rest of their group stays where it is as one obstacle. Groups that are not chosen are obstacles as a whole. Every other visible object stays exactly where it is and is an obstacle: the packed objects fit around it, spacing_mm (default 5) away from it, and never overlap it. Packing works on bounding boxes: it tries a few orders (tallest, widest, largest and longest first; equal ones in id order) and keeps the one that places the most objects, then ends highest, then narrowest. Each object goes to the free spot nearest the top of the cutting area, then nearest its left, with spacing_mm between packed objects. Rotation stays as it is unless allow_turning is true (default false): then an object may also turn by 90 degrees clockwise about the centre of its box (a whole group turns as one piece, its members with it, as object.rotate does), and it turns only when it fits only turned, or when its turned spot is strictly nearer the top, or as high and strictly nearer the left. Leave allow_turning off for material with a direction (wood grain, glitter, brushed metal, patterned or printed vinyl). The turn and the move are part of the one undo step. The same input always gives the same result. Objects that do not fit, or have nothing to place at all, keep their position and rotation and are listed in did_not_fit; they may overlap other objects. A linked outline (see object.offset) packs with its sources as one item, by the outline's box, whichever of them is chosen; its sources move and it follows them, and the item is listed by the outline's id (or its group's). The whole top-level group of the outline, and of each of its sources, joins that item, so a group never splits. Origin the 0,0 of the grid printed on the mat, y down, units mm. Returns {placed: [id], did_not_fit: [id], fixed: [id] (the obstacles), hidden: [id], turned: [id] (the placed ones that turned)}.",
 );
 
 #[cfg(test)]

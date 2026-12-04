@@ -5,8 +5,11 @@ use flatcraft_core::auto_arrange::{AutoArrange, Layout};
 use flatcraft_core::document::ObjectId;
 use flatcraft_core::transform::Transform;
 use flatcraft_device::ProfileStore;
-use flatcraft_engine::auto_group::{NEEDS_OBJECTS, NO_NESTING, pass};
+use flatcraft_engine::auto_group::{
+    HOLDS_AUTO_SCALE, MEMBER_PLACED, NEEDS_OBJECTS, NO_NESTING, NO_TURN, pass,
+};
 use flatcraft_engine::commands::{arrange_bounds, knife_of};
+use flatcraft_engine::placement;
 use flatcraft_engine::prefs::Preferences;
 use flatcraft_engine::session::{CommandError, Origin, Session};
 use kurbo::Rect;
@@ -841,11 +844,13 @@ fn a_move_of_one_member_does_not_move_the_frame() {
         .0;
     let frame = settings(&s, g).frame;
     let before: Vec<Rect> = ids.iter().map(|id| bounds(&s, *id)).collect();
-    run(
-        &mut s,
-        "object.move",
-        json!({ "ids": [ids[0]], "dx_mm": 10.0 }),
-    );
+    // object.move refuses a member; a change that moved one alone (as a
+    // window drag that snaps back does) goes through the pass.
+    let knife = knife_of(&s);
+    let doc = &mut s.doc_mut().document;
+    let was = doc.clone();
+    doc.get_mut(ObjectId(ids[0])).unwrap().transform.center_mm.x += 10.0;
+    pass::run(doc, &was, knife, false);
     assert_eq!(settings(&s, g).frame, frame);
     // The group puts it back in its place.
     let after: Vec<Rect> = ids.iter().map(|id| bounds(&s, *id)).collect();
@@ -1486,4 +1491,663 @@ fn the_refusals_say_why() {
         ),
         "spacing_mm must be from 0 to 100",
     );
+}
+
+// ---------------------------------------------------------------- whole-group actions
+
+fn refused(r: Result<Value, CommandError>, says: &str) {
+    match r {
+        Err(CommandError::Refused(m)) => assert_eq!(m, says),
+        other => panic!("expected Refused with {says:?}, got {other:?}"),
+    }
+}
+
+fn area(s: &mut Session) -> Rect {
+    let a = &run(s, "document.state", json!({}))["cutting_area_mm"];
+    rect_of(a)
+}
+
+fn parent(s: &Session, id: u64) -> Option<u64> {
+    s.doc().document.tree().parent(ObjectId(id)).map(|p| p.0)
+}
+
+/// The frame of `g` moved by the same vector as every member, and kept
+/// its size; returns that vector.
+fn moved_alike(s: &Session, g: u64, frame: Rect, members: &[(u64, Rect)]) -> kurbo::Vec2 {
+    let now = settings(s, g).frame;
+    let d = now.origin() - frame.origin();
+    assert!(
+        close(now.width(), frame.width(), 1e-9) && close(now.height(), frame.height(), 1e-9),
+        "{now:?} from {frame:?}"
+    );
+    for (id, b) in members {
+        let m = bounds(s, *id);
+        assert!(
+            close(m.x0, b.x0 + d.x, 1e-6) && close(m.y0, b.y0 + d.y, 1e-6),
+            "{id}: {m:?} from {b:?} by {d:?}"
+        );
+    }
+    d
+}
+
+fn snapshot(s: &Session, g: u64, ids: &[u64]) -> (Rect, Vec<(u64, Rect)>) {
+    (
+        settings(s, g).frame,
+        ids.iter().map(|id| (*id, bounds(s, *id))).collect(),
+    )
+}
+
+fn group_of(s: &Session, id: u64) -> u64 {
+    parent(s, id).unwrap()
+}
+
+#[test]
+fn whole_group_actions_move_the_frame() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (ids, x) = group_and_outsider(&mut s, true);
+    let g = group_of(&s, ids[0]);
+    let area = area(&mut s);
+
+    // A relative move.
+    let (frame, members) = snapshot(&s, g, &ids);
+    run(&mut s, "object.move", json!({ "ids": [g], "dx_mm": 10.0 }));
+    let v = moved_alike(&s, g, frame, &members);
+    assert!(close(v.x, 10.0, 1e-9) && close(v.y, 0.0, 1e-9), "{v:?}");
+
+    // x_mm puts the frame's left edge there: the box is the frame.
+    let (frame, members) = snapshot(&s, g, &ids);
+    run(&mut s, "object.move", json!({ "ids": [g], "x_mm": 100.0 }));
+    moved_alike(&s, g, frame, &members);
+    assert!(close(settings(&s, g).frame.x0, 100.0, 1e-9));
+
+    // Align left to the cutting area: the frame's left edge goes there.
+    let (frame, members) = snapshot(&s, g, &ids);
+    run(
+        &mut s,
+        "arrange.align",
+        json!({ "ids": [g], "mode": "left", "relative_to": "cutting_area" }),
+    );
+    moved_alike(&s, g, frame, &members);
+    assert!(close(settings(&s, g).frame.x0, area.x0, 1e-9));
+
+    // Arrange once with the group chosen: it packs by its frame, at the
+    // top-left of the cutting area.
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [g], "dx_mm": 37.0, "dy_mm": 41.0 }),
+    );
+    let (frame, members) = snapshot(&s, g, &ids);
+    let out = run(&mut s, "arrange.auto", json!({ "ids": [g] }));
+    assert_eq!(out["placed"], json!([g]), "{out}");
+    moved_alike(&s, g, frame, &members);
+    let now = settings(&s, g).frame;
+    assert!(
+        close(now.x0, area.x0, 1e-6) && close(now.y0, area.y0, 1e-6),
+        "{now:?} in {area:?}"
+    );
+
+    // A plain group around it moves it along.
+    let p = run(&mut s, "object.group", json!({ "ids": [g, x] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let (frame, members) = snapshot(&s, g, &ids);
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [p], "dx_mm": 7.0, "dy_mm": 9.0 }),
+    );
+    let v = moved_alike(&s, g, frame, &members);
+    assert!(close(v.x, 7.0, 1e-9) && close(v.y, 9.0, 1e-9), "{v:?}");
+}
+
+#[test]
+fn distribute_spreads_auto_groups_by_their_frames() {
+    let d = dirs();
+    let mut s = session(&d);
+    let frames = [
+        Rect::new(20.0, 20.0, 60.0, 60.0),
+        Rect::new(100.0, 20.0, 130.0, 60.0),
+        Rect::new(200.0, 20.0, 260.0, 60.0),
+    ];
+    let mut groups = Vec::new();
+    for (k, f) in frames.iter().enumerate() {
+        let m = rect(&mut s, "m", 20.0 + 40.0 * k as f64, 200.0, 10.0, 10.0);
+        groups.push((auto(&mut s, &[m], AutoArrange::new(*f)), m));
+    }
+    let (g, m) = groups[1];
+    let (frame, members) = snapshot(&s, g, &[m]);
+    let ids: Vec<u64> = groups.iter().map(|(g, _)| *g).collect();
+    let out = run(
+        &mut s,
+        "arrange.distribute",
+        json!({ "ids": ids, "axis": "horizontal" }),
+    );
+    // (240 - 130) / 2 between the frames.
+    assert!(close(out["gap_mm"].as_f64().unwrap(), 55.0, 1e-9), "{out}");
+    moved_alike(&s, g, frame, &members);
+    assert!(close(settings(&s, g).frame.x0, 115.0, 1e-9));
+}
+
+#[test]
+fn copies_copy_the_frame() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, a, _) = turned_group(&mut s);
+    let frame = settings(&s, g).frame;
+    let out = run(
+        &mut s,
+        "object.copies",
+        json!({ "id": g, "count": 2, "gap_mm": 5.0 }),
+    );
+    let copies: Vec<u64> = out["ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap())
+        .collect();
+    assert_eq!(copies.len(), 2);
+    let tree = s.doc().document.tree();
+    for (k, c) in copies.iter().enumerate() {
+        let copy = settings(&s, *c);
+        let step = (k + 1) as f64 * (frame.width() + 5.0);
+        assert!(
+            close(copy.frame.x0, frame.x0 + step, 1e-9)
+                && close(copy.frame.y0, frame.y0, 1e-9)
+                && close(copy.frame.width(), frame.width(), 1e-9),
+            "{:?}",
+            copy.frame
+        );
+        let leaves = tree.leaves_of(ObjectId(*c));
+        assert_eq!(leaves.len(), 2);
+        // The copy of the turned member is listed as turned, by its new id.
+        assert_eq!(copy.turned, vec![leaves[0]]);
+        assert_eq!(rotation(&s, leaves[0].0), rotation(&s, a));
+        for l in leaves {
+            assert!(inside(bounds(&s, l.0), copy.frame));
+        }
+    }
+}
+
+/// A group with three 20 x 10 members in the frame (20,20)-(80,60).
+fn small_group(s: &mut Session, around_others: bool) -> (u64, [u64; 3]) {
+    let ids = three(s);
+    let g = auto(
+        s,
+        &ids,
+        AutoArrange {
+            around_others,
+            ..AutoArrange::new(Rect::new(20.0, 20.0, 80.0, 60.0))
+        },
+    );
+    (g, ids)
+}
+
+fn new_id(out: &Value) -> u64 {
+    out["ids"][0].as_u64().unwrap()
+}
+
+#[test]
+fn a_duplicated_group_lands_on_the_nearest_free_spot() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, _) = small_group(&mut s, true);
+    // Something in the way of the plain offset.
+    let x = rect(&mut s, "x", 30.0, 70.0, 60.0, 20.0);
+    let area = area(&mut s);
+    let frame = settings(&s, g).frame;
+    let taken = vec![frame, bounds(&s, x)];
+    let want = placement::nearest_free_spot(
+        area,
+        &taken,
+        frame.size().to_vec2(),
+        5.0,
+        frame.origin() + kurbo::Vec2::new(10.0, 10.0),
+    )
+    .unwrap();
+    let steps = undo_len(&s);
+    let c = new_id(&run(&mut s, "object.duplicate", json!({ "ids": [g] })));
+    assert_eq!(undo_len(&s), steps + 1);
+    let copy = settings(&s, c);
+    assert!(
+        close(copy.frame.x0, want.x, 1e-9) && close(copy.frame.y0, want.y, 1e-9),
+        "{:?} wants {want:?}",
+        copy.frame
+    );
+    assert!(close(copy.frame.width(), frame.width(), 1e-9));
+    assert!(close(copy.frame.height(), frame.height(), 1e-9));
+    assert!(inside(copy.frame, area));
+    for b in &taken {
+        assert!(
+            separation(copy.frame, *b) >= 5.0 - 1e-6,
+            "{:?} {b:?}",
+            copy.frame
+        );
+    }
+    let tree = s.doc().document.tree();
+    let leaves = tree.leaves_of(ObjectId(c));
+    assert_eq!(leaves.len(), 3);
+    let boxes: Vec<Rect> = leaves.iter().map(|l| bounds(&s, l.0)).collect();
+    assert!(boxes.iter().all(|b| inside(*b, copy.frame)), "{boxes:?}");
+    assert!(no_two_overlap(&boxes));
+    assert!(copy.overflow.is_empty());
+
+    // Two more at once: each takes the next nearest spot, clear of the
+    // first ones.
+    let out = run(
+        &mut s,
+        "object.duplicate",
+        json!({ "ids": [g], "count": 2 }),
+    );
+    let a = settings(&s, out["ids"][0].as_u64().unwrap()).frame;
+    let b = settings(&s, out["ids"][1].as_u64().unwrap()).frame;
+    for f in [a, b] {
+        assert!(inside(f, area));
+        for o in [frame, copy.frame, bounds(&s, x)] {
+            assert!(separation(f, o) >= 5.0 - 1e-6, "{f:?} {o:?}");
+        }
+    }
+    assert!(separation(a, b) >= 5.0 - 1e-6, "{a:?} {b:?}");
+}
+
+#[test]
+fn a_duplicated_group_without_room_goes_right_of_the_original() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, _) = small_group(&mut s, false);
+    let area = area(&mut s);
+    // One base shape over the whole cutting area: no free spot anywhere.
+    rect(
+        &mut s,
+        "base",
+        area.x0,
+        area.y0,
+        area.width(),
+        area.height(),
+    );
+    let frame = settings(&s, g).frame;
+    let c = new_id(&run(&mut s, "object.duplicate", json!({ "ids": [g] })));
+    let copy = settings(&s, c).frame;
+    assert!(
+        close(copy.x0, frame.x1 + 5.0, 1e-9) && close(copy.y0, frame.y0, 1e-9),
+        "{copy:?}"
+    );
+    let tree = s.doc().document.tree();
+    for l in tree.leaves_of(ObjectId(c)) {
+        assert!(inside(bounds(&s, l.0), copy));
+    }
+    // A second one without room goes right of the first copy.
+    let c2 = new_id(&run(
+        &mut s,
+        "object.duplicate",
+        json!({ "ids": [g], "count": 2 }),
+    ));
+    let next = settings(&s, c2).frame;
+    assert!(close(next.x0, frame.x1 + 5.0, 1e-9), "{next:?}");
+}
+
+#[test]
+fn scaling_the_group_resizes_the_frame_only() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (ids, x) = group_and_outsider(&mut s, true);
+    let g = group_of(&s, ids[0]);
+    let frame = settings(&s, g).frame;
+    let sizes: Vec<kurbo::Size> = ids.iter().map(|id| bounds(&s, *id).size()).collect();
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [g], "width_mm": 200.0, "keep_aspect": false }),
+    );
+    let now = settings(&s, g).frame;
+    assert!(close(now.width(), 200.0, 1e-9), "{now:?}");
+    assert!(close(now.height(), frame.height(), 1e-9), "{now:?}");
+    assert!(close(now.center().x, frame.center().x, 1e-9));
+    for (id, size) in ids.iter().zip(&sizes) {
+        let b = bounds(&s, *id);
+        assert!(close(b.width(), size.width, 1e-9) && close(b.height(), size.height, 1e-9));
+        assert!(inside(b, now));
+    }
+    // A factor scales both sides, about the anchor.
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [g], "factor": 0.5, "anchor": "top_left" }),
+    );
+    let half = settings(&s, g).frame;
+    assert!(close(half.x0, now.x0, 1e-9) && close(half.y0, now.y0, 1e-9));
+    assert!(close(half.width(), 100.0, 1e-9) && close(half.height(), now.height() / 2.0, 1e-9));
+    // A selection with the group and something else, or a plain group
+    // that holds it, is refused.
+    let steps = undo_len(&s);
+    refused(
+        try_run(
+            &mut s,
+            "object.scale",
+            json!({ "ids": [g, x], "factor": 2.0 }),
+        ),
+        HOLDS_AUTO_SCALE,
+    );
+    refused(
+        try_run(
+            &mut s,
+            "object.scale",
+            json!({ "ids": [g, x], "factor": 2.0, "group": true }),
+        ),
+        HOLDS_AUTO_SCALE,
+    );
+    let p = run(&mut s, "object.group", json!({ "ids": [g, x] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    refused(
+        try_run(&mut s, "object.scale", json!({ "ids": [p], "factor": 2.0 })),
+        HOLDS_AUTO_SCALE,
+    );
+    assert_eq!(undo_len(&s), steps + 1, "only the group command");
+    // A member alone scales, and the group arranges again.
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [ids[0]], "factor": 2.0 }),
+    );
+    let b = bounds(&s, ids[0]);
+    assert!(close(b.width(), sizes[0].width * 2.0, 1e-6), "{b:?}");
+}
+
+#[test]
+fn turning_or_mirroring_the_group_is_refused() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, _) = small_group(&mut s, true);
+    let steps = undo_len(&s);
+    let before = transforms(&s);
+    for (cmd, params) in [
+        ("object.rotate", json!({ "ids": [g], "degrees": 90.0 })),
+        ("object.rotate", json!({ "ids": [g], "angle_deg": 45.0 })),
+        ("object.mirror", json!({ "ids": [g], "axis": "horizontal" })),
+        ("object.circular_copies", json!({ "ids": [g], "count": 3 })),
+    ] {
+        refused(try_run(&mut s, cmd, params), NO_TURN);
+    }
+    assert_eq!(undo_len(&s), steps);
+    assert_eq!(transforms(&s), before);
+}
+
+#[test]
+fn turning_a_plain_group_that_holds_one_is_refused() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, _) = small_group(&mut s, true);
+    let x = rect(&mut s, "x", 200.0, 200.0, 10.0, 10.0);
+    let p = run(&mut s, "object.group", json!({ "ids": [g, x] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    refused(
+        try_run(
+            &mut s,
+            "object.rotate",
+            json!({ "ids": [p], "degrees": 90.0 }),
+        ),
+        NO_TURN,
+    );
+    refused(
+        try_run(
+            &mut s,
+            "object.mirror",
+            json!({ "ids": [p], "axis": "vertical" }),
+        ),
+        NO_TURN,
+    );
+}
+
+#[test]
+fn moving_a_member_is_refused() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, ids) = small_group(&mut s, true);
+    let y = rect(&mut s, "y", 200.0, 260.0, 10.0, 10.0);
+    let z = rect(&mut s, "z", 240.0, 260.0, 10.0, 10.0);
+    let steps = undo_len(&s);
+    let before = transforms(&s);
+    for (cmd, params) in [
+        ("object.move", json!({ "ids": [ids[0]], "dx_mm": 5.0 })),
+        ("object.move", json!({ "ids": [ids[0]], "x_mm": 5.0 })),
+        (
+            "arrange.align",
+            json!({ "ids": [ids[0], ids[1]], "mode": "left" }),
+        ),
+        (
+            "arrange.distribute",
+            json!({ "ids": [ids[0], y, z], "axis": "horizontal" }),
+        ),
+        ("arrange.auto", json!({ "ids": [ids[0]] })),
+    ] {
+        refused(try_run(&mut s, cmd, params), MEMBER_PLACED);
+    }
+    // The selection: a member picked inside the entered group.
+    run(&mut s, "object.select", json!({ "ids": [ids[1]] }));
+    refused(
+        try_run(&mut s, "object.move", json!({ "dx_mm": 5.0 })),
+        MEMBER_PLACED,
+    );
+    refused(try_run(&mut s, "arrange.auto", json!({})), MEMBER_PLACED);
+    assert_eq!(undo_len(&s), steps);
+    assert_eq!(transforms(&s), before);
+    // The whole group still moves.
+    run(&mut s, "object.move", json!({ "ids": [g], "dx_mm": 5.0 }));
+}
+
+#[test]
+fn a_member_may_turn_and_the_group_rearranges() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, ids) = small_group(&mut s, true);
+    run(
+        &mut s,
+        "object.rotate",
+        json!({ "ids": [ids[0]], "degrees": 90.0 }),
+    );
+    assert_eq!(rotation(&s, ids[0]), 90.0);
+    let frame = settings(&s, g).frame;
+    let boxes: Vec<Rect> = ids.iter().map(|id| bounds(&s, *id)).collect();
+    assert!(boxes.iter().all(|b| inside(*b, frame)), "{boxes:?}");
+    assert!(no_two_overlap(&boxes));
+    // A member mirrors too.
+    run(
+        &mut s,
+        "object.mirror",
+        json!({ "ids": [ids[1]], "axis": "horizontal" }),
+    );
+    let boxes: Vec<Rect> = ids.iter().map(|id| bounds(&s, *id)).collect();
+    assert!(boxes.iter().all(|b| inside(*b, frame)), "{boxes:?}");
+}
+
+#[test]
+fn nesting_is_refused() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g1, _) = small_group(&mut s, true);
+    let m = rect(&mut s, "m", 200.0, 200.0, 10.0, 10.0);
+    let g2 = auto(
+        &mut s,
+        &[m],
+        AutoArrange::new(Rect::new(150.0, 20.0, 250.0, 120.0)),
+    );
+    invalid(
+        try_run(
+            &mut s,
+            "object.move_to_group",
+            json!({ "ids": [g1], "group_id": g2 }),
+        ),
+        NO_NESTING,
+    );
+    // Into a plain group: fine.
+    let y = rect(&mut s, "y", 200.0, 260.0, 10.0, 10.0);
+    let z = rect(&mut s, "z", 220.0, 260.0, 10.0, 10.0);
+    let p = run(&mut s, "object.group", json!({ "ids": [y, z] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut s,
+        "object.move_to_group",
+        json!({ "ids": [g1], "group_id": p }),
+    );
+    assert_eq!(parent(&s, g1), Some(p));
+    assert!(settings(&s, g1).frame.width() > 0.0);
+    // That plain group now holds one: it cannot go into g2.
+    invalid(
+        try_run(
+            &mut s,
+            "object.move_to_group",
+            json!({ "ids": [p], "group_id": g2 }),
+        ),
+        NO_NESTING,
+    );
+    // Members picked inside g1 make a plain group inside it, one unit;
+    // g2 cannot go into that one either.
+    let leaves: Vec<u64> = s
+        .doc()
+        .document
+        .tree()
+        .leaves_of(ObjectId(g1))
+        .iter()
+        .map(|l| l.0)
+        .collect();
+    let q = run(
+        &mut s,
+        "object.group",
+        json!({ "ids": [leaves[0], leaves[1]] }),
+    )["group_id"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(parent(&s, q), Some(g1));
+    let units: Vec<ObjectId> = pass::units(&s.doc().document, ObjectId(g1))
+        .into_iter()
+        .map(|u| u.key)
+        .collect();
+    assert_eq!(units, vec![ObjectId(q), ObjectId(leaves[2])]);
+    invalid(
+        try_run(
+            &mut s,
+            "object.move_to_group",
+            json!({ "ids": [g2], "group_id": q }),
+        ),
+        NO_NESTING,
+    );
+}
+
+#[test]
+fn move_to_group_with_a_move_is_one_undo_step() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, _) = small_group(&mut s, true);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let before = transforms(&s);
+    let start = bounds(&s, a);
+    let steps = undo_len(&s);
+    let out = run(
+        &mut s,
+        "object.move_to_group",
+        json!({ "ids": [a], "group_id": g, "moved_by_mm": [5.0, 5.0] }),
+    );
+    assert_eq!(out["moved_by_mm"], json!([5.0, 5.0]));
+    assert_eq!(undo_len(&s), steps + 1);
+    assert_eq!(parent(&s, a), Some(g));
+    let frame = settings(&s, g).frame;
+    assert!(inside(bounds(&s, a), frame), "arranged in the frame");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(parent(&s, a), None);
+    assert_eq!(bounds(&s, a), start);
+    assert_eq!(transforms(&s), before);
+    // Out again by a drag: it leaves and lands where it was dropped.
+    run(&mut s, "edit.redo", json!({}));
+    let at = bounds(&s, a);
+    run(
+        &mut s,
+        "object.move_to_group",
+        json!({ "ids": [a], "moved_by_mm": [150.0, 150.0] }),
+    );
+    assert_eq!(parent(&s, a), None);
+    let now = bounds(&s, a);
+    assert!(close(now.x0, at.x0 + 150.0, 1e-9) && close(now.y0, at.y0 + 150.0, 1e-9));
+    invalid(
+        try_run(
+            &mut s,
+            "object.move_to_group",
+            json!({ "ids": [a], "moved_by_mm": [1.0, 20000.0] }),
+        ),
+        "",
+    );
+}
+
+#[test]
+fn ungroup_keeps_members_in_place() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, ids) = small_group(&mut s, true);
+    let before: Vec<Rect> = ids.iter().map(|id| bounds(&s, *id)).collect();
+    run(&mut s, "object.ungroup", json!({ "ids": [g] }));
+    assert!(s.doc().document.group_node(ObjectId(g)).is_none());
+    for (id, b) in ids.iter().zip(before) {
+        assert_eq!(parent(&s, *id), None);
+        assert_eq!(bounds(&s, *id), b);
+    }
+    // A member the group turned turns back to its own angle, in place.
+    let (g, a, b) = turned_group(&mut s);
+    let centre = bounds(&s, a).center();
+    let b_box = bounds(&s, b);
+    run(&mut s, "object.ungroup", json!({ "ids": [g] }));
+    assert_eq!(rotation(&s, a), 0.0);
+    let now = bounds(&s, a).center();
+    assert!(close(now.x, centre.x, 1e-9) && close(now.y, centre.y, 1e-9));
+    assert_eq!(bounds(&s, b), b_box);
+}
+
+#[test]
+fn an_agent_move_over_a_frame_does_not_join() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (ids, x) = group_and_outsider(&mut s, true);
+    let g = group_of(&s, ids[0]);
+    let frame = settings(&s, g).frame;
+    let c = frame.center();
+    try_run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [x], "center_mm": [c.x, c.y] }),
+    )
+    .unwrap();
+    assert_eq!(parent(&s, x), None);
+    // It is an obstacle: no member that has a place overlaps it.
+    let xb = bounds(&s, x);
+    let overflow = settings(&s, g).overflow;
+    for id in ids {
+        if !overflow.contains(&ObjectId(id)) {
+            assert!(!overlap(bounds(&s, id), xb));
+        }
+    }
+}
+
+#[test]
+fn a_duplicate_of_a_member_is_a_member() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, ids) = small_group(&mut s, true);
+    let c = new_id(&run(&mut s, "object.duplicate", json!({ "ids": [ids[0]] })));
+    assert_eq!(parent(&s, c), Some(g));
+    let frame = settings(&s, g).frame;
+    let mut all: Vec<u64> = ids.to_vec();
+    all.push(c);
+    let overflow = settings(&s, g).overflow;
+    let boxes: Vec<Rect> = all
+        .iter()
+        .filter(|id| !overflow.contains(&ObjectId(**id)))
+        .map(|id| bounds(&s, *id))
+        .collect();
+    assert!(boxes.iter().all(|b| inside(*b, frame)), "{boxes:?}");
+    assert!(no_two_overlap(&boxes));
+    // Copies of a member are members too.
+    let out = run(&mut s, "object.copies", json!({ "id": ids[1], "count": 1 }));
+    assert_eq!(parent(&s, new_id(&out)), Some(g));
 }

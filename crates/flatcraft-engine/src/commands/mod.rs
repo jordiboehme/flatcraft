@@ -304,12 +304,77 @@ pub(crate) fn box_members<'a>(doc: &'a Document, ids: &[ObjectId]) -> Vec<&'a Ob
 
 /// The box of what is cut of the objects `ids` together (see
 /// [`placed_bounds_or_center`] and [`box_members`]), `None` for no
-/// objects.
+/// objects. An Auto-arrange group whose objects are all in `ids` counts
+/// by its frame instead of its objects' boxes: the frame is the group's
+/// own size.
 pub(crate) fn common_box(doc: &Document, ids: &[ObjectId], knife: Knife) -> Option<Rect> {
-    box_members(doc, ids)
+    let (frames, rest) = frames_and_rest(doc, ids);
+    box_members(doc, &rest)
         .into_iter()
         .map(|o| placed_bounds_or_center(o, knife))
+        .chain(frames)
         .reduce(|a, b| a.union(b))
+}
+
+/// The frames of the Auto-arrange groups whose objects are all in `ids`,
+/// and the objects of `ids` outside them.
+fn frames_and_rest(doc: &Document, ids: &[ObjectId]) -> (Vec<Rect>, Vec<ObjectId>) {
+    if !crate::auto_group::pass::has_auto(doc) {
+        return (Vec::new(), ids.to_vec());
+    }
+    let tree = doc.tree();
+    let set: std::collections::BTreeSet<ObjectId> = ids.iter().copied().collect();
+    let mut frames = Vec::new();
+    let mut covered = std::collections::BTreeSet::new();
+    for g in &doc.groups {
+        let Some(a) = &g.auto_arrange else {
+            continue;
+        };
+        let leaves = tree.leaves_of(g.id);
+        if !leaves.is_empty() && leaves.iter().all(|l| set.contains(l)) {
+            frames.push(a.frame);
+            covered.extend(leaves);
+        }
+    }
+    let rest = ids
+        .iter()
+        .copied()
+        .filter(|id| !covered.contains(id))
+        .collect();
+    (frames, rest)
+}
+
+/// Refuses with [`crate::auto_group::MEMBER_PLACED`] when one of `units`
+/// lies inside an Auto-arrange group: the group places it, so it cannot be
+/// moved, aligned, distributed or packed on its own.
+pub(crate) fn refuse_members(doc: &Document, units: &[ObjectId]) -> Result<(), CommandError> {
+    if !crate::auto_group::pass::has_auto(doc) {
+        return Ok(());
+    }
+    let tree = doc.tree();
+    if units.iter().any(|u| tree.auto_of(*u).is_some()) {
+        return Err(CommandError::Refused(
+            crate::auto_group::MEMBER_PLACED.into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses with `why` when one of `units` is an Auto-arrange group or
+/// holds one.
+pub(crate) fn refuse_auto_pieces(
+    doc: &Document,
+    units: &[ObjectId],
+    why: &str,
+) -> Result<(), CommandError> {
+    if !crate::auto_group::pass::has_auto(doc) {
+        return Ok(());
+    }
+    let tree = doc.tree();
+    if units.iter().any(|u| tree.holds_auto(*u)) {
+        return Err(CommandError::Refused(why.into()));
+    }
+    Ok(())
 }
 
 /// What every box of what is cut is measured with: the active document's

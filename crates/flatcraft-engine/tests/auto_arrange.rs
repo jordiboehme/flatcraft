@@ -355,7 +355,7 @@ proptest! {
         let objects: Vec<AutoObject<usize>> = boxes
             .iter()
             .enumerate()
-            .map(|(k, b)| AutoObject { key: k, visible: flags[k].0, bounds: Some(*b), may_turn: true, turned_bounds: None })
+            .map(|(k, b)| AutoObject { key: k, visible: flags[k].0, bounds: Some(*b), may_turn: true, turned_bounds: None, frame: None })
             .collect();
         let chosen: Vec<usize> = (0..boxes.len()).filter(|k| flags[*k].1).collect();
         let plan = placement::auto_arrange(&objects, &chosen, AREA, 5.0, false);
@@ -516,6 +516,7 @@ fn a_chosen_object_without_a_box_does_not_fit() {
             bounds: None,
             may_turn: true,
             turned_bounds: None,
+            frame: None,
         },
         AutoObject {
             key: 2,
@@ -523,6 +524,7 @@ fn a_chosen_object_without_a_box_does_not_fit() {
             bounds: Some(Rect::new(0.0, 0.0, 10.0, 10.0)),
             may_turn: true,
             turned_bounds: None,
+            frame: None,
         },
         AutoObject {
             key: 3,
@@ -530,6 +532,7 @@ fn a_chosen_object_without_a_box_does_not_fit() {
             bounds: None,
             may_turn: true,
             turned_bounds: None,
+            frame: None,
         },
     ];
     let plan = placement::auto_arrange(&objects, &[1, 2], AREA, 5.0, false);
@@ -845,6 +848,7 @@ fn a_group_holding_a_test_pattern_never_turns() {
                 bounds: Some(Rect::new(0.0, 0.0, 60.0, 40.0)),
                 may_turn: false,
                 turned_bounds: Some(swapped(Rect::new(0.0, 0.0, 60.0, 40.0))),
+                frame: None,
             },
         ),
         (
@@ -855,6 +859,7 @@ fn a_group_holding_a_test_pattern_never_turns() {
                 bounds: Some(Rect::new(0.0, 50.0, 250.0, 60.0)),
                 may_turn: true,
                 turned_bounds: Some(swapped(Rect::new(0.0, 50.0, 250.0, 60.0))),
+                frame: None,
             },
         ),
     ];
@@ -1061,4 +1066,46 @@ fn auto_arrange_never_turns_a_test_pattern() {
         json!({ "ids": [other], "allow_turning": true }),
     );
     assert_eq!(ids(&r["turned"]), vec![other], "{r}");
+}
+
+#[test]
+fn an_auto_arrange_group_packs_by_its_frame_and_never_turns() {
+    let frame = Rect::new(10.0, 10.0, 110.0, 60.0);
+    let member = |key: u32, b: Rect| AutoObject {
+        key,
+        visible: true,
+        bounds: Some(b),
+        may_turn: true,
+        turned_bounds: Some(swapped(b)),
+        frame: Some((50u32, frame)),
+    };
+    let leaves = [
+        // Two members of Auto-arrange group 50 (one waits below its frame,
+        // one has no box yet), and a loose object of the same plain group.
+        (7u32, member(1, Rect::new(20.0, 20.0, 30.0, 30.0))),
+        (
+            7u32,
+            AutoObject {
+                bounds: None,
+                ..member(2, Rect::ZERO)
+            },
+        ),
+        (7u32, member(3, Rect::new(20.0, 70.0, 30.0, 80.0))),
+        (
+            7u32,
+            AutoObject {
+                key: 4,
+                visible: true,
+                bounds: Some(Rect::new(120.0, 0.0, 130.0, 20.0)),
+                may_turn: true,
+                turned_bounds: None,
+                frame: None,
+            },
+        ),
+    ];
+    let units = placement::auto_units(&leaves);
+    assert_eq!(units.len(), 1);
+    assert_eq!(units[0].bounds, Some(Rect::new(10.0, 0.0, 130.0, 60.0)));
+    assert!(!units[0].may_turn);
+    assert_eq!(units[0].turned_bounds, None);
 }

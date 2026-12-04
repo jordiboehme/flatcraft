@@ -227,6 +227,10 @@ pub struct AutoObject<K> {
     /// or the caller does not turn. The packer reserves this box, not the
     /// swapped one.
     pub turned_bounds: Option<Rect>,
+    /// The Auto-arrange group the object lies in (at any depth) and that
+    /// group's frame; `None` for every other object. [`auto_units`] packs
+    /// such a group by its frame, and never turns it.
+    pub frame: Option<(K, Rect)>,
 }
 
 /// What Auto arrange does: the move of each packed object, the objects
@@ -482,6 +486,9 @@ pub fn join_outlines(
 /// (their top-level group, or themselves). A group packs as one item:
 /// visible when any member is, its box the union of its visible members'
 /// boxes, `None` when one of them has no box (it cannot be placed).
+/// Objects in an Auto-arrange group ([`AutoObject::frame`]) count by
+/// their group's frame instead, each frame once, and an item with one
+/// never turns.
 /// Without groups each object is its own item, unchanged. The command
 /// and the window's preview both use it, so the boxes agree to the bit.
 pub fn auto_units<K: Copy + Ord>(leaves: &[(K, AutoObject<K>)]) -> Vec<AutoObject<K>> {
@@ -503,6 +510,30 @@ pub fn auto_units<K: Copy + Ord>(leaves: &[(K, AutoObject<K>)]) -> Vec<AutoObjec
             // The members that count: the visible ones, or all when none is.
             let counted: Vec<&&AutoObject<K>> =
                 members.iter().filter(|o| o.visible || !visible).collect();
+            // Each Auto-arrange group's frame, once.
+            let mut frames: Vec<(K, Rect)> = Vec::new();
+            for (g, f) in counted.iter().filter_map(|o| o.frame) {
+                if !frames.iter().any(|(k, _)| *k == g) {
+                    frames.push((g, f));
+                }
+            }
+            if !frames.is_empty() {
+                let bounds = counted
+                    .iter()
+                    .filter(|o| o.frame.is_none())
+                    .map(|o| o.bounds)
+                    .chain(frames.iter().map(|(_, f)| Some(*f)))
+                    .reduce(|a, b| a.zip(b).map(|(a, b)| a.union(b)))
+                    .flatten();
+                return AutoObject {
+                    key: unit,
+                    visible,
+                    bounds,
+                    may_turn: false,
+                    turned_bounds: None,
+                    frame: None,
+                };
+            }
             let bounds = counted
                 .iter()
                 .map(|o| o.bounds)
@@ -528,9 +559,11 @@ pub fn auto_units<K: Copy + Ord>(leaves: &[(K, AutoObject<K>)]) -> Vec<AutoObjec
                 key: unit,
                 visible,
                 bounds,
-                // A group turns only when every member may.
-                may_turn: members.iter().all(|o| o.may_turn),
+                // A group turns only when every member may, and never
+                // when it holds an Auto-arrange group.
+                may_turn: members.iter().all(|o| o.may_turn && o.frame.is_none()),
                 turned_bounds,
+                frame: None,
             }
         })
         .collect()

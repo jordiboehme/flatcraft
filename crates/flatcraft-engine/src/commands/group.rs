@@ -7,8 +7,12 @@ use flatcraft_core::document::ObjectId;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use kurbo::Vec2;
+
 use super::object::MAX_NAME_CHARS;
-use super::{check_node, command, ids_json, resolve_units};
+use super::{check_node, command, ids_json, object_mut, resolve_units, translate, unit_leaves};
+use crate::auto_group::NO_NESTING;
+use crate::offset::links::redirect;
 use crate::session::{CommandError, Origin, Session};
 
 /// Why Group cannot run on `units` (what moves as one), or `None` when it
@@ -107,7 +111,7 @@ command!(
     mutates: true,
     params: GroupParams,
     run: run_group,
-    description: "Puts objects together in a new group, in one undo step (the window's Group, Cmd+G or Ctrl+G). A group acts as one object: it is selected, moved, scaled, turned, mirrored, aligned, distributed, packed by arrange.auto, duplicated, deleted and hidden as a whole, and the weed box per object puts one box around it. Every member keeps its own geometry, cut settings, visibility and place on the mat: grouping moves nothing, and is not the same as linked copies (object.copies). ids are objects or groups (a group id stands for the whole group); 2 or more of them are needed, a whole group counting as one. Groups can hold groups. The new group goes into the nearest group that holds all of them, or the top level. name (optional, one line) defaults to \"Group N\". Every command that takes object ids takes a group id too. An empty ids list means the current selection; the members become the selection. Returns {group_id, ids (what went into the group)}.",
+    description: "Puts objects together in a new group, in one undo step (the window's Group, Cmd+G or Ctrl+G). A group acts as one object: it is selected, moved, scaled, turned, mirrored, aligned, distributed, packed by arrange.auto, duplicated, deleted and hidden as a whole, and the weed box per object puts one box around it. Every member keeps its own geometry, cut settings, visibility and place on the mat: grouping moves nothing, and is not the same as linked copies (object.copies). ids are objects or groups (a group id stands for the whole group); 2 or more of them are needed, a whole group counting as one. Groups can hold groups. The new group goes into the nearest group that holds all of them, or the top level. Objects picked inside an Auto-arrange group (see group.auto_arrange) make a plain group inside it, which that group then places as one piece. name (optional, one line) defaults to \"Group N\". Every command that takes object ids takes a group id too. An empty ids list means the current selection; the members become the selection. Returns {group_id, ids (what went into the group)}.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -146,7 +150,7 @@ command!(
     mutates: true,
     params: UngroupParams,
     run: run_ungroup,
-    description: "Takes groups apart, in one undo step (the window's Ungroup, Shift+Cmd+G or Shift+Ctrl+G). It works on what ids name: a whole group (its id, or all of its objects) dissolves and its members go one level up, so nested groups stay groups; objects picked inside a group (some, not all of it) leave that group for its parent. A group left with fewer than 2 members dissolves too. Nothing moves on the mat. Refuses when none of the ids is a group or in one. An empty ids list means the current selection, which stays selected. Returns {ids (what moved up a level), dissolved (group ids), released (object ids)}.",
+    description: "Takes groups apart, in one undo step (the window's Ungroup, Shift+Cmd+G or Shift+Ctrl+G). It works on what ids name: a whole group (its id, or all of its objects) dissolves and its members go one level up, so nested groups stay groups; objects picked inside a group (some, not all of it) leave that group for its parent. A plain group left with fewer than 2 members dissolves too. Nothing moves on the mat; an Auto-arrange group that dissolves leaves its objects where they are, and the ones it turned turn back to their own angle about their box centre. Refuses when none of the ids is a group or in one. An empty ids list means the current selection, which stays selected. Returns {ids (what moved up a level), dissolved (group ids), released (object ids)}.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -157,6 +161,9 @@ pub struct MoveToGroupParams {
     pub ids: Vec<u64>,
     /// The group to put them in; leave out (or null) for the top level.
     pub group_id: Option<u64>,
+    /// Move them by [dx, dy] mm first, in the same undo step (y down).
+    #[schemars(inner(range(min = -10000, max = 10000)))]
+    pub moved_by_mm: Option<[f64; 2]>,
 }
 
 fn run_move_to_group(
@@ -181,13 +188,39 @@ fn run_move_to_group(
                 "a group cannot go into itself or into a group inside it".into(),
             ));
         }
+        // No Auto-arrange group inside another one.
+        if (tree.is_auto(g) || tree.auto_of(g).is_some())
+            && units.iter().any(|u| tree.holds_auto(*u))
+        {
+            return Err(CommandError::InvalidParams(NO_NESTING.into()));
+        }
     }
+    let by = match p.moved_by_mm {
+        Some([x, y]) if x.is_finite() && y.is_finite() => Vec2::new(x, y),
+        Some(_) => {
+            return Err(CommandError::InvalidParams(
+                "moved_by_mm must be two numbers".into(),
+            ));
+        }
+        None => Vec2::ZERO,
+    };
     let doc = &mut s.doc_mut().document;
+    if by != Vec2::ZERO {
+        // An outline moves through its sources, as object.move does.
+        let leaves: Vec<ObjectId> = units.iter().flat_map(|u| unit_leaves(doc, *u)).collect();
+        for id in redirect(doc, &leaves) {
+            translate(object_mut(doc, id)?, by);
+        }
+    }
     for u in &units {
         doc.set_parent(*u, target);
     }
     doc.normalize_groups();
-    Ok(json!({ "ids": ids_json(&units), "group_id": target.map(|g| g.0) }))
+    Ok(json!({
+        "ids": ids_json(&units),
+        "group_id": target.map(|g| g.0),
+        "moved_by_mm": [by.x, by.y],
+    }))
 }
 
 command!(
@@ -197,7 +230,7 @@ command!(
     mutates: true,
     params: MoveToGroupParams,
     run: run_move_to_group,
-    description: "Puts objects or groups into the group group_id, or at the top level when group_id is left out, in one undo step (the Objects panel does this when a row is dragged in or out of a group). Nothing moves on the mat. A group cannot go into itself or a group inside it. A group left with fewer than 2 members dissolves. An empty ids list means the current selection. Returns {ids (what moved), group_id}.",
+    description: "Puts objects or groups into the group group_id, or at the top level when group_id is left out, in one undo step (the Objects panel does this when a row is dragged in or out of a group). Nothing moves on the mat, unless moved_by_mm [dx, dy] is given (mm, x right, y down, at most 10000 either way): then they move by it first, in the same undo step, as object.move would move them (the window's drop into an Auto-arrange group's frame and drag out of it do this). Into an Auto-arrange group (see group.auto_arrange) they join it and the group arranges them; out of one they leave it, keep their place, and the ones the group turned turn back to their own angle. A group cannot go into itself or a group inside it. An Auto-arrange group, or a group that holds one, cannot go into an Auto-arrange group or a group inside one: refused with \"An Auto-arrange group cannot go into another Auto-arrange group.\" A plain group left with fewer than 2 members dissolves. An empty ids list means the current selection. Returns {ids (what moved), group_id, moved_by_mm: [dx, dy]}.",
 );
 
 // ---------------------------------------------------------------- order

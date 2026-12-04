@@ -14,6 +14,7 @@ use std::collections::BTreeSet;
 
 use egui::Ui;
 use flatcraft_core::document::ObjectId;
+use flatcraft_engine::commands::arrange::frame_of;
 use flatcraft_engine::commands::meta;
 use flatcraft_engine::commands::object::MAX_COPIES;
 use flatcraft_engine::placement;
@@ -395,6 +396,9 @@ impl PlanKey {
                     } else {
                         None
                     },
+                    // As `arrange.auto`: an Auto-arrange group packs by
+                    // its frame.
+                    frame: frame_of(&snap.tree, ObjectId(o.id)).map(|(g, f)| (g.0, f)),
                 };
                 (key, item)
             })
