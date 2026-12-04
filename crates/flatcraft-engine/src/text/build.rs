@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use flatcraft_core::document::{Object, Source};
+use flatcraft_core::document::{Object, Source, StrokeMode};
 use flatcraft_core::geometry::bounds;
 use flatcraft_core::text::Text;
 use flatcraft_import::text::layout::{Layout, Settings, layout, placed_outline};
@@ -25,7 +25,8 @@ const MARGIN_MM: f64 = 1.0;
 /// Makes `o` the text `t` set in `face`: its geometry, its `text.svg`
 /// source and its page frame, with `t` and its findings stored. The
 /// alignment point of the first baseline stays where it was on the mat
-/// (for an object that was no text yet: its local 0,0). Single-line faces
+/// (for an object that was no text yet: its local 0,0). Its strokes are
+/// always cut along their middle. Single-line faces
 /// and centre lines are built as outlines for now.
 pub fn build(o: &mut Object, mut t: Text, face: &Face) -> Result<Built, String> {
     let anchor = anchor_on_mat(o);
@@ -83,6 +84,10 @@ pub fn build(o: &mut Object, mut t: Text, face: &Face) -> Result<Built, String> 
     debug_assert!(t.check().is_ok(), "{:?}", t.check());
 
     o.source = source;
+    // The paths of `text.svg` are strokes only so the importer keeps open
+    // lines: each is cut once along its middle, never as a stroke outline.
+    o.cut.strokes = StrokeMode::CentreLine;
+    o.cut.auto_threshold_mm = None;
     let local_bounds = bounds(&read.paths).unwrap_or(Rect::ZERO);
     o.share_geometry_anchored(read.paths, local_bounds, read.frame);
     o.text = Some(t);

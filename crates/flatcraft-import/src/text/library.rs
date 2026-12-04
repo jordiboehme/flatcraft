@@ -227,6 +227,17 @@ impl FontLibrary {
         }
     }
 
+    /// Whether a face for `id` is there, without waiting and without
+    /// loading it: `None` while the fonts of this computer are still
+    /// loading and `id` is not shipped. Finds as [`try_find`](Self::try_find) does.
+    pub fn has(&self, id: &FontId) -> Option<bool> {
+        if shipped_tier().find(id).is_some() {
+            return Some(true);
+        }
+        let rest = lock(&self.0.state).rest.clone()?;
+        Some(rest.find(id).is_some())
+    }
+
     /// The families loaded so far, without waiting: sorted by name, case
     /// ignored, without the hidden families whose name starts with ".".
     /// Shared, so a call costs no copy of the list.

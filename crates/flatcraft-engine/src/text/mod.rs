@@ -27,6 +27,7 @@ pub const NO_SUCH_FONT: &str =
     "No installed font is called {name}. fonts.list names the fonts on this computer.";
 pub const STILL_LOOKING: &str =
     "FlatCraft is still looking for the fonts on this computer. Try again in a moment.";
+pub const TEXT_CUT_FIXED: &str = "A text is cut once along the edge of each letter, so its strokes and stroke threshold stay as they are. Its cut mode and overcut_mm work.";
 pub const FONT_MISSING: &str = "This text uses {font}, which is not installed on this computer. It still cuts and moves as it is. To change the words, install the font, or pick another font here.";
 
 /// What a build found out about the words.

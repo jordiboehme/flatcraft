@@ -1411,12 +1411,15 @@ impl Session {
             };
         }
         // A command that fails or is rolled back leaves the clipboard as
-        // it was: `object.cut` fills it before the checks after it.
+        // it was (and the settings of the next text): `object.cut` fills it before the checks after it.
         // Cheap: the shapes and sources are shared `Arc`s.
         let clipboard = self.clipboard.clone();
+        // The next text's settings, too: a refused text leaves them.
+        let last_text = self.last_text.clone();
         let result = self.run_mutating(command, params, origin);
         if result.is_err() {
             self.clipboard = clipboard;
+            self.last_text = last_text;
         }
         result
     }

@@ -307,3 +307,100 @@ fn missing_characters_come_back() {
         json!(["ש", "ל", "ו", "ם"])
     );
 }
+
+#[test]
+fn a_text_is_cut_once_along_each_letter_edge() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "HO", json!({}));
+    let before = state_of(&mut s, id);
+    assert_eq!(before["cut"]["strokes"], "centre_line", "{before}");
+    for p in [
+        json!({ "ids": [id], "strokes": "outline" }),
+        json!({ "ids": [id], "strokes": "auto" }),
+        json!({ "ids": [id], "auto_threshold_mm": 0.05 }),
+        json!({ "ids": [id], "strokes": "outline", "auto_threshold_mm": 0.05 }),
+    ] {
+        match s.execute("object.set_cut_options", p.clone(), Origin::Agent) {
+            Err(CommandError::Refused(why)) => assert_eq!(why, text::TEXT_CUT_FIXED, "{p}"),
+            other => panic!("{p}: {other:?}"),
+        }
+    }
+    // The mode and the overcut still change; a value it has already is
+    // no change.
+    run(
+        &mut s,
+        "object.set_cut_options",
+        json!({ "ids": [id], "mode": "merged_outline", "overcut_mm": 1.0,
+                "strokes": "centre_line", "auto_threshold_mm": "blade" }),
+    );
+    let after = state_of(&mut s, id);
+    assert_eq!(after["cut"]["mode"], "merged_outline");
+    assert_eq!(after["cut"]["strokes"], "centre_line");
+    // Each edge is cut once: the box is the ink's, not grown by a stroke.
+    assert_eq!(after["bounds_mm"], before["bounds_mm"]);
+    let h =
+        before["bounds_mm"]["y1"].as_f64().unwrap() - before["bounds_mm"]["y0"].as_f64().unwrap();
+    assert!(h < 10.5, "{h}");
+}
+
+#[test]
+fn a_refused_text_leaves_the_next_settings() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    // Lands more than 1 km from the mat: put back after the command.
+    let r = s.execute(
+        "object.text",
+        json!({ "text": "Far away", "size_mm": 25.0, "align": "right",
+                "at": { "x": 1e6, "y": 1e6 } }),
+        Origin::Agent,
+    );
+    match r {
+        Err(CommandError::Refused(why)) => assert!(why.contains("1 km"), "{why}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(s.doc().document.objects.is_empty());
+    assert_eq!(s.text_defaults(), text::TextDefaults::default());
+}
+
+#[test]
+fn font_installed_says_whether_the_font_is_here() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(
+        &mut s,
+        "שלום",
+        json!({ "font": { "family": "IBM Plex Sans Hebrew", "style": "Regular" } }),
+    );
+    assert_eq!(state_of(&mut s, id)["text"]["font_installed"], true);
+    s.set_fonts(FontLibrary::shipped());
+    assert_eq!(state_of(&mut s, id)["text"]["font_installed"], false);
+}
+
+#[test]
+fn a_wrong_font_or_trim_says_what_it_takes() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let at = json!({ "x": 20.0, "y": 30.0 });
+    for font in [
+        json!({ "family": "IBM Plex Sans" }),
+        json!({ "family": "IBM Plex Sans", "postscript_name": "IBMPlexSans" }),
+        json!({ "name": "IBM Plex Sans" }),
+    ] {
+        let e = refused(&mut s, json!({ "text": "Hi", "at": at, "font": font }));
+        assert!(
+            e.contains("font is {postscript_name} or {family, style}"),
+            "{e}"
+        );
+    }
+    let e = refused(
+        &mut s,
+        json!({ "text": "Hi", "at": at, "trim_branches": "12" }),
+    );
+    assert!(
+        e.contains("trim_branches is \"auto\" or a number from 1 to 50"),
+        "{e}"
+    );
+    text(&mut s, "Hi", json!({ "trim_branches": 12.5 }));
+    text(&mut s, "Hi", json!({ "trim_branches": "auto" }));
+}

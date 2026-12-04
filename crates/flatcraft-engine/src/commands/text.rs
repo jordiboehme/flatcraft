@@ -38,11 +38,37 @@ pub struct FontByFamily {
 }
 
 /// A font: {postscript_name} or {family, style}.
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, schemars::JsonSchema)]
 #[serde(untagged)]
 pub enum FontParam {
     Name(FontByName),
     Family(FontByFamily),
+}
+
+/// How a font is given, for the refusal of any other shape.
+const FONT_SHAPE: &str = "font is {postscript_name} or {family, style}";
+
+impl<'de> Deserialize<'de> for FontParam {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Any {
+            postscript_name: Option<String>,
+            family: Option<String>,
+            style: Option<String>,
+        }
+        let a = Any::deserialize(d).map_err(|e| D::Error::custom(format!("{FONT_SHAPE} ({e})")))?;
+        match (a.postscript_name, a.family, a.style) {
+            (Some(postscript_name), None, None) => {
+                Ok(FontParam::Name(FontByName { postscript_name }))
+            }
+            (None, Some(family), Some(style)) => {
+                Ok(FontParam::Family(FontByFamily { family, style }))
+            }
+            _ => Err(D::Error::custom(FONT_SHAPE)),
+        }
+    }
 }
 
 impl FontParam {
@@ -113,11 +139,25 @@ pub enum AutoWord {
 }
 
 /// How much a centre line's branches are trimmed: "auto" or a percentage.
-#[derive(Debug, Clone, Copy, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Copy, schemars::JsonSchema)]
 #[serde(untagged)]
 pub enum TrimParam {
     Auto(AutoWord),
     Percent(f64),
+}
+
+impl<'de> Deserialize<'de> for TrimParam {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        match Value::deserialize(d)? {
+            Value::String(w) if w == "auto" => Ok(TrimParam::Auto(AutoWord::Auto)),
+            Value::Number(n) if n.as_f64().is_some() => {
+                Ok(TrimParam::Percent(n.as_f64().unwrap_or_default()))
+            }
+            _ => Err(serde::de::Error::custom(
+                "trim_branches is \"auto\" or a number from 1 to 50",
+            )),
+        }
+    }
 }
 
 impl From<TrimParam> for Trim {
@@ -293,7 +333,7 @@ command!(
     mutates: true,
     params: TextParams,
     run: run_text,
-    description: "Makes a text object: words set in a font installed on this computer, cut around its letters (draw outline) or drawn along their middle (draw centre_line). The letters' outlines are saved in the project as its source (text.svg, paths only), never the font, so the project opens and cuts on any computer; while the font is installed the words, font and settings can still be changed with object.set_text. object.text_to_paths makes it a plain object, and fonts.list names the fonts. Parameters: text (the words; lines are split by a line break; at most 2000 characters; a Windows or old Mac line end becomes a line break and a tab becomes a space before anything else), font ({postscript_name} or {family, style}, as fonts.list names them), size_mm (the height of a capital letter, from the font's cap height, in mm, 1 to 500), letter_spacing_mm (extra space after every letter in mm, from minus to plus the size; never added inside the joins of Arabic and other joining scripts), line_spacing (a factor of the font's line height, 0.5 to 3), align (left, centre or right: how the lines line up at at), draw (outline or centre_line), join_letters (true: touching letters of a line are united into one shape; false: every letter is cut on its own), trim_branches (\"auto\" or a percentage of the size, 1 to 50: how much a centre line's short branches are trimmed) and at ({x, y} in mm, required: the alignment point of the first baseline on the mat, its left end, middle or right end by align; the origin is the 0,0 of the grid printed on the mat, x right, y down). Every setting left out is the one of the last text made or changed in this session, else IBM Plex Sans SemiBold, 10 mm, letter spacing 0, line spacing 1, left, outline, join_letters true and trim_branches auto. The new object is named after the first line of its words and selected; it is cut with Object outlines. Refused: blank words (\"Type at least one character.\"), more than 2000 characters (\"A text holds at most 2000 characters.\"), words of which the font has no letter at all (\"None of these characters is in IBM Plex Sans SemiBold.\"), a font that is not installed (\"No installed font is called {name}. fonts.list names the fonts on this computer.\"), a font while FlatCraft is still looking for the fonts on this computer (\"FlatCraft is still looking for the fonts on this computer. Try again in a moment.\": try again) and values out of range. With coalesce_key, a run of object.text, object.set_text and object.delete on this one text with the same key joins one undo step. Returns {id, missing_chars: [character] (the characters the font has no letter for, each once, in order: they keep their room but are not cut), wide_letters (letters too bold for a centre line, drawn around their edge)}.",
+    description: "Makes a text object: words set in a font installed on this computer, cut around its letters (draw outline) or drawn along their middle (draw centre_line). The letters' outlines are saved in the project as its source (text.svg, paths only), never the font, so the project opens and cuts on any computer; while the font is installed the words, font and settings can still be changed with object.set_text. object.text_to_paths makes it a plain object, and fonts.list names the fonts. Parameters: text (the words; lines are split by a line break; at most 2000 characters; a Windows or old Mac line end becomes a line break and a tab becomes a space before anything else), font ({postscript_name} or {family, style}, as fonts.list names them), size_mm (the height of a capital letter, from the font's cap height, in mm, 1 to 500), letter_spacing_mm (extra space after every letter in mm, from minus to plus the size; never added inside the joins of Arabic and other joining scripts), line_spacing (a factor of the font's line height, 0.5 to 3), align (left, centre or right: how the lines line up at at), draw (outline or centre_line), join_letters (true: touching letters of a line are united into one shape; false: every letter is cut on its own), trim_branches (\"auto\" or a percentage of the size, 1 to 50: how much a centre line's short branches are trimmed) and at ({x, y} in mm, required: the alignment point of the first baseline on the mat, its left end, middle or right end by align; the origin is the 0,0 of the grid printed on the mat, x right, y down). Every setting left out is the one of the last text made or changed in this session, else IBM Plex Sans SemiBold, 10 mm, letter spacing 0, line spacing 1, left, outline, join_letters true and trim_branches auto. The new object is named after the first line of its words and selected; it is cut with Object outlines. Refused: blank words (\"Type at least one character.\"), more than 2000 characters (\"A text holds at most 2000 characters.\"), words of which the font has no letter at all (\"None of these characters is in <family> <style>.\", naming the font used), a font that is not installed (\"No installed font is called {name}. fonts.list names the fonts on this computer.\"), a font while FlatCraft is still looking for the fonts on this computer (\"FlatCraft is still looking for the fonts on this computer. Try again in a moment.\": try again) and values out of range. With coalesce_key, a run of object.text, object.set_text and object.delete on this one text with the same key joins one undo step. Returns {id, missing_chars: [character] (the characters the font has no letter for, each once, in order: they keep their room but are not cut), wide_letters (letters too bold for a centre line, drawn around their edge)}.",
 );
 
 // ---------------------------------------------------------------- document.state
@@ -309,11 +349,8 @@ fn chars_json(chars: &[char]) -> Value {
 /// The `text` block of a text in `document.state`. `font_installed` is
 /// null while the fonts of this computer are still loading.
 pub(crate) fn text_json(t: &Text, fonts: &FontLibrary) -> Value {
-    let installed = match fonts.try_find(&t.font) {
-        Lookup::Found(_) => json!(true),
-        Lookup::Missing => json!(false),
-        Lookup::Loading => Value::Null,
-    };
+    // Only whether it is there: no face is loaded for a description.
+    let installed = fonts.has(&t.font).map_or(Value::Null, Value::from);
     json!({
         "text": t.string,
         "font": {
