@@ -52,7 +52,8 @@ pub struct Unit {
 /// The units of Auto-arrange group `g`, in group order (`Tree::children`):
 /// a nested plain group is one unit; a linked outline whose sources all
 /// lie in `g` joins its sources' unit (by the outline's box); an outline
-/// with a source outside `g` is no unit (it follows).
+/// with a source outside `g`, or around every child of `g`, is no unit
+/// (it follows).
 /// `turned` and `overflow` store every child of a unit (`Unit::children`),
 /// not only its key, so an overflowing outline is left out of the cut with
 /// its source, and `overflow_leaves` finds every object.
@@ -71,10 +72,27 @@ fn units_in(doc: &Document, tree: &Tree, g: ObjectId) -> Vec<Unit> {
     }
     // Outlines in `g`: those whose sources all lie in `g` join them, the
     // others follow a source outside and belong to no unit.
-    let (joining, following): (Vec<_>, Vec<_>) = outline_sources(doc)
+    let all = outline_sources(doc);
+    let outlines: BTreeSet<ObjectId> = all.iter().map(|(o, _)| *o).collect();
+    // The children that are no outline: the members an outline can surround.
+    let members: BTreeSet<ObjectId> = children
+        .iter()
+        .copied()
+        .filter(|c| !outlines.contains(c))
+        .collect();
+    let (joining, following): (Vec<_>, Vec<_>) = all
         .into_iter()
         .filter(|(outline, _)| child_of.contains_key(outline))
-        .partition(|(_, sources)| sources.iter().all(|s| child_of.contains_key(s)));
+        .partition(|(_, sources)| {
+            let held: BTreeSet<ObjectId> = sources
+                .iter()
+                .filter_map(|s| child_of.get(s))
+                .copied()
+                .collect();
+            // All sources inside, and not every member: an outline around
+            // the whole group follows it and joins no unit.
+            sources.iter().all(|s| child_of.contains_key(s)) && held != members
+        });
     let following: BTreeSet<ObjectId> = following.into_iter().map(|(o, _)| o).collect();
     let order: Vec<ObjectId> = tree
         .leaves_of(g)
