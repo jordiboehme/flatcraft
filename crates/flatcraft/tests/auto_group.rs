@@ -878,6 +878,11 @@ fn hover_shows(h: &mut AppHarness, label: &str, text: &str) -> bool {
     shown
 }
 
+/// The texts of the toasts shown.
+fn toasts(h: &AppHarness) -> Vec<String> {
+    app(h).ui.toasts.iter().map(|t| t.text.clone()).collect()
+}
+
 /// Two squares in a group with room for both, selected whole.
 fn grouped(dir: &tempfile::TempDir) -> (SharedSession, [u64; 3], u64) {
     let s = session(dir);
@@ -1039,7 +1044,13 @@ fn the_overflow_line_says_how_many_do_not_fit() {
         h.query_by_label(section::OVERFLOW_LABEL).is_some(),
         "no overflow line"
     );
-    assert!(h.query_all_by_label(&overflow_note(2)).count() >= 1);
+    let line = h.get_by_label(section::OVERFLOW_LABEL).rect();
+    assert!(
+        h.query_all_by_label(&overflow_note(2))
+            .any(|n| (n.rect().center().y - line.center().y).abs() < 2.0
+                && n.rect().left() >= line.left()),
+        "the line does not say how many"
+    );
     assert!(hover_shows(
         &mut h,
         section::OVERFLOW_LABEL,
@@ -1128,9 +1139,11 @@ fn dragging_a_member_out_of_the_frame_takes_it_out() {
     let steps = undo_len(&s);
     let from = at(&v, was.center().x, was.center().y);
     let to = at(&v, was.center().x, was.center().y + 120.0);
+    app_mut(&mut h).ui.toasts.clear();
     drag(&mut h, from, to);
     h.run_plan();
     common::wait_for_workers(&mut h);
+    assert!(toasts(&h).is_empty(), "{:?}", toasts(&h));
     assert_eq!(undo_len(&s), steps + 1);
     assert_eq!(parent(&s, a), None);
     let now = unit_box(&s, a);
@@ -1156,9 +1169,12 @@ fn a_member_dropped_inside_the_frame_goes_back_to_its_place() {
     let steps = undo_len(&s);
     let from = at(&v, was.center().x, was.center().y);
     let to = at(&v, was.center().x + 20.0, was.center().y + 5.0);
+    app_mut(&mut h).ui.toasts.clear();
     drag(&mut h, from, to);
     h.run_plan();
     common::wait_for_workers(&mut h);
+    // No command was sent, so none was refused.
+    assert!(toasts(&h).is_empty(), "{:?}", toasts(&h));
     assert_eq!(undo_len(&s), steps);
     assert_eq!(transforms(&s), before);
     assert_eq!(parent(&s, a), Some(g));
@@ -1215,9 +1231,11 @@ fn a_base_shape_under_a_group_never_joins_by_a_drop() {
     let was = unit_box(&s, base);
     let members = (unit_box(&s, a), unit_box(&s, b));
     let steps = undo_len(&s);
+    app_mut(&mut h).ui.toasts.clear();
     drag(&mut h, at(&v, spot.x, spot.y), at(&v, spot.x + 5.0, spot.y));
     h.run_plan();
     common::wait_for_workers(&mut h);
+    assert!(toasts(&h).is_empty(), "{:?}", toasts(&h));
     assert_eq!(undo_len(&s), steps + 1);
     assert_eq!(parent(&s, base), None, "the base joined the group");
     assert!(
@@ -1263,8 +1281,11 @@ fn the_layers_list_refuses_to_nest_auto_arrange_groups() {
     h.run_plan();
     assert_eq!(parent(&s, g1), None);
     assert_eq!(undo_len(&s), steps);
-    let toasts: Vec<String> = app(&h).ui.toasts.iter().map(|t| t.text.clone()).collect();
-    assert!(toasts.iter().any(|t| t == NO_NESTING), "{toasts:?}");
+    assert!(
+        toasts(&h).iter().any(|t| t == NO_NESTING),
+        "{:?}",
+        toasts(&h)
+    );
 }
 
 #[test]
