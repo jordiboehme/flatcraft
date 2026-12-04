@@ -272,6 +272,41 @@ fn a_whole_selected_group_stays_selected_when_copies_come() {
 }
 
 #[test]
+fn a_whole_selected_group_stays_selected_through_undo_and_redo() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let g = group_id(&copy_group(
+        &mut s,
+        a,
+        Rect::new(0.0, 0.0, 40.0, 40.0),
+        Some(2),
+    ));
+    run(&mut s, "object.select", json!({ "ids": [g] }));
+    run(
+        &mut s,
+        "group.set_auto_copy",
+        json!({ "group_id": g, "count": 4 }),
+    );
+    let selected = |s: &Session| -> Vec<u64> { s.doc().selection.iter().map(|o| o.0).collect() };
+    assert_eq!(selected(&s), objects_of(&s, g));
+    // Undo: the copies that go leave the selection, the rest stays whole.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(members(&s, g).len(), 2);
+    assert_eq!(selected(&s), objects_of(&s, g));
+    // Redo: the copies that come back join it.
+    run(&mut s, "edit.redo", json!({}));
+    assert_eq!(members(&s, g).len(), 4);
+    assert_eq!(selected(&s), objects_of(&s, g));
+    // A selection of only some copies stays as it is.
+    let some = members(&s, g)[..1].to_vec();
+    run(&mut s, "object.select", json!({ "ids": some }));
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "edit.redo", json!({}));
+    assert_eq!(selected(&s), some);
+}
+
+#[test]
 fn a_resize_that_makes_copies_is_one_undo_step() {
     let d = dirs();
     let mut s = session(&d);

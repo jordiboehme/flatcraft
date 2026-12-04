@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::command;
+use crate::auto_group::copies;
 use crate::session::{CommandError, DocState, Origin, Session};
 
 #[derive(Debug, Default, Deserialize, schemars::JsonSchema)]
@@ -48,9 +49,13 @@ fn run_undo(s: &mut Session, p: HistoryParams, _: Origin) -> Result<Value, Comma
         .undo(current)
         .ok_or_else(|| CommandError::Refused("there is nothing to undo".into()))?;
     carry_cut_alone(&st.document, &mut previous);
+    // An Auto-copy group selected whole stays selected whole when the
+    // step brings copies back.
+    let whole = copies::whole_selected(&st.document, &st.selection);
     st.set_document(previous);
     st.dirty = true;
     st.prune_selection();
+    copies::select_whole(&st.document, &whole, &mut st.selection);
     Ok(json!({ "can_undo": st.undo.can_undo(), "can_redo": st.undo.can_redo() }))
 }
 
@@ -73,9 +78,13 @@ fn run_redo(s: &mut Session, p: HistoryParams, _: Origin) -> Result<Value, Comma
         .redo(current)
         .ok_or_else(|| CommandError::Refused("there is nothing to redo".into()))?;
     carry_cut_alone(&st.document, &mut next);
+    // An Auto-copy group selected whole stays selected whole when the
+    // step brings copies back.
+    let whole = copies::whole_selected(&st.document, &st.selection);
     st.set_document(next);
     st.dirty = true;
     st.prune_selection();
+    copies::select_whole(&st.document, &whole, &mut st.selection);
     Ok(json!({ "can_undo": st.undo.can_undo(), "can_redo": st.undo.can_redo() }))
 }
 

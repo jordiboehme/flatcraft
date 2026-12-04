@@ -98,9 +98,9 @@ const COPY: Texts = Texts {
     member_placed: "The Auto-copy group places this copy. Move the group, or take the copy out of the group.",
     no_turn: "An Auto-copy group places its copies itself. Turn or mirror one copy and they all follow.",
     holds_scale: "An Auto-copy group can only be scaled on its own. Select just the group, or one copy inside it.",
-    overflow_only: "These copies don't fit their Auto-copy group. Make the frame bigger or set a smaller count.",
-    overflow_hint: "Make the frame bigger, set a smaller count, or lower the spacing.",
-    overflow_hint_packed: "Make the frame bigger, set a smaller count, or lower the spacing.",
+    overflow_only: "These copies don't fit their Auto-copy group. Make the frame bigger, or lower the count if you set one.",
+    overflow_hint: "Make the frame bigger, lower the spacing, or lower the count if you set one.",
+    overflow_hint_packed: "Make the frame bigger, lower the spacing, or lower the count if you set one.",
     outside_frame: "{n} copies sat outside the frame. They stay there and are cut now.",
     code: "auto_copy_overflow",
 };
@@ -260,10 +260,12 @@ pub fn overflow_note(kind: Kind, n: usize) -> String {
         (Kind::Arrange, 1) => "1 object doesn't fit. Make the frame bigger.".into(),
         (Kind::Arrange, n) => format!("{n} objects don't fit. Make the frame bigger."),
         (Kind::Copy, 1) => {
-            "1 copy doesn't fit. Make the frame bigger or set a smaller count.".into()
+            "1 copy doesn't fit. Make the frame bigger, or lower the count if you set one.".into()
         }
         (Kind::Copy, n) => {
-            format!("{n} copies don't fit. Make the frame bigger or set a smaller count.")
+            format!(
+                "{n} copies don't fit. Make the frame bigger, or lower the count if you set one."
+            )
         }
     }
 }
@@ -295,11 +297,11 @@ mod tests {
         );
         assert_eq!(
             super::overflow_note(Copy, 1),
-            "1 copy doesn't fit. Make the frame bigger or set a smaller count."
+            "1 copy doesn't fit. Make the frame bigger, or lower the count if you set one."
         );
         assert_eq!(
             super::overflow_note(Copy, 3),
-            "3 copies don't fit. Make the frame bigger or set a smaller count."
+            "3 copies don't fit. Make the frame bigger, or lower the count if you set one."
         );
     }
 

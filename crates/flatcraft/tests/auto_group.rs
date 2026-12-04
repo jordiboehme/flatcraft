@@ -3423,3 +3423,59 @@ fn both_sections_offer_turn_into_a_normal_group() {
             .is_none()
     );
 }
+
+#[test]
+fn the_copies_field_follows_undo_and_redo() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, g) = copied(&dir, Some(2));
+    let (mut h, _) = rig(&dir, s.clone());
+    common::wait_for_workers(&mut h);
+    type_in_field(&mut h, section::COUNT_LABEL, "3");
+    assert_eq!(copy_count(&s, g), Some(3));
+    assert_eq!(field_value(&h, section::COUNT_LABEL), "3");
+    exec(&s, "edit.undo", json!({}));
+    h.run_plan();
+    assert_eq!(copy_count(&s, g), Some(2));
+    assert_eq!(field_value(&h, section::COUNT_LABEL), "2");
+    exec(&s, "edit.redo", json!({}));
+    h.run_plan();
+    assert_eq!(copy_count(&s, g), Some(3));
+    assert_eq!(field_value(&h, section::COUNT_LABEL), "3");
+}
+
+#[test]
+fn another_auto_copy_group_starts_with_a_clean_count_field() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let b = import_square(&s);
+    exec(&s, "object.move", json!({ "ids": [b], "dy_mm": 150.0 }));
+    let first = copy_group(&s, a, COPY_FRAME, Some(2));
+    let second = copy_group(&s, b, Rect::new(10.0, 160.0, 125.0, 220.0), Some(1));
+    select(&s, &units(&s, first));
+    let (mut h, _) = rig(&dir, s.clone());
+    common::wait_for_workers(&mut h);
+    // An edit of the first group's count, not committed.
+    let at = field(&h, section::COUNT_LABEL).center();
+    click_at(&mut h, at);
+    h.run_plan();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_plan();
+    h.event(egui::Event::Text("7".into()));
+    h.run_plan();
+    let steps = undo_len(&s);
+    // The second group selected: its own count, nothing sent.
+    select(&s, &units(&s, second));
+    h.run_plan();
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    assert_eq!(field_value(&h, section::COUNT_LABEL), "1");
+    assert_eq!(undo_len(&s), steps);
+    assert_eq!(copy_count(&s, first), Some(2));
+    assert_eq!(copy_count(&s, second), Some(1));
+    // A count typed now goes to the second group only.
+    type_in_field(&mut h, section::COUNT_LABEL, "2");
+    assert_eq!(undo_len(&s), steps + 1);
+    assert_eq!(copy_count(&s, first), Some(2));
+    assert_eq!(copy_count(&s, second), Some(2));
+}

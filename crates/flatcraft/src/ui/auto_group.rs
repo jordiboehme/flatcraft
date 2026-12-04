@@ -74,7 +74,7 @@ pub const MAKE_PLAIN_LABEL: &str = "Turn into a normal group";
 pub const MAKE_PLAIN_CARD: &str = "Keeps the objects where they are and stops arranging or copying them: the group becomes a normal group. Use it when the layout is right and you want to fine-tune single pieces.";
 
 /// The hover card of "Turn into a normal group" for an Auto-copy group.
-pub const MAKE_PLAIN_COPY_CARD: &str = "Keeps the copies where they are and stops adding or removing them. Use it when the layout is right and you want to fine-tune single copies.";
+pub const MAKE_PLAIN_COPY_CARD: &str = "Keeps the copies where they are and stops adding or removing them. Copies that wait under the frame stay there and are cut again. A group that holds only the original becomes the original on its own. Use it when the layout is right and you want to fine-tune single copies.";
 
 /// The kind of group `g`; `None` when it is no auto group.
 pub fn kind_of(snap: &Snapshot, g: u64) -> Option<Kind> {

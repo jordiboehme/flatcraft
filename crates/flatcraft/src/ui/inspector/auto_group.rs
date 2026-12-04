@@ -49,7 +49,7 @@ pub const OVERFLOW_LABEL: &str = "Left out";
 pub const OVERFLOW_CARD: &str = "These objects wait in a row under the frame and are not cut. Make the frame bigger, lower the spacing, or take some objects out of the group.";
 
 /// The hover card of that line in the Auto-copy section.
-pub const COPY_OVERFLOW_CARD: &str = "These copies wait in a row under the frame and are not cut. Make the frame bigger, lower the spacing, or set a smaller count.";
+pub const COPY_OVERFLOW_CARD: &str = "These copies wait in a row under the frame and are not cut. Make the frame bigger, lower the spacing, or lower the count if you set one.";
 
 /// The Auto-copy section's id (its open state is remembered under it).
 pub const COPY_SECTION: &str = "object.auto_copy_section";
