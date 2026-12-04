@@ -2144,9 +2144,15 @@ fn fit_anchor(b: Rect, f: f64, area: Rect) -> (&'static str, bool) {
     ("center", false)
 }
 
-/// What to do about objects that do not fit their Auto-arrange group.
+/// What to do about objects that do not fit their Auto-arrange group,
+/// when its Layout is Grid.
 pub const OVERFLOW_HINT: &str =
     "Make the frame bigger, take objects out of the group, or switch Layout to Pack tight.";
+
+/// What to do about objects that do not fit their Auto-arrange group,
+/// when its Layout is Pack tight already.
+pub const OVERFLOW_HINT_PACKED: &str =
+    "Make the frame bigger, lower the spacing, or take objects out of the group.";
 
 /// One `auto_arrange_overflow` issue per Auto-arrange group with objects
 /// that do not fit its frame, in the order of their first object; with
@@ -2170,13 +2176,17 @@ fn overflow_issues(input: &JobInput, ids: Option<&[ObjectId]>) -> Vec<Issue> {
     groups
         .into_iter()
         .filter(|(.., wanted)| *wanted)
-        .map(|(_, object_ids, _)| Issue {
+        .map(|(g, object_ids, _)| Issue {
             code: Code::AutoArrangeOverflow,
             severity: Severity::Warning,
             message: crate::auto_group::overflow_note(object_ids.len()),
             object_ids,
             paths: 0,
-            hint: OVERFLOW_HINT.into(),
+            hint: match input.auto_layouts.get(&g) {
+                Some(flatcraft_core::auto_arrange::Layout::Grid) => OVERFLOW_HINT,
+                _ => OVERFLOW_HINT_PACKED,
+            }
+            .into(),
             fixes: Vec::new(),
         })
         .collect()

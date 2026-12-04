@@ -1168,11 +1168,7 @@ fn test_cut(input: &JobInput) -> Option<Item> {
     );
     let label = "Add a peel test";
     let page = peel_page();
-    let taken: Vec<Rect> = input
-        .objects
-        .iter()
-        .filter_map(|o| report::object_bounds(input, o))
-        .collect();
+    let taken = input.taken_boxes();
     if free_spot_for(&input.plotter, &input.job, &taken, page).is_some() {
         it.fixes.push(Fix {
             label: label.into(),

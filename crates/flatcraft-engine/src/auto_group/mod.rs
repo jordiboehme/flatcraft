@@ -34,6 +34,26 @@ pub const NEEDS_OBJECTS: &str = "Select one or more objects first.";
 /// exported, when they are all a selection holds.
 pub const OVERFLOW_ONLY: &str = "These objects don't fit their Auto-arrange group. Make the frame bigger, or take them out of the group.";
 
+/// The frames a free spot keeps clear of: the frame of every shown
+/// Auto-arrange group (one with an object `shown` says is shown) that
+/// keeps clear of other objects (Arrange around others on), grown by its
+/// spacing. Something placed outside them makes no group arrange again,
+/// so all "free spot" searches agree with Place beside
+/// (`placement::beside_boxes`).
+pub fn taken_frames(
+    tree: &flatcraft_core::nodes::Tree,
+    shown: impl Fn(flatcraft_core::document::ObjectId) -> bool,
+) -> Vec<kurbo::Rect> {
+    tree.groups()
+        .iter()
+        .filter_map(|g| {
+            let a = g.auto_arrange.as_ref()?;
+            (a.around_others && tree.leaves_of(g.id).into_iter().any(&shown))
+                .then(|| a.frame.inflate(a.spacing_mm, a.spacing_mm))
+        })
+        .collect()
+}
+
 /// What the inspector and the group's hover card say when `n` objects do
 /// not fit in the frame.
 pub fn overflow_note(n: usize) -> String {

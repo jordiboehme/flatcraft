@@ -2496,9 +2496,10 @@ fn overflow_is_left_out_of_cut_export_and_checks() {
         mine[0]["message"],
         "1 object doesn't fit. Make the frame bigger."
     );
+    // The group packs tight already: the hint does not suggest it.
     assert_eq!(
         mine[0]["hint"],
-        "Make the frame bigger, take objects out of the group, or switch Layout to Pack tight."
+        "Make the frame bigger, lower the spacing, or take objects out of the group."
     );
     assert_eq!(mine[0]["fixes"], json!([]));
     for i in issues {
@@ -2560,6 +2561,35 @@ fn overflow_is_left_out_of_cut_export_and_checks() {
         .collect();
     assert!(!boxes.is_empty(), "a box around the fitted members");
     assert!(boxes.iter().all(|t| !reaches(&t.points, xb, 0.0)));
+}
+
+/// The hint about objects that do not fit suggests Pack tight only to a
+/// group in Grid.
+#[test]
+fn the_overflow_hint_suggests_pack_tight_only_for_a_grid() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, _, _) = overflowing(&mut s);
+    let hint = |s: &mut Session| {
+        let r = run(s, "document.check", json!({}));
+        r["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["code"] == "auto_arrange_overflow")
+            .map(|i| i["hint"].as_str().unwrap().to_string())
+            .expect("an overflow issue")
+    };
+    assert_eq!(hint(&mut s), flatcraft_engine::report::OVERFLOW_HINT_PACKED);
+    run(
+        &mut s,
+        "group.set_auto_arrange",
+        json!({ "group_id": g, "layout": "grid" }),
+    );
+    assert!(!settings(&s, g).overflow.is_empty());
+    assert_eq!(hint(&mut s), flatcraft_engine::report::OVERFLOW_HINT);
+    assert!(flatcraft_engine::report::OVERFLOW_HINT.contains("Pack tight"));
+    assert!(!flatcraft_engine::report::OVERFLOW_HINT_PACKED.contains("Pack tight"));
 }
 
 #[test]
@@ -2837,6 +2867,41 @@ fn a_group_where_nothing_fits_cuts_nothing_and_says_why() {
     assert!(
         e.to_string()
             .contains(flatcraft_engine::auto_group::OVERFLOW_ONLY),
+        "{e}"
+    );
+    // With a hidden object too, the reason is true for both.
+    let hidden = rect(&mut s, "hidden", 250.0, 200.0, 10.0, 10.0);
+    run(
+        &mut s,
+        "object.set_visible",
+        json!({ "ids": [hidden], "visible": false }),
+    );
+    let e = s
+        .execute("job.send", json!({ "ids": [a, hidden] }), Origin::User)
+        .expect_err("nothing selected is cut");
+    assert!(
+        e.to_string()
+            .contains(flatcraft_engine::job::NOTHING_SELECTED_IS_CUT_OR_FITS),
+        "{e}"
+    );
+    let e = s
+        .execute("job.send", json!({ "ids": [hidden] }), Origin::User)
+        .expect_err("nothing selected is cut");
+    assert!(
+        e.to_string()
+            .contains(flatcraft_engine::job::NOTHING_SELECTED_IS_CUT),
+        "{e}"
+    );
+    let e = s
+        .execute(
+            "object.keep_at",
+            json!({ "ids": [a, hidden], "points": [{ "x_mm": 120.0, "y_mm": 107.0 }] }),
+            Origin::User,
+        )
+        .expect_err("nothing of them is cut");
+    let e = e.to_string();
+    assert!(
+        e.contains("hidden, skipped or do not fit their Auto-arrange group"),
         "{e}"
     );
 }
@@ -3287,4 +3352,43 @@ fn place_beside_moves_a_whole_group_with_its_frame() {
     assert!(close(out["moved_by_mm"][1].as_f64().unwrap(), d.y, 1e-9));
     let now = settings(&s, g).frame;
     assert!(separation(now, bounds(&s, x)) >= 5.0 - 1e-6, "{now:?}");
+}
+
+/// A test pattern put on a free spot keeps clear of the frame of an
+/// Auto-arrange group (grown by its spacing), even where the frame is
+/// empty, so the group does not arrange again and nothing drops out of
+/// the next cut. The troubleshoot's test cut reads the same boxes.
+#[test]
+fn a_test_pattern_on_a_free_spot_keeps_clear_of_auto_arrange_frames() {
+    let d = dirs();
+    let mut s = session(&d);
+    let area = area(&mut s);
+    let a = rect(&mut s, "a", 100.0, 150.0, 20.0, 20.0);
+    let b = rect(&mut s, "b", 130.0, 150.0, 20.0, 20.0);
+    // A wide frame at the top-left of the cutting area: Pack tight leaves
+    // most of it empty.
+    let frame = Rect::new(area.x0, area.y0, area.x0 + 200.0, area.y0 + 100.0);
+    let g = auto(&mut s, &[a, b], AutoArrange::new(frame));
+    let spacing = settings(&s, g).spacing_mm;
+    let before = [bounds(&s, a), bounds(&s, b)];
+    let taken = flatcraft_engine::job::JobInput::of(&s)
+        .unwrap()
+        .taken_boxes();
+    assert!(
+        taken.contains(&frame.inflate(spacing, spacing)),
+        "{taken:?}"
+    );
+    let r = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "preset": "peel_test", "place": "free_spot" }),
+    );
+    let p = bounds(&s, r["id"].as_u64().unwrap());
+    let grown = frame.inflate(spacing, spacing);
+    assert!(
+        p.x0 >= grown.x1 || p.x1 <= grown.x0 || p.y0 >= grown.y1 || p.y1 <= grown.y0,
+        "the pattern {p:?} lies in the frame {grown:?}"
+    );
+    assert_eq!([bounds(&s, a), bounds(&s, b)], before, "the group stays");
+    assert!(settings(&s, g).overflow.is_empty());
 }

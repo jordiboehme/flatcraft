@@ -703,6 +703,12 @@ pub struct JobInput {
     pub ignored_groups: Vec<ObjectId>,
     /// The name of every group, for the hints that name one.
     pub group_names: std::collections::BTreeMap<ObjectId, String>,
+    /// The layout of every Auto-arrange group, for the hint about objects
+    /// that do not fit.
+    pub auto_layouts: std::collections::BTreeMap<ObjectId, flatcraft_core::auto_arrange::Layout>,
+    /// The frames a free spot keeps clear of
+    /// ([`crate::auto_group::taken_frames`]).
+    pub auto_frames: Vec<kurbo::Rect>,
     /// The cut geometry of `objects` (see [`JobInput::cut_geometry`]).
     pub cut: CutSeed,
 }
@@ -1184,6 +1190,16 @@ impl JobInput {
     /// itself.
     pub fn from_parts(doc: &Document, plotter: PlotterProfile, material: &MaterialProfile) -> Self {
         let material = material.for_plotter(&plotter.id);
+        let auto_layouts: std::collections::BTreeMap<_, _> = doc
+            .groups
+            .iter()
+            .filter_map(|g| Some((g.id, g.auto_arrange.as_ref()?.layout)))
+            .collect();
+        let auto_frames = if auto_layouts.is_empty() {
+            Vec::new()
+        } else {
+            crate::auto_group::taken_frames(&doc.tree(), |l| doc.get(l).is_some_and(|o| o.visible))
+        };
         Self {
             objects: Self::objects_of(doc),
             job: doc.job.clone(),
@@ -1192,8 +1208,21 @@ impl JobInput {
             ignored_pairs: doc.ignored_pairs.clone(),
             ignored_groups: doc.ignored_groups.clone(),
             group_names: doc.groups.iter().map(|g| (g.id, g.name.clone())).collect(),
+            auto_layouts,
+            auto_frames,
             cut: CutSeed::default(),
         }
+    }
+
+    /// What a free spot keeps clear of: the cut-aware box of every object
+    /// (hidden, skipped and cut-alone ones too: they may be cut later) and
+    /// the frames of the Auto-arrange groups ([`Self::auto_frames`]).
+    pub fn taken_boxes(&self) -> Vec<kurbo::Rect> {
+        self.objects
+            .iter()
+            .filter_map(|o| report::object_bounds(self, o))
+            .chain(self.auto_frames.iter().copied())
+            .collect()
     }
 
     /// The input with the cut geometry `seed` to start from (a window
@@ -1792,6 +1821,30 @@ pub const NOT_IN_DOCUMENT: &str = "None of those objects is in this document.";
 pub const NOTHING_SELECTED_IS_CUT: &str =
     "Nothing you selected is cut: it is hidden or set to Skip cutting.";
 
+/// The refusal of a one-off send where nothing kept is cut, and some of
+/// it (not all) waits under the frame of its Auto-arrange group.
+pub const NOTHING_SELECTED_IS_CUT_OR_FITS: &str = "Nothing you selected is cut: it is hidden, set to Skip cutting, or does not fit its Auto-arrange group.";
+
+/// Which refusal says why nothing kept is cut: [`crate::auto_group::OVERFLOW_ONLY`]
+/// when all of it waits under the frame of its Auto-arrange group,
+/// [`NOTHING_SELECTED_IS_CUT_OR_FITS`] when some of it does, else
+/// [`NOTHING_SELECTED_IS_CUT`]. `overflow` says for each object whether it
+/// waits so.
+pub fn nothing_cut_reason(overflow: impl IntoIterator<Item = bool>) -> &'static str {
+    let (mut any, mut all) = (false, true);
+    for o in overflow {
+        any |= o;
+        all &= o;
+    }
+    if any && all {
+        crate::auto_group::OVERFLOW_ONLY
+    } else if any {
+        NOTHING_SELECTED_IS_CUT_OR_FITS
+    } else {
+        NOTHING_SELECTED_IS_CUT
+    }
+}
+
 /// Narrows `doc` to a one-off send of `ids` (Cut selected only): keeps
 /// the objects in `ids`, the members of the groups in `ids`, and every
 /// object joined to a kept one by an outline link (the linked outlines of
@@ -1804,9 +1857,7 @@ pub const NOTHING_SELECTED_IS_CUT: &str =
 /// send marks as cut alone).
 ///
 /// Refused with [`NOT_IN_DOCUMENT`] when no id names an object or a
-/// group, and with [`NOTHING_SELECTED_IS_CUT`] when nothing kept is cut
-/// ([`crate::auto_group::OVERFLOW_ONLY`] when all of it waits under the
-/// frame of its Auto-arrange group).
+/// group, and with [`nothing_cut_reason`] when nothing kept is cut.
 pub fn restrict(
     doc: &mut Document,
     ids: &BTreeSet<ObjectId>,
@@ -1847,15 +1898,14 @@ pub fn restrict(
         .filter(|o| crate::offset::links::is_cut(o, &left))
         .collect();
     if cut.is_empty() {
-        let only_overflow = doc
-            .objects
-            .iter()
-            .all(|o| left.overflow.contains_key(&o.id));
-        return Err(CommandError::Refused(if only_overflow {
-            crate::auto_group::OVERFLOW_ONLY.into()
-        } else {
-            NOTHING_SELECTED_IS_CUT.into()
-        }));
+        return Err(CommandError::Refused(
+            nothing_cut_reason(
+                doc.objects
+                    .iter()
+                    .map(|o| left.overflow.contains_key(&o.id)),
+            )
+            .into(),
+        ));
     }
     Ok(cut
         .iter()

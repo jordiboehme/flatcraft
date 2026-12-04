@@ -2952,10 +2952,15 @@ fn run_keep_at(s: &mut Session, p: KeepAtParams, _: Origin) -> Result<Value, Com
     if !ids.iter().any(cut) {
         let by_outline = ids.iter().any(|id| left.greyed.contains_key(id));
         let only_overflow = ids.iter().all(|id| left.overflow.contains_key(id));
+        let overflow = ids.iter().any(|id| left.overflow.contains_key(id));
         return Err(CommandError::Failed(if only_overflow {
             crate::auto_group::OVERFLOW_ONLY.into()
+        } else if by_outline && overflow {
+            "these objects are hidden, skipped, cut by their outline instead or do not fit their Auto-arrange group, so nothing of them is cut: show them or cut them again, switch on \"Cut the original too\" for the outline, detach the outline, or make the group's frame bigger first".into()
         } else if by_outline {
             "these objects are hidden, skipped or cut by their outline instead, so nothing of them is cut: show them or cut them again, switch on \"Cut the original too\" for the outline, or detach the outline first".into()
+        } else if overflow {
+            "these objects are hidden, skipped or do not fit their Auto-arrange group, so nothing of them is cut: show them or cut them again, or make the group's frame bigger first".into()
         } else {
             "these objects are hidden or skipped, so nothing of them is cut: show them or cut them again first".into()
         }));
