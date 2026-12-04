@@ -85,7 +85,7 @@ except the two files below.
 | Each object off (the selection as one piece) | square-dashed |
 | Group | group |
 | Ungroup | ungroup |
-| Auto arrange... (panel) | layout-dashboard |
+| Arrange once... (panel) | layout-dashboard |
 | Transform (group) | vector-square |
 | Warning (dialog badge) | triangle-exclamation-point |
 | Info (dialog badge) | info |
