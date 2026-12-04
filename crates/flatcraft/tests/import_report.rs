@@ -765,3 +765,65 @@ fn a_clean_import_keeps_the_issues_of_the_card() {
     assert_eq!(merged.all().len(), old.all().len());
     assert!(merged.ids.contains(&7));
 }
+
+/// A design of `n` small squares in one path: more path elements than the
+/// window builds in the frame, so its shape is built on the worker.
+fn big_design(n: usize) -> String {
+    let mut d = String::new();
+    for i in 0..n {
+        let (x, y) = ((i % 100) as f64 * 2.0, (i / 100) as f64 * 2.0);
+        d.push_str(&format!("M{x} {y}h1v1h-1Z"));
+    }
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="40mm" viewBox="0 0 200 40"><path d="{d}" fill="#000"/></svg>"##
+    )
+}
+
+/// A big trace whose shape lands long after the import: the card waits
+/// for its box, however many frames that takes, and then offers the
+/// button.
+#[test]
+fn place_beside_waits_for_a_shape_that_lands_late() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = start(&dir);
+    agent_rect(&s, "design", 10.0, 10.0, 60.0, 60.0);
+    h.run_plan();
+    let go = Arc::new(AtomicBool::new(false));
+    let g = go.clone();
+    app_mut(&mut h).ui.prepare.cache.set_builder(move |input| {
+        while !g.load(Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        flatcraft::ui::prepare::build_shape(input)
+    });
+    // Dropped as a person would; the shape worker stays busy, so only the
+    // import is waited for.
+    let path = dir.path().join("dots.svg");
+    std::fs::write(&path, big_design(1200)).unwrap();
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![Action::Dropped(vec![path])]);
+    common::wait_for_long(&mut h);
+    let id = s.lock().unwrap().doc().document.objects[1].id.0;
+    // Many frames while the shape is held back: no decision yet.
+    for _ in 0..300 {
+        h.run_plan();
+    }
+    let card = app(&h).ui.prepare.report.clone().expect("a card");
+    assert!(card.ids.contains(&id));
+    assert!(!card.beside, "not decided while the shape is built");
+    go.store(true, Ordering::SeqCst);
+    for _ in 0..200 {
+        h.run_plan();
+        if app(&h).ui.prepare.cache.building() == 0 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    h.run_plan();
+    h.run_plan();
+    let card = app(&h).ui.prepare.report.clone().expect("a card");
+    assert!(card.beside, "the late shape still gets the button");
+    assert!(h.query_by_role_and_label(Role::Button, BESIDE).is_some());
+}

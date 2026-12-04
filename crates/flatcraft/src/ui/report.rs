@@ -36,9 +36,6 @@ pub const BESIDE_LEAD: &str =
 /// [`BESIDE_LEAD`] for one new object.
 pub const BESIDE_LEAD_ONE: &str =
     "It landed on your design or past the cutting area. Want it next door instead?";
-/// How many refreshes wait for the boxes of the new objects before the
-/// card decides without [`BESIDE`].
-const BESIDE_TRIES: u32 = 120;
 /// The card of the "N more below" line.
 pub const MORE_HINT: &str = "More lines are below. Click to scroll down, or scroll the list.";
 
@@ -89,8 +86,9 @@ pub struct ImportCard {
     /// [`ImportCard::beside`] is worked out; until then a card with no
     /// issues does not show.
     decided: bool,
-    /// Refreshes that found a new object without its box yet.
-    tries: u32,
+    /// [`ImportCard::beside`] is not worked out for the last checks yet
+    /// (a new object's shape may still be on the worker).
+    beside_stale: bool,
     /// The job input the checks ran on.
     key: Option<JobInput>,
 }
@@ -142,7 +140,7 @@ impl ImportCard {
             decided: beside_ids.is_empty(),
             beside_ids,
             beside_send: Vec::new(),
-            tries: 0,
+            beside_stale: false,
             key: None,
         };
         (!card.is_empty()).then_some(card)
@@ -162,7 +160,7 @@ impl ImportCard {
         self.beside = false;
         self.beside_send.clear();
         self.decided = self.beside_ids.is_empty();
-        self.tries = 0;
+        self.beside_stale = false;
         self.key = None;
         self
     }
@@ -219,49 +217,47 @@ impl ImportCard {
         let Some(Ok(input)) = &snap.job_input else {
             return;
         };
-        if self.key.as_ref() == Some(input) {
+        if self.key.as_ref() != Some(input) {
+            // Only on the document's cached cut geometry: a frame never
+            // builds it. Until the plan's worker has filled the cache, the
+            // last check stays. With the geometry ready the check is cheap
+            // enough for a frame: 0.7 ms on the dense-trace benchmark (196
+            // traced shapes) and 0.2 ms on the test sheet, best of five,
+            // measured in the final review. It runs only when the job
+            // input changed.
+            if input.cut_geometry_if_ready().is_none() {
+                return;
+            }
+            let alive = |id: &u64| snap.objects.iter().any(|o| o.id == *id);
+            self.ids.retain(alive);
+            self.beside_ids.retain(alive);
+            self.found.retain(|i| i.object_ids.iter().any(alive));
+            let ids: Vec<flatcraft_core::document::ObjectId> = self
+                .ids
+                .iter()
+                .map(|i| flatcraft_core::document::ObjectId(*i))
+                .collect();
+            let report = report::check(input, Some(&ids));
+            self.shapes = report.shapes;
+            self.issues = report.issues;
+            self.key = Some(input.clone());
+            self.beside_stale = true;
+        }
+        if !self.beside_stale {
             return;
         }
-        // Only on the document's cached cut geometry: a frame never builds
-        // it. Until the plan's worker has filled the cache, the last check
-        // stays. With the geometry ready the check is cheap enough for a
-        // frame: 0.7 ms on the dense-trace benchmark (196 traced shapes)
-        // and 0.2 ms on the test sheet, best of five, measured in the
-        // final review. It runs only when the job input changed.
-        if input.cut_geometry_if_ready().is_none() {
-            return;
-        }
-        let alive = |id: &u64| snap.objects.iter().any(|o| o.id == *id);
-        self.ids.retain(alive);
-        self.beside_ids.retain(alive);
-        self.found.retain(|i| i.object_ids.iter().any(alive));
-        let ids: Vec<flatcraft_core::document::ObjectId> = self
-            .ids
-            .iter()
-            .map(|i| flatcraft_core::document::ObjectId(*i))
-            .collect();
-        let report = report::check(input, Some(&ids));
-        self.shapes = report.shapes;
-        self.issues = report.issues;
         if self.beside || !self.beside_ids.is_empty() {
             let (send, leaves) = beside_candidates(&snap.tree, &self.beside_ids);
-            // Until every new object has its box, ask again next frame, a
-            // bounded number of times.
             let view = if send.is_empty() {
                 Some(None)
             } else {
                 beside_view(snap, &leaves)
             };
-            let beside = match view {
-                Some(v) => {
-                    self.tries = 0;
-                    v
-                }
-                None if self.tries < BESIDE_TRIES => {
-                    self.tries += 1;
-                    return;
-                }
-                None => None,
+            // A new object's shape is still being built on the worker:
+            // wait for it, however long it takes. The checks above do not
+            // run again meanwhile, only this look at the boxes.
+            let Some(beside) = view else {
+                return;
             };
             self.beside_send = send;
             self.beside = beside.as_ref().is_some_and(|(b, area)| b.needed(*area));
@@ -274,7 +270,7 @@ impl ImportCard {
             };
             self.decided = true;
         }
-        self.key = Some(input.clone());
+        self.beside_stale = false;
     }
 }
 
@@ -303,8 +299,9 @@ fn beside_candidates(tree: &flatcraft_core::nodes::Tree, ids: &[u64]) -> (Vec<u6
 
 /// What Place beside sees when the objects `ids` move, and the cutting
 /// area, as `object.place_beside` builds it (`placement::beside_boxes`).
-/// `None` while one of them has no box yet; `Some(None)` without a
-/// cutting area.
+/// `None` while the shape of one of them is still being built (its box
+/// may be missing or old); one without a box when its shape is built
+/// counts as none, as the engine counts it. `Some(None)` without a cutting area.
 fn beside_view(snap: &Snapshot, ids: &[u64]) -> Option<Option<(placement::Beside, kurbo::Rect)>> {
     let mut moving: BTreeSet<u64> = ids.iter().copied().collect();
     // Given an outline, its sources move; an outline whose sources all
@@ -325,7 +322,7 @@ fn beside_view(snap: &Snapshot, ids: &[u64]) -> Option<Option<(placement::Beside
     let mut objects = Vec::with_capacity(snap.objects.len());
     for o in &snap.objects {
         let b = o.arrange_bounds();
-        if b.is_none() && o.visible && moving.contains(&o.id) {
+        if o.visible && o.shapes_pending && moving.contains(&o.id) {
             return None;
         }
         objects.push((ObjectId(o.id), o.visible, b));
