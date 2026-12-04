@@ -5,11 +5,14 @@
 //!
 //! Only the rows in view are drawn. A name is laid out from the family's
 //! own outlines and filled by tiny-skia into a texture, kept in an LRU of
-//! [`NAMES_KEPT`] textures in egui's memory. Its face is loaded for that
-//! one render and dropped, so the faces the texts use stay loaded. A
-//! frame renders at most [`RENDERS_PER_FRAME`] names; the rest show in
-//! the UI font until a later frame, so a fast scroll never stalls the
-//! window. A name the font has no letter for is drawn in the UI font.
+//! [`NAMES_KEPT`] textures in egui's memory while the picker is open, and
+//! dropped when it closes. Its face is loaded for that one render and
+//! dropped, so the faces the texts use stay loaded. A frame renders at
+//! most [`RENDERS_PER_FRAME`] names, and starts no new one after
+//! [`RENDER_BUDGET`]; the rest show in the UI font until a later frame.
+//! A very big font file can still hold up the one frame that reads it.
+//! A name the font has no letter for is drawn in the UI font; a name too
+//! long for the list ends with "..." in its own letters.
 //!
 //! Opening the picker starts the session's single-line scan (see
 //! [`wants_scan`]); the switch lists the families the scan found.
@@ -42,9 +45,21 @@ pub const SEARCH_CARD: &str =
     "Type part of a font's name to find it. Capital letters do not matter.";
 /// The field's hint while it is empty.
 const SEARCH_HINT: &str = "Search";
-/// The note when no family fits.
-pub const NONE_FOUND: &str =
-    "No font here fits. Try fewer letters, or turn off Single-line fonts only.";
+/// The note when no family name holds the searched letters.
+pub const NO_NAME: &str = "No font name has these letters. Try fewer letters.";
+/// The note when the scan found no single-line font at all.
+pub const NO_SINGLE_LINE: &str = "No single-line font is installed on this computer. Install one, like Relief SingleLine CAD, or turn off Single-line fonts only.";
+/// The note when no single-line font has the searched letters in its name.
+pub const NO_SINGLE_LINE_NAME: &str = "No single-line font has these letters in its name. Try fewer letters, or turn off Single-line fonts only.";
+
+/// The note for an empty list: what the search and the switch left out.
+pub fn none_found(searched: bool, single_line: bool) -> &'static str {
+    match (searched, single_line) {
+        (true, true) => NO_SINGLE_LINE_NAME,
+        (false, true) => NO_SINGLE_LINE,
+        _ => NO_NAME,
+    }
+}
 
 /// The note while the scan runs.
 pub fn scan_note(done: usize, of: usize) -> String {
@@ -55,6 +70,8 @@ pub fn scan_note(done: usize, of: usize) -> String {
 pub const NAMES_KEPT: usize = 256;
 /// How many names a frame draws in their own letters at most.
 pub const RENDERS_PER_FRAME: usize = 4;
+/// After this much time on names in a frame, the frame starts no new one.
+pub const RENDER_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
 /// How often the open picker looks again while the fonts load or the
 /// scan runs.
 const POLL: std::time::Duration = std::time::Duration::from_millis(100);
@@ -78,6 +95,12 @@ pub fn wants_scan(ctx: &egui::Context) -> bool {
 #[doc(hidden)]
 pub fn textures_made(ctx: &egui::Context) -> usize {
     lock(&names(ctx).0).made
+}
+
+/// How many names drawn in their own letters are kept now.
+#[doc(hidden)]
+pub fn names_kept(ctx: &egui::Context) -> usize {
+    lock(&names(ctx).0).map.len()
 }
 
 /// The style of `family` nearest to `to`: the same italic first, then the
@@ -120,13 +143,27 @@ struct PickerState {
 }
 
 /// What the shown families depend on: the family list, the search, the
-/// switch and the scan with its progress.
-#[derive(Clone, PartialEq)]
+/// switch and the scan with its progress. The lists are held, so they
+/// are compared as the same lists, never by an address used again.
+#[derive(Clone)]
 struct ShownKey {
-    families: usize,
+    families: Arc<Vec<Family>>,
     query: String,
     single_line: bool,
-    scan: Option<(usize, usize)>,
+    scan: Option<(Arc<Scan>, usize)>,
+}
+
+impl PartialEq for ShownKey {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.families, &other.families)
+            && self.query == other.query
+            && self.single_line == other.single_line
+            && match (&self.scan, &other.scan) {
+                (Some((a, n)), Some((b, m))) => Arc::ptr_eq(a, b) && n == m,
+                (None, None) => true,
+                _ => false,
+            }
+    }
 }
 
 /// The families of `families` that hold `query` (case ignored) and, with
@@ -166,6 +203,10 @@ pub fn show(
     };
     let r = button(ui, &label, open);
     let just_opened = r.clicked() && !open;
+    if !open && !just_opened {
+        // Closed: its names give their textures back.
+        drop_names(ui.ctx());
+    }
     egui::Popup::from_toggle_button_response(&r)
         .id(id)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -237,6 +278,10 @@ fn body(
     let tk = Tokens::of(ui.visuals());
     let state_id = popup_id().with("state");
     let mut st: PickerState = ctx.data(|d| d.get_temp(state_id)).unwrap_or_default();
+    // A new look starts with an empty search; the switch stays.
+    if just_opened {
+        st.query.clear();
+    }
 
     // Search.
     let search = ui.add(
@@ -291,10 +336,10 @@ fn body(
 
     let families = fonts.families_now();
     let key = ShownKey {
-        families: Arc::as_ptr(&families) as usize,
+        families: families.clone(),
         query: st.query.clone(),
         single_line: st.single_line,
-        scan: scan.map(|(done, _, sc)| (Arc::as_ptr(sc) as usize, *done)),
+        scan: scan.map(|(done, _, sc)| (sc.clone(), *done)),
     };
     let shown = match &st.shown {
         Some((k, shown)) if *k == key => shown.clone(),
@@ -313,7 +358,8 @@ fn body(
     let mut picked = None;
     if shown.is_empty() {
         if !loading && !(st.single_line && scanning) {
-            blocks::note(ui, NONE_FOUND, tk.text_dim);
+            let searched = !st.query.trim().is_empty();
+            blocks::note(ui, none_found(searched, st.single_line), tk.text_dim);
         }
     } else {
         ui.scope(|ui| {
@@ -327,7 +373,9 @@ fn body(
                 .auto_shrink([false, true])
                 .show_rows(ui, metrics::ROW, shown.len(), |ui, rows| {
                     for i in rows {
-                        let family = &families[shown[i]];
+                        let Some(family) = families.get(shown[i]) else {
+                            continue;
+                        };
                         let selected = !mixed && family.name == current.family;
                         if row(ui, fonts, family, selected, &tk).clicked() {
                             let styles = family.styles.iter().filter(|s| {
@@ -422,15 +470,27 @@ struct NamesInner {
     tick: u64,
     /// How many names were rendered.
     made: usize,
-    /// The frame of the last render, and how many it made.
-    frame: (u64, usize),
+    /// The frame of the last render, how many it made and the time they
+    /// took.
+    frame: (u64, usize, std::time::Duration),
+}
+
+fn names_id() -> egui::Id {
+    popup_id().with("names")
 }
 
 fn names(ctx: &egui::Context) -> Names {
-    ctx.data_mut(|d| {
-        d.get_temp_mut_or_default::<Names>(popup_id().with("names"))
-            .clone()
-    })
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Names>(names_id()).clone())
+}
+
+/// Drops the names drawn so far (their textures with them).
+fn drop_names(ctx: &egui::Context) {
+    if let Some(names) = ctx.data(|d| d.get_temp::<Names>(names_id())) {
+        let mut c = lock(&names.0);
+        if !c.map.is_empty() {
+            c.map.clear();
+        }
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -458,12 +518,13 @@ fn name_texture(
     }
     let frame = ctx.cumulative_pass_nr();
     if c.frame.0 != frame {
-        c.frame = (frame, 0);
+        c.frame = (frame, 0, std::time::Duration::ZERO);
     }
-    if c.frame.1 >= RENDERS_PER_FRAME {
+    if c.frame.1 >= RENDERS_PER_FRAME || c.frame.2 >= RENDER_BUDGET {
         ctx.request_repaint();
         return None;
     }
+    let started = std::time::Instant::now();
     c.frame.1 += 1;
     c.made += 1;
     let row_px = (metrics::ROW * ppp).round().max(1.0) as u32;
@@ -485,13 +546,15 @@ fn name_texture(
         c.map.remove(&oldest);
     }
     c.map.insert(key, (tex.clone(), tick));
+    c.frame.2 += started.elapsed();
     tex
 }
 
 /// `family`'s name in its own letters, `px` pixels a size, on an image
-/// `row_px` high and at most `max_px` wide. `None` when its face cannot
-/// be read or has no letter for a character of the name. The face is
-/// loaded for this render only.
+/// `row_px` high and at most `max_px` wide; a longer name ends with "..."
+/// in its own letters. `None` when its face cannot be read or has no
+/// letter for a character of the name. The face is loaded for this
+/// render only.
 fn render(
     fonts: &FontLibrary,
     family: &Family,
@@ -501,36 +564,65 @@ fn render(
     color: Color32,
 ) -> Option<ColorImage> {
     let style = shown_style(family)?;
-    let Lookup::Found(face) = fonts.find_uncached(&style.id) else {
-        return None;
-    };
     // A broken font draws its name in the UI font, never ends the app.
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Lookup::Found(face) = fonts.find_uncached(&style.id) else {
+            return None;
+        };
         let cap = f64::from(px as f32 * CAP_SHARE);
-        let l = layout::layout(
-            &face,
-            &Settings {
-                string: &family.name,
-                size_mm: cap,
-                letter_spacing_mm: 0.0,
-                line_spacing: 1.0,
-                align: Align::Left,
-            },
-        );
+        let lay = |string: &str| {
+            layout::layout(
+                &face,
+                &Settings {
+                    string,
+                    size_mm: cap,
+                    letter_spacing_mm: 0.0,
+                    line_spacing: 1.0,
+                    align: Align::Left,
+                },
+            )
+        };
+        let l = lay(&family.name);
         let line = l.lines.first()?;
         if !l.missing.is_empty() {
             return None;
         }
-        let width = ((line.x1 - line.x0).ceil() as u32 + 1).clamp(1, max_px);
+        let max = f64::from(max_px);
+        let mut pb = tiny_skia::PathBuilder::new();
+        let mut add = |l: &layout::Layout, g: &layout::PlacedGlyph, dx: f64| {
+            if let Some(path) = layout::placed_outline(&face, l, g) {
+                add_path(&mut pb, &(kurbo::Affine::translate((dx, 0.0)) * path));
+            }
+        };
+        let width = if line.x1 - line.x0 <= max {
+            for g in &line.glyphs {
+                add(&l, g, -line.x0);
+            }
+            line.x1 - line.x0
+        } else {
+            // The letters that fit before "...", then "...".
+            let dots = lay(DOTS);
+            let dl = dots.lines.first().filter(|_| dots.missing.is_empty());
+            let dots_w = dl.map_or(0.0, |d| d.x1 - d.x0);
+            let mut end = 0.0;
+            for g in &line.glyphs {
+                let right = g.x + g.advance - line.x0;
+                if right > max - dots_w {
+                    break;
+                }
+                add(&l, g, -line.x0);
+                end = right;
+            }
+            if let Some(d) = dl {
+                for g in &d.glyphs {
+                    add(&dots, g, end - d.x0);
+                }
+            }
+            end + dots_w
+        };
+        let width = (width.ceil() as u32 + 1).clamp(1, max_px);
         let mut pixmap = tiny_skia::Pixmap::new(width, row_px)?;
         let baseline = (f64::from(row_px) + cap) / 2.0;
-        let shift = kurbo::Affine::translate((-line.x0, baseline));
-        let mut pb = tiny_skia::PathBuilder::new();
-        for g in &line.glyphs {
-            if let Some(path) = layout::placed_outline(&face, &l, g) {
-                add_path(&mut pb, &(shift * path));
-            }
-        }
         let path = pb.finish()?;
         let mut paint = tiny_skia::Paint::default();
         let [r, g, b, a] = color.to_srgba_unmultiplied();
@@ -540,7 +632,7 @@ fn render(
             &path,
             &paint,
             tiny_skia::FillRule::Winding,
-            tiny_skia::Transform::identity(),
+            tiny_skia::Transform::from_translate(0.0, baseline as f32),
             None,
         );
         // tiny-skia stores premultiplied RGBA, as egui expects here.
@@ -552,6 +644,9 @@ fn render(
     .ok()
     .flatten()
 }
+
+/// What a name too long for the list ends with.
+const DOTS: &str = "...";
 
 fn add_path(pb: &mut tiny_skia::PathBuilder, path: &kurbo::BezPath) {
     let f = |v: f64| v as f32;
@@ -596,6 +691,30 @@ mod tests {
         assert_eq!(img.size[1], 28);
         assert!(img.size[0] > 100, "{:?}", img.size);
         assert!(img.pixels.iter().any(|p| p.a() == 255));
+    }
+
+    #[test]
+    fn a_long_name_ends_with_dots() {
+        let lib = fixed_library();
+        let hebrew = family(&lib, "IBM Plex Sans Hebrew");
+        let full = render(&lib, &hebrew, 16, 28, 400, Color32::BLACK).expect("drawn");
+        let short = render(&lib, &hebrew, 16, 28, 60, Color32::BLACK).expect("drawn");
+        assert!(short.size[0] <= 60, "{:?}", short.size);
+        // Ink up to its right end: the dots, not a letter cut in half.
+        let ink = |img: &ColorImage, x: usize| {
+            (0..img.size[1]).any(|y| img.pixels[y * img.size[0] + x].a() > 0)
+        };
+        let last_ink = (0..short.size[0]).rev().find(|x| ink(&short, *x)).unwrap();
+        assert!(
+            last_ink + 4 >= short.size[0] - 1,
+            "{last_ink} of {}",
+            short.size[0]
+        );
+        // Dots are low: no ink in the top half of the last columns.
+        let top =
+            |x: usize| (0..short.size[1] / 2).any(|y| short.pixels[y * short.size[0] + x].a() > 0);
+        assert!(!top(last_ink));
+        assert!(full.size[0] > short.size[0]);
     }
 
     #[test]

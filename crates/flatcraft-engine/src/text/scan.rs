@@ -212,13 +212,13 @@ impl Scan {
 /// that breaks the test, is not. The face is loaded for this test only, so
 /// the faces the texts use stay loaded.
 fn scan_face(lib: &FontLibrary, id: &FontId) -> bool {
-    match lib.find_uncached(id) {
-        Lookup::Found(face) => {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| is_single_line(&face)))
-                .unwrap_or(false)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        match lib.find_uncached(id) {
+            Lookup::Found(face) => is_single_line(&face),
+            Lookup::Missing | Lookup::Loading => false,
         }
-        Lookup::Missing | Lookup::Loading => false,
-    }
+    }))
+    .unwrap_or(false)
 }
 
 /// The size and modification time (seconds since 1970) of `file`.

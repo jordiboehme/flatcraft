@@ -2060,8 +2060,33 @@ fn the_picker_filters_single_line_fonts() {
     assert!(s.lock().unwrap().font_scan_now().is_some(), "the scan runs");
     let switch = h.get_by_label(font_picker::SINGLE_LINE_LABEL);
     switch.click();
+    wait_for_scan(&mut h, &s);
+    assert!(egui::Popup::is_id_open(&h.ctx, font_picker::popup_id()));
+    assert_eq!(listed(&h), ["Relief SingleLine CAD"]);
+    // Off again: every family.
+    h.get_by_label(font_picker::SINGLE_LINE_LABEL).click();
+    h.run_plan();
+    assert_eq!(listed(&h).len(), 5, "{:?}", listed(&h));
+    // On again with letters no single-line name has: the note says so.
+    h.get_by_label(font_picker::SINGLE_LINE_LABEL).click();
+    search(&mut h, "zzz");
+    assert!(listed(&h).is_empty());
+    assert!(h.query_by_label(font_picker::NO_SINGLE_LINE_NAME).is_some());
+}
+
+/// Types `text` into the picker's search field, in place of what it held.
+fn search(h: &mut AppHarness, text: &str) {
+    h.get_by_label(font_picker::SEARCH).click();
+    h.run_plan();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    type_str(h, text);
+    h.run_plan();
+}
+
+/// Waits until the session's single-line scan is done.
+fn wait_for_scan(h: &mut AppHarness, s: &SharedSession) {
     let scanned = s.clone();
-    wait_until(&mut h, move |_| {
+    wait_until(h, move |_| {
         !scanned
             .lock()
             .unwrap()
@@ -2069,12 +2094,27 @@ fn the_picker_filters_single_line_fonts() {
             .is_some_and(|sc| sc.is_done())
     });
     h.run_plan();
-    assert!(egui::Popup::is_id_open(&h.ctx, font_picker::popup_id()));
-    assert_eq!(listed(&h), ["Relief SingleLine CAD"]);
-    // Off again: every family.
+}
+
+#[test]
+fn the_picker_says_when_no_single_line_font_is_installed() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    s.lock()
+        .unwrap()
+        .set_fonts(FontLibrary::fixed(vec![testing::fixture_font(
+            "IBMPlexSansHebrew-Regular.ttf",
+        )]));
+    make_text(&s, "Hello", 50.0, 40.0, json!({}));
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    open_picker(&mut h);
     h.get_by_label(font_picker::SINGLE_LINE_LABEL).click();
-    h.run_plan();
-    assert_eq!(listed(&h).len(), 5, "{:?}", listed(&h));
+    h.step();
+    wait_for_scan(&mut h, &s);
+    assert!(listed(&h).is_empty(), "{:?}", listed(&h));
+    assert!(h.query_by_label(font_picker::NO_SINGLE_LINE).is_some());
+    assert!(h.query_by_label(font_picker::NO_NAME).is_none());
 }
 
 #[test]
@@ -2085,21 +2125,24 @@ fn the_picker_searches() {
     let (mut h, _) = rig(&dir, s.clone());
     settle(&mut h);
     open_picker(&mut h);
-    h.get_by_label(font_picker::SEARCH).click();
-    h.run_plan();
-    type_str(&mut h, "heb");
-    h.run_plan();
+    search(&mut h, "heb");
     assert_eq!(listed(&h), [HEBREW]);
     // Capital letters do not matter.
-    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
-    type_str(&mut h, "PLEX SANS A");
-    h.run_plan();
+    search(&mut h, "PLEX SANS A");
     assert_eq!(listed(&h), ["IBM Plex Sans Arabic"]);
+    // No name has these letters: the note says so, and only that.
+    search(&mut h, "zzz");
+    assert!(listed(&h).is_empty());
+    assert!(h.query_by_label(font_picker::NO_NAME).is_some());
+    assert!(h.query_by_label(font_picker::NO_SINGLE_LINE_NAME).is_none());
     // Esc closes the picker and keeps the text selected.
     h.key_press(Key::Escape);
     h.run_plan();
     assert!(!egui::Popup::is_id_open(&h.ctx, font_picker::popup_id()));
     assert_eq!(in_panel(&h, section::NAME).len(), 1);
+    // Opened again, it starts with an empty search.
+    open_picker(&mut h);
+    assert_eq!(listed(&h).len(), 5, "{:?}", listed(&h));
 }
 
 #[test]
@@ -2147,6 +2190,21 @@ fn picking_a_family_keeps_the_weight() {
     assert_eq!(text_of(&s)["font"]["style"], "SemiBold");
     assert_eq!(undo_len(&s), before + 1);
     assert!(!egui::Popup::is_id_open(&h.ctx, font_picker::popup_id()));
+    // Bold, which IBM Plex Sans does not have: its nearest weight,
+    // SemiBold, not Regular.
+    run(
+        &s,
+        "object.set_text",
+        json!({ "ids": [texts(&s)[0]["id"]], "font": { "postscript_name": "IBMPlexMonoVar-Bold" } }),
+    );
+    settle(&mut h);
+    assert_eq!(text_of(&s)["font"]["style"], "Bold");
+    open_picker(&mut h);
+    let row = h.get_by_label("IBM Plex Sans").rect().center();
+    click_at(&mut h, row);
+    settle(&mut h);
+    assert_eq!(text_of(&s)["font"]["family"], "IBM Plex Sans");
+    assert_eq!(text_of(&s)["font"]["style"], "SemiBold");
 }
 
 #[test]
@@ -2172,4 +2230,9 @@ fn rows_are_rendered_only_in_view() {
     // Drawn again: nothing new.
     draw_rows(&mut h);
     assert_eq!(font_picker::textures_made(&h.ctx) - before, made);
+    // Closed: the names give their textures back.
+    assert!(font_picker::names_kept(&h.ctx) >= rows - 2);
+    h.key_press(Key::Escape);
+    h.run_plan();
+    assert_eq!(font_picker::names_kept(&h.ctx), 0);
 }
