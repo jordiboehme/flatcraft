@@ -969,3 +969,78 @@ fn a_linked_set_pasted_into_another_tab_saves_and_reopens_as_its_own_set() {
         assert!(o.shares_with(first), "{n}");
     }
 }
+
+fn overflow_of(s: &mut Session, g: u64) -> Vec<u64> {
+    let auto = group_of(s, g)["auto_arrange"].clone();
+    auto["overflow"]
+        .as_array()
+        .map(|_| ids(&auto["overflow"]))
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_pasted_auto_arrange_group_never_lands_on_its_moved_original() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (a, b) = two(&mut s);
+    let g = auto_group(&mut s, &[a, b], 0.0, 0.0, 60.0, 40.0);
+    run(&mut s, "object.copy", json!({ "ids": [g] }));
+    // Every member moves, so no member box matches the clipboard's.
+    run(&mut s, "object.move", json!({ "ids": [g], "dx_mm": 3.0 }));
+    let moved = frame(&mut s, g);
+    assert_eq!(moved.x0, 3.0, "{moved:?}");
+    let r = paste(&mut s, json!({}));
+    assert_eq!(r["placed"], "offset");
+    let g2 = ids(&r["ids"])[0];
+    let f = frame(&mut s, g2);
+    assert!(f.intersect(moved).area() <= 0.0, "{f:?} overlaps {moved:?}");
+    assert_eq!(overflow_of(&mut s, g2), Vec::<u64>::new());
+    assert_eq!(overflow_of(&mut s, g), Vec::<u64>::new());
+}
+
+#[test]
+fn a_pasted_auto_arrange_group_lands_in_place_in_a_tab_without_frames_there() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (a, b) = two(&mut s);
+    let g = auto_group(&mut s, &[a, b], 0.0, 0.0, 60.0, 40.0);
+    run(&mut s, "object.copy", json!({ "ids": [g] }));
+    run(&mut s, "object.move", json!({ "ids": [g], "dx_mm": 100.0 }));
+    let r = paste(&mut s, json!({}));
+    assert_eq!(r["placed"], "same");
+}
+
+#[test]
+fn the_clipboard_says_when_it_holds_an_auto_arrange_group() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (a, b) = two(&mut s);
+    let c3 = rect(&mut s, "c", 10.0, 100.0, 10.0, 10.0);
+    run(&mut s, "object.copy", json!({ "ids": [c3] }));
+    assert!(!s.clipboard_info().unwrap().holds_auto);
+    let g = auto_group(&mut s, &[a, b], 0.0, 0.0, 60.0, 40.0);
+    let outer = run(&mut s, "object.group", json!({ "ids": [g, c3] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    run(&mut s, "object.copy", json!({ "ids": [outer] }));
+    assert!(s.clipboard_info().unwrap().holds_auto);
+}
+
+#[test]
+fn a_turned_member_cut_and_pasted_back_stays_turned_by_its_group() {
+    let d = dirs();
+    let mut s = session(&d);
+    // A wide member in a narrow, tall frame: the group turns it.
+    let wide = rect(&mut s, "wide", 10.0, 10.0, 30.0, 8.0);
+    let b = rect(&mut s, "b", 50.0, 10.0, 5.0, 5.0);
+    let c3 = rect(&mut s, "c", 60.0, 10.0, 5.0, 5.0);
+    let g = auto_group(&mut s, &[wide, b, c3], 0.0, 0.0, 15.0, 80.0);
+    let turned = |s: &mut Session| ids(&group_of(s, g)["auto_arrange"]["turned"]);
+    assert_eq!(turned(&mut s), vec![wide], "{}", group_of(&mut s, g));
+    run(&mut s, "object.cut", json!({ "ids": [wide] }));
+    let r = paste(&mut s, json!({ "group_id": g }));
+    let n = pasted(&r);
+    assert_eq!(turned(&mut s), vec![n]);
+    let box_ = bounds(&mut s, n);
+    assert!(box_.height() > box_.width(), "{box_:?}");
+}

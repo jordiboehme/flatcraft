@@ -37,6 +37,10 @@ pub struct Clipboard {
     /// it (an Auto-arrange group by its frame). `Rect::ZERO` when nothing
     /// could be measured.
     pub bounds: Rect,
+    /// The units an Auto-arrange group of the source document had turned
+    /// by 90 degrees, with that group: pasted back into it, they stay
+    /// turned by it, as `object.duplicate` keeps them.
+    pub(crate) turned: Vec<(ObjectId, ObjectId)>,
 }
 
 /// What the window and `document.state` show of the clipboard.
@@ -46,6 +50,9 @@ pub struct ClipboardInfo {
     pub count: usize,
     /// The document they were copied or cut from.
     pub from_doc_id: u64,
+    /// It holds an Auto-arrange group (also one inside a copied group),
+    /// which no Auto-arrange group takes in.
+    pub holds_auto: bool,
 }
 
 impl Clipboard {
@@ -86,11 +93,20 @@ impl Clipboard {
         };
         let mut ordered = units.to_vec();
         ordered.sort_by_key(at);
+        let turned = ordered
+            .iter()
+            .filter_map(|u| {
+                let g = tree.parent(*u)?;
+                let a = doc.group_node(g)?.auto_arrange.as_ref()?;
+                a.turned.contains(u).then_some((*u, g))
+            })
+            .collect();
         Clipboard {
             content,
             units: ordered,
             from_doc_id: doc_id,
             bounds: common_box(doc, units, knife).unwrap_or(Rect::ZERO),
+            turned,
         }
     }
 
@@ -99,11 +115,19 @@ impl Clipboard {
         self.content.objects.len()
     }
 
+    /// True when it holds an Auto-arrange group, also one inside a
+    /// copied group.
+    pub fn holds_auto(&self) -> bool {
+        let tree = self.content.tree();
+        self.units.iter().any(|u| tree.holds_auto(*u))
+    }
+
     /// The [`ClipboardInfo`] of this clipboard.
     pub fn info(&self) -> ClipboardInfo {
         ClipboardInfo {
             count: self.count(),
             from_doc_id: self.from_doc_id,
+            holds_auto: self.holds_auto(),
         }
     }
 }
@@ -122,7 +146,9 @@ pub(crate) struct Inserted {
 /// into group `parent` (`None`: the top level); groups inside them come
 /// along as new groups. A copied Auto-arrange group keeps its settings:
 /// its frame moves by `shift`, and its `turned` and `overflow` lists name
-/// the new objects. A new object was never cut on its own.
+/// the new objects. A new object was never cut on its own. A unit the
+/// Auto-arrange group `parent` had turned before it was copied stays
+/// turned by it (with `same_doc`).
 ///
 /// Links: the members of one set of linked copies in the clipboard stay
 /// one set. With `same_doc` (`clip` was taken from `dst`), they join the
@@ -224,6 +250,20 @@ pub(crate) fn insert(
         leaves.push(o.id);
         dst.objects.push(o);
     }
+    // Pasted back into the Auto-arrange group that turned them, they stay
+    // turned by it: their own angle stays the original's.
+    if same_doc
+        && let Some(g) = parent
+        && let Some(a) = dst.group_node_mut(g).and_then(|n| n.auto_arrange.as_mut())
+    {
+        for (u, from) in &clip.turned {
+            if *from == g
+                && let Some(new) = map.get(u)
+            {
+                a.turned.push(*new);
+            }
+        }
+    }
     Inserted {
         units: clip
             .units
@@ -236,16 +276,19 @@ pub(crate) fn insert(
 
 /// Where a paste with no place given goes: the smallest k from 0 to 500
 /// for which no object of `dst` has the box of a clipboard object moved by
-/// k times `step` (all four edges within 1e-6 mm). Returns k times `step`
-/// and k. A linked outline whose sources are all in the clipboard does not
-/// count (it follows them). When k > 0 and the clipboard holds an
-/// Auto-arrange group, the whole block moves so that the first such
-/// group's frame lands on the free spot of `area` nearest to the frame
-/// moved by k times `step`, as `object.duplicate` places a copy of one.
-/// Without a free spot, the frame goes right of the original one, at the
-/// same height, and further right, a frame width and the spacing at a
-/// time, while an Auto-arrange frame of `dst` already has that box, so a
-/// second paste never lands exactly on the first.
+/// k times `step` (all four edges within 1e-6 mm), and no Auto-arrange
+/// frame of the clipboard moved by k times `step` overlaps an
+/// Auto-arrange frame of `dst` (the two groups would push each other's
+/// objects out of their frames). Returns k times `step` and k. A linked
+/// outline whose sources are all in the clipboard does not count (it
+/// follows them). When k > 0 and the clipboard holds an Auto-arrange
+/// group, the whole block moves so that the first such group's frame
+/// lands on the free spot of `area` nearest to the frame moved by k times
+/// `step`, as `object.duplicate` places a copy of one. Without a free
+/// spot, the frame goes right of the original one, at the same height,
+/// and further right, a frame width and the spacing at a time, while it
+/// overlaps an Auto-arrange frame of `dst`, so a second paste never lands
+/// on the first.
 pub(crate) fn paste_shift(
     dst: &Document,
     clip: &Clipboard,
@@ -276,12 +319,27 @@ pub(crate) fn paste_shift(
             && (a.x1 - b.x1).abs() <= 1e-6
             && (a.y1 - b.y1).abs() <= 1e-6
     };
+    // Frames that share more than an edge.
+    let meets = |a: Rect, b: Rect| a.intersect(b).area() > 0.0;
+    let frames: Vec<Rect> = dst
+        .groups
+        .iter()
+        .filter_map(|g| g.auto_arrange.as_ref().map(|a| a.frame))
+        .collect();
+    let clip_frames: Vec<Rect> = content
+        .groups
+        .iter()
+        .filter_map(|g| g.auto_arrange.as_ref().map(|a| a.frame))
+        .collect();
     let k = (0..=MAX_STEPS)
         .find(|k| {
             let by = step * f64::from(*k);
             boxes
                 .iter()
                 .all(|b| !taken.iter().any(|t| same(*b + by, *t)))
+                && clip_frames
+                    .iter()
+                    .all(|c| !frames.iter().any(|f| meets(*c + by, *f)))
         })
         .unwrap_or(MAX_STEPS);
     let by = step * f64::from(k);
@@ -293,14 +351,9 @@ pub(crate) fn paste_shift(
         Some(a) => {
             let mut free = FreeMat::new(dst, area, knife);
             let mut shift = free.shift_for_frame(a.frame, a.spacing_mm, by);
-            let frames: Vec<Rect> = dst
-                .groups
-                .iter()
-                .filter_map(|g| g.auto_arrange.as_ref().map(|a| a.frame))
-                .collect();
             // A free spot is clear of every frame, so this only steps
             // along the row right of the original.
-            while frames.iter().any(|f| same(a.frame + shift, *f)) {
+            while frames.iter().any(|f| meets(a.frame + shift, *f)) {
                 shift.x += a.frame.width() + a.spacing_mm;
             }
             (shift, k)

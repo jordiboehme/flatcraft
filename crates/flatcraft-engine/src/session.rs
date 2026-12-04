@@ -1369,6 +1369,26 @@ impl Session {
                 }
             };
         }
+        // A command that fails or is rolled back leaves the clipboard as
+        // it was: `object.cut` fills it before the checks after it.
+        // Cheap: the shapes and sources are shared `Arc`s.
+        let clipboard = self.clipboard.clone();
+        let result = self.run_mutating(command, params, origin);
+        if result.is_err() {
+            self.clipboard = clipboard;
+        }
+        result
+    }
+
+    /// [`Session::run_command`] of a command that changes the active
+    /// document: it is put back when the command fails, panics or breaks
+    /// a check after it.
+    fn run_mutating(
+        &mut self,
+        command: &dyn registry::Command,
+        params: serde_json::Value,
+        origin: Origin,
+    ) -> Result<serde_json::Value, CommandError> {
         let index = self.active;
         let doc_id = self.docs[index].id();
         let before = self.docs[index].document.clone();
@@ -2258,5 +2278,48 @@ mod tests {
         SOURCE_COMPARES.with(|n| n.set(0));
         assert!(same_document(&a, &a.clone()));
         assert_eq!(SOURCE_COMPARES.with(Cell::get), 2);
+    }
+
+    /// A cut that is rolled back keeps the clipboard as it was: the
+    /// person still has what they copied before.
+    #[test]
+    fn a_rolled_back_cut_leaves_the_clipboard_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = two_documents(&dir);
+        ok(&mut s, "document.switch", serde_json::json!({ "index": 0 }));
+        let first = s.doc().document.objects[0].id;
+        let second = ok(
+            &mut s,
+            "object.import_svg",
+            serde_json::json!({ "svg": SQUARE, "name": "two" }),
+        )["id"]
+            .as_u64()
+            .unwrap();
+        ok(
+            &mut s,
+            "object.copy",
+            serde_json::json!({ "ids": [first.0] }),
+        );
+        let units = |s: &Session| s.clipboard.as_ref().unwrap().units.clone();
+        assert_eq!(units(&s), vec![first]);
+        // A panic right after the cut ran.
+        panicking(&mut s, "object.cut", serde_json::json!({ "ids": [second] }));
+        assert_eq!(units(&s), vec![first]);
+        // A panic in the passes after it.
+        PANIC_IN_FOLLOW.with(|p| p.set(true));
+        let e = s
+            .execute(
+                "object.cut",
+                serde_json::json!({ "ids": [second] }),
+                Origin::User,
+            )
+            .unwrap_err();
+        PANIC_IN_FOLLOW.with(|p| p.set(false));
+        assert!(e.to_string().contains("internal error"), "{e}");
+        assert_eq!(units(&s), vec![first]);
+        assert!(s.doc().document.get(ObjectId(second)).is_some());
+        // A cut that works replaces it.
+        ok(&mut s, "object.cut", serde_json::json!({ "ids": [second] }));
+        assert_eq!(units(&s), vec![ObjectId(second)]);
     }
 }
