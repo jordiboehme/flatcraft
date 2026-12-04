@@ -9,7 +9,7 @@ use flatcraft_core::document::{
     CutMode, CutOptions, Document, KeepMode, Object, ObjectId, Source, StrokeMode, TraceSettings,
 };
 use flatcraft_core::geometry::CutPath;
-use flatcraft_core::nodes::GroupNode;
+use flatcraft_core::nodes::{GroupNode, Tree};
 use flatcraft_core::test_pattern::{
     LADDER_AVAILABLE, Ladder, PatternSize, PatternTest, Preset, TestPattern,
 };
@@ -950,7 +950,29 @@ pub(crate) fn copy_unit(
     unit: ObjectId,
     place: &mut dyn FnMut(&mut Object),
 ) -> Result<ObjectId, CommandError> {
-    let new_id = copy_nodes(doc, unit, place)?;
+    copy_with(doc, None, unit, place)
+}
+
+/// [`copy_unit`] with a tree of `doc` that is right for `unit` (its nested
+/// groups and objects): a caller that copies one unit many times builds it
+/// once.
+pub(crate) fn copy_unit_in(
+    doc: &mut Document,
+    tree: &Tree,
+    unit: ObjectId,
+    place: &mut dyn FnMut(&mut Object),
+) -> Result<ObjectId, CommandError> {
+    copy_with(doc, Some(tree), unit, place)
+}
+
+/// [`copy_unit`], with the tree when the caller has one.
+fn copy_with(
+    doc: &mut Document,
+    tree: Option<&Tree>,
+    unit: ObjectId,
+    place: &mut dyn FnMut(&mut Object),
+) -> Result<ObjectId, CommandError> {
+    let new_id = copy_nodes(doc, tree, unit, place)?;
     // The copy of a unit the group turned keeps the original's own angle.
     let parent = match doc.get(new_id) {
         Some(o) => o.parent,
@@ -969,6 +991,7 @@ pub(crate) fn copy_unit(
 /// [`copy_unit`] without its note in the parent's `turned` list.
 fn copy_nodes(
     doc: &mut Document,
+    tree: Option<&Tree>,
     unit: ObjectId,
     place: &mut dyn FnMut(&mut Object),
 ) -> Result<ObjectId, CommandError> {
@@ -977,7 +1000,14 @@ fn copy_nodes(
         place(object_mut(doc, new_id)?);
         return Ok(new_id);
     }
-    let tree = doc.tree();
+    let built;
+    let tree = match tree {
+        Some(t) => t,
+        None => {
+            built = doc.tree();
+            &built
+        }
+    };
     let groups: Vec<GroupNode> = doc
         .groups
         .iter()

@@ -161,9 +161,10 @@ fn close(a: f64, b: f64, eps: f64) -> bool {
     (a - b).abs() <= eps
 }
 
-/// `inner` lies inside `outer` (float noise allowed).
+/// `inner` lies in `outer`, up to the fit tolerance (a box sized exactly
+/// for a frame may reach a hair past it).
 fn inside(inner: Rect, outer: Rect) -> bool {
-    let e = 1e-6;
+    let e = placement::FRAME_FIT_MM;
     inner.x0 >= outer.x0 - e
         && inner.y0 >= outer.y0 - e
         && inner.x1 <= outer.x1 + e
@@ -236,6 +237,34 @@ fn reordering_a_member_reflows_the_grid() {
     assert!(close(after[1], 20.0, ROW_EPS), "{after:?}");
     assert!(close(after[2], 45.0, ROW_EPS), "{after:?}");
     assert!(close(after[0], 70.0, ROW_EPS), "{after:?}");
+}
+
+#[test]
+fn a_frame_sized_exactly_for_n_imported_squares_holds_n() {
+    // 7 x 10 mm + 6 x 5 mm = 100 mm, though an imported 10 mm square is
+    // a hair wider than 10 mm.
+    for layout in [Layout::Pack, Layout::Grid] {
+        let d = dirs();
+        let mut s = session(&d);
+        let ids: Vec<u64> = (0..14)
+            .map(|k| rect(&mut s, "r", 200.0 + 15.0 * f64::from(k), 200.0, 10.0, 10.0))
+            .collect();
+        let frame = Rect::new(0.0, 0.0, 100.0, 25.0);
+        let g = auto(
+            &mut s,
+            &ids,
+            AutoArrange {
+                layout,
+                allow_turning: false,
+                ..AutoArrange::new(frame)
+            },
+        );
+        assert!(settings(&s, g).overflow.is_empty(), "{layout:?}");
+        for id in &ids {
+            let b = bounds(&s, *id);
+            assert!(inside(b, frame.inflate(1e-3, 1e-3)), "{layout:?} {b:?}");
+        }
+    }
 }
 
 #[test]
@@ -2093,12 +2122,18 @@ fn ungroup_keeps_members_in_place() {
     let d = dirs();
     let mut s = session(&d);
     let (g, ids) = small_group(&mut s, true);
+    // The frame is sized exactly for two members and a third one turned;
+    // the turned one turns back (checked below), the others stay.
+    let turned = settings(&s, g).turned;
+    assert_eq!(turned.len(), 1);
     let before: Vec<Rect> = ids.iter().map(|id| bounds(&s, *id)).collect();
     run(&mut s, "object.ungroup", json!({ "ids": [g] }));
     assert!(s.doc().document.group_node(ObjectId(g)).is_none());
     for (id, b) in ids.iter().zip(before) {
         assert_eq!(parent(&s, *id), None);
-        assert_eq!(bounds(&s, *id), b);
+        if !turned.contains(&ObjectId(*id)) {
+            assert_eq!(bounds(&s, *id), b);
+        }
     }
     // A member the group turned turns back to its own angle, in place.
     let (g, a, b) = turned_group(&mut s);

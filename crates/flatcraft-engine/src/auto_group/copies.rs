@@ -16,7 +16,7 @@ use kurbo::Rect;
 
 use super::layout::{Arranged, Member, arrange, grid_layout, pack_layout};
 use super::pass::{self, Prepared, Unit, touches, zone};
-use crate::commands::object::copy_unit;
+use crate::commands::object::copy_unit_in;
 use crate::cutgeom::Knife;
 use crate::offset::links::remap_copies;
 
@@ -301,50 +301,77 @@ pub(crate) fn counterparts(doc: &Document, g: ObjectId) -> Vec<Vec<ObjectId>> {
     out
 }
 
+/// What [`sync_count`] did.
+pub(crate) struct Synced {
+    /// The boxes of the copies it removed.
+    pub removed: Vec<Rect>,
+    /// True when it removed or added copies (the tree changed).
+    pub changed: bool,
+    /// The obstacles near the frame, when the count search looked for them
+    /// (empty when Arrange around others is off): the arrange that follows
+    /// uses them, since the copies made or removed are none of them.
+    pub obstacles: Option<Vec<Rect>>,
+}
+
 /// Makes Auto-copy group `g` hold the units it should: its set count, or
-/// as many as fit its frame. Removes the last copies in group order (never
-/// the source) with all their objects and nested groups, or adds copies of
-/// the source with `copy_unit`; each object of a copy is a linked copy of
-/// its counterpart in the source (an object of the source in no set gets
-/// a new one), and an outline in a copy follows its own sources. The new
-/// copies sit on the source; the arrange then places them. Returns the
-/// boxes of the removed copies. Changes nothing for any other group, and
-/// while the source is hidden or has no box.
-pub(crate) fn sync_count(doc: &mut Document, g: ObjectId, knife: Knife) -> Vec<Rect> {
-    let mut removed = Vec::new();
-    let Some(a) = doc.group_node(g).and_then(|n| n.auto_arrange.clone()) else {
-        return removed;
+/// as many as fit its frame. `tree` and `units` are those of `doc` now.
+/// Removes the last copies in group order (never the source) with all
+/// their objects and nested groups, or adds copies of the source with
+/// `copy_unit`; each object of a copy is a linked copy of its counterpart
+/// in the source (an object of the source in no set gets a new one), and
+/// an outline in a copy follows its own sources. The new copies sit on
+/// the source; the arrange then places them. Changes nothing for any
+/// other group, and while the source is hidden or has no box.
+pub(crate) fn sync_count(
+    doc: &mut Document,
+    g: ObjectId,
+    tree: &Tree,
+    units: &[Unit],
+    knife: Knife,
+) -> Synced {
+    let mut done = Synced {
+        removed: Vec::new(),
+        changed: false,
+        obstacles: None,
     };
-    let Some(c) = a.copies else {
-        return removed;
+    let Some(c) = doc
+        .group_node(g)
+        .and_then(|n| n.auto_arrange.as_ref())
+        .and_then(|a| a.copies)
+    else {
+        return done;
     };
-    let Some(member) = pass::source_member(doc, g, knife) else {
-        return removed;
+    let Some(member) = pass::source_member(doc, g, units, knife) else {
+        return done;
     };
-    let tree = doc.tree();
     let want = match c.count {
         Some(n) => n.clamp(1, MAX_AUTO_COPIES),
         None => {
+            let Some(a) = doc.group_node(g).and_then(|n| n.auto_arrange.as_ref()) else {
+                return done;
+            };
             let near = if a.around_others {
                 let inside: BTreeSet<ObjectId> = tree.leaves_of(g).into_iter().collect();
-                pass::obstacles_except(doc, &inside, knife, Some(zone(&a)))
+                pass::obstacles_except(doc, &inside, knife, Some(zone(a)))
             } else {
                 Vec::new()
             };
-            fill(&a, &member, &near).count
+            let count = fill(a, &member, &near).count;
+            done.obstacles = Some(near);
+            count
         }
     } as usize;
     let src = c.source;
-    let mut units = tree.children(Some(g));
+    let mut children = tree.children(Some(g));
     let mut gone_units: Vec<ObjectId> = Vec::new();
     let mut gone: BTreeSet<ObjectId> = BTreeSet::new();
-    while units.len() > want {
-        let Some(i) = units.iter().rposition(|u| *u != src) else {
+    while children.len() > want {
+        let Some(i) = children.iter().rposition(|u| *u != src) else {
             break;
         };
-        let u = units.remove(i);
+        let u = children.remove(i);
         let objects = tree.leaves_of(u);
-        removed.extend(pass::unit_box(doc, &objects, knife));
+        done.removed.extend(pass::unit_box(doc, &objects, knife));
         gone.extend(objects);
         gone_units.push(u);
     }
@@ -356,15 +383,18 @@ pub(crate) fn sync_count(doc: &mut Document, g: ObjectId, knife: Knife) -> Vec<R
             a.turned.retain(|c| !gone_units.contains(c));
             a.overflow.retain(|c| !gone_units.contains(c));
         }
+        done.changed = true;
     }
-    if units.len() < want {
-        add_copies(doc, &tree, src, want - units.len());
+    if children.len() < want {
+        add_copies(doc, tree, src, want - children.len());
+        done.changed = true;
     }
-    removed
+    done
 }
 
 /// Adds `n` copies of unit `src` in its group, each object linked with
-/// its counterpart in `src`.
+/// its counterpart in `src`. `tree` is the tree before the copies: the
+/// source's part of it stays the same, so it is built once, not per copy.
 fn add_copies(doc: &mut Document, tree: &Tree, src: ObjectId, n: usize) {
     let source = tree.leaves_of(src);
     // One new set per object of the source in no set yet; an outline
@@ -381,15 +411,14 @@ fn add_copies(doc: &mut Document, tree: &Tree, src: ObjectId, n: usize) {
         }
     }
     for _ in 0..n {
-        let Ok(copy) = copy_unit(doc, src, &mut |_| {}) else {
+        // A copy's objects go to the end of the document, in the order of
+        // the source's objects.
+        let start = doc.objects.len();
+        if copy_unit_in(doc, tree, src, &mut |_| {}).is_err() {
             debug_assert!(false, "the source comes from the document");
             break;
-        };
-        let copied = if doc.group_node(copy).is_some() {
-            doc.tree().leaves_of(copy)
-        } else {
-            vec![copy]
-        };
+        }
+        let copied = doc.objects[start..].iter().map(|o| o.id);
         let pairs: Vec<(ObjectId, ObjectId)> = source.iter().copied().zip(copied).collect();
         remap_copies(doc, &pairs);
     }

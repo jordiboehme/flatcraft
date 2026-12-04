@@ -4,7 +4,9 @@
 
 use flatcraft_core::document::ObjectId;
 use flatcraft_device::ProfileStore;
-use flatcraft_engine::auto_group::copies::{NOT_THIS_KIND, ONE_UNIT, TOO_MANY};
+use flatcraft_engine::auto_group::copies::{
+    ARRANGE_IN_COPY, COPY_IN_COPY, NOT_THIS_KIND, ONE_UNIT, ONLY_OWN, TOO_MANY,
+};
 use flatcraft_engine::auto_group::pass;
 use flatcraft_engine::commands::{arrange_bounds, knife_of};
 use flatcraft_engine::prefs::Preferences;
@@ -62,11 +64,10 @@ fn rect(s: &mut Session, name: &str, x: f64, y: f64, w: f64, h: f64) -> u64 {
     id
 }
 
-/// A frame for 7 x 3 copies of a 10 x 10 mm rectangle at the default
-/// spacing. Half a millimetre of slack: an imported rectangle's box is a
-/// hair over its size, so a frame of exactly 100 x 50 holds one column
-/// less.
-const FRAME: Rect = Rect::new(0.0, 0.0, 100.5, 50.5);
+/// A frame sized exactly for 7 x 3 copies of a 10 x 10 mm rectangle at
+/// the default spacing of 5 mm (an imported rectangle is a hair bigger:
+/// the fit tolerance takes it).
+const FRAME: Rect = Rect::new(0.0, 0.0, 100.0, 50.0);
 
 fn frame_json(f: Rect) -> Value {
     json!({ "x": f.x0, "y": f.y0, "w": f.width(), "h": f.height() })
@@ -140,8 +141,9 @@ fn unit_box(s: &Session, id: u64) -> Rect {
         .unwrap()
 }
 
+/// `inner` lies in `outer`, up to the fit tolerance.
 fn inside(inner: Rect, outer: Rect) -> bool {
-    let e = 1e-6;
+    let e = flatcraft_engine::placement::FRAME_FIT_MM;
     inner.x0 >= outer.x0 - e
         && inner.y0 >= outer.y0 - e
         && inner.x1 <= outer.x1 + e
@@ -174,8 +176,8 @@ fn a_frame_fills_with_linked_copies() {
     let frame = FRAME;
     let r = copy_group(&mut s, a, frame, None);
     let g = group_id(&r);
-    // The packer adds the spacing to each box and to the frame: 105.5 / 15
-    // = 7 across, 55.5 / 15 = 3 down.
+    // The packer adds the spacing to each box and to the frame: 105 / 15
+    // = 7 across, 55 / 15 = 3 down.
     assert_eq!(r["count"], 21);
     let m = members(&s, g);
     assert_eq!(m.len(), 21);
@@ -304,8 +306,9 @@ fn scaling_the_source_recounts_in_the_same_step() {
     let steps = undo_len(&s);
     run(&mut s, "object.scale", json!({ "ids": [a], "factor": 2.0 }));
     let new = members(&s, g);
-    // 25 x 25 cells: 105.5 / 25 = 4, 55.5 / 25 = 2.
+    // 25 x 25 cells: 105 / 25 = 4, 55 / 25 = 2.
     assert_eq!(new.len(), 8);
+    assert_eq!(new, old[..8], "the last copies go, the source stays");
     assert_eq!(undo_len(&s), steps + 1);
     assert!(settings(&s, g).overflow.is_empty());
     run(&mut s, "edit.undo", json!({}));
@@ -407,18 +410,38 @@ fn refused_sources() {
     let c = rect(&mut s, "c", 260.0, 200.0, 10.0, 10.0);
     let p = group_id(&run(&mut s, "object.group", json!({ "ids": [tp, c] })));
     refused(&mut s, json!({ "id": p, "frame": frame }), NOT_THIS_KIND);
-    // A member of an Auto-arrange group.
+    // A group that holds an outline whose source is outside it.
+    let h = rect(&mut s, "h", 280.0, 200.0, 10.0, 10.0);
+    let q = group_id(&run(&mut s, "object.group", json!({ "ids": [outline, h] })));
+    refused(&mut s, json!({ "id": q, "frame": frame }), NOT_THIS_KIND);
+    // A member of an Auto-arrange group, and the Auto-arrange group itself.
     let e = rect(&mut s, "e", 300.0, 300.0, 10.0, 10.0);
-    run(
+    let arrange = group_id(&run(
         &mut s,
         "group.auto_arrange",
         json!({ "ids": [e], "frame": { "x": 300.0, "y": 300.0, "w": 50.0, "h": 50.0 } }),
-    );
+    ));
     refused(
         &mut s,
         json!({ "id": e, "frame": frame }),
         "An Auto-copy group cannot go into an Auto-arrange group.",
     );
+    refused(
+        &mut s,
+        json!({ "id": arrange, "frame": frame }),
+        ARRANGE_IN_COPY,
+    );
+    // An Auto-copy group, and one of its copies.
+    let x = rect(&mut s, "x", 400.0, 400.0, 10.0, 10.0);
+    let copy = group_id(&copy_group(
+        &mut s,
+        x,
+        Rect::new(400.0, 400.0, 450.0, 450.0),
+        Some(2),
+    ));
+    let second = members(&s, copy)[1];
+    refused(&mut s, json!({ "id": copy, "frame": frame }), COPY_IN_COPY);
+    refused(&mut s, json!({ "id": second, "frame": frame }), ONLY_OWN);
     // Counts out of range.
     for count in [0, 501] {
         let steps = undo_len(&s);
@@ -432,13 +455,14 @@ fn refused_sources() {
         }
         assert_eq!(undo_len(&s), steps);
     }
-    assert!(
-        s.doc()
-            .document
-            .groups
-            .iter()
-            .all(|g| g.auto_arrange.as_ref().is_none_or(|a| a.copies.is_none()))
-    );
+    let copy_groups = s
+        .doc()
+        .document
+        .groups
+        .iter()
+        .filter(|g| g.auto_arrange.as_ref().is_some_and(|a| a.copies.is_some()))
+        .count();
+    assert_eq!(copy_groups, 1, "only the group made on purpose");
 }
 
 #[test]
@@ -552,4 +576,90 @@ fn two_groups_side_by_side_settle_and_reopen_the_same() {
         (members(&fresh, ga).len(), members(&fresh, gb).len()),
         counts
     );
+}
+
+#[test]
+fn a_group_with_its_own_outline_can_be_the_source() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let outline = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [a], "distance_mm": 1.0 }),
+    )["created"][0]
+        .as_u64()
+        .unwrap();
+    let p = group_id(&run(&mut s, "object.group", json!({ "ids": [a, outline] })));
+    let g = group_id(&copy_group(&mut s, p, FRAME, Some(3)));
+    let m = members(&s, g);
+    assert_eq!(m.len(), 3);
+    for unit in &m[1..] {
+        let objects = objects_of(&s, *unit);
+        assert_eq!(objects.len(), 2, "{unit}");
+        // The outline copy follows its own source copy.
+        let o = s.doc().document.get(ObjectId(objects[1])).unwrap();
+        let sources: Vec<u64> = o
+            .offset
+            .as_ref()
+            .expect("an outline")
+            .sources
+            .iter()
+            .map(|x| x.object.0)
+            .collect();
+        assert_eq!(sources, vec![objects[0]], "{unit}");
+        assert_eq!(link_group(&s, objects[0]), link_group(&s, a));
+    }
+}
+
+/// A session with a user plotter "blade" (the file output plotter with a
+/// blade offset of `blade` mm), written before the session starts.
+fn blade_session(d: &Dirs, blade: f64) -> Session {
+    let plotters = d.config.path().join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("blade.toml"),
+        format!(
+            "id = \"blade\"\nname = \"blade\"\ninherits = \"file-output-gpgl-cameo2\"\nblade_offset_mm = {blade:?}\n"
+        ),
+    )
+    .unwrap();
+    session(d)
+}
+
+#[test]
+fn a_whole_selected_group_stays_selected_when_a_preset_edit_adds_copies() {
+    let d = dirs();
+    let mut s = blade_session(&d, 0.25);
+    run(&mut s, "job.set_plotter", json!({ "id": "blade" }));
+    // A 20 x 10 mm rectangle with a 0.3 mm sliver 25 mm from its left: a
+    // 0.25 mm blade cuts the sliver (25 mm wide), a 0.9 mm blade does not
+    // (20 mm wide).
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="25mm" height="10mm" viewBox="0 0 25 10"><path d="M 0 0 H 20 V 10 H 0 Z M 24.7 2.5 H 25 V 7.5 H 24.7 Z"/></svg>"#;
+    let a = run(
+        &mut s,
+        "object.import_svg",
+        json!({ "svg": svg, "name": "a" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let r = run(
+        &mut s,
+        "group.auto_copy",
+        json!({ "id": a, "frame": { "x": 0.0, "y": 0.0, "w": 100.0, "h": 10.0 }, "allow_turning": false }),
+    );
+    let g = group_id(&r);
+    // 105 / 30 = 3.
+    assert_eq!(members(&s, g).len(), 3);
+    run(&mut s, "object.select", json!({ "ids": [g] }));
+    let mut p = s.profiles.plotter("blade").unwrap();
+    p.blade_offset_mm = 0.9;
+    s.profiles
+        .save_user_plotter(&p, "file-output-gpgl-cameo2")
+        .unwrap();
+    assert!(s.refresh_arrangements());
+    // 105 / 25 = 4.
+    assert_eq!(members(&s, g).len(), 4);
+    let sel: Vec<u64> = s.doc().selection.iter().map(|o| o.0).collect();
+    assert_eq!(sel, objects_of(&s, g));
 }

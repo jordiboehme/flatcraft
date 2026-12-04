@@ -163,12 +163,24 @@ fn prepare_units(
     knife: Knife,
     near: Option<Rect>,
 ) -> Prepared {
+    let obstacles = obstacles_in(doc, tree, g, knife, near);
+    prepare_with(doc, g, units, knife, obstacles)
+}
+
+/// [`prepare_units`] with the obstacles already found.
+fn prepare_with(
+    doc: &Document,
+    g: ObjectId,
+    units: &[Unit],
+    knife: Knife,
+    obstacles: Vec<Rect>,
+) -> Prepared {
     let turned: BTreeSet<ObjectId> = settings_of(doc, g)
         .map(|a| a.turned.iter().copied().collect())
         .unwrap_or_default();
     // An Auto-copy group's units are alike: the source's member, worked
     // out once, stands for every shown unit.
-    let members = match source_member_in(doc, g, units, &turned, knife) {
+    let members = match source_member(doc, g, units, knife) {
         Some(m) => units
             .iter()
             .filter(|u| counted(doc, &u.objects).is_some())
@@ -179,34 +191,23 @@ fn prepare_units(
             .filter_map(|u| member(doc, u, is_turned(u, &turned), knife))
             .collect(),
     };
-    Prepared {
-        members,
-        obstacles: obstacles_in(doc, tree, g, knife, near),
-    }
+    Prepared { members, obstacles }
 }
 
-/// The layout member of the source unit of Auto-copy group `g`: what
-/// every unit of the group takes. `None` for any other group, and when
-/// the source is hidden or has no box.
-pub(crate) fn source_member(doc: &Document, g: ObjectId, knife: Knife) -> Option<Member<ObjectId>> {
-    let a = settings_of(doc, g)?;
-    let turned: BTreeSet<ObjectId> = a.turned.iter().copied().collect();
-    let units = units_in(doc, &doc.tree(), g);
-    source_member_in(doc, g, &units, &turned, knife)
-}
-
-/// [`source_member`] with the units of `g` and its `turned` set already
-/// worked out.
-fn source_member_in(
+/// The layout member of the source unit of Auto-copy group `g` (whose
+/// `units` these are): what every unit of the group takes. `None` for any
+/// other group, and when the source is hidden or has no box.
+pub(crate) fn source_member(
     doc: &Document,
     g: ObjectId,
     units: &[Unit],
-    turned: &BTreeSet<ObjectId>,
     knife: Knife,
 ) -> Option<Member<ObjectId>> {
-    let source = settings_of(doc, g)?.copies.as_ref()?.source;
+    let a = settings_of(doc, g)?;
+    let source = a.copies.as_ref()?.source;
     let u = units.iter().find(|u| u.children.contains(&source))?;
-    member(doc, u, is_turned(u, turned), knife)
+    let turned = u.children.iter().any(|c| a.turned.contains(c));
+    member(doc, u, turned, knife)
 }
 
 /// True when the group turned unit `u` (one of its children is listed).
@@ -400,16 +401,25 @@ fn in_group_order(tree: &Tree, g: ObjectId, set: &BTreeSet<ObjectId>) -> Vec<Obj
 /// [`arrange_group`], and the boxes before and after of every unit it
 /// moved (only units that really moved).
 fn arrange_moving(doc: &mut Document, g: ObjectId, knife: Knife) -> (GroupArranged, Vec<Rect>) {
+    let mut tree = doc.tree();
+    let mut units = units_in(doc, &tree, g);
     // An Auto-copy group first gets the units it should hold; the boxes of
     // the copies it lost count as moved.
-    let removed = super::copies::sync_count(doc, g, knife);
-    let tree = doc.tree();
+    let synced = super::copies::sync_count(doc, g, &tree, &units, knife);
+    if synced.changed {
+        tree = doc.tree();
+        units = units_in(doc, &tree, g);
+    }
     let Some(settings) = settings_of(doc, g).cloned() else {
-        return (nothing(), removed);
+        return (nothing(), synced.removed);
     };
-    let units = units_in(doc, &tree, g);
     let was: BTreeSet<ObjectId> = settings.turned.iter().copied().collect();
-    let prepared = prepare_units(doc, &tree, g, &units, knife, Some(zone(&settings)));
+    // The obstacles near the frame, unless the count search found them:
+    // the change of the units does not change them.
+    let prepared = match synced.obstacles {
+        Some(obstacles) => prepare_with(doc, g, &units, knife, obstacles),
+        None => prepare_units(doc, &tree, g, &units, knife, Some(zone(&settings))),
+    };
     let arranged = layout::arrange(&settings, &prepared.members, &prepared.obstacles);
     // The group's own angle (and its parents') stays: the group turns a
     // unit, not itself, even when that unit is all it holds.
@@ -425,7 +435,7 @@ fn arrange_moving(doc: &mut Document, g: ObjectId, knife: Knife) -> (GroupArrang
             turned.extend(&u.children);
         }
     }
-    let mut moved = removed;
+    let mut moved = synced.removed;
     for place in &arranged.places {
         let Some(u) = unit_at.get(&place.key).map(|i| &units[*i]) else {
             continue;

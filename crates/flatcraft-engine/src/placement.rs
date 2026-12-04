@@ -208,6 +208,13 @@ pub fn pattern_centre(boxes: &[Rect]) -> Option<Point> {
 /// Slack when checking that a box fits the area.
 const FIT_EPS: f64 = 1e-9;
 
+/// How far a box may reach past the room it goes into and still fit, in
+/// [`pack`] and in the grid of an Auto-arrange or Auto-copy group, mm.
+/// Sizes carry float noise (an imported 10 mm square is 10.00000028 mm
+/// wide), and a frame sized exactly for N boxes must hold N. Far below
+/// the plotter's step of 0.05 mm.
+pub const FRAME_FIT_MM: f64 = 1e-3;
+
 /// The smallest width and height a box takes while packing, mm: a line
 /// with no height still takes a hair, so the next one does not land on it.
 const MIN_EXTENT: f64 = 1e-3;
@@ -747,6 +754,9 @@ fn skip_repeats() -> bool {
 /// The spacing is added to the right and bottom of every box (packed or
 /// obstacle) and of the area, so two boxes that touch after that are
 /// exactly `spacing` apart, and a box may still touch the area's edge.
+/// A box fits a free spot it is at most [`FRAME_FIT_MM`] too large for
+/// (float noise), so it may reach that far over the area's edge or into
+/// the spacing.
 pub fn pack<K: Copy + Ord>(
     items: &[PackItem<K>],
     obstacles: &[Rect],
@@ -803,7 +813,7 @@ pub fn pack<K: Copy + Ord>(
                 let size = grow(0.0, 0.0, w, h);
                 let (gw, gh) = (size.width(), size.height());
                 free.iter()
-                    .filter(|f| f.width() + FIT_EPS >= gw && f.height() + FIT_EPS >= gh)
+                    .filter(|f| f.width() + FRAME_FIT_MM >= gw && f.height() + FRAME_FIT_MM >= gh)
                     .map(|f| Point::new(f.x0, f.y0))
                     .min_by_key(|p| (snapped(p.y), snapped(p.x)))
                     .map(|p| (p, w, h))

@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use flatcraft_core::auto_arrange::{Across, AutoArrange, Down, Layout};
 use kurbo::{Rect, Size};
 
-use crate::placement::{GAP_EPS, PackItem, pack};
+use crate::placement::{FRAME_FIT_MM, GAP_EPS, PackItem, pack};
 
 /// One unit as the layout sees it. `size` is its box at its own angle
 /// (the angle without the group's turn), from the centred box, so the
@@ -248,7 +248,7 @@ impl<K> Grid<'_, K> {
         let mut sum = 0.0;
         while let Some(&i) = queue.front() {
             let w = self.width(i);
-            if sum + w + s * slots.len() as f64 > f.width() + GAP_EPS {
+            if sum + w + s * slots.len() as f64 > f.width() + FRAME_FIT_MM {
                 break;
             }
             sum += w;
@@ -361,7 +361,7 @@ impl<K> Grid<'_, K> {
                 slots.insert(j, Slot::Hole { w, h: hj });
             }
             blockers = near;
-            while self.run_width(&slots) > line_end - f.x0 + GAP_EPS {
+            while self.run_width(&slots) > line_end - f.x0 + FRAME_FIT_MM {
                 let Some(pos) = slots.iter().rposition(|s| matches!(s, Slot::Member(_))) else {
                     break;
                 };
@@ -411,7 +411,7 @@ impl<K> Grid<'_, K> {
         while !queue.is_empty() && made < MAX_ROWS {
             made += 1;
             let row = self.take_row(&mut queue, y, prev_gap, rows.is_empty(), &mut tail);
-            if row.bottom > f.y1 + GAP_EPS {
+            if row.bottom > f.y1 + FRAME_FIT_MM {
                 tail.extend(row.places.iter().map(|(i, _)| *i));
                 break;
             }
@@ -481,7 +481,7 @@ pub fn grid_layout<K: Copy + Ord>(
         obstacles,
     };
     let (wide, queue): (Vec<usize>, Vec<usize>) =
-        (0..members.len()).partition(|&i| members[i].size.width > frame.width() + GAP_EPS);
+        (0..members.len()).partition(|&i| members[i].size.width > frame.width() + FRAME_FIT_MM);
     let top = Plan {
         top: frame.y0,
         gap: spacing,
