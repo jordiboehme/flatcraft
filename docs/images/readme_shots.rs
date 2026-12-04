@@ -476,8 +476,9 @@ const FILM: [u32; 2] = [960, 600];
 /// one frame, taken once the window holds still (see [`steady`]), cropped
 /// to `crop` (screen points, the harness margin included). The frames go to
 /// `site/assets/shots/.frames/<slot>-<theme>/0000.png` and on (git-ignored);
-/// `cargo xtask readme-shots` turns each folder into `<slot>-<theme>.webp`
-/// and its last frame into the still `<slot>-<theme>.png`.
+/// `cargo xtask readme-shots` turns each folder into `<slot>-<theme>.webp`,
+/// its last frame into the still `<slot>-<theme>.png` and its first frame
+/// into `<slot>-<theme>-start.png`.
 struct Film {
     dir: std::path::PathBuf,
     crop: egui::Rect,

@@ -51,8 +51,9 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
   xtask turns each folder into `<slot>-<theme>.webp` with ffmpeg (`libwebp_anim`, 20 frames a
   second, looping, lossless: the flat colours pack smaller than lossy, and lossy leaves trails
   behind moving lines). The first frame is held 1 s and the last 1.5 s, so the loop reads. The last
-  frame becomes the still `<slot>-<theme>.png` for reduced motion, and the frames folder is
-  removed. Each WebP stays well under 1.5 MB. The WebPs are not quantized; the stills are, with the
+  frame becomes the still `<slot>-<theme>.png` for reduced motion, the first frame becomes
+  `<slot>-<theme>-start.png`, and the frames folder is removed. The page shows the first frame and
+  starts the film from it once the whole picture is on screen (`site/assets/js/site.js`). Each WebP stays well under 1.5 MB. The WebPs are not quantized; the stills are, with the
   recipe above.
 - The clock stands still (`with_clock`), so the time left and every "ago" stay the same.
 - The `knife-sim` film plays the simulation with the app's own playback. Its frames are no settled

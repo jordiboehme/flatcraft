@@ -183,7 +183,8 @@ fn ffmpeg_version() -> Result<()> {
 /// Each folder `<slot>-<theme>` of numbered frames (`0000.png` and on)
 /// becomes `<slot>-<theme>.webp` next to the folder of frames, looping,
 /// with the first and the last frame held; its last frame becomes the
-/// still `<slot>-<theme>.png` for reduced motion.
+/// still `<slot>-<theme>.png` for reduced motion, and its first frame
+/// `<slot>-<theme>-start.png`, which the page shows until the film plays.
 fn encode_animations(frames: &Path) -> Result<()> {
     let Ok(entries) = std::fs::read_dir(frames) else {
         return Ok(());
@@ -244,6 +245,11 @@ fn encode_animations(frames: &Path) -> Result<()> {
         }
         std::fs::copy(&last, shots.join(format!("{name}.png")))
             .with_context(|| format!("copy the still of {name}"))?;
+        std::fs::copy(
+            dir.join("0000.png"),
+            shots.join(format!("{name}-start.png")),
+        )
+        .with_context(|| format!("copy the first frame of {name}"))?;
         let size = std::fs::metadata(&webp)?.len();
         println!(
             "{}: {count} frames, {} kB",
