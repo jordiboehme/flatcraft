@@ -2677,6 +2677,19 @@ fn resizing_an_auto_copy_frame_previews_the_copies_and_counts() {
     assert_eq!(auto_groups(&s), vec![(g, live)]);
     assert!(is_auto_copy(&s, g));
     assert_eq!(units(&s, g).len() as u32, want.count);
+    // Every unit lands where its ghost was: unit i of the group at the
+    // place of index i.
+    let after = units(&s, g);
+    for p in &want.arranged.places {
+        let u = after[p.key as usize];
+        assert!(
+            near_rect(unit_box(&s, u), p.at, 1e-6),
+            "{} {:?} {:?}",
+            p.key,
+            unit_box(&s, u),
+            p.at
+        );
+    }
     assert_eq!(snap(&mut h).copy_badge, None);
     assert!(!common::painted_texts(&h).contains(&badge));
 }
