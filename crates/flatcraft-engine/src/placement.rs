@@ -710,13 +710,34 @@ impl PackOrder {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The orders [`pack`] packed on this thread (skipped ones not counted).
+    pub(crate) static PACK_ORDER_RUNS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// False turns the skip of repeated orders off, to compare against.
+    static SKIP_REPEATS: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+}
+
+/// True when [`pack`] skips an order that sorts the items like an earlier
+/// one (always, outside tests).
+#[cfg(not(test))]
+fn skip_repeats() -> bool {
+    true
+}
+
+#[cfg(test)]
+fn skip_repeats() -> bool {
+    SKIP_REPEATS.with(std::cell::Cell::get)
+}
+
 /// Packs `items` into `area` around the fixed `obstacles`: a max-rects
 /// packer on bounding boxes. It packs in each of the [`PACK_ORDERS`]
 /// (ties by key) and keeps the run with the fewest items left over, then
 /// the lowest bottom, then the smallest right, then the earliest order
 /// (all compared on the [`SNAP_MM`] grid). Each item goes to the free spot
 /// nearest the top of the area, then nearest its left (of equal spots the
-/// first free rect wins). An item that may turn is tried both ways; the
+/// first free rect wins). An order that sorts the items exactly like an
+/// earlier one is not packed again: its run would be the same. An item that may turn is tried both ways; the
 /// turned shape wins only when its spot is strictly nearer the top, or as
 /// high and strictly nearer the left. Packed boxes keep `spacing` mm from
 /// each other and from every obstacle; size never changes.
@@ -747,6 +768,10 @@ pub fn pack<K: Copy + Ord>(
         }
     }
     let mut best: Option<((usize, i64, i64), Packing<K>)> = None;
+    // The key lists of the orders already packed: an order that sorts the
+    // items the same way packs the same run, which can never be strictly
+    // better, so it is skipped (identical boxes pack once, not four times).
+    let mut packed: Vec<Vec<K>> = Vec::new();
     for order in PACK_ORDERS {
         let mut sorted: Vec<PackItem<K>> = items.to_vec();
         sorted.sort_by(|a, b| {
@@ -755,6 +780,13 @@ pub fn pack<K: Copy + Ord>(
                 .cmp(&order.key(a.bounds))
                 .then(a.key.cmp(&b.key))
         });
+        let keys: Vec<K> = sorted.iter().map(|i| i.key).collect();
+        if skip_repeats() && packed.contains(&keys) {
+            continue;
+        }
+        packed.push(keys);
+        #[cfg(test)]
+        PACK_ORDER_RUNS.with(|c| c.set(c.get() + 1));
         let mut free = start.clone();
         let mut run = Packing {
             placed: Vec::new(),
@@ -1104,6 +1136,51 @@ pub fn beside_boxes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pack_runs(items: &[PackItem<u32>], skip: bool) -> (Packing<u32>, u64) {
+        SKIP_REPEATS.with(|c| c.set(skip));
+        let before = PACK_ORDER_RUNS.with(std::cell::Cell::get);
+        let area = Rect::new(0.0, 0.0, 100.0, 100.0);
+        let p = pack(items, &[Rect::new(40.0, 40.0, 60.0, 60.0)], area, 2.0);
+        SKIP_REPEATS.with(|c| c.set(true));
+        (p, PACK_ORDER_RUNS.with(std::cell::Cell::get) - before)
+    }
+
+    fn items(sizes: &[(f64, f64)]) -> Vec<PackItem<u32>> {
+        sizes
+            .iter()
+            .enumerate()
+            .map(|(k, &(w, h))| PackItem {
+                key: k as u32,
+                bounds: Rect::new(0.0, 0.0, w, h),
+                turned: Some(Vec2::new(h, w)),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn identical_items_pack_in_one_order() {
+        let same = items(&[(10.0, 10.0); 50]);
+        let (skipped, runs) = pack_runs(&same, true);
+        assert_eq!(runs, 1);
+        let (full, all_runs) = pack_runs(&same, false);
+        assert_eq!(all_runs, 4);
+        assert_eq!(skipped, full);
+    }
+
+    #[test]
+    fn mixed_items_still_try_every_order() {
+        // Tallest A C D B, Widest B D C A, Largest D C A B, Longest B A D C.
+        let mixed = items(&[(4.0, 12.0), (14.0, 3.0), (8.0, 8.0), (11.0, 7.0)]);
+        let (skipped, runs) = pack_runs(&mixed, true);
+        assert_eq!(runs, 4);
+        assert_eq!(skipped, pack_runs(&mixed, false).0);
+        // Tallest and Largest sort these three alike (5x30, 10x10, 20x5).
+        let three = items(&[(10.0, 10.0), (20.0, 5.0), (5.0, 30.0)]);
+        let (skipped, runs) = pack_runs(&three, true);
+        assert_eq!(runs, 3);
+        assert_eq!(skipped, pack_runs(&three, false).0);
+    }
 
     fn close(a: Point, b: Point) -> bool {
         (a - b).hypot() < 1e-9

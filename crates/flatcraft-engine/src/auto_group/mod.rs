@@ -4,6 +4,7 @@
 //! change of a document; this module also holds the texts the
 //! commands and the window share.
 
+pub mod copies;
 pub mod layout;
 pub mod pass;
 

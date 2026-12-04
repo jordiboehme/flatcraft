@@ -475,13 +475,13 @@ pub(crate) fn same_settings(a: &AutoArrange, b: &AutoArrange) -> bool {
 }
 
 /// True when closed rectangles `a` and `b` meet (touching counts).
-fn touches(a: Rect, b: Rect) -> bool {
+pub(crate) fn touches(a: Rect, b: Rect) -> bool {
     a.x0 <= b.x1 && b.x0 <= a.x1 && a.y0 <= b.y1 && b.y0 <= a.y1
 }
 
 /// The frame of `a` grown by its spacing: the zone in which an outside
 /// box can change its layout.
-fn zone(a: &AutoArrange) -> Rect {
+pub(crate) fn zone(a: &AutoArrange) -> Rect {
     a.frame.inflate(a.spacing_mm, a.spacing_mm)
 }
 
