@@ -7,7 +7,7 @@
 //! member and the obstacles near the frame. It never depends on the count
 //! the group had before.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use flatcraft_core::auto_arrange::{AutoArrange, AutoCopies, Layout, MAX_AUTO_COPIES};
 use flatcraft_core::document::{Document, Object, ObjectId};
@@ -15,9 +15,9 @@ use flatcraft_core::nodes::Tree;
 use kurbo::Rect;
 
 use super::layout::{Arranged, Member, arrange, grid_layout, pack_layout};
-use super::pass::{self, PLACE_EPS_MM, Prepared, Unit, touches, zone};
-use crate::commands::normalize_deg;
+use super::pass::{self, Prepared, Unit, touches, zone};
 use crate::commands::object::copy_unit_in;
+use crate::commands::{normalize_deg, placed_bounds_or_center};
 use crate::cutgeom::Knife;
 use crate::offset::links::remap_copies;
 use crate::placement::AUTO_TURN_DEG;
@@ -50,6 +50,12 @@ pub const NOT_THIS_KIND: &str = "Test patterns and outlines cannot be copied thi
 
 /// Why an Auto-copy group cannot be the source of another one.
 pub const COPY_IN_COPY: &str = "An Auto-copy group cannot go into another Auto-copy group.";
+
+/// Why a group that holds linked copies of each other cannot be the
+/// source of an Auto-copy group: every copy keeps one set per object of
+/// the source, so two objects of one set would turn and hide as one.
+pub const LINKED_TWINS: &str =
+    "This group holds linked copies of each other. Unlink them first, or copy a single object.";
 
 /// Why an Auto-arrange group cannot be the source of an Auto-copy group.
 pub const ARRANGE_IN_COPY: &str = "An Auto-arrange group cannot go into an Auto-copy group.";
@@ -232,8 +238,9 @@ pub fn prepare_source(doc: &Document, source: ObjectId, knife: Knife) -> Option<
 /// Why `unit` (an object or a group) cannot be the source of an Auto-copy
 /// group, or `None` when it can: a test pattern, an outline on its own, a
 /// group that holds a test pattern or an outline with a source outside it
-/// ([`NOT_THIS_KIND`]), and a group that is or holds an Auto-copy or
-/// Auto-arrange group.
+/// ([`NOT_THIS_KIND`]), a group that is or holds an Auto-copy or
+/// Auto-arrange group, and a group that holds two linked copies of each
+/// other ([`LINKED_TWINS`]).
 pub fn source_refusal(doc: &Document, unit: ObjectId) -> Option<&'static str> {
     let tree = doc.tree();
     let held = |copy: bool| {
@@ -257,7 +264,15 @@ pub fn source_refusal(doc: &Document, unit: ObjectId) -> Option<&'static str> {
                 .as_ref()
                 .is_some_and(|f| f.sources.iter().any(|s| !objects.contains(&s.object)))
     });
-    wrong.then_some(NOT_THIS_KIND)
+    if wrong {
+        return Some(NOT_THIS_KIND);
+    }
+    let mut sets = BTreeSet::new();
+    let twins = objects
+        .iter()
+        .filter_map(|id| doc.get(*id)?.link_group)
+        .any(|set| !sets.insert(set));
+    twins.then_some(LINKED_TWINS)
 }
 
 /// True when "as many as fit" stopped at [`MAX_AUTO_COPIES`]: no count is
@@ -270,8 +285,18 @@ pub fn filled_to_limit(a: &AutoArrange, members: usize) -> bool {
 /// copies (`link_group`): each list in group order with the source's
 /// object first. An object in no set is a list of its own. The lists come
 /// in the order of their first object.
+#[cfg(test)]
 pub(crate) fn counterparts(doc: &Document, g: ObjectId) -> Vec<Vec<ObjectId>> {
-    let tree = doc.tree();
+    counterparts_in(doc, &doc.tree(), &positions(doc), g)
+}
+
+/// [`counterparts`] with the tree of `doc` and its [`positions`].
+fn counterparts_in(
+    doc: &Document,
+    tree: &Tree,
+    at: &HashMap<ObjectId, usize>,
+    g: ObjectId,
+) -> Vec<Vec<ObjectId>> {
     let source = doc
         .group_node(g)
         .and_then(|n| n.auto_arrange.as_ref())
@@ -283,20 +308,30 @@ pub(crate) fn counterparts(doc: &Document, g: ObjectId) -> Vec<Vec<ObjectId>> {
         .into_iter()
         .filter(|l| !source.contains(l));
     let mut out: Vec<Vec<ObjectId>> = Vec::new();
-    let mut at: BTreeMap<u64, usize> = BTreeMap::new();
+    let mut set_at: BTreeMap<u64, usize> = BTreeMap::new();
     for id in source.iter().copied().chain(rest) {
-        let set = doc.get(id).and_then(|o| o.link_group);
-        match set.and_then(|s| at.get(&s.0)) {
+        let set = at.get(&id).and_then(|i| doc.objects[*i].link_group);
+        match set.and_then(|s| set_at.get(&s.0)) {
             Some(&i) => out[i].push(id),
             None => {
                 if let Some(s) = set {
-                    at.insert(s.0, out.len());
+                    set_at.insert(s.0, out.len());
                 }
                 out.push(vec![id]);
             }
         }
     }
     out
+}
+
+/// Where each object of `doc` sits in `doc.objects`: one look-up table
+/// instead of a scan per id.
+fn positions(doc: &Document) -> HashMap<ObjectId, usize> {
+    doc.objects
+        .iter()
+        .enumerate()
+        .map(|(i, o)| (o.id, i))
+        .collect()
 }
 
 /// What [`sync_count`] did.
@@ -426,6 +461,10 @@ fn add_copies(doc: &mut Document, tree: &Tree, src: ObjectId, n: usize) {
 /// turn back), degrees.
 const ANGLE_EPS_DEG: f64 = 1e-9;
 
+/// Moves closer than this are the same, mm (float noise of boxes worked
+/// out before and after a change).
+const MOVE_EPS_MM: f64 = 1e-6;
+
 /// True when `doc` has an Auto-copy group.
 pub(crate) fn has_copies(doc: &Document) -> bool {
     doc.groups
@@ -442,10 +481,13 @@ fn copy_groups(doc: &Document) -> Vec<ObjectId> {
         .collect()
 }
 
-/// The objects of Auto-copy group `g` of `doc` whose unit the group turned
-/// by a quarter turn, and every other object of `g`, as one map: true for
-/// the turned ones.
-fn quarter_turned(doc: &Document, tree: &Tree, g: ObjectId) -> BTreeMap<ObjectId, bool> {
+/// Each object of Auto-copy group `g` of `doc` with its unit (a child of
+/// `g`) and whether the group turned that unit by a quarter turn.
+fn units_of_objects(
+    doc: &Document,
+    tree: &Tree,
+    g: ObjectId,
+) -> BTreeMap<ObjectId, (ObjectId, bool)> {
     let turned: BTreeSet<ObjectId> = doc
         .group_node(g)
         .and_then(|n| n.auto_arrange.as_ref())
@@ -455,7 +497,7 @@ fn quarter_turned(doc: &Document, tree: &Tree, g: ObjectId) -> BTreeMap<ObjectId
         .into_iter()
         .flat_map(|u| {
             let t = turned.contains(&u);
-            tree.leaves_of(u).into_iter().map(move |o| (o, t))
+            tree.leaves_of(u).into_iter().map(move |o| (o, (u, t)))
         })
         .collect()
 }
@@ -471,14 +513,13 @@ struct Pose {
 }
 
 impl Pose {
-    fn of(doc: &Document, id: ObjectId, turned: bool) -> Option<Pose> {
-        let o = doc.get(id)?;
+    fn of(o: &Object, turned: bool) -> Pose {
         let quarter = if turned { AUTO_TURN_DEG } else { 0.0 };
-        Some(Pose {
+        Pose {
             angle: normalize_deg(o.transform.rotation_deg - quarter),
             mirror: o.transform.mirror,
             visible: o.visible,
-        })
+        }
     }
 
     fn same(self, other: Pose) -> bool {
@@ -489,58 +530,127 @@ impl Pose {
     }
 }
 
+/// The centre of what is cut of `o`, as a mirror keeps it in place.
+fn box_centre(o: &Object, knife: Knife) -> kurbo::Point {
+    placed_bounds_or_center(o, knife).center()
+}
+
+/// The placed top-left of the page frame of `o`: the point a new
+/// geometry (retrace, reload, relink) keeps in place.
+fn anchor_point(o: &Object) -> kurbo::Point {
+    o.transform.affine(o.local_bounds) * o.anchor_frame().origin()
+}
+
+/// True when the own look of an object changed from `b` to `a`: its
+/// angle, mirror, scale or geometry frame.
+fn new_look(b: &Object, a: &Object) -> bool {
+    let (tb, ta) = (b.transform, a.transform);
+    tb.rotation_deg != ta.rotation_deg
+        || tb.mirror != ta.mirror
+        || tb.scale_x != ta.scale_x
+        || tb.scale_y != ta.scale_y
+        || b.local_bounds != a.local_bounds
+        || b.frame != a.frame
+}
+
+fn close_to(a: kurbo::Vec2, b: kurbo::Vec2) -> bool {
+    (a - b).hypot() <= MOVE_EPS_MM
+}
+
+/// True when the object that changed from `b` to `a` kept the centre of
+/// its cut box in its unit (as a mirror across its own box does) rather
+/// than its centre: its box moved with `unit_move`, the move of the
+/// unit's other objects, and its centre did not.
+fn kept_box(b: &Object, a: &Object, unit_move: kurbo::Vec2, knife: Knife) -> bool {
+    let centre = a.transform.center_mm - b.transform.center_mm;
+    let boxed = box_centre(a, knife) - box_centre(b, knife);
+    !close_to(centre, unit_move) && close_to(boxed, unit_move)
+}
+
 /// Keeps the units of every Auto-copy group of `doc` alike after a change
-/// from `before`. Per set of linked copies ([`counterparts`]), the lead is
-/// the first object whose own angle (its rotation without the group's
-/// quarter turn), mirror or visible flag changed from `before`, else the
-/// source's object. Every other object of the set takes the lead's own
-/// angle (plus its own unit's quarter turn), mirror and visible flag,
-/// about its own centre. Places stay: the arrange that follows places the
-/// units.
-pub(crate) fn sync_units(doc: &mut Document, before: &Document, _knife: Knife) {
+/// from `before`. Per set of linked copies (see [`counterparts`]), the
+/// lead is the first object whose own angle (its rotation without the
+/// group's quarter turn), mirror or visible flag changed from `before`,
+/// else the source's object. Every other object of the set takes the
+/// lead's own angle (plus its own unit's quarter turn), mirror and visible
+/// flag about its own centre; when the lead kept its cut box in place
+/// instead (a mirror does), each keeps its own cut box in place too. So
+/// the objects of every unit keep the same places against each other.
+/// The arrange that follows places the units.
+pub(crate) fn sync_units(doc: &mut Document, before: &Document, knife: Knife) {
     let groups = copy_groups(doc);
     if groups.is_empty() {
         return;
     }
     let (tree, btree) = (doc.tree(), before.tree());
+    let (at, bat) = (positions(doc), positions(before));
     for g in groups {
-        let now = quarter_turned(doc, &tree, g);
+        let now = units_of_objects(doc, &tree, g);
         let was = if btree.is_auto_copy(g) {
-            quarter_turned(before, &btree, g)
+            units_of_objects(before, &btree, g)
         } else {
             BTreeMap::new()
         };
-        for set in counterparts(doc, g) {
+        // The objects of each unit now, for the move of a lead's unit.
+        let mut unit_objects: BTreeMap<ObjectId, Vec<ObjectId>> = BTreeMap::new();
+        for (o, (u, _)) in &now {
+            unit_objects.entry(*u).or_default().push(*o);
+        }
+        let pair = |id: &ObjectId| -> Option<(&Object, &Object)> {
+            Some((&before.objects[*bat.get(id)?], &doc.objects[*at.get(id)?]))
+        };
+        let mut writes: Vec<(ObjectId, Pose, bool)> = Vec::new();
+        for set in counterparts_in(doc, &tree, &at, g) {
             if set.len() < 2 {
                 continue;
             }
-            let changed = |id: &ObjectId| {
-                let (Some(t), Some(bt)) = (now.get(id), was.get(id)) else {
+            let changed = |id: &&ObjectId| {
+                let (Some((_, t)), Some((_, bt)), Some((b, a))) =
+                    (now.get(id), was.get(id), pair(id))
+                else {
                     return false;
                 };
-                match (Pose::of(doc, *id, *t), Pose::of(before, *id, *bt)) {
-                    (Some(p), Some(b)) => !p.same(b),
-                    _ => false,
-                }
+                !Pose::of(a, *t).same(Pose::of(b, *bt))
             };
-            let lead = set.iter().find(|id| changed(id)).unwrap_or(&set[0]);
-            let Some(want) = Pose::of(doc, *lead, now.get(lead).copied().unwrap_or(false)) else {
+            let lead = set.iter().find(changed).unwrap_or(&set[0]);
+            let Some(&(lead_unit, lead_turned)) = now.get(lead) else {
                 continue;
             };
+            let want = Pose::of(&doc.objects[at[lead]], lead_turned);
+            // How the lead's unit moved: the move of another of its
+            // objects that was there before.
+            let unit_move = unit_objects
+                .get(&lead_unit)
+                .into_iter()
+                .flatten()
+                .filter(|o| *o != lead)
+                .find_map(&pair)
+                .map(|(b, a)| a.transform.center_mm - b.transform.center_mm);
+            let keep_box = match (unit_move, pair(lead)) {
+                (Some(m), Some((b, a))) => kept_box(b, a, m, knife),
+                _ => false,
+            };
             for id in &set {
-                let turned = now.get(id).copied().unwrap_or(false);
-                let Some(has) = Pose::of(doc, *id, turned) else {
+                let turned = now.get(id).is_some_and(|(_, t)| *t);
+                let Some(&i) = at.get(id) else {
                     continue;
                 };
-                if has.same(want) {
-                    continue;
+                if !Pose::of(&doc.objects[i], turned).same(want) {
+                    writes.push((*id, want, keep_box));
                 }
-                let quarter = if turned { AUTO_TURN_DEG } else { 0.0 };
-                if let Some(o) = doc.get_mut(*id) {
-                    o.transform.rotation_deg = normalize_deg(want.angle + quarter);
-                    o.transform.mirror = want.mirror;
-                    o.visible = want.visible;
-                }
+            }
+        }
+        for (id, want, keep_box) in writes {
+            let turned = now.get(&id).is_some_and(|(_, t)| *t);
+            let o = &mut doc.objects[at[&id]];
+            let old = keep_box.then(|| box_centre(o, knife));
+            let quarter = if turned { AUTO_TURN_DEG } else { 0.0 };
+            o.transform.rotation_deg = normalize_deg(want.angle + quarter);
+            o.transform.mirror = want.mirror;
+            o.visible = want.visible;
+            if let Some(old) = old {
+                let d = old - box_centre(o, knife);
+                o.transform.center_mm += d;
             }
         }
     }
@@ -551,7 +661,8 @@ pub(crate) fn sync_units(doc: &mut Document, before: &Document, _knife: Knife) {
 /// and holds only copies of its own object. A change of the frame, the
 /// count or a setting (`group.set_auto_copy`, a whole-group scale) and a
 /// group made or gone are the group's own and never refused; the source
-/// falling to another unit does not count as a setting.
+/// falling to another unit does not count as a setting. `knife` measures
+/// cut boxes.
 ///
 /// In order, for each such group:
 /// - an object of it deleted, or the source no longer one of its units:
@@ -561,14 +672,19 @@ pub(crate) fn sync_units(doc: &mut Document, before: &Document, _knife: Knife) {
 ///   is allowed: the group refills): [`COPIES_SELF`];
 /// - in a unit that stayed, an object gone from it ([`COPIES_SELF`]) or
 ///   new in it ([`ONLY_OWN`]), an object whose set of linked copies
-///   changed ([`LINKS_STAY`]), and in a unit of several objects, one
-///   whose centre moved against the unit's first object ([`UNIT_SHAPE`]).
-pub(crate) fn guard(before: &Document, doc: &Document) -> Result<(), &'static str> {
+///   changed ([`LINKS_STAY`]);
+/// - in a unit of several objects ([`UNIT_SHAPE`]): two or more objects
+///   with a new look (angle, mirror, scale or geometry frame), objects
+///   without one that did not move alike, or the one with a new look
+///   moved against them other than about its centre, its cut box centre
+///   or its page frame's corner (a turn, a mirror, a retrace or reload).
+pub(crate) fn guard(before: &Document, doc: &Document, knife: Knife) -> Result<(), &'static str> {
     let groups = copy_groups(before);
     if groups.is_empty() {
         return Ok(());
     }
     let (tree, btree) = (doc.tree(), before.tree());
+    let (at, bat) = (positions(doc), positions(before));
     for g in groups {
         let (Some(b), Some(a)) = (
             before.group_node(g).and_then(|n| n.auto_arrange.as_ref()),
@@ -595,7 +711,7 @@ pub(crate) fn guard(before: &Document, doc: &Document) -> Result<(), &'static st
             continue;
         }
         let units_b: BTreeSet<ObjectId> = btree.children(Some(g)).into_iter().collect();
-        let deleted = btree.leaves_of(g).into_iter().any(|o| doc.get(o).is_none());
+        let deleted = btree.leaves_of(g).into_iter().any(|o| !at.contains_key(&o));
         if deleted || !units_a.contains(&bc.source) {
             return Err(COPIES_SELF);
         }
@@ -618,26 +734,42 @@ pub(crate) fn guard(before: &Document, doc: &Document) -> Result<(), &'static st
             }
             let pairs: Vec<(&Object, &Object)> = was
                 .iter()
-                .filter_map(|id| Some((before.get(*id)?, doc.get(*id)?)))
+                .filter_map(|id| Some((&before.objects[*bat.get(id)?], &doc.objects[*at.get(id)?])))
                 .collect();
             if pairs.iter().any(|(o, n)| o.link_group != n.link_group) {
                 return Err(LINKS_STAY);
             }
-            // Against the unit's first object in `before`, by id: a change
-            // of order inside the unit moves nothing.
-            if let [(b0, a0), rest @ ..] = pairs.as_slice() {
-                let (cb, ca) = (b0.transform.center_mm, a0.transform.center_mm);
-                let moved = rest.iter().any(|(o, n)| {
-                    let d = (n.transform.center_mm - ca) - (o.transform.center_mm - cb);
-                    d.hypot() > PLACE_EPS_MM
-                });
-                if moved {
-                    return Err(UNIT_SHAPE);
-                }
+            if pairs.len() >= 2 && !moved_as_one(&pairs, knife) {
+                return Err(UNIT_SHAPE);
             }
         }
     }
     Ok(())
+}
+
+/// True when the objects of one unit (before and after, in the order of
+/// `before`) still lie the same against each other: at most one has a new
+/// look, the others moved alike, and that one kept its centre, its cut
+/// box centre or its page frame's corner where they moved it.
+fn moved_as_one(pairs: &[(&Object, &Object)], knife: Knife) -> bool {
+    let (changed, still): (Vec<_>, Vec<_>) = pairs.iter().partition(|(b, a)| new_look(b, a));
+    let centre_move = |(b, a): &(&Object, &Object)| a.transform.center_mm - b.transform.center_mm;
+    let [first, rest @ ..] = still.as_slice() else {
+        return false;
+    };
+    let unit_move = centre_move(first);
+    if rest.iter().any(|p| !close_to(centre_move(p), unit_move)) {
+        return false;
+    }
+    match changed.as_slice() {
+        [] => true,
+        [(b, a)] => {
+            close_to(centre_move(&(b, a)), unit_move)
+                || close_to(anchor_point(a) - anchor_point(b), unit_move)
+                || close_to(box_centre(a, knife) - box_centre(b, knife), unit_move)
+        }
+        _ => false,
+    }
 }
 
 /// Each Auto-copy group of `doc` whose objects `selection` holds all, with
@@ -646,11 +778,7 @@ pub(crate) fn whole_selected(
     doc: &Document,
     selection: &BTreeSet<ObjectId>,
 ) -> Vec<(ObjectId, Vec<ObjectId>)> {
-    let any = doc
-        .groups
-        .iter()
-        .any(|g| g.auto_arrange.as_ref().is_some_and(|a| a.copies.is_some()));
-    if !any || selection.is_empty() {
+    if selection.is_empty() || !has_copies(doc) {
         return Vec::new();
     }
     let tree = doc.tree();

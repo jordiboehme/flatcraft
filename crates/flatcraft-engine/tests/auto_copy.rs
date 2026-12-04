@@ -5,8 +5,8 @@
 use flatcraft_core::document::ObjectId;
 use flatcraft_device::ProfileStore;
 use flatcraft_engine::auto_group::copies::{
-    ARRANGE_IN_COPY, COPIES_SELF, COPY_IN_COPY, LINKS_STAY, NOT_THIS_KIND, ONE_UNIT, ONLY_OWN,
-    TOO_MANY, UNIT_SHAPE,
+    ARRANGE_IN_COPY, COPIES_SELF, COPY_IN_COPY, LINKED_TWINS, LINKS_STAY, NOT_THIS_KIND, ONE_UNIT,
+    ONLY_OWN, TOO_MANY, UNIT_SHAPE,
 };
 use flatcraft_engine::auto_group::pass;
 use flatcraft_engine::commands::{arrange_bounds, knife_of};
@@ -1300,4 +1300,289 @@ fn ungroup_leaves_linked_copies() {
         assert_eq!(link_group(&s, id), set, "{id}");
         assert_eq!(s.doc().document.tree().parent(ObjectId(id)), None);
     }
+}
+
+/// The box of what is cut of object `id`.
+fn cut_box(s: &Session, id: u64) -> Rect {
+    arrange_bounds(s.doc().document.get(ObjectId(id)).unwrap(), knife_of(s)).unwrap()
+}
+
+/// A group source of `a` (the object given) and a 5 x 5 `b` to its right,
+/// copied into `FRAME` without turning: (group, b).
+fn copies_with(s: &mut Session, a: u64) -> (u64, u64) {
+    let b = rect(s, "b", 230.0, 200.0, 5.0, 5.0);
+    let p = group_id(&run(s, "object.group", json!({ "ids": [a, b] })));
+    let g = group_id(&run(
+        s,
+        "group.auto_copy",
+        json!({ "id": p, "frame": frame_json(FRAME), "allow_turning": false }),
+    ));
+    (g, b)
+}
+
+/// How `of` lies against `from` in every unit of `g`: the centre of the
+/// cut box of `of`'s counterpart minus the centre of `from`'s.
+fn offsets(s: &Session, g: u64, of: u64, from: u64) -> Vec<kurbo::Vec2> {
+    members(s, g)
+        .into_iter()
+        .map(|u| {
+            cut_box(s, counterpart(s, u, of)).center()
+                - cut_box(s, counterpart(s, u, from)).center()
+        })
+        .collect()
+}
+
+fn all_alike(v: &[kurbo::Vec2]) -> bool {
+    v.iter().all(|o| (*o - v[0]).hypot() < 1e-6)
+}
+
+#[test]
+fn reloading_an_object_of_a_group_source_changes_every_copy() {
+    let d = dirs();
+    let mut s = session(&d);
+    let file = d.out.path().join("a.svg");
+    let svg = |x: f64, w: f64| {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 20 20"><path d="M {x} {x} h {w} v {w} h -{w} Z"/></svg>"#
+        )
+    };
+    std::fs::write(&file, svg(0.0, 10.0)).unwrap();
+    let a = run(&mut s, "object.import", json!({ "path": file }))["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [a], "x_mm": 200.0, "y_mm": 200.0 }),
+    );
+    let (g, b) = copies_with(&mut s, a);
+    assert!(members(&s, g).len() >= 3);
+    // The square moves 2 mm into its page and grows to 12 mm.
+    std::fs::write(&file, svg(2.0, 12.0)).unwrap();
+    let f = std::fs::File::options().write(true).open(&file).unwrap();
+    f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+        .unwrap();
+    let steps = undo_len(&s);
+    run(&mut s, "object.reload", json!({ "ids": [a] }));
+    assert_eq!(undo_len(&s), steps + 1);
+    let m = members(&s, g);
+    assert!(m.len() >= 3, "{m:?}");
+    for u in &m {
+        let size = cut_box(&s, counterpart(&s, *u, a)).size();
+        assert!((size.width - 12.0).abs() < 0.01, "{u}: {size:?}");
+    }
+    assert!(
+        all_alike(&offsets(&s, g, a, b)),
+        "{:?}",
+        offsets(&s, g, a, b)
+    );
+}
+
+#[test]
+fn mirroring_an_object_with_an_off_centre_box_in_a_group_copy() {
+    let d = dirs();
+    let mut s = blade_session(&d, 0.9);
+    run(&mut s, "job.set_plotter", json!({ "id": "blade" }));
+    // A 20 x 10 mm rectangle with a 0.3 mm sliver 25 mm from its left,
+    // too thin for a 0.9 mm blade: the cut box sits left of the centre.
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="25mm" height="10mm" viewBox="0 0 25 10"><path d="M 0 0 H 20 V 10 H 0 Z M 24.7 2.5 H 25 V 7.5 H 24.7 Z"/></svg>"#;
+    let a = run(
+        &mut s,
+        "object.import_svg",
+        json!({ "svg": svg, "name": "a" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [a], "x_mm": 200.0, "y_mm": 200.0 }),
+    );
+    let (g, b) = copies_with(&mut s, a);
+    let m = members(&s, g);
+    assert!(m.len() >= 3);
+    let was = offsets(&s, g, a, b);
+    assert!(all_alike(&was));
+    let o = s.doc().document.get(ObjectId(a)).unwrap();
+    assert!(
+        (cut_box(&s, a).center() - o.transform.center_mm).hypot() > 1.0,
+        "off centre {:?} {:?}",
+        cut_box(&s, a),
+        o.transform.center_mm
+    );
+    let a2 = counterpart(&s, m[2], a);
+    run(
+        &mut s,
+        "object.mirror",
+        json!({ "ids": [a2], "axis": "horizontal" }),
+    );
+    let m = members(&s, g);
+    for u in &m {
+        let o = s
+            .doc()
+            .document
+            .get(ObjectId(counterpart(&s, *u, a)))
+            .unwrap();
+        assert!(o.transform.mirror, "{u}");
+    }
+    let now = offsets(&s, g, a, b);
+    assert!(all_alike(&now), "{now:?}");
+    assert!(
+        (now[0] - was[0]).hypot() < 1e-6,
+        "the cut boxes stay: {now:?} {was:?}"
+    );
+}
+
+#[test]
+fn a_group_of_linked_twins_is_refused_as_a_source() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let twin = ids(&run(
+        &mut s,
+        "object.copies",
+        json!({ "id": a, "count": 1, "linked": true }),
+    )["ids"])[0];
+    let p = group_id(&run(&mut s, "object.group", json!({ "ids": [a, twin] })));
+    refused_with(
+        &mut s,
+        "group.auto_copy",
+        json!({ "id": p, "frame": frame_json(FRAME) }),
+        LINKED_TWINS,
+    );
+}
+
+#[test]
+fn a_command_next_to_500_copies_of_five_objects_stays_quick() {
+    let d = dirs();
+    let mut s = session(&d);
+    let parts: Vec<u64> = (0..5)
+        .map(|k| rect(&mut s, "p", 900.0 + 1.5 * f64::from(k), 900.0, 1.0, 1.0))
+        .collect();
+    let p = group_id(&run(&mut s, "object.group", json!({ "ids": parts })));
+    let far = rect(&mut s, "far", 1500.0, 1500.0, 5.0, 5.0);
+    let g = group_id(&run(
+        &mut s,
+        "group.auto_copy",
+        json!({ "id": p, "frame": { "x": 0.0, "y": 0.0, "w": 300.0, "h": 300.0 }, "spacing_mm": 0.5 }),
+    ));
+    assert_eq!(members(&s, g).len(), 500);
+    assert_eq!(objects_of(&s, g).len(), 2500);
+    // Warm up, then time a small change away from the group: the guard and
+    // the unit sync run on every command.
+    run(&mut s, "object.move", json!({ "ids": [far], "dx_mm": 1.0 }));
+    let start = std::time::Instant::now();
+    for _ in 0..5 {
+        run(&mut s, "object.move", json!({ "ids": [far], "dx_mm": 1.0 }));
+    }
+    let each = start.elapsed() / 5;
+    assert!(
+        each < std::time::Duration::from_millis(MAX_MS),
+        "{each:?} per command"
+    );
+}
+
+/// The time one command may take next to 500 copies of five objects, ms.
+/// It takes about 15 ms in a test build; the bound catches a check or
+/// sync that becomes many times slower.
+const MAX_MS: u64 = 100;
+
+#[test]
+fn a_refused_change_keeps_the_selection() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let x = rect(&mut s, "x", 300.0, 300.0, 10.0, 10.0);
+    let g = group_id(&copy_group(&mut s, a, FRAME, None));
+    run(&mut s, "object.select", json!({ "ids": [x] }));
+    run(&mut s, "object.copy", json!({}));
+    refused_with(&mut s, "object.paste", json!({ "group_id": g }), ONLY_OWN);
+    let sel: Vec<u64> = s.doc().selection.iter().map(|o| o.0).collect();
+    assert_eq!(sel, vec![x]);
+}
+
+#[test]
+fn the_whole_group_moves_duplicates_and_pastes() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let g = group_id(&copy_group(&mut s, a, FRAME, None));
+    let m = members(&s, g);
+    let frame = settings(&s, g).frame;
+    run(&mut s, "object.move", json!({ "ids": [g], "dy_mm": 100.0 }));
+    assert_eq!(settings(&s, g).frame, frame + kurbo::Vec2::new(0.0, 100.0));
+    assert_eq!(members(&s, g), m);
+    let groups = |s: &Session| {
+        s.doc()
+            .document
+            .groups
+            .iter()
+            .filter(|n| n.auto_arrange.as_ref().is_some_and(|a| a.copies.is_some()))
+            .count()
+    };
+    run(&mut s, "object.duplicate", json!({ "ids": [g] }));
+    assert_eq!(groups(&s), 2);
+    assert_eq!(members(&s, g), m);
+    run(&mut s, "object.cut", json!({ "ids": [g] }));
+    assert_eq!(groups(&s), 1);
+    run(&mut s, "object.paste", json!({}));
+    assert_eq!(groups(&s), 2);
+}
+
+#[test]
+fn a_plotter_change_recounts() {
+    let d = dirs();
+    let mut s = blade_session(&d, 0.9);
+    // A 20 x 10 mm rectangle with a 0.3 mm sliver 25 mm from its left: a
+    // 0.25 mm blade cuts the sliver (25 mm wide), a 0.9 mm blade does not.
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="25mm" height="10mm" viewBox="0 0 25 10"><path d="M 0 0 H 20 V 10 H 0 Z M 24.7 2.5 H 25 V 7.5 H 24.7 Z"/></svg>"#;
+    let a = run(
+        &mut s,
+        "object.import_svg",
+        json!({ "svg": svg, "name": "a" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let g = group_id(&run(
+        &mut s,
+        "group.auto_copy",
+        json!({ "id": a, "frame": { "x": 0.0, "y": 0.0, "w": 100.0, "h": 10.0 }, "allow_turning": false }),
+    ));
+    assert_eq!(members(&s, g).len(), 3);
+    run(&mut s, "job.set_plotter", json!({ "id": "blade" }));
+    assert_eq!(members(&s, g).len(), 4);
+}
+
+#[test]
+fn undo_and_redo_after_a_refusal_and_a_copy_taken_out() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let g = group_id(&copy_group(&mut s, a, FRAME, None));
+    let m = members(&s, g);
+    refused_with(
+        &mut s,
+        "object.delete",
+        json!({ "ids": [m[3]] }),
+        COPIES_SELF,
+    );
+    let last = *m.last().unwrap();
+    run(
+        &mut s,
+        "object.move_to_group",
+        json!({ "ids": [last], "group_id": null, "moved_by_mm": [0.0, 200.0] }),
+    );
+    let refilled = members(&s, g);
+    assert!(!refilled.contains(&last));
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(members(&s, g), m);
+    run(&mut s, "edit.redo", json!({}));
+    assert_eq!(members(&s, g), refilled);
+    // The guard still holds after undo and redo.
+    refused_with(
+        &mut s,
+        "object.delete",
+        json!({ "ids": [m[3]] }),
+        COPIES_SELF,
+    );
 }
