@@ -321,7 +321,8 @@ impl Saved {
 /// centre of its box, as `object.rotate` turns one unit: every object's
 /// centre turns about it and its rotation grows by the angle, and the own
 /// angle of every group it covers with it, except the groups in
-/// `keep_angle_of`. An outline turns through its sources.
+/// `keep_angle_of` and every Auto-arrange group (its angle stays 0). An
+/// outline turns through its sources.
 pub(crate) fn turn_unit(
     doc: &mut flatcraft_core::document::Document,
     leaves: &[ObjectId],
@@ -342,7 +343,8 @@ pub(crate) fn turn_unit(
         t.rotation_deg = normalize_deg(t.rotation_deg + deg);
     }
     for g in covered_groups(doc, &leaves) {
-        if keep_angle_of.contains(&g) {
+        if keep_angle_of.contains(&g) || doc.group_node(g).is_some_and(|n| n.auto_arrange.is_some())
+        {
             continue;
         }
         if let Some(n) = doc.group_node_mut(g) {

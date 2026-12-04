@@ -1402,17 +1402,25 @@ impl Session {
             let document = &mut self.docs[index].document;
             let passes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let resets = crate::shapes::rebuild_all(document);
-                document.normalize_groups();
+                // Documents without Auto-arrange groups skip the pass and
+                // its extra steps.
+                let auto = crate::auto_group::pass::has_auto(&before)
+                    || crate::auto_group::pass::has_auto(document);
+                if auto {
+                    document.normalize_groups();
+                }
                 let followed = crate::offset::follow::follow(document);
                 #[cfg(test)]
                 if tests::PANIC_IN_FOLLOW.with(std::cell::Cell::get) {
                     panic!("test: the follow pass panics after it ran");
                 }
-                crate::auto_group::pass::run(document, &before, knife, knife != knife_before);
                 let mut detached = followed.detached;
-                for id in crate::offset::follow::follow(document).detached {
-                    if !detached.contains(&id) {
-                        detached.push(id);
+                if auto {
+                    crate::auto_group::pass::run(document, &before, knife, knife != knife_before);
+                    for id in crate::offset::follow::follow(document).detached {
+                        if !detached.contains(&id) {
+                            detached.push(id);
+                        }
                     }
                 }
                 (resets, detached)

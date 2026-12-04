@@ -8,7 +8,7 @@ use flatcraft_device::ProfileStore;
 use flatcraft_engine::auto_group::pass;
 use flatcraft_engine::commands::{arrange_bounds, knife_of};
 use flatcraft_engine::prefs::Preferences;
-use flatcraft_engine::session::{CommandError, Origin, Session};
+use flatcraft_engine::session::{Origin, Session};
 use kurbo::Rect;
 use serde_json::{Value, json};
 
@@ -51,12 +51,6 @@ fn blade_session(d: &Dirs, blade: f64) -> Session {
 fn run(s: &mut Session, id: &str, params: Value) -> Value {
     s.execute(id, params, Origin::User)
         .unwrap_or_else(|e| panic!("{id} failed: {e}"))
-}
-
-#[allow(dead_code)]
-fn fails(s: &mut Session, id: &str, params: Value) -> CommandError {
-    s.execute(id, params, Origin::User)
-        .expect_err(&format!("{id} should fail"))
 }
 
 /// A `w` x `h` mm rectangle, placed with its top-left at (x, y).
@@ -270,6 +264,7 @@ fn a_resized_member_rearranges_the_group_in_its_undo_step() {
     let frame = Rect::new(50.0, 50.0, 150.0, 150.0);
     auto(&mut s, &ids, AutoArrange::new(frame));
     let before = transforms(&s);
+    let groups = s.doc().document.groups.clone();
     let steps = undo_len(&s);
     run(
         &mut s,
@@ -285,6 +280,7 @@ fn a_resized_member_rearranges_the_group_in_its_undo_step() {
     assert!(no_two_overlap(&boxes), "{boxes:?}");
     run(&mut s, "edit.undo", json!({}));
     assert_eq!(transforms(&s), before);
+    assert_eq!(s.doc().document.groups, groups);
 }
 
 /// A group of three 20 x 10 members in the frame (50,50)-(150,150), and an
@@ -353,8 +349,12 @@ fn an_object_far_from_the_frame_changes_nothing() {
             .collect()
     };
     let before = members(&s);
+    let doc_before = s.doc().document.clone();
     run(&mut s, "object.move", json!({ "ids": [x], "dx_mm": 10.0 }));
     assert_eq!(members(&s), before);
+    // Not even arranged: the group is not affected at all.
+    let knife = knife_of(&s);
+    assert!(pass::affected(&doc_before, &s.doc().document, knife, false).is_empty());
 }
 
 #[test]
@@ -643,6 +643,34 @@ fn a_knife_change_marks_every_group() {
     );
 }
 
+/// A 20 x 10 mm filled rectangle and a 0.3 mm wide, 5 mm long sliver
+/// right of it (ending 25 mm from the left), top-left at (x, y). A
+/// 0.25 mm blade (narrowest shape 0.125 mm) cuts the sliver, so the box is
+/// 25 mm wide; a 0.9 mm blade (0.45 mm) leaves it out, so the box is
+/// 20 mm wide.
+fn with_sliver(s: &mut Session, name: &str, x: f64, y: f64) -> u64 {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="25mm" height="10mm" viewBox="0 0 25 10"><path d="M 0 0 H 20 V 10 H 0 Z M 24.7 2.5 H 25 V 7.5 H 24.7 Z"/></svg>"#;
+    let id = run(s, "object.import_svg", json!({ "svg": svg, "name": name }))["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        s,
+        "object.move",
+        json!({ "ids": [id], "x_mm": x, "y_mm": y }),
+    );
+    id
+}
+
+/// A Grid group of a member with a sliver and a 20 x 10 rectangle after it in
+/// the row: the rectangle's place depends on the knife. Returns (with sliver,
+/// rectangle, group).
+fn knife_group(s: &mut Session) -> (u64, u64, u64) {
+    let a = with_sliver(s, "a", 200.0, 200.0);
+    let b = rect(s, "b", 240.0, 200.0, 20.0, 10.0);
+    let g = auto(s, &[a, b], grid(Rect::new(20.0, 20.0, 120.0, 70.0)));
+    (a, b, g)
+}
+
 #[test]
 fn undo_of_a_plotter_change_keeps_redo() {
     let d = dirs();
@@ -661,18 +689,49 @@ fn undo_of_a_plotter_change_keeps_redo() {
 }
 
 #[test]
+fn a_plotter_change_arranges_in_its_own_undo_step() {
+    let d = dirs();
+    let mut s = blade_session(&d, 0.9);
+    let (a, b, _) = knife_group(&mut s);
+    assert!(close(bounds(&s, a).width(), 25.0, ROW_EPS));
+    assert!(
+        close(bounds(&s, b).x0, 50.0, ROW_EPS),
+        "{:?}",
+        bounds(&s, b)
+    );
+    let before = transforms(&s);
+    let groups = s.doc().document.groups.clone();
+    let steps = undo_len(&s);
+    run(&mut s, "job.set_plotter", json!({ "id": "blade" }));
+    assert_eq!(undo_len(&s), steps + 1);
+    // The sliver is gone for this blade: the rectangle moves up to it.
+    assert!(close(bounds(&s, a).width(), 20.0, ROW_EPS));
+    assert!(
+        close(bounds(&s, b).x0, 45.0, ROW_EPS),
+        "{:?}",
+        bounds(&s, b)
+    );
+    run(&mut s, "edit.undo", json!({}));
+    assert_ne!(s.doc().document.job.plotter_id, "blade");
+    assert_eq!(transforms(&s), before);
+    assert_eq!(s.doc().document.groups, groups);
+}
+
+#[test]
 fn a_preset_edit_rearranges_once() {
     let d = dirs();
     let mut s = blade_session(&d, 0.25);
     run(&mut s, "job.set_plotter", json!({ "id": "blade" }));
-    let a = rect(&mut s, "a", 200.0, 200.0, 20.0, 10.0);
-    let b = rect(&mut s, "b", 230.0, 200.0, 20.0, 10.0);
-    auto(
-        &mut s,
-        &[a, b],
-        AutoArrange::new(Rect::new(20.0, 20.0, 80.0, 80.0)),
+    let (_, b, _) = knife_group(&mut s);
+    assert!(
+        close(bounds(&s, b).x0, 50.0, ROW_EPS),
+        "{:?}",
+        bounds(&s, b)
     );
     assert!(!s.refresh_arrangements(), "no preset edit yet");
+    let before = transforms(&s);
+    let groups = s.doc().document.groups.clone();
+    s.doc_mut().dirty = false;
     // The Settings window saves a preset: no command, only the revision moves.
     let mut p = s.profiles.plotter("blade").unwrap();
     p.blade_offset_mm = 0.9;
@@ -680,10 +739,19 @@ fn a_preset_edit_rearranges_once() {
         .save_user_plotter(&p, "file-output-gpgl-cameo2")
         .unwrap();
     let steps = undo_len(&s);
-    let changed = s.refresh_arrangements();
-    assert_eq!(undo_len(&s), steps + usize::from(changed));
+    assert!(s.refresh_arrangements());
+    assert_eq!(undo_len(&s), steps + 1);
+    assert!(s.doc().dirty);
+    assert!(
+        close(bounds(&s, b).x0, 45.0, ROW_EPS),
+        "{:?}",
+        bounds(&s, b)
+    );
     assert!(!s.refresh_arrangements());
-    assert_eq!(undo_len(&s), steps + usize::from(changed));
+    assert_eq!(undo_len(&s), steps + 1);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(transforms(&s), before);
+    assert_eq!(s.doc().document.groups, groups);
 }
 
 #[test]
@@ -769,4 +837,142 @@ fn a_move_of_one_member_does_not_move_the_frame() {
     for (a, b) in after.iter().zip(&before) {
         assert!(close(a.x0, b.x0, 1e-6) && close(a.y0, b.y0, 1e-6));
     }
+}
+
+#[test]
+fn a_whole_group_move_keeps_every_place_exactly() {
+    let d = dirs();
+    let mut s = session(&d);
+    let ids = [
+        rect(&mut s, "a", 200.0, 200.0, 23.7, 11.3),
+        rect(&mut s, "b", 230.0, 200.0, 9.1, 31.9),
+        rect(&mut s, "c", 260.0, 200.0, 41.3, 7.7),
+        rect(&mut s, "d", 310.0, 200.0, 13.3, 13.3),
+        rect(&mut s, "e", 330.0, 200.0, 17.9, 22.1),
+    ];
+    let g = auto(
+        &mut s,
+        &ids,
+        AutoArrange::new(Rect::new(31.3, 47.9, 112.7, 139.1)),
+    );
+    let centre = |s: &Session, id: u64| {
+        s.doc()
+            .document
+            .get(ObjectId(id))
+            .unwrap()
+            .transform
+            .center_mm
+    };
+    let before: Vec<kurbo::Point> = ids.iter().map(|id| centre(&s, *id)).collect();
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [g], "dx_mm": 10.37, "dy_mm": 3.11 }),
+    );
+    for (id, b) in ids.iter().zip(before) {
+        let now = centre(&s, *id);
+        assert!(
+            close(now.x - b.x, 10.37, 1e-9) && close(now.y - b.y, 3.11, 1e-9),
+            "{id}: {now:?} from {b:?}"
+        );
+    }
+}
+
+#[test]
+fn a_nested_plain_group_turns_as_one_unit_and_keeps_the_auto_angle_at_zero() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 14.0, 10.0);
+    let b = rect(&mut s, "b", 216.0, 200.0, 14.0, 10.0);
+    let plain = run(&mut s, "object.group", json!({ "ids": [a, b] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let frame = Rect::new(50.0, 50.0, 65.0, 90.0);
+    let g = auto(&mut s, &[plain], AutoArrange::new(frame));
+    let doc = &s.doc().document;
+    assert_eq!(doc.group_node(ObjectId(plain)).unwrap().rotation_deg, 90.0);
+    assert_eq!(doc.group_node(ObjectId(g)).unwrap().rotation_deg, 0.0);
+    assert_eq!(settings(&s, g).turned, vec![ObjectId(plain)]);
+    for id in [a, b] {
+        let o = s.doc().document.get(ObjectId(id)).unwrap();
+        assert_eq!(o.transform.rotation_deg, 90.0);
+        assert!(inside(bounds(&s, id), frame), "{:?}", bounds(&s, id));
+    }
+}
+
+/// Adds `n` distinct filled 32-gons (each its own geometry) on a grid far
+/// right of and below the frames the tests use.
+fn many_far_objects(s: &mut Session, n: usize) {
+    let doc = &mut s.doc_mut().document;
+    for k in 0..n {
+        let r = 4.0 + (k % 7) as f64 * 0.1;
+        let mut path = kurbo::BezPath::new();
+        for i in 0..32 {
+            let t = i as f64 / 32.0 * std::f64::consts::TAU + k as f64 * 0.01;
+            let p = kurbo::Point::new(r * t.cos(), r * t.sin());
+            if i == 0 {
+                path.move_to(p);
+            } else {
+                path.line_to(p);
+            }
+        }
+        path.close_path();
+        let id = doc.add(
+            format!("far {k}"),
+            flatcraft_core::document::Source::Svg {
+                name: "far".into(),
+                bytes: Vec::new().into(),
+            },
+            vec![flatcraft_core::geometry::CutPath {
+                path,
+                color: None,
+                label: None,
+                paint: Default::default(),
+            }],
+        );
+        doc.get_mut(id).unwrap().transform.center_mm = kurbo::Point::new(
+            400.0 + (k % 25) as f64 * 12.0,
+            400.0 + (k / 25) as f64 * 12.0,
+        );
+    }
+}
+
+#[test]
+fn many_outside_objects_keep_commands_quick() {
+    let d = dirs();
+    let mut s = session(&d);
+    let ids = [
+        rect(&mut s, "a", 200.0, 200.0, 20.0, 10.0),
+        rect(&mut s, "b", 230.0, 200.0, 20.0, 10.0),
+        rect(&mut s, "c", 260.0, 200.0, 20.0, 10.0),
+    ];
+    let lone = rect(&mut s, "lone", 200.0, 300.0, 10.0, 10.0);
+    auto(
+        &mut s,
+        &ids,
+        AutoArrange::new(Rect::new(20.0, 20.0, 120.0, 120.0)),
+    );
+    many_far_objects(&mut s, 500);
+    // A held arrow key on an outside object far from the frame.
+    let start = std::time::Instant::now();
+    for _ in 0..20 {
+        run(
+            &mut s,
+            "object.move",
+            json!({ "ids": [lone], "dx_mm": 0.1 }),
+        );
+    }
+    let nudges = start.elapsed();
+    // A resize of a member: the group arranges, among 500 far objects.
+    let start = std::time::Instant::now();
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [ids[0]], "factor": 1.5 }),
+    );
+    let resize = start.elapsed();
+    eprintln!("nudges {nudges:?}, resize {resize:?}");
+    let bound = std::time::Duration::from_secs(1);
+    assert!(nudges < bound, "20 nudges took {nudges:?}");
+    assert!(resize < bound, "a resize took {resize:?}");
 }

@@ -631,10 +631,21 @@ pub fn cut_bounds(object: &Object, knife: Knife) -> Option<Rect> {
 /// joins fit too). Never smaller than [`cut_bounds`]; cheap, for finding
 /// the objects near another.
 pub fn loose_bounds(o: &JobObject) -> Option<Rect> {
-    let affine = o.transform.affine(o.local_bounds);
+    loose_box(&o.geometry, &o.transform, o.local_bounds)
+}
+
+/// [`loose_bounds`] of a document object: never smaller than
+/// [`cut_bounds`], and cheap (no cut geometry is built).
+pub fn loose_object_bounds(o: &Object) -> Option<Rect> {
+    loose_box(&o.geometry, &o.transform, o.local_bounds)
+}
+
+/// The box of [`loose_bounds`] for `geometry` placed by `transform`.
+fn loose_box(geometry: &[CutPath], transform: &Transform, local_bounds: Rect) -> Option<Rect> {
+    let affine = transform.affine(local_bounds);
     let mut drawn: Option<Rect> = None;
     let mut widest = 0.0_f64;
-    for p in o.geometry.iter() {
+    for p in geometry.iter() {
         let b = p.path.bounding_box();
         drawn = Some(drawn.map_or(b, |d| d.union(b)));
         if let Some(s) = p.paint.stroke {
@@ -659,7 +670,7 @@ pub fn loose_bounds(o: &JobObject) -> Option<Rect> {
     for p in &placed[2..] {
         b = b.union_pt(*p);
     }
-    let scale = o.transform.scale_x.abs().max(o.transform.scale_y.abs());
+    let scale = transform.scale_x.abs().max(transform.scale_y.abs());
     let grow = widest * scale + 0.01;
     Some(b.inflate(grow, grow))
 }
