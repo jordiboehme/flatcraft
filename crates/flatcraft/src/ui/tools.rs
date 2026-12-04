@@ -1320,9 +1320,9 @@ impl Tool {
                 }
             }
             Act::Export => push(actions, Action::ExportDialog { doc_id }),
-            Act::Duplicate => push(actions, ribbon::duplicate_action(doc_id, &ids)),
+            Act::Duplicate => push(actions, ribbon::duplicate_action(doc_id, &named)),
             Act::Delete => {
-                if let Some(a) = ribbon::delete_action(snap, &ids) {
+                if let Some(a) = ribbon::delete_action(snap, &named) {
                     push(actions, a);
                 }
             }
@@ -1345,7 +1345,7 @@ impl Tool {
                     super::inside::enter(st, doc_id, id, Vec::new());
                 }
             }
-            Act::BreakApart => push(actions, break_apart_action(doc_id, &ids)),
+            Act::BreakApart => push(actions, break_apart_action(doc_id, &named)),
             Act::ArrangeOncePanel => arrange::open(st, snap, PanelKind::ArrangeOnce),
             Act::RotateLeft | Act::RotateRight => {
                 let deg = if self.act == Act::RotateLeft {
@@ -1381,10 +1381,10 @@ impl Tool {
                 actions,
                 ribbon::distribute_action(doc_id, &named, "vertical"),
             ),
-            Act::Group => push(actions, group_action(doc_id, &ids)),
-            Act::Ungroup => push(actions, ungroup_action(doc_id, &ids)),
+            Act::Group => push(actions, group_action(doc_id, &named)),
+            Act::Ungroup => push(actions, ungroup_action(doc_id, &named)),
             Act::AutoArrangeGroup => st.frame_tool = super::auto_group::start(snap, &ids),
-            Act::Order(to) => push(actions, reorder_action(doc_id, &ids, to)),
+            Act::Order(to) => push(actions, reorder_action(doc_id, &named, to)),
             Act::ArrangeOnce => push(actions, arrange_once_action(snap)),
             Act::ZoomFit => st.fit_pending = true,
             Act::Zoom100 => {

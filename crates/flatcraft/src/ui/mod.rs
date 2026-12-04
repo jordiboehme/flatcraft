@@ -4355,6 +4355,14 @@ fn prepare_keys(
         st.frame_tool = None;
         return;
     }
+    // Escape during a frame resize cancels it: the release commits
+    // nothing, the selection stays.
+    if matches!(st.drag, Some(prepare::Drag::FrameSize { .. }))
+        && help::pressed(ctx, help::PrepareKey::ClearSelection)
+    {
+        st.drag = None;
+        return;
+    }
     // Escape while a box or lasso is drawn cancels it: the selection
     // stays as it was. A lasso of the Lasso tool also goes back to the
     // Select tool, in the same press.
@@ -4423,6 +4431,8 @@ fn prepare_keys(
         return;
     }
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
+    // A whole Auto-arrange group of one object is named by its id.
+    let named = auto_group::named_ids(snap, &ids);
     // Enter goes inside the one selected object (Edit shapes). Not while
     // a text field had the keys last frame: its Enter only commits it.
     if st.inside.is_none()
@@ -4439,7 +4449,7 @@ fn prepare_keys(
     // Copies are made of whole objects: not inside one.
     if help::pressed(ctx, help::PrepareKey::Duplicate) {
         if st.inside.is_none() {
-            actions.push(ribbon::duplicate_action(snap.doc_id, &ids));
+            actions.push(ribbon::duplicate_action(snap.doc_id, &named));
         }
         return;
     }
@@ -4452,9 +4462,9 @@ fn prepare_keys(
             let t = tools::by_act(act);
             if t.blocked(snap).is_none() {
                 actions.push(if act == tools::Act::Group {
-                    tools::group_action(snap.doc_id, &ids)
+                    tools::group_action(snap.doc_id, &named)
                 } else {
-                    tools::ungroup_action(snap.doc_id, &ids)
+                    tools::ungroup_action(snap.doc_id, &named)
                 });
             }
             return;
@@ -4470,7 +4480,7 @@ fn prepare_keys(
     ] {
         if help::pressed(ctx, key) {
             if tools::by_act(tools::Act::Order(to)).blocked(snap).is_none() {
-                actions.push(tools::reorder_action(snap.doc_id, &ids, to));
+                actions.push(tools::reorder_action(snap.doc_id, &named, to));
             }
             return;
         }
@@ -4479,7 +4489,7 @@ fn prepare_keys(
     let delete = help::pressed(ctx, help::PrepareKey::Delete);
     let escape = help::pressed(ctx, help::PrepareKey::ClearSelection);
     if delete {
-        actions.extend(ribbon::delete_action(snap, &ids));
+        actions.extend(ribbon::delete_action(snap, &named));
     } else if escape {
         // Inside a group, Escape leaves it: the whole group is selected.
         let ids = canvas::leave_group(snap, st).unwrap_or_default();

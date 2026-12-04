@@ -2030,6 +2030,10 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     // Only Prepare asks for the canvas's cut geometry; Cut's plan builds
     // it anyway and fills the same cache.
     let ask_cut = app.ui.workspace == super::Workspace::Prepare;
+    // The frame tool belongs to Prepare: another workspace ends it.
+    if !ask_cut {
+        app.ui.prepare.frame_tool = None;
+    }
     let cut_view = &mut app.ui.prepare.cut_view;
     let landed = cut_view.poll(ctx);
     let mut misses: Vec<(usize, ShapeInput)> = Vec::new();

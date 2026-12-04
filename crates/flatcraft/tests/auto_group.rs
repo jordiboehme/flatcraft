@@ -14,7 +14,7 @@ use common::{
 };
 use egui::accesskit::Role;
 use egui::{Key, Modifiers, Pos2};
-use egui_kittest::kittest::Queryable as _;
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use flatcraft::ui::auto_group;
 use flatcraft::ui::canvas::{self, CanvasView, Grips};
 use flatcraft::ui::context_menu::{self, Item};
@@ -580,4 +580,249 @@ fn scaling_a_mixed_selection_is_dimmed_with_the_reason() {
     for f in [SizeField::Width, SizeField::Height, SizeField::Percent] {
         assert_eq!(ribbon::field_why(f, &sn), None, "{f:?}");
     }
+}
+
+/// Hovers `p` and tells whether a card that says `text` shows.
+fn card_at(h: &mut AppHarness, p: Pos2, text: &str) -> bool {
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = 0.0);
+    common::wait_for_workers(h);
+    h.hover_at(p);
+    h.run_plan();
+    h.run_plan();
+    let found = h.query_all_by_label_contains(text).next().is_some();
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    found
+}
+
+/// A point of `frame` that no object covers, on a 5 mm grid.
+fn empty_spot(sn: &Snapshot, frame: Rect) -> kurbo::Point {
+    let boxes: Vec<Rect> = sn
+        .objects
+        .iter()
+        .filter_map(|o| o.arrange_bounds())
+        .map(|b| b.inflate(3.0, 3.0))
+        .collect();
+    let mut y = frame.y0 + 3.0;
+    while y < frame.y1 - 3.0 {
+        let mut x = frame.x0 + 3.0;
+        while x < frame.x1 - 3.0 {
+            let p = kurbo::Point::new(x, y);
+            if !boxes.iter().any(|b| b.contains(p)) {
+                return p;
+            }
+            x += 5.0;
+        }
+        y += 5.0;
+    }
+    panic!("no empty spot in {frame:?}");
+}
+
+#[test]
+fn the_canvas_cards_say_the_reasons_on_hover() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, c] = squares(&s);
+    // Wide and low: one square fits, the other does not.
+    let frame = Rect::new(10.0, 10.0, 100.0, 70.0);
+    let g = make_group(&s, &[a, b], frame);
+    let (mut h, v) = rig(&dir, s.clone());
+    h.run_plan();
+    let sn = snap(&mut h);
+    let over: Vec<u64> = sn
+        .objects
+        .iter()
+        .filter(|o| o.overflow)
+        .map(|o| o.id)
+        .collect();
+    assert_eq!(over.len(), 1, "one object does not fit");
+    let note = flatcraft_engine::auto_group::overflow_note(1);
+    let centre = |sn: &Snapshot, id: u64| {
+        let b = sn.object(id).unwrap().arrange_bounds().unwrap();
+        at(&v, b.center().x, b.center().y)
+    };
+    // The overflow note on a member that fits, on the one that does not,
+    // and on the empty frame.
+    let placed = if over[0] == a { b } else { a };
+    assert!(card_at(&mut h, centre(&sn, placed), &note), "member");
+    assert!(card_at(&mut h, centre(&sn, over[0]), &note), "overflow");
+    let spot = empty_spot(&sn, frame);
+    assert!(card_at(&mut h, at(&v, spot.x, spot.y), &note), "frame");
+
+    // The whole group: the frame handles and the rotate zone.
+    select(&s, &[a, b]);
+    h.run_plan();
+    assert!(card_at(
+        &mut h,
+        at(&v, frame.x1, frame.center().y),
+        auto_group::FRAME_HANDLE_CARD
+    ));
+    // Just outside a corner, within the rotate reach.
+    let corner = at(&v, frame.x1, frame.y0) + egui::vec2(10.0, -10.0);
+    assert!(card_at(&mut h, corner, NO_TURN), "rotate zone");
+
+    // With an object outside: the handles are dimmed and say why.
+    select(&s, &[a, b, c]);
+    h.run_plan();
+    let sn = snap(&mut h);
+    assert_eq!(canvas::grips(&sn), Grips::Refused);
+    let bx = canvas::selection_box(&sn).unwrap();
+    assert!(card_at(&mut h, at(&v, bx.x1, bx.y1), HOLDS_AUTO_SCALE));
+    let corner = at(&v, bx.x1, bx.y0) + egui::vec2(10.0, -10.0);
+    assert!(card_at(&mut h, corner, NO_TURN), "rotate zone, mixed");
+
+    // A member picked inside the group: its card says it is placed.
+    let doc = s.lock().unwrap().doc().id();
+    app_mut(&mut h).ui.prepare.entered = Some((doc, g));
+    select(&s, &[placed]);
+    h.run_plan();
+    let sn = snap(&mut h);
+    assert!(
+        card_at(&mut h, centre(&sn, placed), MEMBER_PLACED),
+        "member picked"
+    );
+}
+
+#[test]
+fn a_group_of_one_object_acts_as_the_group() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, _, _] = squares(&s);
+    let frame = Rect::new(10.0, 10.0, 80.0, 80.0);
+    let g = make_group(&s, &[a], frame);
+    select(&s, &[a]);
+    let (mut h, v) = rig(&dir, s.clone());
+    h.run_plan();
+    // Duplicate: a second group with its own frame, the first unchanged.
+    let steps = undo_len(&s);
+    press(&mut h, Modifiers::COMMAND, Key::D);
+    common::wait_for_workers(&mut h);
+    assert_eq!(undo_len(&s), steps + 1);
+    let groups = auto_groups(&s);
+    assert_eq!(groups.len(), 2, "{groups:?}");
+    assert!(groups.contains(&(g, frame)));
+    {
+        let guard = s.lock().unwrap();
+        let tree = guard.doc().document.tree();
+        assert_eq!(tree.leaves_of(ObjectId(g)), vec![ObjectId(a)]);
+    }
+    // The right-click menu: Align is not refused, and Align right (to the
+    // cutting area) moves the frame.
+    select(&s, &[a]);
+    app_mut(&mut h).ui.prepare.fields.align_to_area = true;
+    h.run_plan();
+    let sn = snap(&mut h);
+    let ids = [a];
+    assert_eq!(Item::Align.why(&sn, &app(&h).ui.prepare, &ids), None);
+    let p = at(&v, 45.0, 45.0);
+    common::wait_for_workers(&mut h);
+    h.event(egui::Event::PointerMoved(p));
+    h.run_plan();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run_plan();
+    h.run_plan();
+    let menu = h.get_by_role(Role::Menu);
+    assert!(!menu.get_by_label("Align").accesskit_node().is_disabled());
+    menu.get_by_label("Align").click();
+    h.run_plan();
+    let sub = h
+        .query_all_by_role(Role::Menu)
+        .find(|m| m.query_by_label("Align right").is_some())
+        .expect("the Align submenu");
+    sub.get_by_label("Align right").click();
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    let moved = auto_groups(&s)
+        .into_iter()
+        .find(|(id, _)| *id == g)
+        .unwrap()
+        .1;
+    assert!(moved.x0 > frame.x0 + 1.0, "the frame moved: {moved:?}");
+    assert!((moved.width() - frame.width()).abs() < 1e-6);
+}
+
+#[test]
+fn esc_during_a_frame_resize_cancels_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, _] = squares(&s);
+    let frame = Rect::new(10.0, 10.0, 150.0, 90.0);
+    let g = make_group(&s, &[a, b], frame);
+    select(&s, &[a, b]);
+    let (mut h, v) = rig(&dir, s.clone());
+    let steps = undo_len(&s);
+    let to = at(&v, 120.0, 50.0);
+    hold_drag(&mut h, at(&v, 150.0, 50.0), to);
+    assert!(snap(&mut h).frame_preview.is_some());
+    h.key_press(Key::Escape);
+    h.run_plan();
+    assert!(app(&h).ui.prepare.drag.is_none());
+    assert!(snap(&mut h).frame_preview.is_none());
+    h.drop_at(to);
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    assert_eq!(undo_len(&s), steps);
+    assert_eq!(auto_groups(&s), vec![(g, frame)]);
+    assert_eq!(
+        common::prepare::selection(&s),
+        vec![a, b],
+        "the selection stays"
+    );
+}
+
+#[test]
+fn the_frame_tool_ends_on_another_selection_or_workspace() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, c] = squares(&s);
+    select(&s, &[a, b]);
+    let (mut h, _) = rig(&dir, s.clone());
+    open_panel(&mut h, "Auto-arrange group");
+    assert!(app(&h).ui.prepare.frame_tool.is_some());
+    // Another selection (an agent, Objects, Select all, an undo).
+    select(&s, &[c]);
+    h.run_plan();
+    assert!(app(&h).ui.prepare.frame_tool.is_none());
+    // Another workspace.
+    select(&s, &[a, b]);
+    h.run_plan();
+    open_panel(&mut h, "Auto-arrange group");
+    assert!(app(&h).ui.prepare.frame_tool.is_some());
+    app_mut(&mut h).ui.workspace = flatcraft::ui::Workspace::Cut;
+    h.run_plan();
+    assert!(app(&h).ui.prepare.frame_tool.is_none());
+}
+
+#[test]
+fn keep_aspect_follows_the_scale_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, c] = squares(&s);
+    make_group(&s, &[a, b], Rect::new(10.0, 10.0, 150.0, 90.0));
+    // A member turned by 30 degrees: the frame still resizes freely.
+    exec(
+        &s,
+        "object.rotate",
+        json!({ "ids": [a], "angle_deg": 30.0 }),
+    );
+    select(&s, &[a, b]);
+    let (mut h, _) = rig(&dir, s.clone());
+    h.run_plan();
+    let sn = snap(&mut h);
+    assert_eq!(canvas::aspect_lock(&sn, &[a, b]), None);
+    assert!(!common::prepare::disabled(&h, "Keep aspect"));
+    // With an object outside: dimmed with the reason.
+    select(&s, &[a, b, c]);
+    h.run_plan();
+    assert!(common::prepare::disabled(&h, "Keep aspect"));
+    let lock = h.get_by_label("Keep aspect").rect().center();
+    assert!(card_at(&mut h, lock, HOLDS_AUTO_SCALE));
 }

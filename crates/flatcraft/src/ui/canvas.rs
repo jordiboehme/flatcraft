@@ -711,6 +711,10 @@ pub fn aspect_lock(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
         return (!flatcraft_engine::shapes::view::free_aspect(&v.view, refs))
             .then_some(flatcraft_engine::commands::shapes::TURNED);
     }
+    // One Auto-arrange group on its own: its frame resizes freely.
+    if auto_group::whole_alone(snap, ids).is_some() {
+        return None;
+    }
     let objects: Vec<_> = ids.iter().filter_map(|id| snap.object(*id)).collect();
     let quarter = |deg: f64| {
         let q = deg / 90.0;
@@ -1399,13 +1403,17 @@ pub fn show(
         ui.scope_id().with("flatcraft-canvas"),
         Sense::click_and_drag(),
     );
-    // A document switch cancels the frame tool.
-    if st
-        .frame_tool
-        .as_ref()
-        .is_some_and(|f| f.doc_id != snap.doc_id)
-    {
-        st.frame_tool = None;
+    // A document switch or another selection (a click in Objects,
+    // Select all, an undo) cancels the frame tool; else its suggestion
+    // follows the objects.
+    if let Some(f) = &st.frame_tool {
+        let same: std::collections::BTreeSet<u64> = f.ids.iter().copied().collect();
+        if f.doc_id != snap.doc_id || same != snap.selection {
+            st.frame_tool = None;
+        } else if let Some(next) = auto_group::start(snap, &f.ids) {
+            let drag = f.drag;
+            st.frame_tool = Some(auto_group::FrameTool { drag, ..next });
+        }
     }
     let framing = st.frame_tool.is_some();
     let picking = st.keep_pick.is_some() || framing;

@@ -175,7 +175,9 @@ impl ArrangePanel {
         let unit = snap
             .copy_unit(&ids)
             .or_else(|| snap.units().first().copied());
-        let out = (card.command(), card.params(&ids, unit));
+        // A whole Auto-arrange group of one object is named by its id.
+        let named = super::auto_group::named_ids(snap, &ids);
+        let out = (card.command(), card.params(&named, unit));
         *self.cache.0.borrow_mut() = Some((key, out.clone()));
         out
     }

@@ -460,9 +460,9 @@ fn field_edit(
                     place,
                     shown: nf.current,
                     doc_id: snap.doc_id,
-                    // A frame changes width and height apart.
-                    free: canvas::free_aspect(snap, &ids)
-                        || super::auto_group::whole_alone(snap, &ids).is_some(),
+                    // A frame changes width and height apart (see
+                    // `canvas::aspect_lock`).
+                    free: canvas::free_aspect(snap, &ids),
                     pattern: snap.lone_pattern(&ids),
                     ids: super::auto_group::named_ids(snap, &ids),
                     value: nf.value,
@@ -1544,6 +1544,7 @@ pub fn keep_aspect(
     let why = waits
         .or(pattern)
         .or_else(|| outline_why(snap))
+        .or_else(|| super::auto_group::scale_refusal(snap))
         .or(forced)
         .or((!any).then_some(SELECT_FIRST));
     let enabled = why.is_none();

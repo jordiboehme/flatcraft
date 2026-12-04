@@ -232,7 +232,11 @@ impl Item {
                 .is_some()
                 .then_some(super::inside::ALIGN_INSIDE)
                 .or_else(|| {
-                    super::auto_group::auto_refusal_for(snap, Act::DistributeHorizontal, ids)
+                    super::auto_group::auto_refusal_for(
+                        snap,
+                        Act::Align(super::tools::AlignMode::Left, AlignTo::Selection),
+                        ids,
+                    )
                 }),
             Item::Distribute => tools::by_act(Act::DistributeHorizontal).blocked_for(snap, ids),
             Item::SelectAll => snap
@@ -477,7 +481,11 @@ fn draw(
                     let r = ui.add_enabled(blocked.is_none(), egui::Button::new(t.title));
                     groups::card(&r, &t.full_title(), t.description, blocked, true);
                     if r.clicked() {
-                        actions.push(sub_action(t, doc_id, ids));
+                        actions.push(sub_action(
+                            t,
+                            doc_id,
+                            &super::auto_group::named_ids(snap, ids),
+                        ));
                         ui.close();
                     }
                 }
@@ -525,8 +533,10 @@ pub fn run_item(
     let doc_id = snap.doc_id;
     let each = st.fields.each;
     let first = ids.first().and_then(|id| snap.object(*id));
+    // A whole Auto-arrange group of one object is named by its id.
+    let named = super::auto_group::named_ids(snap, ids);
     match item {
-        Item::Duplicate => actions.push(ribbon::duplicate_action(doc_id, ids)),
+        Item::Duplicate => actions.push(ribbon::duplicate_action(doc_id, &named)),
         Item::Copies => {
             // The panel works on the selection, which is `ids` by now
             // (see `target`).
@@ -540,12 +550,14 @@ pub fn run_item(
             };
             super::inside::enter(st, doc_id, id, Vec::new());
         }
-        Item::BreakApart => actions.push(tools::break_apart_action(doc_id, ids)),
-        Item::LinkCopies => actions.push(Action::run(doc_id, "object.link", json!({ "ids": ids }))),
+        Item::BreakApart => actions.push(tools::break_apart_action(doc_id, &named)),
+        Item::LinkCopies => {
+            actions.push(Action::run(doc_id, "object.link", json!({ "ids": named })))
+        }
         Item::UnlinkCopies => actions.push(Action::run(
             doc_id,
             "object.unlink_copies",
-            json!({ "ids": ids }),
+            json!({ "ids": named }),
         )),
         Item::RotateLeft | Item::RotateRight => {
             let deg = if item == Item::RotateLeft {
@@ -583,13 +595,13 @@ pub fn run_item(
                 st.rename = Some(RenameDialog { doc_id, id, name });
             }
         }
-        Item::Group => actions.push(tools::group_action(doc_id, ids)),
-        Item::Ungroup => actions.push(tools::ungroup_action(doc_id, ids)),
+        Item::Group => actions.push(tools::group_action(doc_id, &named)),
+        Item::Ungroup => actions.push(tools::ungroup_action(doc_id, &named)),
         // The selection is `ids` by now (see `target`).
         Item::AutoArrangeGroup => st.frame_tool = super::auto_group::start(snap, ids),
         Item::BringToFront | Item::BringForward | Item::SendBackward | Item::SendToBack => {
             if let Some(Act::Order(to)) = item.tool().map(|t| t.act) {
-                actions.push(tools::reorder_action(doc_id, ids, to));
+                actions.push(tools::reorder_action(doc_id, &named, to));
             }
         }
         Item::TraceAgain => {
@@ -637,7 +649,7 @@ pub fn run_item(
             ));
         }
         Item::ExportSelected => actions.push(Action::ExportDialog { doc_id }),
-        Item::Delete => actions.extend(ribbon::delete_action(snap, ids)),
+        Item::Delete => actions.extend(ribbon::delete_action(snap, &named)),
         Item::Import => actions.push(Action::Import { doc_id }),
         Item::SelectAll => {
             if !super::inside::select_all(st, snap) {
