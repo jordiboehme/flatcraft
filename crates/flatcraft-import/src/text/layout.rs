@@ -82,12 +82,14 @@ pub struct PlacedGlyph {
     pub missing: bool,
 }
 
-/// One cluster of a line: its span on the line, the letter spacing after
-/// it included, so the cells of a line touch.
+/// One cluster of a line: its advance on the line, and the letter spacing
+/// after it, so the cells of a line touch.
 #[derive(Debug, Clone, PartialEq)]
 struct Cell {
     left: f64,
     right: f64,
+    /// The letter spacing after the cluster, on its right.
+    gap: f64,
     bytes: Range<usize>,
     rtl: bool,
     /// Where each character of the cluster starts, in the whole string.
@@ -108,9 +110,15 @@ impl Cell {
     fn parts(&self) -> impl Iterator<Item = Part> + '_ {
         let n = self.chars.len().max(1) as f64;
         let w = (self.right - self.left) / n;
-        self.chars.iter().enumerate().map(move |(k, &start)| {
-            let end = self.chars.get(k + 1).copied().unwrap_or(self.bytes.end);
-            let k = k as f64;
+        // The parts split the advance; the gap goes to the rightmost part.
+        let rightmost = if self.rtl {
+            0
+        } else {
+            self.chars.len().saturating_sub(1)
+        };
+        self.chars.iter().enumerate().map(move |(i, &start)| {
+            let end = self.chars.get(i + 1).copied().unwrap_or(self.bytes.end);
+            let k = i as f64;
             let (left, right) = if self.rtl {
                 (self.right - (k + 1.0) * w, self.right - k * w)
             } else {
@@ -118,7 +126,11 @@ impl Cell {
             };
             Part {
                 left,
-                right,
+                right: if i == rightmost {
+                    right + self.gap
+                } else {
+                    right
+                },
                 bytes: start..end,
                 rtl: self.rtl,
             }
@@ -164,6 +176,17 @@ const JOINING: [Script; 13] = [
     Script::CHORASMIAN,
     Script::OLD_UYGHUR,
 ];
+
+/// Whether a cluster is in a joining script: the script of its first
+/// character that is not Common or Inherited. Spaces, digits and
+/// punctuation never join.
+fn joins(cluster: &str) -> bool {
+    cluster
+        .chars()
+        .map(|c| harfrust::unicode::script(c as u32))
+        .find(|s| *s != Script::COMMON && *s != Script::INHERITED)
+        .is_some_and(|s| JOINING.contains(&s))
+}
 
 /// A shaped cluster before letter spacing and alignment.
 struct Pending {
@@ -229,9 +252,8 @@ pub fn layout(face: &Face, s: &Settings) -> Layout {
                         buffer.set_script(Some(script));
                     }
                     buffer.guess_segment_properties();
-                    if harfrust::shape(&shaper, &mut buffer, ShapeOptions::new()).is_err() {
-                        continue;
-                    }
+                    harfrust::shape(&shaper, &mut buffer, ShapeOptions::new())
+                        .expect("a fresh buffer with a direction shapes");
                     let infos = buffer.glyph_infos();
                     let positions = buffer.glyph_positions();
                     // A cluster ends where the next one starts, in logical
@@ -243,7 +265,6 @@ pub fn layout(face: &Face, s: &Settings) -> Layout {
                         let k = starts.partition_point(|&x| x <= c);
                         starts.get(k).map_or(sub.len(), |&e| e as usize)
                     };
-                    let joining = JOINING.contains(&script);
                     let mut last: Option<u32> = None;
                     for (info, pos) in infos.iter().zip(positions) {
                         let cluster = origin + info.cluster as usize..origin + end_of(info.cluster);
@@ -253,7 +274,7 @@ pub fn layout(face: &Face, s: &Settings) -> Layout {
                                 right: pen,
                                 bytes: cluster.clone(),
                                 rtl,
-                                joining,
+                                joining: joins(&sub[info.cluster as usize..end_of(info.cluster)]),
                                 glyphs: glyphs.len()..glyphs.len(),
                             });
                             last = Some(info.cluster);
@@ -298,7 +319,8 @@ pub fn layout(face: &Face, s: &Settings) -> Layout {
             };
             cells.push(Cell {
                 left: p.left + shift,
-                right: p.right + shift + gap,
+                right: p.right + shift,
+                gap,
                 bytes: p.bytes.clone(),
                 rtl: p.rtl,
                 chars: s.string[p.bytes.clone()]
@@ -723,6 +745,47 @@ mod tests {
     }
 
     #[test]
+    fn spaces_in_arabic_still_take_letter_spacing() {
+        // Clusters (visual): ب ب space ب ب. The joins stay closed; the
+        // gaps on both sides of the space open: 2 x 1.0 mm.
+        let face = arabic();
+        let plain = layout(&face, &settings("بب بب", 10.0));
+        let spaced = layout(
+            &face,
+            &Settings {
+                letter_spacing_mm: 1.0,
+                ..settings("بب بب", 10.0)
+            },
+        );
+        near(width(&spaced) - width(&plain), 2.0, 1e-9);
+    }
+
+    #[test]
+    fn brackets_mirror_in_a_right_to_left_line() {
+        let face = hebrew();
+        let s = "(שלום)";
+        let l = layout(&face, &settings(s, 10.0));
+        assert!(l.lines[0].rtl);
+        let first = &l.lines[0].glyphs[0];
+        let open = face.font.charmap().map_unicode('(').expect("a (");
+        assert_eq!(first.gid, open.to_u32());
+        // The leftmost glyph is the logical ")".
+        assert_eq!(first.cluster, 9..10);
+    }
+
+    #[test]
+    fn numbers_stay_left_to_right_in_a_right_to_left_line() {
+        let face = hebrew();
+        let s = "שלום 123";
+        let l = layout(&face, &settings(s, 10.0));
+        assert!(l.lines[0].rtl);
+        assert_eq!(
+            chars_left_to_right(s, &l),
+            vec!['1', '2', '3', ' ', 'ם', 'ו', 'ל', 'ש']
+        );
+    }
+
+    #[test]
     fn a_mixed_line_runs_ltr_rtl_ltr() {
         let face = hebrew();
         let s = "abc שלום def";
@@ -786,9 +849,11 @@ mod tests {
         let l = layout(&face, &settings("fi", 10.0));
         let glyphs = &l.lines[0].glyphs;
         assert_eq!(glyphs.len(), 1);
-        if let Some(lig) = face.font.glyph_by_name("uniFB01") {
-            assert_eq!(glyphs[0].gid, lig.to_u32());
-        }
+        let lig = face
+            .font
+            .glyph_by_name("uniFB01")
+            .expect("uniFB01 in Plex Sans SemiBold");
+        assert_eq!(glyphs[0].gid, lig.to_u32());
         let advance = 624.0 * 10.0 / 698.0;
         near(glyphs[0].advance, advance, 1e-9);
         assert_eq!(glyphs[0].cluster, 0..2);
@@ -798,6 +863,17 @@ mod tests {
         assert_eq!(l.hit(advance * 0.55, 0.0), 1);
         assert_eq!(l.hit(advance * 0.1, 0.0), 0);
         assert_eq!(l.hit(advance * 0.9, 0.0), 2);
+        // With letter spacing the parts still split the advance; the gap
+        // stays after the cluster.
+        let spaced = layout(
+            &face,
+            &Settings {
+                letter_spacing_mm: 1.0,
+                ..settings("fi!", 10.0)
+            },
+        );
+        near(spaced.caret(1).1, advance / 2.0, 1e-9);
+        near(spaced.caret(2).1, advance + 1.0, 1e-9);
         // One box per character of the ligature.
         let boxes = l.selection_boxes(0..1);
         assert_eq!(boxes.len(), 1);
@@ -863,6 +939,18 @@ mod tests {
             near(b.y1, line.bottom, 1e-12);
         }
         assert!(line.top < 0.0 && line.bottom > 0.0);
+        let unit = 10.0 / 698.0;
+        let c_left = (534.0 + 580.0) * unit;
+        let hebrew_left = 1853.0 * unit;
+        let hebrew_right = hebrew_left + 2133.0 * unit;
+        let mut xs: Vec<(f64, f64)> = boxes.iter().map(|b| (b.x0, b.x1)).collect();
+        xs.sort_by(|a, b| a.0.total_cmp(&b.0));
+        near(xs[0].0, c_left, 1e-9);
+        near(xs[0].1, c_left + 503.0 * unit, 1e-9);
+        near(xs[1].0, c_left + 503.0 * unit, 1e-9);
+        near(xs[1].1, hebrew_left, 1e-9);
+        near(xs[2].0, hebrew_right - 752.0 * unit, 1e-9);
+        near(xs[2].1, hebrew_right, 1e-9);
         assert!(l.selection_boxes(3..3).is_empty());
     }
 
