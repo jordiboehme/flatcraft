@@ -1394,15 +1394,32 @@ fn auto_copy(theme: Theme) {
     h.ctx
         .global_style_mut(|st| st.interaction.tooltip_delay = f32::INFINITY);
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
-    // The Objects panel folds to its rail, so the frame tool's prompt at
-    // the canvas's top left stays out of the crop.
-    app_mut(&mut h)
-        .ui
-        .prepare
-        .panels
-        .set_collapsed(flatcraft::ui::rails::SidePanel::Objects, true);
     settle(&mut h);
-    let mut film = Film::new("auto-copy", theme, film_crop());
+    // The frame tool's prompt at the canvas's top left is longer than
+    // the part of the canvas the crop shows. A real drag of the Objects
+    // panel's edge makes the panel as wide as the part of the window left
+    // of the crop, so the canvas starts at the crop's left edge and the
+    // prompt shows whole.
+    let crop = film_crop();
+    let edge = app(&h).ui.prepare.canvas_rect.min.x - 2.0;
+    let y = app(&h).ui.prepare.canvas_rect.center().y;
+    let to = crop.min.x - 1.0;
+    h.hover_at(egui::pos2(edge, y));
+    settle(&mut h);
+    h.drag_at(egui::pos2(edge, y));
+    settle(&mut h);
+    for i in 1..=10 {
+        h.hover_at(egui::pos2(edge + (to - edge) * i as f32 / 10.0, y));
+        settle(&mut h);
+    }
+    h.drop_at(egui::pos2(to, y));
+    settle(&mut h);
+    let left = app(&h).ui.prepare.canvas_rect.min.x;
+    assert!(
+        (left - to).abs() <= 2.0,
+        "the canvas starts at {left}, not at {to}"
+    );
+    let mut film = Film::new("auto-copy", theme, crop);
     let canvas = film_canvas(&h, &film);
     // Frames of `cols` columns and three rows of tags, from the tag's
     // top left corner, with a millimetre to spare.
