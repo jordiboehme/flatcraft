@@ -1,0 +1,191 @@
+//! Auto-arrange groups: a group that keeps its members arranged inside a
+//! frame on the mat.
+//!
+//! The value lives on the group ([`crate::nodes::GroupNode::auto_arrange`]).
+//! It holds the frame, the settings and what the last arrange worked out:
+//! which members it turned by 90 degrees and which do not fit. The engine
+//! does the arranging; this module only keeps the value, its choices,
+//! ranges and defaults.
+
+use std::ops::RangeInclusive;
+
+use kurbo::Rect;
+use serde::{Deserialize, Serialize};
+
+use crate::document::ObjectId;
+
+/// The spacing between members and to the frame, mm.
+pub const SPACING_MM: RangeInclusive<f64> = 0.0..=100.0;
+/// The spacing of a new Auto-arrange group, mm.
+pub const DEFAULT_SPACING_MM: f64 = 5.0;
+/// The smallest width and height of a frame, mm.
+pub const MIN_FRAME_MM: f64 = 1.0;
+
+/// How the members fill the frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Layout {
+    /// As many as fit, as close as the spacing allows.
+    #[default]
+    Pack,
+    /// Rows and columns of equal cells.
+    Grid,
+}
+
+impl Layout {
+    /// The key in files and commands.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Pack => "pack",
+            Self::Grid => "grid",
+        }
+    }
+
+    /// The name people see.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pack => "Pack tight",
+            Self::Grid => "Grid",
+        }
+    }
+}
+
+/// Where each row sits across the frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Across {
+    #[default]
+    Left,
+    Centre,
+    Right,
+    /// From edge to edge with equal gaps.
+    Spread,
+}
+
+impl Across {
+    /// The key in files and commands.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Centre => "centre",
+            Self::Right => "right",
+            Self::Spread => "spread",
+        }
+    }
+
+    /// The name people see.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Left => "Left",
+            Self::Centre => "Centre",
+            Self::Right => "Right",
+            Self::Spread => "Spread",
+        }
+    }
+}
+
+/// Where the rows sit down the frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Down {
+    #[default]
+    Top,
+    Middle,
+    Bottom,
+    /// From the top edge to the bottom edge with equal gaps.
+    Spread,
+}
+
+impl Down {
+    /// The key in files and commands.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Middle => "middle",
+            Self::Bottom => "bottom",
+            Self::Spread => "spread",
+        }
+    }
+
+    /// The name people see.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Top => "Top",
+            Self::Middle => "Middle",
+            Self::Bottom => "Bottom",
+            Self::Spread => "Spread",
+        }
+    }
+}
+
+/// The Auto-arrange value of a group: its frame, its settings and what the
+/// last arrange worked out.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AutoArrange {
+    /// The frame on the mat, mm.
+    pub frame: Rect,
+    pub layout: Layout,
+    pub across: Across,
+    pub down: Down,
+    pub spacing_mm: f64,
+    pub allow_turning: bool,
+    pub around_others: bool,
+    /// The units (objects or nested groups, children of the group) the group turned by 90 degrees.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub turned: Vec<ObjectId>,
+    /// The units that do not fit, worked out at every arrange.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overflow: Vec<ObjectId>,
+}
+
+impl AutoArrange {
+    /// A new Auto-arrange value for `frame`: Pack tight, Left, Top, the
+    /// default spacing, turning allowed, around other objects, nothing
+    /// turned and nothing left over yet.
+    pub fn new(frame: Rect) -> Self {
+        Self {
+            frame,
+            layout: Layout::default(),
+            across: Across::default(),
+            down: Down::default(),
+            spacing_mm: DEFAULT_SPACING_MM,
+            allow_turning: true,
+            around_others: true,
+            turned: Vec::new(),
+            overflow: Vec::new(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_auto_arrange_has_the_spec_defaults() {
+        let a = AutoArrange::new(Rect::new(0.0, 0.0, 100.0, 50.0));
+        assert_eq!(
+            (a.layout, a.across, a.down),
+            (Layout::Pack, Across::Left, Down::Top)
+        );
+        assert_eq!(a.spacing_mm, 5.0);
+        assert!(a.allow_turning && a.around_others);
+        assert!(a.turned.is_empty() && a.overflow.is_empty());
+    }
+
+    #[test]
+    fn keys_round_trip_through_json() {
+        let a = AutoArrange {
+            layout: Layout::Grid,
+            across: Across::Centre,
+            down: Down::Spread,
+            ..AutoArrange::new(Rect::new(1.0, 2.0, 3.0, 4.0))
+        };
+        let v = serde_json::to_value(&a).unwrap();
+        assert_eq!(v["layout"], "grid");
+        assert_eq!(v["across"], "centre");
+        assert_eq!(v["down"], "spread");
+        assert!(v.get("turned").is_none());
+        assert_eq!(serde_json::from_value::<AutoArrange>(v).unwrap(), a);
+    }
+}

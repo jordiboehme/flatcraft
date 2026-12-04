@@ -13,6 +13,10 @@
 //! The group itself keeps only what is its own: its id, its name, its parent
 //! and the angle it was turned by as a whole ([`GroupNode::rotation_deg`]).
 //!
+//! A plain group needs 2 or more members; one left with fewer dissolves.
+//! An Auto-arrange group ([`GroupNode::auto_arrange`]) keeps a single
+//! member and goes only when it has none.
+//!
 //! Ids: a group's id comes from the same counter as object ids
 //! (`Document::next_id`), so one id never names both an object and a group,
 //! and every command that takes object ids can take a group id too.
@@ -21,6 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use crate::auto_arrange::AutoArrange;
 use crate::document::ObjectId;
 
 /// A group: a named node whose children are objects and other groups.
@@ -37,6 +42,10 @@ pub struct GroupNode {
     /// reading of it. 0 for a new group.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub rotation_deg: f64,
+    /// Set for an Auto-arrange group: it keeps its members arranged inside
+    /// a frame ([`crate::auto_arrange`]). `None` for a plain group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_arrange: Option<AutoArrange>,
 }
 
 fn is_zero(v: &f64) -> bool {
@@ -151,6 +160,27 @@ impl Tree {
         self.ancestors(id).len()
     }
 
+    /// True when `id` is an Auto-arrange group.
+    pub fn is_auto(&self, id: ObjectId) -> bool {
+        self.group(id).is_some_and(|g| g.auto_arrange.is_some())
+    }
+
+    /// The nearest Auto-arrange group `id` lies in, at any depth. `id`
+    /// itself does not count.
+    pub fn auto_of(&self, id: ObjectId) -> Option<ObjectId> {
+        self.ancestors(id).into_iter().find(|g| self.is_auto(*g))
+    }
+
+    /// True when `id` is an Auto-arrange group or one lies inside it, at
+    /// any depth.
+    pub fn holds_auto(&self, id: ObjectId) -> bool {
+        self.is_auto(id)
+            || self
+                .groups
+                .iter()
+                .any(|g| g.auto_arrange.is_some() && self.ancestors(g.id).contains(&id))
+    }
+
     /// The objects of `id` in document order: the object itself, or every
     /// object in the group at any depth. Empty for an unknown id.
     pub fn leaves_of(&self, id: ObjectId) -> Vec<ObjectId> {
@@ -257,12 +287,14 @@ mod tests {
                     name: "Inner".into(),
                     parent: Some(id(11)),
                     rotation_deg: 0.0,
+                    auto_arrange: None,
                 },
                 GroupNode {
                     id: id(11),
                     name: "Outer".into(),
                     parent: None,
                     rotation_deg: 0.0,
+                    auto_arrange: None,
                 },
             ],
             vec![
@@ -311,16 +343,54 @@ mod tests {
                     name: "A".into(),
                     parent: Some(id(11)),
                     rotation_deg: 0.0,
+                    auto_arrange: None,
                 },
                 GroupNode {
                     id: id(11),
                     name: "B".into(),
                     parent: Some(id(10)),
                     rotation_deg: 0.0,
+                    auto_arrange: None,
                 },
             ],
             vec![(id(1), Some(id(10)))],
         );
         assert_eq!(t.ancestors(id(1)), vec![id(10), id(11)]);
+    }
+
+    #[test]
+    fn auto_of_finds_the_auto_group_above_a_nested_member() {
+        // 1, 2 in plain group 10; 10 and 3 in Auto-arrange group 11; 11 and
+        // 4 in plain group 12.
+        let group = |g: u64, parent: Option<u64>, auto: bool| GroupNode {
+            id: id(g),
+            name: String::new(),
+            parent: parent.map(id),
+            rotation_deg: 0.0,
+            auto_arrange: auto.then(|| AutoArrange::new(kurbo::Rect::new(0.0, 0.0, 100.0, 100.0))),
+        };
+        let t = Tree::new(
+            vec![
+                group(10, Some(11), false),
+                group(11, Some(12), true),
+                group(12, None, false),
+            ],
+            vec![
+                (id(1), Some(id(10))),
+                (id(2), Some(id(10))),
+                (id(3), Some(id(11))),
+                (id(4), Some(id(12))),
+            ],
+        );
+        assert!(t.is_auto(id(11)));
+        assert!(!t.is_auto(id(10)) && !t.is_auto(id(1)));
+        assert_eq!(t.auto_of(id(1)), Some(id(11)));
+        assert_eq!(t.auto_of(id(10)), Some(id(11)));
+        assert_eq!(t.auto_of(id(11)), None);
+        assert_eq!(t.auto_of(id(4)), None);
+        assert!(t.holds_auto(id(11)));
+        assert!(t.holds_auto(id(12)));
+        assert!(!t.holds_auto(id(10)));
+        assert!(!t.holds_auto(id(1)));
     }
 }

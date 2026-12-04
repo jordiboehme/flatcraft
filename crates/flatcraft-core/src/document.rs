@@ -7,6 +7,7 @@ use std::sync::Arc;
 use kurbo::Rect;
 use serde::{Deserialize, Serialize};
 
+use crate::auto_arrange::AutoArrange;
 use crate::geometry::{CutPath, bounds};
 use crate::nodes::{GroupNode, Tree};
 use crate::project::FORMAT_VERSION;
@@ -1054,6 +1055,22 @@ impl Document {
     /// top level. Nothing on the mat moves. A group left with one member
     /// dissolves ([`Document::normalize_groups`]).
     pub fn group(&mut self, ids: &[ObjectId], name: String) -> ObjectId {
+        self.group_with(ids, name, None)
+    }
+
+    /// Like [`Document::group`], but the new group is an Auto-arrange
+    /// group with `auto`, so one member is enough. Nothing on the mat
+    /// moves here; the engine arranges the members afterwards.
+    pub fn group_auto(&mut self, ids: &[ObjectId], name: String, auto: AutoArrange) -> ObjectId {
+        self.group_with(ids, name, Some(auto))
+    }
+
+    fn group_with(
+        &mut self,
+        ids: &[ObjectId],
+        name: String,
+        auto_arrange: Option<AutoArrange>,
+    ) -> ObjectId {
         let tree = self.tree();
         let chains: Vec<Vec<ObjectId>> = ids.iter().map(|id| tree.ancestors(*id)).collect();
         let parent = chains.first().and_then(|first| {
@@ -1068,6 +1085,7 @@ impl Document {
             name,
             parent,
             rotation_deg: 0.0,
+            auto_arrange,
         });
         for member in ids {
             self.set_parent(*member, Some(id));
@@ -1078,8 +1096,9 @@ impl Document {
 
     /// Ungroup: a group in `ids` dissolves (its children go one level up),
     /// an object in `ids` that is in a group leaves it for the group's
-    /// parent. Nothing on the mat moves. A group left with fewer than 2
-    /// members dissolves too. Returns the nodes that moved up a level.
+    /// parent. Nothing on the mat moves. A plain group left with fewer
+    /// than 2 members dissolves too, an Auto-arrange group only when it is
+    /// left empty. Returns the nodes that moved up a level.
     pub fn ungroup(&mut self, ids: &[ObjectId]) -> Vec<ObjectId> {
         let mut moved = Vec::new();
         for id in ids {
@@ -1102,10 +1121,13 @@ impl Document {
     }
 
     /// Keeps the group tree sound after any change: a parent that does not
-    /// exist (or a loop, from a hand-edited file) is dropped, and a group
-    /// with fewer than 2 members dissolves into its own parent. A group
-    /// whose id is also an object's id is dropped. `next_id` stays past
-    /// every id.
+    /// exist (or a loop, from a hand-edited file) is dropped, and a plain
+    /// group with fewer than 2 members dissolves into its own parent. An
+    /// Auto-arrange group keeps a single member and is removed only with
+    /// none. An Auto-arrange group inside another one (a broken file)
+    /// becomes a plain group. `turned` and `overflow` entries that are not
+    /// children of their group are dropped. A group whose id is also an
+    /// object's id is dropped. `next_id` stays past every id.
     pub fn normalize_groups(&mut self) {
         if self.groups.is_empty() && self.objects.iter().all(|o| o.parent.is_none()) {
             return;
@@ -1144,6 +1166,14 @@ impl Document {
                     steps += 1;
                 }
             }
+            // An Auto-arrange group inside another one becomes plain; the
+            // outermost keeps its value.
+            let nested_auto: Vec<usize> = (0..self.groups.len())
+                .filter(|i| self.groups[*i].auto_arrange.is_some() && self.has_auto_ancestor(*i))
+                .collect();
+            for i in nested_auto {
+                self.groups[i].auto_arrange = None;
+            }
             let mut count = BTreeMap::<ObjectId, usize>::new();
             for p in self
                 .objects
@@ -1156,7 +1186,14 @@ impl Document {
             let Some(lonely) = self
                 .groups
                 .iter()
-                .find(|g| count.get(&g.id).copied().unwrap_or(0) < 2)
+                .find(|g| {
+                    let members = count.get(&g.id).copied().unwrap_or(0);
+                    if g.auto_arrange.is_some() {
+                        members == 0
+                    } else {
+                        members < 2
+                    }
+                })
                 .map(|g| (g.id, g.parent))
             else {
                 break;
@@ -1173,12 +1210,50 @@ impl Document {
             }
             self.groups.retain(|g| g.id != lonely.0);
         }
+        // What an arrange stored keeps only the group's own children.
+        let parents: BTreeMap<ObjectId, Option<ObjectId>> = self
+            .objects
+            .iter()
+            .map(|o| (o.id, o.parent))
+            .chain(self.groups.iter().map(|g| (g.id, g.parent)))
+            .collect();
+        for g in &mut self.groups {
+            let id = g.id;
+            if let Some(auto) = &mut g.auto_arrange {
+                let child = |c: &ObjectId| parents.get(c) == Some(&Some(id));
+                auto.turned.retain(child);
+                auto.overflow.retain(child);
+            }
+        }
+    }
+
+    /// True when the group at `index` lies in an Auto-arrange group, at any
+    /// depth. Loops are already broken when this is asked.
+    fn has_auto_ancestor(&self, index: usize) -> bool {
+        let mut at = self.groups[index].parent;
+        let mut steps = 0;
+        while let Some(p) = at {
+            let Some(g) = self.group_node(p) else {
+                return false;
+            };
+            if g.auto_arrange.is_some() {
+                return true;
+            }
+            at = g.parent;
+            steps += 1;
+            if steps > self.groups.len() {
+                return false;
+            }
+        }
+        false
     }
 
     /// True if the group tree is sound: every parent exists, no loops,
-    /// every group has 2 or more members, no id is used twice. The engine
-    /// mends the tree after every command and asserts this in debug
-    /// builds.
+    /// every plain group has 2 or more members and every Auto-arrange
+    /// group 1 or more, no Auto-arrange group inside another, `turned` and
+    /// `overflow` name only children of their group, no id is used twice.
+    /// The engine mends the tree after every command and asserts this in
+    /// debug builds.
     pub fn groups_valid(&self) -> bool {
         let mut copy = self.clone();
         copy.normalize_groups();
@@ -1189,6 +1264,29 @@ impl Document {
                 .zip(&self.objects)
                 .all(|(a, b)| a.parent == b.parent)
     }
+
+    /// Every object in a unit that some Auto-arrange group lists in its
+    /// `overflow` (a unit is an object or a nested group, so a nested
+    /// group gives all its objects), mapped to that group.
+    pub fn overflow_leaves(&self) -> BTreeMap<ObjectId, ObjectId> {
+        let mut out = BTreeMap::new();
+        let mut tree = None;
+        for g in &self.groups {
+            let Some(auto) = &g.auto_arrange else {
+                continue;
+            };
+            if auto.overflow.is_empty() {
+                continue;
+            }
+            let tree = tree.get_or_insert_with(|| self.tree());
+            for unit in &auto.overflow {
+                for leaf in tree.leaves_of(*unit) {
+                    out.insert(leaf, g.id);
+                }
+            }
+        }
+        out
+    }
 }
 
 fn default_true() -> bool {
@@ -1197,4 +1295,109 @@ fn default_true() -> bool {
 
 fn is_true(b: &bool) -> bool {
     *b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc_with(n: usize) -> (Document, Vec<ObjectId>) {
+        let mut doc = Document::new(JobSettings::single(
+            String::new(),
+            String::new(),
+            String::new(),
+        ));
+        let ids = (0..n)
+            .map(|i| {
+                doc.add(
+                    format!("o{i}"),
+                    Source::Svg {
+                        name: format!("o{i}"),
+                        bytes: Vec::new().into(),
+                    },
+                    Vec::new(),
+                )
+            })
+            .collect();
+        (doc, ids)
+    }
+
+    fn frame() -> Rect {
+        Rect::new(0.0, 0.0, 100.0, 80.0)
+    }
+
+    #[test]
+    fn an_auto_arrange_group_of_one_stays_and_of_none_goes() {
+        let (mut doc, ids) = doc_with(2);
+        let a = ids[0];
+        let g = doc.group_auto(&[a], "Group 1".into(), AutoArrange::new(frame()));
+        assert!(doc.group_node(g).unwrap().auto_arrange.is_some());
+        assert_eq!(doc.get(a).unwrap().parent, Some(g));
+        assert!(doc.groups_valid());
+        doc.remove(a);
+        doc.normalize_groups();
+        assert!(doc.group_node(g).is_none());
+    }
+
+    #[test]
+    fn a_plain_group_of_one_still_dissolves() {
+        let (mut doc, ids) = doc_with(2);
+        let g = doc.group(&[ids[0]], "Group 1".into());
+        assert!(doc.group_node(g).is_none());
+        assert!(doc.groups.is_empty());
+        assert_eq!(doc.get(ids[0]).unwrap().parent, None);
+    }
+
+    #[test]
+    fn an_auto_group_inside_an_auto_group_becomes_plain() {
+        let (mut doc, ids) = doc_with(4);
+        let outer = doc.group_auto(&ids[0..2], "Outer".into(), AutoArrange::new(frame()));
+        let inner = doc.group_auto(&ids[2..4], "Inner".into(), AutoArrange::new(frame()));
+        doc.group_node_mut(inner).unwrap().parent = Some(outer);
+        assert!(!doc.groups_valid());
+        doc.normalize_groups();
+        assert!(doc.group_node(outer).unwrap().auto_arrange.is_some());
+        let inner_node = doc.group_node(inner).unwrap();
+        assert_eq!(inner_node.parent, Some(outer));
+        assert!(inner_node.auto_arrange.is_none());
+        assert!(doc.groups_valid());
+    }
+
+    #[test]
+    fn turned_and_overflow_keep_only_children_of_their_group() {
+        let (mut doc, ids) = doc_with(3);
+        let (a, b, c) = (ids[0], ids[1], ids[2]);
+        let g = doc.group_auto(&[a, b], "Group 1".into(), AutoArrange::new(frame()));
+        let auto = doc
+            .group_node_mut(g)
+            .unwrap()
+            .auto_arrange
+            .as_mut()
+            .unwrap();
+        auto.turned = vec![a, c, ObjectId(999)];
+        auto.overflow = vec![c, b];
+        assert!(!doc.groups_valid());
+        doc.normalize_groups();
+        let auto = doc.group_node(g).unwrap().auto_arrange.as_ref().unwrap();
+        assert_eq!(auto.turned, vec![a]);
+        assert_eq!(auto.overflow, vec![b]);
+        assert!(doc.groups_valid());
+    }
+
+    #[test]
+    fn overflow_leaves_expand_nested_units() {
+        let (mut doc, ids) = doc_with(4);
+        let (a, b, c, d) = (ids[0], ids[1], ids[2], ids[3]);
+        let p = doc.group(&[b, c], "Plain".into());
+        let g = doc.group_auto(&[a, p], "Group 1".into(), AutoArrange::new(frame()));
+        doc.group_node_mut(g)
+            .unwrap()
+            .auto_arrange
+            .as_mut()
+            .unwrap()
+            .overflow = vec![p];
+        assert!(doc.groups_valid());
+        assert_eq!(doc.overflow_leaves(), BTreeMap::from([(b, g), (c, g)]));
+        assert!(!doc.overflow_leaves().contains_key(&d));
+    }
 }

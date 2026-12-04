@@ -542,6 +542,7 @@ fn group(id: u64, parent: Option<u64>) -> GroupNode {
         name: String::new(),
         parent: parent.map(ObjectId),
         rotation_deg: 0.0,
+        auto_arrange: None,
     }
 }
 

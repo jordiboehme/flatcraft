@@ -894,6 +894,7 @@ pub(crate) fn copy_unit(
                 g.parent.map(|p| map.get(&p).copied().unwrap_or(p))
             },
             rotation_deg: g.rotation_deg,
+            auto_arrange: g.auto_arrange.clone(),
         });
     }
     for leaf in tree.leaves_of(unit) {

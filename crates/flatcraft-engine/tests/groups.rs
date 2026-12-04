@@ -566,12 +566,14 @@ fn a_broken_group_tree_in_a_file_is_mended() {
             name: "x".into(),
             parent: Some(ObjectId(11)),
             rotation_deg: 0.0,
+            auto_arrange: None,
         },
         flatcraft_core::nodes::GroupNode {
             id: ObjectId(11),
             name: "y".into(),
             parent: Some(ObjectId(10)),
             rotation_deg: 0.0,
+            auto_arrange: None,
         },
     ];
     doc.get_mut(a).unwrap().parent = Some(ObjectId(10));
