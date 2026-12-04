@@ -229,7 +229,9 @@ impl<K> Grid<'_, K> {
 
     /// One row of members from the head of `queue`, at top `y`. A hole goes
     /// in before a member that would come too close to an obstacle, so the
-    /// member moves to the next place in reading order; members that
+    /// member moves to the next place in reading order; when that member is
+    /// the one pinned to the line's right end (Right, the last slot of a
+    /// Spread row), the line ends before the obstacle instead. Members that
     /// no longer fit go back to the queue's head. Members still in the row
     /// when [`MAX_ROW_TRIES`] is reached go to `capped`.
     fn take_row(
@@ -255,7 +257,12 @@ impl<K> Grid<'_, K> {
         }
         let mut blockers = Vec::new();
         let mut last_h = MIN_STEP;
+        // The right end of the line. It moves left, like text around a
+        // picture on the right, when the member pinned to it comes too
+        // close to an obstacle.
+        let mut line_end = f.x1;
         for _ in 0..MAX_ROW_TRIES {
+            let line = line_end - f.x0;
             let last = queue.is_empty();
             let member_count = slots
                 .iter()
@@ -281,11 +288,11 @@ impl<K> Grid<'_, K> {
             let k = slots.len();
             let widths: f64 = slots.iter().map(|s| self.slot_size(*s).0).sum();
             let run = widths + s * k.saturating_sub(1) as f64;
-            let fitting = (k >= 2).then(|| (f.width() - widths) / (k - 1) as f64);
+            let fitting = (k >= 2).then(|| (line - widths) / (k - 1) as f64);
             let (gap, x0) = match self.across {
                 Across::Left => (s, f.x0),
-                Across::Centre => (s, f.x0 + (f.width() - run) / 2.0),
-                Across::Right => (s, f.x1 - run),
+                Across::Centre => (s, f.x0 + (line - run) / 2.0),
+                Across::Right => (s, line_end - run),
                 Across::Spread => {
                     if last && !first {
                         let above = prev_gap.unwrap_or(s);
@@ -334,16 +341,27 @@ impl<K> Grid<'_, K> {
                     blockers: Vec::new(),
                 };
             };
+            let pinned = matches!(self.across, Across::Right | Across::Spread)
+                && j + 1 == k
+                && boxes[j].is_some_and(|(_, r)| (r.x1 - line_end).abs() <= GAP_EPS);
+            if pinned {
+                // The member at the line's right end cannot move right: the
+                // line ends `spacing` before the obstacle instead. Too close
+                // means less than the spacing away on x, so this always
+                // shortens the line.
+                let left = near.iter().map(|o| o.x0).fold(f64::INFINITY, f64::min);
+                line_end = left - s;
+            } else {
+                // Before j, so reading order holds: the member moves to the
+                // next place. In a run pinned to the right edge the hole
+                // first moves the members before j left; once the run is too
+                // wide and the last member goes to the next row, the run
+                // moves right and j lands past the obstacle.
+                let (w, hj) = self.slot_size(slots[j]);
+                slots.insert(j, Slot::Hole { w, h: hj });
+            }
             blockers = near;
-            let (w, hj) = self.slot_size(slots[j]);
-            let hole = Slot::Hole { w, h: hj };
-            // Always before j, so reading order holds in every alignment.
-            // In a run pinned to the right edge (Right, the last slot of
-            // Spread) the hole first moves the members before j left; once
-            // the run is too wide and the last member goes to the next row,
-            // the run moves right and j lands past the obstacle.
-            slots.insert(j, hole);
-            while self.run_width(&slots) > f.width() + GAP_EPS {
+            while self.run_width(&slots) > line_end - f.x0 + GAP_EPS {
                 let Some(pos) = slots.iter().rposition(|s| matches!(s, Slot::Member(_))) else {
                     break;
                 };
@@ -726,31 +744,38 @@ mod tests {
     }
 
     #[test]
-    fn grid_right_moves_the_row_down_when_the_right_edge_is_blocked() {
-        // Every right-aligned run ends at 100, and the obstacle blocks the
-        // last place of every run on the first line: the line stays empty
-        // and the row starts 5 below the obstacle.
+    fn grid_right_ends_the_line_before_an_obstacle_at_the_right_edge() {
+        // c at 80..100 is pinned to the right end and too close: the line
+        // ends at 90 - 5 = 85 and the run 70 wide starts at 15.
         let obstacle = [Rect::new(90.0, 0.0, 95.0, 10.0)];
         let a = grid(F, Across::Right, Down::Top, &many(3), &obstacle);
-        assert_at(&a, 0, 30.0, 15.0);
-        assert_at(&a, 1, 55.0, 15.0);
-        assert_at(&a, 2, 80.0, 15.0);
+        assert_at(&a, 0, 15.0, 0.0);
+        assert_at(&a, 1, 40.0, 0.0);
+        assert_at(&a, 2, 65.0, 0.0);
         assert!(a.overflow.is_empty());
         assert_clear(&a, F, &obstacle, 5.0);
     }
 
     #[test]
-    fn grid_spread_keeps_reading_order_at_the_right_edge() {
-        // The last slot of a spread row is pinned at 80..100, where the
-        // obstacle is: c, then b, go to the next row, a stays alone on the
-        // left, and the last row b, c stays like text with the spacing.
+    fn grid_spread_ends_the_line_before_an_obstacle_at_the_right_edge() {
+        // The last slot 80..100 is too close: the line ends at 85 - 5 = 80
+        // and the row spreads over 0..80 with gaps of 10.
         let obstacle = [Rect::new(85.0, 0.0, 90.0, 10.0)];
         let a = grid(F, Across::Spread, Down::Top, &many(3), &obstacle);
         assert_at(&a, 0, 0.0, 0.0);
-        assert_at(&a, 1, 0.0, 15.0);
-        assert_at(&a, 2, 25.0, 15.0);
+        assert_at(&a, 1, 30.0, 0.0);
+        assert_at(&a, 2, 60.0, 0.0);
         assert!(a.overflow.is_empty());
         assert_clear(&a, F, &obstacle, 5.0);
+    }
+
+    #[test]
+    fn grid_right_jumps_when_nothing_fits_the_shortened_line() {
+        // The obstacle spans the whole first line: the line would end at
+        // -5, no member fits, and the row starts 5 below the obstacle.
+        let obstacle = [Rect::new(0.0, 0.0, 100.0, 20.0)];
+        let a = grid(F, Across::Right, Down::Top, &many(1), &obstacle);
+        assert_at(&a, 0, 80.0, 25.0);
     }
 
     #[test]
