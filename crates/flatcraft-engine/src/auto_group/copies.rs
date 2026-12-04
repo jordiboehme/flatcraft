@@ -426,6 +426,13 @@ fn add_copies(doc: &mut Document, tree: &Tree, src: ObjectId, n: usize) {
 /// turn back), degrees.
 const ANGLE_EPS_DEG: f64 = 1e-9;
 
+/// True when `doc` has an Auto-copy group.
+pub(crate) fn has_copies(doc: &Document) -> bool {
+    doc.groups
+        .iter()
+        .any(|g| g.auto_arrange.as_ref().is_some_and(|a| a.copies.is_some()))
+}
+
 /// The ids of the Auto-copy groups of `doc`, in `doc.groups` order.
 fn copy_groups(doc: &Document) -> Vec<ObjectId> {
     doc.groups

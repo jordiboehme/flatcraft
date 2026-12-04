@@ -951,6 +951,37 @@ fn turning_one_copy_turns_them_all() {
     for id in m {
         assert!(close(own_angle(&s, g, id), 45.0), "{id}");
     }
+    // Copies the group turned keep their quarter turn on top: in a frame
+    // 16 mm wide a 20 x 10 copy fits only turned, and a half turn keeps
+    // its size.
+    let b = rect(&mut s, "b", 300.0, 300.0, 20.0, 10.0);
+    let h = group_id(&run(
+        &mut s,
+        "group.auto_copy",
+        json!({ "id": b, "frame": { "x": 300.0, "y": 0.0, "w": 16.0, "h": 120.0 }, "spacing_mm": 0.0 }),
+    ));
+    let copy = members(&s, h)[2];
+    run(
+        &mut s,
+        "object.rotate",
+        json!({ "ids": [copy], "degrees": 180.0 }),
+    );
+    let m = members(&s, h);
+    assert_eq!(
+        settings(&s, h).turned,
+        m.iter().map(|u| ObjectId(*u)).collect::<Vec<_>>()
+    );
+    for id in m {
+        assert!(close(own_angle(&s, h, id), 180.0), "{id}");
+        let r = s
+            .doc()
+            .document
+            .get(ObjectId(id))
+            .unwrap()
+            .transform
+            .rotation_deg;
+        assert!(close(r, 270.0), "{id}: {r}");
+    }
 }
 
 #[test]
@@ -1109,12 +1140,22 @@ fn deleting_one_copy_is_refused() {
     let d = dirs();
     let mut s = session(&d);
     let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let x = rect(&mut s, "x", 300.0, 300.0, 10.0, 10.0);
     let g = group_id(&copy_group(&mut s, a, FRAME, None));
     let m = members(&s, g);
+    run(&mut s, "object.copy", json!({ "ids": [x] }));
     for id in ["object.delete", "object.cut"] {
         refused_with(&mut s, id, json!({ "ids": [m[4]] }), COPIES_SELF);
         assert_eq!(members(&s, g), m);
     }
+    // The refused cut left the clipboard alone.
+    assert_eq!(state(&mut s)["clipboard"]["count"], 1);
+    let pasted = run(&mut s, "object.paste", json!({}));
+    let names: Vec<String> = ids(&pasted["ids"])
+        .into_iter()
+        .map(|id| s.doc().document.get(ObjectId(id)).unwrap().name.clone())
+        .collect();
+    assert_eq!(names, vec!["x".to_string()]);
     refused_with(&mut s, "object.delete", json!({ "ids": [a] }), COPIES_SELF);
 }
 

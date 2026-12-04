@@ -1408,6 +1408,9 @@ impl Session {
         // The Auto-copy groups selected whole: their new copies join the
         // selection after the passes.
         let whole = crate::auto_group::copies::whole_selected(&before, &self.docs[index].selection);
+        // The clipboard, to put back should the Auto-copy guard refuse a cut.
+        let clipboard =
+            crate::auto_group::copies::has_copies(&before).then(|| self.clipboard.clone());
         let caught = run_caught(command, self, params, origin);
         let no_user_change = std::mem::take(&mut self.no_user_change);
         let coalesce = self.coalesce.take();
@@ -1429,6 +1432,9 @@ impl Session {
             let state = &mut self.docs[index];
             state.restore_document(before);
             state.prune_selection();
+            if let Some(clip) = clipboard {
+                self.clipboard = clip;
+            }
             return Err(CommandError::Refused(why.into()));
         }
         if result.is_ok() {
