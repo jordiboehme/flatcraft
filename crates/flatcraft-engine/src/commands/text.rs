@@ -436,9 +436,10 @@ fn run_set_text(s: &mut Session, p: SetTextParams, _: Origin) -> Result<Value, C
         (None, Some(ids)) if !ids.is_empty() => ids.clone(),
         _ => return Err(CommandError::InvalidParams(ID_OR_IDS.into())),
     };
-    // A linked copy shares its text: each link group once.
+    // A linked copy shares its text: each link group once, by its
+    // smallest id, so the order of ids never changes what is sent.
     let mut ids: Vec<u64> = Vec::new();
-    let mut groups = Vec::new();
+    let mut groups: Vec<(flatcraft_core::document::GroupId, usize)> = Vec::new();
     for id in given {
         let group = s
             .doc()
@@ -446,11 +447,13 @@ fn run_set_text(s: &mut Session, p: SetTextParams, _: Origin) -> Result<Value, C
             .get(ObjectId(id))
             .and_then(|o| o.link_group);
         match group {
-            Some(g) if groups.contains(&g) => {}
-            Some(g) => {
-                groups.push(g);
-                ids.push(id);
-            }
+            Some(g) => match groups.iter().find(|(k, _)| *k == g) {
+                Some(&(_, at)) => ids[at] = ids[at].min(id),
+                None => {
+                    groups.push((g, ids.len()));
+                    ids.push(id);
+                }
+            },
             None if ids.contains(&id) => {}
             None => ids.push(id),
         }

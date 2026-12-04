@@ -1397,6 +1397,7 @@ fn thin_slivers(
     let (text, hint) = match (sliver_text, strip_text) {
         // A text's letters are changed in its own settings, not in a
         // drawing app or as shapes.
+        // No text arm for slivers: text paths are strokes only, so slivers cannot happen.
         (None, Some(strip)) if o.text => (strip, THIN_TEXT_STRIPS_HINT),
         (Some(sliver), Some(strip)) => (
             format!("{sliver} {strip}"),

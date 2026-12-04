@@ -2394,16 +2394,19 @@ fn several_texts_change_in_one_step_or_not_at_all() {
     let b = text(&mut s, "Yo", json!({ "size_mm": 20.0 }));
     let spacing = |s: &mut Session, id: u64| state_of(s, id)["text"]["letter_spacing_mm"].clone();
     let before = s.doc().undo.undo_len();
-    // 12 mm is more than the 10 mm text allows: neither text changes.
-    let out = s.execute(
-        "object.set_text",
-        json!({ "ids": [a, b], "letter_spacing_mm": 12.0 }),
-        Origin::User,
-    );
-    assert!(out.is_err(), "{out:?}");
-    assert_eq!(spacing(&mut s, a), 0.0);
-    assert_eq!(spacing(&mut s, b), 0.0);
-    assert_eq!(s.doc().undo.undo_len(), before);
+    // 12 mm is more than the 10 mm text allows: neither text changes,
+    // also when the 20 mm text, which allows it, comes first.
+    for ids in [[b, a], [a, b]] {
+        let out = s.execute(
+            "object.set_text",
+            json!({ "ids": ids, "letter_spacing_mm": 12.0 }),
+            Origin::User,
+        );
+        assert!(out.is_err(), "{ids:?}: {out:?}");
+        assert_eq!(spacing(&mut s, a), 0.0, "{ids:?}");
+        assert_eq!(spacing(&mut s, b), 0.0, "{ids:?}");
+        assert_eq!(s.doc().undo.undo_len(), before, "{ids:?}");
+    }
     // Both change in one step; a second edit with the same key joins it.
     let key = json!("k");
     run(
@@ -2433,4 +2436,34 @@ fn several_texts_change_in_one_step_or_not_at_all() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn linked_copies_join_one_step_in_any_order() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let a = text(&mut s, "Hi", json!({}));
+    let copy = run(
+        &mut s,
+        "object.copies",
+        json!({ "id": a, "count": 1, "linked": true }),
+    )["ids"][0]
+        .as_u64()
+        .unwrap();
+    let before = s.doc().undo.undo_len();
+    let key = json!("k");
+    run(
+        &mut s,
+        "object.set_text",
+        json!({ "ids": [copy, a], "size_mm": 15.0, "coalesce_key": key }),
+    );
+    run(
+        &mut s,
+        "object.set_text",
+        json!({ "ids": [a, copy], "size_mm": 16.0, "coalesce_key": key }),
+    );
+    for id in [a, copy] {
+        assert_eq!(state_of(&mut s, id)["text"]["size_mm"], 16.0);
+    }
+    assert_eq!(s.doc().undo.undo_len(), before + 1);
 }
