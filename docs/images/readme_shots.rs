@@ -1176,7 +1176,7 @@ fn drag_in_film(
     common::wait_for_workers(h);
 }
 
-/// The Auto-arrange group: five gift tags, three big and two small, lie
+/// The Auto-arrange group: five gift tags, two big and three small, lie
 /// about the mat, selected. Auto-arrange group in the Arrange group of the
 /// ribbon asks for a frame, a real drag draws it, and the tags pack inside.
 /// A real drag of the frame's right handle pulls it narrower, and the tags
@@ -1203,21 +1203,22 @@ fn auto_groups(theme: Theme) {
             .iter()
             .map(|v| v.as_u64().unwrap()),
     );
-    // Scattered over the mat; the last two are smaller tags.
+    // Scattered over the mat; the last three are small tags, so three of
+    // them make a row as wide as two big ones.
     for (i, (id, x, y)) in tags
         .iter()
         .zip([
-            (48.0, 160.0),
-            (200.0, 50.0),
-            (130.0, 140.0),
-            (95.0, 55.0),
-            (205.0, 165.0),
+            (38.0, 140.0),
+            (100.0, 60.0),
+            (130.0, 150.0),
+            (195.0, 80.0),
+            (190.0, 160.0),
         ])
         .map(|(id, (x, y))| (*id, x, y))
         .enumerate()
     {
-        if i >= 3 {
-            run(&s, "object.scale", json!({ "ids": [id], "factor": 0.75 }));
+        if i >= 2 {
+            run(&s, "object.scale", json!({ "ids": [id], "factor": 0.62 }));
         }
         run(
             &s,
@@ -1243,9 +1244,9 @@ fn auto_groups(theme: Theme) {
     let mut film = Film::new("auto-groups", theme, film_crop());
     let canvas = film_canvas(&h, &film);
     // The frame drawn, and how narrow and wide it gets.
-    let frame = kurbo::Rect::new(60.0, 60.0, 200.0, 210.0);
-    let narrow = 90.0;
-    let view_box = kurbo::Rect::new(40.0, 40.0, 250.0, 225.0);
+    let frame = kurbo::Rect::new(60.0, 55.0, 155.0, 190.0);
+    let narrow = 70.0;
+    let view_box = kurbo::Rect::new(30.0, 45.0, 240.0, 215.0);
     let pad = 24.0;
     let px = ((canvas.width() - 2.0 * pad) / view_box.width() as f32)
         .min((canvas.height() - 2.0 * pad) / view_box.height() as f32);
@@ -1306,6 +1307,35 @@ fn auto_groups(theme: Theme) {
         )
     );
     assert!(a.overflow.is_empty(), "{:?} do not fit", a.overflow);
+    // Every row reaches from one side of the frame to the other.
+    let placed = {
+        let guard = s.lock().unwrap();
+        let knife = flatcraft_engine::commands::knife_of(&guard);
+        flatcraft_engine::auto_group::pass::plan_for(
+            &guard.doc().document,
+            flatcraft_core::document::ObjectId(g),
+            a.frame,
+            knife,
+        )
+    };
+    let mut rows: Vec<(f64, f64, f64)> = Vec::new();
+    for p in &placed.places {
+        match rows.iter_mut().find(|r| (r.0 - p.at.y0).abs() < 1.0) {
+            Some(r) => {
+                r.1 = r.1.min(p.at.x0);
+                r.2 = r.2.max(p.at.x1);
+            }
+            None => rows.push((p.at.y0, p.at.x0, p.at.x1)),
+        }
+    }
+    assert!(rows.len() > 1, "one row: {rows:?}");
+    for (_, x0, x1) in &rows {
+        assert!(
+            (x0 - a.frame.x0).abs() < 0.5 && (x1 - a.frame.x1).abs() < 0.5,
+            "a row from {x0} to {x1} in {:?}",
+            a.frame
+        );
+    }
     // The pointer leaves, so the still shows no pointer.
     h.event(egui::Event::PointerGone);
     settle(&mut h);
