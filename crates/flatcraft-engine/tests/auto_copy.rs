@@ -1,0 +1,549 @@
+//! Auto-copy groups: a group that fills its frame with linked copies of
+//! one object or one plain group, and makes and removes copies after every
+//! change, in the same undo step as the change.
+
+use flatcraft_core::document::ObjectId;
+use flatcraft_device::ProfileStore;
+use flatcraft_engine::auto_group::copies::{NOT_THIS_KIND, ONE_UNIT, TOO_MANY};
+use flatcraft_engine::auto_group::pass;
+use flatcraft_engine::commands::{arrange_bounds, knife_of};
+use flatcraft_engine::prefs::Preferences;
+use flatcraft_engine::session::{CommandError, Origin, Session};
+use kurbo::Rect;
+use serde_json::{Value, json};
+
+struct Dirs {
+    config: tempfile::TempDir,
+    out: tempfile::TempDir,
+}
+
+fn dirs() -> Dirs {
+    Dirs {
+        config: tempfile::tempdir().unwrap(),
+        out: tempfile::tempdir().unwrap(),
+    }
+}
+
+fn session(d: &Dirs) -> Session {
+    let profiles = ProfileStore::load(d.config.path()).unwrap();
+    flatcraft_engine::machines::Machines::seeded(Some(d.out.path().to_path_buf()))
+        .save(d.config.path())
+        .unwrap();
+    Session::new(
+        profiles,
+        Preferences::default(),
+        false,
+        d.config.path().to_path_buf(),
+    )
+}
+
+fn run(s: &mut Session, id: &str, params: Value) -> Value {
+    s.execute(id, params, Origin::User)
+        .unwrap_or_else(|e| panic!("{id} failed: {e}"))
+}
+
+fn try_run(s: &mut Session, id: &str, params: Value) -> Result<Value, CommandError> {
+    s.execute(id, params, Origin::User)
+}
+
+/// A `w` x `h` mm rectangle, placed with its top-left at (x, y).
+fn rect(s: &mut Session, name: &str, x: f64, y: f64, w: f64, h: f64) -> u64 {
+    let svg = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}mm" height="{h}mm" viewBox="0 0 {w} {h}"><path d="M 0 0 H {w} V {h} H 0 Z"/></svg>"#,
+    );
+    let id = run(s, "object.import_svg", json!({ "svg": svg, "name": name }))["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        s,
+        "object.move",
+        json!({ "ids": [id], "x_mm": x, "y_mm": y }),
+    );
+    id
+}
+
+/// A frame for 7 x 3 copies of a 10 x 10 mm rectangle at the default
+/// spacing. Half a millimetre of slack: an imported rectangle's box is a
+/// hair over its size, so a frame of exactly 100 x 50 holds one column
+/// less.
+const FRAME: Rect = Rect::new(0.0, 0.0, 100.5, 50.5);
+
+fn frame_json(f: Rect) -> Value {
+    json!({ "x": f.x0, "y": f.y0, "w": f.width(), "h": f.height() })
+}
+
+/// Runs `group.auto_copy` for `id` with `frame` and `count` (null: as many
+/// as fit) and the defaults otherwise.
+fn copy_group(s: &mut Session, id: u64, frame: Rect, count: Option<u32>) -> Value {
+    run(
+        s,
+        "group.auto_copy",
+        json!({ "id": id, "frame": frame_json(frame), "count": count }),
+    )
+}
+
+fn group_id(r: &Value) -> u64 {
+    r["group_id"].as_u64().unwrap()
+}
+
+fn state(s: &mut Session) -> Value {
+    run(s, "document.state", json!({}))
+}
+
+/// The direct members (units) of group `g`, in group order.
+fn members(s: &Session, g: u64) -> Vec<u64> {
+    s.doc()
+        .document
+        .tree()
+        .children(Some(ObjectId(g)))
+        .into_iter()
+        .map(|c| c.0)
+        .collect()
+}
+
+fn objects_of(s: &Session, id: u64) -> Vec<u64> {
+    s.doc()
+        .document
+        .tree()
+        .leaves_of(ObjectId(id))
+        .into_iter()
+        .map(|c| c.0)
+        .collect()
+}
+
+fn link_group(s: &Session, id: u64) -> Option<u64> {
+    s.doc()
+        .document
+        .get(ObjectId(id))
+        .unwrap()
+        .link_group
+        .map(|g| g.0)
+}
+
+fn settings(s: &Session, g: u64) -> flatcraft_core::auto_arrange::AutoArrange {
+    s.doc()
+        .document
+        .group_node(ObjectId(g))
+        .unwrap()
+        .auto_arrange
+        .clone()
+        .unwrap()
+}
+
+/// The box of a unit: an object, or the union of a group's objects.
+fn unit_box(s: &Session, id: u64) -> Rect {
+    let knife = knife_of(s);
+    objects_of(s, id)
+        .into_iter()
+        .map(|o| arrange_bounds(s.doc().document.get(ObjectId(o)).unwrap(), knife).unwrap())
+        .reduce(|a, b| a.union(b))
+        .unwrap()
+}
+
+fn inside(inner: Rect, outer: Rect) -> bool {
+    let e = 1e-6;
+    inner.x0 >= outer.x0 - e
+        && inner.y0 >= outer.y0 - e
+        && inner.x1 <= outer.x1 + e
+        && inner.y1 <= outer.y1 + e
+}
+
+fn overlap(a: Rect, b: Rect) -> bool {
+    let e = 1e-6;
+    a.x0 < b.x1 - e && b.x0 < a.x1 - e && a.y0 < b.y1 - e && b.y0 < a.y1 - e
+}
+
+fn undo_len(s: &Session) -> usize {
+    s.doc().undo.undo_len()
+}
+
+fn ids(v: &Value) -> Vec<u64> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_u64().unwrap())
+        .collect()
+}
+
+#[test]
+fn a_frame_fills_with_linked_copies() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let steps = undo_len(&s);
+    let frame = FRAME;
+    let r = copy_group(&mut s, a, frame, None);
+    let g = group_id(&r);
+    // The packer adds the spacing to each box and to the frame: 105.5 / 15
+    // = 7 across, 55.5 / 15 = 3 down.
+    assert_eq!(r["count"], 21);
+    let m = members(&s, g);
+    assert_eq!(m.len(), 21);
+    assert_eq!(ids(&r["members"]), m);
+    assert_eq!(m[0], a, "the source comes first");
+    let set = link_group(&s, a);
+    assert!(set.is_some());
+    for id in &m {
+        assert_eq!(link_group(&s, *id), set, "{id}");
+        assert!(inside(unit_box(&s, *id), frame), "{id}");
+    }
+    assert_eq!(r["overflow"], json!([]));
+    assert_eq!(r["filled_to_limit"], false);
+    assert_eq!(undo_len(&s), steps + 1, "one undo step");
+    let sel: Vec<u64> = s.doc().selection.iter().map(|o| o.0).collect();
+    assert_eq!(sel, objects_of(&s, g), "the whole group is selected");
+}
+
+#[test]
+fn a_group_source_gives_group_copies() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let b = rect(&mut s, "b", 212.0, 200.0, 5.0, 5.0);
+    let p = group_id(&run(&mut s, "object.group", json!({ "ids": [a, b] })));
+    let r = copy_group(&mut s, p, FRAME, None);
+    let g = group_id(&r);
+    let m = members(&s, g);
+    assert!(m.len() > 1, "{m:?}");
+    assert_eq!(m[0], p);
+    let (la, lb) = (link_group(&s, a), link_group(&s, b));
+    assert!(la.is_some() && lb.is_some());
+    assert_ne!(la, lb);
+    for unit in &m {
+        let tree = s.doc().document.tree();
+        assert!(tree.is_group(ObjectId(*unit)), "{unit} is a nested group");
+        assert!(!tree.is_auto(ObjectId(*unit)));
+        let objects = objects_of(&s, *unit);
+        assert_eq!(objects.len(), 2, "{unit}");
+        assert_eq!(link_group(&s, objects[0]), la, "{unit}");
+        assert_eq!(link_group(&s, objects[1]), lb, "{unit}");
+    }
+}
+
+#[test]
+fn a_count_holds_exactly_that_many_and_the_rest_wait() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 20.0, 20.0);
+    // 6 fit: 85 / 25 = 3 across, 60 / 25 = 2 down.
+    let r = copy_group(&mut s, a, Rect::new(0.0, 0.0, 80.0, 55.0), Some(9));
+    let g = group_id(&r);
+    assert_eq!(members(&s, g).len(), 9);
+    assert_eq!(r["count"], 9);
+    assert_eq!(r["overflow"].as_array().unwrap().len(), 3);
+    assert_eq!(settings(&s, g).overflow.len(), 3);
+}
+
+#[test]
+fn the_source_alone_when_nothing_fits() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let r = copy_group(&mut s, a, Rect::new(0.0, 0.0, 5.0, 5.0), None);
+    let g = group_id(&r);
+    assert_eq!(members(&s, g), vec![a]);
+    assert_eq!(r["overflow"], json!([a]));
+    assert_eq!(settings(&s, g).overflow, vec![ObjectId(a)]);
+}
+
+#[test]
+fn a_whole_selected_group_stays_selected_when_copies_come() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let r = copy_group(&mut s, a, Rect::new(0.0, 0.0, 40.0, 40.0), None);
+    let g = group_id(&r);
+    let before = members(&s, g).len();
+    run(&mut s, "object.select", json!({ "ids": [g] }));
+    // A whole-group scale resizes the frame only: more copies come.
+    run(&mut s, "object.scale", json!({ "ids": [g], "factor": 2.0 }));
+    assert!(members(&s, g).len() > before);
+    let sel: Vec<u64> = s.doc().selection.iter().map(|o| o.0).collect();
+    assert_eq!(sel, objects_of(&s, g));
+    // A selection of only some copies stays as it is.
+    let some = members(&s, g)[..2].to_vec();
+    run(&mut s, "object.select", json!({ "ids": some }));
+    run(&mut s, "object.scale", json!({ "ids": [g], "factor": 1.5 }));
+    let sel: Vec<u64> = s.doc().selection.iter().map(|o| o.0).collect();
+    assert_eq!(sel, some);
+}
+
+#[test]
+fn a_resize_that_makes_copies_is_one_undo_step() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let g = group_id(&copy_group(
+        &mut s,
+        a,
+        Rect::new(0.0, 0.0, 40.0, 40.0),
+        None,
+    ));
+    let old = members(&s, g);
+    let steps = undo_len(&s);
+    run(&mut s, "object.scale", json!({ "ids": [g], "factor": 2.0 }));
+    let new = members(&s, g);
+    assert!(new.len() > old.len());
+    assert_eq!(undo_len(&s), steps + 1);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(members(&s, g), old);
+    run(&mut s, "edit.redo", json!({}));
+    assert_eq!(members(&s, g), new, "the same ids");
+    // The links still agree: a later command is not refused.
+    run(&mut s, "object.select", json!({ "ids": [] }));
+}
+
+#[test]
+fn scaling_the_source_recounts_in_the_same_step() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let g = group_id(&copy_group(&mut s, a, FRAME, None));
+    let old = members(&s, g);
+    assert_eq!(old.len(), 21);
+    let steps = undo_len(&s);
+    run(&mut s, "object.scale", json!({ "ids": [a], "factor": 2.0 }));
+    let new = members(&s, g);
+    // 25 x 25 cells: 105.5 / 25 = 4, 55.5 / 25 = 2.
+    assert_eq!(new.len(), 8);
+    assert_eq!(undo_len(&s), steps + 1);
+    assert!(settings(&s, g).overflow.is_empty());
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(members(&s, g), old);
+}
+
+#[test]
+fn an_outside_object_near_the_frame_takes_room() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let o = rect(&mut s, "o", 300.0, 200.0, 30.0, 30.0);
+    let g = group_id(&copy_group(&mut s, a, FRAME, None));
+    assert_eq!(members(&s, g).len(), 21);
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [o], "x_mm": 60.0, "y_mm": 10.0 }),
+    );
+    let fewer = members(&s, g).len();
+    assert!(fewer < 21, "{fewer}");
+    let ob = unit_box(&s, o);
+    for m in members(&s, g) {
+        assert!(!overlap(unit_box(&s, m), ob), "{m}");
+    }
+    run(
+        &mut s,
+        "group.set_auto_arrange",
+        json!({ "group_id": g, "around_others": false }),
+    );
+    assert_eq!(members(&s, g).len(), 21);
+}
+
+#[test]
+fn the_limit_is_500() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 600.0, 600.0, 2.0, 2.0);
+    let r = run(
+        &mut s,
+        "group.auto_copy",
+        json!({ "id": a, "frame": { "x": 0.0, "y": 0.0, "w": 500.0, "h": 500.0 }, "spacing_mm": 0.0 }),
+    );
+    let g = group_id(&r);
+    assert_eq!(members(&s, g).len(), 500);
+    assert_eq!(r["count"], 500);
+    assert_eq!(r["filled_to_limit"], true);
+    let st = state(&mut s);
+    assert_eq!(st["groups"][0]["auto_copy"]["filled_to_limit"], true);
+}
+
+#[test]
+fn refused_sources() {
+    let d = dirs();
+    let mut s = session(&d);
+    let frame = frame_json(FRAME);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let b = rect(&mut s, "b", 220.0, 200.0, 10.0, 10.0);
+    let refused = |s: &mut Session, params: Value, says: &str| {
+        let doc = s.doc().document.clone();
+        let steps = undo_len(s);
+        match try_run(s, "group.auto_copy", params) {
+            Err(CommandError::Refused(t)) => assert_eq!(t, says),
+            other => panic!("expected a refusal {says:?}, got {other:?}"),
+        }
+        assert_eq!(s.doc().document.objects.len(), doc.objects.len());
+        assert_eq!(s.doc().document.groups, doc.groups);
+        assert_eq!(undo_len(s), steps);
+    };
+    // Two loose objects.
+    run(&mut s, "object.select", json!({ "ids": [a, b] }));
+    refused(&mut s, json!({ "frame": frame }), ONE_UNIT);
+    // Nothing selected.
+    run(&mut s, "object.select", json!({ "ids": [] }));
+    refused(&mut s, json!({ "frame": frame }), ONE_UNIT);
+    // A test pattern.
+    let tp = run(
+        &mut s,
+        "tools.test_patterns",
+        json!({ "preset": "peel_test", "place": "free_spot" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    refused(&mut s, json!({ "id": tp, "frame": frame }), NOT_THIS_KIND);
+    // A lone linked outline.
+    let outline = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [b], "distance_mm": 2.0 }),
+    )["created"][0]
+        .as_u64()
+        .unwrap();
+    refused(
+        &mut s,
+        json!({ "id": outline, "frame": frame }),
+        NOT_THIS_KIND,
+    );
+    // A group that holds a test pattern.
+    let c = rect(&mut s, "c", 260.0, 200.0, 10.0, 10.0);
+    let p = group_id(&run(&mut s, "object.group", json!({ "ids": [tp, c] })));
+    refused(&mut s, json!({ "id": p, "frame": frame }), NOT_THIS_KIND);
+    // A member of an Auto-arrange group.
+    let e = rect(&mut s, "e", 300.0, 300.0, 10.0, 10.0);
+    run(
+        &mut s,
+        "group.auto_arrange",
+        json!({ "ids": [e], "frame": { "x": 300.0, "y": 300.0, "w": 50.0, "h": 50.0 } }),
+    );
+    refused(
+        &mut s,
+        json!({ "id": e, "frame": frame }),
+        "An Auto-copy group cannot go into an Auto-arrange group.",
+    );
+    // Counts out of range.
+    for count in [0, 501] {
+        let steps = undo_len(&s);
+        match try_run(
+            &mut s,
+            "group.auto_copy",
+            json!({ "id": a, "frame": frame, "count": count }),
+        ) {
+            Err(CommandError::InvalidParams(t)) => assert_eq!(t, TOO_MANY),
+            other => panic!("count {count}: {other:?}"),
+        }
+        assert_eq!(undo_len(&s), steps);
+    }
+    assert!(
+        s.doc()
+            .document
+            .groups
+            .iter()
+            .all(|g| g.auto_arrange.as_ref().is_none_or(|a| a.copies.is_none()))
+    );
+}
+
+#[test]
+fn document_state_shows_an_auto_copy_value() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let frame = Rect::new(10.0, 20.0, 110.0, 70.0);
+    let g = group_id(&copy_group(&mut s, a, frame, None));
+    let st = state(&mut s);
+    let v = &st["groups"][0];
+    assert_eq!(v["id"], g);
+    assert!(v.get("auto_arrange").is_none());
+    let c = &v["auto_copy"];
+    assert_eq!(c["count"], Value::Null);
+    assert_eq!(c["source"], a);
+    assert_eq!(c["filled_to_limit"], false);
+    assert_eq!(c["frame"], frame_json(frame));
+    assert_eq!(c["layout"], "pack");
+    assert_eq!(c["across"], "left");
+    assert_eq!(c["down"], "top");
+    assert_eq!(c["spacing_mm"], 5.0);
+    assert_eq!(c["allow_turning"], true);
+    assert_eq!(c["around_others"], true);
+    assert_eq!(c["turned"], json!([]));
+    assert_eq!(c["overflow"], json!([]));
+    // A set count shows.
+    let b = rect(&mut s, "b", 300.0, 300.0, 10.0, 10.0);
+    copy_group(&mut s, b, Rect::new(300.0, 300.0, 350.0, 350.0), Some(3));
+    let st = state(&mut s);
+    assert_eq!(st["groups"][1]["auto_copy"]["count"], 3);
+}
+
+#[test]
+fn a_turned_source_gives_turned_copies() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 30.0, 10.0);
+    let r = run(
+        &mut s,
+        "group.auto_copy",
+        json!({ "id": a, "frame": { "x": 0.0, "y": 0.0, "w": 12.0, "h": 100.0 }, "spacing_mm": 0.0 }),
+    );
+    let g = group_id(&r);
+    let m = members(&s, g);
+    assert_eq!(m.len(), 3, "100 / 30");
+    let turned: Vec<u64> = settings(&s, g).turned.iter().map(|t| t.0).collect();
+    assert_eq!(turned, m);
+    assert_eq!(r["overflow"], json!([]));
+}
+
+#[test]
+fn an_auto_copy_group_saves_and_reopens() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 10.0, 10.0);
+    let g = group_id(&copy_group(&mut s, a, FRAME, Some(7)));
+    let m = members(&s, g);
+    let value = settings(&s, g);
+    let path = d.out.path().join("copies.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    let mut fresh = session(&d);
+    let out = run(&mut fresh, "project.open", json!({ "path": path }));
+    assert_eq!(out["warnings"], json!([]));
+    assert_eq!(members(&fresh, g), m);
+    assert_eq!(settings(&fresh, g), value);
+}
+
+#[test]
+fn two_groups_side_by_side_settle_and_reopen_the_same() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 300.0, 300.0, 10.0, 10.0);
+    let b = rect(&mut s, "b", 330.0, 300.0, 7.0, 7.0);
+    let fa = Rect::new(0.0, 0.0, 60.0, 50.0);
+    let fb = Rect::new(60.0, 0.0, 120.0, 50.0);
+    let ga = group_id(&copy_group(&mut s, a, fa, None));
+    let gb = group_id(&copy_group(&mut s, b, fb, None));
+    for m in members(&s, ga) {
+        assert!(!overlap(unit_box(&s, m), fb), "{m}");
+    }
+    for m in members(&s, gb) {
+        assert!(!overlap(unit_box(&s, m), fa), "{m}");
+    }
+    // Settled: a pass over the same document changes nothing.
+    let knife = knife_of(&s);
+    let doc = &mut s.doc_mut().document;
+    let before = doc.clone();
+    pass::run(doc, &before, knife, false);
+    let moved: Vec<_> = doc
+        .objects
+        .iter()
+        .zip(&before.objects)
+        .filter(|(o, b)| o.transform != b.transform)
+        .map(|(o, _)| o.id)
+        .collect();
+    assert!(moved.is_empty(), "{moved:?}");
+    assert_eq!(doc.objects.len(), before.objects.len());
+    let counts = (members(&s, ga).len(), members(&s, gb).len());
+    let path = d.out.path().join("two.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    let mut fresh = session(&d);
+    run(&mut fresh, "project.open", json!({ "path": path }));
+    assert_eq!(
+        (members(&fresh, ga).len(), members(&fresh, gb).len()),
+        counts
+    );
+}

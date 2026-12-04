@@ -7,12 +7,18 @@
 //! member and the obstacles near the frame. It never depends on the count
 //! the group had before.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use flatcraft_core::auto_arrange::{AutoArrange, Layout, MAX_AUTO_COPIES};
-use flatcraft_core::document::ObjectId;
+use flatcraft_core::document::{Document, ObjectId};
+use flatcraft_core::nodes::Tree;
 use kurbo::Rect;
 
 use super::layout::{Arranged, Member, arrange, grid_layout, pack_layout};
-use super::pass::{touches, zone};
+use super::pass::{self, Prepared, Unit, touches, zone};
+use crate::commands::object::copy_unit;
+use crate::cutgeom::Knife;
+use crate::offset::links::remap_copies;
 
 /// Why a copy of an Auto-copy group cannot be deleted or taken out.
 pub const COPIES_SELF: &str =
@@ -39,6 +45,12 @@ pub const UNIT_SHAPE: &str = "Change the objects inside a copy one at a time, an
 
 /// Why a test pattern or an outline cannot be the source.
 pub const NOT_THIS_KIND: &str = "Test patterns and outlines cannot be copied this way.";
+
+/// Why an Auto-copy group cannot be the source of another one.
+pub const COPY_IN_COPY: &str = "An Auto-copy group cannot go into another Auto-copy group.";
+
+/// Why an Auto-arrange group cannot be the source of an Auto-copy group.
+pub const ARRANGE_IN_COPY: &str = "An Auto-arrange group cannot go into an Auto-copy group.";
 
 /// The answer of [`fill`]: how many units fit, and whether the search
 /// stopped at [`MAX_AUTO_COPIES`].
@@ -193,6 +205,245 @@ pub fn badge(plan: &CopyPlan) -> String {
         0 => copies,
         1 => format!("{copies}, 1 doesn't fit"),
         left => format!("{copies}, {left} don't fit"),
+    }
+}
+
+/// The input of the window's frame tool for a new Auto-copy group of
+/// `source` (an object or a plain group): the source's one layout member
+/// and, as obstacles, every visible object but the source's objects and
+/// outlines of them. `None` when the source is hidden or has no box.
+pub fn prepare_source(doc: &Document, source: ObjectId, knife: Knife) -> Option<Prepared> {
+    let objects = doc.tree().leaves_of(source);
+    let unit = Unit {
+        key: source,
+        children: vec![source],
+        objects: objects.clone(),
+    };
+    let member = pass::member(doc, &unit, false, knife)?;
+    let inside: BTreeSet<ObjectId> = objects.into_iter().collect();
+    Some(Prepared {
+        members: vec![member],
+        obstacles: pass::obstacles_except(doc, &inside, knife, None),
+    })
+}
+
+/// Why `unit` (an object or a group) cannot be the source of an Auto-copy
+/// group, or `None` when it can: a test pattern, an outline on its own, a
+/// group that holds a test pattern or an outline with a source outside it
+/// ([`NOT_THIS_KIND`]), and a group that is or holds an Auto-copy or
+/// Auto-arrange group.
+pub fn source_refusal(doc: &Document, unit: ObjectId) -> Option<&'static str> {
+    let tree = doc.tree();
+    let held = |copy: bool| {
+        tree.groups().iter().any(|g| {
+            g.auto_arrange
+                .as_ref()
+                .is_some_and(|a| a.copies.is_some() == copy)
+                && tree.within(g.id, unit)
+        })
+    };
+    if held(true) {
+        return Some(COPY_IN_COPY);
+    }
+    if held(false) {
+        return Some(ARRANGE_IN_COPY);
+    }
+    let objects: BTreeSet<ObjectId> = tree.leaves_of(unit).into_iter().collect();
+    let wrong = objects.iter().filter_map(|id| doc.get(*id)).any(|o| {
+        o.test_pattern.is_some()
+            || o.offset
+                .as_ref()
+                .is_some_and(|f| f.sources.iter().any(|s| !objects.contains(&s.object)))
+    });
+    wrong.then_some(NOT_THIS_KIND)
+}
+
+/// True when "as many as fit" stopped at [`MAX_AUTO_COPIES`]: no count is
+/// set and the group holds that many `members` (units).
+pub fn filled_to_limit(a: &AutoArrange, members: usize) -> bool {
+    a.copies.is_some_and(|c| c.count.is_none()) && members == MAX_AUTO_COPIES as usize
+}
+
+/// The objects within Auto-copy group `g`, grouped by their set of linked
+/// copies (`link_group`): each list in group order with the source's
+/// object first. An object in no set is a list of its own. The lists come
+/// in the order of their first object.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the change guard and the unit sync call it")
+)]
+pub(crate) fn counterparts(doc: &Document, g: ObjectId) -> Vec<Vec<ObjectId>> {
+    let tree = doc.tree();
+    let source = doc
+        .group_node(g)
+        .and_then(|n| n.auto_arrange.as_ref())
+        .and_then(|a| a.copies)
+        .map(|c| tree.leaves_of(c.source))
+        .unwrap_or_default();
+    let rest = tree
+        .leaves_of(g)
+        .into_iter()
+        .filter(|l| !source.contains(l));
+    let mut out: Vec<Vec<ObjectId>> = Vec::new();
+    let mut at: BTreeMap<u64, usize> = BTreeMap::new();
+    for id in source.iter().copied().chain(rest) {
+        let set = doc.get(id).and_then(|o| o.link_group);
+        match set.and_then(|s| at.get(&s.0)) {
+            Some(&i) => out[i].push(id),
+            None => {
+                if let Some(s) = set {
+                    at.insert(s.0, out.len());
+                }
+                out.push(vec![id]);
+            }
+        }
+    }
+    out
+}
+
+/// Makes Auto-copy group `g` hold the units it should: its set count, or
+/// as many as fit its frame. Removes the last copies in group order (never
+/// the source) with all their objects and nested groups, or adds copies of
+/// the source with `copy_unit`; each object of a copy is a linked copy of
+/// its counterpart in the source (an object of the source in no set gets
+/// a new one), and an outline in a copy follows its own sources. The new
+/// copies sit on the source; the arrange then places them. Returns the
+/// boxes of the removed copies. Changes nothing for any other group, and
+/// while the source is hidden or has no box.
+pub(crate) fn sync_count(doc: &mut Document, g: ObjectId, knife: Knife) -> Vec<Rect> {
+    let mut removed = Vec::new();
+    let Some(a) = doc.group_node(g).and_then(|n| n.auto_arrange.clone()) else {
+        return removed;
+    };
+    let Some(c) = a.copies else {
+        return removed;
+    };
+    let Some(member) = pass::source_member(doc, g, knife) else {
+        return removed;
+    };
+    let tree = doc.tree();
+    let want = match c.count {
+        Some(n) => n.clamp(1, MAX_AUTO_COPIES),
+        None => {
+            let near = if a.around_others {
+                let inside: BTreeSet<ObjectId> = tree.leaves_of(g).into_iter().collect();
+                pass::obstacles_except(doc, &inside, knife, Some(zone(&a)))
+            } else {
+                Vec::new()
+            };
+            fill(&a, &member, &near).count
+        }
+    } as usize;
+    let src = c.source;
+    let mut units = tree.children(Some(g));
+    let mut gone_units: Vec<ObjectId> = Vec::new();
+    let mut gone: BTreeSet<ObjectId> = BTreeSet::new();
+    while units.len() > want {
+        let Some(i) = units.iter().rposition(|u| *u != src) else {
+            break;
+        };
+        let u = units.remove(i);
+        let objects = tree.leaves_of(u);
+        removed.extend(pass::unit_box(doc, &objects, knife));
+        gone.extend(objects);
+        gone_units.push(u);
+    }
+    if !gone_units.is_empty() {
+        doc.objects.retain(|o| !gone.contains(&o.id));
+        doc.groups
+            .retain(|n| !gone_units.iter().any(|u| tree.within(n.id, *u)));
+        if let Some(a) = doc.group_node_mut(g).and_then(|n| n.auto_arrange.as_mut()) {
+            a.turned.retain(|c| !gone_units.contains(c));
+            a.overflow.retain(|c| !gone_units.contains(c));
+        }
+    }
+    if units.len() < want {
+        add_copies(doc, &tree, src, want - units.len());
+    }
+    removed
+}
+
+/// Adds `n` copies of unit `src` in its group, each object linked with
+/// its counterpart in `src`.
+fn add_copies(doc: &mut Document, tree: &Tree, src: ObjectId, n: usize) {
+    let source = tree.leaves_of(src);
+    // One new set per object of the source in no set yet; an outline
+    // never joins a set (its copies follow their own sources).
+    for id in &source {
+        if doc
+            .get(*id)
+            .is_some_and(|o| o.link_group.is_none() && o.offset.is_none())
+        {
+            let set = doc.new_group_id();
+            if let Some(o) = doc.get_mut(*id) {
+                o.link_group = Some(set);
+            }
+        }
+    }
+    for _ in 0..n {
+        let Ok(copy) = copy_unit(doc, src, &mut |_| {}) else {
+            debug_assert!(false, "the source comes from the document");
+            break;
+        };
+        let copied = if doc.group_node(copy).is_some() {
+            doc.tree().leaves_of(copy)
+        } else {
+            vec![copy]
+        };
+        let pairs: Vec<(ObjectId, ObjectId)> = source.iter().copied().zip(copied).collect();
+        remap_copies(doc, &pairs);
+    }
+}
+
+/// Each Auto-copy group of `doc` whose objects `selection` holds all, with
+/// those objects.
+pub(crate) fn whole_selected(
+    doc: &Document,
+    selection: &BTreeSet<ObjectId>,
+) -> Vec<(ObjectId, Vec<ObjectId>)> {
+    let any = doc
+        .groups
+        .iter()
+        .any(|g| g.auto_arrange.as_ref().is_some_and(|a| a.copies.is_some()));
+    if !any || selection.is_empty() {
+        return Vec::new();
+    }
+    let tree = doc.tree();
+    doc.groups
+        .iter()
+        .filter(|g| tree.is_auto_copy(g.id))
+        .filter_map(|g| {
+            let objects = tree.leaves_of(g.id);
+            (!objects.is_empty() && objects.iter().all(|o| selection.contains(o)))
+                .then_some((g.id, objects))
+        })
+        .collect()
+}
+
+/// Selects the objects of each group of `whole` (from [`whole_selected`]
+/// before a change) as they are now, when `selection` still holds every
+/// one of its old objects that is left: copies that came with the change
+/// join the selection, so the group stays selected whole.
+pub(crate) fn select_whole(
+    doc: &Document,
+    whole: &[(ObjectId, Vec<ObjectId>)],
+    selection: &mut BTreeSet<ObjectId>,
+) {
+    if whole.is_empty() {
+        return;
+    }
+    let tree = doc.tree();
+    for (g, old) in whole {
+        if !tree.is_auto_copy(*g) {
+            continue;
+        }
+        let kept = old
+            .iter()
+            .filter(|o| doc.get(**o).is_some())
+            .all(|o| selection.contains(o));
+        if kept {
+            selection.extend(tree.leaves_of(*g));
+        }
     }
 }
 
@@ -390,6 +641,60 @@ mod tests {
             assert_eq!(p.arranged.places.len(), 9, "overflow row included");
             assert_eq!(badge(&p), "9 copies, 3 don't fit");
         }
+    }
+
+    #[test]
+    fn a_frame_exactly_one_copy_big_holds_one() {
+        for layout in [Layout::Pack, Layout::Grid] {
+            for spacing in [0.0, 5.0] {
+                for turning in [true, false] {
+                    let m = member(20.0, 10.0, turning);
+                    let s = settings(frame(20.0, 10.0), layout, spacing);
+                    let why = format!("{layout:?} spacing {spacing} turning {turning}");
+                    assert_eq!(fill(&s, &m, &[]).count, 1, "{why}");
+                    let p = plan(&s, &m, &[]);
+                    assert_eq!(p.count, 1, "{why}");
+                    assert!(p.arranged.overflow.is_empty(), "{why}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn counterparts_pair_by_linked_set_not_by_place() {
+        use flatcraft_core::document::{GroupId, JobSettings, Source};
+        let mut doc = Document::new(JobSettings::single(
+            String::new(),
+            String::new(),
+            String::new(),
+        ));
+        let mut add = |set: Option<u64>| {
+            let id = doc.add(
+                "r".into(),
+                Source::Svg {
+                    name: "r".into(),
+                    bytes: Vec::new().into(),
+                },
+                Vec::new(),
+            );
+            doc.get_mut(id).unwrap().link_group = set.map(GroupId);
+            id
+        };
+        // A copy listed before the source, its objects in the other order.
+        let (c2, c1) = (add(Some(2)), add(Some(1)));
+        let (s1, s2, alone) = (add(Some(1)), add(Some(2)), add(None));
+        let copy = doc.group(&[c2, c1], "Copy".into());
+        let source = doc.group(&[s1, s2, alone], "Source".into());
+        let mut a = AutoArrange::new(Rect::new(0.0, 0.0, 10.0, 10.0));
+        a.copies = Some(flatcraft_core::auto_arrange::AutoCopies {
+            source,
+            count: None,
+        });
+        let g = doc.group_auto(&[copy, source], "Group 1".into(), a);
+        assert_eq!(
+            counterparts(&doc, g),
+            vec![vec![s1, c1], vec![s2, c2], vec![alone]]
+        );
     }
 
     #[test]

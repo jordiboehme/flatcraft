@@ -1295,6 +1295,7 @@ impl Session {
             let knife = crate::commands::knife_for(&self.profiles, &document.job.plotter_id);
             let state = &mut self.docs[index];
             let before = state.document.clone();
+            let whole = crate::auto_group::copies::whole_selected(&before, &state.selection);
             let document = &mut state.document;
             // A panic leaves the document as it was.
             let passes = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -1312,6 +1313,7 @@ impl Session {
             state.undo.record(before);
             state.touch();
             state.dirty = true;
+            crate::auto_group::copies::select_whole(&state.document, &whole, &mut state.selection);
             state.prune_selection();
             changed = true;
         }
@@ -1403,6 +1405,9 @@ impl Session {
             .collect();
         self.no_user_change = false;
         self.coalesce = None;
+        // The Auto-copy groups selected whole: their new copies join the
+        // selection after the passes.
+        let whole = crate::auto_group::copies::whole_selected(&before, &self.docs[index].selection);
         let caught = run_caught(command, self, params, origin);
         let no_user_change = std::mem::take(&mut self.no_user_change);
         let coalesce = self.coalesce.take();
@@ -1485,6 +1490,8 @@ impl Session {
             // same undo step as the delete.
             self.docs[index].document.prune_ignored_pairs();
             debug_assert!(self.docs[index].document.groups_valid());
+            let state = &mut self.docs[index];
+            crate::auto_group::copies::select_whole(&state.document, &whole, &mut state.selection);
             if !self.links_agree() {
                 for d in &mut self.docs {
                     if d.id() == doc_id {

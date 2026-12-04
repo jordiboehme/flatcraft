@@ -737,9 +737,11 @@ fn skip_repeats() -> bool {
 /// (all compared on the [`SNAP_MM`] grid). Each item goes to the free spot
 /// nearest the top of the area, then nearest its left (of equal spots the
 /// first free rect wins). An order that sorts the items exactly like an
-/// earlier one is not packed again: its run would be the same. An item that may turn is tried both ways; the
-/// turned shape wins only when its spot is strictly nearer the top, or as
-/// high and strictly nearer the left. Packed boxes keep `spacing` mm from
+/// earlier one is not packed again: its run would be the same. This
+/// compares the sorted keys, so the keys of `items` must be unique. An
+/// item that may turn is tried both ways; the turned shape wins only when
+/// its spot is strictly nearer the top, or as high and strictly nearer
+/// the left. Packed boxes keep `spacing` mm from
 /// each other and from every obstacle; size never changes.
 ///
 /// The spacing is added to the right and bottom of every box (packed or
@@ -771,6 +773,7 @@ pub fn pack<K: Copy + Ord>(
     // The key lists of the orders already packed: an order that sorts the
     // items the same way packs the same run, which can never be strictly
     // better, so it is skipped (identical boxes pack once, not four times).
+    // Equal key lists mean the same order only because keys are unique.
     let mut packed: Vec<Vec<K>> = Vec::new();
     for order in PACK_ORDERS {
         let mut sorted: Vec<PackItem<K>> = items.to_vec();

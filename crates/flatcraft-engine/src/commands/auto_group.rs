@@ -1,12 +1,13 @@
 //! Auto-arrange group commands: make a group that keeps its objects
 //! arranged inside a frame (`group.auto_arrange`), and change its frame
 //! and settings or turn it back into a plain group
-//! (`group.set_auto_arrange`). The arranging itself is
-//! [`crate::auto_group::pass`].
+//! (`group.set_auto_arrange`); make a group that fills its frame with
+//! linked copies of one object or group (`group.auto_copy`). The arranging
+//! itself is [`crate::auto_group::pass`].
 
 use flatcraft_core::auto_arrange::{
-    Across, AutoArrange, DEFAULT_SPACING_MM, Down, Layout, MAX_FRAME_POS_MM, MIN_FRAME_MM,
-    SPACING_MM,
+    Across, AutoArrange, AutoCopies, DEFAULT_SPACING_MM, Down, Layout, MAX_AUTO_COPIES,
+    MAX_FRAME_POS_MM, MIN_FRAME_MM, SPACING_MM,
 };
 use flatcraft_core::document::{Document, ObjectId};
 use kurbo::Rect;
@@ -14,7 +15,10 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 use super::group::clean_name;
-use super::{check_node, command, common_box, ids_json, knife_of, rect_json, resolve_units};
+use super::{
+    check_node, command, common_box, ids_json, knife_of, rect_json, resolve_units, units_of,
+};
+use crate::auto_group::copies::{self, ONE_UNIT, ONLY_OWN, TOO_MANY};
 use crate::auto_group::pass::{self, GroupArranged};
 use crate::auto_group::{NEEDS_OBJECTS, NO_NESTING};
 use crate::cutgeom::Knife;
@@ -451,4 +455,125 @@ command!(
     params: SetAutoArrangeParams,
     run: run_set_auto_arrange,
     description: "Changes the frame or the settings of one Auto-arrange group (see group.auto_arrange; the window's Auto-arrange section and frame handles), in one undo step; the group arranges again at once. group_id is the group. Give any of frame {x, y, w, h} (mm, origin the 0,0 of the grid printed on the mat, x right, y down; w and h at least 1 mm, x and y within 1e6 mm), layout (pack or grid), across (left, centre, right or spread), down (top, middle, bottom or spread), spacing_mm (0 to 100), allow_turning and around_others; the others stay. Grid never turns objects: a member the group turned turns back about its box centre when the layout becomes grid or allow_turning becomes false. Values that are already set change nothing and record no undo step. Give auto_arrange: null (or plain: true, for clients that drop null values) and no setting to turn the group back into a plain group: the members stay where they are, and the ones the group turned turn back to their own angle; a plain group needs 2 members, so a group of one dissolves. Objects that do not fit wait in a row right under the frame and are not cut. Refused, and nothing changes, for: a group_id that is not an Auto-arrange group, no setting given, a setting together with auto_arrange: null or plain: true, an auto_arrange value other than null, and a frame that is too small or not usable. Returns {group_id, places: [{id, bounds_mm: {x0,y0,x1,y1}, turned}], overflow: [id]} as group.auto_arrange does, or {group_id, plain: true} after turning it off.",
+);
+
+/// Why a unit inside an Auto-arrange group cannot become an Auto-copy
+/// group.
+const COPY_IN_ARRANGE: &str = "An Auto-copy group cannot go into an Auto-arrange group.";
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AutoCopyParams {
+    /// The object or plain group to copy; default the selection (one object or one whole group).
+    pub id: Option<u64>,
+    /// The frame {x, y, w, h} in mm.
+    pub frame: FrameParam,
+    /// How many units the group holds, the original included (1 to 500); null or missing means as many as fit.
+    pub count: Option<u32>,
+    /// pack (Pack tight, as many as fit) or grid (rows like text).
+    #[serde(default)]
+    pub layout: LayoutParam,
+    /// Grid only: where each row sits across the frame.
+    #[serde(default)]
+    pub across: AcrossParam,
+    /// Grid only: where the rows sit down the frame.
+    #[serde(default)]
+    pub down: DownParam,
+    /// The gap between the copies, and to other objects, mm.
+    #[serde(default = "default_spacing")]
+    #[schemars(range(min = 0, max = 100))]
+    pub spacing_mm: f64,
+    /// Pack tight only: copies may turn by 90 degrees to fit more.
+    #[serde(default = "yes")]
+    pub allow_turning: bool,
+    /// Keep clear of the other objects on the mat.
+    #[serde(default = "yes")]
+    pub around_others: bool,
+    /// The group's name; default "Group N".
+    pub name: Option<String>,
+}
+
+/// The unit `group.auto_copy` copies: `id`, or the selection when it is
+/// one object or one whole group.
+fn copy_source(s: &Session, id: Option<u64>) -> Result<ObjectId, CommandError> {
+    let doc = &s.doc().document;
+    if let Some(raw) = id {
+        let id = ObjectId(raw);
+        check_node(doc, id)?;
+        return Ok(id);
+    }
+    let leaves: Vec<ObjectId> = s.doc().selection.iter().copied().collect();
+    match units_of(doc, &leaves).as_slice() {
+        [unit] => Ok(*unit),
+        _ => Err(CommandError::Refused(ONE_UNIT.into())),
+    }
+}
+
+fn run_auto_copy(s: &mut Session, p: AutoCopyParams, _: Origin) -> Result<Value, CommandError> {
+    let source = copy_source(s, p.id)?;
+    let doc = &s.doc().document;
+    if let Some(why) = copies::source_refusal(doc, source) {
+        return Err(CommandError::Refused(why.into()));
+    }
+    let tree = doc.tree();
+    if let Some(auto) = tree.auto_of(source) {
+        let why = if tree.is_auto_copy(auto) {
+            ONLY_OWN
+        } else {
+            COPY_IN_ARRANGE
+        };
+        return Err(CommandError::Refused(why.into()));
+    }
+    let frame = checked_frame(p.frame.rect(), true)?;
+    let spacing_mm = checked_spacing(p.spacing_mm)?;
+    if p.count.is_some_and(|n| n == 0 || n > MAX_AUTO_COPIES) {
+        return Err(CommandError::InvalidParams(TOO_MANY.into()));
+    }
+    let name = match p.name.as_deref().map(clean_name).transpose()? {
+        Some(n) => n,
+        None => doc.new_group_name(),
+    };
+    let knife = knife_of(s);
+    let settings = AutoArrange {
+        frame,
+        layout: p.layout.into(),
+        across: p.across.into(),
+        down: p.down.into(),
+        spacing_mm,
+        allow_turning: p.allow_turning,
+        around_others: p.around_others,
+        turned: Vec::new(),
+        overflow: Vec::new(),
+        copies: Some(AutoCopies {
+            source,
+            count: p.count,
+        }),
+    };
+    let st = s.doc_mut();
+    let g = st.document.group_auto(&[source], name, settings);
+    let arranged = pass::arrange_group(&mut st.document, g, knife);
+    let tree = st.document.tree();
+    // The copies exist only now: the whole group becomes the selection.
+    st.selection = tree.leaves_of(g).into_iter().collect();
+    let members = tree.children(Some(g));
+    let a = st
+        .document
+        .group_node(g)
+        .and_then(|n| n.auto_arrange.as_ref())
+        .ok_or_else(|| CommandError::Failed("the new group is gone".into()))?;
+    let mut reply = arranged_json(g, &arranged);
+    reply["members"] = ids_json(&members);
+    reply["count"] = json!(members.len());
+    reply["filled_to_limit"] = json!(copies::filled_to_limit(a, members.len()));
+    Ok(reply)
+}
+
+command!(
+    GroupAutoCopy,
+    id: "group.auto_copy",
+    title: "Auto-copy group",
+    mutates: true,
+    params: AutoCopyParams,
+    run: run_auto_copy,
+    description: "Makes an Auto-copy group, in one undo step (the window's Auto-copy group): a group that fills a frame on the mat with linked copies of one object or one plain group, and keeps it filled. id is the object or plain group to copy (the source); without id the selection is used, which must be one object or one whole group. A group source is copied whole: each copy is a nested plain group, and each object of the source forms a set of linked copies with its counterparts in every copy. frame {x, y, w, h} (required): its top-left corner and size in mm, origin the 0,0 of the grid printed on the mat, x right, y down; w and h at least 1 mm, x and y within 1e6 mm. count: how many units (copies) the group holds, the source included, 1 to 500; null or missing means as many as fit, at most 500. Copies that do not fit a set count wait in a row right under the frame and are not cut, exported or checked. layout: pack (Pack tight, default: as close as spacing_mm allows) or grid (rows like text). across (left, centre, right or spread) and down (top, middle, bottom or spread) place the rows of a grid; Pack tight ignores them. spacing_mm (0 to 100, default 5) is the gap between the copies, and between them and other objects. allow_turning (default true) lets Pack tight turn the copies by 90 degrees when that fits more; Grid never turns. around_others (default true) keeps the copies clear of every other visible object on the mat. name (optional, one line) defaults to \"Group N\". Linked copies share the source, geometry, trace settings, cut options, keep mode, scale and shape edits; a turn, mirror, hide or move of an object inside one copy applies to all of them. After any later change (the source resized, an object moved next to the frame, the frame or a setting changed) the group makes or removes copies and arranges them again by itself, in the same undo step as the change; copies are removed from the last one, never the source. Refused, and nothing changes: without id, a selection that is not one object or one whole group (\"Select one object or one group first.\"); a test pattern, an outline on its own, or a group that holds a test pattern or an outline whose sources are not all in it (\"Test patterns and outlines cannot be copied this way.\"); a group that is or holds an Auto-copy group (\"An Auto-copy group cannot go into another Auto-copy group.\") or another self-arranging group (see group.auto_arrange); a source that lies inside such a group; a count of 0 or above 500 (\"An Auto-copy group holds at most 500 copies.\"); a frame that is too small or not usable. The whole group becomes the selection. Change the frame, count or settings with group.set_auto_copy; group.make_plain turns it into a normal group and keeps every copy where it is. Returns {group_id, members: [id] (the units in group order, the source first: objects, or nested groups for a group source), count (how many units it holds), filled_to_limit (true when as many as fit stopped at 500), places: [{id (a unit), bounds_mm: {x0,y0,x1,y1} (its box as placed), turned (turned by 90 degrees by the group)}], overflow: [id] (units that do not fit)}; document.state shows its auto_copy value.",
 );

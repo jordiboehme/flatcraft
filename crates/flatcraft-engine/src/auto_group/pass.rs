@@ -166,14 +166,47 @@ fn prepare_units(
     let turned: BTreeSet<ObjectId> = settings_of(doc, g)
         .map(|a| a.turned.iter().copied().collect())
         .unwrap_or_default();
-    let members = units
-        .iter()
-        .filter_map(|u| member(doc, u, is_turned(u, &turned), knife))
-        .collect();
+    // An Auto-copy group's units are alike: the source's member, worked
+    // out once, stands for every shown unit.
+    let members = match source_member_in(doc, g, units, &turned, knife) {
+        Some(m) => units
+            .iter()
+            .filter(|u| counted(doc, &u.objects).is_some())
+            .map(|u| Member { key: u.key, ..m })
+            .collect(),
+        None => units
+            .iter()
+            .filter_map(|u| member(doc, u, is_turned(u, &turned), knife))
+            .collect(),
+    };
     Prepared {
         members,
         obstacles: obstacles_in(doc, tree, g, knife, near),
     }
+}
+
+/// The layout member of the source unit of Auto-copy group `g`: what
+/// every unit of the group takes. `None` for any other group, and when
+/// the source is hidden or has no box.
+pub(crate) fn source_member(doc: &Document, g: ObjectId, knife: Knife) -> Option<Member<ObjectId>> {
+    let a = settings_of(doc, g)?;
+    let turned: BTreeSet<ObjectId> = a.turned.iter().copied().collect();
+    let units = units_in(doc, &doc.tree(), g);
+    source_member_in(doc, g, &units, &turned, knife)
+}
+
+/// [`source_member`] with the units of `g` and its `turned` set already
+/// worked out.
+fn source_member_in(
+    doc: &Document,
+    g: ObjectId,
+    units: &[Unit],
+    turned: &BTreeSet<ObjectId>,
+    knife: Knife,
+) -> Option<Member<ObjectId>> {
+    let source = settings_of(doc, g)?.copies.as_ref()?.source;
+    let u = units.iter().find(|u| u.children.contains(&source))?;
+    member(doc, u, is_turned(u, turned), knife)
 }
 
 /// True when the group turned unit `u` (one of its children is listed).
@@ -194,7 +227,7 @@ fn counted<'a>(doc: &'a Document, objects: &[ObjectId]) -> Option<Vec<&'a Object
 
 /// The box of the unit with `objects` now: the union of its visible
 /// objects' boxes. `None` when it is hidden, or one of them has no box.
-fn unit_box(doc: &Document, objects: &[ObjectId], knife: Knife) -> Option<Rect> {
+pub(crate) fn unit_box(doc: &Document, objects: &[ObjectId], knife: Knife) -> Option<Rect> {
     counted(doc, objects)?
         .into_iter()
         .map(|o| arrange_bounds(o, knife))
@@ -206,7 +239,12 @@ fn unit_box(doc: &Document, objects: &[ObjectId], knife: Knife) -> Option<Rect> 
 /// may turn, its size turned by 90 degrees from there. `turned` says the
 /// group turned it, so its own angle is a quarter turn back from now.
 /// `None` for a hidden unit or one without a box.
-fn member(doc: &Document, u: &Unit, turned: bool, knife: Knife) -> Option<Member<ObjectId>> {
+pub(crate) fn member(
+    doc: &Document,
+    u: &Unit,
+    turned: bool,
+    knife: Knife,
+) -> Option<Member<ObjectId>> {
     let shown = counted(doc, &u.objects)?;
     // A test pattern is always cut the right way round.
     let may_turn = u
@@ -278,6 +316,19 @@ fn obstacles_in(
         return Vec::new();
     }
     let inside: BTreeSet<ObjectId> = tree.leaves_of(g).into_iter().collect();
+    obstacles_except(doc, &inside, knife, near)
+}
+
+/// The boxes of every visible object with a box, except the objects
+/// `inside`, outlines with a source among them, and overflow members of
+/// Auto-arrange and Auto-copy groups. With `near`, only those whose box
+/// touches it (see [`obstacles_in`]).
+pub(crate) fn obstacles_except(
+    doc: &Document,
+    inside: &BTreeSet<ObjectId>,
+    knife: Knife,
+    near: Option<Rect>,
+) -> Vec<Rect> {
     let overflow = doc.overflow_leaves();
     doc.objects
         .iter()
@@ -349,9 +400,12 @@ fn in_group_order(tree: &Tree, g: ObjectId, set: &BTreeSet<ObjectId>) -> Vec<Obj
 /// [`arrange_group`], and the boxes before and after of every unit it
 /// moved (only units that really moved).
 fn arrange_moving(doc: &mut Document, g: ObjectId, knife: Knife) -> (GroupArranged, Vec<Rect>) {
+    // An Auto-copy group first gets the units it should hold; the boxes of
+    // the copies it lost count as moved.
+    let removed = super::copies::sync_count(doc, g, knife);
     let tree = doc.tree();
     let Some(settings) = settings_of(doc, g).cloned() else {
-        return (nothing(), Vec::new());
+        return (nothing(), removed);
     };
     let units = units_in(doc, &tree, g);
     let was: BTreeSet<ObjectId> = settings.turned.iter().copied().collect();
@@ -371,7 +425,7 @@ fn arrange_moving(doc: &mut Document, g: ObjectId, knife: Knife) -> (GroupArrang
             turned.extend(&u.children);
         }
     }
-    let mut moved = Vec::new();
+    let mut moved = removed;
     for place in &arranged.places {
         let Some(u) = unit_at.get(&place.key).map(|i| &units[*i]) else {
             continue;

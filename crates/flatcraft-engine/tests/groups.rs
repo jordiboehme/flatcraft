@@ -796,6 +796,9 @@ fn id_call(cmd: &str, id: u64) -> Option<Value> {
         "object.set_visible" => json!({ "ids": [id], "visible": true }),
         "object.set_cut" => json!({ "ids": [id], "cut": true }),
         "object.rename" => json!({ "id": id, "name": "x" }),
+        "group.auto_copy" => {
+            json!({ "id": id, "frame": { "x": 0.0, "y": 100.0, "w": 100.0, "h": 50.0 } })
+        }
         "object.copies" => json!({ "id": id, "count": 1 }),
         "object.circular_copies" => json!({ "ids": [id], "count": 2 }),
         "object.move" => json!({ "ids": [id], "dx_mm": 1.0 }),
