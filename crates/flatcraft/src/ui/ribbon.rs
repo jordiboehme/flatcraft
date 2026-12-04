@@ -304,7 +304,7 @@ fn number_field(ui: &mut Ui, nf: NumberField, cx: &mut Cx) -> egui::Rect {
         }
         None => ui.label(nf.label),
     };
-    let card = field_card(&nf);
+    let card = centre_card(nf.field, cx.snap, field_card(&nf));
     groups::card(&l, nf.name, &card, why, false);
     let (name, widest) = (nf.name, nf.widest);
     let resp = field_edit(
@@ -338,8 +338,34 @@ pub fn inspector_field(
     })
 }
 
-/// The card of a field in the object inspector: the ribbon's card.
-pub fn inspector_card(field: SizeField) -> String {
+/// The card of W, H or % for one object inside a copy of an Auto-copy
+/// group: it scales about the object's centre, not its top-left corner.
+fn centre_card(field: SizeField, snap: &Snapshot, card: String) -> String {
+    let scale = matches!(
+        field,
+        SizeField::Width | SizeField::Height | SizeField::Percent
+    );
+    if !scale || !super::auto_group::selection_scales_about_centre(snap) {
+        return card;
+    }
+    // The % card's sentence on Each object is about several objects.
+    let card = card.replace(
+        " With Each object on, every object grows or shrinks from its own top-left corner.",
+        "",
+    );
+    card.replace(
+        "The top-left corner stays where it is.",
+        super::auto_group::COPY_CENTRE_NOTE,
+    )
+}
+
+/// The card of a field in the object inspector: the ribbon's card, for
+/// the selection of `snap`.
+pub fn inspector_card(field: SizeField, snap: &Snapshot) -> String {
+    centre_card(field, snap, inspector_card_plain(field))
+}
+
+fn inspector_card_plain(field: SizeField) -> String {
     let setting = match field {
         SizeField::X => Setting::PositionX,
         SizeField::Y => Setting::PositionY,
@@ -467,6 +493,7 @@ fn field_edit(
                     ids: super::auto_group::named_ids(snap, &ids),
                     value: nf.value,
                     shapes: super::inside::picks_now(snap),
+                    centre: super::auto_group::scales_about_centre(snap, &ids),
                 });
             }
         }
@@ -586,6 +613,8 @@ fn size_action(f: &Fields, edit: &FieldEdit, v: f64) -> Option<Action> {
         });
     }
     let single = ids.len() == 1;
+    // One object inside a copy keeps its centre, so every copy follows.
+    let anchor = if edit.centre { "center" } else { "top_left" };
     let params = match edit.field {
         SizeField::X => json!({ "ids": ids, "x_mm": v }),
         // Every object gets the angle, each about its own centre.
@@ -593,7 +622,7 @@ fn size_action(f: &Fields, edit: &FieldEdit, v: f64) -> Option<Action> {
         SizeField::Y => json!({ "ids": ids, "y_mm": v }),
         SizeField::Percent if v > 0.0 => {
             // Each object scales from its own top-left corner when the switch is on.
-            json!({ "ids": ids, "factor": v / 100.0, "group": !single && !f.each, "anchor": "top_left" })
+            json!({ "ids": ids, "factor": v / 100.0, "group": !single && !f.each, "anchor": anchor })
         }
         SizeField::Width | SizeField::Height if v > 0.0 => {
             let key = if edit.field == SizeField::Width {
@@ -604,7 +633,7 @@ fn size_action(f: &Fields, edit: &FieldEdit, v: f64) -> Option<Action> {
             // Several objects scale as one group, so the layout stays: the
             // common box gets the size, with its shape kept or not.
             let keep = f.keep_aspect || !edit.free;
-            json!({ "ids": ids, key: v, "keep_aspect": keep, "group": !single, "anchor": "top_left" })
+            json!({ "ids": ids, key: v, "keep_aspect": keep, "group": !single, "anchor": anchor })
         }
         _ => return None,
     };

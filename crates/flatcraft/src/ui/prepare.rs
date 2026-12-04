@@ -280,6 +280,9 @@ pub struct FieldEdit {
     /// The picked shapes of the object inside when the editing began: the
     /// value then goes to them (`shape.*`), not to the whole object.
     pub shapes: Option<Vec<flatcraft_core::shapes::ShapeRef>>,
+    /// One object inside a copy of an Auto-copy group: W, H and % scale
+    /// it about its own centre (`auto_group::scales_about_centre`).
+    pub centre: bool,
 }
 
 /// Edit buffers of the Position and size fields (the ribbon's and the

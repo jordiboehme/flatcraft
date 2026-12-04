@@ -2111,16 +2111,47 @@ fn dropping_an_object_on_an_auto_copy_frame_never_joins() {
     assert_eq!(auto_group::drop_target(&sn, &[c], join, over), None);
     assert_eq!(auto_group::drag_target(&sn, &d), None);
     match auto_group::move_release(&sn, sn.doc_id, &[c], join, over, over - from) {
-        Some(flatcraft::ui::Action::Run { command, .. }) => assert_eq!(command, "object.move"),
+        Some(flatcraft::ui::Action::Run {
+            command, params, ..
+        }) => {
+            assert_eq!(command, "object.move");
+            // The release runs: c moves and stays out of the group.
+            exec(&s, command, params);
+        }
         other => panic!("{other:?}"),
     }
-    assert_eq!(units(&s, g), m);
+    assert_eq!(parent(&s, c), None);
+    // Only copies stay in it (c now takes room, so there may be fewer).
+    let now = units(&s, g);
+    assert_eq!(now[0], a);
+    assert!(!leaves(&s, g).contains(&c));
     // The layers list never drops a row into it either.
     assert_eq!(
         auto_group::into_refusal(&sn, &[c], g),
         Some(flatcraft_engine::auto_group::copies::ONLY_OWN)
     );
     assert_eq!(auto_group::into_refusal(&sn, &[m[1]], g), None);
+    // The source taken out into another group: the canvas's answer. (c
+    // goes away again, so the group holds copies besides its source.)
+    exec(&s, "object.move", json!({ "ids": [c], "dy_mm": 150.0 }));
+    assert_eq!(units(&s, g).len(), 2);
+    let p = exec(&s, "object.group", json!({ "ids": [b, c] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let sn = snap(&mut h);
+    assert_eq!(
+        auto_group::into_refusal(&sn, &[a], p),
+        Some(flatcraft_engine::auto_group::copies::COPIES_SELF)
+    );
+    assert_eq!(
+        refusal(
+            &s,
+            "object.move_to_group",
+            json!({ "ids": [a], "group_id": p })
+        ),
+        flatcraft_engine::auto_group::copies::COPIES_SELF
+    );
+    assert_eq!(auto_group::into_refusal(&sn, &[m[1]], p), None);
 }
 
 #[test]
@@ -2252,4 +2283,236 @@ fn the_window_names_an_auto_copy_group_everywhere() {
         auto_group::mixed_drag(&sn, &[all[1], b]),
         auto_group::COPY_MIXED_DRAG
     );
+}
+
+/// Types `text` into the field labelled `label` and presses Enter.
+fn enter_value(h: &mut AppHarness, label: &str, text: &str) {
+    h.get_by_label(label).click();
+    h.run_plan();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_plan();
+    for c in text.chars() {
+        h.event(egui::Event::Text(c.to_string()));
+    }
+    h.run_plan();
+    h.key_press(Key::Enter);
+    h.run_plan();
+    h.run_plan();
+}
+
+#[test]
+fn links_of_auto_copy_groups_stay_as_the_engine_keeps_them() {
+    use flatcraft_engine::auto_group::copies::LINKS_STAY;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    // The outside object is older than the copies: a lower id.
+    let [a, b, x] = squares(&s);
+    exec(&s, "object.move", json!({ "ids": [b], "dy_mm": 150.0 }));
+    exec(&s, "object.move", json!({ "ids": [x], "dy_mm": 150.0 }));
+    let g = copy_group(&s, a, COPY_FRAME, None);
+    let m = units(&s, g);
+    let (mut h, _) = rig(&dir, s.clone());
+    // Unlink on the whole group: its copies stay linked.
+    select(&s, &m);
+    let sn = snap(&mut h);
+    let st = &app(&h).ui.prepare;
+    assert_eq!(Item::UnlinkCopies.why(&sn, st, &m), Some(LINKS_STAY));
+    assert_eq!(
+        refusal(&s, "object.unlink_copies", json!({ "ids": m })),
+        LINKS_STAY
+    );
+    // Link copies of a copy with an older outside object: the copy leads,
+    // and the outside object joins its set.
+    assert!(x < m[1]);
+    let ids = [x, m[1]];
+    select(&s, &ids);
+    let sn = snap(&mut h);
+    let st = &app(&h).ui.prepare;
+    assert_eq!(Item::LinkCopies.why(&sn, st, &ids), None);
+    assert_eq!(auto_group::link_ids(&sn, &ids), vec![m[1], x]);
+    // In the order of the selection the engine refuses.
+    assert_eq!(
+        refusal(&s, "object.link", json!({ "ids": ids })),
+        LINKS_STAY
+    );
+    exec(
+        &s,
+        "object.link",
+        json!({ "ids": auto_group::link_ids(&sn, &ids) }),
+    );
+    let set = |id: u64| {
+        s.lock()
+            .unwrap()
+            .doc()
+            .document
+            .get(ObjectId(id))
+            .unwrap()
+            .link_group
+    };
+    assert_eq!(set(x), set(m[1]));
+    assert_eq!(set(a), set(m[1]));
+    assert_eq!(units(&s, g), m);
+
+    // Copies of two sets (a group source): dimmed, as the engine refuses.
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, _] = squares(&s);
+    let p = exec(&s, "object.group", json!({ "ids": [a, b] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let g = copy_group(&s, p, Rect::new(10.0, 10.0, 240.0, 130.0), None);
+    let m = units(&s, g);
+    let both = leaves(&s, m[1]);
+    select(&s, &both);
+    let (mut h, _) = rig(&dir, s.clone());
+    let sn = snap(&mut h);
+    let st = &app(&h).ui.prepare;
+    assert_eq!(Item::LinkCopies.why(&sn, st, &both), Some(LINKS_STAY));
+    assert_eq!(
+        refusal(
+            &s,
+            "object.link",
+            json!({ "ids": auto_group::link_ids(&sn, &both) })
+        ),
+        LINKS_STAY
+    );
+}
+
+#[test]
+fn one_object_of_a_group_copy_scales_about_its_centre() {
+    use flatcraft::ui::prepare::SizeField;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, _] = squares(&s);
+    let p = exec(&s, "object.group", json!({ "ids": [a, b] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let g = copy_group(&s, p, Rect::new(10.0, 10.0, 240.0, 130.0), None);
+    let m = units(&s, g);
+    assert!(m.len() > 1);
+    let one = leaves(&s, m[1])[0];
+    select(&s, &[one]);
+    let (mut h, _) = rig(&dir, s.clone());
+    let doc = s.lock().unwrap().doc().id();
+    app_mut(&mut h).ui.prepare.entered = Some((doc, g));
+    h.run_plan();
+    let sn = snap(&mut h);
+    assert!(auto_group::selection_scales_about_centre(&sn));
+    assert_eq!(auto_group::scale_refusal(&sn), None);
+    assert_eq!(ribbon::field_why(SizeField::Width, &sn), None);
+    // Its cards say so, not the top-left corner.
+    for f in [SizeField::Width, SizeField::Height, SizeField::Percent] {
+        let card = ribbon::inspector_card(f, &sn);
+        assert!(card.contains(auto_group::COPY_CENTRE_NOTE), "{card}");
+        assert!(!card.contains("top-left"), "{card}");
+    }
+    let centres = |s: &SharedSession| -> Vec<(u64, kurbo::Point, f64)> {
+        let g_ = s.lock().unwrap();
+        let doc = &g_.doc().document;
+        doc.objects
+            .iter()
+            .map(|o| (o.id.0, o.transform.center_mm, o.transform.scale_x))
+            .collect()
+    };
+    let was = centres(&s);
+    let steps = undo_len(&s);
+    app_mut(&mut h).ui.toasts.clear();
+    enter_value(&mut h, "Width (mm)", "40");
+    common::wait_for_workers(&mut h);
+    assert!(toasts(&h).is_empty(), "{:?}", toasts(&h));
+    assert_eq!(undo_len(&s), steps + 1);
+    // The object and its counterpart in every copy: 40 mm wide, alike.
+    let widths: Vec<f64> = units(&s, g)
+        .iter()
+        .map(|u| unit_box(&s, leaves(&s, *u)[0]).width())
+        .collect();
+    for w in &widths {
+        assert!((w - 40.0).abs() < 0.01, "{widths:?}");
+    }
+    // The picked object kept its centre in its copy: its place against
+    // the other object of the copy is the same (the group may place the
+    // whole copy anew).
+    let now = centres(&s);
+    let at = |v: &[(u64, kurbo::Point, f64)], id| v.iter().find(|c| c.0 == id).unwrap().1;
+    let other = leaves(&s, m[1])[1];
+    let d = |v: &[(u64, kurbo::Point, f64)]| at(v, one) - at(v, other);
+    assert!(
+        (d(&now) - d(&was)).hypot() < 1e-6,
+        "{:?} {:?}",
+        d(&now),
+        d(&was)
+    );
+}
+
+#[test]
+fn turn_into_a_normal_group_names_the_kind_and_waits_for_a_whole_group() {
+    use flatcraft_engine::auto_group::{Kind, NOT_AUTO, outside_frame_note};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, c] = squares(&s);
+    // A frame for one: one object waits under it.
+    let g = make_group(&s, &[a, b], Rect::new(10.0, 10.0, 70.0, 70.0));
+    let waiting = settings(&s, g).overflow.len();
+    assert!(waiting >= 1);
+    let x = import_square(&s);
+    exec(&s, "object.move", json!({ "ids": [x], "dy_mm": 200.0 }));
+    let h_ = copy_group(&s, x, Rect::new(10.0, 210.0, 125.0, 270.0), None);
+    let m = units(&s, h_);
+    let (mut h, _) = rig(&dir, s.clone());
+    let doc = s.lock().unwrap().doc().id();
+    // A member picked inside its group: dimmed.
+    select(&s, &[m[1]]);
+    app_mut(&mut h).ui.prepare.entered = Some((doc, h_));
+    h.run_plan();
+    let sn = snap(&mut h);
+    assert_eq!(
+        tools::by_act(Act::MakePlainGroup).blocked(&sn),
+        Some(NOT_AUTO)
+    );
+    let _ = c;
+    // The Auto-arrange group: its toast says objects.
+    select(&s, &[a, b]);
+    app_mut(&mut h).ui.prepare.entered = None;
+    h.run_plan();
+    app_mut(&mut h).ui.toasts.clear();
+    open_panel(&mut h, "Turn into a normal group");
+    common::wait_for_workers(&mut h);
+    let note = outside_frame_note(Kind::Arrange, waiting);
+    assert!(toasts(&h).contains(&note), "{:?}", toasts(&h));
+    assert!(!note.contains("cop"), "{note}");
+}
+
+#[test]
+fn deleting_a_lone_source_and_grouping_it_answer_as_the_engine() {
+    use flatcraft_engine::auto_group::copies::COPIES_SELF;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, _] = squares(&s);
+    exec(&s, "object.move", json!({ "ids": [b], "dy_mm": 150.0 }));
+    // Three copies: grouping the source with a copy takes it out.
+    let g = copy_group(&s, a, Rect::new(10.0, 10.0, 200.0, 70.0), None);
+    let m = units(&s, g);
+    assert_eq!(m.len(), 3);
+    let (mut h, _) = rig(&dir, s.clone());
+    let doc = s.lock().unwrap().doc().id();
+    select(&s, &[m[0], m[1]]);
+    app_mut(&mut h).ui.prepare.entered = Some((doc, g));
+    h.run_plan();
+    let sn = snap(&mut h);
+    assert_eq!(tools::by_act(Act::Group).blocked(&sn), Some(COPIES_SELF));
+    assert_eq!(
+        refusal(&s, "object.group", json!({ "ids": [m[0], m[1]] })),
+        COPIES_SELF
+    );
+    // A group of one: deleting its only object deletes the group.
+    let one = copy_group(&s, b, Rect::new(75.0, 155.0, 135.0, 215.0), None);
+    assert_eq!(units(&s, one), vec![b]);
+    select(&s, &[b]);
+    app_mut(&mut h).ui.prepare.entered = Some((doc, one));
+    h.run_plan();
+    let sn = snap(&mut h);
+    assert_eq!(sn.entered, Some(one));
+    assert_eq!(tools::by_act(Act::Delete).blocked(&sn), None);
+    exec(&s, "object.delete", json!({ "ids": [b] }));
+    assert!(!auto_groups(&s).iter().any(|(g, _)| *g == one));
 }

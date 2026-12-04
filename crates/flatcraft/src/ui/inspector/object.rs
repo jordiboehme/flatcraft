@@ -624,7 +624,7 @@ fn position(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
             let mut wh = [egui::Rect::NOTHING; 2];
             let b = canvas::live_box(snap, st);
             for (field, label) in FIELDS {
-                let card = ribbon::inspector_card(field);
+                let card = ribbon::inspector_card(field, snap);
                 let why = ribbon::field_why(field, snap);
                 let r = blocks::row_dimmed(ui, label, &card, why, None, |ui| {
                     ribbon::inspector_field(ui, field, b, st, snap, actions)

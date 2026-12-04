@@ -53,7 +53,7 @@ pub const COPY_CARD: &str = "Fills a frame you draw with linked copies of the se
 
 /// What the canvas says while it waits for the frame of an Auto-copy
 /// group.
-pub const COPY_FRAME_PROMPT: &str = "Drag a frame on the mat to fill it with copies. Esc cancels.";
+pub const COPY_FRAME_PROMPT: &str = "Drag a frame on the mat to fill it with copies. A click makes a group of one copy that you can grow. Esc cancels.";
 
 /// The hover card of a handle of an Auto-copy group's frame.
 pub const COPY_FRAME_HANDLE_CARD: &str =
@@ -348,6 +348,20 @@ fn is_group_copy(snap: &Snapshot, u: u64, g: u64) -> bool {
     snap.is_group(u) && snap.tree.parent(ObjectId(u)) == Some(ObjectId(g))
 }
 
+/// True when `ids` hold every object of group `g`: taken out or deleted
+/// together, the group is left empty and goes, which the engine allows.
+fn all_of(snap: &Snapshot, g: u64, ids: &[u64]) -> bool {
+    let picked: std::collections::HashSet<u64> =
+        ids.iter().flat_map(|i| snap.leaves_of(*i)).collect();
+    snap.leaves_of(g).iter().all(|l| picked.contains(l))
+}
+
+/// True when unit `u` of Auto-copy group `g` may not leave its place in
+/// the group: it is the source, or an object inside a group copy.
+fn leaves_place(snap: &Snapshot, u: u64, g: u64) -> bool {
+    snap.tree.parent(ObjectId(u)) != Some(ObjectId(g)) || source_of(snap, g) == Some(u)
+}
+
 /// Why `ids` cannot become the source of an Auto-copy group, as
 /// `group.auto_copy` refuses it, or `None`.
 fn copy_source_refusal(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
@@ -414,21 +428,34 @@ pub fn auto_refusal_for(snap: &Snapshot, act: Act, ids: &[u64]) -> Option<&'stat
         | Act::DistributeVertical
         | Act::ArrangeOnce
         | Act::ArrangeOncePanel => picked_kind(snap, ids).map(|k| texts(k).member_placed),
+        // Every object of a group gone at once takes the group with it;
+        // anything less takes copies the group makes itself.
+        Act::Delete | Act::CutToClipboard => copy_units(snap, ids)
+            .iter()
+            .any(|(_, g)| !all_of(snap, *g, ids))
+            .then_some(COPIES_SELF),
         // Break apart replaces the copy with its parts.
-        Act::Delete | Act::CutToClipboard | Act::BreakApart => any_copy().then_some(COPIES_SELF),
-        Act::Duplicate | Act::Copies | Act::RectangularPattern | Act::Offset | Act::Group => {
+        Act::BreakApart => any_copy().then_some(COPIES_SELF),
+        Act::Duplicate | Act::Copies | Act::RectangularPattern | Act::Offset => {
             any_copy().then_some(ONLY_OWN)
+        }
+        // The source, or an object out of a group copy, would leave its
+        // place; copies alone would become a new unit.
+        Act::Group => {
+            let units = copy_units(snap, ids);
+            if units.iter().any(|(u, g)| leaves_place(snap, *u, *g)) {
+                Some(COPIES_SELF)
+            } else {
+                (!units.is_empty()).then_some(ONLY_OWN)
+            }
         }
         // A group copy taken apart is no copy any more; the source, or an
         // object out of a group copy, may not leave. A lone copy leaves
         // its group, which refills.
         Act::Ungroup => copy_units(snap, ids).into_iter().find_map(|(u, g)| {
-            let (u, g) = (&u, &g);
-            if is_group_copy(snap, *u, *g) {
+            if is_group_copy(snap, u, g) {
                 Some(ONLY_OWN)
-            } else if snap.tree.parent(ObjectId(*u)) != Some(ObjectId(*g))
-                || source_of(snap, *g) == Some(*u)
-            {
+            } else if leaves_place(snap, u, g) {
                 Some(COPIES_SELF)
             } else {
                 None
@@ -438,17 +465,75 @@ pub fn auto_refusal_for(snap: &Snapshot, act: Act, ids: &[u64]) -> Option<&'stat
     }
 }
 
-/// Why `ids` cannot be unlinked: they hold copies of an Auto-copy group
-/// they do not hold whole. (Another object may still join their set.)
+/// Why `ids` cannot be unlinked: they hold objects of an Auto-copy
+/// group, also a whole one (its copies stay linked).
 pub fn links_refusal(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
-    let whole = whole_groups(snap, ids);
     ids.iter()
-        .any(|id| {
-            snap.tree
-                .auto_copy_of(ObjectId(*id))
-                .is_some_and(|g| !whole.contains(&g.0))
-        })
+        .any(|id| snap.tree.auto_copy_of(ObjectId(*id)).is_some())
         .then_some(LINKS_STAY)
+}
+
+/// The objects of `ids` that lie in an Auto-copy group.
+fn copy_objects(snap: &Snapshot, ids: &[u64]) -> Vec<u64> {
+    ids.iter()
+        .copied()
+        .filter(|id| snap.tree.auto_copy_of(ObjectId(*id)).is_some())
+        .collect()
+}
+
+/// Why `ids` cannot be linked: `object.link` gives every object the set
+/// of the first one, so the objects of Auto-copy groups among them must
+/// all be in one set already, which then leads. Objects of two sets, or
+/// one without a set, would leave theirs.
+pub fn link_refusal(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
+    let copies = copy_objects(snap, ids);
+    let first = copies.first()?;
+    let set = snap.object(*first).and_then(|o| o.link_group);
+    (set.is_none()
+        || copies
+            .iter()
+            .any(|id| snap.object(*id).and_then(|o| o.link_group) != set))
+    .then_some(LINKS_STAY)
+}
+
+/// The ids `object.link` gets for `ids`: an object of an Auto-copy group
+/// first, so the other objects join its set (the engine allows that).
+pub fn link_ids(snap: &Snapshot, ids: &[u64]) -> Vec<u64> {
+    let mut out = ids.to_vec();
+    if let Some(i) = out
+        .iter()
+        .position(|id| snap.tree.auto_copy_of(ObjectId(*id)).is_some())
+    {
+        let lead = out.remove(i);
+        out.insert(0, lead);
+    }
+    out
+}
+
+/// What the scale fields and handles say for one object inside a copy.
+pub const COPY_CENTRE_NOTE: &str = "Inside a copy of an Auto-copy group, the object always changes about its own centre, so every copy follows.";
+
+/// The objects `ids` pick inside a group copy of an Auto-copy group they
+/// do not hold whole (not a whole copy).
+fn in_group_copy(snap: &Snapshot, ids: &[u64]) -> Vec<u64> {
+    copy_units(snap, ids)
+        .into_iter()
+        .filter(|(u, g)| !snap.is_group(*u) && snap.tree.parent(ObjectId(*u)) != Some(ObjectId(*g)))
+        .map(|(u, _)| u)
+        .collect()
+}
+
+/// True when `ids` are one object inside a group copy of an Auto-copy
+/// group: the W, H and % fields and the handles scale it about its own
+/// centre, so every copy follows ([`COPY_CENTRE_NOTE`]).
+pub fn scales_about_centre(snap: &Snapshot, ids: &[u64]) -> bool {
+    ids.len() == 1 && in_group_copy(snap, ids).len() == 1
+}
+
+/// [`scales_about_centre`] for the selection.
+pub fn selection_scales_about_centre(snap: &Snapshot) -> bool {
+    let ids: Vec<u64> = snap.selection.iter().copied().collect();
+    scales_about_centre(snap, &ids)
 }
 
 /// Why `act` cannot run on the selection because of an auto group, or
@@ -468,11 +553,31 @@ pub fn scale_refusal_for(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
     {
         return Some(texts(k).holds_scale);
     }
-    copy_units(snap, ids)
+    if copy_units(snap, ids)
         .iter()
         .any(|(u, g)| is_group_copy(snap, *u, *g))
-        .then_some(UNIT_SHAPE)
+    {
+        return Some(UNIT_SHAPE);
+    }
+    // Objects inside group copies scale only one at a time, about their
+    // own centre, and only when their box is centred on it (the engine
+    // keeps the object's centre, not the box's).
+    let inner = in_group_copy(snap, ids);
+    if inner.is_empty() {
+        return None;
+    }
+    let off_centre = inner.iter().any(|id| {
+        snap.object(*id).is_some_and(|o| {
+            o.bounds()
+                .is_some_and(|b| (b.center() - o.transform.center_mm).hypot() > CENTRE_EPS_MM)
+        })
+    });
+    (ids.len() > 1 || off_centre).then_some(UNIT_SHAPE)
 }
+
+/// How far an object's box centre may lie from its own centre for a scale
+/// about the box centre to keep it.
+const CENTRE_EPS_MM: f64 = 1e-6;
 
 /// [`scale_refusal_for`] the selection.
 pub fn scale_refusal(snap: &Snapshot) -> Option<&'static str> {
@@ -501,11 +606,23 @@ pub fn made_plain_note(kind: Kind, result: &serde_json::Value) -> Option<String>
     }
 }
 
-/// The nesting refusal for objects that would go into group `target` of
-/// the layers list: [`ONLY_OWN`] for an Auto-copy group (or a group in
-/// one), the nesting text when `holds_auto` and `target` is (in) an
+/// Why the rows `units` of the layers list cannot go into group
+/// `target`: [`COPIES_SELF`] for the source of an Auto-copy group, or an
+/// object of one of its group copies, taken out of it (as the canvas
+/// says); [`ONLY_OWN`] for an Auto-copy group (or a group in one); the
+/// nesting text when they hold an auto group and `target` is (in) an
 /// Auto-arrange group. `None` when they may go in.
 pub fn into_refusal(snap: &Snapshot, units: &[u64], target: u64) -> Option<&'static str> {
+    let out = units.iter().any(|u| {
+        snap.tree.auto_copy_of(ObjectId(*u)).is_some_and(|g| {
+            !snap.tree.within(ObjectId(target), g)
+                && leaves_place(snap, *u, g.0)
+                && !all_of(snap, g.0, units)
+        })
+    });
+    if out {
+        return Some(COPIES_SELF);
+    }
     let units: Vec<ObjectId> = units.iter().map(|u| ObjectId(*u)).collect();
     let t = Some(target);
     if in_copy(snap, t) {
@@ -732,11 +849,11 @@ pub fn drop_outcome(snap: &Snapshot, ids: &[u64], join: &DragJoin, mm: Point) ->
         return DropOutcome::Back;
     }
     if snap.tree.is_auto_copy(ObjectId(g)) {
-        let source = source_of(snap, g);
-        let stays = snap
-            .units_of(ids)
-            .into_iter()
-            .any(|u| snap.tree.parent(ObjectId(u)) != Some(ObjectId(g)) || source == Some(u));
+        let stays = !all_of(snap, g, ids)
+            && snap
+                .units_of(ids)
+                .into_iter()
+                .any(|u| leaves_place(snap, u, g));
         if stays {
             return DropOutcome::Refused(COPIES_SELF);
         }

@@ -2566,11 +2566,14 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
             } else {
                 "Side handle"
             };
-            (
-                title,
-                super::tools::Setting::ScaleHandle.card(),
-                aspect_lock(snap, &ids),
-            )
+            let card = super::tools::Setting::ScaleHandle.card();
+            if auto_group::scales_about_centre(snap, &ids) {
+                let card = format!("{card} {}", auto_group::COPY_CENTRE_NOTE);
+                let above = matches!(i, 0 | 1 | 4);
+                super::groups::card_at_pointer(resp, title, &card, aspect_lock(snap, &ids), above);
+                return;
+            }
+            (title, card, aspect_lock(snap, &ids))
         }
         Hit::Rotate(_) => ("Rotate", super::tools::Setting::RotateZone.card(), None),
         // An object of which nothing is cut says why, and what to do.
@@ -3107,9 +3110,18 @@ fn pointer(
     // Before the drop below, so the drop sends what the preview shows.
     canvas_snap::snap_move_drag(snap, st, mods);
     // Shift and Option count while the handle is dragged, up to the drop.
-    if let Some(Drag::Scale { flip, centre, .. }) = &mut st.drag {
+    if let Some(Drag::Scale {
+        flip,
+        centre,
+        ids,
+        shapes,
+        ..
+    }) = &mut st.drag
+    {
         *flip = help::held(mods, PrepareKey::FlipKeepAspect);
-        *centre = help::held(mods, PrepareKey::ScaleFromCentre);
+        // One object inside a copy always scales about its own centre.
+        *centre = help::held(mods, PrepareKey::ScaleFromCentre)
+            || (shapes.is_none() && auto_group::scales_about_centre(snap, ids));
     }
     // After Shift and Option, so the snap sees this frame's stretch.
     canvas_snap::snap_scale_drag(snap, st, mods);

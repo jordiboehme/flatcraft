@@ -178,15 +178,13 @@ pub fn why_nothing(objects: &[Exportable], include_skipped: bool) -> Option<&'st
     if objects.iter().all(|o| !o.visible) {
         Some(ALL_HIDDEN)
     } else if objects.iter().all(|o| !o.visible || o.overflow) {
-        let kinds: Option<Vec<_>> = objects
-            .iter()
-            .filter(|o| o.visible)
-            .map(|o| o.overflow_kind)
-            .collect();
-        Some(match kinds {
-            Some(kinds) => flatcraft_engine::auto_group::overflow_only(kinds),
-            None => flatcraft_engine::auto_group::OVERFLOW_ONLY_MIXED,
-        })
+        // The kinds present; with none known, the Auto-arrange text.
+        Some(flatcraft_engine::auto_group::overflow_only(
+            objects
+                .iter()
+                .filter(|o| o.visible)
+                .filter_map(|o| o.overflow_kind),
+        ))
     } else if objects.iter().all(|o| !o.visible || o.greyed) {
         Some(ALL_GREYED)
     } else {
@@ -349,6 +347,12 @@ mod tests {
             Some(texts(Kind::Copy).overflow_only)
         );
         assert_eq!(why_nothing(&[copy, over], true), Some(OVERFLOW_ONLY_MIXED));
+        // No kind known: the Auto-arrange text.
+        let unknown = Exportable {
+            overflow_kind: None,
+            ..over
+        };
+        assert_eq!(why_nothing(&[unknown], true), Some(ALL_OVERFLOW));
         assert_eq!(why_nothing(&[], false), Some(NO_OBJECTS));
         assert_eq!(
             why_nothing(&[o(false, true, false)], true),

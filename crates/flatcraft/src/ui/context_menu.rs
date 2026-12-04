@@ -249,8 +249,8 @@ impl Item {
             Item::TraceAgain => (n > 1).then_some("Select only one picture to trace it again."),
             // The copies of an Auto-copy group stay linked.
             Item::UnlinkCopies => super::auto_group::links_refusal(snap, ids),
-            Item::LinkCopies => snap
-                .pattern_why(ids)
+            Item::LinkCopies => super::auto_group::link_refusal(snap, ids)
+                .or_else(|| snap.pattern_why(ids))
                 .or_else(|| snap.outline_why_no_link(ids))
                 .or((n < 2).then_some("Select 2 or more copies of one design first.")),
             // Inside an object, see `inside::inside_blocked`.
@@ -601,7 +601,8 @@ pub fn run_item(
         }
         Item::BreakApart => actions.push(tools::break_apart_action(doc_id, &named)),
         Item::LinkCopies => {
-            actions.push(Action::run(doc_id, "object.link", json!({ "ids": named })))
+            let ids = super::auto_group::link_ids(snap, &named);
+            actions.push(Action::run(doc_id, "object.link", json!({ "ids": ids })))
         }
         Item::UnlinkCopies => actions.push(Action::run(
             doc_id,
