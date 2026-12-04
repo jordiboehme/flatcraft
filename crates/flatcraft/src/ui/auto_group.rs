@@ -687,9 +687,10 @@ pub fn live_frame(d: &Drag) -> Option<(u64, Rect)> {
     }
 }
 
-/// The `group.set_auto_arrange` a frame resize sends when it ends, if
-/// the frame changed: the frame the preview showed.
-pub fn frame_size_action(d: &Drag) -> Option<Action> {
+/// The command a frame resize sends when it ends, if the frame changed:
+/// the frame the preview showed. `group.set_auto_copy` for an Auto-copy
+/// group (its count stays), else `group.set_auto_arrange`.
+pub fn frame_size_action(snap: &Snapshot, d: &Drag) -> Option<Action> {
     let Drag::FrameSize {
         doc_id,
         group,
@@ -703,9 +704,13 @@ pub fn frame_size_action(d: &Drag) -> Option<Action> {
     if f == *start {
         return None;
     }
+    let command = match kind_of(snap, *group) {
+        Some(Kind::Copy) => "group.set_auto_copy",
+        _ => "group.set_auto_arrange",
+    };
     Some(Action::run(
         *doc_id,
-        "group.set_auto_arrange",
+        command,
         json!({
             "group_id": group,
             "frame": { "x": f.x0, "y": f.y0, "w": f.width(), "h": f.height() },
@@ -1124,6 +1129,29 @@ pub fn draw_tool(
         super::fonts::medium(super::metrics::TEXT_SECONDARY),
         t.text,
     );
+}
+
+/// The count badge of an Auto-copy group's frame while it is drawn or
+/// resized ("12 copies"): a small box right of and below the pointer
+/// `at`.
+pub fn draw_copy_badge(painter: &egui::Painter, at: Pos2, text: &str, t: &Tokens) {
+    use super::metrics::{HAIRLINE, SPACE_4, SPACE_8, SPACE_12, TEXT_SECONDARY};
+    let galley = painter.layout_no_wrap(
+        text.to_owned(),
+        super::fonts::medium(TEXT_SECONDARY),
+        t.text,
+    );
+    let pad = egui::vec2(SPACE_8, SPACE_4);
+    let corner = at + egui::Vec2::splat(SPACE_12);
+    let rect = egui::Rect::from_min_size(corner, galley.size() + 2.0 * pad);
+    painter.rect(
+        rect,
+        t.radius,
+        t.surface,
+        Stroke::new(HAIRLINE, t.border),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(corner + pad, galley, t.text);
 }
 
 /// The pointer while the frame tool waits: a drag draws the frame, a

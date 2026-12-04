@@ -17,6 +17,7 @@ use flatcraft_core::geometry::CutPath;
 use flatcraft_core::nodes::Tree;
 use flatcraft_core::transform::Transform;
 use flatcraft_device::{MaterialProfile, Media, MediaKind, PlotterProfile, PresetInfo};
+use flatcraft_engine::auto_group::copies;
 use flatcraft_engine::commands::{placed_bounds, sources};
 use flatcraft_engine::cutgeom::CutGeometry;
 use flatcraft_engine::job::JobInput;
@@ -505,6 +506,11 @@ pub struct PrepareState {
     /// group and revision: each frame of the drag only lays the members
     /// out again (see `Snapshot::frame_preview`).
     pub frame_prepared: Option<(u64, u64, u64, FramePrepared)>,
+    /// What the frame tool of an Auto-copy group prepared for its source
+    /// when its drag began, for its document, source and revision: each
+    /// frame of the drag only counts the copies again (see
+    /// `Snapshot::copy_badge`).
+    pub copy_prepared: Option<(u64, u64, u64, FramePrepared)>,
 }
 
 /// The engine's `pass::Prepared` of a frame resize, shared.
@@ -706,6 +712,7 @@ impl Default for PrepareState {
             canvas_drawn: Default::default(),
             frame_tool: None,
             frame_prepared: None,
+            copy_prepared: None,
         }
     }
 }
@@ -1545,6 +1552,10 @@ pub struct Snapshot {
         kurbo::Rect,
         flatcraft_engine::auto_group::pass::GroupArranged,
     )>,
+    /// The count badge next to the pointer while the frame of an
+    /// Auto-copy group is drawn or resized: "12 copies" (see
+    /// `copies::badge`, the count of the pass itself).
+    pub copy_badge: Option<String>,
 }
 
 /// The links between linked outlines and their sources in a snapshot,
@@ -2051,6 +2062,27 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     if frame_live.is_none() {
         *frame_prepared = None;
     }
+    // The frame tool of an Auto-copy group with a drag: its source and
+    // the frame drawn now. Without one, what it prepared is dropped.
+    let copy_live = app
+        .ui
+        .prepare
+        .frame_tool
+        .as_ref()
+        .filter(|t| t.copies)
+        .and_then(|t| {
+            let (a, b) = t.drag?;
+            Some((
+                t.doc_id,
+                t.source?,
+                super::auto_group::frame_of_drag(t, a, b),
+            ))
+        });
+    let copy_prepared = &mut app.ui.prepare.copy_prepared;
+    if copy_live.is_none() {
+        *copy_prepared = None;
+    }
+    let mut copy_badge: Option<String> = None;
     cache.collect();
     let trace = &mut app.ui.trace;
     // Only Prepare asks for the canvas's cut geometry; Cut's plan builds
@@ -2190,6 +2222,32 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             }
             let (_, _, _, p) = frame_prepared.as_ref()?;
             let settings = flatcraft_core::auto_arrange::AutoArrange { frame, ..a.clone() };
+            // An Auto-copy group: the copies the pass would make, each
+            // with the source's member. Unit i shows as the group's i-th
+            // unit, or as the source when the group has no such unit yet.
+            let source = a.copies.map(|c| c.source);
+            if let Some(src) = source
+                && let Some(member) = p.0.members.iter().find(|m| m.key == src)
+            {
+                let plan = copies::plan(&settings, member, &p.0.obstacles);
+                copy_badge = Some(copies::badge(&plan));
+                let keys = tree.children(Some(ObjectId(g)));
+                let key = |i: u32| keys.get(i as usize).copied().unwrap_or(src);
+                let arranged = flatcraft_engine::auto_group::pass::GroupArranged {
+                    places: plan
+                        .arranged
+                        .places
+                        .into_iter()
+                        .map(|p| flatcraft_engine::auto_group::Place {
+                            key: key(p.key),
+                            at: p.at,
+                            turned: p.turned,
+                        })
+                        .collect(),
+                    overflow: plan.arranged.overflow.into_iter().map(key).collect(),
+                };
+                return Some((g, frame, arranged));
+            }
             Some((
                 g,
                 frame,
@@ -2200,6 +2258,36 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 ),
             ))
         });
+        // The frame tool of an Auto-copy group: the count for the frame
+        // drawn now, from what the drag prepared for its source.
+        if let Some((tool_doc, src, frame)) = copy_live
+            && tool_doc == doc_id
+        {
+            let key = (doc_id, src, st.revision());
+            let fresh = !copy_prepared
+                .as_ref()
+                .is_some_and(|(d, ps, rev, _)| (*d, *ps, *rev) == key);
+            if fresh {
+                *copy_prepared = copies::prepare_source(&st.document, ObjectId(src), min_width)
+                    .map(|p| (key.0, key.1, key.2, FramePrepared(Arc::new(p))));
+            }
+            if let Some((_, _, _, p)) = copy_prepared.as_ref()
+                && let Some(member) = p.0.members.first()
+            {
+                let settings = flatcraft_core::auto_arrange::AutoArrange {
+                    copies: Some(flatcraft_core::auto_arrange::AutoCopies {
+                        source: ObjectId(src),
+                        count: None,
+                    }),
+                    ..flatcraft_core::auto_arrange::AutoArrange::new(frame)
+                };
+                copy_badge = Some(copies::badge(&copies::plan(
+                    &settings,
+                    member,
+                    &p.0.obstacles,
+                )));
+            }
+        }
         let inside = super::inside::view_now(inside, inside_view, doc_id, &st.document, &tree);
         // The cut geometry the canvas draws: the document's cache when it
         // fits the document now, else an input for the worker. Nothing is
@@ -2316,6 +2404,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             entered: None,
             whole: None,
             frame_preview,
+            copy_badge,
         }
     };
     // The runner's jobs are read off the session lock, only when the

@@ -2516,3 +2516,218 @@ fn deleting_a_lone_source_and_grouping_it_answer_as_the_engine() {
     exec(&s, "object.delete", json!({ "ids": [b] }));
     assert!(!auto_groups(&s).iter().any(|(g, _)| *g == one));
 }
+
+// ---------------------------------------------------------------- the count badge
+
+/// The count badge the engine gives for a new Auto-copy group of `source`
+/// with `frame`: the same input as the frame tool (`prepare_source`) and
+/// the same search as the pass (`plan`).
+fn new_copy_badge(s: &SharedSession, source: u64, frame: Rect) -> String {
+    use flatcraft_core::auto_arrange::{AutoArrange, AutoCopies};
+    use flatcraft_engine::auto_group::copies;
+    let guard = s.lock().unwrap();
+    let knife = flatcraft_engine::commands::knife_of(&guard);
+    let p = copies::prepare_source(&guard.doc().document, ObjectId(source), knife).unwrap();
+    let settings = AutoArrange {
+        copies: Some(AutoCopies {
+            source: ObjectId(source),
+            count: None,
+        }),
+        ..AutoArrange::new(frame)
+    };
+    copies::badge(&copies::plan(&settings, &p.members[0], &p.obstacles))
+}
+
+/// The plan of Auto-copy group `g` with `frame`, as the pass makes it:
+/// the source's member and the obstacles of `pass::prepare`.
+fn copy_plan(
+    s: &SharedSession,
+    g: u64,
+    frame: Rect,
+) -> flatcraft_engine::auto_group::copies::CopyPlan {
+    use flatcraft_core::auto_arrange::AutoArrange;
+    use flatcraft_engine::auto_group::copies;
+    let guard = s.lock().unwrap();
+    let knife = flatcraft_engine::commands::knife_of(&guard);
+    let doc = &guard.doc().document;
+    let a = doc
+        .group_node(ObjectId(g))
+        .unwrap()
+        .auto_arrange
+        .clone()
+        .unwrap();
+    let source = a.copies.unwrap().source;
+    let p = pass::prepare(doc, ObjectId(g), knife);
+    let member = p.members.iter().find(|m| m.key == source).unwrap();
+    let settings = AutoArrange { frame, ..a };
+    copies::plan(&settings, member, &p.obstacles)
+}
+
+#[test]
+fn the_badge_counts_while_the_frame_is_drawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    select(&s, &[a]);
+    let (mut h, _) = rig(&dir, s.clone());
+    open_panel(&mut h, "Auto-copy group");
+    let v = known_view(&mut h, kurbo::Point::new(120.0, 60.0));
+    let from = at(&v, 10.0, 10.0);
+    let to = at(&v, 240.0, 100.0);
+    hold_drag(&mut h, from, to);
+    h.run_plan();
+    let tool = app(&h)
+        .ui
+        .prepare
+        .frame_tool
+        .clone()
+        .expect("the frame tool");
+    let (p0, p1) = tool.drag.expect("a drag");
+    let frame = auto_group::frame_of_drag(&tool, p0, p1);
+    let want = new_copy_badge(&s, a, frame);
+    assert!(want.ends_with("copies"), "{want}");
+    assert_ne!(want, "1 copy");
+    assert_eq!(snap(&mut h).copy_badge.as_deref(), Some(want.as_str()));
+    assert!(
+        common::painted_texts(&h).contains(&want),
+        "{:?}",
+        common::painted_texts(&h)
+    );
+    assert!(app(&h).ui.prepare.copy_prepared.is_some());
+    h.drop_at(to);
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    assert!(app(&h).ui.prepare.frame_tool.is_none());
+    assert_eq!(snap(&mut h).copy_badge, None);
+    assert!(app(&h).ui.prepare.copy_prepared.is_none());
+    assert!(!common::painted_texts(&h).contains(&want));
+    // The group holds what the badge said.
+    let g = auto_groups(&s)[0].0;
+    assert_eq!(format!("{} copies", units(&s, g).len()), want);
+}
+
+#[test]
+fn the_badge_is_not_shown_while_an_auto_arrange_frame_is_drawn() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let [a, b, _] = squares(&s);
+    select(&s, &[a, b]);
+    let (mut h, _) = rig(&dir, s.clone());
+    open_panel(&mut h, "Auto-arrange group");
+    let v = known_view(&mut h, kurbo::Point::new(120.0, 60.0));
+    hold_drag(&mut h, at(&v, 10.0, 10.0), at(&v, 160.0, 100.0));
+    assert_eq!(snap(&mut h).copy_badge, None);
+    assert!(app(&h).ui.prepare.copy_prepared.is_none());
+}
+
+#[test]
+fn resizing_an_auto_copy_frame_previews_the_copies_and_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let g = copy_group(&s, a, COPY_FRAME, None);
+    assert_eq!(units(&s, g).len(), 2);
+    let all = leaves(&s, g);
+    select(&s, &all);
+    let (mut h, v) = rig(&dir, s.clone());
+    let steps = undo_len(&s);
+    // The right side's handle, dragged right: room for more copies.
+    let from = at(&v, COPY_FRAME.x1, 40.0);
+    let to = at(&v, 240.0, 40.0);
+    hold_drag(&mut h, from, to);
+    assert!(matches!(
+        app(&h).ui.prepare.drag,
+        Some(Drag::FrameSize { .. })
+    ));
+    let sn = snap(&mut h);
+    let (pg, live, arranged) = sn.frame_preview.clone().expect("a preview");
+    assert_eq!(pg, g);
+    let want = copy_plan(&s, g, live);
+    assert!(want.count > 2, "{}", want.count);
+    assert_eq!(arranged.places.len(), want.arranged.places.len());
+    assert_eq!(
+        (arranged.places.len() + arranged.overflow.len()) as u32,
+        want.count
+    );
+    let at_now: Vec<Rect> = arranged.places.iter().map(|p| p.at).collect();
+    let at_plan: Vec<Rect> = want.arranged.places.iter().map(|p| p.at).collect();
+    assert_eq!(at_now, at_plan);
+    // The first units keep their own keys; the new ones show the source.
+    let m = units(&s, g);
+    for p in &arranged.places {
+        assert!(m.contains(&p.key.0), "{}", p.key.0);
+    }
+    assert_eq!(
+        auto_group::preview_ghosts(&sn).len(),
+        want.arranged.places.len()
+    );
+    let badge = flatcraft_engine::auto_group::copies::badge(&want);
+    assert_eq!(sn.copy_badge.as_deref(), Some(badge.as_str()));
+    assert!(
+        common::painted_texts(&h).contains(&badge),
+        "{:?}",
+        common::painted_texts(&h)
+    );
+    // Nothing changed yet; the release is one step.
+    assert_eq!(undo_len(&s), steps);
+    h.drop_at(to);
+    h.run_plan();
+    common::wait_for_workers(&mut h);
+    assert_eq!(undo_len(&s), steps + 1);
+    assert_eq!(auto_groups(&s), vec![(g, live)]);
+    assert!(is_auto_copy(&s, g));
+    assert_eq!(units(&s, g).len() as u32, want.count);
+    assert_eq!(snap(&mut h).copy_badge, None);
+    assert!(!common::painted_texts(&h).contains(&badge));
+}
+
+#[test]
+fn the_badge_with_a_count_says_what_does_not_fit() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let g = copy_group(&s, a, COPY_FRAME, Some(9));
+    let all = leaves(&s, g);
+    select(&s, &all);
+    let (mut h, v) = rig(&dir, s.clone());
+    // The right side's handle, dragged left: room for one.
+    hold_drag(&mut h, at(&v, COPY_FRAME.x1, 40.0), at(&v, 80.0, 40.0));
+    let sn = snap(&mut h);
+    let (_, live, arranged) = sn.frame_preview.clone().expect("a preview");
+    let want = copy_plan(&s, g, live);
+    assert_eq!(want.count, 9);
+    let left = want.arranged.overflow.len();
+    assert!(left > 1, "{left}");
+    assert_eq!(arranged.overflow.len(), left);
+    let badge = format!("9 copies, {left} don't fit");
+    assert_eq!(sn.copy_badge.as_deref(), Some(badge.as_str()));
+    assert!(common::painted_texts(&h).contains(&badge));
+}
+
+#[test]
+fn a_hidden_source_shows_the_plain_preview_and_no_badge() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let g = copy_group(&s, a, COPY_FRAME, None);
+    // A hide of the source hides every copy too: no handle to drag, so
+    // the resize is set up by hand.
+    exec(
+        &s,
+        "object.set_visible",
+        json!({ "ids": [a], "visible": false }),
+    );
+    let (mut h, _) = rig(&dir, s.clone());
+    let doc_id = s.lock().unwrap().doc().id();
+    app_mut(&mut h).ui.prepare.drag = Some(Drag::FrameSize {
+        doc_id,
+        group: g,
+        handle: 5,
+        start: COPY_FRAME,
+        current: kurbo::Point::new(240.0, 40.0),
+    });
+    let sn = snap(&mut h);
+    let (_, live, arranged) = sn.frame_preview.clone().expect("a preview");
+    assert_eq!(arranged, plan(&s, g, live));
+    assert_eq!(sn.copy_badge, None);
+}

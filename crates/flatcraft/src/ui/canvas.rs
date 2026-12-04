@@ -1694,6 +1694,12 @@ pub fn show(
     if let Some(tool) = &st.frame_tool {
         auto_group::draw_tool(&painter, rect, &view, tool, t);
     }
+    // The live copy count of an Auto-copy frame, next to the pointer.
+    if let Some(text) = &snap.copy_badge
+        && let Some(p) = ui.input(|i| i.pointer.hover_pos())
+    {
+        auto_group::draw_copy_badge(&painter, p, text, t);
+    }
     // Inside an object a drag on the empty mat picks nothing: no frame.
     match st.drag.as_ref().filter(|_| st.inside.is_none()) {
         Some(Drag::Frame {
@@ -3175,7 +3181,7 @@ fn pointer(
                 }
             }
             Some(d @ Drag::FrameSize { .. }) => {
-                if let Some(a) = auto_group::frame_size_action(&d) {
+                if let Some(a) = auto_group::frame_size_action(snap, &d) {
                     actions.push(a);
                 }
             }
