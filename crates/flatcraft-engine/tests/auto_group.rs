@@ -2375,3 +2375,259 @@ fn copies_of_a_group_check_the_cutting_area_by_the_frame() {
     );
     assert_eq!(out["outside_area"], json!([]), "{out}");
 }
+
+// ---------------------------------------------------------------- overflow
+
+/// The job input objects of `s` by id.
+fn job_object(s: &Session, id: u64) -> flatcraft_engine::job::JobObject {
+    flatcraft_engine::job::JobInput::of(s)
+        .unwrap()
+        .objects
+        .into_iter()
+        .find(|o| o.id == ObjectId(id))
+        .unwrap()
+}
+
+/// Whether some point of a path of `plan` lies in `b`, grown by `by`.
+fn reaches(points: &[kurbo::Point], b: Rect, by: f64) -> bool {
+    let b = b.inflate(by, by);
+    points
+        .iter()
+        .any(|p| p.x >= b.x0 && p.x <= b.x1 && p.y >= b.y0 && p.y <= b.y1)
+}
+
+/// Three 40 x 15 rectangles in a frame at the bottom of the cutting area
+/// that holds two of them: the third waits under the frame, off the
+/// cutting area. Returns the group, the members and the area.
+fn overflowing(s: &mut Session) -> (u64, [u64; 3], Rect) {
+    let area = area(s);
+    let ids = [
+        rect(s, "a", 100.0, 100.0, 40.0, 15.0),
+        rect(s, "b", 150.0, 100.0, 40.0, 15.0),
+        rect(s, "c", 200.0, 100.0, 40.0, 15.0),
+    ];
+    let frame = Rect::new(
+        area.x0 + 20.0,
+        area.y1 - 30.0,
+        area.x0 + 110.0,
+        area.y1 - 1.0,
+    );
+    let g = auto(s, &ids, AutoArrange::new(frame));
+    (g, ids, area)
+}
+
+#[test]
+fn overflow_is_left_out_of_cut_export_and_checks() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, ids, area) = overflowing(&mut s);
+    let over = settings(&s, g).overflow;
+    assert_eq!(over.len(), 1, "{over:?}");
+    let x = over[0].0;
+    let xb = bounds(&s, x);
+    assert!(
+        xb.y0 >= area.y1,
+        "the overflow waits off the cutting area: {xb:?}"
+    );
+    let fitted: Vec<u64> = ids.iter().copied().filter(|id| *id != x).collect();
+
+    // The job input: not cut, and it says which group it waits for.
+    let o = job_object(&s, x);
+    assert!(!o.cut_enabled);
+    assert_eq!(o.overflow_of, Some(ObjectId(g)));
+    for id in &fitted {
+        let o = job_object(&s, *id);
+        assert!(o.cut_enabled && o.overflow_of.is_none());
+    }
+
+    // The job: ready, nothing cut near it, no outside-area refusal.
+    let p = run(&mut s, "job.preview", json!({}));
+    assert_eq!(p["ready"], true, "{p}");
+    let codes = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["code"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert!(
+        !codes(&p["issues"]).contains(&"outside_area".to_string()),
+        "{p}"
+    );
+    let plan = flatcraft_engine::job::build(&s).unwrap().plan;
+    assert!(
+        fitted
+            .iter()
+            .all(|id| plan
+                .toolpaths
+                .iter()
+                .any(|t| reaches(&t.points, bounds(&s, *id), 0.5))),
+        "the fitted members are cut"
+    );
+    assert!(
+        plan.toolpaths.iter().all(|t| !reaches(&t.points, xb, 0.0)),
+        "no toolpath touches the overflow"
+    );
+
+    // The checks: one overflow issue, nothing about it being off the mat
+    // or close to a neighbour.
+    let n = rect(&mut s, "n", 0.0, 0.0, 10.0, 10.0);
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [n], "x_mm": xb.x1 + 0.5, "y_mm": xb.y0 }),
+    );
+    assert_eq!(
+        settings(&s, g).overflow,
+        over,
+        "the neighbour changes nothing"
+    );
+    let r = run(&mut s, "document.check", json!({}));
+    let issues = r["issues"].as_array().unwrap();
+    let mine: Vec<&Value> = issues
+        .iter()
+        .filter(|i| i["code"] == "auto_arrange_overflow")
+        .collect();
+    assert_eq!(mine.len(), 1, "{r}");
+    assert_eq!(mine[0]["object_ids"], json!([x]));
+    assert_eq!(mine[0]["severity"], "warning");
+    assert_eq!(
+        mine[0]["message"],
+        "1 object doesn't fit. Make the frame bigger."
+    );
+    assert_eq!(
+        mine[0]["hint"],
+        "Make the frame bigger, take objects out of the group, or switch Layout to Pack tight."
+    );
+    assert_eq!(mine[0]["fixes"], json!([]));
+    for i in issues {
+        if i["code"] == "outside_area" || i["code"] == "objects_close" {
+            assert!(
+                !i["object_ids"].as_array().unwrap().contains(&json!(x)),
+                "{i}"
+            );
+        }
+    }
+    assert!(
+        issues
+            .iter()
+            .any(|i| i["code"] == "outside_area" && i["object_ids"] == json!([n])),
+        "the neighbour is reported, so the check did look: {r}"
+    );
+    // The check of a selection says the same.
+    let r = run(&mut s, "document.check", json!({ "ids": [x] }));
+    assert!(
+        r["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["code"] == "auto_arrange_overflow"
+                || !i["object_ids"].as_array().unwrap().contains(&json!(x))),
+        "{r}"
+    );
+    run(&mut s, "object.delete", json!({ "ids": [n] }));
+
+    // The export, also with the objects that are not cut.
+    for include in [false, true] {
+        let path = d.out.path().join(format!("overflow-{include}.svg"));
+        run(
+            &mut s,
+            "document.export",
+            json!({ "path": path, "format": "svg", "include_skipped": include }),
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains(&format!("id=\"object-{x}\"")), "{text}");
+        for id in &fitted {
+            assert!(text.contains(&format!("id=\"object-{id}\"")), "{text}");
+        }
+    }
+
+    // Weed boxes per object: none reaches the overflow.
+    run(
+        &mut s,
+        "job.set_weeding",
+        json!({ "box": true, "per_object": true, "margin_mm": 3.0 }),
+    );
+    let plan = flatcraft_engine::job::build(&s).unwrap().plan;
+    let boxes: Vec<_> = plan
+        .toolpaths
+        .iter()
+        .filter(|t| {
+            t.kind == flatcraft_path::ToolpathKind::Weed
+                && t.source.object == flatcraft_path::weed::WEED_BOX_OBJECT
+        })
+        .collect();
+    assert!(!boxes.is_empty(), "a box around the fitted members");
+    assert!(boxes.iter().all(|t| !reaches(&t.points, xb, 0.0)));
+}
+
+#[test]
+fn an_object_that_fits_again_is_cut_again() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, _, area) = overflowing(&mut s);
+    let x = settings(&s, g).overflow[0].0;
+    assert!(!job_object(&s, x).cut_enabled);
+    run(
+        &mut s,
+        "group.set_auto_arrange",
+        json!({ "group_id": g, "frame": { "x": area.x0 + 20.0, "y": area.y1 - 60.0, "w": 90.0, "h": 59.0 } }),
+    );
+    assert_eq!(settings(&s, g).overflow, Vec::<ObjectId>::new());
+    let o = job_object(&s, x);
+    assert!(o.cut_enabled && o.overflow_of.is_none());
+    assert!(s.doc().document.overflow_leaves().is_empty());
+    let r = run(&mut s, "document.check", json!({}));
+    assert!(
+        r["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["code"] != "auto_arrange_overflow"),
+        "{r}"
+    );
+}
+
+#[test]
+fn an_overflowing_outline_is_left_out_with_its_source() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 200.0, 200.0, 20.0, 10.0);
+    let b = rect(&mut s, "b", 230.0, 200.0, 20.0, 10.0);
+    let g = auto(
+        &mut s,
+        &[a, b],
+        AutoArrange {
+            allow_turning: false,
+            ..AutoArrange::new(Rect::new(50.0, 50.0, 150.0, 150.0))
+        },
+    );
+    let o = offset(&mut s, a, 3.0);
+    assert_eq!(parent(&s, o), Some(g));
+    // Room for b (20 x 10), not for a with its outline (26 x 16).
+    run(
+        &mut s,
+        "group.set_auto_arrange",
+        json!({ "group_id": g, "frame": { "x": 50.0, "y": 50.0, "w": 22.0, "h": 12.0 } }),
+    );
+    let mut over = settings(&s, g).overflow;
+    over.sort();
+    let mut both = vec![ObjectId(a), ObjectId(o)];
+    both.sort();
+    assert_eq!(over, both);
+    let leaves = s.doc().document.overflow_leaves();
+    assert_eq!(
+        leaves,
+        std::collections::BTreeMap::from([(ObjectId(a), ObjectId(g)), (ObjectId(o), ObjectId(g))])
+    );
+    for id in [a, o] {
+        let j = job_object(&s, id);
+        assert!(!j.cut_enabled, "{id}");
+        assert_eq!(j.overflow_of, Some(ObjectId(g)));
+    }
+    assert!(job_object(&s, b).cut_enabled);
+    assert!(!flatcraft_engine::offset::object_is_cut(
+        &s.doc().document,
+        s.doc().document.get(ObjectId(o)).unwrap()
+    ));
+}

@@ -368,7 +368,7 @@ fn draw(
 
     match view {
         View::Canvas(cut) => {
-            let greyed = crate::offset::links::greyed(doc);
+            let left = crate::offset::links::left_out(doc);
             for o in doc.objects.iter().filter(|o| o.visible) {
                 // What is cut of the object, in the colour of the source
                 // path each piece came from.
@@ -383,9 +383,10 @@ fn draw(
                 for (path, colour) in shapes {
                     let c = colour.unwrap_or([0x22, 0x26, 0x2e]);
                     if let Some(p) = to_skia(path) {
-                        // An object that is not cut (skipped, or greyed by
-                        // its outline) is dimmed and dashed, as in the app.
-                        let (alpha, dash) = if crate::offset::links::is_cut(o, &greyed) {
+                        // An object that is not cut (skipped, greyed by
+                        // its outline, or not fitting its Auto-arrange
+                        // group) is dimmed and dashed, as in the app.
+                        let (alpha, dash) = if crate::offset::links::is_cut(o, &left) {
                             (255, None)
                         } else {
                             (

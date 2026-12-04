@@ -192,17 +192,45 @@ pub fn greyed(doc: &Document) -> BTreeMap<ObjectId, ObjectId> {
     out
 }
 
-/// Whether `o` is cut: shown, its Cut switch on, not a test cut on its
-/// own already (`cut_alone`, left out until it is put back), and not
-/// greyed by a linked outline ([`greyed`]). The one rule of what is cut; a caller
-/// that asks for many objects reads [`greyed`] once and uses [`is_cut`].
-pub fn object_is_cut(doc: &Document, o: &Object) -> bool {
-    is_cut(o, &greyed(doc))
+/// What the one cut rule ([`is_cut`]) reads of a document besides the
+/// object itself.
+#[derive(Debug, Clone, Default)]
+pub struct LeftOut {
+    /// Originals a linked outline greys, with that outline (as [`greyed`]
+    /// gives them).
+    pub greyed: BTreeMap<ObjectId, ObjectId>,
+    /// Members of Auto-arrange groups that do not fit, with their group
+    /// ([`Document::overflow_leaves`]).
+    pub overflow: BTreeMap<ObjectId, ObjectId>,
 }
 
-/// [`object_is_cut`] with the document's [`greyed`] map read already.
-pub fn is_cut(o: &Object, greyed: &BTreeMap<ObjectId, ObjectId>) -> bool {
-    o.visible && o.cut_enabled && !o.cut_alone && !greyed.contains_key(&o.id)
+/// What of `doc` is left out of the cut besides the objects' own
+/// switches: the greyed originals and the overflow of Auto-arrange
+/// groups.
+pub fn left_out(doc: &Document) -> LeftOut {
+    LeftOut {
+        greyed: greyed(doc),
+        overflow: doc.overflow_leaves(),
+    }
+}
+
+/// Whether `o` is cut: shown, its Cut switch on, not a test cut on its
+/// own already (`cut_alone`, left out until it is put back), not greyed
+/// by a linked outline ([`greyed`]) and not waiting under the frame of an
+/// Auto-arrange group it does not fit in. The one rule of what is cut; a
+/// caller that asks for many objects reads [`left_out`] once and uses
+/// [`is_cut`].
+pub fn object_is_cut(doc: &Document, o: &Object) -> bool {
+    is_cut(o, &left_out(doc))
+}
+
+/// [`object_is_cut`] with the document's [`left_out`] read already.
+pub fn is_cut(o: &Object, left: &LeftOut) -> bool {
+    o.visible
+        && o.cut_enabled
+        && !o.cut_alone
+        && !left.greyed.contains_key(&o.id)
+        && !left.overflow.contains_key(&o.id)
 }
 
 /// What the linked outline that greys an original does on the cut. The
@@ -248,7 +276,7 @@ impl OutlineCut {
     pub fn of(outline: &Object) -> Self {
         Self::from_parts(
             outline.visible,
-            is_cut(outline, &BTreeMap::new()),
+            is_cut(outline, &LeftOut::default()),
             outline.offset.as_ref(),
         )
     }

@@ -113,7 +113,8 @@ impl ExportDialog {
 
 /// One object as export sees it: shown, its Cut switch (the person's,
 /// which "Include objects that are not cut" overrides), and greyed by a
-/// linked outline (never exported), as `export::is_exported` takes them.
+/// linked outline or left over by its Auto-arrange group (never
+/// exported), as `export::is_exported` takes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Exportable {
     pub visible: bool,
@@ -126,7 +127,7 @@ impl Exportable {
         Self {
             visible: o.visible,
             cut_enabled: o.cut_enabled,
-            greyed: o.greyed_by.is_some(),
+            greyed: o.greyed_by.is_some() || o.overflow,
         }
     }
 

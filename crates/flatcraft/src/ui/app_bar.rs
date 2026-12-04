@@ -177,14 +177,14 @@ pub fn show(ui: &mut Ui, app: &FlatCraftApp, actions: &mut Vec<Action>) {
     } else {
         let s = lock(&app.session);
         let doc = &s.doc().document;
-        let greyed = flatcraft_engine::offset::links::greyed(doc);
+        let left = flatcraft_engine::offset::links::left_out(doc);
         let objects: Vec<super::export_dialog::Exportable> = doc
             .objects
             .iter()
             .map(|o| super::export_dialog::Exportable {
                 visible: o.visible,
                 cut_enabled: o.cut_enabled,
-                greyed: greyed.contains_key(&o.id),
+                greyed: left.greyed.contains_key(&o.id) || left.overflow.contains_key(&o.id),
             })
             .collect();
         super::export_dialog::why_nothing(&objects, true)

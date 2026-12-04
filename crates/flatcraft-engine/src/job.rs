@@ -528,6 +528,15 @@ pub(crate) fn paths_not_cut(plan: &CutPlan, collapsed: &[usize]) -> usize {
         .count()
 }
 
+/// The build's warning about `name`, a member of an Auto-arrange group
+/// that does not fit its frame.
+pub(crate) fn overflow_warning(name: &str) -> String {
+    format!(
+        "'{}' does not fit its Auto-arrange group, so it is not cut.",
+        one_line(name)
+    )
+}
+
 /// One object as the job build reads it. The geometry `Arc` is shared with
 /// the document, so taking a [`JobInput`] is cheap.
 #[derive(Debug, Clone)]
@@ -543,6 +552,10 @@ pub struct JobObject {
     /// leaves this original uncut ([`crate::offset::links::greyed`]);
     /// `None` when no outline greys it.
     pub greyed_by: Option<crate::offset::links::GreyedBy>,
+    /// The Auto-arrange group whose overflow it is: it does not fit the
+    /// group's frame and waits under it, so it is not cut, not exported
+    /// and not checked for its place ([`Document::overflow_leaves`]).
+    pub overflow_of: Option<ObjectId>,
     /// A test pattern a one-off send cut already
     /// ([`flatcraft_core::document::Object::cut_alone`]): not cut, and
     /// the build says why, until it is put back.
@@ -650,6 +663,7 @@ impl PartialEq for JobObject {
             && self.visible == other.visible
             && self.cut_enabled == other.cut_enabled
             && self.greyed_by == other.greyed_by
+            && self.overflow_of == other.overflow_of
             && self.cut_alone == other.cut_alone
             && self.transform == other.transform
             && self.local_bounds == other.local_bounds
@@ -1046,17 +1060,19 @@ impl JobInput {
     /// The objects of `doc` as the build reads them.
     pub(crate) fn objects_of(doc: &Document) -> Vec<JobObject> {
         let tops = doc.tree().top_of_each();
-        let greyed = crate::offset::links::greyed(doc);
+        let left = crate::offset::links::left_out(doc);
         doc.objects
             .iter()
             .map(|o| JobObject {
                 id: o.id,
                 name: o.name.clone(),
                 visible: o.visible,
-                cut_enabled: crate::offset::links::is_cut(o, &greyed),
-                greyed_by: greyed
+                cut_enabled: crate::offset::links::is_cut(o, &left),
+                greyed_by: left
+                    .greyed
                     .get(&o.id)
                     .map(|g| crate::offset::links::GreyedBy::of(doc, *g)),
+                overflow_of: left.overflow.get(&o.id).copied(),
                 cut_alone: o.cut_alone,
                 transform: o.transform,
                 local_bounds: o.local_bounds,
@@ -1381,6 +1397,14 @@ pub(crate) fn build_planned_with(
                 "'{}' is hidden and will not be cut.",
                 one_line(&o.name)
             ));
+            continue;
+        }
+        // Before the greyed case: an overflowing original waits with its
+        // outline, which is not cut instead.
+        if o.overflow_of.is_some() {
+            facts.overflow.push(o.id);
+            choice_warnings += 1;
+            warnings.push(overflow_warning(&o.name));
             continue;
         }
         if let Some(by) = &o.greyed_by {
@@ -1806,11 +1830,11 @@ pub fn restrict(
     }
     doc.normalize_groups();
     doc.prune_ignored_pairs();
-    let greyed = crate::offset::links::greyed(doc);
+    let left = crate::offset::links::left_out(doc);
     let cut: Vec<&flatcraft_core::document::Object> = doc
         .objects
         .iter()
-        .filter(|o| crate::offset::links::is_cut(o, &greyed))
+        .filter(|o| crate::offset::links::is_cut(o, &left))
         .collect();
     if cut.is_empty() {
         return Err(CommandError::Refused(NOTHING_SELECTED_IS_CUT.into()));
@@ -1935,11 +1959,11 @@ fn send_to_simulator(
 /// the cut log: its name when they all share it, "mixed" when they do
 /// not, `None` when nothing is cut.
 pub(crate) fn keep_mode_of(doc: &Document) -> Option<String> {
-    let greyed = crate::offset::links::greyed(doc);
+    let left = crate::offset::links::left_out(doc);
     let mut modes = doc
         .objects
         .iter()
-        .filter(|o| crate::offset::links::is_cut(o, &greyed))
+        .filter(|o| crate::offset::links::is_cut(o, &left))
         .map(|o| o.keep);
     let first = modes.next()?;
     Some(if modes.all(|m| m == first) {

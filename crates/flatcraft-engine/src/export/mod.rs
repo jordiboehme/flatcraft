@@ -186,7 +186,8 @@ fn weed_shapes(
 
 /// Whether an object is exported: hidden objects never are (as in the
 /// cut), skipped ones only with `include_skipped`, and an original a
-/// linked outline greys never (its outline is what is cut).
+/// linked outline greys never (its outline is what is cut), nor an object
+/// that does not fit its Auto-arrange group (both are `greyed` here).
 pub fn is_exported(visible: bool, cut: bool, include_skipped: bool, greyed: bool) -> bool {
     visible && !greyed && (cut || include_skipped)
 }
@@ -223,15 +224,12 @@ pub fn collect(
             hidden += 1;
             continue;
         }
-        if !is_exported(
-            o.visible,
-            o.cut_enabled,
-            include_skipped,
-            o.greyed_by.is_some(),
-        ) {
-            // A greyed original is not one of the skipped ones: including
-            // them would not export it.
-            if o.greyed_by.is_none() {
+        // A greyed original and an object that does not fit its
+        // Auto-arrange group are not among the skipped ones: including
+        // them would not export them.
+        let left_out = o.greyed_by.is_some() || o.overflow_of.is_some();
+        if !is_exported(o.visible, o.cut_enabled, include_skipped, left_out) {
+            if !left_out {
                 skipped += 1;
             }
             continue;

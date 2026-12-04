@@ -974,10 +974,13 @@ fn mirror(input: &JobInput) -> Item {
     // What the whole layout holds besides the cut design, for the fix's
     // card: only what is there.
     // Only the person's skips: a greyed original goes with its outline,
-    // a test cut on its own is left out, not skipped.
+    // an object that does not fit its Auto-arrange group waits for it, a
+    // test cut on its own is left out, not skipped.
     let skipped = design
         .iter()
-        .filter(|o| !o.cut_enabled && o.greyed_by.is_none() && !o.cut_alone)
+        .filter(|o| {
+            !o.cut_enabled && o.greyed_by.is_none() && o.overflow_of.is_none() && !o.cut_alone
+        })
         .count();
     let extra = if skipped > 0 {
         ", skipped ones too"

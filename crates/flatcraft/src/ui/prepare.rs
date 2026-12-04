@@ -1273,6 +1273,10 @@ pub struct ObjView {
     /// The linked outline that leaves this object uncut (its "Cut the
     /// original too" is off), when one does: the object is greyed.
     pub greyed_by: Option<u64>,
+    /// It does not fit the frame of its Auto-arrange group: it waits
+    /// under the frame and is not cut
+    /// (`flatcraft_core::document::Document::overflow_leaves`).
+    pub overflow: bool,
     /// A test cut on its own with Cut selected only: the full Send leaves
     /// it out until Put it back (`Object::cut_alone`).
     pub cut_alone: bool,
@@ -1315,8 +1319,9 @@ pub struct ObjView {
 }
 
 impl ObjView {
-    /// Whether the object is cut: shown, its Cut switch on, and not
-    /// greyed by a linked outline. The engine's one rule
+    /// Whether the object is cut: shown, its Cut switch on, not greyed by
+    /// a linked outline and not left over by its Auto-arrange group. The
+    /// engine's one rule
     /// (`flatcraft_engine::offset::object_is_cut`); every "is it cut"
     /// question of the window asks here.
     pub fn is_cut(&self) -> bool {
@@ -1327,7 +1332,7 @@ impl ObjView {
     /// [`ObjView::is_cut`], but a test cut on its own before is cut again
     /// (`flatcraft_engine::job::restrict` clears `cut_alone`).
     pub fn cut_when_selected(&self) -> bool {
-        self.visible && self.cut_enabled && self.greyed_by.is_none()
+        self.visible && self.cut_enabled && self.greyed_by.is_none() && !self.overflow
     }
 
     /// Shown with its Cut switch on, and left uncut only because a linked
@@ -2003,7 +2008,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         });
         let mut objects = Vec::with_capacity(st.document.objects.len());
         let min_width = flatcraft_engine::commands::knife_of(&s);
-        let greyed = flatcraft_engine::offset::links::greyed(&st.document);
+        let left = flatcraft_engine::offset::links::left_out(&st.document);
         let links = OutlineLinks::of(&st.document);
         for (i, o) in st.document.objects.iter().enumerate() {
             let (shape, shapes_pending) =
@@ -2024,7 +2029,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 visible: o.visible,
                 cut_enabled: o.cut_enabled,
                 offset: o.offset.clone(),
-                greyed_by: greyed.get(&o.id).map(|g| g.0),
+                greyed_by: left.greyed.get(&o.id).map(|g| g.0),
+                overflow: left.overflow.contains_key(&o.id),
                 cut_alone: o.cut_alone,
                 transform: o.transform,
                 cut: o.cut,

@@ -112,11 +112,14 @@ pub enum Code {
     /// Shapes inside an object that are hidden, so not cut. Information
     /// only.
     ShapesHidden,
+    /// Members of an Auto-arrange group that do not fit its frame: they
+    /// wait under it and are not cut. One issue per group.
+    AutoArrangeOverflow,
 }
 
 impl Code {
     /// Every code, in the order the tool description lists them.
-    pub const ALL: [Code; 32] = [
+    pub const ALL: [Code; 33] = [
         Code::OpenPaths,
         Code::Hairline,
         Code::BelowMinFeature,
@@ -149,6 +152,7 @@ impl Code {
         Code::OffsetBandThin,
         Code::ShapesCross,
         Code::ShapesHidden,
+        Code::AutoArrangeOverflow,
     ];
 
     /// The code as agents see it, like `open_paths`.
@@ -186,6 +190,7 @@ impl Code {
             Code::OffsetBandThin => "offset_band_thin",
             Code::ShapesCross => "shapes_cross",
             Code::ShapesHidden => "shapes_hidden",
+            Code::AutoArrangeOverflow => "auto_arrange_overflow",
         }
     }
 
@@ -224,6 +229,7 @@ impl Code {
             Code::OffsetBandThin => "Thin band",
             Code::ShapesCross => "Shapes cross",
             Code::ShapesHidden => "Hidden shapes",
+            Code::AutoArrangeOverflow => "Objects don't fit",
         }
     }
 
@@ -824,6 +830,7 @@ pub fn check_until(
             report.issues.push(i);
         }
     }
+    report.issues.extend(overflow_issues(input, ids));
     report
         .issues
         .extend(pair_issues(input, ids, &limits, stop)?);
@@ -891,8 +898,17 @@ pub fn check_selection_until(
         .filter(|(_, n)| **n)
         .filter_map(|(o, _)| o.link_group)
         .collect();
+    // The overflow issue of a group names every object it left over.
+    let overflowing: std::collections::BTreeSet<_> = objects
+        .iter()
+        .zip(&need)
+        .filter(|(_, n)| **n)
+        .filter_map(|(o, _)| o.overflow_of)
+        .collect();
     for (i, o) in objects.iter().enumerate() {
-        if o.link_group.is_some_and(|g| links.contains(&g)) {
+        if o.link_group.is_some_and(|g| links.contains(&g))
+            || o.overflow_of.is_some_and(|g| overflowing.contains(&g))
+        {
             need[i] = true;
         }
     }
@@ -1156,7 +1172,9 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
             Severity::Warning,
         ));
     }
-    if let (Some(area), Some(b)) = (limits.area, bounds) {
+    // An object that does not fit its Auto-arrange group waits under the
+    // frame, maybe off the mat: it is not cut, so its place is no issue.
+    if let (Some(area), Some(b), None) = (limits.area, bounds, o.overflow_of) {
         issues.extend(area_issue(o, b, area, &shared));
     }
     issues.extend(outline_issues(o, limits));
@@ -2126,6 +2144,44 @@ fn fit_anchor(b: Rect, f: f64, area: Rect) -> (&'static str, bool) {
     ("center", false)
 }
 
+/// What to do about objects that do not fit their Auto-arrange group.
+pub const OVERFLOW_HINT: &str =
+    "Make the frame bigger, take objects out of the group, or switch Layout to Pack tight.";
+
+/// One `auto_arrange_overflow` issue per Auto-arrange group with objects
+/// that do not fit its frame, in the order of their first object; with
+/// `ids`, only the groups one of whose objects is in it. It names every
+/// object the group left over.
+fn overflow_issues(input: &JobInput, ids: Option<&[ObjectId]>) -> Vec<Issue> {
+    let mut groups: Vec<(ObjectId, Vec<u64>, bool)> = Vec::new();
+    for o in &input.objects {
+        let Some(g) = o.overflow_of else {
+            continue;
+        };
+        let wanted = ids.is_none_or(|ids| ids.contains(&o.id));
+        match groups.iter_mut().find(|(x, ..)| *x == g) {
+            Some((_, list, any)) => {
+                list.push(o.id.0);
+                *any |= wanted;
+            }
+            None => groups.push((g, vec![o.id.0], wanted)),
+        }
+    }
+    groups
+        .into_iter()
+        .filter(|(.., wanted)| *wanted)
+        .map(|(_, object_ids, _)| Issue {
+            code: Code::AutoArrangeOverflow,
+            severity: Severity::Warning,
+            message: crate::auto_group::overflow_note(object_ids.len()),
+            object_ids,
+            paths: 0,
+            hint: OVERFLOW_HINT.into(),
+            fixes: Vec::new(),
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------- pairs
 
 /// The hint about objects that nearly touch, with the minimum gap.
@@ -2906,6 +2962,9 @@ pub struct BuildFacts {
     /// leaves uncut. Not in `skipped`: turning the switch on would change
     /// nothing.
     pub greyed: Vec<ObjectId>,
+    /// Members of Auto-arrange groups that do not fit the frame
+    /// (`JobObject::overflow_of`). Not in `skipped` either.
+    pub overflow: Vec<ObjectId>,
     /// Cut objects without any path to cut, with how many of their
     /// filled paths have no area.
     pub nothing_placed: Vec<(ObjectId, usize)>,
@@ -3027,6 +3086,9 @@ pub fn nothing_to_cut(input: &JobInput, facts: &BuildFacts, too_short: bool) -> 
             }],
         });
     }
+    if !facts.overflow.is_empty() {
+        out.extend(overflow_issues(input, Some(&facts.overflow)));
+    }
     // An outline nothing is left of: the reason for the empty job, and
     // for the greyed original that is not cut either.
     let mut told = Vec::new();
@@ -3126,7 +3188,11 @@ pub fn out_of_area(input: &JobInput, ids: &[ObjectId]) -> Vec<Issue> {
         return Vec::new();
     };
     let mut out: Vec<Issue> = Vec::new();
-    for o in input.objects.iter().filter(|o| ids.contains(&o.id)) {
+    for o in input
+        .objects
+        .iter()
+        .filter(|o| ids.contains(&o.id) && o.overflow_of.is_none())
+    {
         let Some(i) =
             object_bounds(input, o).and_then(|b| area_issue(o, b, area, &members(input, o)))
         else {
