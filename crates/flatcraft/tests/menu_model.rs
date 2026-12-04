@@ -200,7 +200,13 @@ fn the_menus_and_their_items_come_in_order() {
     );
     assert_eq!(
         submenu("arrange"),
-        ["Align >", "Distribute >", "-", "Arrange once..."]
+        [
+            "Align >",
+            "Distribute >",
+            "-",
+            "Arrange once...",
+            "Auto-arrange group"
+        ]
     );
     assert_eq!(
         titles(&menu(&m, "view").entries),
@@ -1014,7 +1020,8 @@ fn effects(f: &Fixture) -> String {
             p.rename.is_some(),
             p.panel.is_some(),
             p.fit_pending,
-            p.keep_pick.is_some()
+            p.keep_pick.is_some(),
+            p.frame_tool.is_some()
         ),
         (
             p.show_grid,

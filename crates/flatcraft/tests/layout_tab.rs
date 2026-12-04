@@ -126,6 +126,7 @@ fn each_action_is_in_its_group_in_order() {
         "auto_arrange.panel",
         "group",
         "ungroup",
+        "auto_arrange_group",
         "order.front",
         "order.forward",
         "order.backward",

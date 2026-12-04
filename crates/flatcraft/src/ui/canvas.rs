@@ -14,7 +14,7 @@ use super::help::{self, PrepareKey};
 use super::prepare::{Drag, NUDGE_BURST, Nudge, ObjView, PrepareState, SelectTool, Snapshot};
 use super::theme::Tokens;
 use super::{Action, fonts};
-use super::{canvas_snap, context_menu, inside};
+use super::{auto_group, canvas_snap, context_menu, inside};
 use flatcraft_core::document::ObjectId;
 use flatcraft_core::test_pattern::PatternSize;
 use flatcraft_engine::lasso::{self, Lasso, Outlines};
@@ -422,6 +422,13 @@ pub enum Grips {
     Sides,
     /// A test pattern with other objects: no handles, it only moves.
     None,
+    /// One Auto-arrange group selected whole: the handles of its frame,
+    /// which resize the frame. The rotate zone only shows why it does not
+    /// turn.
+    Frame,
+    /// A selection that holds an Auto-arrange group with other things:
+    /// the handles and the rotate zone are dimmed and only say why.
+    Refused,
 }
 
 /// The handles of the selection of `snap`.
@@ -429,6 +436,10 @@ pub fn grips(snap: &Snapshot) -> Grips {
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
     if inside::picks(snap).is_some() {
         Grips::All
+    } else if auto_group::whole_alone(snap, &ids).is_some() {
+        Grips::Frame
+    } else if auto_group::scale_refusal_for(snap, &ids).is_some() {
+        Grips::Refused
     } else if snap.lone_pattern(&ids).is_some() {
         Grips::Sides
     } else if snap.pattern_why(&ids).is_some() {
@@ -455,7 +466,7 @@ fn grip_picked(grips: Grips, i: usize, screen: Rect) -> bool {
 /// sides always show: it has no corners to crowd.
 fn grip_shown(grips: Grips, i: usize, screen: Rect) -> bool {
     match grips {
-        Grips::All => handle_shown(i, screen),
+        Grips::All | Grips::Frame | Grips::Refused => handle_shown(i, screen),
         Grips::Sides => i >= 4,
         Grips::RotateOnly | Grips::None => false,
     }
@@ -492,6 +503,7 @@ pub fn live_box(snap: &Snapshot, st: &PrepareState) -> Option<kurbo::Rect> {
             .and_then(|a| turned_box(snap, ids, a))
             .unwrap_or(b),
         Some(d @ Drag::PatternSize { .. }) => pattern_drag_layout(snap, d).map_or(b, |(p, _)| p),
+        Some(d @ Drag::FrameSize { .. }) => auto_group::live_frame(d).map_or(b, |(_, f)| f),
         _ => b,
     })
 }
@@ -1007,7 +1019,11 @@ fn hit_test(snap: &Snapshot, view: &CanvasView, at: Pos2) -> Hit {
         // inside its own pick area (above). An object that is not selected
         // wins over the zone only near one of its outlines, and never one
         // that lies behind the whole selection (a backing piece).
-        if matches!(grips, Grips::All | Grips::RotateOnly) && !screen.contains(at) {
+        if matches!(
+            grips,
+            Grips::All | Grips::RotateOnly | Grips::Frame | Grips::Refused
+        ) && !screen.contains(at)
+        {
             for (i, c) in handle_points(b).into_iter().take(4).enumerate() {
                 if view.mm_to_screen(c).distance(at) <= ROTATE_REACH {
                     return outline_at(snap, view, at, b).map_or(Hit::Rotate(i), Hit::Object);
@@ -1383,8 +1399,29 @@ pub fn show(
         ui.scope_id().with("flatcraft-canvas"),
         Sense::click_and_drag(),
     );
-    let picking = st.keep_pick.is_some();
-    if picking {
+    // A document switch cancels the frame tool.
+    if st
+        .frame_tool
+        .as_ref()
+        .is_some_and(|f| f.doc_id != snap.doc_id)
+    {
+        st.frame_tool = None;
+    }
+    let framing = st.frame_tool.is_some();
+    let picking = st.keep_pick.is_some() || framing;
+    if framing {
+        // The frame tool owns the pointer: a drag draws the frame, a
+        // click takes the suggestion; the view still pans and zooms.
+        let (wheels, zoom, hover) = ui.input(|i| {
+            (
+                wheel_events(&i.raw.events),
+                i.zoom_delta(),
+                i.pointer.hover_pos(),
+            )
+        });
+        scroll(&resp, &mut st.view, wheels, zoom, hover);
+        auto_group::tool_pointer(ui, &resp, st, actions);
+    } else if picking {
         // The keep picker owns the pointer: a click on a part sets Keep and
         // ends picking, any drag pans, and nothing is selected, moved or
         // offered a menu.
@@ -1585,8 +1622,33 @@ pub fn show(
     if let Some(rings) = &offset_rings {
         draw_outline_ghosts(&painter, &view, rings, t.accent_prepare);
     }
+    // A frame resize: the members where the new frame puts them.
+    draw_ghosts(
+        &painter,
+        snap,
+        &view,
+        mat_rgb,
+        &auto_group::preview_ghosts(snap),
+    );
     canvas_snap::draw(&painter, &view, snap, st, mat_rgb, contrast);
     draw_area(&painter, snap, &view, t, contrast);
+    // The frames of the Auto-arrange groups the selection or the pointer
+    // is on.
+    let hover = resp.hover_pos().filter(|_| !framing).map(|p| {
+        let leaf = match hit_test_memo(snap, &view, &st.hit_memo, p) {
+            Hit::Object(id) => Some(id),
+            _ => None,
+        };
+        (leaf, view.screen_to_mm(p))
+    });
+    auto_group::draw_frames(
+        &painter,
+        snap,
+        &view,
+        &auto_group::shown_frames(snap, hover),
+        st.drag.as_ref().and_then(auto_group::live_frame),
+        t,
+    );
     // The handles of the selection would look draggable while picking.
     if !picking && let Some(r) = draw_selection(&painter, snap, st, rgb(selection_colour(mat_rgb)))
     {
@@ -1594,6 +1656,10 @@ pub fn show(
     }
     // Over the selection box, which would hide the outline otherwise.
     draw_did_not_fit(&painter, snap, &view, t.danger, &did_not_fit);
+    auto_group::draw_overflow(&painter, snap, &view, t.warn);
+    if let Some(tool) = &st.frame_tool {
+        auto_group::draw_tool(&painter, rect, &view, tool, t);
+    }
     // Inside an object a drag on the empty mat picks nothing: no frame.
     match st.drag.as_ref().filter(|_| st.inside.is_none()) {
         Some(Drag::Frame {
@@ -1764,7 +1830,9 @@ pub(crate) fn draw_objects(
         let drag = extra(o.id);
         // A greyed original is drawn faint, with or without a cut
         // geometry: its outline is cut instead.
-        let faint = matches!(look, Some(Look::Faint)) || o.is_greyed() || will_be_uncut || waits;
+        // The overflow look wins over the greyed one.
+        let faint = !o.overflow
+            && (matches!(look, Some(Look::Faint)) || o.is_greyed() || will_be_uncut || waits);
         match look {
             Some(Look::Nothing) => continue,
             Some(Look::Pieces(moved, lines, n)) => {
@@ -2338,17 +2406,23 @@ fn draw_handles(
         return;
     }
     let grips = grips(snap);
+    // Dimmed handles only say why they do not scale.
+    let fill = if grips == Grips::Refused {
+        pick.gamma_multiply(0.35)
+    } else {
+        pick
+    };
     for (i, c) in handle_points(b).into_iter().enumerate() {
         if grip_shown(grips, i, r) {
             let h = Rect::from_center_size(st.view.mm_to_screen(c), Vec2::splat(HANDLE * 2.0));
-            painter.rect_filled(h, 1.0, pick);
+            painter.rect_filled(h, 1.0, fill);
         }
     }
 }
 
 /// A rectangle drawn dashed, side by side, each side starting with a
 /// dash: the box of an entered group and of a hidden selection.
-fn dashed_rect(painter: &egui::Painter, r: Rect, stroke: Stroke) {
+pub(crate) fn dashed_rect(painter: &egui::Painter, r: Rect, stroke: Stroke) {
     let corners = [
         r.left_top(),
         r.right_top(),
@@ -2402,7 +2476,15 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
         }
         return;
     }
-    match look(hit, ui.input(|i| i.modifiers)) {
+    let no_turn = auto_group::auto_refusal(snap, super::tools::Act::Rotate);
+    let looks = match (look(hit, ui.input(|i| i.modifiers)), hit) {
+        // A group that does not turn shows no rotate cursor.
+        (Look::Rotate, Hit::Handle(i)) if no_turn.is_some() => Look::Resize(i),
+        (Look::Rotate, _) if no_turn.is_some() => Look::Plain,
+        (l, _) => l,
+    };
+    match looks {
+        Look::Resize(_) if grips(snap) == Grips::Refused => {}
         Look::Resize(i) => ui.ctx().set_cursor_icon(handle_cursor(i)),
         Look::Rotate => st.rotate_cursor = Some(at),
         Look::Plain if st.select_tool == SelectTool::Lasso => {
@@ -2418,8 +2500,26 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
         super::groups::card_at_pointer(resp, HIDDEN_TITLE, HIDDEN_CARD, None, false);
         return;
     }
+    let corner = |i: usize| {
+        if i < 4 {
+            "Corner handle"
+        } else {
+            "Side handle"
+        }
+    };
     let (title, card, why) = match hit {
         Hit::Handle(_) if grips(snap) == Grips::Sides => ("Side handle", PATTERN_HANDLE_CARD, None),
+        Hit::Handle(i) if grips(snap) == Grips::Frame => {
+            (corner(i), auto_group::FRAME_HANDLE_CARD, None)
+        }
+        Hit::Handle(i) if grips(snap) == Grips::Refused => (
+            corner(i),
+            super::tools::Setting::ScaleHandle.card(),
+            auto_group::scale_refusal(snap),
+        ),
+        Hit::Rotate(_) if no_turn.is_some() => {
+            ("Rotate", super::tools::Setting::RotateZone.card(), no_turn)
+        }
         Hit::Handle(i) => {
             let ids: Vec<u64> = snap.selection.iter().copied().collect();
             let title = if i < 4 {
@@ -2436,7 +2536,15 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
         Hit::Rotate(_) => ("Rotate", super::tools::Setting::RotateZone.card(), None),
         // An object of which nothing is cut says why, and what to do.
         Hit::Object(id) => {
-            if let Some(why) = snap.nothing_cut.get(&id) {
+            if let Some(why) = auto_group_card(snap, id) {
+                super::groups::card_at_pointer(
+                    resp,
+                    auto_group::GROUP_TITLE,
+                    auto_group::GROUP_CARD,
+                    Some(&why),
+                    false,
+                );
+            } else if let Some(why) = snap.nothing_cut.get(&id) {
                 super::groups::card_at_pointer(
                     resp,
                     super::cutview::FAINT_TITLE,
@@ -2447,12 +2555,38 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
             }
             return;
         }
-        Hit::Nothing => return,
+        // Over a frame: the overflow note of its group.
+        Hit::Nothing => {
+            if let Some(why) = auto_group::frame_at(snap, st.view.screen_to_mm(at))
+                .and_then(|g| auto_group::overflow_why(snap, g))
+            {
+                super::groups::card_at_pointer(
+                    resp,
+                    auto_group::GROUP_TITLE,
+                    auto_group::GROUP_CARD,
+                    Some(&why),
+                    false,
+                );
+            }
+            return;
+        }
     };
     // At a top corner the card opens above the pointer, away from the
     // selection.
     let above = matches!(hit, Hit::Rotate(0 | 1) | Hit::Handle(0 | 1 | 4));
     super::groups::card_at_pointer(resp, title, card, why, above);
+}
+
+/// What the hover card over object `id` of an Auto-arrange group says:
+/// that the group places it (a member picked inside the group), or how
+/// many objects do not fit. `None` for any other object.
+fn auto_group_card(snap: &Snapshot, id: u64) -> Option<String> {
+    let g = snap.tree.auto_of(ObjectId(id))?.0;
+    let ids: Vec<u64> = snap.selection.iter().copied().collect();
+    if ids.contains(&id) && auto_group::member_picked(snap, &ids) {
+        return Some(flatcraft_engine::auto_group::MEMBER_PLACED.to_string());
+    }
+    auto_group::overflow_why(snap, g)
 }
 
 /// The resize cursor of a handle.
@@ -2613,6 +2747,10 @@ pub(crate) fn nudge_keys(
         return;
     }
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
+    // The group places its members: an arrow key moves none of them.
+    if shapes.is_none() && auto_group::member_picked(snap, &ids) {
+        return;
+    }
     let burst = match &st.nudge {
         Some(n)
             if n.doc_id == snap.doc_id
@@ -2646,7 +2784,7 @@ pub(crate) fn nudge_keys(
         ),
         None => {
             let mut p = by;
-            p["ids"] = json!(ids);
+            p["ids"] = json!(auto_group::named_ids(snap, &ids));
             Action::run(snap.doc_id, "object.move", p)
         }
     });
@@ -2802,6 +2940,7 @@ fn pointer(
             }
         }
         let lasso_tool = st.select_tool == SelectTool::Lasso;
+        let no_turn = auto_group::auto_refusal(snap, super::tools::Act::Rotate).is_some();
         // The box or lasso: Option (Alt) at the start draws a lasso; Shift
         // flips what it picks.
         let frame = |lasso: bool| {
@@ -2821,8 +2960,24 @@ fn pointer(
                 // their meaning.
                 Hit::Object(_) if lasso_tool => frame(true),
                 // The rotate zone, or a corner with Cmd (macOS) or Ctrl held.
-                Hit::Rotate(_) | Hit::Handle(_) if look(hit, mods) == Look::Rotate => {
+                // A selection with an Auto-arrange group does not turn.
+                Hit::Rotate(_) | Hit::Handle(_) if look(hit, mods) == Look::Rotate && !no_turn => {
                     rotate_drag(snap, mm)
+                }
+                Hit::Rotate(_) => None,
+                // Dimmed handles: their card says why.
+                Hit::Handle(_) if grips(snap) == Grips::Refused => None,
+                Hit::Handle(i) if grips(snap) == Grips::Frame => {
+                    let ids: Vec<u64> = snap.selection.iter().copied().collect();
+                    let group = auto_group::whole_alone(snap, &ids).expect("a frame grip");
+                    let b = snap.frame_of(group).expect("an Auto-arrange group");
+                    Some(Drag::FrameSize {
+                        doc_id,
+                        group,
+                        handle: i,
+                        start: b,
+                        current: handle_points(b)[i],
+                    })
                 }
                 Hit::Handle(i) if grips(snap) == Grips::Sides => {
                     let b = selection_box(snap).expect("a handle needs a selection");
@@ -2879,7 +3034,7 @@ fn pointer(
                 }
                 // Option (Alt) alone: AltGr on Windows and Linux keyboards
                 // reports Ctrl+Alt and must not start a lasso.
-                Hit::Rotate(_) | Hit::Nothing => frame(
+                Hit::Nothing => frame(
                     lasso_tool
                         || (help::held(mods, PrepareKey::Lasso) && !mods.ctrl && !mods.command),
                 ),
@@ -2891,6 +3046,7 @@ fn pointer(
         if let Some(
             Drag::Move { current, .. }
             | Drag::Scale { current, .. }
+            | Drag::FrameSize { current, .. }
             | Drag::PatternSize { current, .. }
             | Drag::Rotate { current, .. }
             | Drag::Frame { current, .. },
@@ -2919,7 +3075,12 @@ fn pointer(
     // After Shift and Option, so the snap sees this frame's stretch.
     canvas_snap::snap_scale_drag(snap, st, mods);
     canvas_snap::snap_pattern_drag(snap, st, mods);
-    if let Some(Drag::Scale { handle, .. } | Drag::PatternSize { handle, .. }) = &st.drag {
+    if let Some(
+        Drag::Scale { handle, .. }
+        | Drag::PatternSize { handle, .. }
+        | Drag::FrameSize { handle, .. },
+    ) = &st.drag
+    {
         ui.ctx().set_cursor_icon(handle_cursor(*handle));
     }
     // Shift snaps the turn while rotating, up to the drop.
@@ -2951,7 +3112,7 @@ fn pointer(
                     actions.push(Action::run(
                         doc_id,
                         "object.move",
-                        json!({ "ids": ids, "dx_mm": d.x, "dy_mm": d.y }),
+                        json!({ "ids": auto_group::named_ids(snap, &ids), "dx_mm": d.x, "dy_mm": d.y }),
                     ));
                 }
             }
@@ -2962,6 +3123,11 @@ fn pointer(
             }
             Some(d @ Drag::PatternSize { .. }) => {
                 if let Some(a) = pattern_size_action(snap, &d) {
+                    actions.push(a);
+                }
+            }
+            Some(d @ Drag::FrameSize { .. }) => {
+                if let Some(a) = auto_group::frame_size_action(&d) {
                     actions.push(a);
                 }
             }

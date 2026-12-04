@@ -1,0 +1,485 @@
+//! Auto-arrange groups in the window: the action that makes one (it asks
+//! for a frame on the mat first), the frame drawn around a group with its
+//! handles and the live preview of a resize, the look of the objects that
+//! do not fit, and why the actions a group refuses are dimmed.
+//!
+//! Units mm, mat coordinates (x right, y down).
+
+use egui::{Color32, Pos2, Stroke};
+use flatcraft_core::auto_arrange::MIN_FRAME_MM;
+use flatcraft_core::document::ObjectId;
+use flatcraft_engine::auto_group::{
+    HOLDS_AUTO_SCALE, MEMBER_PLACED, NEEDS_OBJECTS, NO_NESTING, NO_TURN, overflow_note,
+};
+use flatcraft_engine::placement::AUTO_TURN_DEG;
+use kurbo::{Affine, Point, Rect};
+use serde_json::json;
+
+use super::Action;
+use super::canvas::{self, CanvasView};
+use super::prepare::{Drag, PrepareState, Snapshot};
+use super::theme::Tokens;
+use super::tools::Act;
+
+/// The hover card of the action.
+pub const CARD: &str = "Keeps the selected objects arranged inside a frame you draw. Add, remove or resize one and the others make room, all by themselves. Tetris that plays itself.";
+
+/// What the canvas says while it waits for the frame.
+pub const FRAME_PROMPT: &str =
+    "Drag a frame on the mat. Click to use the box of the selection. Esc cancels.";
+
+/// The hover card of a handle of a frame.
+pub const FRAME_HANDLE_CARD: &str = "Drag to resize the frame. The objects inside arrange again while you drag and keep their own size. Let go to keep it.";
+
+/// The title of the hover card over an Auto-arrange group on the canvas.
+pub const GROUP_TITLE: &str = "Auto-arrange group";
+
+/// The hover card over an Auto-arrange group on the canvas.
+pub const GROUP_CARD: &str = "This group keeps its objects arranged inside its dashed frame. Select it and drag a handle of the frame to give them more or less room.";
+
+/// The frame tool: the window waits for a frame on the mat before it
+/// makes an Auto-arrange group of `ids`. A drag draws the frame; a click
+/// (or a drag smaller than [`MIN_FRAME_MM`]) takes `suggestion`, the box
+/// of the objects.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrameTool {
+    pub doc_id: u64,
+    pub ids: Vec<u64>,
+    pub suggestion: Rect,
+    /// Where the drag began and where the pointer is now, mm.
+    pub drag: Option<(Point, Point)>,
+}
+
+/// `r` grown about its centre to at least [`MIN_FRAME_MM`] each way.
+fn at_least_min(r: Rect) -> Rect {
+    let c = r.center();
+    let w = r.width().max(MIN_FRAME_MM);
+    let h = r.height().max(MIN_FRAME_MM);
+    Rect::from_center_size(c, (w, h))
+}
+
+/// Starts the frame tool for the objects `ids`; `None` when they have no
+/// box (nothing shown yet).
+pub fn start(snap: &Snapshot, ids: &[u64]) -> Option<FrameTool> {
+    let b = snap.box_of(ids)?;
+    Some(FrameTool {
+        doc_id: snap.doc_id,
+        ids: ids.to_vec(),
+        suggestion: at_least_min(b),
+        drag: None,
+    })
+}
+
+/// The frame a drag from `a` to `b` draws: their box, or the suggestion
+/// when it is smaller than [`MIN_FRAME_MM`] either way (a click).
+pub fn frame_of_drag(st: &FrameTool, a: Point, b: Point) -> Rect {
+    let r = Rect::from_points(a, b);
+    if r.width() < MIN_FRAME_MM || r.height() < MIN_FRAME_MM {
+        st.suggestion
+    } else {
+        r
+    }
+}
+
+/// The `group.auto_arrange` the frame tool runs with `frame`. A frame
+/// smaller than [`MIN_FRAME_MM`] either way counts as a click: the
+/// suggestion.
+pub fn frame_tool_action(st: &FrameTool, frame: Rect) -> Action {
+    let f = if frame.width() < MIN_FRAME_MM || frame.height() < MIN_FRAME_MM {
+        st.suggestion
+    } else {
+        frame
+    };
+    Action::run(
+        st.doc_id,
+        "group.auto_arrange",
+        json!({
+            "ids": st.ids,
+            "frame": { "x": f.x0, "y": f.y0, "w": f.width(), "h": f.height() },
+        }),
+    )
+}
+
+// ---------------------------------------------------------------- what is picked
+
+/// The Auto-arrange groups that `ids` hold whole: every object of the
+/// group is among them, and the group has 2 or more objects or is not the
+/// group the person is in (a lone object picked inside its group is a
+/// member, as the engine reads an object's id).
+pub fn whole_groups(snap: &Snapshot, ids: &[u64]) -> Vec<u64> {
+    snap.tree
+        .groups()
+        .iter()
+        .filter(|g| g.auto_arrange.is_some())
+        .map(|g| g.id.0)
+        .filter(|g| {
+            let leaves = snap.leaves_of(*g);
+            !leaves.is_empty()
+                && leaves.iter().all(|l| ids.contains(l))
+                && (leaves.len() >= 2 || snap.entered != Some(*g))
+        })
+        .collect()
+}
+
+/// Whether `ids` hold an object of an Auto-arrange group they do not hold
+/// whole: a member picked inside the group.
+pub fn member_picked(snap: &Snapshot, ids: &[u64]) -> bool {
+    let whole = whole_groups(snap, ids);
+    ids.iter().any(|id| {
+        snap.tree
+            .ancestors(ObjectId(*id))
+            .into_iter()
+            .filter(|g| snap.tree.is_auto(*g))
+            .any(|g| !whole.contains(&g.0))
+    })
+}
+
+/// The Auto-arrange group `ids` are, whole and nothing else.
+pub fn whole_alone(snap: &Snapshot, ids: &[u64]) -> Option<u64> {
+    match whole_groups(snap, ids).as_slice() {
+        [g] if ids
+            .iter()
+            .all(|id| snap.tree.within(ObjectId(*id), ObjectId(*g))) =>
+        {
+            Some(*g)
+        }
+        _ => None,
+    }
+}
+
+/// The ids to send for `ids`: with the id of every Auto-arrange group they
+/// hold whole, so the engine reads a group of one object as the group and
+/// not as its member.
+pub fn named_ids(snap: &Snapshot, ids: &[u64]) -> Vec<u64> {
+    let mut out = ids.to_vec();
+    for g in whole_groups(snap, ids) {
+        if snap.leaves_of(g).len() == 1 && !out.contains(&g) {
+            out.push(g);
+        }
+    }
+    out
+}
+
+/// Why `act` cannot run on `ids` because of an Auto-arrange group, as the
+/// engine refuses it, or `None`.
+pub fn auto_refusal_for(snap: &Snapshot, act: Act, ids: &[u64]) -> Option<&'static str> {
+    match act {
+        Act::AutoArrangeGroup => {
+            if ids.is_empty() {
+                Some(NEEDS_OBJECTS)
+            } else if ids
+                .iter()
+                .any(|id| snap.tree.auto_of(ObjectId(*id)).is_some())
+            {
+                Some(NO_NESTING)
+            } else {
+                None
+            }
+        }
+        Act::Rotate
+        | Act::RotateLeft
+        | Act::RotateRight
+        | Act::MirrorHorizontal
+        | Act::MirrorVertical
+        | Act::CircularPattern => (!whole_groups(snap, ids).is_empty()).then_some(NO_TURN),
+        Act::MoveCopy
+        | Act::Align(..)
+        | Act::DistributeHorizontal
+        | Act::DistributeVertical
+        | Act::ArrangeOnce
+        | Act::ArrangeOncePanel => member_picked(snap, ids).then_some(MEMBER_PLACED),
+        _ => None,
+    }
+}
+
+/// Why `act` cannot run on the selection because of an Auto-arrange
+/// group, or `None`. `Act::MoveCopy` is its Move mode; `Act::Rotate` also
+/// stands for the Angle field.
+pub fn auto_refusal(snap: &Snapshot, act: Act) -> Option<&'static str> {
+    let ids: Vec<u64> = snap.selection.iter().copied().collect();
+    auto_refusal_for(snap, act, &ids)
+}
+
+/// Why `ids` cannot be scaled (W, H, % and the scale handles): they hold
+/// an Auto-arrange group with other things.
+pub fn scale_refusal_for(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
+    (!whole_groups(snap, ids).is_empty() && whole_alone(snap, ids).is_none())
+        .then_some(HOLDS_AUTO_SCALE)
+}
+
+/// [`scale_refusal_for`] the selection.
+pub fn scale_refusal(snap: &Snapshot) -> Option<&'static str> {
+    let ids: Vec<u64> = snap.selection.iter().copied().collect();
+    scale_refusal_for(snap, &ids)
+}
+
+// ---------------------------------------------------------------- frame drag
+
+/// The frame of a drag of handle `handle` (as `canvas` numbers them) of
+/// `start` to `current`: the edges the handle holds follow the pointer,
+/// freely, and never come closer than [`MIN_FRAME_MM`].
+pub fn frame_drag_rect(start: Rect, handle: usize, current: Point) -> Rect {
+    let (mut x0, mut y0, mut x1, mut y1) = (start.x0, start.y0, start.x1, start.y1);
+    let (left, top, right, bottom) = match handle {
+        0 => (true, true, false, false),
+        1 => (false, true, true, false),
+        2 => (false, false, true, true),
+        3 => (true, false, false, true),
+        4 => (false, true, false, false),
+        5 => (false, false, true, false),
+        6 => (false, false, false, true),
+        _ => (true, false, false, false),
+    };
+    if left {
+        x0 = current.x.min(x1 - MIN_FRAME_MM);
+    }
+    if right {
+        x1 = current.x.max(x0 + MIN_FRAME_MM);
+    }
+    if top {
+        y0 = current.y.min(y1 - MIN_FRAME_MM);
+    }
+    if bottom {
+        y1 = current.y.max(y0 + MIN_FRAME_MM);
+    }
+    Rect::new(x0, y0, x1, y1)
+}
+
+/// The group and the live frame of a frame resize, if `d` is one.
+pub fn live_frame(d: &Drag) -> Option<(u64, Rect)> {
+    match d {
+        Drag::FrameSize {
+            group,
+            handle,
+            start,
+            current,
+            ..
+        } => Some((*group, frame_drag_rect(*start, *handle, *current))),
+        _ => None,
+    }
+}
+
+/// The `group.set_auto_arrange` a frame resize sends when it ends, if
+/// the frame changed: the frame the preview showed.
+pub fn frame_size_action(d: &Drag) -> Option<Action> {
+    let Drag::FrameSize {
+        doc_id,
+        group,
+        start,
+        ..
+    } = d
+    else {
+        return None;
+    };
+    let (_, f) = live_frame(d)?;
+    if f == *start {
+        return None;
+    }
+    Some(Action::run(
+        *doc_id,
+        "group.set_auto_arrange",
+        json!({
+            "group_id": group,
+            "frame": { "x": f.x0, "y": f.y0, "w": f.width(), "h": f.height() },
+        }),
+    ))
+}
+
+// ---------------------------------------------------------------- drawing
+
+/// The objects of group `g` that do not fit its frame.
+pub fn overflow_count(snap: &Snapshot, g: u64) -> usize {
+    snap.leaves_of(g)
+        .iter()
+        .filter(|l| snap.object(**l).is_some_and(|o| o.overflow))
+        .count()
+}
+
+/// What the group's hover card adds: the overflow note, when objects do
+/// not fit.
+pub fn overflow_why(snap: &Snapshot, g: u64) -> Option<String> {
+    match overflow_count(snap, g) {
+        0 => None,
+        n => Some(overflow_note(n)),
+    }
+}
+
+/// The Auto-arrange group whose frame holds `mm`, the topmost first.
+pub fn frame_at(snap: &Snapshot, mm: Point) -> Option<u64> {
+    snap.tree
+        .groups()
+        .iter()
+        .rev()
+        .filter_map(|g| Some((g.id.0, g.auto_arrange.as_ref()?.frame)))
+        .find(|(_, f)| f.contains(mm))
+        .map(|(g, _)| g)
+}
+
+/// The Auto-arrange groups whose frame shows now: those the selection
+/// lies in or holds, and the one under the pointer (`hover`, mm: over a
+/// member or the frame).
+pub fn shown_frames(snap: &Snapshot, hover: Option<(Option<u64>, Point)>) -> Vec<u64> {
+    let mut out: Vec<u64> = Vec::new();
+    let mut add = |g: u64| {
+        if !out.contains(&g) {
+            out.push(g);
+        }
+    };
+    for id in &snap.selection {
+        if let Some(g) = snap.tree.auto_of(ObjectId(*id)) {
+            add(g.0);
+        }
+    }
+    if let Some((leaf, mm)) = hover {
+        if let Some(g) = leaf.and_then(|l| snap.tree.auto_of(ObjectId(l))) {
+            add(g.0);
+        }
+        if let Some(g) = frame_at(snap, mm) {
+            add(g);
+        }
+    }
+    out
+}
+
+/// Draws the dashed frames of `groups`; the one being resized where the
+/// drag has it.
+pub fn draw_frames(
+    painter: &egui::Painter,
+    snap: &Snapshot,
+    view: &CanvasView,
+    groups: &[u64],
+    live: Option<(u64, Rect)>,
+    t: &Tokens,
+) {
+    let stroke = Stroke::new(canvas::SELECTION_STROKE, t.accent_prepare);
+    for g in groups {
+        let frame = match live {
+            Some((lg, f)) if lg == *g => Some(f),
+            _ => snap.frame_of(*g),
+        };
+        if let Some(f) = frame {
+            canvas::dashed_rect(painter, view.rect_to_screen(f), stroke);
+        }
+    }
+}
+
+/// The objects that do not fit their frame: the did-not-fit look of the
+/// Arrange once preview, in the warning colour.
+pub fn draw_overflow(painter: &egui::Painter, snap: &Snapshot, view: &CanvasView, warn: Color32) {
+    let ids: Vec<u64> = snap
+        .objects
+        .iter()
+        .filter(|o| o.visible && o.overflow)
+        .map(|o| o.id)
+        .collect();
+    canvas::draw_did_not_fit(painter, snap, view, warn, &ids);
+}
+
+/// The ghosts of a frame resize: each unit of the group at its preview
+/// place (see `Snapshot::frame_preview`), as the Arrange once ghosts.
+pub fn preview_ghosts(snap: &Snapshot) -> Vec<(u64, Affine)> {
+    let Some((g, _, arranged)) = &snap.frame_preview else {
+        return Vec::new();
+    };
+    let turned_now: Vec<u64> = snap
+        .tree
+        .group(ObjectId(*g))
+        .and_then(|n| n.auto_arrange.as_ref())
+        .map(|a| a.turned.iter().map(|i| i.0).collect())
+        .unwrap_or_default();
+    let mut out = Vec::new();
+    for p in &arranged.places {
+        let leaves: Vec<u64> = snap
+            .leaves_of(p.key.0)
+            .into_iter()
+            .filter(|l| snap.object(*l).is_some_and(|o| o.visible))
+            .collect();
+        let Some(now) = leaves
+            .iter()
+            .filter_map(|l| snap.object(*l)?.arrange_bounds())
+            .reduce(|a, b| a.union(b))
+        else {
+            continue;
+        };
+        let was = turned_now.contains(&p.key.0);
+        let deg = match (was, p.turned) {
+            (false, true) => AUTO_TURN_DEG,
+            (true, false) => -AUTO_TURN_DEG,
+            _ => 0.0,
+        };
+        let c = now.center();
+        let m = Affine::translate(p.at.center().to_vec2())
+            * Affine::rotate(deg.to_radians())
+            * Affine::translate(-c.to_vec2());
+        for l in leaves {
+            if let Some(o) = snap.object(l) {
+                out.push((l, m * Affine::translate(o.transform.center_mm.to_vec2())));
+            }
+        }
+    }
+    out
+}
+
+/// The frame tool's frame on screen while it is drawn: a dashed box in
+/// the accent colour, and the prompt at the canvas's top left.
+pub fn draw_tool(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    view: &CanvasView,
+    tool: &FrameTool,
+    t: &Tokens,
+) {
+    let stroke = Stroke::new(canvas::SELECTION_STROKE, t.accent_prepare);
+    let shown = match tool.drag {
+        Some((a, b)) => frame_of_drag(tool, a, b),
+        None => tool.suggestion,
+    };
+    canvas::dashed_rect(painter, view.rect_to_screen(shown), stroke);
+    painter.text(
+        rect.left_top() + egui::Vec2::splat(canvas::RULER + super::metrics::SPACE_8),
+        egui::Align2::LEFT_TOP,
+        FRAME_PROMPT,
+        super::fonts::medium(super::metrics::TEXT_SECONDARY),
+        t.text,
+    );
+}
+
+/// The pointer while the frame tool waits: a drag draws the frame, a
+/// click takes the suggestion; either makes the group. Nothing else on
+/// the canvas takes the pointer meanwhile.
+pub fn tool_pointer(
+    ui: &egui::Ui,
+    resp: &egui::Response,
+    st: &mut PrepareState,
+    actions: &mut Vec<Action>,
+) {
+    ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+    let view = st.view;
+    let to_mm = |p: Pos2| view.screen_to_mm(p);
+    let Some(tool) = st.frame_tool.as_mut() else {
+        return;
+    };
+    if resp.drag_started_by(egui::PointerButton::Primary) {
+        let origin = ui
+            .input(|i| i.pointer.press_origin())
+            .or(resp.interact_pointer_pos())
+            .unwrap_or_default();
+        let mm = to_mm(origin);
+        tool.drag = Some((mm, mm));
+    }
+    if let (Some((_, cur)), Some(p)) = (tool.drag.as_mut(), resp.interact_pointer_pos()) {
+        *cur = to_mm(p);
+    }
+    let done = if resp.drag_stopped() {
+        tool.drag.map(|(a, b)| Rect::from_points(a, b))
+    } else if resp.clicked_by(egui::PointerButton::Primary) {
+        Some(tool.suggestion)
+    } else {
+        None
+    };
+    if let Some(frame) = done
+        && let Some(tool) = st.frame_tool.take()
+    {
+        actions.push(frame_tool_action(&tool, frame));
+    }
+}

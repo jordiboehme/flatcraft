@@ -4,6 +4,7 @@
 pub mod about;
 pub mod app_bar;
 pub mod arrange;
+pub mod auto_group;
 pub mod autosave;
 pub mod calc;
 pub mod canvas;
@@ -4346,6 +4347,12 @@ fn prepare_keys(
     // Escape on an open list (a ribbon group's list) only closes it: egui
     // closed it before this runs, so the last frame says it was open.
     if st.popup_was_open && help::pressed(ctx, help::PrepareKey::ClearSelection) {
+        return;
+    }
+    // Escape while the frame tool waits for a frame cancels it: nothing
+    // is made, the selection stays.
+    if st.frame_tool.is_some() && help::pressed(ctx, help::PrepareKey::ClearSelection) {
+        st.frame_tool = None;
         return;
     }
     // Escape while a box or lasso is drawn cancels it: the selection

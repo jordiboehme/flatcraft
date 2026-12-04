@@ -149,6 +149,9 @@ pub enum Icon {
     EditShapes,
     /// "Break apart": a path that splits in two.
     BreakApart,
+    /// "Auto-arrange group": a dashed frame with bars of different
+    /// lengths inside.
+    AutoArrangeGroup,
 }
 
 macro_rules! svg {
@@ -158,7 +161,7 @@ macro_rules! svg {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 102] = [
+    pub const ALL: [Icon; 103] = [
         Icon::Import,
         Icon::Trace,
         Icon::Duplicate,
@@ -261,6 +264,7 @@ impl Icon {
         Icon::Offset,
         Icon::EditShapes,
         Icon::BreakApart,
+        Icon::AutoArrangeGroup,
     ];
 
     /// The plain icon a framed "to the cutting area" icon is made from.
@@ -329,6 +333,7 @@ impl Icon {
             Icon::Offset => svg!("squircle-dashed"),
             Icon::EditShapes => svg!("square-dashed-mouse-pointer"),
             Icon::BreakApart => svg!("split"),
+            Icon::AutoArrangeGroup => svg!("square-dashed-kanban"),
             Icon::RotateLeft => svg!("rotate-ccw"),
             Icon::ZoomActual => svg!("percent"),
             Icon::Copies => svg!("copy-plus"),

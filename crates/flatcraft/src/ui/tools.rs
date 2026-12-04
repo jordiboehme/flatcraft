@@ -229,6 +229,9 @@ pub enum Act {
     DistributeVertical,
     Group,
     Ungroup,
+    /// Makes an Auto-arrange group of the selection: asks for its frame
+    /// on the mat first (`super::auto_group::FrameTool`).
+    AutoArrangeGroup,
     /// Bring to front, Bring forward, Send backward, Send to back.
     Order(ReorderTo),
     RectangularPattern,
@@ -374,7 +377,7 @@ use Style::{Big, Small};
 
 /// Every action, in the order of the ribbon and of the lists. The ids are
 /// `flatcraft_engine::prefs::RIBBON_PIN_IDS`, in the same order.
-pub const TOOLS: [Tool; 48] = [
+pub const TOOLS: [Tool; 49] = [
     tool(
         "import",
         Act::Import,
@@ -721,6 +724,18 @@ pub const TOOLS: [Tool; 48] = [
     ),
     in_section(
         tool(
+            "auto_arrange_group",
+            Act::AutoArrangeGroup,
+            "Auto-arrange group",
+            Icon::AutoArrangeGroup,
+            G::Arrange,
+            Small,
+            super::auto_group::CARD,
+        ),
+        Section::Group,
+    ),
+    in_section(
+        tool(
             "order.front",
             Act::Order(ReorderTo::Front),
             "Bring to front",
@@ -859,7 +874,7 @@ pub const TOOLS: [Tool; 48] = [
 /// the one accent part that tells what happens, in the accent colour.
 /// Every other child is ink. Every icon of an action, a group or a
 /// switch has an entry; the framed Align icons use their base icon's.
-pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 61] = [
+pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 62] = [
     (Icon::Import, &[2], &[0, 1]),
     // Like Import: the tray is paper, the arrow (out) the accent.
     (Icon::Export, &[2], &[0, 1]),
@@ -935,6 +950,8 @@ pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 61] = [
     (Icon::EditShapes, &[], &[0]),
     // The two arrow heads go apart.
     (Icon::BreakApart, &[], &[0, 1]),
+    // The three bars are the objects the frame keeps in order.
+    (Icon::AutoArrangeGroup, &[], &[0, 1, 2]),
 ];
 
 /// The paper and accent children of `icon` (see [`ICON_ROLES`]); `None`
@@ -1064,6 +1081,7 @@ impl Tool {
             Act::DistributeHorizontal | Act::DistributeVertical => "arrange.distribute",
             Act::Group => "object.group",
             Act::Ungroup => "object.ungroup",
+            Act::AutoArrangeGroup => "group.auto_arrange",
             Act::Order(_) => "object.reorder",
             Act::CircularPattern => "object.circular_copies",
             Act::Offset => "object.offset",
@@ -1152,6 +1170,13 @@ impl Tool {
         if snap.busy && matches!(self.act, Act::Import | Act::Trace | Act::Reload) {
             return Some(super::long::BUSY_CARD);
         }
+        // What an Auto-arrange group refuses. Move / Copy still copies a
+        // member: only its Move mode waits (`arrange::not_ready`).
+        if self.act != Act::MoveCopy
+            && let Some(why) = super::auto_group::auto_refusal_for(snap, self.act, ids)
+        {
+            return Some(why);
+        }
         match self.act {
             Act::Export => super::export_dialog::menu_why(Some(snap)),
             Act::Import
@@ -1193,6 +1218,8 @@ impl Tool {
                 (n < 3).then_some("Select 3 or more objects first.")
             }
             Act::Group => flatcraft_engine::commands::group::group_refusal(n),
+            // Its reasons come from `auto_refusal_for` above.
+            Act::AutoArrangeGroup => None,
             Act::Order(to) => {
                 if n == 0 {
                     Some(SELECT)
@@ -1281,6 +1308,8 @@ impl Tool {
         }
         let doc_id = snap.doc_id;
         let ids: Vec<u64> = snap.selection.iter().copied().collect();
+        // A whole Auto-arrange group of one object is named by its id.
+        let named = super::auto_group::named_ids(snap, &ids);
         let each = st.fields.each;
         let push = |actions: &mut Vec<Action>, a: Action| actions.push(a);
         match self.act {
@@ -1342,17 +1371,19 @@ impl Tool {
             // list shows now.
             Act::Align(mode, to) => push(
                 actions,
-                ribbon::align_action(doc_id, &ids, mode.param(), to == AlignTo::Area),
+                ribbon::align_action(doc_id, &named, mode.param(), to == AlignTo::Area),
             ),
             Act::DistributeHorizontal => push(
                 actions,
-                ribbon::distribute_action(doc_id, &ids, "horizontal"),
+                ribbon::distribute_action(doc_id, &named, "horizontal"),
             ),
-            Act::DistributeVertical => {
-                push(actions, ribbon::distribute_action(doc_id, &ids, "vertical"))
-            }
+            Act::DistributeVertical => push(
+                actions,
+                ribbon::distribute_action(doc_id, &named, "vertical"),
+            ),
             Act::Group => push(actions, group_action(doc_id, &ids)),
             Act::Ungroup => push(actions, ungroup_action(doc_id, &ids)),
+            Act::AutoArrangeGroup => st.frame_tool = super::auto_group::start(snap, &ids),
             Act::Order(to) => push(actions, reorder_action(doc_id, &ids, to)),
             Act::ArrangeOnce => push(actions, arrange_once_action(snap)),
             Act::ZoomFit => st.fit_pending = true,

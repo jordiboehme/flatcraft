@@ -49,6 +49,8 @@ pub enum Item {
     Distribute,
     Group,
     Ungroup,
+    /// Asks for a frame, then makes an Auto-arrange group of the objects.
+    AutoArrangeGroup,
     BringToFront,
     BringForward,
     SendBackward,
@@ -94,6 +96,7 @@ impl Item {
             Item::MirrorVertical => Act::MirrorVertical,
             Item::Group => Act::Group,
             Item::Ungroup => Act::Ungroup,
+            Item::AutoArrangeGroup => Act::AutoArrangeGroup,
             Item::BringToFront => Act::Order(ReorderTo::Front),
             Item::BringForward => Act::Order(ReorderTo::Forward),
             Item::SendBackward => Act::Order(ReorderTo::Backward),
@@ -224,7 +227,13 @@ impl Item {
                 .or_else(|| snap.outline_why_no_link(ids))
                 .or((n < 2).then_some("Select 2 or more copies of one design first.")),
             // Inside an object, see `inside::inside_blocked`.
-            Item::Align => snap.inside.is_some().then_some(super::inside::ALIGN_INSIDE),
+            Item::Align => snap
+                .inside
+                .is_some()
+                .then_some(super::inside::ALIGN_INSIDE)
+                .or_else(|| {
+                    super::auto_group::auto_refusal_for(snap, Act::DistributeHorizontal, ids)
+                }),
             Item::Distribute => tools::by_act(Act::DistributeHorizontal).blocked_for(snap, ids),
             Item::SelectAll => snap
                 .objects
@@ -368,7 +377,7 @@ pub fn items(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Vec<Item>> 
     ]);
 
     groups.push(vec![Item::Align, Item::Distribute]);
-    groups.push(vec![Item::Group, Item::Ungroup]);
+    groups.push(vec![Item::Group, Item::Ungroup, Item::AutoArrangeGroup]);
     groups.push(vec![
         Item::BringToFront,
         Item::BringForward,
@@ -576,6 +585,8 @@ pub fn run_item(
         }
         Item::Group => actions.push(tools::group_action(doc_id, ids)),
         Item::Ungroup => actions.push(tools::ungroup_action(doc_id, ids)),
+        // The selection is `ids` by now (see `target`).
+        Item::AutoArrangeGroup => st.frame_tool = super::auto_group::start(snap, ids),
         Item::BringToFront | Item::BringForward | Item::SendBackward | Item::SendToBack => {
             if let Some(Act::Order(to)) = item.tool().map(|t| t.act) {
                 actions.push(tools::reorder_action(doc_id, ids, to));

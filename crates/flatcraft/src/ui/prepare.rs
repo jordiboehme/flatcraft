@@ -151,6 +151,19 @@ pub enum Drag {
         /// pointer's.
         snapped: Option<f64>,
     },
+    /// A handle of the frame of one Auto-arrange group selected whole:
+    /// the edges it holds follow the pointer freely (see
+    /// `auto_group::frame_drag_rect`); the members show at their preview
+    /// places, and the release sends one `group.set_auto_arrange`.
+    FrameSize {
+        doc_id: u64,
+        group: u64,
+        /// 0..8, as [`Drag::Scale`] numbers them.
+        handle: usize,
+        /// The frame when the drag began.
+        start: kurbo::Rect,
+        current: kurbo::Point,
+    },
     /// A selection box or lasso drawn from the empty canvas (see
     /// `flatcraft_engine::lasso`). On release the box selects the shown
     /// objects fully inside it, the lasso every one its line touches or
@@ -476,6 +489,23 @@ pub struct PrepareState {
     pub offset_preview: super::offset_preview::OffsetPreview,
     /// What the canvas drew last frame (tests).
     pub canvas_drawn: cutview::Drawn,
+    /// The frame tool of "Auto-arrange group": it waits for a frame on
+    /// the mat.
+    pub frame_tool: Option<super::auto_group::FrameTool>,
+    /// What a frame resize prepared when it began, for its document,
+    /// group and revision: each frame of the drag only lays the members
+    /// out again (see `Snapshot::frame_preview`).
+    pub frame_prepared: Option<(u64, u64, u64, FramePrepared)>,
+}
+
+/// The engine's `pass::Prepared` of a frame resize, shared.
+#[derive(Clone)]
+pub struct FramePrepared(pub Arc<flatcraft_engine::auto_group::pass::Prepared>);
+
+impl std::fmt::Debug for FramePrepared {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "FramePrepared({} members)", self.0.members.len())
+    }
 }
 
 /// The object the person is inside: its shapes are picked and changed one
@@ -664,6 +694,8 @@ impl Default for PrepareState {
             stencil_check: Default::default(),
             offset_preview: Default::default(),
             canvas_drawn: Default::default(),
+            frame_tool: None,
+            frame_prepared: None,
         }
     }
 }
@@ -1481,6 +1513,17 @@ pub struct Snapshot {
     pub links: OutlineLinks,
     /// The object the person is inside, when it is in this document.
     pub inside: Option<InsideView>,
+    /// The group the person is in (`canvas::entered`), when the
+    /// selection lies in it.
+    pub entered: Option<u64>,
+    /// The live preview of a frame resize: the group, its frame now and
+    /// where its members go in it (`layout::arrange` on what the drag
+    /// prepared, the same as `pass::plan_for`).
+    pub frame_preview: Option<(
+        u64,
+        kurbo::Rect,
+        flatcraft_engine::auto_group::pass::GroupArranged,
+    )>,
 }
 
 /// The links between linked outlines and their sources in a snapshot,
@@ -1662,12 +1705,40 @@ impl Snapshot {
     /// Hidden objects do not count, unless all of them are hidden, as the
     /// engine's `common_box`.
     pub fn box_of(&self, ids: &[u64]) -> Option<kurbo::Rect> {
-        let objs: Vec<&ObjView> = ids.iter().filter_map(|id| self.object(*id)).collect();
-        let any_shown = objs.iter().any(|o| o.visible);
+        // A whole Auto-arrange group counts by its frame, unless it is
+        // hidden, as the engine's `common_box`.
+        let mut frames = Vec::new();
+        let mut covered: Vec<u64> = Vec::new();
+        for g in super::auto_group::whole_groups(self, ids) {
+            let leaves = self.leaves_of(g);
+            if leaves
+                .iter()
+                .any(|l| self.object(*l).is_some_and(|o| o.visible))
+                && let Some(f) = self.frame_of(g)
+            {
+                frames.push(f);
+                covered.extend(leaves);
+            }
+        }
+        let objs: Vec<&ObjView> = ids
+            .iter()
+            .filter(|id| !covered.contains(id))
+            .filter_map(|id| self.object(*id))
+            .collect();
+        let any_shown = !frames.is_empty() || objs.iter().any(|o| o.visible);
         objs.into_iter()
             .filter(|o| o.visible || !any_shown)
             .filter_map(ObjView::bounds)
+            .chain(frames)
             .reduce(|a, b| a.union(b))
+    }
+
+    /// The frame of Auto-arrange group `group`, `None` for any other id.
+    pub fn frame_of(&self, group: u64) -> Option<kurbo::Rect> {
+        self.tree
+            .group(ObjectId(group))
+            .and_then(|g| g.auto_arrange.as_ref())
+            .map(|a| a.frame)
     }
 
     /// The objects `object.copies` of `unit` copies: the unit's, and the
@@ -1942,6 +2013,18 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     let cards_cache = &mut app.ui.prepare.cards_cache;
     let inside = &mut app.ui.prepare.inside;
     let inside_view = &mut app.ui.prepare.inside_view;
+    // A frame resize: its group and live frame. Without one, what it
+    // prepared is dropped.
+    let frame_live = app
+        .ui
+        .prepare
+        .drag
+        .as_ref()
+        .and_then(super::auto_group::live_frame);
+    let frame_prepared = &mut app.ui.prepare.frame_prepared;
+    if frame_live.is_none() {
+        *frame_prepared = None;
+    }
     cache.collect();
     let trace = &mut app.ui.trace;
     // Only Prepare asks for the canvas's cut geometry; Cut's plan builds
@@ -2056,6 +2139,32 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             });
         }
         let tree = st.document.tree();
+        let frame_preview = frame_live.and_then(|(g, frame)| {
+            let a = tree.group(ObjectId(g))?.auto_arrange.as_ref()?;
+            let key = (doc_id, g, st.revision());
+            let fresh = !frame_prepared
+                .as_ref()
+                .is_some_and(|(d, pg, rev, _)| (*d, *pg, *rev) == key);
+            if fresh {
+                let p = flatcraft_engine::auto_group::pass::prepare(
+                    &st.document,
+                    ObjectId(g),
+                    min_width,
+                );
+                *frame_prepared = Some((key.0, key.1, key.2, FramePrepared(Arc::new(p))));
+            }
+            let (_, _, _, p) = frame_prepared.as_ref()?;
+            let settings = flatcraft_core::auto_arrange::AutoArrange { frame, ..a.clone() };
+            Some((
+                g,
+                frame,
+                flatcraft_engine::auto_group::layout::arrange(
+                    &settings,
+                    &p.0.members,
+                    &p.0.obstacles,
+                ),
+            ))
+        });
         let inside = super::inside::view_now(inside, inside_view, doc_id, &st.document, &tree);
         // The cut geometry the canvas draws: the document's cache when it
         // fits the document now, else an input for the worker. Nothing is
@@ -2168,6 +2277,8 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             nothing_cut: HashMap::new(),
             links,
             inside,
+            entered: None,
+            frame_preview,
         }
     };
     // The runner's jobs are read off the session lock, only when the
@@ -2250,6 +2361,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
     );
 
     let p = &mut app.ui.prepare;
+    snap.entered = super::canvas::entered(&snap, p);
     // Leaves the object inside when it is gone or no longer selected
     // alone, before anything reads the snapshot.
     super::inside::prune(p, &snap);

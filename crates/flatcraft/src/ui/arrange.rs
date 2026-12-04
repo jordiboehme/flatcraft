@@ -284,6 +284,12 @@ fn not_ready(snap: &Snapshot, p: &ArrangePanel) -> Option<String> {
         return Some(why.into());
     }
     let (command, params) = p.params(snap);
+    // Move moves no member of an Auto-arrange group; Copy adds one.
+    if command == "object.move"
+        && let Some(why) = super::auto_group::auto_refusal(snap, Act::MoveCopy)
+    {
+        return Some(why.into());
+    }
     // Linked copies share one size, and a test pattern's size is its own.
     if command == "object.copies"
         && params["linked"].as_bool() == Some(true)
@@ -553,6 +559,14 @@ pub fn ghosts_with(
                 }
             }
         }
+        // A copy of a whole Auto-arrange group lands on the nearest free
+        // spot, not one step away: no ghost rather than a wrong one.
+        "object.duplicate"
+            if !super::auto_group::whole_groups(
+                snap,
+                &snap.selection.iter().copied().collect::<Vec<_>>(),
+            )
+            .is_empty() => {}
         "object.duplicate" => {
             let [dx, dy] = pair(&params, "offset_mm").unwrap_or_default();
             let n = u32::try_from(count(&params, "count")).unwrap_or(u32::MAX);

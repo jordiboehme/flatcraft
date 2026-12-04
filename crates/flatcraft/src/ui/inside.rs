@@ -408,7 +408,7 @@ pub fn inside_blocked(act: Act) -> Option<&'static str> {
         | Act::DistributeVertical
         | Act::ArrangeOnce
         | Act::ArrangeOncePanel => ALIGN_INSIDE,
-        Act::Group | Act::Ungroup | Act::Order(_) => GROUP_INSIDE,
+        Act::Group | Act::Ungroup | Act::AutoArrangeGroup | Act::Order(_) => GROUP_INSIDE,
         _ => return None,
     })
 }

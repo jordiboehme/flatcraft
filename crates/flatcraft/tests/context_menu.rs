@@ -162,7 +162,7 @@ fn name(item: Item) -> String {
     }
 }
 
-const ALL: [Item; 37] = [
+const ALL: [Item; 38] = [
     Item::Duplicate,
     Item::Copies,
     Item::Offset,
@@ -178,6 +178,7 @@ const ALL: [Item; 37] = [
     Item::Distribute,
     Item::Group,
     Item::Ungroup,
+    Item::AutoArrangeGroup,
     Item::BringToFront,
     Item::BringForward,
     Item::SendBackward,
@@ -385,6 +386,7 @@ fn the_menu_of_one_object() {
             Distribute,
             Group,
             Ungroup,
+            AutoArrangeGroup,
             BringToFront,
             BringForward,
             SendBackward,
@@ -474,6 +476,7 @@ fn the_menu_of_two_objects() {
             Distribute,
             Group,
             Ungroup,
+            AutoArrangeGroup,
             BringToFront,
             BringForward,
             SendBackward,

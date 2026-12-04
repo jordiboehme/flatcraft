@@ -116,6 +116,7 @@ except the two files below.
 | Offset | squircle-dashed |
 | Edit shapes | square-dashed-mouse-pointer |
 | Break apart | split |
+| Auto-arrange group | square-dashed-kanban |
 
 The Align directions "to the cutting area" use the Align icons above. The app draws
 them smaller inside a dashed frame at render time; the files are not changed.

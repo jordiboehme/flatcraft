@@ -25,7 +25,7 @@ use super::prepare::{
 use super::rails::SidePanel;
 use super::settings::set_name;
 use super::theme::Tokens;
-use super::tools::{self, GroupId, Setting, Tool};
+use super::tools::{self, Act, GroupId, Setting, Tool};
 
 /// A toggle with an icon and a text, with its name as its tooltip (the
 /// Cut bar's Debug panel switch).
@@ -243,6 +243,18 @@ pub fn field_why(field: SizeField, snap: &Snapshot) -> Option<&'static str> {
         };
     }
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
+    // What an Auto-arrange group refuses: a turn of the group, a move of
+    // a member, a scale of the group with other things.
+    let auto = match field {
+        SizeField::X | SizeField::Y => super::auto_group::auto_refusal(snap, Act::MoveCopy),
+        SizeField::Angle => super::auto_group::auto_refusal(snap, Act::Rotate),
+        SizeField::Width | SizeField::Height | SizeField::Percent => {
+            super::auto_group::scale_refusal(snap)
+        }
+    };
+    if auto.is_some() {
+        return auto;
+    }
     if let Some(why) = snap.pattern_why(&ids) {
         return match field {
             SizeField::X | SizeField::Y => None,
@@ -448,9 +460,11 @@ fn field_edit(
                     place,
                     shown: nf.current,
                     doc_id: snap.doc_id,
-                    free: canvas::free_aspect(snap, &ids),
+                    // A frame changes width and height apart.
+                    free: canvas::free_aspect(snap, &ids)
+                        || super::auto_group::whole_alone(snap, &ids).is_some(),
                     pattern: snap.lone_pattern(&ids),
-                    ids,
+                    ids: super::auto_group::named_ids(snap, &ids),
                     value: nf.value,
                     shapes: super::inside::picks_now(snap),
                 });
@@ -1845,6 +1859,14 @@ mod tests {
     fn hyphens_and_case_do_not_matter() {
         let hits = search("Arrange once", 1);
         assert_eq!(hits.first().and_then(Hit::command), Some("arrange.auto"));
+        let hits = search("Auto-arrange", 1);
+        assert!(
+            matches!(hits.first(), Some(Hit::Tool(t)) if t.title == "Auto-arrange group"),
+            "{:?}",
+            hits.first().map(Hit::title)
+        );
+        let hits = search("Arrange once", 1);
+        assert!(matches!(hits.first(), Some(Hit::Tool(t)) if t.title == "Arrange once"));
         assert!(fuzzy_score("dupl", "Duplicate").is_some());
         assert!(fuzzy_score("xyz", "Duplicate").is_none());
     }
