@@ -17,7 +17,8 @@ pub const TEXT_HINT: &str =
 pub const TEST_PATTERN_CARD: &str = "Adds the quick-check test pattern to this project, at the first free spot on the mat. Cut it before a real job to check the blade, the force and the size.";
 
 /// The hover card of the Create group.
-pub const CREATE_CARD: &str = "Make new things on the mat: text in your own fonts and the test sheet. More shapes join later.";
+pub const CREATE_CARD: &str =
+    "Make new things on the mat: text in your own fonts and the test pattern.";
 
 /// Shown while the fonts of this computer are still loading.
 pub const LOOKING: &str = "Looking for your fonts...";
@@ -37,10 +38,9 @@ pub fn end_tool(st: &mut PrepareState) {
 }
 
 /// The pointer while the Text tool is on: the text cursor over the
-/// canvas, and a click
-/// on the mat, or a drag where it starts, is where the text goes; the
-/// tool ends there. Nothing else on the canvas takes the pointer
-/// meanwhile.
+/// canvas, and a click on the mat, or a drag where it starts, is where
+/// the text goes; the tool ends there. Nothing else on the canvas takes
+/// the pointer meanwhile.
 pub fn tool_pointer(ui: &egui::Ui, resp: &egui::Response, st: &mut PrepareState) {
     if resp.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Text);

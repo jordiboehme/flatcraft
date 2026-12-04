@@ -787,7 +787,7 @@ fn the_shortcuts_page_lists_going_inside_and_out() {
         .unwrap();
     assert_eq!(
         esc.what,
-        "Close the panel, cancel the lasso, stop typing a text and go back to selecting, leave the Text tool, go back to the Select tool, leave the object, leave the group, or clear the selection"
+        "Close the panel, cancel the lasso, go back to the Select tool from the Lasso or Text tool, leave the object, leave the group, or clear the selection"
     );
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, session(&dir), false);

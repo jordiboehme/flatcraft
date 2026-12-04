@@ -768,7 +768,7 @@ pub const SHORTCUTS: [Shortcut; 53] = [
     prepare(
         Modifiers::NONE,
         Key::Escape,
-        "Close the panel, cancel the lasso, stop typing a text and go back to selecting, leave the Text tool, go back to the Select tool, leave the object, leave the group, or clear the selection",
+        "Close the panel, cancel the lasso, go back to the Select tool from the Lasso or Text tool, leave the object, leave the group, or clear the selection",
         PrepareKey::ClearSelection,
     ),
     // Enter before the double-click: the menus show the first row's key.
@@ -798,7 +798,7 @@ pub const SHORTCUTS: [Shortcut; 53] = [
     prepare(
         Modifiers::NONE,
         Key::T,
-        "Text tool: click on the mat and type.",
+        "Text tool: click on the mat and type",
         PrepareKey::TextTool,
     )
     .for_tool("text"),
