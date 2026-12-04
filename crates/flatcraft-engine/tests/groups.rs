@@ -786,6 +786,7 @@ fn id_call(cmd: &str, id: u64) -> Option<Value> {
         | "object.reload"
         | "object.unlink"
         | "object.detach_offset"
+        | "object.text_to_paths"
         | "job.send"
         | "job.put_back"
         | "arrange.auto"

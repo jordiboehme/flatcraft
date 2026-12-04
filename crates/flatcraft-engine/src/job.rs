@@ -595,6 +595,9 @@ pub struct JobObject {
     /// What the hints need of its shape edits; `None` for an object
     /// without them.
     pub shapes: Option<ShapeFacts>,
+    /// True for a text ([`flatcraft_core::document::Object::text`]): its
+    /// shapes are not edited, so the hints do not offer Edit shapes.
+    pub text: bool,
 }
 
 /// The shape edits of an object as the hints read them.
@@ -687,6 +690,7 @@ impl PartialEq for JobObject {
             && self.test_pattern == other.test_pattern
             && self.outline == other.outline
             && self.shapes == other.shapes
+            && self.text == other.text
     }
 }
 
@@ -1110,6 +1114,7 @@ impl JobInput {
                 test_pattern: o.test_pattern.clone(),
                 outline: OutlineFacts::of(doc, o),
                 shapes: ShapeFacts::of(o),
+                text: o.text.is_some(),
             })
             .collect()
     }

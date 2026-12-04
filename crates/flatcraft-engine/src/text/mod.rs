@@ -38,6 +38,13 @@ pub const TEXT_CUT_FIXED: &str = "Each path of a text is cut once, around the le
 pub const SINGLE_LINE_OUTLINE: &str = "This is a single-line font: its letters have no inside, so Outline cuts along the strokes. Pick a filled font to cut letters out.";
 pub const FONT_MISSING: &str = "This text uses {font}, which is not installed on this computer. It still cuts, moves and resizes as it is. To change its words or other settings, install the font, or pick another font for it.";
 pub const CENTRE_CUT_FIXED: &str = "Centre line text is cut along its lines. Switch the text to Outline to cut around the letters (a single-line font is cut along its strokes either way).";
+/// Why the shape commands (Edit shapes) do not work on a text.
+pub const TEXT_NO_SHAPES: &str =
+    "Text is edited as words. Convert it to paths first, then edit its shapes.";
+/// Why Reload, Relink and Trace again do not work on a text.
+pub const TEXT_NO_FILE: &str = "Text has no file to reload.";
+/// The `note` of Break apart when it broke a text.
+pub const BROKE_TEXT: &str = "The text became shapes, one object per letter.";
 pub const SIZE_RANGE: &str = "A text's size must stay between 1 and 500 mm.";
 /// A rebuilt text whose outlines could not be read back (never expected).
 pub const UNREADABLE: &str = "The outlines of the text could not be read back.";

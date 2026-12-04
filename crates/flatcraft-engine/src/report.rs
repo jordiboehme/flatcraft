@@ -1319,9 +1319,10 @@ pub const THIN_SLIVERS_AND_STRIPS_HINT: &str = "A filled sliver is thinner than 
 pub const THIN_SLIVERS_AND_STRIPS_HINT_PLAIN: &str = "A filled sliver is thinner than half the blade offset: both of its edges lie inside the swing of the blade tip, so the knife cannot follow them and leaves it out. Make such shapes wider in your drawing app, or give them a stroke: a stroked thin shape is cut once, along its middle. A shape can also be thin in one place only, like a narrow bridge between two wide parts: that bridge is left out too. A strip between two separate shapes is different: both of its edges are cut, but it is so thin that it may tear when you weed or lift the piece. Move those shapes apart in your drawing app.";
 
 /// Whether the window can go inside `o` to edit its shapes, as
-/// `shapes::view_of` allows: not a test pattern, not a linked outline.
+/// `commands::shapes::target` allows: not a test pattern, not a linked
+/// outline, not a text.
 fn can_edit_shapes(o: &JobObject) -> bool {
-    o.test_pattern.is_none() && o.outline.is_none()
+    o.test_pattern.is_none() && o.outline.is_none() && !o.text
 }
 
 /// The thin strips between two shapes of `o` ([`thin_strips`]), on the

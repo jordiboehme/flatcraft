@@ -1,5 +1,5 @@
-//! Text objects: `object.text`, `object.set_text`, the `text` block of
-//! `document.state`, and `fonts.list`.
+//! Text objects: `object.text`, `object.set_text`, `object.text_to_paths`,
+//! the `text` block of `document.state`, and `fonts.list`.
 
 use std::sync::Arc;
 
@@ -11,7 +11,8 @@ use kurbo::{Point, Rect};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{command, object_mut};
+use super::object::IdsParams;
+use super::{command, ids_json, object_mut, resolve_ids};
 use crate::session::{CommandError, Origin, Session};
 use crate::text::{
     self, Built, EMPTY_WORDS, FONT_MISSING, NO_GLYPHS, NO_SUCH_FONT, NOT_A_TEXT,
@@ -586,6 +587,54 @@ command!(
     params: SetTextParams,
     run: run_set_text,
     description: "Changes a text object made with object.text: its words, font, size or settings. Parameters: id (the text), and any of text, font, size_mm, letter_spacing_mm, line_spacing, align, draw, join_letters and trim_branches, with the meanings and ranges of object.text; what is left out stays. A Windows or old Mac line end becomes a line break and a tab becomes a space. Blank words and words the font has no letter for are kept (the window passes through them while typing). The alignment point of the first baseline stays where it is on the mat, so a new align moves the words around that point. Linked copies change too, and each keeps its own alignment point in its place; in an Auto-copy group (see group.auto_copy) the group places its copies again when the ink box changes. The name follows the words (the first line, at most 24 characters) while it is still the name the old words gave; a name the person gave stays. A new font that is a single-line pen font switches draw to centre_line unless draw is given. Values equal to the text's own change nothing and record no undo step. Refused: an object that is not a text (\"{id} is not a text\"), more than 2000 characters (\"A text holds at most 2000 characters.\"), values out of range, a new font that is not installed (\"No installed font is called {name}. fonts.list names the fonts on this computer.\"), any change but size_mm alone while the text's font is not installed on this computer (\"This text uses <family> <style>, which is not installed on this computer. It still cuts, moves and resizes as it is. To change its words or other settings, install the font, or pick another font for it.\"; a new font that is installed is the way out: it sets the saved words in that font; size_mm alone scales the saved outlines, and the letter spacing with them, as object.scale does) and a font while FlatCraft is still looking for the fonts on this computer (\"FlatCraft is still looking for the fonts on this computer. Try again in a moment.\": try again). With coalesce_key, a run of object.text, object.set_text and object.delete on this one text with the same key joins one undo step. Returns {id, missing_chars: [character], wide_letters}, plus note for outline in a single-line font, as object.text does.",
+);
+
+// ---------------------------------------------------------------- object.text_to_paths
+
+fn run_text_to_paths(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, CommandError> {
+    let given = resolve_ids(s, &p.ids)?;
+    let doc = &mut s.doc_mut().document;
+    // Drawings among them (a selection or a group may hold some) are
+    // passed by; only when there is no text at all is it refused.
+    let texts: Vec<ObjectId> = given
+        .iter()
+        .copied()
+        .filter(|id| doc.get(*id).is_some_and(|o| o.text.is_some()))
+        .collect();
+    if texts.is_empty() {
+        let first = given.first().map_or(0, |id| id.0);
+        return Err(CommandError::InvalidParams(
+            NOT_A_TEXT.replace("{id}", &first.to_string()),
+        ));
+    }
+    for id in &texts {
+        let o = object_mut(doc, *id)?;
+        // Nothing is shaped: the geometry, its place and the cut options
+        // stay, so it cuts the same lines. Its paths stay cut once along
+        // their middle (strokes centre_line), now as a plain choice that
+        // object.set_cut_options can change.
+        o.text = None;
+        // Its linked copies stay texts.
+        o.link_group = None;
+        let Source::Svg { name, .. } = &mut o.source else {
+            return Err(CommandError::Failed(format!(
+                "internal: the text {} has no SVG source",
+                id.0
+            )));
+        };
+        *name = format!("{}.svg", o.name);
+    }
+    Ok(json!({ "ids": ids_json(&texts) }))
+}
+
+command!(
+    ObjectTextToPaths,
+    id: "object.text_to_paths",
+    title: "Convert to paths",
+    mutates: true,
+    params: IdsParams,
+    run: run_text_to_paths,
+    description: "Makes text objects (see object.text) plain SVG objects, in one undo step (the window's Convert to paths): each keeps its geometry, place, size and cut options, so it cuts the same lines as before, but its words, font and settings can no longer change. Its source keeps the letters' outlines and is named \"<name>.svg\". From then on it is an object like any imported drawing: the shape commands (object.shapes, shape.*) work on it, and object.set_cut_options can change its strokes and cut mode (its paths stay cut once along their middle, strokes centre_line, until that changes). Nothing is shaped, so the font need not be installed and FlatCraft need not have found the fonts of this computer yet. ids: objects or groups (a group stands for every object in it); an empty list means the current selection. Objects that are not texts are passed by; refused with \"{id} is not a text\" when none of them is a text. A linked copy (see object.copies) leaves its set of linked copies: the others stay texts and stay linked to each other. A text in an Auto-copy group (see group.auto_copy) is refused with \"The copies of an Auto-copy group stay linked. Turn it into a normal group or ungroup it first to unlink them.\". Returns {ids: [the objects converted]}.",
 );
 
 // ---------------------------------------------------------------- fonts.list

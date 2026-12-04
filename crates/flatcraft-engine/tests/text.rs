@@ -1824,3 +1824,403 @@ fn a_text_in_an_auto_copy_unit_resizes_only_about_its_centre() {
         assert_eq!(t.text.as_ref().unwrap().size_mm, 15.0);
     }
 }
+
+// ---------------------------------------------------------------- Convert to paths, Break apart
+
+/// `id` on `cmd` with `p`, as an agent: the error.
+fn refused_by(s: &mut Session, cmd: &str, p: Value) -> CommandError {
+    match s.execute(cmd, p.clone(), Origin::Agent) {
+        Ok(v) => panic!("{cmd} {p}: not refused: {v}"),
+        Err(e) => e,
+    }
+}
+
+/// Converts `ids` to paths as the person; the reply's ids.
+fn to_paths(s: &mut Session, ids: &[u64]) -> Vec<u64> {
+    let r = run(s, "object.text_to_paths", json!({ "ids": ids }));
+    r["ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap())
+        .collect()
+}
+
+/// A text of `extra` converted to paths cuts the same lines as before,
+/// also after a save and an open, and is a plain SVG object.
+fn converts_and_cuts_the_same(extra: Value) {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "Hi", extra);
+    let before_cut = common::cut_lines(&s);
+    assert!(!before_cut.is_empty());
+    let o = s.doc().document.get(ObjectId(id)).unwrap().clone();
+    let st = state_of(&mut s, id);
+    let steps = s.doc().undo.undo_len();
+
+    assert_eq!(to_paths(&mut s, &[id]), [id]);
+    assert_eq!(s.doc().undo.undo_len(), steps + 1);
+    let now = s.doc().document.get(ObjectId(id)).unwrap().clone();
+    assert!(now.text.is_none());
+    assert!(std::sync::Arc::ptr_eq(&now.geometry, &o.geometry));
+    assert_eq!(now.transform, o.transform);
+    assert_eq!(now.local_bounds, o.local_bounds);
+    assert_eq!(now.frame, o.frame);
+    assert_eq!(now.cut, o.cut);
+    assert_eq!(now.name, "Hi");
+    let (Source::Svg { name, bytes }, Source::Svg { bytes: was, .. }) = (&now.source, &o.source)
+    else {
+        panic!("not an SVG source");
+    };
+    assert_eq!(name, "Hi.svg");
+    assert_eq!(bytes, was);
+    let after = state_of(&mut s, id);
+    assert_eq!(after["kind"], "svg");
+    assert!(
+        after.get("text").is_none() || after["text"].is_null(),
+        "{after}"
+    );
+    assert_eq!(after["cut"], st["cut"]);
+    assert_eq!(after["bounds_mm"], st["bounds_mm"]);
+    assert_eq!(common::cut_lines(&s), before_cut);
+
+    // Saved and opened: still the same cut, in the same place.
+    let path = d.out.path().join("paths.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    let d2 = dirs();
+    let mut b = session(&d2);
+    let r = run(&mut b, "project.open", json!({ "path": path }));
+    assert_eq!(r["warnings"], json!([]), "{r}");
+    let opened = b.doc().document.get(ObjectId(id)).unwrap();
+    assert!(opened.text.is_none());
+    assert_eq!(opened.cut, o.cut);
+    assert_eq!(state_of(&mut b, id)["bounds_mm"], st["bounds_mm"]);
+    assert_eq!(common::cut_lines(&b), before_cut);
+
+    // A plain object: its cut options change like any other's.
+    run(
+        &mut s,
+        "object.set_cut_options",
+        json!({ "ids": [id], "mode": "merged_outline" }),
+    );
+
+    // One undo brings the text back.
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "edit.undo", json!({}));
+    let back = s.doc().document.get(ObjectId(id)).unwrap();
+    assert_eq!(back.text, o.text);
+    assert_eq!(back.source, o.source);
+    assert_eq!(state_of(&mut s, id)["kind"], "text");
+}
+
+#[test]
+fn convert_to_paths_keeps_the_look() {
+    converts_and_cuts_the_same(json!({}));
+}
+
+#[test]
+fn a_centre_line_text_converted_cuts_the_same_lines() {
+    converts_and_cuts_the_same(json!({ "draw": "centre_line" }));
+}
+
+#[test]
+fn convert_to_paths_takes_the_selection_and_refuses_a_drawing() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let square = import_svg(&mut s, "square", SQUARE);
+    match refused_by(&mut s, "object.text_to_paths", json!({ "ids": [square] })) {
+        CommandError::InvalidParams(why) => {
+            assert_eq!(why, text::NOT_A_TEXT.replace("{id}", &square.to_string()));
+        }
+        other => panic!("{other:?}"),
+    }
+    let id = text(&mut s, "Hi", json!({}));
+    // The selection, a text and a drawing: only the text is converted.
+    run(&mut s, "object.select", json!({ "ids": [id, square] }));
+    let r = run(&mut s, "object.text_to_paths", json!({}));
+    assert_eq!(r["ids"], json!([id]));
+    assert!(s.doc().document.get(ObjectId(id)).unwrap().text.is_none());
+    // A font still loading does not matter: nothing is shaped.
+    let id2 = text(&mut s, "Ho", json!({}));
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.set_fonts(FontLibrary::loading_until(Vec::new(), rx));
+    assert_eq!(to_paths(&mut s, &[id2]), [id2]);
+    tx.send(()).unwrap();
+}
+
+#[test]
+fn converting_a_linked_copy_leaves_the_others_texts() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "Hi", json!({}));
+    let r = run(
+        &mut s,
+        "object.copies",
+        json!({ "id": id, "count": 2, "linked": true }),
+    );
+    let copies: Vec<u64> = r["ids"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap())
+        .collect();
+    assert_eq!(copies.len(), 2);
+    assert_eq!(to_paths(&mut s, &[copies[0]]), [copies[0]]);
+    let doc = &s.doc().document;
+    let gone = doc.get(ObjectId(copies[0])).unwrap();
+    assert!(gone.text.is_none());
+    assert!(gone.link_group.is_none());
+    let (a, b) = (
+        doc.get(ObjectId(id)).unwrap(),
+        doc.get(ObjectId(copies[1])).unwrap(),
+    );
+    assert!(a.text.is_some() && b.text.is_some());
+    assert!(a.link_group.is_some() && a.link_group == b.link_group);
+    assert!(a.shares_with(b));
+    // The texts still change together; the converted one stays as it is.
+    set(&mut s, id, json!({ "text": "Hello" }));
+    assert_eq!(words_of(&s, copies[1]), "Hello");
+    assert!(
+        s.doc()
+            .document
+            .get(ObjectId(copies[0]))
+            .unwrap()
+            .text
+            .is_none()
+    );
+}
+
+#[test]
+fn a_text_in_an_auto_copy_group_is_converted_only_with_its_group_plain() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "HI", json!({}));
+    run(
+        &mut s,
+        "group.auto_copy",
+        json!({ "id": id, "frame": { "x": 0.0, "y": 0.0, "w": 200.0, "h": 100.0 }, "count": 3 }),
+    );
+    let steps = s.doc().undo.undo_len();
+    match refused_by(&mut s, "object.text_to_paths", json!({ "ids": [id] })) {
+        CommandError::Refused(why) => {
+            assert_eq!(why, flatcraft_engine::auto_group::copies::LINKS_STAY);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(s.doc().undo.undo_len(), steps);
+    assert!(s.doc().document.get(ObjectId(id)).unwrap().text.is_some());
+    // Break apart says the same as for any object in such a group.
+    match refused_by(&mut s, "object.break_apart", json!({ "ids": [id] })) {
+        CommandError::Refused(why) => {
+            assert_eq!(why, flatcraft_engine::auto_group::copies::BREAK_IN_COPY);
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn edit_shapes_is_refused_on_text() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "Hi", json!({}));
+    let shape = json!([{ "shape": 1 }]);
+    for (cmd, p) in [
+        ("object.shapes", json!({ "id": id })),
+        (
+            "shape.move",
+            json!({ "id": id, "shapes": shape, "dx_mm": 1.0 }),
+        ),
+        (
+            "shape.scale",
+            json!({ "id": id, "shapes": shape, "factor": 1.5 }),
+        ),
+        (
+            "shape.rotate",
+            json!({ "id": id, "shapes": shape, "degrees": 10.0 }),
+        ),
+        ("shape.hide", json!({ "id": id, "shapes": shape })),
+        ("shape.show", json!({ "id": id })),
+        ("shape.reset", json!({ "id": id })),
+    ] {
+        match refused_by(&mut s, cmd, p) {
+            CommandError::Refused(why) => assert_eq!(why, text::TEXT_NO_SHAPES, "{cmd}"),
+            other => panic!("{cmd}: {other:?}"),
+        }
+    }
+    // After Convert to paths its shapes can be edited.
+    to_paths(&mut s, &[id]);
+    run(
+        &mut s,
+        "shape.move",
+        json!({ "id": id, "shapes": shape, "dx_mm": 1.0 }),
+    );
+}
+
+#[test]
+fn break_apart_makes_one_object_per_letter() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "Hi", json!({}));
+    let before_cut = common::cut_lines(&s);
+    let r = run(&mut s, "object.break_apart", json!({ "ids": [id] }));
+    assert_eq!(r["note"], text::BROKE_TEXT, "{r}");
+    let parts = r["broken"][0]["parts"].as_array().unwrap();
+    // The H, and the stem and dot of the i.
+    assert_eq!(parts.len(), 3, "{r}");
+    let doc = &s.doc().document;
+    for p in parts {
+        let o = doc.get(ObjectId(p.as_u64().unwrap())).unwrap();
+        assert!(o.text.is_none(), "{}", o.name);
+        assert!(o.link_group.is_none() && o.shapes.is_none(), "{}", o.name);
+    }
+    assert!(doc.get(ObjectId(id)).is_none());
+    // The cut stays the same lines.
+    let mut a = before_cut;
+    let mut b = common::cut_lines(&s);
+    let key = |l: &Vec<Point>| (l[0].x.to_bits(), l[0].y.to_bits(), l.len());
+    a.sort_by_key(key);
+    b.sort_by_key(key);
+    assert_eq!(a.len(), b.len());
+
+    // A drawing broken apart has no note.
+    let d2 = dirs();
+    let mut s2 = session(&d2);
+    let two = import_svg(
+        &mut s2,
+        "two",
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="30mm" height="10mm" viewBox="0 0 30 10"><path d="M0 0H10V10H0Z"/><path d="M20 0H30V10H20Z"/></svg>"#,
+    );
+    let r = run(&mut s2, "object.break_apart", json!({ "ids": [two] }));
+    assert!(r.get("note").is_none(), "{r}");
+}
+
+#[test]
+fn reload_and_relink_refuse_text() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "Hi", json!({}));
+    let file = d.out.path().join("square.svg");
+    std::fs::write(&file, SQUARE).unwrap();
+    for (cmd, p) in [
+        ("object.reload", json!({ "ids": [id] })),
+        ("object.relink", json!({ "id": id, "path": file })),
+        ("object.retrace", json!({ "id": id, "settings": {} })),
+    ] {
+        let e = refused_by(&mut s, cmd, p.clone());
+        match &e {
+            CommandError::Refused(why) if why == text::TEXT_NO_FILE => {}
+            _ => panic!("{cmd} {p}: {e:?}"),
+        }
+    }
+    // With items, relink lists the text as failed and goes on.
+    let r = run(
+        &mut s,
+        "object.relink",
+        json!({ "items": [{ "id": id, "path": file }] }),
+    );
+    assert_eq!(
+        r["failed"][0]["reason"],
+        format!("Refused: {}", text::TEXT_NO_FILE),
+        "{r}"
+    );
+    // A group that holds a text and a drawing reloads the drawing and
+    // passes the text by.
+    let square = import_svg(&mut s, "square", SQUARE);
+    let g = run(&mut s, "object.group", json!({ "ids": [id, square] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    run(&mut s, "object.reload", json!({ "ids": [g] }));
+    assert!(s.doc().document.get(ObjectId(id)).unwrap().text.is_some());
+    // A reload of everything passes a text by.
+    let r = run(&mut s, "object.reload", json!({}));
+    assert_eq!(r["reloaded"], json!([]), "{r}");
+}
+
+#[test]
+fn offset_and_copies_take_a_text() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "Hi", json!({}));
+    let r = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [id], "distance_mm": 2.0 }),
+    );
+    let outline = r["created"][0].as_u64().unwrap_or_else(|| panic!("{r}"));
+    let o = state_of(&mut s, outline);
+    assert_eq!(o["kind"], "offset", "{o}");
+    let r = run(&mut s, "object.duplicate", json!({ "ids": [id] }));
+    let copy = r["ids"][0].as_u64().unwrap_or_else(|| panic!("{r}"));
+    let doc = &s.doc().document;
+    assert_eq!(
+        doc.get(ObjectId(copy)).unwrap().text,
+        doc.get(ObjectId(id)).unwrap().text
+    );
+    assert!(doc.get(ObjectId(copy)).unwrap().text.is_some());
+}
+
+#[test]
+fn an_outline_follows_its_text() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "Hi", json!({}));
+    let r = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [id], "distance_mm": 2.0 }),
+    );
+    let outline = r["created"][0].as_u64().unwrap_or_else(|| panic!("{r}"));
+    let geometry = |s: &Session| {
+        s.doc()
+            .document
+            .get(ObjectId(outline))
+            .unwrap()
+            .geometry
+            .clone()
+    };
+    let (x0, _, x1, _) = bounds_of(&mut s, outline);
+    let g0 = geometry(&s);
+
+    // Wider words: a wider outline.
+    set(&mut s, id, json!({ "text": "Hi Hi" }));
+    let g1 = geometry(&s);
+    assert!(!std::sync::Arc::ptr_eq(&g0, &g1));
+    let (a0, _, a1, _) = bounds_of(&mut s, outline);
+    let (t0, _, t1, _) = bounds_of(&mut s, id);
+    assert!(a1 - a0 > x1 - x0 + 5.0, "{a0} {a1} {x0} {x1}");
+    assert!(near(a1 - a0, t1 - t0 + 4.0, 0.1), "{a0} {a1} {t0} {t1}");
+
+    // A resize: the outline grows with the text and keeps its distance.
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [id], "factor": 2.0 }),
+    );
+    assert_eq!(state_of(&mut s, id)["text"]["size_mm"], 20.0);
+    let g2 = geometry(&s);
+    assert!(!std::sync::Arc::ptr_eq(&g1, &g2));
+    let (b0, _, b1, _) = bounds_of(&mut s, outline);
+    let (u0, _, u1, _) = bounds_of(&mut s, id);
+    assert!(near(u1 - u0, 2.0 * (t1 - t0), 1e-3));
+    assert!(near(b1 - b0, u1 - u0 + 4.0, 0.1), "{b0} {b1} {u0} {u1}");
+}
+
+#[test]
+fn a_thin_strip_in_a_text_is_not_told_to_use_edit_shapes() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    // A 2 mm O: its ring is far thinner than the blade can cut well.
+    let id = text(&mut s, "O", json!({ "size_mm": 2.0 }));
+    let all = run(&mut s, "document.check", json!({}));
+    let found: Vec<&Value> = all["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["code"] == "thin_slivers" && i["object_ids"] == json!([id]))
+        .collect();
+    assert!(!found.is_empty(), "{all}");
+    for issue in found {
+        let hint = issue["hint"].as_str().unwrap();
+        assert!(!hint.contains("Edit shapes"), "{hint}");
+    }
+}
