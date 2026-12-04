@@ -596,3 +596,46 @@ fn place_beside_is_dimmed_with_the_reason_when_there_is_no_room() {
     let button = h.get_by_role_and_label(Role::Button, BESIDE);
     assert!(button.accesskit_node().is_disabled());
 }
+
+#[test]
+fn a_reload_of_the_design_does_not_join_what_place_beside_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h) = start(&dir);
+    let base = r#"<rect x="10" y="10" width="60" height="60"/>"#;
+    drop_svg(&mut h, &dir, "design", &page(base));
+    drop_svg(
+        &mut h,
+        &dir,
+        "sticker",
+        &page(r#"<rect x="30" y="30" width="20" height="20"/>"#),
+    );
+    let card = app(&h).ui.prepare.report.clone().expect("a card");
+    assert!(card.beside);
+    let sticker = card.ids[0];
+    // The design's file changes and is read again: the card now also
+    // names the design, but Place beside still moves the sticker alone.
+    std::fs::write(
+        dir.path().join("design.svg"),
+        page(r#"<rect x="10" y="10" width="62" height="60"/>"#),
+    )
+    .unwrap();
+    let doc_id = s.lock().unwrap().doc().id();
+    let design = s.lock().unwrap().doc().document.objects[0].id.0;
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(
+        &ctx,
+        vec![Action::run(
+            doc_id,
+            "object.reload",
+            json!({ "ids": [design] }),
+        )],
+    );
+    wait_for_workers(&mut h);
+    let was = bounds_of(&s, design);
+    let card = app(&h).ui.prepare.report.clone().expect("a card");
+    assert!(card.beside, "the overlap is still there");
+    h.get_by_role_and_label(Role::Button, BESIDE).click();
+    wait_for_workers(&mut h);
+    assert_eq!(bounds_of(&s, design), was, "the design stays");
+    assert!(gap(was, bounds_of(&s, sticker)) >= 5.0 - 1e-6);
+}

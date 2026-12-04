@@ -3256,3 +3256,24 @@ fn place_beside_counts_an_import_on_a_frame_as_overlap() {
     );
     assert!(!beside(&s, &[new]).taken.contains(&frame));
 }
+
+#[test]
+fn place_beside_moves_a_whole_group_with_its_frame() {
+    let d = dirs();
+    let mut s = session(&d);
+    // A group that ignores other objects, with one in a free corner of
+    // its frame: the members stay, the frame is in the way.
+    let (g, ids) = small_group(&mut s, false);
+    let x = rect(&mut s, "x", 62.0, 47.0, 10.0, 10.0);
+    let (frame, members) = snapshot(&s, g, &ids);
+    assert!(overlap(frame, bounds(&s, x)));
+    let steps = undo_len(&s);
+    let out = run(&mut s, "object.place_beside", json!({ "ids": [g] }));
+    assert_eq!(undo_len(&s), steps + 1);
+    let d = moved_alike(&s, g, frame, &members);
+    assert!(d.hypot() > 1.0, "{out}");
+    assert!(close(out["moved_by_mm"][0].as_f64().unwrap(), d.x, 1e-9));
+    assert!(close(out["moved_by_mm"][1].as_f64().unwrap(), d.y, 1e-9));
+    let now = settings(&s, g).frame;
+    assert!(separation(now, bounds(&s, x)) >= 5.0 - 1e-6, "{now:?}");
+}

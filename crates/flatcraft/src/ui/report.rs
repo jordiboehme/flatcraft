@@ -69,9 +69,10 @@ pub struct ImportCard {
     pub beside: bool,
     /// Why [`BESIDE`] is dimmed (no free spot), `None` when it can run.
     pub beside_blocked: Option<&'static str>,
-    /// The card is an import's (not a reload's or a hint's), so it may
-    /// offer [`BESIDE`].
-    offers_beside: bool,
+    /// The objects the import added, which [`BESIDE`] moves (`ids` also
+    /// gets the objects a reload read again); empty for a card that does
+    /// not offer it (a reload's or a hint's).
+    beside_ids: Vec<u64>,
     /// [`ImportCard::beside`] is worked out; until then a card with no
     /// issues does not show.
     decided: bool,
@@ -104,7 +105,11 @@ impl ImportCard {
                 .collect(),
             None => result["id"].as_u64().into_iter().collect(),
         };
-        let offers_beside = offers_beside && !ids.is_empty();
+        let beside_ids = if offers_beside {
+            ids.clone()
+        } else {
+            Vec::new()
+        };
         let (found, issues) = report
             .issues
             .into_iter()
@@ -119,8 +124,8 @@ impl ImportCard {
             issues,
             beside: false,
             beside_blocked: None,
-            offers_beside,
-            decided: !offers_beside,
+            decided: beside_ids.is_empty(),
+            beside_ids,
             key: None,
         };
         (!card.is_empty()).then_some(card)
@@ -192,6 +197,7 @@ impl ImportCard {
         }
         let alive = |id: &u64| snap.objects.iter().any(|o| o.id == *id);
         self.ids.retain(alive);
+        self.beside_ids.retain(alive);
         self.found.retain(|i| i.object_ids.iter().any(alive));
         let ids: Vec<flatcraft_core::document::ObjectId> = self
             .ids
@@ -201,9 +207,9 @@ impl ImportCard {
         let report = report::check(input, Some(&ids));
         self.shapes = report.shapes;
         self.issues = report.issues;
-        if self.offers_beside {
+        if self.beside || !self.beside_ids.is_empty() {
             // Until every new object has its box, ask again next frame.
-            let Some(beside) = beside_view(snap, &self.ids) else {
+            let Some(beside) = beside_view(snap, &self.beside_ids) else {
                 return;
             };
             self.beside = beside.as_ref().is_some_and(|(b, area)| b.needed(*area));
@@ -432,7 +438,7 @@ pub fn import_card(
                         actions.push(Action::run(
                             c.doc_id,
                             "object.place_beside",
-                            json!({ "ids": c.ids }),
+                            json!({ "ids": c.beside_ids }),
                         ));
                     }
                     ui.add_space(metrics::SPACE_4);
