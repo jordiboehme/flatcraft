@@ -2839,3 +2839,141 @@ fn a_group_where_nothing_fits_cuts_nothing_and_says_why() {
         "{e}"
     );
 }
+
+#[test]
+fn an_outline_and_its_source_are_one_unit_by_the_outlines_box() {
+    let d = dirs();
+    let mut s = session(&d);
+    let ids = [
+        rect(&mut s, "a", 200.0, 200.0, 20.0, 10.0),
+        rect(&mut s, "b", 230.0, 200.0, 20.0, 10.0),
+    ];
+    let g = auto(&mut s, &ids, grid(Rect::new(20.0, 20.0, 220.0, 120.0)));
+    let o = offset(&mut s, ids[0], 3.0);
+    assert_eq!(parent(&s, o), Some(g));
+    let units = pass::units(&s.doc().document, ObjectId(g));
+    assert_eq!(units.len(), 2, "{units:?}");
+    let unit = units.iter().find(|u| u.objects.contains(&ObjectId(o)));
+    let unit = unit.expect("the outline is in a unit");
+    assert!(unit.objects.contains(&ObjectId(ids[0])));
+    assert_eq!(unit.children.len(), 2);
+    let (ob, bb) = (bounds(&s, o), bounds(&s, ids[1]));
+    assert!(close(ob.x0, 20.0, 1e-6), "{ob:?}");
+    assert!(close(bb.x0, ob.x1 + 5.0, 1e-6), "{bb:?} after {ob:?}");
+}
+
+#[test]
+fn the_outline_follows_in_the_same_undo_step() {
+    let d = dirs();
+    let mut s = session(&d);
+    let ids = [
+        rect(&mut s, "a", 200.0, 200.0, 20.0, 10.0),
+        rect(&mut s, "b", 230.0, 200.0, 20.0, 10.0),
+    ];
+    let g = auto(&mut s, &ids, grid(Rect::new(20.0, 20.0, 220.0, 120.0)));
+    let o = offset(&mut s, ids[0], 3.0);
+    let steps = undo_len(&s);
+    run(
+        &mut s,
+        "group.set_auto_arrange",
+        json!({ "group_id": g, "frame": { "x": 60.0, "y": 40.0, "w": 200.0, "h": 100.0 } }),
+    );
+    assert_eq!(undo_len(&s), steps + 1);
+    let (ob, ab) = (bounds(&s, o), bounds(&s, ids[0]));
+    assert!(
+        close(ab.x0, 63.0, 1e-4) && close(ab.y0, 43.0, 1e-4),
+        "{ab:?}"
+    );
+    for (got, want) in [
+        (ob.x0, ab.x0 - 3.0),
+        (ob.y0, ab.y0 - 3.0),
+        (ob.x1, ab.x1 + 3.0),
+        (ob.y1, ab.y1 + 3.0),
+    ] {
+        assert!(close(got, want, 0.01), "{ob:?} around {ab:?}");
+    }
+}
+
+#[test]
+fn an_outline_around_the_whole_group_is_no_obstacle() {
+    let d = dirs();
+    let mut s = session(&d);
+    let ids = [
+        rect(&mut s, "a", 200.0, 200.0, 20.0, 10.0),
+        rect(&mut s, "b", 230.0, 200.0, 20.0, 10.0),
+    ];
+    let g = auto(&mut s, &ids, grid(Rect::new(20.0, 20.0, 220.0, 120.0)));
+    let before: Vec<Rect> = ids.iter().map(|id| bounds(&s, *id)).collect();
+    let out = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [g], "distance_mm": 3.0 }),
+    );
+    let o = out["created"][0].as_u64().unwrap();
+    assert_ne!(parent(&s, o), Some(g), "the outline is outside the group");
+    let knife = knife_of(&s);
+    assert!(
+        pass::obstacles(&s.doc().document, ObjectId(g), knife).is_empty(),
+        "an outline of the group's own members is no obstacle"
+    );
+    let units = pass::units(&s.doc().document, ObjectId(g));
+    assert_eq!(units.len(), 2);
+    assert!(units.iter().all(|u| !u.objects.contains(&ObjectId(o))));
+    for (id, b) in ids.iter().zip(before) {
+        assert_eq!(bounds(&s, *id), b, "{id} keeps its place");
+    }
+    assert!(settings(&s, g).overflow.is_empty());
+}
+
+#[test]
+fn an_outline_with_a_source_outside_the_group_is_no_unit() {
+    let d = dirs();
+    let mut s = session(&d);
+    let ids = [
+        rect(&mut s, "a", 200.0, 200.0, 20.0, 10.0),
+        rect(&mut s, "b", 230.0, 200.0, 20.0, 10.0),
+    ];
+    let x = rect(&mut s, "x", 300.0, 200.0, 20.0, 10.0);
+    let g = auto(&mut s, &ids, grid(Rect::new(20.0, 20.0, 220.0, 120.0)));
+    let out = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [ids[0], x], "distance_mm": 3.0, "one_outline": true }),
+    );
+    for o in out["created"].as_array().unwrap() {
+        let o = o.as_u64().unwrap();
+        let units = pass::units(&s.doc().document, ObjectId(g));
+        let in_unit = units.iter().any(|u| u.objects.contains(&ObjectId(o)));
+        let sources = pass::units(&s.doc().document, ObjectId(g)).len();
+        assert_eq!(sources, 2, "the group still has its two members");
+        assert_eq!(parent(&s, o), Some(g), "the outline sits in the group");
+        assert!(!in_unit, "an outline with a source outside is no unit");
+    }
+}
+
+#[test]
+fn a_single_member_group_arranges_its_member_and_goes_with_it() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (g, m) = lone(&mut s);
+    let b = bounds(&s, m);
+    assert!(
+        close(b.x0, 20.0, ROW_EPS) && close(b.y0, 20.0, ROW_EPS),
+        "{b:?}"
+    );
+    run(
+        &mut s,
+        "group.set_auto_arrange",
+        json!({ "group_id": g, "frame": { "x": 100.0, "y": 80.0, "w": 60.0, "h": 40.0 } }),
+    );
+    let b = bounds(&s, m);
+    assert!(
+        close(b.x0, 100.0, ROW_EPS) && close(b.y0, 80.0, ROW_EPS),
+        "{b:?}"
+    );
+    run(&mut s, "object.delete", json!({ "ids": [m] }));
+    assert!(
+        s.doc().document.group_node(ObjectId(g)).is_none(),
+        "the last member took the group with it"
+    );
+}

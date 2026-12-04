@@ -206,8 +206,14 @@ fn run_offset(s: &mut Session, p: OffsetParams, _: Origin) -> Result<Value, Comm
         }
         // A group's outline goes into the group itself, so it never lands
         // in a subgroup (which could then not be offset on its own); an
-        // object's goes where the object is.
-        let parent = if doc.group_node(*unit).is_some() {
+        // object's goes where the object is. An Auto-arrange group does
+        // not place its own outline, so that one goes beside the group.
+        let parent = if doc
+            .group_node(*unit)
+            .is_some_and(|n| n.auto_arrange.is_some())
+        {
+            doc.get(*unit).and_then(|o| o.parent)
+        } else if doc.group_node(*unit).is_some() {
             Some(*unit)
         } else {
             doc.get(*unit).and_then(|o| o.parent)
@@ -315,7 +321,7 @@ command!(
     mutates: true,
     params: OffsetParams,
     run: run_offset,
-    description: "Makes a linked outline at a distance around objects (the window's Offset), in one undo step; the new outlines become the selection. ids are objects or groups; an empty list means the current selection. A group counts as one unit and its objects are the sources (an earlier outline of the same group is left out, so a group can be offset again for layered borders). distance_mm is required, 0.1 to 40 mm; out of range is refused, never clamped. side: outside (default), inside, or both (one ring outside and one inside). corners: round (default) or sharp. fill_holes (default true): holes are left out, so the outline goes only around the outer edge. one_outline (default false): false makes one outline per unit, true one outline around every unit together. cut_original (default false): false leaves the originals uncut while the outline is linked, true cuts them too. Each outline is a new object named \"<name> outline\" (\"Outline N\" for one outline around several units), with the keep mode of its first source, right in front of its frontmost source. A group's outline goes into that group, an object's into the object's group (one outline around several units: the first unit's). An outline follows its sources: when they move, turn, mirror, scale or change, it is made again, until object.detach_offset makes it a plain shape. Refused, and nothing changes, for: no objects, a test pattern, an outline as a source (detach it first, or offset its original with a bigger distance), a picture that is not traced yet, an object with nothing to outline, a distance out of range, and an inside outline that leaves nothing. Returns {created: [id], outlines: [{id, sources: [id], bounds_mm: {x0,y0,x1,y1}, rings (closed lines of the outline), parts_lost (parts with no inside outline)}], report: {shapes, issues} (see document.check)}.",
+    description: "Makes a linked outline at a distance around objects (the window's Offset), in one undo step; the new outlines become the selection. ids are objects or groups; an empty list means the current selection. A group counts as one unit and its objects are the sources (an earlier outline of the same group is left out, so a group can be offset again for layered borders). distance_mm is required, 0.1 to 40 mm; out of range is refused, never clamped. side: outside (default), inside, or both (one ring outside and one inside). corners: round (default) or sharp. fill_holes (default true): holes are left out, so the outline goes only around the outer edge. one_outline (default false): false makes one outline per unit, true one outline around every unit together. cut_original (default false): false leaves the originals uncut while the outline is linked, true cuts them too. Each outline is a new object named \"<name> outline\" (\"Outline N\" for one outline around several units), with the keep mode of its first source, right in front of its frontmost source. A group's outline goes into that group (an Auto-arrange group's goes beside it, because the group does not place it), an object's into the object's group (one outline around several units: the first unit's). An outline follows its sources: when they move, turn, mirror, scale or change, it is made again, until object.detach_offset makes it a plain shape. Refused, and nothing changes, for: no objects, a test pattern, an outline as a source (detach it first, or offset its original with a bigger distance), a picture that is not traced yet, an object with nothing to outline, a distance out of range, and an inside outline that leaves nothing. Returns {created: [id], outlines: [{id, sources: [id], bounds_mm: {x0,y0,x1,y1}, rings (closed lines of the outline), parts_lost (parts with no inside outline)}], report: {shapes, issues} (see document.check)}.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
