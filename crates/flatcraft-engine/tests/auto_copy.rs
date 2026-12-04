@@ -523,11 +523,18 @@ fn two_groups_side_by_side_settle_and_reopen_the_same() {
     for m in members(&s, gb) {
         assert!(!overlap(unit_box(&s, m), fa), "{m}");
     }
-    // Settled: a pass over the same document changes nothing.
+    // Settled: both groups make their copies and arrange again (as after a
+    // knife change), and nothing changes.
+    let counts = (members(&s, ga).len(), members(&s, gb).len());
     let knife = knife_of(&s);
     let doc = &mut s.doc_mut().document;
     let before = doc.clone();
-    pass::run(doc, &before, knife, false);
+    let arranged = pass::run(doc, &before, knife, true);
+    assert!(arranged.contains(&ObjectId(ga)) && arranged.contains(&ObjectId(gb)));
+    let ids = |d: &flatcraft_core::document::Document| -> Vec<ObjectId> {
+        d.objects.iter().map(|o| o.id).collect()
+    };
+    assert_eq!(ids(doc), ids(&before), "no copy came or went");
     let moved: Vec<_> = doc
         .objects
         .iter()
@@ -536,8 +543,7 @@ fn two_groups_side_by_side_settle_and_reopen_the_same() {
         .map(|(o, _)| o.id)
         .collect();
     assert!(moved.is_empty(), "{moved:?}");
-    assert_eq!(doc.objects.len(), before.objects.len());
-    let counts = (members(&s, ga).len(), members(&s, gb).len());
+    assert_eq!((members(&s, ga).len(), members(&s, gb).len()), counts);
     let path = d.out.path().join("two.flatcraft");
     run(&mut s, "project.save", json!({ "path": path }));
     let mut fresh = session(&d);
