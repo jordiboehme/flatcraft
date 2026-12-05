@@ -557,24 +557,58 @@ mod tests {
     }
 
     #[test]
-    fn a_sans_l_keeps_its_full_length() {
+    fn a_sans_l_bends_into_its_foot() {
         // Plex's "l": a stem 128 wide (x 74 to 202) whose bottom left is
-        // a round corner of radius 128 about (202, 126), with a foot to
-        // the right. A pen as wide as the stem fits that corner only with
-        // its centre at y 126 or above, on the stem's middle (x 138): the
-        // line runs down to there, whatever the trim (nothing at the foot
-        // is a spur the trim takes).
+        // a round corner, with a foot to the right: x 202 to 271, y 0 to
+        // 102. The foot is thinner than the stem (half width 51, not 64),
+        // so its line stops half the foot's own stroke short of its tip,
+        // at about (220, 51), whatever the trim (nothing at the foot is a
+        // spur the trim takes). It used to stop up the stem at y 110, as
+        // no point of the foot is 64 from its edge.
         let face = semibold();
         let line = |trim| lines_of(centre_line(&face, gid(&face, 'l'), trim, cap_units(&face)));
         let auto = line(Trim::Auto);
         assert_eq!(auto, line(Trim::Percent(1.0)));
         assert_eq!(auto.len(), 1, "{auto:?}");
         let b = ink(&face, 'l');
-        let lo = auto[0].iter().map(|p| p[1]).fold(f64::MAX, f64::min);
-        let hi = auto[0].iter().map(|p| p[1]).fold(f64::MIN, f64::max);
+        let l = &auto[0];
+        let lo = l.iter().map(|p| p[1]).fold(f64::MAX, f64::min);
+        let hi = l.iter().map(|p| p[1]).fold(f64::MIN, f64::max);
         // Within a sixth of the stem (the pen end's step and tolerance).
-        assert!((lo - 126.0).abs() < 128.0 / 6.0, "{lo} {auto:?}");
-        assert!((hi - (b.y1 - 64.0)).abs() < 128.0 / 6.0, "{hi} {auto:?}");
+        let tol = 128.0 / 6.0;
+        assert!((lo - 51.0).abs() < tol, "{lo} {auto:?}");
+        assert!((hi - (b.y1 - 64.0)).abs() < tol, "{hi} {auto:?}");
+        let foot = if l[0][1] < l[l.len() - 1][1] {
+            l[0]
+        } else {
+            l[l.len() - 1]
+        };
+        assert!(
+            (foot[0] - 220.0).abs() < tol && (foot[1] - 51.0).abs() < tol,
+            "{foot:?} {auto:?}"
+        );
+    }
+
+    #[test]
+    fn a_bold_i_is_one_straight_stem_with_auto() {
+        // Plex SemiBold's "I" has slab serifs. The pixel chain of one of
+        // them runs off into its outer corner, which makes it longer than
+        // the trim, though it reaches no farther past the stem than the
+        // others: all four go, and the line is the stem alone.
+        let face = semibold();
+        let lines = lines_of(centre_line(
+            &face,
+            gid(&face, 'I'),
+            Trim::Auto,
+            cap_units(&face),
+        ));
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let xs = crossings(&face, 'I', 349.0);
+        assert_eq!(xs.len(), 2, "{xs:?}");
+        let (mid, stem) = ((xs[0] + xs[1]) / 2.0, xs[1] - xs[0]);
+        for p in &lines[0] {
+            assert!((p[0] - mid).abs() < stem / 12.0, "{p:?} {mid}");
+        }
     }
 
     #[test]

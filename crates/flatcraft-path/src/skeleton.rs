@@ -28,9 +28,12 @@
 //!    to a free end shorter than `prune_mm` (the corners of a blunt end,
 //!    pixel noise along an edge) is taken away in the same round, except
 //!    that a junction never loses all its branches (the longest of them
-//!    stays). Then the two branches at every junction left with two are
-//!    joined into one, and a junction left with one is a free end. The
-//!    rounds stop when no spur is left.
+//!    stays). For a pen line a spur also goes when the shape reaches only
+//!    a little past the junction's disc along it (a chain that wanders
+//!    into a corner is long, but reaches no farther). Then the two
+//!    branches at every junction left with two are joined into one, and
+//!    a junction left with one is a free end. The rounds stop when no
+//!    spur is left.
 //! 5. Each pixel point of a branch is moved to the middle between the two
 //!    edges across it (a ray each way, at right angles to the branch),
 //!    except near a junction, where "across" means nothing. The points are
@@ -40,7 +43,9 @@
 //!    straight to the edge, so the line reaches the tip of an arm or the
 //!    mouth where a neck meets a wider part (a knife). Without, the line
 //!    stops where a pen as wide as the stroke still stays inside the
-//!    shape, half a stroke short of the tip, and the bent bit goes.
+//!    shape, half a stroke short of the tip, and the bent bit goes; a
+//!    stroke that ends thinner than the rest (the foot of an "l") stops
+//!    half its own width short of its tip.
 //!    For a pen line (`pen`) every junction then moves onto the straight
 //!    run through it, so a stem stays straight where a bar meets it.
 //!
@@ -258,7 +263,7 @@ pub fn skeleton<R: AsRef<[[f64; 2]]>>(
     }
     grid.thin();
     let mut graph = Graph::of(&grid);
-    graph.prune(options.prune_mm);
+    graph.prune(options.prune_mm, &grid, options.pen);
     Ok(graph.finish(&grid, &edge, options))
 }
 
@@ -869,6 +874,30 @@ impl Graph {
             .sum()
     }
 
+    /// How far the shape reaches along branch `b` past the disc of its
+    /// junction `at`: the farthest any pixel's disc reaches, counted along
+    /// the branch from the junction, less the junction's own depth.
+    fn reach(&self, at: usize, b: &PixelBranch, grid: &Raster) -> f64 {
+        let disc = self.nodes[at]
+            .pixels
+            .iter()
+            .map(|&q| grid.pixels[q].dist)
+            .fold(0.0, f64::max);
+        let mut chain: Vec<usize> = b.pixels.clone();
+        if b.b == at {
+            chain.reverse();
+        }
+        let (mut run, mut far) = (0.0, 0.0f64);
+        for (k, &q) in chain.iter().enumerate() {
+            if k > 0 {
+                let (p, r) = (self.at[chain[k - 1]], self.at[q]);
+                run += (r[0] - p[0]).hypot(r[1] - p[1]);
+            }
+            far = far.max(run + grid.pixels[q].dist);
+        }
+        far - disc
+    }
+
     /// How many live branch ends meet at each node.
     fn degrees(&self) -> Vec<usize> {
         let mut d = vec![0; self.nodes.len()];
@@ -884,7 +913,14 @@ impl Graph {
     /// changes. All spurs at a junction go in the same round (the two
     /// corners of a blunt end), but never every branch of one: the
     /// longest of them stays.
-    fn prune(&mut self, prune: f64) {
+    ///
+    /// With `beyond` (a pen line) a spur also goes when the shape reaches
+    /// less than [`REACH_SHARE`] of `prune` past the junction's disc along
+    /// it ([`Graph::reach`]). The pixel chain of a short arm may wander off
+    /// into a corner of its blunt end, and that bend counts in its length
+    /// but not in its reach: so the two serifs of an "I" go alike, where
+    /// the one whose chain ran into the corner stayed by its length.
+    fn prune(&mut self, prune: f64, grid: &Raster, beyond: bool) {
         loop {
             let deg = self.degrees();
             let mut by_node: HashMap<usize, Vec<(f64, usize)>> = HashMap::new();
@@ -901,7 +937,7 @@ impl Graph {
                     continue;
                 };
                 let len = self.length(b);
-                if len < prune {
+                if len < prune || (beyond && self.reach(at, b, grid) < REACH_SHARE * prune) {
                     by_node.entry(at).or_default().push((len, k));
                 }
             }
@@ -1351,19 +1387,54 @@ fn middle_depth(run: &[usize], grid: &Raster) -> f64 {
 /// a pen as wide as the stroke stays inside the shape: the first point,
 /// walking back in steps of half a pixel, at least `half` (less a quarter
 /// pixel) from every edge. At most half the line.
+///
+/// A stroke can end thinner than `half` (the middle depth of its half of
+/// the branch): the foot of an "l" or the hook of a "J" beside a thicker
+/// stem. No point there is `half` deep, so the walk would climb back to
+/// the stem and leave the foot out. The end also stops at the first point
+/// at least [`PLATEAU_FLOOR`] of `half` deep that is as deep as any point
+/// within [`PLATEAU_PIXELS`] further back: there the edges beside the line
+/// are nearer than the tip, so it is half the stroke's own width short of
+/// it. Along a narrow point the depth keeps growing, and the walk goes on
+/// to `half` as before.
 fn pen_end(points: &[[f64; 2]], at_start: bool, half: f64, edge: &SegmentGrid, size: f64) -> f64 {
     let total = polyline_length(points);
     let step = size / 2.0;
+    let depth = |back: f64| {
+        let p = point_at(points, if at_start { back } else { total - back });
+        edge.nearest(Point::new(p[0], p[1]), |_| true, 0.0, f64::INFINITY)
+    };
+    let ahead = (PLATEAU_PIXELS * 2.0).ceil() as usize;
     let mut back = 0.0;
     while back < total / 2.0 {
-        let p = point_at(points, if at_start { back } else { total - back });
-        if edge.nearest(Point::new(p[0], p[1]), |_| true, 0.0, f64::INFINITY) >= half - size / 4.0 {
+        let d = depth(back);
+        if d >= half - size / 4.0 {
+            return back;
+        }
+        if d >= PLATEAU_FLOOR * half
+            && (1..=ahead).all(|k| depth(back + k as f64 * step) <= d + size / 8.0)
+        {
             return back;
         }
         back += step;
     }
     total / 2.0
 }
+
+/// The share of `prune_mm` a pen line's spur must reach past its
+/// junction's disc to stay (see `Graph::prune`). Plex: a serif of the bold
+/// "I" reaches 2.2 half strokes, the stem of the "k" below its arms 2.9,
+/// the crossbar of the "t" 2.8; the old rule of 3 half strokes of length
+/// stays as well.
+const REACH_SHARE: f64 = 2.5 / 3.0;
+
+/// How far back (pixels) a pen end in a thinner stroke looks for a deeper
+/// point (see [`pen_end`]): less than the foot of an "l" is long.
+const PLATEAU_PIXELS: f64 = 2.0;
+
+/// How deep, as a share of the branch's half width, a thinner stroke must
+/// be for its own end to count (see [`pen_end`]).
+const PLATEAU_FLOOR: f64 = 0.5;
 
 /// Takes `from_start` off the start of the polyline `points` and
 /// `from_end` off its end, measured along it. A line too short for both
@@ -1625,6 +1696,42 @@ mod tests {
                 "{tip:?} {ends:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_pen_line_ends_in_a_thinner_foot() {
+        // An "L" stroke: a stem 2 wide (x 0 to 2) and a foot 1.4 thick
+        // (y 0 to 1.4) out to x 4. Most of the branch is stem, half width
+        // 1, but no point of the foot is that deep: the line must still
+        // run into the foot and stop half the foot's stroke short of its
+        // tip, at (3.3, 0.7), not back up the stem.
+        let l = [vec![
+            [0.0, 0.0],
+            [4.0, 0.0],
+            [4.0, 1.4],
+            [2.0, 1.4],
+            [2.0, 20.0],
+            [0.0, 20.0],
+        ]];
+        let o = SkeletonOptions {
+            extend_ends: false,
+            pen: true,
+            pixels_per_width: 32.0,
+            ..SkeletonOptions::new(1.5)
+        };
+        let s = skeleton(&l, &o).unwrap();
+        let lines = s.joined();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let line = &lines[0];
+        let foot = if line[0][1] < line[line.len() - 1][1] {
+            line[0]
+        } else {
+            line[line.len() - 1]
+        };
+        assert!(
+            (foot[0] - 3.3).abs() < 0.25 && (foot[1] - 0.7).abs() < 0.1,
+            "{foot:?} {line:?}"
+        );
     }
 
     #[test]
