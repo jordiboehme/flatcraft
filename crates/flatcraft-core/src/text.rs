@@ -117,13 +117,10 @@ pub struct Text {
     pub baseline: [f64; 2],
     /// The characters the font has no letter for, each once, in order of
     /// first use.
-    #[serde(default)]
     pub missing_chars: Vec<char>,
     /// How many letters are too wide for a centre line.
-    #[serde(default)]
     pub wide_letters: u32,
     /// True when the font is a single-line pen font.
-    #[serde(default)]
     pub single_line: bool,
 }
 
@@ -284,16 +281,15 @@ mod tests {
         let back: Text = serde_json::from_value(json).unwrap();
         assert_eq!(back, t);
 
-        // The findings are optional in a file.
-        let mut json = serde_json::to_value(&t).unwrap();
-        let o = json.as_object_mut().unwrap();
-        o.remove("missing_chars");
-        o.remove("wide_letters");
-        o.remove("single_line");
-        let back: Text = serde_json::from_value(json).unwrap();
-        assert!(back.missing_chars.is_empty());
-        assert_eq!(back.wide_letters, 0);
-        assert!(!back.single_line);
+        // The findings are always written, and a file needs them (no
+        // compatibility before the first release).
+        let json = serde_json::to_value(&t).unwrap();
+        for key in ["missing_chars", "wide_letters", "single_line"] {
+            assert!(json.get(key).is_some(), "{key} in {json}");
+            let mut without = json.clone();
+            without.as_object_mut().unwrap().remove(key);
+            assert!(serde_json::from_value::<Text>(without).is_err(), "{key}");
+        }
 
         assert!(serde_json::from_value::<Trim>(serde_json::json!("none")).is_err());
     }
