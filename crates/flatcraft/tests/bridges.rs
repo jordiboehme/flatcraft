@@ -983,3 +983,277 @@ fn a_shown_bridge_draws_its_band_and_a_hidden_one_nothing() {
     assert!(filled(&h).is_empty());
     assert!(!dashed(&h), "a hidden bridge draws no outline");
 }
+
+// ---------------------------------------------------------------- Auto bridges
+
+use egui::accesskit::Toggled;
+use flatcraft::ui::arrange::PanelKind;
+use flatcraft::ui::offset_preview::WORKING;
+
+/// "BOOK" from plain paths, 69 x 20 mm, letters 20 mm tall with 3 mm
+/// strokes: the B has two counters and each O one, so 4 islands. The
+/// engine's bridge tests use the same file.
+const BOOK: &str = include_str!("../../flatcraft-engine/tests/fixtures/book.svg");
+
+/// BOOK on copy paper (no backing sheet), its box's top-left at 20,20,
+/// kept as `keep` (none: as imported).
+fn book(dir: &tempfile::TempDir, s: &SharedSession, keep: Option<&str>) -> u64 {
+    run(s, "job.set_material", json!({ "id": "copy-paper" }));
+    let path = dir.path().join("book.svg");
+    std::fs::write(&path, BOOK).unwrap();
+    let id = import_file(s, &path);
+    run(
+        s,
+        "object.move",
+        json!({ "ids": [id], "x_mm": 20.0, "y_mm": 20.0 }),
+    );
+    if let Some(keep) = keep {
+        run(s, "object.set_keep", json!({ "ids": [id], "keep": keep }));
+    }
+    id
+}
+
+/// BOOK kept as a stencil and selected, in the rig.
+fn book_rig(dir: &tempfile::TempDir) -> (SharedSession, AppHarness, u64) {
+    let s = session(dir);
+    let b = book(dir, &s, Some("stencil"));
+    select(&s, &[b]);
+    let (mut h, _) = rig(dir, s.clone());
+    wait_until(&mut h, landing);
+    (s, h, b)
+}
+
+/// A click on the chevron of the Bridge split button, then the preview.
+fn open_auto(h: &mut AppHarness) {
+    h.get_by_role_and_label(Role::Button, "Auto bridges")
+        .click();
+    h.run_plan();
+    wait_until(h, landing);
+}
+
+/// The bands the preview paints: one mesh each, filled in the accent.
+fn accent_bands(h: &AppHarness) -> usize {
+    let accent = app(h).tokens.accent_prepare;
+    painted(h)
+        .iter()
+        .filter(|s| match s {
+            egui::Shape::Mesh(m) => {
+                !m.vertices.is_empty() && m.vertices.iter().all(|x| x.color == accent)
+            }
+            _ => false,
+        })
+        .count()
+}
+
+fn says(h: &AppHarness, text: &str) -> bool {
+    painted_texts(h).iter().any(|t| t == text)
+}
+
+fn auto_open(h: &AppHarness) -> bool {
+    app(h)
+        .ui
+        .prepare
+        .panel
+        .as_ref()
+        .is_some_and(|p| p.kind == PanelKind::AutoBridges)
+}
+
+#[test]
+fn the_chevron_opens_auto_bridges_with_a_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, _) = book_rig(&dir);
+    open_auto(&mut h);
+    assert!(auto_open(&h));
+    for label in [
+        "Width",
+        "Direction",
+        "Bridges per island",
+        "Join separate pieces",
+    ] {
+        h.get_by_label(label);
+    }
+    assert_eq!(accent_bands(&h), 8);
+    assert!(says(&h, "Holds 4 islands with 8 bridges."));
+    assert!(bridges(&s).is_empty(), "a preview changes nothing");
+}
+
+#[test]
+fn one_per_island_changes_the_preview() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _) = book_rig(&dir);
+    open_auto(&mut h);
+    values(&mut h).set("object.auto_bridges", "per_island", 1);
+    h.run_plan();
+    wait_until(&mut h, landing);
+    assert_eq!(accent_bands(&h), 4);
+    assert!(says(&h, "Holds 4 islands with 4 bridges."));
+}
+
+#[test]
+fn ok_adds_the_bridges_in_one_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, _) = book_rig(&dir);
+    open_auto(&mut h);
+    let before = undo_len(&s);
+    click_ok(&mut h);
+    let made = bridges(&s);
+    assert_eq!(made.len(), 8, "{made:?}");
+    let g = s.lock().unwrap();
+    for (id, _, _) in &made {
+        let o = g
+            .doc()
+            .document
+            .get(flatcraft_core::document::ObjectId(*id));
+        assert!(o.and_then(|o| o.bridge.as_ref()).unwrap().auto, "{id}");
+    }
+    drop(g);
+    assert_eq!(undo_len(&s), before + 1);
+    assert!(app(&h).ui.prepare.panel.is_none(), "OK closes the card");
+}
+
+#[test]
+fn replace_shows_only_when_there_are_auto_bridges() {
+    let dir = tempfile::tempdir().unwrap();
+    let (s, mut h, b) = book_rig(&dir);
+    open_auto(&mut h);
+    assert!(h.query_by_label_contains("Replace the").is_none());
+    click_ok(&mut h);
+    select(&s, &[b]);
+    h.run_plan();
+    open_auto(&mut h);
+    let row = h.get_by_label("Replace the 8 bridges Auto bridges made before");
+    assert_eq!(row.accesskit_node().toggled(), Some(Toggled::True));
+    // The preview puts the 8 new ones where the 8 old ones go.
+    assert!(says(&h, "Holds 4 islands with 8 bridges."));
+}
+
+#[test]
+fn join_separate_pieces_starts_on_for_pieces() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let path = dir.path().join("o.svg");
+    std::fs::write(&path, O_RING).unwrap();
+    let ids: Vec<u64> = (0..3)
+        .map(|k| {
+            let id = import_file(&s, &path);
+            let x = 30.0 + 25.0 * f64::from(k);
+            run(
+                &s,
+                "object.move",
+                json!({ "ids": [id], "x_mm": x, "y_mm": 50.0 }),
+            );
+            run(
+                &s,
+                "object.set_keep",
+                json!({ "ids": [id], "keep": "pieces" }),
+            );
+            id
+        })
+        .collect();
+    select(&s, &ids);
+    let (mut h, _) = rig(&dir, s.clone());
+    open_auto(&mut h);
+    let join = |h: &AppHarness| {
+        app(h)
+            .ui
+            .prepare
+            .panel
+            .as_ref()
+            .unwrap()
+            .card
+            .bool("object.auto_bridges", "join_pieces")
+    };
+    assert_eq!(join(&h), Some(true), "Pieces: on");
+    h.get_by_role_and_label(Role::Button, &cancel_name())
+        .click();
+    h.run_plan();
+    run(
+        &s,
+        "object.set_keep",
+        json!({ "ids": [ids[0]], "keep": "stencil" }),
+    );
+    select(&s, &[ids[0]]);
+    h.run_plan();
+    open_auto(&mut h);
+    assert_eq!(join(&h), Some(false), "a Stencil: off");
+}
+
+#[test]
+fn the_preview_never_builds_in_a_frame() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let (_s, mut h, _) = book_rig(&dir);
+    let go = Arc::new(AtomicBool::new(false));
+    let gate = go.clone();
+    app_mut(&mut h)
+        .ui
+        .prepare
+        .bridge_preview
+        .set_planner(move |input, ids, settings, replace| {
+            while !gate.load(Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            flatcraft_engine::bridge::auto::plan(input, ids, settings, replace)
+        });
+    // `run_plan` waits for the preview: frames are stepped by hand here.
+    h.get_by_role_and_label(Role::Button, "Auto bridges")
+        .click();
+    for _ in 0..3 {
+        h.step();
+    }
+    assert!(auto_open(&h));
+    assert!(app(&h).ui.prepare.bridge_preview.busy());
+    assert!(says(&h, WORKING), "{:?}", painted_texts(&h));
+    assert_eq!(accent_bands(&h), 0, "nothing to show yet");
+    let ok = h.get_by_role_and_label(Role::Button, "OK");
+    assert!(
+        ok.accesskit_node().is_disabled(),
+        "OK waits for the preview"
+    );
+    go.store(true, Ordering::SeqCst);
+    wait_until(&mut h, landing);
+    assert!(!says(&h, WORKING));
+    assert_eq!(accent_bands(&h), 8);
+}
+
+#[test]
+fn the_stencil_card_offers_add_bridges_and_auto_bridges() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let b = book(&dir, &s, None);
+    select(&s, &[b]);
+    let (mut h, _) = rig(&dir, s.clone());
+    h.get_by_role_and_label(Role::ComboBox, "Keep").click();
+    h.run_plan();
+    h.get_by_label("Stencil").click();
+    h.run_plan();
+    wait_until(&mut h, landing);
+    let card = app(&h).ui.prepare.report.as_ref().expect("the hint card");
+    assert_eq!(card.header, "Parts that fall out");
+    assert!(
+        card.all()
+            .iter()
+            .any(|i| i.code == flatcraft_engine::report::Code::FloatingIslands)
+    );
+    // "Auto bridges..." selects BOOK and opens the card on it.
+    select_none(&s);
+    h.run_plan();
+    h.get_by_role_and_label(Role::Button, "Auto bridges...")
+        .click();
+    h.run_plan();
+    wait_until(&mut h, landing);
+    assert!(auto_open(&h));
+    assert_eq!(
+        app(&h).ui.prepare.panel.as_ref().unwrap().selection,
+        [b].into()
+    );
+    h.get_by_role_and_label(Role::Button, &cancel_name())
+        .click();
+    h.run_plan();
+    // "Add bridges" runs object.auto_bridges.
+    h.get_by_role_and_label(Role::Button, "Add bridges").click();
+    h.run_plan();
+    wait_until(&mut h, landing);
+    assert_eq!(bridges(&s).len(), 8);
+}

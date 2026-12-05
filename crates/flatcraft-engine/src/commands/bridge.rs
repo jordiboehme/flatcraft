@@ -481,12 +481,20 @@ pub struct AutoBridgesParams {
 /// copies take the bridges of their source.
 fn auto_chosen(s: &Session, ids: &[u64]) -> Result<Vec<ObjectId>, CommandError> {
     let st = s.doc();
-    let doc = &st.document;
     let given: Vec<u64> = if ids.is_empty() {
         st.selection.iter().map(|i| i.0).collect()
     } else {
         ids.to_vec()
     };
+    auto_chosen_in(&st.document, &given)
+}
+
+/// The objects `object.auto_bridges` works on for the objects (or
+/// groups) `given`, with nothing given every visible object: bridges and
+/// the objects of the copies of an Auto-copy group are left out. The
+/// window's preview asks here too, so it holds the same islands as the
+/// command.
+pub fn auto_chosen_in(doc: &Document, given: &[u64]) -> Result<Vec<ObjectId>, CommandError> {
     let all = if given.is_empty() {
         doc.objects
             .iter()
@@ -494,7 +502,7 @@ fn auto_chosen(s: &Session, ids: &[u64]) -> Result<Vec<ObjectId>, CommandError> 
             .map(|o| o.id)
             .collect()
     } else {
-        super::expand_ids(doc, &given)?
+        super::expand_ids(doc, given)?
     };
     let tree = doc.tree();
     Ok(all

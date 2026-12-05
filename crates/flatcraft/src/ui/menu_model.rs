@@ -668,6 +668,7 @@ fn file_menu(inp: &MenuInput) -> Sub {
                 tool_item("text", inp),
                 tool_item("test_pattern", inp),
                 tool_item("bridge", inp),
+                tool_item("bridge.auto", inp),
                 item(
                     Cmd::SendToFile,
                     send_title,

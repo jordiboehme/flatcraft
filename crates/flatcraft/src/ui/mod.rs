@@ -360,6 +360,12 @@ pub enum Action {
         doc_id: u64,
         ids: Vec<u64>,
     },
+    /// Select these objects and open the Auto bridges card on them (an
+    /// issue's "Auto bridges...").
+    OpenAutoBridges {
+        doc_id: u64,
+        ids: Vec<u64>,
+    },
     /// Ask for a file and import it into this document.
     Import {
         doc_id: u64,
@@ -1915,12 +1921,29 @@ impl FlatCraftApp {
             return;
         }
         p.stencil_told.extend(ids.iter().map(|id| key(*id)));
+        // A Pieces object with a piece inside a hole has a part that
+        // falls out too: the title names the keep modes it found.
+        use flatcraft_core::document::KeepMode;
+        let keeps: Vec<KeepMode> = ask
+            .input
+            .objects
+            .iter()
+            .filter(|o| ids.contains(&o.id.0))
+            .map(|o| o.keep)
+            .collect();
+        let title = if keeps.iter().all(|k| *k == KeepMode::Pieces) {
+            "Keep is Pieces"
+        } else if keeps.iter().all(|k| *k == KeepMode::Stencil) {
+            "Keep is Stencil"
+        } else {
+            "Keep is Stencil or Pieces"
+        };
         let result = serde_json::json!({
             "ids": ids,
             "report": flatcraft_engine::report::Report { shapes: found.shapes, issues }.to_json(),
         });
-        p.report = report::ImportCard::from_result(doc_id, "Keep is Stencil".into(), &result)
-            .map(|c| c.with_header("Stencil on paper"));
+        p.report = report::ImportCard::from_result(doc_id, title.into(), &result)
+            .map(|c| c.with_header("Parts that fall out"));
     }
 
     /// Updates what Prepare shows after a command ran.
@@ -2398,6 +2421,15 @@ impl FlatCraftApp {
                 {
                     self.ui.workspace = Workspace::Prepare;
                     self.ui.prepare.center_on = Some(ids);
+                }
+            }
+            Action::OpenAutoBridges { doc_id, ids } => {
+                if self
+                    .run_on(doc_id, "object.select", json!({ "ids": ids }))
+                    .is_some()
+                {
+                    self.ui.workspace = Workspace::Prepare;
+                    self.ui.prepare.open_card = Some((doc_id, arrange::PanelKind::AutoBridges));
                 }
             }
             Action::Dropped(paths) => {
@@ -3885,8 +3917,17 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         && (app.ui.prepare.show_kept_waste || app.ui.prepare.keep_pick.is_some())
         && app.ui.prepare.drag.is_none()
         && app.ui.prepare.nudge.is_none();
+    // The Auto bridges card's preview plans from the job input.
+    let auto_bridges = workspace == Workspace::Prepare
+        && app
+            .ui
+            .prepare
+            .panel
+            .as_ref()
+            .is_some_and(|p| p.kind == arrange::PanelKind::AutoBridges);
     let wants_job = workspace == Workspace::Cut
         || kept_overlay
+        || auto_bridges
         || app.ui.show_debug
         || app.ui.troubleshoot.open
         || rail_dot
@@ -3902,15 +3943,16 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     if let Some((ask, found)) = app.ui.prepare.stencil_check.poll(&ctx) {
         app.stencil_found(&ask, found);
     }
-    if let Some((doc, rev, input)) = app.ui.prepare.bridge_preview.poll(&ctx) {
+    for (doc, rev, input) in app.ui.prepare.bridge_preview.poll(&ctx) {
         lock(&app.session).offer_cut_geometry(doc, rev, &input);
     }
-    // A job that waits is dropped when the Offset card is closed.
-    if !matches!(
-        app.ui.prepare.panel.as_ref().map(|p| p.kind),
-        Some(arrange::PanelKind::Offset)
-    ) {
+    // A job that waits is dropped when its card is closed.
+    let card = app.ui.prepare.panel.as_ref().map(|p| p.kind);
+    if card != Some(arrange::PanelKind::Offset) {
         app.ui.prepare.offset_preview.drop_waiting();
+    }
+    if card != Some(arrange::PanelKind::AutoBridges) {
+        app.ui.prepare.bridge_preview.drop_waiting();
     }
     app.ui.prepare.offset_preview.poll();
     if snap.is_none() {
@@ -4039,7 +4081,13 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     app_bar::show(ui, app, &mut actions);
     if let (Some(snap), Workspace::Prepare) = (&snap, workspace) {
         // Before the ribbon draws: its Settings panel toggle needs to know
-        // whether a tool card holds the panel open.
+        // whether a tool card holds the panel open. A card asked for in
+        // the last frame opens now, on the selection made for it.
+        if let Some((doc_id, kind)) = app.ui.prepare.open_card.take()
+            && doc_id == snap.doc_id
+        {
+            arrange::open(&mut app.ui.prepare, snap, kind);
+        }
         arrange::keep_or_close(&mut app.ui.prepare, snap);
         app.ui.prepare.panels.card_open = app.ui.prepare.panel.is_some();
     }

@@ -1552,9 +1552,7 @@ impl Tool {
             Act::Export => push(actions, Action::ExportDialog { doc_id }),
             Act::Text => super::text_edit::start_tool(st),
             Act::Bridge => super::bridge_tool::start(st),
-            // Its card opens here once it is built; until then the
-            // chevron does nothing.
-            Act::AutoBridges => {}
+            Act::AutoBridges => arrange::open(st, snap, PanelKind::AutoBridges),
             Act::TestPattern => push(
                 actions,
                 Action::run(
@@ -2542,6 +2540,31 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
         "arrange.auto",
         "allow_turning",
         "Lets Arrange once turn objects by 90 degrees when that saves material. Leave it off for material with a direction: wood grain, glitter, brushed metal, or patterned or printed vinyl, where a turned piece would look different from its neighbours.",
+    ),
+    (
+        "object.auto_bridges",
+        "width_mm",
+        "How wide each new bridge is. Wider holds better, narrower hides better. 2 mm suits paper and card.",
+    ),
+    (
+        "object.auto_bridges",
+        "direction",
+        "Which way the bridges run. Shortest takes the shortest way across the cut. Horizontal and Vertical run straight across or down, through the middle of each part, for a tidy stencil look.",
+    ),
+    (
+        "object.auto_bridges",
+        "per_island",
+        "How many bridges hold each part that would fall out. 1 is enough to keep it, 2 (on opposite sides) keeps it flat and steady when you paint over the stencil.",
+    ),
+    (
+        "object.auto_bridges",
+        "join_pieces",
+        "Treats separate pieces as parts to hold too: every piece but the largest gets bridged to the rest, so cut-out letters come off the mat as one word. Starts on when every selected object is kept as Pieces.",
+    ),
+    (
+        "object.auto_bridges",
+        "replace",
+        "Deletes the bridges Auto bridges made before on these objects and puts the new ones in their place. Bridges you drew or changed by hand always stay. Turn it off to add the new ones next to the old.",
     ),
     (
         "group.auto_arrange",

@@ -19,6 +19,10 @@ use super::groups::card;
 use super::prepare::Snapshot;
 use super::theme::Tokens;
 
+/// The button beside the fix of parts that fall out: the Auto bridges
+/// card on them, to choose the bridges with a preview.
+pub const AUTO_BRIDGES: &str = "Auto bridges...";
+
 /// The card of the "Show me" button.
 pub const SHOW_ME_HINT: &str =
     "Selects the object and moves the view to it, so you can see what this is about.";
@@ -54,8 +58,8 @@ pub const CARD_WIDTH: f32 = 360.0;
 #[derive(Debug, Clone)]
 pub struct ImportCard {
     pub doc_id: u64,
-    /// The card's heading: "Import report", "Reload report" or "Stencil
-    /// on paper", what the card is about.
+    /// The card's heading: "Import report", "Reload report" or "Parts
+    /// that fall out", what the card is about.
     pub header: String,
     /// "Imported 'logo'" or "Imported 3 files".
     pub title: String,
@@ -445,7 +449,10 @@ fn issue_rows(
                     );
                 }
                 let wants_show = show_me && !issue.object_ids.is_empty();
-                if issue.fixes.is_empty() && !wants_show {
+                // Parts that fall out can be bridged by hand on the card,
+                // also before the worker found the fix.
+                let auto = issue.code == report::Code::FloatingIslands;
+                if issue.fixes.is_empty() && !wants_show && !auto {
                     return;
                 }
                 ui.horizontal_wrapped(|ui| {
@@ -457,6 +464,23 @@ fn issue_rows(
                         card(&r, &fix.label, &fix.description, None, false);
                         if r.clicked() {
                             actions.push(action);
+                            clicked = true;
+                        }
+                    }
+                    if auto {
+                        let r = ui.button(AUTO_BRIDGES);
+                        card(
+                            &r,
+                            AUTO_BRIDGES,
+                            super::bridge_tool::AUTO_BRIDGES_CARD,
+                            None,
+                            false,
+                        );
+                        if r.clicked() {
+                            actions.push(Action::OpenAutoBridges {
+                                doc_id,
+                                ids: issue.object_ids.clone(),
+                            });
                             clicked = true;
                         }
                     }

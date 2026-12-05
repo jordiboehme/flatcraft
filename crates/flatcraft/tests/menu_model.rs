@@ -133,6 +133,7 @@ fn the_menus_and_their_items_come_in_order() {
             "Text",
             "Test pattern",
             "Bridge",
+            "Auto bridges...",
             "Send to File Output",
             "Cut Selected Only"
         ]
@@ -658,12 +659,9 @@ fn ids_are_unique_and_parse_back() {
 /// The actions the menu lists (the one-click Arrange once and the Debug
 /// panel stay in the ribbon; Export is File > Export..., its own item).
 fn in_menu(t: &tools::Tool) -> bool {
-    // The clipboard rows are the Edit menu's own items. Auto bridges has
-    // no card to open yet, so the menu does not list it.
-    !matches!(
-        t.act,
-        Act::ArrangeOnce | Act::DebugPanel | Act::Export | Act::AutoBridges
-    ) && !flatcraft::ui::menu_model::is_clipboard(t.act)
+    // The clipboard rows are the Edit menu's own items.
+    !matches!(t.act, Act::ArrangeOnce | Act::DebugPanel | Act::Export)
+        && !flatcraft::ui::menu_model::is_clipboard(t.act)
 }
 
 #[test]

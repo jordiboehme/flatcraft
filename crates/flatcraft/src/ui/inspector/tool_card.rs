@@ -452,8 +452,9 @@ pub struct Special {
     pub draw: fn(&mut Ui, &mut CardState, &Snapshot),
     /// Fills in the command's parameters from the values.
     pub sync: Option<fn(&mut CardState, &Snapshot)>,
-    /// Opens with a stored preference instead of the remembered value.
-    pub load: Option<fn(&mut CardState, &PrepareState)>,
+    /// Opens with a stored preference, or a value that follows from the
+    /// objects, instead of the remembered value.
+    pub load: Option<fn(&mut CardState, &PrepareState, &Snapshot)>,
     /// OK stores the preference.
     pub store: Option<fn(&CardState, &mut PrepareState, &mut Vec<Action>)>,
 }
@@ -486,14 +487,15 @@ impl CardState {
         }
     }
 
-    /// Opens the fields with a stored preference with it.
-    pub fn load_prefs(&mut self, st: &PrepareState) {
+    /// Opens the fields with a stored preference with it, and those whose
+    /// start follows from the objects with that.
+    pub fn load_prefs(&mut self, st: &PrepareState, snap: &Snapshot) {
         for s in SPECIALS
             .iter()
             .filter(|s| self.commands.contains(&s.command))
         {
             if let Some(f) = s.load {
-                f(self, st);
+                f(self, st, snap);
             }
         }
     }

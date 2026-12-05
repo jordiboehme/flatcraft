@@ -423,6 +423,9 @@ pub struct PrepareState {
     pub waiting_reports: std::collections::BTreeMap<u64, super::report::ImportCard>,
     /// Move the view to these objects on the next frame ("Show me").
     pub center_on: Option<Vec<u64>>,
+    /// Open this card on the next frame, for this document: its
+    /// selection is made by then (an issue's "Auto bridges...").
+    pub open_card: Option<(u64, super::arrange::PanelKind)>,
     pub sources: SourceStatus,
     /// The link status of the other open documents, so switching back
     /// shows it at once and a quick switch does not check again.
@@ -710,6 +713,7 @@ impl Default for PrepareState {
             report: None,
             waiting_reports: Default::default(),
             center_on: None,
+            open_card: None,
             sources: SourceStatus::default(),
             source_memory: HashMap::new(),
             cache: ShapeCache::default(),
@@ -1570,6 +1574,10 @@ pub struct Snapshot {
     pub auto_turning: bool,
     /// The width new bridges get, in mm (preferences, default 2).
     pub bridge_width_mm: f64,
+    /// The objects Auto bridges works on for the selection (all visible
+    /// ones with nothing selected), as `object.auto_bridges` picks them
+    /// (`commands::bridge::auto_chosen_in`).
+    pub bridge_chosen: Vec<u64>,
     /// The image or the trace settings of the Trace dialog's object
     /// changed since the dialog opened (an agent retraced or reloaded it).
     pub trace_source_changed: bool,
@@ -2486,6 +2494,12 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 &s.prefs.tool_cards,
             )),
             bridge_width_mm: super::bridge_tool::width_from_prefs(&s.prefs.tool_cards),
+            bridge_chosen: flatcraft_engine::commands::bridge::auto_chosen_in(
+                &st.document,
+                &st.selection.iter().map(|i| i.0).collect::<Vec<_>>(),
+            )
+            .map(|ids| ids.into_iter().map(|i| i.0).collect())
+            .unwrap_or_default(),
             trace_source_changed,
             job_input: want_job.then(|| match (&plotter, &material) {
                 // The document's cached cut geometry seeds the build,

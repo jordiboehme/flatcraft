@@ -25,10 +25,10 @@ use super::Action;
 use super::inspector::tool_card::{
     self, CardState, FieldKind, FieldSpec, Mode, Outcome, Special, ToolCard, Values,
 };
-use super::offset_preview;
 use super::prepare::{ObjView, PrepareState, Snapshot};
 use super::theme::Tokens;
 use super::tools::{self, Act, Tool};
+use super::{bridge_preview, offset_preview};
 
 // ---------------------------------------------------------------- cards
 
@@ -41,16 +41,18 @@ pub enum PanelKind {
     CircularPattern,
     Offset,
     ArrangeOnce,
+    AutoBridges,
 }
 
 /// Every card.
-pub const KINDS: [PanelKind; 6] = [
+pub const KINDS: [PanelKind; 7] = [
     PanelKind::MoveCopy,
     PanelKind::Rotate,
     PanelKind::RectangularPattern,
     PanelKind::CircularPattern,
     PanelKind::Offset,
     PanelKind::ArrangeOnce,
+    PanelKind::AutoBridges,
 ];
 
 /// The switch of Move / Copy: on, it runs `object.duplicate`.
@@ -70,6 +72,7 @@ impl PanelKind {
             PanelKind::CircularPattern => Act::CircularPattern,
             PanelKind::Offset => Act::Offset,
             PanelKind::ArrangeOnce => Act::ArrangeOncePanel,
+            PanelKind::AutoBridges => Act::AutoBridges,
         })
     }
 
@@ -86,6 +89,7 @@ impl PanelKind {
             PanelKind::CircularPattern => &["object.circular_copies"],
             PanelKind::Offset => &["object.offset"],
             PanelKind::ArrangeOnce => &["arrange.auto"],
+            PanelKind::AutoBridges => &["object.auto_bridges"],
         }
     }
 
@@ -110,6 +114,9 @@ impl PanelKind {
             }
             PanelKind::ArrangeOnce => {
                 "Hidden objects stay where they are. Objects that do not fit stay too."
+            }
+            PanelKind::AutoBridges => {
+                "Bridges you drew stay. The preview shows where the new ones go."
             }
         }
     }
@@ -200,7 +207,7 @@ impl ArrangePanel {
 /// stored now.
 pub fn open(st: &mut PrepareState, snap: &Snapshot, kind: PanelKind) {
     let mut card = CardState::new(kind.commands(), kind.mode(), &st.panel_last);
-    card.load_prefs(st);
+    card.load_prefs(st, snap);
     card.sync(snap);
     st.panel = Some(ArrangePanel {
         doc_id: snap.doc_id,
@@ -800,7 +807,21 @@ pub const SPECIALS: &[Special] = &[
         load: None,
         store: None,
     },
+    Special {
+        name: "join_and_replace",
+        command: "object.auto_bridges",
+        paths: &["join_pieces", "replace"],
+        labels: &[JOIN_LABEL],
+        owner: "object.auto_bridges",
+        draw: draw_join_and_replace,
+        sync: None,
+        load: Some(load_join_and_replace),
+        store: None,
+    },
 ];
+
+/// The label of Auto bridges' Join separate pieces switch: the engine's.
+const JOIN_LABEL: &str = "Join separate pieces";
 
 /// The label of Offset's One outline switch: the engine's.
 const ONE_OUTLINE_LABEL: &str = "One outline around all";
@@ -834,9 +855,61 @@ fn draw_one_outline(ui: &mut Ui, card: &mut CardState, snap: &Snapshot) {
     tool_card::field_row(ui, &s, card, why);
 }
 
+/// How many bridges Auto bridges made before hold the objects it works on
+/// now: the ones its Replace deletes, as the command picks them.
+pub fn replaceable(snap: &Snapshot) -> usize {
+    snap.objects
+        .iter()
+        .filter_map(|o| o.bridge.as_ref())
+        .filter(|b| b.auto && b.hosts.iter().any(|h| snap.bridge_chosen.contains(&h.0)))
+        .count()
+}
+
+/// The label of the Replace switch, which names how many it replaces.
+pub fn replace_label(n: usize) -> String {
+    if n == 1 {
+        "Replace the bridge Auto bridges made before".into()
+    } else {
+        format!("Replace the {n} bridges Auto bridges made before")
+    }
+}
+
+/// "Join separate pieces", then the Replace switch, which shows only
+/// when there is something to replace and says how many.
+fn draw_join_and_replace(ui: &mut Ui, card: &mut CardState, snap: &Snapshot) {
+    const C: &str = "object.auto_bridges";
+    if let Some(s) = tool_card::spec(C, "join_pieces") {
+        tool_card::field_row(ui, &s, card, None);
+    }
+    let n = replaceable(snap);
+    if n == 0 {
+        return;
+    }
+    let on = card.bool(C, "replace").unwrap_or(true);
+    let text = tools::field_card(C, "replace").unwrap_or_default();
+    let r = super::inspector::blocks::switch_row(ui, &replace_label(n), text, on, None);
+    if r.clicked() {
+        card.set(C, "replace", !on);
+    }
+}
+
+/// Join separate pieces starts on when every object Auto bridges works on
+/// is kept as Pieces; Replace starts on. Neither is remembered: each card
+/// starts from the objects.
+fn load_join_and_replace(card: &mut CardState, _: &PrepareState, snap: &Snapshot) {
+    use flatcraft_core::document::KeepMode;
+    let chosen = &snap.bridge_chosen;
+    let pieces = !chosen.is_empty()
+        && chosen
+            .iter()
+            .all(|id| snap.object(*id).is_some_and(|o| o.keep == KeepMode::Pieces));
+    card.set("object.auto_bridges", "join_pieces", pieces);
+    card.set("object.auto_bridges", "replace", true);
+}
+
 /// It opens with the ribbon's Each object switch (`rotate_each`), which
 /// edits the same value.
-fn load_each(card: &mut CardState, st: &PrepareState) {
+fn load_each(card: &mut CardState, st: &PrepareState, _: &Snapshot) {
     let about = if st.fields.each { "each" } else { "group" };
     card.set("object.rotate", "about", about);
 }
@@ -951,6 +1024,11 @@ fn note(st: &mut PrepareState, snap: &Snapshot, p: &ArrangePanel) -> Option<Stri
     if let Some(why) = not_ready(snap, p) {
         return Some(why);
     }
+    if p.kind == PanelKind::AutoBridges {
+        return bridge_preview::key(snap, p)
+            .and_then(|k| st.bridge_preview.current(&k).cloned())
+            .and_then(|plan| bridge_preview::note(&plan));
+    }
     if let Some(n) = st
         .auto_plan
         .get(snap, p)
@@ -983,16 +1061,19 @@ pub fn card_ui(
     let title = panel_title(snap, &p);
     let mut note = note(st, snap, &p);
     let mut why = not_ready(snap, &p);
-    // Offset's preview: asked for every frame (nothing to do while the
-    // values stay), and OK is dimmed when the command would refuse.
-    let (working, refused) = if why.is_none() {
-        offset_preview::card_state(ui.ctx(), &mut st.offset_preview, snap, &p)
-    } else {
-        (false, None)
+    // The previews of Offset and Auto bridges: asked for every frame
+    // (nothing to do while the values stay), and OK is dimmed while they
+    // are made and when the command would refuse.
+    let (working, refused) = match p.kind {
+        _ if why.is_some() => (false, None),
+        PanelKind::AutoBridges => st.bridge_preview.card_state(ui.ctx(), snap, &p),
+        _ => offset_preview::card_state(ui.ctx(), &mut st.offset_preview, snap, &p),
     };
     if let Some(r) = &refused {
         note = Some(r.clone());
         why = Some(r.clone());
+    } else if working && p.kind == PanelKind::AutoBridges {
+        why = Some(offset_preview::WORKING.into());
     }
     let tc = ToolCard {
         icon: p.kind.tool().icon,

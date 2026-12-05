@@ -59,6 +59,22 @@ fn three(s: &SharedSession) -> [u64; 3] {
     ]
 }
 
+/// An O kept as a stencil: its middle falls out, so Auto bridges has an
+/// island to hold. The squares have none, and Auto bridges on them
+/// rightly changes nothing.
+fn ring(s: &SharedSession) -> u64 {
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><path fill-rule="evenodd" d="M20 120 H60 V170 H20 Z M30 130 H50 V160 H30 Z"/></svg>"#;
+    let id = run(s, "object.import_svg", json!({ "svg": svg, "name": "O" }))["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        s,
+        "object.set_keep",
+        json!({ "ids": [id], "keep": "stencil" }),
+    );
+    id
+}
+
 /// The document as the project file stores it, plus the selection.
 fn document(s: &SharedSession) -> (String, Vec<u64>) {
     let g = s.lock().unwrap();
@@ -232,6 +248,12 @@ fn a_command_in_the_table_gets_a_working_card_from_it_alone() {
         let dir = tempfile::tempdir().unwrap();
         let s = session(&dir);
         let [a, _, _] = three(&s);
+        // Auto bridges needs a part that falls out to change anything.
+        let a = if c == "object.auto_bridges" {
+            ring(&s)
+        } else {
+            a
+        };
         select(&s, &[a]);
         let list: &'static [&'static str] = Box::leak(vec![c].into_boxed_slice());
         let card = tool_card::CardState::new(list, None, &Default::default());
@@ -558,12 +580,14 @@ fn card_ok_is_one_undo_step() {
     let dir = tempfile::tempdir().unwrap();
     let s = session(&dir);
     let [a, b, _] = three(&s);
+    let o = ring(&s);
     let mut h = window(&dir, s.clone(), 1400.0);
     for kind in KINDS {
-        let ids = if kind == PanelKind::RectangularPattern {
-            vec![a]
-        } else {
-            vec![a, b]
+        let ids = match kind {
+            PanelKind::RectangularPattern => vec![a],
+            // The squares have no part that falls out: OK stays dimmed.
+            PanelKind::AutoBridges => vec![o],
+            _ => vec![a, b],
         };
         select(&s, &ids);
         h.run_plan();

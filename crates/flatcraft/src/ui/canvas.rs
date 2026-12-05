@@ -1724,14 +1724,27 @@ pub fn show(
         |id| drag_preview(st.drag.as_ref(), snap, id),
         shape_drag.as_ref(),
     );
+    // The Auto bridges card's last plan for this document and selection
+    // (an older one only while the next is made).
+    let auto_plan = st.panel.as_ref().and_then(|p| {
+        let (k, params) = super::bridge_preview::request(snap, p)?;
+        Some((st.bridge_preview.shown(&k)?.clone(), params.width_mm))
+    });
+    let replaced: Vec<u64> = auto_plan
+        .as_ref()
+        .map_or_else(Vec::new, |(p, _)| p.replaced.iter().map(|i| i.0).collect());
     super::bridge_tool::draw_bridges(
         &painter,
         snap,
         &view,
         st.drag.as_ref(),
         |id| drag_preview(st.drag.as_ref(), snap, id),
+        &replaced,
         t,
     );
+    if let Some((plan, width_mm)) = &auto_plan {
+        super::bridge_tool::draw_auto_preview(&painter, snap, &view, plan, *width_mm, t);
+    }
     draw_pattern_numbers(
         &painter,
         snap,

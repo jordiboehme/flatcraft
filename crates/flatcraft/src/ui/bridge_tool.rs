@@ -49,6 +49,9 @@ const GAP: f32 = 3.0;
 
 /// How strong the fill of a used span is.
 const USED_ALPHA: f32 = 0.35;
+/// How strong the bridges Auto bridges replaces are drawn while its card
+/// is open.
+const REPLACED_ALPHA: f32 = 0.3;
 
 /// A line being drawn with the Bridge tool, in mat mm.
 #[derive(Debug, Clone, PartialEq)]
@@ -496,15 +499,22 @@ pub fn point_action(snap: &Snapshot, d: &Drag) -> Option<Action> {
 /// it holds, filled in the accent colour, and the band outlined dashed. A
 /// bridge that changed since, or is being dragged, shows the outline only
 /// until the next build. `place` gives a move or turn drag's offset.
+/// The bridges of `skip` are not drawn (the ones the Auto bridges card
+/// replaces, which [`draw_auto_preview`] draws faint).
 pub fn draw_bridges(
     painter: &egui::Painter,
     snap: &Snapshot,
     view: &CanvasView,
     drag: Option<&Drag>,
     place: impl Fn(u64) -> Option<kurbo::Affine>,
+    skip: &[u64],
     t: &Tokens,
 ) {
-    for o in snap.objects.iter().filter(|o| o.visible) {
+    for o in snap
+        .objects
+        .iter()
+        .filter(|o| o.visible && !skip.contains(&o.id))
+    {
         let Some(b) = &o.bridge else { continue };
         let moved = place(o.id);
         let dragged = matches!(drag, Some(Drag::BridgePoint { id, .. }) if *id == o.id);
@@ -531,6 +541,47 @@ pub fn draw_bridges(
             .collect();
         let band = span::band(&points, b.width_mm);
         draw_band(painter, view, &band, &[], kurbo::Affine::IDENTITY, t);
+    }
+}
+
+/// Draws the Auto bridges card's preview `plan`: each new bridge as its
+/// band of `width_mm`, filled in the accent colour; the bridges it
+/// replaces faint; and the outline of each island no bridge reaches in
+/// the warning colour.
+pub fn draw_auto_preview(
+    painter: &egui::Painter,
+    snap: &Snapshot,
+    view: &CanvasView,
+    plan: &flatcraft_engine::bridge::auto::Plan,
+    width_mm: f64,
+    t: &Tokens,
+) {
+    let ring = |c: &Contour| -> Vec<Pos2> {
+        c.iter()
+            .map(|p| view.mm_to_screen(Point::new(p[0], p[1])))
+            .collect()
+    };
+    let fill = |band: &[Contour], colour: Color32| {
+        let rings: Vec<Vec<Pos2>> = band.iter().map(ring).collect();
+        painter.add(egui::Shape::mesh(fill_mesh(&rings, colour)));
+    };
+    let faint = t.accent_prepare.gamma_multiply(REPLACED_ALPHA);
+    for id in &plan.replaced {
+        if let Some(o) = snap.object(id.0)
+            && let Some(b) = &o.bridge
+        {
+            let points: Vec<[f64; 2]> = o.bridge_points().iter().map(|p| [p.x, p.y]).collect();
+            fill(&span::band(&points, b.width_mm), faint);
+        }
+    }
+    for b in &plan.bridges {
+        fill(&span::band(&b.points_mm, width_mm), t.accent_prepare);
+    }
+    let stroke = Stroke::new(super::metrics::HAIRLINE * 2.0, t.warn);
+    for u in &plan.unreached {
+        for c in &u.outline {
+            painter.add(egui::Shape::closed_line(ring(c), stroke));
+        }
     }
 }
 

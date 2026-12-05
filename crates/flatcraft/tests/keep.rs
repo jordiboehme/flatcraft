@@ -223,7 +223,7 @@ fn a_paper_stencil_shows_its_hint_once_per_object() {
     assert!(app(&h).ui.prepare.report.is_none());
     pick(&mut h, "Stencil");
     let card = app(&h).ui.prepare.report.as_ref().expect("the hint card");
-    assert_eq!(card.header, "Stencil on paper", "not an import report");
+    assert_eq!(card.header, "Parts that fall out", "not an import report");
     assert!(
         card.all()
             .iter()
@@ -281,7 +281,7 @@ fn the_stencil_card_asks_the_worker_for_its_fix_after_a_change() {
     );
     assert_eq!(
         app(&h).ui.prepare.report.as_ref().unwrap().header,
-        "Stencil on paper"
+        "Parts that fall out"
     );
     assert_eq!(add_bridges_label(&h).as_deref(), Some("Add bridges"));
 }
@@ -313,7 +313,7 @@ fn switching_to_paper_shows_the_stencil_hint_once_per_object_and_material() {
     assert!(app(&h).ui.prepare.report.is_none(), "vinyl has a backing");
     material(&mut h, "copy-paper");
     let card = app(&h).ui.prepare.report.as_ref().expect("the hint card");
-    assert_eq!(card.header, "Stencil on paper");
+    assert_eq!(card.header, "Parts that fall out");
     assert!(
         card.all()
             .iter()
@@ -378,5 +378,5 @@ fn a_stencil_check_of_an_older_state_is_asked_again() {
         "asked again for the new state"
     );
     let card = app(&h).ui.prepare.report.as_ref().expect("the hint card");
-    assert_eq!(card.header, "Stencil on paper");
+    assert_eq!(card.header, "Parts that fall out");
 }
