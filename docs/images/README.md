@@ -44,7 +44,7 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
 - The animated website shots are made in frames. The test `site_animations` brings the window
   into one state after the other (a distance step, a click, a pointer step of a drag) and takes one frame of
   each, once the window holds still, like a still shot. There are no timing tricks: the motion comes
-  from the frame rate (except `knife-sim`, see below). Each frame is cropped to 960 x 600 points (the right part of a 1653 x 900
+  from the frame rate (except `knife-sim`, see below). Each frame is cropped to 960 x 600 points (the right part of a 1711 x 900
   window, from the Position and size group of the ribbon to the inspector; the `knife-sim` film is
   a whole window of 960 x 600 points instead) and written to
   `site/assets/shots/.frames/<slot>-<theme>/0000.png` and on (git-ignored). After the test the
