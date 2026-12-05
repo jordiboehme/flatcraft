@@ -1231,8 +1231,7 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
                     count(n, "part falls", "parts fall")
                 ),
                 hint: FLOATING_ISLANDS_HINT.into(),
-                // "Add bridges" comes with `object.auto_bridges`.
-                fixes: Vec::new(),
+                fixes: add_bridges(input, &shared, limits).into_iter().collect(),
             });
         }
     }
@@ -1240,6 +1239,41 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
         shapes: m.total,
         issues,
     }
+}
+
+/// The fix "Add bridges" of the parts that fall out of the objects `ids`
+/// (an object and its linked copies): Auto bridges with 2 bridges per
+/// island, as wide as the blade needs and at least 2 mm, replacing the
+/// bridges it made before. Withheld when it would place no bridge.
+fn add_bridges(input: &JobInput, ids: &[u64], limits: &Limits) -> Option<Fix> {
+    use crate::bridge::auto;
+    let settings = auto::Settings {
+        width_mm: limits
+            .min_feature_mm
+            .max(flatcraft_core::bridge::DEFAULT_WIDTH_MM),
+        direction: auto::Direction::Shortest,
+        per_island: 2,
+        join_pieces: false,
+    };
+    let chosen: Vec<ObjectId> = ids.iter().map(|i| ObjectId(*i)).collect();
+    if auto::plan(input, &chosen, &settings, true)
+        .bridges
+        .is_empty()
+    {
+        return None;
+    }
+    Some(Fix {
+        label: "Add bridges".into(),
+        description: "Adds 2 bridges across each part that would fall out, 2 mm wide or as wide as your blade needs. Bridges it added before are replaced; bridges you drew stay.".into(),
+        command: "object.auto_bridges".into(),
+        args: json!({
+            "ids": ids,
+            "width_mm": settings.width_mm,
+            "direction": "shortest",
+            "per_island": settings.per_island,
+            "replace": true,
+        }),
+    })
 }
 
 /// The hint of [`Code::FloatingIslands`].

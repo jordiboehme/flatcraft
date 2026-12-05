@@ -239,7 +239,7 @@ fn a_paper_stencil_says_that_the_middle_of_an_o_falls_out() {
     assert_eq!(i["severity"], "warning");
     assert_eq!(i["object_ids"], json!([o]), "the O, not the L");
     assert_eq!(i["paths"], 1);
-    assert_eq!(i["fixes"], json!([]));
+    assert_eq!(i["fixes"][0]["command"], "object.auto_bridges");
     assert_eq!(i["hint"], flatcraft_engine::report::FLOATING_ISLANDS_HINT);
     assert_eq!(islands(&run(&mut s, "document.check", json!({}))).len(), 1);
     // The counter stays kept material, and the hint never blocks the cut.

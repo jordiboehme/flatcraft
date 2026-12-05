@@ -18,9 +18,9 @@ use std::collections::BTreeMap;
 use flatcraft_core::document::{KeepMode, ObjectId};
 use kurbo::{PathEl, Point, Rect};
 
-use super::span::{self, Owner, TOUCH_MM, Waste, flat};
+use super::span::{self, Near, Owner, TOUCH_MM, Waste, flat};
 use crate::cutgeom::{Contour, CutGeometry, CutPiece};
-use crate::job::JobInput;
+use crate::job::{JobInput, JobObject};
 
 /// How many parts of an object with `pieces` (its cut) fall out, by the
 /// depth of each closed ring among its other rings:
@@ -116,12 +116,46 @@ pub fn find(
     join_pieces: bool,
 ) -> Vec<Island> {
     let waste = Waste::of(&input.objects, geometry);
-    let rank: BTreeMap<ObjectId, usize> = input
-        .objects
-        .iter()
-        .enumerate()
-        .map(|(k, o)| (o.id, k))
-        .collect();
+    let near = waste.near(waste.sheet);
+    find_in(&input.objects, &waste, &near, ids, join_pieces)
+        .islands
+        .into_iter()
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// What [`find_in`] finds.
+pub(crate) struct Found {
+    /// The islands, each with the index of its component in
+    /// [`Near::comps`].
+    pub islands: Vec<(Island, usize)>,
+    /// The main component: the part of the sheet that reaches its edge,
+    /// or the largest piece when no object keeps the sheet.
+    pub main: Option<usize>,
+    /// True if some object keeps the sheet (Stencil or Both).
+    pub has_sheet: bool,
+}
+
+/// True when the box `b` of a component reaches the edge of `sheet`.
+pub(crate) fn at_edge(b: Rect, sheet: Rect) -> bool {
+    const EPS: f64 = 1e-6;
+    b.x0 <= sheet.x0 + EPS
+        || b.y0 <= sheet.y0 + EPS
+        || b.x1 >= sheet.x1 - EPS
+        || b.y1 >= sheet.y1 - EPS
+}
+
+/// [`find`] on the waste of the cut `waste` of `objects`, and its kept
+/// components `near` (`waste.near(waste.sheet)`).
+pub(crate) fn find_in(
+    objects: &[JobObject],
+    waste: &Waste,
+    near: &Near,
+    ids: &[ObjectId],
+    join_pieces: bool,
+) -> Found {
+    let rank: BTreeMap<ObjectId, usize> =
+        objects.iter().enumerate().map(|(k, o)| (o.id, k)).collect();
     let chosen = |id: ObjectId, keep: KeepMode| {
         ids.contains(&id)
             && waste
@@ -130,9 +164,8 @@ pub fn find(
                 .is_some_and(|w| w.counted && w.keep == keep)
     };
     let sheet = waste.sheet;
-    let near = waste.near(sheet);
-    let mut out: Vec<(usize, Island)> = Vec::new();
-    let island = |object: ObjectId, shape: &span::Shape, b: Rect| {
+    let mut out: Vec<(usize, Island, usize)> = Vec::new();
+    let island = |object: ObjectId, shape: &span::Shape, b: Rect, comp: usize| {
         (
             rank.get(&object).copied().unwrap_or(usize::MAX),
             Island {
@@ -140,19 +173,18 @@ pub fn find(
                 area: shape.clone(),
                 box_: b,
             },
+            comp,
         )
     };
 
     // Sheet islands: every part of the sheet that does not reach its edge.
-    let at_edge = |b: Rect| {
-        const EPS: f64 = 1e-6;
-        b.x0 <= sheet.x0 + EPS
-            || b.y0 <= sheet.y0 + EPS
-            || b.x1 >= sheet.x1 - EPS
-            || b.y1 >= sheet.y1 - EPS
-    };
-    for (shape, (owner, b)) in near.kept.iter().zip(&near.comps) {
-        if *owner != Owner::Sheet || at_edge(*b) {
+    let mut edge = None;
+    for (k, (shape, (owner, b))) in near.kept.iter().zip(&near.comps).enumerate() {
+        if *owner != Owner::Sheet {
+            continue;
+        }
+        if at_edge(*b, sheet) {
+            edge = edge.or(Some(k));
             continue;
         }
         let grown = span::grow(shape, TOUCH_MM);
@@ -164,20 +196,21 @@ pub fn find(
             .then_some(*id)
         });
         if let Some(id) = holder {
-            out.push(island(id, shape, *b));
+            out.push(island(id, shape, *b, k));
         }
     }
 
     // Pieces: by object, the components it owns.
-    let pieces: Vec<(ObjectId, &span::Shape, Rect)> = near
+    let pieces: Vec<(ObjectId, &span::Shape, Rect, usize)> = near
         .kept
         .iter()
         .zip(&near.comps)
-        .filter_map(|(shape, (owner, b))| match owner {
+        .enumerate()
+        .filter_map(|(k, (shape, (owner, b)))| match owner {
             Owner::Piece(id)
                 if waste.per_object.get(id).map(|w| w.keep) == Some(KeepMode::Pieces) =>
             {
-                Some((*id, shape, *b))
+                Some((*id, shape, *b, k))
             }
             _ => None,
         })
@@ -186,29 +219,28 @@ pub fn find(
         .per_object
         .values()
         .any(|w| w.counted && matches!(w.keep, KeepMode::Stencil | KeepMode::Both));
-    let largest = if join_pieces && !has_sheet {
+    // The largest of all pieces, chosen or not: it holds the others.
+    let largest = if has_sheet {
+        None
+    } else {
         pieces
             .iter()
-            .enumerate()
-            .filter(|(_, (id, _, _))| chosen(*id, KeepMode::Pieces))
-            .map(|(k, (_, s, _))| (k, span::area(&flat(std::slice::from_ref(*s)))))
+            .map(|(_, s, _, k)| (*k, span::area(&flat(std::slice::from_ref(*s)))))
             .fold(None, |best: Option<(usize, f64)>, (k, a)| match best {
                 Some((_, b)) if b >= a => best,
                 _ => Some((k, a)),
             })
             .map(|(k, _)| k)
-    } else {
-        None
     };
-    for (k, (id, shape, b)) in pieces.iter().enumerate() {
-        if !chosen(*id, KeepMode::Pieces) || largest == Some(k) {
+    for (j, (id, shape, b, k)) in pieces.iter().enumerate() {
+        if !chosen(*id, KeepMode::Pieces) || (join_pieces && largest == Some(*k)) {
             continue;
         }
         let inner = || {
             let q = shape[0][0];
             let q = Point::new(q[0], q[1]);
-            pieces.iter().enumerate().any(|(j, (other, s, ob))| {
-                j != k
+            pieces.iter().enumerate().any(|(i, (other, s, ob, _))| {
+                i != j
                     && other == id
                     && ob.contains(q)
                     && flatcraft_path::containment::point_in_ring(
@@ -221,9 +253,13 @@ pub fn find(
             })
         };
         if join_pieces || inner() {
-            out.push(island(*id, shape, *b));
+            out.push(island(*id, shape, *b, *k));
         }
     }
-    out.sort_by_key(|(r, _)| *r);
-    out.into_iter().map(|(_, i)| i).collect()
+    out.sort_by_key(|(r, _, _)| *r);
+    Found {
+        islands: out.into_iter().map(|(_, i, k)| (i, k)).collect(),
+        main: if has_sheet { edge } else { largest },
+        has_sheet,
+    }
 }

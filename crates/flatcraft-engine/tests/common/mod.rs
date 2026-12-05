@@ -248,6 +248,7 @@ pub fn id_call(cmd: &str, id: u64) -> Option<Value> {
         }
         "object.copies" => serde_json::json!({ "id": id, "count": 1 }),
         "object.set_bridge" => serde_json::json!({ "ids": [id], "width_mm": 3.0 }),
+        "object.auto_bridges" => serde_json::json!({ "ids": [id] }),
         "object.circular_copies" => serde_json::json!({ "ids": [id], "count": 2 }),
         "object.move" => serde_json::json!({ "ids": [id], "dx_mm": 1.0 }),
         "object.scale" => serde_json::json!({ "ids": [id], "factor": 1.5 }),

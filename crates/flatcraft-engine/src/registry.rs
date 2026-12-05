@@ -131,6 +131,7 @@ static ALL: &[&dyn Command] = &[
     &text::FontsList,
     &bridge::ObjectAddBridge,
     &bridge::ObjectSetBridge,
+    &bridge::ObjectAutoBridges,
     &tools::ToolsOffsetSeries,
     &tools::DocumentPreview,
     &export::DocumentExport,

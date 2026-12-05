@@ -74,6 +74,8 @@ fn ranges_match_what_the_commands_accept() {
     assert_eq!(range("object.move", "x_mm"), both(-1e6, 1e6));
     assert_eq!(range("object.move", "y_mm"), both(-1e6, 1e6));
     assert_eq!(range("object.move", "center_mm[0]"), both(-1e6, 1e6));
+    assert_eq!(range("object.auto_bridges", "width_mm"), both(0.5, 20.0));
+    assert_eq!(range("object.auto_bridges", "per_island"), both(1.0, 2.0));
 }
 
 /// A field starts with the schema's default; where the command has none,

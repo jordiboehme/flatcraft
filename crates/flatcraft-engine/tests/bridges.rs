@@ -2632,7 +2632,7 @@ fn book_on_paper_has_four_parts_that_fall_out() {
     assert_eq!(i["paths"], 4);
     assert_eq!(i["message"], "'BOOK': 4 parts fall out when you cut it.");
     assert_eq!(i["hint"], flatcraft_engine::report::FLOATING_ISLANDS_HINT);
-    assert_eq!(i["fixes"], json!([]), "Add bridges comes later");
+    assert_eq!(i["fixes"][0]["label"], "Add bridges");
 }
 
 #[test]
@@ -2874,4 +2874,408 @@ fn a_thin_bridge_and_an_unused_bridge_are_info() {
         json!({ "ids": [hidden], "visible": false }),
     );
     assert!(issues_of(&mut s, "bridge_unused", hidden).is_empty());
+}
+
+// ---------------------------------------------------------------- auto bridges
+
+/// Three nested rings like [`TARGET`], with only 1 mm of waste between
+/// the middle ring and the dot in the middle.
+const TARGET_THIN: &str = include_str!("fixtures/target_thin.svg");
+
+/// A 130 by 120 mm stencil hole with two 15 mm islands in it: one 5 mm
+/// from the hole's left edge, one more than 50 mm from every edge.
+const TWO_ISLANDS: &str = include_str!("fixtures/two_islands.svg");
+
+/// A 130 mm stencil hole with a 10 mm island in its middle, 60 mm from
+/// every edge.
+const FAR_ISLAND: &str = include_str!("fixtures/far_island.svg");
+
+/// A letter L, 10 by 20 mm, with a 3 mm stroke.
+const LETTER_L: &str = include_str!("fixtures/letter_l.svg");
+
+fn auto_bridges(s: &mut Session, params: Value) -> Value {
+    run(s, "object.auto_bridges", params)
+}
+
+/// The bridges of an `object.auto_bridges` reply.
+fn listed(r: &Value) -> Vec<Value> {
+    r["bridges"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no bridges: {r}"))
+        .clone()
+}
+
+/// The two points of a listed bridge.
+fn ends(b: &Value) -> [[f64; 2]; 2] {
+    let p = |k: usize| {
+        [
+            b["points_mm"][k][0].as_f64().unwrap(),
+            b["points_mm"][k][1].as_f64().unwrap(),
+        ]
+    };
+    [p(0), p(1)]
+}
+
+fn ids_of(r: &Value) -> Vec<u64> {
+    listed(r)
+        .iter()
+        .map(|b| b["id"].as_u64().unwrap_or_else(|| panic!("no id: {b}")))
+        .collect()
+}
+
+fn inside(r: Rect, p: [f64; 2]) -> bool {
+    r.contains(Point::new(p[0], p[1]))
+}
+
+fn distance(a: [f64; 2], b: Point) -> f64 {
+    (a[0] - b.x).hypot(a[1] - b.y)
+}
+
+#[test]
+fn auto_bridges_holds_every_part_of_book() {
+    let d = dirs();
+    let mut s = session(&d);
+    paper(&mut s);
+    let b = book(&mut s);
+    let steps = undo_len(&s);
+    let r = auto_bridges(&mut s, json!({ "ids": [b] }));
+    assert_eq!(listed(&r).len(), 8, "{r}");
+    assert_eq!(r["islands"], 4);
+    assert_eq!(r["unreached"], json!([]));
+    assert_eq!(r["replaced"], json!([]));
+    assert_eq!(undo_len(&s), steps + 1, "one undo step");
+    for island in 0..4 {
+        let n = listed(&r).iter().filter(|x| x["island"] == island).count();
+        assert_eq!(n, 2, "island {island}: {r}");
+    }
+    for id in ids_of(&r) {
+        let bridge = bridge_of(&s, id);
+        assert!(bridge.auto, "bridge {id} is auto");
+        assert_eq!(bridge.width_mm, 2.0);
+        assert_eq!(hosts(&s, id), vec![b], "bridge {id}");
+        assert_eq!(spans_used(&s, id), 1, "bridge {id}");
+    }
+    assert!(falling(&mut s).is_empty());
+}
+
+#[test]
+fn a_ring_in_a_ring_is_held_through_its_neighbour() {
+    let d = dirs();
+    let mut s = session(&d);
+    let t = place(&mut s, TARGET, 20.0, 20.0, "stencil");
+    let r = auto_bridges(&mut s, json!({ "ids": [t], "per_island": 1 }));
+    assert_eq!(r["islands"], 3);
+    assert_eq!(r["unreached"], json!([]));
+    assert_eq!(listed(&r).len(), 3, "{r}");
+    // The middle: the dot of 5 mm radius round 50,50.
+    let centre = Point::new(50.0, 50.0);
+    let dot = listed(&r)
+        .into_iter()
+        .find(|b| ends(b).iter().any(|p| distance(*p, centre) < 5.0))
+        .unwrap_or_else(|| panic!("no bridge on the dot: {r}"));
+    let other = ends(&dot)
+        .into_iter()
+        .find(|p| distance(*p, centre) >= 5.0)
+        .unwrap();
+    let at = distance(other, centre);
+    assert!(at > 10.0 && at < 15.0, "on the ring round it: {at}");
+}
+
+#[test]
+fn a_ring_in_a_ring_with_a_thin_inner_gap_is_still_held_to_the_sheet() {
+    for per_island in [1, 2] {
+        let d = dirs();
+        let mut s = session(&d);
+        paper(&mut s);
+        let t = place(&mut s, TARGET_THIN, 20.0, 20.0, "stencil");
+        let r = auto_bridges(&mut s, json!({ "ids": [t], "per_island": per_island }));
+        assert_eq!(r["islands"], 3, "{r}");
+        assert_eq!(r["unreached"], json!([]), "{r}");
+        assert_eq!(listed(&r).len(), 3 * per_island, "{r}");
+        assert!(falling(&mut s).is_empty(), "per island {per_island}");
+    }
+}
+
+#[test]
+fn two_islands_where_only_one_reaches_the_sheet() {
+    let d = dirs();
+    let mut s = session(&d);
+    paper(&mut s);
+    let t = place(&mut s, TWO_ISLANDS, 20.0, 20.0, "stencil");
+    let r = auto_bridges(&mut s, json!({ "ids": [t], "per_island": 1 }));
+    assert_eq!(r["islands"], 2);
+    assert_eq!(r["unreached"], json!([]));
+    assert_eq!(listed(&r).len(), 2, "{r}");
+    let near = Rect::new(25.0, 72.0, 40.0, 87.0);
+    let far = Rect::new(80.0, 72.0, 95.0, 87.0);
+    let held = listed(&r)
+        .into_iter()
+        .find(|b| ends(b).iter().any(|p| inside(far, *p)))
+        .unwrap_or_else(|| panic!("no bridge on the far island: {r}"));
+    assert!(
+        ends(&held).iter().any(|p| inside(near, *p)),
+        "held through the near one: {held}"
+    );
+    assert!(falling(&mut s).is_empty());
+}
+
+#[test]
+fn auto_bridges_holds_every_counter_of_a_stencil_text() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    paper(&mut s);
+    let t = run(
+        &mut s,
+        "object.text",
+        json!({ "text": "BOOK", "at": { "x": 20.0, "y": 60.0 }, "size_mm": 20.0 }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut s,
+        "object.set_keep",
+        json!({ "ids": [t], "keep": "stencil" }),
+    );
+    assert_eq!(falling(&mut s).len(), 1);
+    let r = auto_bridges(&mut s, json!({ "ids": [t] }));
+    assert_eq!(r["islands"], 4, "{r}");
+    assert_eq!(r["unreached"], json!([]));
+    assert!(falling(&mut s).is_empty());
+}
+
+/// The "Add bridges" fix of the one `floating_islands` issue.
+fn add_bridges_fix(s: &mut Session) -> Value {
+    let found = falling(s);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let fixes = found[0]["fixes"].as_array().unwrap().clone();
+    assert_eq!(fixes.len(), 1, "{fixes:?}");
+    fixes[0].clone()
+}
+
+#[test]
+fn the_add_bridges_fix_names_auto_bridges() {
+    let d = dirs();
+    let mut s = session(&d);
+    paper(&mut s);
+    let b = book(&mut s);
+    let r = run(
+        &mut s,
+        "object.copies",
+        json!({ "id": b, "count": 1, "linked": true }),
+    );
+    let c = r["ids"]
+        .as_array()
+        .and_then(|a| a.iter().filter_map(Value::as_u64).find(|id| *id != b))
+        .unwrap_or_else(|| panic!("a copy: {r}"));
+    let found = falling(&mut s);
+    assert_eq!(found[0]["object_ids"], json!([b, c]));
+    let fix = add_bridges_fix(&mut s);
+    assert_eq!(fix["label"], "Add bridges");
+    assert_eq!(
+        fix["description"],
+        "Adds 2 bridges across each part that would fall out, 2 mm wide or as wide as your blade needs. Bridges it added before are replaced; bridges you drew stay."
+    );
+    assert_eq!(fix["command"], "object.auto_bridges");
+    assert_eq!(
+        fix["args"],
+        json!({
+            "ids": [b, c],
+            "width_mm": 2.0,
+            "direction": "shortest",
+            "per_island": 2,
+            "replace": true,
+        })
+    );
+    let r = run(&mut s, "object.auto_bridges", fix["args"].clone());
+    assert_eq!(listed(&r).len(), 16, "{r}");
+    assert!(falling(&mut s).is_empty());
+}
+
+#[test]
+fn the_dry_run_changes_nothing() {
+    let d = dirs();
+    let mut s = session(&d);
+    paper(&mut s);
+    let b = book(&mut s);
+    let steps = undo_len(&s);
+    let before = format!("{:?}", s.doc().document);
+    let r = auto_bridges(&mut s, json!({ "ids": [b], "dry_run": true }));
+    assert_eq!(listed(&r).len(), 8, "{r}");
+    for x in listed(&r) {
+        assert_eq!(x["id"], Value::Null, "{x}");
+        assert_eq!(x["width_mm"], 2.0);
+    }
+    assert_eq!(r["islands"], 4);
+    assert_eq!(undo_len(&s), steps);
+    assert_eq!(format!("{:?}", s.doc().document), before);
+}
+
+#[test]
+fn replace_keeps_hand_bridges() {
+    let d = dirs();
+    let mut s = session(&d);
+    paper(&mut s);
+    let b = book(&mut s);
+    let first = ids_of(&auto_bridges(&mut s, json!({ "ids": [b] })));
+    assert_eq!(first.len(), 8);
+    let hand = first[0];
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [hand], "dy_mm": 0.5 }),
+    );
+    assert!(!bridge_of(&s, hand).auto, "moved by hand");
+    let r = auto_bridges(&mut s, json!({ "ids": [b] }));
+    let mut replaced: Vec<u64> = r["replaced"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap())
+        .collect();
+    replaced.sort_unstable();
+    assert_eq!(replaced, first[1..].to_vec());
+    assert!(is_a_bridge(&s, hand), "the hand bridge stays");
+    assert!(!bridge_of(&s, hand).auto);
+    for id in &first[1..] {
+        assert!(s.doc().document.get(ObjectId(*id)).is_none(), "{id} went");
+    }
+    assert!(falling(&mut s).is_empty());
+}
+
+#[test]
+fn add_bridges_twice_is_the_same() {
+    let d = dirs();
+    let mut s = session(&d);
+    paper(&mut s);
+    book(&mut s);
+    let fix = add_bridges_fix(&mut s);
+    let command = fix["command"].as_str().unwrap().to_string();
+    let one = run(&mut s, &command, fix["args"].clone());
+    let two = run(&mut s, &command, fix["args"].clone());
+    assert_eq!(listed(&one).len(), 8);
+    assert_eq!(listed(&two).len(), 8);
+    for (a, b) in listed(&one).iter().zip(listed(&two).iter()) {
+        assert!(
+            same_points(&ends(a), &ends(b), 1e-9),
+            "same points: {a} {b}"
+        );
+        assert_eq!(a["island"], b["island"]);
+    }
+    let mut replaced: Vec<u64> = two["replaced"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap())
+        .collect();
+    replaced.sort_unstable();
+    let mut was = ids_of(&one);
+    was.sort_unstable();
+    assert_eq!(replaced, was);
+    assert!(falling(&mut s).is_empty());
+}
+
+#[test]
+fn add_bridges_twice_in_an_auto_copy_group() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let g = three_copies(&mut s, o);
+    let one = auto_bridges(&mut s, json!({ "ids": [o] }));
+    assert_eq!(listed(&one).len(), 2, "{one}");
+    let two = auto_bridges(&mut s, json!({ "ids": [o] }));
+    assert_eq!(listed(&two).len(), 2, "{two}");
+    for (a, b) in listed(&one).iter().zip(listed(&two).iter()) {
+        assert!(same_points(&ends(a), &ends(b), 1e-9), "{a} {b}");
+    }
+    let mut replaced: Vec<u64> = two["replaced"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap())
+        .collect();
+    replaced.sort_unstable();
+    let mut was = ids_of(&one);
+    was.sort_unstable();
+    assert_eq!(replaced, was);
+    let src = copy_source(&s, g);
+    assert_eq!(split(&s, src), (ids_of(&two), vec![o]));
+    let copies = copy_units(&s, g);
+    assert_eq!(copies.len(), 2);
+    for c in copies {
+        let (bridges, shapes) = split(&s, c);
+        assert_eq!((bridges.len(), shapes.len()), (2, 1), "copy {c}");
+        for x in bridges {
+            assert_eq!(hosts(&s, x), shapes, "it holds its own O");
+        }
+    }
+}
+
+#[test]
+fn join_separate_pieces_joins_letters_into_one() {
+    let d = dirs();
+    let mut s = session(&d);
+    let letters: Vec<u64> = [20.0, 32.0, 44.0]
+        .into_iter()
+        .map(|x| place(&mut s, LETTER_L, x, 20.0, "pieces"))
+        .collect();
+    let r = auto_bridges(
+        &mut s,
+        json!({ "ids": letters, "join_pieces": true, "per_island": 1 }),
+    );
+    assert_eq!(r["islands"], 2, "{r}");
+    assert_eq!(r["unreached"], json!([]));
+    assert_eq!(listed(&r).len(), 2, "{r}");
+    let c = cut(&s);
+    for l in &letters[1..] {
+        assert_eq!(
+            c.merged_into.get(&ObjectId(*l)),
+            Some(&ObjectId(letters[0])),
+            "letter {l}"
+        );
+    }
+    // Without the switch, separate pieces are no islands.
+    let d = dirs();
+    let mut s = session(&d);
+    let letters: Vec<u64> = [20.0, 32.0, 44.0]
+        .into_iter()
+        .map(|x| place(&mut s, LETTER_L, x, 20.0, "pieces"))
+        .collect();
+    let r = auto_bridges(&mut s, json!({ "ids": letters }));
+    assert_eq!(r["islands"], 0, "{r}");
+    assert_eq!(listed(&r).len(), 0);
+}
+
+#[test]
+fn an_island_too_far_away_is_unreached() {
+    let d = dirs();
+    let mut s = session(&d);
+    paper(&mut s);
+    let f = place(&mut s, FAR_ISLAND, 20.0, 20.0, "stencil");
+    let r = auto_bridges(&mut s, json!({ "ids": [f] }));
+    assert_eq!(r["islands"], 1);
+    assert_eq!(listed(&r).len(), 0, "{r}");
+    let unreached = r["unreached"].as_array().unwrap();
+    assert_eq!(unreached.len(), 1, "{r}");
+    assert_eq!(unreached[0]["object_id"], f);
+    let at = &unreached[0]["at_mm"];
+    assert!((at[0].as_f64().unwrap() - 85.0).abs() < 1e-3, "{at}");
+    assert!((at[1].as_f64().unwrap() - 85.0).abs() < 1e-3, "{at}");
+    let found = falling(&mut s);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0]["fixes"], json!([]), "withheld");
+}
+
+#[test]
+fn auto_bridges_chooses_the_selection_or_everything() {
+    let d = dirs();
+    let mut s = session(&d);
+    let b = book(&mut s);
+    let t = place(&mut s, TARGET, 120.0, 20.0, "stencil");
+    run(&mut s, "object.select", json!({ "ids": [t] }));
+    let r = auto_bridges(&mut s, json!({ "dry_run": true }));
+    assert_eq!(r["islands"], 3, "the selection: {r}");
+    run(&mut s, "object.select", json!({ "ids": [] }));
+    let r = auto_bridges(&mut s, json!({ "dry_run": true }));
+    assert_eq!(r["islands"], 7, "everything: {r}");
+    let _ = b;
 }

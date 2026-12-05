@@ -1082,6 +1082,16 @@ impl JobInput {
             .then(|| self.cut.resolved.get_or_init(|| seed.clone()).clone())
     }
 
+    /// The cut geometry built already, else the build to start from: a
+    /// seed for a build of other objects.
+    pub(crate) fn seed_geometry(&self) -> Option<Arc<CutGeometry>> {
+        self.cut
+            .resolved
+            .get()
+            .cloned()
+            .or_else(|| self.cut.seed.clone())
+    }
+
     /// The cut geometry if it was built (or taken from the seed) already.
     pub fn built_cut_geometry(&self) -> Option<Arc<CutGeometry>> {
         self.cut.resolved.get().cloned()

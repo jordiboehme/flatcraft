@@ -261,6 +261,33 @@ pub const PARAMS: &[ParamMeta] = &[
         "around_others",
     ),
     p("group.set_auto_arrange", "plain", "Plain group", Unit::None),
+    p("object.auto_bridges", "width_mm", "Width", Unit::Mm),
+    ParamMeta {
+        choices: &[
+            ("shortest", "Shortest"),
+            ("horizontal", "Horizontal"),
+            ("vertical", "Vertical"),
+        ],
+        ..p("object.auto_bridges", "direction", "Direction", Unit::None)
+    },
+    p(
+        "object.auto_bridges",
+        "per_island",
+        "Bridges per island",
+        Unit::Count,
+    ),
+    p(
+        "object.auto_bridges",
+        "join_pieces",
+        "Join separate pieces",
+        Unit::None,
+    ),
+    p(
+        "object.auto_bridges",
+        "replace",
+        "Replace auto bridges",
+        Unit::None,
+    ),
 ];
 
 /// The commands whose rows in [`PARAMS`] an inspector section draws (the
