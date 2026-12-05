@@ -168,6 +168,9 @@ pub enum Icon {
     Text,
     /// The "Create" group: a square with a plus.
     Create,
+    /// "Convert to paths": the outline of a letter T, the shape it
+    /// becomes.
+    ConvertToPaths,
 }
 
 macro_rules! svg {
@@ -177,7 +180,7 @@ macro_rules! svg {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 110] = [
+    pub const ALL: [Icon; 111] = [
         Icon::Import,
         Icon::Trace,
         Icon::Duplicate,
@@ -288,6 +291,7 @@ impl Icon {
         Icon::Paste,
         Icon::Text,
         Icon::Create,
+        Icon::ConvertToPaths,
     ];
 
     /// The plain icon a framed "to the cutting area" icon is made from.
@@ -364,6 +368,7 @@ impl Icon {
             Icon::Paste => svg!("clipboard-paste"),
             Icon::Text => svg!("type"),
             Icon::Create => svg!("square-plus"),
+            Icon::ConvertToPaths => svg!("type-outline"),
             Icon::RotateLeft => svg!("rotate-ccw"),
             Icon::ZoomActual => svg!("percent"),
             Icon::Copies => svg!("copy-plus"),

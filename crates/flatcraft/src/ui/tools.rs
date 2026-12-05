@@ -540,7 +540,7 @@ pub const TOOLS: [Tool; 59] = [
         "convert_to_paths",
         Act::ConvertToPaths,
         super::inspector::text::CONVERT,
-        Icon::Text,
+        Icon::ConvertToPaths,
         G::Edit,
         Small,
         super::inspector::text::CONVERT_CARD,
@@ -1002,7 +1002,7 @@ pub const TOOLS: [Tool; 59] = [
 /// the one accent part that tells what happens, in the accent colour.
 /// Every other child is ink. Every icon of an action, a group or a
 /// switch has an entry; the framed Align icons use their base icon's.
-pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 69] = [
+pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 70] = [
     (Icon::Import, &[2], &[0, 1]),
     // Like Import: the tray is paper, the arrow (out) the accent.
     (Icon::Export, &[2], &[0, 1]),
@@ -1094,6 +1094,8 @@ pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 69] = [
     (Icon::Text, &[], &[0, 1]),
     // The square is the new piece of paper, the plus makes it.
     (Icon::Create, &[0], &[1, 2]),
+    // One closed outline: the letter as the shape it becomes.
+    (Icon::ConvertToPaths, &[], &[0]),
 ];
 
 /// The paper and accent children of `icon` (see [`ICON_ROLES`]); `None`
@@ -2533,6 +2535,14 @@ mod tests {
         for id in flatcraft_engine::prefs::default_ribbon_pins() {
             assert!(by_id(&id).is_some(), "{id}");
         }
+    }
+
+    #[test]
+    fn convert_to_paths_has_its_own_icon() {
+        // A folded ribbon shows icons only: Convert to paths must not look
+        // like the Text tool.
+        let icon = |id: &str| by_id(id).unwrap().icon;
+        assert_ne!(icon("convert_to_paths"), icon("text"));
     }
 
     #[test]

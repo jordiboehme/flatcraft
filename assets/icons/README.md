@@ -124,6 +124,7 @@ except the two files below.
 | Paste, Paste in place, Paste here | clipboard-paste |
 | Text | type |
 | Create group | square-plus |
+| Convert to paths | type-outline |
 
 The Align directions "to the cutting area" use the Align icons above. The app draws
 them smaller inside a dashed frame at render time; the files are not changed.
