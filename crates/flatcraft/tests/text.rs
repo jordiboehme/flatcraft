@@ -1637,6 +1637,21 @@ fn missing_characters_are_named() {
 }
 
 #[test]
+fn a_letter_too_bold_for_a_centre_line_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    // No shipped letter is too bold: the H is made so.
+    let face = semibold();
+    let h = face.font.charmap().map_unicode('H').unwrap().to_u32();
+    flatcraft_engine::text::centre::pretend_too_bold(&face, h);
+    make_text(&s, "Hi", 50.0, 40.0, json!({ "draw": "centre_line" }));
+    let (mut h, _) = rig(&dir, s.clone());
+    settle(&mut h);
+    let note = flatcraft_engine::text::wide_note(1);
+    assert_eq!(in_panel(&h, &note).len(), 1, "{:?}", painted_texts(&h));
+}
+
+#[test]
 fn outline_in_a_single_line_font_says_so() {
     let dir = tempfile::tempdir().unwrap();
     let s = text_session(&dir);

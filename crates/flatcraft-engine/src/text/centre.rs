@@ -84,6 +84,25 @@ thread_local! {
     static RUNS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
+/// Makes glyph `gid` of `face` too bold for a centre line, with the trim
+/// Auto, on this thread from now on (until the cache lets it go): no
+/// shipped or test font has such a letter. Test instrumentation: only
+/// with the `build-counters` feature.
+#[cfg(feature = "build-counters")]
+pub fn pretend_too_bold(face: &Face, gid: u32) {
+    let key = Key {
+        face: face.key,
+        gid,
+        trim: None,
+    };
+    LINES.with(|c| {
+        let mut c = c.borrow_mut();
+        c.tick += 1;
+        let tick = c.tick;
+        c.lines.insert(key, (GlyphLine::Wide, tick));
+    });
+}
+
 /// The centre line of glyph `gid` of `face` in font units, trimmed by
 /// `trim` (a percentage of `cap_units`, the face's cap height). Built
 /// once per face (with its variation coordinates), glyph and trim.

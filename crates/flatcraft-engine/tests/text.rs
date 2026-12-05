@@ -1623,6 +1623,48 @@ fn centre_line_text_is_open_lines_cut_as_all_lines() {
 }
 
 #[test]
+fn a_letter_too_bold_is_drawn_around_its_edge_among_centre_lines() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    // No shipped letter is too bold: the H is made so.
+    let lookup = FontLibrary::shipped().try_find(&FontLibrary::default_font());
+    let flatcraft_import::text::library::Lookup::Found(face) = lookup else {
+        panic!("{lookup:?}");
+    };
+    let h = face.font.charmap().map_unicode('H').unwrap().to_u32();
+    text::centre::pretend_too_bold(&face, h);
+    let r = run(
+        &mut s,
+        "object.text",
+        json!({ "text": "Hi", "draw": "centre_line", "at": { "x": 20.0, "y": 30.0 } }),
+    );
+    assert_eq!(r["wide_letters"], 1, "{r}");
+    let id = r["id"].as_u64().unwrap();
+    let st = state_of(&mut s, id);
+    assert_eq!(st["text"]["wide_letters"], 1);
+    assert_eq!(st["cut"]["mode"], "all_lines");
+    // The H's edge, one closed ring, and the i's open lines in one
+    // object, cut along every line.
+    let paths = paths_on_mat(&s, id);
+    let rings = paths.iter().filter(|(_, closed)| *closed).count();
+    assert_eq!(rings, 1, "{paths:?}");
+    assert!(paths.len() > rings, "{paths:?}");
+    reads_back_whole(&s, id, "a too bold letter");
+    // The ring is the H, left of the i.
+    let right_of_ring = paths
+        .iter()
+        .filter(|(_, closed)| *closed)
+        .flat_map(|(l, _)| l.iter().map(|p| p.x))
+        .fold(f64::MIN, f64::max);
+    let left_of_lines = paths
+        .iter()
+        .filter(|(_, closed)| !*closed)
+        .flat_map(|(l, _)| l.iter().map(|p| p.x))
+        .fold(f64::MAX, f64::min);
+    assert!(right_of_ring < left_of_lines, "{paths:?}");
+}
+
+#[test]
 fn plex_letters_are_never_too_bold() {
     let d = dirs();
     let mut s = text_session(&d);

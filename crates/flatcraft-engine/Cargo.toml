@@ -9,7 +9,9 @@ publish = false
 
 [features]
 # Counts the cut geometry builds per share key (`job::cut_builds`), for the
-# tests that check two workers share one build. Off in the app.
+# tests that check two workers share one build, and the text test hooks
+# (`text::build_cache_misses`, `text::centre::pretend_too_bold`). Off in
+# the app.
 build-counters = []
 # The quality benchmarks (`bench`): the harness, its cases and the
 # baseline rule. Only the xtask and the tests use them; off in the app.
