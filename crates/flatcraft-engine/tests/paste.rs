@@ -1029,6 +1029,15 @@ fn outgoing_has_no_weed_shapes() {
         "job.set_weeding",
         json!({ "box": true, "margin_mm": 3.0 }),
     );
+    // The export of the same square has the weed box.
+    let path = d.out.path().join("weed.svg");
+    run(
+        &mut s,
+        "document.export",
+        json!({ "path": path, "format": "svg", "scope": "all" }),
+    );
+    let exported = std::fs::read_to_string(&path).unwrap();
+    assert!(exported.contains("id=\"weed\""), "{exported}");
     let svg = outgoing(&s, &[a]).svg.expect("an SVG");
     assert!(!svg.contains("id=\"weed\""), "{svg}");
     assert_eq!(svg_points(&svg).len(), 1, "{svg}");
