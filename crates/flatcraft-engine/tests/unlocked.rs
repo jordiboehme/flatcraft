@@ -362,6 +362,40 @@ fn an_import_lands_on_the_document_as_it_is_now() {
 }
 
 #[test]
+fn a_pdf_import_and_reload_land_on_the_document_as_it_is_now() {
+    const SQUARE: &[u8] = include_bytes!("../../flatcraft-import/tests/fixtures/square_20mm.pdf");
+    const TWO: &[u8] = include_bytes!("../../flatcraft-import/tests/fixtures/two_pages.pdf");
+    let dir = tempfile::tempdir().unwrap();
+    let s = shared(dir.path());
+    let id = add_svg(&s);
+    let tries = Arc::new(AtomicUsize::new(0));
+    let t = tries.clone();
+    set_hook(&s, move |s, _| {
+        // The person moves another object on every try, so the PDF read
+        // and its SVG import are replayed from the memo.
+        t.fetch_add(1, Ordering::SeqCst);
+        nudge(s, id);
+    });
+    let pdf = dir.path().join("art.pdf");
+    std::fs::write(&pdf, SQUARE).unwrap();
+    let r = unlocked_run(&s, "object.import", json!({ "path": pdf })).unwrap();
+    assert_eq!(tries.load(Ordering::SeqCst), 1, "read once, then replayed");
+    assert_eq!(objects(&s), 2);
+    let pdf_id = r["id"].as_u64().unwrap();
+    std::fs::write(&pdf, TWO).unwrap();
+    let r = unlocked_run(&s, "object.reload", json!({ "ids": [pdf_id] })).unwrap();
+    assert_eq!(tries.load(Ordering::SeqCst), 2, "read once, then replayed");
+    assert_eq!(r["reloaded"], json!([pdf_id]), "{r}");
+    assert!(
+        r["warnings"].as_array().unwrap().iter().any(|w| w
+            .as_str()
+            .unwrap()
+            .ends_with("This PDF has 2 pages. FlatCraft took the first one.")),
+        "{r}"
+    );
+}
+
+#[test]
 fn the_apply_step_gives_what_the_locked_command_gives_on_the_new_state() {
     let dir = tempfile::tempdir().unwrap();
     let a = shared(dir.path());
