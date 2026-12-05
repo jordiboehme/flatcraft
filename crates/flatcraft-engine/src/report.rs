@@ -1258,10 +1258,12 @@ fn bridge_issues(input: &JobInput, o: &JobObject, limits: &Limits) -> Vec<Issue>
     let width = b.key.width_mm;
     if width < limits.min_feature_mm {
         let wider = (limits.min_feature_mm / 0.5).ceil() * 0.5;
+        // Linked copies share the width: one line for all.
+        let shared = members(input, o);
         issues.push(Issue {
             code: Code::BridgeThin,
             severity: Severity::Info,
-            object_ids: vec![id],
+            object_ids: shared.clone(),
             paths: 0,
             message: format!("{name} is {} wide.", mm(width)),
             hint: format!(
@@ -1271,8 +1273,9 @@ fn bridge_issues(input: &JobInput, o: &JobObject, limits: &Limits) -> Vec<Issue>
             fixes: vec![Fix {
                 label: "Make it wider".into(),
                 description: format!(
-                    "Sets the bridge to {} wide: the smallest detail your blade cuts cleanly, rounded up to half a millimetre.",
-                    mm(wider)
+                    "Sets the bridge to {} wide: the smallest detail your blade cuts cleanly, rounded up to half a millimetre.{}",
+                    mm(wider),
+                    shared_note(&shared)
                 ),
                 command: "object.set_bridge".into(),
                 args: json!({ "ids": [id], "width_mm": wider }),

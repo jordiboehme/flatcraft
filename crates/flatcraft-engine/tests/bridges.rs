@@ -2838,6 +2838,34 @@ fn a_thin_bridge_and_an_unused_bridge_are_info() {
         !codes.contains(&"bridge_thin") && !codes.contains(&"bridge_unused"),
         "{check}"
     );
+    // Linked copies share the width: one line names both.
+    let d = dirs();
+    let mut s = session(&d);
+    o_ring(&mut s, "stencil");
+    place(&mut s, O_RING, 100.0, 50.0, "stencil");
+    let b = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 0.5);
+    let r = run(
+        &mut s,
+        "object.copies",
+        json!({ "id": b, "count": 1, "linked": true }),
+    );
+    let c = r["ids"]
+        .as_array()
+        .and_then(|a| a.iter().filter_map(Value::as_u64).find(|id| *id != b))
+        .unwrap_or_else(|| panic!("a copy: {r}"));
+    let check = run(&mut s, "document.check", json!({}));
+    let thin: Vec<&Value> = check["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["code"] == "bridge_thin")
+        .collect();
+    assert_eq!(thin.len(), 1, "{check}");
+    assert_eq!(thin[0]["object_ids"], json!([b, c]));
+    assert_eq!(
+        thin[0]["fixes"][0]["args"],
+        json!({ "ids": [b], "width_mm": 1.5 })
+    );
     // A hidden bridge does nothing, but it is no fault.
     let hidden = add_bridge(&mut s, &[[150.0, 150.0], [160.0, 150.0]], 2.0);
     run(
