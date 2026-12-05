@@ -41,6 +41,8 @@
 //!    mouth where a neck meets a wider part (a knife). Without, the line
 //!    stops where a pen as wide as the stroke still stays inside the
 //!    shape, half a stroke short of the tip, and the bent bit goes.
+//!    For a pen line (`pen`) every junction then moves onto the straight
+//!    run through it, so a stem stays straight where a bar meets it.
 //!
 //! The work is bounded: at most [`MAX_PIXELS`] pixels, else
 //! [`SkeletonError::TooLarge`], checked from an estimate before any grid
@@ -96,6 +98,13 @@ pub struct SkeletonOptions {
     /// false, every free end stops half a stroke short of the edge, where
     /// a pen as wide as the stroke just touches it.
     pub extend_ends: bool,
+    /// Built for a pen line rather than a knife: each junction moves onto
+    /// the straight run through it, the line keeps closer to a junction
+    /// before it runs straight to it, and points whose middle lies far off
+    /// the pixel are dropped. A pen line also sets `extend_ends` to false;
+    /// the two are separate, so a knife may stop its ends short without
+    /// these changes.
+    pub pen: bool,
     /// Pixels across the shape's mean width (`2 x area / perimeter`). The
     /// line follows the middle to about half a pixel: more pixels follow
     /// a curve closer, at the square of the cost.
@@ -120,6 +129,7 @@ impl SkeletonOptions {
             max_half_width,
             prune_mm: Self::PRUNE_HALF_WIDTHS * max_half_width,
             extend_ends: true,
+            pen: false,
             pixels_per_width: PIXELS_PER_WIDTH,
         }
     }
@@ -1031,7 +1041,7 @@ impl Graph {
     fn finish(self, grid: &Raster, edge: &SegmentGrid, options: &SkeletonOptions) -> Skeleton {
         let deg = self.degrees();
         let size = grid.size;
-        let pen = !options.extend_ends;
+        let pen = options.pen;
         // Junction positions: the mean of their pixels.
         let mut junction_of = vec![None; self.nodes.len()];
         let mut junctions: Vec<[f64; 2]> = Vec::new();
@@ -1435,6 +1445,7 @@ mod tests {
             max_half_width: half,
             prune_mm: 4.0 * half,
             extend_ends: true,
+            pen: false,
             pixels_per_width: PIXELS_PER_WIDTH,
         }
     }
@@ -1536,6 +1547,7 @@ mod tests {
         let ring = bar([10.0, 10.0], [30.0, 10.0], 2.0);
         let o = SkeletonOptions {
             extend_ends: false,
+            pen: true,
             ..SkeletonOptions::new(1.5)
         };
         let s = skeleton(&[ring], &o).unwrap();
@@ -1628,6 +1640,7 @@ mod tests {
         ]];
         let o = SkeletonOptions {
             extend_ends: false,
+            pen: true,
             pixels_per_width: 32.0,
             ..SkeletonOptions::new(2.5)
         };
@@ -1662,6 +1675,39 @@ mod tests {
         for p in bar {
             assert!((p[1] - 10.0).abs() <= px, "{p:?} off the bar");
         }
+    }
+
+    #[test]
+    fn only_a_pen_line_moves_its_junctions() {
+        // The H of the test above: short ends alone (a knife that stops
+        // short) leave the junctions where the pixels put them.
+        let h = [vec![
+            [0.0, 0.0],
+            [2.0, 0.0],
+            [2.0, 9.2],
+            [10.0, 9.2],
+            [10.0, 0.0],
+            [12.0, 0.0],
+            [12.0, 20.0],
+            [10.0, 20.0],
+            [10.0, 10.8],
+            [2.0, 10.8],
+            [2.0, 20.0],
+            [0.0, 20.0],
+        ]];
+        let short = SkeletonOptions {
+            extend_ends: false,
+            pixels_per_width: 32.0,
+            ..SkeletonOptions::new(2.5)
+        };
+        let pen = SkeletonOptions { pen: true, ..short };
+        let (a, b) = (
+            skeleton(&h, &short).unwrap(),
+            skeleton(&h, &pen).unwrap(),
+        );
+        assert_eq!(a.junctions.len(), 2);
+        assert_eq!(b.junctions.len(), 2);
+        assert_ne!(a.junctions, b.junctions);
     }
 
     #[test]
@@ -1906,5 +1952,6 @@ mod tests {
         assert_eq!(o.max_half_width, 0.1);
         assert!((o.prune_mm - 0.3).abs() < 1e-12);
         assert!(o.extend_ends);
+        assert!(!o.pen);
     }
 }

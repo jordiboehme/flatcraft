@@ -171,6 +171,7 @@ pub fn centre_of(outline: &BezPath, trim: Trim, cap_units: f64) -> GlyphLine {
             Trim::Percent(p) => p / 100.0 * NOMINAL_CAP_MM,
         },
         extend_ends: false,
+        pen: true,
         pixels_per_width: PIXELS_PER_WIDTH,
         ..SkeletonOptions::new(half)
     };
