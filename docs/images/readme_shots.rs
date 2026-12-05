@@ -1558,12 +1558,13 @@ fn bridges_done(h: &mut AppHarness) {
 /// Bridges: a paper stencil of the word BOOK, 45 mm tall, in the middle
 /// of the cutting area. Keep is set to Stencil before the film starts,
 /// so the check's card says that 4 parts fall out. A real click on its
-/// "Auto bridges..." opens the Auto bridges card, whose preview puts one
-/// bridge on each middle (1 typed into Bridges per island), then two.
-/// OK adds them. B starts the Bridge tool, and a real drag with Shift
+/// "Auto bridges..." opens the Auto bridges card, whose preview puts two
+/// bridges on each of the 4 middles (8), then one (1 typed into Bridges
+/// per island: 4), then two again (8). OK adds them. B starts the Bridge tool, and a real drag with Shift
 /// across the K's upper arm draws one more at 30 degrees (snapping stays
 /// on). Esc twice leaves the tool and the selection, and a real click on
-/// the View tab's Kept & waste shows every middle held.
+/// the View tab's Kept & waste shows every middle held. A last click on
+/// the Layout tab ends the film with the ribbon it began with.
 fn bridges(theme: Theme) {
     let dir = tempfile::tempdir().unwrap();
     let s = shot_session(&dir, theme);
