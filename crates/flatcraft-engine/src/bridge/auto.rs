@@ -817,6 +817,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_tiny_details_check_never_plans_bridges() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(dir.path());
+        run(&mut s, "job.set_material", json!({ "id": "copy-paper" }));
+        stencil(&mut s, BOOK, 10.0, 10.0);
+        let input = JobInput::of(&s).unwrap();
+        PREPARED.with(|n| n.set(0));
+        crate::troubleshoot::checklist(&input, crate::troubleshoot::Symptom::TornOrDragged, None);
+        assert_eq!(PREPARED.with(std::cell::Cell::get), 0);
+    }
+
+    #[test]
     fn auto_bridges_is_fast_for_a_hundred_islands() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = session(dir.path());

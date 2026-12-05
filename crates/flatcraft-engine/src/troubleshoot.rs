@@ -770,7 +770,7 @@ fn mat(input: &JobInput) -> Item {
 
 fn tiny_details(input: &JobInput) -> Item {
     let min = report::min_feature_mm(input.plotter.blade_offset_mm);
-    let found: Vec<report::Issue> = report::check(input, None)
+    let found: Vec<report::Issue> = report::check_light(input, None)
         .issues
         .into_iter()
         .filter(|i| matches!(i.code, Code::Hairline | Code::BelowMinFeature))
