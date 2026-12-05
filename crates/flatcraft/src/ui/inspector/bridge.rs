@@ -28,8 +28,6 @@ pub const NEW_BRIDGES: &str = "New bridges";
 pub const NEW_BRIDGES_CARD: &str =
     "The width the next bridge you draw gets. FlatCraft remembers it for the next time.";
 
-/// The Status line while the cut is still being worked out.
-pub const CHECKING: &str = "checking...";
 /// The Status line without a plotter or a material.
 pub const NO_PROFILES: &str = "Pick a plotter and a material to see what it holds.";
 
@@ -53,7 +51,7 @@ pub fn rows(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         .iter()
         .any(|o| o.bridge.as_ref().is_some_and(|b| b.width_mm != first));
     let ids: Vec<u64> = bridges.iter().map(|o| o.id).collect();
-    if let Some(w) = width_row(ui, width, ("flatcraft-bridge", "width"), first, mixed)
+    if let Some(w) = width_row(ui, width, (snap.doc_id, &ids), first, mixed)
         && (w != first || mixed)
     {
         actions.push(Action::run(
@@ -78,13 +76,8 @@ pub fn new_bridges(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         true,
         |ui| {
             blocks::labels(ui, &[BRIDGE_ROWS[0]]);
-            if let Some(w) = width_row(
-                ui,
-                BRIDGE_ROWS[0],
-                ("flatcraft-bridge", "new-width"),
-                now,
-                false,
-            ) && w != now
+            if let Some(w) = width_row(ui, BRIDGE_ROWS[0], (snap.doc_id, &[]), now, false)
+                && w != now
             {
                 let mut v = Values::new();
                 v.insert(WIDTH_KEY.to_string(), number(w));
@@ -106,7 +99,13 @@ fn number(v: f64) -> Value {
 
 /// The Width row: a field in mm from 0.5 to 20, empty for a `mixed`
 /// value. The typed width, when one was typed.
-fn width_row(ui: &mut Ui, label: &str, salt: (&str, &str), value: f64, mixed: bool) -> Option<f64> {
+fn width_row(
+    ui: &mut Ui,
+    label: &str,
+    (doc_id, ids): (u64, &[u64]),
+    value: f64,
+    mixed: bool,
+) -> Option<f64> {
     let card = format!("{WIDTH_CARD} {}", calc::hint(Kind::Length));
     let mut v = value;
     let mut typed = false;
@@ -117,7 +116,15 @@ fn width_row(ui: &mut Ui, label: &str, salt: (&str, &str), value: f64, mixed: bo
             .unit("mm")
             .mixed(mixed)
             .width(w);
-        let (r, t) = calc::number(ui, salt, true, &mut v, &spec);
+        // Kept per document and bridges, so an edit never lands on
+        // other ones.
+        let (r, t) = calc::number(
+            ui,
+            ("flatcraft-bridge-width", doc_id, ids),
+            true,
+            &mut v,
+            &spec,
+        );
         typed = t;
         r
     });
@@ -137,7 +144,7 @@ fn status_line(snap: &Snapshot, bridges: &[&ObjView]) -> String {
         .filter(|c| c.is_current(snap.doc_id, snap.doc_rev, snap.profiles_rev))
         .and_then(|c| c.geometry.bridges.clone())
     else {
-        return CHECKING.into();
+        return super::object::CHECKING.into();
     };
     let oid = |o: &ObjView| flatcraft_core::document::ObjectId(o.id);
     match bridges {

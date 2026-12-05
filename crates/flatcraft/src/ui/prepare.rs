@@ -1478,6 +1478,12 @@ impl ObjView {
 
     /// The engine's bounds in mat mm, as `document.state` reports them.
     pub fn bounds(&self) -> Option<kurbo::Rect> {
+        // A bridge's box is its band's, as the engine sizes it
+        // (`object.scale`): its line has no width of its own.
+        if let Some(b) = &self.bridge {
+            let points: Vec<[f64; 2]> = self.bridge_points().iter().map(|p| [p.x, p.y]).collect();
+            return flatcraft_engine::bridge::span::band_box(&points, b.width_mm);
+        }
         self.shape
             .bounds
             .map(|b| b + self.transform.center_mm.to_vec2())

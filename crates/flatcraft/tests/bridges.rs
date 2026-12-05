@@ -837,15 +837,26 @@ fn the_h_of_a_straight_bridge_is_dimmed() {
     );
     assert!(disabled(&h, "Height (mm)"));
     assert!(hover_shows(&mut h, "Height (mm)", NO_HEIGHT));
+    // The box is the band's, as the engine sizes it: H is the width.
+    let mm = |h: &AppHarness, l: &str| field_text(h, l).parse::<f64>().unwrap();
+    assert_eq!(mm(&h, "Height (mm)"), 2.0);
+    assert_eq!(mm(&h, "Width (mm)"), 15.0);
     // A slanted one has both.
     let c = add_bridge(&s, &[(45.0, 40.0), (58.0, 45.0)], 2.0);
     select(&s, &[c]);
     h.run_plan();
+    wait_until(&mut h, landing);
     let sn = snap(&mut h);
     assert_eq!(
         flatcraft::ui::ribbon::field_why(SizeField::Height, &sn),
         None
     );
+    // A typed W lands as typed, in one step.
+    let before = undo_len(&s);
+    type_into(&mut h, "Width (mm)", "20");
+    wait_until(&mut h, landing);
+    assert_eq!(undo_len(&s), before + 1);
+    assert_eq!(mm(&h, "Width (mm)"), 20.0);
 }
 
 #[test]

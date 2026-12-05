@@ -24,8 +24,16 @@ pub fn counts_as_target(o: &ObjView) -> bool {
 }
 
 /// The box an object lines up by: a test pattern's page (the frame the
-/// person sees and sizes), else its bounds.
+/// person sees and sizes), a bridge's points (its ends and corners, not
+/// the edges of its band), else its bounds.
 fn target_box(o: &ObjView) -> Option<kurbo::Rect> {
+    if o.is_bridge() {
+        return o
+            .bridge_points()
+            .into_iter()
+            .map(|p| kurbo::Rect::from_points(p, p))
+            .reduce(|a, b| a.union(b));
+    }
     o.page.or_else(|| o.bounds())
 }
 
