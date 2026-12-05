@@ -363,6 +363,21 @@ fn import_uses_the_file_picker() {
     assert_eq!(svg.1, vec!["svg".to_string(), "svgz".to_string()]);
 }
 
+#[test]
+fn the_import_filter_takes_pdf() {
+    let filters = flatcraft::ui::import_dialog::import_request().filters;
+    let pdf = filters.iter().find(|f| f.0 == "PDF").expect("a PDF filter");
+    assert_eq!(pdf.1, vec!["pdf".to_string()]);
+    assert!(filters[0].1.contains(&"pdf".to_string()), "{filters:?}");
+    assert!(flatcraft_engine::commands::sources::is_importable(
+        Path::new("a.PDF")
+    ));
+    assert_eq!(
+        flatcraft::ui::import_dialog::drop_kind(Path::new("/a/b.pdf")),
+        flatcraft::ui::import_dialog::DropKind::Import
+    );
+}
+
 #[derive(Debug)]
 struct Dropped(PathBuf);
 

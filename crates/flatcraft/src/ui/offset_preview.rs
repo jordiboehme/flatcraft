@@ -395,7 +395,7 @@ fn untraced(snap: &Snapshot) -> Option<String> {
         .into_iter()
         .flat_map(|u| sources_of_unit(snap, u))
         .filter_map(|id| snap.object(id))
-        .find(|o| o.raster && o.geometry.is_empty())
+        .find(|o| o.raster() && o.geometry.is_empty())
         .map(|o| NOT_TRACED.replace("{name}", &o.name))
 }
 

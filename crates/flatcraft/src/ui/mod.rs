@@ -2452,27 +2452,26 @@ impl FlatCraftApp {
                 self.import_dropped(files);
             }
             Action::Reconnect { doc_id, id } => {
-                let raster = {
+                use flatcraft_engine::commands::sources::{FileKind, source_kind};
+                let kind = {
                     let s = lock(&self.session);
                     s.doc_index(doc_id).ok().and_then(|i| {
                         s.docs[i]
                             .document
                             .get(flatcraft_core::document::ObjectId(id))
-                            .map(|o| {
-                                matches!(o.source, flatcraft_core::document::Source::Raster { .. })
-                            })
+                            .map(|o| source_kind(&o.source))
                     })
                 };
-                let Some(raster) = raster else {
+                let Some(kind) = kind else {
                     self.toast(Toast::error("That object is gone."));
                     return;
                 };
-                use flatcraft_engine::commands::sources::FileKind;
-                let filters = if raster {
-                    import_dialog::import_filters("Image", Some(FileKind::Raster))
-                } else {
-                    import_dialog::import_filters("SVG", Some(FileKind::Svg))
+                let name = match kind {
+                    FileKind::Raster => "Image",
+                    FileKind::Svg => "SVG",
+                    FileKind::Pdf => "PDF",
                 };
+                let filters = import_dialog::import_filters(name, Some(kind));
                 let req = files::FileRequest {
                     title: "Reconnect file".into(),
                     filters,

@@ -68,6 +68,12 @@ pub enum Source {
         bytes: Arc<[u8]>,
         trace: TraceSettings,
     },
+    /// A PDF file, read through its first page (turned into SVG).
+    Pdf {
+        name: String,
+        #[serde(skip)]
+        bytes: Arc<[u8]>,
+    },
 }
 
 /// Where an imported object's file lives on disk, so it can be reloaded
@@ -437,7 +443,9 @@ impl Object {
     /// pattern, text, local bounds, frame, scale and shape edits.
     pub fn shares_with(&self, other: &Object) -> bool {
         let bytes = |o: &Object| match &o.source {
-            Source::Svg { bytes, .. } | Source::Raster { bytes, .. } => bytes.clone(),
+            Source::Svg { bytes, .. }
+            | Source::Raster { bytes, .. }
+            | Source::Pdf { bytes, .. } => bytes.clone(),
         };
         Arc::ptr_eq(&self.geometry, &other.geometry)
             && Arc::ptr_eq(&bytes(self), &bytes(other))

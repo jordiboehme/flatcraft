@@ -407,7 +407,9 @@ fn undo_snapshots_share_the_source_bytes() {
     undo.record(doc.clone());
     let snapshot = undo.undo(doc.clone()).unwrap();
     let bytes = |d: &Document| match &d.objects[0].source {
-        Source::Svg { bytes, .. } | Source::Raster { bytes, .. } => bytes.clone(),
+        Source::Svg { bytes, .. } | Source::Raster { bytes, .. } | Source::Pdf { bytes, .. } => {
+            bytes.clone()
+        }
     };
     assert!(std::sync::Arc::ptr_eq(&bytes(&doc), &bytes(&snapshot)));
 }

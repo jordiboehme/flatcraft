@@ -122,6 +122,8 @@ pub(crate) fn clip(text: String) -> String {
 pub enum FileKind {
     Svg,
     Raster,
+    /// A PDF, read through its first page.
+    Pdf,
 }
 
 /// One file type `object.import` takes.
@@ -141,6 +143,11 @@ pub const IMPORT_TYPES: &[ImportType] = &[
         name: "SVG",
         extensions: &["svg", "svgz"],
         kind: FileKind::Svg,
+    },
+    ImportType {
+        name: "PDF",
+        extensions: &["pdf"],
+        kind: FileKind::Pdf,
     },
     ImportType {
         name: "PNG",
@@ -165,10 +172,11 @@ pub const IMPORT_TYPES: &[ImportType] = &[
 ];
 
 /// The kind of file an object is rebuilt from.
-pub(crate) fn source_kind(source: &Source) -> FileKind {
+pub fn source_kind(source: &Source) -> FileKind {
     match source {
         Source::Svg { .. } => FileKind::Svg,
         Source::Raster { .. } => FileKind::Raster,
+        Source::Pdf { .. } => FileKind::Pdf,
     }
 }
 
@@ -314,22 +322,16 @@ pub fn find_linked_calls() -> usize {
     FIND_LINKED_CALLS.with(std::cell::Cell::get)
 }
 
-/// Where the linked file of an object is now (`raster`: a picture, else
-/// an SVG), as Reload
-/// reads it: the path relative to the project file `project` while the
-/// project is in the folder it was made for, else the absolute path.
-/// `None` when it is in neither place.
+/// Where the linked file of an object is now (`kind`: the object's
+/// [`source_kind`]), as Reload reads it: the path relative to the project
+/// file `project` while the project is in the folder it was made for, else
+/// the absolute path. `None` when it is in neither place.
 pub fn find_linked_file(
     link: &SourceLink,
-    raster: bool,
+    kind: FileKind,
     project: Option<&Path>,
 ) -> Option<PathBuf> {
     FIND_LINKED_CALLS.with(|c| c.set(c.get() + 1));
-    let kind = if raster {
-        FileKind::Raster
-    } else {
-        FileKind::Svg
-    };
     locate(link, project, kind)
 }
 
@@ -445,10 +447,14 @@ pub(crate) struct Rebuilt {
     pub warnings: Vec<String>,
     /// The same findings, typed, for the report.
     pub found: Found,
+    /// How many pages a PDF source has; `None` for other sources. Not in
+    /// `warnings`: opening a project does not repeat it every time.
+    pub pages: Option<usize>,
 }
 
-/// Builds the geometry of `source`'s kind from `bytes`: an SVG import, or a
-/// trace with the source's stored trace settings.
+/// Builds the geometry of `source`'s kind from `bytes`: an SVG import, a
+/// PDF's first page as SVG, or a trace with the source's stored trace
+/// settings.
 pub(crate) fn rebuild(
     source: &Source,
     bytes: &[u8],
@@ -462,6 +468,20 @@ pub(crate) fn rebuild(
                 warnings: import.warnings.iter().map(warning_text).collect(),
                 found: Found::Svg(import.warnings.clone()),
                 paths,
+                pages: None,
+            })
+        }
+        Source::Pdf { .. } => {
+            // hayro writes glyphs as paths: no fonts are needed.
+            let page = crate::memo::pdf(bytes)?;
+            let (import, paths) =
+                crate::memo::svg(page.svg.as_bytes(), crate::memo::Fonts::System)?;
+            Ok(Rebuilt {
+                frame: import.page_frame_mm,
+                warnings: import.warnings.iter().map(warning_text).collect(),
+                found: Found::Svg(import.warnings.clone()),
+                paths,
+                pages: Some(page.pages),
             })
         }
         Source::Raster { trace, .. } => {
@@ -473,6 +493,7 @@ pub(crate) fn rebuild(
                 frame: Rect::new(0.0, 0.0, t.size_mm.0, t.size_mm.1),
                 paths,
                 warnings,
+                pages: None,
             })
         }
     }
@@ -480,7 +501,9 @@ pub(crate) fn rebuild(
 
 fn embedded_bytes(source: &Source) -> &[u8] {
     match source {
-        Source::Svg { bytes, .. } | Source::Raster { bytes, .. } => bytes,
+        Source::Svg { bytes, .. } | Source::Raster { bytes, .. } | Source::Pdf { bytes, .. } => {
+            bytes
+        }
     }
 }
 
@@ -573,13 +596,18 @@ fn reload_one(
     for w in rebuilt.warnings {
         warnings.push(format!("{who}: {w}"));
     }
+    if let Some(w) = rebuilt.pages.and_then(super::object::pages_warning) {
+        warnings.push(format!("{who}: {w}"));
+    }
     let members = s.doc().document.members(id);
     found.extend(rebuilt.found.issues(id, &members));
     let Some(o) = s.doc_mut().document.get_mut(id) else {
         return Outcome::Failed;
     };
     match &mut o.source {
-        Source::Svg { bytes, .. } | Source::Raster { bytes, .. } => *bytes = file.bytes,
+        Source::Svg { bytes, .. } | Source::Raster { bytes, .. } | Source::Pdf { bytes, .. } => {
+            *bytes = file.bytes
+        }
     }
     let local_bounds = flatcraft_core::geometry::bounds(&rebuilt.paths).unwrap_or(Rect::ZERO);
     o.share_geometry_anchored(rebuilt.paths, local_bounds, rebuilt.frame);
@@ -733,7 +761,7 @@ command!(
     mutates: true,
     params: ReloadParams,
     run: run_reload,
-    description: "Reads linked files again after they were changed in another app and rebuilds the objects (SVG import, or a trace with the object's stored trace settings). Position, scale, rotation, mirror, cut options, name and visibility stay; the object stays anchored to the file's page (SVG page, image frame), so unchanged shapes keep their place on the mat. A file is looked for relative to the project file first (while the project is in the folder that path was made for), then at its absolute path; only files of the object's type (.svg/.svgz or an image type) count. ids: objects to reload; empty (default) means every linked object. A linked outline (see object.offset) is made from its original, never from a file: an outline in ids is refused (the whole call), one in a group in ids or an empty ids passes it by. A text (see object.text) is made from its words, never from a file: a text in ids is refused (the whole call) with \"Text has no file to reload.\", one in a group in ids or an empty ids passes it by. Linked copies (see object.copies) share one source: reloading one reloads all members of its group, and all of them are listed. One undo step for the whole call; a call that changed nothing (all unchanged, missing or failed) records no undo step and does not mark the document as changed. The call never fails because of a file: a file that is gone is listed in missing, a file that cannot be read or is broken is listed in failed with a warning, and those objects keep their embedded copy unchanged. Shape edits stay on the shapes the new file still has, which may be numbered differently now; an edit whose shape is gone or changed too much is reset. Returns {reloaded: [id], unchanged: [id] (same content), missing: [id], failed: [id], warnings: [text], report: {shapes, issues}, shape_edits_reset: [{id, reset (edits reset), kept (edits kept)}] (only when an edit was reset; one entry per object, linked copies included; undo brings the edits back)}; the report is the import report of the reloaded objects (what the new files have, and the geometry checks), see document.check for the codes. The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
+    description: "Reads linked files again after they were changed in another app and rebuilds the objects (SVG import, a PDF's first page, or a trace with the object's stored trace settings). Position, scale, rotation, mirror, cut options, name and visibility stay; the object stays anchored to the file's page (SVG page, image frame), so unchanged shapes keep their place on the mat. A PDF is read through its first page; with more pages warnings has the page line of object.import. A file is looked for relative to the project file first (while the project is in the folder that path was made for), then at its absolute path; only files of the object's type (.svg/.svgz, .pdf or an image type) count. ids: objects to reload; empty (default) means every linked object. A linked outline (see object.offset) is made from its original, never from a file: an outline in ids is refused (the whole call), one in a group in ids or an empty ids passes it by. A text (see object.text) is made from its words, never from a file: a text in ids is refused (the whole call) with \"Text has no file to reload.\", one in a group in ids or an empty ids passes it by. Linked copies (see object.copies) share one source: reloading one reloads all members of its group, and all of them are listed. One undo step for the whole call; a call that changed nothing (all unchanged, missing or failed) records no undo step and does not mark the document as changed. The call never fails because of a file: a file that is gone is listed in missing, a file that cannot be read or is broken is listed in failed with a warning, and those objects keep their embedded copy unchanged. Shape edits stay on the shapes the new file still has, which may be numbered differently now; an edit whose shape is gone or changed too much is reset. Returns {reloaded: [id], unchanged: [id] (same content), missing: [id], failed: [id], warnings: [text], report: {shapes, issues}, shape_edits_reset: [{id, reset (edits reset), kept (edits kept)}] (only when an edit was reset; one entry per object, linked copies included; undo brings the edits back)}; the report is the import report of the reloaded objects (what the new files have, and the geometry checks), see document.check for the codes. The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
 );
 
 // ---------------------------------------------------------------- relink
@@ -743,7 +771,7 @@ command!(
 pub struct RelinkParams {
     /// Id of the object to point to another file. Give id and path, or items.
     pub id: Option<u64>,
-    /// The file's new location. It must exist and be of the object's kind: .svg or .svgz for SVG objects, .png, .jpg, .jpeg, .webp or .gif for traced images.
+    /// The file's new location. It must exist and be of the object's kind: .svg or .svgz for SVG objects, .pdf for PDF objects, .png, .jpg, .jpeg, .webp or .gif for traced images.
     pub path: Option<PathBuf>,
     /// Several objects to relink in one undo step, for example the also_found list of an earlier relink. An item that fails is listed in failed and changes nothing; the others are still relinked. The call never fails because of an item.
     #[serde(default)]
@@ -778,20 +806,17 @@ fn relink_one(
     let kind = file_kind(path)?;
     let path = absolute(path);
     let o = s.doc().document.get(id).expect("checked above");
-    match (&o.source, kind) {
-        (Source::Svg { .. }, FileKind::Raster) => {
-            return Err(CommandError::InvalidParams(format!(
-                "object {} is an SVG; pick an .svg or .svgz file",
-                id.0
-            )));
-        }
-        (Source::Raster { .. }, FileKind::Svg) => {
-            return Err(CommandError::InvalidParams(format!(
-                "object {} is a traced image; pick a .png, .jpg, .jpeg, .webp or .gif file",
-                id.0
-            )));
-        }
-        _ => {}
+    let own = source_kind(&o.source);
+    if kind != own {
+        let what = match own {
+            FileKind::Svg => "an SVG; pick an .svg or .svgz file",
+            FileKind::Raster => "a traced image; pick a .png, .jpg, .jpeg, .webp or .gif file",
+            FileKind::Pdf => "a PDF; pick a .pdf file",
+        };
+        return Err(CommandError::InvalidParams(format!(
+            "object {} is {what}",
+            id.0
+        )));
     }
     if !path.is_file() {
         return Err(CommandError::NotFound(format!("file {}", path.display())));
@@ -946,7 +971,7 @@ command!(
     mutates: true,
     params: RelinkParams,
     run: run_relink,
-    description: "Points an object's link to a file at a new location (after it was moved or renamed) and reloads it from there, keeping position, scale, rotation, mirror, cut options, name and visibility. An unlinked object gets a link. A linked outline (see object.offset) is refused: it is made from its original, never from a file (with items it is listed in failed). A text (see object.text) is refused the same way with \"Text has no file to reload.\": it is made from its words. Linked copies (see object.copies) share the link, so relinking one relinks all members of its group, and all of them are listed; with items, a later item for another member of a group relinked earlier in the call is listed in failed. The file must exist and match the object's kind (.svg/.svgz for SVG objects, .png/.jpg/.jpeg/.webp/.gif for traced images); a file that cannot be read or parsed fails the call and changes nothing. Shape edits stay on the shapes the new file still has, which may be numbered differently now; an edit whose shape is gone or changed too much is reset. One undo step. items: [{id, path}] instead of id and path relinks several objects in one undo step (for example the also_found list); an item that fails changes nothing and is listed in failed: [{id, path, reason}], the others are still relinked, and the call never fails because of an item (with one item too). Returns {reloaded: [id] (the content changed), unchanged: [id] (same content, only the link moved), also_found: [{id, path}] (other objects whose file is missing but whose file name exists in the new folder; relink them too, in one call with items), warnings: [text], report: {shapes, issues} (the import report of the reloaded objects, see document.check), shape_edits_reset: [{id, reset (edits reset), kept (edits kept)}] (only when an edit was reset; one entry per object, linked copies included; undo brings the edits back)}, plus failed with items. The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
+    description: "Points an object's link to a file at a new location (after it was moved or renamed) and reloads it from there, keeping position, scale, rotation, mirror, cut options, name and visibility. An unlinked object gets a link. A linked outline (see object.offset) is refused: it is made from its original, never from a file (with items it is listed in failed). A text (see object.text) is refused the same way with \"Text has no file to reload.\": it is made from its words. Linked copies (see object.copies) share the link, so relinking one relinks all members of its group, and all of them are listed; with items, a later item for another member of a group relinked earlier in the call is listed in failed. The file must exist and match the object's kind (.svg/.svgz for SVG objects, .pdf for PDF objects, .png/.jpg/.jpeg/.webp/.gif for traced images); a file that cannot be read or parsed fails the call and changes nothing. Shape edits stay on the shapes the new file still has, which may be numbered differently now; an edit whose shape is gone or changed too much is reset. One undo step. items: [{id, path}] instead of id and path relinks several objects in one undo step (for example the also_found list); an item that fails changes nothing and is listed in failed: [{id, path, reason}], the others are still relinked, and the call never fails because of an item (with one item too). Returns {reloaded: [id] (the content changed), unchanged: [id] (same content, only the link moved), also_found: [{id, path}] (other objects whose file is missing but whose file name exists in the new folder; relink them too, in one call with items), warnings: [text], report: {shapes, issues} (the import report of the reloaded objects, see document.check), shape_edits_reset: [{id, reset (edits reset), kept (edits kept)}] (only when an edit was reset; one entry per object, linked copies included; undo brings the edits back)}, plus failed with items. The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
 );
 
 // ---------------------------------------------------------------- unlink

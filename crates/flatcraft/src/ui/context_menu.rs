@@ -344,7 +344,7 @@ pub fn source_file(
 pub fn source_path(snap: &Snapshot, id: u64) -> Option<std::path::PathBuf> {
     let o = snap.object(id)?;
     let link = o.source_link.as_ref()?;
-    flatcraft_engine::commands::sources::find_linked_file(link, o.raster, snap.project.as_deref())
+    flatcraft_engine::commands::sources::find_linked_file(link, o.kind, snap.project.as_deref())
 }
 
 /// The objects a right-click works on. `clicked` are the objects the
@@ -453,7 +453,7 @@ pub fn items(snap: &Snapshot, st: &PrepareState, ids: &[u64]) -> Vec<Vec<Item>> 
     g.push(Item::PickKeep);
     g.push(Item::Rename);
     // Only pictures can be traced; with several objects it is dimmed.
-    if objs.iter().any(|o| o.raster) {
+    if objs.iter().any(|o| o.raster()) {
         g.push(Item::TraceAgain);
     }
     let src = &st.sources;

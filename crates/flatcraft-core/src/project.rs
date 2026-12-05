@@ -8,8 +8,8 @@
 //!   instead of holding the bytes;
 //! - `sources/<sha256>.<ext>`: each source file as raw bytes, once per
 //!   content, so linked copies and duplicates share one entry. SVG is
-//!   deflated; pictures (PNG, JPEG, WebP, GIF) are already compressed and
-//!   stored as they are;
+//!   deflated; PDF and pictures (PNG, JPEG, WebP, GIF) are stored as they
+//!   are;
 //! - `thumbnail.png` (optional): a picture of the mat with its objects,
 //!   [`THUMBNAIL_PX`] on the larger side, for the Start page.
 //!
@@ -447,7 +447,9 @@ fn sha256_hex(bytes: &[u8]) -> String {
 
 fn source_bytes(source: &Source) -> &Arc<[u8]> {
     match source {
-        Source::Svg { bytes, .. } | Source::Raster { bytes, .. } => bytes,
+        Source::Svg { bytes, .. } | Source::Raster { bytes, .. } | Source::Pdf { bytes, .. } => {
+            bytes
+        }
     }
 }
 
@@ -456,6 +458,7 @@ fn source_bytes(source: &Source) -> &Arc<[u8]> {
 fn source_ext(source: &Source) -> &'static str {
     match source {
         Source::Svg { .. } => "svg",
+        Source::Pdf { .. } => "pdf",
         Source::Raster { bytes, .. } => {
             let b: &[u8] = bytes;
             if b.starts_with(b"\x89PNG") {
@@ -779,7 +782,9 @@ pub fn load_archive(archive: Archive) -> Result<(Document, Vec<ObjectId>), Proje
     }
     for (o, bytes) in doc.objects.iter_mut().zip(bytes_of) {
         match &mut o.source {
-            Source::Svg { bytes: b, .. } | Source::Raster { bytes: b, .. } => *b = bytes,
+            Source::Svg { bytes: b, .. }
+            | Source::Raster { bytes: b, .. }
+            | Source::Pdf { bytes: b, .. } => *b = bytes,
         }
     }
     let unlinked = doc.share_link_groups();

@@ -74,7 +74,9 @@ fn obj(s: &Session, id: u64) -> &Object {
 
 fn bytes_of(o: &Object) -> &[u8] {
     match &o.source {
-        Source::Svg { bytes, .. } | Source::Raster { bytes, .. } => bytes,
+        Source::Svg { bytes, .. } | Source::Raster { bytes, .. } | Source::Pdf { bytes, .. } => {
+            bytes
+        }
     }
 }
 

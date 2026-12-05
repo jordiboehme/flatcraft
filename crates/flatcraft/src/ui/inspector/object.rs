@@ -999,7 +999,7 @@ pub fn item_why(
         Item::Reload if !whole => Some(FILE_GONE),
         Item::Reconnect if !linked => Some(NOT_LINKED),
         Item::Reconnect if !broken => Some(FILE_THERE),
-        Item::TraceAgain if !objs.iter().any(|o| o.raster) => Some(NOT_A_PICTURE),
+        Item::TraceAgain if !objs.iter().any(|o| o.raster()) => Some(NOT_A_PICTURE),
         Item::UnlinkFile if !linked => Some(context_menu::NO_FILE_TO_UNLINK),
         _ => menu(),
     }

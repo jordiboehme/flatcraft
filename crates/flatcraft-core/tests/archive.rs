@@ -35,7 +35,9 @@ fn raster(name: &str, bytes: &[u8]) -> Source {
 
 fn bytes_of(s: &Source) -> &Arc<[u8]> {
     match s {
-        Source::Svg { bytes, .. } | Source::Raster { bytes, .. } => bytes,
+        Source::Svg { bytes, .. } | Source::Raster { bytes, .. } | Source::Pdf { bytes, .. } => {
+            bytes
+        }
     }
 }
 
@@ -97,6 +99,33 @@ fn round_trip_with_svg_and_raster_sources() {
         text.contains(&format!("sources/{}.svg", sha(SVG))),
         "{text}"
     );
+}
+
+#[test]
+fn a_pdf_source_round_trips_as_a_pdf_entry() {
+    let pdf: &[u8] = b"%PDF-1.7\n-not-a-real-document-";
+    let mut doc = Document::new(job());
+    doc.add(
+        "art".into(),
+        Source::Pdf {
+            name: "art.pdf".into(),
+            bytes: pdf.to_vec().into(),
+        },
+        vec![],
+    );
+    let (_dir, path) = saved(&doc, None);
+    let sha: String = {
+        use sha2::Digest;
+        sha2::Sha256::digest(pdf)
+            .iter()
+            .map(|x| format!("{x:02x}"))
+            .collect()
+    };
+    let names: Vec<String> = entries(&path).into_iter().map(|(n, _)| n).collect();
+    assert!(names.contains(&format!("sources/{sha}.pdf")), "{names:?}");
+    let loaded = project::load(&path).unwrap();
+    assert_eq!(loaded.objects[0].source, doc.objects[0].source);
+    assert_eq!(&bytes_of(&loaded.objects[0].source)[..], pdf);
 }
 
 #[test]

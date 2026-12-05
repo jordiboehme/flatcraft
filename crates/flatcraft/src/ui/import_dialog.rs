@@ -63,7 +63,7 @@ pub fn import_filters(all_name: &str, kind: Option<FileKind>) -> Vec<(String, Ve
 pub fn import_request() -> FileRequest {
     FileRequest {
         title: "Import".into(),
-        filters: import_filters("SVG or image", None),
+        filters: import_filters("SVG, PDF or image", None),
         ..Default::default()
     }
 }
@@ -73,7 +73,7 @@ pub fn import_request() -> FileRequest {
 pub enum DropKind {
     /// A FlatCraft project: `project.open`.
     Project,
-    /// An SVG or an image: `object.import`.
+    /// An SVG, a PDF or an image: `object.import`.
     Import,
     Unsupported,
 }
@@ -565,7 +565,7 @@ pub fn show(
         *dialog = None;
         return Some("The Trace dialog closed because another document became active.");
     }
-    if !snap.object(d.id).is_some_and(|o| o.raster) {
+    if !snap.object(d.id).is_some_and(|o| o.raster()) {
         *dialog = None;
         return Some("The Trace dialog closed because its image is gone.");
     }
@@ -848,11 +848,12 @@ mod tests {
         assert_eq!(k("/a/b.FlatCraft"), DropKind::Project);
         assert_eq!(k("/a/b.SVGZ"), DropKind::Import);
         assert_eq!(k("/a/b.jpeg"), DropKind::Import);
-        assert_eq!(k("/a/b.pdf"), DropKind::Unsupported);
+        assert_eq!(k("/a/b.pdf"), DropKind::Import);
+        assert_eq!(k("/a/b.docx"), DropKind::Unsupported);
         assert_eq!(k("/a/noext"), DropKind::Unsupported);
-        let text = unsupported_text(&PathBuf::from("/a/b.pdf"));
+        let text = unsupported_text(&PathBuf::from("/a/b.docx"));
         assert!(
-            text.contains("b.pdf") && !text.contains('\u{2014}'),
+            text.contains("b.docx") && !text.contains('\u{2014}'),
             "{text}"
         );
     }

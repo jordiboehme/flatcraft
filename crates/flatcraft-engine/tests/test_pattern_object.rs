@@ -199,7 +199,7 @@ fn open_rebuilds_from_the_pattern_not_the_bytes() {
             assert_eq!(name, "test-pattern.svg");
             assert_eq!(&bytes[..], svg.as_bytes());
         }
-        Source::Raster { .. } => panic!("a pattern is an SVG"),
+        Source::Raster { .. } | Source::Pdf { .. } => panic!("a pattern is an SVG"),
     }
     let at = page_top_left(&s2, id);
     assert!((at - Point::new(30.0, 40.0)).hypot() < 1e-9, "{at:?}");

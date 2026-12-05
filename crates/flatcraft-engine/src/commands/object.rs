@@ -130,22 +130,63 @@ fn bounds_json(s: &Session, id: ObjectId) -> Value {
         .unwrap_or(Value::Null)
 }
 
+/// The warning of a PDF with more than one page; `{n}` is the count.
+pub const PDF_PAGES: &str = "This PDF has {n} pages. FlatCraft took the first one.";
+
+/// [`PDF_PAGES`] for a PDF of `pages` pages; `None` for one page.
+pub(crate) fn pages_warning(pages: usize) -> Option<String> {
+    (pages > 1).then(|| PDF_PAGES.replace("{n}", &pages.to_string()))
+}
+
 /// Adds an SVG object to the active document and selects it.
 pub(crate) fn add_svg(
     s: &mut Session,
     name: String,
     bytes: std::sync::Arc<[u8]>,
 ) -> Result<(ObjectId, Value), CommandError> {
-    let (import, paths) =
-        crate::memo::svg(&bytes, crate::memo::Fonts::System).map_err(import_error)?;
-    let mut warnings: Vec<String> = import.warnings.iter().map(warning_text).collect();
-    let id = add_object(
+    let svg = bytes.clone();
+    add_vector(
         s,
         name.clone(),
         Source::Svg { name, bytes },
-        paths,
-        import.page_frame_mm,
-    )?;
+        &svg,
+        Vec::new(),
+    )
+}
+
+/// Adds a PDF object to the active document and selects it: its first
+/// page, turned into SVG. A PDF of more pages says so in `warnings`.
+pub(crate) fn add_pdf(
+    s: &mut Session,
+    name: String,
+    bytes: std::sync::Arc<[u8]>,
+) -> Result<(ObjectId, Value), CommandError> {
+    let page = crate::memo::pdf(&bytes).map_err(import_error)?;
+    let extra = pages_warning(page.pages).into_iter().collect();
+    add_vector(
+        s,
+        name.clone(),
+        Source::Pdf { name, bytes },
+        page.svg.as_bytes(),
+        extra,
+    )
+}
+
+/// Adds an object made by an SVG import of `svg` (set with the fonts of
+/// this computer) and stored as `source`. `extra_warnings` come after the
+/// import's own.
+fn add_vector(
+    s: &mut Session,
+    name: String,
+    source: Source,
+    svg: &[u8],
+    extra_warnings: Vec<String>,
+) -> Result<(ObjectId, Value), CommandError> {
+    let (import, paths) =
+        crate::memo::svg(svg, crate::memo::Fonts::System).map_err(import_error)?;
+    let mut warnings: Vec<String> = import.warnings.iter().map(warning_text).collect();
+    warnings.extend(extra_warnings);
+    let id = add_object(s, name, source, paths, import.page_frame_mm)?;
     warnings.extend(larger_than_area(s, id));
     let found = report::svg_issues(id, &import.warnings);
     let out = json!({
@@ -340,7 +381,7 @@ fn merge(into: &mut Value, from: Value) {
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ImportParams {
-    /// Path of the file to import. Supported: .svg, .svgz, .png, .jpg, .jpeg, .webp and .gif. Give path or paths.
+    /// Path of the file to import. Supported: .svg, .svgz, .pdf, .png, .jpg, .jpeg, .webp and .gif. Give path or paths.
     pub path: Option<PathBuf>,
     /// Several files to import in one undo step. A file that cannot be imported is listed in failed; the others are still imported, and the call never fails because of a file. Give path or paths.
     #[serde(default)]
@@ -383,6 +424,7 @@ fn import_one(s: &mut Session, path: &std::path::Path) -> Result<Value, CommandE
     let (id, out) = match kind {
         FileKind::Raster => add_raster(s, name, file.bytes),
         FileKind::Svg => add_svg(s, name, file.bytes),
+        FileKind::Pdf => add_pdf(s, name, file.bytes),
     }
     .map_err(|e| with_path(e, path))?;
     object_mut(&mut s.doc_mut().document, id)?.link = link;
@@ -520,7 +562,7 @@ command!(
     mutates: true,
     params: ImportParams,
     run: run_import,
-    description: "Imports a vector file from disk as a new object and selects it. Supported: .svg and .svgz, and the raster types .png, .jpg, .jpeg, .webp and .gif (by extension). The object name is the file name without extension. The object keeps an embedded copy and remembers the file, so after the file is changed in another app object.reload picks up the changes. SVG sizes come from the SVG in mm. A raster image is traced into cut outlines with the default trace settings (automatic threshold, dark pixels are cut) at the dpi stored in the file, or 300 dpi; use object.retrace to change the settings. Images over 16384 x 16384 px are refused. The object keeps its position from the SVG page if that lies inside the cutting area, otherwise its top-left corner moves to the top-left of the cutting area. Coordinates are mm, origin the 0,0 of the grid printed on the mat, y down. place: as_in_file (default) keeps that place; beside then moves the new objects (of all files together) as one block to the free spot of the cutting area nearest to where they landed, as object.place_beside does with its default spacing of 5 mm, in the same undo step: the reply has placed_beside: true, and its bounds_mm and report are of the new place. Without room they stay where the file put them, the reply has placed_beside: false, and warnings has \"There is no free spot big enough on the cutting area. Make room, or pick a bigger mat.\" With paths instead of path, several files are imported as one undo step and all new objects are selected; the call never fails because of a file: a file that cannot be imported is listed in failed and the others are still imported, and when none could be imported nothing changes (no undo step); it returns {imported: [id], failed: [{path, reason}], warnings: [text, each starting with the file path, except the no-room line of place: beside]}. With path it returns {id, bounds_mm: {x0,y0,x1,y1}, warnings: [text], report: {shapes, issues: [issue]}}; with paths the report covers every imported object (each issue names its object_ids). The report lists what to know about the new objects (open paths, hairlines, shapes below the minimum feature size, fills the cut mode ignores, objects larger than the cutting area, missing fonts and more), each with a code, a severity, a plain message, a hint and fixes that are ready-to-run commands; see document.check for the format and the codes. An empty issues list means nothing to report. Raster imports also return dropped_small (shapes below the minimum feature size that were dropped), despeckled (specks below the despeckle area that were removed), threshold_used (0-255) and size_mm [width, height] of the whole image. The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
+    description: "Imports a vector file from disk as a new object and selects it. Supported: .svg and .svgz, .pdf, and the raster types .png, .jpg, .jpeg, .webp and .gif (by extension). The object name is the file name without extension. The object keeps an embedded copy and remembers the file, so after the file is changed in another app object.reload picks up the changes. SVG sizes come from the SVG in mm. A PDF imports its first page; with more pages warnings has \"This PDF has {n} pages. FlatCraft took the first one.\" A PDF's text arrives as outlines and its page size is kept, so it lands at true size; a locked, broken or empty PDF fails with the reason. A raster image is traced into cut outlines with the default trace settings (automatic threshold, dark pixels are cut) at the dpi stored in the file, or 300 dpi; use object.retrace to change the settings. Images over 16384 x 16384 px are refused. The object keeps its position from the SVG page if that lies inside the cutting area, otherwise its top-left corner moves to the top-left of the cutting area. Coordinates are mm, origin the 0,0 of the grid printed on the mat, y down. place: as_in_file (default) keeps that place; beside then moves the new objects (of all files together) as one block to the free spot of the cutting area nearest to where they landed, as object.place_beside does with its default spacing of 5 mm, in the same undo step: the reply has placed_beside: true, and its bounds_mm and report are of the new place. Without room they stay where the file put them, the reply has placed_beside: false, and warnings has \"There is no free spot big enough on the cutting area. Make room, or pick a bigger mat.\" With paths instead of path, several files are imported as one undo step and all new objects are selected; the call never fails because of a file: a file that cannot be imported is listed in failed and the others are still imported, and when none could be imported nothing changes (no undo step); it returns {imported: [id], failed: [{path, reason}], warnings: [text, each starting with the file path, except the no-room line of place: beside]}. With path it returns {id, bounds_mm: {x0,y0,x1,y1}, warnings: [text], report: {shapes, issues: [issue]}}; with paths the report covers every imported object (each issue names its object_ids). The report lists what to know about the new objects (open paths, hairlines, shapes below the minimum feature size, fills the cut mode ignores, objects larger than the cutting area, missing fonts and more), each with a code, a severity, a plain message, a hint and fixes that are ready-to-run commands; see document.check for the format and the codes. An empty issues list means nothing to report. Raster imports also return dropped_small (shapes below the minimum feature size that were dropped), despeckled (specks below the despeckle area that were removed), threshold_used (0-255) and size_mm [width, height] of the whole image. The result also has doc_id and document_name (null for a document never saved): the document it landed in, which is the one active when the call began, even if another one became active while it ran.",
 );
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -1748,10 +1790,11 @@ command!(
 
 // ---------------------------------------------------------------- link copies
 
-/// The embedded file of a source, whatever its kind and settings.
+/// The embedded file of a source and whether it is a picture, whatever
+/// its settings.
 fn source_bytes(source: &Source) -> (bool, &[u8]) {
     match source {
-        Source::Svg { bytes, .. } => (false, bytes),
+        Source::Svg { bytes, .. } | Source::Pdf { bytes, .. } => (false, bytes),
         Source::Raster { bytes, .. } => (true, bytes),
     }
 }

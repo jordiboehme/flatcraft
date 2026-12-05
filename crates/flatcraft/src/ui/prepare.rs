@@ -1357,7 +1357,9 @@ fn shape_counts(o: &Object) -> (Option<ShapeCounts>, Option<RingMap>) {
 pub struct ObjView {
     pub id: u64,
     pub name: String,
-    pub raster: bool,
+    /// What the object is read from: an SVG, a PDF or a picture
+    /// ([`sources::source_kind`]).
+    pub kind: sources::FileKind,
     pub visible: bool,
     /// The person's Cut switch. False: shown, but left out of the cut.
     /// Whether the object is cut is [`ObjView::is_cut`]: a linked
@@ -1422,6 +1424,11 @@ pub struct ObjView {
 }
 
 impl ObjView {
+    /// True for a picture (traced, or waiting for its trace).
+    pub fn raster(&self) -> bool {
+        self.kind == sources::FileKind::Raster
+    }
+
     /// Whether the object is cut: shown, its Cut switch on, not greyed by
     /// a linked outline and not left over by its Auto-arrange group. The
     /// engine's one rule
@@ -2287,7 +2294,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             objects.push(ObjView {
                 id: o.id.0,
                 name: o.name.clone(),
-                raster: matches!(o.source, Source::Raster { .. }),
+                kind: sources::source_kind(&o.source),
                 visible: o.visible,
                 cut_enabled: o.cut_enabled,
                 offset: o.offset.clone(),
@@ -2307,7 +2314,9 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
                 link_group: o.link_group.map(|g| g.0),
                 parent: o.parent.map(|g| g.0),
                 source: match &o.source {
-                    Source::Svg { bytes, .. } | Source::Raster { bytes, .. } => bytes.clone(),
+                    Source::Svg { bytes, .. }
+                    | Source::Raster { bytes, .. }
+                    | Source::Pdf { bytes, .. } => bytes.clone(),
                 },
                 geometry: o.geometry.clone(),
                 local_bounds: o.local_bounds,

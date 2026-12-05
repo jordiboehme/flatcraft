@@ -917,7 +917,7 @@ pub fn single_raster(snap: &Snapshot) -> Option<u64> {
 /// The id in `ids` when it is the only one and an image.
 pub fn single_raster_of(snap: &Snapshot, ids: &[u64]) -> Option<u64> {
     match ids {
-        [id] => snap.object(*id).filter(|o| o.raster).map(|o| o.id),
+        [id] => snap.object(*id).filter(|o| o.raster()).map(|o| o.id),
         _ => None,
     }
 }

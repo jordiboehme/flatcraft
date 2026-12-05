@@ -381,7 +381,7 @@ pub fn can_enter(snap: &Snapshot, ids: &[u64]) -> Result<u64, &'static str> {
         Err(PATTERN)
     } else if o.is_outline() {
         Err(OUTLINE)
-    } else if o.raster && o.geometry.is_empty() {
+    } else if o.raster() && o.geometry.is_empty() {
         Err(NOT_TRACED)
     } else if o.shapes.is_none() && o.shapes_pending {
         // Its shape is still built off the window's thread.
@@ -455,7 +455,7 @@ pub fn break_apart_why(snap: &Snapshot, ids: &[u64]) -> Option<String> {
                 PATTERN.to_string()
             } else if o.is_outline() {
                 BREAK_OUTLINE.to_string()
-            } else if o.raster && o.geometry.is_empty() {
+            } else if o.raster() && o.geometry.is_empty() {
                 NOT_TRACED.to_string()
             } else if o.shapes_pending {
                 return None;

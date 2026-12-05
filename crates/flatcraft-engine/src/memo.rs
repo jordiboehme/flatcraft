@@ -1,5 +1,5 @@
 //! The slow steps of a command that only depend on their inputs (reading
-//! a file, hashing bytes, an SVG import, a trace), recorded while the
+//! a file, hashing bytes, a PDF read, an SVG import, a trace), recorded while the
 //! command runs on a snapshot off the session lock and replayed when it
 //! runs again on the current document under the lock
 //! (`crate::unlocked`). So the apply step under the lock is cheap, and it
@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use flatcraft_core::document::TraceSettings;
 use flatcraft_core::geometry::CutPath;
+use flatcraft_import::pdf::PdfPage;
 use flatcraft_import::svg::SvgImport;
 use flatcraft_import::trace::TraceResult;
 use flatcraft_import::{ImportError, fonts};
@@ -43,6 +44,9 @@ pub(crate) type Traced = (Arc<TraceResult>, Arc<Vec<CutPath>>);
 /// A recorded SVG import: its bytes, fonts and result.
 type SvgStep = (Arc<[u8]>, Fonts, Result<Svg, ImportError>);
 
+/// A recorded PDF read: its bytes and page 1 as SVG.
+type PdfStep = (Arc<[u8]>, Result<Arc<PdfPage>, ImportError>);
+
 /// A recorded trace: its bytes, settings, blade offset (bits) and result.
 type TraceStep = (Arc<[u8]>, TraceSettings, u64, Result<Traced, ImportError>);
 
@@ -52,6 +56,7 @@ pub(crate) struct Memo {
     reads: Vec<(PathBuf, Result<SourceFile, ReadError>)>,
     hashes: Vec<(Arc<[u8]>, String)>,
     svgs: Vec<SvgStep>,
+    pdfs: Vec<PdfStep>,
     traces: Vec<TraceStep>,
     /// A replay needed a step that was not recorded.
     missed: bool,
@@ -195,6 +200,22 @@ pub(crate) fn svg(bytes: &[u8], which: Fonts) -> Result<Svg, ImportError> {
         },
         || Err(missing_import()),
         |m, r| m.svgs.push((Arc::from(bytes), which, r)),
+    )
+}
+
+/// Page 1 of the PDF `bytes` as SVG
+/// ([`flatcraft_import::pdf::first_page_svg`]).
+pub(crate) fn pdf(bytes: &[u8]) -> Result<Arc<PdfPage>, ImportError> {
+    step(
+        |m| {
+            m.pdfs
+                .iter()
+                .find(|(b, _)| same(b, bytes))
+                .map(|(_, r)| r.clone())
+        },
+        || flatcraft_import::pdf::first_page_svg(bytes).map(Arc::new),
+        || Err(missing_import()),
+        |m, r| m.pdfs.push((Arc::from(bytes), r)),
     )
 }
 
