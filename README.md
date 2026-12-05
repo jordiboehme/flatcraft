@@ -230,6 +230,8 @@ FlatCraft is free and open source. If it saved your plotter from the bin, you ca
 [![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/V7V31T6CL9)
 [![PayPal](https://img.shields.io/badge/PayPal-sponsor-blue?logo=paypal)](https://paypal.me/jordiboehmelopez)
 
+Tips also help buy new plotters to support, because each one must be bought before it can be tested.
+
 Want to sponsor support for your plotter? [Open an issue](https://github.com/jordiboehme/flatcraft/issues) and let's talk.
 
 ## Disclaimer

@@ -423,14 +423,22 @@ section { padding: 88px 0; }
 .dl-sums .sums { font-size: 0.75rem; }
 
 /* ---------- Help ---------- */
-.help { display: grid; grid-template-columns: repeat(3, 1fr); gap: 20px; }
-.help a.tile {
+.help { display: grid; grid-template-columns: repeat(4, 1fr); gap: 20px; }
+.help .tile {
   display: block; padding: 24px; border-radius: var(--radius); background: var(--surface); border: 1px solid var(--line);
   color: var(--text); text-decoration: none;
 }
 .help a.tile:hover { border-color: var(--accent); }
-.help a.tile h3 { display: flex; align-items: center; gap: 10px; color: var(--accent); }
-.help a.tile p { margin: 0; color: var(--text-dim); }
+.help .tile h3 { display: flex; align-items: center; gap: 10px; color: var(--accent); }
+.help .tile p { margin: 0; color: var(--text-dim); }
+/* The tip tile holds two links, so it is a box, not one big link. */
+.help .tile-tip { display: flex; flex-direction: column; }
+.help .tile-tip .tip-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: auto; padding-top: 16px; }
+.pill {
+  display: inline-flex; align-items: center; min-height: 36px; padding: 0 16px; border-radius: 999px;
+  border: 1px solid var(--border); color: var(--accent); font-weight: 600; font-size: 0.92rem; text-decoration: none;
+}
+.pill:hover { border-color: var(--accent); text-decoration: none; }
 .quote-inline { margin: 40px 0 0; padding-left: 20px; border-left: 3px dashed var(--cut-line); max-width: 760px; }
 .quote-inline p { font-size: 1.15rem; margin-bottom: 6px; }
 .quote-inline footer { color: var(--text-dim); font-size: 0.92rem; }
@@ -452,6 +460,8 @@ section { padding: 88px 0; }
 
 
 /* ---------- Responsive ---------- */
+/* Four help tiles fit side by side only at full width; below it they pair up. */
+@media (max-width: 1200px) { .help { grid-template-columns: repeat(2, 1fr); } }
 @media (max-width: 1100px) {
   .cards, .platforms { grid-template-columns: repeat(2, 1fr); }
 }
