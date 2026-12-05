@@ -129,8 +129,9 @@ impl ExportDoc {
     }
 
     /// The page cut down to the box of the objects' shapes, exactly (no
-    /// margin), with the shapes moved so that box starts at 0,0. The weed
-    /// box and weed lines are dropped.
+    /// margin), with the shapes moved so that box starts at 0,0. A side
+    /// shorter than [`MIN_PAGE_MM`] grows to it, the shapes centred on it.
+    /// The weed box and weed lines are dropped.
     pub fn cropped(mut self) -> ExportDoc {
         let points = || {
             self.objects
@@ -147,6 +148,13 @@ impl ExportDoc {
         if x0 > x1 {
             (x0, y0, x1, y1) = (0.0, 0.0, 0.0, 0.0);
         }
+        // A side under the minimum (a straight line has none) grows to it,
+        // the shapes in its middle: a page with a zero side shows nothing.
+        let widen = |lo: f64, hi: f64| {
+            let grow = (MIN_PAGE_MM - (hi - lo)).max(0.0) / 2.0;
+            (lo - grow, hi + grow)
+        };
+        ((x0, x1), (y0, y1)) = (widen(x0, x1), widen(y0, y1));
         let shift = kurbo::Vec2::new(-x0, -y0);
         for p in self
             .objects
@@ -167,6 +175,11 @@ impl ExportDoc {
         self.objects.iter().map(|o| o.shapes.len()).sum::<usize>() + self.weeds.len()
     }
 }
+
+/// The shortest side of a cropped page ([`ExportDoc::cropped`]), mm: a
+/// straight line has a box with no height or no width, and a page with a
+/// zero side shows nothing in other apps.
+pub const MIN_PAGE_MM: f64 = 1.0;
 
 /// The name of the weed group (SVG) and layer (DXF).
 pub const WEED_NAME: &str = "Weed box and weed lines";
@@ -580,6 +593,36 @@ mod tests {
         assert_eq!(c.objects[1].shapes[0].points[1], Point::new(20.0, 20.0));
         assert!(c.weeds.is_empty());
         assert_eq!(c.objects.len(), 2);
+    }
+
+    #[test]
+    fn a_straight_line_gets_a_page_of_the_minimum_size_around_it() {
+        let line = |a: Point, b: Point| ExportDoc {
+            width_mm: 300.0,
+            height_mm: 300.0,
+            objects: vec![ExportObject {
+                id: ObjectId(1),
+                name: "line".into(),
+                shapes: vec![ExportShape {
+                    points: vec![a, b],
+                    closed: false,
+                }],
+            }],
+            weeds: Vec::new(),
+        };
+        // Horizontal: 30 mm wide, the minimum high, the line in the middle.
+        let c = line(Point::new(10.0, 50.0), Point::new(40.0, 50.0)).cropped();
+        assert_eq!((c.width_mm, c.height_mm), (30.0, MIN_PAGE_MM));
+        let p = &c.objects[0].shapes[0].points;
+        assert_eq!(p[0], Point::new(0.0, MIN_PAGE_MM / 2.0));
+        assert_eq!(p[1], Point::new(30.0, MIN_PAGE_MM / 2.0));
+        // Vertical: the same the other way round.
+        let c = line(Point::new(70.0, 5.0), Point::new(70.0, 25.0)).cropped();
+        assert_eq!((c.width_mm, c.height_mm), (MIN_PAGE_MM, 20.0));
+        assert_eq!(
+            c.objects[0].shapes[0].points[0],
+            Point::new(MIN_PAGE_MM / 2.0, 0.0)
+        );
     }
 
     #[test]

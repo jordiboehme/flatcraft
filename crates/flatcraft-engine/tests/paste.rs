@@ -1163,3 +1163,21 @@ fn a_text_greyed_by_its_outline_still_gives_its_words() {
     );
     assert_eq!(outgoing(&s, &[a, b]).text.as_deref(), Some("A"));
 }
+
+#[test]
+fn a_hidden_text_gives_no_words() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let a = id_of(&run(
+        &mut s,
+        "object.text",
+        json!({ "text": "A", "at": { "x": 10.0, "y": 10.0 } }),
+    ));
+    assert_eq!(outgoing(&s, &[a]).text.as_deref(), Some("A"));
+    run(
+        &mut s,
+        "object.set_visible",
+        json!({ "ids": [a], "visible": false }),
+    );
+    assert_eq!(outgoing(&s, &[a]), Outgoing::default());
+}
