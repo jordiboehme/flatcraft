@@ -39,6 +39,14 @@ const NOMINAL_CAP_MM: f64 = 10.0;
 /// (0.035 % of the cap height, a third of a unit in a 1000 unit font).
 const FLATTEN_NOMINAL_MM: f64 = 0.0035;
 
+/// A letter whose mean stroke is wider than this share of the cap height
+/// is heavy: its strokes are short beside their width, and Auto trims
+/// less, with the fourth power of the excess. Arial Black's letters are
+/// 0.21 on average; Plex SemiBold and Copperplate reach 0.18 at most.
+/// Fewer and shorter arms: the legs of an "A" and the stems of an "H"
+/// are no longer trimmed away.
+const HEAVY: f64 = 0.19;
+
 /// A stroke may be this many mean widths wide (as half width) before the
 /// letter counts as too bold.
 const HALF_WIDTH_OF_MEAN: f64 = 1.5;
@@ -186,7 +194,10 @@ pub fn centre_of(outline: &BezPath, trim: Trim, cap_units: f64) -> GlyphLine {
             // Spurs up to three half strokes: the corners of a blunt end
             // and the pixel noise along an edge. (`SkeletonOptions::new`
             // counts its half width, here a margin over the stroke.)
-            Trim::Auto => SkeletonOptions::PRUNE_HALF_WIDTHS * mean_width / 2.0,
+            Trim::Auto => {
+                SkeletonOptions::PRUNE_HALF_WIDTHS * mean_width / 2.0
+                    * (HEAVY * NOMINAL_CAP_MM / mean_width).powi(4).min(1.0)
+            }
             Trim::Percent(p) => p / 100.0 * NOMINAL_CAP_MM,
         },
         extend_ends: false,
@@ -826,6 +837,40 @@ mod tests {
             line.len()
         );
         assert!(worst < 0.003 * cap, "{worst} units off the mid-line");
+    }
+
+    #[test]
+    fn a_heavy_h_keeps_both_stems() {
+        // An "H" as heavy as Arial Black's: stems 220 wide, a bar 200
+        // thick, 700 tall. The halves of each stem beside the bar are
+        // short for their width, yet they are strokes: both stems run
+        // from near the foot to near the top.
+        let h = ring(&[
+            [0.0, 0.0],
+            [220.0, 0.0],
+            [220.0, 250.0],
+            [430.0, 250.0],
+            [430.0, 0.0],
+            [650.0, 0.0],
+            [650.0, 700.0],
+            [430.0, 700.0],
+            [430.0, 450.0],
+            [220.0, 450.0],
+            [220.0, 700.0],
+            [0.0, 700.0],
+        ]);
+        let lines = lines_of(centre_of(&h, Trim::Auto, 700.0));
+        for x in [110.0, 540.0] {
+            let ys: Vec<f64> = lines
+                .iter()
+                .flatten()
+                .filter(|p| (p[0] - x).abs() < 40.0)
+                .map(|p| p[1])
+                .collect();
+            let lo = ys.iter().copied().fold(f64::INFINITY, f64::min);
+            let hi = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            assert!(lo < 200.0 && hi > 500.0, "{x}: {lo} {hi} {lines:?}");
+        }
     }
 
     #[test]
