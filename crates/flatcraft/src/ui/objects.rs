@@ -37,6 +37,19 @@ fn badge_with(ui: &mut Ui, icon: Icon, name: &str, card: &str, colour: egui::Col
     .on_hover_text(card);
 }
 
+/// The icon and kind name of `o`'s row.
+pub fn kind_of(o: &ObjView) -> (Icon, &'static str) {
+    if o.text.is_some() {
+        (Icon::Text, "Text")
+    } else if o.is_bridge() {
+        (Icon::Bridge, "Bridge")
+    } else if o.raster {
+        (Icon::ImageFile, "Traced image")
+    } else {
+        (Icon::SvgFile, "SVG")
+    }
+}
+
 pub fn show(
     ui: &mut Ui,
     st: &mut PrepareState,
@@ -1026,13 +1039,7 @@ fn object_row(
             .max_rect(left.shrink2(egui::vec2(ROW_INSET, 0.0)))
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| {
-            let (icon, kind) = if o.text.is_some() {
-                (Icon::Text, "Text")
-            } else if o.raster {
-                (Icon::ImageFile, "Traced image")
-            } else {
-                (Icon::SvgFile, "SVG")
-            };
+            let (icon, kind) = kind_of(o);
             badge(ui, icon, kind, t.text_dim);
             let colour = if quiet { t.text_dim } else { t.text };
             ui.add(

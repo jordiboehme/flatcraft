@@ -196,7 +196,10 @@ impl Shown {
             self.placed.get(&id)?.moved(o)
         };
         let mut out = HashMap::with_capacity(objects.len());
-        for o in objects.iter().filter(|o| o.is_cut()) {
+        // A bridge cuts nothing of its own: the canvas draws its band
+        // (`Shown::bridge_spans`), never as an object nothing of which is
+        // cut.
+        for o in objects.iter().filter(|o| o.is_cut() && !o.is_bridge()) {
             let look = match moved(o.id) {
                 None => Look::Plain,
                 Some(_) if dragged(o.id) && o.cut.mode.is_cross_object() => Look::Plain,
@@ -267,6 +270,29 @@ impl Shown {
             .collect();
         out.extend(greyed_reasons(objects));
         out
+    }
+
+    /// The band and spans the build found for the bridge `o`, with the
+    /// affine from where it was then to where it is now, when nothing else
+    /// of it changed since. `None` for a bridge that changed, or one the
+    /// build has no spans for.
+    pub fn bridge_spans(
+        &self,
+        o: &ObjView,
+    ) -> Option<(kurbo::Affine, &flatcraft_engine::bridge::span::BridgeSpans)> {
+        let moved = self.placed.get(&o.id)?.moved(o)?;
+        let spans = self
+            .geometry
+            .bridges
+            .as_ref()?
+            .per_bridge
+            .get(&flatcraft_core::document::ObjectId(o.id))?;
+        Some((moved, spans))
+    }
+
+    /// Whether it was built for the document as it is now.
+    pub fn is_current(&self, doc_id: u64, doc_rev: u64, profiles_rev: u64) -> bool {
+        self.key == (doc_id, doc_rev, profiles_rev)
     }
 
     /// Why nothing of object `id` is cut, and what to do, for its hover

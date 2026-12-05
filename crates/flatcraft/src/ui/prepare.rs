@@ -172,6 +172,18 @@ pub enum Drag {
         start: kurbo::Rect,
         current: kurbo::Point,
     },
+    /// A point handle of one bridge selected on its own: point `index`
+    /// follows the pointer (snapped as the Bridge tool snaps), and the
+    /// release sends one `object.set_bridge` with the new points.
+    BridgePoint {
+        doc_id: u64,
+        id: u64,
+        index: usize,
+        /// The point on the mat (mm) when the drag began, and where it is
+        /// now.
+        start: kurbo::Point,
+        current: kurbo::Point,
+    },
     /// A selection box or lasso drawn from the empty canvas (see
     /// `flatcraft_engine::lasso`). On release the box selects the shown
     /// objects fully inside it, the lasso every one its line touches or
@@ -1439,6 +1451,25 @@ impl ObjView {
         self.test_pattern.is_some()
     }
 
+    /// True for a bridge: it cuts nothing of its own.
+    pub fn is_bridge(&self) -> bool {
+        self.bridge.is_some()
+    }
+
+    /// The points of the bridge placed on the mat, mm, as the engine
+    /// places them (`flatcraft_engine::bridge::object::placed_points`).
+    /// Empty for an object that is not a bridge.
+    pub fn bridge_points(&self) -> Vec<kurbo::Point> {
+        let Some(b) = &self.bridge else {
+            return Vec::new();
+        };
+        let affine = self.transform.affine(self.local_bounds);
+        b.points_mm
+            .iter()
+            .map(|p| affine * kurbo::Point::new(p[0], p[1]))
+            .collect()
+    }
+
     /// Same source, as `object.link` compares: the same allocation, else
     /// the same length and bytes (copies, and two imports of one file).
     pub fn same_source(&self, other: &ObjView) -> bool {
@@ -1710,6 +1741,30 @@ impl Snapshot {
     /// (see [`OutlineLinks::followers`]).
     pub fn followers(&self, ids: &[u64]) -> Vec<u64> {
         self.links.followers(ids)
+    }
+
+    /// The one bridge selected on its own, shown and not inside an
+    /// object: its points have handles.
+    pub fn lone_bridge(&self) -> Option<&ObjView> {
+        if self.inside.is_some() {
+            return None;
+        }
+        let mut ids = self.selection.iter();
+        let (Some(id), None) = (ids.next(), ids.next()) else {
+            return None;
+        };
+        self.object(*id).filter(|o| o.is_bridge() && o.visible)
+    }
+
+    /// Whether `ids` hold objects and every one of them (each leaf of a
+    /// group) is a bridge.
+    pub fn all_bridges(&self, ids: &[u64]) -> bool {
+        let mut leaves = ids
+            .iter()
+            .flat_map(|u| self.leaves_of(*u))
+            .filter_map(|l| self.object(l))
+            .peekable();
+        leaves.peek().is_some() && leaves.all(ObjView::is_bridge)
     }
 
     /// The test pattern `ids` are, when they are one test pattern on its

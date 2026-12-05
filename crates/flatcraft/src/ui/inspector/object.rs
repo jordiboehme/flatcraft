@@ -13,7 +13,8 @@
 //! - Cut: for one object with shapes, the Shapes line first (how many,
 //!   what changed, Edit shapes and Reset all); cut mode, keep (with the
 //!   picker on the mat), strokes and overcut (the material's, or the
-//!   object's own).
+//!   object's own). Bridges alone dim them all; with bridges selected the
+//!   Bridges rows follow: Width and Status ([`bridge`](super::bridge)).
 //! - Position and size: the ribbon's X, Y, W, H (with the lock), % and
 //!   Angle fields, the same fields with the same rules.
 //! - Arrange: align, distribute, order and groups, as small buttons.
@@ -158,6 +159,17 @@ pub const SETTINGS: [(&str, &str); 27] = [
     (ARRANGE, "Group"),
     (SOURCE, "File"),
 ];
+
+/// The rows of the Bridges part of Cut, for the reachability test: shown
+/// while a bridge is selected.
+pub const BRIDGE_ROWS: [&str; 2] = ["Width", "Status"];
+
+/// The hover card of a bridge's Width row.
+pub const WIDTH_CARD: &str = "How wide the bridge is, in mm. Wider holds better; narrower shows less. Keep it at least as wide as the smallest detail your blade cuts cleanly.";
+
+/// The hover card of a bridge's Status row.
+pub const STATUS_CARD: &str =
+    "What this bridge does now: how many places it holds, or why it does nothing.";
 
 /// The name of the switch that aligns to the cutting area.
 pub const ALIGN_TO_AREA: &str = "Align to the cutting area";
@@ -363,13 +375,22 @@ pub fn panel(
 /// The summary of the Cut section: cut mode and keep ("Mixed" when they
 /// differ).
 pub fn cut_summary(snap: &Snapshot) -> String {
-    let mode = common(snap.selected().map(|o| o.cut.mode)).map_or("Mixed", mode_name);
-    let keep = common(snap.selected().map(|o| o.keep)).map_or("Mixed", keep_name);
+    let mode = common(cut_objects(snap).map(|o| o.cut.mode)).map_or("Mixed", mode_name);
+    let keep = common(cut_objects(snap).map(|o| o.keep)).map_or("Mixed", keep_name);
     if nothing_cut(snap).is_empty() {
         format!("{mode} · {keep}")
     } else {
         format!("{mode} · {keep} · {NOTHING_CUT_NOTE}")
     }
+}
+
+/// The selected objects whose cut options count: the ones that are not
+/// bridges (a bridge has none of its own, the engine passes it by), or
+/// all of them when they are all bridges.
+fn cut_objects(snap: &Snapshot) -> impl Iterator<Item = &ObjView> {
+    let only_bridges = snap.selected().all(ObjView::is_bridge);
+    snap.selected()
+        .filter(move |o| only_bridges || !o.is_bridge())
 }
 
 /// The Cut summary's note when nothing of a selected object is cut.
@@ -426,13 +447,20 @@ fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
     // One object with shapes: how many, and what changed inside it.
     shape::shapes_row(ui, st, snap, actions);
     blocks::labels(ui, &["Cut mode", "Keep", "Strokes", "Overcut"]);
+    // Bridges alone have no cut of their own: every row waits. With
+    // other objects, the rows change those (the engine passes bridges by).
+    let bridges_only = snap
+        .all_bridges(&ids)
+        .then_some(flatcraft_engine::commands::bridge::NO_CUT);
 
     // A test pattern is always cut with All lines, and a linked outline
     // along its line: their cut mode and strokes stay as they are.
-    let fixed = snap
-        .selected()
-        .any(|o| o.test_pattern.is_some())
-        .then_some(PATTERN_CUT_FIXED)
+    let fixed = bridges_only
+        .or_else(|| {
+            snap.selected()
+                .any(|o| o.test_pattern.is_some())
+                .then_some(PATTERN_CUT_FIXED)
+        })
         .or_else(|| {
             snap.selected()
                 .any(ObjView::is_outline)
@@ -448,7 +476,7 @@ fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
             })
             .then_some(CENTRE_CUT_FIXED)
     });
-    let mode = common(snap.selected().map(|o| o.cut.mode));
+    let mode = common(cut_objects(snap).map(|o| o.cut.mode));
     let modes = CUT_MODES.map(|m| (m, mode_name(m).to_string()));
     let mut picked = None;
     blocks::row_dimmed(
@@ -480,12 +508,12 @@ fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
         ));
     }
 
-    let keep = common(snap.selected().map(|o| o.keep));
+    let keep = common(cut_objects(snap).map(|o| o.keep));
     let kinds = [KeepMode::Pieces, KeepMode::Stencil, KeepMode::Both];
     let choices = kinds.map(|k| (k, keep_name(k).to_string()));
     let mut picked = None;
     let mut pick = false;
-    blocks::row(ui, "Keep", Setting::Keep.card(), None, |ui| {
+    blocks::row_dimmed(ui, "Keep", Setting::Keep.card(), bridges_only, None, |ui| {
         let w = (ui.available_width() - button_size().x - metrics::SPACE_4).max(24.0);
         let (r, p) = ui
             .allocate_ui(vec2(w, h), |ui| {
@@ -497,7 +525,7 @@ fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
                     &kinds.map(keep_hint),
                     keep.as_ref(),
                     keep.as_ref(),
-                    true,
+                    bridges_only.is_none(),
                 )
             })
             .inner;
@@ -525,7 +553,7 @@ fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
         st.keep_pick = keep_pick::KeepPick::start(snap, &ids);
     }
 
-    let strokes = common(snap.selected().map(|o| o.cut.strokes));
+    let strokes = common(cut_objects(snap).map(|o| o.cut.strokes));
     let kinds = [
         StrokeMode::Auto,
         StrokeMode::CentreLine,
@@ -541,7 +569,7 @@ fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
                 .then_some(TEXT_STROKES)
         })
         .or_else(|| {
-            snap.selected()
+            cut_objects(snap)
                 .all(|o| o.cut.mode == CutMode::AllLines)
                 .then_some(STROKES_ALL_LINES)
         });
@@ -573,12 +601,13 @@ fn cut_body(ui: &mut Ui, st: &mut PrepareState, snap: &Snapshot, actions: &mut V
         ));
     }
 
-    overcut_row(ui, snap, actions);
+    overcut_row(ui, snap, bridges_only, actions);
+    super::bridge::rows(ui, snap, actions);
 }
 
 /// The Overcut row: the material's overcut, or the objects' own. A typed
 /// value is their own; the reset arrow follows the material again.
-fn overcut_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
+fn overcut_row(ui: &mut Ui, snap: &Snapshot, why: Option<&str>, actions: &mut Vec<Action>) {
     use super::super::calc::{self, Number};
     use flatcraft_core::limits::MAX_OVERCUT_MM;
     use flatcraft_core::numexpr::{Field, Kind};
@@ -586,8 +615,8 @@ fn overcut_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
         .material
         .as_ref()
         .map_or(flatcraft_path::plan::DEFAULT_OVERCUT_MM, |m| m.overcut_mm);
-    let first = snap.selected().next().and_then(|o| o.cut.overcut_mm);
-    let mixed = common(snap.selected().map(|o| o.cut.overcut_mm)).is_none();
+    let first = cut_objects(snap).next().and_then(|o| o.cut.overcut_mm);
+    let mixed = common(cut_objects(snap).map(|o| o.cut.overcut_mm)).is_none();
     let value = first.unwrap_or(base);
     let source = SourceValue {
         label: snap.material.as_ref().map_or_else(
@@ -595,7 +624,7 @@ fn overcut_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             |m| format!("the material {}", m.name),
         ),
         value: format!("{} mm", tools::trim_number(base)),
-        changed: snap.selected().any(|o| o.cut.overcut_mm.is_some()),
+        changed: why.is_none() && cut_objects(snap).any(|o| o.cut.overcut_mm.is_some()),
         reset: Action::run(
             snap.doc_id,
             "object.set_cut_options",
@@ -612,7 +641,7 @@ fn overcut_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
     };
     let mut v = value;
     let mut typed = false;
-    let row = blocks::row(ui, "Overcut", &card, Some(source), |ui| {
+    let row = blocks::row_dimmed(ui, "Overcut", &card, why, Some(source), |ui| {
         // The field fills the value column, less the unit after it (as
         // the Job panel's mm rows).
         let font = egui::TextStyle::Body.resolve(ui.style());
@@ -627,7 +656,13 @@ fn overcut_row(ui: &mut Ui, snap: &Snapshot, actions: &mut Vec<Action>) {
             .decimals(0, 2)
             .unit("mm")
             .width(w);
-        let (r, t) = calc::number(ui, ("flatcraft-object", "overcut"), true, &mut v, &spec);
+        let (r, t) = calc::number(
+            ui,
+            ("flatcraft-object", "overcut"),
+            why.is_none(),
+            &mut v,
+            &spec,
+        );
         typed = t;
         r
     });
@@ -934,6 +969,10 @@ pub fn item_why(
     match item {
         Item::Reload | Item::Reconnect | Item::TraceAgain if texts => {
             Some(flatcraft_engine::text::TEXT_NO_FILE)
+        }
+        // Nor has a bridge.
+        Item::Reload | Item::Reconnect | Item::TraceAgain if snap.all_bridges(ids) => {
+            Some(flatcraft_engine::commands::bridge::NO_FILE)
         }
         Item::LinkCopies => {
             let one = objs.first().and_then(|o| o.link_group).is_some()

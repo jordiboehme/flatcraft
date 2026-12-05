@@ -264,10 +264,35 @@ pub fn field_why(field: SizeField, snap: &Snapshot) -> Option<&'static str> {
             SizeField::Percent | SizeField::Angle => Some(why),
         };
     }
+    if let Some(why) = straight_bridge_why(field, snap) {
+        return Some(why);
+    }
     match field {
         SizeField::Width | SizeField::Height | SizeField::Percent => outline_why(snap),
         SizeField::X | SizeField::Y | SizeField::Angle => None,
     }
+}
+
+/// Why W or H of a bridge selected on its own cannot be typed: its points
+/// lie on one line across or down, so that side of its box is only its
+/// width (the engine refuses it, `object.scale`).
+fn straight_bridge_why(field: SizeField, snap: &Snapshot) -> Option<&'static str> {
+    let points = snap.lone_bridge()?.bridge_points();
+    let span = |f: fn(&kurbo::Point) -> f64| {
+        let (lo, hi) = points
+            .iter()
+            .map(f)
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), v| {
+                (a.min(v), b.max(v))
+            });
+        hi - lo
+    };
+    let flat = match field {
+        SizeField::Width => span(|p| p.x) < 1e-9,
+        SizeField::Height => span(|p| p.y) < 1e-9,
+        _ => false,
+    };
+    flat.then_some(flatcraft_engine::commands::bridge::NO_HEIGHT)
 }
 
 /// Why the selection's size cannot be typed or locked: a linked outline

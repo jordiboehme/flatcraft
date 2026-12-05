@@ -773,7 +773,7 @@ pub const SHORTCUTS: [Shortcut; 58] = [
     prepare(
         Modifiers::NONE,
         Key::Escape,
-        "Close the panel, cancel the lasso, stop typing a text, end a bridge you are drawing, then leave the Bridge tool, go back to the Select tool from the Lasso or Text tool, leave the object, leave the group, or clear the selection",
+        "Close the panel, cancel the lasso, stop typing a text, drop the bridge line you are drawing, then leave the Bridge tool, go back to the Select tool from the Lasso or Text tool, leave the object, leave the group, or clear the selection",
         PrepareKey::ClearSelection,
     ),
     // Enter before the double-click: the menus show the first row's key.

@@ -170,6 +170,10 @@ pub fn why_not(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
     if objs.is_empty() {
         return Some(NOTHING_SELECTED);
     }
+    // A bridge has no keep mode of its own.
+    if snap.all_bridges(ids) {
+        return Some(flatcraft_engine::commands::bridge::NO_CUT);
+    }
     (!objs.iter().any(|o| o.is_cut())).then_some(NOT_CUT)
 }
 

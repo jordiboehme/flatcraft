@@ -671,7 +671,7 @@ fn header_row(
 }
 
 /// The tokens of the theme `ui` draws in.
-fn tokens(ui: &Ui) -> Tokens {
+pub(crate) fn tokens(ui: &Ui) -> Tokens {
     if ui.visuals().dark_mode {
         Tokens::dark()
     } else {

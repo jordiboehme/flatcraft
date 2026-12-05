@@ -498,3 +498,477 @@ fn undo_with_a_line_in_progress_drops_a_point() {
 fn objects(s: &SharedSession) -> usize {
     s.lock().unwrap().doc().document.objects.len()
 }
+
+// ---------------------------------------------------------------- editing a drawn bridge
+
+use flatcraft::ui::canvas::HANDLE;
+use flatcraft::ui::inspector::object::{BRIDGE_ROWS, STATUS_CARD, WIDTH_CARD};
+use flatcraft_engine::commands::bridge::{NO_CUT, NO_FILE, NO_HEIGHT};
+
+/// A bridge through `points` (mat mm), `width` wide, made as the window
+/// makes it; its id.
+fn add_bridge(s: &SharedSession, points: &[(f64, f64)], width: f64) -> u64 {
+    let points: Vec<[f64; 2]> = points.iter().map(|(x, y)| [*x, *y]).collect();
+    run(
+        s,
+        "object.add_bridge",
+        json!({ "points_mm": points, "width_mm": width }),
+    )["id"]
+        .as_u64()
+        .unwrap()
+}
+
+/// The local points of bridge `id`, as stored.
+fn local_points(s: &SharedSession, id: u64) -> Vec<[f64; 2]> {
+    let g = s.lock().unwrap();
+    g.doc()
+        .document
+        .get(flatcraft_core::document::ObjectId(id))
+        .and_then(|o| o.bridge.as_ref())
+        .map(|b| b.points_mm.clone())
+        .unwrap()
+}
+
+fn snap(h: &mut AppHarness) -> flatcraft::ui::prepare::Snapshot {
+    let ctx = h.ctx.clone();
+    flatcraft::ui::prepare::snapshot(app_mut(h), &ctx)
+}
+
+/// The round handles painted on the canvas, by their centres on screen.
+fn round_handles(h: &AppHarness) -> Vec<Pos2> {
+    let canvas = app(h).ui.prepare.canvas_rect;
+    painted(h)
+        .iter()
+        .filter_map(|s| match s {
+            egui::Shape::Circle(c) if (c.radius - HANDLE).abs() < 1e-3 => Some(c.center),
+            _ => None,
+        })
+        .filter(|c| canvas.contains(*c))
+        .collect()
+}
+
+/// The square scale handles painted.
+fn square_handles(h: &AppHarness) -> usize {
+    painted(h)
+        .iter()
+        .filter(|s| match s {
+            egui::Shape::Rect(r) => (r.rect.width() - 2.0 * HANDLE).abs() < 1e-3,
+            _ => false,
+        })
+        .count()
+}
+
+/// Hovers `label` and tells whether a card with `text` shows.
+fn hover_shows(h: &mut AppHarness, label: &str, text: &str) -> bool {
+    let before = h.query_all_by_label_contains(text).count();
+    h.get_by_label(label).hover();
+    h.run_plan();
+    h.run_plan();
+    let shown = h.query_all_by_label_contains(text).count() > before;
+    h.hover_at(egui::pos2(1.0, 1.0));
+    h.run_plan();
+    shown
+}
+
+/// The view at `px` points per mm with `mm` at the canvas centre.
+fn zoomed(h: &mut AppHarness, mm: Point, px: f32) -> CanvasView {
+    let rect = app(h).ui.prepare.canvas_rect;
+    let v = CanvasView {
+        offset: rect.center().to_vec2() - Vec2::new(mm.x as f32, mm.y as f32) * px,
+        px_per_mm: px,
+    };
+    let p = &mut app_mut(h).ui.prepare;
+    p.view = v;
+    p.fit_pending = false;
+    h.run_plan();
+    v
+}
+
+/// A bent bridge of three points across the O's left side.
+const BENT: [(f64, f64); 3] = [(42.0, 60.0), (52.0, 56.0), (58.0, 60.0)];
+
+#[test]
+fn a_selected_bridge_has_point_handles() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    o_ring(&dir, &s, "stencil");
+    let b = add_bridge(&s, &BENT, 2.0);
+    select(&s, &[b]);
+    let (mut h, v) = rig(&dir, s);
+    wait_until(&mut h, landing);
+    let shown = round_handles(&h);
+    assert_eq!(shown.len(), 3, "{shown:?}");
+    for (x, y) in BENT {
+        let p = at(&v, x, y);
+        assert!(
+            shown.iter().any(|c| c.distance(p) < 0.5),
+            "no handle at {x},{y}: {shown:?}"
+        );
+    }
+    assert_eq!(square_handles(&h), 0, "no scale handles");
+}
+
+#[test]
+fn dragging_a_point_handle_moves_that_point() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    o_ring(&dir, &s, "stencil");
+    let b = add_bridge(&s, &BENT, 2.0);
+    select(&s, &[b]);
+    let (mut h, v) = rig(&dir, s.clone());
+    wait_until(&mut h, landing);
+    let before = undo_len(&s);
+    let (x, y) = BENT[1];
+    drag(&mut h, at(&v, x, y), at(&v, x, y + 5.0));
+    wait_until(&mut h, landing);
+    let made = bridges(&s);
+    assert_eq!(made.len(), 1);
+    let points = &made[0].1;
+    assert!(near(points[0], Point::new(42.0, 60.0), 1e-3), "{points:?}");
+    assert!(near(points[1], Point::new(52.0, 61.0), 1e-3), "{points:?}");
+    assert!(near(points[2], Point::new(58.0, 60.0), 1e-3), "{points:?}");
+    assert_eq!(undo_len(&s), before + 1);
+    assert_eq!(selection(&s), vec![b]);
+}
+
+#[test]
+fn the_cut_section_shows_width_and_status() {
+    assert_eq!(BRIDGE_ROWS, ["Width", "Status"]);
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    o_ring(&dir, &s, "stencil");
+    let b = add_bridge(&s, &[(45.0, 60.0), (58.0, 60.0)], 2.0);
+    select(&s, &[b]);
+    let (mut h, _) = rig(&dir, s);
+    wait_until(&mut h, landing);
+    h.get_by_label("Bridges");
+    assert_eq!(field_text(&h, "Width"), "2");
+    assert!(
+        h.query_by_label_contains("Holds 1 place.").is_some(),
+        "no status line"
+    );
+    assert!(hover_shows(&mut h, "Width", WIDTH_CARD));
+    assert!(hover_shows(&mut h, "Status", STATUS_CARD));
+    for label in ["Cut mode", "Keep", "Strokes", "Overcut"] {
+        assert!(disabled(&h, label), "{label}");
+        assert!(hover_shows(&mut h, label, NO_CUT), "{label}");
+    }
+}
+
+#[test]
+fn a_mixed_selection_keeps_its_cut_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let o = o_ring(&dir, &s, "stencil");
+    let b = add_bridge(&s, &[(45.0, 60.0), (58.0, 60.0)], 2.0);
+    select(&s, &[o]);
+    let (mut h, _) = rig(&dir, s.clone());
+    wait_until(&mut h, landing);
+    let alone = flatcraft::ui::inspector::object::cut_summary(&snap(&mut h));
+    select(&s, &[o, b]);
+    h.run_plan();
+    wait_until(&mut h, landing);
+    for label in ["Cut mode", "Keep", "Overcut"] {
+        assert!(!disabled(&h, label), "{label}");
+    }
+    // The bridge's own keep is no value of the O's: the O's shows.
+    assert_eq!(
+        flatcraft::ui::inspector::object::cut_summary(&snap(&mut h)),
+        alone
+    );
+    h.get_by_label("Bridges");
+}
+
+#[test]
+fn typing_a_width_is_one_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    o_ring(&dir, &s, "stencil");
+    let b = add_bridge(&s, &[(45.0, 60.0), (58.0, 60.0)], 2.0);
+    select(&s, &[b]);
+    let (mut h, _) = rig(&dir, s.clone());
+    wait_until(&mut h, landing);
+    let before = undo_len(&s);
+    type_into(&mut h, "Width", "3");
+    wait_until(&mut h, landing);
+    assert_eq!(bridges(&s)[0].2, 3.0);
+    assert_eq!(undo_len(&s), before + 1);
+}
+
+#[test]
+fn an_unused_bridge_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    o_ring(&dir, &s, "stencil");
+    let b = add_bridge(&s, &[(100.0, 100.0), (115.0, 100.0)], 2.0);
+    select(&s, &[b]);
+    let (mut h, _) = rig(&dir, s);
+    wait_until(&mut h, landing);
+    assert!(
+        h.query_by_label_contains("Crosses no waste, so it does nothing. Draw it across a cut.")
+            .is_some(),
+        "no status line"
+    );
+}
+
+#[test]
+fn the_width_for_new_bridges_is_remembered() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    o_ring(&dir, &s, "stencil");
+    select_none(&s);
+    let (mut h, v) = rig(&dir, s.clone());
+    assert!(h.query_by_label("New bridges").is_none());
+    press_b(&mut h, &v);
+    h.get_by_label("New bridges");
+    assert_eq!(field_text(&h, "Width"), "2");
+    type_into(&mut h, "Width", "3");
+    wait_until(&mut h, landing);
+    let stored = Preferences::load(&app(&h).config_dir).tool_cards;
+    assert_eq!(
+        stored
+            .get(flatcraft::ui::bridge_tool::WIDTH_KEY)
+            .map(String::as_str),
+        Some("3")
+    );
+    assert!(tool(&h).is_some(), "the tool stays on");
+    drag(&mut h, at(&v, 45.0, 60.0), at(&v, 58.0, 60.0));
+    wait_until(&mut h, landing);
+    let made = bridges(&s);
+    assert_eq!(made.len(), 1, "{made:?}");
+    assert_eq!(made[0].2, 3.0);
+}
+
+#[test]
+fn a_bridge_has_its_icon_and_name_in_the_layers() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    o_ring(&dir, &s, "stencil");
+    add_bridge(&s, &[(45.0, 60.0), (58.0, 60.0)], 2.0);
+    let (mut h, _) = rig(&dir, s);
+    settle(&mut h);
+    let left = app(&h).ui.prepare.canvas_rect.left();
+    assert!(
+        h.query_all_by_label("Bridge 1")
+            .any(|n| n.rect().right() <= left),
+        "no row named Bridge 1"
+    );
+    let images = |name: &str| {
+        h.query_all_by_role(Role::Image)
+            .filter(|n| n.accesskit_node().label().as_deref() == Some(name))
+            .count()
+    };
+    assert_eq!(images("Bridge"), 1);
+    assert_eq!(images("SVG"), 1, "only the O");
+    let sn = snap(&mut h);
+    let o = sn.objects.iter().find(|o| o.bridge.is_some()).unwrap();
+    assert_eq!(
+        flatcraft::ui::objects::kind_of(o),
+        (flatcraft::ui::icons::Icon::Bridge, "Bridge")
+    );
+}
+
+#[test]
+fn clicking_on_the_band_picks_the_bridge() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    o_ring(&dir, &s, "stencil");
+    let b = add_bridge(&s, &[(100.0, 100.0), (115.0, 100.0)], 2.0);
+    select_none(&s);
+    let (mut h, _) = rig(&dir, s.clone());
+    // 20 pt to the mm: 2 pt are 0.1 mm, and the line pick reaches 0.2 mm.
+    let v = zoomed(&mut h, Point::new(107.0, 100.0), 20.0);
+    // Past half the width and 2 pt: nothing.
+    click_at(&mut h, at(&v, 107.0, 101.2));
+    assert!(selection(&s).is_empty(), "{:?}", selection(&s));
+    // 0.8 mm beside the centre line, inside the band.
+    click_at(&mut h, at(&v, 107.0, 100.8));
+    assert_eq!(selection(&s), vec![b]);
+}
+
+#[test]
+fn bridge_actions_that_do_not_apply_are_dimmed() {
+    use flatcraft::ui::context_menu::Item;
+    use flatcraft::ui::inspector::object::item_why;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    o_ring(&dir, &s, "stencil");
+    let b = add_bridge(&s, &[(45.0, 60.0), (58.0, 60.0)], 2.0);
+    select(&s, &[b]);
+    let (mut h, _) = rig(&dir, s);
+    wait_until(&mut h, landing);
+    let sn = snap(&mut h);
+    for act in [
+        tools::Act::EditShapes,
+        tools::Act::BreakApart,
+        tools::Act::Offset,
+        tools::Act::ConvertToPaths,
+    ] {
+        assert_eq!(tools::by_act(act).blocked(&sn), Some(NO_CUT), "{act:?}");
+    }
+    for act in [tools::Act::Trace, tools::Act::Reload] {
+        assert_eq!(tools::by_act(act).blocked(&sn), Some(NO_FILE), "{act:?}");
+    }
+    let st = &app(&h).ui.prepare;
+    for item in [Item::TraceAgain, Item::Reload, Item::Reconnect] {
+        assert_eq!(item_why(item, &sn, st, &[b]), Some(NO_FILE), "{item:?}");
+    }
+    assert_eq!(flatcraft::ui::keep_pick::why_not(&sn, &[b]), Some(NO_CUT));
+}
+
+#[test]
+fn the_h_of_a_straight_bridge_is_dimmed() {
+    use flatcraft::ui::prepare::SizeField;
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    o_ring(&dir, &s, "stencil");
+    let b = add_bridge(&s, &[(45.0, 60.0), (58.0, 60.0)], 2.0);
+    select(&s, &[b]);
+    let (mut h, _) = rig(&dir, s.clone());
+    wait_until(&mut h, landing);
+    let sn = snap(&mut h);
+    assert_eq!(
+        flatcraft::ui::ribbon::field_why(SizeField::Height, &sn),
+        Some(NO_HEIGHT)
+    );
+    assert_eq!(
+        flatcraft::ui::ribbon::field_why(SizeField::Width, &sn),
+        None
+    );
+    assert!(disabled(&h, "Height (mm)"));
+    assert!(hover_shows(&mut h, "Height (mm)", NO_HEIGHT));
+    // A slanted one has both.
+    let c = add_bridge(&s, &[(45.0, 40.0), (58.0, 45.0)], 2.0);
+    select(&s, &[c]);
+    h.run_plan();
+    let sn = snap(&mut h);
+    assert_eq!(
+        flatcraft::ui::ribbon::field_why(SizeField::Height, &sn),
+        None
+    );
+}
+
+#[test]
+fn a_point_drag_on_a_rotated_bridge_and_on_a_linked_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    o_ring(&dir, &s, "stencil");
+    let b = add_bridge(&s, &BENT, 2.0);
+    run(
+        &s,
+        "object.rotate",
+        json!({ "ids": [b], "angle_deg": 30.0 }),
+    );
+    select(&s, &[b]);
+    let (mut h, v) = rig(&dir, s.clone());
+    wait_until(&mut h, landing);
+    let placed = bridges(&s)[0].1.clone();
+    let shown = round_handles(&h);
+    for p in &placed {
+        let q = at(&v, p.x, p.y);
+        assert!(
+            shown.iter().any(|c| c.distance(q) < 0.5),
+            "{p:?}: {shown:?}"
+        );
+    }
+    // The middle point to where the pointer lets go.
+    let to = Point::new(placed[1].x + 3.0, placed[1].y + 4.0);
+    drag(&mut h, at(&v, placed[1].x, placed[1].y), at(&v, to.x, to.y));
+    wait_until(&mut h, landing);
+    let now = bridges(&s)[0].1.clone();
+    assert!(near(now[1], to, 1e-2), "{now:?} {to:?}");
+    assert!(near(now[0], placed[0], 1e-6), "{now:?}");
+    assert!(near(now[2], placed[2], 1e-6), "{now:?}");
+
+    // On a linked copy: both copies change, each in its place.
+    let ids = linked_copies(&s, b, 1);
+    select(&s, &[ids[0]]);
+    h.run_plan();
+    wait_until(&mut h, landing);
+    let placed = bridges(&s)[0].1.clone();
+    let to = Point::new(placed[0].x - 2.0, placed[0].y);
+    drag(&mut h, at(&v, placed[0].x, placed[0].y), at(&v, to.x, to.y));
+    wait_until(&mut h, landing);
+    assert!(near(bridges(&s)[0].1[0], to, 1e-2), "{:?}", bridges(&s));
+    assert_eq!(local_points(&s, ids[0]), local_points(&s, ids[1]));
+}
+
+#[test]
+fn enter_on_a_selected_bridge_does_not_go_inside() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    o_ring(&dir, &s, "stencil");
+    let (mut h, v) = rig(&dir, s.clone());
+    press_b(&mut h, &v);
+    drag(&mut h, at(&v, 45.0, 60.0), at(&v, 58.0, 60.0));
+    wait_until(&mut h, landing);
+    assert_eq!(bridges(&s).len(), 1);
+    // The new bridge is selected and no line is in progress: Enter does
+    // nothing, a bridge has no shapes to edit.
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert!(app(&h).ui.prepare.inside.is_none());
+    assert!(tool(&h).is_some());
+    // Without the tool, too.
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(tool(&h).is_none());
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert!(app(&h).ui.prepare.inside.is_none());
+    // A double-click on it does not go inside either.
+    double_click(&mut h, at(&v, 50.0, 60.0));
+    assert!(app(&h).ui.prepare.inside.is_none());
+}
+
+#[test]
+fn a_shown_bridge_draws_its_band_and_a_hidden_one_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    o_ring(&dir, &s, "stencil");
+    let b = add_bridge(&s, &[(45.0, 60.0), (58.0, 60.0)], 2.0);
+    select_none(&s);
+    let (mut h, v) = rig(&dir, s.clone());
+    wait_until(&mut h, landing);
+    let t = app(&h).tokens;
+    let fill = t.accent_prepare.gamma_multiply(0.35);
+    let mm = |p: Pos2| v.screen_to_mm(p);
+    let filled = |h: &AppHarness| -> Vec<kurbo::Point> {
+        painted(h)
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Mesh(m) if m.vertices.iter().all(|x| x.color == fill) => {
+                    Some(m.vertices.iter().map(|x| mm(x.pos)).collect::<Vec<_>>())
+                }
+                _ => None,
+            })
+            .flatten()
+            .collect()
+    };
+    let used = filled(&h);
+    assert!(!used.is_empty(), "no span filled");
+    // The held place is the O's left stroke, the waste it crosses.
+    for p in &used {
+        let r = p.distance(CENTRE);
+        assert!((5.9..=10.1).contains(&r), "{r} at {p:?}");
+    }
+    let dashed = |h: &AppHarness| {
+        painted(h).iter().any(|s| match s {
+            egui::Shape::LineSegment { stroke, points } => {
+                stroke.color == t.text_dim
+                    && points.iter().all(|p| {
+                        let q = mm(*p);
+                        (q.y - 60.0).abs() <= 1.1 && (44.0..=59.0).contains(&q.x)
+                    })
+            }
+            _ => false,
+        })
+    };
+    assert!(dashed(&h), "no dashed outline");
+    run(
+        &s,
+        "object.set_visible",
+        json!({ "ids": [b], "visible": false }),
+    );
+    h.run_plan();
+    wait_until(&mut h, landing);
+    assert!(filled(&h).is_empty());
+    assert!(!dashed(&h), "a hidden bridge draws no outline");
+}

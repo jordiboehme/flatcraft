@@ -152,6 +152,8 @@ enum Hit {
     Handle(usize),
     /// The rotate zone just outside corner `0..4` of the selection box.
     Rotate(usize),
+    /// Point `i` of the one bridge selected on its own.
+    Point(usize),
     Object(u64),
     Nothing,
 }
@@ -173,7 +175,7 @@ fn look(hit: Hit, mods: egui::Modifiers) -> Look {
         Hit::Handle(i) if i < 4 && help::held(mods, PrepareKey::RotateOnCorner) => Look::Rotate,
         Hit::Handle(i) => Look::Resize(i),
         Hit::Rotate(_) => Look::Rotate,
-        Hit::Object(_) | Hit::Nothing => Look::Plain,
+        Hit::Point(_) | Hit::Object(_) | Hit::Nothing => Look::Plain,
     }
 }
 
@@ -436,6 +438,9 @@ pub fn grips(snap: &Snapshot) -> Grips {
     let ids: Vec<u64> = snap.selection.iter().copied().collect();
     if inside::picks(snap).is_some() {
         Grips::All
+    } else if snap.lone_bridge().is_some() {
+        // Its points have handles of their own; it turns as usual.
+        Grips::RotateOnly
     } else if auto_group::whole_alone(snap, &ids).is_some() {
         Grips::Frame
     } else if auto_group::scale_refusal_for(snap, &ids).is_some() {
@@ -1063,6 +1068,15 @@ fn hit_test(snap: &Snapshot, view: &CanvasView, at: Pos2) -> Hit {
     {
         let screen = view.rect_to_screen(b);
         let grips = grips(snap);
+        // The points of a bridge selected on its own come first.
+        if let Some(o) = snap.lone_bridge()
+            && let Some(i) = o
+                .bridge_points()
+                .iter()
+                .position(|p| view.mm_to_screen(*p).distance(at) <= HANDLE_PICK)
+        {
+            return Hit::Point(i);
+        }
         // The corners first: they win where handles overlap.
         for (i, c) in handle_points(b).into_iter().enumerate() {
             if grip_picked(grips, i, screen) && view.mm_to_screen(c).distance(at) <= HANDLE_PICK {
@@ -1111,6 +1125,10 @@ fn outline_at(snap: &Snapshot, view: &CanvasView, at: Pos2, selection: kurbo::Re
 
 /// How far from an object's line a click still hits it, in points.
 pub const LINE_PICK: f32 = 4.0;
+
+/// How far past the edge of a bridge's band a click still hits it, in
+/// points.
+pub const BRIDGE_PICK: f32 = 2.0;
 
 /// The width of the selection box's line, and of the picked shapes'
 /// outlines inside an object, in points.
@@ -1177,6 +1195,14 @@ fn in_fill(o: &ObjView, mm: kurbo::Point) -> bool {
 /// so the open middle of a frame is empty mat. An object with no lines
 /// yet (a picture not traced, a shape still being built) is hit in its box.
 fn hits(o: &ObjView, mm: kurbo::Point, reach: f64) -> bool {
+    // A bridge: anywhere on its band, and [`BRIDGE_PICK`] past its edge.
+    if let Some(b) = &o.bridge {
+        let r = b.width_mm / 2.0 + reach * f64::from(BRIDGE_PICK / LINE_PICK);
+        let points = o.bridge_points();
+        return points
+            .windows(2)
+            .any(|w| segment_distance(mm, w[0], w[1]) <= r);
+    }
     let Some(b) = o.bounds() else { return false };
     // The box may leave out the outer half of a thick stroke.
     let stroke = o
@@ -1573,7 +1599,7 @@ pub fn show(
         let mut hit = hit_test_memo(snap, &st.view, &st.hit_memo, p);
         let mut on_shape = false;
         // A handle of the picked shapes keeps them, as a click does.
-        let on_handle = matches!(hit, Hit::Handle(_) | Hit::Rotate(_));
+        let on_handle = matches!(hit, Hit::Handle(_) | Hit::Rotate(_) | Hit::Point(_));
         match under_inside(snap, st, p).filter(|_| !on_handle) {
             Some(inside::Under::Shape(r)) => {
                 if !snap.inside.as_ref().is_some_and(|v| v.picked.contains(&r)) {
@@ -1605,7 +1631,9 @@ pub fn show(
                 }
                 context_menu::target(snap, Some(ids), actions)
             }
-            Hit::Handle(_) | Hit::Rotate(_) => snap.selection.iter().copied().collect(),
+            Hit::Handle(_) | Hit::Rotate(_) | Hit::Point(_) => {
+                snap.selection.iter().copied().collect()
+            }
             Hit::Nothing => context_menu::target(snap, None, actions),
         });
     }
@@ -1695,6 +1723,14 @@ pub fn show(
         &uncut,
         |id| drag_preview(st.drag.as_ref(), snap, id),
         shape_drag.as_ref(),
+    );
+    super::bridge_tool::draw_bridges(
+        &painter,
+        snap,
+        &view,
+        st.drag.as_ref(),
+        |id| drag_preview(st.drag.as_ref(), snap, id),
+        t,
     );
     draw_pattern_numbers(
         &painter,
@@ -1956,10 +1992,12 @@ pub(crate) fn draw_objects(
         ..Default::default()
     };
     let looks = cut.map(|c| c.looks(&snap.objects, |id| extra(id).is_some()));
+    // A bridge cuts nothing of its own: the Prepare canvas draws its band
+    // (`bridge_tool::draw_bridges`), the cut view the bridged cuts.
     for o in snap
         .objects
         .iter()
-        .filter(|o| o.visible && Some(o.id) != hidden)
+        .filter(|o| o.visible && Some(o.id) != hidden && !o.is_bridge())
     {
         if cut_preview && !o.is_cut() {
             continue;
@@ -2564,6 +2602,15 @@ fn draw_handles(
             painter.rect_filled(h, 1.0, fill);
         }
     }
+    // A bridge selected on its own: a round handle on every point, where
+    // a drag has it.
+    if let Some(o) = snap.lone_bridge() {
+        let moved = drag_preview(st.drag.as_ref(), snap, o.id);
+        for p in super::bridge_tool::points_now(o, st.drag.as_ref()) {
+            let p = moved.map_or(p, |a| a * p);
+            painter.circle_filled(st.view.mm_to_screen(p), HANDLE, fill);
+        }
+    }
 }
 
 /// A rectangle drawn dashed, side by side, each side starting with a
@@ -2688,6 +2735,14 @@ fn handle_card(ui: &Ui, resp: &egui::Response, snap: &Snapshot, st: &mut Prepare
             (title, card, aspect_lock(snap, &ids))
         }
         Hit::Rotate(_) => ("Rotate", super::tools::Setting::RotateZone.card(), None),
+        Hit::Point(_) => {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+            (
+                super::bridge_tool::POINT_TITLE,
+                super::bridge_tool::POINT_CARD,
+                None,
+            )
+        }
         // An object of which nothing is cut says why, and what to do.
         Hit::Object(id) => {
             if let Some((g, why)) = auto_group_card(snap, id) {
@@ -3118,6 +3173,16 @@ fn pointer(
                     rotate_drag(snap, mm)
                 }
                 Hit::Rotate(_) => None,
+                Hit::Point(index) => snap.lone_bridge().and_then(|o| {
+                    let p = *o.bridge_points().get(index)?;
+                    Some(Drag::BridgePoint {
+                        doc_id,
+                        id: o.id,
+                        index,
+                        start: p,
+                        current: p,
+                    })
+                }),
                 // Dimmed handles: their card says why.
                 Hit::Handle(_) if grips(snap) == Grips::Refused => None,
                 Hit::Handle(i) if grips(snap) == Grips::Frame => {
@@ -3220,6 +3285,19 @@ fn pointer(
             points.push(mm);
         }
     }
+    // A bridge's point follows the pointer, snapped as the Bridge tool
+    // snaps.
+    if matches!(st.drag, Some(Drag::BridgePoint { .. }))
+        && let Some(p) = resp.interact_pointer_pos()
+    {
+        let raw = st.view.screen_to_mm(p);
+        if let Some(at) = super::bridge_tool::drag_point(snap, st, raw, mods)
+            && let Some(Drag::BridgePoint { current, .. }) = &mut st.drag
+        {
+            *current = at;
+        }
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
     // Before the drop below, so the drop sends what the preview shows.
     canvas_snap::snap_move_drag(snap, st, mods);
     // Shift and Option count while the handle is dragged, up to the drop.
@@ -3294,6 +3372,11 @@ fn pointer(
             }
             Some(d @ Drag::Rotate { .. }) => {
                 if let Some(a) = rotate_action(&d) {
+                    actions.push(a);
+                }
+            }
+            Some(d @ Drag::BridgePoint { .. }) => {
+                if let Some(a) = super::bridge_tool::point_action(snap, &d) {
                     actions.push(a);
                 }
             }
@@ -3489,7 +3572,7 @@ fn click_at(
                 picked
             }
         }
-        Hit::Handle(_) | Hit::Rotate(_) => return,
+        Hit::Handle(_) | Hit::Rotate(_) | Hit::Point(_) => return,
         Hit::Nothing if toggle => return,
         Hit::Nothing => {
             st.entered = None;

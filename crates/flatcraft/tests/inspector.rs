@@ -1054,6 +1054,26 @@ fn every_object_setting_is_reachable() {
 }
 
 #[test]
+fn every_bridge_row_is_reachable() {
+    for w in [900.0, 1920.0] {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, mut h) = window(&dir, w, |s| {
+            s.lock().unwrap().prefs.panel_settings = PanelUser::None;
+            run(
+                s,
+                "object.add_bridge",
+                json!({ "points_mm": [[20.0, 20.0], [40.0, 20.0]] }),
+            );
+        });
+        wait_for_workers(&mut h);
+        open_right_panel(&mut h);
+        let rows = object::BRIDGE_ROWS.map(|r| (object::CUT, r));
+        reachable_objects(&mut h, &rows);
+        drop(s);
+    }
+}
+
+#[test]
 fn every_text_setting_is_reachable() {
     for w in [900.0, 1920.0] {
         let dir = tempfile::tempdir().unwrap();

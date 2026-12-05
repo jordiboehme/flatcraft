@@ -1362,6 +1362,18 @@ impl Tool {
         {
             return Some(why);
         }
+        // A bridge has no cut and no file of its own: what works on
+        // either waits while bridges are all the selection holds.
+        if snap.all_bridges(ids) {
+            use flatcraft_engine::commands::bridge::{NO_CUT, NO_FILE};
+            match self.act {
+                Act::EditShapes | Act::BreakApart | Act::Offset | Act::ConvertToPaths => {
+                    return Some(NO_CUT);
+                }
+                Act::Trace | Act::Reload => return Some(NO_FILE),
+                _ => {}
+            }
+        }
         match self.act {
             Act::Export => super::export_dialog::menu_why(Some(snap)),
             // Only one long command at a time; a missing free spot is the

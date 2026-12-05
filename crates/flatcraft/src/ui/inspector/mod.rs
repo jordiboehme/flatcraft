@@ -12,6 +12,7 @@
 
 pub mod auto_group;
 pub mod blocks;
+pub mod bridge;
 pub mod font_picker;
 pub mod job;
 pub mod object;
@@ -164,6 +165,11 @@ pub fn show(
             } else {
                 let (line, card) = job_subtitle(st, snap);
                 blocks::heading(ui, "Job", line, card);
+                // The Bridge tool with nothing selected: the width the
+                // next bridge gets, above the job.
+                if st.bridge_tool.is_some() && snap.selection.is_empty() {
+                    bridge::new_bridges(ui, snap, actions);
+                }
                 job::panel(ui, st, snap, t, actions);
             }
         });

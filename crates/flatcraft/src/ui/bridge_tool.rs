@@ -10,13 +10,14 @@ use egui::{Color32, Pos2, Stroke, Ui};
 use flatcraft_core::bridge::{DEFAULT_WIDTH_MM, MAX_POINTS, WIDTH_MM};
 use flatcraft_core::document::KeepMode;
 use flatcraft_engine::bridge::span::{self, Waste};
+use flatcraft_engine::cutgeom::Contour;
 use kurbo::{Point, Vec2};
 use serde_json::json;
 
 use super::Action;
 use super::canvas::{CanvasView, SNAP_DEG};
 use super::help::{self, PrepareKey};
-use super::prepare::{ObjView, PrepareState, Snapshot};
+use super::prepare::{Drag, ObjView, PrepareState, Snapshot};
 use super::theme::Tokens;
 
 /// The hover card of the Bridge button.
@@ -33,6 +34,10 @@ pub const FULL: &str = "A bridge has at most 32 points.";
 
 /// The key of the width for new bridges in `Preferences::tool_cards`.
 pub const WIDTH_KEY: &str = "object.add_bridge width_mm";
+
+/// The hover card of a point handle of a selected bridge.
+pub const POINT_TITLE: &str = "Point handle";
+pub const POINT_CARD: &str = "Drag to move this point of the bridge. It snaps like a move does (Ctrl places it freely), and Shift turns its segment in 15 degree steps. One step to undo.";
 
 /// A press that moves farther than this, in points, is a drag: it draws a
 /// straight bridge.
@@ -120,12 +125,15 @@ pub fn has_bridgeable(snap: &Snapshot, ids: &[u64]) -> bool {
 /// `from` at the nearest multiple of [`SNAP_DEG`], as far away as the
 /// pointer; else snapped as a move snaps, unless snapping is off or held
 /// off.
-fn place(
+/// The objects of `dragged` are no snap targets (a point of a bridge
+/// never snaps to its own band).
+pub(super) fn place(
     snap: &Snapshot,
     st: &mut PrepareState,
     raw: Point,
     from: Option<Point>,
     mods: egui::Modifiers,
+    dragged: &[u64],
 ) -> Point {
     if let Some(f) = from
         && help::held(mods, PrepareKey::SnapAngle)
@@ -138,7 +146,7 @@ fn place(
     if !super::canvas_snap::active(st, mods) {
         return raw;
     }
-    let cache = super::canvas_snap::index(snap, st, &[], false);
+    let cache = super::canvas_snap::index(snap, st, dragged, false);
     let scene = super::canvas_snap::scene(
         &cache.index,
         &st.snapping,
@@ -163,7 +171,7 @@ pub fn pointer_mm(
     let at = hover.filter(|p| st.canvas_rect.contains(*p))?;
     let d = st.bridge_tool.as_ref()?;
     let from = d.points.last().copied().or(d.press);
-    Some(place(snap, st, view.screen_to_mm(at), from, mods))
+    Some(place(snap, st, view.screen_to_mm(at), from, mods, &[]))
 }
 
 /// Adds `p` to the line, unless it is where the last point is or the line
@@ -275,8 +283,8 @@ pub fn tool_pointer(
     let last = d.points.last().copied();
     let raw = view.screen_to_mm(at);
     if last.is_none() && view.mm_to_screen(press).distance(at) > DRAG_PX {
-        let a = place(snap, st, press, None, mods);
-        let b = place(snap, st, raw, Some(a), mods);
+        let a = place(snap, st, press, None, mods, &[]);
+        let b = place(snap, st, raw, Some(a), mods, &[]);
         if let Some(d) = st.bridge_tool.as_mut() {
             add_point(d, a);
             add_point(d, b);
@@ -284,7 +292,7 @@ pub fn tool_pointer(
         finish(snap, st, actions);
         return;
     }
-    let p = place(snap, st, raw, last, mods);
+    let p = place(snap, st, raw, last, mods, &[]);
     if let Some(d) = st.bridge_tool.as_mut() {
         add_point(d, p);
     }
@@ -322,30 +330,44 @@ pub fn draw(
     }
     let w = snap.bridge_width_mm;
     let band = span::band(&line, w);
-    if let Some(waste) = waste {
-        let fill = t.accent_prepare.gamma_multiply(USED_ALPHA);
-        for s in span::spans(&line, &band, w, waste)
-            .iter()
-            .filter(|s| s.used)
-        {
-            let rings: Vec<Vec<Pos2>> = s.area.iter().map(|c| screen_ring(view, c)).collect();
-            painter.add(egui::Shape::mesh(fill_mesh(&rings, fill)));
-        }
+    let spans = waste.map_or_else(Vec::new, |waste| span::spans(&line, &band, w, waste));
+    let used: Vec<&[Contour]> = spans
+        .iter()
+        .filter(|s| s.used)
+        .map(|s| s.area.as_slice())
+        .collect();
+    draw_band(painter, view, &band, &used, kurbo::Affine::IDENTITY, t);
+}
+
+/// Draws a bridge's `band` and its `used` spans (mat mm, placed by
+/// `place`): the used spans filled in the accent colour, the band
+/// outlined dashed.
+pub(super) fn draw_band(
+    painter: &egui::Painter,
+    view: &CanvasView,
+    band: &[Contour],
+    used: &[&[Contour]],
+    place: kurbo::Affine,
+    t: &Tokens,
+) {
+    let ring = |c: &Contour| -> Vec<Pos2> {
+        c.iter()
+            .map(|p| view.mm_to_screen(place * Point::new(p[0], p[1])))
+            .collect()
+    };
+    let fill = t.accent_prepare.gamma_multiply(USED_ALPHA);
+    for area in used {
+        let rings: Vec<Vec<Pos2>> = area.iter().map(ring).collect();
+        painter.add(egui::Shape::mesh(fill_mesh(&rings, fill)));
     }
     let stroke = Stroke::new(1.0, t.text_dim);
-    for c in &band {
-        let mut pts = screen_ring(view, c);
+    for c in band {
+        let mut pts = ring(c);
         if let Some(first) = pts.first().copied() {
             pts.push(first);
         }
         painter.extend(egui::Shape::dashed_line(&pts, stroke, DASH, GAP));
     }
-}
-
-fn screen_ring(view: &CanvasView, c: &[[f64; 2]]) -> Vec<Pos2> {
-    c.iter()
-        .map(|p| view.mm_to_screen(Point::new(p[0], p[1])))
-        .collect()
 }
 
 /// A mesh that fills `rings` with the non-zero rule: the area cut in
@@ -403,6 +425,113 @@ fn fill_mesh(rings: &[Vec<Pos2>], colour: Color32) -> egui::Mesh {
         }
     }
     mesh
+}
+
+/// The points of the bridge `o` on the mat, with the point a handle drag
+/// `drag` moves where the drag has it.
+pub fn points_now(o: &ObjView, drag: Option<&Drag>) -> Vec<Point> {
+    let mut points = o.bridge_points();
+    if let Some(Drag::BridgePoint {
+        id, index, current, ..
+    }) = drag
+        && *id == o.id
+        && let Some(p) = points.get_mut(*index)
+    {
+        *p = *current;
+    }
+    points
+}
+
+/// The neighbour a point handle's Shift steps turn about: the point
+/// before `index`, or after it for the first one.
+pub fn neighbour(points: &[Point], index: usize) -> Option<Point> {
+    match index {
+        0 => points.get(1).copied(),
+        i => points.get(i - 1).copied(),
+    }
+}
+
+/// Where the point a handle drag moves lands for the pointer at `raw`
+/// (mm): snapped as the tool snaps, the bridge itself no target.
+pub fn drag_point(
+    snap: &Snapshot,
+    st: &mut PrepareState,
+    raw: Point,
+    mods: egui::Modifiers,
+) -> Option<Point> {
+    let Some(Drag::BridgePoint { id, index, .. }) = st.drag else {
+        return None;
+    };
+    let o = snap.object(id)?;
+    let from = neighbour(&o.bridge_points(), index);
+    Some(place(snap, st, raw, from, mods, &[id]))
+}
+
+/// The `object.set_bridge` a point handle drag sends when it ends, if
+/// the point moved.
+pub fn point_action(snap: &Snapshot, d: &Drag) -> Option<Action> {
+    let Drag::BridgePoint {
+        doc_id,
+        id,
+        start,
+        current,
+        ..
+    } = d
+    else {
+        return None;
+    };
+    if start.distance(*current) < 1e-9 {
+        return None;
+    }
+    let o = snap.object(*id)?;
+    let points: Vec<[f64; 2]> = points_now(o, Some(d)).iter().map(|p| [p.x, p.y]).collect();
+    Some(Action::run(
+        *doc_id,
+        "object.set_bridge",
+        json!({ "ids": [id], "points_mm": points }),
+    ))
+}
+
+/// Draws every shown bridge as its band: where the last cut build found
+/// it holds, filled in the accent colour, and the band outlined dashed. A
+/// bridge that changed since, or is being dragged, shows the outline only
+/// until the next build. `place` gives a move or turn drag's offset.
+pub fn draw_bridges(
+    painter: &egui::Painter,
+    snap: &Snapshot,
+    view: &CanvasView,
+    drag: Option<&Drag>,
+    place: impl Fn(u64) -> Option<kurbo::Affine>,
+    t: &Tokens,
+) {
+    for o in snap.objects.iter().filter(|o| o.visible) {
+        let Some(b) = &o.bridge else { continue };
+        let moved = place(o.id);
+        let dragged = matches!(drag, Some(Drag::BridgePoint { id, .. }) if *id == o.id);
+        let shown = snap
+            .cut
+            .as_deref()
+            .filter(|_| !dragged)
+            .and_then(|c| c.bridge_spans(o));
+        if let Some((at, spans)) = shown {
+            let used: Vec<&[Contour]> = spans
+                .spans
+                .iter()
+                .filter(|s| s.used)
+                .map(|s| s.area.as_slice())
+                .collect();
+            let at = moved.unwrap_or(kurbo::Affine::IDENTITY) * at;
+            draw_band(painter, view, &spans.band, &used, at, t);
+            continue;
+        }
+        let points: Vec<[f64; 2]> = points_now(o, drag)
+            .into_iter()
+            .map(|p| moved.map_or(p, |a| a * p))
+            .map(|p| [p.x, p.y])
+            .collect();
+        let band = span::band(&points, b.width_mm);
+        draw_band(painter, view, &band, &[], kurbo::Affine::IDENTITY, t);
+    }
 }
 
 /// The tool's hint at the canvas's top left (where the Text tool shows

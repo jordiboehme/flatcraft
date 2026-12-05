@@ -233,7 +233,12 @@ pub fn target_why(
 pub fn snaps(drag: Option<&Drag>) -> bool {
     matches!(
         drag,
-        Some(Drag::Move { .. } | Drag::Scale { .. } | Drag::PatternSize { .. })
+        Some(
+            Drag::Move { .. }
+                | Drag::Scale { .. }
+                | Drag::PatternSize { .. }
+                | Drag::BridgePoint { .. }
+        )
     )
 }
 
