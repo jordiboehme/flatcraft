@@ -63,7 +63,7 @@ pub(crate) fn warning_text(w: &ImportWarning) -> String {
 
 /// Import errors are sentences; a parse error carries foreign detail, so
 /// it is clipped.
-fn import_error(e: ImportError) -> CommandError {
+pub(crate) fn import_error(e: ImportError) -> CommandError {
     CommandError::Failed(clip(e.to_string()))
 }
 
@@ -120,7 +120,7 @@ fn add_object(
     Ok(id)
 }
 
-fn bounds_json(s: &Session, id: ObjectId) -> Value {
+pub(crate) fn bounds_json(s: &Session, id: ObjectId) -> Value {
     let mw = knife_of(s);
     s.doc()
         .document
@@ -138,35 +138,45 @@ pub(crate) fn pages_warning(pages: usize) -> Option<String> {
     (pages > 1).then(|| PDF_PAGES.replace("{n}", &pages.to_string()))
 }
 
-/// Adds an SVG object to the active document and selects it.
+/// Adds an SVG object named `name` to the active document and selects
+/// it. Its source is named `source_name`.
 pub(crate) fn add_svg(
     s: &mut Session,
     name: String,
+    source_name: String,
     bytes: std::sync::Arc<[u8]>,
 ) -> Result<(ObjectId, Value), CommandError> {
     let svg = bytes.clone();
     add_vector(
         s,
-        name.clone(),
-        Source::Svg { name, bytes },
+        name,
+        Source::Svg {
+            name: source_name,
+            bytes,
+        },
         &svg,
         Vec::new(),
     )
 }
 
-/// Adds a PDF object to the active document and selects it: its first
-/// page, turned into SVG. A PDF of more pages says so in `warnings`.
+/// Adds a PDF object named `name` to the active document and selects it:
+/// its first page, turned into SVG. Its source is named `source_name`. A
+/// PDF of more pages says so in `warnings`.
 pub(crate) fn add_pdf(
     s: &mut Session,
     name: String,
+    source_name: String,
     bytes: std::sync::Arc<[u8]>,
 ) -> Result<(ObjectId, Value), CommandError> {
     let page = crate::memo::pdf(&bytes).map_err(import_error)?;
     let extra = pages_warning(page.pages).into_iter().collect();
     add_vector(
         s,
-        name.clone(),
-        Source::Pdf { name, bytes },
+        name,
+        Source::Pdf {
+            name: source_name,
+            bytes,
+        },
         page.svg.as_bytes(),
         extra,
     )
@@ -310,10 +320,12 @@ pub(crate) fn trace_report(t: &TraceResult, invert: bool) -> (Vec<String>, Value
     (warnings, numbers)
 }
 
-/// Adds a traced raster object to the active document and selects it.
+/// Adds a traced raster object named `name` to the active document and
+/// selects it. Its source is named `source_name`.
 pub(crate) fn add_raster(
     s: &mut Session,
     name: String,
+    source_name: String,
     bytes: std::sync::Arc<[u8]>,
 ) -> Result<(ObjectId, Value), CommandError> {
     let settings = TraceSettings::default();
@@ -323,9 +335,9 @@ pub(crate) fn add_raster(
     let findings = trace_findings(&t, settings.invert);
     let id = add_object(
         s,
-        name.clone(),
+        name,
         Source::Raster {
-            name,
+            name: source_name,
             bytes,
             trace: settings,
         },
@@ -422,9 +434,9 @@ fn import_one(s: &mut Session, path: &std::path::Path) -> Result<Value, CommandE
     let abs = absolute(path);
     let link = new_link(&abs, s.doc().path.as_deref(), &file);
     let (id, out) = match kind {
-        FileKind::Raster => add_raster(s, name, file.bytes),
-        FileKind::Svg => add_svg(s, name, file.bytes),
-        FileKind::Pdf => add_pdf(s, name, file.bytes),
+        FileKind::Raster => add_raster(s, name.clone(), name, file.bytes),
+        FileKind::Svg => add_svg(s, name.clone(), name, file.bytes),
+        FileKind::Pdf => add_pdf(s, name.clone(), name, file.bytes),
     }
     .map_err(|e| with_path(e, path))?;
     object_mut(&mut s.doc_mut().document, id)?.link = link;
@@ -473,7 +485,7 @@ fn run_import_here(s: &mut Session, p: ImportParams, _: Origin) -> Result<Value,
 /// say where they are now: `placed_beside`, `bounds_mm` and the report.
 /// Without room they stay where the file put them, and `warnings` says
 /// why.
-fn import_beside(s: &mut Session, out: &mut Value) -> Result<(), CommandError> {
+pub(crate) fn import_beside(s: &mut Session, out: &mut Value) -> Result<(), CommandError> {
     let ids: Vec<ObjectId> = match out.get("imported") {
         Some(list) => list
             .as_array()
@@ -587,7 +599,7 @@ fn run_import_svg_here(
     p: ImportSvgParams,
     _: Origin,
 ) -> Result<Value, CommandError> {
-    add_svg(s, p.name, p.svg.into_bytes().into()).map(|(_, out)| out)
+    add_svg(s, p.name.clone(), p.name, p.svg.into_bytes().into()).map(|(_, out)| out)
 }
 
 command!(

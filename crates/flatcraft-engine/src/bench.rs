@@ -251,6 +251,7 @@ pub fn cases() -> Vec<BenchCase> {
                 if let Err(e) = crate::commands::object::add_raster(
                     s,
                     DENSE_TRACE.to_string(),
+                    DENSE_TRACE.to_string(),
                     dense_trace_png().into(),
                 ) {
                     panic!("bench: the dense trace failed: {e}");
@@ -262,6 +263,7 @@ pub fn cases() -> Vec<BenchCase> {
             build: |s| {
                 if let Err(e) = crate::commands::object::add_raster(
                     s,
+                    OFFSET_TRACE.to_string(),
                     OFFSET_TRACE.to_string(),
                     dense_trace_png().into(),
                 ) {

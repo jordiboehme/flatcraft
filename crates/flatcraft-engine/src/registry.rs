@@ -2,7 +2,7 @@
 
 use crate::commands::{
     arrange, auto_group, bridge, check, clipboard, edit, export, group, job, jobs, machines, notes,
-    object, offset, profiles, project, selection, shapes, sources, text, tools,
+    object, offset, paste, profiles, project, selection, shapes, sources, text, tools,
 };
 use crate::session::{CommandError, Origin, Session};
 
@@ -63,6 +63,7 @@ static ALL: &[&dyn Command] = &[
     &clipboard::ObjectCopy,
     &clipboard::ObjectCut,
     &clipboard::ObjectPaste,
+    &paste::ObjectPasteData,
     &object::ObjectCopies,
     &object::ObjectCircularCopies,
     &object::ObjectLink,

@@ -14,11 +14,11 @@
 //! 3. Under the lock again: if the document is still open at the same
 //!    revision, with the same path and profiles, the result is stored
 //!    (`DocState::adopt`): the same undo step, dirty flag, selection, last
-//!    job and caches the command left. Otherwise an import, trace, reload
-//!    or relink is applied to the document as it is now ([`rebase`]), and
-//!    any other command runs once more on a new snapshot; when the
-//!    document changed again it fails with [`changed_error`]. A closed
-//!    document fails with [`closed`].
+//!    job and caches the command left. Otherwise an import, paste, trace,
+//!    reload or relink is applied to the document as it is now
+//!    ([`rebase`]), and any other command runs once more on a new
+//!    snapshot; when the document changed again it fails with
+//!    [`changed_error`]. A closed document fails with [`closed`].
 //!
 //! `document.export` makes its bytes on the snapshot and writes the file
 //! only after that check, without the lock. `project.open` reads no
@@ -44,8 +44,9 @@ use crate::session::{CommandError, Origin, Session, internal_error};
 /// Every command here retries once: nothing built on an older state is
 /// stored or written, and the agent's request still holds on the new
 /// state, so one more try usually wins.
-/// - The imports, retrace, reload and relink change the document: their
-///   result on an older state would undo the change made meanwhile.
+/// - The imports, the paste of data, retrace, reload and relink change
+///   the document: their result on an older state would undo the change
+///   made meanwhile.
 /// - `job.preview` stores the plan as the last job, and an agent decides
 ///   on a send by its numbers.
 /// - `job.simulate` and `job.compare_strategies` store the simulation as
@@ -64,6 +65,7 @@ pub fn stale_policy(id: &str) -> Option<&'static str> {
     Some(match id {
         "object.import" => "the file was imported",
         "object.import_svg" => "the SVG was imported",
+        "object.paste_data" => "the paste was made",
         "object.retrace" => "the image was traced",
         "object.reload" => "the files were read again",
         "object.relink" => "the file was read",
@@ -189,6 +191,7 @@ pub fn closed(id: &str) -> CommandError {
             "object.import" | "object.import_svg" => {
                 "The import was not added: its document was closed."
             }
+            "object.paste_data" => "The paste was not added: its document was closed.",
             "object.retrace" => "The trace was not applied: its document was closed.",
             "object.reload" => "The files were not read again: their document was closed.",
             "object.relink" => "The file was not linked: its document was closed.",
@@ -586,6 +589,7 @@ pub fn rebases(id: &str) -> bool {
         id,
         "object.import"
             | "object.import_svg"
+            | "object.paste_data"
             | "object.retrace"
             | "object.reload"
             | "object.relink"

@@ -1,10 +1,10 @@
 //! The slow steps of a command that only depend on their inputs (reading
-//! a file, hashing bytes, a PDF read, an SVG import, a trace), recorded while the
-//! command runs on a snapshot off the session lock and replayed when it
-//! runs again on the current document under the lock
-//! (`crate::unlocked`). So the apply step under the lock is cheap, and it
-//! sees the document as it is now: a change of another object never
-//! loses an import.
+//! a file, hashing bytes, a PDF read, a pasted picture, an SVG import, a
+//! trace), recorded while the command runs on a snapshot off the session
+//! lock and replayed when it runs again on the current document under the
+//! lock (`crate::unlocked`). So the apply step under the lock is cheap,
+//! and it sees the document as it is now: a change of another object
+//! never loses an import.
 //!
 //! Every step is looked up by its whole input (a file by its path, bytes
 //! by their content). A replay that needs a step the record did not make
@@ -47,6 +47,12 @@ type SvgStep = (Arc<[u8]>, Fonts, Result<Svg, ImportError>);
 /// A recorded PDF read: its bytes and page 1 as SVG.
 type PdfStep = (Arc<[u8]>, Result<Arc<PdfPage>, ImportError>);
 
+/// A pasted picture as the PNG FlatCraft stores, and its dpi, shared.
+pub(crate) type Png = Arc<(Arc<[u8]>, f64)>;
+
+/// A recorded picture paste: its bytes and the PNG.
+type PngStep = (Arc<[u8]>, Result<Png, ImportError>);
+
 /// A recorded trace: its bytes, settings, blade offset (bits) and result.
 type TraceStep = (Arc<[u8]>, TraceSettings, u64, Result<Traced, ImportError>);
 
@@ -57,6 +63,7 @@ pub(crate) struct Memo {
     hashes: Vec<(Arc<[u8]>, String)>,
     svgs: Vec<SvgStep>,
     pdfs: Vec<PdfStep>,
+    pngs: Vec<PngStep>,
     traces: Vec<TraceStep>,
     /// A replay needed a step that was not recorded.
     missed: bool,
@@ -216,6 +223,26 @@ pub(crate) fn pdf(bytes: &[u8]) -> Result<Arc<PdfPage>, ImportError> {
         || flatcraft_import::pdf::first_page_svg(bytes).map(Arc::new),
         || Err(missing_import()),
         |m, r| m.pdfs.push((Arc::from(bytes), r)),
+    )
+}
+
+/// A pasted picture `bytes` as the PNG FlatCraft stores, and its dpi
+/// ([`flatcraft_import::raster::pasted_png`]). The PNG is the same `Arc`
+/// on every replay, so the trace of it is found again.
+pub(crate) fn pasted_png(bytes: &[u8]) -> Result<Png, ImportError> {
+    step(
+        |m| {
+            m.pngs
+                .iter()
+                .find(|(b, _)| same(b, bytes))
+                .map(|(_, r)| r.clone())
+        },
+        || {
+            flatcraft_import::raster::pasted_png(bytes)
+                .map(|(png, dpi)| Arc::new((Arc::from(png), dpi)))
+        },
+        || Err(missing_import()),
+        |m, r| m.pngs.push((Arc::from(bytes), r)),
     )
 }
 

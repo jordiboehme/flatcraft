@@ -73,7 +73,7 @@ command!(
 );
 
 /// The refusal of a paste that would put objects too far from the mat.
-const TOO_FAR: &str =
+pub(crate) const TOO_FAR: &str =
     "The pasted objects would land more than 1 km from the mat. Paste them somewhere closer.";
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]

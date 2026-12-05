@@ -396,6 +396,54 @@ fn a_pdf_import_and_reload_land_on_the_document_as_it_is_now() {
 }
 
 #[test]
+fn paste_data_lands_when_another_object_changed_meanwhile() {
+    use base64::Engine;
+    const SQUARE_PDF: &[u8] =
+        include_bytes!("../../flatcraft-import/tests/fixtures/square_20mm.pdf");
+    const SQUARE_SVG: &[u8] = include_bytes!("fixtures/square_20mm.svg");
+    const DOT: &[u8] = include_bytes!("../../flatcraft-import/tests/fixtures/dot_200dpi.tif");
+    assert!(unlocked::runs_unlocked("object.paste_data"));
+    let dir = tempfile::tempdir().unwrap();
+    let s = shared(dir.path());
+    let id = add_svg(&s);
+    let tries = Arc::new(AtomicUsize::new(0));
+    let t = tries.clone();
+    set_hook(&s, move |s, _| {
+        // The person moves another object on every try, so the slow steps
+        // are replayed from the memo: a miss would run the paste again.
+        t.fetch_add(1, Ordering::SeqCst);
+        nudge(s, id);
+    });
+    for (n, (kind, bytes)) in [("svg", SQUARE_SVG), ("pdf", SQUARE_PDF), ("image", DOT)]
+        .into_iter()
+        .enumerate()
+    {
+        let undo = undo_len(&s);
+        let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+        let r = unlocked_run(
+            &s,
+            "object.paste_data",
+            json!({ "kind": kind, "data": data, "at_mm": [100.0, 100.0] }),
+        )
+        .unwrap();
+        assert_eq!(
+            tries.load(Ordering::SeqCst),
+            n + 1,
+            "{kind}: made once, then replayed"
+        );
+        assert_eq!(objects(&s), n + 2, "{kind}");
+        // The move and the paste: the move was kept.
+        assert_eq!(undo_len(&s), undo + 2, "{kind}");
+        let g = s.lock().unwrap();
+        assert_eq!(
+            g.doc().selection.iter().map(|i| i.0).collect::<Vec<_>>(),
+            vec![r["id"].as_u64().unwrap()],
+            "{kind}"
+        );
+    }
+}
+
+#[test]
 fn the_apply_step_gives_what_the_locked_command_gives_on_the_new_state() {
     let dir = tempfile::tempdir().unwrap();
     let a = shared(dir.path());
