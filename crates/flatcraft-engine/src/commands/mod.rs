@@ -405,7 +405,8 @@ fn frames_and_rest(doc: &Document, ids: &[ObjectId]) -> (Vec<Rect>, Vec<ObjectId
 /// Refuses with the `member_placed` text of the group's kind
 /// ([`crate::auto_group::texts`]) when one of `units` lies inside an
 /// Auto-arrange or Auto-copy group: the group places it, so it cannot be
-/// moved, aligned, distributed or packed on its own.
+/// moved, aligned, distributed or packed on its own. A bridge is never
+/// placed by its group (it goes with its host), so it moves freely.
 pub(crate) fn refuse_members(doc: &Document, units: &[ObjectId]) -> Result<(), CommandError> {
     if !crate::auto_group::pass::has_auto(doc) {
         return Ok(());
@@ -413,6 +414,7 @@ pub(crate) fn refuse_members(doc: &Document, units: &[ObjectId]) -> Result<(), C
     let tree = doc.tree();
     if let Some(kind) = units
         .iter()
+        .filter(|u| doc.get(**u).is_none_or(|o| o.bridge.is_none()))
         .find_map(|u| tree.auto_of(*u))
         .and_then(|g| Kind::of_group(&tree, g))
     {

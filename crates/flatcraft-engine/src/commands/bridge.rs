@@ -28,6 +28,8 @@ pub const NO_LINK: &str = "A bridge can only be linked to another bridge.";
 pub const NO_HEIGHT: &str = "A straight bridge has no height of its own. Change its width instead.";
 /// Why `object.set_bridge` refuses objects that are no bridges.
 pub const NOT_A_BRIDGE: &str = "Only bridges have a bridge width. Select a bridge.";
+/// Why a bridge is never drawn on a copy of an Auto-copy group.
+pub const ON_A_COPY: &str = "Draw the bridge on the first one. Every copy gets it.";
 /// Why `object.set_bridge` refuses points for several bridges.
 pub const POINTS_FOR_ONE: &str = "Points can be set for one bridge at a time.";
 
@@ -187,14 +189,19 @@ pub fn bridge_hosts(
 }
 
 /// Puts the new bridge `o` into `doc` in front of everything in its
-/// parent: the parent of its first host, the top level without one.
-/// Returns its id.
-pub fn place_new_bridge(doc: &mut Document, mut o: Object, hosts: &[ObjectId]) -> ObjectId {
+/// parent: the parent of its first host, the top level without one. A
+/// first host that is a member of an Auto-arrange or Auto-copy group on
+/// its own is wrapped with the bridge in a new plain group at its place
+/// (see [`crate::bridge::units::wrap`]). Returns the bridge's id and that
+/// group's.
+pub fn place_new_bridge(
+    doc: &mut Document,
+    mut o: Object,
+    hosts: &[ObjectId],
+) -> (ObjectId, Option<ObjectId>) {
     let id = o.id;
-    let parent = hosts
-        .first()
-        .and_then(|h| doc.get(*h))
-        .and_then(|h| h.parent);
+    let host = hosts.first().copied().filter(|h| doc.get(*h).is_some());
+    let parent = host.and_then(|h| doc.get(h)).and_then(|h| h.parent);
     o.parent = parent;
     let at = match parent {
         Some(g) => {
@@ -207,7 +214,32 @@ pub fn place_new_bridge(doc: &mut Document, mut o: Object, hosts: &[ObjectId]) -
         None => doc.objects.len(),
     };
     doc.objects.insert(at, o);
-    id
+    let in_auto = parent
+        .and_then(|g| doc.group_node(g))
+        .is_some_and(|n| n.auto_arrange.is_some());
+    match host {
+        Some(h) if in_auto => (id, Some(crate::bridge::units::wrap(doc, h, &[id]))),
+        _ => (id, None),
+    }
+}
+
+/// Refuses a bridge whose first host lies in a copy of an Auto-copy
+/// group, not in its source: the copies take the source's bridges.
+fn refuse_on_a_copy(doc: &Document, hosts: &[ObjectId]) -> Result<(), CommandError> {
+    let Some(h) = hosts.first() else {
+        return Ok(());
+    };
+    let tree = doc.tree();
+    let source = tree
+        .auto_copy_of(*h)
+        .and_then(|g| doc.group_node(g))
+        .and_then(|n| n.auto_arrange.as_ref())
+        .and_then(|a| a.copies)
+        .map(|c| c.source);
+    match source {
+        Some(src) if !tree.within(*h, src) => Err(CommandError::Refused(ON_A_COPY.into())),
+        _ => Ok(()),
+    }
 }
 
 /// [`Document::spread_shared`] of `id` that keeps every linked bridge in
@@ -267,15 +299,21 @@ fn run_add(s: &mut Session, p: AddBridgeParams, _: Origin) -> Result<Value, Comm
     let hosts = layer.map_or_else(Vec::new, |l| l.hosts_of(id));
     let used = layer.map_or(0, |l| l.spans_used(id));
     let mut o = doc.remove(id).expect("added above");
+    refuse_on_a_copy(doc, &hosts)?;
     if let Some(b) = o.bridge.as_mut() {
         b.hosts = hosts.clone();
     }
-    place_new_bridge(doc, o, &hosts);
+    let (_, wrapped) = place_new_bridge(doc, o, &hosts);
     follow::record(doc, id);
     let st = s.doc_mut();
     st.selection.clear();
     st.selection.insert(id);
-    Ok(json!({ "id": id.0, "hosts": ids_json(&hosts), "spans_used": used }))
+    Ok(json!({
+        "id": id.0,
+        "hosts": ids_json(&hosts),
+        "spans_used": used,
+        "wrapped": wrapped.map(|w| w.0),
+    }))
 }
 
 command!(
@@ -285,7 +323,7 @@ command!(
     mutates: true,
     params: AddBridgeParams,
     run: run_add,
-    description: "Draws a bridge: a strip across a cut that keeps the waste it crosses between two kept parts, so they stay joined. It holds a part to the sheet, like the middle of an O in a stencil, or joins cut-out letters into one piece. It only acts where it crosses waste, so it does no harm to draw it a little long. A bridge cuts nothing of its own: it changes the cuts of the shapes under it. Parameters: points_mm (the points of its line on the mat, [x, y] in mm each, 2 to 32 of them; the origin is the 0,0 of the grid printed on the mat, x right, y down) and width_mm (0.5 to 20, default 2). The new object is named \"Bridge 1\", \"Bridge 2\" and so on, put in front of everything in the group of the first object it holds (the top level without one) and selected, in one undo step. Its hosts are the objects it holds now; it is not made automatically, so Auto bridges never replaces it. Refused: fewer than 2 or more than 32 points, a point that is not a number, and a width out of range. Returns {id, hosts: [id] (the objects it holds), spans_used (how many places it holds: the stretches of waste it crosses from kept material to kept material)}.",
+    description: "Draws a bridge: a strip across a cut that keeps the waste it crosses between two kept parts, so they stay joined. It holds a part to the sheet, like the middle of an O in a stencil, or joins cut-out letters into one piece. It only acts where it crosses waste, so it does no harm to draw it a little long. A bridge cuts nothing of its own: it changes the cuts of the shapes under it. Parameters: points_mm (the points of its line on the mat, [x, y] in mm each, 2 to 32 of them; the origin is the 0,0 of the grid printed on the mat, x right, y down) and width_mm (0.5 to 20, default 2). The new object is named \"Bridge 1\", \"Bridge 2\" and so on, put in front of everything in the group of the first object it holds (the top level without one) and selected, in one undo step. When that object is a member of an Auto-arrange or Auto-copy group on its own, it and the bridge are wrapped in a new plain group at its place, so they stay together as one member; on the source of an Auto-copy group every copy then gets a linked copy of the bridge. A bridge on a copy of an Auto-copy group (not its source) is refused with \"Draw the bridge on the first one. Every copy gets it.\" Its hosts are the objects it holds now; it is not made automatically, so Auto bridges never replaces it. Refused: fewer than 2 or more than 32 points, a point that is not a number, and a width out of range. Returns {id, hosts: [id] (the objects it holds), spans_used (how many places it holds: the stretches of waste it crosses from kept material to kept material), wrapped (the id of the new plain group, or null)}.",
 );
 
 // ---------------------------------------------------------------- object.set_bridge

@@ -768,6 +768,7 @@ pub(crate) fn guard(before: &Document, doc: &Document, knife: Knife) -> Result<(
     }
     let (tree, btree) = (doc.tree(), before.tree());
     let (at, bat) = (positions(doc), positions(before));
+    let bridged = has_bridges(before) || has_bridges(doc);
     for g in groups {
         let (Some(b), Some(a)) = (
             before.group_node(g).and_then(|n| n.auto_arrange.as_ref()),
@@ -791,6 +792,11 @@ pub(crate) fn guard(before: &Document, doc: &Document, knife: Knife) -> Result<(
         }
         let units_a: BTreeSet<ObjectId> = tree.children(Some(g)).into_iter().collect();
         if units_a.is_empty() {
+            continue;
+        }
+        // Bridges added, changed or removed in the source: the copies go
+        // and the pass makes them again ([`rebridge`]).
+        if bridged && bridged_source(before, &btree, doc, &tree, g).is_some() {
             continue;
         }
         let units_b: BTreeSet<ObjectId> = btree.children(Some(g)).into_iter().collect();
@@ -828,6 +834,157 @@ pub(crate) fn guard(before: &Document, doc: &Document, knife: Knife) -> Result<(
         }
     }
     Ok(())
+}
+
+/// True when `doc` has a bridge.
+fn has_bridges(doc: &Document) -> bool {
+    doc.objects.iter().any(|o| o.bridge.is_some())
+}
+
+/// The bridges and the other objects of `ids` in `doc`, as sets.
+fn bridges_and_shapes(
+    doc: &Document,
+    ids: Vec<ObjectId>,
+) -> (BTreeSet<ObjectId>, BTreeSet<ObjectId>) {
+    ids.into_iter()
+        .partition(|id| doc.get(*id).is_some_and(|o| o.bridge.is_some()))
+}
+
+/// True when the object that went from `b` to `a` looks and lies the same
+/// but for a move by `by`.
+fn moved_by(b: &Object, a: &Object, by: kurbo::Vec2) -> bool {
+    !new_look(b, a)
+        && b.visible == a.visible
+        && close_to(a.transform.center_mm - b.transform.center_mm, by)
+}
+
+/// True when the bridge `b` became `a`: placed, drawn, shown or hidden
+/// otherwise.
+fn bridge_changed(b: &Object, a: &Object) -> bool {
+    let shape = |o: &Object| o.bridge.as_ref().map(|x| (x.points_mm.clone(), x.width_mm));
+    b.transform != a.transform || b.visible != a.visible || shape(b) != shape(a)
+}
+
+/// The source unit of Auto-copy group `g` in `doc` (its tree `tree`),
+/// when a change from `before` (its tree `btree`) changed only bridges in
+/// the source: its other objects are the same and moved alike, a bridge
+/// in it was added, changed or removed, no unit is new but the source,
+/// and every copy is gone or has the same objects but bridges. The
+/// source unit is found by its objects, so it may be a new group around
+/// them (a host wrapped with its first bridge) or a lone object again
+/// (its last bridge gone). `None` for any other change.
+fn bridged_source(
+    before: &Document,
+    btree: &Tree,
+    doc: &Document,
+    tree: &Tree,
+    g: ObjectId,
+) -> Option<ObjectId> {
+    let bc = before.group_node(g)?.auto_arrange.as_ref()?.copies?;
+    let (was_b, was_s) = bridges_and_shapes(before, btree.leaves_of(bc.source));
+    let first = *was_s.first()?;
+    let src = tree
+        .children(Some(g))
+        .into_iter()
+        .find(|u| tree.within(first, *u))?;
+    let (now_b, now_s) = bridges_and_shapes(doc, tree.leaves_of(src));
+    if was_s != now_s {
+        return None;
+    }
+    let pairs: Vec<(&Object, &Object)> = was_s
+        .iter()
+        .map(|id| Some((before.get(*id)?, doc.get(*id)?)))
+        .collect::<Option<_>>()?;
+    let by = pairs[0].1.transform.center_mm - pairs[0].0.transform.center_mm;
+    if !pairs.iter().all(|(b, a)| moved_by(b, a, by)) {
+        return None;
+    }
+    let changed = was_b != now_b
+        || now_b.iter().any(|id| {
+            before
+                .get(*id)
+                .zip(doc.get(*id))
+                .is_some_and(|(b, a)| bridge_changed(b, a))
+        });
+    if !changed {
+        return None;
+    }
+    let old: Vec<ObjectId> = btree
+        .children(Some(g))
+        .into_iter()
+        .filter(|u| *u != bc.source)
+        .collect();
+    if tree
+        .children(Some(g))
+        .into_iter()
+        .any(|u| u != src && !old.contains(&u))
+    {
+        return None;
+    }
+    let copies_kept = old.iter().all(|u| {
+        let (bridges, shapes) = bridges_and_shapes(before, btree.leaves_of(*u));
+        let gone = |id: &ObjectId| doc.get(*id).is_none();
+        if shapes.iter().all(gone) && bridges.iter().all(gone) {
+            return true;
+        }
+        shapes.iter().all(|id| {
+            tree.within(*id, *u)
+                && before
+                    .get(*id)
+                    .zip(doc.get(*id))
+                    .is_some_and(|(b, a)| moved_by(b, a, kurbo::Vec2::ZERO))
+        })
+    });
+    copies_kept.then_some(src)
+}
+
+/// After a change from `before` that changed only bridges in the source
+/// of an Auto-copy group ([`bridged_source`]), the group's copies go, so
+/// the count makes them again from the source with linked copies of its
+/// bridges. The source becomes the unit that holds its objects now; a
+/// group left around a lone object without bridges dissolves, and the
+/// object is the source again.
+pub(crate) fn rebridge(doc: &mut Document, before: &Document) {
+    if !has_copies(before) || !(has_bridges(before) || has_bridges(doc)) {
+        return;
+    }
+    let btree = before.tree();
+    for g in copy_groups(before) {
+        let tree = doc.tree();
+        if !tree.is_auto_copy(g) {
+            continue;
+        }
+        let Some(src) = bridged_source(before, &btree, doc, &tree, g) else {
+            continue;
+        };
+        let gone: Vec<ObjectId> = tree
+            .children(Some(g))
+            .into_iter()
+            .filter(|u| *u != src)
+            .collect();
+        let objects: BTreeSet<ObjectId> = gone.iter().flat_map(|u| tree.leaves_of(*u)).collect();
+        doc.objects.retain(|o| !objects.contains(&o.id));
+        doc.groups
+            .retain(|n| !gone.iter().any(|u| tree.within(n.id, *u)));
+        let mut source = src;
+        if let [only] = tree.children(Some(src)).as_slice()
+            && tree.is_leaf(*only)
+        {
+            doc.set_parent(*only, Some(g));
+            doc.groups.retain(|n| n.id != src);
+            source = *only;
+        }
+        if let Some(a) = doc.group_node_mut(g).and_then(|n| n.auto_arrange.as_mut()) {
+            if let Some(c) = a.copies.as_mut() {
+                c.source = source;
+            }
+            a.overflow.retain(|u| !gone.contains(u));
+            a.turned.retain(|u| !gone.contains(u));
+            for t in a.turned.iter_mut().filter(|t| **t == src) {
+                *t = source;
+            }
+        }
+    }
 }
 
 /// True when the objects of one unit (before and after, in the order of

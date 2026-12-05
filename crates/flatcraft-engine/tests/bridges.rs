@@ -1892,3 +1892,494 @@ fn a_selection_send_keeps_a_bridge_its_host_grew_under() {
         "sent alone, the O is bridged as in the whole job"
     );
 }
+
+// ---------------------------------------------------------------- auto groups
+
+/// The centre of the O `o` on the mat.
+fn o_centre(s: &Session, o: u64) -> Point {
+    placement(s, o) * Point::new(10.0, 10.0)
+}
+
+/// A bridge from the counter of the O `o` out to the sheet on its left
+/// (`side` -1) or right (`side` 1), at `dy` below its centre.
+fn across(s: &mut Session, o: u64, side: f64, dy: f64) -> Value {
+    let c = o_centre(s, o);
+    run(
+        s,
+        "object.add_bridge",
+        json!({ "points_mm": [[c.x + side * 4.0, c.y + dy], [c.x + side * 14.0, c.y + dy]] }),
+    )
+}
+
+fn bridge_across(s: &mut Session, o: u64, side: f64) -> u64 {
+    across(s, o, side, 0.0)["id"].as_u64().unwrap()
+}
+
+/// The direct members of group `g`, in group order.
+fn children_of(s: &Session, g: u64) -> Vec<u64> {
+    s.doc()
+        .document
+        .tree()
+        .children(Some(ObjectId(g)))
+        .into_iter()
+        .map(|c| c.0)
+        .collect()
+}
+
+fn leaves(s: &Session, id: u64) -> Vec<u64> {
+    s.doc()
+        .document
+        .tree()
+        .leaves_of(ObjectId(id))
+        .into_iter()
+        .map(|c| c.0)
+        .collect()
+}
+
+fn parent_of(s: &Session, id: u64) -> Option<u64> {
+    s.doc().document.tree().parent(ObjectId(id)).map(|p| p.0)
+}
+
+fn is_a_bridge(s: &Session, id: u64) -> bool {
+    s.doc()
+        .document
+        .get(ObjectId(id))
+        .is_some_and(|o| o.bridge.is_some())
+}
+
+/// The bridges and the other objects of `id` (an object or a group).
+fn split(s: &Session, id: u64) -> (Vec<u64>, Vec<u64>) {
+    leaves(s, id).into_iter().partition(|l| is_a_bridge(s, *l))
+}
+
+fn link_of(s: &Session, id: u64) -> Option<u64> {
+    s.doc()
+        .document
+        .get(ObjectId(id))
+        .and_then(|o| o.link_group)
+        .map(|g| g.0)
+}
+
+fn copy_source(s: &Session, g: u64) -> u64 {
+    s.doc()
+        .document
+        .group_node(ObjectId(g))
+        .and_then(|n| n.auto_arrange.as_ref())
+        .and_then(|a| a.copies)
+        .unwrap()
+        .source
+        .0
+}
+
+/// An Auto-copy group of 3 copies of `id` side by side, never turned.
+fn three_copies(s: &mut Session, id: u64) -> u64 {
+    run(
+        s,
+        "group.auto_copy",
+        json!({
+            "id": id,
+            "frame": { "x": 20.0, "y": 100.0, "w": 120.0, "h": 40.0 },
+            "count": 3,
+            "allow_turning": false,
+        }),
+    )["group_id"]
+        .as_u64()
+        .unwrap()
+}
+
+/// The copies of Auto-copy group `g`: its members but the source.
+fn copy_units(s: &Session, g: u64) -> Vec<u64> {
+    let src = copy_source(s, g);
+    children_of(s, g)
+        .into_iter()
+        .filter(|u| *u != src)
+        .collect()
+}
+
+#[test]
+fn a_bridge_on_a_lone_member_wraps_it_in_a_group() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let sq = place(&mut s, SQUARE, 100.0, 50.0, "pieces");
+    let g = run(&mut s, "group.auto_arrange", json!({ "ids": [o, sq] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(children_of(&s, g), vec![o, sq]);
+    let steps = undo_len(&s);
+    let r = across(&mut s, o, -1.0, 0.0);
+    let b = r["id"].as_u64().unwrap();
+    let w = r["wrapped"].as_u64().expect("wrapped");
+    assert_eq!(hosts(&s, b), vec![o]);
+    assert_eq!(children_of(&s, g), vec![w, sq], "at O's place");
+    assert_eq!(parent_of(&s, o), Some(w));
+    assert_eq!(parent_of(&s, b), Some(w));
+    let node = s.doc().document.group_node(ObjectId(w)).unwrap().clone();
+    assert!(node.auto_arrange.is_none(), "a plain group");
+    assert_eq!(undo_len(&s), steps + 1, "one undo step");
+    // A second bridge goes into the same group.
+    let r = across(&mut s, o, 1.0, 0.0);
+    assert_eq!(r["wrapped"], Value::Null, "{r}");
+    assert_eq!(parent_of(&s, r["id"].as_u64().unwrap()), Some(w));
+    assert_eq!(children_of(&s, g), vec![w, sq]);
+}
+
+/// An O and a square in an Auto-arrange group, the O bridged: (O, its
+/// bridge, the group).
+fn bridged_member(s: &mut Session) -> (u64, u64, u64) {
+    let o = o_ring(s, "stencil");
+    let sq = place(s, SQUARE, 100.0, 50.0, "pieces");
+    let g = run(s, "group.auto_arrange", json!({ "ids": [o, sq] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let b = bridge_across(s, o, -1.0);
+    (o, b, g)
+}
+
+/// Moves the frame of Auto-arrange group `g` 80 mm down: the pass moves
+/// every unit.
+fn frame_down(s: &mut Session, g: u64) {
+    let f = s
+        .doc()
+        .document
+        .group_node(ObjectId(g))
+        .and_then(|n| n.auto_arrange.as_ref())
+        .unwrap()
+        .frame;
+    run(
+        s,
+        "group.set_auto_arrange",
+        json!({
+            "group_id": g,
+            "frame": { "x": f.x0, "y": f.y0 + 80.0, "w": f.width() + 10.0, "h": f.height() },
+        }),
+    );
+}
+
+#[test]
+fn a_bridged_member_moves_with_its_bridges_in_an_auto_group() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (o, b, g) = bridged_member(&mut s);
+    let (c0, p0) = (o_centre(&s, o), placed(&s, b));
+    frame_down(&mut s, g);
+    let c1 = o_centre(&s, o);
+    assert!(c1.distance(c0) > 1.0, "the pass moved the O");
+    let shift = kurbo::Affine::translate(c1 - c0);
+    assert!(same_points(&placed(&s, b), &moved(&p0, shift), 1e-9));
+    assert_eq!(hosts(&s, b), vec![o]);
+}
+
+#[test]
+fn undo_and_redo_after_an_auto_arrange_pass_moved_the_unit() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (o, b, g) = bridged_member(&mut s);
+    let p0 = placed(&s, b);
+    frame_down(&mut s, g);
+    let p1 = placed(&s, b);
+    assert!(!same_points(&p0, &p1, 1.0), "the pass carried the bridge");
+    run(&mut s, "edit.undo", json!({}));
+    assert!(same_points(&placed(&s, b), &p0, 0.0));
+    run(&mut s, "edit.redo", json!({}));
+    assert!(same_points(&placed(&s, b), &p1, 0.0));
+    assert_eq!(hosts(&s, b), vec![o]);
+}
+
+#[test]
+fn bridging_an_auto_copy_source_gives_the_copies_linked_bridges() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let g = three_copies(&mut s, o);
+    assert_eq!(copy_source(&s, g), o);
+    let r = across(&mut s, o, -1.0, 0.0);
+    let b = r["id"].as_u64().unwrap();
+    let w = r["wrapped"].as_u64().expect("wrapped");
+    assert_eq!(copy_source(&s, g), w, "the source is a group now");
+    assert_eq!(split(&s, w), (vec![b], vec![o]));
+    let copies = copy_units(&s, g);
+    assert_eq!(copies.len(), 2);
+    let set = link_of(&s, b);
+    assert!(set.is_some());
+    for c in copies {
+        let (bridges, shapes) = split(&s, c);
+        assert_eq!((bridges.len(), shapes.len()), (1, 1), "copy {c}");
+        assert_eq!(link_of(&s, bridges[0]), set, "a linked copy");
+        assert_eq!(hosts(&s, bridges[0]), shapes, "it holds its own O");
+        assert_eq!(spans_used(&s, bridges[0]), 1);
+    }
+}
+
+#[test]
+fn a_bridge_on_an_auto_copy_copy_is_refused() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let g = three_copies(&mut s, o);
+    let copy = copy_units(&s, g)[0];
+    let (steps, count) = (undo_len(&s), s.doc().document.objects.len());
+    let c = o_centre(&s, copy);
+    let e = fails(
+        &mut s,
+        "object.add_bridge",
+        json!({ "points_mm": [[c.x - 4.0, c.y], [c.x - 14.0, c.y]] }),
+    );
+    assert_eq!(refused(e), flatcraft_engine::commands::bridge::ON_A_COPY);
+    assert_eq!(undo_len(&s), steps);
+    assert_eq!(s.doc().document.objects.len(), count);
+}
+
+#[test]
+fn a_second_bridge_on_a_wrapped_source() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let g = three_copies(&mut s, o);
+    let b1 = bridge_across(&mut s, o, -1.0);
+    let b2 = bridge_across(&mut s, o, 1.0);
+    let w = copy_source(&s, g);
+    assert_eq!(split(&s, w), (vec![b1, b2], vec![o]));
+    let mut sets = vec![link_of(&s, b1).unwrap(), link_of(&s, b2).unwrap()];
+    sets.sort_unstable();
+    for c in copy_units(&s, g) {
+        let (bridges, shapes) = split(&s, c);
+        assert_eq!(shapes.len(), 1);
+        let mut have: Vec<u64> = bridges.iter().map(|b| link_of(&s, *b).unwrap()).collect();
+        have.sort_unstable();
+        assert_eq!(have, sets, "copy {c} holds both, linked");
+        for b in bridges {
+            assert_eq!(hosts(&s, b), shapes);
+        }
+    }
+}
+
+#[test]
+fn deleting_a_bridge_of_an_auto_copy_source() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let g = three_copies(&mut s, o);
+    let b1 = bridge_across(&mut s, o, -1.0);
+    let b2 = bridge_across(&mut s, o, 1.0);
+    run(&mut s, "object.delete", json!({ "ids": [b1] }));
+    for c in copy_units(&s, g) {
+        assert_eq!(split(&s, c).0.len(), 1, "copy {c}");
+    }
+    run(&mut s, "object.delete", json!({ "ids": [b2] }));
+    assert_eq!(copy_source(&s, g), o, "the lone O again");
+    let copies = copy_units(&s, g);
+    assert_eq!(copies.len(), 2);
+    for c in copies {
+        assert_eq!(split(&s, c), (vec![], vec![c]), "a lone copy");
+        assert_eq!(link_of(&s, c), link_of(&s, o));
+    }
+}
+
+#[test]
+fn a_point_drag_on_a_source_bridge_reaches_the_copies() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let g = three_copies(&mut s, o);
+    let b = bridge_across(&mut s, o, -1.0);
+    let c = o_centre(&s, o);
+    run(
+        &mut s,
+        "object.set_bridge",
+        json!({ "ids": [b], "points_mm": [[c.x - 3.0, c.y + 1.0], [c.x - 15.0, c.y + 2.0]] }),
+    );
+    let want = bridge_of(&s, b).points_mm;
+    let relative = |s: &Session, b: u64, o: u64| placement(s, b) * placement(s, o).inverse();
+    let at = relative(&s, b, o);
+    for copy in copy_units(&s, g) {
+        let (bridges, shapes) = split(&s, copy);
+        assert_eq!(bridge_of(&s, bridges[0]).points_mm, want, "copy {copy}");
+        let d = relative(&s, bridges[0], shapes[0]);
+        assert!(
+            (d.translation() - at.translation()).hypot() < 1e-9,
+            "in the same place on its O"
+        );
+    }
+    // A move of the source's bridge by hand reaches the copies too.
+    run(&mut s, "object.move", json!({ "ids": [b], "dy_mm": 0.5 }));
+    let at = relative(&s, b, o);
+    for copy in copy_units(&s, g) {
+        let (bridges, shapes) = split(&s, copy);
+        let d = relative(&s, bridges[0], shapes[0]);
+        assert!(
+            (d.translation() - at.translation()).hypot() < 1e-9,
+            "copy {copy} follows the move"
+        );
+    }
+}
+
+#[test]
+fn auto_arrange_over_a_bridged_object_folds_its_bridges() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let b1 = bridge_across(&mut s, o, -1.0);
+    let b2 = bridge_across(&mut s, o, 1.0);
+    let g = run(&mut s, "group.auto_arrange", json!({ "ids": [o, b1, b2] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let units = children_of(&s, g);
+    assert_eq!(units.len(), 1, "one unit");
+    let w = units[0];
+    assert!(
+        s.doc().document.group_node(ObjectId(w)).is_some(),
+        "a group"
+    );
+    assert_eq!(split(&s, w), (vec![b1, b2], vec![o]));
+    // A bridge alone, its host outside.
+    let o2 = place(&mut s, O_RING, 150.0, 50.0, "stencil");
+    let b3 = bridge_across(&mut s, o2, -1.0);
+    let steps = undo_len(&s);
+    let e = fails(&mut s, "group.auto_arrange", json!({ "ids": [b3] }));
+    assert_eq!(refused(e), flatcraft_engine::bridge::units::ALONE);
+    assert_eq!(undo_len(&s), steps);
+}
+
+#[test]
+fn auto_copy_of_an_object_with_bridges_copies_them() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let b = bridge_across(&mut s, o, -1.0);
+    assert_eq!(parent_of(&s, b), None, "a top-level bridge");
+    let g = three_copies(&mut s, o);
+    let src = copy_source(&s, g);
+    assert_eq!(split(&s, src), (vec![b], vec![o]));
+    let set = link_of(&s, b);
+    let copies = copy_units(&s, g);
+    assert_eq!(copies.len(), 2);
+    for c in copies {
+        let (bridges, shapes) = split(&s, c);
+        assert_eq!(bridges.len(), 1, "copy {c}");
+        assert_eq!(link_of(&s, bridges[0]), set);
+        assert_eq!(hosts(&s, bridges[0]), shapes);
+    }
+}
+
+#[test]
+fn moving_a_bridged_object_into_an_auto_group_folds_it() {
+    let d = dirs();
+    let mut s = session(&d);
+    let sq = place(&mut s, SQUARE, 150.0, 50.0, "pieces");
+    let g = run(&mut s, "group.auto_arrange", json!({ "ids": [sq] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let o = o_ring(&mut s, "stencil");
+    let b = bridge_across(&mut s, o, -1.0);
+    run(
+        &mut s,
+        "object.move_to_group",
+        json!({ "ids": [o], "group_id": g }),
+    );
+    let units = children_of(&s, g);
+    assert_eq!(units.len(), 2, "{units:?}");
+    let w = parent_of(&s, o).unwrap();
+    assert_ne!(w, g);
+    assert!(units.contains(&w));
+    assert_eq!(split(&s, w), (vec![b], vec![o]));
+}
+
+#[test]
+fn a_long_bridge_does_not_widen_its_unit() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    // From the counter out 10 mm past the O's left edge.
+    let b = add_bridge(&mut s, &[[56.0, 60.0], [40.0, 60.0]], 2.0);
+    assert_eq!(hosts(&s, b), vec![o]);
+    let r = run(&mut s, "group.auto_arrange", json!({ "ids": [o, b] }));
+    let place = &r["places"][0]["bounds_mm"];
+    let unit = Rect::new(
+        place["x0"].as_f64().unwrap(),
+        place["y0"].as_f64().unwrap(),
+        place["x1"].as_f64().unwrap(),
+        place["y1"].as_f64().unwrap(),
+    );
+    let knife = flatcraft_engine::commands::knife_of(&s);
+    let shape = flatcraft_engine::commands::arrange_bounds(
+        s.doc().document.get(ObjectId(o)).unwrap(),
+        knife,
+    )
+    .unwrap();
+    assert!(
+        (unit.width() - shape.width()).abs() < 1e-9,
+        "{unit:?} {shape:?}"
+    );
+    assert!(
+        (unit.height() - shape.height()).abs() < 1e-9,
+        "{unit:?} {shape:?}"
+    );
+}
+
+#[test]
+fn an_auto_copy_group_with_bridges_survives_save_and_open() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let g = three_copies(&mut s, o);
+    let b = bridge_across(&mut s, o, -1.0);
+    let path = d.out.path().join("c.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    let mut s2 = session(&d);
+    let r = run(&mut s2, "project.open", json!({ "path": path }));
+    assert_eq!(r["warnings"], json!([]), "{r}");
+    let bridges: Vec<u64> = s2
+        .doc()
+        .document
+        .objects
+        .iter()
+        .filter(|o| o.bridge.is_some())
+        .map(|o| o.id.0)
+        .collect();
+    assert_eq!(bridges.len(), 3);
+    let sets: std::collections::BTreeSet<Option<u64>> =
+        bridges.iter().map(|id| link_of(&s2, *id)).collect();
+    assert_eq!(sets.len(), 1, "one link group");
+    let doc = &s2.doc().document;
+    let source = doc.get(ObjectId(b)).unwrap();
+    for id in &bridges {
+        assert!(source.shares_with(doc.get(ObjectId(*id)).unwrap()));
+    }
+    // The group takes the next change as before: no guard refusal.
+    run(
+        &mut s2,
+        "object.rename",
+        json!({ "id": g, "name": "Badges" }),
+    );
+    let c = o_centre(&s2, o);
+    run(
+        &mut s2,
+        "object.set_bridge",
+        json!({ "ids": [b], "points_mm": [[c.x - 3.0, c.y], [c.x - 15.0, c.y]] }),
+    );
+    assert_eq!(copy_units(&s2, g).len(), 2);
+}
+
+#[test]
+fn bridges_are_not_obstacles_for_arrange_around_others() {
+    let d = dirs();
+    let mut s = session(&d);
+    let sq = place(&mut s, SQUARE, 20.0, 20.0, "pieces");
+    let g = run(
+        &mut s,
+        "group.auto_arrange",
+        json!({ "ids": [sq], "frame": { "x": 20.0, "y": 20.0, "w": 25.0, "h": 25.0 } }),
+    )["group_id"]
+        .as_u64()
+        .unwrap();
+    let o = o_ring(&mut s, "stencil");
+    // A long bridge from the O's counter to just beside the frame.
+    add_bridge(&mut s, &[[56.0, 60.0], [47.0, 60.0], [47.0, 30.0]], 2.0);
+    let knife = flatcraft_engine::commands::knife_of(&s);
+    let doc = &s.doc().document;
+    let obstacles = flatcraft_engine::auto_group::pass::obstacles(doc, ObjectId(g), knife);
+    let shape =
+        flatcraft_engine::commands::arrange_bounds(doc.get(ObjectId(o)).unwrap(), knife).unwrap();
+    assert_eq!(obstacles, vec![shape], "the O, and no bridge");
+}

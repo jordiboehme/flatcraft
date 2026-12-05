@@ -215,13 +215,14 @@ fn is_turned(u: &Unit, turned: &BTreeSet<ObjectId>) -> bool {
     u.children.iter().any(|c| turned.contains(c))
 }
 
-/// The objects of a unit that count for its box: the visible ones. `None`
+/// The objects of a unit that count for its box: the visible ones but
+/// bridges (a bridge drawn a little long never widens its unit). `None`
 /// when none is visible (a hidden unit takes no place).
 fn counted<'a>(doc: &'a Document, objects: &[ObjectId]) -> Option<Vec<&'a Object>> {
     let shown: Vec<&Object> = objects
         .iter()
         .filter_map(|id| doc.get(*id))
-        .filter(|o| o.visible)
+        .filter(|o| o.visible && o.bridge.is_none())
         .collect();
     (!shown.is_empty()).then_some(shown)
 }
@@ -641,10 +642,17 @@ fn turn_back(doc: &mut Document, before: &Document, knife: Knife) {
             if !is_turned(&u, &turned) {
                 continue;
             }
-            let left = u
-                .children
-                .iter()
-                .any(|c| doc.has_node(*c) && tree.parent(*c) != Some(g));
+            // A child wrapped with its bridges in a group the group still
+            // turns has not left.
+            let still_turned = |p: ObjectId| {
+                tree.parent(p) == Some(g)
+                    && settings_of(doc, g).is_some_and(|a| a.turned.contains(&p))
+            };
+            let left = u.children.iter().any(|c| {
+                doc.has_node(*c)
+                    && tree.parent(*c) != Some(g)
+                    && !tree.parent(*c).is_some_and(still_turned)
+            });
             if !(all_back || left) {
                 continue;
             }
@@ -793,6 +801,9 @@ pub fn run(
     if !has_auto(doc) && !has_auto(before) {
         return Vec::new();
     }
+    // A bridge added, changed or removed in an Auto-copy source: the
+    // copies go, and the count below makes them again from the source.
+    super::copies::rebridge(doc, before);
     follow_frames(doc, before);
     turn_back(doc, before, knife);
     // The units of an Auto-copy group stay alike: a turn, mirror or hide
