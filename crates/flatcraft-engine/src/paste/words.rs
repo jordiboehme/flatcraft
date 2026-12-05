@@ -48,11 +48,11 @@ fn without_blank_ends(s: &str) -> &str {
 }
 
 /// The face of `families` that a copied text's font names: a family of
-/// that name, else the face of that PostScript name (kept when it is bold
-/// or italic already as asked, else picked again in its family). In the
-/// family, the
-/// style nearest to bold or regular, then upright or italic as asked,
-/// then normal width. `None` when no font has the name.
+/// that name, else the face of that PostScript name. A face found by its
+/// PostScript name is kept when it is bold or italic already as asked;
+/// else its family is searched again, keeping what the face had. In a
+/// family, the style nearest to bold or regular wins, then upright or
+/// italic as asked, then normal width. `None` when no font has the name.
 pub fn match_face(families: &[Family], family: &str, bold: bool, italic: bool) -> Option<FontId> {
     if let Some(f) = families
         .iter()
@@ -71,7 +71,7 @@ pub fn match_face(families: &[Family], family: &str, bold: bool, italic: bool) -
     let lacks_bold = bold && style.id.weight < 600;
     let lacks_italic = italic && !style.id.italic;
     if lacks_bold || lacks_italic {
-        nearest(f, bold, italic)
+        nearest(f, bold || style.id.weight >= 600, italic || style.id.italic)
     } else {
         Some(style.id.clone())
     }
@@ -156,6 +156,53 @@ mod tests {
             ps("ibmplexmonovar-bold", false, false).as_deref(),
             Some("IBMPlexMonoVar-Bold")
         );
+    }
+
+    /// A family with upright and italic faces at 400 and 700; the test
+    /// fonts have no italic faces.
+    fn sans_with_italics() -> Vec<Family> {
+        let style = |ps: &str, style: &str, weight: u16, italic: bool| StyleEntry {
+            id: FontId {
+                postscript_name: ps.into(),
+                family: "Sans".into(),
+                style: style.into(),
+                weight,
+                italic,
+                stretch: 5,
+                coords: Vec::new(),
+            },
+            file: None,
+        };
+        vec![Family {
+            name: "Sans".into(),
+            styles: vec![
+                style("Sans-Regular", "Regular", 400, false),
+                style("Sans-Oblique", "Oblique", 400, true),
+                style("Sans-Bold", "Bold", 700, false),
+                style("Sans-BoldOblique", "Bold Oblique", 700, true),
+            ],
+        }]
+    }
+
+    #[test]
+    fn a_face_picked_again_keeps_what_it_had() {
+        let families = sans_with_italics();
+        let ps = |family: &str, bold: bool, italic: bool| {
+            match_face(&families, family, bold, italic).map(|f| f.postscript_name)
+        };
+        assert_eq!(
+            ps("Sans-Oblique", true, false).as_deref(),
+            Some("Sans-BoldOblique")
+        );
+        assert_eq!(
+            ps("Sans-Bold", false, true).as_deref(),
+            Some("Sans-BoldOblique")
+        );
+        assert_eq!(
+            ps("Sans-Oblique", false, true).as_deref(),
+            Some("Sans-Oblique")
+        );
+        assert_eq!(ps("sans", true, true).as_deref(), Some("Sans-BoldOblique"));
     }
 
     #[test]

@@ -541,10 +541,14 @@ fn read_tag(s: &str) -> (Tag, &str) {
 }
 
 /// The rest after the end tag of a raw element such as `<style>`.
+/// `name` is in lower case; the end tag may be in any case.
 fn skip_raw<'a>(s: &'a str, name: &str) -> &'a str {
-    let end = format!("</{name}");
-    let lower = s.to_ascii_lowercase();
-    match lower.find(&end) {
+    let ends = s.match_indices("</").map(|(at, _)| at).find(|&at| {
+        s.as_bytes()
+            .get(at + 2..at + 2 + name.len())
+            .is_some_and(|n| n.eq_ignore_ascii_case(name.as_bytes()))
+    });
+    match ends {
         Some(at) => s[at..].find('>').map_or("", |gt| &s[at + gt + 1..]),
         None => "",
     }
@@ -749,7 +753,7 @@ mod tests {
 
     #[test]
     fn word_html_inherits_and_skips_its_head() {
-        let html = "<html><head><style>p { font-family: Wingdings; }</style><title>t</title></head>\
+        let html = "<html><head><STYLE>p { font-family: Wingdings; } a</b></Style><title>t</title></head>\
             <body><p class=MsoNormal><o:p>&nbsp;</o:p></p><b><span style='font-size:12.0pt;font-family:\"Futura\",sans-serif !important'>Hi</span></b>\
             <span style='font-family:Arial'>you</span></body></html>";
         assert_eq!(
