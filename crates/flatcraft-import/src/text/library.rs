@@ -1,9 +1,10 @@
 //! The font handle a session has: the faces FlatCraft ships, ready at once,
 //! and the fonts of this computer, loaded on a thread.
 
+use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(feature = "testing")]
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
@@ -15,6 +16,10 @@ use usvg::fontdb::{Database, ID, Source};
 
 /// How many loaded faces a library keeps.
 const FACE_CACHE: usize = 32;
+
+/// How many font files a library keeps read beyond those its faces use:
+/// the styles of one family usually come from one file, read once.
+const FILE_CACHE: usize = 4;
 
 /// A family of fonts and its styles.
 #[derive(Debug, Clone, PartialEq)]
@@ -92,6 +97,39 @@ struct Inner {
     ready: Condvar,
     /// Loaded faces, the most recently used last.
     faces: Mutex<Vec<Face>>,
+    /// The bytes of the font files faces were read from.
+    files: Mutex<Files>,
+}
+
+/// The bytes of font files, shared by every face read from one file, so a
+/// collection of many faces is read and held once.
+#[derive(Default)]
+struct Files {
+    /// The files read lately, the most recently used last.
+    recent: Vec<(PathBuf, Arc<Vec<u8>>)>,
+    /// Every file still held by a face.
+    held: HashMap<PathBuf, Weak<Vec<u8>>>,
+}
+
+impl Files {
+    fn get(&mut self, path: &Path) -> Option<Arc<Vec<u8>>> {
+        let data = match self.recent.iter().position(|(p, _)| p == path) {
+            Some(at) => self.recent.remove(at).1,
+            None => self.held.get(path)?.upgrade()?,
+        };
+        self.keep(path, data.clone());
+        Some(data)
+    }
+
+    fn keep(&mut self, path: &Path, data: Arc<Vec<u8>>) {
+        self.recent.retain(|(p, _)| p != path);
+        if self.recent.len() == FILE_CACHE {
+            self.recent.remove(0);
+        }
+        self.held.retain(|_, w| w.strong_count() > 0);
+        self.held.insert(path.to_path_buf(), Arc::downgrade(&data));
+        self.recent.push((path.to_path_buf(), data));
+    }
 }
 
 struct State {
@@ -222,6 +260,7 @@ impl FontLibrary {
             }),
             ready: Condvar::new(),
             faces: Mutex::new(Vec::new()),
+            files: Mutex::default(),
         }))
     }
 
@@ -334,7 +373,7 @@ impl FontLibrary {
                 return Some(face);
             }
         }
-        let face = read_face(tier, entry)?;
+        let face = read_face(tier, entry, &self.0.files)?;
         let mut faces = lock(&self.0.faces);
         if !faces.iter().any(|f| f.key == face.key) {
             if faces.len() == FACE_CACHE {
@@ -352,13 +391,14 @@ impl FontLibrary {
             .iter()
             .find(|f| f.key == entry.key)
             .cloned();
-        cached.or_else(|| read_face(tier, entry))
+        cached.or_else(|| read_face(tier, entry, &self.0.files))
     }
 }
 
-/// Reads the face of `entry` from its database, at its coordinates.
-fn read_face(tier: &Tier, entry: &Entry) -> Option<Face> {
-    let font = load_font(&tier.db, entry.face)?;
+/// Reads the face of `entry` from its database, at its coordinates. A
+/// face from a file shares the file's bytes in `files`.
+fn read_face(tier: &Tier, entry: &Entry, files: &Mutex<Files>) -> Option<Face> {
+    let font = load_font(&tier.db, entry.face, files)?;
     let coords = &entry.style.id.coords;
     let font = if coords.is_empty() {
         font
@@ -423,12 +463,34 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Loads a face as usvg does: shares the data when it is in memory.
-fn load_font(db: &Database, id: ID) -> Option<skrifa::Font> {
+/// Loads a face as usvg does: shares the data when it is in memory. A
+/// face from a file shares the bytes of that file with the other faces
+/// read from it (`files`), so the file is read once.
+fn load_font(db: &Database, id: ID, files: &Mutex<Files>) -> Option<skrifa::Font> {
     match db.face_source(id)? {
         (Source::Binary(data), index) => skrifa::Font::new(data, index),
         (Source::SharedFile(_, data), index) => skrifa::Font::new(data, index),
-        _ => db.with_face_data(id, |data, index| skrifa::Font::new(data.to_vec(), index))?,
+        (Source::File(path), index) => {
+            let found = lock(files).get(&path);
+            let data = match found {
+                Some(data) => data,
+                None => {
+                    // Read without holding the lock: a big file takes a
+                    // while.
+                    let data = Arc::new(db.with_face_data(id, |data, _| data.to_vec())?);
+                    let mut files = lock(files);
+                    match files.get(&path) {
+                        Some(read) => read,
+                        None => {
+                            files.keep(&path, data.clone());
+                            data
+                        }
+                    }
+                }
+            };
+            let shared: Arc<dyn AsRef<[u8]> + Send + Sync> = data;
+            skrifa::Font::new(shared, index)
+        }
     }
 }
 
@@ -946,6 +1008,45 @@ mod tests {
             lib.try_find(&FontLibrary::default_font()),
             Lookup::Found(_)
         ));
+    }
+
+    #[test]
+    fn the_styles_of_one_font_file_share_its_bytes() {
+        let path = PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/fonts/IBMPlexMonoVar-Roman.ttf"
+        ));
+        let mut db = Database::new();
+        db.load_font_file(&path).unwrap();
+        let lib = FontLibrary::with(Some(Arc::new(tier(Arc::new(db), Origin::Database))), None);
+        let styles: Vec<FontId> = lib
+            .families_now()
+            .iter()
+            .filter(|f| f.name != "IBM Plex Sans")
+            .flat_map(|f| f.styles.iter().map(|s| s.id.clone()))
+            .collect();
+        assert!(styles.len() >= 3, "{styles:?}");
+        let bytes = |face: &Face| match face.font.source() {
+            skrifa::font::Source::Blob(b) => b.as_ptr(),
+            skrifa::font::Source::TableFunction(_) => panic!("not bytes"),
+        };
+        let a = found(lib.try_find(&styles[0]));
+        let b = found(lib.try_find(&styles[1]));
+        assert_ne!(a.key, b.key);
+        assert_eq!(bytes(&a), bytes(&b));
+        // The picker's faces, not kept, share them too.
+        let c = found(lib.find_uncached(&styles[2]));
+        assert_eq!(bytes(&c), bytes(&a));
+        // While a face holds the file, it is not read again, however many
+        // other files were read since.
+        lock(&lib.0.files).recent.clear();
+        let d = found(lib.find_uncached(&styles[2]));
+        assert_eq!(bytes(&d), bytes(&a));
+        // Once nothing holds it, the file is let go.
+        drop((a, b, c, d));
+        lib.0.faces.lock().unwrap().clear();
+        lock(&lib.0.files).recent.clear();
+        assert!(lock(&lib.0.files).get(&path).is_none());
     }
 
     #[test]
