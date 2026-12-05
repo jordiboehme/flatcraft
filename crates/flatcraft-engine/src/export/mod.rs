@@ -222,6 +222,10 @@ pub fn collect(
     let (mut hidden, mut skipped) = (0, 0);
     let mut overflow = Vec::new();
     for o in input.objects.iter().filter(wanted) {
+        // A bridge exports nothing of its own: its hosts carry it.
+        if crate::bridge::is_bridge(o) {
+            continue;
+        }
         if !o.visible {
             hidden += 1;
             continue;

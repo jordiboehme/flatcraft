@@ -847,6 +847,13 @@ pub(crate) mod tests {
         let spans = spans(&band(&[[47.0, 60.0], [57.0, 60.0]], 2.0), 2.0, &waste);
         assert!(NEAR_OBJECTS.with(|n| n.get()) <= 3);
         assert_eq!(spans.iter().filter(|s| s.used).count(), 1);
+        // The whole layer, from a cut that already holds every letter.
+        let b = crate::bridge::testing::add(&mut d, &[[47.0, 60.0], [57.0, 60.0]], 2.0);
+        let objects = JobInput::objects_of(&d);
+        NEAR_OBJECTS.with(|n| n.set(0));
+        let bridged = objects_cut_geometry(&objects, 0.01, 0.125, Some(&cut));
+        assert!(NEAR_OBJECTS.with(|n| n.get()) <= 3);
+        assert_eq!(bridged.bridges.as_ref().unwrap().spans_used(b), 1);
     }
 
     #[test]

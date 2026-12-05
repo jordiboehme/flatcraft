@@ -94,6 +94,7 @@ fn for_knife(options: &CutOptions, min_width_mm: f64) -> CutOptions {
 /// A flattened closed contour (or an open polyline), mat mm.
 pub type Contour = Vec<[f64; 2]>;
 
+mod bridges;
 pub(crate) mod cross;
 pub use cross::painted_area;
 pub(crate) use cross::{painted, would_weld};
@@ -137,6 +138,9 @@ struct PieceKey {
     local_bounds: Rect,
     cut: CutOptions,
     name: String,
+    /// The points and width of a bridge: a change of the width alone
+    /// changes its cut.
+    bridge: Option<crate::bridge::BridgeKey>,
 }
 
 impl PieceKey {
@@ -147,6 +151,7 @@ impl PieceKey {
             local_bounds: o.local_bounds,
             cut: o.cut,
             name: o.name.clone(),
+            bridge: o.bridge.as_ref().map(|b| b.key.clone()),
         }
     }
 
@@ -156,6 +161,7 @@ impl PieceKey {
             && self.local_bounds == o.local_bounds
             && self.cut == o.cut
             && self.name == o.name
+            && self.bridge.as_ref() == o.bridge.as_ref().map(|b| &b.key)
     }
 }
 
@@ -199,6 +205,21 @@ impl Solo {
     fn cut(o: &JobObject, tol: f64, min_width_mm: f64) -> Self {
         #[cfg(test)]
         tests::OBJECT_CUTS.with(|n| n.set(n.get() + 1));
+        if let Some(b) = &o.bridge {
+            // A bridge cuts nothing of its own: it changes the cuts of the
+            // shapes under it (`bridges::apply`). Its box is its band's.
+            return Self {
+                key: PieceKey::of(o),
+                pieces: Arc::default(),
+                facts: PieceFacts::default(),
+                bounds: crate::bridge::span::band_box(
+                    &crate::bridge::placed_points_of(o),
+                    b.key.width_mm,
+                ),
+                clipped: false,
+                painted: Default::default(),
+            };
+        }
         let affine = o.transform.affine(o.local_bounds);
         let (pieces, facts, bounds, clipped) =
             object_pieces_clipped(&o.geometry, &o.cut, affine, tol, min_width_mm);
@@ -270,6 +291,14 @@ pub struct CutGeometry {
     order: Vec<(ObjectId, Flags)>,
     /// True if an object is in a cross-object mode: then the flags count.
     cross: bool,
+    /// What the bridges did (`bridges::apply`); `None` without a bridge.
+    pub bridges: Option<Arc<crate::bridge::span::Layer>>,
+    /// True if an object is a bridge: then the flags count too, since a
+    /// bridge reads what is kept of the objects under it.
+    bridged: bool,
+    /// The waste of the cut before any bridge, worked out the first time
+    /// it is asked for (see [`CutGeometry::waste_now`]).
+    waste: Arc<std::sync::OnceLock<Arc<crate::bridge::span::Waste>>>,
 }
 
 impl CutGeometry {
@@ -318,8 +347,26 @@ impl CutGeometry {
             && self.order.iter().zip(objects).all(|((id, flags), o)| {
                 *id == o.id
                     && self.solo.get(id).is_some_and(|s| s.key.fits(o))
-                    && (!self.cross || *flags == Flags::of(o))
+                    && (!(self.cross || self.bridged) || *flags == Flags::of(o))
             })
+    }
+
+    /// The waste of this cut before any bridge, built from its pieces the
+    /// first time it is asked for, then kept. `objects` are the objects it
+    /// was built from. The bridge layer fills it before it changes a
+    /// piece, so it is always the waste of the unbridged cut.
+    pub fn waste_now(&self, objects: &[JobObject]) -> Arc<crate::bridge::span::Waste> {
+        self.waste
+            .get_or_init(|| Arc::new(crate::bridge::span::Waste::of(objects, self)))
+            .clone()
+    }
+
+    /// The keep mode object `id` was built with, `None` for an unknown id.
+    pub(crate) fn keep_of(&self, id: ObjectId) -> Option<KeepMode> {
+        self.order
+            .iter()
+            .find(|(o, _)| *o == id)
+            .map(|(_, flags)| flags.keep)
     }
 }
 
@@ -386,8 +433,12 @@ pub fn objects_cut_geometry_until(
         out.solo.insert(o.id, solo);
         out.order.push((o.id, Flags::of(o)));
         out.cross |= o.cut.mode.is_cross_object();
+        out.bridged |= o.bridge.is_some();
     }
     if out.cross && !cross::apply(objects, &mut out, tol, min_width_mm, stop) {
+        return None;
+    }
+    if out.bridged && !bridges::apply(objects, &mut out, tol, min_width_mm, stop) {
         return None;
     }
     for o in objects {
@@ -584,6 +635,12 @@ impl Default for Knife {
 pub fn cut_bounds(object: &Object, knife: Knife) -> Option<Rect> {
     #[cfg(test)]
     tests::CUT_BOUNDS_CALLS.with(|n| n.set(n.get() + 1));
+    if let Some(b) = &object.bridge {
+        return crate::bridge::span::band_box(
+            &crate::bridge::object::placed_points(object),
+            b.width_mm,
+        );
+    }
     let mut centred = object.transform;
     centred.center_mm = Point::ORIGIN;
     let t = &centred;
@@ -631,12 +688,18 @@ pub fn cut_bounds(object: &Object, knife: Knife) -> Option<Rect> {
 /// joins fit too). Never smaller than [`cut_bounds`]; cheap, for finding
 /// the objects near another.
 pub fn loose_bounds(o: &JobObject) -> Option<Rect> {
+    if let Some(b) = &o.bridge {
+        return crate::bridge::span::band_box(&crate::bridge::placed_points_of(o), b.key.width_mm);
+    }
     loose_box(&o.geometry, &o.transform, o.local_bounds)
 }
 
 /// [`loose_bounds`] of a document object: never smaller than
 /// [`cut_bounds`], and cheap (no cut geometry is built).
 pub fn loose_object_bounds(o: &Object) -> Option<Rect> {
+    if let Some(b) = &o.bridge {
+        return crate::bridge::span::band_box(&crate::bridge::object::placed_points(o), b.width_mm);
+    }
     loose_box(&o.geometry, &o.transform, o.local_bounds)
 }
 

@@ -1449,13 +1449,21 @@ pub(crate) fn build_planned_with(
     let mut warnings: Vec<String> = mat_warning.into_iter().collect();
     let mut choice_warnings = 0;
     let mut facts = BuildFacts {
-        objects: objects.len(),
+        objects: objects
+            .iter()
+            .filter(|o| !crate::bridge::is_bridge(o))
+            .count(),
         ..BuildFacts::default()
     };
     let mut issues = Vec::new();
     let mut covered_warnings = Vec::new();
     let mut placed = Vec::new();
     for o in objects {
+        // A bridge cuts nothing of its own: it changed the cuts of the
+        // objects under it.
+        if crate::bridge::is_bridge(o) {
+            continue;
+        }
         if !o.visible {
             facts.hidden.push(o.id);
             choice_warnings += 1;

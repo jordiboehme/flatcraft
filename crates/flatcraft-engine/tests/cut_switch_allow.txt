@@ -51,3 +51,5 @@ flatcraft/src/ui/export_dialog.rs | self.visible && !self.cut_enabled && !self.g
 flatcraft/src/ui/export_dialog.rs | cut_enabled: c, | 1 | Unit test of why_nothing builds an Exportable.
 flatcraft-engine/src/bridge/object.rs | cut_enabled: true, | 1 | Struct literal: a new bridge object starts with its Cut switch on.
 flatcraft-engine/src/bridge/span.rs | o.cut_enabled | 1 | The waste counts the cut objects: reads the derived JobObject value.
+flatcraft-engine/src/cutgeom/bridges.rs | if is_bridge(o) || !o.cut_enabled { | 1 | Open cuts in a span are left out of cut objects only: reads the derived JobObject value.
+flatcraft-engine/src/cutgeom/bridges.rs | let spans = if o.cut_enabled { | 1 | A hidden or skipped bridge does nothing: reads the derived JobObject value.

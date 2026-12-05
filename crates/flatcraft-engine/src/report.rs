@@ -2811,9 +2811,16 @@ fn thin_seen_strip(
 }
 
 /// How the person knows `o` on the canvas: its name, or "the merged
-/// outline of 'X'" when `o` holds a weld of several objects.
+/// outline of 'X'" when `o` holds a weld of several objects of its own
+/// keep mode. A piece a bridge took into a stencil's sheet leaves the
+/// stencil's name as it is.
 fn seen_name(cut: &cutgeom::CutGeometry, o: &JobObject) -> String {
-    if cut.merged_into.values().any(|b| *b == o.id) {
+    let holder = cut.keep_of(o.id);
+    if cut
+        .merged_into
+        .iter()
+        .any(|(member, b)| *b == o.id && cut.keep_of(*member) == holder)
+    {
         format!("the merged outline of {}", quoted(&o.name))
     } else {
         quoted(&o.name)
