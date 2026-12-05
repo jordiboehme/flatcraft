@@ -1180,7 +1180,9 @@ impl Graph {
     /// length (on Futura's "f" the left one only just shows past the
     /// stem): then one reaches [`BAR_FAR`] depths, the other [`BAR_NEAR`],
     /// and neither is long (a corner spur that runs on from a leg is no
-    /// bar). And an arm that leaves
+    /// bar). Or both reach out of the stroke they cross by [`BAR_OUT`] of
+    /// their own depths and are as deep within [`BAR_EVEN`] (a heavy
+    /// letter, where the crossing is deep: Arial Black's "f", "t", "4"). And an arm that leaves
     /// a straight run at right angles and reaches at least
     /// [`SIDE_ARM_DISCS`] times the depth past it is one (the middle bar of
     /// an "E"). So is the end of a bar that runs on past the leg it rests
@@ -1217,6 +1219,20 @@ impl Graph {
                 })
             })
         };
+        // The depth of the stroke across `dir` here, and how far an arm
+        // reaches out of it, in its own depths.
+        let across = others
+            .iter()
+            .filter(|o| dot(dir, o.1).abs() < ACROSS)
+            .map(|o| self.depth(o.0, grid))
+            .fold(0.0, f64::max);
+        let out = |a: usize, r: f64| (r + disc - across) / self.depth(a, grid);
+        // A bar is as thick on both sides; the tip of a leg running on past
+        // a vertex (Copperplate's "W") is thinner than the leg.
+        let even = |o: usize| {
+            let (a, b) = (self.depth(k, grid), self.depth(o, grid));
+            a.min(b) >= BAR_EVEN * a.max(b)
+        };
         let bar = reach >= BAR_NEAR * disc
             && others.iter().enumerate().any(|(i, o)| {
                 let (near, far) = (reach.min(o.2), reach.max(o.2));
@@ -1224,7 +1240,8 @@ impl Graph {
                     && (near >= BAR_DISCS * disc
                         || (near >= BAR_NEAR * disc
                             && far >= BAR_FAR * disc
-                            && o.2 <= STROKE_DISCS * disc))
+                            && o.2 <= STROKE_DISCS * disc)
+                        || (out(k, reach) >= BAR_OUT && out(o.0, o.2) >= BAR_OUT && even(o.0)))
                     && run_across(i);
                 // The two halves of a "T" bar: their directions, read from
                 // the junction's middle, which sits below the bar, may
@@ -1989,6 +2006,18 @@ const RING_REACH: f64 = 4.4;
 /// Copperplate's "T", 3.4, stays).
 const PAIR_DISCS: f64 = 4.0;
 
+/// Both arms of a bar across a stroke reach out of it by this many of
+/// their own depths at least (see `Graph::is_stroke`): the bars of Arial
+/// Black's "f" and "t" 0.8 to 1.4, the bar of its "4" right of the stem
+/// 1.1. Their reach past the junction, deep where the strokes cross, is
+/// short.
+const BAR_OUT: f64 = 0.5;
+
+/// The two arms of such a bar are as deep within this share (see
+/// `Graph::is_stroke`): Arial Black 0.9 and more; the tips of
+/// Copperplate's "W" past its vertices 0.54 of the legs.
+const BAR_EVEN: f64 = 0.75;
+
 /// A foot leaves the end of its stroke at right angles, within this dot
 /// product of their directions (see `Graph::is_stroke`): the foot of
 /// Plex Hebrew's "tav" -0.12. A serif leaves by more, see [`OBTUSE`].
@@ -2431,6 +2460,32 @@ mod tests {
         let lines = skeleton(&f, &pen_options()).unwrap().joined();
         let (_, hi) = span_at(&lines, 13.0);
         assert!(hi > 6.5, "{hi} {lines:?}");
+    }
+
+    #[test]
+    fn a_pen_line_keeps_a_heavy_crossbar() {
+        // A heavy "t": a stem 2 wide and a bar 1.75 thick that stands out
+        // 0.75 on the left and 1 on the right. Where they cross the
+        // junction is deep, so both arms reach little past it, but both
+        // reach well out of the stem: a bar. (Its line stops half the
+        // bar short of each end.)
+        let t = [vec![
+            [0.0, 0.0],
+            [2.0, 0.0],
+            [2.0, 6.0],
+            [3.0, 6.0],
+            [3.0, 7.75],
+            [2.0, 7.75],
+            [2.0, 10.0],
+            [0.0, 10.0],
+            [0.0, 7.75],
+            [-0.75, 7.75],
+            [-0.75, 6.0],
+            [0.0, 6.0],
+        ]];
+        let lines = skeleton(&t, &pen_options()).unwrap().joined();
+        let (lo, hi) = span_at(&lines, 6.875);
+        assert!(lo < 0.6 && hi > 1.6, "{lo} {hi} {lines:?}");
     }
 
     #[test]
