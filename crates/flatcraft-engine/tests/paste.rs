@@ -878,3 +878,62 @@ fn words_with_no_letter_in_the_font_are_refused() {
     assert_eq!(undo_len(&s), before);
     assert!(s.doc().document.objects.is_empty());
 }
+
+#[test]
+fn a_size_of_0_or_below_is_the_default_size() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    for pt in [0.0, -5.0] {
+        let font = json!({ "family": "IBM Plex Sans", "size_pt": pt });
+        let out = paste_text(&mut s, "Hi", json!({ "font": font }));
+        let t = text_of(&s, id_of(&out));
+        let want = true_size(&s, &t.font, 12.0);
+        assert!(
+            (t.size_mm - want).abs() < 1e-9,
+            "{pt}: {} vs {want}",
+            t.size_mm
+        );
+        assert!(warnings(&out).is_empty(), "{pt}: {out}");
+    }
+}
+
+#[test]
+fn a_missing_bold_font_falls_back_to_plex_semibold() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let font = json!({ "family": "Futura-Bold", "size_pt": 18.0, "bold": true });
+    let out = paste_text(&mut s, "Hello", json!({ "font": font }));
+    let t = text_of(&s, id_of(&out));
+    assert_eq!(t.font.postscript_name, "IBMPlexSans-SmBld");
+    assert!(codes(&out).iter().any(|c| c == "missing_font"), "{out}");
+}
+
+#[test]
+fn italic_without_an_italic_face_keeps_the_family_upright() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    // The test fonts have no italic face: the upright style of the asked
+    // weight is used, and the font is not reported missing.
+    for (family, bold, ps) in [
+        ("IBM Plex Mono Var", true, "IBMPlexMonoVar-Bold"),
+        ("Futura-MediumItalic", false, "IBMPlexSans"),
+    ] {
+        let font = json!({ "family": family, "bold": bold, "italic": true });
+        let out = paste_text(&mut s, "Hello", json!({ "font": font }));
+        let t = text_of(&s, id_of(&out));
+        assert_eq!(t.font.postscript_name, ps, "{family}");
+        assert_eq!(
+            codes(&out).iter().any(|c| c == "missing_font"),
+            family.starts_with("Futura"),
+            "{family}: {out}"
+        );
+    }
+}
+
+#[test]
+fn the_reply_tells_wide_letters() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let out = paste_text(&mut s, "Hello", json!({}));
+    assert_eq!(out["wide_letters"], 0, "{out}");
+}
