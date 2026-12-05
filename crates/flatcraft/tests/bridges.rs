@@ -1241,7 +1241,7 @@ fn the_stencil_card_offers_add_bridges_and_auto_bridges() {
     h.run_plan();
     assert!(
         !hover_shows(&mut h, "Auto bridges...", "Nothing selected"),
-        "its card speaks of this stencil, not the whole project"
+        "its card speaks of this object, not the whole project"
     );
     assert!(hover_shows(
         &mut h,
