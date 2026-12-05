@@ -379,10 +379,7 @@ fn run_auto_arrange(
                     arrange_refusal(&tree, &[g]).into(),
                 ));
             }
-            // A bridge among the members goes with its host.
-            fold(&mut s.doc_mut().document, &tree.children(Some(g)))?;
-            let doc = &s.doc().document;
-            let leaves = doc.tree().leaves_of(g);
+            let leaves = tree.leaves_of(g);
             let frame = frame_for(doc, p.frame, &leaves, knife)?;
             let node = s
                 .doc_mut()
@@ -395,6 +392,10 @@ fn run_auto_arrange(
             if let Some(n) = name {
                 node.name = n;
             }
+            // A bridge among the members goes with its host. Only now: an
+            // Auto group keeps a single member, a plain group would
+            // dissolve around the wrap.
+            fold(&mut s.doc_mut().document, &tree.children(Some(g)))?;
             (g, leaves)
         }
         None => {

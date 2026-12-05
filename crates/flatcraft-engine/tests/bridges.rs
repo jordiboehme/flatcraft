@@ -2383,3 +2383,61 @@ fn bridges_are_not_obstacles_for_arrange_around_others() {
         flatcraft_engine::commands::arrange_bounds(doc.get(ObjectId(o)).unwrap(), knife).unwrap();
     assert_eq!(obstacles, vec![shape], "the O, and no bridge");
 }
+
+#[test]
+fn a_plain_group_of_an_object_and_its_bridge_becomes_an_auto_group() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let b = bridge_across(&mut s, o, -1.0);
+    let g = run(&mut s, "object.group", json!({ "ids": [o, b] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    run(&mut s, "group.auto_arrange", json!({ "group_id": g }));
+    let units = children_of(&s, g);
+    assert_eq!(units.len(), 1, "one unit");
+    assert!(s.doc().document.group_node(ObjectId(units[0])).is_some());
+    assert_eq!(split(&s, units[0]), (vec![b], vec![o]));
+}
+
+#[test]
+fn a_member_the_group_turned_stays_turned_when_it_is_wrapped() {
+    let d = dirs();
+    let mut s = session(&d);
+    let book = book(&mut s);
+    let at = placement(&s, book);
+    // Narrower than BOOK is wide: Pack tight turns it.
+    let g = run(
+        &mut s,
+        "group.auto_arrange",
+        json!({ "ids": [book], "frame": { "x": 20.0, "y": 20.0, "w": 30.0, "h": 80.0 } }),
+    )["group_id"]
+        .as_u64()
+        .unwrap();
+    let turned = |s: &Session| {
+        s.doc()
+            .document
+            .group_node(ObjectId(g))
+            .and_then(|n| n.auto_arrange.as_ref())
+            .unwrap()
+            .turned
+            .iter()
+            .map(|t| t.0)
+            .collect::<Vec<u64>>()
+    };
+    assert_eq!(turned(&s), vec![book], "turned");
+    let now = placement(&s, book);
+    // The first counter line of BOOK, where BOOK lies now.
+    let line = moved(&[[27.0, 25.75], [19.0, 25.75]], now * at.inverse());
+    let r = run(&mut s, "object.add_bridge", json!({ "points_mm": line }));
+    let b = r["id"].as_u64().unwrap();
+    let w = r["wrapped"].as_u64().expect("wrapped");
+    assert_eq!(hosts(&s, b), vec![book]);
+    assert_eq!(turned(&s), vec![w], "the wrap is turned");
+    let after = placement(&s, book);
+    assert!(
+        (after.as_coeffs().iter().zip(now.as_coeffs())).all(|(x, y)| (x - y).abs() < 1e-9),
+        "the book stays where it is"
+    );
+    assert!(same_points(&placed(&s, b), &line, 1e-9));
+}
