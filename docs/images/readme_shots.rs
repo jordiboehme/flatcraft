@@ -555,7 +555,7 @@ impl Film {
 /// the Position and size group of the ribbon down, with the inspector.
 /// The window is this much wider than [`WINDOW`], so the crop starts at
 /// the line in front of that group and keeps the inspector whole.
-const FILM_WINDOW: [f32; 2] = [1653.0, 900.0];
+const FILM_WINDOW: [f32; 2] = [1711.0, 900.0];
 
 fn film_crop() -> egui::Rect {
     egui::Rect::from_min_size(
@@ -1372,6 +1372,33 @@ fn inspector_field(h: &AppHarness, label: &str) -> egui::Rect {
     found[0].rect()
 }
 
+/// A real drag of the Objects panel's edge makes the panel as wide as
+/// the part of the window left of the film's crop, so the canvas starts at
+/// the crop's left edge and a prompt at the canvas's top left shows whole.
+/// Returns the crop.
+fn canvas_at_crop(h: &mut AppHarness) -> egui::Rect {
+    let crop = film_crop();
+    let edge = app(h).ui.prepare.canvas_rect.min.x - 2.0;
+    let y = app(h).ui.prepare.canvas_rect.center().y;
+    let to = crop.min.x - 1.0;
+    h.hover_at(egui::pos2(edge, y));
+    settle(h);
+    h.drag_at(egui::pos2(edge, y));
+    settle(h);
+    for i in 1..=10 {
+        h.hover_at(egui::pos2(edge + (to - edge) * i as f32 / 10.0, y));
+        settle(h);
+    }
+    h.drop_at(egui::pos2(to, y));
+    settle(h);
+    let left = app(h).ui.prepare.canvas_rect.min.x;
+    assert!(
+        (left - to).abs() <= 2.0,
+        "the canvas starts at {left}, not at {to}"
+    );
+    crop
+}
+
 /// The Auto-copy group: one small gift tag, selected. Auto-copy group in
 /// the Arrange group of the ribbon asks for a frame, and a real drag draws
 /// it from the tag's corner while the count badge next to the pointer
@@ -1404,29 +1431,8 @@ fn auto_copy(theme: Theme) {
     app_mut(&mut h).ui.workspace = Workspace::Prepare;
     settle(&mut h);
     // The frame tool's prompt at the canvas's top left is longer than
-    // the part of the canvas the crop shows. A real drag of the Objects
-    // panel's edge makes the panel as wide as the part of the window left
-    // of the crop, so the canvas starts at the crop's left edge and the
-    // prompt shows whole.
-    let crop = film_crop();
-    let edge = app(&h).ui.prepare.canvas_rect.min.x - 2.0;
-    let y = app(&h).ui.prepare.canvas_rect.center().y;
-    let to = crop.min.x - 1.0;
-    h.hover_at(egui::pos2(edge, y));
-    settle(&mut h);
-    h.drag_at(egui::pos2(edge, y));
-    settle(&mut h);
-    for i in 1..=10 {
-        h.hover_at(egui::pos2(edge + (to - edge) * i as f32 / 10.0, y));
-        settle(&mut h);
-    }
-    h.drop_at(egui::pos2(to, y));
-    settle(&mut h);
-    let left = app(&h).ui.prepare.canvas_rect.min.x;
-    assert!(
-        (left - to).abs() <= 2.0,
-        "the canvas starts at {left}, not at {to}"
-    );
+    // the part of the canvas the crop shows.
+    let crop = canvas_at_crop(&mut h);
     let mut film = Film::new("auto-copy", theme, crop);
     let canvas = film_canvas(&h, &film);
     // Frames of `cols` columns and three rows of tags, from the tag's
@@ -1532,6 +1538,232 @@ fn auto_copy(theme: Theme) {
     assert!(placed.overflow.is_empty(), "{:?} wait", placed.overflow);
     assert_eq!(placed.places.len(), 9);
     // The pointer leaves, so the still shows no pointer.
+    h.event(egui::Event::PointerGone);
+    settle(&mut h);
+    film.frame(&mut h);
+}
+
+/// "BOOK" from plain paths, 69 x 20 mm, letters 20 mm tall with 3 mm
+/// strokes: the B has two counters and each O one, so a stencil of it has
+/// 4 parts that fall out. The same paths as the engine's bridge tests.
+const BOOK_SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="69mm" height="20mm" viewBox="0 0 69 20"><path fill-rule="evenodd" d="M0 0H14V20H0Z M3 3H11V8.5H3Z M3 11.5H11V17H3Z M18 0H32V20H18Z M21 3H29V17H21Z M36 0H50V20H36Z M39 3H47V17H39Z M54 0H57V8L65 0H68.5L60 10L68.5 20H65L57 12V20H54Z"/></svg>"#;
+
+/// Waits until the bridge worker (the waste and the Auto bridges plan)
+/// and every other worker of the window ended.
+fn bridges_done(h: &mut AppHarness) {
+    wait_until(h, |a| a.ui.prepare.bridge_preview.busy());
+    common::wait_for_workers(h);
+}
+
+/// Bridges: a paper stencil of the word BOOK, 45 mm tall, in the middle
+/// of the cutting area. Keep is set to Stencil before the film starts,
+/// so the check's card says that 4 parts fall out. A real click on its
+/// "Auto bridges..." opens the Auto bridges card, whose preview puts one
+/// bridge on each middle (1 typed into Bridges per island), then two.
+/// OK adds them. B starts the Bridge tool, and a real drag with Shift
+/// across the K's upper arm draws one more at 30 degrees (snapping stays
+/// on). Esc twice leaves the tool and the selection, and a real click on
+/// the View tab's Kept & waste shows every middle held.
+fn bridges(theme: Theme) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = shot_session(&dir, theme);
+    run(&s, "job.set_material", json!({ "id": "copy-paper" }));
+    let book = run(
+        &s,
+        "object.import_svg",
+        json!({ "svg": BOOK_SVG, "name": "BOOK" }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    // 45 mm letters, from the file's 20 mm.
+    let scale = 45.0 / 20.0;
+    run(
+        &s,
+        "object.scale",
+        json!({ "ids": [book], "factor": scale }),
+    );
+    let area = {
+        let g = s.lock().unwrap();
+        let job = &g.doc().document.job;
+        let plotter = g.profiles.plotter(&job.plotter_id).unwrap();
+        plotter.cutting_area(&job.media_id).unwrap()
+    };
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [book], "center_mm": [area.center().x, area.center().y] }),
+    );
+    run(&s, "object.select", json!({ "ids": [book] }));
+    let path = dir.path().join("BOOK stencil.flatcraft");
+    run(&s, "project.save", json!({ "path": path }));
+    let mut h = film_harness(&dir, s.clone());
+    h.ctx
+        .global_style_mut(|st| st.interaction.tooltip_delay = f32::INFINITY);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    settle(&mut h);
+    // The Bridge tool's hint at the canvas's top left shows whole.
+    let crop = canvas_at_crop(&mut h);
+    // Keep, Stencil: the window checks the stencil and opens its card.
+    let keep = h
+        .get_by_role_and_label(Role::ComboBox, "Keep")
+        .rect()
+        .center();
+    h.hover_at(keep);
+    settle(&mut h);
+    h.get_by_role_and_label(Role::ComboBox, "Keep").click();
+    settle(&mut h);
+    h.get_by_label("Stencil").click();
+    settle(&mut h);
+    bridges_done(&mut h);
+    let card = app(&h)
+        .ui
+        .prepare
+        .report
+        .as_ref()
+        .expect("the stencil card");
+    assert_eq!(card.header, "Parts that fall out");
+    assert!(
+        card.all()
+            .iter()
+            .any(|i| i.message == "'BOOK': 4 parts fall out when you cut it."),
+        "{:?}",
+        card.all().iter().map(|i| &i.message).collect::<Vec<_>>()
+    );
+    let mut film = Film::new("bridges", theme, crop);
+    // The word sits under the card, so the card covers none of it.
+    let mut canvas = film_canvas(&h, &film);
+    canvas.min.y = h
+        .get_by_role_and_label(Role::Button, "Auto bridges...")
+        .rect()
+        .max
+        .y;
+    let word = bounds_of(&s, book);
+    let view_box = word.inflate(10.0, 6.0);
+    let pad = 24.0;
+    let px = ((canvas.width() - 2.0 * pad) / view_box.width() as f32)
+        .min((canvas.height() - 2.0 * pad) / view_box.height() as f32);
+    view_on(&mut h, view_box.center(), canvas.center(), px);
+    h.event(egui::Event::PointerGone);
+    settle(&mut h);
+    film.hold(&mut h, 12);
+    // The card's "Auto bridges...": the preview holds each middle twice.
+    let auto = h
+        .get_by_role_and_label(Role::Button, "Auto bridges...")
+        .rect();
+    let line = h
+        .get_by_label_contains("4 parts fall out when you cut it.")
+        .rect();
+    assert!(
+        film.crop.contains_rect(auto) && film.crop.contains_rect(line),
+        "the card's line {line:?} or its button {auto:?} is outside the film"
+    );
+    press_in_film(&mut h, &mut film, auto.center(), 0);
+    bridges_done(&mut h);
+    film.hold(&mut h, 16);
+    let note = |h: &AppHarness, n: usize| {
+        let text = format!("Holds 4 islands with {n} bridges.");
+        assert!(
+            h.query_by_label(&text).is_some(),
+            "the note does not say {text}"
+        );
+    };
+    note(&h, 8);
+    // Bridges per island: 1, then 2 again.
+    for n in ["1", "2"] {
+        let field = inspector_field(&h, "Bridges per island");
+        assert!(
+            film.crop.contains_rect(field),
+            "{field:?} is outside the film"
+        );
+        press_in_film(&mut h, &mut film, field.center(), 4);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        settle(&mut h);
+        h.event(egui::Event::Text(n.into()));
+        settle(&mut h);
+        film.hold(&mut h, 6);
+        h.key_press(egui::Key::Enter);
+        settle(&mut h);
+        bridges_done(&mut h);
+        film.hold(&mut h, 16);
+        note(&h, 4 * n.parse::<usize>().unwrap());
+    }
+    let ok = h.get_by_role_and_label(Role::Button, "OK").rect();
+    assert!(film.crop.contains_rect(ok), "OK {ok:?} is outside the film");
+    press_in_film(&mut h, &mut film, ok.center(), 0);
+    bridges_done(&mut h);
+    film.hold(&mut h, 14);
+    let count = |s: &SharedSession| {
+        let g = s.lock().unwrap();
+        g.doc()
+            .document
+            .objects
+            .iter()
+            .filter(|o| o.bridge.is_some())
+            .count()
+    };
+    assert_eq!(count(&s), 8, "Auto bridges adds 8");
+    // B, with the pointer over the canvas, then a drag with Shift across
+    // the K's upper arm: aimed at 33 degrees, it snaps to 30.
+    let view = app(&h).ui.prepare.view;
+    let mm = |x: f64, y: f64| {
+        view.mm_to_screen(kurbo::Point::new(word.x0 + x * scale, word.y0 + y * scale))
+    };
+    h.hover_at(mm(40.0, 24.0));
+    settle(&mut h);
+    film.hold(&mut h, 4);
+    h.key_press(egui::Key::B);
+    settle(&mut h);
+    bridges_done(&mut h);
+    film.hold(&mut h, 10);
+    let arm = kurbo::Point::new(62.0, 4.5);
+    let dir = kurbo::Vec2::from_angle(33f64.to_radians()) * 4.0;
+    let (a, b) = (arm - dir, arm + dir);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::SHIFT));
+    drag_in_film(&mut h, &mut film, mm(a.x, a.y), mm(b.x, b.y), 24);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    bridges_done(&mut h);
+    film.hold(&mut h, 12);
+    let angle = {
+        let g = s.lock().unwrap();
+        let last = g
+            .doc()
+            .document
+            .objects
+            .iter()
+            .rfind(|o| o.bridge.as_ref().is_some_and(|b| !b.auto))
+            .unwrap();
+        let p = flatcraft_engine::bridge::object::placed_points(last);
+        (p[1][1] - p[0][1]).atan2(p[1][0] - p[0][0]).to_degrees()
+    };
+    assert_eq!(count(&s), 9, "one more by hand");
+    assert!(
+        (angle - 30.0).abs() < 1e-6,
+        "the bridge runs at {angle} degrees"
+    );
+    // Esc twice: out of the tool, nothing selected.
+    for _ in 0..2 {
+        h.key_press(egui::Key::Escape);
+        settle(&mut h);
+        film.hold(&mut h, 6);
+    }
+    // The View tab, then Kept & waste.
+    let tab = h.get_by_role_and_label(Role::Tab, "View").rect().center();
+    press_in_film(&mut h, &mut film, tab, 6);
+    let kept = flatcraft::ui::tools::TOOLS
+        .iter()
+        .find(|t| t.act == flatcraft::ui::tools::Act::KeptWaste)
+        .unwrap();
+    let button = h
+        .get_by_role_and_label(Role::Button, &kept.button_name())
+        .rect()
+        .center();
+    press_in_film(&mut h, &mut film, button, 0);
+    bridges_done(&mut h);
+    film.hold(&mut h, 10);
+    // Back to the Layout tab, so the film ends with the ribbon it began
+    // with.
+    let tab = h.get_by_role_and_label(Role::Tab, "Layout").rect().center();
+    press_in_film(&mut h, &mut film, tab, 0);
     h.event(egui::Event::PointerGone);
     settle(&mut h);
     film.frame(&mut h);
@@ -1807,10 +2039,9 @@ fn readme_shots() {
     start_check_shot(Theme::Light, Out::Readme("start-check"));
 }
 
-/// The website's slots, light and dark. The slots of features that are
-/// not built yet (steps, auto-bridges) keep
-/// their placeholder SVG; see `docs/images/README.md`. The animated slots
-/// are in [`site_animations`].
+/// The website's slots, light and dark. The slot of a feature that is
+/// not built yet (steps) keeps its placeholder SVG; see
+/// `docs/images/README.md`. The animated slots are in [`site_animations`].
 #[test]
 #[ignore = "renders the website screenshots: cargo xtask readme-shots"]
 fn site_shots() {
@@ -1842,5 +2073,6 @@ fn site_animations() {
         knife_sim(theme);
         auto_groups(theme);
         auto_copy(theme);
+        bridges(theme);
     }
 }

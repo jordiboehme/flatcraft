@@ -510,7 +510,7 @@ pub fn note(plan: &Plan) -> Option<String> {
         return Some(if n == 1 {
             "1 island has no place for a bridge. Move it or draw one by hand.".into()
         } else {
-            format!("{n} islands have no place for a bridge. Move them or draw them by hand.")
+            format!("{n} islands have no place for a bridge. Move them or draw bridges by hand.")
         });
     }
     if plan.one_only > 0 {

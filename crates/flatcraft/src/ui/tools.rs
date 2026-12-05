@@ -2554,7 +2554,7 @@ pub const FIELD_CARDS: &[(&str, &str, &str)] = &[
     (
         "object.auto_bridges",
         "per_island",
-        "How many bridges hold each part that would fall out. 1 is enough to keep it, 2 (on opposite sides) keeps it flat and steady when you paint over the stencil.",
+        "How many bridges hold each part that would fall out. 1 is enough to keep it. 2 (on opposite sides) keeps it flat and steady when you paint over the stencil.",
     ),
     (
         "object.auto_bridges",
