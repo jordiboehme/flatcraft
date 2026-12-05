@@ -1712,9 +1712,10 @@ fn copies_of_a_stencil_with_its_bridges_follow_their_own_hosts() {
         .map(|o| o.id.0)
         .collect();
     assert_eq!(copied.len(), 4);
-    for id in copied {
-        assert_eq!(hosts(&s, id), vec![copy.0], "copied bridge {id}");
+    for id in &copied {
+        assert_eq!(hosts(&s, *id), vec![copy.0], "copied bridge {id}");
     }
+    let copies_before: Vec<_> = copied.iter().map(|id| placed(&s, *id)).collect();
     for id in &bridges {
         assert_eq!(hosts(&s, *id), vec![b], "the originals keep theirs");
     }
@@ -1726,6 +1727,13 @@ fn copies_of_a_stencil_with_its_bridges_follow_their_own_hosts() {
         json!({ "ids": [copy.0], "dx_mm": 7.0 }),
     );
     assert!(same_points(&placed(&s, bridges[0]), &before, 0.0));
+    let right = kurbo::Affine::translate((7.0, 0.0));
+    for (id, was) in copied.iter().zip(&copies_before) {
+        assert!(
+            same_points(&placed(&s, *id), &moved(was, right), 1e-9),
+            "copied bridge {id} follows the copy"
+        );
+    }
 }
 
 #[test]
@@ -1771,6 +1779,21 @@ fn a_bridge_copied_alone_has_no_hosts() {
     let copy = r["objects"][0].as_u64().unwrap();
     assert_ne!(copy, b);
     assert!(hosts(&s, copy).is_empty());
+    // Copied with its host, it holds the host's copy.
+    let o = s.doc().document.objects[0].id.0;
+    run(&mut s, "object.copy", json!({ "ids": [o, b] }));
+    let r = run(&mut s, "object.paste", json!({}));
+    let pasted: Vec<u64> = r["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_u64)
+        .collect();
+    let doc = &s.doc().document;
+    let (shape, bridge): (Vec<u64>, Vec<u64>) = pasted
+        .iter()
+        .partition(|id| doc.get(ObjectId(**id)).unwrap().bridge.is_none());
+    assert_eq!(hosts(&s, bridge[0]), shape);
 }
 
 #[test]

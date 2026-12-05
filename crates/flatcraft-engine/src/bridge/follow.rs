@@ -323,6 +323,12 @@ pub(crate) mod tests {
         )["id"]
             .as_u64()
             .unwrap();
+        s.doc_mut()
+            .document
+            .get_mut(ObjectId(b))
+            .and_then(|o| o.bridge.as_mut())
+            .unwrap()
+            .auto = true;
         s.cut_geometry().unwrap();
         BUILDS.with(|n| n.set(0));
         for _ in 0..20 {
@@ -340,6 +346,13 @@ pub(crate) mod tests {
         let have = &doc.get(ObjectId(b)).unwrap().bridge.as_ref().unwrap().hosts;
         assert_eq!(have, &want);
         assert_eq!(want, vec![ObjectId(o)]);
-        assert!(!doc.get(ObjectId(b)).unwrap().bridge.as_ref().unwrap().auto);
+        assert!(
+            !doc.get(ObjectId(b)).unwrap().bridge.as_ref().unwrap().auto,
+            "found its hosts again, on the seed's waste"
+        );
+        // Once the stencil changed, the seed no longer serves: one cut.
+        run(&mut s, "object.rename", json!({ "id": o, "name": "O" }));
+        run(&mut s, "object.move", json!({ "ids": [b], "dy_mm": 0.1 }));
+        assert_eq!(BUILDS.with(std::cell::Cell::get), 1);
     }
 }
