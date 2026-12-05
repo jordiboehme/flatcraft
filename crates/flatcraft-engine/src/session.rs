@@ -654,6 +654,7 @@ fn same_except_links_and(a: &Document, b: &Document, burst_end: bool) -> bool {
                 && x.offset == y.offset
                 && x.test_pattern == y.test_pattern
                 && x.text == y.text
+                && x.bridge == y.bridge
                 && x.shapes == y.shapes
         })
         && pairs().all(|(x, y)| {
@@ -2263,6 +2264,32 @@ mod tests {
         assert_eq!(e, CommandError::Failed(LINKS_DRIFTED.into()));
         assert!(s.docs[0].document.link_groups_agree());
         assert_eq!(s.docs[0].document.objects[0].cut, CutOptions::default());
+    }
+
+    #[test]
+    fn a_change_of_the_bridge_width_alone_is_a_change() {
+        use flatcraft_core::bridge::*;
+        let mut a = Document::new(JobSettings::single("p", "m", "mat"));
+        a.add(
+            "o".into(),
+            Source::Svg {
+                name: "o".into(),
+                bytes: Vec::new().into(),
+            },
+            Vec::new(),
+        );
+        a.objects[0].bridge = Some(Bridge::new(vec![[0.0, 0.0], [5.0, 0.0]], 2.0));
+        let mut b = a.clone();
+        b.objects[0].bridge.as_mut().unwrap().width_mm = 3.0;
+        assert!(!same_except_links(&a, &b));
+        let mut c = a.clone();
+        c.objects[0].bridge.as_mut().unwrap().basis = Basis(Some(Followed {
+            hosts: vec![],
+            transform: Default::default(),
+            points_mm: vec![],
+            width_mm: 9.0,
+        }));
+        assert!(same_except_links(&a, &c), "the basis is not a change");
     }
 
     #[test]

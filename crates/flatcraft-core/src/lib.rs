@@ -1,6 +1,7 @@
 //! FlatCraft core crate.
 
 pub mod auto_arrange;
+pub mod bridge;
 pub mod colour;
 pub mod device_grid;
 pub mod document;

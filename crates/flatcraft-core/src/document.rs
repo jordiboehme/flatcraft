@@ -328,11 +328,26 @@ pub struct Object {
     /// font is installed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<crate::text::Text>,
+    /// The line and width when this object is a bridge; linked copies
+    /// share the points and the width. Its source and geometry are made
+    /// again from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge: Option<crate::bridge::Bridge>,
     /// The per-ring edits on top of the base geometry (the import or
     /// trace); `geometry` is rebuilt from the source plus these. `None`
     /// when no shape is edited.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shapes: Option<crate::shapes::ShapeEdits>,
+}
+
+/// Two bridges agree on the shared fields; two plain objects agree; a
+/// bridge and a plain object do not.
+fn same_bridge(a: &Option<crate::bridge::Bridge>, b: &Option<crate::bridge::Bridge>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => a.shared_eq(b),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 impl Object {
@@ -367,6 +382,7 @@ impl Object {
             test_pattern: None,
             offset: None,
             text: None,
+            bridge: None,
             shapes: None,
         }
     }
@@ -431,6 +447,7 @@ impl Object {
             && self.link == other.link
             && self.test_pattern == other.test_pattern
             && self.text == other.text
+            && same_bridge(&self.bridge, &other.bridge)
             && self.shapes == other.shapes
             && self.local_bounds == other.local_bounds
             && self.frame == other.frame
@@ -454,6 +471,7 @@ impl Object {
             && self.link == other.link
             && self.test_pattern == other.test_pattern
             && self.text == other.text
+            && same_bridge(&self.bridge, &other.bridge)
             && same_shapes
             && self.local_bounds == other.local_bounds
             && self.frame == other.frame
@@ -480,6 +498,11 @@ impl Object {
         self.link = from.link.clone();
         self.test_pattern = from.test_pattern.clone();
         self.text = from.text.clone();
+        // A link between a bridge and a plain object is refused, so only
+        // two bridges take each other's points and width.
+        if let (Some(mine), Some(theirs)) = (&mut self.bridge, &from.bridge) {
+            mine.take_shared(theirs);
+        }
         self.shapes = from.shapes.clone();
         self.transform.scale_x = from.transform.scale_x;
         self.transform.scale_y = from.transform.scale_y;
@@ -826,6 +849,7 @@ impl Document {
             test_pattern: None,
             offset: None,
             text: None,
+            bridge: None,
             shapes: None,
         };
         object.local_bounds = bounds(&geometry).unwrap_or(Rect::ZERO);
@@ -1486,6 +1510,46 @@ mod tests {
         assert_eq!(other.text, Some(words));
         assert!(lead.shares_with(other));
         assert!(lead.shared_values_eq(other));
+    }
+
+    #[test]
+    fn linked_bridges_share_points_and_width_only() {
+        use crate::bridge::Bridge;
+        let (mut doc, ids) = doc_with(2);
+        let (a, b) = (ids[0], ids[1]);
+        let lead = doc.get(a).unwrap().clone();
+        doc.get_mut(b).unwrap().take_shared(&lead);
+        let mut mine = Bridge::new(vec![[0.0, 0.0], [5.0, 0.0]], 2.0);
+        mine.auto = true;
+        mine.hosts = vec![ObjectId(7)];
+        let theirs = Bridge::new(vec![[0.0, 0.0], [5.0, 0.0]], 2.0);
+        doc.get_mut(a).unwrap().bridge = Some(mine);
+        doc.get_mut(b).unwrap().bridge = Some(theirs);
+        let (x, y) = (doc.get(a).unwrap(), doc.get(b).unwrap());
+        assert!(x.shares_with(y), "auto and hosts are not shared");
+        assert!(x.shared_values_eq(y));
+        doc.get_mut(a).unwrap().bridge.as_mut().unwrap().width_mm = 3.0;
+        let lead = doc.get(a).unwrap().clone();
+        assert!(!lead.shares_with(doc.get(b).unwrap()));
+        assert!(!lead.shared_values_eq(doc.get(b).unwrap()));
+        let other = doc.get_mut(b).unwrap();
+        other.take_shared(&lead);
+        let got = other.bridge.as_ref().unwrap();
+        assert_eq!(got.width_mm, 3.0);
+        assert!(!got.auto, "keeps its own auto");
+        assert!(got.hosts.is_empty(), "keeps its own hosts");
+        // A bridge and a plain object are never equal and never mix.
+        let mut plain = lead.clone();
+        plain.bridge = None;
+        assert!(!lead.shared_values_eq(&plain));
+        assert!(!plain.shared_values_eq(&lead));
+        assert!(plain.shared_values_eq(&plain.clone()));
+        let mut kept = plain.clone();
+        kept.take_shared(&lead);
+        assert!(kept.bridge.is_none());
+        let mut kept = lead.clone();
+        kept.take_shared(&plain);
+        assert!(kept.bridge.is_some());
     }
 
     #[test]
