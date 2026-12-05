@@ -1063,7 +1063,7 @@ mod tests {
             .iter()
             .map(|(p, _)| p.clone())
             .collect();
-        assert_eq!(recent, [hebrew.clone()]);
+        assert_eq!(recent, std::slice::from_ref(&hebrew));
         assert!(lock(&lib.0.files).get(&hebrew).is_some());
         // Once nothing holds it, the file is let go.
         drop((a, b, c, d));
