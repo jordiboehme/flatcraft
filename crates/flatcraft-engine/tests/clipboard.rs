@@ -364,6 +364,24 @@ fn paste_here_puts_the_top_left_at_the_point() {
 }
 
 #[test]
+fn anchor_centre_puts_the_centre_of_the_block_at_the_point() {
+    let d = dirs();
+    let mut s = session(&d);
+    let a = rect(&mut s, "a", 10.0, 10.0, 20.0, 10.0);
+    run(&mut s, "object.copy", json!({ "ids": [a] }));
+    let r = paste(
+        &mut s,
+        json!({ "at_mm": [100.0, 50.0], "anchor": "centre" }),
+    );
+    assert_eq!(r["placed"], "at");
+    let b = bounds(&mut s, pasted(&r));
+    assert!(
+        (b.x0 - 90.0).abs() < 1e-6 && (b.y0 - 45.0).abs() < 1e-6,
+        "{b:?}"
+    );
+}
+
+#[test]
 fn in_place_and_at_mm_together_are_refused() {
     let d = dirs();
     let mut s = session(&d);

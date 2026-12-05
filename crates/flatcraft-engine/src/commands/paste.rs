@@ -67,7 +67,8 @@ pub enum PasteAnchor {
 }
 
 impl PasteAnchor {
-    fn point(self, r: kurbo::Rect) -> Point {
+    /// The point of `r` that lands on `at_mm`.
+    pub(crate) fn point(self, r: kurbo::Rect) -> Point {
         match self {
             PasteAnchor::Centre => Anchor::Center.point(r),
             PasteAnchor::TopLeft => Anchor::TopLeft.point(r),
