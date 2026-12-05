@@ -69,7 +69,12 @@ pub fn freeze(
     let mut page_mm = (0.0, 0.0);
 
     let tests_alone = match only {
-        Some(ids) => job::restrict(&mut doc, ids)?,
+        Some(ids) => job::restrict(
+            &mut doc,
+            ids,
+            crate::commands::knife_for(&s.profiles, &profile.id),
+            st.cached_cut_geometry(),
+        )?,
         None => Vec::new(),
     };
     // The document's cut geometry and the Cut panel's plan are of the

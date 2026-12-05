@@ -1401,3 +1401,62 @@ fn ribbon_labels_and_footers_are_at_least_text_small() {
         }
     }
 }
+
+#[test]
+fn the_arrange_once_preview_never_packs_a_bridge_or_packs_around_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let mut h = rig(&dir, s.clone());
+    let ctx = h.ctx.clone();
+    let r = import_rect(&s, 20.0, 20.0);
+    let c = centres(&s).into_iter().find(|(id, _)| *id == r).unwrap().1;
+    let run = |cmd: &str, params: serde_json::Value| {
+        s.lock()
+            .unwrap()
+            .execute(cmd, params, Origin::User)
+            .unwrap()
+    };
+    // From the middle of the square out past its left edge by 2 mm.
+    let b = run(
+        "object.add_bridge",
+        json!({ "points_mm": [[c.x, c.y], [c.x - 12.0, c.y]] }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let g = run("object.group", json!({ "ids": [r, b] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    h.run_plan();
+    let area = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx)
+        .area
+        .unwrap();
+    // A bridge on its own at the top left of the cutting area.
+    let free = run(
+        "object.add_bridge",
+        json!({ "points_mm": [[area.x0 + 5.0, area.y0 + 5.0], [area.x0 + 15.0, area.y0 + 5.0]] }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    select(&s, &[r, b, free]);
+    h.run_plan();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    let plan = flatcraft::ui::arrange::arrange_once_plan(&snap, 5.0, false).unwrap();
+    let moved: Vec<u64> = plan.moves.iter().map(|(id, _)| *id).collect();
+    assert_eq!(moved, vec![g], "{plan:?}");
+    assert!(!plan.fixed.contains(&free), "{plan:?}");
+    assert!(plan.did_not_fit.is_empty(), "{plan:?}");
+    let ghost = c + plan.moves[0].1;
+    let reply = run(
+        "arrange.auto",
+        json!({ "ids": [r, b, free], "spacing_mm": 5.0 }),
+    );
+    assert_eq!(reply["placed"], json!([g]), "{reply}");
+    let at = centres(&s).into_iter().find(|(id, _)| *id == r).unwrap().1;
+    assert_eq!(at, ghost, "the preview is where OK puts it");
+    // Only bridges chosen: nothing is packed.
+    select(&s, &[free]);
+    h.run_plan();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    let plan = flatcraft::ui::arrange::arrange_once_plan(&snap, 5.0, false).unwrap();
+    assert!(plan.moves.is_empty(), "{plan:?}");
+}

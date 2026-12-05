@@ -258,7 +258,9 @@ fn place_unit(
     for id in &leaves {
         let o = object_mut(doc, *id)?;
         translate(o, d);
+        // A bridge moves with its unit but takes no room of its own.
         if o.visible
+            && o.bridge.is_none()
             && !framed.contains_key(id)
             && arrange_bounds(o, mw).is_some_and(|nb| !inside(nb, area))
         {

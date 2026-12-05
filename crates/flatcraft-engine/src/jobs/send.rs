@@ -236,7 +236,9 @@ pub fn click(
     }
     let machine = refusals(s, machine, &profile, origin)?;
     if let Some(ids) = &only {
-        job::restrict(&mut s.docs[index].document.clone(), ids)?;
+        let knife = crate::commands::knife_for(&s.profiles, &plotter_id);
+        let seed = s.docs[index].cached_cut_geometry();
+        job::restrict(&mut s.docs[index].document.clone(), ids, knife, seed)?;
     }
     Ok(Click {
         doc_id,

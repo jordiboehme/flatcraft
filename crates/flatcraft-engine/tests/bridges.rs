@@ -1849,3 +1849,46 @@ fn align_moves_a_selected_bridge() {
     assert!(same_points(&now, &left, 1e-9), "{now:?}");
     assert!(hosts(&s, b).is_empty(), "off the O it holds nothing");
 }
+
+#[test]
+fn arrange_once_packs_a_group_by_its_shape_not_its_bridge() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    // From the counter out past the O's left edge by 1 mm.
+    let b = add_bridge(&mut s, &[[56.0, 60.0], [49.0, 60.0]], 2.0);
+    assert_eq!(hosts(&s, b), vec![o]);
+    let g = run(&mut s, "object.group", json!({ "ids": [o, b] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let r = run(&mut s, "arrange.auto", json!({ "ids": [g] }));
+    assert_eq!(r["placed"], json!([g]), "{r}");
+    assert_eq!(r["did_not_fit"], json!([]), "{r}");
+}
+
+#[test]
+fn a_selection_send_keeps_a_bridge_its_host_grew_under() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    // It ends in the O's stroke: it holds nothing yet.
+    let b = add_bridge(&mut s, &[[38.0, 60.0], [52.0, 60.0]], 2.0);
+    assert!(hosts(&s, b).is_empty());
+    // Twice the size, the counter reaches under the bridge.
+    run(&mut s, "object.scale", json!({ "ids": [o], "factor": 2.0 }));
+    assert!(
+        hosts(&s, b).is_empty(),
+        "a scale is no change of the bridge"
+    );
+    assert_eq!(layer(&cut(&s)).hosts_of(ObjectId(b)), vec![ObjectId(o)]);
+    let all = run(&mut s, "job.send", json!({}))["toolpaths"]
+        .as_u64()
+        .unwrap();
+    let only = run(&mut s, "job.send", json!({ "ids": [o] }))["toolpaths"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(
+        only, all,
+        "sent alone, the O is bridged as in the whole job"
+    );
+}

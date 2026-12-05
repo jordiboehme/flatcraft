@@ -393,10 +393,13 @@ impl PlanKey {
     fn of(snap: &Snapshot, spacing_mm: f64, allow_turning: bool) -> Option<Self> {
         let (keys, units) = auto_keys(snap);
         let keys: Vec<u64> = keys.into_iter().map(|k| k.0).collect();
+        // As `arrange.auto`: a bridge is neither packed nor an obstacle,
+        // and never widens the box of a group it is in.
         let leaves: Vec<(u64, placement::AutoObject<u64>)> = snap
             .objects
             .iter()
             .zip(keys.iter().copied())
+            .filter(|(o, _)| o.bridge.is_none())
             .map(|(o, key)| {
                 let item = placement::AutoObject {
                     key: o.id,
@@ -417,10 +420,21 @@ impl PlanKey {
                 (key, item)
             })
             .collect();
-        let chosen: Vec<u64> = units.into_iter().map(|u| u.0).collect();
+        let named = units.len();
+        let chosen: Vec<u64> = units
+            .into_iter()
+            .filter(|u| snap.object(u.0).is_none_or(|o| o.bridge.is_none()))
+            .map(|u| u.0)
+            .collect();
+        // Only bridges chosen: nothing is packed (no chosen means all).
+        let objects = if chosen.is_empty() && named > 0 {
+            Vec::new()
+        } else {
+            placement::auto_units(&leaves)
+        };
         Some(Self {
             keys,
-            objects: placement::auto_units(&leaves),
+            objects,
             chosen,
             area: snap.area?,
             spacing_mm,

@@ -1894,7 +1894,8 @@ pub fn nothing_cut_reason(
 /// object joined to a kept one by an outline link (the linked outlines of
 /// a kept original, the originals of a kept outline, followed until none
 /// is added, so greying stays as it is), and every bridge that holds a
-/// kept object. Kept objects lose `cut_alone`: a
+/// kept object in the whole cut (cut with `knife`, taking unchanged
+/// objects from `seed`). Kept objects lose `cut_alone`: a
 /// test cut on its own before is cut again when it is picked. Everything
 /// else is removed, and the groups it leaves empty or alone with it.
 /// Each kept object still follows its own Hidden, Skip cutting and
@@ -1906,6 +1907,8 @@ pub fn nothing_cut_reason(
 pub fn restrict(
     doc: &mut Document,
     ids: &BTreeSet<ObjectId>,
+    knife: crate::cutgeom::Knife,
+    seed: Option<Arc<CutGeometry>>,
 ) -> Result<Vec<ObjectId>, CommandError> {
     let tree = doc.tree();
     let wanted: Vec<ObjectId> = ids.iter().copied().collect();
@@ -1930,14 +1933,18 @@ pub fn restrict(
             }
         }
     }
-    // The bridges that hold a kept object come along: they cut nothing
-    // themselves, but keep its cut as it is in the whole job.
-    for o in &doc.objects {
-        if o.bridge
-            .as_ref()
-            .is_some_and(|b| b.hosts.iter().any(|h| keep.contains(h)))
-        {
-            keep.insert(o.id);
+    // The bridges that hold a kept object in the whole job come along:
+    // they cut nothing themselves, but keep its cut as it is there. What
+    // they hold is read from the whole cut, not from the hosts a bridge
+    // last recorded, which a change of its host does not update.
+    if doc.objects.iter().any(|o| o.bridge.is_some()) {
+        let whole = crate::commands::bridge::bridged_cut(doc, knife, seed);
+        if let Some(layer) = whole.bridges.as_deref() {
+            for o in doc.objects.iter().filter(|o| o.bridge.is_some()) {
+                if layer.hosts_of(o.id).iter().any(|h| keep.contains(h)) {
+                    keep.insert(o.id);
+                }
+            }
         }
     }
     doc.objects.retain(|o| keep.contains(&o.id));
