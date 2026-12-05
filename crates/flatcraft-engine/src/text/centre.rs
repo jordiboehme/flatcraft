@@ -667,6 +667,37 @@ mod tests {
     }
 
     #[test]
+    fn a_bold_e_turns_from_its_bar_into_its_bowl_without_a_step() {
+        // Plex SemiBold's "e": the bar (its middle at y 269) runs right
+        // into the bowl and turns up it. Near the turn, cuts at right
+        // angles to the line run out of the bar into the aperture below
+        // it, and their middles step down and back. The line must turn
+        // in one sweep: right and up together, never back.
+        let face = semibold();
+        let lines = lines_of(centre_line(
+            &face,
+            gid(&face, 'e'),
+            Trim::Auto,
+            cap_units(&face),
+        ));
+        for line in &lines {
+            let turn: Vec<_> = line
+                .iter()
+                .filter(|p| p[0] > 300.0 && p[1] > 250.0 && p[1] < 320.0)
+                .collect();
+            for w in turn.windows(2) {
+                let (dx, dy) = (w[1][0] - w[0][0], w[1][1] - w[0][1]);
+                assert!(
+                    dx * dy >= -0.5,
+                    "a step at {:?} {:?} in {turn:?}",
+                    w[0],
+                    w[1]
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_bold_i_stops_half_a_stroke_short_of_its_ends() {
         let face = semibold();
         // Plex's "I" has serifs, whose arms (about 150 to 185 units) Auto

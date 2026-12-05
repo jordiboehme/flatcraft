@@ -1391,7 +1391,18 @@ impl Graph {
                     match (hit(1.0), hit(-1.0)) {
                         (Some(a), Some(c)) => {
                             let mid = [(a[0] + c[0]) / 2.0, (a[1] + c[1]) / 2.0];
-                            if (mid[0] - p[0]).hypot(mid[1] - p[1]) <= 2.0 * size {
+                            // A cut much longer than the stroke is wide
+                            // there runs out of the stroke into another
+                            // one (where the bar of an "e" turns into the
+                            // bowl): its middle says nothing, and a pen
+                            // line keeps the pixel point, which lies on
+                            // the ridge.
+                            let across = (a[0] - c[0]).hypot(a[1] - c[1]);
+                            if pen
+                                && across > 2.0 * grid.pixels[pixels[k]].dist + ACROSS_SLACK * size
+                            {
+                                p
+                            } else if (mid[0] - p[0]).hypot(mid[1] - p[1]) <= 2.0 * size {
                                 mid
                             } else {
                                 failed[k] = true;
@@ -1682,6 +1693,10 @@ const STROKE_DISCS: f64 = 3.0;
 /// past a stroke's end by half its width (Plex "k", Helvetica "Q": 0.6
 /// and more). See `Graph::is_tip`.
 const TIP_CAP: f64 = 0.2;
+
+/// How many pixels longer than the disc across at a point the cut across
+/// it may be before it no longer runs across the stroke alone.
+const ACROSS_SLACK: f64 = 3.0;
 
 /// A leg of an apex points back from its tip within 60 degrees: their
 /// directions' dot product is below minus this (Futura: 148 to 153
