@@ -926,7 +926,7 @@ fn a_change_takes_the_ranges_and_the_next_settings() {
     let mut s = text_session(&d);
     let id = text(&mut s, "Hi", json!({}));
     match set_refused(&mut s, id, json!({ "size_mm": 600.0 })) {
-        CommandError::InvalidParams(why) => assert!(why.contains("1 to 500"), "{why}"),
+        CommandError::InvalidParams(why) => assert_eq!(why, text::SIZE_RANGE),
         other => panic!("{other:?}"),
     }
     match set_refused(&mut s, id, json!({ "text": "a".repeat(2001) })) {
@@ -950,6 +950,34 @@ fn a_change_takes_the_ranges_and_the_next_settings() {
     assert_eq!(next.size_mm, 500.0);
     assert_eq!(next.align, flatcraft_core::text::Align::Centre);
     assert_eq!(next.font, FontLibrary::default_font());
+}
+
+#[test]
+fn one_size_out_of_range_gives_one_refusal() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    for size in [0.5, 600.0] {
+        let e = refused(
+            &mut s,
+            json!({ "text": "Hi", "size_mm": size, "at": { "x": 20.0, "y": 30.0 } }),
+        );
+        assert!(e.ends_with(text::SIZE_RANGE), "{e}");
+    }
+    let id = text(
+        &mut s,
+        "Hi",
+        json!({ "font": { "postscript_name": "IBMPlexMonoVar-Bold" } }),
+    );
+    match set_refused(&mut s, id, json!({ "size_mm": 600.0 })) {
+        CommandError::InvalidParams(why) => assert_eq!(why, text::SIZE_RANGE),
+        other => panic!("{other:?}"),
+    }
+    // Without its font: the same words.
+    s.set_fonts(FontLibrary::shipped());
+    match set_refused(&mut s, id, json!({ "size_mm": 600.0 })) {
+        CommandError::InvalidParams(why) => assert_eq!(why, text::SIZE_RANGE),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
