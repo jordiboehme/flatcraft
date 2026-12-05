@@ -220,39 +220,10 @@ fn file_output_asks(s: &SharedSession) {
     g.machines = fresh;
 }
 
-/// The rocket of the gift tags gets a 3 mm outline, the project is saved
-/// again and nothing is selected. Gives the outline's id. Only the Prepare
-/// shots use it: Cut, simulation, machines, trace and materials keep the
-/// rocket as it is.
-fn rocket_outline(dir: &tempfile::TempDir, s: &SharedSession) -> u64 {
-    let st = run(s, "document.state", json!({}));
-    let rocket = st["objects"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|o| o["name"] == "Rocket")
-        .expect("the traced rocket")["id"]
-        .clone();
-    let made = run(
-        s,
-        "object.offset",
-        json!({ "ids": [rocket], "distance_mm": 3 }),
-    );
-    run(s, "object.select", json!({ "ids": [] }));
-    let path = dir.path().join("Rocket tags.flatcraft");
-    run(s, "project.save", json!({ "path": path }));
-    made["created"][0].as_u64().expect("the outline")
-}
-
-/// Prepare: the gift tags and a traced rocket with its outline on the mat.
+/// Prepare: the bundled showcase "Make something" on the mat, nothing
+/// selected.
 fn prepare(theme: Theme, out: Out) {
-    let dir = tempfile::tempdir().unwrap();
-    let s = shot_session(&dir, theme);
-    rocket_tags(&dir, &s, None);
-    rocket_outline(&dir, &s);
-    let mut h = harness(&dir, s);
-    app_mut(&mut h).ui.workspace = Workspace::Prepare;
-    put(&mut h, out, theme);
+    sample(theme, "make-something", out);
 }
 
 /// Cut: the same job with its planned path, order numbers and travel.

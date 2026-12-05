@@ -78,9 +78,9 @@ It's built in the open, one reviewed task at a time. Star the repo if you want t
 
 ### A look inside
 
-![FlatCraft's Prepare workspace in the Light theme. The Layout tab of the ribbon is on top, the Objects list on the left with six gift tags and a traced rocket, the Job panel on the right with plotter, mat, material and cut values. On the 12 x 12 inch mat six gift tags sit in a ring around a rocket that was traced from a PNG. The rocket wears a 3 mm outline; the rocket itself shows greyed out.](docs/images/prepare.png)
+![FlatCraft's Prepare workspace in the Light theme with the Make something sample. The Layout tab of the ribbon is on top, the Objects list on the left, the Job panel on the right with plotter, mat, material and cut values. On the 12 x 12 inch mat "DOWNLOAD AND MAKE SOMETHING!" is cut as a stencil, with Auto bridges holding the middles of letters like O, A and D. Below it two ringed planets wear 3 mm outlines and a little rocket flies towards them, over the line "ONE SMALL CUT FOR A MAKER" drawn as Centre line. A peel test sits in the bottom left corner next to a row of stars made by an Auto-copy group.](docs/images/prepare.png)
 
-*Prepare: six gift tags from a bundled sample and a rocket traced from a PNG, in a 3 mm sticker outline. Load it, place it, cut it.*
+*Prepare: the bundled Make something sample. A stencil headline held by Auto bridges, planets in linked outlines, a rocket, a Centre line text, a peel test and a row of Auto-copy stars. Load it, place it, cut it.*
 
 ![FlatCraft's Cut workspace in the Light theme. The Cut bar on top has the groups Machine, Material, Cut order, Weeding and Show. On the mat every cut has its order number, a dot where it starts and an arrow for its direction, and dotted lines show the travel. The Cut panel on the right shows the details of the plan and the pink Send to File Output button. A playback bar runs along the bottom.](docs/images/cut.png)
 

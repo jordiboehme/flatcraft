@@ -36,10 +36,10 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
 - It runs on macOS, where `wgpu` finds a Metal adapter. On Linux it needs a GPU or a software adapter
   (lavapipe or llvmpipe).
 - Each shot uses its own temp config dir: no recent files, no personal paths, the theme set in the
-  preferences. The project is the bundled `gift-tags` sample with a traced rocket (a PNG drawn by
-  the test, imported, then unlinked so no file path shows), saved as `Rocket tags` in the temp dir.
-  The Prepare shots (`prepare.png`, `hero`) give the rocket a 3 mm outline first; the
-  others show the rocket alone.
+  preferences. The Prepare shots (`prepare.png`, `hero`) show the bundled `make-something`
+  sample, saved under its title in the temp dir. The others use the bundled `gift-tags` sample
+  with a traced rocket (a PNG drawn by the test, imported, then unlinked so no file path shows),
+  saved as `Rocket tags` in the temp dir.
   The simulation shot uses a File Output preset with host knife compensation, "Host steering", so it has a grade.
 - The animated website shots are made in frames. The test `site_animations` brings the window
   into one state after the other (a distance step, a click, a pointer step of a drag) and takes one frame of
@@ -69,7 +69,7 @@ for f in sys.argv[1:]: Image.open(f).convert("RGB").quantize(256, dither=Image.D
 
 | File | What it shows |
 |---|---|
-| `prepare.png` | Prepare, Layout tab, nothing selected; the rocket wears a 3 mm outline |
+| `prepare.png` | Prepare, Layout tab, nothing selected; the `make-something` sample: stencil headline with Auto bridges, planets with outlines, a rocket, a Centre line text, a peel test and an Auto-copy row of stars |
 | `cut.png` | Cut, with the cut order, the start arrows and the travel |
 | `simulation.png` | Cut with the simulation open: the grade, the numbers and the three cut orders |
 | `home.png` | Home with the samples |
