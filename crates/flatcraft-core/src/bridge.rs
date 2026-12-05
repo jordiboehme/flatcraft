@@ -76,7 +76,8 @@ impl Bridge {
     pub fn check(&self) -> Result<(), String> {
         let n = self.points_mm.len();
         if !(2..=MAX_POINTS).contains(&n) {
-            return Err(format!("has {n} points. A bridge has 2 to {MAX_POINTS}."));
+            let points = if n == 1 { "point" } else { "points" };
+            return Err(format!("has {n} {points}. A bridge has 2 to {MAX_POINTS}."));
         }
         if self.points_mm.iter().flatten().any(|v| !v.is_finite()) {
             return Err("has a point that is not a number.".into());
@@ -146,7 +147,7 @@ mod tests {
         assert!(
             w(line(1), 2.0)
                 .unwrap_err()
-                .contains("has 1 points. A bridge has 2 to 32.")
+                .contains("has 1 point. A bridge has 2 to 32.")
         );
         assert!(
             w(line(33), 2.0)

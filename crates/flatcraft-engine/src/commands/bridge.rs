@@ -69,6 +69,62 @@ pub(crate) fn without_bridges(
     Ok(rest)
 }
 
+/// The placed box of the bridge `o` (its band) and the box of its placed
+/// points, mat mm; `None` for an object that is not a bridge.
+pub(crate) fn placed_boxes(o: &Object) -> Option<(kurbo::Rect, kurbo::Rect)> {
+    let points = bridge_object::placed_points(o);
+    let w = o.bridge.as_ref()?.width_mm;
+    let band = crate::bridge::span::band_box(&points, w)?;
+    let pts = points
+        .iter()
+        .map(|p| kurbo::Rect::from_points((p[0], p[1]), (p[0], p[1])))
+        .reduce(|a, b| a.union(b))?;
+    Some((band, pts))
+}
+
+/// The factors across and down (on the mat) that give the placed box of
+/// the bridge `o` the `width` and `height` asked: the box is the points'
+/// box plus a margin the band adds around them, which does not scale. An
+/// axis whose points have no extent cannot change; it gives 1, or the
+/// other axis's factor with `keep_aspect`. Refused when a size asked is
+/// not more than the margin.
+pub(crate) fn size_factors(
+    o: &Object,
+    width: Option<f64>,
+    height: Option<f64>,
+    keep_aspect: bool,
+) -> Result<(f64, f64), CommandError> {
+    let Some((band, pts)) = placed_boxes(o) else {
+        return Ok((1.0, 1.0));
+    };
+    let ratio = |target: Option<f64>, have: f64, pts: f64, what: &str| match target {
+        None => Ok(None),
+        Some(_) if pts <= 1e-12 => Ok(None),
+        Some(t) => {
+            let margin = have - pts;
+            if t - margin <= 1e-9 {
+                Err(CommandError::InvalidParams(format!(
+                    "the {what} must be more than {margin:.2} mm: the bridge's own width takes that much"
+                )))
+            } else {
+                Ok(Some((t - margin) / pts))
+            }
+        }
+    };
+    let rw = ratio(width, band.width(), pts.width(), "width")?;
+    let rh = ratio(height, band.height(), pts.height(), "height")?;
+    Ok(if keep_aspect {
+        let f = match (rw, rh) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(a), None) | (None, Some(a)) => a,
+            (None, None) => 1.0,
+        };
+        (f, f)
+    } else {
+        (rw.unwrap_or(1.0), rh.unwrap_or(1.0))
+    })
+}
+
 /// True if scaling the points of the bridge `o` by `fx` across and `fy`
 /// down (its local axes, about their box centre) moves one of them.
 pub(crate) fn scale_moves(o: &Object, fx: f64, fy: f64) -> bool {
@@ -248,6 +304,11 @@ pub struct SetBridgeParams {
 }
 
 fn run_set(s: &mut Session, p: SetBridgeParams, _: Origin) -> Result<Value, CommandError> {
+    if p.width_mm.is_none() && p.points_mm.is_none() {
+        return Err(CommandError::InvalidParams(
+            "give width_mm or points_mm".into(),
+        ));
+    }
     let given = resolve_ids(s, &p.ids)?;
     let knife = knife_of(s);
     let seed = s.doc().cached_cut_geometry();
@@ -324,5 +385,5 @@ command!(
     mutates: true,
     params: SetBridgeParams,
     run: run_set,
-    description: "Changes bridges (see object.add_bridge), in one undo step: width_mm (0.5 to 20) for every bridge in ids, and points_mm (the new points of the line on the mat, [x, y] in mm each, 2 to 32 of them) for one bridge. ids: bridges or groups (a group stands for every object in it); an empty list means the current selection; objects among them that are not bridges are passed by. Linked copies (see object.copies) share the points and the width and change too, each in its own place. The changed bridges count as made by hand from then on (auto false), so Auto bridges never replaces them, and their hosts are found again. Refused: no bridge among the ids (\"Only bridges have a bridge width. Select a bridge.\"), points for more than one bridge (\"Points can be set for one bridge at a time.\"), fewer than 2 or more than 32 points, a point that is not a number, and a width out of range. Returns {ids: [the bridges named], hosts: {id: [id]} (the objects each changed bridge holds now, its linked copies included)}.",
+    description: "Changes bridges (see object.add_bridge), in one undo step: width_mm (0.5 to 20) for every bridge in ids, and points_mm (the new points of the line on the mat, [x, y] in mm each, 2 to 32 of them) for one bridge. ids: bridges or groups (a group stands for every object in it); an empty list means the current selection; objects among them that are not bridges are passed by. Linked copies (see object.copies) share the points and the width and change too, each in its own place. The changed bridges count as made by hand from then on (auto false), so Auto bridges never replaces them, and their hosts are found again. Refused: no bridge among the ids (\"Only bridges have a bridge width. Select a bridge.\"), points for more than one bridge (\"Points can be set for one bridge at a time.\"), fewer than 2 or more than 32 points, a point that is not a number, a width out of range, and neither width_mm nor points_mm given. Returns {ids: [the bridges named], hosts: {id: [id]} (the objects each changed bridge holds now, its linked copies included)}.",
 );

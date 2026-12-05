@@ -2188,6 +2188,9 @@ fn scale_one(
     lib: &flatcraft_import::text::library::FontLibrary,
 ) -> Result<(), CommandError> {
     let o = object_mut(doc, id)?;
+    if o.bridge.is_some() {
+        return scale_bridge(o, (factor, width, height), keep_aspect, alone);
+    }
     let is_text = o.text.is_some();
     {
         let ratio =
@@ -2217,31 +2220,6 @@ fn scale_one(
                 (rw.unwrap_or(1.0), rh.unwrap_or(1.0))
             }
         };
-        if o.bridge.is_some() {
-            // Its points scale, in its own axes; its scale stays 1.
-            let (lx, ly) = if fx == fy {
-                (fx, fy)
-            } else {
-                match odd_quarter(o.transform.rotation_deg) {
-                    Some(true) => (fy, fx),
-                    Some(false) => (fx, fy),
-                    None => {
-                        return Err(CommandError::InvalidParams(format!(
-                            "object {} is rotated by {} degrees; width and height can only be set separately at multiples of 90 degrees. Use keep_aspect or a factor",
-                            id.0, o.transform.rotation_deg
-                        )));
-                    }
-                }
-            };
-            if !super::bridge::scale_moves(o, lx, ly) {
-                if alone && (lx != 1.0 || ly != 1.0) {
-                    return Err(CommandError::Refused(super::bridge::NO_HEIGHT.into()));
-                }
-                return Ok(());
-            }
-            crate::bridge::object::rescale(o, lx, ly);
-            return Ok(());
-        }
         if fx == fy && is_text {
             return rescale_text(doc, id, fx, lib);
         } else if fx == fy {
@@ -2263,6 +2241,69 @@ fn scale_one(
                 o.transform.scale_y *= fy;
             }
         }
+    }
+    Ok(())
+}
+
+/// Scales the points of the bridge `o` (its scale stays 1, so its width
+/// stays true mm), by `factor`, or so that its placed box gets the width
+/// and height asked. The band reaches past the points by the same margin
+/// whatever their size, so only the points' part of the box scales. A
+/// scale that moves no point is refused with [`super::bridge::NO_HEIGHT`]
+/// when the bridge is scaled `alone`, and changes nothing in a selection.
+fn scale_bridge(
+    o: &mut Object,
+    (factor, width, height): (Option<f64>, Option<f64>, Option<f64>),
+    keep_aspect: bool,
+    alone: bool,
+) -> Result<(), CommandError> {
+    // Screen factors to the bridge's own axes.
+    let local = |o: &Object, fx: f64, fy: f64| -> Result<(f64, f64), CommandError> {
+        if fx == fy {
+            return Ok((fx, fy));
+        }
+        match odd_quarter(o.transform.rotation_deg) {
+            Some(true) => Ok((fy, fx)),
+            Some(false) => Ok((fx, fy)),
+            None => Err(CommandError::InvalidParams(format!(
+                "object {} is rotated by {} degrees; width and height can only be set separately at multiples of 90 degrees. Use keep_aspect or a factor",
+                o.id.0, o.transform.rotation_deg
+            ))),
+        }
+    };
+    let (fx, fy) = match factor {
+        Some(f) => (f, f),
+        None => super::bridge::size_factors(o, width, height, keep_aspect)?,
+    };
+    let (lx, ly) = local(o, fx, fy)?;
+    if !super::bridge::scale_moves(o, lx, ly) {
+        // A size asked that differs from the one it has, on an axis the
+        // points do not span (the height of a horizontal bridge).
+        let band = super::bridge::placed_boxes(o).map(|(b, _)| b);
+        let differs = |t: Option<f64>, have: Option<f64>| {
+            t.zip(have).is_some_and(|(t, h)| (t - h).abs() > 1e-9)
+        };
+        let asked = factor.is_some_and(|f| f != 1.0)
+            || differs(width, band.map(|b| b.width()))
+            || differs(height, band.map(|b| b.height()));
+        if alone && asked {
+            return Err(CommandError::Refused(super::bridge::NO_HEIGHT.into()));
+        }
+        return Ok(());
+    }
+    crate::bridge::object::rescale(o, lx, ly);
+    if factor.is_some() {
+        return Ok(());
+    }
+    // Width and height apart turn a slanted segment, which changes how far
+    // the band reaches past the points: a few more steps land on the size.
+    for _ in 0..8 {
+        let (fx, fy) = super::bridge::size_factors(o, width, height, keep_aspect)?;
+        if (fx - 1.0).abs() <= 1e-12 && (fy - 1.0).abs() <= 1e-12 {
+            break;
+        }
+        let (lx, ly) = local(o, fx, fy)?;
+        crate::bridge::object::rescale(o, lx, ly);
     }
     Ok(())
 }

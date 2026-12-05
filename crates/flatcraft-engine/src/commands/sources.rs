@@ -661,8 +661,8 @@ fn run_reload_here(s: &mut Session, p: ReloadParams, _: Origin) -> Result<Value,
             .map(|o| o.id)
             .collect()
     } else {
-        // A group id reloads every object of the group; an outline or a
-        // text in it is passed by, a named one refused.
+        // A group id reloads every object of the group; an outline, a
+        // text or a bridge in it is passed by, a named one refused.
         let named: Vec<ObjectId> = p.ids.iter().map(|i| ObjectId(*i)).collect();
         refuse_outline_file(s, &named)?;
         refuse_text_file(s, &named)?;
@@ -671,7 +671,12 @@ fn run_reload_here(s: &mut Session, p: ReloadParams, _: Origin) -> Result<Value,
         refuse_pattern_file(s, &ids)?;
         let doc = &s.doc().document;
         ids.into_iter()
-            .filter(|id| !linked(doc, *id) && doc.get(*id).is_none_or(|o| o.text.is_none()))
+            .filter(|id| {
+                !linked(doc, *id)
+                    && doc
+                        .get(*id)
+                        .is_none_or(|o| o.text.is_none() && o.bridge.is_none())
+            })
             .collect()
     };
     let (mut reloaded, mut unchanged, mut missing, mut failed) = (vec![], vec![], vec![], vec![]);

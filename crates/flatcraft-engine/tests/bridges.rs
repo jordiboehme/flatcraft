@@ -1177,7 +1177,7 @@ fn the_height_of_a_straight_bridge_is_refused() {
         json!({ "ids": [b], "width_mm": 22.0, "keep_aspect": false }),
     );
     let p = placed(&s, b);
-    assert!(p[1][0] - p[0][0] > 15.0, "{p:?}");
+    assert!((p[1][0] - p[0][0] - 20.0).abs() <= 1e-9, "{p:?}");
 }
 
 #[test]
@@ -1304,4 +1304,80 @@ fn a_damaged_bridge_is_removed_on_open() {
     let doc = &s2.doc().document;
     assert!(doc.get(ObjectId(b)).is_none());
     assert!(doc.get(ObjectId(o)).is_some());
+}
+
+/// A bridge's points, the scale asked, and the width and height it must
+/// get.
+type Case<'a> = (&'a [[f64; 2]], Value, Option<f64>, Option<f64>);
+
+#[test]
+fn a_size_asked_of_a_bridge_is_the_size_it_gets() {
+    let d = dirs();
+    let mut s = session(&d);
+    let size = |s: &mut Session, id: u64| {
+        let b = &state_of(s, id)["bounds_mm"];
+        (
+            b["x1"].as_f64().unwrap() - b["x0"].as_f64().unwrap(),
+            b["y1"].as_f64().unwrap() - b["y0"].as_f64().unwrap(),
+        )
+    };
+    let cases: [Case; 5] = [
+        // Slanted, the same both ways.
+        (
+            &[[40.0, 40.0], [50.0, 50.0]],
+            json!({ "width_mm": 22.0 }),
+            Some(22.0),
+            None,
+        ),
+        // Slanted, the width alone.
+        (
+            &[[40.0, 40.0], [50.0, 50.0]],
+            json!({ "width_mm": 22.0, "keep_aspect": false }),
+            Some(22.0),
+            None,
+        ),
+        // Bent, the height.
+        (
+            &[[40.0, 40.0], [50.0, 40.0], [50.0, 50.0]],
+            json!({ "height_mm": 30.0 }),
+            None,
+            Some(30.0),
+        ),
+        // Straight across, its length.
+        (
+            &[[46.0, 60.0], [56.0, 60.0]],
+            json!({ "width_mm": 22.0, "keep_aspect": false }),
+            Some(22.0),
+            None,
+        ),
+        // Straight down, its length.
+        (
+            &[[60.0, 40.0], [60.0, 55.0]],
+            json!({ "height_mm": 7.0 }),
+            None,
+            Some(7.0),
+        ),
+    ];
+    for (points, mut params, w, h) in cases {
+        let b = add_bridge(&mut s, points, 2.0);
+        params["ids"] = json!([b]);
+        run(&mut s, "object.scale", params.clone());
+        let (gw, gh) = size(&mut s, b);
+        if let Some(w) = w {
+            assert!((gw - w).abs() <= 1e-6, "{params}: width {gw}");
+        }
+        if let Some(h) = h {
+            assert!((gh - h).abs() <= 1e-6, "{params}: height {gh}");
+        }
+        let o = s.doc().document.get(ObjectId(b)).unwrap();
+        assert_eq!(o.bridge.as_ref().unwrap().width_mm, 2.0);
+    }
+    // A size the band's own width already takes is refused.
+    let b = add_bridge(&mut s, &[[40.0, 80.0], [50.0, 90.0]], 2.0);
+    let e = fails(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [b], "width_mm": 1.0 }),
+    );
+    assert!(matches!(e, CommandError::InvalidParams(_)), "{e:?}");
 }
