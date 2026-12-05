@@ -297,8 +297,9 @@ pub struct CutGeometry {
     /// bridge reads what is kept of the objects under it.
     bridged: bool,
     /// The waste of the cut before any bridge, worked out the first time
-    /// it is asked for (see [`CutGeometry::waste_now`]).
-    waste: Arc<std::sync::OnceLock<Arc<crate::bridge::span::Waste>>>,
+    /// it is asked for (see [`CutGeometry::waste_now`]), with the flags of
+    /// the objects it was worked out for.
+    waste: Arc<std::sync::OnceLock<(Vec<Flags>, Arc<crate::bridge::span::Waste>)>>,
 }
 
 impl CutGeometry {
@@ -354,11 +355,23 @@ impl CutGeometry {
     /// The waste of this cut before any bridge, built from its pieces the
     /// first time it is asked for, then kept. `objects` are the objects it
     /// was built from. The bridge layer fills it before it changes a
-    /// piece, so it is always the waste of the unbridged cut.
+    /// piece, so it is always the waste of the unbridged cut. Without a
+    /// bridge or a cross-object mode this geometry also serves objects
+    /// whose visibility, cut flag or keep mode changed since; their waste
+    /// is worked out afresh and not kept.
     pub fn waste_now(&self, objects: &[JobObject]) -> Arc<crate::bridge::span::Waste> {
-        self.waste
-            .get_or_init(|| Arc::new(crate::bridge::span::Waste::of(objects, self)))
-            .clone()
+        let flags: Vec<Flags> = objects.iter().map(Flags::of).collect();
+        let (kept_for, waste) = self.waste.get_or_init(|| {
+            (
+                flags.clone(),
+                Arc::new(crate::bridge::span::Waste::of(objects, self)),
+            )
+        });
+        if *kept_for == flags {
+            waste.clone()
+        } else {
+            Arc::new(crate::bridge::span::Waste::of(objects, self))
+        }
     }
 
     /// The keep mode object `id` was built with, `None` for an unknown id.

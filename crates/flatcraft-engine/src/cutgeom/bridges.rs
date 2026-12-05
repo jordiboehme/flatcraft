@@ -63,9 +63,10 @@ pub(super) fn apply(
             return false;
         }
         let width = o.bridge.as_ref().map_or(0.0, |b| b.key.width_mm);
-        let band = span::band(&placed_points_of(o), width);
+        let points = placed_points_of(o);
+        let band = span::band(&points, width);
         let spans = if o.cut_enabled {
-            span::spans(&band, width, &waste)
+            span::spans(&points, &band, width, &waste)
         } else {
             Vec::new()
         };
@@ -224,14 +225,41 @@ impl Work {
         self.changed = span::overlay(&flat(&self.changed), extra, OverlayRule::Union);
     }
 
-    /// Every shape it has now.
-    fn shapes_now(&self) -> Vec<Shape> {
-        self.clusters
-            .iter()
-            .filter(|c| c.live)
-            .flat_map(|c| c.shapes.iter().cloned())
-            .chain(self.changed.iter().cloned())
-            .collect()
+    /// The shapes it has now that `region` overlaps: whole groups of
+    /// shapes, and changed shapes.
+    fn touching(&self, region: &[Contour]) -> Vec<Shape> {
+        let mut out: Vec<Shape> = Vec::new();
+        for c in self.clusters.iter().filter(|c| c.live) {
+            if span::overlaps(&flat(&c.shapes), region) {
+                out.extend(c.shapes.iter().cloned());
+            }
+        }
+        out.extend(
+            self.changed
+                .iter()
+                .filter(|s| span::overlaps(s, region))
+                .cloned(),
+        );
+        out
+    }
+
+    /// Takes the shapes of [`Work::touching`] away: their pieces are
+    /// replaced, and they give no ring here any more.
+    fn take_touching(&mut self, region: &[Contour]) {
+        self.touched = true;
+        for c in self.clusters.iter_mut().filter(|c| c.live) {
+            if span::overlaps(&flat(&c.shapes), region) {
+                c.live = false;
+                c.shapes.clear();
+                self.replaced.extend(c.pieces.iter().copied());
+            }
+        }
+        self.changed.retain(|s| !span::overlaps(s, region));
+    }
+
+    /// True if it has no shape left.
+    fn is_empty(&self) -> bool {
+        self.changed.is_empty() && self.clusters.iter().all(|c| !c.live)
     }
 
     /// Every shape it has now, all of them changed from here on.
@@ -315,7 +343,7 @@ impl State<'_> {
         if area.is_empty() {
             return;
         }
-        self.zones.extend(grown);
+        self.zones.extend(grown.iter().cloned());
         let mut pieces: Vec<ObjectId> = Vec::new();
         for o in &s.owners {
             if let Owner::Piece(id) = o {
@@ -347,7 +375,12 @@ impl State<'_> {
             let mut cut = area;
             let mut into: Vec<(ObjectId, ObjectId)> = Vec::new();
             for &p in &pieces {
-                let held = flat(&self.work(p).shapes_now());
+                // Only the shapes the span touches go into the sheet; the
+                // object's other shapes stay its own.
+                let held = flat(&self.work(p).touching(&grown));
+                if held.is_empty() {
+                    continue;
+                }
                 let around: Vec<ObjectId> = s
                     .stencils
                     .iter()
@@ -361,9 +394,12 @@ impl State<'_> {
                     .collect();
                 // A piece that lies in no stencil stays a piece.
                 if let Some(&t) = around.first() {
-                    self.work(p).take_all();
+                    let w = self.work(p);
+                    w.take_touching(&grown);
                     cut.extend(held);
-                    into.push((p, t));
+                    if w.is_empty() {
+                        into.push((p, t));
+                    }
                 }
             }
             for &t in &s.stencils {

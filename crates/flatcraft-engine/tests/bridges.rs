@@ -616,3 +616,80 @@ fn a_weld_into_a_weld_leaves_no_chain() {
     assert_eq!(c.merged_into.get(&ObjectId(m)), Some(&ObjectId(r)));
     assert_eq!(closed_rings(&c, r), 1);
 }
+
+#[test]
+fn a_mixed_span_keeps_the_other_shapes_of_the_piece() {
+    let d = dirs();
+    let mut s = session(&d);
+    let frame = place(&mut s, FRAME, 40.0, 40.0, "stencil");
+    // One object: a square in the frame's stroke, one on the open sheet.
+    let two = place(
+        &mut s,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="74mm" height="4mm" viewBox="0 0 74 4"><path d="M0 0H4V4H0Z M70 0H74V4H70Z"/></svg>"#,
+        43.0,
+        68.0,
+        "pieces",
+    );
+    assert_eq!(closed_rings(&cut(&s), two), 2);
+    let b = add_bridge(&mut s, &[[45.0, 70.0], [35.0, 70.0]], 2.0);
+    let c = cut(&s);
+    assert_eq!(layer(&c).spans_used(ObjectId(b)), 1);
+    assert_eq!(c.merged_into.get(&ObjectId(two)), None);
+    assert_eq!(closed_rings(&c, two), 1, "the square on the sheet");
+    let left = c
+        .pieces(ObjectId(two))
+        .iter()
+        .map(|p| p.path.bounding_box())
+        .next()
+        .unwrap();
+    assert!(left.x0 > 110.0, "{left:?}");
+    assert!(kept_at(&s, (45.0, 70.0)), "the first square, now sheet");
+    assert!(kept_at(&s, (41.0, 70.0)), "the span");
+    let _ = frame;
+}
+
+#[test]
+fn a_band_that_grazes_a_corner_leaves_no_tail() {
+    let d = dirs();
+    let mut s = session(&d);
+    place(&mut s, SQUARE, 40.0, 60.0, "pieces");
+    place(&mut s, SQUARE, 50.0, 60.0, "pieces");
+    // Along the bottom edge of both squares, on past the second.
+    let b = add_bridge(&mut s, &[[42.0, 64.0], [60.0, 64.0]], 2.0);
+    assert_eq!(spans_used(&s, b), 1);
+    assert!(kept_at(&s, (47.0, 63.5)), "between the squares");
+    assert!(!kept_at(&s, (57.0, 64.5)), "no tail past the second square");
+    assert!(!kept_at(&s, (54.5, 64.5)), "no tail past the contact");
+}
+
+#[test]
+fn a_band_across_a_small_dot_joins_only_up_to_it() {
+    let d = dirs();
+    let mut s = session(&d);
+    place(&mut s, FRAME, 40.0, 40.0, "pieces");
+    let dot = r#"<svg xmlns="http://www.w3.org/2000/svg" width="1mm" height="1mm" viewBox="0 0 1 1"><path d="M0 0H1V1H0Z"/></svg>"#;
+    place(&mut s, dot, 120.0, 69.5, "pieces");
+    // 4 mm wide, from the frame's right side over the 1 mm dot and on.
+    let b = add_bridge(&mut s, &[[95.0, 70.0], [126.0, 70.0]], 4.0);
+    assert_eq!(spans_used(&s, b), 1);
+    assert!(kept_at(&s, (110.0, 70.0)), "between the frame and the dot");
+    assert!(!kept_at(&s, (123.0, 70.0)), "no tail past the dot");
+}
+
+#[test]
+fn a_weld_inside_a_stencil_does_not_hold_the_stencil() {
+    let d = dirs();
+    let mut s = session(&d);
+    let frame = place(&mut s, FRAME, 40.0, 40.0, "stencil");
+    // Two Pieces squares in the frame's stroke, bridged to each other.
+    let a = place(&mut s, SQUARE, 42.0, 55.0, "pieces");
+    let b2 = place(&mut s, SQUARE, 42.0, 65.0, "pieces");
+    let b = add_bridge(&mut s, &[[44.0, 57.0], [44.0, 67.0]], 2.0);
+    let c = cut(&s);
+    assert_eq!(layer(&c).spans_used(ObjectId(b)), 1);
+    assert_eq!(
+        layer(&c).hosts_of(ObjectId(b)),
+        vec![ObjectId(a), ObjectId(b2)],
+        "the frame {frame} is no host"
+    );
+}

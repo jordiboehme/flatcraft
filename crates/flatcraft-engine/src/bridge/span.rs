@@ -438,10 +438,13 @@ pub struct Span {
     pub held: Vec<(usize, ObjectId)>,
 }
 
-/// The spans of `band` (a placed band, see [`band`]) `width_mm` wide over
-/// `waste`. A span is used when it touches kept material in two or more
-/// stretches, each at least `min(0.5, width / 2)` mm long.
-pub fn spans(band: &[Contour], width_mm: f64, waste: &Waste) -> Vec<Span> {
+/// The spans of the bridge through the placed `points`, whose band (see
+/// [`band`]) is `band`, `width_mm` wide, over `waste`. A span is used when
+/// it touches kept material in two or more stretches, each at least
+/// `min(0.5, width / 2)` mm long. A used span is trimmed to the part of
+/// the band between its outermost stretches along the line, so it never
+/// leaves a stub past a piece it only partly covers.
+pub fn spans(points: &[[f64; 2]], band: &[Contour], width_mm: f64, waste: &Waste) -> Vec<Span> {
     let Some(b) = contours_box(band) else {
         return Vec::new();
     };
@@ -480,6 +483,7 @@ pub fn spans(band: &[Contour], width_mm: f64, waste: &Waste) -> Vec<Span> {
         };
         let mut owners = Vec::new();
         let mut touches = Vec::new();
+        let mut contacts: Vec<Contour> = Vec::new();
         let mut on: Vec<usize> = Vec::new();
         for (i, (owner, cb)) in near.comps.iter().enumerate() {
             if !boxes_meet(gb, *cb) {
@@ -490,6 +494,7 @@ pub fn spans(band: &[Contour], width_mm: f64, waste: &Waste) -> Vec<Span> {
                     continue;
                 }
                 touches.push(i);
+                contacts.extend(t.iter().cloned());
                 match owner {
                     Owner::Sheet => {
                         if !owners.contains(&Owner::Sheet) {
@@ -548,12 +553,20 @@ pub fn spans(band: &[Contour], width_mm: f64, waste: &Waste) -> Vec<Span> {
         let mut held: Vec<(usize, ObjectId)> = Vec::new();
         if used {
             held.extend(on.iter().map(|&k| (k, waste.order[k])));
-            held.extend(stencils.iter().copied());
+            // The stencils hold on only where the span reaches the sheet.
+            if sheet {
+                held.extend(stencils.iter().copied());
+            }
             held.sort_unstable_by_key(|(k, _)| *k);
             held.dedup();
         }
+        let area = if used {
+            trimmed(s, &contacts, points, width_mm)
+        } else {
+            s
+        };
         out.push(Span {
-            area: s,
+            area,
             used,
             owners,
             touches,
@@ -565,8 +578,82 @@ pub fn spans(band: &[Contour], width_mm: f64, waste: &Waste) -> Vec<Span> {
     out
 }
 
-/// The objects the used `spans` hold: their Piece owners and the Stencil
-/// objects they overlap, in document order, each once.
+/// The part of the span `area` between its outermost `contacts` along the
+/// line through `points`: the band from there to there, butt ended.
+fn trimmed(
+    area: Vec<Contour>,
+    contacts: &[Contour],
+    points: &[[f64; 2]],
+    width_mm: f64,
+) -> Vec<Contour> {
+    let along: Vec<f64> = contacts
+        .iter()
+        .flatten()
+        .filter_map(|p| along_line(points, *p))
+        .collect();
+    let (Some(t0), Some(t1)) = (
+        along.iter().copied().reduce(f64::min),
+        along.iter().copied().reduce(f64::max),
+    ) else {
+        return area;
+    };
+    if t1 - t0 <= 1e-9 {
+        return area;
+    }
+    let slab = band(&sub_line(points, t0, t1), width_mm);
+    let out = flat(&overlay(&area, &slab, OverlayRule::Intersect));
+    if out.is_empty() { area } else { out }
+}
+
+/// How far along the line through `points` the point nearest to `p`
+/// lies, mm.
+fn along_line(points: &[[f64; 2]], p: [f64; 2]) -> Option<f64> {
+    let mut start = 0.0;
+    let mut best: Option<(f64, f64)> = None;
+    for w in points.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len = dx.hypot(dy);
+        let t = if len > 0.0 {
+            (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / (len * len)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let d = (p[0] - a[0] - dx * t).hypot(p[1] - a[1] - dy * t);
+        if best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, start + t * len));
+        }
+        start += len;
+    }
+    best.map(|(_, s)| s)
+}
+
+/// The part of the line through `points` from `t0` to `t1` mm along it.
+fn sub_line(points: &[[f64; 2]], t0: f64, t1: f64) -> Vec<[f64; 2]> {
+    let at =
+        |a: [f64; 2], b: [f64; 2], f: f64| [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f];
+    let mut out = Vec::new();
+    let mut start = 0.0;
+    for w in points.windows(2) {
+        let len = (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+        let end = start + len;
+        if len > 0.0 && end >= t0 && start <= t1 {
+            let f0 = ((t0 - start) / len).clamp(0.0, 1.0);
+            let f1 = ((t1 - start) / len).clamp(0.0, 1.0);
+            let p0 = at(w[0], w[1], f0);
+            if out.last() != Some(&p0) {
+                out.push(p0);
+            }
+            out.push(at(w[0], w[1], f1));
+        }
+        start = end;
+    }
+    out
+}
+
+/// The objects the used `spans` hold: their Piece owners, and the Stencil
+/// objects they overlap where they reach the sheet, in document order,
+/// each once.
 pub fn hosts(spans: &[Span]) -> Vec<ObjectId> {
     let mut held: Vec<(usize, ObjectId)> = spans.iter().flat_map(|s| s.held.clone()).collect();
     held.sort_unstable_by_key(|(k, _)| *k);
@@ -864,7 +951,8 @@ pub(crate) mod tests {
         let (objects, cut) = built(&d);
         let waste = Waste::of(&objects, &cut);
         NEAR_OBJECTS.with(|n| n.set(0));
-        let spans = spans(&band(&[[47.0, 60.0], [57.0, 60.0]], 2.0), 2.0, &waste);
+        let line = [[47.0, 60.0], [57.0, 60.0]];
+        let spans = spans(&line, &band(&line, 2.0), 2.0, &waste);
         assert!(NEAR_OBJECTS.with(|n| n.get()) <= 3);
         assert_eq!(spans.iter().filter(|s| s.used).count(), 1);
         // The whole layer, from a cut that already holds every letter.
@@ -874,6 +962,31 @@ pub(crate) mod tests {
         let bridged = objects_cut_geometry(&objects, 0.01, 0.125, Some(&cut));
         assert!(NEAR_OBJECTS.with(|n| n.get()) <= 3);
         assert_eq!(bridged.bridges.as_ref().unwrap().spans_used(b), 1);
+    }
+
+    #[test]
+    fn the_waste_follows_keep_and_visibility() {
+        let mut d = doc();
+        let o = o_at(&mut d, 10.0, 10.0, KeepMode::Stencil);
+        let (objects, cut) = built(&d);
+        assert_eq!(
+            cut.waste_now(&objects).per_object[&o].keep,
+            KeepMode::Stencil
+        );
+        // No bridge and no cross-object mode: the same geometry comes
+        // back, and its waste must still follow the keep mode.
+        d.get_mut(o).unwrap().keep = KeepMode::Pieces;
+        let objects = JobInput::objects_of(&d);
+        let again = objects_cut_geometry(&objects, 0.01, 0.125, Some(&cut));
+        assert!(std::sync::Arc::ptr_eq(&cut, &again));
+        assert_eq!(
+            again.waste_now(&objects).per_object[&o].keep,
+            KeepMode::Pieces
+        );
+        d.get_mut(o).unwrap().visible = false;
+        let objects = JobInput::objects_of(&d);
+        let hidden = objects_cut_geometry(&objects, 0.01, 0.125, Some(&again));
+        assert!(!hidden.waste_now(&objects).per_object[&o].counted);
     }
 
     #[test]
