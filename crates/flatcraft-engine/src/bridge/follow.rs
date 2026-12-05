@@ -27,10 +27,13 @@
 //! are found again before the record whenever an object under the
 //! bridge changed for the cut since `before` (placed, shown, cut or kept
 //! another way, a new shape, added or deleted), so a bridge that starts
-//! to hold a stencil follows it from then on. A host carried along with
-//! its bridge by the same motion changes nothing it holds, so a drag
-//! finds nothing again. Finding them never changes `auto`: a change of
-//! the host is no change of the bridge by hand.
+//! to hold a stencil follows it from then on. An object that moved by
+//! the same motion the bridge made with its hosts (a host, or anything
+//! dragged along with them) changes nothing it holds, so a drag finds
+//! nothing again. Objects that did not change are not looked at: a
+//! bridge carried onto or off one keeps its hosts until the next change
+//! under it. Finding them never changes `auto`: a change of the host is
+//! no change of the bridge by hand.
 //!
 //! The hosts come from the waste of the cut, which no bridge changes:
 //! when every other object is as in the seed geometry, the seed's waste
@@ -106,7 +109,7 @@ pub fn follow(doc: &mut Document, before: &Document, knife: Knife, seed: Option<
             if let Step::Carry(placement) = step {
                 o.transform = transform_of(placement, o.local_bounds);
             }
-            if rehost || held_may_change(&doc.objects[i], &changed, &left, motion) {
+            if rehost || held_may_change(&doc.objects[i], &changed, motion) {
                 let (objects, waste) =
                     found.get_or_insert_with(|| objects_and_waste(doc, knife, seed.clone()));
                 let hosts = hosts_now(&doc.objects[i], objects, waste);
@@ -250,14 +253,10 @@ fn placed_box(o: &Object) -> Rect {
 }
 
 /// True when what the bridge `o` holds may have changed: an object under
-/// its band changed for the cut, unless it is one of its hosts `hosts`
-/// that only moved by `motion`, the motion the bridge made with them.
-fn held_may_change(
-    o: &Object,
-    changed: &[Changed],
-    hosts: &[ObjectId],
-    motion: Option<Affine>,
-) -> bool {
+/// its band changed for the cut, unless it only moved by `motion`, the
+/// motion the bridge made with its hosts, so that nothing between them
+/// changed.
+fn held_may_change(o: &Object, changed: &[Changed], motion: Option<Affine>) -> bool {
     if changed.is_empty() {
         return false;
     }
@@ -273,11 +272,7 @@ fn held_may_change(
     changed
         .iter()
         .filter(|c| c.boxes.iter().any(touches))
-        .any(|c| {
-            let carried = hosts.contains(&c.id)
-                && matches!((c.moved, motion), (Some(m), Some(d)) if close(m, d));
-            !carried
-        })
+        .any(|c| !matches!((c.moved, motion), (Some(m), Some(d)) if close(m, d)))
 }
 
 /// Where object `o` is placed: local mm to mat mm.
@@ -517,9 +512,29 @@ pub(crate) mod tests {
                 .clone()
         };
         assert_eq!(hosts(&s), vec![ObjectId(o)]);
+        // A guide frame round the O, not cut, that the bridge does not hold.
+        let frame = r#"<svg xmlns="http://www.w3.org/2000/svg" width="40mm" height="40mm" viewBox="0 0 40 40"><rect x="1" y="1" width="38" height="38" fill="none" stroke="black" stroke-width="0.5"/></svg>"#;
+        let f = run(
+            &mut s,
+            "object.import_svg",
+            json!({ "svg": frame, "name": "frame" }),
+        )["id"]
+            .as_u64()
+            .unwrap();
+        run(
+            &mut s,
+            "object.move",
+            json!({ "ids": [f], "x_mm": 40.0, "y_mm": 40.0 }),
+        );
+        run(
+            &mut s,
+            "object.set_cut",
+            json!({ "ids": [f], "cut": false }),
+        );
+        assert_eq!(hosts(&s), vec![ObjectId(o)]);
         s.cut_geometry().unwrap();
         BUILDS.with(|n| n.set(0));
-        for ids in [vec![o], vec![o, b]] {
+        for ids in [vec![o], vec![o, b], vec![o, b, f]] {
             for _ in 0..20 {
                 run(
                     &mut s,
