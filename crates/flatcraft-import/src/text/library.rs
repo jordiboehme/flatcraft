@@ -378,19 +378,32 @@ fn read_face(tier: &Tier, entry: &Entry) -> Option<Face> {
 /// ready with what it loaded. A load that panics leaves only the shipped
 /// faces, so the library never stays loading.
 fn spawn_loader(weak: Weak<Inner>, load: Loader) {
-    std::thread::Builder::new()
+    let worker = weak.clone();
+    let result = std::thread::Builder::new()
         .name("flatcraft-fonts".into())
         .spawn(move || {
-            let rest =
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(load)).unwrap_or_else(|_| {
-                    Tier {
-                        db: Arc::new(Database::new()),
-                        entries: Vec::new(),
-                    }
-                });
-            finish(&weak, rest);
-        })
-        .expect("a thread for the fonts");
+            let rest = std::panic::catch_unwind(std::panic::AssertUnwindSafe(load))
+                .unwrap_or_else(|_| no_rest());
+            finish(&worker, rest);
+        });
+    spawned(&weak, result);
+}
+
+/// After the loader thread was asked for: when the computer gave no
+/// thread, the library is ready with only the shipped faces, as after a
+/// load that panics, so it never stays loading.
+fn spawned(weak: &Weak<Inner>, result: std::io::Result<std::thread::JoinHandle<()>>) {
+    if result.is_err() {
+        finish(weak, no_rest());
+    }
+}
+
+/// No faces beyond the shipped ones.
+fn no_rest() -> Tier {
+    Tier {
+        db: Arc::new(Database::new()),
+        entries: Vec::new(),
+    }
 }
 
 /// Makes the library ready with `rest`.
@@ -467,10 +480,7 @@ fn shipped_families() -> Arc<Vec<Family>> {
 }
 
 fn empty_tier() -> Arc<Tier> {
-    Arc::new(Tier {
-        db: Arc::new(Database::new()),
-        entries: Vec::new(),
-    })
+    Arc::new(no_rest())
 }
 
 fn bytes_tier(extra: Vec<Vec<u8>>) -> Tier {
@@ -936,6 +946,20 @@ mod tests {
             lib.try_find(&FontLibrary::default_font()),
             Lookup::Found(_)
         ));
+    }
+
+    #[test]
+    fn a_thread_that_cannot_start_leaves_the_shipped_faces() {
+        let lib = FontLibrary::with(None, None);
+        assert_eq!(lib.state(), LoadState::Loading);
+        spawned(
+            &Arc::downgrade(&lib.0),
+            Err(std::io::Error::other("no thread")),
+        );
+        assert_eq!(lib.state(), LoadState::Ready);
+        let families = lib.families_now();
+        assert_eq!(families.len(), 1);
+        assert_eq!(families[0].name, "IBM Plex Sans");
     }
 
     #[test]
