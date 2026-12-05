@@ -188,7 +188,6 @@ fn step(
 /// An object that is not a bridge and changed for the cut since the
 /// document before the command.
 struct Changed {
-    id: ObjectId,
     /// Where it was and where it is now, those of the two it has.
     boxes: Vec<Rect>,
     /// Its motion, when nothing but its placement changed.
@@ -209,14 +208,12 @@ fn changed_since(before: &Document, doc: &Document) -> Vec<Changed> {
     for o in doc.objects.iter().filter(|o| o.bridge.is_none()) {
         match was.get(&o.id) {
             None => out.push(Changed {
-                id: o.id,
                 boxes: vec![placed_box(o)],
                 moved: None,
             }),
             Some(w) if !same_for_cut(w, o) || w.transform != o.transform => {
                 let only_moved = same_for_cut(w, o);
                 out.push(Changed {
-                    id: o.id,
                     boxes: vec![placed_box(w), placed_box(o)],
                     moved: only_moved.then(|| placement(o) * placement(w).inverse()),
                 });
@@ -227,7 +224,6 @@ fn changed_since(before: &Document, doc: &Document) -> Vec<Changed> {
     for w in was.values() {
         if doc.get(w.id).is_none() {
             out.push(Changed {
-                id: w.id,
                 boxes: vec![placed_box(w)],
                 moved: None,
             });
