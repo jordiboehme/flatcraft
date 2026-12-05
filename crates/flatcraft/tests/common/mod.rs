@@ -182,8 +182,10 @@ pub fn settle(h: &mut AppHarness) {
 /// The workers that still run, by name: the source check, the shape
 /// worker, the Cut plan, the simulation, the kept mask, a long command,
 /// the object inspector's hints, the canvas's cut geometry, the stencil
-/// check, the Offset card's preview, the bridge preview and Home's pictures. Each one asks for a frame when it ends, and
-/// the window takes its result on every frame, whatever workspace shows.
+/// check, the Offset card's preview, the bridge preview, Home's pictures
+/// and the clipboard worker. Each one asks for a frame when it ends (the
+/// clipboard worker not for a look that found the same), and the window
+/// takes its result on every frame, whatever workspace shows.
 pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
     [
         ("source check", app.source_check_job.is_some()),
@@ -209,7 +211,8 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
 /// The workers whose results land in the window (the plan, the
 /// simulation, the kept mask, a long command, the hints, the canvas's cut
 /// geometry, the stencil check, the Offset card's preview, the bridge
-/// preview): a test waits for them before it reads what they change.
+/// preview, the clipboard worker): a test waits for them before it reads
+/// what they change.
 pub fn landing(app: &FlatCraftApp) -> bool {
     app.ui.cut.planning()
         || app.ui.cut.sim.busy()
