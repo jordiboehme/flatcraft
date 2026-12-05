@@ -1,6 +1,6 @@
 //! Reads the print resolution a raster file declares.
 
-const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+pub(crate) const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
 
 /// Dots per inch from the PNG `pHYs` chunk (unit metre), the JPEG JFIF APP0
 /// density (unit 1 = dpi, 2 = dpcm) or the TIFF XResolution (ResolutionUnit
@@ -94,7 +94,8 @@ fn tiff_dpi(bytes: &[u8]) -> Option<f64> {
 /// The PNG with its resolution set to `dpi`: one `pHYs` chunk with
 /// `round(dpi / 0.0254)` pixels per metre in x and y. An existing `pHYs` is
 /// replaced where it is; otherwise the chunk goes right before the first
-/// `IDAT`. All other chunks are copied as they are. `None` for bytes that
+/// `IDAT`. All other chunks are copied as they are; bytes after `IEND` are
+/// left out. `None` for bytes that
 /// are not a well-formed PNG, or a `dpi` that is not a positive number.
 pub fn with_png_dpi(png: &[u8], dpi: f64) -> Option<Vec<u8>> {
     if !png.starts_with(&PNG_SIGNATURE) || !(dpi.is_finite() && dpi > 0.0) {
@@ -135,6 +136,10 @@ pub fn with_png_dpi(png: &[u8], dpi: f64) -> Option<Vec<u8>> {
                     written = true;
                 }
                 out.extend(chunk);
+                // Bytes after the end chunk are not part of the PNG.
+                if kind == b"IEND" {
+                    break;
+                }
             }
         }
         pos = end;
@@ -253,5 +258,18 @@ mod tests {
         assert_eq!(c, b);
 
         assert_eq!(with_png_dpi(b"not a png", 96.0), None);
+    }
+
+    /// Bytes after IEND (some apps append data) are left out, not refused.
+    #[test]
+    fn with_png_dpi_stops_at_iend() {
+        let mut trailing = PNG_NONE.to_vec();
+        trailing.extend(b"trailing junk");
+        let png = with_png_dpi(&trailing, 96.0).unwrap();
+        assert!((read_dpi(&png).unwrap() - 96.0).abs() < 0.05);
+        assert!(png.ends_with(b"IEND\xae\x42\x60\x82"));
+        let a = image::load_from_memory(&png).unwrap().into_luma8();
+        let b = image::load_from_memory(PNG_NONE).unwrap().into_luma8();
+        assert_eq!(a, b);
     }
 }

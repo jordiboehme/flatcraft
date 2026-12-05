@@ -5,7 +5,7 @@ use std::io::Cursor;
 use image::{DynamicImage, GrayImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits};
 
 use crate::ImportError;
-use crate::dpi::{read_dpi, with_png_dpi};
+use crate::dpi::{PNG_SIGNATURE, read_dpi, with_png_dpi};
 use crate::svg::MAX_INPUT_BYTES;
 use crate::trace::{MIN_PLAUSIBLE_DPI, PASTE_DPI};
 
@@ -34,7 +34,7 @@ pub fn pasted_png(bytes: &[u8]) -> Result<(Vec<u8>, f64), ImportError> {
     let (decoder, w, h) = open(bytes)?;
     let declared = read_dpi(bytes).filter(|&d| d >= MIN_PLAUSIBLE_DPI);
     let dpi = declared.unwrap_or(PASTE_DPI);
-    let png = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+    let png = if bytes.starts_with(&PNG_SIGNATURE) {
         if declared.is_some() {
             return Ok((bytes.to_vec(), dpi));
         }

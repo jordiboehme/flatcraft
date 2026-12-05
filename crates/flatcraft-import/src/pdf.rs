@@ -60,8 +60,13 @@ fn load_error(e: &LoadPdfError) -> &'static str {
 /// reads as px). The page is in points, so the first `width` and `height`
 /// get the `pt` unit; the `viewBox` stays and maps points to points.
 fn in_points(svg: String, w: f32, h: f32) -> String {
-    svg.replacen(&format!("width=\"{w}\""), &format!("width=\"{w}pt\""), 1)
-        .replacen(&format!("height=\"{h}\""), &format!("height=\"{h}pt\""), 1)
+    let (width, height) = (format!("width=\"{w}\""), format!("height=\"{h}\""));
+    debug_assert!(
+        svg.contains(&width) && svg.contains(&height),
+        "hayro's root size is not {width} {height}"
+    );
+    svg.replacen(&width, &format!("width=\"{w}pt\""), 1)
+        .replacen(&height, &format!("height=\"{h}pt\""), 1)
 }
 
 #[cfg(test)]
@@ -110,6 +115,8 @@ mod tests {
         assert_eq!(page.pages, 2);
         let svg = crate::svg::import_svg(page.svg.as_bytes(), Default::default()).unwrap();
         assert_eq!(svg.paths.len(), 1);
+        // hayro's page clip holds the square, so it is not "clip ignored".
+        assert!(svg.warnings.is_empty(), "{:?}", svg.warnings);
         let b = flatcraft_core::geometry::bounds(&svg.paths).unwrap();
         for (got, want) in [(b.x0, 30.0), (b.y0, 30.0), (b.x1, 50.0), (b.y1, 50.0)] {
             assert!((got - want).abs() < 0.01, "{b:?}");
