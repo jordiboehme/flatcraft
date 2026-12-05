@@ -1001,20 +1001,25 @@ fn make_something(s: &Session) {
         "object.set_keep",
         json!({ "ids": [headline], "keep": "stencil" }),
     );
-    run(s, "object.auto_bridges", json!({ "ids": [headline] }));
+    // 3 mm bridges, wide enough to see at a glance.
+    run(
+        s,
+        "object.auto_bridges",
+        json!({ "ids": [headline], "width_mm": 3 }),
+    );
     // Two ringed planets with their sparkles, each wearing a 3 mm
     // outline, and a little rocket on its way to them.
     let big = format!(
         "{}{}{}",
-        planet(192.0, 170.0, 31.0, -16.0, 1.4),
-        sparkle(122.0, 126.0, 16.0),
-        sparkle(264.0, 214.0, 12.0)
+        planet(190.0, 160.0, 37.0, -16.0, 1.4),
+        sparkle(126.0, 104.0, 20.0),
+        sparkle(266.0, 206.0, 14.0)
     );
     let outlined_art = [
         import(s, "Ringed planet", &big),
-        import(s, "Little planet", &planet(58.0, 140.0, 14.0, 18.0, 1.4)),
+        import(s, "Little planet", &planet(58.0, 116.0, 16.0, 18.0, 1.4)),
     ];
-    import(s, "Rocket", &rocket(80.0, 190.0, 0.46, 40.0));
+    import(s, "Rocket", &rocket(70.0, 178.0, 0.56, 40.0));
     for id in outlined_art {
         run(
             s,
@@ -1022,12 +1027,29 @@ fn make_something(s: &Session) {
             json!({ "ids": [id], "distance_mm": 3, "cut_original": true }),
         );
     }
-    // The line drawn along the middle of its letters.
+    // The tagline, drawn along the middle of its letters, as wide as the
+    // headline.
     let font = json!({ "family": "IBM Plex Sans", "style": "SemiBold" });
-    run(
+    let tagline = run(
         s,
         "object.text",
-        json!({ "text": CENTRE_LINE, "font": font, "size_mm": 8, "align": "left", "draw": "centre_line", "at": { "x": left, "y": 244 } }),
+        json!({ "text": CENTRE_LINE, "font": font, "size_mm": 10, "align": "left", "draw": "centre_line", "at": { "x": left, "y": 250.5 } }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    let (x0, _, x1, _) = bounds(s, tagline);
+    let size = 10.0 * (right - left) / (x1 - x0);
+    run(
+        s,
+        "object.set_text",
+        json!({ "id": tagline, "size_mm": (size * 10.0).round() / 10.0 }),
+    );
+    // Its first stroke starts on the headline's left edge.
+    let (x0, _, _, _) = bounds(s, tagline);
+    run(
+        s,
+        "object.move",
+        json!({ "ids": [tagline], "dx_mm": left - x0 }),
     );
     // A peel test in the bottom left corner, then a row of stars beside it.
     let test = run(s, "tools.test_patterns", json!({ "preset": "peel_test" }))["id"]
@@ -1036,20 +1058,20 @@ fn make_something(s: &Session) {
     run(
         s,
         "object.move",
-        json!({ "ids": [test], "x_mm": left, "y_mm": 256.0 }),
+        json!({ "ids": [test], "x_mm": left, "y_mm": 266.0 }),
     );
-    let star = import(s, "Star", &star(92.0, 270.0, 8.0));
+    let star = import(s, "Star", &star(92.0, 277.0, 8.0));
     run(
         s,
         "group.auto_copy",
-        json!({ "id": star, "frame": { "x": 84.0, "y": 260.0, "w": right - 84.0, "h": 20.0 }, "layout": "grid", "across": "spread", "spacing_mm": 6.0, "name": "Stars" }),
+        json!({ "id": star, "frame": { "x": 84.0, "y": 267.0, "w": right - 84.0, "h": 20.0 }, "layout": "grid", "across": "spread", "down": "middle", "spacing_mm": 6.0, "name": "Stars" }),
     );
     run(s, "object.select", json!({ "ids": [] }));
 }
 
 /// A retro rocket, nose up before the turn: a body with a round window,
 /// two fins, a nozzle, a flame and three puffs of smoke, each piece
-/// apart from the others. `k` scales it (1 is 133 mm from the nose to
+/// apart from the others. `k` scales it (1 is about 130 mm from the nose to
 /// the end of the flame), `turn` turns it clockwise in degrees about
 /// (cx, cy).
 fn rocket(cx: f64, cy: f64, k: f64, turn: f64) -> String {
@@ -1087,9 +1109,8 @@ fn rocket(cx: f64, cy: f64, k: f64, turn: f64) -> String {
     // The gap between the pieces, in the rocket's own units: at least
     // 1.4 mm on the mat.
     let g = (1.4 / k).max(2.0);
-    // The window: a hole with a pane in it.
+    // The window, a round hole.
     out.push_str(&shape(arc(0.0, -18.0, 7.5, 0.0, TAU)[1..].to_vec()));
-    out.push_str(&shape(arc(0.0, -18.0, 7.5 - g, 0.0, TAU)[1..].to_vec()));
     let nozzle = 35.0 + g;
     for m in [-1.0, 1.0] {
         let fin = vec![
