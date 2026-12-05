@@ -675,6 +675,15 @@ impl Default for Knife {
 pub fn cut_bounds(object: &Object, knife: Knife) -> Option<Rect> {
     #[cfg(test)]
     tests::CUT_BOUNDS_CALLS.with(|n| n.set(n.get() + 1));
+    cut_bounds_in(BOUNDS_MEMO.get_or_init(Default::default), object, knife)
+}
+
+/// [`cut_bounds`] with its boxes kept in `memo`.
+fn cut_bounds_in(
+    memo: &std::sync::Mutex<BoundsMemo>,
+    object: &Object,
+    knife: Knife,
+) -> Option<Rect> {
     if let Some(b) = &object.bridge {
         return crate::bridge::span::band_box(
             &crate::bridge::object::placed_points(object),
@@ -703,7 +712,6 @@ pub fn cut_bounds(object: &Object, knife: Knife) -> Option<Rect> {
         mode: object.cut.mode as u8,
         strokes: object.cut.strokes as u8,
     };
-    let memo = BOUNDS_MEMO.get_or_init(Default::default);
     let found = memo
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -854,13 +862,6 @@ static BOUNDS_MEMO: std::sync::OnceLock<std::sync::Mutex<BoundsMemo>> = std::syn
 
 /// At most this many boxes are kept; the least recently used goes first.
 const BOUNDS_MEMO_SIZE: usize = 256;
-
-#[cfg(test)]
-pub(crate) fn bounds_memo_len() -> usize {
-    BOUNDS_MEMO
-        .get()
-        .map_or(0, |m| m.lock().unwrap().entries.len())
-}
 
 /// [`cut_bounds`] of geometry placed with `affine` and cut with `options`,
 /// worked out every time. The cross-object modes take the box of the
@@ -2850,6 +2851,9 @@ pub(crate) mod tests {
     /// The box memo stays within its size, and never keeps geometry alive.
     #[test]
     fn the_box_memo_is_bounded_and_holds_no_geometry() {
+        // A memo of its own: other tests use the process-wide one meanwhile.
+        let memo = std::sync::Mutex::new(BoundsMemo::default());
+        let len = || memo.lock().unwrap().entries.len();
         let mut objects = Vec::new();
         for k in 0..(BOUNDS_MEMO_SIZE + 60) {
             let x = k as f64;
@@ -2866,21 +2870,17 @@ pub(crate) mod tests {
                 Default::default(),
                 CutOptions::default(),
             );
-            let _ = cut_bounds(&o, Knife::default());
+            let _ = cut_bounds_in(&memo, &o, Knife::default());
             assert_eq!(Arc::strong_count(&o.geometry), 1, "held only weakly");
-            assert!(
-                bounds_memo_len() <= BOUNDS_MEMO_SIZE,
-                "{}",
-                bounds_memo_len()
-            );
+            assert!(len() <= BOUNDS_MEMO_SIZE, "{}", len());
             objects.push(o);
         }
-        assert_eq!(bounds_memo_len(), BOUNDS_MEMO_SIZE);
+        assert_eq!(len(), BOUNDS_MEMO_SIZE);
         // A second ask of a recent box is served from the memo.
         let last = objects.last().unwrap();
         assert_eq!(
-            cut_bounds(last, Knife::default()),
-            cut_bounds(last, Knife::default())
+            cut_bounds_in(&memo, last, Knife::default()),
+            cut_bounds_in(&memo, last, Knife::default())
         );
         // Closed documents leave dead boxes; the next one clears them.
         objects.clear();
@@ -2896,8 +2896,8 @@ pub(crate) mod tests {
             Default::default(),
             CutOptions::default(),
         );
-        let _ = cut_bounds(&o, Knife::default());
-        assert_eq!(bounds_memo_len(), 1);
+        let _ = cut_bounds_in(&memo, &o, Knife::default());
+        assert_eq!(len(), 1);
     }
 
     #[test]
