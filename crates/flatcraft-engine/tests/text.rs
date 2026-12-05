@@ -921,6 +921,39 @@ fn not_a_text_is_refused() {
 }
 
 #[test]
+fn an_emptied_text_saved_and_opened_has_nothing_to_cut_and_stays_editable() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let id = text(&mut s, "Hi", json!({}));
+    // A save in the middle of typing, or an agent that empties a text.
+    set(&mut s, id, json!({ "text": "" }));
+    let path = d.out.path().join("empty.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    // With the font and without it.
+    let d2 = dirs();
+    let mut without = session(&d2);
+    for s in [&mut s, &mut without] {
+        let r = run(s, "project.open", json!({ "path": path }));
+        assert_eq!(
+            r["warnings"],
+            json!(["Text: the file has no visible paths, so nothing will be cut"]),
+            "{r}"
+        );
+        let o = s.doc().document.get(ObjectId(id)).unwrap();
+        assert!(o.geometry.is_empty());
+        assert_eq!(o.local_bounds, kurbo::Rect::ZERO);
+        assert_eq!(o.text.as_ref().unwrap().string, "");
+        run(s, "document.check", json!({}));
+        let p = run(s, "job.preview", json!({}));
+        assert_eq!(p["ready"], false, "{p}");
+    }
+    // With its font it takes words again.
+    set(&mut s, id, json!({ "text": "Ho" }));
+    assert_eq!(words_of(&s, id), "Ho");
+    assert!(!paths_on_mat(&s, id).is_empty());
+}
+
+#[test]
 fn a_change_takes_the_ranges_and_the_next_settings() {
     let d = dirs();
     let mut s = text_session(&d);
