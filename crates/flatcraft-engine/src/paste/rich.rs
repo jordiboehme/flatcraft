@@ -799,7 +799,19 @@ mod tests {
         }
     }
 
+    const CI_SEED: u64 = 0x5eed_f1a7_c4af_7016;
+
+    fn ci_config(cases: u32) -> proptest::test_runner::Config {
+        proptest::test_runner::Config {
+            cases,
+            rng_seed: proptest::test_runner::RngSeed::Fixed(CI_SEED),
+            ..proptest::test_runner::Config::default()
+        }
+    }
+
     proptest::proptest! {
+        #![proptest_config(ci_config(512))]
+
         #[test]
         fn any_text_reads_without_a_panic(s in "[{}\\\\<>/=;:'\"&#a-z0-9 é\n-]{0,80}") {
             let _ = (rtf_facts(&s), html_facts(&s), crate::paste::offer::looks_like_svg(&s));
