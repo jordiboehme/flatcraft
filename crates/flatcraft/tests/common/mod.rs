@@ -202,8 +202,7 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
 /// The workers whose results land in the window (the plan, the
 /// simulation, the kept mask, a long command, the hints, the canvas's cut
 /// geometry, the stencil check, the Offset card's preview, the bridge
-/// preview): a test waits
-/// for them before it reads what they change.
+/// preview): a test waits for them before it reads what they change.
 pub fn landing(app: &FlatCraftApp) -> bool {
     app.ui.cut.planning()
         || app.ui.cut.sim.busy()

@@ -710,13 +710,24 @@ fn edit_menu(inp: &MenuInput) -> Sub {
     };
     let can_select =
         text || (inp.prepare_open() && inp.snap.is_some_and(|s| !s.objects.is_empty()));
+    // Undo drops the last point of a bridge line being drawn, also with
+    // nothing to undo in the document (`bridge_tool::undo_point`).
+    let bridge_line =
+        inp.prepare.bridge_tool.as_ref().is_some_and(|d| {
+            !d.points.is_empty() && inp.snap.is_some_and(|s| s.doc_id == d.doc_id)
+        });
     Sub {
         enabled: true,
         ..sub(
             "edit",
             "Edit",
             vec![
-                item(Cmd::Undo, "Undo", inp.can_undo || text, Accel::of("Undo")),
+                item(
+                    Cmd::Undo,
+                    "Undo",
+                    inp.can_undo || text || bridge_line,
+                    Accel::of("Undo"),
+                ),
                 item(
                     Cmd::Redo,
                     "Redo",

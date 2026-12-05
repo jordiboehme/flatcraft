@@ -508,6 +508,47 @@ fn edit_items_work_for_text_fields() {
 }
 
 #[test]
+fn undo_is_on_while_a_bridge_line_is_drawn() {
+    let (_d, _s, mut h, _) = with_selection(1);
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    let undo_on = |h: &AppHarness| {
+        let a = app(h);
+        let m = MenuModel::build(&MenuInput {
+            workspace: a.ui.workspace,
+            snap: Some(&snap),
+            prepare: &a.ui.prepare,
+            show_debug: false,
+            can_undo: false,
+            can_redo: false,
+            text_focused: false,
+            send_ready: false,
+            selected_ready: false,
+            recent: &[],
+            modal: false,
+        });
+        leaf(&m, &Cmd::Undo).enabled
+    };
+    assert!(!undo_on(&h), "nothing to undo");
+    // The Bridge tool with a line of two points: Undo drops one.
+    app_mut(&mut h).ui.prepare.bridge_tool = Some(flatcraft::ui::bridge_tool::Drawing {
+        doc_id: snap.doc_id,
+        points: vec![kurbo::Point::new(10.0, 10.0), kurbo::Point::new(20.0, 10.0)],
+        press: None,
+    });
+    assert!(undo_on(&h), "a line in progress");
+    app_mut(&mut h)
+        .ui
+        .prepare
+        .bridge_tool
+        .as_mut()
+        .unwrap()
+        .points
+        .clear();
+    assert!(!undo_on(&h), "the tool on, no line");
+}
+
+#[test]
 fn the_edit_menu_cuts_copies_and_pastes_objects_in_prepare() {
     let (_d, s, mut h, ids) = with_selection(1);
     let enabled = |m: &MenuModel| {
