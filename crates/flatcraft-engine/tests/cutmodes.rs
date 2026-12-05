@@ -1255,6 +1255,7 @@ fn objects(doc: &Document) -> Vec<job::JobObject> {
             outline: None,
             shapes: None,
             text: false,
+            bridge: None,
         })
         .collect()
 }

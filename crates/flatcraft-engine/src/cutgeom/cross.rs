@@ -705,7 +705,7 @@ pub(crate) fn visible_alone(
 /// `cover` is left out: the shape in front cuts it. `piece` itself when
 /// nothing of it is covered, so a ring stays closed; otherwise open paths,
 /// joined where they meet. Curves are flattened within `tol / 2`.
-fn clip_piece(piece: &CutPiece, cover: &[Contour], tol: f64) -> (Vec<CutPiece>, bool) {
+pub(super) fn clip_piece(piece: &CutPiece, cover: &[Contour], tol: f64) -> (Vec<CutPiece>, bool) {
     if cover.is_empty() {
         return (vec![piece.clone()], false);
     }
@@ -867,7 +867,8 @@ fn edge_band(contours: &[Contour], half: f64) -> Vec<Contour> {
 /// Boxes sorted into a grid of cells about one box wide, built once, for
 /// asking which boxes meet a box. A box that would cover too many cells,
 /// and a query that would, fall back to a plain walk over the boxes.
-struct BoxGrid {
+#[derive(Debug)]
+pub(crate) struct BoxGrid {
     boxes: Vec<Option<Rect>>,
     cell: f64,
     cells: std::collections::HashMap<(i64, i64), Vec<usize>>,
@@ -878,7 +879,7 @@ struct BoxGrid {
 const MAX_GRID_CELLS: i64 = 4096;
 
 impl BoxGrid {
-    fn new(boxes: Vec<Option<Rect>>) -> Self {
+    pub(crate) fn new(boxes: Vec<Option<Rect>>) -> Self {
         let sides: Vec<f64> = boxes
             .iter()
             .flatten()
@@ -925,7 +926,7 @@ impl BoxGrid {
 
     /// Calls `f` once with the index of every box that meets `b`, in no
     /// particular order.
-    fn query(&self, b: Rect, mut f: impl FnMut(usize)) {
+    pub(crate) fn query(&self, b: Rect, mut f: impl FnMut(usize)) {
         let mut test = |i: usize| {
             #[cfg(test)]
             tests::BOX_TESTS.with(|n| n.set(n.get() + 1));

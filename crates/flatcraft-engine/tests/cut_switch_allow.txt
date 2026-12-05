@@ -49,3 +49,5 @@ flatcraft/src/ui/export_dialog.rs | o.cut_enabled, | 1 | why_nothing calls the e
 flatcraft/src/ui/export_dialog.rs | cut_enabled: true, | 1 | Unit test of why_nothing builds an Exportable that does not fit its Auto-arrange group.
 flatcraft/src/ui/export_dialog.rs | self.visible && !self.cut_enabled && !self.greyed | 1 | Set to Skip cutting by the person, not greyed: the box would export it.
 flatcraft/src/ui/export_dialog.rs | cut_enabled: c, | 1 | Unit test of why_nothing builds an Exportable.
+flatcraft-engine/src/bridge/object.rs | cut_enabled: true, | 1 | Struct literal: a new bridge object starts with its Cut switch on.
+flatcraft-engine/src/bridge/span.rs | o.cut_enabled | 1 | The waste counts the cut objects: reads the derived JobObject value.

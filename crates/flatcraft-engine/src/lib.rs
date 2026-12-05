@@ -4,6 +4,7 @@
 pub mod auto_group;
 #[cfg(feature = "bench")]
 pub mod bench;
+pub mod bridge;
 pub mod calibrate;
 pub mod clipboard;
 pub mod commands;

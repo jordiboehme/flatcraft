@@ -94,7 +94,7 @@ fn for_knife(options: &CutOptions, min_width_mm: f64) -> CutOptions {
 /// A flattened closed contour (or an open polyline), mat mm.
 pub type Contour = Vec<[f64; 2]>;
 
-mod cross;
+pub(crate) mod cross;
 pub use cross::painted_area;
 pub(crate) use cross::{painted, would_weld};
 
