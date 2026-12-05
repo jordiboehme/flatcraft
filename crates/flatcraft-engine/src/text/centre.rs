@@ -490,6 +490,54 @@ mod tests {
     }
 
     #[test]
+    fn junctions_of_curved_waists_stay_on_the_strokes() {
+        // Where two curves meet nearly opposite (the waist of an 8, B, 3
+        // or S), the straight run through a junction is a chord of the
+        // curves: the junction must stay on the middle of the strokes,
+        // never slide towards an edge along it.
+        let face = semibold();
+        let cap = cap_units(&face);
+        for c in ['8', 'B', '3', 'S', '&', 'R', 'K', 'a', 'g', 'x', 'k', 'P'] {
+            let outline = glyph_outline(&face, gid(&face, c)).unwrap();
+            let lines = lines_of(centre_line(&face, gid(&face, c), Trim::Auto, cap));
+            // Where branches meet: a point that is on the lines twice.
+            let all: Vec<[f64; 2]> = lines.iter().flatten().copied().collect();
+            let meets = all
+                .iter()
+                .filter(|p| all.iter().filter(|q| q == p).count() >= 2);
+            for p in meets {
+                let q = Point::new(p[0], p[1]);
+                assert!(outline.winding(q) != 0, "{c}: {p:?} is off the letter");
+                let edge = outline
+                    .segments()
+                    .map(|s| s.nearest(q, 1e-6).distance_sq.sqrt())
+                    .fold(f64::INFINITY, f64::min);
+                // The narrowest chord of the letter through the junction:
+                // on the middle, the edge is half of it away.
+                let narrowest = (0..180)
+                    .map(|k| {
+                        let a = f64::from(k).to_radians();
+                        let d = kurbo::Vec2::new(a.cos(), a.sin()) * 2000.0;
+                        let hit = |to: Point| {
+                            outline
+                                .segments()
+                                .flat_map(|s| s.intersect_line(kurbo::Line::new(q, to)))
+                                .map(|h| h.line_t * 2000.0)
+                                .fold(f64::INFINITY, f64::min)
+                        };
+                        hit(q + d) + hit(q - d)
+                    })
+                    .fold(f64::INFINITY, f64::min);
+                // Plex SemiBold: 0.36 at the worst (the link of the g).
+                assert!(
+                    edge > 0.3 * narrowest,
+                    "{c}: a junction at {p:?} is {edge} from the edge of a {narrowest} stroke"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_sans_l_keeps_its_full_length() {
         // Plex's "l": a stem 128 wide (x 74 to 202) whose bottom left is
         // a round corner of radius 128 about (202, 126), with a foot to

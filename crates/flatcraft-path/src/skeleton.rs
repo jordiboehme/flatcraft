@@ -1200,7 +1200,7 @@ impl Graph {
             junctions,
         };
         if pen {
-            s.straighten_junctions();
+            s.straighten_junctions(&junction_reach);
         }
         s
     }
@@ -1212,8 +1212,12 @@ impl Skeleton {
     /// dot product below -0.9). The junction goes to its foot on the line
     /// through the nearest kept point of each, and every branch ending
     /// there follows. The mean of the junction's pixels lies off that run
-    /// towards the third arm, which bends a stem into a crossbar.
-    fn straighten_junctions(&mut self) {
+    /// towards the third arm, which bends a stem into a crossbar. A
+    /// junction stays where it is when its foot lies farther than its
+    /// `reach` (the pixels around it that say little): where two curves
+    /// meet, the line through their kept points is a chord that passes
+    /// off the stroke.
+    fn straighten_junctions(&mut self, reach: &[f64]) {
         for j in 0..self.junctions.len() {
             let at = self.junctions[j];
             // (branch, at its start, its nearest kept point).
@@ -1258,6 +1262,9 @@ impl Skeleton {
             }
             let t = ((at[0] - p[0]) * dx + (at[1] - p[1]) * dy) / len2;
             let foot = [p[0] + dx * t, p[1] + dy * t];
+            if (foot[0] - at[0]).hypot(foot[1] - at[1]) > reach[j] {
+                continue;
+            }
             self.junctions[j] = foot;
             for &(k, start, _) in &ends {
                 let points = &mut self.branches[k].points;
@@ -1708,6 +1715,39 @@ mod tests {
         assert_eq!(a.junctions.len(), 2);
         assert_eq!(b.junctions.len(), 2);
         assert_ne!(a.junctions, b.junctions);
+    }
+
+    #[test]
+    fn a_junction_moves_onto_its_straight_run_only_within_its_reach() {
+        // Two arms 160 degrees apart, kept only at their far ends (as
+        // after a corner), and a third one down: the line through the
+        // kept points passes 1.74 mm above the junction.
+        let a = 10f64.to_radians();
+        let (dx, dy) = (10.0 * a.cos(), 10.0 * a.sin());
+        let arms = |reach: f64| {
+            let mut s = Skeleton {
+                branches: [[-dx, -dy], [dx, -dy], [0.0, 10.0]]
+                    .iter()
+                    .map(|&tip| Branch {
+                        points: vec![[0.0, 0.0], tip],
+                        start: End::Junction(0),
+                        end: End::Free,
+                    })
+                    .collect(),
+                junctions: vec![[0.0, 0.0]],
+            };
+            s.straighten_junctions(&[reach]);
+            s
+        };
+        // Beyond the reach: the line is a chord off the strokes.
+        let s = arms(0.6);
+        assert_eq!(s.junctions[0], [0.0, 0.0]);
+        assert!(s.branches.iter().all(|b| b.points[0] == [0.0, 0.0]));
+        // Within it: the junction and every branch end move there.
+        let s = arms(2.0);
+        let j = s.junctions[0];
+        assert!(j[0].abs() < 1e-9 && (j[1] + dy).abs() < 1e-9, "{j:?}");
+        assert!(s.branches.iter().all(|b| b.points[0] == j));
     }
 
     #[test]
