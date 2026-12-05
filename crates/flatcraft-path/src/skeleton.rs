@@ -980,6 +980,104 @@ impl Graph {
         legs >= 2 && reach <= STROKE_DISCS * disc && reach + disc - self.length(b) < TIP_CAP * disc
     }
 
+    /// Whether the free arm `k` of junction `n` is a serif (a pen line
+    /// only, which is drawn like a single-line font: serifs go, on
+    /// capitals and lowercase alike). A serif is a short arm (at most
+    /// [`STROKE_DISCS`] depths past the junction) at the end of a long
+    /// stroke, and thinner than the stroke near the junction, by
+    /// [`SERIF_THIN`] at least (the bar of Bebas Neue's "T" is nearly as
+    /// thick as its stem and stays).
+    ///
+    /// The stroke ends there: no arm runs on straight from it (the stem
+    /// of a "t" goes on above its bar), every other arm is short too or
+    /// turns off by more than a right angle, by [`CORNER`] (the foot of an
+    /// "L" and the serif out at its corner: 104 to 112 degrees; the bowls
+    /// of a "3", where its tongue leaves them, 84 degrees), and the stroke
+    /// is no part of a ring (the bowl of a "Q", which its tail crosses).
+    /// A stroke that ends free at its other end too is longer than
+    /// [`SERIF_STEM`] depths (the stem of Arial Black's "T").
+    ///
+    /// The serif leaves the stroke at an obtuse angle, by more than
+    /// [`OBTUSE`] (the flag of a "1" leaves square or folds back along its
+    /// stem), or runs on within 40 degrees from another short arm one
+    /// depth long at least, the other half of a serif across the end of a
+    /// slanted stroke (the top of a "V"; a stub at the corner of a "z" is
+    /// none).
+    fn is_serif(&self, n: usize, k: usize, deg: &[usize], grid: &Raster) -> bool {
+        let b = &self.branches[k];
+        let other = if b.a == n { b.b } else { b.a };
+        if deg[other] != 1 {
+            return false;
+        }
+        let disc = self.disc(n, grid);
+        let arms = self.arms(n, deg, grid);
+        let Some(&(_, dir, reach)) = arms.iter().find(|a| a.0 == k) else {
+            return false;
+        };
+        if reach > STROKE_DISCS * disc {
+            return false;
+        }
+        let dot = |u: [f64; 2], v: [f64; 2]| u[0] * v[0] + u[1] * v[1];
+        let thin = self.depth(k, grid);
+        // The other half of a serif that runs on straight across the
+        // stroke's end.
+        let partner = |l: usize| {
+            arms.iter().any(|o| {
+                o.0 != k
+                    && o.0 != l
+                    && (disc..=STROKE_DISCS * disc).contains(&o.2)
+                    && dot(dir, o.1) < -BENT
+            })
+        };
+        arms.iter().enumerate().any(|(i, l)| {
+            let c = &self.branches[l.0];
+            let far = if c.a == n { c.b } else { c.a };
+            l.0 != k
+                && l.2 > STROKE_DISCS * disc
+                && (deg[far] != 1 || l.2 > SERIF_STEM * disc)
+                && (dot(dir, l.1) < -OBTUSE || partner(l.0))
+                && thin <= SERIF_THIN * self.depth_near(n, l.0, grid)
+                && arms.iter().enumerate().all(|(j, o)| {
+                    j == i
+                        || (dot(l.1, o.1) >= -STRAIGHT
+                            && (o.2 <= STROKE_DISCS * disc || dot(l.1, o.1) < -CORNER))
+                })
+                && c.a != c.b
+                && !self.joined_without(l.0, c.a, c.b, f64::INFINITY)
+        })
+    }
+
+    /// The median depth of branch `k`'s pixels near node `n`: between
+    /// one and [`STROKE_DISCS`] + 1 of the node's depths along it. A long
+    /// stroke may thin out far away (the bowl of a "U").
+    fn depth_near(&self, n: usize, k: usize, grid: &Raster) -> f64 {
+        let b = &self.branches[k];
+        let disc = self.disc(n, grid);
+        let mut chain: Vec<usize> = b.pixels.clone();
+        if b.b == n && b.a != n {
+            chain.reverse();
+        }
+        let mut run = 0.0;
+        let mut d = Vec::new();
+        for (i, &q) in chain.iter().enumerate() {
+            if i > 0 {
+                let (p, r) = (self.at[chain[i - 1]], self.at[q]);
+                run += (r[0] - p[0]).hypot(r[1] - p[1]);
+            }
+            if run > (STROKE_DISCS + 1.0) * disc {
+                break;
+            }
+            if run >= disc {
+                d.push(grid.pixels[q].dist);
+            }
+        }
+        if d.is_empty() {
+            return self.depth(k, grid);
+        }
+        d.sort_by(f64::total_cmp);
+        d[d.len() / 2]
+    }
+
     /// The median depth of branch `k`'s pixels: half its stroke width.
     fn depth(&self, k: usize, grid: &Raster) -> f64 {
         let mut d: Vec<f64> = self.branches[k]
@@ -1214,7 +1312,9 @@ impl Graph {
                     continue;
                 };
                 let len = self.length(b);
-                if len < prune || (beyond && self.reach(at, b, grid) < REACH_SHARE * prune) {
+                if beyond && self.is_serif(at, k, &deg, grid) {
+                    by_node.entry(at).or_default().push((len, k));
+                } else if len < prune || (beyond && self.reach(at, b, grid) < REACH_SHARE * prune) {
                     short[k] = true;
                     spur_at.push((at, len, k));
                 } else if beyond && self.is_tip(at, k, &deg, grid) {
@@ -1778,6 +1878,26 @@ const HAIRLINE: f64 = 0.6;
 /// it may be before it no longer runs across the stroke alone.
 const ACROSS_SLACK: f64 = 3.0;
 
+/// A serif is thinner than the stroke it ends, by this share at least
+/// (see `Graph::is_serif`): Georgia about 0.5, American Typewriter 0.79,
+/// Plex Regular's "I" 0.84; the bar of Bebas Neue's "T" 0.9.
+const SERIF_THIN: f64 = 0.87;
+
+/// A stroke with serifs that ends free at its other end too is longer
+/// than this many depths of the serifs' junction (see `Graph::is_serif`):
+/// the stem of Arial Black's "T" reaches 3.9 below its bar, which stays.
+const SERIF_STEM: f64 = 6.0;
+
+/// Another long arm at a serif's junction turns off the stroke by more
+/// than a right angle: their directions' dot product is below minus this
+/// (see `Graph::is_serif`).
+const CORNER: f64 = 0.05;
+
+/// A serif leaves its stroke at an obtuse angle: their directions' dot
+/// product is below minus this (Georgia, American Typewriter and Plex:
+/// -0.26 to -0.48; the flag of Georgia's "1" -0.02).
+const OBTUSE: f64 = 0.1;
+
 /// A leg of an apex points back from its tip within 60 degrees: their
 /// directions' dot product is below minus this (Futura: 148 to 153
 /// degrees apart).
@@ -2195,6 +2315,36 @@ mod tests {
         let lines = skeleton(&f, &pen_options()).unwrap().joined();
         let (_, hi) = span_at(&lines, 13.0);
         assert!(hi > 6.5, "{hi} {lines:?}");
+    }
+
+    #[test]
+    fn a_pen_line_drops_slab_serifs() {
+        // An "I" stem 2 wide with slab serifs 1 thick standing out 2.5 on
+        // both sides at its top and its foot. A pen line is drawn like a
+        // single-line font: one straight stroke, no serifs.
+        let i = [vec![
+            [1.5, 0.0],
+            [8.5, 0.0],
+            [8.5, 1.0],
+            [6.0, 1.0],
+            [6.0, 19.0],
+            [8.5, 19.0],
+            [8.5, 20.0],
+            [1.5, 20.0],
+            [1.5, 19.0],
+            [4.0, 19.0],
+            [4.0, 1.0],
+            [1.5, 1.0],
+        ]];
+        let lines = skeleton(&i, &pen_options()).unwrap().joined();
+        let (lo, hi) = lines
+            .iter()
+            .flatten()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+                (lo.min(p[0]), hi.max(p[0]))
+            });
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(hi - lo < 1.0, "{lo} {hi} {lines:?}");
     }
 
     #[test]
