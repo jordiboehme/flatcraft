@@ -79,7 +79,7 @@ It's built in the open, one reviewed task at a time. Star the repo if you want t
 
 ![FlatCraft's Prepare workspace in the Light theme. The Layout tab of the ribbon is on top, the Objects list on the left with six gift tags and a traced rocket, the Job panel on the right with plotter, mat, material and cut values. On the 12 x 12 inch mat six gift tags sit in a ring around a rocket that was traced from a PNG. The rocket wears a 3 mm outline; the rocket itself shows greyed out.](docs/images/prepare.png)
 
-*Prepare: six gift tags from a bundled sample and a rocket traced from a PNG, in a 3 mm sticker outline. Bring it in, place it, cut it.*
+*Prepare: six gift tags from a bundled sample and a rocket traced from a PNG, in a 3 mm sticker outline. Load it, place it, cut it.*
 
 ![FlatCraft's Cut workspace in the Light theme. The Cut bar on top has the groups Machine, Material, Cut order, Weeding and Show. On the mat every cut has its order number, a dot where it starts and an arrow for its direction, and dotted lines show the travel. The Cut panel on the right shows the details of the plan and the pink Send to File Output button. A playback bar runs along the bottom.](docs/images/cut.png)
 
