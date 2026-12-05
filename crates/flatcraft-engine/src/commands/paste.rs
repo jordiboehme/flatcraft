@@ -13,12 +13,11 @@ use serde_json::Value;
 use super::clipboard::TOO_FAR;
 use super::object::{
     Anchor, ImportPlace, add_pdf, add_raster, add_svg, bounds_json, import_beside, import_error,
-    report_of,
+    import_only_issues, report_of,
 };
 use super::{arrange_bounds, check_node, command, cutting_area, knife_of, object_mut, translate};
 use crate::auto_group::copies::ONLY_OWN;
 use crate::paste::rich::FontFacts;
-use crate::report::{Issue, Report};
 use crate::session::{CommandError, Origin, Session};
 
 /// The refusal of `data` that is not base64 for a kind that takes bytes.
@@ -105,6 +104,17 @@ fn bytes_of(data: &str) -> Result<Vec<u8>, CommandError> {
     Ok(bytes)
 }
 
+/// The pasted picture `bytes` as the PNG FlatCraft stores, and its dpi.
+/// A PNG over `max` bytes is refused with [`TOO_BIG`]: a project could
+/// not open such a source again.
+fn picture_png(bytes: &[u8], max: u64) -> Result<crate::memo::Png, CommandError> {
+    let png = crate::memo::pasted_png(bytes).map_err(import_error)?;
+    if png.0.len() as u64 > max {
+        return Err(CommandError::InvalidParams(TOO_BIG.into()));
+    }
+    Ok(png)
+}
+
 /// Moves object `id` so that `anchor` of its box lands on `at`. Refused
 /// with [`TOO_FAR`] when it would land too far from the mat.
 fn place_block(
@@ -174,7 +184,7 @@ fn run_paste_data(s: &mut Session, p: PasteDataParams, _: Origin) -> Result<Valu
         PasteKind::Image => {
             let name = "Pasted picture";
             let bytes = bytes_of(&p.data)?;
-            let png = crate::memo::pasted_png(&bytes).map_err(import_error)?;
+            let png = picture_png(&bytes, flatcraft_core::limits::MAX_SOURCE_BYTES)?;
             (
                 name,
                 add_raster(s, name.into(), "pasted.png".into(), png.0.clone())?,
@@ -202,12 +212,7 @@ fn run_paste_data(s: &mut Session, p: PasteDataParams, _: Origin) -> Result<Valu
         join_group(s, id, ObjectId(g))?;
     }
     // What the data had stays; the checks are of the final place.
-    let found: Vec<Issue> = serde_json::from_value::<Report>(out["report"].clone())
-        .map(|r| r.issues)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|i| i.code.import_only())
-        .collect();
+    let found = import_only_issues(&out);
     out["report"] = report_of(s, &[id], found).to_json();
     out["bounds_mm"] = bounds_json(s, id);
     out["name"] = name.into();
@@ -227,5 +232,26 @@ command!(
     mutates: true,
     params: PasteDataParams,
     run: run_paste_data,
-    description: "Pastes data another app copied as a new object in the active document, in one undo step, and selects it. Agents never read the system clipboard; this takes bytes the agent has. kind says what data holds: svg (an SVG document), pdf (a PDF; its first page is used, as object.import does), image (a picture: PNG, JPEG, TIFF, WebP or GIF, traced with the default trace settings as object.import traces it) or text (words for a text object). data is base64 (standard alphabet, with padding) for svg, pdf and image, and the plain words for text; data that is not base64 is refused with \"data must be base64 for svg, pdf and image.\" and more than 50 MB of bytes with \"The pasted data is larger than 50 MB.\" font and plain are only for text: font is the font of the copied words {family, size_pt, bold, italic, mixed}, plain true ignores it. The object lands at true size, and a page position in the data (an SVG's or PDF's place on its page) is ignored: at_mm [x, y] (mm, origin the 0,0 of the grid printed on the mat, y down) is where its box lands, with anchor centre (default: the centre of the box) or top_left (the top-left corner of the box). Without at_mm the box is centred on the centre of the cutting area. A paste that would land more than 1 km from the mat is refused and adds nothing. A picture keeps the dpi written in it when that is at least 10 dpi; a picture without a dpi, or with a smaller one, is 96 dpi (the screen size most apps copy at). Pictures are stored as PNG with that dpi written in, so object.retrace keeps the size; SVG and PDF are stored as they are. The object is named \"Pasted SVG\", \"Pasted PDF\" or \"Pasted picture\" and is not linked to a file, so object.reload and object.relink do not apply to it. group_id puts it into that group (default: the top level); into an Auto-arrange group, the group then arranges it. Pasting into an Auto-copy group is refused with \"An Auto-copy group only holds copies of its own object.\" place: as_in_file (default) keeps it at at_mm; beside then moves it to the free spot of the cutting area nearest to where it landed, as object.import does with place beside (placed_beside true, or false with the no-room line in warnings). Returns what object.import returns for one file {id, bounds_mm: {x0,y0,x1,y1}, warnings: [text], report: {shapes, issues: [issue]}, and for a picture dropped_small, despeckled, threshold_used and size_mm}, plus name (the new object's name); bounds_mm and the report are of the place it landed. The result also has doc_id and document_name (null for a document never saved): the document it landed in.",
+    description: "Pastes data another app copied as a new object in the active document, in one undo step, and selects it. Agents never read the system clipboard; this takes bytes the agent has. kind says what data holds: svg (an SVG document), pdf (a PDF; its first page is used, as object.import does), image (a picture: PNG, JPEG, TIFF, WebP or GIF, traced with the default trace settings as object.import traces it) or text (words for a text object). data is base64 (standard alphabet, with padding) for svg, pdf and image, and the plain words for text; data that is not base64 is refused with \"data must be base64 for svg, pdf and image.\" and more than 50 MB of bytes with \"The pasted data is larger than 50 MB.\" font and plain are only for text: font is the font of the copied words {family, size_pt, bold, italic, mixed}, plain true ignores it. The object lands at true size, and a page position in the data (an SVG's or PDF's place on its page) is ignored: at_mm [x, y] (mm, origin the 0,0 of the grid printed on the mat, y down) is where its box lands, with anchor centre (default: the centre of the box) or top_left (the top-left corner of the box). Without at_mm the box is centred on the centre of the cutting area. A paste that would land more than 1 km from the mat is refused and adds nothing. A picture keeps the dpi written in it when that is at least 10 dpi; a picture without a dpi, or with a smaller one, is 96 dpi (the screen size most apps copy at). Pictures are stored as PNG with that dpi written in, so object.retrace keeps the size; SVG and PDF are stored as they are. The object is named \"Pasted SVG\", \"Pasted PDF\" or \"Pasted picture\" and is not linked to a file, so object.reload does not apply to it; object.relink gives it a link to a file of the same kind. group_id puts it into that group (default: the top level); into an Auto-arrange group, the group then arranges it. Pasting into an Auto-copy group is refused with \"An Auto-copy group only holds copies of its own object.\" place: as_in_file (default) keeps it at at_mm; beside then moves it to the free spot of the cutting area nearest to where it landed, as object.import does with place beside (placed_beside true, or false with the no-room line in warnings). Returns what object.import returns for one file {id, bounds_mm: {x0,y0,x1,y1}, warnings: [text], report: {shapes, issues: [issue]}, and for a picture dropped_small, despeckled, threshold_used and size_mm}, plus name (the new object's name); bounds_mm and the report are of the place it landed. The result also has doc_id and document_name (null for a document never saved): the document it landed in.",
 );
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DOT_TIFF: &[u8] =
+        include_bytes!("../../../flatcraft-import/tests/fixtures/dot_200dpi.tif");
+
+    /// A picture whose stored PNG is over the limit is refused like data
+    /// over the limit, so a saved project always opens again.
+    #[test]
+    fn a_stored_png_over_the_limit_is_refused() {
+        let (png, _) = flatcraft_import::raster::pasted_png(DOT_TIFF).unwrap();
+        let len = png.len() as u64;
+        assert!(picture_png(DOT_TIFF, len).is_ok());
+        match picture_png(DOT_TIFF, len - 1) {
+            Err(CommandError::InvalidParams(m)) => assert_eq!(m, TOO_BIG),
+            other => panic!("{other:?}"),
+        }
+    }
+}

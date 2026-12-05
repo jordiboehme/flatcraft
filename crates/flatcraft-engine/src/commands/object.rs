@@ -517,12 +517,7 @@ pub(crate) fn import_beside(s: &mut Session, out: &mut Value) -> Result<(), Comm
     match placed {
         Placed::Moved(d) if d != Vec2::ZERO => {
             // What the files had stays; the checks of the new place.
-            let found: Vec<Issue> = serde_json::from_value::<Report>(out["report"].clone())
-                .map(|r| r.issues)
-                .unwrap_or_default()
-                .into_iter()
-                .filter(|i| i.code.import_only())
-                .collect();
+            let found = import_only_issues(out);
             out["report"] = report_of(s, &ids, found).to_json();
             if out.get("bounds_mm").is_some() {
                 out["bounds_mm"] = bounds_json(s, ids[0]);
@@ -531,6 +526,18 @@ pub(crate) fn import_beside(s: &mut Session, out: &mut Value) -> Result<(), Comm
         _ => {}
     }
     Ok(())
+}
+
+/// The issues of `out`'s report that only reading the source finds
+/// (`Code::import_only`): they stay when the objects move, and the
+/// geometry checks are made again at the new place.
+pub(crate) fn import_only_issues(out: &Value) -> Vec<Issue> {
+    serde_json::from_value::<Report>(out["report"].clone())
+        .map(|r| r.issues)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|i| i.code.import_only())
+        .collect()
 }
 
 /// Imports several files as one command. It never fails because of a
