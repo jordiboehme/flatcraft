@@ -1708,10 +1708,7 @@ mod tests {
             ..SkeletonOptions::new(2.5)
         };
         let pen = SkeletonOptions { pen: true, ..short };
-        let (a, b) = (
-            skeleton(&h, &short).unwrap(),
-            skeleton(&h, &pen).unwrap(),
-        );
+        let (a, b) = (skeleton(&h, &short).unwrap(), skeleton(&h, &pen).unwrap());
         assert_eq!(a.junctions.len(), 2);
         assert_eq!(b.junctions.len(), 2);
         assert_ne!(a.junctions, b.junctions);
