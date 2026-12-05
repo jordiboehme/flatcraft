@@ -6,25 +6,40 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use flatcraft_core::document::ObjectId;
+use flatcraft_core::text::{self as core_text, Draw, Text};
+use flatcraft_import::text::layout::cap_units;
+use flatcraft_import::text::library::{Face, FontLibrary};
 use kurbo::Point;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::clipboard::TOO_FAR;
 use super::object::{
     Anchor, ImportPlace, add_pdf, add_raster, add_svg, bounds_json, import_beside, import_error,
     import_only_issues, report_of,
 };
+use super::text::{chars_json, check_text, empty_object, find_face};
 use super::{arrange_bounds, check_node, command, cutting_area, knife_of, object_mut, translate};
 use crate::auto_group::copies::ONLY_OWN;
+use crate::offset::num;
 use crate::paste::rich::FontFacts;
+use crate::paste::words::{DEFAULT_PT, match_face, pasted_words, size_mm_of};
+use crate::report::{Issue, missing_font_issue};
 use crate::session::{CommandError, Origin, Session};
+use crate::text::{self, EMPTY_WORDS, NO_GLYPHS, TextDefaults, font_name, snap_size, snap_spacing};
 
 /// The refusal of `data` that is not base64 for a kind that takes bytes.
 pub const BAD_BASE64: &str = "data must be base64 for svg, pdf and image.";
 
 /// The refusal of pasted bytes over the size limit of a source file.
 pub const TOO_BIG: &str = "The pasted data is larger than 50 MB.";
+
+/// The warning of pasted words that were cut to the text limit.
+const WORDS_CUT: &str =
+    "FlatCraft took the first 2000 characters. A cutting mat is no place for a novel.";
+
+/// The family a pasted text is set in when its own font is not installed.
+const FALLBACK_FAMILY: &str = "IBM Plex Sans";
 
 /// What the pasted data is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, schemars::JsonSchema)]
@@ -154,6 +169,134 @@ fn join_group(s: &mut Session, id: ObjectId, g: ObjectId) -> Result<(), CommandE
     Ok(())
 }
 
+/// The face and size of a pasted text, and the family it asked for when
+/// that is not installed.
+struct PastedFont {
+    face: Face,
+    size_mm: f64,
+    missing: Option<String>,
+}
+
+/// The face and size for a pasted text: the built-in default font and
+/// size without `facts`; else the installed face the facts name (IBM Plex
+/// Sans when there is none) at their true size, clamped to the text sizes.
+/// Waits for the fonts of this computer when there are facts: this runs
+/// off the session lock. The clamp and the mixed-fonts hint are added to
+/// `warnings`.
+fn pasted_font(
+    lib: &FontLibrary,
+    facts: Option<&FontFacts>,
+    warnings: &mut Vec<String>,
+) -> Result<PastedFont, CommandError> {
+    let Some(f) = facts else {
+        let d = TextDefaults::default();
+        return Ok(PastedFont {
+            face: find_face(lib, &d.font, &font_name(&d.font))?,
+            size_mm: d.size_mm,
+            missing: None,
+        });
+    };
+    let families = lib.families();
+    let (id, missing) = match match_face(&families, &f.family, f.bold, f.italic) {
+        Some(id) => (id, None),
+        None => (
+            match_face(&families, FALLBACK_FAMILY, f.bold, f.italic)
+                .unwrap_or_else(FontLibrary::default_font),
+            Some(f.family.clone()),
+        ),
+    };
+    let face = find_face(lib, &id, &font_name(&id))?;
+    let pt = f.size_pt.unwrap_or(DEFAULT_PT);
+    let em = f64::from(face.font.units_per_em());
+    let wanted = size_mm_of(pt, cap_units(&face) / em);
+    let range = core_text::SIZE_MM;
+    let size_mm = snap_size(wanted.clamp(*range.start(), *range.end()));
+    if !range.contains(&snap_size(wanted)) {
+        warnings.push(format!(
+            "The copied text is {} pt, so its capitals would be {} mm tall. FlatCraft text is 1 to 500 mm, so it is {} mm now.",
+            num(pt),
+            num(wanted),
+            num(size_mm)
+        ));
+    }
+    if f.mixed {
+        warnings.push(format!(
+            "Some parts of the copied text used other fonts. FlatCraft set it all in {}.",
+            font_name(&face.id)
+        ));
+    }
+    Ok(PastedFont {
+        face,
+        size_mm,
+        missing,
+    })
+}
+
+/// A pasted object: its name, its id and import reply, and the issues
+/// only the paste could find.
+type Pasted = (String, (ObjectId, Value), Vec<Issue>);
+
+/// Adds the words `data` as a text object at 0,0: in the font `facts`
+/// name, or the default font and size without them. The other settings
+/// are those of the session's next text, which stays as it was. Returns
+/// its name, id, the import reply and the issue of a missing font.
+fn add_text(
+    s: &mut Session,
+    data: &str,
+    facts: Option<&FontFacts>,
+) -> Result<Pasted, CommandError> {
+    let (words, cut) = pasted_words(data);
+    if words.trim().is_empty() {
+        return Err(CommandError::InvalidParams(EMPTY_WORDS.into()));
+    }
+    let mut warnings = Vec::new();
+    if cut {
+        warnings.push(WORDS_CUT.to_string());
+    }
+    let font = pasted_font(&s.fonts(), facts, &mut warnings)?;
+    let face = font.face;
+    let size_mm = font.size_mm;
+    let d = s.text_defaults();
+    // The last text's spacing may be wider than this text is tall.
+    let spacing = d.letter_spacing_mm.clamp(-size_mm, size_mm);
+    let t = Text {
+        letter_spacing_mm: snap_spacing(spacing, size_mm),
+        line_spacing: d.line_spacing,
+        align: d.align,
+        // A single-line pen font starts on Centre line, as in object.text.
+        draw: if text::face_is_single_line(&face) {
+            Draw::CentreLine
+        } else {
+            d.draw
+        },
+        join_letters: d.join_letters,
+        trim: d.trim,
+        ..core_text::new_text(words, face.id.clone(), size_mm)
+    };
+    check_text(&t)?;
+    let name = core_text::auto_name(&t.string);
+    let mut o = empty_object(ObjectId(0), name.clone(), Point::ZERO);
+    let built = text::build(&mut o, t, &face).map_err(CommandError::Failed)?;
+    if !built.has_paths {
+        return Err(CommandError::Refused(
+            NO_GLYPHS.replace("{font}", &font_name(&face.id)),
+        ));
+    }
+    let doc = &mut s.doc_mut().document;
+    let id = doc.take_id();
+    o.id = id;
+    doc.objects.push(o);
+    let mut out = json!({ "id": id.0, "warnings": warnings });
+    if !built.missing_chars.is_empty() {
+        out["missing_chars"] = chars_json(&built.missing_chars);
+    }
+    let issues = font
+        .missing
+        .map(|family| vec![missing_font_issue(id, &family)])
+        .unwrap_or_default();
+    Ok((name, (id, out), issues))
+}
+
 fn run_paste_data(s: &mut Session, p: PasteDataParams, _: Origin) -> Result<Value, CommandError> {
     let at = match p.at_mm {
         Some([x, y]) if x.is_finite() && y.is_finite() => Some(Point::new(x, y)),
@@ -164,21 +307,23 @@ fn run_paste_data(s: &mut Session, p: PasteDataParams, _: Origin) -> Result<Valu
         }
         None => None,
     };
-    let (name, added) = match p.kind {
+    let (name, added, pasted_issues) = match p.kind {
         PasteKind::Svg => {
             let name = "Pasted SVG";
             let bytes = bytes_of(&p.data)?;
             (
-                name,
+                name.to_string(),
                 add_svg(s, name.into(), "pasted.svg".into(), bytes.into())?,
+                Vec::new(),
             )
         }
         PasteKind::Pdf => {
             let name = "Pasted PDF";
             let bytes = bytes_of(&p.data)?;
             (
-                name,
+                name.to_string(),
                 add_pdf(s, name.into(), "pasted.pdf".into(), bytes.into())?,
+                Vec::new(),
             )
         }
         PasteKind::Image => {
@@ -186,14 +331,14 @@ fn run_paste_data(s: &mut Session, p: PasteDataParams, _: Origin) -> Result<Valu
             let bytes = bytes_of(&p.data)?;
             let png = picture_png(&bytes, flatcraft_core::limits::MAX_SOURCE_BYTES)?;
             (
-                name,
+                name.to_string(),
                 add_raster(s, name.into(), "pasted.png".into(), png.0.clone())?,
+                Vec::new(),
             )
         }
         PasteKind::Text => {
-            return Err(CommandError::InvalidParams(
-                "kind text cannot be pasted yet".into(),
-            ));
+            let facts = if p.plain { None } else { p.font.as_ref() };
+            add_text(s, &p.data, facts)?
         }
     };
     let (id, mut out) = added;
@@ -212,7 +357,8 @@ fn run_paste_data(s: &mut Session, p: PasteDataParams, _: Origin) -> Result<Valu
         join_group(s, id, ObjectId(g))?;
     }
     // What the data had stays; the checks are of the final place.
-    let found = import_only_issues(&out);
+    let mut found = import_only_issues(&out);
+    found.extend(pasted_issues);
     out["report"] = report_of(s, &[id], found).to_json();
     out["bounds_mm"] = bounds_json(s, id);
     out["name"] = name.into();
@@ -232,7 +378,7 @@ command!(
     mutates: true,
     params: PasteDataParams,
     run: run_paste_data,
-    description: "Pastes data another app copied as a new object in the active document, in one undo step, and selects it. Agents never read the system clipboard; this takes bytes the agent has. kind says what data holds: svg (an SVG document), pdf (a PDF; its first page is used, as object.import does), image (a picture: PNG, JPEG, TIFF, WebP or GIF, traced with the default trace settings as object.import traces it) or text (words for a text object). data is base64 (standard alphabet, with padding) for svg, pdf and image, and the plain words for text; data that is not base64 is refused with \"data must be base64 for svg, pdf and image.\" and more than 50 MB of bytes with \"The pasted data is larger than 50 MB.\" font and plain are only for text: font is the font of the copied words {family, size_pt, bold, italic, mixed}, plain true ignores it. The object lands at true size, and a page position in the data (an SVG's or PDF's place on its page) is ignored: at_mm [x, y] (mm, origin the 0,0 of the grid printed on the mat, y down) is where its box lands, with anchor centre (default: the centre of the box) or top_left (the top-left corner of the box). Without at_mm the box is centred on the centre of the cutting area. A paste that would land more than 1 km from the mat is refused and adds nothing. A picture keeps the dpi written in it when that is at least 10 dpi; a picture without a dpi, or with a smaller one, is 96 dpi (the screen size most apps copy at). Pictures are stored as PNG with that dpi written in, so object.retrace keeps the size; SVG and PDF are stored as they are. The object is named \"Pasted SVG\", \"Pasted PDF\" or \"Pasted picture\" and is not linked to a file, so object.reload does not apply to it; object.relink gives it a link to a file of the same kind. group_id puts it into that group (default: the top level); into an Auto-arrange group, the group then arranges it. Pasting into an Auto-copy group is refused with \"An Auto-copy group only holds copies of its own object.\" place: as_in_file (default) keeps it at at_mm; beside then moves it to the free spot of the cutting area nearest to where it landed, as object.import does with place beside (placed_beside true, or false with the no-room line in warnings). Returns what object.import returns for one file {id, bounds_mm: {x0,y0,x1,y1}, warnings: [text], report: {shapes, issues: [issue]}, and for a picture dropped_small, despeckled, threshold_used and size_mm}, plus name (the new object's name); bounds_mm and the report are of the place it landed. The result also has doc_id and document_name (null for a document never saved): the document it landed in.",
+    description: "Pastes data another app copied as a new object in the active document, in one undo step, and selects it. Agents never read the system clipboard; this takes bytes the agent has. kind says what data holds: svg (an SVG document), pdf (a PDF; its first page is used, as object.import does), image (a picture: PNG, JPEG, TIFF, WebP or GIF, traced with the default trace settings as object.import traces it) or text (words for a text object). data is base64 (standard alphabet, with padding) for svg, pdf and image, and the plain words for text; data that is not base64 is refused with \"data must be base64 for svg, pdf and image.\" and more than 50 MB of bytes with \"The pasted data is larger than 50 MB.\" font and plain are only for text: font is the font of the copied words {family, size_pt, bold, italic, mixed}, plain true ignores it. Text: line breaks are kept, a Windows or old Mac line end becomes a line break and a tab a space, blank lines at the start and the end are dropped, and blank words are refused with \"Type at least one character.\"; of more than 2000 characters the first 2000 are taken, with the warning \"FlatCraft took the first 2000 characters. A cutting mat is no place for a novel.\" Without font, or with plain true, the words are set in IBM Plex Sans SemiBold at 10 mm. With font, FlatCraft waits until it knows the fonts of this computer (it never refuses because it is still looking), then takes the installed family of that name (case ignored), else the face of that PostScript name; bold and italic pick the style in the family. A font that is not installed is replaced by IBM Plex Sans, and the report gets a missing_font issue naming the asked font. size_pt (default 12) is set at true size: the height of a capital is size_pt x 25.4 / 72 x the font's cap height per em, in mm; outside 1 to 500 mm it is clamped, with a warning (\"The copied text is {pt} pt, so its capitals would be {mm} mm tall. FlatCraft text is 1 to 500 mm, so it is {clamped} mm now.\"). mixed true adds the warning \"Some parts of the copied text used other fonts. FlatCraft set it all in {family} {style}.\" Letter spacing, line spacing, align, draw, join_letters and trim_branches are those object.text would use next (the letter spacing kept within the size); a pasted text does not change them. A text whose font has no letter for any of its characters is refused with \"None of these characters is in {family} {style}.\"; the reply lists the characters it has no letter for in missing_chars (only when there are some). The text is named after its first line. The object lands at true size, and a page position in the data (an SVG's or PDF's place on its page) is ignored: at_mm [x, y] (mm, origin the 0,0 of the grid printed on the mat, y down) is where its box lands, with anchor centre (default: the centre of the box) or top_left (the top-left corner of the box). Without at_mm the box is centred on the centre of the cutting area. A paste that would land more than 1 km from the mat is refused and adds nothing. A picture keeps the dpi written in it when that is at least 10 dpi; a picture without a dpi, or with a smaller one, is 96 dpi (the screen size most apps copy at). Pictures are stored as PNG with that dpi written in, so object.retrace keeps the size; SVG and PDF are stored as they are. The object is named \"Pasted SVG\", \"Pasted PDF\" or \"Pasted picture\" (a text by its first line) and is not linked to a file, so object.reload does not apply to it; object.relink gives a pasted SVG, PDF or picture a link to a file of the same kind (a text has no file). group_id puts it into that group (default: the top level); into an Auto-arrange group, the group then arranges it. Pasting into an Auto-copy group is refused with \"An Auto-copy group only holds copies of its own object.\" place: as_in_file (default) keeps it at at_mm; beside then moves it to the free spot of the cutting area nearest to where it landed, as object.import does with place beside (placed_beside true, or false with the no-room line in warnings). Returns what object.import returns for one file {id, bounds_mm: {x0,y0,x1,y1}, warnings: [text], report: {shapes, issues: [issue]}, and for a picture dropped_small, despeckled, threshold_used and size_mm}, plus name (the new object's name); bounds_mm and the report are of the place it landed. The result also has doc_id and document_name (null for a document never saved): the document it landed in.",
 );
 
 #[cfg(test)]

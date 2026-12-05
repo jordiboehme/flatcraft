@@ -242,7 +242,7 @@ fn check_words(words: &str) -> Result<(), CommandError> {
 
 /// Refuses a value out of range: a size with [`text::SIZE_RANGE`], as
 /// `object.scale` does, anything else with the reason `Text::check` gives.
-fn check_text(t: &Text) -> Result<(), CommandError> {
+pub(crate) fn check_text(t: &Text) -> Result<(), CommandError> {
     if t.size_mm.is_finite() && !core_text::SIZE_MM.contains(&t.size_mm) {
         return Err(CommandError::InvalidParams(text::SIZE_RANGE.into()));
     }
@@ -768,7 +768,7 @@ command!(
 
 // ---------------------------------------------------------------- document.state
 
-fn chars_json(chars: &[char]) -> Value {
+pub(crate) fn chars_json(chars: &[char]) -> Value {
     chars
         .iter()
         .map(|c| c.to_string())

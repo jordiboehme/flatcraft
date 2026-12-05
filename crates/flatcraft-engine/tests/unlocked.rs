@@ -444,6 +444,75 @@ fn paste_data_lands_when_another_object_changed_meanwhile() {
 }
 
 #[test]
+fn a_text_paste_waits_for_the_fonts_off_the_lock() {
+    use flatcraft_import::text::library::FontLibrary;
+    use flatcraft_import::text::testing::fixture_font;
+    use std::time::{Duration, Instant};
+    let dir = tempfile::tempdir().unwrap();
+    let s = shared(dir.path());
+    let id = add_svg(&s);
+    let (release, loaded) = std::sync::mpsc::channel();
+    s.lock().unwrap().set_fonts(FontLibrary::loading_until(
+        vec![fixture_font("IBMPlexMonoVar-Roman.ttf")],
+        loaded,
+    ));
+    let (started_tx, started) = std::sync::mpsc::channel();
+    set_hook(&s, move |_, _| {
+        let _ = started_tx.send(());
+    });
+    let undo = undo_len(&s);
+    let paster = {
+        let s = s.clone();
+        std::thread::spawn(move || {
+            unlocked_run(
+                &s,
+                "object.paste_data",
+                json!({ "kind": "text", "data": "Hello", "font": { "family": "IBM Plex Mono Var" } }),
+            )
+        })
+    };
+    started.recv_timeout(Duration::from_secs(10)).unwrap();
+    // While the paste waits for the fonts, the lock is free: the person
+    // moves another object.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(mut g) = s.try_lock() {
+            g.execute(
+                "object.move",
+                json!({ "ids": [id], "dx_mm": 1.0 }),
+                Origin::User,
+            )
+            .unwrap();
+            break;
+        }
+        assert!(Instant::now() < deadline, "the paste held the lock");
+        std::thread::yield_now();
+    }
+    assert!(
+        !paster.is_finished(),
+        "the paste did not wait for the fonts"
+    );
+    release.send(()).unwrap();
+    let r = paster.join().unwrap().unwrap();
+    let g = s.lock().unwrap();
+    let text = g
+        .doc()
+        .document
+        .get(flatcraft_core::document::ObjectId(
+            r["id"].as_u64().unwrap(),
+        ))
+        .unwrap()
+        .text
+        .clone()
+        .unwrap();
+    assert_eq!(text.font.family, "IBM Plex Mono Var");
+    drop(g);
+    // The move and the paste: the move was kept.
+    assert_eq!(undo_len(&s), undo + 2);
+    assert_eq!(objects(&s), 2);
+}
+
+#[test]
 fn the_apply_step_gives_what_the_locked_command_gives_on_the_new_state() {
     let dir = tempfile::tempdir().unwrap();
     let a = shared(dir.path());

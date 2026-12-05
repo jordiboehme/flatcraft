@@ -517,6 +517,22 @@ pub fn svg_issues(id: ObjectId, warnings: &[ImportWarning]) -> Vec<Issue> {
         .collect()
 }
 
+/// The issue of a pasted text whose font `family` is not installed: the
+/// text is set in IBM Plex Sans instead.
+pub(crate) fn missing_font_issue(id: ObjectId, family: &str) -> Issue {
+    Issue {
+        code: Code::MissingFont,
+        severity: Severity::Warning,
+        object_ids: vec![id.0],
+        paths: 0,
+        message: format!(
+            "The copied text used {family}, which is not installed on this computer."
+        ),
+        hint: "FlatCraft set it in IBM Plex Sans at the same size. Install the font and pick it under Font, or keep Plex.".into(),
+        fixes: Vec::new(),
+    }
+}
+
 /// One finding of a trace (`code` is one of `nothing_traced`,
 /// `trace_downscaled`, `dpi_ignored` and `shapes_dropped`) with the
 /// trace warning `text` as its message.
@@ -3593,6 +3609,26 @@ pub(crate) mod tests {
         assert!(i.fixes.is_empty());
         assert!(i.message.starts_with("Text uses a font"), "{}", i.message);
         assert!(i.hint.contains("Install the font"), "{}", i.hint);
+    }
+
+    #[test]
+    fn a_pasted_text_without_its_font_names_it() {
+        let i = missing_font_issue(ObjectId(3), "Futura-Medium");
+        assert_eq!(i.code, Code::MissingFont);
+        assert_eq!(i.severity, Severity::Warning);
+        assert_eq!(i.object_ids, vec![3]);
+        assert_eq!(i.paths, 0);
+        assert!(i.fixes.is_empty());
+        assert_eq!(
+            i.message,
+            "The copied text used Futura-Medium, which is not installed on this computer."
+        );
+        assert_eq!(
+            i.hint,
+            "FlatCraft set it in IBM Plex Sans at the same size. Install the font and pick it under Font, or keep Plex."
+        );
+        assert!(i.code.import_only());
+        assert!(!i.message.contains('\u{2014}') && !i.hint.contains('\u{2014}'));
     }
 
     #[test]

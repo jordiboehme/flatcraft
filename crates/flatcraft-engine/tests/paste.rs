@@ -5,10 +5,12 @@ mod common;
 
 use std::path::Path;
 
-use common::{dirs, placed_rings, run, session};
+use common::{dirs, placed_rings, run, session, text_session};
 use flatcraft_core::document::{ObjectId, Source};
 use flatcraft_engine::session::{CommandError, Origin, Session};
 use flatcraft_import::pdf::NOT_A_PDF;
+use flatcraft_import::text::library::{FontLibrary, Lookup};
+use flatcraft_import::text::testing::fixture_font;
 use kurbo::Point;
 use serde_json::{Value, json};
 
@@ -535,6 +537,13 @@ fn every_pasted_kind_survives_save_and_open() {
         let id = id_of(&paste(&mut s, kind, bytes, json!({})));
         ids.push((id, placed_rings(&s, id), ext));
     }
+    let text_id = id_of(&paste_text(
+        &mut s,
+        "Hello\nWorld",
+        json!({ "font": { "family": "IBM Plex Sans", "size_pt": 30.0, "bold": true } }),
+    ));
+    let words = text_of(&s, text_id);
+    let text_rings = placed_rings(&s, text_id);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("p.flatcraft");
     run(&mut s, "project.save", json!({ "path": path }));
@@ -559,6 +568,11 @@ fn every_pasted_kind_survives_save_and_open() {
     for (id, rings, _) in &ids {
         assert_rings_close(&placed_rings(&fresh, *id), rings, 1e-9);
     }
+    let after = text_of(&fresh, text_id);
+    assert_eq!(after.string, words.string);
+    assert_eq!(after.font, words.font);
+    assert_eq!(after.size_mm, words.size_mm);
+    assert_rings_close(&placed_rings(&fresh, text_id), &text_rings, 1e-9);
 }
 
 #[test]
@@ -581,4 +595,270 @@ fn bad_data_is_refused_and_changes_nothing() {
     }
     assert_eq!(undo_len(&s), before);
     assert!(s.doc().document.objects.is_empty());
+}
+
+// ------------------------------------------------------------ paste text
+
+const WORDS_RTF: &str = include_str!("fixtures/words.rtf");
+
+/// The clamp warning is `The copied text is {pt} pt, so its capitals would
+/// be {mm}{CLAMP_TAIL}{clamped} mm now.`
+const CLAMP_TAIL: &str = " mm tall. FlatCraft text is 1 to 500 mm, so it is ";
+const MIXED: &str = "Some parts of the copied text used other fonts.";
+const CUT: &str =
+    "FlatCraft took the first 2000 characters. A cutting mat is no place for a novel.";
+
+fn try_paste_text(s: &mut Session, words: &str, extra: Value) -> Result<Value, CommandError> {
+    let mut p = json!({ "kind": "text", "data": words });
+    if let (Some(p), Value::Object(e)) = (p.as_object_mut(), extra) {
+        p.extend(e);
+    }
+    s.execute("object.paste_data", p, Origin::User)
+}
+
+fn paste_text(s: &mut Session, words: &str, extra: Value) -> Value {
+    try_paste_text(s, words, extra).unwrap_or_else(|e| panic!("object.paste_data failed: {e}"))
+}
+
+fn text_of(s: &Session, id: u64) -> flatcraft_core::text::Text {
+    s.doc()
+        .document
+        .get(ObjectId(id))
+        .unwrap()
+        .text
+        .clone()
+        .expect("a text object")
+}
+
+/// The size a text of `pt` points gets in the face of `font`.
+fn true_size(s: &Session, font: &flatcraft_core::text::FontId, pt: f64) -> f64 {
+    let Lookup::Found(face) = s.fonts().try_find(font) else {
+        panic!("{font:?} not found");
+    };
+    let em = f64::from(face.font.units_per_em());
+    pt * 25.4 / 72.0 * flatcraft_import::text::layout::cap_units(&face) / em
+}
+
+#[test]
+fn plain_text_gets_the_default_font_and_size() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let out = paste_text(&mut s, "Hello", json!({}));
+    let t = text_of(&s, id_of(&out));
+    assert_eq!(t.string, "Hello");
+    assert_eq!(t.font, FontLibrary::default_font());
+    assert_eq!(t.size_mm, 10.0);
+    assert_eq!(object_name(&s, id_of(&out)), "Hello");
+    assert!(warnings(&out).is_empty(), "{out}");
+}
+
+#[test]
+fn font_facts_give_the_installed_font_at_true_size() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let font = json!({ "family": "IBM Plex Mono Var", "size_pt": 24.0, "bold": true });
+    let out = paste_text(&mut s, "Hello", json!({ "font": font }));
+    let t = text_of(&s, id_of(&out));
+    assert_eq!(t.font.family, "IBM Plex Mono Var");
+    assert_eq!(t.font.postscript_name, "IBMPlexMonoVar-Bold");
+    let want = true_size(&s, &t.font, 24.0);
+    assert!((t.size_mm - want).abs() < 1e-9, "{} vs {want}", t.size_mm);
+    assert!(codes(&out).iter().all(|c| c != "missing_font"), "{out}");
+}
+
+#[test]
+fn plain_true_ignores_the_font() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let font = json!({ "family": "IBM Plex Mono Var", "size_pt": 24.0, "bold": true });
+    let out = paste_text(&mut s, "Hello", json!({ "font": font, "plain": true }));
+    let t = text_of(&s, id_of(&out));
+    assert_eq!(t.font, FontLibrary::default_font());
+    assert_eq!(t.size_mm, 10.0);
+}
+
+#[test]
+fn a_missing_font_falls_back_to_plex_with_its_issue() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let font = json!({ "family": "Futura-Medium", "size_pt": 18.0 });
+    let out = paste_text(&mut s, "Hello", json!({ "font": font }));
+    let id = id_of(&out);
+    let t = text_of(&s, id);
+    assert_eq!(t.font.family, "IBM Plex Sans");
+    assert_eq!(t.font.postscript_name, "IBMPlexSans");
+    let want = true_size(&s, &t.font, 18.0);
+    assert!((t.size_mm - want).abs() < 1e-9, "{} vs {want}", t.size_mm);
+    let issue = out["report"]["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["code"] == "missing_font")
+        .unwrap_or_else(|| panic!("no missing_font issue: {out}"));
+    assert_eq!(
+        issue["message"],
+        "The copied text used Futura-Medium, which is not installed on this computer."
+    );
+    assert_eq!(issue["object_ids"], json!([id]));
+}
+
+#[test]
+fn an_rtf_copy_gives_its_installed_font() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let facts = flatcraft_engine::paste::rich::rtf_facts(WORDS_RTF).expect("facts");
+    let out = paste_text(
+        &mut s,
+        "Hello",
+        json!({ "font": serde_json::to_value(&facts).unwrap() }),
+    );
+    let t = text_of(&s, id_of(&out));
+    assert_eq!(t.font.postscript_name, "IBMPlexMonoVar-Bold");
+    let want = true_size(&s, &t.font, 24.0);
+    assert!((t.size_mm - want).abs() < 1e-9, "{} vs {want}", t.size_mm);
+}
+
+#[test]
+fn mixed_fonts_give_a_hint() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let font = json!({ "family": "IBM Plex Mono Var", "mixed": true });
+    let out = paste_text(&mut s, "Hello", json!({ "font": font }));
+    let w = warnings(&out);
+    assert_eq!(
+        w,
+        [format!(
+            "{MIXED} FlatCraft set it all in IBM Plex Mono Var {}.",
+            text_of(&s, id_of(&out)).font.style
+        )],
+        "{out}"
+    );
+    // A text with no size named is 12 pt.
+    let t = text_of(&s, id_of(&out));
+    let want = true_size(&s, &t.font, 12.0);
+    assert!((t.size_mm - want).abs() < 1e-9, "{} vs {want}", t.size_mm);
+}
+
+#[test]
+fn line_breaks_are_kept_and_blank_ends_dropped() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let out = paste_text(&mut s, "\n\nA\r\nB\n\n", json!({}));
+    assert_eq!(text_of(&s, id_of(&out)).string, "A\nB");
+}
+
+#[test]
+fn blank_words_are_refused() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let before = undo_len(&s);
+    match try_paste_text(&mut s, "\n  \n", json!({})) {
+        Err(CommandError::InvalidParams(m)) => assert_eq!(m, flatcraft_engine::text::EMPTY_WORDS),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(undo_len(&s), before);
+}
+
+#[test]
+fn text_over_2000_characters_is_cut_with_a_warning() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let out = paste_text(&mut s, &"x".repeat(2100), json!({}));
+    assert_eq!(text_of(&s, id_of(&out)).string.chars().count(), 2000);
+    assert_eq!(warnings(&out), [CUT]);
+}
+
+#[test]
+fn a_size_outside_1_to_500_mm_is_clamped_with_a_warning() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let font = json!({ "family": "IBM Plex Sans", "size_pt": 3000.0 });
+    let out = paste_text(&mut s, &"x".repeat(2100), json!({ "font": font }));
+    assert_eq!(text_of(&s, id_of(&out)).size_mm, 500.0);
+    let w = warnings(&out);
+    assert_eq!(w.len(), 2, "{w:?}");
+    // The cut comes first, then the clamp.
+    assert_eq!(w[0], CUT);
+    assert!(
+        w[1].starts_with("The copied text is 3000 pt, so its capitals would be "),
+        "{}",
+        w[1]
+    );
+    assert!(
+        w[1].ends_with(&format!("{CLAMP_TAIL}500 mm now.")),
+        "{}",
+        w[1]
+    );
+
+    let font = json!({ "family": "IBM Plex Sans", "size_pt": 1.0 });
+    let out = paste_text(&mut s, "Hi", json!({ "font": font }));
+    assert_eq!(text_of(&s, id_of(&out)).size_mm, 1.0);
+    let w = warnings(&out);
+    assert_eq!(w.len(), 1, "{w:?}");
+    assert!(w[0].starts_with("The copied text is 1 pt, "), "{}", w[0]);
+    assert!(
+        w[0].ends_with(&format!("{CLAMP_TAIL}1 mm now.")),
+        "{}",
+        w[0]
+    );
+}
+
+#[test]
+fn a_text_paste_waits_for_the_fonts() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let (tx, rx) = std::sync::mpsc::channel();
+    s.set_fonts(FontLibrary::loading_until(
+        vec![fixture_font("IBMPlexMonoVar-Roman.ttf")],
+        rx,
+    ));
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        tx.send(()).unwrap();
+    });
+    let font = json!({ "family": "IBM Plex Mono Var", "size_pt": 24.0 });
+    let out = paste_text(&mut s, "Hello", json!({ "font": font }));
+    release.join().unwrap();
+    assert_eq!(text_of(&s, id_of(&out)).font.family, "IBM Plex Mono Var");
+}
+
+#[test]
+fn a_pasted_text_is_one_undo_step_at_at_mm() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let before = undo_len(&s);
+    let out = paste_text(&mut s, "Hello\nWorld", json!({ "at_mm": [60.0, 60.0] }));
+    let b = rect_of(&out["bounds_mm"]);
+    assert!(((b[0] + b[2]) / 2.0 - 60.0).abs() < 0.01, "{b:?}");
+    assert!(((b[1] + b[3]) / 2.0 - 60.0).abs() < 0.01, "{b:?}");
+    assert_eq!(undo_len(&s), before + 1);
+    assert_eq!(selection(&s), [id_of(&out)]);
+}
+
+#[test]
+fn a_pasted_text_keeps_the_last_text_settings_as_they_were() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    // A last text with wide letter spacing and right alignment.
+    run(
+        &mut s,
+        "object.text",
+        json!({ "text": "Big", "at": { "x": 10.0, "y": 10.0 }, "size_mm": 40.0,
+                "letter_spacing_mm": 20.0, "align": "right" }),
+    );
+    let font = json!({ "family": "IBM Plex Sans", "size_pt": 12.0 });
+    let out = paste_text(&mut s, "small", json!({ "font": font }));
+    let t = text_of(&s, id_of(&out));
+    assert_eq!(t.align, flatcraft_core::text::Align::Right);
+    // The spacing stays within the small size.
+    assert!(t.letter_spacing_mm <= t.size_mm, "{t:?}");
+    // The next text still starts with the last text's settings.
+    let next = run(
+        &mut s,
+        "object.text",
+        json!({ "text": "Next", "at": { "x": 10.0, "y": 100.0 } }),
+    );
+    let n = text_of(&s, id_of(&next));
+    assert_eq!(n.size_mm, 40.0);
+    assert_eq!(n.letter_spacing_mm, 20.0);
 }
