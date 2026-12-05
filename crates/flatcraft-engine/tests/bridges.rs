@@ -26,7 +26,7 @@ const O_RING: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" hei
 const FRAME: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="60mm" height="60mm" viewBox="0 0 60 60"><path fill-rule="evenodd" d="M0 0H60V60H0Z M10 10V50H50V10Z"/></svg>"#;
 
 /// A five-point star, 6 mm wide.
-const STAR: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="6mm" height="6mm" viewBox="0 0 6 6"><path d="M3 0L3.7 2.1L6 2.1L4.1 3.4L4.9 6L3 4.4L1.1 6L1.9 3.4L0 2.1L2.3 2.1Z"/></svg>"#;
+const STAR: &str = include_str!("fixtures/star.svg");
 
 /// A 4 mm square.
 const SQUARE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="4mm" height="4mm" viewBox="0 0 4 4"><path d="M0 0H4V4H0Z"/></svg>"#;
@@ -380,7 +380,7 @@ fn wide_bridges_and_narrow_counters() {
     let d = dirs();
     let mut s = session(&d);
     // A 2 mm stroke under a 6 mm bridge.
-    let thin = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M0 10A10 10 0 1 0 20 10A10 10 0 1 0 0 10Z M2 10A8 8 0 1 0 18 10A8 8 0 1 0 2 10Z"/></svg>"#;
+    let thin = include_str!("fixtures/thin_o.svg");
     let o = place(&mut s, thin, 50.0, 50.0, "stencil");
     let b = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 6.0);
     // A 1 mm slot under a 2 mm bridge.
@@ -633,7 +633,7 @@ fn open_lines_of_a_piece_go_with_it() {
     // A star with an open hairline under it, in the frame's stroke.
     let star = place(
         &mut s,
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="6mm" height="8mm" viewBox="0 0 6 8"><path d="M3 0L3.7 2.1L6 2.1L4.1 3.4L4.9 6L3 4.4L1.1 6L1.9 3.4L0 2.1L2.3 2.1Z"/><path d="M0 7.5H6" fill="none" stroke="#000" stroke-width="0.1"/></svg>"##,
+        include_str!("fixtures/star_hairline.svg"),
         42.0,
         67.0,
         "pieces",
