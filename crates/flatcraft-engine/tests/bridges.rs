@@ -1924,7 +1924,7 @@ fn a_skipped_or_hidden_host_still_carries_its_bridge() {
 }
 
 #[test]
-fn a_bridge_carried_onto_a_shape_holds_it_too() {
+fn a_carried_bridge_takes_on_no_shape_that_stayed() {
     let d = dirs();
     let mut s = session(&d);
     let o = o_ring(&mut s, "stencil");
@@ -1933,13 +1933,38 @@ fn a_bridge_carried_onto_a_shape_holds_it_too() {
     let x = place(&mut s, O_RING, 86.0, 50.0, "stencil");
     assert_eq!(hosts(&s, b), vec![o]);
     assert!(moves_along(&mut s, o, b, 60.0));
-    let live: Vec<u64> = layer(&cut(&s))
-        .hosts_of(ObjectId(b))
-        .iter()
-        .map(|h| h.0)
-        .collect();
-    assert!(live.contains(&x), "{live:?}");
-    assert_eq!(hosts(&s, b), live);
+    let live = layer(&cut(&s)).hosts_of(ObjectId(b));
+    assert!(live.contains(&ObjectId(x)), "it lies across X: {live:?}");
+    assert_eq!(hosts(&s, b), vec![o], "X did not move with it");
+    assert!(moves_along(&mut s, o, b, 40.0), "it goes on with the O");
+}
+
+#[test]
+fn a_drag_across_another_stencil_leaves_no_bridge_behind() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let b = add_bridge(&mut s, &[[36.0, 60.0], [56.0, 60.0]], 2.0);
+    let x = place(&mut s, O_RING, 86.0, 50.0, "stencil");
+    let was = placed(&s, b);
+    // Over X and beyond, as a window drag sends it.
+    for _ in 0..24 {
+        run(
+            &mut s,
+            "object.move",
+            json!({ "ids": [o], "dx_mm": 5.0, "coalesce_key": "drag" }),
+        );
+    }
+    let shift = kurbo::Affine::translate((120.0, 0.0));
+    assert!(
+        same_points(&placed(&s, b), &moved(&was, shift), 1e-9),
+        "{:?}",
+        placed(&s, b)
+    );
+    assert_eq!(hosts(&s, b), vec![o]);
+    let live = layer(&cut(&s)).hosts_of(ObjectId(b));
+    assert_eq!(live, vec![ObjectId(o)], "the O's counter is held");
+    assert!(!live.contains(&ObjectId(x)));
 }
 
 #[test]

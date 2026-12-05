@@ -30,14 +30,15 @@
 //!   (placed, shown, cut or kept another way, a new shape, added or
 //!   deleted), so a bridge that starts to hold a stencil follows it from
 //!   then on;
-//! - the bridge moved and an object that is cut and did not change lies
-//!   under where it was or is now: it may have come onto or off it;
 //! - the knife is not the one they were last found with (another plotter,
 //!   a preset edit, or just opened).
 //!
 //! An object that moved by the same motion the bridge made with its hosts
 //! (a host, or anything dragged along with them) changes nothing it
-//! holds, so a drag finds nothing again. A host that is hidden or skipped
+//! holds, so a drag finds nothing again. A bridge that moved takes on no
+//! new host that did not move with it: dragged across another stencil,
+//! it passes over it and stays with its own. So a bridge carried onto or
+//! off an object that stayed keeps its hosts. A host that is hidden or skipped
 //! stays a host while it lies under the band, since the cut cannot tell
 //! what it would hold: a bridge keeps following a stencil that is left
 //! out for a test cut. A host that is cut and no longer held, or was
@@ -87,9 +88,6 @@ pub fn follow(doc: &mut Document, before: &Document, knife: Knife, seed: Option<
     }
     let changed = changed_since(before, doc);
     let knife_mm = [knife.tolerance_mm, knife.min_width_mm];
-    // The objects that did not change, with their boxes, worked out once
-    // and only when a bridge moved.
-    let mut still: Option<Vec<Rect>> = None;
     // The objects and the waste, worked out once and only when a bridge
     // needs its hosts again. Only bridges change here, so they stay true.
     let mut found: Option<(Vec<JobObject>, Arc<Waste>)> = None;
@@ -110,11 +108,10 @@ pub fn follow(doc: &mut Document, before: &Document, knife: Knife, seed: Option<
                     .collect();
                 let (step, motion) = step(doc, o, b, basis, &left);
                 let other_knife = basis.knife_mm != Some(knife_mm);
-                let was_band = band_box(&basis_placed(basis), basis.width_mm);
-                (left, step, motion, other_knife, was_band)
+                (left, step, motion, other_knife)
             })
         };
-        if let Some((left, step, motion, other_knife, was_band)) = step {
+        if let Some((left, step, motion, other_knife)) = step {
             let o = &mut doc.objects[i];
             if let Some(b) = o.bridge.as_mut()
                 && left.len() != b.hosts.len()
@@ -125,25 +122,21 @@ pub fn follow(doc: &mut Document, before: &Document, knife: Knife, seed: Option<
             if let Step::Carry(placement) = step {
                 o.transform = transform_of(placement, o.local_bounds);
             }
-            // Moved, it may have come onto or off an object that stayed.
-            let onto = motion.is_some_and(|d| d != Affine::IDENTITY) && {
-                let still = still.get_or_insert_with(|| unchanged_boxes(doc, &changed));
-                let now = band_box(
-                    &placed_points(&doc.objects[i]),
-                    doc.objects[i].bridge.as_ref().map_or(0.0, |b| b.width_mm),
-                );
-                still.iter().any(|r| {
-                    [was_band, now]
-                        .iter()
-                        .flatten()
-                        .any(|band| touches(r, band))
-                })
-            };
-            if rehost || other_knife || onto || held_may_change(&doc.objects[i], &changed, motion) {
+            if rehost || other_knife || held_may_change(&doc.objects[i], &changed, motion) {
                 let (objects, waste) =
                     found.get_or_insert_with(|| objects_and_waste(doc, knife, seed.clone()));
                 let live = hosts_now(&doc.objects[i], objects, waste);
-                let hosts = kept_hosts(doc, &doc.objects[i], &left, live, objects);
+                // Carried, it takes on no object that did not move with it:
+                // one it passes over stays where it is.
+                let carried = motion.filter(|d| *d != Affine::IDENTITY);
+                let shared = |h: ObjectId| {
+                    carried.is_none_or(|d| {
+                        changed
+                            .iter()
+                            .any(|c| c.id == h && c.moved.is_some_and(|m| close(m, d)))
+                    })
+                };
+                let hosts = kept_hosts(doc, &doc.objects[i], &left, live, objects, &shared);
                 if let Some(b) = doc.objects[i].bridge.as_mut() {
                     if rehost {
                         b.auto = false;
@@ -278,18 +271,6 @@ fn same_for_cut(a: &Object, b: &Object) -> bool {
         && (Arc::ptr_eq(&a.geometry, &b.geometry) || a.geometry == b.geometry)
 }
 
-/// The boxes of the objects of `doc` that are cut, are not bridges and
-/// are not among `changed`.
-fn unchanged_boxes(doc: &Document, changed: &[Changed]) -> Vec<Rect> {
-    let left = crate::offset::links::left_out(doc);
-    doc.objects
-        .iter()
-        .filter(|o| o.bridge.is_none() && crate::offset::links::is_cut(o, &left))
-        .filter(|o| !changed.iter().any(|c| c.id == o.id))
-        .map(placed_box)
-        .collect()
-}
-
 /// The box of the band of a bridge with the placed `points` and `width`.
 fn band_box(points: &[[f64; 2]], width: f64) -> Option<Rect> {
     points_box(points).map(|r| r.inflate(width / 2.0, width / 2.0))
@@ -304,7 +285,7 @@ fn touches(a: &Rect, b: &Rect) -> bool {
 /// hosts `stored` that it still holds (`live`, what it holds in the cut
 /// now), and those that are not cut now (hidden or skipped, so the cut
 /// cannot tell) while their box still touches its band, then the newly
-/// held ones. A hidden or skipped host thus keeps its bridge following
+/// held ones that `may_add` allows. A hidden or skipped host thus keeps its bridge following
 /// it; a host that is cut and no longer held, or was deleted, drops out.
 fn kept_hosts(
     doc: &Document,
@@ -312,6 +293,7 @@ fn kept_hosts(
     stored: &[ObjectId],
     live: Vec<ObjectId>,
     objects: &[JobObject],
+    may_add: &dyn Fn(ObjectId) -> bool,
 ) -> Vec<ObjectId> {
     let band = o
         .bridge
@@ -330,7 +312,7 @@ fn kept_hosts(
         })
         .collect();
     for h in live {
-        if !out.contains(&h) {
+        if !out.contains(&h) && may_add(h) {
             out.push(h);
         }
     }
@@ -637,6 +619,65 @@ pub(crate) mod tests {
                     json!({ "ids": ids, "dx_mm": 0.1, "coalesce_key": "drag" }),
                 );
             }
+        }
+        assert_eq!(BUILDS.with(std::cell::Cell::get), 0);
+        assert_eq!(hosts(&s), vec![ObjectId(o)]);
+    }
+
+    #[test]
+    fn a_drag_inside_a_cut_border_builds_no_cut_geometry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(dir.path());
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M0 10A10 10 0 1 0 20 10A10 10 0 1 0 0 10Z M4 10A6 6 0 1 0 16 10A6 6 0 1 0 4 10Z"/></svg>"#;
+        // A stencil border, 100 mm with a 5 mm stroke, round the O.
+        let border = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100mm" height="100mm" viewBox="0 0 100 100"><path fill-rule="evenodd" d="M0 0H100V100H0Z M5 5V95H95V5Z"/></svg>"#;
+        let mut add = |svg: &str, x: f64, y: f64| {
+            let id = run(
+                &mut s,
+                "object.import_svg",
+                json!({ "svg": svg, "name": "x" }),
+            )["id"]
+                .as_u64()
+                .unwrap();
+            run(
+                &mut s,
+                "object.move",
+                json!({ "ids": [id], "x_mm": x, "y_mm": y }),
+            );
+            run(
+                &mut s,
+                "object.set_keep",
+                json!({ "ids": [id], "keep": "stencil" }),
+            );
+            id
+        };
+        add(border, 10.0, 10.0);
+        let o = add(svg, 50.0, 50.0);
+        let b = run(
+            &mut s,
+            "object.add_bridge",
+            json!({ "points_mm": [[46.0, 60.0], [56.0, 60.0]] }),
+        )["id"]
+            .as_u64()
+            .unwrap();
+        let hosts = |s: &Session| {
+            s.doc()
+                .document
+                .get(ObjectId(b))
+                .and_then(|o| o.bridge.as_ref())
+                .unwrap()
+                .hosts
+                .clone()
+        };
+        assert_eq!(hosts(&s), vec![ObjectId(o)]);
+        s.cut_geometry().unwrap();
+        BUILDS.with(|n| n.set(0));
+        for _ in 0..20 {
+            run(
+                &mut s,
+                "object.move",
+                json!({ "ids": [o], "dx_mm": 0.5, "coalesce_key": "drag" }),
+            );
         }
         assert_eq!(BUILDS.with(std::cell::Cell::get), 0);
         assert_eq!(hosts(&s), vec![ObjectId(o)]);
