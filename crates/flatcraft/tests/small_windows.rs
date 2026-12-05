@@ -229,6 +229,9 @@ fn the_default_pins_are_the_buttons_the_ribbon_had() {
                 "Trace",
                 "Text",
                 "Test pattern",
+                "Bridge",
+                // The chevron part of the Bridge split button.
+                "Auto bridges",
                 "Duplicate",
                 "Copies",
                 "Rectangular pattern",
@@ -403,9 +406,9 @@ fn resizing_settles_without_flipping() {
         seen.push((w, level));
     }
     assert_eq!(seen.last().unwrap().1, wide, "{seen:?}");
-    // With every action pinned, Arrange shows icons only at 1920 pt: the
-    // Create group took its room.
-    assert_eq!(seen[0].1, Some(Level::Folded(1)), "{seen:?}");
+    // With every action pinned, Arrange is its tile at 1920 pt: the
+    // Create group, with its Bridge split button, took its room.
+    assert_eq!(seen[0].1, Some(Level::Folded(2)), "{seen:?}");
     assert_ne!(seen[5].1, Some(Level::Full), "{seen:?}");
 }
 

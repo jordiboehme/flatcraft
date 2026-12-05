@@ -179,19 +179,29 @@ fn the_create_group_has_big_buttons_with_their_cards() {
     let s = session(&dir);
     let mut h = rig(&dir, s);
     show_tab(&mut h, "Layout");
-    // Two big buttons of the same height as Import's.
+    // Big buttons of the same height as Import's. On an empty mat Auto
+    // bridges (the chevron of Bridge) has nothing to bridge: dimmed.
     let import = h.get_by_role_and_label(Role::Button, "Import").rect();
     for t in tools::GroupId::Create.tools() {
         assert_eq!(t.style, tools::Style::Big, "{}", t.id);
         let name = t.button_name();
         let b = h.get_by_role_and_label(Role::Button, &name);
         assert_eq!(b.rect().height(), import.height(), "{}", t.id);
-        assert!(!b.accesskit_node().is_disabled(), "{}", t.id);
+        assert_eq!(
+            b.accesskit_node().is_disabled(),
+            t.act == Act::AutoBridges,
+            "{}",
+            t.id
+        );
     }
     hover_button(&mut h, "Text");
     h.get_by_label(tools::by_act(Act::Text).description);
     hover_button(&mut h, "Test pattern");
     h.get_by_label(tools::by_act(Act::TestPattern).description);
+    hover_button(&mut h, "Bridge");
+    h.get_by_label(tools::by_act(Act::Bridge).description);
+    hover_button(&mut h, "Auto bridges");
+    h.get_by_label(tools::NOTHING_TO_BRIDGE);
     let group = tools::GroupId::Create.def();
     hover_button(&mut h, group.title);
     h.get_by_label(group.description);

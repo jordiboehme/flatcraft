@@ -60,11 +60,17 @@ fn the_create_group_follows_files() {
     assert_eq!(create.title, "Create");
     assert_eq!(create.description, flatcraft::ui::text_edit::CREATE_CARD);
     let ids: Vec<&str> = GroupId::Create.tools().map(|t| t.id).collect();
-    assert_eq!(ids, ["text", "test_pattern"]);
+    assert_eq!(ids, ["text", "test_pattern", "bridge", "bridge.auto"]);
     let pins = flatcraft_engine::prefs::default_ribbon_pins();
+    // Auto bridges is the chevron of the Bridge button: not pinned alone.
     for t in GroupId::Create.tools() {
         assert_eq!(t.style, Style::Big, "{}", t.id);
-        assert!(pins.iter().any(|p| p == t.id), "{} is pinned", t.id);
+        assert_eq!(
+            pins.iter().any(|p| p == t.id),
+            t.id != "bridge.auto",
+            "{} is pinned",
+            t.id
+        );
     }
     // Both show on the ribbon of a new install, right of Files.
     let dir = tempfile::tempdir().unwrap();

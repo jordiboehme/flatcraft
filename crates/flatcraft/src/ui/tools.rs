@@ -227,6 +227,11 @@ pub enum Act {
     Text,
     /// Adds the quick-check test pattern at the first free spot.
     TestPattern,
+    /// Starts the Bridge tool: a drag or clicks on the mat draw a bridge.
+    Bridge,
+    /// Opens the Auto bridges card. On the ribbon it is the chevron part
+    /// of the Bridge split button.
+    AutoBridges,
     Duplicate,
     Copies,
     Delete,
@@ -409,7 +414,7 @@ use Style::{Big, Small};
 
 /// Every action, in the order of the ribbon and of the lists. The ids are
 /// `flatcraft_engine::prefs::RIBBON_PIN_IDS`, in the same order.
-pub const TOOLS: [Tool; 59] = [
+pub const TOOLS: [Tool; 61] = [
     tool(
         "import",
         Act::Import,
@@ -463,6 +468,29 @@ pub const TOOLS: [Tool; 59] = [
         G::Create,
         Big,
         super::text_edit::TEST_PATTERN_CARD,
+    ),
+    tool(
+        "bridge",
+        Act::Bridge,
+        "Bridge",
+        Icon::Bridge,
+        G::Create,
+        Big,
+        super::bridge_tool::BRIDGE_CARD,
+    ),
+    labelled(
+        tool(
+            "bridge.auto",
+            Act::AutoBridges,
+            "Auto bridges...",
+            Icon::AutoBridges,
+            G::Create,
+            Big,
+            super::bridge_tool::AUTO_BRIDGES_CARD,
+        ),
+        // No button of its own: it is the chevron part of the Bridge
+        // split button (`groups::split_button`), named by its card.
+        "",
     ),
     tool(
         "duplicate",
@@ -1002,7 +1030,7 @@ pub const TOOLS: [Tool; 59] = [
 /// the one accent part that tells what happens, in the accent colour.
 /// Every other child is ink. Every icon of an action, a group or a
 /// switch has an entry; the framed Align icons use their base icon's.
-pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 70] = [
+pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 72] = [
     (Icon::Import, &[2], &[0, 1]),
     // Like Import: the tray is paper, the arrow (out) the accent.
     (Icon::Export, &[2], &[0, 1]),
@@ -1096,6 +1124,10 @@ pub const ICON_ROLES: [(Icon, &[usize], &[usize]); 70] = [
     (Icon::Create, &[0], &[1, 2]),
     // One closed outline: the letter as the shape it becomes.
     (Icon::ConvertToPaths, &[], &[0]),
+    // The deck is the strip that holds both banks together.
+    (Icon::Bridge, &[], &[4]),
+    // The points are the parts, the lines the bridges that join them.
+    (Icon::AutoBridges, &[3, 4, 5, 6], &[0, 1, 2]),
 ];
 
 /// The paper and accent children of `icon` (see [`ICON_ROLES`]); `None`
@@ -1238,6 +1270,8 @@ impl Tool {
             Act::CopyToClipboard => "object.copy",
             Act::Paste | Act::PasteInPlace | Act::PasteHere => "object.paste",
             Act::ArrangeOncePanel | Act::ArrangeOnce => "arrange.auto",
+            Act::Bridge => "object.add_bridge",
+            Act::AutoBridges => "object.auto_bridges",
             _ => return None,
         })
     }
@@ -1332,7 +1366,13 @@ impl Tool {
             Act::Export => super::export_dialog::menu_why(Some(snap)),
             // Only one long command at a time; a missing free spot is the
             // engine's refusal, shown as a toast.
-            Act::Text | Act::TestPattern => snap.busy.then_some(super::long::BUSY_CARD),
+            Act::Text | Act::TestPattern | Act::Bridge => {
+                snap.busy.then_some(super::long::BUSY_CARD)
+            }
+            Act::AutoBridges if snap.busy => Some(super::long::BUSY_CARD),
+            Act::AutoBridges => {
+                (!super::bridge_tool::has_bridgeable(snap, ids)).then_some(NOTHING_TO_BRIDGE)
+            }
             Act::Import
             | Act::ZoomFit
             | Act::Zoom100
@@ -1499,6 +1539,10 @@ impl Tool {
             }
             Act::Export => push(actions, Action::ExportDialog { doc_id }),
             Act::Text => super::text_edit::start_tool(st),
+            Act::Bridge => super::bridge_tool::start(st),
+            // Its card opens here once it is built; until then the
+            // chevron does nothing.
+            Act::AutoBridges => {}
             Act::TestPattern => push(
                 actions,
                 Action::run(
@@ -1658,6 +1702,10 @@ fn offset_blocked(snap: &Snapshot, ids: &[u64]) -> Option<&'static str> {
 
 /// Why an action on the selection is dimmed with nothing selected.
 pub const SELECT_FIRST: &str = "Select something first.";
+
+/// Why Auto bridges is dimmed: nothing chosen is a stencil or a piece.
+pub const NOTHING_TO_BRIDGE: &str =
+    "Nothing to bridge here. Auto bridges works on stencils and on cut-out pieces.";
 
 /// Why Offset is dimmed with nothing selected.
 pub const OFFSET_SELECT: &str = "Select the objects to outline first.";

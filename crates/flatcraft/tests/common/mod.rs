@@ -176,7 +176,7 @@ pub fn settle(h: &mut AppHarness) {
 /// The workers that still run, by name: the source check, the shape
 /// worker, the Cut plan, the simulation, the kept mask, a long command,
 /// the object inspector's hints, the canvas's cut geometry, the stencil
-/// check, the Offset card's preview and Home's pictures. Each one asks for a frame when it ends, and
+/// check, the Offset card's preview, the bridge preview and Home's pictures. Each one asks for a frame when it ends, and
 /// the window takes its result on every frame, whatever workspace shows.
 pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
     [
@@ -191,6 +191,7 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
         ("cut geometry", app.ui.prepare.cut_view.busy()),
         ("stencil check", app.ui.prepare.stencil_check.busy()),
         ("offset preview", app.ui.prepare.offset_preview.busy()),
+        ("bridge preview", app.ui.prepare.bridge_preview.busy()),
         ("home pictures", app.ui.home.busy()),
     ]
     .into_iter()
@@ -200,7 +201,8 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
 
 /// The workers whose results land in the window (the plan, the
 /// simulation, the kept mask, a long command, the hints, the canvas's cut
-/// geometry, the stencil check, the Offset card's preview): a test waits
+/// geometry, the stencil check, the Offset card's preview, the bridge
+/// preview): a test waits
 /// for them before it reads what they change.
 pub fn landing(app: &FlatCraftApp) -> bool {
     app.ui.cut.planning()
@@ -212,6 +214,7 @@ pub fn landing(app: &FlatCraftApp) -> bool {
         || app.ui.prepare.cut_view.busy()
         || app.ui.prepare.stencil_check.busy()
         || app.ui.prepare.offset_preview.busy()
+        || app.ui.prepare.bridge_preview.busy()
 }
 
 /// Which workers run and why the last frame was painted, for a timeout.

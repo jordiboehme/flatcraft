@@ -155,10 +155,10 @@ fn every_pinned_action_of_the_files_create_and_edit_groups_is_a_big_button() {
             }
         }
         // At 900 pt groups may be tiles; at 1400 pt and wider every pin
-        // shows: Import, Trace and Reload, Text and Test pattern, and the
-        // five Edit pins.
+        // shows: Import, Trace and Reload, Text, Test pattern and the
+        // Bridge split button (its two parts), and the five Edit pins.
         if width >= 1400.0 {
-            assert_eq!(seen, 10, "{width}");
+            assert_eq!(seen, 12, "{width}");
         }
     }
 }

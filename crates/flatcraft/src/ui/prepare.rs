@@ -510,6 +510,11 @@ pub struct PrepareState {
     /// canvas shows its hint and the text cursor
     /// (`super::text_edit::TEXT_HINT`).
     pub text_tool: bool,
+    /// The Bridge tool and the line it draws; `None` while it is off
+    /// (`super::bridge_tool`).
+    pub bridge_tool: Option<super::bridge_tool::Drawing>,
+    /// The waste the Bridge tool previews against, and its worker.
+    pub bridge_preview: super::bridge_preview::BridgePreview,
     /// The words typed on the canvas, while a text is being typed
     /// (`super::text_edit`). It belongs to its document.
     pub typing: Option<super::text_edit::Typing>,
@@ -731,6 +736,8 @@ impl Default for PrepareState {
             canvas_drawn: Default::default(),
             frame_tool: None,
             text_tool: false,
+            bridge_tool: None,
+            bridge_preview: Default::default(),
             typing: None,
             text_preview: Default::default(),
             words_edit: None,
@@ -1524,6 +1531,8 @@ pub struct Snapshot {
     pub auto_spacing_mm: f64,
     /// Whether the one-click Arrange once may turn objects (preferences).
     pub auto_turning: bool,
+    /// The width new bridges get, in mm (preferences, default 2).
+    pub bridge_width_mm: f64,
     /// The image or the trace settings of the Trace dialog's object
     /// changed since the dialog opened (an agent retraced or reloaded it).
     pub trace_source_changed: bool,
@@ -2415,6 +2424,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
             auto_turning: arrange::remembered_turning(&arrange::memory_from_prefs(
                 &s.prefs.tool_cards,
             )),
+            bridge_width_mm: super::bridge_tool::width_from_prefs(&s.prefs.tool_cards),
             trace_source_changed,
             job_input: want_job.then(|| match (&plotter, &material) {
                 // The document's cached cut geometry seeds the build,

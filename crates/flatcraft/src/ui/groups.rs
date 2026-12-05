@@ -579,14 +579,15 @@ pub fn pins_row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) -> egui::Rect {
 /// two when there are more than three. Every action of every tab looks the
 /// same way, so a group's pins fill the row's height.
 fn pinned_buttons(ui: &mut Ui, mode: Mode, pins: &[&'static Tool], cx: &mut Cx) {
-    // Arrange once runs now and has a card: one split button, wherever
-    // either of the two is pinned.
-    let mut split_drawn = false;
+    // A main action with a card on its chevron: one split button,
+    // wherever either of the two is pinned.
+    let mut split_drawn = [false; SPLITS.len()];
     for t in pins.iter().filter(|t| t.style == Style::Big) {
-        if matches!(t.act, Act::ArrangeOnce | Act::ArrangeOncePanel) {
-            if !split_drawn {
-                split_button(ui, mode, cx);
-                split_drawn = true;
+        if let Some(i) = split_of(t.act) {
+            if !split_drawn[i] {
+                let (main, more) = SPLITS[i];
+                split_button(ui, mode, cx, main, more);
+                split_drawn[i] = true;
             }
             continue;
         }
@@ -633,12 +634,28 @@ fn pinned_buttons(ui: &mut Ui, mode: Mode, pins: &[&'static Tool], cx: &mut Cx) 
     });
 }
 
-/// The split button of Arrange once: the main part runs it at once with
-/// the stored gap, the chevron part on its right opens its tool card.
-/// Both keep the names, cards and dimmed reasons of their actions.
-fn split_button(ui: &mut Ui, mode: Mode, cx: &mut Cx) {
-    let main = super::tools::by_act(Act::ArrangeOnce);
-    let more = super::tools::by_act(Act::ArrangeOncePanel);
+/// The split buttons: a main action, and the action of the chevron on its
+/// right, which opens its card. Arrange once runs at once with the stored
+/// gap, and its chevron opens the Arrange once card; Bridge starts the
+/// Bridge tool, and its chevron opens Auto bridges.
+pub const SPLITS: [(Act, Act); 2] = [
+    (Act::ArrangeOnce, Act::ArrangeOncePanel),
+    (Act::Bridge, Act::AutoBridges),
+];
+
+/// The place in [`SPLITS`] of the split button `act` is a part of.
+fn split_of(act: Act) -> Option<usize> {
+    SPLITS
+        .iter()
+        .position(|(main, more)| *main == act || *more == act)
+}
+
+/// A split button: the main part runs `main`, the chevron part on its
+/// right runs `more`. Both keep the names, cards and dimmed reasons of
+/// their actions.
+fn split_button(ui: &mut Ui, mode: Mode, cx: &mut Cx, main: Act, more: Act) {
+    let main = super::tools::by_act(main);
+    let more = super::tools::by_act(more);
     // The two parts touch: the main part is laid out without the button
     // gap after it, the chevron part with it.
     let gap = ui.spacing().item_spacing.x;
@@ -869,11 +886,11 @@ fn row(ui: &mut Ui, t: &'static Tool, cx: &mut Cx) {
     // toggle stays, so Tab reaches it.
     let focus_id = row_id.with("focus");
     let focused: bool = ui.data(|d| d.get_temp(focus_id)).unwrap_or(false);
-    // The Arrange once split button shows when either of its two ids is
-    // pinned (old pin files may hold the card's id), so its row counts both.
+    // A split button shows when either of its two ids is pinned, so the
+    // row of its main action counts both.
     let mut pin_ids: Vec<&'static str> = vec![t.id];
-    if t.act == Act::ArrangeOnce {
-        pin_ids.push(super::tools::by_act(Act::ArrangeOncePanel).id);
+    if let Some((_, more)) = SPLITS.iter().find(|(main, _)| *main == t.act) {
+        pin_ids.push(super::tools::by_act(*more).id);
     }
     let is_pinned = cx
         .snap
@@ -908,9 +925,9 @@ fn row(ui: &mut Ui, t: &'static Tool, cx: &mut Cx) {
             ui.close();
         }
         has_focus = r.has_focus();
-        // Arrange once's card is the chevron of the Arrange once button:
-        // it has no button of its own to pin.
-        let pinnable = t.act != Act::ArrangeOncePanel;
+        // The card of a split button is its chevron: it has no button of
+        // its own to pin.
+        let pinnable = !SPLITS.iter().any(|(_, more)| *more == t.act);
         if pinnable && (hovered || is_pinned || focused || has_focus) {
             let (icon, tip, card) = match (is_pinned, hovered) {
                 (true, true) => (Icon::PinOff, UNPIN_TIP, UNPIN_CARD),

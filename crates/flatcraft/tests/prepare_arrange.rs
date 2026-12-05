@@ -674,7 +674,8 @@ fn pins_round_trip_through_the_preferences() {
     let s = session(&dir);
     let a = import_square(&s);
     select(&s, &[a]);
-    let mut h = harness(&dir, s.clone(), false);
+    // Wide enough that the two new pins show on the ribbon unfolded.
+    let mut h = common::harness_sized(&dir, s.clone(), [1600.0, 900.0], 4, |app| app);
     to_prepare(&mut h);
     h.get_by_role_and_label(Role::Tab, "Layout").click();
     h.run_plan();

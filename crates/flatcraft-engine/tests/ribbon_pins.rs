@@ -17,12 +17,13 @@ fn write(dir: &tempfile::TempDir, text: &str) {
 /// showed (Rectangular pattern now in Edit; Move / Copy, the quarter
 /// turns and both mirrors in Transform), Offset in Edit, Arrange once and
 /// Group for Arrange. The Files group shows Import, Trace and Reload.
-const NEW_INSTALL: [&str; 25] = [
+const NEW_INSTALL: [&str; 26] = [
     "import",
     "trace",
     "reload",
     "text",
     "test_pattern",
+    "bridge",
     "duplicate",
     "copies",
     "pattern.rectangular",
@@ -189,7 +190,7 @@ fn the_auto_copy_and_normal_group_rows_follow_auto_arrange_and_are_not_pinned() 
 #[test]
 fn convert_to_paths_follows_break_apart_and_is_not_pinned() {
     let at = |id: &str| RIBBON_PIN_IDS.iter().position(|p| *p == id).unwrap();
-    assert_eq!(RIBBON_PIN_IDS.len(), 59);
+    assert_eq!(RIBBON_PIN_IDS.len(), 61);
     assert_eq!(at("convert_to_paths"), at("break_apart") + 1);
     assert!(
         !default_ribbon_pins()

@@ -171,6 +171,10 @@ pub enum Icon {
     /// "Convert to paths": the outline of a letter T, the shape it
     /// becomes.
     ConvertToPaths,
+    /// The Bridge tool and a bridge object: a bridge over a river.
+    Bridge,
+    /// "Auto bridges...": points joined by a path.
+    AutoBridges,
 }
 
 macro_rules! svg {
@@ -180,7 +184,7 @@ macro_rules! svg {
 }
 
 impl Icon {
-    pub const ALL: [Icon; 111] = [
+    pub const ALL: [Icon; 113] = [
         Icon::Import,
         Icon::Trace,
         Icon::Duplicate,
@@ -292,6 +296,8 @@ impl Icon {
         Icon::Text,
         Icon::Create,
         Icon::ConvertToPaths,
+        Icon::Bridge,
+        Icon::AutoBridges,
     ];
 
     /// The plain icon a framed "to the cutting area" icon is made from.
@@ -369,6 +375,8 @@ impl Icon {
             Icon::Text => svg!("type"),
             Icon::Create => svg!("square-plus"),
             Icon::ConvertToPaths => svg!("type-outline"),
+            Icon::Bridge => svg!("bridge"),
+            Icon::AutoBridges => svg!("waypoints"),
             Icon::RotateLeft => svg!("rotate-ccw"),
             Icon::ZoomActual => svg!("percent"),
             Icon::Copies => svg!("copy-plus"),

@@ -125,6 +125,8 @@ except the two files below.
 | Text | type |
 | Create group | square-plus |
 | Convert to paths | type-outline |
+| Bridge, Bridge layers row | bridge |
+| Auto bridges... | waypoints |
 
 The Align directions "to the cutting area" use the Align icons above. The app draws
 them smaller inside a dashed frame at render time; the files are not changed.

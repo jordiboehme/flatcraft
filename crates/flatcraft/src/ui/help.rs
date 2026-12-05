@@ -187,6 +187,8 @@ pub enum PrepareKey {
     LassoTool,
     /// The Text tool: a click on the mat places a text.
     TextTool,
+    /// The Bridge tool: a drag or clicks on the mat draw a bridge.
+    BridgeTool,
     /// Dragging on the empty canvas draws a selection box (no key).
     SelectBox,
     /// Held when a drag on the empty canvas starts: it draws a lasso.
@@ -586,7 +588,7 @@ const fn on_double_click(what: &'static str, action: PrepareKey) -> Shortcut {
 /// Every shortcut the app has. The key handler runs the entries with a
 /// `run`, in this order (a Shift variant before its plain key), and the
 /// Shortcuts page of Settings lists all of them.
-pub const SHORTCUTS: [Shortcut; 57] = [
+pub const SHORTCUTS: [Shortcut; 58] = [
     global(
         CMD_SHIFT,
         Key::S,
@@ -771,7 +773,7 @@ pub const SHORTCUTS: [Shortcut; 57] = [
     prepare(
         Modifiers::NONE,
         Key::Escape,
-        "Close the panel, cancel the lasso, stop typing a text, go back to the Select tool from the Lasso or Text tool, leave the object, leave the group, or clear the selection",
+        "Close the panel, cancel the lasso, stop typing a text, end a bridge you are drawing, then leave the Bridge tool, go back to the Select tool from the Lasso or Text tool, leave the object, leave the group, or clear the selection",
         PrepareKey::ClearSelection,
     ),
     // Enter before the double-click: the menus show the first row's key.
@@ -805,6 +807,13 @@ pub const SHORTCUTS: [Shortcut; 57] = [
         PrepareKey::TextTool,
     )
     .for_tool("text"),
+    prepare(
+        Modifiers::NONE,
+        Key::B,
+        "Bridge tool: draw a strip that holds parts together.",
+        PrepareKey::BridgeTool,
+    )
+    .for_tool("bridge"),
     // The editor of the words on the canvas handles these.
     prepare(
         Modifiers::NONE,

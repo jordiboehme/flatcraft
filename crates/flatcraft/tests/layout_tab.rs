@@ -90,7 +90,10 @@ fn pins_stay_with_their_groups() {
 fn each_action_is_in_its_group_in_order() {
     let ids = |g: GroupId| -> Vec<&str> { g.tools().map(|t| t.id).collect() };
     assert_eq!(ids(GroupId::Files), ["import", "trace", "reload", "export"]);
-    assert_eq!(ids(GroupId::Create), ["text", "test_pattern"]);
+    assert_eq!(
+        ids(GroupId::Create),
+        ["text", "test_pattern", "bridge", "bridge.auto"]
+    );
     assert_eq!(
         ids(GroupId::Edit),
         [
@@ -219,8 +222,8 @@ fn at_1400_pt_no_group_of_layout_is_folded() {
 
 #[test]
 fn arrange_folds_first() {
-    // The whole Layout tab, Create with its two big buttons included,
-    // fits at 1400 pt; at 1100 pt Arrange is its tile.
+    // The whole Layout tab, Create with its Text, Test pattern and Bridge
+    // buttons included, fits at 1400 pt; at 1100 pt Arrange is its tile.
     for (width, height) in [(900.0, 600.0), (1100.0, 900.0)] {
         let dir = tempfile::tempdir().unwrap();
         let s = session(&dir);
@@ -241,15 +244,15 @@ fn arrange_folds_first() {
             "{width}: Size is never a tile"
         );
         if width == 1100.0 {
-            // Files and Create keep their labels; Edit keeps its
-            // buttons; Transform is one of the most used groups: it
+            // Create keeps its labels, Files shows its icons; Edit keeps
+            // its buttons; Transform is one of the most used groups: it
             // stays on the bar.
-            assert_eq!(mode(GroupId::Files), Mode::Full, "{width}: Files");
+            assert_eq!(mode(GroupId::Files), Mode::Icons, "{width}: Files");
             assert_eq!(mode(GroupId::Create), Mode::Full, "{width}: Create");
             assert_ne!(mode(GroupId::Edit), Mode::Collapsed, "{width}: Edit");
             assert_ne!(mode(GroupId::Transform), Mode::Collapsed, "{width}");
             let level = collapse::level(&h.ctx, ribbon::bar_id());
-            assert!(matches!(level, Some(Level::Folded(_))), "{level:?}");
+            assert_eq!(level, Some(Level::Folded(6)), "{level:?}");
         }
     }
 }

@@ -6,6 +6,8 @@ pub mod app_bar;
 pub mod arrange;
 pub mod auto_group;
 pub mod autosave;
+pub mod bridge_preview;
+pub mod bridge_tool;
 pub mod calc;
 pub mod canvas;
 pub mod canvas_snap;
@@ -1803,6 +1805,27 @@ impl FlatCraftApp {
         self.ui.prepare.object_hints.ask(ctx, snap, input);
     }
 
+    /// Asks the bridge preview's worker for the waste of the snapshot's
+    /// document, built from the document as it is (seeded with its cut
+    /// geometry cache). Nothing without a plotter and a material, and
+    /// nothing when the document changed since the snapshot: the next
+    /// frame asks.
+    fn ask_bridge_waste(&mut self, ctx: &egui::Context, snap: &prepare::Snapshot) {
+        let (Some(plotter), Some(material)) = (&snap.plotter, &snap.material) else {
+            return;
+        };
+        let input = {
+            let s = lock(&self.session);
+            let st = s.doc();
+            if st.id() != snap.doc_id || st.revision() != snap.doc_rev {
+                return;
+            }
+            flatcraft_engine::job::JobInput::from_parts(&st.document, plotter.clone(), material)
+                .with_seed(st.cached_cut_geometry())
+        };
+        self.ui.prepare.bridge_preview.ask_waste(ctx, snap, input);
+    }
+
     /// Opens the stencil hint card (`floating_islands`) for the Stencil
     /// objects with inner parts on a material without a backing sheet,
     /// once per object and material: after a keep mode or a material
@@ -2594,6 +2617,9 @@ impl FlatCraftApp {
                     Some(Err(e)) => self.toast(Toast::error(person_text(&e))),
                 }
             }
+            // Undo with a bridge line in progress drops its last point
+            // and undoes no command.
+            Action::Undo(doc_id) if bridge_tool::undo_point(&mut self.ui.prepare, doc_id) => {}
             Action::Undo(doc_id) => {
                 // An empty stack is no error (the shortcut is always there;
                 // the macOS menu item dims).
@@ -3876,6 +3902,9 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     if let Some((ask, found)) = app.ui.prepare.stencil_check.poll(&ctx) {
         app.stencil_found(&ask, found);
     }
+    if let Some((doc, rev, input)) = app.ui.prepare.bridge_preview.poll(&ctx) {
+        lock(&app.session).offer_cut_geometry(doc, rev, &input);
+    }
     // A job that waits is dropped when the Offset card is closed.
     if !matches!(
         app.ui.prepare.panel.as_ref().map(|p| p.kind),
@@ -3939,6 +3968,18 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             && !p.object_hints.asked(snap)
         {
             app.ask_object_hints(&ctx, snap);
+        }
+        // While the Bridge tool is on, the waste its preview reads is
+        // worked out on a worker, once per revision.
+        if workspace == Workspace::Prepare
+            && app.ui.prepare.bridge_tool.is_some()
+            && !app
+                .ui
+                .prepare
+                .bridge_preview
+                .asked(snap.doc_id, snap.doc_rev)
+        {
+            app.ask_bridge_waste(&ctx, snap);
         }
         if report_check && let Some(card) = &mut app.ui.prepare.report {
             card.refresh(snap);
@@ -4564,6 +4605,24 @@ fn prepare_keys(
         text_edit::end_tool(st);
         return;
     }
+    // Escape with the Bridge tool on drops the line being drawn, and a
+    // second one leaves the tool; the selection stays. Enter ends the
+    // line and makes its bridge.
+    if st.bridge_tool.is_some() {
+        if help::pressed(ctx, help::PrepareKey::ClearSelection) {
+            bridge_tool::escape(st);
+            return;
+        }
+        if st
+            .bridge_tool
+            .as_ref()
+            .is_some_and(|d| !d.points.is_empty())
+            && help::pressed(ctx, help::PrepareKey::EnterObject)
+        {
+            bridge_tool::finish(snap, st, actions);
+            return;
+        }
+    }
     // Escape during a frame resize cancels it: the release commits
     // nothing, the selection stays.
     if matches!(st.drag, Some(prepare::Drag::FrameSize { .. }))
@@ -4606,10 +4665,11 @@ fn prepare_keys(
         return;
     }
     // The Select/Lasso toggle; Escape takes the Lasso tool back to Select.
-    // Either key also leaves the Text tool.
+    // Either key also leaves the Text and Bridge tools.
     if help::pressed(ctx, help::PrepareKey::LassoTool) {
         st.select_tool = prepare::SelectTool::Lasso;
         text_edit::end_tool(st);
+        bridge_tool::end(st);
         return;
     }
     if help::pressed(ctx, help::PrepareKey::SelectTool)
@@ -4618,6 +4678,15 @@ fn prepare_keys(
     {
         st.select_tool = prepare::SelectTool::Select;
         text_edit::end_tool(st);
+        bridge_tool::end(st);
+        return;
+    }
+    // B starts the Bridge tool, as T the Text tool.
+    if help::pressed(ctx, help::PrepareKey::BridgeTool) {
+        let bridge = tools::by_act(tools::Act::Bridge);
+        if bridge.blocked(snap).is_none() {
+            bridge_tool::start(st);
+        }
         return;
     }
     // T starts the Text tool (not while a field has the keys: they

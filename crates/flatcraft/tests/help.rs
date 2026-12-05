@@ -300,6 +300,7 @@ fn every_prepare_key_does_what_the_shortcuts_page_says() {
             Key::Enter => assert!(app(&h).ui.prepare.inside.is_some(), "{who}"),
             Key::L => assert_eq!(app(&h).ui.prepare.select_tool, SelectTool::Lasso, "{who}"),
             Key::T => assert!(app(&h).ui.prepare.text_tool, "{who}"),
+            Key::B => assert!(app(&h).ui.prepare.bridge_tool.is_some(), "{who}"),
             // From the Lasso tool back to Select.
             Key::V => {
                 app_mut(&mut h).ui.prepare.select_tool = SelectTool::Lasso;
@@ -791,7 +792,7 @@ fn the_shortcuts_page_lists_going_inside_and_out() {
         .unwrap();
     assert_eq!(
         esc.what,
-        "Close the panel, cancel the lasso, stop typing a text, go back to the Select tool from the Lasso or Text tool, leave the object, leave the group, or clear the selection"
+        "Close the panel, cancel the lasso, stop typing a text, end a bridge you are drawing, then leave the Bridge tool, go back to the Select tool from the Lasso or Text tool, leave the object, leave the group, or clear the selection"
     );
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness(&dir, session(&dir), false);
