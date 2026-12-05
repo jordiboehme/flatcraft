@@ -19,6 +19,9 @@ pub struct StencilAsk {
     pub revision: u64,
     pub material: String,
     pub input: JobInput,
+    /// Asked only for the fixes of a card that shows already
+    /// (`ImportCard::take_fixes`): it opens no card.
+    pub fixes_only: bool,
 }
 
 /// The worker of the stencil hint.

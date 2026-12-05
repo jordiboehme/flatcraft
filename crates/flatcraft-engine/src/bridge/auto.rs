@@ -20,7 +20,7 @@ use kurbo::Rect;
 use serde::{Deserialize, Serialize};
 
 use super::islands;
-use super::span::{self, Owner, Shape, Waste};
+use super::span::{self, Near, Owner, Shape, Waste};
 use crate::cutgeom::{Contour, objects_cut_geometry};
 use crate::job::{JobInput, JobObject};
 
@@ -105,6 +105,32 @@ pub struct Plan {
 /// as replaced. Reads `input` only: the same input gives the same bridges
 /// in the same order.
 pub fn plan(input: &JobInput, ids: &[ObjectId], s: &Settings, replace: bool) -> Plan {
+    let prepared = prepare(input, ids, s.join_pieces, replace);
+    place(&prepared, ids, s)
+}
+
+/// What every [`place`] on one input reads: the cut (without the bridges
+/// that are replaced), its waste and kept components, their edges, and
+/// the islands of the objects it was prepared for.
+pub(crate) struct Prepared {
+    replaced: Vec<ObjectId>,
+    waste: Waste,
+    near: Near,
+    edges: Edges,
+    found: islands::Found,
+}
+
+/// Works out once what [`place`] reads, for the islands of the objects
+/// `ids` (see [`plan`]). The heavy part of Auto bridges: the waste of the
+/// whole cut and its kept components.
+pub(crate) fn prepare(
+    input: &JobInput,
+    ids: &[ObjectId],
+    join_pieces: bool,
+    replace: bool,
+) -> Prepared {
+    #[cfg(test)]
+    tests::PREPARED.with(|n| n.set(n.get() + 1));
     let replaced: Vec<ObjectId> = if replace {
         input
             .objects
@@ -143,39 +169,78 @@ pub fn plan(input: &JobInput, ids: &[ObjectId], s: &Settings, replace: bool) -> 
     };
     let waste = Waste::of(objects, &geometry);
     let near = waste.near(waste.sheet);
-    let found = islands::find_in(objects, &waste, &near, ids, s.join_pieces);
-    let mut out = Plan {
-        islands: found.islands.len(),
+    let found = islands::find_in(objects, &waste, &near, ids, join_pieces);
+    let edges = Edges::of(&near.kept);
+    Prepared {
         replaced,
+        waste,
+        near,
+        edges,
+        found,
+    }
+}
+
+/// [`plan`] on what [`prepare`] worked out, for the islands of the objects
+/// `ids` among those it was prepared for. The islands are numbered among
+/// these.
+pub(crate) fn place(prepared: &Prepared, ids: &[ObjectId], s: &Settings) -> Plan {
+    let Prepared {
+        replaced,
+        waste,
+        near,
+        edges,
+        found,
+    } = prepared;
+    let islands: Vec<&(islands::Island, usize)> = found
+        .islands
+        .iter()
+        .filter(|(i, _)| ids.contains(&i.object))
+        .collect();
+    let mut out = Plan {
+        islands: islands.len(),
+        replaced: replaced.clone(),
         ..Plan::default()
     };
-    if found.islands.is_empty() {
+    if islands.is_empty() {
         return out;
     }
     let kept = &near.kept;
-    let n = found.islands.len();
+    let n = islands.len();
     let mut is_island = vec![false; kept.len()];
     for (_, k) in &found.islands {
         is_island[*k] = true;
     }
-    // Held from the start: the main component. Without a sheet, every
-    // piece that is no island holds too (a ring holds its dot).
+    // The object of a piece component, when it is a piece of one of `ids`
+    // that is no island.
+    let anchor = |k: usize| match near.comps[k].0 {
+        Owner::Piece(id) if !is_island[k] && ids.contains(&id) => Some(id),
+        _ => None,
+    };
+    // Joined to the main component: from the start the main component,
+    // and without a sheet the pieces of the chosen objects that are no
+    // islands (a ring holds its dot).
     let mut held: Vec<bool> = (0..kept.len())
-        .map(|k| {
-            Some(k) == found.main
-                || (!found.has_sheet && !is_island[k] && matches!(near.comps[k].0, Owner::Piece(_)))
-        })
+        .map(|k| Some(k) == found.main || (!found.has_sheet && anchor(k).is_some()))
         .collect();
-    let edges = Edges::of(kept);
+    // With a sheet, an inner piece may still join the other pieces of its
+    // own object: joined to object X's pieces, not to the sheet.
+    let mut local: Vec<Option<ObjectId>> = (0..kept.len()).map(anchor).collect();
+    // The object whose pieces an island may join: an inner piece's own.
+    let piece_of: Vec<Option<ObjectId>> = islands
+        .iter()
+        .map(|(i, ci)| matches!(near.comps[*ci].0, Owner::Piece(_)).then_some(i.object))
+        .collect();
+    let reaches = |held: &[bool], local: &[Option<ObjectId>], k: usize, t: usize| {
+        held[t] || (piece_of[k].is_some() && local[t] == piece_of[k])
+    };
     let w = s.width_mm;
-    let cands: Vec<Vec<Cand>> = found
-        .islands
+    let cands: Vec<Vec<Cand>> = islands
         .iter()
         .map(|(_, ci)| {
             let mut c = match s.direction {
-                Direction::Shortest => shortest(*ci, kept, &edges, w),
-                Direction::Horizontal => along(*ci, kept, near.comps[*ci].1, &edges, w, false),
-                Direction::Vertical => along(*ci, kept, near.comps[*ci].1, &edges, w, true),
+                Direction::Shortest => shortest(*ci, kept, edges, w),
+                Direction::Horizontal => along(*ci, kept, near.comps[*ci].1, edges, w, false),
+                Direction::Vertical => along(*ci, kept, near.comps[*ci].1, edges, w, true),
             };
             c.sort_by(|a, b| a.len.total_cmp(&b.len));
             c
@@ -183,18 +248,13 @@ pub fn plan(input: &JobInput, ids: &[ObjectId], s: &Settings, replace: bool) -> 
         .collect();
     let mut checked: Vec<Vec<Option<bool>>> = cands.iter().map(|c| vec![None; c.len()]).collect();
     let mut valid = |k: usize, j: usize| -> bool {
-        *checked[k][j].get_or_insert_with(|| {
-            is_valid(&cands[k][j], found.islands[k].1, kept, &edges, &waste, w)
-        })
+        *checked[k][j]
+            .get_or_insert_with(|| is_valid(&cands[k][j], islands[k].1, kept, edges, waste, w))
     };
-    let areas: Vec<f64> = found
-        .islands
-        .iter()
-        .map(|(i, _)| span::area(&i.area))
-        .collect();
+    let areas: Vec<f64> = islands.iter().map(|(i, _)| span::area(&i.area)).collect();
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&a, &b| {
-        let (ba, bb) = (found.islands[a].0.box_, found.islands[b].0.box_);
+        let (ba, bb) = (islands[a].0.box_, islands[b].0.box_);
         areas[b]
             .total_cmp(&areas[a])
             .then(ba.y0.total_cmp(&bb.y0))
@@ -210,8 +270,8 @@ pub fn plan(input: &JobInput, ids: &[ObjectId], s: &Settings, replace: bool) -> 
             if done[k] {
                 continue;
             }
-            for j in 0..cands[k].len() {
-                if held[cands[k][j].target] && valid(k, j) {
+            for (j, c) in cands[k].iter().enumerate() {
+                if reaches(&held, &local, k, c.target) && valid(k, j) {
                     pick = Some((k, j));
                     break 'islands;
                 }
@@ -221,7 +281,12 @@ pub fn plan(input: &JobInput, ids: &[ObjectId], s: &Settings, replace: bool) -> 
             break;
         };
         done[k] = true;
-        held[found.islands[k].1] = true;
+        let (t, ci) = (cands[k][j].target, islands[k].1);
+        if held[t] {
+            held[ci] = true;
+        } else {
+            local[ci] = piece_of[k];
+        }
         joined.push((k, j));
         out.bridges.push(Planned {
             points_mm: [cands[k][j].a, cands[k][j].b],
@@ -235,7 +300,7 @@ pub fn plan(input: &JobInput, ids: &[ObjectId], s: &Settings, replace: bool) -> 
             let first = cands[k][j].dir;
             let second = (0..cands[k].len()).find(|&i| {
                 let c = &cands[k][i];
-                held[c.target] && dot(c.dir, first) <= 1e-9 && valid(k, i)
+                reaches(&held, &local, k, c.target) && dot(c.dir, first) <= 1e-9 && valid(k, i)
             });
             match second {
                 Some(i) => out.bridges.push(Planned {
@@ -246,8 +311,7 @@ pub fn plan(input: &JobInput, ids: &[ObjectId], s: &Settings, replace: bool) -> 
             }
         }
     }
-    out.unreached = found
-        .islands
+    out.unreached = islands
         .iter()
         .enumerate()
         .filter(|(k, _)| !done[*k])
@@ -605,6 +669,8 @@ pub(crate) mod tests {
     use serde_json::json;
 
     thread_local! {
+        /// How many times the heavy part of Auto bridges ran (`prepare`).
+        pub(crate) static PREPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// How many candidates were run through `span::spans`.
         pub(crate) static VALIDATED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// The most objects one validation worked on
@@ -717,6 +783,37 @@ pub(crate) mod tests {
             assert!((a[1] - c[1]).abs() <= 1e-9, "{b:?}");
             assert!(a[1] >= 56.0 && a[1] <= 64.0, "{b:?}");
         }
+    }
+
+    #[test]
+    fn a_check_works_out_the_waste_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(dir.path());
+        run(&mut s, "job.set_material", json!({ "id": "copy-paper" }));
+        for k in 0..5 {
+            stencil(&mut s, BOOK, 10.0, 10.0 + 25.0 * k as f64);
+        }
+        let input = JobInput::of(&s).unwrap();
+        PREPARED.with(|n| n.set(0));
+        let r = crate::report::check(&input, None);
+        let floating: Vec<_> = r
+            .issues
+            .iter()
+            .filter(|i| i.code == crate::report::Code::FloatingIslands)
+            .collect();
+        assert_eq!(floating.len(), 5);
+        assert!(floating.iter().all(|i| i.fixes.len() == 1));
+        assert_eq!(PREPARED.with(std::cell::Cell::get), 1, "once per check");
+        // The light check never works it out.
+        PREPARED.with(|n| n.set(0));
+        let light = crate::report::check_light(&input, None);
+        assert_eq!(PREPARED.with(std::cell::Cell::get), 0);
+        assert!(
+            light
+                .issues
+                .iter()
+                .all(|i| i.fixes.is_empty() || i.code != crate::report::Code::FloatingIslands)
+        );
     }
 
     #[test]

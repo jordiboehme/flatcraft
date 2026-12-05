@@ -1808,6 +1808,13 @@ impl FlatCraftApp {
     /// once per object and material: after a keep mode or a material
     /// changed.
     fn stencil_hint(&mut self, doc_id: u64) {
+        self.stencil_ask(doc_id, false);
+    }
+
+    /// Asks the stencil worker for a whole check of document `doc_id`:
+    /// for the stencil hint, or with `fixes_only` for the fixes of the
+    /// card that shows (see `ImportCard::take_fixes`).
+    fn stencil_ask(&mut self, doc_id: u64, fixes_only: bool) {
         // The input is taken under the lock; the check (it builds the cut
         // geometry) runs on the stencil worker, never in a frame, and
         // `stencil_found` shows what it found.
@@ -1828,6 +1835,7 @@ impl FlatCraftApp {
                     material: job.primary().material_id.clone(),
                     input: flatcraft_engine::job::JobInput::from_parts(&st.document, p, &m)
                         .with_seed(st.cached_cut_geometry()),
+                    fixes_only,
                 }),
                 _ => None,
             }
@@ -1858,10 +1866,18 @@ impl FlatCraftApp {
         match current {
             None => return,
             Some(false) => {
-                self.stencil_hint(doc_id);
+                self.stencil_ask(doc_id, ask.fixes_only);
                 return;
             }
             Some(true) => {}
+        }
+        if let Some(card) = &mut self.ui.prepare.report
+            && card.doc_id == doc_id
+        {
+            card.take_fixes(&found.issues);
+        }
+        if ask.fixes_only {
+            return;
         }
         let material = ask.material.clone();
         let issues: Vec<_> = found
@@ -3926,8 +3942,17 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
         }
         if report_check && let Some(card) = &mut app.ui.prepare.report {
             card.refresh(snap);
+            // The "Add bridges" fix comes from a whole check, on the
+            // stencil worker.
+            let fixes = std::mem::take(&mut card.wants_fixes).then_some(card.doc_id);
             if card.is_empty() {
                 app.ui.prepare.report = None;
+            }
+            // A check that runs or waits gives them too.
+            if let Some(doc_id) = fixes
+                && !app.ui.prepare.stencil_check.busy()
+            {
+                app.stencil_ask(doc_id, true);
             }
         }
         // The cut geometry built above (outside the lock) goes back into

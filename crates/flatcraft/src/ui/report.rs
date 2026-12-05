@@ -91,6 +91,10 @@ pub struct ImportCard {
     beside_stale: bool,
     /// The job input the checks ran on.
     key: Option<JobInput>,
+    /// The checks ran again after the document changed and found parts
+    /// that fall out: their "Add bridges" fix is the last one known until
+    /// a whole check on a worker gives it again ([`ImportCard::take_fixes`]).
+    pub wants_fixes: bool,
 }
 
 impl ImportCard {
@@ -142,6 +146,7 @@ impl ImportCard {
             beside_send: Vec::new(),
             beside_stale: false,
             key: None,
+            wants_fixes: false,
         };
         (!card.is_empty()).then_some(card)
     }
@@ -207,6 +212,20 @@ impl ImportCard {
         !self.found.is_empty() || !self.issues.is_empty() || self.beside
     }
 
+    /// Takes the fixes of the parts that fall out from `issues`, a whole
+    /// check of the document as it is now (see [`ImportCard::wants_fixes`]).
+    pub fn take_fixes(&mut self, issues: &[Issue]) {
+        let floating = report::Code::FloatingIslands;
+        for i in self.issues.iter_mut().filter(|i| i.code == floating) {
+            if let Some(now) = issues
+                .iter()
+                .find(|n| n.code == floating && n.object_ids == i.object_ids)
+            {
+                i.fixes = now.fixes.clone();
+            }
+        }
+    }
+
     /// Runs the geometry checks again when the snapshot's job input
     /// changed (a fix ran, an object moved, undo), so a line that is fixed
     /// goes away. Objects that are gone leave the report.
@@ -237,7 +256,22 @@ impl ImportCard {
                 .iter()
                 .map(|i| flatcraft_core::document::ObjectId(*i))
                 .collect();
-            let report = report::check(input, Some(&ids));
+            // Without the "Add bridges" fix, which reads the waste of the
+            // whole cut: the fix the card had stays until a check on a
+            // worker gives it again.
+            let mut report = report::check_light(input, Some(&ids));
+            let floating = report::Code::FloatingIslands;
+            for i in report.issues.iter_mut().filter(|i| i.code == floating) {
+                if let Some(was) = self
+                    .issues
+                    .iter()
+                    .find(|w| w.code == floating && w.object_ids == i.object_ids)
+                {
+                    i.fixes = was.fixes.clone();
+                }
+            }
+            self.wants_fixes |=
+                self.key.is_some() && report.issues.iter().any(|i| i.code == floating);
             self.shapes = report.shapes;
             self.issues = report.issues;
             self.key = Some(input.clone());

@@ -238,6 +238,54 @@ fn a_paper_stencil_shows_its_hint_once_per_object() {
     assert!(flatcraft_engine::job::build(&s.lock().unwrap()).is_ok());
 }
 
+/// The "Add bridges" fix of the stencil hint card, once the card is
+/// shown.
+fn add_bridges_label(h: &AppHarness) -> Option<String> {
+    let card = app(h).ui.prepare.report.as_ref()?;
+    card.all()
+        .into_iter()
+        .find(|i| i.code == flatcraft_engine::report::Code::FloatingIslands)
+        .and_then(|i| i.fixes.first())
+        .map(|f| f.label.clone())
+}
+
+/// The card checks again in a frame without the "Add bridges" fix, which
+/// reads the waste of the whole cut: a whole check on the stencil worker
+/// gives the fix again.
+#[test]
+fn the_stencil_card_asks_the_worker_for_its_fix_after_a_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    run(&s, "job.set_material", json!({ "id": "copy-paper" }));
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="200mm" height="200mm" viewBox="0 0 200 200"><path fill-rule="evenodd" d="M20 20 H60 V70 H20 Z M30 30 H50 V60 H30 Z"/></svg>"#;
+    let o = run(&s, "object.import_svg", json!({ "svg": svg, "name": "O" }))["id"]
+        .as_u64()
+        .unwrap();
+    run(&s, "object.select", json!({ "ids": [o] }));
+    let mut h = harness(&dir, s.clone(), false);
+    to_prepare(&mut h);
+    h.get_by_role_and_label(Role::ComboBox, "Keep").click();
+    h.run_plan();
+    h.get_by_label("Stencil").click();
+    h.run_plan();
+    wait_for_workers(&mut h);
+    assert_eq!(add_bridges_label(&h).as_deref(), Some("Add bridges"));
+    let started = app(&h).ui.prepare.stencil_check.started;
+    run(&s, "object.move", json!({ "ids": [o], "dx_mm": 5.0 }));
+    h.run_plan();
+    wait_for_workers(&mut h);
+    assert_eq!(
+        app(&h).ui.prepare.stencil_check.started,
+        started + 1,
+        "one whole check for the fix"
+    );
+    assert_eq!(
+        app(&h).ui.prepare.report.as_ref().unwrap().header,
+        "Stencil on paper"
+    );
+    assert_eq!(add_bridges_label(&h).as_deref(), Some("Add bridges"));
+}
+
 #[test]
 fn switching_to_paper_shows_the_stencil_hint_once_per_object_and_material() {
     let dir = tempfile::tempdir().unwrap();

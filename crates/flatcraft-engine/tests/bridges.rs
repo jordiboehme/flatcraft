@@ -2893,6 +2893,9 @@ const FAR_ISLAND: &str = include_str!("fixtures/far_island.svg");
 /// A letter L, 10 by 20 mm, with a 3 mm stroke.
 const LETTER_L: &str = include_str!("fixtures/letter_l.svg");
 
+/// An O, 20 mm wide, with a 2 mm stroke round a 16 mm counter.
+const THIN_O: &str = include_str!("fixtures/thin_o.svg");
+
 fn auto_bridges(s: &mut Session, params: Value) -> Value {
     run(s, "object.auto_bridges", params)
 }
@@ -3126,6 +3129,7 @@ fn replace_keeps_hand_bridges() {
     );
     assert!(!bridge_of(&s, hand).auto, "moved by hand");
     let r = auto_bridges(&mut s, json!({ "ids": [b] }));
+    assert_eq!(r["islands"], 3, "the hand bridge holds its island: {r}");
     let mut replaced: Vec<u64> = r["replaced"]
         .as_array()
         .unwrap()
@@ -3265,11 +3269,95 @@ fn an_island_too_far_away_is_unreached() {
     assert_eq!(found[0]["fixes"], json!([]), "withheld");
 }
 
+/// A 130 mm stencil hole with a 10 mm island 5 mm from its corner and one
+/// in its middle, more than 50 mm from the hole's edges and the other.
+const NEAR_FAR: &str = include_str!("fixtures/near_far.svg");
+
+#[test]
+fn add_bridges_ends_when_only_unreachable_parts_are_left() {
+    let d = dirs();
+    let mut s = session(&d);
+    paper(&mut s);
+    let o = place(&mut s, NEAR_FAR, 20.0, 20.0, "stencil");
+    let fix = add_bridges_fix(&mut s);
+    let r = run(&mut s, "object.auto_bridges", fix["args"].clone());
+    assert_eq!(r["islands"], 2);
+    assert_eq!(r["unreached"].as_array().unwrap().len(), 1, "{r}");
+    let found = falling(&mut s);
+    assert_eq!(found.len(), 1, "the far one still falls out");
+    assert_eq!(found[0]["object_ids"], json!([o]));
+    assert_eq!(found[0]["paths"], 1);
+    assert_eq!(found[0]["fixes"], json!([]), "nothing more to add");
+}
+
+#[test]
+fn a_dot_in_a_pieces_ring_is_held_to_its_ring() {
+    // Alone: no sheet.
+    let d = dirs();
+    let mut s = session(&d);
+    paper(&mut s);
+    let r = place(&mut s, RING_DOT, 50.0, 50.0, "pieces");
+    let out = auto_bridges(&mut s, json!({ "ids": [r] }));
+    assert_eq!(out["islands"], 1, "{out}");
+    assert_eq!(out["unreached"], json!([]), "{out}");
+    assert!(falling(&mut s).is_empty());
+    // Next to a stencil, whose sheet is the main part.
+    let d = dirs();
+    let mut s = session(&d);
+    paper(&mut s);
+    book(&mut s);
+    let r = place(&mut s, RING_DOT, 120.0, 20.0, "pieces");
+    let out = auto_bridges(&mut s, json!({ "ids": [r] }));
+    assert_eq!(out["islands"], 1, "{out}");
+    assert_eq!(out["unreached"], json!([]), "{out}");
+    let centre = Point::new(130.0, 30.0);
+    for b in listed(&out) {
+        for p in ends(&b) {
+            assert!(distance(p, centre) < 10.0, "inside the ring: {b}");
+        }
+    }
+    assert!(
+        falling(&mut s)
+            .iter()
+            .all(|i| i["object_ids"] != json!([r])),
+        "the dot is held"
+    );
+}
+
+#[test]
+fn a_piece_in_a_stencil_counter_never_holds_the_counter() {
+    let d = dirs();
+    let mut s = session(&d);
+    paper(&mut s);
+    let o = place(&mut s, THIN_O, 50.0, 50.0, "stencil");
+    // The star lies in the counter, round 60,60.
+    place(&mut s, STAR, 57.0, 57.0, "pieces");
+    let out = auto_bridges(&mut s, json!({ "ids": [o] }));
+    assert_eq!(out["islands"], 1, "{out}");
+    assert_eq!(out["unreached"], json!([]), "{out}");
+    let centre = Point::new(60.0, 60.0);
+    for b in listed(&out) {
+        let [a, c] = ends(&b);
+        let (near, far) = if distance(a, centre) < distance(c, centre) {
+            (a, c)
+        } else {
+            (c, a)
+        };
+        assert!(distance(near, centre) < 8.0, "from the counter: {b}");
+        assert!(distance(far, centre) > 10.0, "to the sheet: {b}");
+    }
+    assert!(
+        falling(&mut s)
+            .iter()
+            .all(|i| i["object_ids"] != json!([o]))
+    );
+}
+
 #[test]
 fn auto_bridges_chooses_the_selection_or_everything() {
     let d = dirs();
     let mut s = session(&d);
-    let b = book(&mut s);
+    book(&mut s);
     let t = place(&mut s, TARGET, 120.0, 20.0, "stencil");
     run(&mut s, "object.select", json!({ "ids": [t] }));
     let r = auto_bridges(&mut s, json!({ "dry_run": true }));
@@ -3277,5 +3365,4 @@ fn auto_bridges_chooses_the_selection_or_everything() {
     run(&mut s, "object.select", json!({ "ids": [] }));
     let r = auto_bridges(&mut s, json!({ "dry_run": true }));
     assert_eq!(r["islands"], 7, "everything: {r}");
-    let _ = b;
 }
