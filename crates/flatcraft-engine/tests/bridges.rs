@@ -5,7 +5,7 @@ mod common;
 
 use std::sync::Arc;
 
-use common::{dirs, id_call, import_svg, run, session, text_session};
+use common::{dirs, id_call, import_svg, placed_rings, run, session, text_session};
 use flatcraft_core::document::ObjectId;
 use flatcraft_core::project::Archive;
 use flatcraft_engine::Session;
@@ -998,6 +998,29 @@ fn checks_skip_bridges_and_bridged_pairs() {
     assert!(close(&mut s), "close without the bridge");
     add_bridge(&mut s, &[[42.0, 62.0], [46.5, 62.0]], 2.0);
     assert!(!close(&mut s), "no pair once bridged");
+
+    // Two stencil Os half a millimetre apart, each held by one bridge from
+    // its counter to the sheet between them: both keep their rings.
+    let d = dirs();
+    let mut s = session(&d);
+    let o1 = o_ring(&mut s, "stencil");
+    let o2 = place(&mut s, O_RING, 70.5, 50.0, "stencil");
+    let close = |s: &mut Session| {
+        run(s, "document.check", json!({}))["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["code"] == "objects_close" && i["object_ids"] == json!([o1, o2]))
+    };
+    assert!(close(&mut s), "close without the bridge");
+    let b = add_bridge(&mut s, &[[60.0, 60.0], [80.5, 60.0]], 2.0);
+    let c = cut(&s);
+    assert_eq!(
+        layer(&c).hosts_of(ObjectId(b)),
+        vec![ObjectId(o1), ObjectId(o2)]
+    );
+    assert!(!c.pieces(ObjectId(o1)).is_empty() && !c.pieces(ObjectId(o2)).is_empty());
+    assert!(!close(&mut s), "no pair once one bridge holds both");
 }
 
 #[test]
@@ -1134,6 +1157,19 @@ fn the_height_of_a_straight_bridge_is_refused() {
     );
     assert_eq!(refused(e), NO_HEIGHT);
     assert_eq!(undo_len(&s), undo, "no undo step");
+    // In a selection the bridge is passed by and the rest scales.
+    let o = o_ring(&mut s, "stencil");
+    let before = (placed(&s, b), placed_rings(&s, o));
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [o, b], "height_mm": 30.0, "keep_aspect": false }),
+    );
+    assert!(
+        same_points(&placed(&s, b), &before.0, 1e-9),
+        "the bridge stays"
+    );
+    assert_ne!(placed_rings(&s, o), before.1, "the O changes");
     // Its width moves its points.
     run(
         &mut s,

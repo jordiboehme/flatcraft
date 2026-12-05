@@ -2049,6 +2049,9 @@ fn run_scale(s: &mut Session, p: ScaleParams, _: Origin) -> Result<Value, Comman
         .into_iter()
         .partition(|piece| !matches!(piece.kind, PieceKind::Object(_)));
     let objects: Vec<ObjectId> = objects.into_iter().flat_map(|piece| piece.leaves).collect();
+    // A bridge scaled on its own may refuse a size it has no room for; in
+    // a selection it is passed by.
+    let alone = groups.is_empty() && objects.len() == 1;
     // Measured first: a linked copy may scale before its turn comes (in a
     // group, or as an object earlier in `ids`).
     let mut olds = Vec::with_capacity(objects.len());
@@ -2071,7 +2074,15 @@ fn run_scale(s: &mut Session, p: ScaleParams, _: Origin) -> Result<Value, Comman
     let doc = &mut s.doc_mut().document;
     for (id, &old) in objects.iter().zip(&olds) {
         if !scaled.contains(id) {
-            scale_one(doc, *id, old, factor, width, height, p.keep_aspect, &lib)?;
+            scale_one(
+                doc,
+                *id,
+                old,
+                (factor, width, height),
+                p.keep_aspect,
+                alone,
+                &lib,
+            )?;
             // Linked copies share the scale; the others keep their centre.
             super::bridge::spread(doc, *id);
             scaled.extend(doc.members(*id));
@@ -2162,18 +2173,18 @@ fn rescale_text(
     Ok(())
 }
 
-/// Scales one object so its placed bounds `old` get the factor or the size.
-/// A text scaled the same both ways changes its Size instead (its scale
-/// stays), with its linked copies.
-#[allow(clippy::too_many_arguments)]
+/// Scales one object so its placed bounds `old` get the factor or the size
+/// (`(factor, width, height)`). A text scaled the same both ways changes
+/// its Size instead (its scale stays), with its linked copies. A bridge
+/// scales its points; a scale that moves none of them is refused when the
+/// bridge is scaled `alone`, and passes it by in a selection.
 fn scale_one(
     doc: &mut Document,
     id: ObjectId,
     old: Rect,
-    factor: Option<f64>,
-    width: Option<f64>,
-    height: Option<f64>,
+    (factor, width, height): (Option<f64>, Option<f64>, Option<f64>),
     keep_aspect: bool,
+    alone: bool,
     lib: &flatcraft_import::text::library::FontLibrary,
 ) -> Result<(), CommandError> {
     let o = object_mut(doc, id)?;
@@ -2222,8 +2233,11 @@ fn scale_one(
                     }
                 }
             };
-            if (lx != 1.0 || ly != 1.0) && !super::bridge::scale_moves(o, lx, ly) {
-                return Err(CommandError::Refused(super::bridge::NO_HEIGHT.into()));
+            if !super::bridge::scale_moves(o, lx, ly) {
+                if alone && (lx != 1.0 || ly != 1.0) {
+                    return Err(CommandError::Refused(super::bridge::NO_HEIGHT.into()));
+                }
+                return Ok(());
             }
             crate::bridge::object::rescale(o, lx, ly);
             return Ok(());
