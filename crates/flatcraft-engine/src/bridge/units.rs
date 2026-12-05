@@ -54,9 +54,11 @@ pub fn wrap(doc: &mut Document, host: ObjectId, bridges: &[ObjectId]) -> ObjectI
             c.source = w;
         }
         if was.turned.contains(&host) {
+            a.turned.retain(|t| *t != host);
             a.turned.push(w);
         }
         if was.overflow.contains(&host) {
+            a.overflow.retain(|t| *t != host);
             a.overflow.push(w);
         }
     }
@@ -122,5 +124,8 @@ pub fn fold(doc: &mut Document, ids: &[ObjectId]) -> Result<Vec<ObjectId>, Strin
         }
         doc.normalize_groups();
     }
+    // A group that lost its bridges may have dissolved.
+    doc.normalize_groups();
+    out.retain(|u| doc.has_node(*u));
     Ok(out)
 }

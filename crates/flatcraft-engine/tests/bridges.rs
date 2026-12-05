@@ -2441,3 +2441,137 @@ fn a_member_the_group_turned_stays_turned_when_it_is_wrapped() {
     );
     assert!(same_points(&placed(&s, b), &line, 1e-9));
 }
+
+#[test]
+fn auto_copy_of_a_selected_object_and_its_bridge() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let b = bridge_across(&mut s, o, -1.0);
+    run(&mut s, "object.select", json!({ "ids": [o, b] }));
+    let g = run(
+        &mut s,
+        "group.auto_copy",
+        json!({
+            "frame": { "x": 20.0, "y": 100.0, "w": 120.0, "h": 40.0 },
+            "count": 3,
+            "allow_turning": false,
+        }),
+    )["group_id"]
+        .as_u64()
+        .unwrap();
+    let src = copy_source(&s, g);
+    assert_eq!(split(&s, src), (vec![b], vec![o]), "the wrap is the source");
+    assert_eq!(copy_units(&s, g).len(), 2);
+}
+
+#[test]
+fn set_bridge_on_a_source_names_only_bridges_that_stay() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    three_copies(&mut s, o);
+    let b = bridge_across(&mut s, o, -1.0);
+    let r = run(
+        &mut s,
+        "object.set_bridge",
+        json!({ "ids": [b], "width_mm": 3.0 }),
+    );
+    let named: Vec<u64> = r["hosts"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|k| k.parse().unwrap())
+        .collect();
+    assert_eq!(named, vec![b], "{r}");
+    for id in named {
+        assert!(s.doc().document.get(ObjectId(id)).is_some());
+    }
+}
+
+/// What undo must give back: every object's id, placement and bridge
+/// points and width, and the group tree.
+fn snapshot(s: &Session) -> Value {
+    let doc = &s.doc().document;
+    let objects: Vec<Value> = doc
+        .objects
+        .iter()
+        .map(|o| {
+            json!({
+                "id": o.id.0,
+                "parent": o.parent.map(|p| p.0),
+                "transform": serde_json::to_value(o.transform).unwrap(),
+                "link": o.link_group.map(|g| g.0),
+                "bridge": o.bridge.as_ref().map(|b| json!([b.points_mm, b.width_mm, b.hosts])),
+            })
+        })
+        .collect();
+    let groups: Vec<Value> = doc
+        .groups
+        .iter()
+        .map(|g| serde_json::to_value(g).unwrap())
+        .collect();
+    json!({ "objects": objects, "groups": groups })
+}
+
+#[test]
+fn undo_and_redo_after_a_source_bridge_edit_remade_the_copies() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let g = three_copies(&mut s, o);
+    let b = bridge_across(&mut s, o, -1.0);
+    let (was, steps, copies) = (snapshot(&s), undo_len(&s), copy_units(&s, g));
+    let c = o_centre(&s, o);
+    run(
+        &mut s,
+        "object.set_bridge",
+        json!({ "ids": [b], "points_mm": [[c.x - 3.0, c.y + 1.0], [c.x - 15.0, c.y + 1.0]] }),
+    );
+    assert_eq!(undo_len(&s), steps + 1, "one undo step");
+    assert_ne!(copy_units(&s, g), copies, "the copies were made again");
+    let now = snapshot(&s);
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(snapshot(&s), was);
+    assert_eq!(copy_units(&s, g), copies, "the old copies are back");
+    run(&mut s, "edit.redo", json!({}));
+    assert_eq!(snapshot(&s), now);
+}
+
+#[test]
+fn a_bridge_of_a_copy_is_changed_on_the_source() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let g = three_copies(&mut s, o);
+    bridge_across(&mut s, o, -1.0);
+    let copy = copy_units(&s, g)[0];
+    let cb = split(&s, copy).0[0];
+    let e = fails(&mut s, "object.move", json!({ "ids": [cb], "dx_mm": 1.0 }));
+    assert_eq!(refused(e), flatcraft_engine::commands::bridge::ON_A_COPY);
+}
+
+#[test]
+fn a_bridge_alone_never_goes_into_an_auto_group() {
+    let d = dirs();
+    let mut s = session(&d);
+    let sq = place(&mut s, SQUARE, 150.0, 50.0, "pieces");
+    let g = run(&mut s, "group.auto_arrange", json!({ "ids": [sq] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let o = o_ring(&mut s, "stencil");
+    let b = bridge_across(&mut s, o, -1.0);
+    let alone = flatcraft_engine::bridge::units::ALONE;
+    let e = fails(
+        &mut s,
+        "object.move_to_group",
+        json!({ "ids": [b], "group_id": g }),
+    );
+    assert_eq!(refused(e), alone);
+    let e = fails(
+        &mut s,
+        "group.auto_copy",
+        json!({ "id": b, "frame": { "x": 20.0, "y": 100.0, "w": 120.0, "h": 40.0 } }),
+    );
+    assert_eq!(refused(e), alone);
+}

@@ -223,21 +223,21 @@ pub fn place_new_bridge(
     }
 }
 
-/// Refuses a bridge whose first host lies in a copy of an Auto-copy
-/// group, not in its source: the copies take the source's bridges.
-fn refuse_on_a_copy(doc: &Document, hosts: &[ObjectId]) -> Result<(), CommandError> {
-    let Some(h) = hosts.first() else {
-        return Ok(());
-    };
-    let tree = doc.tree();
-    let source = tree
-        .auto_copy_of(*h)
+/// True when `id` lies in a copy of an Auto-copy group, not in its
+/// source.
+pub(crate) fn in_a_copy(doc: &Document, tree: &flatcraft_core::nodes::Tree, id: ObjectId) -> bool {
+    tree.auto_copy_of(id)
         .and_then(|g| doc.group_node(g))
         .and_then(|n| n.auto_arrange.as_ref())
         .and_then(|a| a.copies)
-        .map(|c| c.source);
-    match source {
-        Some(src) if !tree.within(*h, src) => Err(CommandError::Refused(ON_A_COPY.into())),
+        .is_some_and(|c| !tree.within(id, c.source))
+}
+
+/// Refuses a bridge whose first host lies in a copy of an Auto-copy
+/// group, not in its source: the copies take the source's bridges.
+fn refuse_on_a_copy(doc: &Document, hosts: &[ObjectId]) -> Result<(), CommandError> {
+    match hosts.first() {
+        Some(h) if in_a_copy(doc, &doc.tree(), *h) => Err(CommandError::Refused(ON_A_COPY.into())),
         _ => Ok(()),
     }
 }
@@ -401,6 +401,14 @@ fn run_set(s: &mut Session, p: SetBridgeParams, _: Origin) -> Result<Value, Comm
     }
     let cut = bridged_cut(doc, knife, seed);
     let mut hosts = Map::new();
+    // The bridges of the copies of an Auto-copy group are made again from
+    // its source after the command, with new ids: the reply leaves them out.
+    let tree = doc.tree();
+    let remade: Vec<ObjectId> = changed
+        .iter()
+        .copied()
+        .filter(|id| in_a_copy(doc, &tree, *id))
+        .collect();
     for id in &changed {
         let found = cut
             .bridges
@@ -411,7 +419,9 @@ fn run_set(s: &mut Session, p: SetBridgeParams, _: Origin) -> Result<Value, Comm
             b.hosts = found.clone();
         }
         follow::record(doc, *id);
-        hosts.insert(id.0.to_string(), ids_json(&found));
+        if !remade.contains(id) {
+            hosts.insert(id.0.to_string(), ids_json(&found));
+        }
     }
     Ok(json!({ "ids": ids_json(&named), "hosts": hosts }))
 }
@@ -423,5 +433,5 @@ command!(
     mutates: true,
     params: SetBridgeParams,
     run: run_set,
-    description: "Changes bridges (see object.add_bridge), in one undo step: width_mm (0.5 to 20) for every bridge in ids, and points_mm (the new points of the line on the mat, [x, y] in mm each, 2 to 32 of them) for one bridge. ids: bridges or groups (a group stands for every object in it); an empty list means the current selection; objects among them that are not bridges are passed by. Linked copies (see object.copies) share the points and the width and change too, each in its own place. The changed bridges count as made by hand from then on (auto false), so Auto bridges never replaces them, and their hosts are found again. Refused: no bridge among the ids (\"Only bridges have a bridge width. Select a bridge.\"), points for more than one bridge (\"Points can be set for one bridge at a time.\"), fewer than 2 or more than 32 points, a point that is not a number, a width out of range, and neither width_mm nor points_mm given. Returns {ids: [the bridges named], hosts: {id: [id]} (the objects each changed bridge holds now, its linked copies included)}.",
+    description: "Changes bridges (see object.add_bridge), in one undo step: width_mm (0.5 to 20) for every bridge in ids, and points_mm (the new points of the line on the mat, [x, y] in mm each, 2 to 32 of them) for one bridge. ids: bridges or groups (a group stands for every object in it); an empty list means the current selection; objects among them that are not bridges are passed by. Linked copies (see object.copies) share the points and the width and change too, each in its own place. On the source of an Auto-copy group (see group.auto_copy), the group makes its copies again from the source, with new ids, so every copy gets the change; the reply leaves out the bridges of those copies. The changed bridges count as made by hand from then on (auto false), so Auto bridges never replaces them, and their hosts are found again. Refused: no bridge among the ids (\"Only bridges have a bridge width. Select a bridge.\"), points for more than one bridge (\"Points can be set for one bridge at a time.\"), fewer than 2 or more than 32 points, a point that is not a number, a width out of range, and neither width_mm nor points_mm given. Returns {ids: [the bridges named], hosts: {id: [id]} (the objects each changed bridge holds now, its linked copies included)}.",
 );

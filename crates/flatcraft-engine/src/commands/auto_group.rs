@@ -565,7 +565,18 @@ fn copy_source(s: &Session, id: Option<u64>) -> Result<ObjectId, CommandError> {
         return Ok(id);
     }
     let leaves: Vec<ObjectId> = s.doc().selection.iter().copied().collect();
-    match units_of(doc, &leaves).as_slice() {
+    let units = units_of(doc, &leaves);
+    // A selected bridge whose host is selected too goes with it (the fold
+    // brings it along): it is no unit of its own.
+    let tree = doc.tree();
+    let held = |u: &ObjectId| {
+        doc.get(*u)
+            .and_then(|o| o.bridge.as_ref())
+            .and_then(|b| b.hosts.iter().find(|h| doc.get(**h).is_some()))
+            .is_some_and(|h| units.iter().any(|v| v != u && tree.within(*h, *v)))
+    };
+    let own: Vec<ObjectId> = units.iter().copied().filter(|u| !held(u)).collect();
+    match own.as_slice() {
         [unit] => Ok(*unit),
         _ => Err(CommandError::Refused(ONE_UNIT.into())),
     }

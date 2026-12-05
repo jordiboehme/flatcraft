@@ -412,9 +412,17 @@ pub(crate) fn refuse_members(doc: &Document, units: &[ObjectId]) -> Result<(), C
         return Ok(());
     }
     let tree = doc.tree();
+    let is_bridge = |u: &ObjectId| doc.get(*u).is_some_and(|o| o.bridge.is_some());
+    // A bridge of a copy comes from the source: it is changed there.
+    if units
+        .iter()
+        .any(|u| is_bridge(u) && bridge::in_a_copy(doc, &tree, *u))
+    {
+        return Err(CommandError::Refused(bridge::ON_A_COPY.into()));
+    }
     if let Some(kind) = units
         .iter()
-        .filter(|u| doc.get(**u).is_none_or(|o| o.bridge.is_none()))
+        .filter(|u| !is_bridge(u))
         .find_map(|u| tree.auto_of(*u))
         .and_then(|g| Kind::of_group(&tree, g))
     {
