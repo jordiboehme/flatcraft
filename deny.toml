@@ -13,6 +13,8 @@ allow = [
     "BSD-2-Clause",
     # libloading 0.8.9 (permissive): eframe -> glutin -> libloading, for GL loading.
     "ISC",
+    # clipboard-win 5.4.3, error-code 3.4.0 and windows-win 3.0.0 (permissive, Boost): clipboard-rs on Windows.
+    "BSL-1.0",
 ]
 
 [bans]

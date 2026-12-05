@@ -20,8 +20,9 @@ thiserror.workspace = true
 flate2.workspace = true
 kurbo.workspace = true
 usvg.workspace = true
-image = { workspace = true, features = ["png", "jpeg", "webp", "gif"] }
+image = { workspace = true, features = ["png", "jpeg", "webp", "gif", "tiff"] }
 visioncortex.workspace = true
+hayro-svg.workspace = true
 harfrust.workspace = true
 skrifa.workspace = true
 unicode-bidi.workspace = true
