@@ -279,8 +279,19 @@ impl State<'_> {
         self.waste.per_object.get(&id).map(|w| w.keep)
     }
 
-    /// `from` gives its pieces to `into`.
+    /// `from` gives its pieces to `into`: it keeps none, and its open cuts
+    /// (and those it took over) are cut with `into`.
     fn merge(&mut self, from: ObjectId, into: ObjectId) {
+        let tol = self.out.tolerance_mm;
+        let own = open_pieces(self.out.pieces(from), tol);
+        let w = self.work(from);
+        w.emptied = true;
+        w.touched = true;
+        let mut lines = std::mem::take(&mut w.lines);
+        lines.extend(own);
+        let w = self.work(into);
+        w.touched = true;
+        w.lines.extend(lines);
         for v in self.merged.values_mut() {
             if *v == from {
                 *v = into;
@@ -322,11 +333,7 @@ impl State<'_> {
             };
             let mut extra = area;
             for &other in others {
-                let w = self.work(other);
-                extra.extend(flat(&w.take_all()));
-                w.emptied = true;
-                let lines = open_pieces(self.out.pieces(other), self.out.tolerance_mm);
-                self.work(root).lines.extend(lines);
+                extra.extend(flat(&self.work(other).take_all()));
                 self.merge(other, root);
             }
             self.work(root).add(&extra);
@@ -363,7 +370,6 @@ impl State<'_> {
                 self.work(t).subtract(&cut);
             }
             for (p, t) in into {
-                self.work(p).emptied = true;
                 self.merge(p, t);
             }
         }
@@ -417,6 +423,19 @@ fn write(
     for (from, into) in merged {
         out.merged_into.insert(*from, *into);
     }
+    // A member of a weld that was welded again names the final holder,
+    // so no chain forms.
+    let ids: Vec<ObjectId> = out.merged_into.keys().copied().collect();
+    for id in ids {
+        let mut to = out.merged_into[&id];
+        for _ in 0..out.merged_into.len() {
+            match out.merged_into.get(&to) {
+                Some(next) if *next != to => to = *next,
+                _ => break,
+            }
+        }
+        out.merged_into.insert(id, to);
+    }
 }
 
 /// Leaves the parts of open cuts inside `zones` (the used spans, grown)
@@ -442,7 +461,7 @@ fn clip_open(
         let pieces = out.pieces(o.id);
         if !pieces
             .iter()
-            .any(|p| !is_ring(p, tol) && boxes_meet(p.path.bounding_box(), zb))
+            .any(|p| boxes_meet(p.path.bounding_box(), zb) && !is_ring(p, tol))
         {
             continue;
         }
@@ -450,7 +469,7 @@ fn clip_open(
         let mut changed = false;
         for p in pieces {
             let b = p.path.bounding_box();
-            if is_ring(p, tol) || !boxes_meet(b, zb) {
+            if !boxes_meet(b, zb) || is_ring(p, tol) {
                 next.push(p.clone());
                 continue;
             }

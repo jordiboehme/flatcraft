@@ -447,12 +447,32 @@ pub fn spans(band: &[Contour], width_mm: f64, waste: &Waste) -> Vec<Span> {
     };
     let rect = b.inflate(TOUCH_MM, TOUCH_MM);
     let near = waste.near(rect);
-    if near.waste.is_empty() {
-        return Vec::new();
-    }
     let places = waste.near_places(rect);
-    let shortest = 0.5_f64.min(width_mm / 2.0);
     let mut out = Vec::new();
+    // Over a Both object: both sides of its cuts are kept, so there is no
+    // waste to bridge. A dropped span says so; it changes nothing.
+    for &k in &places {
+        let (id, w) = waste.at(k);
+        if w.keep != KeepMode::Both || w.frozen || !boxes_meet(w.box_, b) {
+            continue;
+        }
+        let on = flat(&overlay(band, &flat(&w.odd), OverlayRule::Intersect));
+        if !on.is_empty() {
+            out.push(Span {
+                area: on,
+                used: false,
+                owners: vec![Owner::Piece(id)],
+                touches: Vec::new(),
+                dropped: Some(Dropped::Both),
+                stencils: Vec::new(),
+                held: Vec::new(),
+            });
+        }
+    }
+    if near.waste.is_empty() {
+        return out;
+    }
+    let shortest = 0.5_f64.min(width_mm / 2.0);
     for s in overlay(band, &flat(&near.waste), OverlayRule::Intersect) {
         let grown = grow(&s, TOUCH_MM);
         let Some(gb) = contours_box(&grown) else {

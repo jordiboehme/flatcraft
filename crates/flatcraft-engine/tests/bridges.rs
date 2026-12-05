@@ -389,6 +389,17 @@ fn both_and_visible_outline_and_test_patterns_are_not_bridged() {
     assert!(same_rings(&before.0, &pieces(&c, frame)));
     assert!(same_rings(&before.1, &pieces(&c, both)));
 
+    // Both: a lone Both O, which keeps both sides of its cuts.
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "both");
+    let before = pieces(&cut(&s), o);
+    let b = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 2.0);
+    let c = cut(&s);
+    assert_eq!(layer(&c).status(ObjectId(b)), Status::Both);
+    assert_eq!(layer(&c).spans_used(ObjectId(b)), 0);
+    assert!(same_rings(&before, &pieces(&c, o)));
+
     // Visible outline: a stencil O.
     let d = dirs();
     let mut s = session(&d);
@@ -557,4 +568,51 @@ fn the_bridged_cut_is_built_once_per_change() {
     let moved = cut(&s);
     assert!(!Arc::ptr_eq(&first, &moved));
     assert!(Arc::ptr_eq(&moved, &cut(&s)));
+}
+
+#[test]
+fn open_lines_of_a_piece_go_with_it() {
+    let d = dirs();
+    let mut s = session(&d);
+    let frame = place(&mut s, FRAME, 40.0, 40.0, "stencil");
+    // A star with an open hairline under it, in the frame's stroke.
+    let star = place(
+        &mut s,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="6mm" height="8mm" viewBox="0 0 6 8"><path d="M3 0L3.7 2.1L6 2.1L4.1 3.4L4.9 6L3 4.4L1.1 6L1.9 3.4L0 2.1L2.3 2.1Z"/><path d="M0 7.5H6" fill="none" stroke="#000" stroke-width="0.1"/></svg>"##,
+        42.0,
+        67.0,
+        "pieces",
+    );
+    let open = |c: &CutGeometry, id: u64| {
+        c.pieces(ObjectId(id))
+            .iter()
+            .filter(|p| !is_closed(&p.path))
+            .count()
+    };
+    assert_eq!(open(&cut(&s), star), 1);
+    add_bridge(&mut s, &[[45.0, 70.0], [35.0, 70.0]], 2.0);
+    let c = cut(&s);
+    assert_eq!(c.merged_into.get(&ObjectId(star)), Some(&ObjectId(frame)));
+    assert_eq!(open(&c, frame), 1, "the hairline is cut with the frame");
+}
+
+#[test]
+fn a_weld_into_a_weld_leaves_no_chain() {
+    let d = dirs();
+    let mut s = session(&d);
+    let r = place(&mut s, SQUARE, 40.0, 60.0, "pieces");
+    let p = place(&mut s, SQUARE, 60.0, 60.0, "pieces");
+    let m = place(&mut s, SQUARE, 62.0, 60.0, "pieces");
+    run(
+        &mut s,
+        "object.set_cut_options",
+        json!({ "ids": [p, m], "mode": "merged_outline" }),
+    );
+    assert_eq!(cut(&s).merged_into.get(&ObjectId(m)), Some(&ObjectId(p)));
+    let b = add_bridge(&mut s, &[[42.0, 62.0], [61.0, 62.0]], 2.0);
+    let c = cut(&s);
+    assert_eq!(layer(&c).spans_used(ObjectId(b)), 1);
+    assert_eq!(c.merged_into.get(&ObjectId(p)), Some(&ObjectId(r)));
+    assert_eq!(c.merged_into.get(&ObjectId(m)), Some(&ObjectId(r)));
+    assert_eq!(closed_rings(&c, r), 1);
 }
