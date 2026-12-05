@@ -59,6 +59,9 @@ pub struct Followed {
     pub transform: Transform,
     pub points_mm: Vec<[f64; 2]>,
     pub width_mm: f64,
+    /// The flatten tolerance and the minimum feature width the hosts were
+    /// found with, mm; `None` when they are not known (just opened).
+    pub knife_mm: Option<[f64; 2]>,
 }
 
 impl Bridge {
@@ -123,6 +126,7 @@ mod tests {
             transform: Transform::default(),
             points_mm: Vec::new(),
             width_mm: 3.0,
+            knife_mm: None,
         }));
         let json = serde_json::to_value(&b).unwrap();
         let o = json.as_object().unwrap();

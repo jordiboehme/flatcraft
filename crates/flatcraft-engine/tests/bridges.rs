@@ -1881,6 +1881,93 @@ fn a_bridge_follows_a_stencil_it_started_to_hold() {
     assert!(same_points(&placed(&s, b), &here, 0.0), "it stays");
 }
 
+/// Moves `o` by `dx` mm and tells whether bridge `b` came along.
+fn moves_along(s: &mut Session, o: u64, b: u64, dx: f64) -> bool {
+    let was = placed(s, b);
+    run(s, "object.move", json!({ "ids": [o], "dx_mm": dx }));
+    let shift = kurbo::Affine::translate((dx, 0.0));
+    same_points(&placed(s, b), &moved(&was, shift), 1e-9)
+}
+
+#[test]
+fn a_skipped_or_hidden_host_still_carries_its_bridge() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let b = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 2.0);
+    assert_eq!(hosts(&s, b), vec![o]);
+    // Skipped for a test cut of something else, moved, then cut again.
+    run(
+        &mut s,
+        "object.set_cut",
+        json!({ "ids": [o], "cut": false }),
+    );
+    assert_eq!(hosts(&s, b), vec![o], "a skipped host stays a host");
+    assert!(moves_along(&mut s, o, b, 30.0), "it follows a skipped host");
+    run(&mut s, "object.set_cut", json!({ "ids": [o], "cut": true }));
+    assert_eq!(hosts(&s, b), vec![o]);
+    assert_eq!(layer(&cut(&s)).hosts_of(ObjectId(b)), vec![ObjectId(o)]);
+    // Hidden, moved, shown again.
+    run(
+        &mut s,
+        "object.set_visible",
+        json!({ "ids": [o], "visible": false }),
+    );
+    assert!(moves_along(&mut s, o, b, 30.0), "it follows a hidden host");
+    run(
+        &mut s,
+        "object.set_visible",
+        json!({ "ids": [o], "visible": true }),
+    );
+    assert_eq!(hosts(&s, b), vec![o]);
+    assert_eq!(layer(&cut(&s)).hosts_of(ObjectId(b)), vec![ObjectId(o)]);
+}
+
+#[test]
+fn a_bridge_carried_onto_a_shape_holds_it_too() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let b = add_bridge(&mut s, &[[36.0, 60.0], [56.0, 60.0]], 2.0);
+    // A second O whose counter the bridge's outer end lands in.
+    let x = place(&mut s, O_RING, 86.0, 50.0, "stencil");
+    assert_eq!(hosts(&s, b), vec![o]);
+    assert!(moves_along(&mut s, o, b, 60.0));
+    let live: Vec<u64> = layer(&cut(&s))
+        .hosts_of(ObjectId(b))
+        .iter()
+        .map(|h| h.0)
+        .collect();
+    assert!(live.contains(&x), "{live:?}");
+    assert_eq!(hosts(&s, b), live);
+}
+
+#[test]
+fn a_knife_change_finds_the_hosts_again() {
+    let d = dirs();
+    let plotters = d.config.path().join("plotters");
+    std::fs::create_dir_all(&plotters).unwrap();
+    std::fs::write(
+        plotters.join("blade.toml"),
+        "id = \"blade\"\nname = \"blade\"\ninherits = \"file-output-gpgl-cameo2\"\nblade_offset_mm = 0.5\n",
+    )
+    .unwrap();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let b = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 2.0);
+    // A cache that went stale, the way a change that is no command
+    // (a preset edit in Settings) leaves it.
+    s.doc_mut()
+        .document
+        .get_mut(ObjectId(b))
+        .and_then(|o| o.bridge.as_mut())
+        .unwrap()
+        .hosts
+        .clear();
+    run(&mut s, "job.set_plotter", json!({ "id": "blade" }));
+    assert_eq!(hosts(&s, b), vec![o]);
+}
+
 #[test]
 fn auto_arrange_folds_a_bridge_that_started_to_hold() {
     let d = dirs();

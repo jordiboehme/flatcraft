@@ -2295,6 +2295,7 @@ mod tests {
             transform: Default::default(),
             points_mm: vec![],
             width_mm: 9.0,
+            knife_mm: None,
         }));
         assert!(same_except_links(&a, &c), "the basis is not a change");
     }

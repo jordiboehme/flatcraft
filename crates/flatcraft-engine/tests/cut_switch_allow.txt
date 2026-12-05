@@ -53,6 +53,7 @@ flatcraft-engine/src/bridge/object.rs | cut_enabled: true, | 1 | Struct literal:
 flatcraft-engine/src/bridge/span.rs | o.cut_enabled | 1 | The waste counts the cut objects: reads the derived JobObject value.
 flatcraft-engine/src/cutgeom/bridges.rs | if is_bridge(o) || !o.cut_enabled { | 1 | Open cuts in a span are left out of cut objects only: reads the derived JobObject value.
 flatcraft-engine/src/cutgeom/bridges.rs | let spans = if o.cut_enabled { | 1 | A hidden or skipped bridge does nothing: reads the derived JobObject value.
+flatcraft-engine/src/bridge/follow.rs | || objects.iter().any(|x| x.id == *h && !x.cut_enabled) | 1 | A hidden or skipped host stays a host while the cut cannot tell: reads the derived JobObject value.
 flatcraft-engine/src/bridge/follow.rs | && a.cut_enabled == b.cut_enabled | 1 | Tells whether an object changed between two documents, so a bridge over it finds its hosts again; whether it is cut is then read from the derived JobObject.
 flatcraft-engine/src/bridge/follow.rs | if !objects.iter().any(|x| x.id == o.id && x.cut_enabled) { | 1 | A hidden or skipped bridge holds nothing when its hosts are found again: reads the derived JobObject value.
 flatcraft-engine/src/report.rs | if o.cut_enabled && status == crate::bridge::Status::NoWaste { | 1 | A hidden or skipped bridge is no unused bridge: reads the derived JobObject value.

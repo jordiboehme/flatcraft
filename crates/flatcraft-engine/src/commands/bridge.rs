@@ -305,7 +305,7 @@ fn run_add(s: &mut Session, p: AddBridgeParams, _: Origin) -> Result<Value, Comm
         b.hosts = hosts.clone();
     }
     let (_, wrapped) = place_new_bridge(doc, o, &hosts);
-    follow::record(doc, id);
+    follow::record(doc, id, Some(knife));
     let st = s.doc_mut();
     st.selection.clear();
     st.selection.insert(id);
@@ -419,7 +419,7 @@ fn run_set(s: &mut Session, p: SetBridgeParams, _: Origin) -> Result<Value, Comm
             b.auto = false;
             b.hosts = found.clone();
         }
-        follow::record(doc, *id);
+        follow::record(doc, *id, Some(knife));
         if !remade.contains(id) {
             hosts.insert(id.0.to_string(), ids_json(&found));
         }
@@ -561,7 +561,7 @@ fn run_auto(s: &mut Session, p: AutoBridgesParams, _: Origin) -> Result<Value, C
                     b.hosts = hosts.clone();
                 }
                 place_new_bridge(doc, o, &hosts);
-                follow::record(doc, id);
+                follow::record(doc, id, Some(knife));
                 made[k] = Some(id);
             }
         }

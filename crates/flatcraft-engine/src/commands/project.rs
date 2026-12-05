@@ -1217,7 +1217,7 @@ fn rebuild_loaded(
         .map(|o| o.id)
         .collect();
     for id in bridges {
-        crate::bridge::follow::record(document, id);
+        crate::bridge::follow::record(document, id, None);
     }
     // Loading already unlinked members whose own fields differ, so the
     // members agree. Should the rebuild still leave one apart, it is
