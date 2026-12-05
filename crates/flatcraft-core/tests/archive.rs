@@ -121,8 +121,14 @@ fn a_pdf_source_round_trips_as_a_pdf_entry() {
             .map(|x| format!("{x:02x}"))
             .collect()
     };
-    let names: Vec<String> = entries(&path).into_iter().map(|(n, _)| n).collect();
-    assert!(names.contains(&format!("sources/{sha}.pdf")), "{names:?}");
+    let all = entries(&path);
+    let entry = format!("sources/{sha}.pdf");
+    let method = all.iter().find(|(n, _)| *n == entry).map(|(_, m)| *m);
+    assert_eq!(
+        method,
+        Some(zip::CompressionMethod::Stored),
+        "a PDF entry is stored as it is: {all:?}"
+    );
     let loaded = project::load(&path).unwrap();
     assert_eq!(loaded.objects[0].source, doc.objects[0].source);
     assert_eq!(&bytes_of(&loaded.objects[0].source)[..], pdf);

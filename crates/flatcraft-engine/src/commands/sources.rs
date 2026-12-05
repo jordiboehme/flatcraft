@@ -472,10 +472,12 @@ pub(crate) fn rebuild(
             })
         }
         Source::Pdf { .. } => {
-            // hayro writes glyphs as paths: no fonts are needed.
+            // hayro writes glyphs as paths: no fonts are needed, and
+            // `ForDocument` loads none for an SVG without text (no load of
+            // every system font on open or reload).
             let page = crate::memo::pdf(bytes)?;
             let (import, paths) =
-                crate::memo::svg(page.svg.as_bytes(), crate::memo::Fonts::System)?;
+                crate::memo::svg(page.svg.as_bytes(), crate::memo::Fonts::ForDocument)?;
             Ok(Rebuilt {
                 frame: import.page_frame_mm,
                 warnings: import.warnings.iter().map(warning_text).collect(),

@@ -1323,18 +1323,21 @@ fn rebuild_shared(o: &mut Object, blade: f64, warnings: &mut Vec<String>) -> Opt
         o.link_group = None;
         return Some((built.geometry, built.local_bounds, built.frame));
     }
-    let (svg, bytes) = match &o.source {
-        Source::Svg { bytes, .. } | Source::Pdf { bytes, .. } => (true, bytes),
-        Source::Raster { bytes, .. } => (false, bytes),
+    // `svg`: an SVG, whose import warnings are said again; `shape`: a
+    // vector source (SVG or PDF), for the text of a failure.
+    let (svg, shape, bytes) = match &o.source {
+        Source::Svg { bytes, .. } => (true, true, bytes),
+        Source::Pdf { bytes, .. } => (false, true, bytes),
+        Source::Raster { bytes, .. } => (false, false, bytes),
     };
     // The same build as a reload: an SVG import, a PDF's first page, or a
-    // trace with the stored settings. A PDF's page count is not said
-    // again: the import said it, and it would repeat on every open.
+    // trace with the stored settings.
     match super::sources::rebuild(&o.source, bytes, blade) {
         Ok(r) => {
-            // Import warnings depend on this computer (fonts), so they are
-            // said again; trace warnings describe settings the owner saw
-            // when tracing, and would repeat on every open.
+            // SVG import warnings depend on this computer (fonts), so they
+            // are said again. A PDF's warnings (and its page count) and a
+            // trace's warnings do not change between computers: the owner
+            // saw them on import, and they would repeat on every open.
             if svg {
                 for w in r.warnings {
                     warnings.push(format!("{}: {w}", o.name));
@@ -1344,7 +1347,7 @@ fn rebuild_shared(o: &mut Object, blade: f64, warnings: &mut Vec<String>) -> Opt
             Some((r.paths, local_bounds, r.frame))
         }
         Err(e) => {
-            let what = if svg {
+            let what = if shape {
                 "cannot rebuild the shape"
             } else {
                 "cannot trace the image"
