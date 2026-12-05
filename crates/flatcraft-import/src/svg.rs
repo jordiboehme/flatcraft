@@ -16,7 +16,9 @@ pub(crate) const MAX_INPUT_BYTES: usize = 50 * 1024 * 1024;
 #[derive(Debug, Clone)]
 pub struct SvgImport {
     pub paths: Vec<CutPath>,
-    /// `ClipOrMaskIgnored` counts groups with a clip path or mask, not shapes.
+    /// `ClipOrMaskIgnored` counts groups with a mask or with a clip path that
+    /// cuts something, not shapes. A clip that holds its whole group is not
+    /// counted.
     pub warnings: Vec<ImportWarning>,
     /// The SVG page (its width and height) in the same mm coordinates as
     /// `paths`. The viewBox is already applied, so it starts at (0, 0).
@@ -125,7 +127,10 @@ pub(crate) fn import_svg_capped(
 
 /// Recursion depth is bounded by usvg's `max_depth`.
 fn walk_group(group: &usvg::Group, label: Option<&str>, walk: &mut Walk) {
-    if group.clip_path().is_some() || group.mask().is_some() {
+    let clip_cuts = group
+        .clip_path()
+        .is_some_and(|clip| !clip_cuts_nothing(clip, group));
+    if clip_cuts || group.mask().is_some() {
         walk.clips += 1;
     }
     let label = if group.id().is_empty() {
@@ -166,6 +171,102 @@ fn walk_group(group: &usvg::Group, label: Option<&str>, walk: &mut Walk) {
             usvg::Node::Image(_) => walk.images += 1,
         }
     }
+}
+
+/// Whether `clip` leaves all of `group` visible, so ignoring it changes
+/// nothing (a PDF page clip, for one). That is so only when the clip is one
+/// axis-aligned rectangle that holds the group's box within 1e-6, and the
+/// clip's own clip passes the same test. Any other shape counts: a circle
+/// around a square still cuts its corners.
+fn clip_cuts_nothing(clip: &usvg::ClipPath, group: &usvg::Group) -> bool {
+    // An empty group has nothing to cut.
+    let Some(bbox) = group.abs_bounding_box() else {
+        return true;
+    };
+    clip_holds(clip, group.abs_transform(), bbox)
+}
+
+/// The clip's shapes are in the user space of the clipped group: the
+/// group's absolute transform, then the clip's own transform. A clip's own
+/// clip is applied in the group's user space too (as resvg does).
+fn clip_holds(clip: &usvg::ClipPath, base: Transform, bbox: usvg::Rect) -> bool {
+    const EPS: f64 = 1e-6;
+    let mut paths = Vec::new();
+    if !clip_paths(clip.root(), &mut paths) {
+        return false;
+    }
+    let [path] = paths[..] else {
+        return false;
+    };
+    let ts = base
+        .pre_concat(clip.transform())
+        .pre_concat(path.abs_transform());
+    let Some(rect) = axis_aligned_rect(path.data(), ts) else {
+        return false;
+    };
+    let holds = rect.x0 <= f64::from(bbox.left()) + EPS
+        && rect.y0 <= f64::from(bbox.top()) + EPS
+        && rect.x1 >= f64::from(bbox.right()) - EPS
+        && rect.y1 >= f64::from(bbox.bottom()) - EPS;
+    holds
+        && clip
+            .clip_path()
+            .is_none_or(|inner| clip_holds(inner, base, bbox))
+}
+
+/// Collects the paths of a clip. `false` when it holds anything that is not
+/// a plain path (text, a clipped or masked group).
+fn clip_paths<'a>(group: &'a usvg::Group, out: &mut Vec<&'a usvg::Path>) -> bool {
+    group.children().iter().all(|node| match node {
+        usvg::Node::Path(p) => {
+            out.push(p);
+            true
+        }
+        usvg::Node::Group(g) => g.clip_path().is_none() && g.mask().is_none() && clip_paths(g, out),
+        usvg::Node::Text(_) | usvg::Node::Image(_) => false,
+    })
+}
+
+/// The rectangle a path draws after `ts`, when it is one axis-aligned
+/// rectangle made of straight lines (in canvas px).
+fn axis_aligned_rect(path: &usvg::tiny_skia_path::Path, ts: Transform) -> Option<Rect> {
+    const EPS: f64 = 1e-6;
+    let mut pts: Vec<Point> = Vec::with_capacity(5);
+    for (i, seg) in path.segments().enumerate() {
+        match seg {
+            PathSegment::MoveTo(p) if i == 0 => pts.push(map(p, ts)),
+            PathSegment::LineTo(p) => pts.push(map(p, ts)),
+            PathSegment::Close => {}
+            _ => return None,
+        }
+    }
+    // A closing line back to the start adds nothing.
+    if pts.len() == 5 && pts[0].distance(pts[4]) <= EPS {
+        pts.pop();
+    }
+    if pts.len() != 4 {
+        return None;
+    }
+    let rect = pts
+        .iter()
+        .skip(1)
+        .fold(Rect::from_points(pts[0], pts[0]), |r, &p| r.union_pt(p));
+    let near = |a: f64, b: f64| (a - b).abs() <= EPS;
+    let corner = |p: Point| {
+        (near(p.x, rect.x0) || near(p.x, rect.x1)) && (near(p.y, rect.y0) || near(p.y, rect.y1))
+    };
+    // Every point a corner, and every side along x or along y.
+    let sides_straight = (0..4).all(|i| {
+        let (a, b) = (pts[i], pts[(i + 1) % 4]);
+        near(a.x, b.x) != near(a.y, b.y)
+    });
+    (pts.iter().all(|&p| corner(p)) && sides_straight).then_some(rect)
+}
+
+fn map(p: usvg::tiny_skia_path::Point, ts: Transform) -> Point {
+    let mut p = p;
+    ts.map_point(&mut p);
+    Point::new(f64::from(p.x), f64::from(p.y))
 }
 
 /// Fill rule and stroke of a usvg path. The stroke width is converted to

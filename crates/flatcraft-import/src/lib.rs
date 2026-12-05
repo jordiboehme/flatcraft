@@ -2,6 +2,7 @@
 
 pub mod dpi;
 pub mod fonts;
+pub mod pdf;
 pub mod raster;
 pub mod svg;
 pub mod text;

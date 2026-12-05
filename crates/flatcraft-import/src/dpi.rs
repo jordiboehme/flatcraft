@@ -1,13 +1,18 @@
 //! Reads the print resolution a raster file declares.
 
-/// Dots per inch from the PNG `pHYs` chunk (unit metre) or the JPEG JFIF APP0
-/// density (unit 1 = dpi, 2 = dpcm). Everything else gives `None`, as do zero
-/// densities and unit-less (aspect ratio only) values.
+const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
+
+/// Dots per inch from the PNG `pHYs` chunk (unit metre), the JPEG JFIF APP0
+/// density (unit 1 = dpi, 2 = dpcm) or the TIFF XResolution (ResolutionUnit
+/// 2 = inch, the default, or 3 = cm). Everything else gives `None`, as do
+/// zero densities and unit-less (aspect ratio only) values.
 pub fn read_dpi(bytes: &[u8]) -> Option<f64> {
-    let dpi = if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+    let dpi = if bytes.starts_with(&PNG_SIGNATURE) {
         png_dpi(bytes)?
     } else if bytes.starts_with(&[0xff, 0xd8]) {
         jpeg_dpi(bytes)?
+    } else if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
+        tiff_dpi(bytes)?
     } else {
         return None;
     };
@@ -36,6 +41,105 @@ fn png_dpi(bytes: &[u8]) -> Option<f64> {
         pos += 12 + len;
     }
     None
+}
+
+/// XResolution (tag 282, RATIONAL) of the first directory, in the unit of
+/// ResolutionUnit (tag 296): 2 = inch (also when missing), 3 = cm, 1 = none.
+fn tiff_dpi(bytes: &[u8]) -> Option<f64> {
+    let little = bytes[0] == b'I';
+    let u16_at = |pos: usize| -> Option<u16> {
+        let b: [u8; 2] = bytes.get(pos..pos.checked_add(2)?)?.try_into().ok()?;
+        Some(if little {
+            u16::from_le_bytes(b)
+        } else {
+            u16::from_be_bytes(b)
+        })
+    };
+    let u32_at = |pos: usize| -> Option<u32> {
+        let b: [u8; 4] = bytes.get(pos..pos.checked_add(4)?)?.try_into().ok()?;
+        Some(if little {
+            u32::from_le_bytes(b)
+        } else {
+            u32::from_be_bytes(b)
+        })
+    };
+    let ifd = u32_at(4)? as usize;
+    let count = usize::from(u16_at(ifd)?);
+    let mut resolution = None;
+    let mut unit = 2;
+    for i in 0..count {
+        let entry = ifd.checked_add(2 + 12 * i)?;
+        match u16_at(entry)? {
+            // RATIONAL (type 5): two LONGs at the offset in the entry.
+            282 if u16_at(entry + 2)? == 5 => {
+                let at = u32_at(entry + 8)? as usize;
+                let (n, d) = (u32_at(at)?, u32_at(at.checked_add(4)?)?);
+                if d == 0 {
+                    return None;
+                }
+                resolution = Some(f64::from(n) / f64::from(d));
+            }
+            // SHORT (type 3): the value is held in the entry.
+            296 if u16_at(entry + 2)? == 3 => unit = u16_at(entry + 8)?,
+            _ => {}
+        }
+    }
+    match unit {
+        2 => resolution,
+        3 => resolution.map(|r| r * 2.54),
+        _ => None,
+    }
+}
+
+/// The PNG with its resolution set to `dpi`: one `pHYs` chunk with
+/// `round(dpi / 0.0254)` pixels per metre in x and y. An existing `pHYs` is
+/// replaced where it is; otherwise the chunk goes right before the first
+/// `IDAT`. All other chunks are copied as they are. `None` for bytes that
+/// are not a well-formed PNG, or a `dpi` that is not a positive number.
+pub fn with_png_dpi(png: &[u8], dpi: f64) -> Option<Vec<u8>> {
+    if !png.starts_with(&PNG_SIGNATURE) || !(dpi.is_finite() && dpi > 0.0) {
+        return None;
+    }
+    let ppm = u32::try_from((dpi / 0.0254).round() as u64).ok()?;
+    let mut data = [0u8; 9];
+    data[..4].copy_from_slice(&ppm.to_be_bytes());
+    data[4..8].copy_from_slice(&ppm.to_be_bytes());
+    data[8] = 1; // the unit is the metre
+    let mut crc = flate2::Crc::new();
+    crc.update(b"pHYs");
+    crc.update(&data);
+    let mut phys = Vec::with_capacity(21);
+    phys.extend(9u32.to_be_bytes());
+    phys.extend(b"pHYs");
+    phys.extend(data);
+    phys.extend(crc.sum().to_be_bytes());
+
+    let mut out = Vec::with_capacity(png.len() + phys.len());
+    out.extend(PNG_SIGNATURE);
+    let mut written = false;
+    let mut pos = 8;
+    while pos < png.len() {
+        let len = be32(png.get(pos..pos.checked_add(4)?)?) as usize;
+        let end = pos.checked_add(12)?.checked_add(len)?;
+        let chunk = png.get(pos..end)?;
+        match &chunk[4..8] {
+            b"pHYs" => {
+                if !written {
+                    out.extend(&phys);
+                    written = true;
+                }
+            }
+            kind => {
+                if kind == b"IDAT" && !written {
+                    out.extend(&phys);
+                    written = true;
+                }
+                out.extend(chunk);
+            }
+        }
+        pos = end;
+    }
+    written.then_some(out)
 }
 
 fn jpeg_dpi(bytes: &[u8]) -> Option<f64> {
@@ -75,4 +179,79 @@ fn jpeg_dpi(bytes: &[u8]) -> Option<f64> {
         pos += 2 + len;
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TIF_200: &[u8] = include_bytes!("../tests/fixtures/dot_200dpi.tif");
+    const PNG_NONE: &[u8] = include_bytes!("../tests/fixtures/dot_no_dpi.png");
+    const PNG_144: &[u8] = include_bytes!("../tests/fixtures/dot_144dpi.png");
+
+    /// A little-endian TIFF header and one directory: XResolution `n/d`
+    /// and ResolutionUnit `unit`. No pixels; `read_dpi` needs none.
+    fn tiff_with(n: u32, d: u32, unit: u16) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend(b"II*\0");
+        b.extend(8u32.to_le_bytes());
+        b.extend(2u16.to_le_bytes());
+        // 282 XResolution, RATIONAL, 1 value at offset 38.
+        b.extend(282u16.to_le_bytes());
+        b.extend(5u16.to_le_bytes());
+        b.extend(1u32.to_le_bytes());
+        b.extend(38u32.to_le_bytes());
+        // 296 ResolutionUnit, SHORT, 1 value held in the entry.
+        b.extend(296u16.to_le_bytes());
+        b.extend(3u16.to_le_bytes());
+        b.extend(1u32.to_le_bytes());
+        b.extend(unit.to_le_bytes());
+        b.extend([0, 0]);
+        b.extend(0u32.to_le_bytes());
+        assert_eq!(b.len(), 38);
+        b.extend(n.to_le_bytes());
+        b.extend(d.to_le_bytes());
+        b
+    }
+
+    fn phys_count(png: &[u8]) -> usize {
+        let mut pos = 8;
+        let mut n = 0;
+        while pos + 8 <= png.len() {
+            let len = be32(&png[pos..]) as usize;
+            if &png[pos + 4..pos + 8] == b"pHYs" {
+                n += 1;
+            }
+            pos += 12 + len;
+        }
+        n
+    }
+
+    #[test]
+    fn tiff_resolution_is_read() {
+        let dpi = read_dpi(TIF_200).unwrap();
+        assert!((dpi - 200.0).abs() < 1e-9, "{dpi}");
+        let cm = read_dpi(&tiff_with(80, 1, 3)).unwrap();
+        assert!((cm - 203.2).abs() < 1e-9, "{cm}");
+        assert_eq!(read_dpi(&tiff_with(80, 1, 1)), None);
+        assert_eq!(read_dpi(&tiff_with(80, 0, 2)), None);
+    }
+
+    #[test]
+    fn with_png_dpi_adds_or_replaces_phys() {
+        let added = with_png_dpi(PNG_NONE, 96.0).unwrap();
+        assert!((read_dpi(&added).unwrap() - 96.0).abs() < 0.05);
+        assert_eq!(phys_count(&added), 1);
+        let a = image::load_from_memory(&added).unwrap().into_luma8();
+        let b = image::load_from_memory(PNG_NONE).unwrap().into_luma8();
+        assert_eq!(a, b);
+
+        let replaced = with_png_dpi(PNG_144, 300.0).unwrap();
+        assert!((read_dpi(&replaced).unwrap() - 300.0).abs() < 0.05);
+        assert_eq!(phys_count(&replaced), 1);
+        let c = image::load_from_memory(&replaced).unwrap().into_luma8();
+        assert_eq!(c, b);
+
+        assert_eq!(with_png_dpi(b"not a png", 96.0), None);
+    }
 }

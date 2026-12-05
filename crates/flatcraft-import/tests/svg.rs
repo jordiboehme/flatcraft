@@ -79,6 +79,26 @@ fn clip_path_warns() {
     );
 }
 
+/// A clip that holds its whole group (like a PDF page clip) cuts nothing,
+/// so it is not counted; a clip that cuts half a square is.
+#[test]
+fn a_clip_that_cuts_nothing_is_not_counted() {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/clipped_page.svg");
+    let bytes = std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+    let r = import_svg(&bytes, Arc::new(usvg::fontdb::Database::new())).unwrap();
+    assert_eq!(r.paths.len(), 2);
+    assert_eq!(r.warnings, [ImportWarning::ClipOrMaskIgnored { count: 1 }]);
+}
+
+/// A circle whose box holds the square still cuts its corners: counted.
+#[test]
+fn a_round_clip_around_a_square_is_counted() {
+    let p = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/circle_clip.svg");
+    let bytes = std::fs::read(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+    let r = import_svg(&bytes, Arc::new(usvg::fontdb::Database::new())).unwrap();
+    assert_eq!(r.warnings, [ImportWarning::ClipOrMaskIgnored { count: 1 }]);
+}
+
 #[test]
 fn text_becomes_paths() {
     let r = import_svg(&fixture("text.svg"), plex()).unwrap();

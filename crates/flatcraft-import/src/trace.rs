@@ -50,7 +50,10 @@ pub struct TraceResult {
 /// memory and time in check.
 pub const MAX_TRACE_PIXELS: u64 = 16_000_000;
 /// Declared resolutions below this are taken as bogus.
-const MIN_PLAUSIBLE_DPI: f64 = 10.0;
+pub const MIN_PLAUSIBLE_DPI: f64 = 10.0;
+/// The resolution of a pasted picture that declares none (or a bogus one),
+/// so a screenshot lands at about screen size.
+pub const PASTE_DPI: f64 = 96.0;
 
 /// Otsu's threshold: dark pixels are those with a luma below the result. Ties
 /// resolve to the middle of the tied range, so two-tone images split halfway.
