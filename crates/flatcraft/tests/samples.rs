@@ -1224,12 +1224,20 @@ fn the_maker_quotes_are_word_for_word_with_their_authors_apart() {
     let doc = &st.doc().document;
     assert_eq!(doc.job.primary().material_id, "vinyl");
     let names: Vec<&str> = doc.objects.iter().map(|o| o.name.as_str()).collect();
-    // The short quotes; the two long ones would not weed as vinyl.
-    let short: Vec<(&str, &str)> = QUOTES
-        .iter()
-        .copied()
-        .filter(|(q, _)| q.len() < 40)
-        .collect();
+    // The six quotes of the sheet, by their authors; the sheet is a fixed
+    // design, so later quotes do not join it and the long ones would not
+    // weed as vinyl.
+    let short: Vec<(&str, &str)> = [
+        "Laura Kampf",
+        "Adam Savage",
+        "Felix Schelhasse",
+        "Evan & Katelyn",
+        "Joel Telling",
+        "Tom Sachs",
+    ]
+    .iter()
+    .map(|a| *QUOTES.iter().find(|(_, qa)| qa == a).unwrap())
+    .collect();
     assert_eq!(short.len(), 6);
     let mut want = Vec::new();
     for (quote, author) in short {
