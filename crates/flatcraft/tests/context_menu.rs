@@ -1318,6 +1318,34 @@ fn the_object_menu_has_cut_copy_and_paste() {
     assert!(Paste.hint().is_some());
 }
 
+/// The menu's Copy and Cut give other apps the objects too, as the keys do.
+#[test]
+fn right_click_copy_writes_too() {
+    use flatcraft::ui::sysclip::WRITE_NAMES;
+    use flatcraft_engine::paste::offer::MARKER;
+    let mut r = rig(1);
+    let fake = common::FakeClipboard::working();
+    let worker = app(&r.h).sysclip.on(Box::new(fake.clone()));
+    app_mut(&mut r.h).sysclip = worker;
+    let all: Vec<String> = [MARKER, WRITE_NAMES.svg, WRITE_NAMES.pdf, WRITE_NAMES.png]
+        .iter()
+        .map(|n| (*n).to_string())
+        .collect();
+    r.right_click_object(0);
+    click_item(&mut r.h, CopyToClipboard);
+    common::wait_for_clipboard(&mut r.h);
+    assert_eq!(fake.state().writes, vec![all.clone()]);
+    assert_eq!(
+        r.s.lock().unwrap().clipboard_info().map(|c| c.count),
+        Some(1)
+    );
+    r.right_click_object(0);
+    click_item(&mut r.h, CutToClipboard);
+    common::wait_for_clipboard(&mut r.h);
+    assert_eq!(fake.state().writes, vec![all.clone(), all]);
+    assert!(state(&r.s)["objects"].as_array().unwrap().is_empty());
+}
+
 #[test]
 fn the_empty_mat_menu_starts_with_the_pastes() {
     let mut r = rig(1);

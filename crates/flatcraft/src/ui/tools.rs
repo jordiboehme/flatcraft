@@ -1588,13 +1588,14 @@ impl Tool {
             }
             Act::BreakApart => push(actions, break_apart_action(doc_id, &named)),
             Act::ConvertToPaths => push(actions, convert_to_paths_action(doc_id, &named)),
-            Act::CutToClipboard => push(
+            // Other apps get the objects too (`FlatCraftApp::copy_out`).
+            Act::CutToClipboard | Act::CopyToClipboard => push(
                 actions,
-                Action::run(doc_id, "object.cut", json!({ "ids": named })),
-            ),
-            Act::CopyToClipboard => push(
-                actions,
-                Action::run(doc_id, "object.copy", json!({ "ids": named })),
+                Action::CopyOut {
+                    doc_id,
+                    ids: named,
+                    cut: self.act == Act::CutToClipboard,
+                },
             ),
             Act::Paste => push(
                 actions,

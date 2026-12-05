@@ -136,7 +136,10 @@ fn run_window(
             let mut app = FlatCraftApp::new(&cc.egui_ctx, session, config_dir)
                 .with_seed(flatcraft::ui::rng::XorShift::clock_seed())
                 // The computer stays awake while a knife moves.
-                .with_awake(flatcraft::awake::system());
+                .with_awake(flatcraft::awake::system())
+                // Copy and Cut give other apps the objects too. Only here:
+                // no test reaches the real clipboard.
+                .with_system_clipboard(flatcraft::ui::sysclip::NativeClipboard::default());
             // The folder picker of a machine without a folder starts here.
             if let Some(documents) = flatcraft_engine::prefs::documents_dir() {
                 app = app.with_documents_dir(documents);

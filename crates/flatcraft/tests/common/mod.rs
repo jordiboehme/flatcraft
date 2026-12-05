@@ -8,13 +8,16 @@
 pub mod held;
 pub mod prepare;
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use egui_kittest::Harness;
 use flatcraft::ui::files::{FilePicker, FileRequest};
+use flatcraft::ui::sysclip::{self, SystemClipboard};
 use flatcraft::ui::{self, FlatCraftApp, fonts};
 use flatcraft_device::ProfileStore;
+use flatcraft_engine::paste::offer::{Found, MARKER};
 use flatcraft_engine::prefs::{Preferences, SnapPrefs};
 use flatcraft_engine::session::{Origin, Session};
 use flatcraft_mcp::SharedSession;
@@ -102,9 +105,12 @@ pub fn harness_sized(
     // The Home tests that check the worker turn this off.
     // No test ever opens a real dialog: one that is not answered by the
     // test's own picker is cancelled.
+    // The clipboard fails as with no clipboard at all, but countably; the
+    // paste tests install a working fake in `setup`.
     let mut app = FlatCraftApp::new(&ctx, s, dir.path().to_path_buf())
         .with_inline_pictures(true)
-        .with_file_picker(FakePicker::default());
+        .with_file_picker(FakePicker::default())
+        .with_system_clipboard(FakeClipboard::unavailable());
     if !worker_delay().is_zero() {
         let repaint = ctx.clone();
         app = app.with_source_check(move |session| {
@@ -193,6 +199,7 @@ pub fn workers(app: &FlatCraftApp) -> Vec<&'static str> {
         ("offset preview", app.ui.prepare.offset_preview.busy()),
         ("bridge preview", app.ui.prepare.bridge_preview.busy()),
         ("home pictures", app.ui.home.busy()),
+        ("clipboard", app.sysclip.busy()),
     ]
     .into_iter()
     .filter_map(|(name, busy)| busy.then_some(name))
@@ -214,6 +221,7 @@ pub fn landing(app: &FlatCraftApp) -> bool {
         || app.ui.prepare.stencil_check.busy()
         || app.ui.prepare.offset_preview.busy()
         || app.ui.prepare.bridge_preview.busy()
+        || app.sysclip.busy()
 }
 
 /// Which workers run and why the last frame was painted, for a timeout.
@@ -414,6 +422,123 @@ pub fn wait_until(h: &mut AppHarness, busy: impl Fn(&FlatCraftApp) -> bool) {
             report(h)
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// Runs frames until the clipboard worker answered every write, look and
+/// read, then lets the window settle.
+pub fn wait_for_clipboard(h: &mut AppHarness) {
+    wait_until(h, |app| app.sysclip.busy());
+}
+
+/// What the fake system clipboard holds and what was asked of it.
+#[derive(Debug, Default)]
+pub struct FakeState {
+    /// False: every call fails, as with no clipboard.
+    pub available: bool,
+    /// The formats there, by name.
+    pub formats: BTreeMap<String, Vec<u8>>,
+    pub text: Option<String>,
+    pub image_png: Option<Vec<u8>>,
+    /// A copied file is there.
+    pub files: bool,
+    /// The format names of each write, in order.
+    pub writes: Vec<Vec<String>>,
+    /// The thread each write ran on.
+    pub write_threads: Vec<Option<String>>,
+}
+
+/// A system clipboard in memory; clones share it.
+#[derive(Clone)]
+pub struct FakeClipboard(pub Arc<Mutex<FakeState>>);
+
+const NO_CLIPBOARD: &str = "no clipboard";
+
+impl FakeClipboard {
+    /// A clipboard where every call fails.
+    pub fn unavailable() -> Self {
+        Self(Arc::default())
+    }
+
+    /// An empty clipboard that works.
+    pub fn working() -> Self {
+        let f = Self::unavailable();
+        f.0.lock().unwrap().available = true;
+        f
+    }
+
+    /// Another app copied `formats` and `text`: everything before goes,
+    /// FlatCraft's marker too.
+    pub fn copy_in_other_app(&self, formats: &[(&str, &[u8])], text: Option<&str>) {
+        let mut g = self.0.lock().unwrap();
+        g.formats = formats
+            .iter()
+            .map(|(n, b)| ((*n).to_string(), b.to_vec()))
+            .collect();
+        g.text = text.map(str::to_string);
+        g.image_png = None;
+        g.files = false;
+    }
+
+    pub fn state(&self) -> std::sync::MutexGuard<'_, FakeState> {
+        self.0.lock().unwrap()
+    }
+
+    fn open(&self) -> Result<std::sync::MutexGuard<'_, FakeState>, String> {
+        let g = self.0.lock().unwrap();
+        if g.available {
+            Ok(g)
+        } else {
+            Err(NO_CLIPBOARD.into())
+        }
+    }
+}
+
+impl SystemClipboard for FakeClipboard {
+    fn found(&mut self) -> Result<Found, String> {
+        let g = self.open()?;
+        Ok(Found {
+            formats: g.formats.keys().cloned().collect(),
+            text: g.text.is_some(),
+            image: g.image_png.is_some(),
+            files: g.files,
+            marker: g.formats.get(MARKER).cloned(),
+        })
+    }
+
+    fn buffer(&mut self, format: &str) -> Result<Vec<u8>, String> {
+        let g = self.open()?;
+        g.formats
+            .get(format)
+            .cloned()
+            .ok_or_else(|| format!("no {format}"))
+    }
+
+    fn text(&mut self) -> Result<String, String> {
+        self.open()?.text.clone().ok_or_else(|| "no text".into())
+    }
+
+    fn image_png(&mut self) -> Result<Vec<u8>, String> {
+        self.open()?
+            .image_png
+            .clone()
+            .ok_or_else(|| "no picture".into())
+    }
+
+    fn write(&mut self, items: Vec<(String, Vec<u8>)>, text: Option<String>) -> Result<(), String> {
+        let mut g = self.open()?;
+        g.writes
+            .push(items.iter().map(|(n, _)| n.clone()).collect());
+        g.write_threads
+            .push(std::thread::current().name().map(str::to_string));
+        g.image_png = items
+            .iter()
+            .find(|(n, _)| n == sysclip::WRITE_NAMES.png)
+            .map(|(_, b)| b.clone());
+        g.formats = items.into_iter().collect();
+        g.text = text;
+        g.files = false;
+        Ok(())
     }
 }
 

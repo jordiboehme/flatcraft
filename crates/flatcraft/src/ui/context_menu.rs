@@ -713,12 +713,12 @@ pub fn run_item(
             ));
         }
         Item::ExportSelected => actions.push(Action::ExportDialog { doc_id }),
-        Item::CutToClipboard => {
-            actions.push(Action::run(doc_id, "object.cut", json!({ "ids": named })))
-        }
-        Item::CopyToClipboard => {
-            actions.push(Action::run(doc_id, "object.copy", json!({ "ids": named })))
-        }
+        // As the keys: other apps get the objects too.
+        Item::CutToClipboard | Item::CopyToClipboard => actions.push(Action::CopyOut {
+            doc_id,
+            ids: named,
+            cut: item == Item::CutToClipboard,
+        }),
         Item::Paste => actions.push(super::clipboard::paste_action(snap, st, false, None)),
         Item::PasteInPlace => actions.push(super::clipboard::paste_action(snap, st, true, None)),
         Item::PasteHere => {

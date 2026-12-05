@@ -206,3 +206,50 @@ fn the_rust_version_is_the_same_everywhere() {
         }
     }
 }
+
+/// No test reaches the real OS clipboard: no file under `crates/*/tests/`
+/// names the clipboard crate or the window's real clipboard, and neither
+/// do the unit tests of `src/ui/sysclip.rs`. The words are built with
+/// `concat!`, so this file does not name them itself.
+#[test]
+fn no_test_touches_the_real_clipboard() {
+    let words = [
+        concat!("clipboard", "_rs"),
+        concat!("Native", "Clipboard"),
+        concat!("Clipboard", "Context"),
+    ];
+    let root = std::fs::canonicalize(root()).unwrap();
+    let mut files = Vec::new();
+    for e in std::fs::read_dir(root.join("crates")).unwrap().flatten() {
+        let tests = e.path().join("tests");
+        if tests.is_dir() {
+            rust_files(&tests, &mut files);
+        }
+    }
+    assert!(
+        files
+            .iter()
+            .any(|f| f.ends_with("flatcraft/tests/paste.rs")),
+        "the window's tests were not found"
+    );
+    let mut found = Vec::new();
+    for f in &files {
+        let text = std::fs::read_to_string(f).unwrap();
+        for w in words {
+            if text.contains(w) {
+                found.push(format!("{} names {w}", f.display()));
+            }
+        }
+    }
+    let sysclip = std::fs::read_to_string(root.join("crates/flatcraft/src/ui/sysclip.rs")).unwrap();
+    let tests = sysclip
+        .find("#[cfg(test)]")
+        .map(|at| &sysclip[at..])
+        .expect("the unit tests of sysclip.rs");
+    for w in words {
+        if tests.contains(w) {
+            found.push(format!("the unit tests of sysclip.rs name {w}"));
+        }
+    }
+    assert!(found.is_empty(), "{found:?}");
+}

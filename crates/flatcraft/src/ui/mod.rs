@@ -56,6 +56,7 @@ pub mod simulate;
 pub mod start_check;
 pub mod stencil_check;
 pub mod switcher;
+pub mod sysclip;
 pub mod text_edit;
 pub mod theme;
 pub mod timeline;
@@ -313,6 +314,14 @@ impl UiState {
 pub enum Action {
     /// Open or close the Machines panel (the indicator in the app bar).
     ToggleMachines,
+    /// Cut or Copy of `ids` in the document `doc_id` (`object.cut` or
+    /// `object.copy`), which also gives other apps the objects through the
+    /// system clipboard once the command worked.
+    CopyOut {
+        doc_id: u64,
+        ids: Vec<u64>,
+        cut: bool,
+    },
     /// A registry command, as `Origin::User`, on the document it was made
     /// for. If another document became active meanwhile (an agent opened
     /// one), it is not run.
@@ -664,6 +673,13 @@ pub struct FlatCraftApp {
     /// The recovery copies of documents with unsaved changes (see
     /// [`autosave`]); off until [`Self::with_recovery`].
     pub autosave: autosave::Autosave,
+    /// The system clipboard's worker: what Copy and Cut give other apps.
+    /// [`sysclip::NoClipboard`] until `main` installs the real one
+    /// ([`Self::with_system_clipboard`]).
+    pub sysclip: sysclip::ClipWorker,
+    /// This window's token, which the clipboard marker of its Copy and Cut
+    /// carries: 16 random bytes in hex, new for every window.
+    pub clip_token: Vec<u8>,
     /// The macOS menu bar; it must live as long as the app.
     #[cfg(target_os = "macos")]
     menu: Option<menu::AppMenu>,
@@ -699,7 +715,11 @@ impl FlatCraftApp {
         ui.prepare.snapping = snapping;
         ui.prepare.panel_last = cards;
         ui.prepare.panels = panels;
+        let clip_token = clip_token();
         Self {
+            sysclip: sysclip::ClipWorker::new(Box::new(sysclip::NoClipboard), ctx.clone())
+                .with_token(clip_token.clone()),
+            clip_token,
             session,
             config_dir,
             ui,
@@ -732,6 +752,13 @@ impl FlatCraftApp {
             #[cfg(target_os = "macos")]
             menu: None,
         }
+    }
+
+    /// Uses `c` as the system clipboard (`main`: the real one; tests: a
+    /// fake). A new worker takes over; the old one ends.
+    pub fn with_system_clipboard(mut self, c: impl sysclip::SystemClipboard + 'static) -> Self {
+        self.sysclip = self.sysclip.on(Box::new(c));
+        self
     }
 
     /// Replaces the system's title-bar double-click setting.
@@ -1594,6 +1621,34 @@ impl FlatCraftApp {
         }
     }
 
+    /// Cut or Copy of `ids` in the window. What other apps get is taken
+    /// first, under the lock and cheaply (a Cut takes the objects away),
+    /// and written by the clipboard worker only when the command worked:
+    /// a refused Cut writes nothing.
+    fn copy_out(&mut self, doc_id: u64, ids: Vec<u64>, cut: bool) {
+        let snap = {
+            let s = lock(&self.session);
+            (s.doc().id() == doc_id)
+                .then(|| flatcraft_engine::paste::out::snapshot(&s, &ids).ok())
+                .flatten()
+        };
+        let command = if cut { "object.cut" } else { "object.copy" };
+        let done = self.run_on(doc_id, command, json!({ "ids": ids }));
+        if let (Some(_), Some(snap)) = (done, snap) {
+            self.sysclip.write(snap, self.clip_token.clone());
+        }
+    }
+
+    /// Takes the clipboard worker's replies. Every frame calls it.
+    pub fn pump_clipboard(&mut self) {
+        for reply in self.sysclip.poll() {
+            // Inside FlatCraft the copy worked; only other apps miss it.
+            if let sysclip::Reply::Written(Err(e)) = reply {
+                eprintln!("flatcraft: other apps did not get the copy: {e}");
+            }
+        }
+    }
+
     /// Until when this frame may still wait for work it starts: one budget
     /// of [`long::LONG_WAIT`] per frame, shared by the long commands and
     /// the Cut plan. Outside a frame, a fresh budget.
@@ -2361,6 +2416,7 @@ impl FlatCraftApp {
             } => {
                 self.run_on(doc_id, command, params);
             }
+            Action::CopyOut { doc_id, ids, cut } => self.copy_out(doc_id, ids, cut),
             Action::RunIn {
                 doc_id,
                 command,
@@ -3686,6 +3742,13 @@ pub fn person_text(e: &CommandError) -> String {
     }
 }
 
+/// A new window's clipboard token: 16 random bytes in hex. Never the
+/// seeded `rng`: every test window would share it.
+fn clip_token() -> Vec<u8> {
+    let mut r = rng::XorShift::new(rng::XorShift::clock_seed());
+    format!("{:016x}{:016x}", r.next_u64(), r.next_u64()).into_bytes()
+}
+
 /// Locks the session. A panic in another holder does not take the window down.
 pub fn lock(session: &SharedSession) -> MutexGuard<'_, Session> {
     session.lock().unwrap_or_else(PoisonError::into_inner)
@@ -3808,6 +3871,7 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
     // One wait budget for the whole frame (long commands and the plan).
     app.frame_deadline = Some(Instant::now() + long::LONG_WAIT);
     app.pump_long();
+    app.pump_clipboard();
     app.pump_sends(&ctx);
     app.pump_simulator_sends();
     app.pump_machines();
