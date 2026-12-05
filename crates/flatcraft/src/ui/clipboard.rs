@@ -1,5 +1,6 @@
 //! Cut, Copy and Paste of objects in the window: the texts of the dimmed
-//! rows, the `object.paste` of the Pastes, and the clipboard keys.
+//! rows, the Pastes (a read of the system clipboard first, see
+//! [`sysclip`]), and the clipboard keys.
 //!
 //! The window takes Cmd+X, Cmd+C, Cmd+V and Shift+Cmd+V itself (egui's own
 //! clipboard shortcuts are off, see `main.rs`), once per frame, and sends
@@ -14,6 +15,7 @@ use serde_json::{Map, Value, json};
 use super::Action;
 use super::help::{self, PrepareKey};
 use super::prepare::{PrepareState, Snapshot};
+use super::sysclip;
 use super::tools::{self, Act};
 
 /// Why Cut and Copy are dimmed with nothing selected.
@@ -63,26 +65,73 @@ pub fn pasted_text(n: usize, landed: Landed) -> String {
     }
 }
 
-/// The `object.paste` of a Paste: where the objects were (or a step aside),
-/// exactly there (`in_place`), or with their top-left at `at_mm`. Inside a
-/// group the person entered, the pasted objects join that group.
+/// Why Paste and Paste in place are dimmed when neither FlatCraft nor
+/// another app copied anything yet. The keys still read the clipboard, so
+/// a Cmd+V then says what it found.
+pub const NOTHING_ANYWHERE: &str =
+    "Nothing to paste yet. Copy something here or in another app first.";
+
+/// A Paste: the worker reads the clipboard ([`sysclip::read`]), and the
+/// window pastes what it found ([`paste_params`] for its own objects).
+/// `at_mm` is the point of Paste here (the block's top-left), else the
+/// centre of the mat in view. Inside a group the person entered, the
+/// pasted objects join that group.
 pub fn paste_action(
     snap: &Snapshot,
     st: &PrepareState,
     in_place: bool,
     at_mm: Option<[f64; 2]>,
 ) -> Action {
+    Action::PasteFromClipboard(sysclip::PasteRequest {
+        doc_id: snap.doc_id,
+        want: sysclip::Want::Paste,
+        at_mm: at_mm.unwrap_or_else(|| view_centre(snap, st)),
+        top_left: at_mm.is_some(),
+        in_place,
+        group_id: super::canvas::entered(snap, st),
+        has_objects: snap.clipboard.is_some(),
+    })
+}
+
+/// The centre of the part of the mat in view, in mm (the cutting area, or
+/// the view itself, without a mat).
+pub fn view_centre(snap: &Snapshot, st: &PrepareState) -> [f64; 2] {
+    let view = st.view;
+    let canvas = st.canvas_rect;
+    let shown =
+        || kurbo::Rect::from_points(view.screen_to_mm(canvas.min), view.screen_to_mm(canvas.max));
+    let mat = snap
+        .mat
+        .as_ref()
+        .map(|m| snap.mat_rect(m))
+        .or(snap.area)
+        .unwrap_or_else(shown);
+    let c = sysclip::view_centre_mm(view, canvas, mat);
+    if c.iter().all(|v| v.is_finite()) {
+        c
+    } else {
+        [0.0, 0.0]
+    }
+}
+
+/// The `object.paste` params of a Paste of FlatCraft's own objects:
+/// where they were (or a step aside), exactly there (`in_place`), with
+/// their top-left at the point of Paste here, or, inside an entered
+/// group, centred in the view, joining the group.
+pub fn paste_params(req: &sysclip::PasteRequest) -> Value {
     let mut params = Map::new();
-    if in_place {
+    if req.top_left {
+        params.insert("at_mm".into(), json!(req.at_mm));
+    } else if req.in_place {
         params.insert("in_place".into(), Value::Bool(true));
+    } else if req.group_id.is_some() {
+        params.insert("at_mm".into(), json!(req.at_mm));
+        params.insert("anchor".into(), json!("centre"));
     }
-    if let Some(at) = at_mm {
-        params.insert("at_mm".into(), json!(at));
-    }
-    if let Some(g) = super::canvas::entered(snap, st) {
+    if let Some(g) = req.group_id {
         params.insert("group_id".into(), json!(g));
     }
-    Action::run(snap.doc_id, "object.paste", Value::Object(params))
+    Value::Object(params)
 }
 
 /// A clipboard key.
@@ -199,7 +248,11 @@ pub fn route(
         return Route::Text(key.text_command());
     }
     let why = prepare.map(|(snap, _)| tools::by_act(key.act()).blocked(snap));
-    if !modal && let Some(None) = why {
+    // With nothing known to paste, a Paste key still reads the
+    // clipboard: another app may have copied something meanwhile, and
+    // otherwise the card says what is there.
+    let pastes = matches!(key, ClipKey::Paste | ClipKey::PasteInPlace);
+    if !modal && (why == Some(None) || (pastes && why == Some(Some(NOTHING_ANYWHERE)))) {
         return Route::Objects(key);
     }
     match key {
@@ -211,7 +264,9 @@ pub fn route(
     }
 }
 
-/// Runs the clipboard key `key` on the objects: its ribbon row.
+/// Runs the clipboard key `key` on the objects: its ribbon row. A Paste
+/// reads the clipboard also while its row is dimmed with
+/// [`NOTHING_ANYWHERE`] (see [`route`]).
 pub fn run_key(
     key: ClipKey,
     snap: &Snapshot,
@@ -219,5 +274,15 @@ pub fn run_key(
     show_debug: &mut bool,
     actions: &mut Vec<Action>,
 ) {
-    tools::by_act(key.act()).run(snap, st, show_debug, actions);
+    match key {
+        ClipKey::Paste | ClipKey::PasteInPlace => {
+            // A late key or menu click on a row that cannot run does
+            // nothing.
+            let why = tools::by_act(key.act()).blocked(snap);
+            if why.is_none() || why == Some(NOTHING_ANYWHERE) {
+                actions.push(paste_action(snap, st, key == ClipKey::PasteInPlace, None));
+            }
+        }
+        ClipKey::Cut | ClipKey::Copy => tools::by_act(key.act()).run(snap, st, show_debug, actions),
+    }
 }

@@ -322,6 +322,10 @@ pub enum Action {
         ids: Vec<u64>,
         cut: bool,
     },
+    /// A Paste: the clipboard worker reads the system clipboard, and the
+    /// window pastes what it found when the answer comes
+    /// ([`FlatCraftApp::pump_clipboard`]).
+    PasteFromClipboard(sysclip::PasteRequest),
     /// A registry command, as `Origin::User`, on the document it was made
     /// for. If another document became active meanwhile (an agent opened
     /// one), it is not run.
@@ -1639,9 +1643,39 @@ impl FlatCraftApp {
     /// Takes the clipboard worker's replies. Every frame calls it.
     pub fn pump_clipboard(&mut self) {
         for reply in self.sysclip.poll() {
-            // Inside FlatCraft the copy worked; only other apps miss it.
-            if let sysclip::Reply::Written(Err(e)) = reply {
-                eprintln!("flatcraft: other apps did not get the copy: {e}");
+            match reply {
+                // Inside FlatCraft the copy worked; only other apps miss it.
+                sysclip::Reply::Written(Err(e)) => {
+                    eprintln!("flatcraft: other apps did not get the copy: {e}");
+                }
+                sysclip::Reply::Read(req, read) => self.paste_read(&req, read),
+                sysclip::Reply::Written(Ok(())) | sysclip::Reply::Looked(_) => {}
+            }
+        }
+    }
+
+    /// Pastes what a read of the clipboard for `req` found: FlatCraft's
+    /// own objects (`object.paste`), the bytes or words of another app
+    /// (`object.paste_data`, a long command), or the card that says why
+    /// nothing can be pasted. A clipboard that cannot be read leaves the
+    /// object clipboard, as before there was a system clipboard.
+    fn paste_read(&mut self, req: &sysclip::PasteRequest, read: sysclip::Read) {
+        match read {
+            sysclip::Read::Objects => {
+                self.run_on(req.doc_id, "object.paste", clipboard::paste_params(req));
+            }
+            sysclip::Read::Data { params, .. } => {
+                self.run_on(req.doc_id, "object.paste_data", params);
+            }
+            sysclip::Read::Nothing(u) => {
+                let (title, detail) = sysclip::nothing_usable_text(u);
+                self.toast(Toast::info(title).with_detail(detail));
+            }
+            sysclip::Read::Unavailable if req.has_objects => {
+                self.run_on(req.doc_id, "object.paste", clipboard::paste_params(req));
+            }
+            sysclip::Read::Unavailable => {
+                self.toast(Toast::info(flatcraft_engine::clipboard::NOTHING_TO_PASTE))
             }
         }
     }
@@ -1777,6 +1811,7 @@ impl FlatCraftApp {
                 ),
                 None => format!("Imported into {name}."),
             },
+            "object.paste_data" => format!("Pasted into {name}."),
             "object.retrace" => format!("Traced the picture in {name}."),
             "object.reload" => format!("Read the files again in {name}."),
             "object.relink" => format!("Linked the file in {name}."),
@@ -1809,6 +1844,10 @@ impl FlatCraftApp {
                 });
                 Some(format!("Imported '{}'", object.unwrap_or_default()))
             }
+            None if command == "object.paste_data" => Some(format!(
+                "Pasted '{}'",
+                v["name"].as_str().unwrap_or_default()
+            )),
             None => None,
         };
         if let Some(card) = title.and_then(|t| report::ImportCard::from_result(doc_id, t, v)) {
@@ -2067,6 +2106,12 @@ impl FlatCraftApp {
                     .unwrap_or_default();
                 p.report =
                     report::ImportCard::from_result(doc_id, format!("Imported '{name}'"), result);
+            }
+            // A paste from another app: its card, as after an import.
+            "object.paste_data" => {
+                let name = result["name"].as_str().unwrap_or_default();
+                p.report =
+                    report::ImportCard::from_result(doc_id, format!("Pasted '{name}'"), result);
             }
             "object.set_keep" => self.stencil_hint(doc_id),
             "job.set_material" => {
@@ -2414,6 +2459,7 @@ impl FlatCraftApp {
                 self.run_on(doc_id, command, params);
             }
             Action::CopyOut { doc_id, ids, cut } => self.copy_out(doc_id, ids, cut),
+            Action::PasteFromClipboard(req) => self.sysclip.read(req),
             Action::RunIn {
                 doc_id,
                 command,
@@ -3949,6 +3995,12 @@ pub fn shell(ui: &mut egui::Ui, app: &mut FlatCraftApp) {
             .iter()
             .any(|e| matches!(e, egui::Event::WindowFocused(true)))
     });
+    // A copy in another app takes the focus away, so a look when it comes
+    // back (and when a right-click menu opens) keeps Paste's dims and
+    // Paste as... current without a timer.
+    if focused || ctx.input(|i| i.pointer.secondary_clicked()) {
+        app.sysclip.look();
+    }
     if focused {
         app.ui.prepare.sources.check_pending = true;
         // Another window may have opened or thrown away a recovered copy.

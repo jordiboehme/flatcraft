@@ -17,6 +17,9 @@ use std::sync::{Arc, mpsc};
 
 use flatcraft_engine::paste::offer::{self, Found, Kind, MARKER, Unusable};
 use flatcraft_engine::paste::out::{CopySnapshot, Outgoing};
+use flatcraft_engine::paste::rich;
+
+use super::canvas::CanvasView;
 
 /// The calls to the OS clipboard, one per method. Errors are plain text.
 pub trait SystemClipboard: Send {
@@ -268,6 +271,172 @@ pub struct Look {
     pub svg_text: bool,
 }
 
+/// What a Paste reads from the clipboard (on the worker): the kind it
+/// asks for ([`Want`]) among those there, in Paste's order, and the
+/// `object.paste_data` params for it.
+///
+/// - The marker with `token` and an object clipboard that holds something
+///   (`req.has_objects`), or a readable but empty clipboard with one, give
+///   [`Read::Objects`].
+/// - Nothing usable gives [`Read::Nothing`] with the reason; a kind asked
+///   for that is not there, [`Unusable::Unknown`].
+/// - A clipboard that cannot be read, or a format that is listed but
+///   cannot be read, gives [`Read::Unavailable`].
+///
+/// Where it lands: an SVG or PDF keeps its place on its page, as an
+/// import does (no `at_mm`), unless it is pasted here (`req.top_left`) or
+/// into an entered group (`req.group_id`); a picture or text carries no
+/// place and lands at `req.at_mm`, centred, or top-left for Paste here.
+pub fn read(clip: &mut dyn SystemClipboard, req: &PasteRequest, token: &[u8]) -> Read {
+    let Ok(found) = clip.found() else {
+        return Read::Unavailable;
+    };
+    // The text read to tell SVG from words, kept for the paste.
+    let mut cached: Option<Result<String, String>> = None;
+    let kinds = offer::kinds(&found, token, req.has_objects, || {
+        let t = clip.text();
+        let svg = t.as_ref().is_ok_and(|t| offer::looks_like_svg(t));
+        cached = Some(t);
+        svg
+    });
+    let kind = match req.want {
+        Want::Paste => kinds.first().copied(),
+        Want::As(k) => kinds.contains(&k).then_some(k),
+    };
+    let Some(kind) = kind else {
+        return Read::Nothing(if kinds.is_empty() {
+            offer::unusable(&found)
+        } else {
+            Unusable::Unknown
+        });
+    };
+    let got = match kind {
+        Kind::Objects => return Read::Objects,
+        Kind::Svg => match offer::first_name(&found, offer::SVG) {
+            Some(name) => clip.buffer(name),
+            None => text_of(&mut cached, clip).map(String::into_bytes),
+        }
+        .map(|b| (kind, "svg", data_of(&b), None)),
+        Kind::Pdf => buffer_of(clip, &found, offer::PDF).map(|b| (kind, "pdf", data_of(&b), None)),
+        Kind::Picture => {
+            let name = [offer::PNG, offer::TIFF, offer::JPEG]
+                .into_iter()
+                .find_map(|names| offer::first_name(&found, names));
+            match name {
+                Some(name) => clip.buffer(name),
+                None => clip.image_png(),
+            }
+            .map(|b| (kind, "image", data_of(&b), None))
+        }
+        Kind::RichText => text_of(&mut cached, clip).and_then(|words| {
+            let facts = match offer::first_name(&found, offer::RTF) {
+                Some(name) => {
+                    let rtf = clip.buffer(name)?;
+                    rich::rtf_facts(&String::from_utf8_lossy(&rtf))
+                }
+                None => None,
+            };
+            let facts = match (facts, offer::first_name(&found, offer::HTML)) {
+                (None, Some(name)) => {
+                    let html = clip.buffer(name)?;
+                    rich::html_facts(&String::from_utf8_lossy(&html))
+                }
+                (facts, _) => facts,
+            };
+            Ok(match facts {
+                Some(f) => (kind, "text", words.into(), Some(f)),
+                // No facts to read: the words alone.
+                None => (Kind::PlainText, "text", words.into(), None),
+            })
+        }),
+        Kind::PlainText => {
+            text_of(&mut cached, clip).map(|words| (kind, "text", words.into(), None))
+        }
+    };
+    let Ok((kind, name, data, font)) = got else {
+        return Read::Unavailable;
+    };
+    let mut params = serde_json::json!({ "kind": name, "data": data });
+    match (kind, &font) {
+        (Kind::RichText, Some(f)) => {
+            params["font"] = serde_json::to_value(f).unwrap_or_default();
+        }
+        (Kind::PlainText, _) => params["plain"] = true.into(),
+        _ => {}
+    }
+    let keeps_its_place =
+        matches!(kind, Kind::Svg | Kind::Pdf) && !req.top_left && req.group_id.is_none();
+    if !keeps_its_place {
+        params["at_mm"] = serde_json::json!(req.at_mm);
+        params["anchor"] = if req.top_left { "top_left" } else { "centre" }.into();
+    }
+    if let Some(g) = req.group_id {
+        params["group_id"] = g.into();
+    }
+    Read::Data { kind, params }
+}
+
+/// The plain text: the one read already, else a read now.
+fn text_of(
+    cached: &mut Option<Result<String, String>>,
+    clip: &mut dyn SystemClipboard,
+) -> Result<String, String> {
+    cached.take().unwrap_or_else(|| clip.text())
+}
+
+/// The `data` of bytes: base64.
+fn data_of(bytes: &[u8]) -> serde_json::Value {
+    flatcraft_engine::paste::data_param(bytes).into()
+}
+
+/// The bytes of the first of `names` on the clipboard.
+fn buffer_of(
+    clip: &mut dyn SystemClipboard,
+    found: &Found,
+    names: &[&str],
+) -> Result<Vec<u8>, String> {
+    let name = offer::first_name(found, names).ok_or_else(|| "not there".to_string())?;
+    clip.buffer(name)
+}
+
+/// Where a Paste lands its block in the view: the centre of the part of
+/// the mat (`mat`, mm) the canvas (`canvas`, points) shows with `view`.
+/// When the canvas shows none of the mat, or is not laid out yet, the
+/// mat's centre.
+pub fn view_centre_mm(view: CanvasView, canvas: egui::Rect, mat: kurbo::Rect) -> [f64; 2] {
+    let a = view.screen_to_mm(canvas.min);
+    let b = view.screen_to_mm(canvas.max);
+    let shown = kurbo::Rect::from_points(a, b).intersect(mat);
+    let finite = [shown.x0, shown.y0, shown.x1, shown.y1]
+        .iter()
+        .all(|v| v.is_finite());
+    let c = if finite && shown.width() > 0.0 && shown.height() > 0.0 {
+        shown.center()
+    } else {
+        mat.center()
+    };
+    [c.x, c.y]
+}
+
+/// The title of the card of a Paste with nothing usable on the clipboard.
+pub const NOTHING_USABLE: &str = "Nothing FlatCraft can paste";
+
+/// The title and detail of the card of a Paste that found nothing usable,
+/// naming what it found (`u`).
+pub fn nothing_usable_text(u: Unusable) -> (&'static str, String) {
+    let found = match u {
+        Unusable::FileLink => "a file link",
+        Unusable::Nothing => "nothing",
+        Unusable::Unknown => "something FlatCraft cannot read",
+    };
+    (
+        NOTHING_USABLE,
+        format!(
+            "The clipboard holds {found}. FlatCraft takes shapes (SVG or PDF), pictures and text. Copy one of those and try again. For a file, use Import or drop it on the mat."
+        ),
+    )
+}
+
 /// What the worker answers.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Reply {
@@ -280,7 +449,7 @@ pub enum Reply {
 enum Job {
     Write(Box<CopySnapshot>, Vec<u8>),
     Look,
-    Read(PasteRequest),
+    Read(PasteRequest, Vec<u8>),
 }
 
 /// The clipboard worker: one thread, its jobs in order (first in, first
@@ -382,9 +551,11 @@ impl ClipWorker {
         self.send(Job::Look);
     }
 
-    /// Reads the clipboard for a Paste.
+    /// Reads the clipboard for a Paste ([`read`] on the worker). The
+    /// answer always comes, as [`Reply::Read`].
     pub fn read(&mut self, req: PasteRequest) {
-        self.send(Job::Read(req));
+        let token = self.token.clone();
+        self.send(Job::Read(req, token));
     }
 
     /// The replies that came in. Never waits.
@@ -468,8 +639,15 @@ fn work(
                 last = Some(looked.clone());
                 (vec![Reply::Looked(looked)], changed)
             }
-            // Task 9 reads; until then Paste stays with the objects.
-            Job::Read(req) => (vec![Reply::Read(req, Read::Unavailable)], true),
+            // A read is always answered, and always asks for a frame: the
+            // paste waits for it.
+            Job::Read(req, token) => {
+                let got = guarded("reading the clipboard", || {
+                    read(clip.as_mut(), &req, &token)
+                })
+                .unwrap_or(Read::Unavailable);
+                (vec![Reply::Read(req, got)], true)
+            }
         };
         if replies.send(answer).is_err() {
             return;
@@ -640,6 +818,290 @@ mod tests {
             matches!(second.as_slice(), [Reply::Looked(Ok(_))]),
             "{second:?}"
         );
+    }
+
+    /// A clipboard in memory, for the reads.
+    #[derive(Default)]
+    struct Mem {
+        formats: Vec<(&'static str, Vec<u8>)>,
+        text: Option<String>,
+        image: Option<Vec<u8>>,
+    }
+
+    impl SystemClipboard for Mem {
+        fn found(&mut self) -> Result<Found, String> {
+            Ok(Found {
+                formats: self.formats.iter().map(|(n, _)| (*n).to_string()).collect(),
+                text: self.text.is_some(),
+                image: self.image.is_some(),
+                files: false,
+                marker: self
+                    .formats
+                    .iter()
+                    .find(|(n, _)| *n == MARKER)
+                    .map(|(_, b)| b.clone()),
+            })
+        }
+        fn buffer(&mut self, format: &str) -> Result<Vec<u8>, String> {
+            self.formats
+                .iter()
+                .find(|(n, _)| *n == format)
+                .map(|(_, b)| b.clone())
+                .ok_or_else(|| format!("no {format}"))
+        }
+        fn text(&mut self) -> Result<String, String> {
+            self.text.clone().ok_or_else(|| "no text".into())
+        }
+        fn image_png(&mut self) -> Result<Vec<u8>, String> {
+            self.image.clone().ok_or_else(|| "no picture".into())
+        }
+        fn write(&mut self, _: Vec<(String, Vec<u8>)>, _: Option<String>) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    const SQUARE: &[u8] =
+        include_bytes!("../../../flatcraft-engine/tests/fixtures/square_20mm.svg");
+    const WORDS_RTF: &[u8] = include_bytes!("../../../flatcraft-engine/tests/fixtures/words.rtf");
+
+    fn req(want: Want) -> PasteRequest {
+        PasteRequest {
+            doc_id: 1,
+            want,
+            at_mm: [10.0, 20.0],
+            top_left: false,
+            in_place: false,
+            group_id: None,
+            has_objects: false,
+        }
+    }
+
+    fn data(read: Read) -> (Kind, serde_json::Value) {
+        match read {
+            Read::Data { kind, params } => (kind, params),
+            other => panic!("not data: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn read_picks_by_the_order_and_builds_the_params() {
+        let mut clip = Mem {
+            formats: vec![
+                (offer::PDF[0], b"%PDF-1.4".to_vec()),
+                (offer::SVG[1], SQUARE.to_vec()),
+            ],
+            text: Some("words".into()),
+            ..Mem::default()
+        };
+        let (kind, p) = data(read(&mut clip, &req(Want::Paste), b"tok"));
+        assert_eq!(kind, Kind::Svg);
+        // Shapes keep the place on their page, as an import does.
+        assert_eq!(
+            p,
+            serde_json::json!({
+                "kind": "svg",
+                "data": flatcraft_engine::paste::data_param(SQUARE),
+            })
+        );
+        // Inside an entered group they land in the view, and join it.
+        let mut r = req(Want::Paste);
+        r.group_id = Some(3);
+        let (_, p) = data(read(&mut clip, &r, b"tok"));
+        assert_eq!(p["at_mm"], serde_json::json!([10.0, 20.0]));
+        assert_eq!(p["anchor"], "centre");
+        assert_eq!(p["group_id"], 3);
+        // One kind asked for: that one, when it is there.
+        let mut r = req(Want::As(Kind::Pdf));
+        r.top_left = true;
+        r.group_id = Some(7);
+        let (kind, p) = data(read(&mut clip, &r, b"tok"));
+        assert_eq!(kind, Kind::Pdf);
+        assert_eq!(p["kind"], "pdf");
+        assert_eq!(p["data"], flatcraft_engine::paste::data_param(b"%PDF-1.4"));
+        assert_eq!(p["anchor"], "top_left");
+        assert_eq!(p["group_id"], 7);
+        let (kind, p) = data(read(&mut clip, &req(Want::As(Kind::PlainText)), b"tok"));
+        assert_eq!(kind, Kind::PlainText);
+        assert_eq!(p["kind"], "text");
+        assert_eq!(p["data"], "words");
+        assert_eq!(p["plain"], true);
+        // Text carries no place: it lands in the view.
+        assert_eq!(p["at_mm"], serde_json::json!([10.0, 20.0]));
+        assert_eq!(p["anchor"], "centre");
+        assert_eq!(
+            read(&mut clip, &req(Want::As(Kind::Picture)), b"tok"),
+            Read::Nothing(Unusable::Unknown)
+        );
+    }
+
+    #[test]
+    fn read_of_a_picture_takes_its_encoded_bytes_first() {
+        let mut clip = Mem {
+            formats: vec![(offer::TIFF[0], b"tiff".to_vec())],
+            image: Some(b"png".to_vec()),
+            ..Mem::default()
+        };
+        let (kind, p) = data(read(&mut clip, &req(Want::Paste), b"tok"));
+        assert_eq!(kind, Kind::Picture);
+        assert_eq!(p["kind"], "image");
+        assert_eq!(p["data"], flatcraft_engine::paste::data_param(b"tiff"));
+        clip.formats.clear();
+        let (_, p) = data(read(&mut clip, &req(Want::Paste), b"tok"));
+        assert_eq!(p["data"], flatcraft_engine::paste::data_param(b"png"));
+    }
+
+    #[test]
+    fn svg_as_text_is_read_from_the_text() {
+        let mut clip = Mem {
+            text: Some(String::from_utf8(SQUARE.to_vec()).unwrap()),
+            ..Mem::default()
+        };
+        let (kind, p) = data(read(&mut clip, &req(Want::Paste), b"tok"));
+        assert_eq!(kind, Kind::Svg);
+        assert_eq!(p["data"], flatcraft_engine::paste::data_param(SQUARE));
+    }
+
+    #[test]
+    fn read_of_rich_text_sends_the_font_facts() {
+        let mut clip = Mem {
+            formats: vec![(offer::RTF[0], WORDS_RTF.to_vec())],
+            text: Some("Hello".into()),
+            ..Mem::default()
+        };
+        let (kind, p) = data(read(&mut clip, &req(Want::Paste), b"tok"));
+        assert_eq!(kind, Kind::RichText);
+        assert_eq!(p["kind"], "text");
+        assert_eq!(p["data"], "Hello");
+        assert_eq!(p["font"]["family"], "IBMPlexMonoVar-Bold");
+        assert!(p.get("plain").is_none(), "{p}");
+    }
+
+    #[test]
+    fn unreadable_rich_text_goes_as_plain_text() {
+        let mut clip = Mem {
+            formats: vec![(offer::RTF[0], b"{\\rtf1 junk}".to_vec())],
+            text: Some("Hello".into()),
+            ..Mem::default()
+        };
+        let (kind, p) = data(read(&mut clip, &req(Want::Paste), b"tok"));
+        assert_eq!(kind, Kind::PlainText);
+        assert_eq!(p["plain"], true);
+        assert_eq!(p["data"], "Hello");
+        assert!(p.get("font").is_none(), "{p}");
+    }
+
+    #[test]
+    fn what_cannot_be_pasted_says_why() {
+        // An empty clipboard: the object clipboard, else nothing.
+        let mut r = req(Want::Paste);
+        assert_eq!(
+            read(&mut Mem::default(), &r, b"tok"),
+            Read::Nothing(Unusable::Nothing)
+        );
+        r.has_objects = true;
+        assert_eq!(read(&mut Mem::default(), &r, b"tok"), Read::Objects);
+        let mut odd = Mem {
+            formats: vec![("com.example.thing", b"x".to_vec())],
+            ..Mem::default()
+        };
+        assert_eq!(
+            read(&mut odd, &req(Want::Paste), b"tok"),
+            Read::Nothing(Unusable::Unknown)
+        );
+        assert_eq!(read(&mut Empty, &r, b"tok"), Read::Objects);
+        assert_eq!(read(&mut NoClipboard, &r, b"tok"), Read::Unavailable);
+        // A format that is listed but cannot be read.
+        let mut broken = Mem {
+            formats: vec![(offer::PDF[0], Vec::new())],
+            ..Mem::default()
+        };
+        broken.formats[0].0 = offer::PDF[1];
+        struct Gone(Mem);
+        impl SystemClipboard for Gone {
+            fn found(&mut self) -> Result<Found, String> {
+                self.0.found()
+            }
+            fn buffer(&mut self, _: &str) -> Result<Vec<u8>, String> {
+                Err("gone".into())
+            }
+            fn text(&mut self) -> Result<String, String> {
+                Err("gone".into())
+            }
+            fn image_png(&mut self) -> Result<Vec<u8>, String> {
+                Err("gone".into())
+            }
+            fn write(
+                &mut self,
+                _: Vec<(String, Vec<u8>)>,
+                _: Option<String>,
+            ) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        assert_eq!(
+            read(&mut Gone(broken), &req(Want::Paste), b"tok"),
+            Read::Unavailable
+        );
+    }
+
+    #[test]
+    fn a_panic_while_reading_is_unavailable() {
+        let mut w = ClipWorker::new(Box::new(PanicsOnce(false)), egui::Context::default());
+        w.read(req(Want::Paste));
+        let replies = drain(&mut w);
+        assert!(
+            matches!(replies.as_slice(), [Reply::Read(_, Read::Unavailable)]),
+            "{replies:?}"
+        );
+    }
+
+    #[test]
+    fn the_view_centre_stays_on_the_mat() {
+        let mat = kurbo::Rect::new(0.0, 0.0, 300.0, 300.0);
+        // 2 points per mm, the canvas 200 x 100 points from the origin:
+        // it shows 0..100 x 0..50 of the mat.
+        let view = CanvasView {
+            offset: egui::Vec2::ZERO,
+            px_per_mm: 2.0,
+        };
+        let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(200.0, 100.0));
+        assert_eq!(view_centre_mm(view, canvas, mat), [50.0, 25.0]);
+        // Half of it off the mat: the part on the mat counts.
+        let left = CanvasView {
+            offset: egui::vec2(100.0, 0.0),
+            px_per_mm: 2.0,
+        };
+        assert_eq!(view_centre_mm(left, canvas, mat), [25.0, 25.0]);
+        // A view off the mat: the mat's centre.
+        let away = CanvasView {
+            offset: egui::vec2(-2000.0, -2000.0),
+            px_per_mm: 2.0,
+        };
+        assert_eq!(view_centre_mm(away, canvas, mat), [150.0, 150.0]);
+        // No canvas yet: the mat's centre.
+        assert_eq!(
+            view_centre_mm(view, egui::Rect::NOTHING, mat),
+            [150.0, 150.0]
+        );
+    }
+
+    #[test]
+    fn the_nothing_usable_card_names_what_was_found() {
+        for (u, found) in [
+            (Unusable::Nothing, "nothing"),
+            (Unusable::FileLink, "a file link"),
+            (Unusable::Unknown, "something FlatCraft cannot read"),
+        ] {
+            let (title, detail) = nothing_usable_text(u);
+            assert_eq!(title, "Nothing FlatCraft can paste");
+            assert_eq!(
+                detail,
+                format!(
+                    "The clipboard holds {found}. FlatCraft takes shapes (SVG or PDF), pictures and text. Copy one of those and try again. For a file, use Import or drop it on the mat."
+                )
+            );
+            assert!(!detail.contains('\u{2014}'));
+        }
     }
 
     #[test]

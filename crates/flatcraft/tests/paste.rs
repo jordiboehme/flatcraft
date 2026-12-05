@@ -8,7 +8,7 @@ use common::held::run;
 use common::prepare::{press, select, state};
 use common::{
     AppHarness, FakeClipboard, app, app_mut, harness_with, import_square, session, to_prepare,
-    wait_for_clipboard,
+    wait_for_clipboard, wait_for_long,
 };
 use egui::{Key, Modifiers};
 use flatcraft::ui::Action;
@@ -286,4 +286,607 @@ fn outgoing_runs_only_on_the_clipboard_worker() {
         (work..end).contains(&at[0]),
         "outgoing is called outside the worker's loop"
     );
+}
+
+// ------------------------------------------------------- paste from apps
+
+const SQUARE_20: &[u8] = include_bytes!("../../flatcraft-engine/tests/fixtures/square_20mm.svg");
+const DOT_NO_DPI: &[u8] = include_bytes!("../../flatcraft-import/tests/fixtures/dot_no_dpi.png");
+const MISSING_FONT_RTF: &[u8] =
+    include_bytes!("../../flatcraft-engine/tests/fixtures/missing_font.rtf");
+
+/// A view where 1 mm is 8 points and `mm` sits at the canvas centre: the
+/// canvas then shows only mat, so the view centre is `mm`.
+fn close_view(h: &mut AppHarness, mm: kurbo::Point) -> flatcraft::ui::canvas::CanvasView {
+    let rect = app(h).ui.prepare.canvas_rect;
+    let view = flatcraft::ui::canvas::CanvasView {
+        offset: rect.center().to_vec2() - egui::vec2(mm.x as f32, mm.y as f32) * 8.0,
+        px_per_mm: 8.0,
+    };
+    let p = &mut app_mut(h).ui.prepare;
+    p.view = view;
+    p.fit_pending = false;
+    h.run_plan();
+    view
+}
+
+/// Right-clicks `p` (press and release in one frame).
+fn right_click(h: &mut AppHarness, p: egui::Pos2) {
+    common::wait_for_workers(h);
+    h.event(egui::Event::PointerMoved(p));
+    h.run_plan();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos: p,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run_plan();
+}
+
+/// Waits for the read of a Paste, then for its long command.
+fn wait_for_paste(h: &mut AppHarness) {
+    wait_for_clipboard(h);
+    wait_for_long(h);
+}
+
+fn objects(s: &SharedSession) -> Vec<serde_json::Value> {
+    state(s)["objects"].as_array().unwrap().clone()
+}
+
+/// The object that came last, and its box.
+fn newest(s: &SharedSession) -> (serde_json::Value, [f64; 4]) {
+    let o = objects(s).last().cloned().unwrap();
+    let b = &o["bounds_mm"];
+    let f = |k: &str| b[k].as_f64().unwrap();
+    let r = [f("x0"), f("y0"), f("x1"), f("y1")];
+    (o, r)
+}
+
+fn close(a: [f64; 4], b: [f64; 4], tol: f64) -> bool {
+    a.iter().zip(b).all(|(x, y)| (x - y).abs() < tol)
+}
+
+fn centre(r: [f64; 4]) -> [f64; 2] {
+    [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0]
+}
+
+fn toast_texts(h: &AppHarness) -> Vec<(String, Option<String>)> {
+    app(h)
+        .ui
+        .toasts
+        .iter()
+        .map(|t| (t.text.clone(), t.detail.clone()))
+        .collect()
+}
+
+/// The box an import of `bytes` as a file gets in a fresh session.
+fn imported_box(dir: &tempfile::TempDir, name: &str, bytes: &[u8]) -> [f64; 4] {
+    let s = session(dir);
+    let path = dir.path().join(name);
+    std::fs::write(&path, bytes).unwrap();
+    let id = run(&s, "object.import", json!({ "path": path }))["id"]
+        .as_u64()
+        .unwrap();
+    let b = common::prepare::bounds(&s, id);
+    let f = |k: &str| b[k].as_f64().unwrap();
+    [f("x0"), f("y0"), f("x1"), f("y1")]
+}
+
+#[test]
+fn copy_in_flatcraft_then_cmd_v_pastes_the_objects() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let sq = import_square(&s);
+    select(&s, &[sq]);
+    let before = common::prepare::bounds(&s, sq);
+    let fake = FakeClipboard::working();
+    let mut h = rig(&dir, &s, &fake, false);
+    press(&mut h, Modifiers::COMMAND, Key::C);
+    wait_for_clipboard(&mut h);
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    wait_for_paste(&mut h);
+    let all = ids(&s);
+    assert_eq!(all.len(), 2);
+    let (o, b) = newest(&s);
+    assert_eq!(o["name"], "square");
+    // Where it was, a step aside.
+    let x0 = before["x0"].as_f64().unwrap();
+    let y0 = before["y0"].as_f64().unwrap();
+    assert!(
+        (b[0] - x0 - 10.0).abs() < 1e-6 && (b[1] - y0 - 10.0).abs() < 1e-6,
+        "{b:?}"
+    );
+}
+
+#[test]
+fn a_newer_copy_in_another_app_wins_over_the_object_clipboard() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let sq = import_square(&s);
+    select(&s, &[sq]);
+    let fake = FakeClipboard::working();
+    let mut h = rig(&dir, &s, &fake, false);
+    press(&mut h, Modifiers::COMMAND, Key::C);
+    wait_for_clipboard(&mut h);
+    fake.copy_in_other_app(&[], Some("Hello"));
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    wait_for_paste(&mut h);
+    let (o, _) = newest(&s);
+    assert_eq!(o["kind"], "text", "{o}");
+    assert_eq!(o["name"], "Hello", "{o}");
+    assert_eq!(ids(&s).len(), 2);
+}
+
+#[test]
+fn a_marker_from_another_flatcraft_pastes_its_svg() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let sq = import_square(&s);
+    run(&s, "object.copy", json!({ "ids": [sq] }));
+    let fake = FakeClipboard::working();
+    fake.copy_in_other_app(&[(MARKER, b"other"), (WRITE_NAMES.svg, SQUARE_20)], None);
+    let mut h = rig(&dir, &s, &fake, false);
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    wait_for_paste(&mut h);
+    let (o, b) = newest(&s);
+    assert_eq!(o["name"], "Pasted SVG");
+    assert!(
+        close(
+            [0.0, 0.0, b[2] - b[0], b[3] - b[1]],
+            [0.0, 0.0, 20.0, 20.0],
+            0.01
+        ),
+        "{b:?}"
+    );
+}
+
+#[test]
+fn cmd_v_of_an_svg_keeps_its_place_on_the_page_as_import_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let fake = FakeClipboard::working();
+    fake.copy_in_other_app(&[(WRITE_NAMES.svg, SQUARE_20)], None);
+    let mut h = rig(&dir, &s, &fake, false);
+    close_view(&mut h, kurbo::Point::new(100.0, 80.0));
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    wait_for_paste(&mut h);
+    let (_, b) = newest(&s);
+    let want = imported_box(&dir, "square.svg", SQUARE_20);
+    assert!(close(b, want, 1e-6), "{b:?} vs {want:?}");
+    assert!(
+        (b[2] - b[0] - 20.0).abs() < 0.01 && (b[3] - b[1] - 20.0).abs() < 0.01,
+        "{b:?}"
+    );
+}
+
+#[test]
+fn cmd_v_of_a_picture_lands_centred_in_the_view_at_true_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let fake = FakeClipboard::working();
+    fake.copy_in_other_app(&[("public.png", DOT_NO_DPI)], None);
+    let mut h = rig(&dir, &s, &fake, false);
+    close_view(&mut h, kurbo::Point::new(100.0, 80.0));
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    wait_for_paste(&mut h);
+    let (o, b) = newest(&s);
+    assert_eq!(o["name"], "Pasted picture");
+    let c = centre(b);
+    assert!(
+        (c[0] - 100.0).abs() < 0.5 && (c[1] - 80.0).abs() < 0.5,
+        "{b:?}"
+    );
+    // At 96 dpi, as the engine reads a picture without one.
+    let id = o["id"].as_u64().unwrap();
+    let png = match &s
+        .lock()
+        .unwrap()
+        .doc()
+        .document
+        .get(flatcraft_core::document::ObjectId(id))
+        .unwrap()
+        .source
+    {
+        flatcraft_core::document::Source::Raster { bytes, .. } => bytes.to_vec(),
+        other => panic!("{other:?}"),
+    };
+    let dpi = flatcraft_import::dpi::read_dpi(&png).unwrap();
+    assert!((dpi - 96.0).abs() < 0.05, "{dpi}");
+}
+
+#[test]
+fn paste_here_puts_the_pasted_svg_top_left_at_the_click() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT as _, Queryable as _};
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let fake = FakeClipboard::working();
+    fake.copy_in_other_app(&[(WRITE_NAMES.svg, SQUARE_20)], None);
+    let mut h = rig(&dir, &s, &fake, false);
+    let view = close_view(&mut h, kurbo::Point::new(100.0, 80.0));
+    let spot = kurbo::Point::new(120.0, 90.0);
+    let p = view.mm_to_screen(spot);
+    right_click(&mut h, p);
+    // The menu's look at the clipboard.
+    wait_for_clipboard(&mut h);
+    let at = app(&h).ui.prepare.context_at_mm.expect("the point");
+    let menu = h.get_by_role(Role::Menu);
+    let row = menu
+        .query_all_by_role(Role::Button)
+        .find(|n| {
+            n.accesskit_node()
+                .label()
+                .is_some_and(|l| l.starts_with("Paste here"))
+        })
+        .expect("the Paste here row");
+    assert!(!row.accesskit_node().is_disabled());
+    row.click();
+    h.run_plan();
+    wait_for_paste(&mut h);
+    let (o, b) = newest(&s);
+    assert_eq!(o["name"], "Pasted SVG");
+    assert!(
+        (b[0] - at[0]).abs() < 0.5 && (b[1] - at[1]).abs() < 0.5,
+        "{b:?} {at:?}"
+    );
+}
+
+#[test]
+fn paste_in_place_of_external_content_acts_like_paste() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut boxes = Vec::new();
+    for mods in [Modifiers::COMMAND, Modifiers::COMMAND | Modifiers::SHIFT] {
+        let s = session(&dir);
+        let fake = FakeClipboard::working();
+        fake.copy_in_other_app(&[("public.png", DOT_NO_DPI)], None);
+        let mut h = rig(&dir, &s, &fake, false);
+        close_view(&mut h, kurbo::Point::new(100.0, 80.0));
+        press(&mut h, mods, Key::V);
+        wait_for_paste(&mut h);
+        assert_eq!(ids(&s).len(), 1, "{mods:?}");
+        boxes.push(newest(&s).1);
+    }
+    assert!(close(boxes[0], boxes[1], 1e-6), "{boxes:?}");
+}
+
+/// A plain group of two squares, entered in the window.
+fn entered_group(h: &mut AppHarness, s: &SharedSession) -> u64 {
+    let a = import_square(s);
+    let b = import_square(s);
+    run(
+        s,
+        "object.move",
+        json!({ "ids": [b], "x_mm": 60.0, "y_mm": 10.0 }),
+    );
+    let g = run(s, "object.group", json!({ "ids": [a, b] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    select(s, &[a]);
+    let doc = s.lock().unwrap().doc().id();
+    app_mut(h).ui.prepare.entered = Some((doc, g));
+    h.run_plan();
+    g
+}
+
+fn parent_of(s: &SharedSession, id: u64) -> Option<u64> {
+    let st = s.lock().unwrap();
+    let tree = st.doc().document.tree();
+    tree.parent(flatcraft_core::document::ObjectId(id))
+        .map(|g| g.0)
+}
+
+#[test]
+fn an_external_paste_inside_an_entered_group_joins_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let fake = FakeClipboard::working();
+    fake.copy_in_other_app(&[(WRITE_NAMES.svg, SQUARE_20)], None);
+    let mut h = rig(&dir, &s, &fake, false);
+    let g = entered_group(&mut h, &s);
+    close_view(&mut h, kurbo::Point::new(100.0, 80.0));
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    wait_for_paste(&mut h);
+    let (o, b) = newest(&s);
+    assert_eq!(o["name"], "Pasted SVG");
+    assert_eq!(parent_of(&s, o["id"].as_u64().unwrap()), Some(g));
+    // Into a group it lands in the view, not at its page place.
+    let c = centre(b);
+    assert!(
+        (c[0] - 100.0).abs() < 0.5 && (c[1] - 80.0).abs() < 0.5,
+        "{b:?}"
+    );
+}
+
+#[test]
+fn own_objects_pasted_inside_an_entered_group_land_centred_in_the_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let fake = FakeClipboard::working();
+    let mut h = rig(&dir, &s, &fake, false);
+    let g = entered_group(&mut h, &s);
+    press(&mut h, Modifiers::COMMAND, Key::C);
+    wait_for_clipboard(&mut h);
+    close_view(&mut h, kurbo::Point::new(100.0, 80.0));
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    wait_for_paste(&mut h);
+    let (o, b) = newest(&s);
+    assert_eq!(o["name"], "square");
+    assert_eq!(parent_of(&s, o["id"].as_u64().unwrap()), Some(g));
+    let c = centre(b);
+    assert!(
+        (c[0] - 100.0).abs() < 0.5 && (c[1] - 80.0).abs() < 0.5,
+        "{b:?}"
+    );
+}
+
+#[test]
+fn an_external_paste_is_one_undo_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let fake = FakeClipboard::working();
+    fake.copy_in_other_app(&[(WRITE_NAMES.svg, SQUARE_20)], None);
+    let mut h = rig(&dir, &s, &fake, false);
+    let undo = common::undo_len(&s);
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    wait_for_paste(&mut h);
+    assert_eq!(common::undo_len(&s), undo + 1);
+    assert_eq!(ids(&s).len(), 1);
+    // Cmd+Z: on macOS the menu bar takes the key and sends Undo.
+    if cfg!(target_os = "macos") {
+        let ctx = h.ctx.clone();
+        app_mut(&mut h).apply(
+            &ctx,
+            vec![Action::Menu(flatcraft::ui::menu_model::Cmd::Undo)],
+        );
+        h.run_plan();
+    } else {
+        press(&mut h, Modifiers::COMMAND, Key::Z);
+    }
+    assert!(ids(&s).is_empty());
+}
+
+#[test]
+fn a_pasted_picture_gets_the_card_of_an_imported_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    // A square where the picture lands: the card offers Place beside.
+    let sq = import_square(&s);
+    let b = common::prepare::bounds(&s, sq);
+    let f = |k: &str| b[k].as_f64().unwrap();
+    let under = kurbo::Point::new((f("x0") + f("x1")) / 2.0, (f("y0") + f("y1")) / 2.0);
+    let fake = FakeClipboard::working();
+    fake.copy_in_other_app(&[("public.png", DOT_NO_DPI)], None);
+    let mut h = rig(&dir, &s, &fake, false);
+    close_view(&mut h, under);
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    wait_for_paste(&mut h);
+    let card = app(&h).ui.prepare.report.clone().expect("the paste card");
+    assert_eq!(card.title, "Pasted 'Pasted picture'");
+    assert!(card.shows());
+    // It went through the import's branch: traced with the default
+    // settings, ready for Trace again, and no dialog in the way.
+    assert!(app(&h).ui.trace.is_none());
+    let (o, _) = newest(&s);
+    assert_eq!(o["kind"], "raster", "{o}");
+}
+
+#[test]
+fn nothing_usable_shows_the_card_and_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let sq = import_square(&s);
+    let fake = FakeClipboard::working();
+    fake.copy_in_other_app(&[("com.example.thing", b"x")], None);
+    let mut h = rig(&dir, &s, &fake, false);
+    let undo = common::undo_len(&s);
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    wait_for_paste(&mut h);
+    let (title, detail) = toast_texts(&h).last().cloned().expect("a card");
+    assert_eq!(title, "Nothing FlatCraft can paste");
+    let detail = detail.unwrap();
+    assert!(
+        detail.contains("something FlatCraft cannot read"),
+        "{detail}"
+    );
+    assert_eq!(common::undo_len(&s), undo);
+    assert_eq!(ids(&s), vec![sq]);
+}
+
+#[test]
+fn a_file_link_on_the_clipboard_gives_the_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let fake = FakeClipboard::working();
+    fake.copy_in_other_app(&[], Some("a.svg"));
+    fake.state().files = true;
+    let mut h = rig(&dir, &s, &fake, false);
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    wait_for_paste(&mut h);
+    let (title, detail) = toast_texts(&h).last().cloned().expect("a card");
+    assert_eq!(title, "Nothing FlatCraft can paste");
+    let detail = detail.unwrap();
+    assert!(
+        detail.contains("a file link") && detail.contains("Import"),
+        "{detail}"
+    );
+    assert!(ids(&s).is_empty());
+}
+
+#[test]
+fn an_unreadable_clipboard_falls_back_to_the_object_clipboard() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let sq = import_square(&s);
+    select(&s, &[sq]);
+    let fake = FakeClipboard::unavailable();
+    let mut h = rig(&dir, &s, &fake, false);
+    press(&mut h, Modifiers::COMMAND, Key::C);
+    wait_for_clipboard(&mut h);
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    wait_for_paste(&mut h);
+    assert_eq!(ids(&s).len(), 2);
+    assert_eq!(newest(&s).0["name"], "square");
+}
+
+#[test]
+fn an_empty_clipboard_falls_back_to_the_object_clipboard() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let sq = import_square(&s);
+    let fake = FakeClipboard::working();
+    let mut h = rig(&dir, &s, &fake, true);
+    s.lock()
+        .unwrap()
+        .execute("object.copy", json!({ "ids": [sq] }), Origin::Agent)
+        .unwrap();
+    h.run_plan();
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    wait_for_paste(&mut h);
+    assert_eq!(ids(&s).len(), 2);
+    assert_eq!(newest(&s).0["name"], "square");
+}
+
+#[test]
+fn cmd_v_reaches_the_card_while_paste_is_dimmed() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let fake = FakeClipboard::working();
+    let mut h = rig(&dir, &s, &fake, false);
+    // A look finds the clipboard empty.
+    common::prepare::focus_window(&mut h);
+    let ctx = h.ctx.clone();
+    let snap = flatcraft::ui::prepare::snapshot(app_mut(&mut h), &ctx);
+    assert_eq!(snap.clip_offer, Some(vec![]));
+    assert_eq!(
+        flatcraft::ui::tools::by_act(flatcraft::ui::tools::Act::Paste).blocked(&snap),
+        Some(flatcraft::ui::clipboard::NOTHING_ANYWHERE)
+    );
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    wait_for_paste(&mut h);
+    let (title, detail) = toast_texts(&h).last().cloned().expect("a card");
+    assert_eq!(title, "Nothing FlatCraft can paste");
+    assert!(detail.unwrap().contains("holds nothing"));
+}
+
+#[test]
+fn a_text_in_a_font_that_is_not_installed_says_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let fake = FakeClipboard::working();
+    fake.copy_in_other_app(&[("public.rtf", MISSING_FONT_RTF)], Some("Hello"));
+    let mut h = rig(&dir, &s, &fake, false);
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    wait_for_paste(&mut h);
+    let card = app(&h).ui.prepare.report.clone().expect("the paste card");
+    assert_eq!(card.title, "Pasted 'Hello'");
+    let codes: Vec<_> = card.found.iter().map(|i| i.code).collect();
+    assert!(
+        codes.contains(&flatcraft_engine::report::Code::MissingFont),
+        "{codes:?}"
+    );
+    assert!(card.shows());
+}
+
+#[test]
+fn copy_all_and_paste_into_a_new_tab_keeps_everything_in_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let a = import_square(&s);
+    let b = import_square(&s);
+    let c = import_square(&s);
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [b], "x_mm": 60.0, "y_mm": 30.0 }),
+    );
+    run(
+        &s,
+        "object.move",
+        json!({ "ids": [c], "x_mm": 120.0, "y_mm": 80.0 }),
+    );
+    run(&s, "object.group", json!({ "ids": [a, b] }));
+    run(&s, "object.set_cut", json!({ "ids": [c], "cut": false }));
+    let fake = FakeClipboard::working();
+    let mut h = rig(&dir, &s, &fake, false);
+    let shape = |s: &SharedSession| {
+        let st = state(s);
+        let objects: Vec<_> = st["objects"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| {
+                (
+                    o["name"].clone(),
+                    o["bounds_mm"].clone(),
+                    o["cut_enabled"].clone(),
+                    o["group"].is_null(),
+                )
+            })
+            .collect();
+        let groups = st["groups"].as_array().map_or(0, Vec::len);
+        (objects, groups)
+    };
+    let before = shape(&s);
+    assert_eq!(before.1, 1, "one group");
+    assert_eq!(before.0.iter().filter(|o| !o.3).count(), 2, "{before:?}");
+    assert!(before.0.iter().any(|o| o.2 == false), "{before:?}");
+    press(&mut h, Modifiers::COMMAND, Key::A);
+    press(&mut h, Modifiers::COMMAND, Key::C);
+    wait_for_clipboard(&mut h);
+    let ctx = h.ctx.clone();
+    app_mut(&mut h).apply(&ctx, vec![Action::NewDocument]);
+    h.run_plan();
+    let first = s.lock().unwrap().docs[0].id();
+    assert_ne!(s.lock().unwrap().doc().id(), first);
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    wait_for_paste(&mut h);
+    assert_eq!(shape(&s), before);
+}
+
+#[test]
+fn a_copy_in_another_flatcraft_window_lands_where_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = FakeClipboard::working();
+    // The first window copies two squares.
+    let one = session(&dir);
+    let a = import_square(&one);
+    let b = import_square(&one);
+    run(
+        &one,
+        "object.move",
+        json!({ "ids": [a], "x_mm": 40.0, "y_mm": 50.0 }),
+    );
+    run(
+        &one,
+        "object.move",
+        json!({ "ids": [b], "x_mm": 90.0, "y_mm": 70.0 }),
+    );
+    select(&one, &[a, b]);
+    let mut h1 = rig(&dir, &one, &fake, false);
+    press(&mut h1, Modifiers::COMMAND, Key::C);
+    wait_for_clipboard(&mut h1);
+    let want = {
+        let ba = common::prepare::bounds(&one, a);
+        let bb = common::prepare::bounds(&one, b);
+        let f = |v: &serde_json::Value, k: &str| v[k].as_f64().unwrap();
+        [
+            f(&ba, "x0").min(f(&bb, "x0")),
+            f(&ba, "y0").min(f(&bb, "y0")),
+            f(&ba, "x1").max(f(&bb, "x1")),
+            f(&ba, "y1").max(f(&bb, "y1")),
+        ]
+    };
+    // The second one (its own token) gets the SVG.
+    let dir2 = tempfile::tempdir().unwrap();
+    let two = session(&dir2);
+    let mut h2 = rig(&dir2, &two, &fake, false);
+    assert_ne!(app(&h1).sysclip.token(), app(&h2).sysclip.token());
+    press(&mut h2, Modifiers::COMMAND, Key::V);
+    wait_for_paste(&mut h2);
+    let (o, got) = newest(&two);
+    assert_eq!(o["name"], "Pasted SVG");
+    assert!(close(got, want, 0.01), "{got:?} vs {want:?}");
 }

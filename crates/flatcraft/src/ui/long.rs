@@ -144,6 +144,7 @@ pub fn note(command: &str) -> &'static str {
     match command {
         "object.import" | "object.import_svg" => "Importing...",
         "object.retrace" => "Tracing...",
+        "object.paste_data" => "Pasting...",
         "object.reload" => "Reading the files again...",
         "object.relink" => "Reading the file...",
         "document.export" => "Exporting...",
@@ -158,6 +159,7 @@ pub fn next_text(command: &str) -> &'static str {
     match command {
         "object.import" | "object.import_svg" => "importing",
         "object.retrace" => "tracing",
+        "object.paste_data" => "pasting",
         "object.reload" => "reading the files again",
         "object.relink" => "reading the file",
         "document.export" => "exporting",

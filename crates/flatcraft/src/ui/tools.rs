@@ -1437,8 +1437,20 @@ impl Tool {
             }
             // It needs the point of a right-click on the mat.
             Act::PasteHere => Some(super::clipboard::PASTE_HERE_NEEDS_A_SPOT),
+            // Another app copied last: the engine says what the entered
+            // group takes. The object clipboard's reasons hold only when
+            // its objects come first, or nothing is known.
+            Act::Paste | Act::PasteInPlace
+                if snap
+                    .clip_offer
+                    .as_ref()
+                    .and_then(|k| k.first())
+                    .is_some_and(|k| *k != flatcraft_engine::paste::offer::Kind::Objects) =>
+            {
+                None
+            }
             Act::Paste | Act::PasteInPlace => match snap.clipboard {
-                None => Some(flatcraft_engine::clipboard::NOTHING_TO_PASTE),
+                None => Some(super::clipboard::NOTHING_ANYWHERE),
                 // The paste goes into the entered group: an Auto-copy
                 // group only holds its own copies, and no auto group goes
                 // into an Auto-arrange group.

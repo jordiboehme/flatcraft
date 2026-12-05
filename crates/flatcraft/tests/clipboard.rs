@@ -11,7 +11,6 @@ use egui_kittest::kittest::Queryable as _;
 use flatcraft::ui::clipboard::{self, ClipKey, Landed, Route, route};
 use flatcraft::ui::prepare::Snapshot;
 use flatcraft::ui::tools;
-use flatcraft_engine::clipboard::NOTHING_TO_PASTE;
 use flatcraft_mcp::SharedSession;
 
 use common::prepare::*;
@@ -148,10 +147,11 @@ fn cmd_c_without_objects_still_copies_label_text() {
         route(ClipKey::Cut, false, false, Some((&sn, st))),
         Route::Text(ViewportCommand::RequestCut)
     );
-    // An empty clipboard says why.
+    // With nothing known to paste, a Paste still reads the clipboard:
+    // another app may hold something, else the card says why.
     assert_eq!(
         route(ClipKey::Paste, false, false, Some((&sn, st))),
-        Route::Notice(NOTHING_TO_PASTE)
+        Route::Objects(ClipKey::Paste)
     );
     // Home, or Cut.
     assert_eq!(route(ClipKey::Copy, false, false, None), copy);
@@ -215,8 +215,11 @@ fn the_clipboard_rows_say_why_they_are_dimmed() {
     let sn = snap(&mut h);
     assert_eq!(by("copy").blocked(&sn), None);
     assert_eq!(by("cut").blocked(&sn), None);
-    assert_eq!(by("paste").blocked(&sn), Some(NOTHING_TO_PASTE));
-    assert_eq!(by("paste_in_place").blocked(&sn), Some(NOTHING_TO_PASTE));
+    assert_eq!(by("paste").blocked(&sn), Some(clipboard::NOTHING_ANYWHERE));
+    assert_eq!(
+        by("paste_in_place").blocked(&sn),
+        Some(clipboard::NOTHING_ANYWHERE)
+    );
     assert_eq!(
         by("paste_here").blocked(&sn),
         Some(clipboard::PASTE_HERE_NEEDS_A_SPOT)
@@ -510,7 +513,7 @@ fn paste_is_dimmed_with_its_reason_until_something_is_copied() {
     h.hover_at(egui::pos2(at.x, at.y));
     h.run_plan();
     h.run_plan();
-    h.get_by_label(NOTHING_TO_PASTE);
+    h.get_by_label(clipboard::NOTHING_ANYWHERE);
     // Escape the menu, copy, and it can run.
     press(&mut h, Modifiers::NONE, Key::Escape);
     copy(&s, &[id]);

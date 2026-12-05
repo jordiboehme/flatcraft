@@ -1529,6 +1529,10 @@ pub struct Snapshot {
     /// What the object clipboard holds (one for every tab), `None` while
     /// it is empty.
     pub clipboard: Option<flatcraft_engine::clipboard::ClipboardInfo>,
+    /// What a Paste would make, from the last look at the system clipboard
+    /// (`ClipWorker::offer`), first kind first; `None` while unknown or
+    /// when the clipboard cannot be read.
+    pub clip_offer: Option<Vec<flatcraft_engine::paste::offer::Kind>>,
     /// A long command of the window (import, trace, open, export) runs or
     /// waits (`FlatCraftApp::long`): the actions that start one are dimmed.
     pub busy: bool,
@@ -2459,6 +2463,7 @@ pub fn snapshot_with(app: &mut FlatCraftApp, ctx: &egui::Context, want_job: bool
         Snapshot {
             doc_id: st.id(),
             clipboard: s.clipboard_info(),
+            clip_offer: app.sysclip.offer(s.clipboard_info().is_some()),
             busy,
             send_rest: None,
             doc_rev: st.revision(),
