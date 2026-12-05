@@ -15,6 +15,36 @@ use crate::export;
 use crate::job::JobInput;
 use crate::session::{CommandError, Session};
 
+/// The attribute on the root of the SVG FlatCraft's Copy gives other apps:
+/// `"x y"`, the top-left of the copied shapes' box on the mat, in mm. A
+/// paste of that SVG into FlatCraft (another window too) puts the shapes
+/// back there.
+pub const ORIGIN_ATTR: &str = "data-flatcraft-origin-mm";
+
+/// The point [`ORIGIN_ATTR`] on the root `<svg>` of `svg` names, when it is
+/// there and holds two finite numbers.
+pub fn origin_of(svg: &[u8]) -> Option<kurbo::Point> {
+    // The root comes first; a long prolog or comment is no FlatCraft copy.
+    let head = String::from_utf8_lossy(&svg[..svg.len().min(4096)]);
+    let start = head.match_indices("<svg").map(|(i, _)| i).find(|i| {
+        head[i + 4..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_whitespace() || c == '>' || c == '/')
+    })?;
+    let tag = &head[start..start + head[start..].find('>')?];
+    let key = format!("{ORIGIN_ATTR}=\"");
+    let value = &tag[tag.find(&key)? + key.len()..];
+    let value = &value[..value.find('"')?];
+    let mut nums = value.split_whitespace().map(str::parse::<f64>);
+    match (nums.next(), nums.next(), nums.next()) {
+        (Some(Ok(x)), Some(Ok(y)), None) if x.is_finite() && y.is_finite() => {
+            Some(kurbo::Point::new(x, y))
+        }
+        _ => None,
+    }
+}
+
 /// What a copy hands to the clipboard worker: taken under the lock,
 /// turned into bytes off it.
 pub struct CopySnapshot {
@@ -70,9 +100,38 @@ impl CopySnapshot {
             .as_ref()
             .and_then(|input| export::selection(input, &self.ids));
         Outgoing {
-            svg: doc.as_ref().map(export::svg::write),
-            pdf: doc.as_ref().map(export::pdf::write),
+            svg: doc
+                .as_ref()
+                .map(|(doc, origin)| export::svg::write_at(doc, *origin)),
+            pdf: doc.as_ref().map(|(doc, _)| export::pdf::write(doc)),
             text: (!self.words.is_empty()).then(|| self.words.join("\n\n")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_origin_is_read_from_the_root_only() {
+        let at = |s: &str| origin_of(s.as_bytes());
+        assert_eq!(
+            at("<?xml?>\n<svg data-flatcraft-origin-mm=\"100 20.5\" width=\"1mm\">"),
+            Some(kurbo::Point::new(100.0, 20.5))
+        );
+        assert_eq!(
+            at("<svg data-flatcraft-origin-mm=\"-3 4\"/>"),
+            Some(kurbo::Point::new(-3.0, 4.0))
+        );
+        assert_eq!(
+            at("<svg width=\"1mm\"><g data-flatcraft-origin-mm=\"1 2\"/>"),
+            None
+        );
+        assert_eq!(at("<svg data-flatcraft-origin-mm=\"1\">"), None);
+        assert_eq!(at("<svg data-flatcraft-origin-mm=\"1 2 3\">"), None);
+        assert_eq!(at("<svg data-flatcraft-origin-mm=\"NaN 2\">"), None);
+        assert_eq!(at("<svgfont data-flatcraft-origin-mm=\"1 2\">"), None);
+        assert_eq!(at("no svg"), None);
     }
 }

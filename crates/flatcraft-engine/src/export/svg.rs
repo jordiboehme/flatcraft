@@ -14,12 +14,31 @@ pub const STROKE_MM: f64 = 0.1;
 
 /// The SVG text of `doc`.
 pub fn write(doc: &ExportDoc) -> String {
+    write_with(doc, None)
+}
+
+/// The SVG text of `doc`, whose shapes' box had its top-left at `origin`
+/// on the mat: its root says so in [`crate::paste::out::ORIGIN_ATTR`] (`"x y"` in mm),
+/// so a paste into FlatCraft puts the shapes back there.
+pub fn write_at(doc: &ExportDoc, origin: kurbo::Point) -> String {
+    write_with(doc, Some(origin))
+}
+
+fn write_with(doc: &ExportDoc, origin: Option<kurbo::Point>) -> String {
     let (w, h) = (num(doc.width_mm), num(doc.height_mm));
     let mut out = String::new();
     out.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    let at = origin.map_or_else(String::new, |p| {
+        format!(
+            " {}=\"{} {}\"",
+            crate::paste::out::ORIGIN_ATTR,
+            num(p.x),
+            num(p.y)
+        )
+    });
     let _ = writeln!(
         out,
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\" width=\"{w}mm\" height=\"{h}mm\" viewBox=\"0 0 {w} {h}\">"
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" version=\"1.1\"{at} width=\"{w}mm\" height=\"{h}mm\" viewBox=\"0 0 {w} {h}\">"
     );
     out.push_str("<title>FlatCraft cut paths</title>\n");
     for o in &doc.objects {

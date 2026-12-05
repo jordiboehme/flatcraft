@@ -324,18 +324,50 @@ fn pasted_svg_lands_at_true_size_centred_on_at_mm() {
 }
 
 #[test]
-fn the_page_position_in_the_data_is_ignored() {
+fn without_at_mm_svg_and_pdf_land_as_import_places_them() {
     let d = dirs();
+    let dir = tempfile::tempdir().unwrap();
+    for (kind, bytes, name) in [
+        ("svg", OFF_PAGE, "off_page.svg"),
+        ("svg", SQUARE_SVG, "square.svg"),
+        ("pdf", SQUARE_PDF, "square.pdf"),
+    ] {
+        let mut s = session(&d);
+        let imported = import(&mut s, &file(dir.path(), name, bytes));
+        let pasted = paste(&mut s, kind, bytes, json!({}));
+        assert!(
+            close(
+                rect_of(&pasted["bounds_mm"]),
+                rect_of(&imported["bounds_mm"]),
+                1e-6
+            ),
+            "{name}: {pasted} {imported}"
+        );
+    }
+    // The page position counts: the off-page square stays at 150,100.
     let mut s = session(&d);
-    let area = rect_of(&run(&mut s, "document.state", json!({}))["cutting_area_mm"]);
-    let (cx, cy) = ((area[0] + area[2]) / 2.0, (area[1] + area[3]) / 2.0);
     let out = paste(&mut s, "svg", OFF_PAGE, json!({}));
     assert!(
         close(
             rect_of(&out["bounds_mm"]),
-            [cx - 10.0, cy - 10.0, cx + 10.0, cy + 10.0],
+            [150.0, 100.0, 170.0, 120.0],
             0.01
         ),
+        "{out}"
+    );
+}
+
+#[test]
+fn without_at_mm_a_picture_is_centred_on_the_cutting_area() {
+    let d = dirs();
+    let mut s = session(&d);
+    let area = rect_of(&run(&mut s, "document.state", json!({}))["cutting_area_mm"]);
+    let out = paste(&mut s, "image", DOT_NO_DPI, json!({}));
+    let b = rect_of(&out["bounds_mm"]);
+    let centre = |r: [f64; 4]| ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+    let (a, c) = (centre(area), centre(b));
+    assert!(
+        (a.0 - c.0).abs() < 0.01 && (a.1 - c.1).abs() < 0.01,
         "{out}"
     );
 }
@@ -1083,6 +1115,59 @@ fn outgoing_svg_pasted_back_gives_the_same_shapes() {
         json!({ "at_mm": [110.0, 110.0] }),
     );
     assert_rings_close(&placed_rings(&s, a), &placed_rings(&s, id_of(&back)), 0.01);
+}
+
+#[test]
+fn outgoing_svg_names_where_its_shapes_were() {
+    let d = dirs();
+    let mut s = session(&d);
+    let dir = tempfile::tempdir().unwrap();
+    let a = square_at(&mut s, dir.path(), 100.0, 60.0);
+    let svg = outgoing(&s, &[a]).svg.expect("an SVG");
+    let at = flatcraft_engine::paste::out::origin_of(svg.as_bytes()).expect("the origin");
+    let b = flatcraft_engine::commands::arrange_bounds(
+        s.doc().document.get(ObjectId(a)).unwrap(),
+        flatcraft_engine::commands::knife_of(&s),
+    )
+    .unwrap();
+    assert!(
+        (at.x - b.x0).abs() < 0.01 && (at.y - b.y0).abs() < 0.01,
+        "{at:?} {b:?}"
+    );
+}
+
+#[test]
+fn a_flatcraft_svg_pasted_without_at_mm_goes_back_where_it_was() {
+    let d = dirs();
+    let dir = tempfile::tempdir().unwrap();
+    // Copied in one window...
+    let mut one = session(&d);
+    let a = square_at(&mut one, dir.path(), 100.0, 60.0);
+    let b = square_at(&mut one, dir.path(), 140.0, 90.0);
+    let svg = outgoing(&one, &[a, b]).svg.expect("an SVG");
+    // ...and pasted in another, at the same place.
+    let mut two = session(&d);
+    let back = paste(&mut two, "svg", svg.as_bytes(), json!({}));
+    let mut want = placed_rings(&one, a);
+    want.extend(placed_rings(&one, b));
+    let mut got = placed_rings(&two, id_of(&back));
+    let key = |r: &Vec<Point>| (r[0].x * 1000.0).round() as i64;
+    want.sort_by_key(key);
+    got.sort_by_key(key);
+    assert_rings_close(&want, &got, 0.01);
+    // at_mm still wins.
+    let mut three = session(&d);
+    let moved = paste(
+        &mut three,
+        "svg",
+        svg.as_bytes(),
+        json!({ "at_mm": [30.0, 40.0], "anchor": "top_left" }),
+    );
+    let r = rect_of(&moved["bounds_mm"]);
+    assert!(
+        (r[0] - 30.0).abs() < 0.01 && (r[1] - 40.0).abs() < 0.01,
+        "{moved}"
+    );
 }
 
 #[test]

@@ -132,7 +132,13 @@ impl ExportDoc {
     /// margin), with the shapes moved so that box starts at 0,0. A side
     /// shorter than [`MIN_PAGE_MM`] grows to it, the shapes centred on it.
     /// The weed box and weed lines are dropped.
-    pub fn cropped(mut self) -> ExportDoc {
+    pub fn cropped(self) -> ExportDoc {
+        self.crop().0
+    }
+
+    /// [`Self::cropped`], and the top-left of the shapes' box where they
+    /// were (on the mat): a paste back puts them there again.
+    pub fn crop(mut self) -> (ExportDoc, Point) {
         let points = || {
             self.objects
                 .iter()
@@ -148,6 +154,7 @@ impl ExportDoc {
         if x0 > x1 {
             (x0, y0, x1, y1) = (0.0, 0.0, 0.0, 0.0);
         }
+        let origin = Point::new(x0, y0);
         // A side under the minimum (a straight line has none) grows to it,
         // the shapes in its middle: a page with a zero side shows nothing.
         let widen = |lo: f64, hi: f64| {
@@ -167,7 +174,7 @@ impl ExportDoc {
         self.width_mm = x1 - x0;
         self.height_mm = y1 - y0;
         self.weeds.clear();
-        self
+        (self, origin)
     }
 
     /// How many shapes the export holds, weeds included.
@@ -427,8 +434,9 @@ pub fn collect(
 /// the system clipboard): their cut shapes as [`collect`] gives them
 /// without the skipped objects, on a page cropped to their box
 /// ([`ExportDoc::cropped`]), with no weed box or weed lines. Needs no mat.
-/// `None` when no shape is left.
-pub fn selection(input: &JobInput, ids: &[ObjectId]) -> Option<ExportDoc> {
+/// `None` when no shape is left. With it, the top-left of the shapes' box
+/// on the mat ([`ExportDoc::crop`]).
+pub fn selection(input: &JobInput, ids: &[ObjectId]) -> Option<(ExportDoc, Point)> {
     let (tolerance, min_cut) = tolerances(input);
     let cut = input.cut_geometry();
     let objects: Vec<ExportObject> = input
@@ -454,7 +462,7 @@ pub fn selection(input: &JobInput, ids: &[ObjectId]) -> Option<ExportDoc> {
             objects,
             weeds: Vec::new(),
         }
-        .cropped(),
+        .crop(),
     )
 }
 
