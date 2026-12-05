@@ -115,6 +115,9 @@ pub fn target(s: &Session, id: u64) -> Result<(ObjectId, ShapesView), CommandErr
     if o.test_pattern.is_some() {
         return Err(CommandError::Refused(PATTERN.into()));
     }
+    if o.bridge.is_some() {
+        return Err(CommandError::Refused(super::bridge::NO_CUT.into()));
+    }
     if o.offset.is_some() {
         return Err(CommandError::Refused(OUTLINE.into()));
     }
@@ -770,6 +773,9 @@ pub struct BreakApartParams {
 fn breakable(o: &Object) -> Result<Vec<Vec<CutPath>>, String> {
     if o.test_pattern.is_some() {
         return Err(PATTERN.into());
+    }
+    if o.bridge.is_some() {
+        return Err(super::bridge::NO_CUT.into());
     }
     if o.offset.is_some() {
         return Err(BREAK_OUTLINE.into());

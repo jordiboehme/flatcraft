@@ -1893,7 +1893,8 @@ pub fn nothing_cut_reason(
 /// the objects in `ids`, the members of the groups in `ids`, and every
 /// object joined to a kept one by an outline link (the linked outlines of
 /// a kept original, the originals of a kept outline, followed until none
-/// is added, so greying stays as it is). Kept objects lose `cut_alone`: a
+/// is added, so greying stays as it is), and every bridge that holds a
+/// kept object. Kept objects lose `cut_alone`: a
 /// test cut on its own before is cut again when it is picked. Everything
 /// else is removed, and the groups it leaves empty or alone with it.
 /// Each kept object still follows its own Hidden, Skip cutting and
@@ -1929,6 +1930,16 @@ pub fn restrict(
             }
         }
     }
+    // The bridges that hold a kept object come along: they cut nothing
+    // themselves, but keep its cut as it is in the whole job.
+    for o in &doc.objects {
+        if o.bridge
+            .as_ref()
+            .is_some_and(|b| b.hosts.iter().any(|h| keep.contains(h)))
+        {
+            keep.insert(o.id);
+        }
+    }
     doc.objects.retain(|o| keep.contains(&o.id));
     for o in &mut doc.objects {
         o.cut_alone = false;
@@ -1939,7 +1950,7 @@ pub fn restrict(
     let cut: Vec<&flatcraft_core::document::Object> = doc
         .objects
         .iter()
-        .filter(|o| crate::offset::links::is_cut(o, &left))
+        .filter(|o| o.bridge.is_none() && crate::offset::links::is_cut(o, &left))
         .collect();
     if cut.is_empty() {
         return Err(CommandError::Refused(

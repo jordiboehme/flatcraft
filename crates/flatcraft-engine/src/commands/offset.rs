@@ -154,6 +154,9 @@ fn sources_of_unit(doc: &Document, unit: ObjectId) -> Result<Vec<ObjectId>, Comm
     } else {
         leaves.clone()
     };
+    // A bridge cuts nothing of its own, so it has no outline: the bridges
+    // of a group are passed by.
+    let sources = super::bridge::without_bridges(doc, &sources, super::bridge::NO_CUT)?;
     if sources.is_empty() {
         let name = leaves.first().map(|id| unit_name(doc, *id));
         return Err(named(IS_OUTLINE, &name.unwrap_or_default()));

@@ -888,8 +888,11 @@ pub fn check_selection_until(
                 if need[j] {
                     continue;
                 }
-                let cross =
-                    objects[i].cut.mode.is_cross_object() || objects[j].cut.mode.is_cross_object();
+                // A bridge changes the cut of the objects under it, like a
+                // cross-object mode.
+                let joins =
+                    |o: &JobObject| o.cut.mode.is_cross_object() || crate::bridge::is_bridge(o);
+                let cross = joins(&objects[i]) || joins(&objects[j]);
                 if cross && near(boxes[i], boxes[j], tol) {
                     need[j] = true;
                     todo.push(j);
@@ -1002,6 +1005,11 @@ fn with_mode(o: &JobObject, mode: CutMode) -> CutOptions {
 }
 
 fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
+    // A bridge cuts nothing of its own: it changes the cuts of the objects
+    // under it, which are checked as they are cut.
+    if crate::bridge::is_bridge(o) {
+        return Report::default();
+    }
     let measure_as = |options: &CutOptions| measure(input, o, options, limits.min_feature_mm);
     let m = measure_as(&o.cut);
     let shared = members(input, o);
@@ -2570,6 +2578,7 @@ fn pair_issues(
         .objects
         .iter()
         .filter(|o| o.visible && o.cut_enabled)
+        .filter(|o| !crate::bridge::is_bridge(o))
         .filter(|o| !cut.pieces(o.id).is_empty())
         .filter_map(|o| Some((o, cut.bounds(o.id)?)))
         .collect();
@@ -2597,6 +2606,10 @@ fn pair_issues(
             .as_ref()
     };
     let near = touching_boxes(&grown);
+    // The hosts of each bridge.
+    let held: Vec<Vec<ObjectId>> = cut.bridges.as_ref().map_or_else(Vec::new, |l| {
+        l.per_bridge.keys().map(|id| l.hosts_of(*id)).collect()
+    });
     let ctx = PairContext {
         input,
         limits,
@@ -2619,6 +2632,13 @@ fn pair_issues(
             continue;
         }
         if follows(a, b) || follows(b, a) {
+            continue;
+        }
+        // Two objects one bridge holds together are meant to touch.
+        if held
+            .iter()
+            .any(|hosts| hosts.contains(&a.id) && hosts.contains(&b.id))
+        {
             continue;
         }
         let (Some(la), Some(lb)) = (lines_of(i), lines_of(j)) else {

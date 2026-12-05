@@ -5,12 +5,14 @@ mod common;
 
 use std::sync::Arc;
 
-use common::{dirs, import_svg, run, session, text_session};
+use common::{dirs, id_call, import_svg, run, session, text_session};
 use flatcraft_core::document::ObjectId;
 use flatcraft_core::project::Archive;
 use flatcraft_engine::Session;
 use flatcraft_engine::bridge::span::{self, Status};
-use flatcraft_engine::commands::bridge::{NOT_A_BRIDGE, POINTS_FOR_ONE};
+use flatcraft_engine::commands::bridge::{
+    NO_CUT, NO_FILE, NO_HEIGHT, NO_LINK, NOT_A_BRIDGE, POINTS_FOR_ONE,
+};
 use flatcraft_engine::cutgeom::{CutGeometry, CutPiece};
 use flatcraft_engine::session::{CommandError, Origin};
 use kurbo::{BezPath, PathEl, Point, Rect, Shape};
@@ -923,6 +925,223 @@ fn linked_bridges_share_their_width() {
     assert!(!bb.auto && !bc.auto);
     assert!(same_points(&placed(&s, b), &at.0, 1e-9), "b stays");
     assert!(same_points(&placed(&s, c), &at.1, 1e-9), "c stays");
+}
+
+#[test]
+fn scaling_a_bridge_scales_its_points_not_its_width() {
+    let d = dirs();
+    let mut s = session(&d);
+    let b = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 2.0);
+    run(&mut s, "object.scale", json!({ "ids": [b], "factor": 2.0 }));
+    let p = placed(&s, b);
+    let len = (p[1][0] - p[0][0]).hypot(p[1][1] - p[0][1]);
+    assert!((len - 20.0).abs() < 1e-9, "{p:?}");
+    let o = s.doc().document.get(ObjectId(b)).unwrap();
+    assert_eq!(o.bridge.as_ref().unwrap().width_mm, 2.0);
+    assert_eq!((o.transform.scale_x, o.transform.scale_y), (1.0, 1.0));
+}
+
+#[test]
+fn a_bridge_has_no_cut_options_or_keep() {
+    let d = dirs();
+    let mut s = session(&d);
+    let b = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 2.0);
+    for (cmd, params) in [
+        (
+            "object.set_cut_options",
+            json!({ "ids": [b], "mode": "all_lines" }),
+        ),
+        ("object.set_keep", json!({ "ids": [b], "keep": "stencil" })),
+        (
+            "object.keep_at",
+            json!({ "ids": [b], "points": [{ "x_mm": 50.0, "y_mm": 60.0 }] }),
+        ),
+    ] {
+        assert_eq!(refused(fails(&mut s, cmd, params)), NO_CUT, "{cmd}");
+    }
+}
+
+#[test]
+fn checks_skip_bridges_and_bridged_pairs() {
+    let d = dirs();
+    let mut s = session(&d);
+    o_ring(&mut s, "stencil");
+    let a = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 2.0);
+    let b = add_bridge(&mut s, &[[64.0, 60.0], [74.0, 60.0]], 2.0);
+    let check = run(&mut s, "document.check", json!({}));
+    for i in check["issues"].as_array().unwrap() {
+        let named = i["object_ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|id| *id == a || *id == b);
+        let code = i["code"].as_str().unwrap();
+        assert!(
+            !(named
+                && ["open_paths", "no_paths", "objects_close", "objects_overlap"].contains(&code)),
+            "{i}"
+        );
+    }
+
+    // Two Pieces squares half a millimetre apart, joined by a bridge.
+    let d = dirs();
+    let mut s = session(&d);
+    let p = place(&mut s, SQUARE, 40.0, 60.0, "pieces");
+    let q = place(&mut s, SQUARE, 44.5, 60.0, "pieces");
+    let close = |s: &mut Session| {
+        run(s, "document.check", json!({}))["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["code"] == "objects_close" && i["object_ids"] == json!([p, q]))
+    };
+    assert!(close(&mut s), "close without the bridge");
+    add_bridge(&mut s, &[[42.0, 62.0], [46.5, 62.0]], 2.0);
+    assert!(!close(&mut s), "no pair once bridged");
+}
+
+#[test]
+fn only_bridges_is_nothing_to_cut_without_a_skipped_line() {
+    let d = dirs();
+    let mut s = session(&d);
+    add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 2.0);
+    let v = run(&mut s, "job.preview", json!({}));
+    assert_eq!(v["ready"], false, "{v}");
+    let codes: Vec<&str> = v["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(codes, vec!["empty_document"], "{v}");
+    let text = v.to_string().to_lowercase();
+    assert!(!text.contains("skipped") && !text.contains("hidden"), "{v}");
+}
+
+#[test]
+fn a_job_with_a_bridge_has_no_warning_about_it() {
+    let d = dirs();
+    let mut s = session(&d);
+    o_ring(&mut s, "stencil");
+    add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 2.0);
+    let hidden = add_bridge(&mut s, &[[64.0, 60.0], [74.0, 60.0]], 2.0);
+    run(
+        &mut s,
+        "object.set_visible",
+        json!({ "ids": [hidden], "visible": false }),
+    );
+    let v = run(&mut s, "job.preview", json!({}));
+    assert_eq!(v["ready"], true, "{v}");
+    let said = format!("{} {}", v["warnings"], v["issues"]);
+    assert!(!said.contains("Bridge"), "{said}");
+}
+
+#[test]
+fn a_selection_without_its_bridge_is_sent_bridged() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let plain = run(&mut s, "job.send", json!({ "ids": [o] }))["toolpaths"]
+        .as_u64()
+        .unwrap();
+    add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 2.0);
+    let all = run(&mut s, "job.send", json!({}))["toolpaths"]
+        .as_u64()
+        .unwrap();
+    let only = run(&mut s, "job.send", json!({ "ids": [o] }))["toolpaths"]
+        .as_u64()
+        .unwrap();
+    assert!(all < plain, "the bridge joins the two rings: {all} {plain}");
+    assert_eq!(only, all, "sent alone, the O is still bridged");
+    let input = flatcraft_engine::job::JobInput::of(&s).unwrap();
+    let ex = flatcraft_engine::export::collect(&input, Some(&[ObjectId(o)]), false).unwrap();
+    let shapes: usize = ex.objects.iter().map(|x| x.shapes.len()).sum();
+    assert_eq!(shapes, 1, "one C");
+    assert!(ex.objects.iter().all(|x| x.shapes.iter().all(|s| s.closed)));
+}
+
+#[test]
+fn every_id_command_refuses_or_keeps_a_bridge_whole() {
+    let d = dirs();
+    for c in flatcraft_engine::registry::all() {
+        let mut s = session(&d);
+        o_ring(&mut s, "stencil");
+        let b = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 2.0);
+        let Some(params) = id_call(c.id(), b) else {
+            continue;
+        };
+        // Whatever it answers, every bridge left is whole.
+        let _ = s.execute(c.id(), params, Origin::User);
+        for o in &s.doc().document.objects {
+            let Some(br) = &o.bridge else { continue };
+            assert!(br.check().is_ok(), "{}: {:?}", c.id(), br.check());
+            assert_eq!(o.geometry.len(), 1, "{}", c.id());
+            let p = &o.geometry[0];
+            assert!(
+                !is_closed(&p.path) && p.paint.fill.is_none() && p.paint.stroke.is_none(),
+                "{}: the centre line",
+                c.id()
+            );
+            assert_eq!(
+                (o.transform.scale_x.abs(), o.transform.scale_y.abs()),
+                (1.0, 1.0),
+                "{}",
+                c.id()
+            );
+        }
+    }
+    // The one-object commands refuse.
+    let mut s = session(&d);
+    let b = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 2.0);
+    let file = d.out.path().join("x.svg");
+    std::fs::write(&file, SQUARE).unwrap();
+    for (cmd, params, why) in [
+        ("object.shapes", json!({ "id": b }), NO_CUT),
+        ("object.break_apart", json!({ "ids": [b] }), NO_CUT),
+        (
+            "object.offset",
+            json!({ "ids": [b], "distance_mm": 2.0 }),
+            NO_CUT,
+        ),
+        ("object.text_to_paths", json!({ "ids": [b] }), NO_CUT),
+        ("object.reload", json!({ "ids": [b] }), NO_FILE),
+        (
+            "object.retrace",
+            json!({ "id": b, "settings": {} }),
+            NO_FILE,
+        ),
+        ("object.relink", json!({ "id": b, "path": file }), NO_FILE),
+    ] {
+        assert_eq!(refused(fails(&mut s, cmd, params)), why, "{cmd}");
+    }
+    let sq = place(&mut s, SQUARE, 100.0, 100.0, "pieces");
+    assert_eq!(
+        refused(fails(&mut s, "object.link", json!({ "ids": [b, sq] }))),
+        NO_LINK
+    );
+}
+
+#[test]
+fn the_height_of_a_straight_bridge_is_refused() {
+    let d = dirs();
+    let mut s = session(&d);
+    let b = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 2.0);
+    let undo = undo_len(&s);
+    let e = fails(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [b], "height_mm": 5.0, "keep_aspect": false }),
+    );
+    assert_eq!(refused(e), NO_HEIGHT);
+    assert_eq!(undo_len(&s), undo, "no undo step");
+    // Its width moves its points.
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [b], "width_mm": 22.0, "keep_aspect": false }),
+    );
+    let p = placed(&s, b);
+    assert!(p[1][0] - p[0][0] > 15.0, "{p:?}");
 }
 
 #[test]

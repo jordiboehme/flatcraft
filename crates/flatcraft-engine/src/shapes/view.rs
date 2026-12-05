@@ -54,10 +54,11 @@ pub struct ShapesView {
 }
 
 /// The view of `o`'s shapes; `None` for a test pattern, a linked outline,
-/// a picture not traced yet, or an object without rings.
+/// a bridge, a picture not traced yet, or an object without rings.
 pub fn view_of(o: &Object) -> Option<ShapesView> {
     if o.test_pattern.is_some()
         || o.offset.is_some()
+        || o.bridge.is_some()
         || (matches!(o.source, Source::Raster { .. }) && o.geometry.is_empty())
     {
         return None;

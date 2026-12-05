@@ -655,6 +655,13 @@ fn run_text_to_paths(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, 
         .copied()
         .filter(|id| doc.get(*id).is_some_and(|o| o.text.is_some()))
         .collect();
+    if texts.is_empty()
+        && given
+            .iter()
+            .any(|id| doc.get(*id).is_some_and(|o| o.bridge.is_some()))
+    {
+        return Err(CommandError::Refused(super::bridge::NO_CUT.into()));
+    }
     if texts.is_empty() {
         // Named by an id the caller gave (a group's own id, not one of
         // its objects), else by the first selected object.

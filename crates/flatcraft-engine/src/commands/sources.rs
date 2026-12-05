@@ -622,6 +622,12 @@ fn refuse_outline_file(s: &Session, ids: &[ObjectId]) -> Result<(), CommandError
     Ok(())
 }
 
+/// Refuses a bridge among `ids`: it is made from its points and width,
+/// never from a file.
+fn refuse_bridge_file(s: &Session, ids: &[ObjectId]) -> Result<(), CommandError> {
+    super::bridge::refuse_bridges(&s.doc().document, ids, super::bridge::NO_FILE)
+}
+
 /// Refuses a text among `ids`: its outlines come from its words and font,
 /// never from a file.
 fn refuse_text_file(s: &Session, ids: &[ObjectId]) -> Result<(), CommandError> {
@@ -660,6 +666,7 @@ fn run_reload_here(s: &mut Session, p: ReloadParams, _: Origin) -> Result<Value,
         let named: Vec<ObjectId> = p.ids.iter().map(|i| ObjectId(*i)).collect();
         refuse_outline_file(s, &named)?;
         refuse_text_file(s, &named)?;
+        refuse_bridge_file(s, &named)?;
         let ids = expand_ids(&s.doc().document, &p.ids)?;
         refuse_pattern_file(s, &ids)?;
         let doc = &s.doc().document;
@@ -762,6 +769,7 @@ fn relink_one(
     refuse_pattern_file(s, &[id])?;
     refuse_outline_file(s, &[id])?;
     refuse_text_file(s, &[id])?;
+    refuse_bridge_file(s, &[id])?;
     let kind = file_kind(path)?;
     let path = absolute(path);
     let o = s.doc().document.get(id).expect("checked above");

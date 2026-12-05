@@ -661,6 +661,9 @@ fn run_retrace_here(s: &mut Session, p: RetraceParams, _: Origin) -> Result<Valu
     if o.text.is_some() {
         return Err(CommandError::Refused(crate::text::TEXT_NO_FILE.into()));
     }
+    if o.bridge.is_some() {
+        return Err(CommandError::Refused(super::bridge::NO_FILE.into()));
+    }
     let Source::Raster { bytes, .. } = &o.source else {
         return Err(CommandError::InvalidParams(format!(
             "object {} is not a raster image, only traced images can be retraced",
@@ -1767,6 +1770,13 @@ fn run_link(s: &mut Session, p: IdsParams, _: Origin) -> Result<Value, CommandEr
     if all.iter().any(|id| linked(doc, *id)) {
         return Err(CommandError::Refused(OUTLINE_NO_LINK.into()));
     }
+    let bridges = all
+        .iter()
+        .filter(|id| doc.get(**id).is_some_and(|o| o.bridge.is_some()))
+        .count();
+    if bridges > 0 && bridges < all.len() {
+        return Err(CommandError::Refused(super::bridge::NO_LINK.into()));
+    }
     if all.len() < 2 {
         return Err(CommandError::InvalidParams(
             "linking needs at least 2 objects".into(),
@@ -2063,7 +2073,7 @@ fn run_scale(s: &mut Session, p: ScaleParams, _: Origin) -> Result<Value, Comman
         if !scaled.contains(id) {
             scale_one(doc, *id, old, factor, width, height, p.keep_aspect, &lib)?;
             // Linked copies share the scale; the others keep their centre.
-            doc.spread_shared(*id);
+            super::bridge::spread(doc, *id);
             scaled.extend(doc.members(*id));
         }
         let o = object_mut(doc, *id)?;
@@ -2196,6 +2206,28 @@ fn scale_one(
                 (rw.unwrap_or(1.0), rh.unwrap_or(1.0))
             }
         };
+        if o.bridge.is_some() {
+            // Its points scale, in its own axes; its scale stays 1.
+            let (lx, ly) = if fx == fy {
+                (fx, fy)
+            } else {
+                match odd_quarter(o.transform.rotation_deg) {
+                    Some(true) => (fy, fx),
+                    Some(false) => (fx, fy),
+                    None => {
+                        return Err(CommandError::InvalidParams(format!(
+                            "object {} is rotated by {} degrees; width and height can only be set separately at multiples of 90 degrees. Use keep_aspect or a factor",
+                            id.0, o.transform.rotation_deg
+                        )));
+                    }
+                }
+            };
+            if (lx != 1.0 || ly != 1.0) && !super::bridge::scale_moves(o, lx, ly) {
+                return Err(CommandError::Refused(super::bridge::NO_HEIGHT.into()));
+            }
+            crate::bridge::object::rescale(o, lx, ly);
+            return Ok(());
+        }
         if fx == fy && is_text {
             return rescale_text(doc, id, fx, lib);
         } else if fx == fy {
@@ -2399,8 +2431,13 @@ fn scale_group(
         // and only moves with the group.
         if !already && !resized.contains(id) {
             let (sx, sy) = if *q == Some(true) { (fy, fx) } else { (fx, fy) };
-            o.transform.scale_x *= sx;
-            o.transform.scale_y *= sy;
+            if o.bridge.is_some() {
+                // Its points scale about their centre; its scale stays 1.
+                crate::bridge::object::rescale(o, sx, sy);
+            } else {
+                o.transform.scale_x *= sx;
+                o.transform.scale_y *= sy;
+            }
         }
         let c = o.transform.center_mm - anchor;
         o.transform.center_mm = anchor + Vec2::new(c.x * fx, c.y * fy);
@@ -2409,7 +2446,7 @@ fn scale_group(
     // Members inside scaled once each from the same scale, so they agree.
     for id in ids {
         if !scaled.contains(id) {
-            doc.spread_shared(*id);
+            super::bridge::spread(doc, *id);
         }
     }
     for id in ids {
@@ -2920,6 +2957,7 @@ fn run_set_cut_options(
         ));
     }
     let ids = resolve_ids(s, &p.ids)?;
+    let ids = super::bridge::without_bridges(&s.doc().document, &ids, super::bridge::NO_CUT)?;
     // An outline's rebuild sets its own cut options, a threshold too.
     if (p.mode.is_some() || p.strokes.is_some() || p.auto_threshold_mm.is_some())
         && ids.iter().any(|id| linked(&s.doc().document, *id))
@@ -3047,6 +3085,7 @@ pub struct SetKeepParams {
 
 fn run_set_keep(s: &mut Session, p: SetKeepParams, _: Origin) -> Result<Value, CommandError> {
     let ids = resolve_ids(s, &p.ids)?;
+    let ids = super::bridge::without_bridges(&s.doc().document, &ids, super::bridge::NO_CUT)?;
     set_keep(s, &ids, p.keep.into())
 }
 
@@ -3112,6 +3151,7 @@ fn region_key(r: flatcraft_path::Region) -> &'static str {
 
 fn run_keep_at(s: &mut Session, p: KeepAtParams, _: Origin) -> Result<Value, CommandError> {
     let ids = resolve_ids(s, &p.ids)?;
+    let ids = super::bridge::without_bridges(&s.doc().document, &ids, super::bridge::NO_CUT)?;
     if p.points.is_empty() {
         return Err(CommandError::InvalidParams(
             "give at least one point that must stay".into(),

@@ -35,6 +35,59 @@ fn two() -> f64 {
     DEFAULT_WIDTH_MM
 }
 
+/// Refuses with `why` when one of `ids` is a bridge.
+pub(crate) fn refuse_bridges(
+    doc: &Document,
+    ids: &[ObjectId],
+    why: &str,
+) -> Result<(), CommandError> {
+    if ids
+        .iter()
+        .any(|id| doc.get(*id).is_some_and(|o| o.bridge.is_some()))
+    {
+        return Err(CommandError::Refused(why.into()));
+    }
+    Ok(())
+}
+
+/// The objects of `ids` that are not bridges: a command that changes
+/// what an object cuts passes bridges by. Refused with `why` when every
+/// one of them is a bridge.
+pub(crate) fn without_bridges(
+    doc: &Document,
+    ids: &[ObjectId],
+    why: &str,
+) -> Result<Vec<ObjectId>, CommandError> {
+    let rest: Vec<ObjectId> = ids
+        .iter()
+        .copied()
+        .filter(|id| doc.get(*id).is_none_or(|o| o.bridge.is_none()))
+        .collect();
+    if rest.is_empty() && !ids.is_empty() {
+        return Err(CommandError::Refused(why.into()));
+    }
+    Ok(rest)
+}
+
+/// True if scaling the points of the bridge `o` by `fx` across and `fy`
+/// down (its local axes, about their box centre) moves one of them.
+pub(crate) fn scale_moves(o: &Object, fx: f64, fy: f64) -> bool {
+    let Some(b) = &o.bridge else {
+        return false;
+    };
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for p in &b.points_mm {
+        for k in 0..2 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    // A point moves along an axis by its distance from the centre times
+    // the factor less 1: the farthest point is half the extent away.
+    let moved = |k: usize, f: f64| (hi[k] - lo[k]) / 2.0 * (f - 1.0).abs() > 1e-9;
+    moved(0, fx) || moved(1, fy)
+}
+
 /// The key of a bridge status in `document.state`.
 pub(crate) fn status_key(status: Status) -> &'static str {
     match status {
