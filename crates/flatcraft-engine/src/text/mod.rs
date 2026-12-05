@@ -14,9 +14,9 @@ use flatcraft_import::text::library::{FontLibrary, Lookup};
 use kurbo::{Affine, Point, Rect, Vec2};
 
 pub use build::build;
-#[cfg(feature = "build-counters")]
-pub use build::build_cache_misses;
 pub(crate) use build::face_is_single_line;
+#[cfg(feature = "build-counters")]
+pub use build::{build_cache_misses, kept_placements, line_read_backs};
 pub use centre::wide_note;
 
 use crate::offset::num;

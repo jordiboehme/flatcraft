@@ -1116,6 +1116,26 @@ fn a_text_read_back_line_by_line_is_the_whole_file_read_back() {
 }
 
 #[test]
+fn a_long_typing_session_keeps_the_placements_of_recent_lines_only() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let lines: Vec<String> = (0..10).map(|k| format!("Line {k} of the text")).collect();
+    let id = text(&mut s, &lines.join("\n"), json!({}));
+    let mut changed = lines.clone();
+    for k in 0..100 {
+        changed[5].push(if k % 2 == 0 { 'a' } else { 'b' });
+        set(
+            &mut s,
+            id,
+            json!({ "text": changed.join("\n"), "coalesce_key": "k" }),
+        );
+    }
+    // The 10 lines of the text, and the line 5 of the three builds before.
+    assert!(text::kept_placements() <= 13, "{}", text::kept_placements());
+    reads_back_whole(&s, id, "after a long session");
+}
+
+#[test]
 fn a_key_on_a_2000_character_text_fits_in_a_frame() {
     // 40 lines of about 48 characters, as long as a text gets, large and
     // bold. A key in a line that is not the widest.
@@ -1133,6 +1153,7 @@ fn a_key_on_a_2000_character_text_fits_in_a_frame() {
     for c in ['a', 'b', 'c'] {
         let mut changed = lines.clone();
         changed[20].push(c);
+        let reads = text::line_read_backs();
         let start = Instant::now();
         set(
             &mut s,
@@ -1140,12 +1161,15 @@ fn a_key_on_a_2000_character_text_fits_in_a_frame() {
             json!({ "text": changed.join("\n"), "coalesce_key": "k" }),
         );
         fastest = fastest.min(start.elapsed());
+        // Only the changed line is read back.
+        assert_eq!(text::line_read_backs() - reads, 1);
     }
     eprintln!("one key on 2000 characters: {fastest:?}");
     // About 2 ms here, debug or release (test builds run the libraries
-    // optimised); 27 ms while every key wrote and read the whole file. A
-    // frame is 16 ms; the margin is for a busy or slower machine.
-    let limit = if cfg!(debug_assertions) { 16 } else { 8 };
+    // optimised); 27 ms while every key wrote and read the whole file. The
+    // count of read-backs above guards the lines; the limits are loose for
+    // a busy or slower machine.
+    let limit = if cfg!(debug_assertions) { 50 } else { 16 };
     assert!(fastest.as_millis() <= limit, "{fastest:?}");
 }
 

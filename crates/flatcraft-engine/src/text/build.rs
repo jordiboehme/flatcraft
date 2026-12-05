@@ -3,7 +3,7 @@
 //! an open would.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -115,6 +115,7 @@ fn place_lines_capped(o: &mut Object, t: Text, shapes: &[Line], cap: usize) -> R
         .iter()
         .map(|(l, dy)| l.placed(origin, *dy, &header))
         .collect::<Result<Vec<_>, _>>()?;
+    keep_placements(shapes);
     let size = parts
         .iter()
         .map(|p| p.rings_svg.len() + p.lines_svg.len())
@@ -151,6 +152,66 @@ fn place_lines_capped(o: &mut Object, t: Text, shapes: &[Line], cap: usize) -> R
         Arc::new(paths),
         frame,
     )
+}
+
+/// How many of the latest builds keep the placements of their lines: a
+/// key reads back only its line, and the lines of older versions of the
+/// words let theirs go, so the line cache stays about as large as before.
+const PLACED_BUILDS: usize = 4;
+
+thread_local! {
+    /// The lines of the latest builds, the newest last.
+    static BUILDS: RefCell<VecDeque<Vec<Rc<LineShape>>>> = RefCell::default();
+}
+
+/// Records `shapes` as the newest build. The lines of the build that
+/// drops out, unless a newer build has them too, let their placements go.
+fn keep_placements(shapes: &[Line]) {
+    BUILDS.with(|b| {
+        let mut builds = b.borrow_mut();
+        builds.push_back(shapes.iter().map(|(l, _)| l.clone()).collect());
+        if builds.len() > PLACED_BUILDS
+            && let Some(old) = builds.pop_front()
+        {
+            for line in old {
+                let kept = builds.iter().flatten().any(|l| Rc::ptr_eq(l, &line));
+                if !kept {
+                    *line.placed.borrow_mut() = Placements::default();
+                }
+            }
+        }
+    });
+}
+
+#[cfg(feature = "build-counters")]
+thread_local! {
+    static READ_BACKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many lines were placed and read back anew on this thread (not
+/// taken from their placements). Test instrumentation: only with the
+/// `build-counters` feature.
+#[cfg(feature = "build-counters")]
+pub fn line_read_backs() -> u64 {
+    READ_BACKS.with(std::cell::Cell::get)
+}
+
+/// How many line placements this thread keeps, over every cached line.
+/// Test instrumentation: only with the `build-counters` feature.
+#[cfg(feature = "build-counters")]
+pub fn kept_placements() -> usize {
+    let mut lines: Vec<Rc<LineShape>> =
+        LINES.with(|c| c.borrow().lines.values().map(|(l, _)| l.clone()).collect());
+    BUILDS.with(|b| lines.extend(b.borrow().iter().flatten().cloned()));
+    let mut seen: Vec<*const LineShape> = Vec::new();
+    let mut n = 0;
+    for l in &lines {
+        if !seen.contains(&Rc::as_ptr(l)) {
+            seen.push(Rc::as_ptr(l));
+            n += l.placed.borrow().by_baseline.len();
+        }
+    }
+    n
 }
 
 /// Where the layout's 0,0 sits on a page 1 mm around `ink` (its
@@ -309,6 +370,8 @@ impl LineShape {
         if let Some(found) = cache.by_baseline.get(&dy.to_bits()) {
             return Ok(found.clone());
         }
+        #[cfg(feature = "build-counters")]
+        READ_BACKS.with(|n| n.set(n.get() + 1));
         let on_page = |c: &Contour| -> Contour {
             c.iter()
                 .map(|p| [p[0] - origin.x, (p[1] + dy) - origin.y])
