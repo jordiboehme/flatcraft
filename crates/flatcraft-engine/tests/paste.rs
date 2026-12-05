@@ -7,6 +7,7 @@ use std::path::Path;
 
 use common::{dirs, placed_rings, run, session, text_session};
 use flatcraft_core::document::{ObjectId, Source};
+use flatcraft_engine::paste::out::{Outgoing, snapshot};
 use flatcraft_engine::session::{CommandError, Origin, Session};
 use flatcraft_import::pdf::NOT_A_PDF;
 use flatcraft_import::text::library::{FontLibrary, Lookup};
@@ -936,4 +937,180 @@ fn the_reply_tells_wide_letters() {
     let mut s = text_session(&d);
     let out = paste_text(&mut s, "Hello", json!({}));
     assert_eq!(out["wide_letters"], 0, "{out}");
+}
+
+// ------------------------------------------------------------ copy out
+
+/// A 20 mm square from the fixture, its top-left moved to `x`,`y`.
+fn square_at(s: &mut Session, dir: &Path, x: f64, y: f64) -> u64 {
+    let id = id_of(&import(s, &file(dir, "square.svg", SQUARE_SVG)));
+    run(
+        s,
+        "object.move",
+        json!({ "ids": [id], "x_mm": x, "y_mm": y }),
+    );
+    id
+}
+
+fn outgoing(s: &Session, ids: &[u64]) -> Outgoing {
+    snapshot(s, ids).unwrap().outgoing()
+}
+
+/// The points of every `<path d>` of `svg`.
+fn svg_points(svg: &str) -> Vec<Vec<Point>> {
+    svg.split("<path d=\"")
+        .skip(1)
+        .map(|rest| {
+            let d = &rest[..rest.find('"').unwrap()];
+            let nums: Vec<f64> = d
+                .split(|c: char| c.is_ascii_alphabetic() || c == ',' || c.is_whitespace())
+                .filter(|n| !n.is_empty())
+                .map(|n| n.parse().unwrap())
+                .collect();
+            nums.chunks(2).map(|p| Point::new(p[0], p[1])).collect()
+        })
+        .collect()
+}
+
+/// The `/MediaBox` numbers of `pdf`.
+fn media_box(pdf: &[u8]) -> Vec<f64> {
+    let text = String::from_utf8_lossy(pdf);
+    let at = text.find("/MediaBox [").unwrap() + "/MediaBox [".len();
+    let rest = &text[at..];
+    rest[..rest.find(']').unwrap()]
+        .split_whitespace()
+        .map(|n| n.parse().unwrap())
+        .collect()
+}
+
+#[test]
+fn copy_snapshot_moves_to_a_worker() {
+    fn send<T: Send + 'static>() {}
+    send::<flatcraft_engine::paste::out::CopySnapshot>();
+}
+
+#[test]
+fn outgoing_holds_only_the_selected_cut_lines_cropped() {
+    let d = dirs();
+    let mut s = session(&d);
+    let dir = tempfile::tempdir().unwrap();
+    square_at(&mut s, dir.path(), 20.0, 20.0);
+    let b = square_at(&mut s, dir.path(), 100.0, 100.0);
+    run(&mut s, "object.select", json!({ "ids": [b] }));
+    let out = outgoing(&s, &[]);
+    let svg = out.svg.expect("an SVG");
+    assert!(svg.contains("width=\"20mm\" height=\"20mm\""), "{svg}");
+    assert!(svg.contains(&format!("id=\"object-{b}\"")), "{svg}");
+    let paths = svg_points(&svg);
+    assert_eq!(paths.len(), 1, "{svg}");
+    for p in &paths[0] {
+        assert!(
+            (-1e-6..=20.0 + 1e-6).contains(&p.x) && (-1e-6..=20.0 + 1e-6).contains(&p.y),
+            "{p:?} in {svg}"
+        );
+    }
+    let mb = media_box(&out.pdf.expect("a PDF"));
+    let pt = 20.0 * 72.0 / 25.4;
+    assert!(
+        (mb[2] - pt).abs() < 0.01 && (mb[3] - pt).abs() < 0.01,
+        "{mb:?}"
+    );
+    assert_eq!(out.text, None);
+}
+
+#[test]
+fn outgoing_has_no_weed_shapes() {
+    let d = dirs();
+    let mut s = session(&d);
+    let dir = tempfile::tempdir().unwrap();
+    let a = square_at(&mut s, dir.path(), 100.0, 100.0);
+    run(
+        &mut s,
+        "job.set_weeding",
+        json!({ "box": true, "margin_mm": 3.0 }),
+    );
+    let svg = outgoing(&s, &[a]).svg.expect("an SVG");
+    assert!(!svg.contains("id=\"weed\""), "{svg}");
+    assert_eq!(svg_points(&svg).len(), 1, "{svg}");
+}
+
+#[test]
+fn outgoing_leaves_out_hidden_and_skipped_objects() {
+    let d = dirs();
+    let mut s = session(&d);
+    let dir = tempfile::tempdir().unwrap();
+    let hidden = square_at(&mut s, dir.path(), 20.0, 20.0);
+    let skipped = square_at(&mut s, dir.path(), 60.0, 20.0);
+    let shown = square_at(&mut s, dir.path(), 100.0, 20.0);
+    run(
+        &mut s,
+        "object.set_visible",
+        json!({ "ids": [hidden], "visible": false }),
+    );
+    run(
+        &mut s,
+        "object.set_cut",
+        json!({ "ids": [skipped], "cut": false }),
+    );
+    let svg = outgoing(&s, &[hidden, skipped, shown]).svg.expect("an SVG");
+    assert_eq!(svg_points(&svg).len(), 1, "{svg}");
+    assert!(svg.contains(&format!("id=\"object-{shown}\"")), "{svg}");
+    assert!(svg.contains("width=\"20mm\" height=\"20mm\""), "{svg}");
+    assert_eq!(outgoing(&s, &[hidden]), Outgoing::default());
+    assert_eq!(outgoing(&s, &[skipped]), Outgoing::default());
+}
+
+#[test]
+fn outgoing_svg_pasted_back_gives_the_same_shapes() {
+    let d = dirs();
+    let mut s = session(&d);
+    let dir = tempfile::tempdir().unwrap();
+    let a = square_at(&mut s, dir.path(), 100.0, 100.0);
+    let svg = outgoing(&s, &[a]).svg.expect("an SVG");
+    let back = paste(
+        &mut s,
+        "svg",
+        svg.as_bytes(),
+        json!({ "at_mm": [110.0, 110.0] }),
+    );
+    assert_rings_close(&placed_rings(&s, a), &placed_rings(&s, id_of(&back)), 0.01);
+}
+
+#[test]
+fn outgoing_text_lists_the_words_of_text_objects() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let dir = tempfile::tempdir().unwrap();
+    let text = |s: &mut Session, words: &str, y: f64| {
+        id_of(&run(
+            s,
+            "object.text",
+            json!({ "text": words, "at": { "x": 10.0, "y": y } }),
+        ))
+    };
+    let a = text(&mut s, "A", 10.0);
+    let bc = text(&mut s, "B\nC", 60.0);
+    let sq = square_at(&mut s, dir.path(), 100.0, 100.0);
+    // Document order, whatever order the ids come in.
+    let out = outgoing(&s, &[sq, bc, a]);
+    assert_eq!(out.text.as_deref(), Some("A\n\nB\nC"));
+    assert!(out.svg.is_some() && out.pdf.is_some());
+    // A square alone has no words.
+    assert_eq!(outgoing(&s, &[sq]).text, None);
+}
+
+#[test]
+fn outgoing_without_a_plotter_has_no_shapes_but_no_error() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let a = id_of(&run(
+        &mut s,
+        "object.text",
+        json!({ "text": "A", "at": { "x": 10.0, "y": 10.0 } }),
+    ));
+    s.doc_mut().document.job.plotter_id = "gone".into();
+    let out = outgoing(&s, &[a]);
+    assert_eq!(out.svg, None);
+    assert_eq!(out.pdf, None);
+    assert_eq!(out.text.as_deref(), Some("A"));
 }

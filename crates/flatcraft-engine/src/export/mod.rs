@@ -13,7 +13,8 @@
 //! overcut, passes, lead-ins, swivels, knife compensation and travel.
 //!
 //! Coordinates: the mat's grid origin is 0,0 and y points down (the app's
-//! own frame). The page is the size of the mat's grid. Each writer maps
+//! own frame). The page is the size of the mat's grid ([`selection`], a
+//! copy for other apps, crops it to the shapes' box instead). Each writer maps
 //! this frame onto its format: SVG keeps it, DXF and PDF flip y so the
 //! layout shows the right way round.
 
@@ -25,6 +26,7 @@ use flatcraft_core::document::ObjectId;
 use kurbo::Point;
 use serde::Deserialize;
 
+use crate::cutgeom::CutGeometry;
 use crate::job::{JobInput, JobObject};
 use crate::session::CommandError;
 
@@ -126,6 +128,40 @@ impl ExportDoc {
             .collect()
     }
 
+    /// The page cut down to the box of the objects' shapes, exactly (no
+    /// margin), with the shapes moved so that box starts at 0,0. The weed
+    /// box and weed lines are dropped.
+    pub fn cropped(mut self) -> ExportDoc {
+        let points = || {
+            self.objects
+                .iter()
+                .flat_map(|o| &o.shapes)
+                .flat_map(|s| &s.points)
+        };
+        let (mut x0, mut y0) = (f64::INFINITY, f64::INFINITY);
+        let (mut x1, mut y1) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for p in points() {
+            (x0, y0) = (x0.min(p.x), y0.min(p.y));
+            (x1, y1) = (x1.max(p.x), y1.max(p.y));
+        }
+        if x0 > x1 {
+            (x0, y0, x1, y1) = (0.0, 0.0, 0.0, 0.0);
+        }
+        let shift = kurbo::Vec2::new(-x0, -y0);
+        for p in self
+            .objects
+            .iter_mut()
+            .flat_map(|o| &mut o.shapes)
+            .flat_map(|s| &mut s.points)
+        {
+            *p += shift;
+        }
+        self.width_mm = x1 - x0;
+        self.height_mm = y1 - y0;
+        self.weeds.clear();
+        self
+    }
+
     /// How many shapes the export holds, weeds included.
     pub fn shape_count(&self) -> usize {
         self.objects.iter().map(|o| o.shapes.len()).sum::<usize>() + self.weeds.len()
@@ -193,6 +229,96 @@ pub fn is_exported(visible: bool, cut: bool, include_skipped: bool, greyed: bool
     visible && !greyed && (cut || include_skipped)
 }
 
+/// Why an object of an export is left out.
+enum NotExported {
+    /// A bridge: its hosts carry it.
+    Bridge,
+    Hidden,
+    /// Not cut, and skipped objects are not asked for.
+    Skipped,
+    /// Does not fit its Auto-arrange or Auto-copy group.
+    Overflow(crate::auto_group::Kind),
+    /// An original a linked outline greys.
+    Greyed,
+}
+
+/// Why `o` is left out of an export, `None` when it is exported (see
+/// [`is_exported`]).
+fn why_not_exported(o: &JobObject, include_skipped: bool) -> Option<NotExported> {
+    if crate::bridge::is_bridge(o) {
+        return Some(NotExported::Bridge);
+    }
+    if !o.visible {
+        return Some(NotExported::Hidden);
+    }
+    // A greyed original and an object that does not fit its auto group's
+    // frame are not among the skipped ones: including them would not
+    // export them.
+    let kept_out = o.greyed_by.is_some() || o.overflow_of.is_some();
+    if is_exported(o.visible, o.cut_enabled, include_skipped, kept_out) {
+        None
+    } else if o.overflow_of.is_some() {
+        Some(NotExported::Overflow(
+            o.overflow_kind.unwrap_or(crate::auto_group::Kind::Arrange),
+        ))
+    } else if kept_out {
+        Some(NotExported::Greyed)
+    } else {
+        Some(NotExported::Skipped)
+    }
+}
+
+/// Whether `o` is among `ids` (all when `None`). A welded group's pieces
+/// belong to its backmost object: it is exported when any member is.
+fn is_wanted(cut: &CutGeometry, ids: Option<&[ObjectId]>, o: &JobObject) -> bool {
+    ids.is_none_or(|ids| {
+        ids.contains(&o.id)
+            || cut
+                .merged_into
+                .iter()
+                .any(|(member, back)| *back == o.id && ids.contains(member))
+    })
+}
+
+/// The cut shapes of `o` as placed on the mat: its pieces flattened,
+/// joined and cleaned as the cut plan reads them, without what is shorter
+/// than `min_cut`.
+fn object_shapes(
+    cut: &CutGeometry,
+    o: &JobObject,
+    tolerance: f64,
+    min_cut: f64,
+) -> Vec<ExportShape> {
+    let mut placed = Vec::new();
+    crate::job::place_pieces(o.id, cut.pieces(o.id), &mut placed);
+    placed
+        .iter()
+        .flat_map(|p| {
+            flatcraft_path::shape_lines(&p.path, tolerance, crate::job::JOIN_TOLERANCE_MM)
+        })
+        .filter(|l| flatcraft_path::clean::length(&l.points) >= min_cut)
+        .map(|l| {
+            let mut points = l.points;
+            if l.closed {
+                points.pop();
+            }
+            ExportShape {
+                points,
+                closed: l.closed,
+            }
+        })
+        .collect()
+}
+
+/// The flatten tolerance and the shortest cut of `input`'s plotter: the
+/// cut leaves out what is shorter than half a plotter step.
+fn tolerances(input: &JobInput) -> (f64, f64) {
+    (
+        input.plotter.flatten_tolerance_mm,
+        0.5 / input.plotter.units_per_mm,
+    )
+}
+
 /// The export of `input`: the objects in `ids` (all when `None`) that are
 /// exported (see [`is_exported`]), with their cut shapes. Refused with the
 /// reason when nothing is left to export.
@@ -202,73 +328,48 @@ pub fn collect(
     include_skipped: bool,
 ) -> Result<ExportDoc, CommandError> {
     let (media, _) = crate::commands::effective_media(&input.plotter, &input.job)?;
-    let tolerance = input.plotter.flatten_tolerance_mm;
-    // The cut leaves out what is shorter than half a plotter step.
-    let min_cut = 0.5 / input.plotter.units_per_mm;
+    let (tolerance, min_cut) = tolerances(input);
     let cut = input.cut_geometry();
-    // A welded group's pieces belong to its backmost object: it is
-    // exported when any member is.
-    let wanted = |o: &&JobObject| {
-        ids.is_none_or(|ids| {
-            ids.contains(&o.id)
-                || cut
-                    .merged_into
-                    .iter()
-                    .any(|(member, back)| *back == o.id && ids.contains(member))
-        })
-    };
     let mut objects = Vec::new();
     let mut design = Vec::new();
     let (mut hidden, mut skipped) = (0, 0);
     let mut overflow = Vec::new();
-    for o in input.objects.iter().filter(wanted) {
-        // A bridge exports nothing of its own: its hosts carry it.
-        if crate::bridge::is_bridge(o) {
-            continue;
-        }
-        if !o.visible {
-            hidden += 1;
-            continue;
-        }
-        // A greyed original and an object that does not fit its auto
-        // group's frame are not among the skipped ones: including
-        // them would not export them.
-        let kept_out = o.greyed_by.is_some() || o.overflow_of.is_some();
-        if !is_exported(o.visible, o.cut_enabled, include_skipped, kept_out) {
-            if o.overflow_of.is_some() {
-                overflow.push(o.overflow_kind.unwrap_or(crate::auto_group::Kind::Arrange));
-            } else if !kept_out {
-                skipped += 1;
+    for o in input.objects.iter().filter(|o| is_wanted(&cut, ids, o)) {
+        match why_not_exported(o, include_skipped) {
+            Some(NotExported::Bridge | NotExported::Greyed) => continue,
+            Some(NotExported::Hidden) => {
+                hidden += 1;
+                continue;
             }
-            continue;
+            Some(NotExported::Skipped) => {
+                skipped += 1;
+                continue;
+            }
+            Some(NotExported::Overflow(kind)) => {
+                overflow.push(kind);
+                continue;
+            }
+            None => {}
         }
-        let mut placed = Vec::new();
-        crate::job::place_pieces(o.id, cut.pieces(o.id), &mut placed);
-        let shapes: Vec<ExportShape> = placed
-            .iter()
-            .flat_map(|p| {
-                flatcraft_path::shape_lines(&p.path, tolerance, crate::job::JOIN_TOLERANCE_MM)
-            })
-            .filter(|l| flatcraft_path::clean::length(&l.points) >= min_cut)
-            .map(|l| {
-                design.push(flatcraft_path::Toolpath::new(
-                    l.points.clone(),
-                    l.closed,
-                    flatcraft_path::PathRef {
-                        object: o.id,
-                        path_index: 0,
-                    },
-                ));
-                let mut points = l.points;
-                if l.closed {
-                    points.pop();
-                }
-                ExportShape {
-                    points,
-                    closed: l.closed,
-                }
-            })
-            .collect();
+        let shapes = object_shapes(&cut, o, tolerance, min_cut);
+        // The weeds read the shapes as the plan does: a closed ring ends
+        // on its first point.
+        design.extend(shapes.iter().map(|shape| {
+            let mut points = shape.points.clone();
+            if shape.closed
+                && let Some(first) = points.first().copied()
+            {
+                points.push(first);
+            }
+            flatcraft_path::Toolpath::new(
+                points,
+                shape.closed,
+                flatcraft_path::PathRef {
+                    object: o.id,
+                    path_index: 0,
+                },
+            )
+        }));
         if !shapes.is_empty() {
             objects.push(ExportObject {
                 id: o.id,
@@ -307,6 +408,41 @@ pub fn collect(
         objects,
         weeds: weed_shapes(&design, input, area),
     })
+}
+
+/// The export of the objects `ids` of `input` for other apps (a copy to
+/// the system clipboard): their cut shapes as [`collect`] gives them
+/// without the skipped objects, on a page cropped to their box
+/// ([`ExportDoc::cropped`]), with no weed box or weed lines. Needs no mat.
+/// `None` when no shape is left.
+pub fn selection(input: &JobInput, ids: &[ObjectId]) -> Option<ExportDoc> {
+    let (tolerance, min_cut) = tolerances(input);
+    let cut = input.cut_geometry();
+    let objects: Vec<ExportObject> = input
+        .objects
+        .iter()
+        .filter(|o| is_wanted(&cut, Some(ids), o) && why_not_exported(o, false).is_none())
+        .filter_map(|o| {
+            let shapes = object_shapes(&cut, o, tolerance, min_cut);
+            (!shapes.is_empty()).then(|| ExportObject {
+                id: o.id,
+                name: o.name.clone(),
+                shapes,
+            })
+        })
+        .collect();
+    if objects.is_empty() {
+        return None;
+    }
+    Some(
+        ExportDoc {
+            width_mm: 0.0,
+            height_mm: 0.0,
+            objects,
+            weeds: Vec::new(),
+        }
+        .cropped(),
+    )
 }
 
 fn count(n: usize) -> String {
@@ -405,6 +541,45 @@ mod tests {
         // A greyed original: never, also with the skipped ones.
         assert!(!is_exported(true, false, true, true));
         assert!(!is_exported(true, false, false, true));
+    }
+
+    #[test]
+    fn cropped_moves_the_shapes_to_the_origin_and_drops_weeds() {
+        let ring = |x0: f64, y0: f64, x1: f64, y1: f64| ExportShape {
+            points: vec![
+                Point::new(x0, y0),
+                Point::new(x1, y0),
+                Point::new(x1, y1),
+                Point::new(x0, y1),
+            ],
+            closed: true,
+        };
+        let doc = ExportDoc {
+            width_mm: 300.0,
+            height_mm: 300.0,
+            objects: vec![
+                ExportObject {
+                    id: ObjectId(1),
+                    name: "a".into(),
+                    shapes: vec![ring(40.0, 40.0, 50.0, 50.0)],
+                },
+                ExportObject {
+                    id: ObjectId(2),
+                    name: "b".into(),
+                    shapes: vec![ExportShape {
+                        points: vec![Point::new(55.0, 45.0), Point::new(60.0, 60.0)],
+                        closed: false,
+                    }],
+                },
+            ],
+            weeds: vec![ring(10.0, 10.0, 90.0, 90.0)],
+        };
+        let c = doc.cropped();
+        assert_eq!((c.width_mm, c.height_mm), (20.0, 20.0));
+        assert_eq!(c.objects[0].shapes[0].points[0], Point::new(0.0, 0.0));
+        assert_eq!(c.objects[1].shapes[0].points[1], Point::new(20.0, 20.0));
+        assert!(c.weeds.is_empty());
+        assert_eq!(c.objects.len(), 2);
     }
 
     #[test]
