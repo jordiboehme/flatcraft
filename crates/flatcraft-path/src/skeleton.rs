@@ -36,7 +36,8 @@
 //!    at right angles (the middle bar of an "E"). Then the two
 //!    branches at every junction left with two are joined into one, and
 //!    a junction left with one is a free end. The rounds stop when no
-//!    spur is left.
+//!    spur is left. Before them, a pen line opens the tiny rings that a
+//!    pinhole in a sharp inner corner leaves, closed by a hairline.
 //! 5. Each pixel point of a branch is moved to the middle between the two
 //!    edges across it (a ray each way, at right angles to the branch),
 //!    except near a junction, where "across" means nothing. The points are
@@ -1095,6 +1096,76 @@ impl Graph {
         bar || side
     }
 
+    /// Open the tiny rings closed by a hairline (a pen line only). Where
+    /// two strokes meet at a sharp inner corner (the flag and the bowl of
+    /// Georgia's "5", the tail of American Typewriter's "Q"), the pixels
+    /// may leave a hole of a pixel or two, and the skeleton runs round it:
+    /// one side along the strokes, the other a thin, short branch between
+    /// two junctions. A branch is such a hairline when it is no longer than
+    /// [`STROKE_DISCS`] depths of its deeper junction, thinner than
+    /// [`HAIRLINE`] of that depth, and the two junctions are also joined
+    /// the other way round the hole within twice that length: it goes,
+    /// and the corner is one line. (The middle bar of a "B" is thin and
+    /// short too, but the way round is a whole bowl.)
+    fn open_hairline_rings(&mut self, grid: &Raster) {
+        loop {
+            let mut gone = false;
+            for k in 0..self.branches.len() {
+                let b = &self.branches[k];
+                if !b.alive || b.a == LOOP || b.a == b.b {
+                    continue;
+                }
+                let (a, z) = (b.a, b.b);
+                if !(self.nodes[a].junction && self.nodes[z].junction) {
+                    continue;
+                }
+                let disc = self.disc(a, grid).max(self.disc(z, grid));
+                if self.length(b) > STROKE_DISCS * disc
+                    || self.depth(k, grid) >= HAIRLINE * disc
+                    || !self.joined_without(k, a, z, 2.0 * STROKE_DISCS * disc)
+                {
+                    continue;
+                }
+                self.branches[k].alive = false;
+                gone = true;
+            }
+            if !gone {
+                break;
+            }
+        }
+    }
+
+    /// Whether nodes `a` and `z` are joined by live branches other than
+    /// branch `skip`, along a way no longer than `within`.
+    fn joined_without(&self, skip: usize, a: usize, z: usize, within: f64) -> bool {
+        let mut best = vec![f64::INFINITY; self.nodes.len()];
+        let mut todo = vec![(a, 0.0)];
+        best[a] = 0.0;
+        while let Some((n, run)) = todo.pop() {
+            if n == z {
+                return true;
+            }
+            for (k, b) in self.branches.iter().enumerate() {
+                if k == skip || !b.alive || b.a == LOOP {
+                    continue;
+                }
+                let next = if b.a == n {
+                    b.b
+                } else if b.b == n {
+                    b.a
+                } else {
+                    continue;
+                };
+                let far = run + self.length(b);
+                if far <= within && far < best[next] {
+                    best[next] = far;
+                    todo.push((next, far));
+                }
+            }
+        }
+        false
+    }
+
     /// How many live branch ends meet at each node.
     fn degrees(&self) -> Vec<usize> {
         let mut d = vec![0; self.nodes.len()];
@@ -1122,6 +1193,9 @@ impl Graph {
     /// ([`Graph::is_stroke`]): the two arms of a crossbar, the bar of a
     /// "T", the middle bar of an "E". The pen end trims each.
     fn prune(&mut self, prune: f64, grid: &Raster, beyond: bool) {
+        if beyond {
+            self.open_hairline_rings(grid);
+        }
         loop {
             let deg = self.degrees();
             let mut by_node: HashMap<usize, Vec<(f64, usize)>> = HashMap::new();
@@ -1694,6 +1768,12 @@ const STROKE_DISCS: f64 = 3.0;
 /// and more). See `Graph::is_tip`.
 const TIP_CAP: f64 = 0.2;
 
+/// A branch between two junctions thinner than this share of the deeper
+/// junction's depth is a hairline (see `Graph::open_hairline_rings`):
+/// Georgia's "5" and American Typewriter's "Q" have 0.38 to 0.6, the
+/// strokes between two junctions of a "k" 0.69 and more.
+const HAIRLINE: f64 = 0.6;
+
 /// How many pixels longer than the disc across at a point the cut across
 /// it may be before it no longer runs across the stroke alone.
 const ACROSS_SLACK: f64 = 3.0;
@@ -2115,6 +2195,27 @@ mod tests {
         let lines = skeleton(&f, &pen_options()).unwrap().joined();
         let (_, hi) = span_at(&lines, 13.0);
         assert!(hi > 6.5, "{hi} {lines:?}");
+    }
+
+    #[test]
+    fn a_pen_line_runs_round_a_corner_past_a_pinhole() {
+        // An "L" 2 wide whose corner has a tiny hole near its outer edges:
+        // the skeleton runs round it, one side a thin hairline. The hole
+        // is no counter: the line is one stroke round the corner.
+        let l = [
+            vec![
+                [0.0, 0.0],
+                [12.0, 0.0],
+                [12.0, 2.0],
+                [2.0, 2.0],
+                [2.0, 20.0],
+                [0.0, 20.0],
+            ],
+            vec![[1.0, 1.0], [1.4, 1.9], [1.9, 1.4]],
+        ];
+        let lines = skeleton(&l, &pen_options()).unwrap().joined();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].first() != lines[0].last(), "{lines:?}");
     }
 
     #[test]
