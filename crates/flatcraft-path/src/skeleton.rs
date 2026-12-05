@@ -1077,6 +1077,47 @@ impl Graph {
         })
     }
 
+    /// Whether the free arm `k` of junction `n` is the run-on of a
+    /// diagonal past the stem it meets at a sharp angle (a pen line only):
+    /// the serif at the top corners of Georgia's "M" and the top left of
+    /// its "N". Like the tip of an apex it goes, and the line ends where
+    /// the diagonal meets the stem. The arm is short (at most
+    /// [`STROKE_DISCS`] main stem depths), runs on straight from a long
+    /// stroke, leaves the other long stroke, a stem that ends free (not the
+    /// bar of an "A", below which its leg runs on), at an obtuse angle (by
+    /// [`OBTUSE`]), the two long strokes meet at less than 80 degrees (by
+    /// [`SHARP`]), and it is thinner than the main stems (by
+    /// [`SERIF_THIN`]; the diagonal may be a hairline).
+    fn is_run_on(&self, n: usize, k: usize, deg: &[usize], stem: f64, grid: &Raster) -> bool {
+        let b = &self.branches[k];
+        let other = if b.a == n { b.b } else { b.a };
+        if deg[other] != 1 || deg[n] != 3 {
+            return false;
+        }
+        let disc = self.disc(n, grid).max(stem);
+        let arms = self.arms(n, deg, grid);
+        let Some(&(_, dir, reach)) = arms.iter().find(|a| a.0 == k) else {
+            return false;
+        };
+        let dot = |u: [f64; 2], v: [f64; 2]| u[0] * v[0] + u[1] * v[1];
+        let long: Vec<_> = arms
+            .iter()
+            .filter(|o| o.0 != k && o.2 > STROKE_DISCS * disc)
+            .collect();
+        reach <= STROKE_DISCS * disc
+            && long.len() == 2
+            && dot(long[0].1, long[1].1) > SHARP
+            && (0..2).any(|i| {
+                let (l, m) = (long[i], long[1 - i]);
+                let c = &self.branches[m.0];
+                let far = if c.a == n { c.b } else { c.a };
+                deg[far] == 1
+                    && dot(dir, l.1) < -STRAIGHT
+                    && dot(dir, m.1) < -OBTUSE
+                    && self.depth(k, grid) <= SERIF_THIN * stem
+            })
+    }
+
     /// The depth of the main stems: the depth that [`STEM_SHARE`] of the
     /// skeleton's pixels stay within (the hairlines and the tapered ends
     /// are thinner).
@@ -1404,7 +1445,9 @@ impl Graph {
                 } else if len < prune || (beyond && self.reach(at, b, grid) < REACH_SHARE * prune) {
                     short[k] = true;
                     spur_at.push((at, len, k));
-                } else if beyond && self.is_tip(at, k, &deg, grid) {
+                } else if beyond
+                    && (self.is_tip(at, k, &deg, grid) || self.is_run_on(at, k, &deg, stem, grid))
+                {
                     by_node.entry(at).or_default().push((len, k));
                 }
             }
@@ -2018,6 +2061,11 @@ const BAR_OUT: f64 = 0.5;
 /// Copperplate's "W" past its vertices 0.54 of the legs.
 const BAR_EVEN: f64 = 0.75;
 
+/// Two long strokes meet at a sharp angle, under 80 degrees: their
+/// directions' dot product is above this (see `Graph::is_run_on`): the
+/// stem and the diagonal of Georgia's "M" and "N" 0.39 to 0.59.
+const SHARP: f64 = 0.17;
+
 /// A foot leaves the end of its stroke at right angles, within this dot
 /// product of their directions (see `Graph::is_stroke`): the foot of
 /// Plex Hebrew's "tav" -0.12. A serif leaves by more, see [`OBTUSE`].
@@ -2486,6 +2534,42 @@ mod tests {
         let lines = skeleton(&t, &pen_options()).unwrap().joined();
         let (lo, hi) = span_at(&lines, 6.875);
         assert!(lo < 0.6 && hi > 1.6, "{lo} {hi} {lines:?}");
+    }
+
+    #[test]
+    fn a_pen_line_ends_a_diagonal_where_it_meets_its_stem() {
+        // The top left of a serif "N": a thin stem 1 wide, and a thick
+        // diagonal that meets its top and runs on past it into a serif
+        // to the upper left. The line ends where the diagonal meets the
+        // stem, like the tip of an apex.
+        let n = [vec![
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [1.0, 14.0],
+            [8.5, 0.0],
+            [10.5, 0.0],
+            [1.5, 20.0],
+            [-1.8, 20.0],
+            [-1.8, 18.8],
+            [0.0, 18.8],
+        ]];
+        let options = SkeletonOptions {
+            pixels_per_width: 64.0,
+            ..SkeletonOptions::new(3.0)
+        };
+        let options = SkeletonOptions {
+            extend_ends: false,
+            pen: true,
+            prune_mm: 1.0,
+            ..options
+        };
+        let lines = skeleton(&n, &options).unwrap().joined();
+        let lo = lines
+            .iter()
+            .flatten()
+            .map(|p| p[0])
+            .fold(f64::INFINITY, f64::min);
+        assert!(lo > -0.5, "{lo} {lines:?}");
     }
 
     #[test]
