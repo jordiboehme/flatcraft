@@ -84,8 +84,9 @@ fn copy_writes_marker_svg_pdf_png_and_text_in_one_write() {
     assert_eq!(g.writes, vec![names(&ALL_FOUR)]);
     assert_eq!(g.text.as_deref(), Some("Hello\nthere"));
     // The marker holds this window's token.
-    assert_eq!(g.formats[MARKER], app(&h).clip_token);
-    assert_eq!(app(&h).clip_token.len(), 32);
+    assert_eq!(g.formats[MARKER], app(&h).sysclip.token());
+    assert_eq!(app(&h).sysclip.token().len(), 32);
+    assert_eq!(app(&h).sysclip.copies_made(), 1);
     let svg = String::from_utf8(g.formats[WRITE_NAMES.svg].clone()).unwrap();
     assert!(svg.contains(&format!("object-{sq}")), "{svg}");
     assert!(g.formats[WRITE_NAMES.pdf].starts_with(b"%PDF"));
@@ -214,6 +215,24 @@ fn a_refused_cut_writes_nothing() {
         g.formats.keys().cloned().collect::<Vec<_>>(),
         names(&["public.utf8-plain-text"])
     );
+}
+
+/// A clipboard that cannot be reached gets no SVG, PDF or PNG made for
+/// it: the old tests (with the harness's unavailable fake) stay cheap,
+/// and so does a copy while the system clipboard is broken.
+#[test]
+fn an_unavailable_clipboard_gets_no_bytes_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let sq = import_square(&s);
+    select(&s, &[sq]);
+    let fake = FakeClipboard::unavailable();
+    let mut h = rig(&dir, &s, &fake, false);
+    press(&mut h, Modifiers::COMMAND, Key::C);
+    wait_for_clipboard(&mut h);
+    assert_eq!(s.lock().unwrap().clipboard_info().map(|c| c.count), Some(1));
+    assert_eq!(app(&h).sysclip.copies_made(), 0);
+    assert!(fake.state().writes.is_empty());
 }
 
 #[test]

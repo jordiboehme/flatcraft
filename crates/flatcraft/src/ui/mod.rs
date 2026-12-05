@@ -676,10 +676,9 @@ pub struct FlatCraftApp {
     /// The system clipboard's worker: what Copy and Cut give other apps.
     /// [`sysclip::NoClipboard`] until `main` installs the real one
     /// ([`Self::with_system_clipboard`]).
+    /// It also keeps this window's token, which the clipboard marker of
+    /// its Copy and Cut carries ([`sysclip::ClipWorker::token`]).
     pub sysclip: sysclip::ClipWorker,
-    /// This window's token, which the clipboard marker of its Copy and Cut
-    /// carries: 16 random bytes in hex, new for every window.
-    pub clip_token: Vec<u8>,
     /// The macOS menu bar; it must live as long as the app.
     #[cfg(target_os = "macos")]
     menu: Option<menu::AppMenu>,
@@ -715,11 +714,9 @@ impl FlatCraftApp {
         ui.prepare.snapping = snapping;
         ui.prepare.panel_last = cards;
         ui.prepare.panels = panels;
-        let clip_token = clip_token();
         Self {
             sysclip: sysclip::ClipWorker::new(Box::new(sysclip::NoClipboard), ctx.clone())
-                .with_token(clip_token.clone()),
-            clip_token,
+                .with_token(clip_token()),
             session,
             config_dir,
             ui,
@@ -1635,7 +1632,7 @@ impl FlatCraftApp {
         let command = if cut { "object.cut" } else { "object.copy" };
         let done = self.run_on(doc_id, command, json!({ "ids": ids }));
         if let (Some(_), Some(snap)) = (done, snap) {
-            self.sysclip.write(snap, self.clip_token.clone());
+            self.sysclip.write(snap);
         }
     }
 

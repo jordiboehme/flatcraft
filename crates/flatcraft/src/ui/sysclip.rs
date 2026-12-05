@@ -13,7 +13,7 @@
 //! ever reaches the real clipboard.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 use flatcraft_engine::paste::offer::{self, Found, Kind, MARKER, Unusable};
 use flatcraft_engine::paste::out::{CopySnapshot, Outgoing};
@@ -293,10 +293,15 @@ pub struct ClipWorker {
     /// The last look; `None` while unknown or when the clipboard cannot be
     /// read.
     look: Option<Look>,
-    /// This window's token, which its marker carries.
+    /// This window's token, which its marker carries. The only copy:
+    /// every write takes it from here.
     token: Vec<u8>,
     /// The window's context, for [`Self::on`].
     ctx: egui::Context,
+    /// How many copies the worker made bytes for.
+    made: Arc<AtomicUsize>,
+    /// The worker is gone and the window was told so.
+    gone_told: bool,
 }
 
 impl ClipWorker {
@@ -306,9 +311,11 @@ impl ClipWorker {
         let (jobs_tx, jobs_rx) = mpsc::channel();
         let (replies_tx, replies) = mpsc::channel();
         let repaint = ctx.clone();
+        let made = Arc::new(AtomicUsize::new(0));
+        let counter = made.clone();
         let spawned = std::thread::Builder::new()
             .name("flatcraft-clipboard".into())
-            .spawn(move || work(clip, &jobs_rx, &replies_tx, &repaint));
+            .spawn(move || work(clip, &jobs_rx, &replies_tx, &repaint, &counter));
         let jobs = match spawned {
             Ok(_) => Some(jobs_tx),
             // No thread: other apps get nothing, as without a clipboard.
@@ -324,6 +331,8 @@ impl ClipWorker {
             look: None,
             token: Vec::new(),
             ctx,
+            made,
+            gone_told: false,
         }
     }
 
@@ -339,6 +348,17 @@ impl ClipWorker {
         self
     }
 
+    /// The token this window's marker carries.
+    pub fn token(&self) -> &[u8] {
+        &self.token
+    }
+
+    /// How many copies this worker made the SVG, PDF and PNG for (none
+    /// while the clipboard cannot be reached).
+    pub fn copies_made(&self) -> usize {
+        self.made.load(Ordering::SeqCst)
+    }
+
     fn send(&mut self, job: Job) {
         if let Some(jobs) = &self.jobs {
             if jobs.send(job).is_ok() {
@@ -349,10 +369,11 @@ impl ClipWorker {
         }
     }
 
-    /// Writes what `snap` gives other apps, with the marker of `token`,
+    /// Writes what `snap` gives other apps, with this window's marker,
     /// then looks at the clipboard again. The bytes are made on the
     /// worker.
-    pub fn write(&mut self, snap: CopySnapshot, token: Vec<u8>) {
+    pub fn write(&mut self, snap: CopySnapshot) {
+        let token = self.token.clone();
         self.send(Job::Write(Box::new(snap), token));
     }
 
@@ -385,6 +406,12 @@ impl ClipWorker {
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.pending = 0;
                     self.jobs = None;
+                    if !self.gone_told {
+                        self.gone_told = true;
+                        eprintln!(
+                            "flatcraft: the clipboard worker stopped; other apps get no more copies until FlatCraft starts again"
+                        );
+                    }
                     break;
                 }
             }
@@ -413,22 +440,30 @@ fn work(
     jobs: &mpsc::Receiver<Job>,
     replies: &mpsc::Sender<Vec<Reply>>,
     ctx: &egui::Context,
+    made: &AtomicUsize,
 ) {
     // The last look sent: a look that found the same asks for no frame.
     let mut last: Option<Result<Look, String>> = None;
     for job in jobs {
         let (answer, changed) = match job {
             Job::Write(snap, token) => {
-                let out = snap.outgoing();
-                let png = out.svg.as_deref().and_then(png_of);
-                let (items, text) = write_items(out, png, &token);
-                let written = clip.write(items, text);
-                let looked = look(clip.as_mut());
+                let written = guarded("giving the copy to other apps", || {
+                    // A clipboard that cannot be reached gets no bytes
+                    // made for it (a big PNG is slow).
+                    clip.found()?;
+                    made.fetch_add(1, Ordering::SeqCst);
+                    let out = snap.outgoing();
+                    let png = out.svg.as_deref().and_then(png_of);
+                    let (items, text) = write_items(out, png, &token);
+                    clip.write(items, text)
+                })
+                .and_then(|r| r);
+                let looked = guarded_look(clip.as_mut());
                 last = Some(looked.clone());
                 (vec![Reply::Written(written), Reply::Looked(looked)], true)
             }
             Job::Look => {
-                let looked = look(clip.as_mut());
+                let looked = guarded_look(clip.as_mut());
                 let changed = last.as_ref() != Some(&looked);
                 last = Some(looked.clone());
                 (vec![Reply::Looked(looked)], changed)
@@ -443,6 +478,20 @@ fn work(
             ctx.request_repaint();
         }
     }
+}
+
+/// Runs `f` and turns a panic in it into an error, with one line on
+/// stderr, so the worker lives on and the next copy tries again.
+fn guarded<T>(what: &str, f: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|_| {
+        eprintln!("flatcraft: {what} failed; the next copy tries again");
+        format!("{what} failed")
+    })
+}
+
+/// [`look`], with a panic in it as an error.
+fn guarded_look(clip: &mut dyn SystemClipboard) -> Result<Look, String> {
+    guarded("looking at the clipboard", || look(clip)).and_then(|r| r)
 }
 
 /// A look at the clipboard.
@@ -538,6 +587,59 @@ mod tests {
         fn write(&mut self, _: Vec<(String, Vec<u8>)>, _: Option<String>) -> Result<(), String> {
             Ok(())
         }
+    }
+
+    /// A clipboard whose first look panics.
+    struct PanicsOnce(bool);
+
+    impl SystemClipboard for PanicsOnce {
+        fn found(&mut self) -> Result<Found, String> {
+            if !self.0 {
+                self.0 = true;
+                panic!("a broken clipboard");
+            }
+            Ok(Found::default())
+        }
+        fn buffer(&mut self, _: &str) -> Result<Vec<u8>, String> {
+            Err(String::new())
+        }
+        fn text(&mut self) -> Result<String, String> {
+            Err(String::new())
+        }
+        fn image_png(&mut self) -> Result<Vec<u8>, String> {
+            Err(String::new())
+        }
+        fn write(&mut self, _: Vec<(String, Vec<u8>)>, _: Option<String>) -> Result<(), String> {
+            Ok(())
+        }
+    }
+
+    fn drain(w: &mut ClipWorker) -> Vec<Reply> {
+        let start = std::time::Instant::now();
+        let mut out = Vec::new();
+        while w.busy() {
+            out.extend(w.poll());
+            assert!(start.elapsed() < std::time::Duration::from_secs(10));
+            std::thread::yield_now();
+        }
+        out
+    }
+
+    #[test]
+    fn a_panic_on_the_worker_is_an_error_and_the_worker_goes_on() {
+        let mut w = ClipWorker::new(Box::new(PanicsOnce(false)), egui::Context::default());
+        w.look();
+        let first = drain(&mut w);
+        assert!(
+            matches!(first.as_slice(), [Reply::Looked(Err(_))]),
+            "{first:?}"
+        );
+        w.look();
+        let second = drain(&mut w);
+        assert!(
+            matches!(second.as_slice(), [Reply::Looked(Ok(_))]),
+            "{second:?}"
+        );
     }
 
     #[test]
