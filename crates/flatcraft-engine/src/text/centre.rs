@@ -612,6 +612,34 @@ mod tests {
     }
 
     #[test]
+    fn a_bold_t_and_f_keep_their_crossbars_with_auto() {
+        // The bars of Plex SemiBold's "t" and "f" stand out less than the
+        // trim past the stem on the left. They cross the stem straight
+        // through: a stroke, which reaches left past the stem's middle.
+        let face = semibold();
+        for c in ['t', 'f'] {
+            let lines = lines_of(centre_line(
+                &face,
+                gid(&face, c),
+                Trim::Auto,
+                cap_units(&face),
+            ));
+            let xs = crossings(&face, c, 100.0);
+            assert_eq!(xs.len(), 2, "{c} {xs:?}");
+            let left = lines
+                .iter()
+                .flatten()
+                .map(|p| p[0])
+                .fold(f64::INFINITY, f64::min);
+            assert!(
+                left < xs[0],
+                "{c}: leftmost {left}, stem from {} {lines:?}",
+                xs[0]
+            );
+        }
+    }
+
+    #[test]
     fn a_bold_i_stops_half_a_stroke_short_of_its_ends() {
         let face = semibold();
         // Plex's "I" has serifs, whose arms (about 150 to 185 units) Auto
