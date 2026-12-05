@@ -328,26 +328,20 @@ pub fn read(clip: &mut dyn SystemClipboard, req: &PasteRequest, token: &[u8]) ->
             }
             .map(|b| (kind, "image", data_of(&b), None))
         }
-        Kind::RichText => text_of(&mut cached, clip).and_then(|words| {
-            let facts = match offer::first_name(&found, offer::RTF) {
-                Some(name) => {
-                    let rtf = clip.buffer(name)?;
-                    rich::rtf_facts(&String::from_utf8_lossy(&rtf))
-                }
-                None => None,
+        // The words come from the text; RTF or HTML that cannot be read
+        // only loses the font facts.
+        Kind::RichText => text_of(&mut cached, clip).map(|words| {
+            let mut facts_of = |names: &[&str], read: fn(&str) -> Option<rich::FontFacts>| {
+                let bytes = clip.buffer(offer::first_name(&found, names)?).ok()?;
+                read(&String::from_utf8_lossy(&bytes))
             };
-            let facts = match (facts, offer::first_name(&found, offer::HTML)) {
-                (None, Some(name)) => {
-                    let html = clip.buffer(name)?;
-                    rich::html_facts(&String::from_utf8_lossy(&html))
-                }
-                (facts, _) => facts,
-            };
-            Ok(match facts {
+            let facts = facts_of(offer::RTF, rich::rtf_facts)
+                .or_else(|| facts_of(offer::HTML, rich::html_facts));
+            match facts {
                 Some(f) => (kind, "text", words.into(), Some(f)),
                 // No facts to read: the words alone.
                 None => (Kind::PlainText, "text", words.into(), None),
-            })
+            }
         }),
         Kind::PlainText => {
             text_of(&mut cached, clip).map(|words| (kind, "text", words.into(), None))
@@ -988,6 +982,43 @@ mod tests {
         assert_eq!(p["plain"], true);
         assert_eq!(p["data"], "Hello");
         assert!(p.get("font").is_none(), "{p}");
+    }
+
+    #[test]
+    fn rich_text_whose_rtf_cannot_be_read_goes_as_plain_text() {
+        /// Text that reads, an RTF buffer that does not.
+        struct NoRtf;
+        impl SystemClipboard for NoRtf {
+            fn found(&mut self) -> Result<Found, String> {
+                Ok(Found {
+                    formats: vec![offer::RTF[0].to_string()],
+                    text: true,
+                    ..Found::default()
+                })
+            }
+            fn buffer(&mut self, _: &str) -> Result<Vec<u8>, String> {
+                Err("gone".into())
+            }
+            fn text(&mut self) -> Result<String, String> {
+                Ok("Hello".into())
+            }
+            fn image_png(&mut self) -> Result<Vec<u8>, String> {
+                Err("gone".into())
+            }
+            fn write(
+                &mut self,
+                _: Vec<(String, Vec<u8>)>,
+                _: Option<String>,
+            ) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let mut r = req(Want::Paste);
+        r.has_objects = true;
+        let (kind, p) = data(read(&mut NoRtf, &r, b"tok"));
+        assert_eq!(kind, Kind::PlainText);
+        assert_eq!(p["plain"], true);
+        assert_eq!(p["data"], "Hello");
     }
 
     #[test]
