@@ -18,8 +18,9 @@ use usvg::fontdb::{Database, ID, Source};
 const FACE_CACHE: usize = 32;
 
 /// How many font files a library keeps read beyond those its faces use:
-/// the styles of one family usually come from one file, read once.
-const FILE_CACHE: usize = 4;
+/// the styles of one family usually come from one file, read once. Only
+/// one, so a big collection the picker showed is not held.
+const FILE_CACHE: usize = 1;
 
 /// A family of fonts and its styles.
 #[derive(Debug, Clone, PartialEq)]
@@ -105,7 +106,8 @@ struct Inner {
 /// collection of many faces is read and held once.
 #[derive(Default)]
 struct Files {
-    /// The files read lately, the most recently used last.
+    /// The file read last (at most [`FILE_CACHE`]), the most recently
+    /// used last.
     recent: Vec<(PathBuf, Arc<Vec<u8>>)>,
     /// Every file still held by a face.
     held: HashMap<PathBuf, Weak<Vec<u8>>>,
@@ -1016,13 +1018,18 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../../tests/fixtures/fonts/IBMPlexMonoVar-Roman.ttf"
         ));
+        let hebrew = PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/fonts/IBMPlexSansHebrew-Regular.ttf"
+        ));
         let mut db = Database::new();
         db.load_font_file(&path).unwrap();
+        db.load_font_file(&hebrew).unwrap();
         let lib = FontLibrary::with(Some(Arc::new(tier(Arc::new(db), Origin::Database))), None);
         let styles: Vec<FontId> = lib
             .families_now()
             .iter()
-            .filter(|f| f.name != "IBM Plex Sans")
+            .filter(|f| f.name != "IBM Plex Sans" && f.name != "IBM Plex Sans Hebrew")
             .flat_map(|f| f.styles.iter().map(|s| s.id.clone()))
             .collect();
         assert!(styles.len() >= 3, "{styles:?}");
@@ -1042,6 +1049,22 @@ mod tests {
         lock(&lib.0.files).recent.clear();
         let d = found(lib.find_uncached(&styles[2]));
         assert_eq!(bytes(&d), bytes(&a));
+        // Only the file read last is kept for nothing: a picker row of
+        // another family lets go of the one before.
+        let other = lib
+            .families_now()
+            .iter()
+            .find(|f| f.name == "IBM Plex Sans Hebrew")
+            .map(|f| f.styles[0].id.clone())
+            .expect("Hebrew");
+        drop(found(lib.find_uncached(&other)));
+        let recent: Vec<PathBuf> = lock(&lib.0.files)
+            .recent
+            .iter()
+            .map(|(p, _)| p.clone())
+            .collect();
+        assert_eq!(recent, [hebrew.clone()]);
+        assert!(lock(&lib.0.files).get(&hebrew).is_some());
         // Once nothing holds it, the file is let go.
         drop((a, b, c, d));
         lib.0.faces.lock().unwrap().clear();
