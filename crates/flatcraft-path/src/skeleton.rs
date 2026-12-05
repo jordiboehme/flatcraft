@@ -915,29 +915,68 @@ impl Graph {
     /// arm: the two are one crossing, split by the pixels, and the arms
     /// of the other count as this one's. The direction is read from the
     /// node's middle to the branch half way along, at most twice the
-    /// depth out, past the pixels that say little.
+    /// depth out, past the pixels that say little. A branch that leaves
+    /// and comes back to the node (a ring through it) is two arms.
     fn arms(&self, n: usize, deg: &[usize], grid: &Raster) -> Vec<(usize, [f64; 2], f64)> {
         let disc = self.disc(n, grid);
         let at = |n: usize| {
-            self.branches.iter().enumerate().filter(move |(_, b)| {
-                b.alive && b.a != LOOP && b.a != b.b && (b.a == n || b.b == n)
-            })
+            self.branches
+                .iter()
+                .enumerate()
+                .filter(move |(_, b)| b.alive && b.a != LOOP && (b.a == n || b.b == n))
+        };
+        let ends = |n: usize, k: usize, out: &mut Vec<_>| {
+            let b = &self.branches[k];
+            if b.a == n {
+                out.push(self.arm(n, k, false, grid));
+            }
+            if b.b == n {
+                out.push(self.arm(n, k, true, grid));
+            }
         };
         let mut out = Vec::new();
         for (k, b) in at(n) {
             let other = if b.a == n { b.b } else { b.a };
-            if deg[other] >= 3 && self.length(b) < disc {
+            if other != n && deg[other] >= 3 && self.length(b) < disc {
                 for (j, c) in at(other) {
-                    let far = if c.a == other { c.b } else { c.a };
-                    if j != k && far != n {
-                        out.push(self.arm(other, j, grid));
+                    if j != k && c.a != n && c.b != n {
+                        ends(other, j, &mut out);
                     }
                 }
             } else {
-                out.push(self.arm(n, k, grid));
+                ends(n, k, &mut out);
             }
         }
         out
+    }
+
+    /// Whether the free arm `k` of junction `n` is only the pointed tip of
+    /// an apex (a pen line only): the stub that runs on from the junction
+    /// into the sharp point where two legs meet (the foot of a "V", the
+    /// apex of a "4"). The shape narrows to nothing along it, so its end
+    /// lies on the edge, where a stroke's end lies half a stroke inside:
+    /// the shape reaches past the chain's end by less than [`TIP_CAP`] of
+    /// the junction's depth. It is short (at most [`STROKE_DISCS`] depths
+    /// past the junction) and points away from two other arms, the legs:
+    /// each within 60 degrees of straight back, and no short arm itself
+    /// (the beak of a serif terminal, as on Georgia's "G" and "s", is two
+    /// short arms). An arm that leaves a ring across it (the tail of a
+    /// "Q") is no tip.
+    fn is_tip(&self, n: usize, k: usize, deg: &[usize], grid: &Raster) -> bool {
+        let b = &self.branches[k];
+        let disc = self.disc(n, grid);
+        let reach = self.reach(n, b, grid);
+        let arms = self.arms(n, deg, grid);
+        let Some(&(_, dir, _)) = arms.iter().find(|a| a.0 == k) else {
+            return false;
+        };
+        let legs = arms
+            .iter()
+            .filter(|a| {
+                a.0 != k && dir[0] * a.1[0] + dir[1] * a.1[1] < -LEG && a.2 > STROKE_DISCS * disc
+            })
+            .count();
+        legs >= 2 && reach <= STROKE_DISCS * disc && reach + disc - self.length(b) < TIP_CAP * disc
     }
 
     /// The median depth of branch `k`'s pixels: half its stroke width.
@@ -951,8 +990,9 @@ impl Graph {
         d[d.len() / 2]
     }
 
-    /// Branch `k` as an arm of node `n` (see [`Graph::arms`]).
-    fn arm(&self, n: usize, k: usize, grid: &Raster) -> (usize, [f64; 2], f64) {
+    /// Branch `k` as an arm of node `n`, read from its last pixel with
+    /// `back` (see [`Graph::arms`]).
+    fn arm(&self, n: usize, k: usize, back: bool, grid: &Raster) -> (usize, [f64; 2], f64) {
         let b = &self.branches[k];
         let node = &self.nodes[n].pixels;
         let count = node.len() as f64;
@@ -960,7 +1000,7 @@ impl Graph {
             [m[0] + self.at[q][0] / count, m[1] + self.at[q][1] / count]
         });
         let mut chain: Vec<usize> = b.pixels.clone();
-        if b.b == n {
+        if back {
             chain.reverse();
         }
         let want = (self.length(b) / 2.0).min(2.0 * self.disc(n, grid));
@@ -988,16 +1028,15 @@ impl Graph {
     /// spur (a pen line only; `short` says which branches are spurs by
     /// their length). Two arms that run on straight from each other across
     /// the junction, both reaching at least [`BAR_DISCS`] times its depth
-    /// past it, are a
-    /// bar: both short (the bar of a "T", which a third arm meets at right
-    /// angles), or crossed by a straight run (the bar of a "t" or "f",
-    /// whose arms may differ in length). And an arm that leaves a straight
-    /// run at right angles and reaches at least [`SIDE_ARM_DISCS`] times
-    /// the depth past it is one (the middle bar of an "E"). A stem's end
-    /// beyond a junction, which runs on from the stem alone, stays a spur.
-    /// So does an arm that reaches more than [`STROKE_DISCS`] depths: it
-    /// is pruned only by a trim set larger on purpose (to take long slab
-    /// serifs away), and that trim has its way.
+    /// past it, are a bar: both short (the bar of a "T", which a third arm
+    /// meets at right angles), or crossed by a straight run (the bar of a
+    /// "t" or "f", whose arms may differ in length). And an arm that leaves
+    /// a straight run at right angles and reaches at least
+    /// [`SIDE_ARM_DISCS`] times the depth past it is one (the middle bar of
+    /// an "E"). A stem's end beyond a junction, which runs on from the stem
+    /// alone, stays a spur. So does an arm that reaches more than
+    /// [`STROKE_DISCS`] depths: it is pruned only by a trim set larger on
+    /// purpose (to take long slab serifs away), and that trim has its way.
     fn is_stroke(&self, n: usize, k: usize, short: &[bool], deg: &[usize], grid: &Raster) -> bool {
         let disc = self.disc(n, grid);
         let arms = self.arms(n, deg, grid);
@@ -1009,31 +1048,32 @@ impl Graph {
         }
         let dot = |u: [f64; 2], v: [f64; 2]| u[0] * v[0] + u[1] * v[1];
         let others: Vec<_> = arms.iter().filter(|a| a.0 != k).collect();
-        // A straight run of two arms other than `skip`, across `dir`.
+        // A straight run across `dir` of two arms, neither the `skip`th.
         let run_across = |skip: usize| {
-            let rest: Vec<_> = others.iter().filter(|a| a.0 != skip).collect();
-            rest.iter().enumerate().any(|(i, o)| {
-                rest[i + 1..].iter().any(|p| {
-                    dot(o.1, p.1) < -STRAIGHT
+            (0..others.len()).any(|i| {
+                (i + 1..others.len()).any(|j| {
+                    let (o, p) = (others[i], others[j]);
+                    i != skip
+                        && j != skip
+                        && dot(o.1, p.1) < -STRAIGHT
                         && dot(dir, o.1).abs() < ACROSS
                         && dot(dir, p.1).abs() < ACROSS
                 })
             })
         };
         let bar = reach >= BAR_DISCS * disc
-            && others.iter().any(|o| {
-                let crossed =
-                    dot(dir, o.1) < -STRAIGHT && o.2 >= BAR_DISCS * disc && run_across(o.0);
+            && others.iter().enumerate().any(|(i, o)| {
+                let crossed = dot(dir, o.1) < -STRAIGHT && o.2 >= BAR_DISCS * disc && run_across(i);
                 // The two halves of a "T" bar: their directions, read from
                 // the junction's middle, which sits below the bar, may
-                // bend down by 20 degrees each (Bebas Neue).
-                // A serif on a hairline (Georgia's "y") is thicker than
-                // the stroke it sits on; a bar is not.
+                // bend down by 20 degrees each (Bebas Neue). A serif on a
+                // hairline (Georgia's "y") is thicker than the stroke it
+                // sits on; a bar is not.
                 let top = short[o.0]
                     && dot(dir, o.1) < -BENT
                     && reach.min(o.2) >= SIDE_ARM_DISCS * disc
-                    && others.iter().any(|p| {
-                        p.0 != o.0
+                    && others.iter().enumerate().any(|(j, p)| {
+                        j != i
                             && dot(dir, p.1) < 0.0
                             && dot(o.1, p.1) < 0.0
                             && self.depth(k, grid).max(self.depth(o.0, grid))
@@ -1093,6 +1133,8 @@ impl Graph {
                 if len < prune || (beyond && self.reach(at, b, grid) < REACH_SHARE * prune) {
                     short[k] = true;
                     spur_at.push((at, len, k));
+                } else if beyond && self.is_tip(at, k, &deg, grid) {
+                    by_node.entry(at).or_default().push((len, k));
                 }
             }
             for (at, len, k) in spur_at {
@@ -1616,6 +1658,17 @@ const SIDE_ARM_DISCS: f64 = 1.5;
 /// junction; the bar arms found in the fonts reach 0.7 to 2.6.
 const STROKE_DISCS: f64 = 3.0;
 
+/// The shape reaches past the end of an apex tip's chain by less than this
+/// share of the junction's depth (Futura's "V", "M" and "4": 0 to 0.01);
+/// past a stroke's end by half its width (Plex "k", Helvetica "Q": 0.6
+/// and more). See `Graph::is_tip`.
+const TIP_CAP: f64 = 0.2;
+
+/// A leg of an apex points back from its tip within 60 degrees: their
+/// directions' dot product is below minus this (Futura: 148 to 153
+/// degrees apart).
+const LEG: f64 = 0.5;
+
 /// How far back (pixels) a pen end in a thinner stroke looks for a deeper
 /// point (see [`pen_end`]): less than the foot of an "l" is long.
 const PLATEAU_PIXELS: f64 = 2.0;
@@ -2003,6 +2056,30 @@ mod tests {
         let lines = skeleton(&cross, &pen_options()).unwrap().joined();
         let (lo, hi) = span_at(&lines, 13.0);
         assert!(lo < 3.0 && hi > 7.0, "cross {lo} {hi} {lines:?}");
+    }
+
+    #[test]
+    fn a_pen_line_drops_the_pointed_tip_of_an_apex() {
+        // A "V" whose legs, about 2.4 wide, meet in a sharp point at
+        // (6, 0). The skeleton runs from the legs' junction straight down
+        // into the point: no stroke, only the point. The line is the two
+        // legs alone, which meet above it.
+        let v = [vec![
+            [6.0, 0.0],
+            [12.0, 20.0],
+            [9.5, 20.0],
+            [6.0, 8.33],
+            [2.5, 20.0],
+            [0.0, 20.0],
+        ]];
+        let o = SkeletonOptions {
+            max_half_width: 3.0,
+            ..pen_options()
+        };
+        let lines = skeleton(&v, &o).unwrap().joined();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        let low = lines[0].iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+        assert!(low > 4.0, "{low} {lines:?}");
     }
 
     #[test]

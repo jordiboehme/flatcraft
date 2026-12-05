@@ -640,6 +640,33 @@ mod tests {
     }
 
     #[test]
+    fn a_bold_4_keeps_its_bar_past_the_stem() {
+        // Plex SemiBold's "4": the bar runs on past the stem to the right,
+        // where it meets the stem's foot and the closed counter in one
+        // junction. The short arm and the foot are strokes, not spurs: the
+        // line reaches right of the stem.
+        let face = semibold();
+        let lines = lines_of(centre_line(
+            &face,
+            gid(&face, '4'),
+            Trim::Auto,
+            cap_units(&face),
+        ));
+        let xs = crossings(&face, '4', 100.0);
+        assert_eq!(xs.len(), 2, "{xs:?}");
+        let right = lines
+            .iter()
+            .flatten()
+            .map(|p| p[0])
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            right > xs[1],
+            "rightmost {right}, stem to {} {lines:?}",
+            xs[1]
+        );
+    }
+
+    #[test]
     fn a_bold_i_stops_half_a_stroke_short_of_its_ends() {
         let face = semibold();
         // Plex's "I" has serifs, whose arms (about 150 to 185 units) Auto
