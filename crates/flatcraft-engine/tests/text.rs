@@ -1011,6 +1011,39 @@ fn a_key_on_a_long_text_reshapes_one_line() {
 }
 
 #[test]
+fn a_key_on_a_2000_character_text_fits_in_a_frame() {
+    // 40 lines of about 48 characters, as long as a text gets, large and
+    // bold. A key in a line that is not the widest.
+    let d = dirs();
+    let mut s = text_session(&d);
+    let line = "The quick brown fox jumps over the lazy dog 01";
+    let lines: Vec<String> = (0..40)
+        .map(|k| format!("{line}{}", "x".repeat(k % 5)))
+        .collect();
+    let words = lines.join("\n");
+    assert!((1950..=2000).contains(&words.chars().count()));
+    let id = text(&mut s, &words, json!({ "size_mm": 20.0 }));
+    // One key in the middle line, three times: the fastest counts.
+    let mut fastest = Duration::MAX;
+    for c in ['a', 'b', 'c'] {
+        let mut changed = lines.clone();
+        changed[20].push(c);
+        let start = Instant::now();
+        set(
+            &mut s,
+            id,
+            json!({ "text": changed.join("\n"), "coalesce_key": "k" }),
+        );
+        fastest = fastest.min(start.elapsed());
+    }
+    eprintln!("one key on 2000 characters: {fastest:?}");
+    // A frame is 16 ms. Test builds run the libraries optimised, so they
+    // are about as fast; the margin is for a busy machine.
+    let limit = if cfg!(debug_assertions) { 50 } else { 16 };
+    assert!(fastest.as_millis() <= limit, "{fastest:?}");
+}
+
+#[test]
 fn a_text_never_says_it_looks_different() {
     let d = dirs();
     let mut s = text_session(&d);

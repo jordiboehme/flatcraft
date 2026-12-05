@@ -169,8 +169,10 @@ pub fn svg(rings: &[Vec<[f64; 2]>], lines: &[Vec<[f64; 2]>], page: Rect) -> Stri
         }
         svg.push_str(r#"<path d=""#);
         for (k, p) in points.iter().enumerate() {
-            let op = if k == 0 { "M" } else { " L" };
-            let _ = write!(svg, "{op} {} {}", num(p[0]), num(p[1]));
+            svg.push_str(if k == 0 { "M " } else { " L " });
+            push_num(&mut svg, p[0]);
+            svg.push(' ');
+            push_num(&mut svg, p[1]);
         }
         svg.push_str(if close { r#" Z"/>"# } else { r#""/>"# });
     };
@@ -189,6 +191,56 @@ pub fn svg(rings: &[Vec<[f64; 2]>], lines: &[Vec<[f64; 2]>], page: Rect) -> Stri
     }
     svg.push_str("</svg>");
     svg
+}
+
+/// Writes `v` as [`num`] does (6 decimals, no trailing zeros, never
+/// `-0`), without a string of its own: a long text writes many of them on
+/// every key.
+fn push_num(out: &mut String, v: f64) {
+    let scaled = (v * 1e6).round();
+    if !(scaled.abs() < 1e15) {
+        out.push_str(&num(v));
+        return;
+    }
+    // Below 1e15 the cast is exact.
+    let n = scaled as i64;
+    if n == 0 {
+        out.push('0');
+        return;
+    }
+    if n < 0 {
+        out.push('-');
+    }
+    let n = n.unsigned_abs();
+    let (whole, mut frac) = (n / 1_000_000, n % 1_000_000);
+    // The digits of `whole`, last first.
+    let mut digits = [0u8; 20];
+    let (mut k, mut w) = (0, whole);
+    loop {
+        digits[k] = b'0' + (w % 10) as u8;
+        k += 1;
+        w /= 10;
+        if w == 0 {
+            break;
+        }
+    }
+    for d in digits[..k].iter().rev() {
+        out.push(char::from(*d));
+    }
+    if frac == 0 {
+        return;
+    }
+    let mut places = 6;
+    while frac % 10 == 0 {
+        frac /= 10;
+        places -= 1;
+    }
+    out.push('.');
+    let mut div = 10u64.pow(places - 1);
+    while div > 0 {
+        out.push(char::from(b'0' + (frac / div % 10) as u8));
+        div /= 10;
+    }
 }
 
 /// The command error for a refusal of [`rescale`]: [`STILL_LOOKING`] is
@@ -294,6 +346,41 @@ pub fn anchor_on_mat(o: &Object) -> Point {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbers_are_written_as_num_writes_them() {
+        let pushed = |v: f64| {
+            let mut s = String::new();
+            push_num(&mut s, v);
+            s
+        };
+        for (v, want) in [
+            (0.0, "0"),
+            (-0.0, "0"),
+            (-0.0000001, "0"),
+            (1.5, "1.5"),
+            (-12.25, "-12.25"),
+            (10.0, "10"),
+            (0.000001, "0.000001"),
+            (-0.00005, "-0.00005"),
+            (123.4567891, "123.456789"),
+            (1e20, "100000000000000000000"),
+        ] {
+            assert_eq!(pushed(v), want, "{v}");
+            assert_eq!(num(v), want, "{v}");
+        }
+        // Everywhere else the same as `num`, but for a tie rounded the
+        // other way.
+        let mut v = -1234.5678;
+        while v < 1234.5678 {
+            let (a, b) = (pushed(v), num(v));
+            if a != b {
+                let (x, y): (f64, f64) = (a.parse().unwrap(), b.parse().unwrap());
+                assert!((x - y).abs() <= 1.0000001e-6, "{v}: {a} {b}");
+            }
+            v += 0.0123457;
+        }
+    }
 
     #[test]
     fn sizes_near_a_limit_land_on_it() {
