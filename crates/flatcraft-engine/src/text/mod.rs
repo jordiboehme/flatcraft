@@ -7,8 +7,6 @@ mod build;
 pub mod centre;
 pub mod scan;
 
-use std::fmt::Write as _;
-
 use flatcraft_core::document::Object;
 use flatcraft_core::text::{Align, Draw, FontId, SIZE_MM, Text, Trim};
 use flatcraft_core::transform::Transform;
@@ -152,45 +150,62 @@ pub fn svg(rings: &[Vec<[f64; 2]>], lines: &[Vec<[f64; 2]>], page: Rect) -> Stri
     } else {
         page
     };
+    let mut svg = svg_header(page);
+    push_rings(&mut svg, rings);
+    push_lines(&mut svg, lines);
+    svg.push_str(SVG_END);
+    svg
+}
+
+/// The end of [`svg`].
+pub(crate) const SVG_END: &str = "</svg>";
+
+/// The start of [`svg`] for the page `page`, up to its first path.
+pub(crate) fn svg_header(page: Rect) -> String {
     let (x0, y0, w, h) = (
         num(page.x0),
         num(page.y0),
         num(page.width()),
         num(page.height()),
     );
-    let mut svg = String::new();
-    let _ = write!(
-        svg,
+    format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="{w}mm" height="{h}mm" viewBox="{x0} {y0} {w} {h}" fill="none" stroke="#000000" stroke-width="0.1">"##
-    );
-    let mut path = |points: &[[f64; 2]], close: bool| {
-        if points.is_empty() {
-            return;
-        }
-        svg.push_str(r#"<path d=""#);
-        for (k, p) in points.iter().enumerate() {
-            svg.push_str(if k == 0 { "M " } else { " L " });
-            push_num(&mut svg, p[0]);
-            svg.push(' ');
-            push_num(&mut svg, p[1]);
-        }
-        svg.push_str(if close { r#" Z"/>"# } else { r#""/>"# });
-    };
+    )
+}
+
+/// The paths of [`svg`] for the closed `rings`.
+pub(crate) fn push_rings(svg: &mut String, rings: &[Vec<[f64; 2]>]) {
     for ring in rings {
-        path(ring, true);
+        push_path(svg, ring, true);
     }
+}
+
+/// The paths of [`svg`] for the open `lines`.
+pub(crate) fn push_lines(svg: &mut String, lines: &[Vec<[f64; 2]>]) {
     for line in lines {
         // A loop (its last point is its first) is written closed, so it
         // reads back and cuts as one closed path.
         match line.split_last() {
             Some((last, rest)) if rest.len() >= 3 && rest.first() == Some(last) => {
-                path(rest, true);
+                push_path(svg, rest, true);
             }
-            _ => path(line, false),
+            _ => push_path(svg, line, false),
         }
     }
-    svg.push_str("</svg>");
-    svg
+}
+
+fn push_path(svg: &mut String, points: &[[f64; 2]], close: bool) {
+    if points.is_empty() {
+        return;
+    }
+    svg.push_str(r#"<path d=""#);
+    for (k, p) in points.iter().enumerate() {
+        svg.push_str(if k == 0 { "M " } else { " L " });
+        push_num(svg, p[0]);
+        svg.push(' ');
+        push_num(svg, p[1]);
+    }
+    svg.push_str(if close { r#" Z"/>"# } else { r#""/>"# });
 }
 
 /// Writes `v` as [`num`] does (6 decimals, no trailing zeros, never
@@ -198,7 +213,7 @@ pub fn svg(rings: &[Vec<[f64; 2]>], lines: &[Vec<[f64; 2]>], page: Rect) -> Stri
 /// every key.
 fn push_num(out: &mut String, v: f64) {
     let scaled = (v * 1e6).round();
-    if !(scaled.abs() < 1e15) {
+    if !scaled.is_finite() || scaled.abs() >= 1e15 {
         out.push_str(&num(v));
         return;
     }

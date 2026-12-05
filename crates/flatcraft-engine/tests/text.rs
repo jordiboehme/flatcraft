@@ -1010,6 +1010,78 @@ fn a_key_on_a_long_text_reshapes_one_line() {
     assert!(near(y1_now - y1, 31.0 * pitch, 1e-3), "{}", y1_now - y1);
 }
 
+/// Asserts that text `id`'s geometry and frame are those its `text.svg`
+/// gives when read whole, as an open reads it.
+fn reads_back_whole(s: &Session, id: u64, what: &str) {
+    let o = s.doc().document.get(ObjectId(id)).unwrap();
+    let Source::Svg { bytes, .. } = &o.source else {
+        panic!("{what}: no SVG");
+    };
+    let fonts = flatcraft_import::fonts::fonts_for(bytes);
+    let read = flatcraft_import::svg::import_svg(bytes, fonts).unwrap();
+    assert!(read.paths == *o.geometry, "{what}: other paths");
+    assert_eq!(read.page_frame_mm, o.frame, "{what}");
+}
+
+#[test]
+fn a_text_read_back_line_by_line_is_the_whole_file_read_back() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let mut lines = vec!["Hello", "wide world of letters", "Hello", "", "e", "Hello"];
+    let words = |l: &[&str]| l.join("\n");
+    let id = text(
+        &mut s,
+        &words(&lines),
+        json!({ "align": "centre", "size_mm": 8.0 }),
+    );
+    reads_back_whole(&s, id, "new");
+    // A line that is not the widest: the page stays.
+    lines[4] = "ex";
+    set(&mut s, id, json!({ "text": words(&lines) }));
+    reads_back_whole(&s, id, "a key");
+    // The widest line: a new page.
+    lines[1] = "wide world of letters!";
+    set(&mut s, id, json!({ "text": words(&lines) }));
+    reads_back_whole(&s, id, "the widest");
+    // Lines added and taken away, and back to earlier words.
+    lines.push("Hello");
+    set(&mut s, id, json!({ "text": words(&lines) }));
+    reads_back_whole(&s, id, "a line more");
+    lines.remove(0);
+    set(&mut s, id, json!({ "text": words(&lines) }));
+    reads_back_whole(&s, id, "a line less");
+    set(
+        &mut s,
+        id,
+        json!({ "text": "Hello\nwide world of letters" }),
+    );
+    reads_back_whole(&s, id, "back");
+    for p in [
+        json!({ "align": "right" }),
+        json!({ "line_spacing": 1.5 }),
+        json!({ "draw": "centre_line" }),
+        json!({ "letter_spacing_mm": 0.5 }),
+    ] {
+        set(&mut s, id, p.clone());
+        reads_back_whole(&s, id, &p.to_string());
+    }
+    // A second text with the same words, elsewhere.
+    let other = text(
+        &mut s,
+        "Hello\nwide world of letters",
+        json!({ "align": "centre" }),
+    );
+    reads_back_whole(&s, other, "a second text");
+    // Saved and opened again: the same.
+    let path = d.out.path().join("lines.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    let before = s.doc().document.get(ObjectId(id)).unwrap().clone();
+    run(&mut s, "project.open", json!({ "path": path }));
+    let after = s.doc().document.get(ObjectId(id)).unwrap();
+    assert!(*after.geometry == *before.geometry);
+    assert_eq!(after.frame, before.frame);
+}
+
 #[test]
 fn a_key_on_a_2000_character_text_fits_in_a_frame() {
     // 40 lines of about 48 characters, as long as a text gets, large and
@@ -1037,9 +1109,10 @@ fn a_key_on_a_2000_character_text_fits_in_a_frame() {
         fastest = fastest.min(start.elapsed());
     }
     eprintln!("one key on 2000 characters: {fastest:?}");
-    // A frame is 16 ms. Test builds run the libraries optimised, so they
-    // are about as fast; the margin is for a busy machine.
-    let limit = if cfg!(debug_assertions) { 50 } else { 16 };
+    // About 2 ms here, debug or release (test builds run the libraries
+    // optimised); 27 ms while every key wrote and read the whole file. A
+    // frame is 16 ms; the margin is for a busy or slower machine.
+    let limit = if cfg!(debug_assertions) { 16 } else { 8 };
     assert!(fastest.as_millis() <= limit, "{fastest:?}");
 }
 

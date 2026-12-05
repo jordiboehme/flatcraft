@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use flatcraft_core::document::{CutMode, Object, Source, StrokeMode};
-use flatcraft_core::geometry::bounds;
+use flatcraft_core::geometry::{CutPath, bounds};
 use flatcraft_core::text::{Align, Draw, Text, Trim};
 use flatcraft_import::text::layout::{
     Layout, Settings, cap_units, glyph_outline, layout, pitch, placed_outline,
@@ -19,7 +19,9 @@ use i_overlay::core::overlay_rule::OverlayRule;
 use kurbo::{BezPath, PathEl, Point, Rect, Vec2};
 
 use super::centre::{GlyphLine, centre_line};
-use super::{Built, SOURCE_NAME, anchor_on_mat, svg};
+use super::{
+    Built, SOURCE_NAME, SVG_END, UNREADABLE, anchor_on_mat, push_lines, push_rings, svg, svg_header,
+};
 use crate::cutgeom::Contour;
 use crate::offset::overlay;
 
@@ -40,12 +42,14 @@ const MARGIN_MM: f64 = 1.0;
 /// line, Object outlines for Outline.
 pub fn build(o: &mut Object, mut t: Text, face: &Face) -> Result<Built, String> {
     let single_line = face_is_single_line(face);
-    let (rings, lines, missing_chars, wide_letters) = text_paths(face, &t, single_line);
+    let (shapes, missing_chars, wide_letters) = text_lines(face, &t, single_line);
     let built = Built {
         missing_chars,
         wide_letters,
         single_line,
-        has_paths: !rings.is_empty() || !lines.is_empty(),
+        has_paths: shapes
+            .iter()
+            .any(|(l, _)| !l.rings.is_empty() || !l.lines.is_empty()),
     };
     t.missing_chars = built.missing_chars.clone();
     t.wide_letters = built.wide_letters;
@@ -56,7 +60,7 @@ pub fn build(o: &mut Object, mut t: Text, face: &Face) -> Result<Built, String> 
             Draw::Outline => CutMode::ObjectOutlines,
         };
     }
-    place(o, t, rings, lines)?;
+    place_lines(o, t, &shapes)?;
     Ok(built)
 }
 
@@ -66,15 +70,81 @@ pub fn build(o: &mut Object, mut t: Text, face: &Face) -> Result<Built, String> 
 /// stays where it was on the mat.
 pub(crate) fn place(
     o: &mut Object,
-    mut t: Text,
+    t: Text,
     mut rings: Vec<Contour>,
     mut lines: Vec<Contour>,
 ) -> Result<(), String> {
-    let anchor = anchor_on_mat(o);
-    // The page starts 1 mm above and left of the ink; the layout's 0,0
-    // sits at `-origin` on it.
-    let ink = ink_box(&rings, &lines);
-    let (origin, page) = match ink {
+    let (origin, page) = page_around(ink_box(rings.iter().chain(&lines).flatten().copied()));
+    for ring in rings.iter_mut().chain(lines.iter_mut()) {
+        for p in ring.iter_mut() {
+            *p = [p[0] - origin.x, p[1] - origin.y];
+        }
+    }
+    let bytes: Arc<[u8]> = Arc::from(svg(&rings, &lines, page).into_bytes());
+    let read = read_back(&bytes)?;
+    finish(o, t, origin, bytes, read.1, read.0)
+}
+
+/// [`place`] for the lines of a text, each at its baseline `dy` below the
+/// first. Each line keeps its part of `text.svg` and that part read back,
+/// while the page stays the same, so a key reads back only the lines it
+/// changed. Reading a part on its own gives the same paths as reading the
+/// whole file: each path is read on its own, against the page.
+fn place_lines(o: &mut Object, t: Text, shapes: &[Line]) -> Result<(), String> {
+    let ink = ink_box(shapes.iter().flat_map(|(l, dy)| {
+        l.rings
+            .iter()
+            .chain(&l.lines)
+            .flatten()
+            .map(move |p| [p[0], p[1] + dy])
+    }));
+    if ink.is_none() {
+        return place(o, t, Vec::new(), Vec::new());
+    }
+    let (origin, page) = page_around(ink);
+    let header = svg_header(page);
+    let parts = shapes
+        .iter()
+        .map(|(l, dy)| l.placed(origin, *dy, &header))
+        .collect::<Result<Vec<_>, _>>()?;
+    let size = parts
+        .iter()
+        .map(|p| p.rings_svg.len() + p.lines_svg.len())
+        .sum::<usize>();
+    let mut text = String::with_capacity(header.len() + size + SVG_END.len());
+    text.push_str(&header);
+    for p in &parts {
+        text.push_str(&p.rings_svg);
+    }
+    for p in &parts {
+        text.push_str(&p.lines_svg);
+    }
+    text.push_str(SVG_END);
+    let mut paths = Vec::new();
+    for p in &parts {
+        paths.extend(p.rings.iter().cloned());
+    }
+    for p in &parts {
+        paths.extend(p.lines.iter().cloned());
+    }
+    let frame = parts
+        .iter()
+        .find_map(|p| p.frame)
+        .ok_or_else(|| UNREADABLE.to_string())?;
+    finish(
+        o,
+        t,
+        origin,
+        Arc::from(text.into_bytes()),
+        Arc::new(paths),
+        frame,
+    )
+}
+
+/// Where the layout's 0,0 sits on a page 1 mm around `ink` (its
+/// negative), and the page; a 1 mm page without ink.
+fn page_around(ink: Option<Rect>) -> (Vec2, Rect) {
+    match ink {
         Some(b) => (
             Vec2::new(b.x0 - MARGIN_MM, b.y0 - MARGIN_MM),
             Rect::new(
@@ -85,30 +155,46 @@ pub(crate) fn place(
             ),
         ),
         None => (Vec2::ZERO, Rect::new(0.0, 0.0, 1.0, 1.0)),
-    };
-    for ring in rings.iter_mut().chain(lines.iter_mut()) {
-        for p in ring.iter_mut() {
-            *p = [p[0] - origin.x, p[1] - origin.y];
-        }
     }
-    let bytes: Arc<[u8]> = Arc::from(svg(&rings, &lines, page).into_bytes());
+}
+
+/// The page frame and paths of the `text.svg` bytes, read as an open
+/// reads them.
+fn read_back(bytes: &[u8]) -> Result<(Rect, Arc<Vec<CutPath>>), String> {
     let source = Source::Svg {
         name: SOURCE_NAME.into(),
-        bytes: bytes.clone(),
+        bytes: Arc::from(Vec::new()),
     };
-    let read = crate::commands::sources::rebuild(&source, &bytes, 0.0)
+    let read = crate::commands::sources::rebuild(&source, bytes, 0.0)
         .map_err(|e| format!("the outlines of the text could not be read back: {e}"))?;
+    Ok((read.frame, read.paths))
+}
 
+/// Stores the read-back `paths` and `frame` and the source `bytes` in `o`
+/// with `t`, its layout's 0,0 at `-origin` on the page, and keeps the
+/// alignment point of the first baseline where it was on the mat.
+fn finish(
+    o: &mut Object,
+    mut t: Text,
+    origin: Vec2,
+    bytes: Arc<[u8]>,
+    paths: Arc<Vec<CutPath>>,
+    frame: Rect,
+) -> Result<(), String> {
+    let anchor = anchor_on_mat(o);
     t.baseline = [-origin.x, -origin.y];
     debug_assert!(t.check().is_ok(), "{:?}", t.check());
 
-    o.source = source;
+    o.source = Source::Svg {
+        name: SOURCE_NAME.into(),
+        bytes,
+    };
     // The paths of `text.svg` are strokes only so the importer keeps open
     // lines: each is cut once along its middle, never as a stroke outline.
     o.cut.strokes = StrokeMode::CentreLine;
     o.cut.auto_threshold_mm = None;
-    let local_bounds = bounds(&read.paths).unwrap_or(Rect::ZERO);
-    o.share_geometry_anchored(read.paths, local_bounds, read.frame);
+    let local_bounds = bounds(&paths).unwrap_or(Rect::ZERO);
+    o.share_geometry_anchored(paths, local_bounds, frame);
     o.text = Some(t);
     let moved = anchor - anchor_on_mat(o);
     o.transform.center_mm += moved;
@@ -129,36 +215,31 @@ pub(crate) fn face_is_single_line(face: &Face) -> bool {
     answer
 }
 
-/// The rings and open lines of every line of `t`, in the layout's mm, the
-/// characters the font has no letter for, each once, in order of first
-/// use, and how many letters are too bold for a centre line. Each line is laid out on its own (as the whole text would lay it
-/// out: lines never touch each other's shaping) and placed at its
-/// baseline.
-fn text_paths(
-    face: &Face,
-    t: &Text,
-    single_line: bool,
-) -> (Vec<Contour>, Vec<Contour>, Vec<char>, u32) {
+/// Every line of `t` laid out, with its baseline's distance below the
+/// first, in the layout's mm; the characters the font has no letter for,
+/// each once, in order of first use; and how many letters are too bold
+/// for a centre line. Each line is laid out on its own (as the whole text
+/// would lay it out: lines never touch each other's shaping).
+fn text_lines(face: &Face, t: &Text, single_line: bool) -> (Vec<Line>, Vec<char>, u32) {
     let pitch = pitch(face, t.size_mm, t.line_spacing);
-    let mut rings = Vec::new();
-    let mut lines = Vec::new();
+    let mut shapes = Vec::new();
     let mut missing: Vec<char> = Vec::new();
     let mut wide = 0;
     for (index, words) in t.string.split('\n').enumerate() {
         let shaped = shaped_line(face, t, words, single_line);
-        let dy = index as f64 * pitch;
-        let down = |c: &Contour| c.iter().map(|p| [p[0], p[1] + dy]).collect::<Contour>();
-        rings.extend(shaped.rings.iter().map(down));
-        lines.extend(shaped.lines.iter().map(down));
         wide += shaped.wide;
         for c in &shaped.missing {
             if !missing.contains(c) {
                 missing.push(*c);
             }
         }
+        shapes.push((shaped, index as f64 * pitch));
     }
-    (rings, lines, missing, wide)
+    (shapes, missing, wide)
 }
+
+/// A line of a text and its baseline's distance below the first, mm.
+type Line = (Rc<LineShape>, f64);
 
 /// One line laid out on its own, its baseline at y = 0.
 struct LineShape {
@@ -168,6 +249,79 @@ struct LineShape {
     missing: Vec<char>,
     /// Letters too bold for a centre line, drawn around their edge.
     wide: u32,
+    /// This line's parts of `text.svg`, read back, by where it was placed.
+    placed: RefCell<Placements>,
+}
+
+/// Where a line's placements were made: the page's 0,0 in the layout and
+/// the start of `text.svg` (it names the page's size). Each placement is
+/// kept by the line's baseline (the same words can be on several lines).
+#[derive(Default)]
+struct Placements {
+    origin: [u64; 2],
+    header: String,
+    by_baseline: HashMap<u64, Rc<Placed>>,
+}
+
+/// A line's part of `text.svg`: its rings and its lines, written and read
+/// back.
+struct Placed {
+    rings_svg: String,
+    lines_svg: String,
+    rings: Vec<CutPath>,
+    lines: Vec<CutPath>,
+    /// The page as read back; `None` when the line has no paths.
+    frame: Option<Rect>,
+}
+
+impl LineShape {
+    /// This line with its baseline `dy` below the first, its layout's 0,0
+    /// at `-origin` on the page that `text.svg` starts with `header`: from
+    /// the last placement on the same page, else written and read back
+    /// now.
+    fn placed(&self, origin: Vec2, dy: f64, header: &str) -> Result<Rc<Placed>, String> {
+        let at = [origin.x.to_bits(), origin.y.to_bits()];
+        let mut cache = self.placed.borrow_mut();
+        if cache.origin != at || cache.header != header {
+            *cache = Placements {
+                origin: at,
+                header: header.to_owned(),
+                by_baseline: HashMap::new(),
+            };
+        }
+        if let Some(found) = cache.by_baseline.get(&dy.to_bits()) {
+            return Ok(found.clone());
+        }
+        let on_page = |c: &Contour| -> Contour {
+            c.iter()
+                .map(|p| [p[0] - origin.x, (p[1] + dy) - origin.y])
+                .collect()
+        };
+        let rings: Vec<Contour> = self.rings.iter().map(on_page).collect();
+        let lines: Vec<Contour> = self.lines.iter().map(on_page).collect();
+        let (mut rings_svg, mut lines_svg) = (String::new(), String::new());
+        push_rings(&mut rings_svg, &rings);
+        push_lines(&mut lines_svg, &lines);
+        let mut frame = None;
+        let mut read = |part: &str| -> Result<Vec<CutPath>, String> {
+            if part.is_empty() {
+                return Ok(Vec::new());
+            }
+            let (page, paths) = read_back(format!("{header}{part}{SVG_END}").as_bytes())?;
+            frame = Some(page);
+            Ok(paths.as_ref().clone())
+        };
+        let (rings, lines) = (read(&rings_svg)?, read(&lines_svg)?);
+        let placed = Rc::new(Placed {
+            rings_svg,
+            lines_svg,
+            rings,
+            lines,
+            frame,
+        });
+        cache.by_baseline.insert(dy.to_bits(), placed.clone());
+        Ok(placed)
+    }
 }
 
 /// What a line's shape depends on.
@@ -298,6 +452,7 @@ fn shaped_line(face: &Face, t: &Text, words: &str, single_line: bool) -> Rc<Line
         lines,
         missing: l.missing,
         wide,
+        placed: RefCell::default(),
     });
     LINES.with(|c| c.borrow_mut().put(key, shape.clone()));
     shape
@@ -426,12 +581,9 @@ fn flatten(path: &kurbo::BezPath, out: &mut Vec<Contour>) {
     finish(&mut c, out);
 }
 
-/// The box of every point of `rings` and `lines`.
-fn ink_box(rings: &[Contour], lines: &[Contour]) -> Option<Rect> {
-    rings
-        .iter()
-        .chain(lines)
-        .flatten()
+/// The box of the `points`.
+fn ink_box(points: impl Iterator<Item = [f64; 2]>) -> Option<Rect> {
+    points
         .map(|p| Rect::from_points(Point::new(p[0], p[1]), Point::new(p[0], p[1])))
         .reduce(|a, b| a.union(b))
 }
