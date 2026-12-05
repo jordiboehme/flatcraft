@@ -862,3 +862,30 @@ fn a_pasted_text_keeps_the_last_text_settings_as_they_were() {
     assert_eq!(n.size_mm, 40.0);
     assert_eq!(n.letter_spacing_mm, 20.0);
 }
+
+#[test]
+fn characters_the_font_lacks_come_back() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let out = paste_text(&mut s, "Hiשלום", json!({}));
+    assert_eq!(out["missing_chars"], json!(["ש", "ל", "ו", "ם"]), "{out}");
+    assert_eq!(text_of(&s, id_of(&out)).string, "Hiשלום");
+    // With every character there, the reply has no list.
+    let out = paste_text(&mut s, "Hi", json!({}));
+    assert!(out.get("missing_chars").is_none(), "{out}");
+}
+
+#[test]
+fn words_with_no_letter_in_the_font_are_refused() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let before = undo_len(&s);
+    match try_paste_text(&mut s, "שלום", json!({})) {
+        Err(CommandError::Refused(m)) => {
+            assert_eq!(m, "None of these characters is in IBM Plex Sans SemiBold.")
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(undo_len(&s), before);
+    assert!(s.doc().document.objects.is_empty());
+}
