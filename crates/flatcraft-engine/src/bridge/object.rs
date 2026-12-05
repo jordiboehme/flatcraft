@@ -214,7 +214,10 @@ mod tests {
     fn free_names_skip_taken_ones() {
         let mut doc = Document::new(JobSettings::single("cameo2", "cardstock", "a4"));
         assert_eq!(free_name(&doc), "Bridge 1");
-        super::super::testing::add(&mut doc, &[[0.0, 0.0], [5.0, 0.0]], 2.0);
+        let id = doc.take_id();
+        let name = free_name(&doc);
+        doc.objects
+            .push(new_object(id, name, &[[0.0, 0.0], [5.0, 0.0]], 2.0));
         assert_eq!(free_name(&doc), "Bridge 2");
     }
 }

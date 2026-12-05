@@ -5,13 +5,16 @@ mod common;
 
 use std::sync::Arc;
 
-use common::{dirs, import_svg, run, session};
+use common::{dirs, import_svg, run, session, text_session};
 use flatcraft_core::document::ObjectId;
+use flatcraft_core::project::Archive;
 use flatcraft_engine::Session;
 use flatcraft_engine::bridge::span::{self, Status};
+use flatcraft_engine::commands::bridge::{NOT_A_BRIDGE, POINTS_FOR_ONE};
 use flatcraft_engine::cutgeom::{CutGeometry, CutPiece};
-use kurbo::{BezPath, PathEl, Point, Shape};
-use serde_json::json;
+use flatcraft_engine::session::{CommandError, Origin};
+use kurbo::{BezPath, PathEl, Point, Rect, Shape};
+use serde_json::{Value, json};
 
 /// An O, 20 mm wide: a 4 mm stroke round a 12 mm counter, one even-odd
 /// path of two circles.
@@ -44,7 +47,57 @@ fn o_ring(s: &mut Session, keep: &str) -> u64 {
 }
 
 fn add_bridge(s: &mut Session, points: &[[f64; 2]], width: f64) -> u64 {
-    flatcraft_engine::bridge::testing::add(&mut s.doc_mut().document, points, width).0
+    run(
+        s,
+        "object.add_bridge",
+        json!({ "points_mm": points, "width_mm": width }),
+    )["id"]
+        .as_u64()
+        .unwrap()
+}
+
+/// The error of `id` run as the person; panics when it runs.
+fn fails(s: &mut Session, id: &str, params: Value) -> CommandError {
+    match s.execute(id, params, Origin::User) {
+        Ok(v) => panic!("{id} was not refused: {v}"),
+        Err(e) => e,
+    }
+}
+
+/// The text of a refusal; panics on any other error.
+fn refused(e: CommandError) -> String {
+    match e {
+        CommandError::Refused(why) => why,
+        e => panic!("not a refusal: {e:?}"),
+    }
+}
+
+fn undo_len(s: &Session) -> usize {
+    s.doc().undo.undo_len()
+}
+
+/// The `document.state` entry of object `id`.
+fn state_of(s: &mut Session, id: u64) -> Value {
+    let st = run(s, "document.state", json!({}));
+    st["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"] == id)
+        .cloned()
+        .unwrap_or_else(|| panic!("no object {id} in {st}"))
+}
+
+/// The placed points of bridge `id`, mat mm.
+fn placed(s: &Session, id: u64) -> Vec<[f64; 2]> {
+    flatcraft_engine::bridge::object::placed_points(s.doc().document.get(ObjectId(id)).unwrap())
+}
+
+fn same_points(a: &[[f64; 2]], b: &[[f64; 2]], tol: f64) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .all(|(p, q)| (p[0] - q[0]).abs() <= tol && (p[1] - q[1]).abs() <= tol)
 }
 
 fn cut(s: &Session) -> Arc<CutGeometry> {
@@ -692,4 +745,308 @@ fn a_weld_inside_a_stencil_does_not_hold_the_stencil() {
         vec![ObjectId(a), ObjectId(b2)],
         "the frame {frame} is no host"
     );
+}
+
+/// The width of the gap a bridge across the left side of the O at 50,50
+/// leaves in its one ring: twice the distance from y = 60 of the ring's
+/// points on the left half.
+fn left_gap(c: &CutGeometry, o: u64) -> f64 {
+    let rings = flattened(c.pieces(ObjectId(o)));
+    assert_eq!(rings.len(), 1, "a C");
+    2.0 * rings[0]
+        .iter()
+        .filter(|p| p.x < 57.0)
+        .map(|p| (p.y - 60.0).abs())
+        .fold(f64::INFINITY, f64::min)
+}
+
+#[test]
+fn add_bridge_returns_its_hosts_and_spans() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let undo = undo_len(&s);
+    let r = run(
+        &mut s,
+        "object.add_bridge",
+        json!({ "points_mm": [[46.0, 60.0], [56.0, 60.0]] }),
+    );
+    let b = r["id"].as_u64().unwrap();
+    assert_eq!(r["hosts"], json!([o]), "{r}");
+    assert_eq!(r["spans_used"], 1, "{r}");
+    let selected: Vec<u64> = s.doc().selection.iter().map(|i| i.0).collect();
+    assert_eq!(selected, vec![b]);
+    assert_eq!(undo_len(&s), undo + 1, "one undo step");
+    let o2 = s.doc().document.get(ObjectId(b)).unwrap().clone();
+    assert_eq!(o2.name, "Bridge 1");
+    assert_eq!(o2.bridge.unwrap().hosts, vec![ObjectId(o)]);
+}
+
+#[test]
+fn add_bridge_refuses_bad_values() {
+    let d = dirs();
+    let mut s = session(&d);
+    o_ring(&mut s, "stencil");
+    let undo = undo_len(&s);
+    let n = s.doc().document.objects.len();
+    let line = |k: usize| -> Vec<[f64; 2]> { (0..k).map(|i| [40.0 + i as f64, 60.0]).collect() };
+    for params in [
+        json!({ "points_mm": line(1) }),
+        json!({ "points_mm": line(33) }),
+        json!({ "points_mm": line(2), "width_mm": 0.4 }),
+        json!({ "points_mm": line(2), "width_mm": 21.0 }),
+    ] {
+        let e = fails(&mut s, "object.add_bridge", params.clone());
+        assert!(
+            matches!(e, CommandError::InvalidParams(_)),
+            "{params}: {e:?}"
+        );
+    }
+    assert_eq!(s.doc().document.objects.len(), n);
+    assert_eq!(undo_len(&s), undo);
+}
+
+#[test]
+fn document_state_lists_a_bridge() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let points = [[46.0, 60.0], [56.0, 60.0]];
+    let b = add_bridge(&mut s, &points, 2.0);
+    let v = state_of(&mut s, b);
+    assert_eq!(v["kind"], "bridge", "{v}");
+    let br = &v["bridge"];
+    let got: Vec<[f64; 2]> = serde_json::from_value(br["points_mm"].clone()).unwrap();
+    assert!(same_points(&got, &points, 1e-9), "{br}");
+    assert_eq!(br["width_mm"], 2.0);
+    assert_eq!(br["auto"], false);
+    assert_eq!(br["hosts"], json!([o]));
+    assert_eq!(br["spans_used"], 1);
+    assert_eq!(br["status"], "holds");
+}
+
+#[test]
+fn a_width_change_alone_is_one_step_and_rebuilds_the_cut() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let b = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 2.0);
+    let first = cut(&s);
+    assert!((left_gap(&first, o) - 2.0).abs() <= 0.05);
+    let undo = undo_len(&s);
+    run(
+        &mut s,
+        "object.set_bridge",
+        json!({ "ids": [b], "width_mm": 4.0 }),
+    );
+    assert_eq!(undo_len(&s), undo + 1, "one undo step");
+    let wide = cut(&s);
+    assert!(!Arc::ptr_eq(&first, &wide));
+    let gap = left_gap(&wide, o);
+    assert!((gap - 4.0).abs() <= 0.05, "{gap}");
+    run(&mut s, "edit.undo", json!({}));
+    let back = cut(&s);
+    assert!(!Arc::ptr_eq(&wide, &back));
+    let gap = left_gap(&back, o);
+    assert!((gap - 2.0).abs() <= 0.05, "{gap}");
+}
+
+#[test]
+fn set_bridge_refuses_what_is_not_a_bridge() {
+    let d = dirs();
+    let mut s = session(&d);
+    let sq = place(&mut s, SQUARE, 100.0, 100.0, "pieces");
+    let e = fails(
+        &mut s,
+        "object.set_bridge",
+        json!({ "ids": [sq], "width_mm": 3.0 }),
+    );
+    assert_eq!(refused(e), NOT_A_BRIDGE);
+    let a = add_bridge(&mut s, &[[10.0, 10.0], [20.0, 10.0]], 2.0);
+    let b = add_bridge(&mut s, &[[10.0, 30.0], [20.0, 30.0]], 2.0);
+    let undo = undo_len(&s);
+    let e = fails(
+        &mut s,
+        "object.set_bridge",
+        json!({ "ids": [a, b], "points_mm": [[0.0, 0.0], [5.0, 0.0]] }),
+    );
+    assert_eq!(refused(e), POINTS_FOR_ONE);
+    let e = fails(
+        &mut s,
+        "object.set_bridge",
+        json!({ "ids": [a], "width_mm": 25.0 }),
+    );
+    assert!(matches!(e, CommandError::InvalidParams(_)), "{e:?}");
+    assert_eq!(undo_len(&s), undo);
+}
+
+#[test]
+fn linked_bridges_share_their_width() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o1 = o_ring(&mut s, "stencil");
+    let o2 = place(&mut s, O_RING, 100.0, 50.0, "stencil");
+    let b = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 2.0);
+    let r = run(
+        &mut s,
+        "object.copies",
+        json!({ "id": b, "count": 1, "linked": true }),
+    );
+    let c = r["ids"]
+        .as_array()
+        .and_then(|a| a.iter().filter_map(Value::as_u64).find(|id| *id != b))
+        .unwrap_or_else(|| panic!("a copy: {r}"));
+    // Across the left side of the second O.
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [c], "x_mm": 95.0, "y_mm": 59.0 }),
+    );
+    run(
+        &mut s,
+        "object.set_bridge",
+        json!({ "ids": [c], "width_mm": 2.0 }),
+    );
+    let at = (placed(&s, b), placed(&s, c));
+    run(
+        &mut s,
+        "object.set_bridge",
+        json!({ "ids": [c], "width_mm": 3.0 }),
+    );
+    let doc = &s.doc().document;
+    let (ob, oc) = (doc.get(ObjectId(b)).unwrap(), doc.get(ObjectId(c)).unwrap());
+    assert!(ob.shares_with(oc), "still linked");
+    let (bb, bc) = (ob.bridge.as_ref().unwrap(), oc.bridge.as_ref().unwrap());
+    assert_eq!((bb.width_mm, bc.width_mm), (3.0, 3.0));
+    assert_eq!(bb.hosts, vec![ObjectId(o1)]);
+    assert_eq!(bc.hosts, vec![ObjectId(o2)]);
+    assert!(!bb.auto && !bc.auto);
+    assert!(same_points(&placed(&s, b), &at.0, 1e-9), "b stays");
+    assert!(same_points(&placed(&s, c), &at.1, 1e-9), "c stays");
+}
+
+#[test]
+fn a_bridge_survives_save_and_open() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let b = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 3.0);
+    let before = s.doc().document.get(ObjectId(b)).unwrap().clone();
+    let path = d.out.path().join("b.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    let mut s2 = session(&d);
+    let r = run(&mut s2, "project.open", json!({ "path": path }));
+    assert_eq!(r["warnings"], json!([]), "{r}");
+    let after = s2.doc().document.get(ObjectId(b)).unwrap().clone();
+    let (x, y) = (before.bridge.unwrap(), after.bridge.clone().unwrap());
+    assert_eq!(x.points_mm, y.points_mm);
+    assert_eq!((x.width_mm, x.auto), (y.width_mm, y.auto));
+    assert_eq!(y.hosts, vec![ObjectId(o)]);
+    assert!(same_points(&placed(&s, b), &placed(&s2, b), 1e-9));
+    assert_eq!(spans_used(&s2, b), 1);
+    assert_eq!(after.geometry.len(), 1);
+    assert!(!is_closed(&after.geometry[0].path), "the centre line");
+}
+
+#[test]
+fn linked_bridges_stay_linked_after_save_and_open() {
+    let d = dirs();
+    let mut s = session(&d);
+    o_ring(&mut s, "stencil");
+    let b = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 2.0);
+    let r = run(
+        &mut s,
+        "object.copies",
+        json!({ "id": b, "count": 1, "linked": true }),
+    );
+    let c = r["ids"]
+        .as_array()
+        .and_then(|a| a.iter().filter_map(Value::as_u64).find(|id| *id != b))
+        .unwrap();
+    let path = d.out.path().join("l.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    let mut s2 = session(&d);
+    let r = run(&mut s2, "project.open", json!({ "path": path }));
+    assert_eq!(r["warnings"], json!([]), "{r}");
+    let doc = &s2.doc().document;
+    let (ob, oc) = (doc.get(ObjectId(b)).unwrap(), doc.get(ObjectId(c)).unwrap());
+    assert!(ob.shares_with(oc));
+    assert!(ob.link_group.is_some() && ob.link_group == oc.link_group);
+    assert!(same_points(&placed(&s, c), &placed(&s2, c), 1e-9));
+}
+
+#[test]
+fn a_stencil_text_is_held_by_bridges() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let t = run(
+        &mut s,
+        "object.text",
+        json!({ "text": "BOOK", "at": { "x": 20.0, "y": 60.0 }, "size_mm": 20.0 }),
+    )["id"]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut s,
+        "object.set_keep",
+        json!({ "ids": [t], "keep": "stencil" }),
+    );
+    let boxes: Vec<Rect> = cut(&s)
+        .pieces(ObjectId(t))
+        .iter()
+        .map(|p| p.path.bounding_box())
+        .collect();
+    // A counter is a ring inside another; its letter is the smallest such.
+    let inside =
+        |a: &Rect, b: &Rect| a != b && b.x0 <= a.x0 && b.y0 <= a.y0 && b.x1 >= a.x1 && b.y1 >= a.y1;
+    let counters: Vec<(Rect, Rect)> = boxes
+        .iter()
+        .filter_map(|c| {
+            let letter = boxes
+                .iter()
+                .filter(|l| inside(c, l))
+                .min_by(|a, b| a.area().total_cmp(&b.area()))?;
+            Some((*c, *letter))
+        })
+        .collect();
+    assert_eq!(counters.len(), 4, "B has two, each O one: {boxes:?}");
+    // From the middle of each counter left, out of its letter.
+    let bridges: Vec<u64> = counters
+        .iter()
+        .map(|(c, l)| {
+            let y = c.center().y;
+            add_bridge(&mut s, &[[c.center().x, y], [l.x0 - 0.3, y]], 1.0)
+        })
+        .collect();
+    let c = cut(&s);
+    for b in bridges {
+        assert_eq!(layer(&c).spans_used(ObjectId(b)), 1, "bridge {b}");
+        assert_eq!(layer(&c).hosts_of(ObjectId(b)), vec![ObjectId(t)]);
+    }
+}
+
+#[test]
+fn a_damaged_bridge_is_removed_on_open() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let b = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 2.0);
+    let path = d.out.path().join("d.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    let mut archive = Archive::read(&path).unwrap();
+    let objects = archive.project["objects"].as_array_mut().unwrap();
+    let k = objects.iter().position(|v| v["id"] == b).unwrap();
+    objects[k]["bridge"]["width_mm"] = json!(0.1);
+    let p2 = d.out.path().join("d2.flatcraft");
+    archive.write(&p2).unwrap();
+    let mut s2 = session(&d);
+    let r = run(&mut s2, "project.open", json!({ "path": p2 }));
+    let warnings = r["warnings"].to_string();
+    assert!(
+        warnings.contains("'Bridge 1' was damaged and was removed."),
+        "{r}"
+    );
+    let doc = &s2.doc().document;
+    assert!(doc.get(ObjectId(b)).is_none());
+    assert!(doc.get(ObjectId(o)).is_some());
 }

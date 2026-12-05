@@ -2,6 +2,8 @@
 //! moves, transforms, arrange and the weed box per object, while every
 //! member keeps its own geometry and place.
 
+mod common;
+
 use flatcraft_core::document::ObjectId;
 use flatcraft_device::ProfileStore;
 use flatcraft_engine::job;
@@ -767,61 +769,6 @@ fn rotate_and_mirror_apply_once_to_linked_copies_in_groups() {
     }
 }
 
-/// A minimal call of each registry command that takes object ids, for
-/// `id`. Every command with an `ids`, `id` or `follow` parameter must be
-/// listed (the test fails for one that is not).
-fn id_call(cmd: &str, id: u64) -> Option<Value> {
-    Some(match cmd {
-        "object.select"
-        | "object.delete"
-        | "object.duplicate"
-        | "object.copy"
-        | "object.cut"
-        | "object.link"
-        | "object.unlink_copies"
-        | "object.group"
-        | "object.ungroup"
-        | "object.move_to_group"
-        | "document.check"
-        | "object.reload"
-        | "object.unlink"
-        | "object.detach_offset"
-        | "object.text_to_paths"
-        | "job.send"
-        | "job.put_back"
-        | "arrange.auto"
-        | "object.place_beside"
-        | "group.auto_arrange" => json!({ "ids": [id] }),
-        "object.reorder" => json!({ "ids": [id], "to": "front" }),
-        "object.break_apart" => json!({ "ids": [id] }),
-        "object.set_visible" => json!({ "ids": [id], "visible": true }),
-        "object.set_cut" => json!({ "ids": [id], "cut": true }),
-        "object.rename" => json!({ "id": id, "name": "x" }),
-        "group.auto_copy" => {
-            json!({ "id": id, "frame": { "x": 0.0, "y": 100.0, "w": 100.0, "h": 50.0 } })
-        }
-        "object.copies" => json!({ "id": id, "count": 1 }),
-        "object.circular_copies" => json!({ "ids": [id], "count": 2 }),
-        "object.move" => json!({ "ids": [id], "dx_mm": 1.0 }),
-        "object.scale" => json!({ "ids": [id], "factor": 1.5 }),
-        "object.rotate" => json!({ "ids": [id], "degrees": 10.0 }),
-        "object.mirror" => json!({ "ids": [id], "axis": "horizontal", "mirrored": true }),
-        "object.set_cut_options" => json!({ "ids": [id], "mode": "all_lines" }),
-        "object.set_keep" => json!({ "ids": [id], "keep": "stencil" }),
-        // A point on the sheet, away from every object of the test.
-        "object.keep_at" => json!({ "ids": [id], "points": [{ "x_mm": 150.0, "y_mm": 150.0 }] }),
-        "object.offset" => json!({ "ids": [id], "distance_mm": 2.0 }),
-        "arrange.align" => json!({ "ids": [id], "mode": "left" }),
-        "arrange.distribute" => json!({ "ids": [id], "axis": "horizontal" }),
-        "document.export" => return None,
-        // One object by nature (see `one_object_commands`).
-        "object.retrace" | "object.relink" | "object.set_test_pattern" | "object.set_offset" => {
-            return None;
-        }
-        _ => return None,
-    })
-}
-
 #[test]
 fn every_command_that_takes_object_ids_takes_a_group_id() {
     let one_object = [
@@ -857,8 +804,8 @@ fn every_command_that_takes_object_ids_takes_a_group_id() {
         let b = rect(&mut s, "b", 30.0, 10.0, 10.0, 10.0);
         let c3 = rect(&mut s, "c", 50.0, 10.0, 10.0, 10.0);
         let g = group(&mut s, &[a, b]);
-        let params =
-            id_call(c.id(), g).unwrap_or_else(|| panic!("{} takes ids: add it to id_call", c.id()));
+        let params = common::id_call(c.id(), g)
+            .unwrap_or_else(|| panic!("{} takes ids: add it to id_call", c.id()));
         let params = if c.id() == "arrange.distribute" {
             json!({ "ids": [g, c3, rect(&mut s, "e", 90.0, 10.0, 10.0, 10.0)], "axis": "horizontal" })
         } else if c.id() == "object.group" {

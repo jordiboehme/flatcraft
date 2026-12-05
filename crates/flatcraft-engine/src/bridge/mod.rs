@@ -74,19 +74,3 @@ pub fn placed_points_of(o: &JobObject) -> Vec<[f64; 2]> {
         })
         .collect()
 }
-
-/// Making bridges before there is a command for it.
-#[doc(hidden)]
-pub mod testing {
-    use flatcraft_core::document::{Document, ObjectId};
-
-    /// Adds a bridge through `points` (mat mm), `width` mm wide, in front
-    /// of every object, and returns its id.
-    pub fn add(doc: &mut Document, points: &[[f64; 2]], width: f64) -> ObjectId {
-        let name = super::object::free_name(doc);
-        let id = doc.take_id();
-        doc.objects
-            .push(super::object::new_object(id, name, points, width));
-        id
-    }
-}

@@ -956,7 +956,9 @@ pub(crate) mod tests {
         assert!(NEAR_OBJECTS.with(|n| n.get()) <= 3);
         assert_eq!(spans.iter().filter(|s| s.used).count(), 1);
         // The whole layer, from a cut that already holds every letter.
-        let b = crate::bridge::testing::add(&mut d, &[[47.0, 60.0], [57.0, 60.0]], 2.0);
+        let b = d.take_id();
+        let o = crate::bridge::object::new_object(b, "Bridge 1".into(), &line, 2.0);
+        crate::commands::bridge::place_new_bridge(&mut d, o, &[]);
         let objects = JobInput::objects_of(&d);
         NEAR_OBJECTS.with(|n| n.set(0));
         let bridged = objects_cut_geometry(&objects, 0.01, 0.125, Some(&cut));

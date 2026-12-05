@@ -1,0 +1,275 @@
+//! Bridge commands: draw a bridge across a cut, and change its width or
+//! its points. A bridge cuts nothing of its own: it keeps the waste it
+//! crosses between kept parts (see [`crate::bridge`]).
+
+use std::sync::Arc;
+
+use flatcraft_core::bridge::{Bridge, DEFAULT_WIDTH_MM};
+use flatcraft_core::document::{Document, Object, ObjectId};
+use kurbo::Point;
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use super::{command, ids_json, knife_of, resolve_ids};
+use crate::bridge::span::Status;
+use crate::bridge::{follow, object as bridge_object};
+use crate::cutgeom::{CutGeometry, Knife};
+use crate::job::JobInput;
+use crate::session::{CommandError, Origin, Session};
+
+/// Why a bridge has no cut options, keep mode, shapes, outline or paths.
+pub const NO_CUT: &str =
+    "A bridge has no cut of its own. It changes the cuts of the shapes under it.";
+/// Why a bridge is never reloaded, relinked or traced again.
+pub const NO_FILE: &str = "A bridge has no file of its own.";
+/// Why a bridge and an object that is not one are never linked.
+pub const NO_LINK: &str = "A bridge can only be linked to another bridge.";
+/// Why a scale that moves no point of a straight bridge is refused.
+pub const NO_HEIGHT: &str = "A straight bridge has no height of its own. Change its width instead.";
+/// Why `object.set_bridge` refuses objects that are no bridges.
+pub const NOT_A_BRIDGE: &str = "Only bridges have a bridge width. Select a bridge.";
+/// Why `object.set_bridge` refuses points for several bridges.
+pub const POINTS_FOR_ONE: &str = "Points can be set for one bridge at a time.";
+
+fn two() -> f64 {
+    DEFAULT_WIDTH_MM
+}
+
+/// The key of a bridge status in `document.state`.
+pub(crate) fn status_key(status: Status) -> &'static str {
+    match status {
+        Status::Holds(_) => "holds",
+        Status::NoWaste => "no_waste",
+        Status::Both => "both",
+        Status::VisibleOutline => "visible_outline",
+        Status::TestPattern => "test_pattern",
+    }
+}
+
+/// The cut geometry of `doc` with its bridges applied, cut with `knife`
+/// (see [`super::knife_for`]: it needs no usable plotter or material).
+/// `seed` is an earlier build whose unchanged objects are taken over.
+pub(crate) fn bridged_cut(
+    doc: &Document,
+    knife: Knife,
+    seed: Option<Arc<CutGeometry>>,
+) -> Arc<CutGeometry> {
+    let objects = JobInput::objects_of(doc);
+    crate::cutgeom::objects_cut_geometry(
+        &objects,
+        knife.tolerance_mm,
+        knife.min_width_mm,
+        seed.as_ref(),
+    )
+}
+
+/// The objects the bridge `id` of `doc` holds as it is now: the hosts of
+/// its used spans (see [`crate::bridge::span::hosts`]).
+pub fn bridge_hosts(
+    doc: &Document,
+    knife: Knife,
+    seed: Option<Arc<CutGeometry>>,
+    id: ObjectId,
+) -> Vec<ObjectId> {
+    bridged_cut(doc, knife, seed)
+        .bridges
+        .as_ref()
+        .map_or_else(Vec::new, |l| l.hosts_of(id))
+}
+
+/// Puts the new bridge `o` into `doc` in front of everything in its
+/// parent: the parent of its first host, the top level without one.
+/// Returns its id.
+pub fn place_new_bridge(doc: &mut Document, mut o: Object, hosts: &[ObjectId]) -> ObjectId {
+    let id = o.id;
+    let parent = hosts
+        .first()
+        .and_then(|h| doc.get(*h))
+        .and_then(|h| h.parent);
+    o.parent = parent;
+    let at = match parent {
+        Some(g) => {
+            let leaves = doc.tree().leaves_of(g);
+            doc.objects
+                .iter()
+                .rposition(|x| leaves.contains(&x.id))
+                .map_or(doc.objects.len(), |k| k + 1)
+        }
+        None => doc.objects.len(),
+    };
+    doc.objects.insert(at, o);
+    id
+}
+
+/// [`Document::spread_shared`] of `id` that keeps every linked bridge in
+/// its place: a bridge's frame is its band, so a new width or new points
+/// change it, and each copy keeps its own placement of its local mm.
+pub(crate) fn spread(doc: &mut Document, id: ObjectId) {
+    let group = doc.get(id).and_then(|o| o.link_group);
+    let placed: Vec<(ObjectId, kurbo::Affine)> = doc
+        .objects
+        .iter()
+        .filter(|o| o.id != id && o.bridge.is_some() && group.is_some() && o.link_group == group)
+        .map(|o| (o.id, o.transform.affine(o.local_bounds)))
+        .collect();
+    doc.spread_shared(id);
+    for (m, affine) in placed {
+        if let Some(o) = doc.get_mut(m) {
+            o.transform.center_mm = affine * o.local_bounds.center();
+        }
+    }
+}
+
+/// Refuses a bridge value out of range, saying what is out of range.
+fn checked(points: &[[f64; 2]], width_mm: f64) -> Result<(), CommandError> {
+    Bridge::new(points.to_vec(), width_mm)
+        .check()
+        .map_err(|e| CommandError::InvalidParams(format!("This bridge {e}")))
+}
+
+// ---------------------------------------------------------------- object.add_bridge
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddBridgeParams {
+    /// The points of the bridge's line on the mat, [x, y] in mm each: 2 to 32 of them.
+    pub points_mm: Vec<[f64; 2]>,
+    /// How wide the bridge is, in mm: 0.5 to 20 (default 2).
+    #[serde(default = "two")]
+    #[schemars(range(min = 0.5, max = 20))]
+    pub width_mm: f64,
+}
+
+fn run_add(s: &mut Session, p: AddBridgeParams, _: Origin) -> Result<Value, CommandError> {
+    checked(&p.points_mm, p.width_mm)?;
+    let knife = knife_of(s);
+    let seed = s.doc().cached_cut_geometry();
+    let doc = &mut s.doc_mut().document;
+    let name = bridge_object::free_name(doc);
+    let id = doc.take_id();
+    doc.objects.push(bridge_object::new_object(
+        id,
+        name,
+        &p.points_mm,
+        p.width_mm,
+    ));
+    let cut = bridged_cut(doc, knife, seed);
+    let layer = cut.bridges.as_deref();
+    let hosts = layer.map_or_else(Vec::new, |l| l.hosts_of(id));
+    let used = layer.map_or(0, |l| l.spans_used(id));
+    let mut o = doc.remove(id).expect("added above");
+    if let Some(b) = o.bridge.as_mut() {
+        b.hosts = hosts.clone();
+    }
+    place_new_bridge(doc, o, &hosts);
+    follow::record(doc, id);
+    let st = s.doc_mut();
+    st.selection.clear();
+    st.selection.insert(id);
+    Ok(json!({ "id": id.0, "hosts": ids_json(&hosts), "spans_used": used }))
+}
+
+command!(
+    ObjectAddBridge,
+    id: "object.add_bridge",
+    title: "Bridge",
+    mutates: true,
+    params: AddBridgeParams,
+    run: run_add,
+    description: "Draws a bridge: a strip across a cut that keeps the waste it crosses between two kept parts, so they stay joined. It holds a part to the sheet, like the middle of an O in a stencil, or joins cut-out letters into one piece. It only acts where it crosses waste, so it does no harm to draw it a little long. A bridge cuts nothing of its own: it changes the cuts of the shapes under it. Parameters: points_mm (the points of its line on the mat, [x, y] in mm each, 2 to 32 of them; the origin is the 0,0 of the grid printed on the mat, x right, y down) and width_mm (0.5 to 20, default 2). The new object is named \"Bridge 1\", \"Bridge 2\" and so on, put in front of everything in the group of the first object it holds (the top level without one) and selected, in one undo step. Its hosts are the objects it holds now; it is not made automatically, so Auto bridges never replaces it. Refused: fewer than 2 or more than 32 points, a point that is not a number, and a width out of range. Returns {id, hosts: [id] (the objects it holds), spans_used (how many places it holds: the stretches of waste it crosses from kept material to kept material)}.",
+);
+
+// ---------------------------------------------------------------- object.set_bridge
+
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetBridgeParams {
+    /// The bridges to change; empty means the current selection.
+    #[serde(default)]
+    pub ids: Vec<u64>,
+    /// A new width in mm, 0.5 to 20.
+    #[schemars(range(min = 0.5, max = 20))]
+    pub width_mm: Option<f64>,
+    /// New points of the line on the mat, [x, y] in mm each, 2 to 32 of them: for one bridge only.
+    pub points_mm: Option<Vec<[f64; 2]>>,
+}
+
+fn run_set(s: &mut Session, p: SetBridgeParams, _: Origin) -> Result<Value, CommandError> {
+    let given = resolve_ids(s, &p.ids)?;
+    let knife = knife_of(s);
+    let seed = s.doc().cached_cut_geometry();
+    let doc = &mut s.doc_mut().document;
+    let named: Vec<ObjectId> = given
+        .iter()
+        .copied()
+        .filter(|id| doc.get(*id).is_some_and(|o| o.bridge.is_some()))
+        .collect();
+    if named.is_empty() {
+        return Err(CommandError::Refused(NOT_A_BRIDGE.into()));
+    }
+    if p.points_mm.is_some() && named.len() > 1 {
+        return Err(CommandError::Refused(POINTS_FOR_ONE.into()));
+    }
+    for id in &named {
+        let b = doc
+            .get(*id)
+            .and_then(|o| o.bridge.as_ref())
+            .expect("a bridge");
+        let width = p.width_mm.unwrap_or(b.width_mm);
+        checked(p.points_mm.as_deref().unwrap_or(&b.points_mm), width)?;
+    }
+    // Every bridge that changes: the named ones and their linked copies.
+    let mut changed: Vec<ObjectId> = Vec::new();
+    for id in &named {
+        let o = doc.get_mut(*id).expect("a bridge");
+        let affine = o.transform.affine(o.local_bounds);
+        let b = o.bridge.as_mut().expect("a bridge");
+        if let Some(w) = p.width_mm {
+            b.width_mm = w;
+        }
+        if let Some(points) = &p.points_mm {
+            // Mat mm to the bridge's local mm, with its placement as it is.
+            let back = affine.inverse();
+            b.points_mm = points
+                .iter()
+                .map(|q| {
+                    let l = back * Point::new(q[0], q[1]);
+                    [l.x, l.y]
+                })
+                .collect();
+        }
+        bridge_object::build(o);
+        o.transform.center_mm = affine * o.local_bounds.center();
+        spread(doc, *id);
+        for m in doc.members(*id) {
+            if !changed.contains(&m) {
+                changed.push(m);
+            }
+        }
+    }
+    let cut = bridged_cut(doc, knife, seed);
+    let mut hosts = Map::new();
+    for id in &changed {
+        let found = cut
+            .bridges
+            .as_ref()
+            .map_or_else(Vec::new, |l| l.hosts_of(*id));
+        if let Some(b) = doc.get_mut(*id).and_then(|o| o.bridge.as_mut()) {
+            b.auto = false;
+            b.hosts = found.clone();
+        }
+        follow::record(doc, *id);
+        hosts.insert(id.0.to_string(), ids_json(&found));
+    }
+    Ok(json!({ "ids": ids_json(&named), "hosts": hosts }))
+}
+
+command!(
+    ObjectSetBridge,
+    id: "object.set_bridge",
+    title: "Change bridge",
+    mutates: true,
+    params: SetBridgeParams,
+    run: run_set,
+    description: "Changes bridges (see object.add_bridge), in one undo step: width_mm (0.5 to 20) for every bridge in ids, and points_mm (the new points of the line on the mat, [x, y] in mm each, 2 to 32 of them) for one bridge. ids: bridges or groups (a group stands for every object in it); an empty list means the current selection; objects among them that are not bridges are passed by. Linked copies (see object.copies) share the points and the width and change too, each in its own place. The changed bridges count as made by hand from then on (auto false), so Auto bridges never replaces them, and their hosts are found again. Refused: no bridge among the ids (\"Only bridges have a bridge width. Select a bridge.\"), points for more than one bridge (\"Points can be set for one bridge at a time.\"), fewer than 2 or more than 32 points, a point that is not a number, and a width out of range. Returns {ids: [the bridges named], hosts: {id: [id]} (the objects each changed bridge holds now, its linked copies included)}.",
+);

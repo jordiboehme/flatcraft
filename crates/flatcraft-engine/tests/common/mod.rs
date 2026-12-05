@@ -212,3 +212,63 @@ pub fn move_in(s: &mut Session, id: u64) {
         serde_json::json!({ "ids": [id], "x_mm": x + 20.0, "y_mm": y + 20.0 }),
     );
 }
+
+/// A minimal call of each registry command that takes object ids, for
+/// `id`. Every command with an `ids`, `id` or `follow` parameter must be
+/// listed (the test fails for one that is not).
+pub fn id_call(cmd: &str, id: u64) -> Option<Value> {
+    Some(match cmd {
+        "object.select"
+        | "object.delete"
+        | "object.duplicate"
+        | "object.copy"
+        | "object.cut"
+        | "object.link"
+        | "object.unlink_copies"
+        | "object.group"
+        | "object.ungroup"
+        | "object.move_to_group"
+        | "document.check"
+        | "object.reload"
+        | "object.unlink"
+        | "object.detach_offset"
+        | "object.text_to_paths"
+        | "job.send"
+        | "job.put_back"
+        | "arrange.auto"
+        | "object.place_beside"
+        | "group.auto_arrange" => serde_json::json!({ "ids": [id] }),
+        "object.reorder" => serde_json::json!({ "ids": [id], "to": "front" }),
+        "object.break_apart" => serde_json::json!({ "ids": [id] }),
+        "object.set_visible" => serde_json::json!({ "ids": [id], "visible": true }),
+        "object.set_cut" => serde_json::json!({ "ids": [id], "cut": true }),
+        "object.rename" => serde_json::json!({ "id": id, "name": "x" }),
+        "group.auto_copy" => {
+            serde_json::json!({ "id": id, "frame": { "x": 0.0, "y": 100.0, "w": 100.0, "h": 50.0 } })
+        }
+        "object.copies" => serde_json::json!({ "id": id, "count": 1 }),
+        "object.set_bridge" => serde_json::json!({ "ids": [id], "width_mm": 3.0 }),
+        "object.circular_copies" => serde_json::json!({ "ids": [id], "count": 2 }),
+        "object.move" => serde_json::json!({ "ids": [id], "dx_mm": 1.0 }),
+        "object.scale" => serde_json::json!({ "ids": [id], "factor": 1.5 }),
+        "object.rotate" => serde_json::json!({ "ids": [id], "degrees": 10.0 }),
+        "object.mirror" => {
+            serde_json::json!({ "ids": [id], "axis": "horizontal", "mirrored": true })
+        }
+        "object.set_cut_options" => serde_json::json!({ "ids": [id], "mode": "all_lines" }),
+        "object.set_keep" => serde_json::json!({ "ids": [id], "keep": "stencil" }),
+        // A point on the sheet, away from every object of the test.
+        "object.keep_at" => {
+            serde_json::json!({ "ids": [id], "points": [{ "x_mm": 150.0, "y_mm": 150.0 }] })
+        }
+        "object.offset" => serde_json::json!({ "ids": [id], "distance_mm": 2.0 }),
+        "arrange.align" => serde_json::json!({ "ids": [id], "mode": "left" }),
+        "arrange.distribute" => serde_json::json!({ "ids": [id], "axis": "horizontal" }),
+        "document.export" => return None,
+        // One object by nature (see `one_object_commands`).
+        "object.retrace" | "object.relink" | "object.set_test_pattern" | "object.set_offset" => {
+            return None;
+        }
+        _ => return None,
+    })
+}
