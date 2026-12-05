@@ -352,6 +352,33 @@ impl CutGeometry {
             })
     }
 
+    /// True if this is the geometry of `objects` but for where their
+    /// bridges are: the same ids in the same order, each shown, cut and
+    /// kept as it was, every object that is not a bridge unchanged, at
+    /// this tolerance and width. Then [`CutGeometry::waste_now`] of
+    /// `objects` is the waste they make, since no bridge counts for it.
+    pub fn same_except_bridges(
+        &self,
+        objects: &[JobObject],
+        tolerance_mm: f64,
+        min_width_mm: f64,
+    ) -> bool {
+        same_f64(self.tolerance_mm, tolerance_mm)
+            && same_f64(self.min_width_mm, min_width_mm)
+            && self.order.len() == objects.len()
+            && self.order.iter().zip(objects).all(|((id, flags), o)| {
+                *id == o.id
+                    && *flags == Flags::of(o)
+                    && self.solo.get(id).is_some_and(|s| {
+                        if o.bridge.is_some() {
+                            s.key.bridge.is_some()
+                        } else {
+                            s.key.fits(o)
+                        }
+                    })
+            })
+    }
+
     /// The waste of this cut before any bridge, built from its pieces the
     /// first time it is asked for, then kept. `objects` are the objects it
     /// was built from. The bridge layer fills it before it changes a

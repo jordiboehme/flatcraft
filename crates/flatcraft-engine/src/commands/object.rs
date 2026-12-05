@@ -1169,6 +1169,7 @@ fn run_duplicate(s: &mut Session, p: DuplicateParams, _: Origin) -> Result<Value
             selection.extend(copied);
         }
         remap_copies(&mut st.document, &pairs);
+        crate::bridge::follow::remap_copies(&mut st.document, &pairs);
         // Each copied Auto-copy group gets linked sets of its own.
         copies::new_sets(&mut st.document, &new_ids[new_ids.len() - units.len()..]);
     }
@@ -1490,6 +1491,7 @@ fn run_copies(s: &mut Session, p: CopiesParams, _: Origin) -> Result<Value, Comm
             object_mut(&mut st.document, *copy)?.link_group = link_of[leaf];
         }
         remap_copies(&mut st.document, &pairs);
+        crate::bridge::follow::remap_copies(&mut st.document, &pairs);
         // Each copied Auto-copy group gets linked sets of its own.
         if !in_copy_group.is_empty() {
             copies::new_sets(&mut st.document, &row);
@@ -1676,6 +1678,7 @@ fn run_circular_copies(
                 object_mut(&mut st.document, *copy)?.link_group = link_of[leaf];
             }
             remap_copies(&mut st.document, &pairs);
+            crate::bridge::follow::remap_copies(&mut st.document, &pairs);
             if let Some(area) = area {
                 let offset = t.center - centre;
                 let doc = &st.document;

@@ -320,10 +320,10 @@ fn obstacles_in(
     obstacles_except(doc, &inside, knife, near)
 }
 
-/// The boxes of every visible object with a box, except the objects
-/// `inside`, outlines with a source among them, and overflow members of
-/// Auto-arrange and Auto-copy groups. With `near`, only those whose box
-/// touches it (see [`obstacles_in`]).
+/// The boxes of every visible object with a box, except bridges, the
+/// objects `inside`, outlines with a source among them, and overflow
+/// members of Auto-arrange and Auto-copy groups. With `near`, only those
+/// whose box touches it (see [`obstacles_in`]).
 pub(crate) fn obstacles_except(
     doc: &Document,
     inside: &BTreeSet<ObjectId>,
@@ -334,6 +334,8 @@ pub(crate) fn obstacles_except(
     doc.objects
         .iter()
         .filter(|o| o.visible && !inside.contains(&o.id) && !overflow.contains_key(&o.id))
+        // A bridge holds what is under it; it takes no room of its own.
+        .filter(|o| o.bridge.is_none())
         .filter(|o| {
             !o.offset
                 .as_ref()

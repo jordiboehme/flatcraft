@@ -1381,3 +1381,448 @@ fn a_size_asked_of_a_bridge_is_the_size_it_gets() {
     );
     assert!(matches!(e, CommandError::InvalidParams(_)), "{e:?}");
 }
+
+// ---------------------------------------------------------------- follow
+
+/// "BOOK" in plain paths, 20 mm tall with 3 mm strokes, one object: the B
+/// has two counters and each O one.
+const BOOK: &str = include_str!("fixtures/book.svg");
+
+/// BOOK with its box's top-left at 20,20, kept as a stencil.
+fn book(s: &mut Session) -> u64 {
+    place(s, BOOK, 20.0, 20.0, "stencil")
+}
+
+/// BOOK with a bridge from each of its 4 counters left, out through the
+/// stroke to the sheet.
+fn book_with_bridges(s: &mut Session) -> (u64, Vec<u64>) {
+    let b = book(s);
+    let lines = [
+        [[27.0, 25.75], [19.0, 25.75]],
+        [[27.0, 34.25], [19.0, 34.25]],
+        [[45.0, 30.0], [37.0, 30.0]],
+        [[63.0, 30.0], [55.0, 30.0]],
+    ];
+    let bridges: Vec<u64> = lines.iter().map(|l| add_bridge(s, l, 2.0)).collect();
+    for id in &bridges {
+        assert_eq!(hosts(s, *id), vec![b], "bridge {id}");
+    }
+    (b, bridges)
+}
+
+fn bridge_of(s: &Session, id: u64) -> flatcraft_core::bridge::Bridge {
+    s.doc()
+        .document
+        .get(ObjectId(id))
+        .and_then(|o| o.bridge.clone())
+        .unwrap()
+}
+
+fn hosts(s: &Session, id: u64) -> Vec<u64> {
+    bridge_of(s, id).hosts.iter().map(|h| h.0).collect()
+}
+
+/// Where object `id` is placed: local mm to mat mm.
+fn placement(s: &Session, id: u64) -> kurbo::Affine {
+    let o = s.doc().document.get(ObjectId(id)).unwrap();
+    o.transform.affine(o.local_bounds)
+}
+
+fn moved(points: &[[f64; 2]], d: kurbo::Affine) -> Vec<[f64; 2]> {
+    points
+        .iter()
+        .map(|p| {
+            let q = d * Point::new(p[0], p[1]);
+            [q.x, q.y]
+        })
+        .collect()
+}
+
+fn set_auto(s: &mut Session, id: u64) {
+    s.doc_mut()
+        .document
+        .get_mut(ObjectId(id))
+        .and_then(|o| o.bridge.as_mut())
+        .unwrap()
+        .auto = true;
+}
+
+/// The two squares 2 mm apart, as pieces, with a bridge joining them.
+fn two_squares(s: &mut Session) -> (u64, u64, u64) {
+    let a = place(s, SQUARE, 40.0, 40.0, "pieces");
+    let c = place(s, SQUARE, 46.0, 40.0, "pieces");
+    let b = add_bridge(s, &[[42.0, 42.0], [48.0, 42.0]], 1.0);
+    assert_eq!(hosts(s, b), vec![a, c]);
+    (a, c, b)
+}
+
+#[test]
+fn bridges_follow_a_rigid_move_of_their_hosts() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (b, bridges) = book_with_bridges(&mut s);
+    let before: Vec<_> = bridges.iter().map(|id| placed(&s, *id)).collect();
+    let undo = undo_len(&s);
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [b], "dx_mm": 10.0, "dy_mm": 5.0 }),
+    );
+    assert_eq!(undo_len(&s), undo + 1, "one undo step");
+    let shift = kurbo::Affine::translate((10.0, 5.0));
+    for (id, was) in bridges.iter().zip(&before) {
+        assert!(
+            same_points(&placed(&s, *id), &moved(was, shift), 1e-9),
+            "bridge {id}: {:?}",
+            placed(&s, *id)
+        );
+        assert_eq!(hosts(&s, *id), vec![b]);
+    }
+    run(&mut s, "edit.undo", json!({}));
+    for (id, was) in bridges.iter().zip(&before) {
+        assert!(same_points(&placed(&s, *id), was, 1e-9), "bridge {id}");
+    }
+}
+
+#[test]
+fn bridges_follow_rotate_and_mirror() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (b, bridges) = book_with_bridges(&mut s);
+    for (cmd, params) in [
+        ("object.rotate", json!({ "ids": [b], "degrees": 90.0 })),
+        ("object.mirror", json!({ "ids": [b], "axis": "horizontal" })),
+    ] {
+        let at = placement(&s, b);
+        let before: Vec<_> = bridges.iter().map(|id| placed(&s, *id)).collect();
+        run(&mut s, cmd, params);
+        let d = placement(&s, b) * at.inverse();
+        for (id, was) in bridges.iter().zip(&before) {
+            assert!(
+                same_points(&placed(&s, *id), &moved(was, d), 1e-9),
+                "{cmd}: bridge {id}"
+            );
+            assert_eq!(hosts(&s, *id), vec![b], "{cmd}");
+        }
+    }
+}
+
+#[test]
+fn a_bridge_on_two_hosts_follows_only_when_both_move_alike() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (a, c, b) = two_squares(&mut s);
+    let before = placed(&s, b);
+    run(&mut s, "object.move", json!({ "ids": [a], "dx_mm": 1.0 }));
+    assert!(
+        same_points(&placed(&s, b), &before, 0.0),
+        "the bridge stays"
+    );
+    assert_eq!(hosts(&s, b), vec![a, c]);
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [a, c], "dy_mm": 3.0 }),
+    );
+    let down = moved(&before, kurbo::Affine::translate((0.0, 3.0)));
+    assert!(same_points(&placed(&s, b), &down, 1e-9), "both moved alike");
+}
+
+#[test]
+fn a_hand_moved_auto_bridge_becomes_a_hand_bridge() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let b = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 2.0);
+    set_auto(&mut s, b);
+    assert_eq!(hosts(&s, b), vec![o]);
+    run(&mut s, "object.move", json!({ "ids": [b], "dx_mm": 40.0 }));
+    let br = bridge_of(&s, b);
+    assert!(!br.auto, "moved by hand");
+    assert_eq!(br.hosts, Vec::<ObjectId>::new(), "it holds nothing there");
+    // Back on the O, it holds the O again.
+    run(&mut s, "object.move", json!({ "ids": [b], "dx_mm": -40.0 }));
+    assert_eq!(hosts(&s, b), vec![o]);
+}
+
+#[test]
+fn a_bridge_follows_its_host_on_the_first_move_after_open() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let b = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 2.0);
+    let path = d.out.path().join("f.flatcraft");
+    run(&mut s, "project.save", json!({ "path": path }));
+    let mut s2 = session(&d);
+    run(&mut s2, "project.open", json!({ "path": path }));
+    let before = placed(&s2, b);
+    run(&mut s2, "object.move", json!({ "ids": [o], "dx_mm": 10.0 }));
+    let right = moved(&before, kurbo::Affine::translate((10.0, 0.0)));
+    assert!(same_points(&placed(&s2, b), &right, 1e-9));
+    assert_eq!(hosts(&s2, b), vec![o]);
+}
+
+#[test]
+fn after_a_scale_of_the_host_a_later_move_still_carries_the_bridge() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let b = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 2.0);
+    let before = placed(&s, b);
+    run(&mut s, "object.scale", json!({ "ids": [o], "factor": 1.2 }));
+    assert!(
+        same_points(&placed(&s, b), &before, 0.0),
+        "a scale is not carried"
+    );
+    run(&mut s, "object.move", json!({ "ids": [o], "dx_mm": 10.0 }));
+    let right = moved(&before, kurbo::Affine::translate((10.0, 0.0)));
+    assert!(same_points(&placed(&s, b), &right, 1e-9));
+}
+
+#[test]
+fn a_bridge_without_hosts_never_moves() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let sq = place(&mut s, SQUARE, 100.0, 40.0, "pieces");
+    let free = add_bridge(&mut s, &[[150.0, 150.0], [160.0, 150.0]], 2.0);
+    assert!(hosts(&s, free).is_empty());
+    let before = placed(&s, free);
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [o, sq], "dx_mm": 10.0, "dy_mm": 4.0 }),
+    );
+    assert!(same_points(&placed(&s, free), &before, 0.0));
+}
+
+#[test]
+fn scaling_a_stencil_with_its_auto_bridges_keeps_them_auto() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let b = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 2.0);
+    set_auto(&mut s, b);
+    let at = placement(&s, o);
+    let before = placed(&s, b);
+    // Scaled together, about one anchor, the bridge stays where it holds.
+    run(
+        &mut s,
+        "object.scale",
+        json!({ "ids": [o, b], "factor": 1.5, "group": true }),
+    );
+    let d = placement(&s, o) * at.inverse();
+    assert!(same_points(&placed(&s, b), &moved(&before, d), 1e-9));
+    let br = bridge_of(&s, b);
+    assert!(br.auto, "still placed by Auto bridges");
+    assert_eq!(br.hosts, vec![ObjectId(o)]);
+    assert_eq!(br.width_mm, 2.0);
+}
+
+#[test]
+fn a_group_move_keeps_an_auto_bridge_auto() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let b = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 2.0);
+    set_auto(&mut s, b);
+    let g = run(&mut s, "object.group", json!({ "ids": [o, b] }))["group_id"]
+        .as_u64()
+        .unwrap();
+    let before = placed(&s, b);
+    run(&mut s, "object.move", json!({ "ids": [g], "dx_mm": 10.0 }));
+    let right = moved(&before, kurbo::Affine::translate((10.0, 0.0)));
+    assert!(same_points(&placed(&s, b), &right, 1e-9));
+    let br = bridge_of(&s, b);
+    assert!(br.auto);
+    assert_eq!(br.hosts, vec![ObjectId(o)]);
+}
+
+#[test]
+fn a_deleted_host_leaves_the_list() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (a, c, b) = two_squares(&mut s);
+    run(&mut s, "object.delete", json!({ "ids": [a] }));
+    assert_eq!(hosts(&s, b), vec![c]);
+}
+
+#[test]
+fn a_command_that_changes_nothing_leaves_bridges_alone() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (b, bridges) = book_with_bridges(&mut s);
+    set_auto(&mut s, bridges[0]);
+    let before: Vec<_> = bridges
+        .iter()
+        .map(|id| {
+            let o = s.doc().document.get(ObjectId(*id)).unwrap().clone();
+            (o.transform, o.bridge.unwrap())
+        })
+        .collect();
+    run(&mut s, "object.rename", json!({ "id": b, "name": "Book" }));
+    for (id, (t, was)) in bridges.iter().zip(&before) {
+        let o = s.doc().document.get(ObjectId(*id)).unwrap();
+        let now = o.bridge.as_ref().unwrap();
+        let bits = |p: &[[f64; 2]]| -> Vec<[u64; 2]> {
+            p.iter().map(|q| [q[0].to_bits(), q[1].to_bits()]).collect()
+        };
+        assert_eq!(bits(&now.points_mm), bits(&was.points_mm), "bridge {id}");
+        assert_eq!(now.width_mm.to_bits(), was.width_mm.to_bits());
+        assert_eq!((now.auto, &now.hosts), (was.auto, &was.hosts));
+        assert_eq!(
+            [
+                o.transform.center_mm.x.to_bits(),
+                o.transform.center_mm.y.to_bits(),
+                o.transform.rotation_deg.to_bits()
+            ],
+            [
+                t.center_mm.x.to_bits(),
+                t.center_mm.y.to_bits(),
+                t.rotation_deg.to_bits()
+            ]
+        );
+        assert_eq!(o.transform.mirror, t.mirror);
+    }
+}
+
+#[test]
+fn copies_of_a_stencil_with_its_bridges_follow_their_own_hosts() {
+    let d = dirs();
+    let mut s = session(&d);
+    let (b, bridges) = book_with_bridges(&mut s);
+    let mut ids = vec![b];
+    ids.extend(&bridges);
+    let known: Vec<u64> = s.doc().document.objects.iter().map(|o| o.id.0).collect();
+    run(
+        &mut s,
+        "object.duplicate",
+        json!({ "ids": ids, "offset_mm": [0.0, 40.0] }),
+    );
+    let doc = &s.doc().document;
+    let new: Vec<_> = doc
+        .objects
+        .iter()
+        .filter(|o| !known.contains(&o.id.0))
+        .collect();
+    let copy = new.iter().find(|o| o.bridge.is_none()).unwrap().id;
+    let copied: Vec<u64> = new
+        .iter()
+        .filter(|o| o.bridge.is_some())
+        .map(|o| o.id.0)
+        .collect();
+    assert_eq!(copied.len(), 4);
+    for id in copied {
+        assert_eq!(hosts(&s, id), vec![copy.0], "copied bridge {id}");
+    }
+    for id in &bridges {
+        assert_eq!(hosts(&s, *id), vec![b], "the originals keep theirs");
+    }
+    // The copies follow their own stencil.
+    let before = placed(&s, bridges[0]);
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [copy.0], "dx_mm": 7.0 }),
+    );
+    assert!(same_points(&placed(&s, bridges[0]), &before, 0.0));
+}
+
+#[test]
+fn a_bridge_on_a_linked_outline_follows_its_original() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "pieces");
+    let outline = run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [o], "distance_mm": 3.0 }),
+    )["created"][0]
+        .as_u64()
+        .unwrap();
+    run(
+        &mut s,
+        "object.set_keep",
+        json!({ "ids": [outline], "keep": "stencil" }),
+    );
+    // Across the whole disc, sheet to sheet.
+    let b = add_bridge(&mut s, &[[44.0, 60.0], [76.0, 60.0]], 2.0);
+    assert_eq!(hosts(&s, b), vec![outline]);
+    let (before, at) = (placed(&s, b), placement(&s, outline));
+    run(&mut s, "object.move", json!({ "ids": [o], "dx_mm": 10.0 }));
+    let d = placement(&s, outline) * at.inverse();
+    assert!(
+        (d.translation().x - 10.0).abs() < 1e-9,
+        "the outline follows"
+    );
+    let right = moved(&before, kurbo::Affine::translate((10.0, 0.0)));
+    assert!(same_points(&placed(&s, b), &right, 1e-9));
+    assert_eq!(hosts(&s, b), vec![outline]);
+}
+
+#[test]
+fn a_bridge_copied_alone_has_no_hosts() {
+    let d = dirs();
+    let mut s = session(&d);
+    o_ring(&mut s, "stencil");
+    let b = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 2.0);
+    run(&mut s, "object.copy", json!({ "ids": [b] }));
+    let r = run(&mut s, "object.paste", json!({}));
+    let copy = r["objects"][0].as_u64().unwrap();
+    assert_ne!(copy, b);
+    assert!(hosts(&s, copy).is_empty());
+}
+
+#[test]
+fn arrange_once_carries_bridges_and_never_packs_them() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let b = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 2.0);
+    let free = add_bridge(&mut s, &[[150.0, 150.0], [160.0, 150.0]], 2.0);
+    let centre = |s: &Session| placement(s, o) * Point::new(10.0, 10.0);
+    let (c0, p0) = (centre(&s), placed(&s, b));
+    let r = run(&mut s, "arrange.auto", json!({ "ids": [o, b] }));
+    let listed = |k: &str| -> Vec<u64> {
+        r[k].as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_u64)
+            .collect()
+    };
+    assert_eq!(listed("placed"), vec![o], "{r}");
+    assert!(!listed("fixed").contains(&free), "{r}");
+    assert!(!listed("fixed").contains(&b), "{r}");
+    let c1 = centre(&s);
+    assert!(c1.distance(c0) > 1.0, "the O moved");
+    let shift = kurbo::Affine::translate(c1 - c0);
+    assert!(same_points(&placed(&s, b), &moved(&p0, shift), 1e-9));
+    assert_eq!(hosts(&s, b), vec![o]);
+    // A bridge alone is never packed, and nothing else is packed for it.
+    let c1 = centre(&s);
+    let r = run(&mut s, "arrange.auto", json!({ "ids": [free] }));
+    assert_eq!(r["placed"], json!([]), "{r}");
+    assert_eq!(centre(&s), c1);
+}
+
+#[test]
+fn align_moves_a_selected_bridge() {
+    let d = dirs();
+    let mut s = session(&d);
+    let o = o_ring(&mut s, "stencil");
+    let b = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 2.0);
+    let sq = place(&mut s, SQUARE, 10.0, 100.0, "pieces");
+    assert_eq!(hosts(&s, b), vec![o]);
+    let before = placed(&s, b);
+    run(
+        &mut s,
+        "arrange.align",
+        json!({ "ids": [b, sq], "mode": "left" }),
+    );
+    let now = placed(&s, b);
+    let dx = now[0][0] - before[0][0];
+    assert!(dx < -30.0, "{now:?}");
+    let left = moved(&before, kurbo::Affine::translate((dx, 0.0)));
+    assert!(same_points(&now, &left, 1e-9), "{now:?}");
+    assert!(hosts(&s, b).is_empty(), "off the O it holds nothing");
+}

@@ -1,13 +1,345 @@
 //! How a bridge follows the objects it holds when they move.
+//!
+//! After every command that changes a document, each bridge is compared
+//! with its basis: where its hosts and the bridge itself were at the last
+//! record. In document order:
+//!
+//! - No basis: the basis is recorded and the bridge left as it is.
+//! - Hosts that are gone leave its `hosts`.
+//! - The bridge is as it was, and every host left moved by the same rigid
+//!   motion `D`: the bridge is carried by `D`. Without hosts, or when they
+//!   moved apart or not rigidly, it stays where it is, and the cut applies
+//!   it again there.
+//! - The bridge changed, and it and every host moved by the same
+//!   similarity `D` (a group move, a turn or a scale of all of them
+//!   together): it keeps `auto` and `hosts`.
+//! - The bridge changed in any other way (a change by hand): it is no
+//!   longer automatic, and its hosts are found again from its own band.
+//!
+//! Every step ends by recording the basis, so a change that is not rigid
+//! (a scale of the host alone) never stops the bridge from following
+//! later moves. A command that changes nothing must leave every bridge
+//! exactly as it was, so the motion of a host whose placement is
+//! unchanged is exactly the identity, and such a bridge is not written.
+//!
+//! The hosts of a changed bridge come from the waste of the cut, which no
+//! bridge changes: when every other object is as in the seed geometry,
+//! the seed's waste serves and no cut is built.
 
-use flatcraft_core::bridge::Basis;
-use flatcraft_core::document::{Document, ObjectId};
+use std::sync::Arc;
 
-/// Records what the bridge `id` is placed against now, so a later change
-/// can be told from none. For now nothing is followed: the basis is
-/// cleared.
+use flatcraft_core::bridge::{Basis, Bridge, Followed};
+use flatcraft_core::document::{Document, Object, ObjectId};
+use kurbo::{Affine, Point};
+
+use super::object::{placed_points, points_box};
+use super::span::{self, Waste};
+use crate::cutgeom::{CutGeometry, Knife};
+use crate::job::{JobInput, JobObject};
+use crate::offset::follow::{RIGID_EPS, close, rigid};
+use crate::offset::object::transform_of;
+
+/// How far a placed point may be from where a common motion puts it and
+/// still count as moved alike, mm.
+const ALIKE_MM: f64 = 1e-6;
+
+/// What one bridge needs.
+enum Step {
+    /// Stays where it is, with its `auto` and `hosts`.
+    Leave,
+    /// Moves with its hosts: its placement becomes this one.
+    Carry(Affine),
+    /// Was changed by hand: no longer automatic, its hosts found again.
+    Rehost,
+}
+
+/// Brings every bridge of `doc` up to date with its hosts (see the module
+/// documentation). `knife` cuts what has to be cut to find hosts again;
+/// `seed` is an earlier cut whose waste serves while only bridges
+/// changed.
+pub fn follow(doc: &mut Document, knife: Knife, seed: Option<Arc<CutGeometry>>) {
+    if !doc.objects.iter().any(|o| o.bridge.is_some()) {
+        return;
+    }
+    // The objects and the waste, worked out once and only when a bridge
+    // needs its hosts again. Only bridges change here, so they stay true.
+    let mut found: Option<(Vec<JobObject>, Arc<Waste>)> = None;
+    for i in 0..doc.objects.len() {
+        if doc.objects[i].bridge.is_none() {
+            continue;
+        }
+        let id = doc.objects[i].id;
+        let step = {
+            let o = &doc.objects[i];
+            let b = o.bridge.as_ref().expect("a bridge");
+            b.basis.0.as_ref().map(|basis| {
+                let left: Vec<ObjectId> = b
+                    .hosts
+                    .iter()
+                    .copied()
+                    .filter(|h| doc.get(*h).is_some())
+                    .collect();
+                let step = step(doc, o, b, basis, &left);
+                (left, step)
+            })
+        };
+        if let Some((left, step)) = step {
+            let o = &mut doc.objects[i];
+            if let Some(b) = o.bridge.as_mut()
+                && left.len() != b.hosts.len()
+            {
+                b.hosts = left;
+            }
+            match step {
+                Step::Leave => {}
+                Step::Carry(placement) => {
+                    o.transform = transform_of(placement, o.local_bounds);
+                }
+                Step::Rehost => {
+                    let (objects, waste) =
+                        found.get_or_insert_with(|| objects_and_waste(doc, knife, seed.clone()));
+                    let hosts = hosts_now(&doc.objects[i], objects, waste);
+                    if let Some(b) = doc.objects[i].bridge.as_mut() {
+                        b.auto = false;
+                        b.hosts = hosts;
+                    }
+                }
+            }
+        }
+        record(doc, id);
+    }
+}
+
+/// What the bridge `o` (its value `b`, its basis `basis`, its hosts that
+/// are still there `hosts`) needs.
+fn step(doc: &Document, o: &Object, b: &Bridge, basis: &Followed, hosts: &[ObjectId]) -> Step {
+    // The motion of each host since the record; `None` for a host the
+    // basis does not know.
+    let moves: Option<Vec<Affine>> = hosts
+        .iter()
+        .map(|h| {
+            let (_, at) = basis.hosts.iter().find(|(id, _)| id == h)?;
+            let now = doc.get(*h).map(placement)?;
+            Some(if now == *at {
+                Affine::IDENTITY
+            } else {
+                now * at.inverse()
+            })
+        })
+        .collect();
+    // The one motion every host made, if they all made the same.
+    let common = moves.and_then(|m| {
+        let d0 = *m.first()?;
+        m.iter().all(|d| close(*d, d0)).then_some(d0)
+    });
+    let unchanged = o.transform == basis.transform
+        && b.points_mm == basis.points_mm
+        && b.width_mm == basis.width_mm;
+    if unchanged {
+        return match common {
+            Some(d) if d != Affine::IDENTITY && rigid(d) => {
+                Step::Carry(d * o.transform.affine(o.local_bounds))
+            }
+            _ => Step::Leave,
+        };
+    }
+    // Moved with its hosts, as one piece: placed where the hosts' motion
+    // puts it, with the same width.
+    let alike = common.filter(|d| similar(*d)).is_some_and(|d| {
+        let was = basis_placed(basis);
+        let now = placed_points(o);
+        b.width_mm == basis.width_mm
+            && was.len() == now.len()
+            && was.iter().zip(&now).all(|(p, q)| {
+                let p = d * Point::new(p[0], p[1]);
+                (p.x - q[0]).abs() <= ALIKE_MM && (p.y - q[1]).abs() <= ALIKE_MM
+            })
+    });
+    if alike { Step::Leave } else { Step::Rehost }
+}
+
+/// Where object `o` is placed: local mm to mat mm.
+fn placement(o: &Object) -> Affine {
+    o.transform.affine(o.local_bounds)
+}
+
+/// The placed points of the bridge at its basis. A bridge's local box is
+/// the box of its points.
+fn basis_placed(basis: &Followed) -> Vec<[f64; 2]> {
+    let local = points_box(&basis.points_mm).unwrap_or_default();
+    let affine = basis.transform.affine(local);
+    basis
+        .points_mm
+        .iter()
+        .map(|p| {
+            let q = affine * Point::new(p[0], p[1]);
+            [q.x, q.y]
+        })
+        .collect()
+}
+
+/// True when the linear part of `d` is a turn and one scale, maybe with
+/// a mirror, and no shear or scale apart.
+fn similar(d: Affine) -> bool {
+    let [a, b, c, dd, _, _] = d.as_coeffs();
+    let (x, y) = (a * a + b * b, c * c + dd * dd);
+    let eps = RIGID_EPS * x.max(1.0);
+    x > 0.0 && (x - y).abs() <= eps && (a * c + b * dd).abs() <= eps
+}
+
+/// The objects of `doc` as the cut reads them, and the waste of its cut
+/// before any bridge: the seed's while every object but the bridges is as
+/// in the seed, else from a cut built with the seed's unchanged objects.
+fn objects_and_waste(
+    doc: &Document,
+    knife: Knife,
+    seed: Option<Arc<CutGeometry>>,
+) -> (Vec<JobObject>, Arc<Waste>) {
+    let objects = JobInput::objects_of(doc);
+    if let Some(seed) = seed
+        .as_ref()
+        .filter(|g| g.same_except_bridges(&objects, knife.tolerance_mm, knife.min_width_mm))
+    {
+        let waste = seed.waste_now(&objects);
+        return (objects, waste);
+    }
+    #[cfg(test)]
+    tests::BUILDS.with(|n| n.set(n.get() + 1));
+    let cut = crate::cutgeom::objects_cut_geometry(
+        &objects,
+        knife.tolerance_mm,
+        knife.min_width_mm,
+        seed.as_ref(),
+    );
+    let waste = cut.waste_now(&objects);
+    (objects, waste)
+}
+
+/// The objects the bridge `o` holds where it is now (see
+/// [`span::hosts`]). A bridge that is not cut holds nothing.
+fn hosts_now(o: &Object, objects: &[JobObject], waste: &Waste) -> Vec<ObjectId> {
+    let Some(b) = &o.bridge else {
+        return Vec::new();
+    };
+    if !objects.iter().any(|x| x.id == o.id && x.cut_enabled) {
+        return Vec::new();
+    }
+    let points = placed_points(o);
+    let band = span::band(&points, b.width_mm);
+    span::hosts(&span::spans(&points, &band, b.width_mm, waste))
+}
+
+/// Records what the bridge `id` is placed against now: the placement of
+/// each of its hosts, its transform, points and width. The next pass
+/// tells a change from none by it.
 pub fn record(doc: &mut Document, id: ObjectId) {
+    let Some((o, b)) = doc.get(id).and_then(|o| Some((o, o.bridge.as_ref()?))) else {
+        return;
+    };
+    let basis = Followed {
+        hosts: b
+            .hosts
+            .iter()
+            .filter_map(|h| doc.get(*h).map(|x| (*h, placement(x))))
+            .collect(),
+        transform: o.transform,
+        points_mm: b.points_mm.clone(),
+        width_mm: b.width_mm,
+    };
     if let Some(b) = doc.get_mut(id).and_then(|o| o.bridge.as_mut()) {
-        b.basis = Basis(None);
+        b.basis = Basis(Some(basis));
+    }
+}
+
+/// Makes each copied bridge among `pairs` (original, copy) hold the
+/// copies of its hosts: hosts that were not copied drop out. Its basis is
+/// cleared, so the next pass records it where it is.
+pub fn remap_copies(doc: &mut Document, pairs: &[(ObjectId, ObjectId)]) {
+    let copy_of = |id: &ObjectId| pairs.iter().find(|(o, _)| o == id).map(|(_, c)| *c);
+    for (_, copy) in pairs {
+        if let Some(b) = doc.get_mut(*copy).and_then(|o| o.bridge.as_mut()) {
+            b.hosts = b.hosts.iter().filter_map(copy_of).collect();
+            b.basis = Basis(None);
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use serde_json::json;
+
+    use crate::session::{Origin, Session};
+    use flatcraft_core::document::ObjectId;
+
+    thread_local! {
+        /// How many cuts the follow pass built to find hosts.
+        pub(crate) static BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    fn session(dir: &std::path::Path) -> Session {
+        let profiles = flatcraft_device::ProfileStore::load(dir).unwrap();
+        crate::machines::Machines::seeded(Some(dir.join("output")))
+            .save(dir)
+            .unwrap();
+        Session::new(
+            profiles,
+            crate::prefs::Preferences::default(),
+            false,
+            dir.to_path_buf(),
+        )
+    }
+
+    fn run(s: &mut Session, id: &str, params: serde_json::Value) -> serde_json::Value {
+        s.execute(id, params, Origin::User)
+            .unwrap_or_else(|e| panic!("{id} failed: {e}"))
+    }
+
+    #[test]
+    fn a_drag_of_a_bridge_builds_no_cut_geometry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(dir.path());
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="20mm" viewBox="0 0 20 20"><path fill-rule="evenodd" d="M0 10A10 10 0 1 0 20 10A10 10 0 1 0 0 10Z M4 10A6 6 0 1 0 16 10A6 6 0 1 0 4 10Z"/></svg>"#;
+        let o = run(
+            &mut s,
+            "object.import_svg",
+            json!({ "svg": svg, "name": "o" }),
+        )["id"]
+            .as_u64()
+            .unwrap();
+        run(
+            &mut s,
+            "object.move",
+            json!({ "ids": [o], "x_mm": 50.0, "y_mm": 50.0 }),
+        );
+        run(
+            &mut s,
+            "object.set_keep",
+            json!({ "ids": [o], "keep": "stencil" }),
+        );
+        let b = run(
+            &mut s,
+            "object.add_bridge",
+            json!({ "points_mm": [[46.0, 60.0], [56.0, 60.0]] }),
+        )["id"]
+            .as_u64()
+            .unwrap();
+        s.cut_geometry().unwrap();
+        BUILDS.with(|n| n.set(0));
+        for _ in 0..20 {
+            run(
+                &mut s,
+                "object.move",
+                json!({ "ids": [b], "dy_mm": 0.1, "coalesce_key": "drag" }),
+            );
+        }
+        assert_eq!(BUILDS.with(std::cell::Cell::get), 0);
+        let knife = crate::commands::knife_for(&s.profiles, &s.doc().document.job.plotter_id);
+        let want =
+            crate::commands::bridge::bridge_hosts(&s.doc().document, knife, None, ObjectId(b));
+        let doc = &s.doc().document;
+        let have = &doc.get(ObjectId(b)).unwrap().bridge.as_ref().unwrap().hosts;
+        assert_eq!(have, &want);
+        assert_eq!(want, vec![ObjectId(o)]);
+        assert!(!doc.get(ObjectId(b)).unwrap().bridge.as_ref().unwrap().auto);
     }
 }

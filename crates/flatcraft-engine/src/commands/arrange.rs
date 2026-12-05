@@ -430,7 +430,24 @@ fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandE
     let order: Vec<ObjectId> = doc.objects.iter().map(|o| o.id).collect();
     let tree = doc.tree();
     // Chosen by ids: a lone member's id is that member, not its group.
-    let units = units_named(doc, &p.ids, &chosen);
+    // A bridge is never packed: it moves with the shapes it holds (the
+    // follow pass), or with its group.
+    let named = units_named(doc, &p.ids, &chosen);
+    let units: Vec<ObjectId> = named
+        .iter()
+        .copied()
+        .filter(|u| doc.get(*u).is_none_or(|o| o.bridge.is_none()))
+        .collect();
+    // Only bridges chosen: nothing to pack (no units means every object).
+    if units.is_empty() && !named.is_empty() {
+        return Ok(json!({
+            "placed": [],
+            "did_not_fit": [],
+            "fixed": [],
+            "hidden": [],
+            "turned": [],
+        }));
+    }
     let (mut keys, mut chosen_units) = placement::auto_keys_of(&tree, &order, units);
     // A member of an Auto-arrange group stays where its group puts it.
     refuse_members(doc, &chosen_units)?;
@@ -443,10 +460,13 @@ fn run_auto(s: &mut Session, p: AutoParams, _: Origin) -> Result<Value, CommandE
             .map(|(l, _)| *l)
             .collect()
     };
+    // Bridges are neither packed nor obstacles, and never widen the box
+    // of a group they are in.
     let leaves: Vec<(ObjectId, placement::AutoObject<ObjectId>)> = doc
         .objects
         .iter()
         .zip(keys.iter().copied())
+        .filter(|(o, _)| o.bridge.is_none())
         .map(|(o, key)| {
             let item = placement::AutoObject {
                 key: o.id,
@@ -513,7 +533,7 @@ command!(
     mutates: true,
     params: AutoParams,
     run: run_auto,
-    description: "Packs objects into the cutting area once, keeping size, in one undo step (the window's Arrange once; for a group that stays arranged, see group.auto_arrange). ids are the objects to pack; an empty list means the current selection, and with nothing selected every visible object. Hidden objects are never packed and never obstacles; hidden objects among the ones to pack stay where they are and are listed in hidden. A picture that is not traced yet counts by its image. A whole group packs as one item with the common box of its visible members, and its members keep their places in it; the group's id is listed in the results. An Auto-arrange or Auto-copy group packs by its frame, and its members move with the frame; an item that holds one never turns. An object inside an Auto-arrange group or an Auto-copy group (see group.auto_copy) cannot be chosen on its own: refused with \"The Auto-arrange group places this object. Move the group, or take the object out of it.\" (in an Auto-copy group: \"The Auto-copy group places its copies. Move the whole group, or take a copy other than the original out of it.\") Members picked inside a group (some, not all of it) pack on their own, and the rest of their group stays where it is as one obstacle. Groups that are not chosen are obstacles as a whole. Every other visible object stays exactly where it is and is an obstacle: the packed objects fit around it, spacing_mm (default 5) away from it, and never overlap it. Packing works on bounding boxes: it tries a few orders (tallest, widest, largest and longest first; equal ones in id order) and keeps the one that places the most objects, then ends highest, then narrowest. Each object goes to the free spot nearest the top of the cutting area, then nearest its left, with spacing_mm between packed objects. Rotation stays as it is unless allow_turning is true (default false): then an object may also turn by 90 degrees clockwise about the centre of its box (a whole group turns as one piece, its members with it, as object.rotate does), and it turns only when it fits only turned, or when its turned spot is strictly nearer the top, or as high and strictly nearer the left. Leave allow_turning off for material with a direction (wood grain, glitter, brushed metal, patterned or printed vinyl). The turn and the move are part of the one undo step. The same input always gives the same result. Objects that do not fit, or have nothing to place at all, keep their position and rotation and are listed in did_not_fit; they may overlap other objects. A linked outline (see object.offset) packs with its sources as one item, by the outline's box, whichever of them is chosen; its sources move and it follows them, and the item is listed by the outline's id (or its group's). The whole top-level group of the outline, and of each of its sources, joins that item, so a group never splits. Origin the 0,0 of the grid printed on the mat, y down, units mm. Returns {placed: [id], did_not_fit: [id], fixed: [id] (the obstacles), hidden: [id], turned: [id] (the placed ones that turned)}.",
+    description: "Packs objects into the cutting area once, keeping size, in one undo step (the window's Arrange once; for a group that stays arranged, see group.auto_arrange). ids are the objects to pack; an empty list means the current selection, and with nothing selected every visible object. Hidden objects are never packed and never obstacles; neither are bridges (see object.add_bridge), which move with the shapes they hold; hidden objects among the ones to pack stay where they are and are listed in hidden. A picture that is not traced yet counts by its image. A whole group packs as one item with the common box of its visible members, and its members keep their places in it; the group's id is listed in the results. An Auto-arrange or Auto-copy group packs by its frame, and its members move with the frame; an item that holds one never turns. An object inside an Auto-arrange group or an Auto-copy group (see group.auto_copy) cannot be chosen on its own: refused with \"The Auto-arrange group places this object. Move the group, or take the object out of it.\" (in an Auto-copy group: \"The Auto-copy group places its copies. Move the whole group, or take a copy other than the original out of it.\") Members picked inside a group (some, not all of it) pack on their own, and the rest of their group stays where it is as one obstacle. Groups that are not chosen are obstacles as a whole. Every other visible object stays exactly where it is and is an obstacle: the packed objects fit around it, spacing_mm (default 5) away from it, and never overlap it. Packing works on bounding boxes: it tries a few orders (tallest, widest, largest and longest first; equal ones in id order) and keeps the one that places the most objects, then ends highest, then narrowest. Each object goes to the free spot nearest the top of the cutting area, then nearest its left, with spacing_mm between packed objects. Rotation stays as it is unless allow_turning is true (default false): then an object may also turn by 90 degrees clockwise about the centre of its box (a whole group turns as one piece, its members with it, as object.rotate does), and it turns only when it fits only turned, or when its turned spot is strictly nearer the top, or as high and strictly nearer the left. Leave allow_turning off for material with a direction (wood grain, glitter, brushed metal, patterned or printed vinyl). The turn and the move are part of the one undo step. The same input always gives the same result. Objects that do not fit, or have nothing to place at all, keep their position and rotation and are listed in did_not_fit; they may overlap other objects. A linked outline (see object.offset) packs with its sources as one item, by the outline's box, whichever of them is chosen; its sources move and it follows them, and the item is listed by the outline's id (or its group's). The whole top-level group of the outline, and of each of its sources, joins that item, so a group never splits. Origin the 0,0 of the grid printed on the mat, y down, units mm. Returns {placed: [id], did_not_fit: [id], fixed: [id] (the obstacles), hidden: [id], turned: [id] (the placed ones that turned)}.",
 );
 
 /// Why Place beside the design cannot move the objects.

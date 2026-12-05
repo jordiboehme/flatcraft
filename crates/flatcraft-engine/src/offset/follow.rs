@@ -39,7 +39,7 @@ use super::object::{build, rebase, transform_of};
 
 /// How far a motion may be from rigid, or two motions from each other,
 /// and still be carried (per affine coefficient).
-const RIGID_EPS: f64 = 1e-9;
+pub(crate) const RIGID_EPS: f64 = 1e-9;
 
 /// What the follow pass did that the command's caller should hear of.
 #[derive(Debug, Default)]
@@ -165,7 +165,7 @@ fn step(doc: &Document, index: usize, overflow: &BTreeMap<ObjectId, ObjectId>) -
 
 /// True when the linear part of `d` is orthonormal: a turn, maybe with a
 /// mirror, and no scale or shear.
-fn rigid(d: Affine) -> bool {
+pub(crate) fn rigid(d: Affine) -> bool {
     let [a, b, c, dd, _, _] = d.as_coeffs();
     (a * a + b * b - 1.0).abs() <= RIGID_EPS
         && (c * c + dd * dd - 1.0).abs() <= RIGID_EPS
@@ -173,7 +173,7 @@ fn rigid(d: Affine) -> bool {
 }
 
 /// True when every coefficient of `a` and `b` agrees.
-fn close(a: Affine, b: Affine) -> bool {
+pub(crate) fn close(a: Affine, b: Affine) -> bool {
     a.as_coeffs()
         .iter()
         .zip(b.as_coeffs())

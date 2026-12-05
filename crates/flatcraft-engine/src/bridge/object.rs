@@ -53,7 +53,7 @@ pub fn build(o: &mut Object) {
 }
 
 /// The box of `points`, `None` when there are none.
-fn points_box(points: &[[f64; 2]]) -> Option<Rect> {
+pub(crate) fn points_box(points: &[[f64; 2]]) -> Option<Rect> {
     points
         .iter()
         .map(|p| Rect::from_points((p[0], p[1]), (p[0], p[1])))

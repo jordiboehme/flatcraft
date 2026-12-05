@@ -285,6 +285,13 @@ pub(crate) fn insert(
         leaves.push(o.id);
         dst.objects.push(o);
     }
+    // Copied bridges hold the copies of their hosts.
+    let pairs: Vec<(ObjectId, ObjectId)> = content
+        .objects
+        .iter()
+        .filter_map(|o| Some((o.id, copy_of(o.id)?)))
+        .collect();
+    crate::bridge::follow::remap_copies(dst, &pairs);
     // Pasted back into the Auto-arrange group that turned them, they stay
     // turned by it: their own angle stays the original's.
     if same_doc

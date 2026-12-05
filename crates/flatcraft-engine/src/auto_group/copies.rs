@@ -499,6 +499,7 @@ fn add_copies(doc: &mut Document, tree: &Tree, src: ObjectId, n: usize) {
         let copied = doc.objects[start..].iter().map(|o| o.id);
         let pairs: Vec<(ObjectId, ObjectId)> = source.iter().copied().zip(copied).collect();
         remap_copies(doc, &pairs);
+        crate::bridge::follow::remap_copies(doc, &pairs);
     }
 }
 
