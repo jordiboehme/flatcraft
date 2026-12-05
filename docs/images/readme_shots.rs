@@ -555,7 +555,7 @@ impl Film {
 /// the Position and size group of the ribbon down, with the inspector.
 /// The window is this much wider than [`WINDOW`], so the crop starts at
 /// the line in front of that group and keeps the inspector whole.
-const FILM_WINDOW: [f32; 2] = [1528.0, 900.0];
+const FILM_WINDOW: [f32; 2] = [1653.0, 900.0];
 
 fn film_crop() -> egui::Rect {
     egui::Rect::from_min_size(
@@ -1777,6 +1777,12 @@ fn text_card(theme: Theme, out: Out) {
     let centre = make(125.0, "centre_line");
     let both = bounds_of(&s, outline).union(bounds_of(&s, centre));
     run(&s, "object.select", json!({ "ids": [centre] }));
+    // Hints folded, so the inspector ends on a whole header line.
+    s.lock()
+        .unwrap()
+        .prefs
+        .panel_sections
+        .insert(flatcraft::ui::inspector::object::HINTS.into(), false);
     let path = dir.path().join("Hello.flatcraft");
     run(&s, "project.save", json!({ "path": path }));
     let mut h = harness(&dir, s);
