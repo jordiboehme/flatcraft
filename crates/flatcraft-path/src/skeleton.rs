@@ -1183,8 +1183,14 @@ impl Graph {
     /// bar). And an arm that leaves
     /// a straight run at right angles and reaches at least
     /// [`SIDE_ARM_DISCS`] times the depth past it is one (the middle bar of
-    /// an "E"). A stem's end beyond a junction, which runs on from the stem
-    /// alone, stays a spur. So does an arm that reaches more than
+    /// an "E"). So is the end of a bar that runs on past the leg it rests
+    /// on, which leaves it square or leaning back (the top of a Hebrew
+    /// "dalet"), and a foot square to the end of a stroke with only a stub
+    /// beside it, by [`FOOT`] and [`STUB`] (the left foot of a "tav", the
+    /// base of an Arabic "tah"); both reach [`SIDE_ARM_DISCS`] depths. A
+    /// stem's end beyond a junction, which runs on from the stem alone,
+    /// with the next stroke leaving towards it (the top of an "n"), stays a
+    /// spur. So does an arm that reaches more than
     /// [`STROKE_DISCS`] depths: it is pruned only by a trim set larger on
     /// purpose (to take long slab serifs away), and that trim has its way.
     fn is_stroke(&self, n: usize, k: usize, short: &[bool], deg: &[usize], grid: &Raster) -> bool {
@@ -1238,7 +1244,23 @@ impl Graph {
                 crossed || top
             });
         let side = reach >= SIDE_ARM_DISCS * disc && run_across(usize::MAX);
-        bar || side
+        // The end of a bar that runs on past the leg it rests on (the top
+        // of a Hebrew "dalet" or "zayin").
+        let overhang = reach >= SIDE_ARM_DISCS * disc
+            && others
+                .iter()
+                .any(|o| !short[o.0] && dot(dir, o.1) < -STRAIGHT)
+            && others
+                .iter()
+                .any(|p| !short[p.0] && (-ACROSS..FOOT).contains(&dot(dir, p.1)));
+        // A short foot at right angles to the end of a stroke (the left
+        // foot of a Hebrew "tav"); only a stub beside it.
+        let foot = reach >= SIDE_ARM_DISCS * disc
+            && others.iter().all(|o| {
+                o.2 < STUB * disc || (o.2 > STROKE_DISCS * disc && dot(dir, o.1).abs() < FOOT)
+            })
+            && others.iter().filter(|o| o.2 >= STUB * disc).count() == 1;
+        bar || side || overhang || foot
     }
 
     /// Open the tiny rings closed by a hairline (a pen line only). Where
@@ -1967,6 +1989,15 @@ const RING_REACH: f64 = 4.4;
 /// Copperplate's "T", 3.4, stays).
 const PAIR_DISCS: f64 = 4.0;
 
+/// A foot leaves the end of its stroke at right angles, within this dot
+/// product of their directions (see `Graph::is_stroke`): the foot of
+/// Plex Hebrew's "tav" -0.12. A serif leaves by more, see [`OBTUSE`].
+const FOOT: f64 = 0.2;
+
+/// A stub beside a foot reaches less than this many junction depths (see
+/// `Graph::is_stroke`).
+const STUB: f64 = 0.5;
+
 /// A stroke with serifs that ends free at its other end too is longer
 /// than this many depths of the serifs' junction (see `Graph::is_serif`):
 /// the stem of Arial Black's "T" reaches 3.9 below its bar, which stays.
@@ -1979,8 +2010,9 @@ const CORNER: f64 = 0.05;
 
 /// A serif leaves its stroke at an obtuse angle: their directions' dot
 /// product is below minus this (Georgia, American Typewriter and Plex:
-/// -0.26 to -0.48; the flag of Georgia's "1" -0.02).
-const OBTUSE: f64 = 0.1;
+/// -0.26 to -0.48; the flag of Georgia's "1" -0.02, the foot of Plex
+/// Hebrew's "tav" -0.12).
+const OBTUSE: f64 = 0.2;
 
 /// A leg of an apex points back from its tip within 60 degrees: their
 /// directions' dot product is below minus this (Futura: 148 to 153
@@ -2459,6 +2491,25 @@ mod tests {
             let (lo, hi) = span_at(&hairline, y);
             assert!(lo > 9.5 && hi < 11.5, "{y} {lo} {hi} {hairline:?}");
         }
+    }
+
+    #[test]
+    fn a_pen_line_keeps_a_bar_running_on_past_its_leg() {
+        // A Hebrew "dalet": a bar 2 thick from 0 to 11 resting on a leg 2
+        // wide at 7 to 9. The bar runs on 2 past the leg: a stroke.
+        let dalet = [vec![
+            [7.0, 0.0],
+            [9.0, 0.0],
+            [9.0, 18.0],
+            [11.0, 18.0],
+            [11.0, 20.0],
+            [0.0, 20.0],
+            [0.0, 18.0],
+            [7.0, 18.0],
+        ]];
+        let lines = skeleton(&dalet, &pen_options()).unwrap().joined();
+        let (_, hi) = span_at(&lines, 19.0);
+        assert!(hi > 9.6, "{hi} {lines:?}");
     }
 
     #[test]

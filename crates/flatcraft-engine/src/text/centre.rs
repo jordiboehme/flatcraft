@@ -324,6 +324,31 @@ mod tests {
         }
     }
 
+    /// A bundled test face of another script.
+    fn fixture(file: &str) -> Face {
+        let lib = FontLibrary::fixed(vec![flatcraft_import::text::testing::fixture_font(file)]);
+        let id = lib
+            .families_now()
+            .iter()
+            .flat_map(|f| f.styles.iter())
+            .find(|s| s.id.family != "IBM Plex Sans")
+            .map(|s| s.id.clone())
+            .expect("the fixture face");
+        match lib.try_find(&id) {
+            Lookup::Found(face) => face,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The leftmost and the rightmost x of a glyph's pen line with Auto.
+    fn reach_of(face: &Face, c: char) -> (f64, f64, Vec<Vec<[f64; 2]>>) {
+        let lines = lines_of(centre_line(face, gid(face, c), Trim::Auto, cap_units(face)));
+        let xs = lines.iter().flatten().map(|p| p[0]);
+        let lo = xs.clone().fold(f64::INFINITY, f64::min);
+        let hi = xs.fold(f64::NEG_INFINITY, f64::max);
+        (lo, hi, lines)
+    }
+
     fn gid(face: &Face, c: char) -> u32 {
         face.font.charmap().map_unicode(c).expect("mapped").to_u32()
     }
@@ -664,6 +689,31 @@ mod tests {
             "rightmost {right}, stem to {} {lines:?}",
             xs[1]
         );
+    }
+
+    #[test]
+    fn hebrew_bars_and_feet_are_strokes_not_serifs() {
+        // Plex Hebrew's "dalet" and "zayin": the top bar runs on past the
+        // leg it rests on. Its "tav": the left leg ends in a short foot to
+        // the left. All are strokes the pen draws.
+        let face = fixture("IBMPlexSansHebrew-Regular.ttf");
+        for c in ['ד', 'ז'] {
+            let xs = crossings(&face, c, 200.0);
+            let (_, hi, lines) = reach_of(&face, c);
+            assert!(hi > xs[xs.len() - 1], "{c}: {hi} {xs:?} {lines:?}");
+        }
+        let xs = crossings(&face, 'ת', 200.0);
+        let (lo, _, lines) = reach_of(&face, 'ת');
+        assert!(lo < xs[0], "{lo} {xs:?} {lines:?}");
+    }
+
+    #[test]
+    fn arabic_tah_keeps_the_left_end_of_its_base() {
+        // Plex Arabic's "tah": its base runs on left, well past the stem.
+        let face = fixture("IBMPlexSansArabic-Regular.ttf");
+        let xs = crossings(&face, 'ط', 600.0);
+        let (lo, _, lines) = reach_of(&face, 'ط');
+        assert!(lo < xs[0] - 50.0, "{lo} {xs:?} {lines:?}");
     }
 
     #[test]
