@@ -48,7 +48,9 @@ fn without_blank_ends(s: &str) -> &str {
 }
 
 /// The face of `families` that a copied text's font names: a family of
-/// that name, else the face of that PostScript name. In the family, the
+/// that name, else the face of that PostScript name (kept when it is bold
+/// or italic already as asked, else picked again in its family). In the
+/// family, the
 /// style nearest to bold or regular, then upright or italic as asked,
 /// then normal width. `None` when no font has the name.
 pub fn match_face(families: &[Family], family: &str, bold: bool, italic: bool) -> Option<FontId> {
@@ -64,7 +66,11 @@ pub fn match_face(families: &[Family], family: &str, bold: bool, italic: bool) -
             .find(|s| s.id.postscript_name.eq_ignore_ascii_case(family))
             .map(|s| (f, s))
     })?;
-    if bold || italic {
+    // macOS RTF names the styled face itself and sets `\b` or `\i` too:
+    // a face that has the asked traits already is kept as it is.
+    let lacks_bold = bold && style.id.weight < 600;
+    let lacks_italic = italic && !style.id.italic;
+    if lacks_bold || lacks_italic {
         nearest(f, bold, italic)
     } else {
         Some(style.id.clone())
@@ -148,6 +154,24 @@ mod tests {
         );
         assert_eq!(
             ps("ibmplexmonovar-bold", false, false).as_deref(),
+            Some("IBMPlexMonoVar-Bold")
+        );
+    }
+
+    #[test]
+    fn a_postscript_face_that_is_bold_already_is_kept() {
+        let families = fixed_library().families();
+        let ps = |family: &str, bold: bool, italic: bool| {
+            match_face(&families, family, bold, italic).map(|f| f.postscript_name)
+        };
+        // macOS RTF writes the bold face's own name and `\b` as well.
+        assert_eq!(
+            ps("IBMPlexMonoVar-SmBld", true, false).as_deref(),
+            Some("IBMPlexMonoVar-SmBld")
+        );
+        // A face that is not bold yet is picked again in its family.
+        assert_eq!(
+            ps("IBMPlexMonoVar-Light", true, false).as_deref(),
             Some("IBMPlexMonoVar-Bold")
         );
     }
