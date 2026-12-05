@@ -1123,3 +1123,43 @@ fn outgoing_without_a_plotter_has_no_shapes_but_no_error() {
     assert_eq!(out.pdf, None);
     assert_eq!(out.text.as_deref(), Some("A"));
 }
+
+#[test]
+fn a_text_greyed_by_its_outline_still_gives_its_words() {
+    let d = dirs();
+    let mut s = text_session(&d);
+    let a = id_of(&run(
+        &mut s,
+        "object.text",
+        json!({ "text": "A", "at": { "x": 10.0, "y": 10.0 } }),
+    ));
+    let b = id_of(&run(
+        &mut s,
+        "object.text",
+        json!({ "text": "B", "at": { "x": 10.0, "y": 60.0 } }),
+    ));
+    run(
+        &mut s,
+        "object.offset",
+        json!({ "ids": [a], "distance_mm": 3 }),
+    );
+    let st = run(&mut s, "document.state", json!({}));
+    let src = st["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["id"].as_u64() == Some(a))
+        .unwrap();
+    assert_eq!(src["cut_by_outline"], true, "{src}");
+    // The words follow what the person sees; the shapes follow the cut.
+    let out = outgoing(&s, &[a]);
+    assert_eq!(out.text.as_deref(), Some("A"));
+    assert_eq!(out.svg, None);
+    // A text the person set to Skip cutting gives no words.
+    run(
+        &mut s,
+        "object.set_cut",
+        json!({ "ids": [b], "cut": false }),
+    );
+    assert_eq!(outgoing(&s, &[a, b]).text.as_deref(), Some("A"));
+}

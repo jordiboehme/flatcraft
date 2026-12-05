@@ -12,6 +12,7 @@ flatcraft-engine/src/commands/text.rs | cut_enabled: true, | 1 | Struct literal:
 flatcraft-engine/src/commands/object.rs | object_mut(doc, *id)?.cut_enabled = p.cut; | 1 | object.set_cut writes the person's switch.
 flatcraft-engine/src/commands/shapes.rs | o.cut_enabled = orig.cut_enabled; | 1 | Break apart: each part keeps the person's switch of the object it came from.
 flatcraft-engine/src/offset/links.rs | && o.cut_enabled | 1 | is_cut: the one rule of what is cut (object_is_cut uses it), with the greyed and the overflow left out.
+flatcraft-engine/src/offset/links.rs | !o.cut_enabled | 1 | skipped_by_person: the person's Skip cutting choice, for what follows the choice and not the cut (copied words).
 flatcraft-engine/src/offset/links.rs | && src.cut_enabled | 1 | Detach turns the switch off only where it is on, to report what it changed.
 flatcraft-engine/src/offset/links.rs | src.cut_enabled = false; | 1 | Detach writes the person's switch so what is cut stays the same.
 flatcraft-engine/src/session.rs | && x.cut_enabled == y.cut_enabled | 1 | same_except_links compares the person's switch of two documents.

@@ -275,6 +275,15 @@ pub fn is_cut(o: &Object, left: &LeftOut) -> bool {
         && !left.overflow.contains_key(&o.id)
 }
 
+/// Whether the person set `o` to Skip cutting (its Cut switch off). Not
+/// whether it is cut ([`object_is_cut`]): a greyed original, one waiting
+/// under an auto group's frame or a test cut on its own is not skipped.
+/// For what follows the person's choice rather than the cut, such as the
+/// words a copy gives other apps.
+pub fn skipped_by_person(o: &Object) -> bool {
+    !o.cut_enabled
+}
+
 /// What the linked outline that greys an original does on the cut. The
 /// original is never cut, so its reason ([`greyed_reason`]) says whether
 /// the outline is cut in its place.

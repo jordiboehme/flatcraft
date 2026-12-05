@@ -23,8 +23,8 @@ pub struct CopySnapshot {
     input: Option<JobInput>,
     /// The copied objects, in document order.
     ids: Vec<ObjectId>,
-    /// The words of the copied text objects that are shown and cut, in
-    /// document order.
+    /// The words of the copied text objects that are shown and not set to
+    /// Skip cutting, in document order.
     words: Vec<String>,
 }
 
@@ -46,10 +46,11 @@ pub fn snapshot(s: &Session, ids: &[u64]) -> Result<CopySnapshot, CommandError> 
     let leaves: std::collections::BTreeSet<ObjectId> =
         units.iter().flat_map(|u| unit_leaves(doc, *u)).collect();
     let copied = || doc.objects.iter().filter(|o| leaves.contains(&o.id));
-    // Shown and cut, by the one rule of what is cut (as the shapes).
-    let left = crate::offset::links::left_out(doc);
+    // The words follow what the person sees and chose, not the cut: a
+    // text a linked outline greys still gives them; hidden and skipped
+    // texts do not, as export leaves them out.
     let words = copied()
-        .filter(|o| crate::offset::links::is_cut(o, &left))
+        .filter(|o| o.visible && !crate::offset::links::skipped_by_person(o))
         .filter_map(|o| o.text.as_ref().map(|t| t.string.clone()))
         .collect();
     Ok(CopySnapshot {
