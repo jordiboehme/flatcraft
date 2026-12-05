@@ -1027,10 +1027,14 @@ impl Graph {
     /// Whether spur `k` at junction `n` is a short stroke rather than a
     /// spur (a pen line only; `short` says which branches are spurs by
     /// their length). Two arms that run on straight from each other across
-    /// the junction, both reaching at least [`BAR_DISCS`] times its depth
-    /// past it, are a bar: both short (the bar of a "T", which a third arm
-    /// meets at right angles), or crossed by a straight run (the bar of a
-    /// "t" or "f", whose arms may differ in length). And an arm that leaves
+    /// the junction are a bar: both short (the bar of a "T", which a third
+    /// arm meets at right angles), or crossed by a straight run (the bar of
+    /// a "t" or "f"). Both arms of a crossed bar reach at least
+    /// [`BAR_DISCS`] junction depths past it, or they differ much in
+    /// length (on Futura's "f" the left one only just shows past the
+    /// stem): then one reaches [`BAR_FAR`] depths, the other [`BAR_NEAR`],
+    /// and neither is long (a corner spur that runs on from a leg is no
+    /// bar). And an arm that leaves
     /// a straight run at right angles and reaches at least
     /// [`SIDE_ARM_DISCS`] times the depth past it is one (the middle bar of
     /// an "E"). A stem's end beyond a junction, which runs on from the stem
@@ -1061,9 +1065,15 @@ impl Graph {
                 })
             })
         };
-        let bar = reach >= BAR_DISCS * disc
+        let bar = reach >= BAR_NEAR * disc
             && others.iter().enumerate().any(|(i, o)| {
-                let crossed = dot(dir, o.1) < -STRAIGHT && o.2 >= BAR_DISCS * disc && run_across(i);
+                let (near, far) = (reach.min(o.2), reach.max(o.2));
+                let crossed = dot(dir, o.1) < -STRAIGHT
+                    && (near >= BAR_DISCS * disc
+                        || (near >= BAR_NEAR * disc
+                            && far >= BAR_FAR * disc
+                            && o.2 <= STROKE_DISCS * disc))
+                    && run_across(i);
                 // The two halves of a "T" bar: their directions, read from
                 // the junction's middle, which sits below the bar, may
                 // bend down by 20 degrees each (Bebas Neue). A serif on a
@@ -1633,11 +1643,20 @@ const REACH_SHARE: f64 = 2.5 / 3.0;
 /// dot product is below minus this (within about 25 degrees).
 const STRAIGHT: f64 = 0.9;
 
-/// How many junction depths both arms of a bar must reach past the
-/// junction (see `Graph::is_stroke`): the shortest arm of a "t" or "f"
-/// bar reaches 0.72 (Plex SemiBold), the corner spurs of a flat apex,
-/// which run on from its legs, 0.65 at most (Copperplate "V", "W").
+/// How many junction depths both arms of a bar may reach past the
+/// junction (see `Graph::is_stroke`): the shortest arm of a "t" or "f" bar
+/// reaches 0.72 (Plex SemiBold), the corner spurs of a flat apex, which
+/// run on from its legs, 0.65 at most (Copperplate "V", "W").
 const BAR_DISCS: f64 = 0.7;
+
+/// How many junction depths the longer arm of a lopsided crossed bar must
+/// reach (see `Graph::is_stroke`): the longer arm of a "t" or "f" bar
+/// reaches 1.06 to 1.41.
+const BAR_FAR: f64 = 1.0;
+
+/// How many junction depths the shorter arm of a crossed bar must reach:
+/// Futura's "f" 0.25, the others 0.72 and more.
+const BAR_NEAR: f64 = 0.2;
 
 /// The two halves of a "T" bar run on from each other when their
 /// directions' dot product is below minus this (within 40 degrees),
@@ -2056,6 +2075,31 @@ mod tests {
         let lines = skeleton(&cross, &pen_options()).unwrap().joined();
         let (lo, hi) = span_at(&lines, 13.0);
         assert!(lo < 3.0 && hi > 7.0, "cross {lo} {hi} {lines:?}");
+    }
+
+    #[test]
+    fn a_pen_line_keeps_a_lopsided_crossbar() {
+        // An "f" stem 2 wide whose bar, 2 thick, only just shows on the
+        // left (1.0, reaching 0.4 junction depths) and stands out 2.0 on
+        // the right (Futura). The right arm is shorter than the trim, but
+        // it is a bar across the stem.
+        let f = [vec![
+            [4.0, 0.0],
+            [6.0, 0.0],
+            [6.0, 12.0],
+            [8.0, 12.0],
+            [8.0, 14.0],
+            [6.0, 14.0],
+            [6.0, 20.0],
+            [4.0, 20.0],
+            [4.0, 14.0],
+            [3.0, 14.0],
+            [3.0, 12.0],
+            [4.0, 12.0],
+        ]];
+        let lines = skeleton(&f, &pen_options()).unwrap().joined();
+        let (_, hi) = span_at(&lines, 13.0);
+        assert!(hi > 6.5, "{hi} {lines:?}");
     }
 
     #[test]
