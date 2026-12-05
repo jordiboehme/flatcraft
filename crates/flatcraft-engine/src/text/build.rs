@@ -91,6 +91,14 @@ pub(crate) fn place(
 /// changed. Reading a part on its own gives the same paths as reading the
 /// whole file: each path is read on its own, against the page.
 fn place_lines(o: &mut Object, t: Text, shapes: &[Line]) -> Result<(), String> {
+    let cap = usize::try_from(flatcraft_core::limits::MAX_SOURCE_BYTES).unwrap_or(usize::MAX);
+    place_lines_capped(o, t, shapes, cap)
+}
+
+/// [`place_lines`] that refuses a `text.svg` longer than `cap` bytes, as
+/// the read of the whole file did: no line is too long, but the file is
+/// saved and read whole, and an open refuses a source over the cap.
+fn place_lines_capped(o: &mut Object, t: Text, shapes: &[Line], cap: usize) -> Result<(), String> {
     let ink = ink_box(shapes.iter().flat_map(|(l, dy)| {
         l.rings
             .iter()
@@ -111,7 +119,11 @@ fn place_lines(o: &mut Object, t: Text, shapes: &[Line]) -> Result<(), String> {
         .iter()
         .map(|p| p.rings_svg.len() + p.lines_svg.len())
         .sum::<usize>();
-    let mut text = String::with_capacity(header.len() + size + SVG_END.len());
+    let len = header.len() + size + SVG_END.len();
+    if len > cap {
+        return Err(read_back_error(&flatcraft_import::ImportError::TooLarge));
+    }
+    let mut text = String::with_capacity(len);
     text.push_str(&header);
     for p in &parts {
         text.push_str(&p.rings_svg);
@@ -165,9 +177,14 @@ fn read_back(bytes: &[u8]) -> Result<(Rect, Arc<Vec<CutPath>>), String> {
         name: SOURCE_NAME.into(),
         bytes: Arc::from(Vec::new()),
     };
-    let read = crate::commands::sources::rebuild(&source, bytes, 0.0)
-        .map_err(|e| format!("the outlines of the text could not be read back: {e}"))?;
+    let read =
+        crate::commands::sources::rebuild(&source, bytes, 0.0).map_err(|e| read_back_error(&e))?;
     Ok((read.frame, read.paths))
+}
+
+/// Why the outlines of a text could not be read back.
+fn read_back_error(e: &flatcraft_import::ImportError) -> String {
+    format!("the outlines of the text could not be read back: {e}")
 }
 
 /// Stores the read-back `paths` and `frame` and the source `bytes` in `o`
@@ -594,6 +611,41 @@ mod tests {
     use flatcraft_import::text::library::Lookup;
     use flatcraft_import::text::testing::fixed_library;
     use kurbo::{ParamCurveNearest as _, Shape as _};
+
+    #[test]
+    fn a_text_svg_over_the_cap_is_refused() {
+        let Lookup::Found(face) = flatcraft_import::text::library::FontLibrary::shipped()
+            .try_find(&flatcraft_import::text::library::FontLibrary::default_font())
+        else {
+            panic!("no Plex");
+        };
+        let t = flatcraft_core::text::new_text("Hi\nthere".into(), face.id.clone(), 10.0);
+        let (shapes, _, _) = text_lines(&face, &t, false);
+        let mut o = crate::commands::text::empty_object(
+            flatcraft_core::document::ObjectId(1),
+            "Text".into(),
+            Point::ZERO,
+        );
+        place_lines_capped(&mut o, t.clone(), &shapes, usize::MAX).unwrap();
+        let Source::Svg { bytes, .. } = &o.source else {
+            panic!("no SVG");
+        };
+        let len = bytes.len();
+        // One byte less: refused as a read of the whole file was, and the
+        // object stays as it was.
+        let before = o.clone();
+        let why = place_lines_capped(&mut o, t.clone(), &shapes, len - 1).unwrap_err();
+        assert_eq!(
+            why,
+            format!(
+                "the outlines of the text could not be read back: {}",
+                flatcraft_import::ImportError::TooLarge
+            )
+        );
+        assert_eq!(o.source, before.source);
+        assert_eq!(o.text, before.text);
+        place_lines_capped(&mut o, t, &shapes, len).unwrap();
+    }
 
     #[test]
     fn large_single_line_text_follows_its_curves_to_a_hundredth() {

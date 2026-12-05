@@ -251,7 +251,7 @@ fn check_text(t: &Text) -> Result<(), CommandError> {
 }
 
 /// A new object with no geometry yet: its local 0,0 sits at `at`.
-fn empty_object(id: ObjectId, name: String, at: Point) -> Object {
+pub(crate) fn empty_object(id: ObjectId, name: String, at: Point) -> Object {
     Object {
         id,
         name,
