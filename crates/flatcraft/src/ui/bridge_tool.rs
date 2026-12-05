@@ -26,6 +26,10 @@ pub const BRIDGE_CARD: &str = "Draw a bridge: a strip that holds a part to the s
 /// The hover card of Auto bridges.
 pub const AUTO_BRIDGES_CARD: &str = "Finds every part of the selected stencils or pieces that would fall out, and adds bridges to hold them, with a live preview. Choose the width, the direction and one or two bridges per part. Nothing selected: it looks at the whole project.";
 
+/// The card of "Auto bridges..." on the stencil hint card, which opens
+/// Auto bridges on the objects of that hint only.
+pub const HINT_AUTO_BRIDGES_CARD: &str = "Opens Auto bridges for the parts of this stencil that fall out, with a live preview on the canvas. Choose the width, the direction and one or two bridges per part before you press OK. Use it when you want to see and tune the bridges before they go in.";
+
 /// The one line the canvas shows while the Bridge tool is on.
 pub const HINT: &str = "Drag across a cut to draw a bridge. Click points for a bent one, Enter to finish. Shift: 15 degree steps. Esc: back to selecting.";
 

@@ -472,7 +472,7 @@ fn issue_rows(
                         card(
                             &r,
                             AUTO_BRIDGES,
-                            super::bridge_tool::AUTO_BRIDGES_CARD,
+                            super::bridge_tool::HINT_AUTO_BRIDGES_CARD,
                             None,
                             false,
                         );

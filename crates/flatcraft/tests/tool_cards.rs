@@ -228,6 +228,8 @@ fn every_tool_param_has_label_unit_range_and_card() {
         tool_card::CLOSE_CARD,
         tool_card::OK_CARD,
         tool_card::CANCEL_CARD,
+        flatcraft::ui::bridge_tool::AUTO_BRIDGES_CARD,
+        flatcraft::ui::bridge_tool::HINT_AUTO_BRIDGES_CARD,
     ] {
         assert!(!t.contains(EM_DASH));
     }
