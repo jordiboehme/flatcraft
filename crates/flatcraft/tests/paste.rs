@@ -890,3 +890,44 @@ fn a_copy_in_another_flatcraft_window_lands_where_it_was() {
     assert_eq!(o["name"], "Pasted SVG");
     assert!(close(got, want, 0.01), "{got:?} vs {want:?}");
 }
+
+#[test]
+fn an_svg_that_cannot_be_read_gives_way_to_the_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = text_session(&dir);
+    let sq = import_square(&s);
+    run(&s, "object.copy", json!({ "ids": [sq] }));
+    let fake = FakeClipboard::working();
+    fake.copy_in_other_app(&[(WRITE_NAMES.svg, SQUARE_20)], Some("Hello"));
+    fake.state().unreadable = vec![WRITE_NAMES.svg.to_string()];
+    let mut h = rig(&dir, &s, &fake, false);
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    wait_for_paste(&mut h);
+    let (o, _) = newest(&s);
+    assert_eq!(o["kind"], "text", "{o}");
+    assert_eq!(o["name"], "Hello", "{o}");
+    assert_eq!(ids(&s).len(), 2);
+}
+
+#[test]
+fn nothing_readable_from_another_app_never_pastes_the_older_objects() {
+    let dir = tempfile::tempdir().unwrap();
+    let s = session(&dir);
+    let sq = import_square(&s);
+    run(&s, "object.copy", json!({ "ids": [sq] }));
+    let fake = FakeClipboard::working();
+    fake.copy_in_other_app(&[(WRITE_NAMES.svg, SQUARE_20)], None);
+    fake.state().unreadable = vec![WRITE_NAMES.svg.to_string()];
+    let mut h = rig(&dir, &s, &fake, false);
+    let undo = common::undo_len(&s);
+    press(&mut h, Modifiers::COMMAND, Key::V);
+    wait_for_paste(&mut h);
+    let (title, detail) = toast_texts(&h).last().cloned().expect("a card");
+    assert_eq!(title, "Nothing FlatCraft can paste");
+    assert!(
+        detail.unwrap().contains("something FlatCraft cannot read"),
+        "the card"
+    );
+    assert_eq!(common::undo_len(&s), undo);
+    assert_eq!(ids(&s), vec![sq]);
+}

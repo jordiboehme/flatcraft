@@ -280,8 +280,11 @@ pub struct Look {
 ///   [`Read::Objects`].
 /// - Nothing usable gives [`Read::Nothing`] with the reason; a kind asked
 ///   for that is not there, [`Unusable::Unknown`].
-/// - A clipboard that cannot be read, or a format that is listed but
-///   cannot be read, gives [`Read::Unavailable`].
+/// - A format that is listed but cannot be read gives way to the next
+///   kind there; when none can be read, [`Unusable::Unknown`]. Never the
+///   older objects: another app copied last.
+/// - Only a clipboard that cannot be read at all gives
+///   [`Read::Unavailable`].
 ///
 /// Where it lands: an SVG or PDF keeps its place on its page, as an
 /// import does (no `at_mm`), unless it is pasted here (`req.top_left`) or
@@ -299,56 +302,25 @@ pub fn read(clip: &mut dyn SystemClipboard, req: &PasteRequest, token: &[u8]) ->
         cached = Some(t);
         svg
     });
-    let kind = match req.want {
-        Want::Paste => kinds.first().copied(),
-        Want::As(k) => kinds.contains(&k).then_some(k),
+    // The kinds to try, in order: for Paste every kind there, for Paste
+    // as... the one asked for.
+    let tries: Vec<Kind> = match req.want {
+        Want::Paste => kinds.clone(),
+        Want::As(k) => kinds.iter().copied().filter(|x| *x == k).collect(),
     };
-    let Some(kind) = kind else {
-        return Read::Nothing(if kinds.is_empty() {
-            offer::unusable(&found)
-        } else {
-            Unusable::Unknown
-        });
-    };
-    let got = match kind {
-        Kind::Objects => return Read::Objects,
-        Kind::Svg => match offer::first_name(&found, offer::SVG) {
-            Some(name) => clip.buffer(name),
-            None => text_of(&mut cached, clip).map(String::into_bytes),
-        }
-        .map(|b| (kind, "svg", data_of(&b), None)),
-        Kind::Pdf => buffer_of(clip, &found, offer::PDF).map(|b| (kind, "pdf", data_of(&b), None)),
-        Kind::Picture => {
-            let name = [offer::PNG, offer::TIFF, offer::JPEG]
-                .into_iter()
-                .find_map(|names| offer::first_name(&found, names));
-            match name {
-                Some(name) => clip.buffer(name),
-                None => clip.image_png(),
-            }
-            .map(|b| (kind, "image", data_of(&b), None))
-        }
-        // The words come from the text; RTF or HTML that cannot be read
-        // only loses the font facts.
-        Kind::RichText => text_of(&mut cached, clip).map(|words| {
-            let mut facts_of = |names: &[&str], read: fn(&str) -> Option<rich::FontFacts>| {
-                let bytes = clip.buffer(offer::first_name(&found, names)?).ok()?;
-                read(&String::from_utf8_lossy(&bytes))
-            };
-            let facts = facts_of(offer::RTF, rich::rtf_facts)
-                .or_else(|| facts_of(offer::HTML, rich::html_facts));
-            match facts {
-                Some(f) => (kind, "text", words.into(), Some(f)),
-                // No facts to read: the words alone.
-                None => (Kind::PlainText, "text", words.into(), None),
-            }
-        }),
-        Kind::PlainText => {
-            text_of(&mut cached, clip).map(|words| (kind, "text", words.into(), None))
-        }
-    };
-    let Ok((kind, name, data, font)) = got else {
-        return Read::Unavailable;
+    match tries.first() {
+        None if kinds.is_empty() => return Read::Nothing(offer::unusable(&found)),
+        None => return Read::Nothing(Unusable::Unknown),
+        Some(Kind::Objects) => return Read::Objects,
+        Some(_) => {}
+    }
+    // Another app copied last: a format that is listed but cannot be read
+    // gives way to the next one, and never to FlatCraft's older objects.
+    let got = tries
+        .into_iter()
+        .find_map(|kind| read_kind(clip, &found, &mut cached, kind).ok());
+    let Some((kind, name, data, font)) = got else {
+        return Read::Nothing(Unusable::Unknown);
     };
     let mut params = serde_json::json!({ "kind": name, "data": data });
     match (kind, &font) {
@@ -368,6 +340,60 @@ pub fn read(clip: &mut dyn SystemClipboard, req: &PasteRequest, token: &[u8]) ->
         params["group_id"] = g.into();
     }
     Read::Data { kind, params }
+}
+
+/// What [`read`] sends for `kind`: the kind it goes as, the
+/// `object.paste_data` kind, the data and the font facts. An error when its
+/// format cannot be read.
+fn read_kind(
+    clip: &mut dyn SystemClipboard,
+    found: &Found,
+    cached: &mut Option<Result<String, String>>,
+    kind: Kind,
+) -> Result<
+    (
+        Kind,
+        &'static str,
+        serde_json::Value,
+        Option<rich::FontFacts>,
+    ),
+    String,
+> {
+    match kind {
+        Kind::Objects => Err("not from another app".into()),
+        Kind::Svg => match offer::first_name(found, offer::SVG) {
+            Some(name) => clip.buffer(name),
+            None => text_of(cached, clip).map(String::into_bytes),
+        }
+        .map(|b| (kind, "svg", data_of(&b), None)),
+        Kind::Pdf => buffer_of(clip, found, offer::PDF).map(|b| (kind, "pdf", data_of(&b), None)),
+        Kind::Picture => {
+            let name = [offer::PNG, offer::TIFF, offer::JPEG]
+                .into_iter()
+                .find_map(|names| offer::first_name(found, names));
+            match name {
+                Some(name) => clip.buffer(name),
+                None => clip.image_png(),
+            }
+            .map(|b| (kind, "image", data_of(&b), None))
+        }
+        // The words come from the text; RTF or HTML that cannot be read
+        // only loses the font facts.
+        Kind::RichText => text_of(cached, clip).map(|words| {
+            let mut facts_of = |names: &[&str], read: fn(&str) -> Option<rich::FontFacts>| {
+                let bytes = clip.buffer(offer::first_name(found, names)?).ok()?;
+                read(&String::from_utf8_lossy(&bytes))
+            };
+            let facts = facts_of(offer::RTF, rich::rtf_facts)
+                .or_else(|| facts_of(offer::HTML, rich::html_facts));
+            match facts {
+                Some(f) => (kind, "text", words.into(), Some(f)),
+                // No facts to read: the words alone.
+                None => (Kind::PlainText, "text", words.into(), None),
+            }
+        }),
+        Kind::PlainText => text_of(cached, clip).map(|words| (kind, "text", words.into(), None)),
+    }
 }
 
 /// The plain text: the one read already, else a read now.
@@ -1022,6 +1048,47 @@ mod tests {
     }
 
     #[test]
+    fn an_unreadable_svg_gives_way_to_the_text() {
+        /// SVG listed but its buffer fails; the text reads.
+        struct NoSvg;
+        impl SystemClipboard for NoSvg {
+            fn found(&mut self) -> Result<Found, String> {
+                Ok(Found {
+                    formats: vec![offer::SVG[1].to_string()],
+                    text: true,
+                    ..Found::default()
+                })
+            }
+            fn buffer(&mut self, _: &str) -> Result<Vec<u8>, String> {
+                Err("gone".into())
+            }
+            fn text(&mut self) -> Result<String, String> {
+                Ok("Hello".into())
+            }
+            fn image_png(&mut self) -> Result<Vec<u8>, String> {
+                Err("gone".into())
+            }
+            fn write(
+                &mut self,
+                _: Vec<(String, Vec<u8>)>,
+                _: Option<String>,
+            ) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let mut r = req(Want::Paste);
+        r.has_objects = true;
+        let (kind, p) = data(read(&mut NoSvg, &r, b"tok"));
+        assert_eq!(kind, Kind::PlainText);
+        assert_eq!(p["data"], "Hello");
+        // Paste as... SVG: only that one, so the card.
+        assert_eq!(
+            read(&mut NoSvg, &req(Want::As(Kind::Svg)), b"tok"),
+            Read::Nothing(Unusable::Unknown)
+        );
+    }
+
+    #[test]
     fn what_cannot_be_pasted_says_why() {
         // An empty clipboard: the object clipboard, else nothing.
         let mut r = req(Want::Paste);
@@ -1069,9 +1136,12 @@ mod tests {
                 Ok(())
             }
         }
+        // Listed but unreadable: the card, never the older objects.
+        let mut r = req(Want::Paste);
+        r.has_objects = true;
         assert_eq!(
-            read(&mut Gone(broken), &req(Want::Paste), b"tok"),
-            Read::Unavailable
+            read(&mut Gone(broken), &r, b"tok"),
+            Read::Nothing(Unusable::Unknown)
         );
     }
 

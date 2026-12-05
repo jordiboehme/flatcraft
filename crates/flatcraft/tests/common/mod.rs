@@ -445,6 +445,8 @@ pub struct FakeState {
     pub image_png: Option<Vec<u8>>,
     /// A copied file is there.
     pub files: bool,
+    /// Formats that are listed but whose bytes cannot be read.
+    pub unreadable: Vec<String>,
     /// The format names of each write, in order.
     pub writes: Vec<Vec<String>>,
     /// The thread each write ran on.
@@ -511,6 +513,9 @@ impl SystemClipboard for FakeClipboard {
 
     fn buffer(&mut self, format: &str) -> Result<Vec<u8>, String> {
         let g = self.open()?;
+        if g.unreadable.iter().any(|f| f == format) {
+            return Err(format!("{format} cannot be read"));
+        }
         g.formats
             .get(format)
             .cloned()
