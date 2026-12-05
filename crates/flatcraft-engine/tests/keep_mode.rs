@@ -216,7 +216,7 @@ fn islands(r: &Value) -> Vec<Value> {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|i| i["code"] == "stencil_island")
+        .filter(|i| i["code"] == "floating_islands")
         .cloned()
         .collect()
 }
@@ -240,7 +240,7 @@ fn a_paper_stencil_says_that_the_middle_of_an_o_falls_out() {
     assert_eq!(i["object_ids"], json!([o]), "the O, not the L");
     assert_eq!(i["paths"], 1);
     assert_eq!(i["fixes"], json!([]));
-    assert_eq!(i["hint"], flatcraft_engine::report::STENCIL_ISLAND_HINT);
+    assert_eq!(i["hint"], flatcraft_engine::report::FLOATING_ISLANDS_HINT);
     assert_eq!(islands(&run(&mut s, "document.check", json!({}))).len(), 1);
     // The counter stays kept material, and the hint never blocks the cut.
     let job = job::build(&s).unwrap();

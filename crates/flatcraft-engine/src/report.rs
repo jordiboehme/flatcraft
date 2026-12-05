@@ -74,10 +74,11 @@ pub enum Code {
     CutAlone,
     /// Nothing to cut: every cut path is shorter than half a plotter step.
     TooSmall,
-    /// A Stencil object on a material without a backing sheet (paper,
-    /// cardstock) has closed inner parts (the middle of an O) that fall
-    /// out. Information only: it never blocks the cut.
-    StencilIsland,
+    /// Parts of an object that fall out on a material without a backing
+    /// sheet (paper, cardstock): the middle of an O in a Stencil object, a
+    /// dot inside a ring in a Pieces object. A warning that never blocks
+    /// the cut.
+    FloatingIslands,
     /// Strokes the stroke mode Auto cuts once, along their middle, though
     /// they are wide enough to show as a band. A hint (info).
     StrokesCutOnce,
@@ -118,11 +119,16 @@ pub enum Code {
     /// Copies of an Auto-copy group that do not fit its frame (with a set
     /// count): they wait under it and are not cut. One issue per group.
     AutoCopyOverflow,
+    /// A bridge narrower than the blade cuts cleanly. Information only.
+    BridgeThin,
+    /// A bridge that crosses no waste, so it holds nothing. Information
+    /// only.
+    BridgeUnused,
 }
 
 impl Code {
     /// Every code, in the order the tool description lists them.
-    pub const ALL: [Code; 34] = [
+    pub const ALL: [Code; 36] = [
         Code::OpenPaths,
         Code::Hairline,
         Code::BelowMinFeature,
@@ -144,7 +150,7 @@ impl Code {
         Code::Skipped,
         Code::CutAlone,
         Code::TooSmall,
-        Code::StencilIsland,
+        Code::FloatingIslands,
         Code::StrokesCutOnce,
         Code::ObjectsClose,
         Code::ObjectsOverlap,
@@ -157,6 +163,8 @@ impl Code {
         Code::ShapesHidden,
         Code::AutoArrangeOverflow,
         Code::AutoCopyOverflow,
+        Code::BridgeThin,
+        Code::BridgeUnused,
     ];
 
     /// The code as agents see it, like `open_paths`.
@@ -183,7 +191,7 @@ impl Code {
             Code::Skipped => "skipped",
             Code::CutAlone => "cut_alone",
             Code::TooSmall => "too_small",
-            Code::StencilIsland => "stencil_island",
+            Code::FloatingIslands => "floating_islands",
             Code::StrokesCutOnce => "strokes_cut_once",
             Code::ObjectsClose => "objects_close",
             Code::ObjectsOverlap => "objects_overlap",
@@ -196,6 +204,8 @@ impl Code {
             Code::ShapesHidden => "shapes_hidden",
             Code::AutoArrangeOverflow => "auto_arrange_overflow",
             Code::AutoCopyOverflow => "auto_copy_overflow",
+            Code::BridgeThin => "bridge_thin",
+            Code::BridgeUnused => "bridge_unused",
         }
     }
 
@@ -223,7 +233,7 @@ impl Code {
             Code::Skipped => "Skipped objects",
             Code::CutAlone => "Test cut done",
             Code::TooSmall => "Too tiny to cut",
-            Code::StencilIsland => "Stencil middles fall out",
+            Code::FloatingIslands => "Parts that fall out",
             Code::StrokesCutOnce => "Strokes cut once",
             Code::ObjectsClose => "Objects nearly touching",
             Code::ObjectsOverlap => "Objects overlap",
@@ -236,6 +246,8 @@ impl Code {
             Code::ShapesHidden => "Hidden shapes",
             Code::AutoArrangeOverflow => "Objects don't fit",
             Code::AutoCopyOverflow => "Copies don't fit",
+            Code::BridgeThin => "Thin bridge",
+            Code::BridgeUnused => "Bridge does nothing",
         }
     }
 
@@ -823,7 +835,14 @@ pub fn check_until(
         if ids.is_some_and(|ids| !ids.contains(&o.id)) {
             continue;
         }
-        let r = check_object(input, o, &limits);
+        let r = if crate::bridge::is_bridge(o) {
+            Report {
+                shapes: 0,
+                issues: bridge_issues(input, o, &limits),
+            }
+        } else {
+            check_object(input, o, &limits)
+        };
         report.shapes += r.shapes;
         for i in r.issues {
             if i.object_ids.len() > 1 {
@@ -1193,22 +1212,26 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
     }
     issues.extend(outline_issues(o, limits));
     issues.extend(shapes_issues(o, &shared));
-    if o.keep == KeepMode::Stencil && !input.material.backing {
-        let n = islands(input.cut_geometry().pieces(o.id), limits.tolerance_mm);
+    if !input.material.backing {
+        let n = crate::bridge::islands::count(
+            input.cut_geometry().pieces(o.id),
+            o.keep,
+            limits.tolerance_mm,
+        );
         if n > 0 {
             issues.push(Issue {
-                code: Code::StencilIsland,
+                code: Code::FloatingIslands,
                 // A warning: the parts fall out unless the person acts.
                 severity: Severity::Warning,
                 // Linked copies share the keep mode: one line for all.
                 object_ids: shared.clone(),
                 paths: n,
                 message: format!(
-                    "{name}: {} inside the letters of this paper stencil {} out.",
-                    count(n, "closed part", "closed parts"),
-                    if n == 1 { "falls" } else { "fall" }
+                    "{name}: {} out when you cut it.",
+                    count(n, "part falls", "parts fall")
                 ),
-                hint: STENCIL_ISLAND_HINT.into(),
+                hint: FLOATING_ISLANDS_HINT.into(),
+                // "Add bridges" comes with `object.auto_bridges`.
                 fixes: Vec::new(),
             });
         }
@@ -1219,53 +1242,65 @@ fn check_object(input: &JobInput, o: &JobObject, limits: &Limits) -> Report {
     }
 }
 
-/// The hint of [`Code::StencilIsland`].
-pub const STENCIL_ISLAND_HINT: &str = "The middle of letters like O, A and B falls out of a paper stencil. Use a stencil font with bridges if you need them.";
+/// The hint of [`Code::FloatingIslands`].
+pub const FLOATING_ISLANDS_HINT: &str = "Bridges hold them to the sheet. Add bridges puts 2 across each, or open Auto bridges to choose.";
 
-/// How many closed cut rings of `o` lie inside an odd number of its other
-/// rings: the counter of an O (inside the letter's outline), whose middle
-/// is an island in a stencil. Each ring is flattened and tested by one of
-/// its points against the rings whose box holds that point.
-fn islands(pieces: &[CutPiece], tolerance: f64) -> usize {
-    let mut rings: Vec<(Vec<Point>, Rect)> = Vec::new();
-    {
-        for cut in pieces.iter().map(|p| &p.path) {
-            let mut ring: Vec<Point> = Vec::new();
-            let mut finish = |ring: &mut Vec<Point>, closed: bool| {
-                if closed && ring.len() > 2 {
-                    let b = ring
-                        .iter()
-                        .skip(1)
-                        .fold(Rect::from_points(ring[0], ring[0]), |r, q| r.union_pt(*q));
-                    rings.push((std::mem::take(ring), b));
-                } else {
-                    ring.clear();
-                }
-            };
-            kurbo::flatten(cut, tolerance.max(0.01), |el| match el {
-                PathEl::MoveTo(q) => {
-                    finish(&mut ring, false);
-                    ring.push(q);
-                }
-                PathEl::LineTo(q) => ring.push(q),
-                PathEl::ClosePath => finish(&mut ring, true),
-                _ => {}
-            });
-            finish(&mut ring, false);
-        }
+/// The checks of the bridge `o`: narrower than the blade cuts cleanly
+/// (`bridge_thin`), and crossing no waste (`bridge_unused`). A hidden or
+/// skipped bridge does nothing, which is no fault of its own.
+fn bridge_issues(input: &JobInput, o: &JobObject, limits: &Limits) -> Vec<Issue> {
+    let Some(b) = &o.bridge else {
+        return Vec::new();
+    };
+    let mut issues = Vec::new();
+    let name = quoted(&o.name);
+    let id = o.id.0;
+    let width = b.key.width_mm;
+    if width < limits.min_feature_mm {
+        let wider = (limits.min_feature_mm / 0.5).ceil() * 0.5;
+        issues.push(Issue {
+            code: Code::BridgeThin,
+            severity: Severity::Info,
+            object_ids: vec![id],
+            paths: 0,
+            message: format!("{name} is {} wide.", mm(width)),
+            hint: format!(
+                "That is below the smallest detail your blade cuts cleanly ({}), so it may tear.",
+                mm(limits.min_feature_mm)
+            ),
+            fixes: vec![Fix {
+                label: "Make it wider".into(),
+                description: format!(
+                    "Sets the bridge to {} wide: the smallest detail your blade cuts cleanly, rounded up to half a millimetre.",
+                    mm(wider)
+                ),
+                command: "object.set_bridge".into(),
+                args: json!({ "ids": [id], "width_mm": wider }),
+            }],
+        });
     }
-    (0..rings.len())
-        .filter(|&i| {
-            let q = rings[i].0[0];
-            let depth = (0..rings.len())
-                .filter(|&j| j != i && rings[j].1.contains(q))
-                .filter(|&j| {
-                    flatcraft_path::containment::point_in_ring(q, &rings[j].0) == Some(true)
-                })
-                .count();
-            depth % 2 == 1
-        })
-        .count()
+    let status = input
+        .cut_geometry()
+        .bridges
+        .as_ref()
+        .map_or(crate::bridge::Status::NoWaste, |l| l.status(o.id));
+    if o.cut_enabled && status == crate::bridge::Status::NoWaste {
+        issues.push(Issue {
+            code: Code::BridgeUnused,
+            severity: Severity::Info,
+            object_ids: vec![id],
+            paths: 0,
+            message: format!("{name} crosses no waste, so it does nothing."),
+            hint: "A bridge holds only where it crosses a cut, from kept material to kept material. Draw it across a cut, or delete it.".into(),
+            fixes: vec![Fix {
+                label: "Delete the bridge".into(),
+                description: "Deletes this bridge. It holds nothing, so the cut stays the same.".into(),
+                command: "object.delete".into(),
+                args: json!({ "ids": [id] }),
+            }],
+        });
+    }
+    issues
 }
 
 /// `object.scale` to a size `factor` times the object's, by its larger

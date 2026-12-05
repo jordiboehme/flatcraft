@@ -410,7 +410,7 @@ fn hovering_tells_the_shape_from_the_sheet_and_a_letter_with_a_hole_explains_its
         if !backing {
             assert_eq!(
                 keep_pick::hole_text(Some(KeepMode::Stencil), false),
-                flatcraft_engine::report::STENCIL_ISLAND_HINT
+                flatcraft_engine::report::FLOATING_ISLANDS_HINT
             );
         }
     }

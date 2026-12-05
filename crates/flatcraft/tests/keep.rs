@@ -227,7 +227,7 @@ fn a_paper_stencil_shows_its_hint_once_per_object() {
     assert!(
         card.all()
             .iter()
-            .any(|i| i.code == flatcraft_engine::report::Code::StencilIsland)
+            .any(|i| i.code == flatcraft_engine::report::Code::FloatingIslands)
     );
     // Closed, then Stencil again: it was said already.
     app_mut(&mut h).ui.prepare.report = None;
@@ -269,7 +269,7 @@ fn switching_to_paper_shows_the_stencil_hint_once_per_object_and_material() {
     assert!(
         card.all()
             .iter()
-            .any(|i| i.code == flatcraft_engine::report::Code::StencilIsland)
+            .any(|i| i.code == flatcraft_engine::report::Code::FloatingIslands)
     );
     app_mut(&mut h).ui.prepare.report = None;
     material(&mut h, "vinyl");

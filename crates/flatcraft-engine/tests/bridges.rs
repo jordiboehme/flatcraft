@@ -33,7 +33,12 @@ const SQUARE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="4mm" heig
 
 /// Imports `svg` with its box's top-left at `(x, y)`, kept as `keep`.
 fn place(s: &mut Session, svg: &str, x: f64, y: f64, keep: &str) -> u64 {
-    let id = import_svg(s, "shape", svg);
+    place_named(s, "shape", svg, x, y, keep)
+}
+
+/// [`place`] with the object named `name`.
+fn place_named(s: &mut Session, name: &str, svg: &str, x: f64, y: f64, keep: &str) -> u64 {
+    let id = import_svg(s, name, svg);
     run(
         s,
         "object.move",
@@ -1390,7 +1395,7 @@ const BOOK: &str = include_str!("fixtures/book.svg");
 
 /// BOOK with its box's top-left at 20,20, kept as a stencil.
 fn book(s: &mut Session) -> u64 {
-    place(s, BOOK, 20.0, 20.0, "stencil")
+    place_named(s, "BOOK", BOOK, 20.0, 20.0, "stencil")
 }
 
 /// BOOK with a bridge from each of its 4 counters left, out through the
@@ -2574,4 +2579,271 @@ fn a_bridge_alone_never_goes_into_an_auto_group() {
         json!({ "id": b, "frame": { "x": 20.0, "y": 100.0, "w": 120.0, "h": 40.0 } }),
     );
     assert_eq!(refused(e), alone);
+}
+
+// ---------------------------------------------------------------- islands
+
+/// Three nested rings, 60 mm wide: stroke 5 mm, 5 mm apart.
+const TARGET: &str = include_str!("fixtures/target.svg");
+
+/// A ring 20 mm wide with a 4 mm dot in its middle.
+const RING_DOT: &str = include_str!("fixtures/ring_dot.svg");
+
+/// Twelve rings 10 mm wide in a grid of 4 by 3, 15 mm apart.
+const STICKERS: &str = include_str!("fixtures/stickers.svg");
+
+fn paper(s: &mut Session) {
+    run(s, "job.set_material", json!({ "id": "copy-paper" }));
+}
+
+/// The `floating_islands` issues of a whole check.
+fn falling(s: &mut Session) -> Vec<Value> {
+    run(s, "document.check", json!({}))["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["code"] == "floating_islands")
+        .cloned()
+        .collect()
+}
+
+/// The issues of a whole check with `code` that name `id`.
+fn issues_of(s: &mut Session, code: &str, id: u64) -> Vec<Value> {
+    run(s, "document.check", json!({}))["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["code"] == code && i["object_ids"] == json!([id]))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn book_on_paper_has_four_parts_that_fall_out() {
+    let d = dirs();
+    let mut s = session(&d);
+    paper(&mut s);
+    let b = book(&mut s);
+    let found = falling(&mut s);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let i = &found[0];
+    assert_eq!(i["severity"], "warning");
+    assert_eq!(i["object_ids"], json!([b]));
+    assert_eq!(i["paths"], 4);
+    assert_eq!(i["message"], "'BOOK': 4 parts fall out when you cut it.");
+    assert_eq!(i["hint"], flatcraft_engine::report::FLOATING_ISLANDS_HINT);
+    assert_eq!(i["fixes"], json!([]), "Add bridges comes later");
+}
+
+#[test]
+fn bridged_counters_no_longer_fall_out() {
+    let d = dirs();
+    let mut s = session(&d);
+    paper(&mut s);
+    book_with_bridges(&mut s);
+    assert!(falling(&mut s).is_empty());
+}
+
+#[test]
+fn a_dot_in_a_pieces_ring_is_an_inner_piece() {
+    let d = dirs();
+    let mut s = session(&d);
+    paper(&mut s);
+    let r = place(&mut s, RING_DOT, 50.0, 50.0, "pieces");
+    let found = falling(&mut s);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["object_ids"], json!([r]));
+    assert_eq!(found[0]["paths"], 1);
+    assert_eq!(
+        found[0]["message"],
+        "'shape': 1 part falls out when you cut it."
+    );
+    // A ring alone as pieces: its middle is waste, nothing falls out.
+    let d = dirs();
+    let mut s = session(&d);
+    paper(&mut s);
+    o_ring(&mut s, "pieces");
+    assert!(falling(&mut s).is_empty());
+}
+
+#[test]
+fn separate_pieces_are_never_islands_in_the_check() {
+    // One object of 12 ring stickers.
+    let d = dirs();
+    let mut s = session(&d);
+    paper(&mut s);
+    place(&mut s, STICKERS, 30.0, 30.0, "pieces");
+    assert!(falling(&mut s).is_empty());
+    // 12 objects, one ring each.
+    let d = dirs();
+    let mut s = session(&d);
+    paper(&mut s);
+    for k in 0..12 {
+        let (col, row) = ((k % 4) as f64, (k / 4) as f64);
+        place(
+            &mut s,
+            O_RING,
+            20.0 + 25.0 * col,
+            20.0 + 25.0 * row,
+            "pieces",
+        );
+    }
+    assert!(falling(&mut s).is_empty());
+}
+
+#[test]
+fn vinyl_has_no_floating_islands() {
+    let d = dirs();
+    let mut s = session(&d);
+    run(&mut s, "job.set_material", json!({ "id": "vinyl" }));
+    book(&mut s);
+    place(&mut s, RING_DOT, 100.0, 20.0, "pieces");
+    assert!(falling(&mut s).is_empty());
+}
+
+/// Checks that `islands::count` and `islands::find` agree on object `id`,
+/// and gives the number.
+fn count_and_find(s: &Session, id: u64) -> usize {
+    use flatcraft_engine::bridge::islands;
+    let doc = &s.doc().document;
+    let input = flatcraft_engine::job::JobInput::from_parts(
+        doc,
+        s.profiles.plotter(&doc.job.plotter_id).unwrap(),
+        &s.profiles.material(&doc.job.primary().material_id).unwrap(),
+    );
+    let c = input.cut_geometry();
+    let keep = input
+        .objects
+        .iter()
+        .find(|o| o.id == ObjectId(id))
+        .unwrap()
+        .keep;
+    let n = islands::count(
+        c.pieces(ObjectId(id)),
+        keep,
+        input.plotter.flatten_tolerance_mm,
+    );
+    let found = islands::find(&input, &c, &[ObjectId(id)], false);
+    assert_eq!(found.len(), n, "count and find of {id}");
+    for i in &found {
+        assert_eq!(i.object, ObjectId(id));
+        assert!(!i.area.is_empty());
+        assert!(i.box_.area() > 0.0);
+    }
+    n
+}
+
+#[test]
+fn count_and_find_agree() {
+    let d = dirs();
+    let mut s = session(&d);
+    let b = book(&mut s);
+    assert_eq!(count_and_find(&s, b), 4);
+
+    let d = dirs();
+    let mut s = session(&d);
+    let (b, _) = book_with_bridges(&mut s);
+    assert_eq!(count_and_find(&s, b), 0);
+
+    let d = dirs();
+    let mut s = session(&d);
+    let t = place(&mut s, TARGET, 20.0, 20.0, "stencil");
+    assert_eq!(count_and_find(&s, t), 3, "the three middles");
+    run(
+        &mut s,
+        "object.set_keep",
+        json!({ "ids": [t], "keep": "pieces" }),
+    );
+    assert_eq!(count_and_find(&s, t), 2, "the two inner rings");
+
+    let d = dirs();
+    let mut s = session(&d);
+    let r = place(&mut s, RING_DOT, 50.0, 50.0, "pieces");
+    assert_eq!(count_and_find(&s, r), 1, "the dot");
+    let o = o_ring(&mut s, "pieces");
+    run(
+        &mut s,
+        "object.move",
+        json!({ "ids": [o], "x_mm": 100, "y_mm": 50 }),
+    );
+    assert_eq!(count_and_find(&s, o), 0, "a ring alone");
+}
+
+#[test]
+fn a_thin_bridge_and_an_unused_bridge_are_info() {
+    let d = dirs();
+    let mut s = session(&d);
+    o_ring(&mut s, "stencil");
+    let thin = add_bridge(&mut s, &[[46.0, 60.0], [56.0, 60.0]], 0.5);
+    assert_eq!(spans_used(&s, thin), 1);
+    let name = state_of(&mut s, thin)["name"].as_str().unwrap().to_string();
+    let found = issues_of(&mut s, "bridge_thin", thin);
+    assert_eq!(found.len(), 1);
+    let i = &found[0];
+    assert_eq!(i["severity"], "info");
+    assert_eq!(i["message"], format!("'{name}' is 0.5 mm wide."));
+    assert_eq!(
+        i["hint"],
+        "That is below the smallest detail your blade cuts cleanly (1.5 mm), so it may tear."
+    );
+    let fix = &i["fixes"][0];
+    assert_eq!(fix["label"], "Make it wider");
+    assert_eq!(fix["command"], "object.set_bridge");
+    assert_eq!(fix["args"], json!({ "ids": [thin], "width_mm": 1.5 }));
+    assert!(
+        issues_of(&mut s, "bridge_unused", thin).is_empty(),
+        "it holds"
+    );
+
+    // A bridge on open sheet.
+    let unused = add_bridge(&mut s, &[[150.0, 150.0], [160.0, 150.0]], 2.0);
+    let name = state_of(&mut s, unused)["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let found = issues_of(&mut s, "bridge_unused", unused);
+    assert_eq!(found.len(), 1);
+    let i = &found[0];
+    assert_eq!(i["severity"], "info");
+    assert_eq!(
+        i["message"],
+        format!("'{name}' crosses no waste, so it does nothing.")
+    );
+    let fix = &i["fixes"][0];
+    assert_eq!(fix["label"], "Delete the bridge");
+    assert_eq!(fix["command"], "object.delete");
+    assert_eq!(fix["args"], json!({ "ids": [unused] }));
+    assert!(
+        issues_of(&mut s, "bridge_thin", unused).is_empty(),
+        "2 mm wide"
+    );
+
+    // The fixes end the issues.
+    for (code, id) in [("bridge_thin", thin), ("bridge_unused", unused)] {
+        let fix = issues_of(&mut s, code, id)[0]["fixes"][0].clone();
+        run(
+            &mut s,
+            fix["command"].as_str().unwrap(),
+            fix["args"].clone(),
+        );
+    }
+    let check = run(&mut s, "document.check", json!({}));
+    let codes: Vec<&str> = check["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["code"].as_str().unwrap())
+        .collect();
+    assert!(
+        !codes.contains(&"bridge_thin") && !codes.contains(&"bridge_unused"),
+        "{check}"
+    );
+    // A hidden bridge does nothing, but it is no fault.
+    let hidden = add_bridge(&mut s, &[[150.0, 150.0], [160.0, 150.0]], 2.0);
+    run(
+        &mut s,
+        "object.set_visible",
+        json!({ "ids": [hidden], "visible": false }),
+    );
+    assert!(issues_of(&mut s, "bridge_unused", hidden).is_empty());
 }

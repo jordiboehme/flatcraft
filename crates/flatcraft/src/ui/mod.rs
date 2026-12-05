@@ -1803,7 +1803,7 @@ impl FlatCraftApp {
         self.ui.prepare.object_hints.ask(ctx, snap, input);
     }
 
-    /// Opens the stencil hint card (`stencil_island`) for the Stencil
+    /// Opens the stencil hint card (`floating_islands`) for the Stencil
     /// objects with inner parts on a material without a backing sheet,
     /// once per object and material: after a keep mode or a material
     /// changed.
@@ -1867,7 +1867,7 @@ impl FlatCraftApp {
         let issues: Vec<_> = found
             .issues
             .into_iter()
-            .filter(|i| i.code == flatcraft_engine::report::Code::StencilIsland)
+            .filter(|i| i.code == flatcraft_engine::report::Code::FloatingIslands)
             .collect();
         let ids: Vec<u64> = issues.iter().flat_map(|i| i.object_ids.clone()).collect();
         let p = &mut self.ui.prepare;

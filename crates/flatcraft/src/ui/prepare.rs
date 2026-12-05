@@ -373,7 +373,7 @@ pub struct PrepareState {
     pub show_grid: bool,
     pub show_rulers: bool,
     /// The objects (document id, object id, material id) the stencil
-    /// hint was shown for (`stencil_island`): it shows once per object
+    /// hint was shown for (`floating_islands`): it shows once per object
     /// and material.
     pub stencil_told: std::collections::BTreeSet<(u64, u64, String)>,
     /// The kept and waste overlay on the Prepare canvas (View, Show). Off

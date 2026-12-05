@@ -117,7 +117,7 @@ pub fn hole_text(mode: Option<KeepMode>, backing: bool) -> &'static str {
         (Some(KeepMode::Stencil), true) => {
             "The middle of a letter like O stays on the backing sheet, and the transfer tape lifts it with the stencil."
         }
-        (Some(KeepMode::Stencil), false) => flatcraft_engine::report::STENCIL_ISLAND_HINT,
+        (Some(KeepMode::Stencil), false) => flatcraft_engine::report::FLOATING_ISLANDS_HINT,
         (Some(KeepMode::Both), true) => {
             "The middle of a letter like O stays too, like everything around these cuts."
         }
