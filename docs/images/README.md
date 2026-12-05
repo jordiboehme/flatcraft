@@ -93,6 +93,7 @@ README and to this table.
 | `weeding` | The iron-on shirt sample in Cut with a weed box and weed lines |
 | `materials` | The Materials page of Settings |
 | `sample-gift-tags`, `sample-iron-on-shirt`, `sample-stencil` | The samples in Prepare |
+| `text` | "Hello" in IBM Plex Sans SemiBold at 30 mm, cut as an Outline, and below it the same word drawn as a Centre line, selected, so its letters show faint and the Text section is open. The shots use the shipped fonts and one test font only, never this computer's |
 
 `site_animations` writes the animated slots: `site/assets/shots/<slot>-light.webp` and
 `<slot>-dark.webp`, each with its still `<slot>-light.png` and `<slot>-dark.png` (the last frame),
@@ -109,8 +110,8 @@ all 960 x 600:
 | `auto-groups` | Five gift tags (two of the sample's tag and three at 62 %, so three small ones make a row as wide as two big ones) about the mat, selected, with the Objects panel folded to its rail (so the frame tool's prompt at the canvas's top left is not cut in half). Real clicks on the Arrange group's list and its Auto-arrange group row start the frame tool, a real drag draws a 95 x 135 mm frame, and the tags pack inside it in two rows. A real drag of the frame's right handle pulls it to 70 mm, and the small tags flow into a column of three beside the big ones while it moves (the live preview), then back to 95 mm, and they flow back. Real picks in the Auto-arrange section switch Layout to Grid and Across to Spread, and both rows line up from edge to edge. Snapping is off for this film, so every step of the drags shows |
 | `auto-copy` | One gift tag at 62 %, selected. A real drag of the Objects panel's edge makes the panel as wide as the part of the window left of the crop, so the canvas starts at the crop's left edge and the frame tool's prompt shows whole. Real clicks on the Arrange group's list and its Auto-copy group row start the frame tool, and a real drag draws a frame of five columns and three rows of tags from the tag's corner while the count badge next to the pointer counts along; the 15 copies fill it when the drag lets go. A real drag of the frame's right handle pulls it to two columns, and the copies that go show faint while it moves, then back to five, and they come again. A real click turns As many as fit off, 9 is typed into Copies, and six copies go. A last drag pulls the frame to three columns, and the 9 flow into three rows of three. Snapping is off for this film, so every step of the drags shows |
 
-These slots are still placeholder SVGs, because their features are not built yet: `text`, `steps`
-and `auto-bridges`. The task that builds one of these
+These slots are still placeholder SVGs, because their features are not built yet: `steps` and
+`auto-bridges`. The task that builds one of these
 features adds its shot to `site_shots`, writes the PNGs, switches the slot in `site/index.html` from
 `.svg` to `.png` with an alt text that says what the picture shows, deletes the placeholder SVGs and
 moves the slot into the table above.

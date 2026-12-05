@@ -20,6 +20,8 @@ use flatcraft_engine::jobs::state::JobState;
 use flatcraft_engine::machines::SaveTo;
 use flatcraft_engine::prefs::Theme;
 use flatcraft_engine::session::Origin;
+use flatcraft_import::text::library::FontLibrary;
+use flatcraft_import::text::testing;
 use flatcraft_mcp::SharedSession;
 use serde_json::{Value, json};
 
@@ -70,6 +72,11 @@ fn shot_session(dir: &tempfile::TempDir, theme: Theme) -> SharedSession {
         let mut g = s.lock().unwrap();
         g.prefs.theme = theme;
         g.prefs.snap.on = true;
+        // The shipped fonts and one test font, never this computer's: no
+        // shot shows a font only this machine has.
+        g.set_fonts(FontLibrary::fixed(vec![testing::fixture_font(
+            "IBMPlexSansHebrew-Regular.ttf",
+        )]));
     }
     s
 }
@@ -1743,6 +1750,45 @@ fn knife_sim(theme: Theme) {
     }
 }
 
+/// Text: "Hello" in IBM Plex Sans SemiBold at 30 mm, once as Outline
+/// and once below it as Centre line, zoomed to both. The Centre line one
+/// is selected, so its letters show faint behind the line and the Text
+/// section is open.
+fn text_card(theme: Theme, out: Out) {
+    let dir = tempfile::tempdir().unwrap();
+    let s = shot_session(&dir, theme);
+    let font = json!({ "family": "IBM Plex Sans", "style": "SemiBold" });
+    let make = |y: f64, draw: &str| {
+        run(
+            &s,
+            "object.text",
+            json!({
+                "text": "Hello",
+                "font": font,
+                "size_mm": 30,
+                "draw": draw,
+                "at": { "x": 40, "y": y },
+            }),
+        )["id"]
+            .as_u64()
+            .unwrap()
+    };
+    let outline = make(70.0, "outline");
+    let centre = make(125.0, "centre_line");
+    let both = bounds_of(&s, outline).union(bounds_of(&s, centre));
+    run(&s, "object.select", json!({ "ids": [centre] }));
+    let path = dir.path().join("Hello.flatcraft");
+    run(&s, "project.save", json!({ "path": path }));
+    let mut h = harness(&dir, s);
+    app_mut(&mut h).ui.workspace = Workspace::Prepare;
+    settle(&mut h);
+    let canvas = app(&h).ui.prepare.canvas_rect;
+    let px = (canvas.width() / (both.width() as f32 * 1.6))
+        .min(canvas.height() / (both.height() as f32 * 1.8));
+    view_on(&mut h, both.center(), canvas.center(), px);
+    put(&mut h, out, theme);
+}
+
 #[test]
 #[ignore = "renders the README screenshots: cargo xtask readme-shots"]
 fn readme_shots() {
@@ -1756,7 +1802,7 @@ fn readme_shots() {
 }
 
 /// The website's slots, light and dark. The slots of features that are
-/// not built yet (text, steps, auto-bridges) keep
+/// not built yet (steps, auto-bridges) keep
 /// their placeholder SVG; see `docs/images/README.md`. The animated slots
 /// are in [`site_animations`].
 #[test]
@@ -1771,6 +1817,7 @@ fn site_shots() {
         sample(theme, "gift-tags", Out::Site("sample-gift-tags"));
         sample(theme, "iron-on-shirt", Out::Site("sample-iron-on-shirt"));
         sample(theme, "stencil", Out::Site("sample-stencil"));
+        text_card(theme, Out::Site("text"));
     }
 }
 
